@@ -1,0 +1,847 @@
+<!DOCTYPE HTML>
+<html lang="en" class="navy sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Runtime Models - FOL Language Specification</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon-de23e50b.svg">
+        <link rel="shortcut icon" href="../favicon-8114d1fc.png">
+        <link rel="stylesheet" href="../css/variables-8adf115d.css">
+        <link rel="stylesheet" href="../css/general-0392ca55.css">
+        <link rel="stylesheet" href="../css/chrome-fc474251.css">
+        <link rel="stylesheet" href="../css/print-9e4910d8.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../fonts/fonts-9644e21d.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="../highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="../tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="../ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../";
+            const default_light_theme = "navy";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "../searchindex-5365a92f.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../toc-6f607978.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('navy')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">FOL Language Specification</h1>
+
+                    <div class="right-buttons">
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <span class=fa-svg id="print-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M128 0C92.7 0 64 28.7 64 64v96h64V64H354.7L384 93.3V160h64V93.3c0-17-6.7-33.3-18.7-45.3L400 18.7C388 6.7 371.7 0 354.7 0H128zM384 352v32 64H128V384 368 352H384zm64 32h32c17.7 0 32-14.3 32-32V256c0-35.3-28.7-64-64-64H64c-35.3 0-64 28.7-64 64v96c0 17.7 14.3 32 32 32H64v64c0 35.3 28.7 64 64 64H384c35.3 0 64-28.7 64-64V384zm-16-88c-13.3 0-24-10.7-24-24s10.7-24 24-24s24 10.7 24 24s-10.7 24-24 24z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="runtime-models"><a class="header" href="#runtime-models">Runtime Models</a></h1>
+<p>This document is the canonical runtime-tier matrix for FOL.</p>
+<p><code>fol_model</code> is selected per artifact in <code>build.fol</code>.</p>
+<p>It is not:</p>
+<ul>
+<li>a source-file pragma</li>
+<li>an import convention</li>
+<li>a compatibility mode</li>
+</ul>
+<p>It is:</p>
+<ul>
+<li>a semantic capability boundary</li>
+<li>a backend/runtime linkage boundary</li>
+</ul>
+<p>Import reminder:</p>
+<ul>
+<li>only <code>std</code> is an importable source-level library namespace</li>
+<li><code>core</code> and <code>memo</code> are compiler/runtime capability choices, not <code>use</code> targets</li>
+</ul>
+<h2 id="the-three-concepts"><a class="header" href="#the-three-concepts">The three concepts</a></h2>
+<p>Everything in this document reduces to three separate ideas. Keeping them
+apart is what makes the model coherent:</p>
+<ol>
+<li><strong>Declared capability mode</strong> — the <code>fol_model</code> string on each artifact in
+<code>build.fol</code>. There are exactly two: <code>core</code> and <code>memo</code>.</li>
+<li><strong>Bundled <code>std</code> dependency</strong> — an explicit
+<code>build.add_dep({ alias = "std", source = "internal", target = "standard" })</code>
+declaration. It is a package dependency, never a third <code>fol_model</code>.</li>
+<li><strong>Effective runtime tier</strong> — what the artifact actually typechecks and
+links against. Derived, never written by hand:</li>
+</ol>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Declared mode</th><th>Package declares bundled <code>std</code>?</th><th>Effective API tier</th><th><code>.echo</code> substrate</th></tr>
+</thead>
+<tbody>
+<tr><td><code>core</code></td><td>either; unavailable to this artifact</td><td><code>core</code></td><td>forbidden</td></tr>
+<tr><td><code>memo</code></td><td>no</td><td><code>memo</code></td><td>forbidden</td></tr>
+<tr><td><code>memo</code></td><td>yes</td><td>hosted APIs (<code>std</code>)</td><td>legal</td></tr>
+</tbody>
+</table>
+</div>
+<p>The promotion in the last row is the one rule people trip over: declaring the
+bundled internal <code>standard</code> dependency at package level upgrades a <code>memo</code>
+artifact’s effective API capability to hosted. A <code>core</code> artifact in the same
+package remains <code>core</code>; it cannot import or use bundled std. The promotion is
+what lets the bundled std wrappers (which are built on the hosted <code>.echo(...)</code>
+primitive) typecheck — and it also legalizes direct <code>.echo(...)</code> in your own
+hosted source as the raw substrate
+(<code>examples/std_substrate_echo</code> pins exactly this). Style still says ordinary
+hosted code goes through <code>std.io</code>, but legality is decided by the dependency
+declaration, not the spelling.</p>
+<p>The build output reports both halves explicitly, for example:
+<code>capability_mode=memo, bundled_std=1/1</code>.</p>
+<h2 id="rust-oriented-mental-model"><a class="header" href="#rust-oriented-mental-model">Rust-oriented mental model</a></h2>
+<p>The closest Rust analogy is:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>FOL selection</th><th>Rust mental model</th><th>FOL source can use</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fol_model = "core"</code></td><td><code>#![no_std]</code> with <code>core</code></td><td>fixed-shape, no-heap language facilities</td></tr>
+<tr><td><code>fol_model = "memo"</code></td><td><code>#![no_std]</code> with <code>core</code> plus <code>alloc</code></td><td><code>core</code> plus FOL heap-backed values</td></tr>
+<tr><td><code>fol_model = "memo"</code> plus bundled <code>standard</code></td><td>hosted Rust with <code>std</code></td><td><code>memo</code> plus shipped hosted FOL APIs</td></tr>
+</tbody>
+</table>
+</div>
+<p>This is a capability analogy, not a target selection. <code>core</code> means that the FOL program has no
+source-visible heap surface. The compiler, linker, frontend, generated process
+entry adapter, and current Rust backend may still use build-host facilities as
+implementation substrate. That substrate is not made available to FOL source.</p>
+<p>Recommended style:</p>
+<ul>
+<li>spell <code>fol_model</code> explicitly when the artifact is <code>core</code></li>
+<li>omit <code>fol_model</code> when the artifact is meant to take the default <code>memo</code></li>
+<li>treat <code>core</code> and <code>memo</code> as capability choices</li>
+<li>treat bundled <code>std</code> as a declared internal dependency, not as a third model</li>
+<li><code>graph.add_run(...)</code>, <code>fol code run</code>, and <code>fol code test</code> work for
+host-compatible <code>core</code> and <code>memo</code> artifacts without bundled <code>std</code></li>
+<li>treat frontend process launching as build-host behavior, not as a
+source-language hosted capability</li>
+</ul>
+<h2 id="execution-is-a-separate-axis"><a class="header" href="#execution-is-a-separate-axis">Execution is a separate axis</a></h2>
+<p><code>fol_model</code> answers which operations source code may express. The selected
+machine target answers whether the frontend can launch the emitted artifact.
+Those are independent checks:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Artifact contract</th><th>Build</th><th>Run/test on a compatible host</th><th>Run/test on an incompatible host</th></tr>
+</thead>
+<tbody>
+<tr><td><code>core</code>, no bundled std</td><td>yes</td><td>yes</td><td>rejected without an appropriate runner</td></tr>
+<tr><td><code>memo</code>, no bundled std</td><td>yes</td><td>yes</td><td>rejected without an appropriate runner</td></tr>
+<tr><td><code>memo</code>, bundled std</td><td>yes</td><td>yes</td><td>rejected without an appropriate runner</td></tr>
+</tbody>
+</table>
+</div>
+<p>The current frontend has no cross-target runner hook. It therefore rejects
+<code>fol code run</code> and <code>fol code test</code> when the selected target cannot execute on
+the host. Build the artifact normally and use an appropriate external runner
+for that target. Declaring bundled <code>std</code> never fixes a target mismatch.</p>
+<h3 id="cortex-m-board-images"><a class="header" href="#cortex-m-board-images">Cortex-M board images</a></h3>
+<p><code>graph.add_exe</code> can select the candidate AN386 board profile:</p>
+<pre><code class="language-fol">var image = graph.add_exe({
+    name = "controller", root = "firmware/main.fol", fol_model = "core",
+    target = "thumbv7em-none-eabi", board = "mps2-an386",
+});
+</code></pre>
+<p>Build with <code>fol code build</code> inside the pinned Nix shell. Supported profiles
+are <code>debug</code> and <code>release-safe</code>; the entry is a parameterless procedure
+returning <code>non</code> without a recoverable error. The output roles
+<code>firmware-image</code> and <code>link-map</code> identify the paired ARM ELF and map. The board
+owns reset, the memory layout, SysTick, and UART0. Board images do not link
+the hosted runtime and cannot be run or installed as host executables.
+Native link inputs, C imports and sanitizers are not supported in this profile.</p>
+<p>Procedures on this board can use:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Intrinsic</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td><code>.board_ticks()</code></td><td>Wrapping <code>u32</code> SysTick count in milliseconds</td></tr>
+<tr><td><code>.board_idle()</code></td><td>Wait for an interrupt, then read the tick</td></tr>
+<tr><td><code>.board_uart_try_read()</code></td><td>An octet as <code>int</code>, <code>-1</code> when empty, <code>-2</code> on overrun</td></tr>
+<tr><td><code>.board_uart_try_write(octet)</code></td><td><code>bol</code>: accepted, or false if invalid/full</td></tr>
+<tr><td><code>.board_stack_ok()</code></td><td><code>bol</code>: whether the stack sentinel is intact</td></tr>
+</tbody>
+</table>
+</div>
+<p>The initial profile implements fixed arrays, scalar literals and immutable
+scalar globals, value records, and portable recoverable values. The backend
+rejects unsupported lowered operations; a general hosted <code>core</code> program is
+not automatically a board program. QEMU AN386 coverage does not establish
+physical-board timing or behavior.</p>
+<h3 id="risc-v-supervisor-images"><a class="header" href="#risc-v-supervisor-images">RISC-V supervisor images</a></h3>
+<p>Use <code>target = "riscv64gc-unknown-none-elf"</code> with
+<code>board = "qemu-virt-rv64"</code> for QEMU’s single-hart <code>virt</code> board and OpenSBI.
+The artifact has the same public ELF/map roles and checked profiles. The
+supervisor entry is at <code>0x80200000</code>. The board validates the boot DTB,
+configures the SBI timer, and enables supervisor-only page mappings with
+read-only code, unmapped stack guards and a separate trap stack. The
+device intrinsics use UART0 and the supervisor timer; returning from
+<code>main</code> requests SBI shutdown instead of a host process exit.</p>
+<p>The ELF uses the target’s LP64D ABI, but the current supervisor context
+does not enable or save floating-point registers. The backend refuses
+FOL floating-point values in this board profile.</p>
+<p>The RV64-only device intrinsics expose two integer-context slots with
+separate Sv39 roots. User code starts at <code>0x10000</code> (RX), private data
+starts at <code>0x20000</code> (RW, non-executable), and the initial stack pointer
+is <code>0x21000</code>. The supervisor and the physical frame window are not
+user-accessible. The FOL program owns frame selection, scheduling, and
+the syscall policy; the board owns address translation and transitions.
+These intrinsics use one-based task slots:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Intrinsic</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td><code>.board_user_create(slot, code_frame, data_frame)</code></td><td>Reserve two distinct aligned frames and zero them.</td></tr>
+<tr><td><code>.board_user_push(slot, word)</code></td><td>Append one unsigned 32-bit code word in little-endian order before sealing.</td></tr>
+<tr><td><code>.board_user_seal(slot)</code></td><td>Publish the code and data mappings for a nonempty task.</td></tr>
+<tr><td><code>.board_user_run(slot, timebase_ticks)</code></td><td>Run a slice (50–10,000,000 ticks); return 1 for a user ecall, 2 for a timer, 3 for another trap, or -1 if not runnable.</td></tr>
+<tr><td><code>.board_user_event(slot, field)</code></td><td>Read the last trap: 0–2 are <code>a0</code>–<code>a2</code>, 3 is <code>a7</code>, 4 is the user PC, 5 is the raw cause, and 6 is the trap value; invalid queries return -1.</td></tr>
+<tr><td><code>.board_user_reply(slot, status, word)</code></td><td>Resume a pending ecall with status in <code>a0</code> and a word in <code>a1</code>.</td></tr>
+<tr><td><code>.board_user_remove(slot)</code></td><td>Revoke mappings, zero frames, and clear the task context.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Except where noted, the intrinsics return a boolean success flag. A task
+cannot resume after a fault or while its ecall requires a reply. A raw trap
+word in <code>.board_user_event</code> is returned as an <code>int</code> with the same bits;
+<code>-1</code> is not an out-of-band value for a valid register field.</p>
+<h3 id="browser-wasm-modules"><a class="header" href="#browser-wasm-modules">Browser Wasm modules</a></h3>
+<p>An executable whose build target is <code>wasm32-unknown-unknown</code> and whose
+model is <code>core</code> produces a browser module, not a hosted binary or a board
+image. The supported build modes are debug and release-safe. The public
+outputs are an atomically published <code>.wasm</code> and <code>.wasmabi.json</code>. The
+receipt binds the module SHA-256 and reports its ABI and memory contract.</p>
+<p>The entry is <code>pro[] main(op, a, b, c: int): int</code> with no recoverable
+error. The only public exports are <code>fol_abi_version() -&gt; i32</code> (version</p>
+<ol>
+<li>and <code>fol_dispatch(i64,i64,i64,i64) -&gt; i64</code>. Use JavaScript <code>BigInt</code>
+for those dispatch arguments and results. The module has no imports,
+no implicit start, and no exported memory. It uses one private,
+unshared wasm32 memory with four initial pages and a 512-page ceiling.
+The compiler validates the linked interface before publishing it.</li>
+</ol>
+<p>These browser-only intrinsics expose an indexed arena to FOL, not a
+raw pointer to the application or the browser:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Intrinsic</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td><code>.browser_resize(words)</code></td><td>Change the arena length; return false on an invalid length or failed growth. Shrunk words are cleared before reuse.</td></tr>
+<tr><td><code>.browser_len()</code></td><td>Current logical length in signed 64-bit words.</td></tr>
+<tr><td><code>.browser_pages()</code></td><td>Current physical linear-memory page count.</td></tr>
+<tr><td><code>.browser_get(index, fallback)</code></td><td>Read a word; return the supplied fallback when the index is invalid.</td></tr>
+<tr><td><code>.browser_put(index, value)</code></td><td>Write a word if the index is in bounds; return whether the write happened.</td></tr>
+</tbody>
+</table>
+</div>
+<p>The arena holds at most 3,145,728 words. Shrinking does not reduce
+the Wasm memory page counter. A runtime assertion failure traps; the
+host must treat the instance as failed rather than continuing with
+partially updated state. Native linkage, install directives and the
+Linux C ABI are not part of the browser contract. See the <a href="https://doc.rust-lang.org/rustc/platform-support/wasm32-unknown-unknown.html">Rust Wasm
+target</a>
+and the <a href="https://doc.rust-lang.org/stable/core/arch/wasm32/fn.memory_grow.html">WebAssembly memory grow intrinsic</a>.</p>
+<h2 id="artifact-source-scopes"><a class="header" href="#artifact-source-scopes">Artifact source scopes</a></h2>
+<p>An artifact’s <code>root</code> selects both its entry file and its compilation scope.
+For an artifact-targeted build, the frontend:</p>
+<ol>
+<li>resolves and canonicalizes <code>root</code> relative to the package root</li>
+<li>requires the resolved root to be a source file inside that package</li>
+<li>recursively parses the directory containing that root</li>
+<li>checks that whole source directory under the artifact’s <code>fol_model</code></li>
+</ol>
+<p>The containment check follows the resolved path, so <code>..</code> paths and symlinks
+cannot be used to make an artifact root escape its declaring package.</p>
+<p>This directory-scoped compilation is also the mixed-model isolation boundary.
+Artifacts declared with different public models (<code>core</code> versus <code>memo</code>) must
+use disjoint source directories. Two scopes overlap when they are the same
+directory or when either directory contains the other; the frontend rejects
+that graph instead of silently checking <code>core</code> source as <code>memo</code>. Sibling
+directories such as <code>core/</code>, <code>memo/</code>, and <code>app/</code> are the intended layout.</p>
+<p>Commands that need to compile an entire package under one model still reject a
+mixed-model package. Select an exact artifact or its named build step, or split
+the artifacts into separate package members.</p>
+<h2 id="tiers"><a class="header" href="#tiers">Tiers</a></h2>
+<h3 id="core"><a class="header" href="#core"><code>core</code></a></h3>
+<p>Meaning:</p>
+<ul>
+<li>no heap</li>
+<li>no source-level hosted OS/runtime APIs</li>
+<li>executable artifacts are allowed</li>
+</ul>
+<p>Allowed language surface:</p>
+<ul>
+<li>scalars: <code>int</code>, <code>flt</code>, <code>bol</code>, <code>chr</code></li>
+<li>arrays: <code>arr[...]</code></li>
+<li>records, entries, aliases</li>
+<li>routines and method sugar</li>
+<li>control flow</li>
+<li>compile-time ownership and move checking</li>
+<li>lexical borrowing (<code>var[bor]</code>, <code>#owner</code>, <code>!borrow</code>)</li>
+<li><code>dfr</code> and error-only <code>edf</code></li>
+<li>typed <code>ptr[...]</code> declarations for analysis (but not allocating <code>&amp;value</code>)</li>
+<li><code>opt[...]</code>, <code>err[...]</code></li>
+<li>array <code>.len(...)</code></li>
+<li><code>panic(...)</code></li>
+</ul>
+<p>Forbidden surface:</p>
+<ul>
+<li><code>str</code></li>
+<li><code>vec[...]</code></li>
+<li><code>seq[...]</code></li>
+<li><code>set[...]</code></li>
+<li><code>map[...]</code></li>
+<li><code>rel[...]</code> relations and the <code>log</code> rule sets that read them</li>
+<li><code>.echo(...)</code></li>
+<li>processor and other hosted language APIs</li>
+</ul>
+<p>Choose <code>core</code> when:</p>
+<ul>
+<li>the FOL source/API contract must avoid heap-backed values and operations</li>
+<li>the artifact should be valid for embedded-first targets</li>
+<li>arrays and plain records are enough</li>
+<li>source-visible console and OS APIs are not part of the contract</li>
+</ul>
+<p>Allowed example:</p>
+<pre><code class="language-fol">fun[] checksum(values: arr[int, 3]): int = {
+    return .len(values) + values[0];
+};
+</code></pre>
+<p>Forbidden example:</p>
+<pre><code class="language-fol">fun[] label(): str = {
+    return "core-nope";
+};
+</code></pre>
+<h3 id="memo"><a class="header" href="#memo"><code>memo</code></a></h3>
+<p>Meaning:</p>
+<ul>
+<li>heap-backed runtime facilities</li>
+<li>still no source-level hosted OS/runtime APIs</li>
+<li>executable artifacts are allowed</li>
+</ul>
+<p>Adds:</p>
+<ul>
+<li><code>str</code></li>
+<li><code>vec[...]</code></li>
+<li><code>seq[...]</code></li>
+<li><code>set[...]</code></li>
+<li><code>map[...]</code></li>
+<li><code>rel[...]</code> relations and the <code>log</code> rule sets that read them</li>
+<li><code>@var</code> / <code>var[new]</code> owned heap allocation</li>
+<li>unique/shared pointer construction with <code>&amp;value</code></li>
+<li>dynamic/string <code>.len(...)</code></li>
+</ul>
+<p>Still forbidden <strong>unless the bundled internal <code>standard</code> dependency is
+declared</strong> (which upgrades the effective API tier to hosted):</p>
+<ul>
+<li><code>.echo(...)</code></li>
+<li><code>[&gt;]</code> spawn, <code>chn[...]</code>, <code>select</code>, and <code>[mux]</code> routine parameters</li>
+<li><code>| async</code> and <code>| await</code></li>
+<li>process/console/filesystem/network services</li>
+</ul>
+<p>Choose <code>memo</code> when:</p>
+<ul>
+<li>the artifact needs strings or dynamic containers</li>
+<li>the artifact still should not depend on source-visible hosted OS/runtime APIs</li>
+<li>you want to keep heap usage explicit in <code>build.fol</code></li>
+</ul>
+<p>Allowed example:</p>
+<pre><code class="language-fol">fun[] label(prefix: str, extras: ... str): str = {
+    return prefix + extras[0];
+};
+</code></pre>
+<p>Forbidden example (a <code>memo</code> artifact with no bundled std dependency):</p>
+<pre><code class="language-fol">pro[] main(): int = {
+    .echo("memo-nope");
+    return 0;
+};
+</code></pre>
+<h2 id="bundled-std"><a class="header" href="#bundled-std">Bundled <code>std</code></a></h2>
+<p><code>std</code> is not a third <code>fol_model</code>.</p>
+<p>It is the bundled standard-library package shipped with FOL.</p>
+<p>Projects opt into it explicitly in <code>build.fol</code>:</p>
+<pre><code class="language-fol">build.add_dep({
+    alias = "std",
+    source = "internal",
+    target = "standard",
+});
+</code></pre>
+<p>Then source code imports it through the declared dependency alias:</p>
+<pre><code class="language-fol">use std: pkg = {"std"};
+</code></pre>
+<h2 id="quick-selection-rule"><a class="header" href="#quick-selection-rule">Quick selection rule</a></h2>
+<ul>
+<li>pick <code>core</code> first if the artifact can stay array-only and no-heap</li>
+<li>move to <code>memo</code> when you actually need <code>str</code> or dynamic containers</li>
+<li>add bundled <code>std</code> only when the package genuinely needs shipped
+hosted-library wrappers or V3 processor facilities</li>
+</ul>
+<p>The intent is to keep capability growth and dependency growth explicit.</p>
+<p>Executable-artifact examples that build and run without bundled std:</p>
+<ul>
+<li><code>examples/core_run_min</code></li>
+<li><code>examples/memo_run_min</code></li>
+</ul>
+<p>These examples declare graph run targets and execute through the ordinary
+frontend path. Their <code>core</code> or <code>memo</code> tier constrains which APIs the source may
+use; it does not prevent the toolchain from launching the resulting
+host-compatible executable.</p>
+<p>Hosted std examples with explicit bundled dependency:</p>
+<ul>
+<li><code>examples/std_bundled_io</code></li>
+<li><code>examples/std_substrate_echo</code></li>
+</ul>
+<h2 id="buildfol-recipes"><a class="header" href="#buildfol-recipes"><code>build.fol</code> recipes</a></h2>
+<p>Use <code>core</code> when an executable can stay fixed-shape and no-heap. Declaring a
+run step does not widen its capability:</p>
+<pre><code class="language-fol">pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "core_app", version = "0.1.0" });
+    var graph = build.graph();
+    var app = graph.add_exe({
+        name = "core-app",
+        root = "src/main.fol",
+        fol_model = "core",
+    });
+    graph.install(app);
+    graph.add_run(app);
+    return;
+};
+</code></pre>
+<p>Move to <code>memo</code> when the executable itself genuinely needs heap-backed strings
+or dynamic containers. <code>memo</code> is the default, so omitting <code>fol_model</code> is
+equivalent to spelling <code>fol_model = "memo"</code>:</p>
+<pre><code class="language-fol">pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "memo_app", version = "0.1.0" });
+    var graph = build.graph();
+    var app = graph.add_exe({
+        name = "memo-app",
+        root = "src/main.fol",
+    });
+    graph.install(app);
+    graph.add_run(app);
+    return;
+};
+</code></pre>
+<p>Add bundled <code>std</code> only when source needs shipped hosted-library wrappers or
+processor facilities. The dependency is declared on <code>build</code> before taking the
+graph; the artifact remains a <code>memo</code> artifact:</p>
+<pre><code class="language-fol">pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "hosted_app", version = "0.1.0" });
+    build.add_dep({
+        alias = "std",
+        source = "internal",
+        target = "standard",
+    });
+    var graph = build.graph();
+    var app = graph.add_exe({
+        name = "hosted-app",
+        root = "src/main.fol",
+        fol_model = "memo",
+    });
+    graph.install(app);
+    graph.add_run(app);
+    return;
+};
+</code></pre>
+<p>The hosted source then imports the declared alias with
+<code>use std: pkg = {"std"};</code>. <code>std</code> is not an accepted <code>fol_model</code> value.</p>
+<p>Direct boundary reminder:</p>
+<ul>
+<li>a <code>core</code> artifact must not declare <code>str</code>, <code>seq</code>, <code>vec</code>, <code>set</code>, or <code>map</code></li>
+<li>a <code>memo</code> artifact without the bundled <code>standard</code> dependency must not call
+<code>.echo(...)</code></li>
+<li>a <code>core</code> or <code>memo</code> artifact may declare an executable, a graph run target,
+and test artifacts without bundled <code>standard</code></li>
+<li><code>fol code run</code> and <code>fol code test</code> may launch those host-compatible artifacts;
+target compatibility is independent of bundled-std API legality</li>
+</ul>
+<p>Transitive boundary reminder:</p>
+<ul>
+<li>a <code>core</code> artifact still cannot consume heap-backed API from a <code>memo</code>
+dependency</li>
+<li>a <code>core</code> artifact cannot consume bundled <code>std</code> APIs, even when a sibling
+<code>memo</code> artifact caused the package to declare the dependency</li>
+<li>a <code>memo</code> artifact cannot consume bundled <code>std</code> APIs unless the bundled
+internal <code>standard</code> dependency was declared</li>
+<li>a <code>memo</code> artifact with bundled <code>std</code> may consume both <code>core</code> and <code>memo</code>
+dependencies in one graph</li>
+</ul>
+<h2 id="transitive-boundary-rule"><a class="header" href="#transitive-boundary-rule">Transitive boundary rule</a></h2>
+<p>Capability legality is checked at the consuming artifact boundary, not only at
+the dependency’s own artifact boundary.</p>
+<p>That means:</p>
+<ul>
+<li>a <code>core</code> artifact cannot consume heap-backed API from a <code>memo</code> package just
+because the dependency itself was declared with <code>fol_model = "memo"</code></li>
+<li>a <code>core</code> artifact cannot reach <code>.echo(...)</code> through bundled <code>std</code>, regardless
+of other package artifacts</li>
+<li>a <code>memo</code> artifact cannot reach <code>.echo(...)</code> indirectly through bundled <code>std</code>
+unless the package declared internal <code>standard</code></li>
+<li>a <code>memo</code> artifact with bundled <code>std</code> may consume <code>core</code> and <code>memo</code> packages
+in the same graph</li>
+</ul>
+<p>The consuming artifact model always wins.</p>
+<h2 id="guarantees-by-capability"><a class="header" href="#guarantees-by-capability">Guarantees by capability</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Declared mode</th><th>Heap</th><th>Host-compatible execution</th><th>Hosted language APIs</th><th>Typical artifact shape</th></tr>
+</thead>
+<tbody>
+<tr><td><code>core</code></td><td>no</td><td>yes</td><td>no</td><td>embedded logic, fixed-shape libs, no-heap executables</td></tr>
+<tr><td><code>memo</code></td><td>yes</td><td>yes</td><td>only with explicit bundled <code>std</code></td><td>heap utilities, alloc-like executables, bundled-std consumers</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="current-implementation-status"><a class="header" href="#current-implementation-status">Current implementation status</a></h2>
+<p>Implemented today:</p>
+<ul>
+<li><code>.echo(...)</code> requires hosted std support; declaring the bundled internal
+<code>standard</code> dependency on a <code>memo</code> artifact provides it (the whole
+consuming workspace typechecks at the hosted API capability)</li>
+<li><code>str</code>, <code>vec</code>, <code>seq</code>, <code>set</code>, and <code>map</code> are rejected in <code>core</code></li>
+<li>array <code>.len(...)</code> stays valid in <code>core</code></li>
+<li>scalar bitwise intrinsics are available in <code>core</code>, <code>memo</code>, and hosted artifacts;
+they use the active runtime tier and do not require the bundled <code>std</code> dependency</li>
+<li>dynamic/string <code>.len(...)</code> requires <code>memo</code></li>
+<li>ownership and lexical borrowing are checked in every model</li>
+<li>pointer type declarations are analyzable in <code>core</code>, while <code>&amp;value</code>, owned
+allocation, and pointer construction require the public <code>memo</code> mode; a
+bundled std dependency may further raise that artifact’s effective API tier,
+but it is not an alternative model and never makes those forms legal in
+<code>core</code></li>
+<li>all processor surfaces (<code>[&gt;]</code>, channels, <code>select</code>, mutex parameters,
+<code>async</code>, and <code>await</code>) require hosted <code>std</code></li>
+<li>routed <code>run</code> / <code>test</code> accept host-compatible <code>core</code> and <code>memo</code> artifacts
+without bundled <code>std</code>; the dependency is required only when source uses its
+hosted APIs</li>
+<li>emitted Rust imports the matching internal runtime module</li>
+<li>public <code>fol_model = "memo"</code> currently maps to the internal heap runtime
+module <code>fol_runtime::memo</code></li>
+<li>packages import bundled <code>std</code> only through explicit internal dependency
+declaration</li>
+</ul>
+<h2 id="runtime-export-contract"><a class="header" href="#runtime-export-contract">Runtime export contract</a></h2>
+<p>The backend should treat the three runtime modules as intentionally different
+public surfaces.</p>
+<p>Executable entry and recoverable process-outcome adaptation are backend-only
+substrate shared by every tier. The generated wrapper calls the separate
+<code>fol_runtime::process</code> adapter directly; <code>core</code>, <code>memo</code>, and <code>std</code> do not
+re-export it as source-language capability.</p>
+<ul>
+<li><code>fol_runtime::core</code>
+<ul>
+<li>no heap-backed types</li>
+<li>no source-visible hosted hooks like <code>.echo(...)</code></li>
+<li>executable wrappers may pair it with <code>fol_runtime::process</code></li>
+</ul>
+</li>
+<li>internal heap runtime module
+<ul>
+<li>heap-backed strings and dynamic containers</li>
+<li>still no source-visible hosted hooks like <code>.echo(...)</code></li>
+<li>executable wrappers may pair it with <code>fol_runtime::process</code></li>
+</ul>
+</li>
+<li><code>fol_runtime::std</code>
+<ul>
+<li>hosted hooks such as <code>.echo(...)</code></li>
+<li>OS-thread spawn, channels, selection, mutex, and eventual support</li>
+<li>memo-tier heap types re-exported for host artifacts</li>
+</ul>
+</li>
+</ul>
+<p>Backend authors should not import a wider tier than the lowered artifact
+actually requires. <code>core</code> emission should stay <code>core</code>-only. <code>memo</code> emission
+currently routes through the internal heap runtime module and must not silently
+widen to <code>std</code>. <code>std</code> is the only tier whose source may reach hosted language
+APIs. Backend process entry and frontend host-tool launching are orthogonal to
+that source-language gate.</p>
+<h2 id="editor-note"><a class="header" href="#editor-note">Editor note</a></h2>
+<p>The editor should follow the same model split.</p>
+<p>The intended contract is:</p>
+<ul>
+<li>LSP semantic diagnostics should come from the real compiler pipeline</li>
+<li><code>fol_model</code> should affect editor diagnostics and completion the same way it
+affects <code>fol code build</code></li>
+<li>tree-sitter grammar and structural capture layout stay hand-authored</li>
+<li>repetitive editor name lists are compiler-derived, not manually copied</li>
+</ul>
+<p>This means adding a language feature should not require a second semantic
+implementation in <code>fol-editor</code>. Only syntax-structure changes should normally
+need targeted tree-sitter or editor UX updates.</p>
+<h2 id="mixed-package-build-example"><a class="header" href="#mixed-package-build-example">Mixed-package build example</a></h2>
+<p>This is the checked-in shape from <code>examples/mixed_models_workspace</code>. The
+package-level bundled dependency raises the effective API tier of its <code>memo</code>
+artifacts, while <code>corelib</code> remains <code>core</code>. <code>graph.add_run(tool)</code> only selects a
+runnable graph artifact:</p>
+<pre><code class="language-fol">pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "mixed_models_workspace", version = "0.1.0" });
+    build.add_dep({ alias = "std", source = "internal", target = "standard" });
+    var graph = build.graph();
+    var corelib = graph.add_static_lib({
+        name = "corelib",
+        root = "core/lib.fol",
+        fol_model = "core",
+    });
+
+    var memolib = graph.add_static_lib({
+        name = "memolib",
+        root = "memo/lib.fol",
+        fol_model = "memo",
+    });
+
+    var tool = graph.add_exe({
+        name = "tool",
+        root = "app/main.fol",
+        fol_model = "memo",
+    });
+    graph.install(corelib);
+    graph.install(memolib);
+    graph.install(tool);
+    graph.add_run(tool);
+    return;
+};
+</code></pre>
+<h2 id="example-packages"><a class="header" href="#example-packages">Example packages</a></h2>
+<ul>
+<li><code>examples/core_blink_shape</code></li>
+<li><code>examples/core_dfr</code></li>
+<li><code>examples/core_records</code></li>
+<li><code>examples/core_surface_showcase</code></li>
+<li><code>examples/core_run_min</code></li>
+<li><code>examples/memo_defaults</code></li>
+<li><code>examples/memo_containers</code></li>
+<li><code>examples/memo_collections</code></li>
+<li><code>examples/memo_surface_showcase</code></li>
+<li><code>examples/memo_run_min</code></li>
+<li><code>examples/std_cli</code></li>
+<li><code>examples/std_bundled_fmt</code></li>
+<li><code>examples/std_bundled_io</code></li>
+<li><code>examples/std_explicit_pkg</code></li>
+<li><code>examples/std_alias_pkg</code></li>
+<li><code>examples/std_echo_min</code></li>
+<li><code>examples/std_logtiny_git</code></li>
+<li><code>examples/std_named_calls</code></li>
+<li><code>examples/std_surface_showcase</code></li>
+<li><code>examples/std_terminal_hooks</code></li>
+<li><code>examples/mixed_models_workspace</code></li>
+</ul>
+<p>Negative example packages:</p>
+<ul>
+<li><code>examples/fail_core_heap_reject</code></li>
+<li><code>examples/fail_memo_echo</code></li>
+<li><code>examples/fail_core_alloc_boundary</code></li>
+<li><code>examples/fail_core_std_import</code></li>
+<li><code>examples/fail_memo_std_missing_dep</code></li>
+</ul>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../055_build/700_cross_compilation.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="../055_build/900_direction.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../055_build/700_cross_compilation.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="../055_build/900_direction.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr-ef4e11c1.min.js"></script>
+        <script src="../mark-09e88c2c.min.js"></script>
+        <script src="../searcher-09f2665d.js"></script>
+
+        <script src="../clipboard-1626706a.min.js"></script>
+        <script src="../highlight-abc7f01d.js"></script>
+        <script src="../book-c22b7243.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>

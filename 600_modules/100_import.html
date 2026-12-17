@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-e5386dbf.js";
+            window.path_to_searchindex_js = "../searchindex-5365a92f.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-5fe6d3e4.js"></script>
+        <script src="../toc-6f607978.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -184,6 +184,7 @@
 <li><code>loc</code> for local directory imports</li>
 <li><code>pkg</code> for formal dependency packages, including installed/fetched packages
 and a declared bundled-standard alias</li>
+<li><code>asm</code> for assembly module files</li>
 </ul>
 <h2 id="what-use-imports"><a class="header" href="#what-use-imports">What <code>use</code> imports</a></h2>
 <p><code>use</code> works against the source-layout model:</p>
@@ -228,6 +229,12 @@ The package layer discovers that root first, and ordinary name resolution happen
 <li><code>build.fol</code> is required</li>
 <li><code>build.fol</code> stores package metadata, direct dependencies, and build logic</li>
 </ul>
+<h3 id="asm"><a class="header" href="#asm"><code>asm</code></a></h3>
+<p><code>asm</code> imports one assembly module file:</p>
+<pre><code class="language-fol">use kern: asm = { "kern.asm" };
+</code></pre>
+<p>The module format and target dispatch are covered in
+<a href="../960_asm/_index.html">Native Assembly</a>.</p>
 <h2 id="package-metadata-and-build-files"><a class="header" href="#package-metadata-and-build-files">Package Metadata And Build Files</a></h2>
 <p>Formal packages use one control file at the root:</p>
 <ul>

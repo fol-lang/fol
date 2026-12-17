@@ -1,0 +1,579 @@
+<!DOCTYPE HTML>
+<html lang="en" class="navy sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Editor Sync Contract - FOL Language Specification</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon-de23e50b.svg">
+        <link rel="shortcut icon" href="../favicon-8114d1fc.png">
+        <link rel="stylesheet" href="../css/variables-8adf115d.css">
+        <link rel="stylesheet" href="../css/general-0392ca55.css">
+        <link rel="stylesheet" href="../css/chrome-fc474251.css">
+        <link rel="stylesheet" href="../css/print-9e4910d8.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../fonts/fonts-9644e21d.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="../highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="../tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="../ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../";
+            const default_light_theme = "navy";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "../searchindex-5365a92f.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../toc-6f607978.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('navy')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">FOL Language Specification</h1>
+
+                    <div class="right-buttons">
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <span class=fa-svg id="print-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M128 0C92.7 0 64 28.7 64 64v96h64V64H354.7L384 93.3V160h64V93.3c0-17-6.7-33.3-18.7-45.3L400 18.7C388 6.7 371.7 0 354.7 0H128zM384 352v32 64H128V384 368 352H384zm64 32h32c17.7 0 32-14.3 32-32V256c0-35.3-28.7-64-64-64H64c-35.3 0-64 28.7-64 64v96c0 17.7 14.3 32 32 32H64v64c0 35.3 28.7 64 64 64H384c35.3 0 64-28.7 64-64V384zm-16-88c-13.3 0-24-10.7-24-24s10.7-24 24-24s24 10.7 24 24s-10.7 24-24 24z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="editor-sync"><a class="header" href="#editor-sync">Editor Sync</a></h1>
+<p>This document is the canonical contract for keeping compiler truth, frontend
+tooling, diagnostics, the LSP, tree-sitter assets, examples, and their machine
+inventories aligned.</p>
+<h2 id="intent"><a class="header" href="#intent">Intent</a></h2>
+<p>The editor layer should not become a second language implementation, and it
+should not depend on copied compiler name lists.</p>
+<p>Current editor non-goals:</p>
+<ul>
+<li>no language/editor claims beyond the checked-in V2 and V3 example matrices</li>
+<li>no editor-owned semantic divergence from compiler results</li>
+<li>no broad rename outside the currently documented safe classes</li>
+<li>no <code>textDocument/rangeFormatting</code> until structure-safe partial formatting
+exists</li>
+<li>no claims that code actions cover more than the currently shipped exact
+replacement inventory</li>
+</ul>
+<p>The intended split is:</p>
+<ul>
+<li>compiler crates own semantic truth</li>
+<li><code>fol-editor</code> reuses compiler analysis whenever possible</li>
+<li>tree-sitter grammar remains hand-authored</li>
+<li>repetitive editor registries should be compiler-derived</li>
+<li>drift should fail tests</li>
+</ul>
+<p>For supported same-file rename, the server applies the proposed edits to a
+temporary analysis overlay, including the other open buffers. It refuses
+overlapping or mismatched spans, new compiler diagnostics, changed reference
+bindings, or changed method dispatch where type information is available.
+It does not modify the live session or publish files. It does not validate
+consumers outside the analyzed package, or claim to prove program equivalence.</p>
+<p>Current shipped V2-aware coverage is intentionally narrow:</p>
+<ul>
+<li>diagnostics, hover, definition, symbols, and completion are exercised against
+the checked-in generic-routine, generic-type, constrained-generic, and
+protocol-standard example packages</li>
+<li>the current positive executable example roots covered by editor tests are:
+<ul>
+<li><code>examples/generic_type_exec_m1m2</code></li>
+<li><code>examples/generic_standard_constraint_m1m2</code></li>
+<li><code>examples/standards_protocol_m2</code></li>
+</ul>
+</li>
+<li>those tests should stay honest about current boundaries and must not imply
+lowering/backend support that the compiler does not yet ship</li>
+</ul>
+<p>Current shipped V3 coverage is compiler-backed and inventory-driven:</p>
+<ul>
+<li>memory examples cover ownership, borrowing, owned allocation, typed pointers,
+<code>dfr</code>, and <code>edf</code></li>
+<li>processor examples cover spawn, channels, <code>select</code>, <code>[mux]</code>, <code>async</code>, and
+<code>await</code> under hosted <code>std</code></li>
+<li>positive V3 examples participate in LSP open/navigation and tree-sitter
+sweeps; checked-in <code>fail_mem_*</code> and <code>fail_proc_*</code> examples participate in the
+guarded failure inventory</li>
+<li>semantic diagnostics should flow from compiler truth, while completion and
+tree-sitter captures still require explicit V3 regression coverage</li>
+<li>formatter and tool commands consume the same positive inventory, while the
+diagnostic and editor gates consume the exact checked-in failure inventory</li>
+</ul>
+<h3 id="v3-mirror-matrix"><a class="header" href="#v3-mirror-matrix">V3 mirror matrix</a></h3>
+<p>V3 completeness is end to end. The rows below name the explicit tooling mirror
+that must accompany each semantic slice; compiler acceptance by itself is not a
+complete row.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>V3 slice</th><th>Compiler/runtime contract</th><th>Explicit tooling mirror</th><th>Canonical syntax/inventory guard</th></tr>
+</thead>
+<tbody>
+<tr><td>M1 ownership</td><td>owned allocation, move/clone selection, reinitialization, control-flow joins, and lexical drops</td><td>structured <code>O1xxx</code> diagnostics, LSP state/navigation, semantic tokens, and positive-example formatter sweep</td><td><code>v3_ownership.txt</code> plus the M1 positive/failure inventory</td></tr>
+<tr><td>M2 borrowing and cleanup</td><td>lexical shared/mutable borrows, give-back, borrow parameters, ownership-aware <code>dfr</code>, and error-only <code>edf</code></td><td>related-site ownership diagnostics, borrow/deferred hover and navigation, completion filtering, and formatter preservation</td><td><code>v3_ownership.txt</code>, <code>v3_deferred.txt</code>, and the M2 inventory</td></tr>
+<tr><td>M3 pointers</td><td>typed unique/shared pointers, allocation gating, dereference/write rules, recursion, and place-projection boundaries</td><td>model-aware type completion, pointer hover/type-definition, semantic tokens, and exact failure diagnostics</td><td><code>v3_pointers.txt</code> plus the M3 inventory</td></tr>
+<tr><td>P1 spawn</td><td>direct named task targets, thread-boundary transfer, and join-at-exit</td><td>hosted-tier completion, spawn hover/navigation, and structured direct-target/thread-boundary diagnostics</td><td><code>v3_eventuals.txt</code> plus the P1 inventory</td></tr>
+<tr><td>P2 channels</td><td>direct endpoint ownership, send/pull/iteration, capture, and close lifecycle</td><td>endpoint-only completion, lifecycle-aware completion, endpoint hover/navigation, and guarded failure diagnostics</td><td><code>v3_channels_select_mutex.txt</code> plus the P2 inventory</td></tr>
+<tr><td>P3 select and mutex</td><td>source-order multi-arm selection, optional default, <code>[mux]</code> guards, forwarding, and deferred-effect boundaries</td><td>select-binding navigation, mutex-method completion, deferred-scope suppression, semantic tokens, and dead-form rejection</td><td><code>v3_channels_select_mutex.txt</code> plus the P3 inventory</td></tr>
+<tr><td>P4 eventuals</td><td>internal move-only eventuals, direct async targets, at-most-one await, mandatory await/handling for recoverable results, lexical-exit obligations, and synchronous error transparency</td><td>async/await hover and context completion, navigation, type-shell handling, and exact discard/overwrite/exit/<code>edf</code> diagnostics</td><td><code>v3_eventuals.txt</code> plus the P4 inventory</td></tr>
+<tr><td>Cross-cutting lexical/tooling</td><td>compiler-recognized comments and raw strings protect V3 sigils and braces</td><td>shared formatter/source scanning, UTF-16 LSP positions, real in-process parse/highlight/symbol commands, and generated-query validation</td><td><code>v3_lexical_boundaries.txt</code>, <code>make tree-test</code>, and editor integration tests</td></tr>
+</tbody>
+</table>
+</div>
+<p>Frontend and editor analysis must derive the active model and bundled-standard
+aliases from the evaluated artifact contract. A mixed or conditionally hosted
+workspace must not gain processor completion, imports, or diagnostics from a
+different artifact or an inactive dependency declaration.</p>
+<p>The exact processor directory matrix is centralized in the
+<a href="../900_processor/_index.html#shipped-example-inventory">shipped processor inventory</a>.
+Compiler integration and editor consumers share the corresponding machine
+inventory in <code>test/v3_example_inventory.rs</code>; do not reintroduce independent
+hard-coded example lists in individual LSP test modules.
+In particular, editor diagnostic coverage must preserve the current hard
+boundaries for unique-pointer field dereference, deferred reinitialization of a
+moved owner, terminating <code>report</code> inside deferred cleanup, indirect spawn/async
+call targets, implicit nested-routine capture of outer locals, unhandled
+recoverable eventuals at fallthrough/<code>break</code>/<code>return</code>/<code>report</code>, awaiting an
+eventual inside <code>edf</code> (including through a nested <code>dfr</code>), channel endpoint
+lifecycle, and deferred mutex field/guard/forwarding effects. These are
+compiler-owned semantic rules: the LSP publishes their structured diagnostics,
+while tree-sitter only validates and highlights the syntax that reaches them.</p>
+<p>Syntax preservation must not be presented as semantic support. For example,
+tree-sitter and the parser recognize language <code>yield</code>, and the resolver retains
+its expression, but the current typechecker rejects it and lowering has a
+defensive unsupported path. Generators are later design, not a V3 processor
+feature. Highlighting or parsing <code>yield</code> therefore proves editor readability,
+not an executable language contract.</p>
+<h2 id="ownership"><a class="header" href="#ownership">Ownership</a></h2>
+<h3 id="compiler-owned-editor-data"><a class="header" href="#compiler-owned-editor-data">Compiler-owned editor data</a></h3>
+<p>These facts should come from compiler crates or compiler-owned registries:</p>
+<ul>
+<li>declaration keyword names</li>
+<li>builtin type names</li>
+<li>container type names</li>
+<li>shell type names</li>
+<li>source kind names</li>
+<li>implemented intrinsic names</li>
+<li>capability facts tied to <code>fol_model</code></li>
+</ul>
+<h3 id="generated-editor-data"><a class="header" href="#generated-editor-data">Generated editor data</a></h3>
+<p>These should be generated or assembled from compiler-owned data where possible:</p>
+<ul>
+<li>highlight regex fragments for builtin names</li>
+<li>highlight regex fragments for implemented intrinsic names</li>
+<li>completion source lists for builtin names</li>
+<li>completion source lists for implemented intrinsics</li>
+</ul>
+<h3 id="manual-editor-data"><a class="header" href="#manual-editor-data">Manual editor data</a></h3>
+<p>These are the intentional manual surfaces that remain after sync automation:</p>
+<ul>
+<li>tree-sitter grammar structure</li>
+<li>highlight capture structure</li>
+<li>locals query structure</li>
+<li>symbols query structure</li>
+<li>LSP UX details such as ranking and presentation</li>
+</ul>
+<h2 id="registry-audit"><a class="header" href="#registry-audit">Registry Audit</a></h2>
+<p>The current editor registry surface is split like this.</p>
+<h3 id="must-stay-manual"><a class="header" href="#must-stay-manual">Must stay manual</a></h3>
+<p>These encode editor UX or structural syntax intent, not language-name facts:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Area</th><th>Location</th><th>Why it stays manual</th></tr>
+</thead>
+<tbody>
+<tr><td>tree-sitter grammar structure</td><td><code>lang/tooling/fol-editor/src/grammar.rs</code> (renders <code>tree-sitter/src/grammar.json</code>)</td><td>grammar shape is structural and cannot be usefully derived from compiler registries</td></tr>
+<tr><td>generated parser</td><td>not tracked — <code>build.rs</code> runs <code>tree-sitter generate</code> into <code>OUT_DIR</code></td><td><code>parser.c</code> is tens of megabytes and a fresh blob per grammar edit, so only the grammar is committed. Building the workspace therefore needs the pinned <code>tree-sitter</code> CLI, which <code>flake.nix</code> pins and <code>nix develop</code> supplies</td></tr>
+<tr><td>structural highlight captures</td><td><code>lang/tooling/fol-editor/queries/fol/highlights.base.scm</code></td><td>capture layout is editor-facing presentation logic</td></tr>
+<tr><td>locals/symbols query structure</td><td><code>lang/tooling/fol-editor/queries/fol/locals.scm</code>, <code>lang/tooling/fol-editor/queries/fol/symbols.scm</code></td><td>scope/symbol capture shapes are structural tree-sitter authoring</td></tr>
+<tr><td>completion ranking and tie-breaking</td><td><code>lang/tooling/fol-editor/src/lsp/completion_helpers.rs</code></td><td>ordering and UX priority are editor policy</td></tr>
+<tr><td>semantic token kind mapping</td><td><code>lang/tooling/fol-editor/src/lsp/semantic.rs</code></td><td>token categories are an editor-facing legend, not a compiler registry</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="should-be-compiler-backed"><a class="header" href="#should-be-compiler-backed">Should be compiler-backed</a></h3>
+<p>These are language-name families and should not stay duplicated:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Area</th><th>Location</th><th>Canonical source</th></tr>
+</thead>
+<tbody>
+<tr><td>builtin type suggestions</td><td><code>lang/tooling/fol-editor/src/lsp/semantic.rs</code></td><td><code>fol_typecheck::editor_builtin_type_names()</code></td></tr>
+<tr><td>container/shell type suggestions</td><td><code>lang/tooling/fol-editor/src/lsp/semantic.rs</code></td><td><code>fol_typecheck::editor_container_type_names()</code>, <code>fol_typecheck::editor_shell_type_names()</code></td></tr>
+<tr><td>dot intrinsic completion names</td><td><code>lang/tooling/fol-editor/src/lsp/semantic.rs</code></td><td><code>fol_typecheck::editor_implemented_intrinsics()</code></td></tr>
+<tr><td><code>fol_model</code> availability filtering</td><td><code>lang/tooling/fol-editor/src/lsp/semantic.rs</code></td><td><code>fol_typecheck::editor_intrinsic_available_in_model()</code> and <code>editor_type_family_available_in_model()</code></td></tr>
+<tr><td>command summaries for source kinds and intrinsic families</td><td><code>lang/tooling/fol-editor/src/commands.rs</code></td><td>compiler-owned editor metadata</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="can-become-generated-or-centrally-assembled"><a class="header" href="#can-become-generated-or-centrally-assembled">Can become generated or centrally assembled</a></h3>
+<p>These should be rendered from one canonical helper instead of repeated string
+lists:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Area</th><th>Location</th><th>End state</th></tr>
+</thead>
+<tbody>
+<tr><td>checked-in <code>highlights.scm</code> name families</td><td><code>lang/tooling/fol-editor/src/tree_sitter.rs</code>, <code>queries/fol/highlights.scm</code></td><td>generated from compiler metadata</td></tr>
+<tr><td>command summary detail strings</td><td><code>lang/tooling/fol-editor/src/commands.rs</code></td><td>assembled from shared metadata helpers</td></tr>
+<tr><td>editor sync regression snapshots</td><td><code>lang/tooling/fol-editor/src/tree_sitter.rs</code>, <code>test/run_tests.rs</code></td><td>compare against canonical rendered metadata instead of copied strings</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="intentional-leftovers-after-this-plan"><a class="header" href="#intentional-leftovers-after-this-plan">Intentional leftovers after this plan</a></h3>
+<p>If a registry is still manual after the plan completes, it should be manual for
+one of these reasons:</p>
+<ul>
+<li>it defines tree-sitter structure, not a compiler name family</li>
+<li>it defines editor ranking or rendering policy</li>
+<li>it describes a token/UX vocabulary that is intentionally editor-owned</li>
+</ul>
+<h2 id="fol_model-contract"><a class="header" href="#fol_model-contract"><code>fol_model</code> contract</a></h2>
+<p>The editor must treat <code>fol_model</code> as a real semantic boundary.</p>
+<p>That means:</p>
+<ul>
+<li>diagnostics shown by LSP should match compiler/build diagnostics</li>
+<li>completion should hide surfaces that are invalid for the active model</li>
+<li>mixed-model workspaces should not silently bleed one model into another</li>
+</ul>
+<h2 id="capability-matrix"><a class="header" href="#capability-matrix">Capability matrix</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Capability mode</th><th>Bundled std declared</th><th>Type completion</th><th>Intrinsic completion</th><th>Diagnostics focus</th><th>Example packages</th></tr>
+</thead>
+<tbody>
+<tr><td><code>core</code></td><td>no</td><td>scalars, arrays, records, entries, shells, and analyzable <code>ptr[...]</code> types</td><td>no hosted or heap-only guidance</td><td>allow <code>core</code> execution; enforce ownership/borrowing; reject pointer construction, owned allocation, <code>str</code>, dynamic containers, processor surfaces, bundled std imports, and <code>.echo(...)</code></td><td><code>examples/core_run_min</code>, <code>examples/core_blink_shape</code>, <code>examples/core_dfr</code>, <code>examples/core_records</code>, <code>examples/core_surface_showcase</code>, <code>examples/fail_core_std_import</code></td></tr>
+<tr><td><code>memo</code></td><td>no</td><td><code>core</code> types plus <code>str</code>, <code>vec</code>, <code>seq</code>, <code>set</code>, <code>map</code>, and allocating pointer/owned forms</td><td>no bundled std wrappers or processor intrinsics</td><td>allow <code>memo</code> execution and memory-pillar behavior; reject bundled std imports, processor surfaces, and <code>.echo(...)</code></td><td><code>examples/memo_run_min</code>, <code>examples/memo_defaults</code>, <code>examples/memo_containers</code>, <code>examples/memo_collections</code>, <code>examples/memo_surface_showcase</code>, <code>examples/mem_ptr_unique_m3</code>, <code>examples/fail_memo_echo</code>, <code>examples/fail_memo_std_missing_dep</code></td></tr>
+<tr><td><code>memo</code></td><td>yes</td><td><code>memo</code> types plus bundled <code>std</code> package exports, channels, and mutex-aware routine surfaces</td><td>bundled <code>std</code>, hosted runtime behavior, <code>[mux]</code> operations, and processor guidance</td><td>ordinary semantic/type diagnostics plus spawn/channel/select/mutex/eventual boundary checks</td><td><code>examples/std_bundled_fmt</code>, <code>examples/std_bundled_io</code>, <code>examples/proc_spawn_m1</code>, <code>examples/proc_channel_m2</code>, <code>examples/proc_select_m3</code>, <code>examples/proc_async_await_m4</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>For mixed-model workspaces, editor tests should also cover
+<code>examples/mixed_models_workspace</code>.</p>
+<p>All three rows may describe executable artifacts. Bundled std changes the APIs
+that compiler-backed editor analysis exposes; it does not decide whether the
+frontend may run or test a host-compatible artifact.</p>
+<p>Machine-target compatibility is not an editor capability either. A foreign
+target may require an external runner and be rejected by the current frontend
+<code>run</code> / <code>test</code> path, but that must not promote or demote the document’s
+<code>core</code>, <code>memo</code>, or hosted API analysis.</p>
+<h2 id="routed-artifact-fallback"><a class="header" href="#routed-artifact-fallback">Routed artifact fallback</a></h2>
+<p>When the editor can map an opened file to one routed artifact root from
+<code>build.fol</code>, it should use that artifact’s <code>fol_model</code>.</p>
+<p>When the file does not map to one specific routed artifact:</p>
+<ul>
+<li>if every routed artifact in the package uses the same <code>fol_model</code>, the editor
+should reuse that uniform package model</li>
+<li>if routed artifacts disagree, the editor should keep the model unknown rather
+than guessing</li>
+</ul>
+<p>That keeps mixed-model packages deterministic and avoids silently bleeding one
+artifact model into unrelated helper files.</p>
+<p>Editor-facing expectations:</p>
+<ul>
+<li>real transitive model-boundary failures should surface through LSP</li>
+<li>files mapped to a single artifact should use that artifact’s exact
+<code>fol_model</code></li>
+<li>ambiguous package-local files should stay conservative and avoid bleeding a
+narrower model into unrelated helpers</li>
+<li>build files that declare <code>fol_model = "core" | "memo"</code> should stay
+discoverable in semantic token and tree-sitter coverage</li>
+<li>negative model examples such as <code>examples/fail_core_heap_reject</code> and
+<code>examples/fail_memo_echo</code> should keep surfacing the same LSP boundary class</li>
+</ul>
+<h2 id="test-gates"><a class="header" href="#test-gates">Test gates</a></h2>
+<p>The minimum test gates for editor sync are:</p>
+<ul>
+<li>compiler constants match tree-sitter query name families</li>
+<li>compiler intrinsics match editor highlight/completion name families</li>
+<li>model-boundary diagnostics match between LSP and build-mode compilation</li>
+<li>real example packages for <code>core</code>, <code>memo</code>, and bundled-std-backed <code>memo</code> stay
+editor-readable</li>
+<li>every positive V3 example stays in LSP and tree-sitter inventory sweeps</li>
+<li>every checked-in V3 failure example stays in the guarded diagnostic inventory</li>
+<li>nested V3 type operands and declaration sigils retain exact tree-sitter
+captures, and <code>[mux]</code> receivers expose only their legal mutex operations</li>
+<li>every positive V3 source remains formatter-idempotent and compiler-analyzable</li>
+<li>artifact-scoped LSP analysis uses evaluated active dependencies rather than
+statically declared or neighboring artifact capabilities</li>
+<li>UTF-16 positions and related diagnostic URIs remain valid for non-ASCII files</li>
+</ul>
+<h2 id="contributor-rule"><a class="header" href="#contributor-rule">Contributor rule</a></h2>
+<p>If a language feature changes semantic behavior only:</p>
+<ul>
+<li>the editor should usually pick it up through compiler-backed analysis</li>
+</ul>
+<p>If a language feature adds new names:</p>
+<ul>
+<li>update the compiler-owned registry</li>
+<li>generated editor surfaces should follow from that</li>
+</ul>
+<p>If a language feature changes syntax shape:</p>
+<ul>
+<li>update tree-sitter grammar and structural queries</li>
+<li>keep the manual surface small and test-guarded</li>
+</ul>
+<h2 id="contributor-checklist"><a class="header" href="#contributor-checklist">Contributor Checklist</a></h2>
+<p>When you add or change a language feature, the editor sync bar is:</p>
+<ol>
+<li>Update compiler-owned metadata first if the feature adds:
+<ul>
+<li>declaration heads</li>
+<li>builtin type families</li>
+<li>implemented intrinsic names</li>
+<li><code>fol_model</code> capability boundaries</li>
+</ul>
+</li>
+<li>Run the editor sync tests and keep them green:
+<ul>
+<li>compiler/query sync tests</li>
+<li>top-level editor sync integration tests</li>
+<li>model-aware LSP completion and diagnostics tests</li>
+<li>exact positive/failure example inventory checks</li>
+</ul>
+</li>
+<li>If the feature changes only semantic behavior:
+<ul>
+<li>do not add a duplicated editor-only semantic rule first</li>
+<li>prefer the compiler-backed analysis path</li>
+</ul>
+</li>
+<li>If the feature adds only names or registries:
+<ul>
+<li>generation or compiler-backed helpers should cover the editor surface</li>
+<li>avoid hand-editing duplicate completion/highlight name lists</li>
+</ul>
+</li>
+<li>If the feature changes syntax shape:
+<ul>
+<li>update <code>lang/tooling/fol-editor/src/grammar.rs</code> and regenerate <code>tree-sitter/src/grammar.json</code></li>
+<li>update structural query files such as <code>highlights.base.scm</code>, <code>locals.scm</code>,
+or <code>symbols.scm</code></li>
+<li>keep structural edits minimal and covered by tests</li>
+</ul>
+</li>
+<li>If the feature changes <code>fol_model</code> legality:
+<ul>
+<li>add or update <code>core</code> / <code>memo</code> editor example coverage</li>
+<li>verify LSP diagnostics match <code>fol code build</code></li>
+</ul>
+</li>
+<li>If the feature adds or changes bundled <code>std</code> public names:
+<ul>
+<li>update bundled std examples that should demonstrate the new names</li>
+<li>add or update LSP completion plus hover/definition coverage</li>
+<li>add or update tree-sitter real-example highlight coverage</li>
+</ul>
+</li>
+<li>If syntax is intentionally preserved ahead of semantics:
+<ul>
+<li>document the semantic rejection boundary explicitly</li>
+<li>test compiler-backed diagnostics rather than claiming syntax support as
+feature completion</li>
+</ul>
+</li>
+</ol>
+<p>The intended workflow is:</p>
+<ul>
+<li>compiler change first</li>
+<li>generated/compiler-backed editor surfaces update next</li>
+<li>manual tree-sitter edits only when syntax structure changed</li>
+<li><code>make build</code> and <code>make test</code> stay green before merge</li>
+</ul>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../050_tooling/600_neovim.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="../055_build/_index.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../050_tooling/600_neovim.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="../055_build/_index.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr-ef4e11c1.min.js"></script>
+        <script src="../mark-09e88c2c.min.js"></script>
+        <script src="../searcher-09f2665d.js"></script>
+
+        <script src="../clipboard-1626706a.min.js"></script>
+        <script src="../highlight-abc7f01d.js"></script>
+        <script src="../book-c22b7243.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>

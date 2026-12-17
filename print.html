@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-e5386dbf.js";
+            window.path_to_searchindex_js = "searchindex-5365a92f.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-5fe6d3e4.js"></script>
+        <script src="toc-6f607978.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -416,7 +416,7 @@ fol self which                      # print the folc the current directory resol
 itself. Take the <code>fol-v&lt;version&gt;-&lt;target&gt;</code> asset from a release, drop it on
 your <code>PATH</code>, and set your home:</p>
 <pre><code class="language-console">$ curl -fL -o ~/.local/bin/fol \
-    https://github.com/fol-lang/fol/releases/download/v0.6.0/fol-v0.6.0-x86_64-linux
+    https://github.com/fol-lang/fol/releases/download/v0.6.1/fol-v0.6.1-x86_64-linux
 $ chmod +x ~/.local/bin/fol
 $ export FOL_HOME="$HOME/.fol"        # add to your shell profile
 </code></pre>
@@ -599,7 +599,8 @@ a syntactic reference to a type</li>
 <li>type definition:
 a declaration form that creates a new named type</li>
 <li>source kind:
-an import/source locator family; the current public kinds are <code>loc</code> and <code>pkg</code></li>
+an import/source locator family; the current public kinds are <code>loc</code>, <code>pkg</code>
+and <code>asm</code></li>
 </ul>
 <h2 id="runtime-capability-convention"><a class="header" href="#runtime-capability-convention">Runtime Capability Convention</a></h2>
 <p>Examples in this book do not repeat a complete <code>build.fol</code> beside every source
@@ -2211,6 +2212,352 @@ fol tool lsp
 <p>It is a stdio server, not an interactive shell command.</p>
 <p>If the server refuses to start, check that Neovim opened the file inside a
 directory tree that contains <code>build.fol</code> or <code>fol.work.yaml</code>.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="editor-sync"><a class="header" href="#editor-sync">Editor Sync</a></h1>
+<p>This document is the canonical contract for keeping compiler truth, frontend
+tooling, diagnostics, the LSP, tree-sitter assets, examples, and their machine
+inventories aligned.</p>
+<h2 id="intent"><a class="header" href="#intent">Intent</a></h2>
+<p>The editor layer should not become a second language implementation, and it
+should not depend on copied compiler name lists.</p>
+<p>Current editor non-goals:</p>
+<ul>
+<li>no language/editor claims beyond the checked-in V2 and V3 example matrices</li>
+<li>no editor-owned semantic divergence from compiler results</li>
+<li>no broad rename outside the currently documented safe classes</li>
+<li>no <code>textDocument/rangeFormatting</code> until structure-safe partial formatting
+exists</li>
+<li>no claims that code actions cover more than the currently shipped exact
+replacement inventory</li>
+</ul>
+<p>The intended split is:</p>
+<ul>
+<li>compiler crates own semantic truth</li>
+<li><code>fol-editor</code> reuses compiler analysis whenever possible</li>
+<li>tree-sitter grammar remains hand-authored</li>
+<li>repetitive editor registries should be compiler-derived</li>
+<li>drift should fail tests</li>
+</ul>
+<p>For supported same-file rename, the server applies the proposed edits to a
+temporary analysis overlay, including the other open buffers. It refuses
+overlapping or mismatched spans, new compiler diagnostics, changed reference
+bindings, or changed method dispatch where type information is available.
+It does not modify the live session or publish files. It does not validate
+consumers outside the analyzed package, or claim to prove program equivalence.</p>
+<p>Current shipped V2-aware coverage is intentionally narrow:</p>
+<ul>
+<li>diagnostics, hover, definition, symbols, and completion are exercised against
+the checked-in generic-routine, generic-type, constrained-generic, and
+protocol-standard example packages</li>
+<li>the current positive executable example roots covered by editor tests are:
+<ul>
+<li><code>examples/generic_type_exec_m1m2</code></li>
+<li><code>examples/generic_standard_constraint_m1m2</code></li>
+<li><code>examples/standards_protocol_m2</code></li>
+</ul>
+</li>
+<li>those tests should stay honest about current boundaries and must not imply
+lowering/backend support that the compiler does not yet ship</li>
+</ul>
+<p>Current shipped V3 coverage is compiler-backed and inventory-driven:</p>
+<ul>
+<li>memory examples cover ownership, borrowing, owned allocation, typed pointers,
+<code>dfr</code>, and <code>edf</code></li>
+<li>processor examples cover spawn, channels, <code>select</code>, <code>[mux]</code>, <code>async</code>, and
+<code>await</code> under hosted <code>std</code></li>
+<li>positive V3 examples participate in LSP open/navigation and tree-sitter
+sweeps; checked-in <code>fail_mem_*</code> and <code>fail_proc_*</code> examples participate in the
+guarded failure inventory</li>
+<li>semantic diagnostics should flow from compiler truth, while completion and
+tree-sitter captures still require explicit V3 regression coverage</li>
+<li>formatter and tool commands consume the same positive inventory, while the
+diagnostic and editor gates consume the exact checked-in failure inventory</li>
+</ul>
+<h3 id="v3-mirror-matrix"><a class="header" href="#v3-mirror-matrix">V3 mirror matrix</a></h3>
+<p>V3 completeness is end to end. The rows below name the explicit tooling mirror
+that must accompany each semantic slice; compiler acceptance by itself is not a
+complete row.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>V3 slice</th><th>Compiler/runtime contract</th><th>Explicit tooling mirror</th><th>Canonical syntax/inventory guard</th></tr>
+</thead>
+<tbody>
+<tr><td>M1 ownership</td><td>owned allocation, move/clone selection, reinitialization, control-flow joins, and lexical drops</td><td>structured <code>O1xxx</code> diagnostics, LSP state/navigation, semantic tokens, and positive-example formatter sweep</td><td><code>v3_ownership.txt</code> plus the M1 positive/failure inventory</td></tr>
+<tr><td>M2 borrowing and cleanup</td><td>lexical shared/mutable borrows, give-back, borrow parameters, ownership-aware <code>dfr</code>, and error-only <code>edf</code></td><td>related-site ownership diagnostics, borrow/deferred hover and navigation, completion filtering, and formatter preservation</td><td><code>v3_ownership.txt</code>, <code>v3_deferred.txt</code>, and the M2 inventory</td></tr>
+<tr><td>M3 pointers</td><td>typed unique/shared pointers, allocation gating, dereference/write rules, recursion, and place-projection boundaries</td><td>model-aware type completion, pointer hover/type-definition, semantic tokens, and exact failure diagnostics</td><td><code>v3_pointers.txt</code> plus the M3 inventory</td></tr>
+<tr><td>P1 spawn</td><td>direct named task targets, thread-boundary transfer, and join-at-exit</td><td>hosted-tier completion, spawn hover/navigation, and structured direct-target/thread-boundary diagnostics</td><td><code>v3_eventuals.txt</code> plus the P1 inventory</td></tr>
+<tr><td>P2 channels</td><td>direct endpoint ownership, send/pull/iteration, capture, and close lifecycle</td><td>endpoint-only completion, lifecycle-aware completion, endpoint hover/navigation, and guarded failure diagnostics</td><td><code>v3_channels_select_mutex.txt</code> plus the P2 inventory</td></tr>
+<tr><td>P3 select and mutex</td><td>source-order multi-arm selection, optional default, <code>[mux]</code> guards, forwarding, and deferred-effect boundaries</td><td>select-binding navigation, mutex-method completion, deferred-scope suppression, semantic tokens, and dead-form rejection</td><td><code>v3_channels_select_mutex.txt</code> plus the P3 inventory</td></tr>
+<tr><td>P4 eventuals</td><td>internal move-only eventuals, direct async targets, at-most-one await, mandatory await/handling for recoverable results, lexical-exit obligations, and synchronous error transparency</td><td>async/await hover and context completion, navigation, type-shell handling, and exact discard/overwrite/exit/<code>edf</code> diagnostics</td><td><code>v3_eventuals.txt</code> plus the P4 inventory</td></tr>
+<tr><td>Cross-cutting lexical/tooling</td><td>compiler-recognized comments and raw strings protect V3 sigils and braces</td><td>shared formatter/source scanning, UTF-16 LSP positions, real in-process parse/highlight/symbol commands, and generated-query validation</td><td><code>v3_lexical_boundaries.txt</code>, <code>make tree-test</code>, and editor integration tests</td></tr>
+</tbody>
+</table>
+</div>
+<p>Frontend and editor analysis must derive the active model and bundled-standard
+aliases from the evaluated artifact contract. A mixed or conditionally hosted
+workspace must not gain processor completion, imports, or diagnostics from a
+different artifact or an inactive dependency declaration.</p>
+<p>The exact processor directory matrix is centralized in the
+<a href="#shipped-example-inventory-1">shipped processor inventory</a>.
+Compiler integration and editor consumers share the corresponding machine
+inventory in <code>test/v3_example_inventory.rs</code>; do not reintroduce independent
+hard-coded example lists in individual LSP test modules.
+In particular, editor diagnostic coverage must preserve the current hard
+boundaries for unique-pointer field dereference, deferred reinitialization of a
+moved owner, terminating <code>report</code> inside deferred cleanup, indirect spawn/async
+call targets, implicit nested-routine capture of outer locals, unhandled
+recoverable eventuals at fallthrough/<code>break</code>/<code>return</code>/<code>report</code>, awaiting an
+eventual inside <code>edf</code> (including through a nested <code>dfr</code>), channel endpoint
+lifecycle, and deferred mutex field/guard/forwarding effects. These are
+compiler-owned semantic rules: the LSP publishes their structured diagnostics,
+while tree-sitter only validates and highlights the syntax that reaches them.</p>
+<p>Syntax preservation must not be presented as semantic support. For example,
+tree-sitter and the parser recognize language <code>yield</code>, and the resolver retains
+its expression, but the current typechecker rejects it and lowering has a
+defensive unsupported path. Generators are later design, not a V3 processor
+feature. Highlighting or parsing <code>yield</code> therefore proves editor readability,
+not an executable language contract.</p>
+<h2 id="ownership"><a class="header" href="#ownership">Ownership</a></h2>
+<h3 id="compiler-owned-editor-data"><a class="header" href="#compiler-owned-editor-data">Compiler-owned editor data</a></h3>
+<p>These facts should come from compiler crates or compiler-owned registries:</p>
+<ul>
+<li>declaration keyword names</li>
+<li>builtin type names</li>
+<li>container type names</li>
+<li>shell type names</li>
+<li>source kind names</li>
+<li>implemented intrinsic names</li>
+<li>capability facts tied to <code>fol_model</code></li>
+</ul>
+<h3 id="generated-editor-data"><a class="header" href="#generated-editor-data">Generated editor data</a></h3>
+<p>These should be generated or assembled from compiler-owned data where possible:</p>
+<ul>
+<li>highlight regex fragments for builtin names</li>
+<li>highlight regex fragments for implemented intrinsic names</li>
+<li>completion source lists for builtin names</li>
+<li>completion source lists for implemented intrinsics</li>
+</ul>
+<h3 id="manual-editor-data"><a class="header" href="#manual-editor-data">Manual editor data</a></h3>
+<p>These are the intentional manual surfaces that remain after sync automation:</p>
+<ul>
+<li>tree-sitter grammar structure</li>
+<li>highlight capture structure</li>
+<li>locals query structure</li>
+<li>symbols query structure</li>
+<li>LSP UX details such as ranking and presentation</li>
+</ul>
+<h2 id="registry-audit"><a class="header" href="#registry-audit">Registry Audit</a></h2>
+<p>The current editor registry surface is split like this.</p>
+<h3 id="must-stay-manual"><a class="header" href="#must-stay-manual">Must stay manual</a></h3>
+<p>These encode editor UX or structural syntax intent, not language-name facts:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Area</th><th>Location</th><th>Why it stays manual</th></tr>
+</thead>
+<tbody>
+<tr><td>tree-sitter grammar structure</td><td><code>lang/tooling/fol-editor/src/grammar.rs</code> (renders <code>tree-sitter/src/grammar.json</code>)</td><td>grammar shape is structural and cannot be usefully derived from compiler registries</td></tr>
+<tr><td>generated parser</td><td>not tracked — <code>build.rs</code> runs <code>tree-sitter generate</code> into <code>OUT_DIR</code></td><td><code>parser.c</code> is tens of megabytes and a fresh blob per grammar edit, so only the grammar is committed. Building the workspace therefore needs the pinned <code>tree-sitter</code> CLI, which <code>flake.nix</code> pins and <code>nix develop</code> supplies</td></tr>
+<tr><td>structural highlight captures</td><td><code>lang/tooling/fol-editor/queries/fol/highlights.base.scm</code></td><td>capture layout is editor-facing presentation logic</td></tr>
+<tr><td>locals/symbols query structure</td><td><code>lang/tooling/fol-editor/queries/fol/locals.scm</code>, <code>lang/tooling/fol-editor/queries/fol/symbols.scm</code></td><td>scope/symbol capture shapes are structural tree-sitter authoring</td></tr>
+<tr><td>completion ranking and tie-breaking</td><td><code>lang/tooling/fol-editor/src/lsp/completion_helpers.rs</code></td><td>ordering and UX priority are editor policy</td></tr>
+<tr><td>semantic token kind mapping</td><td><code>lang/tooling/fol-editor/src/lsp/semantic.rs</code></td><td>token categories are an editor-facing legend, not a compiler registry</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="should-be-compiler-backed"><a class="header" href="#should-be-compiler-backed">Should be compiler-backed</a></h3>
+<p>These are language-name families and should not stay duplicated:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Area</th><th>Location</th><th>Canonical source</th></tr>
+</thead>
+<tbody>
+<tr><td>builtin type suggestions</td><td><code>lang/tooling/fol-editor/src/lsp/semantic.rs</code></td><td><code>fol_typecheck::editor_builtin_type_names()</code></td></tr>
+<tr><td>container/shell type suggestions</td><td><code>lang/tooling/fol-editor/src/lsp/semantic.rs</code></td><td><code>fol_typecheck::editor_container_type_names()</code>, <code>fol_typecheck::editor_shell_type_names()</code></td></tr>
+<tr><td>dot intrinsic completion names</td><td><code>lang/tooling/fol-editor/src/lsp/semantic.rs</code></td><td><code>fol_typecheck::editor_implemented_intrinsics()</code></td></tr>
+<tr><td><code>fol_model</code> availability filtering</td><td><code>lang/tooling/fol-editor/src/lsp/semantic.rs</code></td><td><code>fol_typecheck::editor_intrinsic_available_in_model()</code> and <code>editor_type_family_available_in_model()</code></td></tr>
+<tr><td>command summaries for source kinds and intrinsic families</td><td><code>lang/tooling/fol-editor/src/commands.rs</code></td><td>compiler-owned editor metadata</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="can-become-generated-or-centrally-assembled"><a class="header" href="#can-become-generated-or-centrally-assembled">Can become generated or centrally assembled</a></h3>
+<p>These should be rendered from one canonical helper instead of repeated string
+lists:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Area</th><th>Location</th><th>End state</th></tr>
+</thead>
+<tbody>
+<tr><td>checked-in <code>highlights.scm</code> name families</td><td><code>lang/tooling/fol-editor/src/tree_sitter.rs</code>, <code>queries/fol/highlights.scm</code></td><td>generated from compiler metadata</td></tr>
+<tr><td>command summary detail strings</td><td><code>lang/tooling/fol-editor/src/commands.rs</code></td><td>assembled from shared metadata helpers</td></tr>
+<tr><td>editor sync regression snapshots</td><td><code>lang/tooling/fol-editor/src/tree_sitter.rs</code>, <code>test/run_tests.rs</code></td><td>compare against canonical rendered metadata instead of copied strings</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="intentional-leftovers-after-this-plan"><a class="header" href="#intentional-leftovers-after-this-plan">Intentional leftovers after this plan</a></h3>
+<p>If a registry is still manual after the plan completes, it should be manual for
+one of these reasons:</p>
+<ul>
+<li>it defines tree-sitter structure, not a compiler name family</li>
+<li>it defines editor ranking or rendering policy</li>
+<li>it describes a token/UX vocabulary that is intentionally editor-owned</li>
+</ul>
+<h2 id="fol_model-contract"><a class="header" href="#fol_model-contract"><code>fol_model</code> contract</a></h2>
+<p>The editor must treat <code>fol_model</code> as a real semantic boundary.</p>
+<p>That means:</p>
+<ul>
+<li>diagnostics shown by LSP should match compiler/build diagnostics</li>
+<li>completion should hide surfaces that are invalid for the active model</li>
+<li>mixed-model workspaces should not silently bleed one model into another</li>
+</ul>
+<h2 id="capability-matrix"><a class="header" href="#capability-matrix">Capability matrix</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Capability mode</th><th>Bundled std declared</th><th>Type completion</th><th>Intrinsic completion</th><th>Diagnostics focus</th><th>Example packages</th></tr>
+</thead>
+<tbody>
+<tr><td><code>core</code></td><td>no</td><td>scalars, arrays, records, entries, shells, and analyzable <code>ptr[...]</code> types</td><td>no hosted or heap-only guidance</td><td>allow <code>core</code> execution; enforce ownership/borrowing; reject pointer construction, owned allocation, <code>str</code>, dynamic containers, processor surfaces, bundled std imports, and <code>.echo(...)</code></td><td><code>examples/core_run_min</code>, <code>examples/core_blink_shape</code>, <code>examples/core_dfr</code>, <code>examples/core_records</code>, <code>examples/core_surface_showcase</code>, <code>examples/fail_core_std_import</code></td></tr>
+<tr><td><code>memo</code></td><td>no</td><td><code>core</code> types plus <code>str</code>, <code>vec</code>, <code>seq</code>, <code>set</code>, <code>map</code>, and allocating pointer/owned forms</td><td>no bundled std wrappers or processor intrinsics</td><td>allow <code>memo</code> execution and memory-pillar behavior; reject bundled std imports, processor surfaces, and <code>.echo(...)</code></td><td><code>examples/memo_run_min</code>, <code>examples/memo_defaults</code>, <code>examples/memo_containers</code>, <code>examples/memo_collections</code>, <code>examples/memo_surface_showcase</code>, <code>examples/mem_ptr_unique_m3</code>, <code>examples/fail_memo_echo</code>, <code>examples/fail_memo_std_missing_dep</code></td></tr>
+<tr><td><code>memo</code></td><td>yes</td><td><code>memo</code> types plus bundled <code>std</code> package exports, channels, and mutex-aware routine surfaces</td><td>bundled <code>std</code>, hosted runtime behavior, <code>[mux]</code> operations, and processor guidance</td><td>ordinary semantic/type diagnostics plus spawn/channel/select/mutex/eventual boundary checks</td><td><code>examples/std_bundled_fmt</code>, <code>examples/std_bundled_io</code>, <code>examples/proc_spawn_m1</code>, <code>examples/proc_channel_m2</code>, <code>examples/proc_select_m3</code>, <code>examples/proc_async_await_m4</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>For mixed-model workspaces, editor tests should also cover
+<code>examples/mixed_models_workspace</code>.</p>
+<p>All three rows may describe executable artifacts. Bundled std changes the APIs
+that compiler-backed editor analysis exposes; it does not decide whether the
+frontend may run or test a host-compatible artifact.</p>
+<p>Machine-target compatibility is not an editor capability either. A foreign
+target may require an external runner and be rejected by the current frontend
+<code>run</code> / <code>test</code> path, but that must not promote or demote the document’s
+<code>core</code>, <code>memo</code>, or hosted API analysis.</p>
+<h2 id="routed-artifact-fallback"><a class="header" href="#routed-artifact-fallback">Routed artifact fallback</a></h2>
+<p>When the editor can map an opened file to one routed artifact root from
+<code>build.fol</code>, it should use that artifact’s <code>fol_model</code>.</p>
+<p>When the file does not map to one specific routed artifact:</p>
+<ul>
+<li>if every routed artifact in the package uses the same <code>fol_model</code>, the editor
+should reuse that uniform package model</li>
+<li>if routed artifacts disagree, the editor should keep the model unknown rather
+than guessing</li>
+</ul>
+<p>That keeps mixed-model packages deterministic and avoids silently bleeding one
+artifact model into unrelated helper files.</p>
+<p>Editor-facing expectations:</p>
+<ul>
+<li>real transitive model-boundary failures should surface through LSP</li>
+<li>files mapped to a single artifact should use that artifact’s exact
+<code>fol_model</code></li>
+<li>ambiguous package-local files should stay conservative and avoid bleeding a
+narrower model into unrelated helpers</li>
+<li>build files that declare <code>fol_model = "core" | "memo"</code> should stay
+discoverable in semantic token and tree-sitter coverage</li>
+<li>negative model examples such as <code>examples/fail_core_heap_reject</code> and
+<code>examples/fail_memo_echo</code> should keep surfacing the same LSP boundary class</li>
+</ul>
+<h2 id="test-gates"><a class="header" href="#test-gates">Test gates</a></h2>
+<p>The minimum test gates for editor sync are:</p>
+<ul>
+<li>compiler constants match tree-sitter query name families</li>
+<li>compiler intrinsics match editor highlight/completion name families</li>
+<li>model-boundary diagnostics match between LSP and build-mode compilation</li>
+<li>real example packages for <code>core</code>, <code>memo</code>, and bundled-std-backed <code>memo</code> stay
+editor-readable</li>
+<li>every positive V3 example stays in LSP and tree-sitter inventory sweeps</li>
+<li>every checked-in V3 failure example stays in the guarded diagnostic inventory</li>
+<li>nested V3 type operands and declaration sigils retain exact tree-sitter
+captures, and <code>[mux]</code> receivers expose only their legal mutex operations</li>
+<li>every positive V3 source remains formatter-idempotent and compiler-analyzable</li>
+<li>artifact-scoped LSP analysis uses evaluated active dependencies rather than
+statically declared or neighboring artifact capabilities</li>
+<li>UTF-16 positions and related diagnostic URIs remain valid for non-ASCII files</li>
+</ul>
+<h2 id="contributor-rule"><a class="header" href="#contributor-rule">Contributor rule</a></h2>
+<p>If a language feature changes semantic behavior only:</p>
+<ul>
+<li>the editor should usually pick it up through compiler-backed analysis</li>
+</ul>
+<p>If a language feature adds new names:</p>
+<ul>
+<li>update the compiler-owned registry</li>
+<li>generated editor surfaces should follow from that</li>
+</ul>
+<p>If a language feature changes syntax shape:</p>
+<ul>
+<li>update tree-sitter grammar and structural queries</li>
+<li>keep the manual surface small and test-guarded</li>
+</ul>
+<h2 id="contributor-checklist"><a class="header" href="#contributor-checklist">Contributor Checklist</a></h2>
+<p>When you add or change a language feature, the editor sync bar is:</p>
+<ol>
+<li>Update compiler-owned metadata first if the feature adds:
+<ul>
+<li>declaration heads</li>
+<li>builtin type families</li>
+<li>implemented intrinsic names</li>
+<li><code>fol_model</code> capability boundaries</li>
+</ul>
+</li>
+<li>Run the editor sync tests and keep them green:
+<ul>
+<li>compiler/query sync tests</li>
+<li>top-level editor sync integration tests</li>
+<li>model-aware LSP completion and diagnostics tests</li>
+<li>exact positive/failure example inventory checks</li>
+</ul>
+</li>
+<li>If the feature changes only semantic behavior:
+<ul>
+<li>do not add a duplicated editor-only semantic rule first</li>
+<li>prefer the compiler-backed analysis path</li>
+</ul>
+</li>
+<li>If the feature adds only names or registries:
+<ul>
+<li>generation or compiler-backed helpers should cover the editor surface</li>
+<li>avoid hand-editing duplicate completion/highlight name lists</li>
+</ul>
+</li>
+<li>If the feature changes syntax shape:
+<ul>
+<li>update <code>lang/tooling/fol-editor/src/grammar.rs</code> and regenerate <code>tree-sitter/src/grammar.json</code></li>
+<li>update structural query files such as <code>highlights.base.scm</code>, <code>locals.scm</code>,
+or <code>symbols.scm</code></li>
+<li>keep structural edits minimal and covered by tests</li>
+</ul>
+</li>
+<li>If the feature changes <code>fol_model</code> legality:
+<ul>
+<li>add or update <code>core</code> / <code>memo</code> editor example coverage</li>
+<li>verify LSP diagnostics match <code>fol code build</code></li>
+</ul>
+</li>
+<li>If the feature adds or changes bundled <code>std</code> public names:
+<ul>
+<li>update bundled std examples that should demonstrate the new names</li>
+<li>add or update LSP completion plus hover/definition coverage</li>
+<li>add or update tree-sitter real-example highlight coverage</li>
+</ul>
+</li>
+<li>If syntax is intentionally preserved ahead of semantics:
+<ul>
+<li>document the semantic rejection boundary explicitly</li>
+<li>test compiler-backed diagnostics rather than claiming syntax support as
+feature completion</li>
+</ul>
+</li>
+</ol>
+<p>The intended workflow is:</p>
+<ul>
+<li>compiler change first</li>
+<li>generated/compiler-backed editor surfaces update next</li>
+<li>manual tree-sitter edits only when syntax structure changed</li>
+<li><code>make build</code> and <code>make test</code> stay green before merge</li>
+</ul>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="build-system"><a class="header" href="#build-system">Build System</a></h1>
 <p>FOL uses a Zig-style build model. The build specification is a normal FOL
@@ -4010,6 +4357,620 @@ each other.</p>
 <p><code>fol code emit rust</code> still writes a Cargo-compatible crate for debugging and
 inspection. That command is source emission, not the product binary build path.</p>
 <p>The binary build path remains direct <code>rustc</code>.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="runtime-models"><a class="header" href="#runtime-models">Runtime Models</a></h1>
+<p>This document is the canonical runtime-tier matrix for FOL.</p>
+<p><code>fol_model</code> is selected per artifact in <code>build.fol</code>.</p>
+<p>It is not:</p>
+<ul>
+<li>a source-file pragma</li>
+<li>an import convention</li>
+<li>a compatibility mode</li>
+</ul>
+<p>It is:</p>
+<ul>
+<li>a semantic capability boundary</li>
+<li>a backend/runtime linkage boundary</li>
+</ul>
+<p>Import reminder:</p>
+<ul>
+<li>only <code>std</code> is an importable source-level library namespace</li>
+<li><code>core</code> and <code>memo</code> are compiler/runtime capability choices, not <code>use</code> targets</li>
+</ul>
+<h2 id="the-three-concepts"><a class="header" href="#the-three-concepts">The three concepts</a></h2>
+<p>Everything in this document reduces to three separate ideas. Keeping them
+apart is what makes the model coherent:</p>
+<ol>
+<li><strong>Declared capability mode</strong> — the <code>fol_model</code> string on each artifact in
+<code>build.fol</code>. There are exactly two: <code>core</code> and <code>memo</code>.</li>
+<li><strong>Bundled <code>std</code> dependency</strong> — an explicit
+<code>build.add_dep({ alias = "std", source = "internal", target = "standard" })</code>
+declaration. It is a package dependency, never a third <code>fol_model</code>.</li>
+<li><strong>Effective runtime tier</strong> — what the artifact actually typechecks and
+links against. Derived, never written by hand:</li>
+</ol>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Declared mode</th><th>Package declares bundled <code>std</code>?</th><th>Effective API tier</th><th><code>.echo</code> substrate</th></tr>
+</thead>
+<tbody>
+<tr><td><code>core</code></td><td>either; unavailable to this artifact</td><td><code>core</code></td><td>forbidden</td></tr>
+<tr><td><code>memo</code></td><td>no</td><td><code>memo</code></td><td>forbidden</td></tr>
+<tr><td><code>memo</code></td><td>yes</td><td>hosted APIs (<code>std</code>)</td><td>legal</td></tr>
+</tbody>
+</table>
+</div>
+<p>The promotion in the last row is the one rule people trip over: declaring the
+bundled internal <code>standard</code> dependency at package level upgrades a <code>memo</code>
+artifact’s effective API capability to hosted. A <code>core</code> artifact in the same
+package remains <code>core</code>; it cannot import or use bundled std. The promotion is
+what lets the bundled std wrappers (which are built on the hosted <code>.echo(...)</code>
+primitive) typecheck — and it also legalizes direct <code>.echo(...)</code> in your own
+hosted source as the raw substrate
+(<code>examples/std_substrate_echo</code> pins exactly this). Style still says ordinary
+hosted code goes through <code>std.io</code>, but legality is decided by the dependency
+declaration, not the spelling.</p>
+<p>The build output reports both halves explicitly, for example:
+<code>capability_mode=memo, bundled_std=1/1</code>.</p>
+<h2 id="rust-oriented-mental-model"><a class="header" href="#rust-oriented-mental-model">Rust-oriented mental model</a></h2>
+<p>The closest Rust analogy is:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>FOL selection</th><th>Rust mental model</th><th>FOL source can use</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fol_model = "core"</code></td><td><code>#![no_std]</code> with <code>core</code></td><td>fixed-shape, no-heap language facilities</td></tr>
+<tr><td><code>fol_model = "memo"</code></td><td><code>#![no_std]</code> with <code>core</code> plus <code>alloc</code></td><td><code>core</code> plus FOL heap-backed values</td></tr>
+<tr><td><code>fol_model = "memo"</code> plus bundled <code>standard</code></td><td>hosted Rust with <code>std</code></td><td><code>memo</code> plus shipped hosted FOL APIs</td></tr>
+</tbody>
+</table>
+</div>
+<p>This is a capability analogy, not a target selection. <code>core</code> means that the FOL program has no
+source-visible heap surface. The compiler, linker, frontend, generated process
+entry adapter, and current Rust backend may still use build-host facilities as
+implementation substrate. That substrate is not made available to FOL source.</p>
+<p>Recommended style:</p>
+<ul>
+<li>spell <code>fol_model</code> explicitly when the artifact is <code>core</code></li>
+<li>omit <code>fol_model</code> when the artifact is meant to take the default <code>memo</code></li>
+<li>treat <code>core</code> and <code>memo</code> as capability choices</li>
+<li>treat bundled <code>std</code> as a declared internal dependency, not as a third model</li>
+<li><code>graph.add_run(...)</code>, <code>fol code run</code>, and <code>fol code test</code> work for
+host-compatible <code>core</code> and <code>memo</code> artifacts without bundled <code>std</code></li>
+<li>treat frontend process launching as build-host behavior, not as a
+source-language hosted capability</li>
+</ul>
+<h2 id="execution-is-a-separate-axis"><a class="header" href="#execution-is-a-separate-axis">Execution is a separate axis</a></h2>
+<p><code>fol_model</code> answers which operations source code may express. The selected
+machine target answers whether the frontend can launch the emitted artifact.
+Those are independent checks:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Artifact contract</th><th>Build</th><th>Run/test on a compatible host</th><th>Run/test on an incompatible host</th></tr>
+</thead>
+<tbody>
+<tr><td><code>core</code>, no bundled std</td><td>yes</td><td>yes</td><td>rejected without an appropriate runner</td></tr>
+<tr><td><code>memo</code>, no bundled std</td><td>yes</td><td>yes</td><td>rejected without an appropriate runner</td></tr>
+<tr><td><code>memo</code>, bundled std</td><td>yes</td><td>yes</td><td>rejected without an appropriate runner</td></tr>
+</tbody>
+</table>
+</div>
+<p>The current frontend has no cross-target runner hook. It therefore rejects
+<code>fol code run</code> and <code>fol code test</code> when the selected target cannot execute on
+the host. Build the artifact normally and use an appropriate external runner
+for that target. Declaring bundled <code>std</code> never fixes a target mismatch.</p>
+<h3 id="cortex-m-board-images"><a class="header" href="#cortex-m-board-images">Cortex-M board images</a></h3>
+<p><code>graph.add_exe</code> can select the candidate AN386 board profile:</p>
+<pre><code class="language-fol">var image = graph.add_exe({
+    name = "controller", root = "firmware/main.fol", fol_model = "core",
+    target = "thumbv7em-none-eabi", board = "mps2-an386",
+});
+</code></pre>
+<p>Build with <code>fol code build</code> inside the pinned Nix shell. Supported profiles
+are <code>debug</code> and <code>release-safe</code>; the entry is a parameterless procedure
+returning <code>non</code> without a recoverable error. The output roles
+<code>firmware-image</code> and <code>link-map</code> identify the paired ARM ELF and map. The board
+owns reset, the memory layout, SysTick, and UART0. Board images do not link
+the hosted runtime and cannot be run or installed as host executables.
+Native link inputs, C imports and sanitizers are not supported in this profile.</p>
+<p>Procedures on this board can use:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Intrinsic</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td><code>.board_ticks()</code></td><td>Wrapping <code>u32</code> SysTick count in milliseconds</td></tr>
+<tr><td><code>.board_idle()</code></td><td>Wait for an interrupt, then read the tick</td></tr>
+<tr><td><code>.board_uart_try_read()</code></td><td>An octet as <code>int</code>, <code>-1</code> when empty, <code>-2</code> on overrun</td></tr>
+<tr><td><code>.board_uart_try_write(octet)</code></td><td><code>bol</code>: accepted, or false if invalid/full</td></tr>
+<tr><td><code>.board_stack_ok()</code></td><td><code>bol</code>: whether the stack sentinel is intact</td></tr>
+</tbody>
+</table>
+</div>
+<p>The initial profile implements fixed arrays, scalar literals and immutable
+scalar globals, value records, and portable recoverable values. The backend
+rejects unsupported lowered operations; a general hosted <code>core</code> program is
+not automatically a board program. QEMU AN386 coverage does not establish
+physical-board timing or behavior.</p>
+<h3 id="risc-v-supervisor-images"><a class="header" href="#risc-v-supervisor-images">RISC-V supervisor images</a></h3>
+<p>Use <code>target = "riscv64gc-unknown-none-elf"</code> with
+<code>board = "qemu-virt-rv64"</code> for QEMU’s single-hart <code>virt</code> board and OpenSBI.
+The artifact has the same public ELF/map roles and checked profiles. The
+supervisor entry is at <code>0x80200000</code>. The board validates the boot DTB,
+configures the SBI timer, and enables supervisor-only page mappings with
+read-only code, unmapped stack guards and a separate trap stack. The
+device intrinsics use UART0 and the supervisor timer; returning from
+<code>main</code> requests SBI shutdown instead of a host process exit.</p>
+<p>The ELF uses the target’s LP64D ABI, but the current supervisor context
+does not enable or save floating-point registers. The backend refuses
+FOL floating-point values in this board profile.</p>
+<p>The RV64-only device intrinsics expose two integer-context slots with
+separate Sv39 roots. User code starts at <code>0x10000</code> (RX), private data
+starts at <code>0x20000</code> (RW, non-executable), and the initial stack pointer
+is <code>0x21000</code>. The supervisor and the physical frame window are not
+user-accessible. The FOL program owns frame selection, scheduling, and
+the syscall policy; the board owns address translation and transitions.
+These intrinsics use one-based task slots:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Intrinsic</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td><code>.board_user_create(slot, code_frame, data_frame)</code></td><td>Reserve two distinct aligned frames and zero them.</td></tr>
+<tr><td><code>.board_user_push(slot, word)</code></td><td>Append one unsigned 32-bit code word in little-endian order before sealing.</td></tr>
+<tr><td><code>.board_user_seal(slot)</code></td><td>Publish the code and data mappings for a nonempty task.</td></tr>
+<tr><td><code>.board_user_run(slot, timebase_ticks)</code></td><td>Run a slice (50–10,000,000 ticks); return 1 for a user ecall, 2 for a timer, 3 for another trap, or -1 if not runnable.</td></tr>
+<tr><td><code>.board_user_event(slot, field)</code></td><td>Read the last trap: 0–2 are <code>a0</code>–<code>a2</code>, 3 is <code>a7</code>, 4 is the user PC, 5 is the raw cause, and 6 is the trap value; invalid queries return -1.</td></tr>
+<tr><td><code>.board_user_reply(slot, status, word)</code></td><td>Resume a pending ecall with status in <code>a0</code> and a word in <code>a1</code>.</td></tr>
+<tr><td><code>.board_user_remove(slot)</code></td><td>Revoke mappings, zero frames, and clear the task context.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Except where noted, the intrinsics return a boolean success flag. A task
+cannot resume after a fault or while its ecall requires a reply. A raw trap
+word in <code>.board_user_event</code> is returned as an <code>int</code> with the same bits;
+<code>-1</code> is not an out-of-band value for a valid register field.</p>
+<h3 id="browser-wasm-modules"><a class="header" href="#browser-wasm-modules">Browser Wasm modules</a></h3>
+<p>An executable whose build target is <code>wasm32-unknown-unknown</code> and whose
+model is <code>core</code> produces a browser module, not a hosted binary or a board
+image. The supported build modes are debug and release-safe. The public
+outputs are an atomically published <code>.wasm</code> and <code>.wasmabi.json</code>. The
+receipt binds the module SHA-256 and reports its ABI and memory contract.</p>
+<p>The entry is <code>pro[] main(op, a, b, c: int): int</code> with no recoverable
+error. The only public exports are <code>fol_abi_version() -&gt; i32</code> (version</p>
+<ol>
+<li>and <code>fol_dispatch(i64,i64,i64,i64) -&gt; i64</code>. Use JavaScript <code>BigInt</code>
+for those dispatch arguments and results. The module has no imports,
+no implicit start, and no exported memory. It uses one private,
+unshared wasm32 memory with four initial pages and a 512-page ceiling.
+The compiler validates the linked interface before publishing it.</li>
+</ol>
+<p>These browser-only intrinsics expose an indexed arena to FOL, not a
+raw pointer to the application or the browser:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Intrinsic</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td><code>.browser_resize(words)</code></td><td>Change the arena length; return false on an invalid length or failed growth. Shrunk words are cleared before reuse.</td></tr>
+<tr><td><code>.browser_len()</code></td><td>Current logical length in signed 64-bit words.</td></tr>
+<tr><td><code>.browser_pages()</code></td><td>Current physical linear-memory page count.</td></tr>
+<tr><td><code>.browser_get(index, fallback)</code></td><td>Read a word; return the supplied fallback when the index is invalid.</td></tr>
+<tr><td><code>.browser_put(index, value)</code></td><td>Write a word if the index is in bounds; return whether the write happened.</td></tr>
+</tbody>
+</table>
+</div>
+<p>The arena holds at most 3,145,728 words. Shrinking does not reduce
+the Wasm memory page counter. A runtime assertion failure traps; the
+host must treat the instance as failed rather than continuing with
+partially updated state. Native linkage, install directives and the
+Linux C ABI are not part of the browser contract. See the <a href="https://doc.rust-lang.org/rustc/platform-support/wasm32-unknown-unknown.html">Rust Wasm
+target</a>
+and the <a href="https://doc.rust-lang.org/stable/core/arch/wasm32/fn.memory_grow.html">WebAssembly memory grow intrinsic</a>.</p>
+<h2 id="artifact-source-scopes"><a class="header" href="#artifact-source-scopes">Artifact source scopes</a></h2>
+<p>An artifact’s <code>root</code> selects both its entry file and its compilation scope.
+For an artifact-targeted build, the frontend:</p>
+<ol>
+<li>resolves and canonicalizes <code>root</code> relative to the package root</li>
+<li>requires the resolved root to be a source file inside that package</li>
+<li>recursively parses the directory containing that root</li>
+<li>checks that whole source directory under the artifact’s <code>fol_model</code></li>
+</ol>
+<p>The containment check follows the resolved path, so <code>..</code> paths and symlinks
+cannot be used to make an artifact root escape its declaring package.</p>
+<p>This directory-scoped compilation is also the mixed-model isolation boundary.
+Artifacts declared with different public models (<code>core</code> versus <code>memo</code>) must
+use disjoint source directories. Two scopes overlap when they are the same
+directory or when either directory contains the other; the frontend rejects
+that graph instead of silently checking <code>core</code> source as <code>memo</code>. Sibling
+directories such as <code>core/</code>, <code>memo/</code>, and <code>app/</code> are the intended layout.</p>
+<p>Commands that need to compile an entire package under one model still reject a
+mixed-model package. Select an exact artifact or its named build step, or split
+the artifacts into separate package members.</p>
+<h2 id="tiers"><a class="header" href="#tiers">Tiers</a></h2>
+<h3 id="core"><a class="header" href="#core"><code>core</code></a></h3>
+<p>Meaning:</p>
+<ul>
+<li>no heap</li>
+<li>no source-level hosted OS/runtime APIs</li>
+<li>executable artifacts are allowed</li>
+</ul>
+<p>Allowed language surface:</p>
+<ul>
+<li>scalars: <code>int</code>, <code>flt</code>, <code>bol</code>, <code>chr</code></li>
+<li>arrays: <code>arr[...]</code></li>
+<li>records, entries, aliases</li>
+<li>routines and method sugar</li>
+<li>control flow</li>
+<li>compile-time ownership and move checking</li>
+<li>lexical borrowing (<code>var[bor]</code>, <code>#owner</code>, <code>!borrow</code>)</li>
+<li><code>dfr</code> and error-only <code>edf</code></li>
+<li>typed <code>ptr[...]</code> declarations for analysis (but not allocating <code>&amp;value</code>)</li>
+<li><code>opt[...]</code>, <code>err[...]</code></li>
+<li>array <code>.len(...)</code></li>
+<li><code>panic(...)</code></li>
+</ul>
+<p>Forbidden surface:</p>
+<ul>
+<li><code>str</code></li>
+<li><code>vec[...]</code></li>
+<li><code>seq[...]</code></li>
+<li><code>set[...]</code></li>
+<li><code>map[...]</code></li>
+<li><code>rel[...]</code> relations and the <code>log</code> rule sets that read them</li>
+<li><code>.echo(...)</code></li>
+<li>processor and other hosted language APIs</li>
+</ul>
+<p>Choose <code>core</code> when:</p>
+<ul>
+<li>the FOL source/API contract must avoid heap-backed values and operations</li>
+<li>the artifact should be valid for embedded-first targets</li>
+<li>arrays and plain records are enough</li>
+<li>source-visible console and OS APIs are not part of the contract</li>
+</ul>
+<p>Allowed example:</p>
+<pre><code class="language-fol">fun[] checksum(values: arr[int, 3]): int = {
+    return .len(values) + values[0];
+};
+</code></pre>
+<p>Forbidden example:</p>
+<pre><code class="language-fol">fun[] label(): str = {
+    return "core-nope";
+};
+</code></pre>
+<h3 id="memo"><a class="header" href="#memo"><code>memo</code></a></h3>
+<p>Meaning:</p>
+<ul>
+<li>heap-backed runtime facilities</li>
+<li>still no source-level hosted OS/runtime APIs</li>
+<li>executable artifacts are allowed</li>
+</ul>
+<p>Adds:</p>
+<ul>
+<li><code>str</code></li>
+<li><code>vec[...]</code></li>
+<li><code>seq[...]</code></li>
+<li><code>set[...]</code></li>
+<li><code>map[...]</code></li>
+<li><code>rel[...]</code> relations and the <code>log</code> rule sets that read them</li>
+<li><code>@var</code> / <code>var[new]</code> owned heap allocation</li>
+<li>unique/shared pointer construction with <code>&amp;value</code></li>
+<li>dynamic/string <code>.len(...)</code></li>
+</ul>
+<p>Still forbidden <strong>unless the bundled internal <code>standard</code> dependency is
+declared</strong> (which upgrades the effective API tier to hosted):</p>
+<ul>
+<li><code>.echo(...)</code></li>
+<li><code>[&gt;]</code> spawn, <code>chn[...]</code>, <code>select</code>, and <code>[mux]</code> routine parameters</li>
+<li><code>| async</code> and <code>| await</code></li>
+<li>process/console/filesystem/network services</li>
+</ul>
+<p>Choose <code>memo</code> when:</p>
+<ul>
+<li>the artifact needs strings or dynamic containers</li>
+<li>the artifact still should not depend on source-visible hosted OS/runtime APIs</li>
+<li>you want to keep heap usage explicit in <code>build.fol</code></li>
+</ul>
+<p>Allowed example:</p>
+<pre><code class="language-fol">fun[] label(prefix: str, extras: ... str): str = {
+    return prefix + extras[0];
+};
+</code></pre>
+<p>Forbidden example (a <code>memo</code> artifact with no bundled std dependency):</p>
+<pre><code class="language-fol">pro[] main(): int = {
+    .echo("memo-nope");
+    return 0;
+};
+</code></pre>
+<h2 id="bundled-std"><a class="header" href="#bundled-std">Bundled <code>std</code></a></h2>
+<p><code>std</code> is not a third <code>fol_model</code>.</p>
+<p>It is the bundled standard-library package shipped with FOL.</p>
+<p>Projects opt into it explicitly in <code>build.fol</code>:</p>
+<pre><code class="language-fol">build.add_dep({
+    alias = "std",
+    source = "internal",
+    target = "standard",
+});
+</code></pre>
+<p>Then source code imports it through the declared dependency alias:</p>
+<pre><code class="language-fol">use std: pkg = {"std"};
+</code></pre>
+<h2 id="quick-selection-rule"><a class="header" href="#quick-selection-rule">Quick selection rule</a></h2>
+<ul>
+<li>pick <code>core</code> first if the artifact can stay array-only and no-heap</li>
+<li>move to <code>memo</code> when you actually need <code>str</code> or dynamic containers</li>
+<li>add bundled <code>std</code> only when the package genuinely needs shipped
+hosted-library wrappers or V3 processor facilities</li>
+</ul>
+<p>The intent is to keep capability growth and dependency growth explicit.</p>
+<p>Executable-artifact examples that build and run without bundled std:</p>
+<ul>
+<li><code>examples/core_run_min</code></li>
+<li><code>examples/memo_run_min</code></li>
+</ul>
+<p>These examples declare graph run targets and execute through the ordinary
+frontend path. Their <code>core</code> or <code>memo</code> tier constrains which APIs the source may
+use; it does not prevent the toolchain from launching the resulting
+host-compatible executable.</p>
+<p>Hosted std examples with explicit bundled dependency:</p>
+<ul>
+<li><code>examples/std_bundled_io</code></li>
+<li><code>examples/std_substrate_echo</code></li>
+</ul>
+<h2 id="buildfol-recipes"><a class="header" href="#buildfol-recipes"><code>build.fol</code> recipes</a></h2>
+<p>Use <code>core</code> when an executable can stay fixed-shape and no-heap. Declaring a
+run step does not widen its capability:</p>
+<pre><code class="language-fol">pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "core_app", version = "0.1.0" });
+    var graph = build.graph();
+    var app = graph.add_exe({
+        name = "core-app",
+        root = "src/main.fol",
+        fol_model = "core",
+    });
+    graph.install(app);
+    graph.add_run(app);
+    return;
+};
+</code></pre>
+<p>Move to <code>memo</code> when the executable itself genuinely needs heap-backed strings
+or dynamic containers. <code>memo</code> is the default, so omitting <code>fol_model</code> is
+equivalent to spelling <code>fol_model = "memo"</code>:</p>
+<pre><code class="language-fol">pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "memo_app", version = "0.1.0" });
+    var graph = build.graph();
+    var app = graph.add_exe({
+        name = "memo-app",
+        root = "src/main.fol",
+    });
+    graph.install(app);
+    graph.add_run(app);
+    return;
+};
+</code></pre>
+<p>Add bundled <code>std</code> only when source needs shipped hosted-library wrappers or
+processor facilities. The dependency is declared on <code>build</code> before taking the
+graph; the artifact remains a <code>memo</code> artifact:</p>
+<pre><code class="language-fol">pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "hosted_app", version = "0.1.0" });
+    build.add_dep({
+        alias = "std",
+        source = "internal",
+        target = "standard",
+    });
+    var graph = build.graph();
+    var app = graph.add_exe({
+        name = "hosted-app",
+        root = "src/main.fol",
+        fol_model = "memo",
+    });
+    graph.install(app);
+    graph.add_run(app);
+    return;
+};
+</code></pre>
+<p>The hosted source then imports the declared alias with
+<code>use std: pkg = {"std"};</code>. <code>std</code> is not an accepted <code>fol_model</code> value.</p>
+<p>Direct boundary reminder:</p>
+<ul>
+<li>a <code>core</code> artifact must not declare <code>str</code>, <code>seq</code>, <code>vec</code>, <code>set</code>, or <code>map</code></li>
+<li>a <code>memo</code> artifact without the bundled <code>standard</code> dependency must not call
+<code>.echo(...)</code></li>
+<li>a <code>core</code> or <code>memo</code> artifact may declare an executable, a graph run target,
+and test artifacts without bundled <code>standard</code></li>
+<li><code>fol code run</code> and <code>fol code test</code> may launch those host-compatible artifacts;
+target compatibility is independent of bundled-std API legality</li>
+</ul>
+<p>Transitive boundary reminder:</p>
+<ul>
+<li>a <code>core</code> artifact still cannot consume heap-backed API from a <code>memo</code>
+dependency</li>
+<li>a <code>core</code> artifact cannot consume bundled <code>std</code> APIs, even when a sibling
+<code>memo</code> artifact caused the package to declare the dependency</li>
+<li>a <code>memo</code> artifact cannot consume bundled <code>std</code> APIs unless the bundled
+internal <code>standard</code> dependency was declared</li>
+<li>a <code>memo</code> artifact with bundled <code>std</code> may consume both <code>core</code> and <code>memo</code>
+dependencies in one graph</li>
+</ul>
+<h2 id="transitive-boundary-rule"><a class="header" href="#transitive-boundary-rule">Transitive boundary rule</a></h2>
+<p>Capability legality is checked at the consuming artifact boundary, not only at
+the dependency’s own artifact boundary.</p>
+<p>That means:</p>
+<ul>
+<li>a <code>core</code> artifact cannot consume heap-backed API from a <code>memo</code> package just
+because the dependency itself was declared with <code>fol_model = "memo"</code></li>
+<li>a <code>core</code> artifact cannot reach <code>.echo(...)</code> through bundled <code>std</code>, regardless
+of other package artifacts</li>
+<li>a <code>memo</code> artifact cannot reach <code>.echo(...)</code> indirectly through bundled <code>std</code>
+unless the package declared internal <code>standard</code></li>
+<li>a <code>memo</code> artifact with bundled <code>std</code> may consume <code>core</code> and <code>memo</code> packages
+in the same graph</li>
+</ul>
+<p>The consuming artifact model always wins.</p>
+<h2 id="guarantees-by-capability"><a class="header" href="#guarantees-by-capability">Guarantees by capability</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Declared mode</th><th>Heap</th><th>Host-compatible execution</th><th>Hosted language APIs</th><th>Typical artifact shape</th></tr>
+</thead>
+<tbody>
+<tr><td><code>core</code></td><td>no</td><td>yes</td><td>no</td><td>embedded logic, fixed-shape libs, no-heap executables</td></tr>
+<tr><td><code>memo</code></td><td>yes</td><td>yes</td><td>only with explicit bundled <code>std</code></td><td>heap utilities, alloc-like executables, bundled-std consumers</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="current-implementation-status"><a class="header" href="#current-implementation-status">Current implementation status</a></h2>
+<p>Implemented today:</p>
+<ul>
+<li><code>.echo(...)</code> requires hosted std support; declaring the bundled internal
+<code>standard</code> dependency on a <code>memo</code> artifact provides it (the whole
+consuming workspace typechecks at the hosted API capability)</li>
+<li><code>str</code>, <code>vec</code>, <code>seq</code>, <code>set</code>, and <code>map</code> are rejected in <code>core</code></li>
+<li>array <code>.len(...)</code> stays valid in <code>core</code></li>
+<li>scalar bitwise intrinsics are available in <code>core</code>, <code>memo</code>, and hosted artifacts;
+they use the active runtime tier and do not require the bundled <code>std</code> dependency</li>
+<li>dynamic/string <code>.len(...)</code> requires <code>memo</code></li>
+<li>ownership and lexical borrowing are checked in every model</li>
+<li>pointer type declarations are analyzable in <code>core</code>, while <code>&amp;value</code>, owned
+allocation, and pointer construction require the public <code>memo</code> mode; a
+bundled std dependency may further raise that artifact’s effective API tier,
+but it is not an alternative model and never makes those forms legal in
+<code>core</code></li>
+<li>all processor surfaces (<code>[&gt;]</code>, channels, <code>select</code>, mutex parameters,
+<code>async</code>, and <code>await</code>) require hosted <code>std</code></li>
+<li>routed <code>run</code> / <code>test</code> accept host-compatible <code>core</code> and <code>memo</code> artifacts
+without bundled <code>std</code>; the dependency is required only when source uses its
+hosted APIs</li>
+<li>emitted Rust imports the matching internal runtime module</li>
+<li>public <code>fol_model = "memo"</code> currently maps to the internal heap runtime
+module <code>fol_runtime::memo</code></li>
+<li>packages import bundled <code>std</code> only through explicit internal dependency
+declaration</li>
+</ul>
+<h2 id="runtime-export-contract"><a class="header" href="#runtime-export-contract">Runtime export contract</a></h2>
+<p>The backend should treat the three runtime modules as intentionally different
+public surfaces.</p>
+<p>Executable entry and recoverable process-outcome adaptation are backend-only
+substrate shared by every tier. The generated wrapper calls the separate
+<code>fol_runtime::process</code> adapter directly; <code>core</code>, <code>memo</code>, and <code>std</code> do not
+re-export it as source-language capability.</p>
+<ul>
+<li><code>fol_runtime::core</code>
+<ul>
+<li>no heap-backed types</li>
+<li>no source-visible hosted hooks like <code>.echo(...)</code></li>
+<li>executable wrappers may pair it with <code>fol_runtime::process</code></li>
+</ul>
+</li>
+<li>internal heap runtime module
+<ul>
+<li>heap-backed strings and dynamic containers</li>
+<li>still no source-visible hosted hooks like <code>.echo(...)</code></li>
+<li>executable wrappers may pair it with <code>fol_runtime::process</code></li>
+</ul>
+</li>
+<li><code>fol_runtime::std</code>
+<ul>
+<li>hosted hooks such as <code>.echo(...)</code></li>
+<li>OS-thread spawn, channels, selection, mutex, and eventual support</li>
+<li>memo-tier heap types re-exported for host artifacts</li>
+</ul>
+</li>
+</ul>
+<p>Backend authors should not import a wider tier than the lowered artifact
+actually requires. <code>core</code> emission should stay <code>core</code>-only. <code>memo</code> emission
+currently routes through the internal heap runtime module and must not silently
+widen to <code>std</code>. <code>std</code> is the only tier whose source may reach hosted language
+APIs. Backend process entry and frontend host-tool launching are orthogonal to
+that source-language gate.</p>
+<h2 id="editor-note"><a class="header" href="#editor-note">Editor note</a></h2>
+<p>The editor should follow the same model split.</p>
+<p>The intended contract is:</p>
+<ul>
+<li>LSP semantic diagnostics should come from the real compiler pipeline</li>
+<li><code>fol_model</code> should affect editor diagnostics and completion the same way it
+affects <code>fol code build</code></li>
+<li>tree-sitter grammar and structural capture layout stay hand-authored</li>
+<li>repetitive editor name lists are compiler-derived, not manually copied</li>
+</ul>
+<p>This means adding a language feature should not require a second semantic
+implementation in <code>fol-editor</code>. Only syntax-structure changes should normally
+need targeted tree-sitter or editor UX updates.</p>
+<h2 id="mixed-package-build-example"><a class="header" href="#mixed-package-build-example">Mixed-package build example</a></h2>
+<p>This is the checked-in shape from <code>examples/mixed_models_workspace</code>. The
+package-level bundled dependency raises the effective API tier of its <code>memo</code>
+artifacts, while <code>corelib</code> remains <code>core</code>. <code>graph.add_run(tool)</code> only selects a
+runnable graph artifact:</p>
+<pre><code class="language-fol">pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "mixed_models_workspace", version = "0.1.0" });
+    build.add_dep({ alias = "std", source = "internal", target = "standard" });
+    var graph = build.graph();
+    var corelib = graph.add_static_lib({
+        name = "corelib",
+        root = "core/lib.fol",
+        fol_model = "core",
+    });
+
+    var memolib = graph.add_static_lib({
+        name = "memolib",
+        root = "memo/lib.fol",
+        fol_model = "memo",
+    });
+
+    var tool = graph.add_exe({
+        name = "tool",
+        root = "app/main.fol",
+        fol_model = "memo",
+    });
+    graph.install(corelib);
+    graph.install(memolib);
+    graph.install(tool);
+    graph.add_run(tool);
+    return;
+};
+</code></pre>
+<h2 id="example-packages"><a class="header" href="#example-packages">Example packages</a></h2>
+<ul>
+<li><code>examples/core_blink_shape</code></li>
+<li><code>examples/core_dfr</code></li>
+<li><code>examples/core_records</code></li>
+<li><code>examples/core_surface_showcase</code></li>
+<li><code>examples/core_run_min</code></li>
+<li><code>examples/memo_defaults</code></li>
+<li><code>examples/memo_containers</code></li>
+<li><code>examples/memo_collections</code></li>
+<li><code>examples/memo_surface_showcase</code></li>
+<li><code>examples/memo_run_min</code></li>
+<li><code>examples/std_cli</code></li>
+<li><code>examples/std_bundled_fmt</code></li>
+<li><code>examples/std_bundled_io</code></li>
+<li><code>examples/std_explicit_pkg</code></li>
+<li><code>examples/std_alias_pkg</code></li>
+<li><code>examples/std_echo_min</code></li>
+<li><code>examples/std_logtiny_git</code></li>
+<li><code>examples/std_named_calls</code></li>
+<li><code>examples/std_surface_showcase</code></li>
+<li><code>examples/std_terminal_hooks</code></li>
+<li><code>examples/mixed_models_workspace</code></li>
+</ul>
+<p>Negative example packages:</p>
+<ul>
+<li><code>examples/fail_core_heap_reject</code></li>
+<li><code>examples/fail_memo_echo</code></li>
+<li><code>examples/fail_core_alloc_boundary</code></li>
+<li><code>examples/fail_core_std_import</code></li>
+<li><code>examples/fail_memo_std_missing_dep</code></li>
+</ul>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="build-direction"><a class="header" href="#build-direction">Build Direction</a></h1>
 <p>This note records the near-term direction of the FOL build system.</p>
@@ -6320,7 +7281,7 @@ var varable: type = container[2]                                // accessing the
 }
 </code></pre>
 <p>To give a value unique heap ownership, use <code>var[new]</code> in a <code>memo</code> artifact. See
-<a href="#ownership">Ownership</a>:</p>
+<a href="#ownership-1">Ownership</a>:</p>
 <pre><code>pro[] main: int = {
     var[new] values: arr[int, 3] = { 1, 2, 3 };   // uniquely owned heap array
 }
@@ -6691,7 +7652,7 @@ The <code>!borrow</code> prefix may give it back earlier.</p>
     return value;
 };
 </code></pre>
-<p>See <a href="#ownership">Ownership</a> for the full borrowing rules.</p>
+<p>See <a href="#ownership-1">Ownership</a> for the full borrowing rules.</p>
 <h2 id="options-1"><a class="header" href="#options-1">Options</a></h2>
 <p>As with all other blocks, <code>var</code> have their options: <code>var[opt]</code>:</p>
 <p>Options can be of two types:</p>
@@ -8437,9 +9398,9 @@ pro main: int = {
 <ul>
 <li>files in the same package contribute to the same package surface</li>
 <li>namespaces are expressed through folder structure and <code>::</code> access</li>
-<li>imported sources use the public source kinds <code>loc</code> and <code>pkg</code></li>
+<li>imported sources use the public source kinds <code>loc</code>, <code>pkg</code> and <code>asm</code></li>
 <li>bundled std is reached through a declared internal dependency and a <code>pkg</code>
-import, not through a third public source kind</li>
+import, not through a separate <code>std</code> source kind</li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="imports"><a class="header" href="#imports">Imports</a></h1>
@@ -8452,6 +9413,7 @@ import, not through a third public source kind</li>
 <li><code>loc</code> for local directory imports</li>
 <li><code>pkg</code> for formal dependency packages, including installed/fetched packages
 and a declared bundled-standard alias</li>
+<li><code>asm</code> for assembly module files</li>
 </ul>
 <h2 id="what-use-imports"><a class="header" href="#what-use-imports">What <code>use</code> imports</a></h2>
 <p><code>use</code> works against the source-layout model:</p>
@@ -8496,6 +9458,12 @@ The package layer discovers that root first, and ordinary name resolution happen
 <li><code>build.fol</code> is required</li>
 <li><code>build.fol</code> stores package metadata, direct dependencies, and build logic</li>
 </ul>
+<h3 id="asm"><a class="header" href="#asm"><code>asm</code></a></h3>
+<p><code>asm</code> imports one assembly module file:</p>
+<pre><code class="language-fol">use kern: asm = { "kern.asm" };
+</code></pre>
+<p>The module format and target dispatch are covered in
+<a href="#native-assembly">Native Assembly</a>.</p>
 <h2 id="package-metadata-and-build-files"><a class="header" href="#package-metadata-and-build-files">Package Metadata And Build Files</a></h2>
 <p>Formal packages use one control file at the root:</p>
 <ul>
@@ -9989,6 +10957,290 @@ adds scheduling cost without adding throughput. Counters are never freed — the
 live until the process exits, which suits program-wide tallies and not
 per-request state.</p>
 <div style="break-before: page; page-break-before: always;"></div>
+<h1 id="bundled-std-1"><a class="header" href="#bundled-std-1">Bundled Std</a></h1>
+<p>FOL ships its standard library source with the toolchain.</p>
+<p>Current phase:</p>
+<ul>
+<li>bundled <code>std</code> is still intentionally small</li>
+<li>only actually shipped public names should be documented as available</li>
+<li>internal runtime rename work is implementation cleanup, not a new public
+library tier</li>
+</ul>
+<p>Finalized design contract:</p>
+<ul>
+<li>public capability modes are only:
+<ul>
+<li><code>core</code></li>
+<li><code>memo</code></li>
+</ul>
+</li>
+<li>omitted <code>fol_model</code> defaults to:
+<ul>
+<li><code>memo</code></li>
+</ul>
+</li>
+<li>bundled standard-library package identity is:
+<ul>
+<li><code>standard</code></li>
+</ul>
+</li>
+<li>the normal dependency alias in user projects is:
+<ul>
+<li><code>std</code></li>
+</ul>
+</li>
+<li>source code should reach bundled std through the dependency system with <code>pkg</code>
+imports, for example:
+<ul>
+<li><code>use std: pkg = {"std"};</code></li>
+</ul>
+</li>
+<li><code>graph.add_run(...)</code> may declare a run target independently of std-library
+presence</li>
+<li>building or checking an executable <code>core</code> or std-free <code>memo</code> artifact does
+not require bundled std</li>
+<li>running or testing a host-compatible <code>core</code> or <code>memo</code> artifact does not
+require bundled std</li>
+<li>bundled std gates source-visible hosted APIs, not artifact execution</li>
+<li>launching artifacts and system tools is frontend/build-host behavior and is
+orthogonal to <code>fol_model</code></li>
+<li>target compatibility is also orthogonal: a cross-target artifact still needs
+an appropriate runner, and bundled std does not make it host-executable</li>
+</ul>
+<p>Normal build usage:</p>
+<ul>
+<li>users do not download <code>std</code> separately</li>
+<li>users add the bundled standard library explicitly in <code>build.fol</code>:</li>
+</ul>
+<pre><code class="language-fol">build.add_dep({
+    alias = "std",
+    source = "internal",
+    target = "standard",
+});
+</code></pre>
+<p>Implementation split:</p>
+<ul>
+<li><code>core</code> and <code>memo</code> remain compiler/runtime capability layers in Rust</li>
+<li><code>std</code> is the importable bundled library and should grow mostly in FOL</li>
+</ul>
+<h2 id="what-the-dependency-changes"><a class="header" href="#what-the-dependency-changes">What the dependency changes</a></h2>
+<p>The internal dependency declaration is package-level. For a <code>memo</code> artifact it:</p>
+<ul>
+<li>makes the dependency alias available to <code>use std: pkg = {"std"};</code></li>
+<li>raises the artifact’s effective API tier so hosted FOL APIs are legal</li>
+<li>links the hosted runtime surface required by those APIs</li>
+</ul>
+<p>It does not:</p>
+<ul>
+<li>create a third <code>fol_model</code></li>
+<li>widen a <code>core</code> artifact in the same package</li>
+<li>grant permission to run or test an artifact</li>
+<li>make a foreign machine target executable on the build host</li>
+<li>import <code>std</code> into source automatically</li>
+</ul>
+<p>The Rust-oriented analogy is <code>core</code> for a <code>no_std</code>-style fixed-shape source
+surface, <code>memo</code> for the same source model plus alloc-like heap facilities, and
+the explicit bundled dependency for hosted FOL APIs. This analogy describes
+the FOL source contract, not whether compiler or backend implementation code
+uses host facilities internally.</p>
+<h2 id="what-ships-with-fol"><a class="header" href="#what-ships-with-fol">What Ships With FOL</a></h2>
+<p>The FOL distribution should be read as three separate pieces:</p>
+<ul>
+<li>compiler and runtime substrate:
+<ul>
+<li>parser</li>
+<li>resolver</li>
+<li>typechecker</li>
+<li>backend</li>
+<li>runtime-owned <code>core</code> and <code>memo</code> capability support</li>
+</ul>
+</li>
+<li>bundled library source:
+<ul>
+<li><code>lang/library/std</code></li>
+</ul>
+</li>
+<li>optional external dependencies:
+<ul>
+<li>added through <code>.build().add_dep(...)</code></li>
+<li>bundled std uses the same dependency surface with <code>source = "internal"</code></li>
+</ul>
+</li>
+</ul>
+<p>Dependency distinction:</p>
+<ul>
+<li>bundled std:
+<ul>
+<li><code>source = "internal"</code></li>
+<li><code>target = "standard"</code></li>
+<li>usually <code>alias = "std"</code></li>
+</ul>
+</li>
+<li>external packages:
+<ul>
+<li><code>source = "loc" | "pkg" | "git"</code></li>
+<li>examples like <code>examples/std_logtiny_git</code> stay ordinary external dependencies</li>
+<li>they do not replace or implicitly provide bundled std</li>
+</ul>
+</li>
+</ul>
+<p>Import rule:</p>
+<ul>
+<li>only <code>std</code> is imported from source code as a dependency alias</li>
+<li><code>core</code> and <code>memo</code> are selected through <code>fol_model</code>, not imported</li>
+</ul>
+<p>An explicit <code>--std-root &lt;DIR&gt;</code> override may still exist for development and testing, but it is not the normal user path.</p>
+<h2 id="where-bundled-std-physically-lives"><a class="header" href="#where-bundled-std-physically-lives">Where Bundled Std Physically Lives</a></h2>
+<p>Two separate roots are involved, and they resolve differently.</p>
+<p>The <strong>std root</strong> (where the <code>standard</code> package’s sources live):</p>
+<ol>
+<li>an explicit <code>--std-root</code> flag or <code>FOL_STD_ROOT</code></li>
+<li>a <code>std_root</code> declared in <code>fol.work.yaml</code></li>
+<li><strong><code>std/</code> next to the running <code>folc</code> binary</strong> — the installed toolchain
+layout (<code>$FOL_HOME/toolchains/vX.X.X/{folc, std/, runtime/}</code>) managed by
+<code>fol self</code>, which makes a released toolchain fully self-contained</li>
+<li>the source-tree path compiled into dev builds (<code>lang/library/std</code>)</li>
+</ol>
+<p>The <strong>package store root</strong>, which is what <code>use std: pkg = {"std"}</code> resolves
+through, has its own chain — explicit → declared → <code>&lt;project&gt;/.fol/pkg</code> →
+<code>$FOL_HOME/pkg</code> → the toolchain’s bundled store — with the last three skipped
+unless they actually contain packages. <code>.fol/pkg</code> belongs to <em>that</em> chain, not
+to std-root resolution.</p>
+<p>The <code>runtime/</code> crate sources the backend compiles emitted Rust against follow
+the same binary-relative rule as std. See the book’s Toolchain Management
+chapter for the full <code>fol</code> / <code>folc</code> split and the release asset contract.</p>
+<h2 id="bootstrap-surface"><a class="header" href="#bootstrap-surface">Bootstrap Surface</a></h2>
+<p>The bundled shipped std is intentionally small right now.</p>
+<p>Current public modules:</p>
+<ul>
+<li><code>std.os</code></li>
+<li><code>std.fs</code></li>
+<li><code>std.fmt</code></li>
+<li><code>std.fmt.math</code></li>
+<li><code>std.io</code></li>
+<li><code>std.term</code></li>
+<li><code>std.time</code></li>
+<li><code>std.strn</code></li>
+</ul>
+<p>Current shipped routines:</p>
+<ul>
+<li><code>os::env(str): str</code></li>
+<li><code>os::shell(str): int</code></li>
+<li><code>os::arg_count(): int</code></li>
+<li><code>os::arg(int): str</code></li>
+<li><code>fs::dir_list(str): str</code></li>
+<li><code>fs::read_file(str): str</code></li>
+<li><code>fs::write_file(str, str): int</code></li>
+<li><code>fmt::int_to_str(int): str</code></li>
+<li><code>fmt::float_to_str(flt, int): str</code></li>
+<li><code>fmt::math::answer(): int</code></li>
+<li><code>io::echo_int(int): int</code></li>
+<li><code>io::echo_str(str): str</code></li>
+<li><code>io::echo_bool(bol): bol</code></li>
+<li><code>io::echo_chr(chr): chr</code></li>
+<li><code>io::write(str): str</code></li>
+<li><code>io::write_err(str): str</code></li>
+<li><code>io::read_key(): int</code></li>
+<li><code>io::read_key_ms(int): int</code></li>
+<li><code>term::raw_mode(bol): bol</code></li>
+<li><code>term::cols(): int</code></li>
+<li><code>term::rows(): int</code></li>
+<li><code>time::sleep_ms(int): int</code></li>
+<li><code>time::now_ms(): int</code></li>
+<li><code>strn::sub(str, int, int): str</code></li>
+<li><code>strn::byte_at(str, int): int</code></li>
+<li><code>strn::from_byte(int): str</code></li>
+<li><code>strn::find(str, str): int</code></li>
+<li><code>strn::replace(str, str, str): str</code></li>
+<li><code>strn::to_int(str, int): int</code></li>
+</ul>
+<p><code>std.io</code> is intentionally narrow right now. It wraps the hosted <code>.echo(...)</code>
+primitive instead of replacing it.</p>
+<p>Current rule:</p>
+<ul>
+<li><code>.echo(...)</code> remains the low-level hosted substrate</li>
+<li><code>std.io</code> is the first bundled public wrapper over that substrate</li>
+<li>executable artifacts can be built, run, and tested without bundled std</li>
+<li>the explicit bundled dependency is required when source code uses
+<code>std</code>-backed hosted APIs, not merely because the frontend executes a binary</li>
+</ul>
+<p>Cross-target execution remains separate. The current frontend rejects
+<code>fol code run</code> and <code>fol code test</code> for a target that cannot execute on the
+host; use an appropriate external runner for that artifact. Adding bundled
+std does not change target compatibility.</p>
+<p>That keeps the first shipped std honest:</p>
+<ul>
+<li>real FOL package</li>
+<li>real import path</li>
+<li>real hosted example coverage</li>
+<li>no fake placeholder <code>std.os</code> module yet</li>
+</ul>
+<p>Canonical bootstrap example packages:</p>
+<ul>
+<li>std-free executable artifacts that use the normal build/run route:
+<ul>
+<li><code>examples/core_run_min</code></li>
+<li><code>examples/memo_run_min</code></li>
+</ul>
+</li>
+<li>bundled-std consumers:
+<ul>
+<li><code>examples/std_bundled_fmt</code></li>
+<li><code>examples/std_bundled_io</code></li>
+<li><code>examples/std_explicit_pkg</code></li>
+<li><code>examples/std_alias_pkg</code></li>
+<li><code>examples/std_substrate_echo</code></li>
+</ul>
+</li>
+</ul>
+<p>Older hosted std examples should use bundled std modules when one already exists.
+That means current echo-based examples should prefer <code>std.io</code> instead of calling
+<code>.echo(...)</code> directly unless the example is explicitly about the primitive
+substrate.</p>
+<p>The one explicit raw-substrate example is:</p>
+<ul>
+<li><code>examples/std_substrate_echo</code></li>
+</ul>
+<p>No other shipped example should use raw <code>.echo(...)</code> when an equivalent bundled
+<code>std.io</code> wrapper already exists.</p>
+<h2 id="editing-bundled-std"><a class="header" href="#editing-bundled-std">Editing Bundled Std</a></h2>
+<p>Normal local iteration should edit:</p>
+<ul>
+<li><code>lang/library/std</code></li>
+</ul>
+<p>Normal compiler and CLI flows should pick it up automatically without extra flags.</p>
+<p>Use an explicit <code>--std-root &lt;DIR&gt;</code> override only when you deliberately want to:</p>
+<ul>
+<li>test an alternate std checkout</li>
+<li>isolate resolver/import behavior with a synthetic std tree</li>
+<li>compare bundled std against a temporary experimental root</li>
+</ul>
+<p>That override is for development and tests. It is not the normal user workflow.</p>
+<h2 id="shipped-v2-example-execution"><a class="header" href="#shipped-v2-example-execution">Shipped V2 Example Execution</a></h2>
+<p>The shipped executable <code>V2</code> examples that use bundled <code>std</code> are:</p>
+<ul>
+<li><code>examples/generic_type_exec_m1m2</code></li>
+<li><code>examples/generic_standard_constraint_m1m2</code></li>
+</ul>
+<p>Their checked-in <code>build.fol</code> files use the normal bundled-<code>std</code> declaration:</p>
+<pre><code class="language-fol">build.add_dep({
+    alias = "std",
+    source = "internal",
+    target = "standard",
+});
+</code></pre>
+<p>Normal local execution should run from the example root with ordinary frontend
+commands:</p>
+<ul>
+<li><code>fol code build</code></li>
+<li><code>fol code run</code></li>
+</ul>
+<p>The normal user path does not require <code>--package-store-root</code> or <code>--std-root</code>.
+Those flags exist for harnesses, fixture isolation, and explicit override work,
+not as part of the shipped V2 example contract.</p>
+<p>These examples declare bundled std because their source uses hosted std APIs.
+The <code>fol code run</code> command itself does not impose that dependency.</p>
+<div style="break-before: page; page-break-before: always;"></div>
 <h1 id="error-handling"><a class="header" href="#error-handling">Error Handling</a></h1>
 <p>FOL does not center error handling around exceptions.</p>
 <p>This section distinguishes two broad error categories:</p>
@@ -11347,7 +12599,7 @@ structured diagnostics and explanations, formatter/tool commands, LSP
 diagnostics/navigation/completion/tokens, Tree-sitter grammar/queries/corpus,
 tests, docs, and the book. The exact cross-layer mapping lives in
 <a href="#end-to-end-feature-completeness">Compiler Integration</a>
-and the repository-level <code>docs/editor-sync.md</code> matrix.</p>
+and the <a href="#editor-sync">Editor Sync Contract</a> matrix.</p>
 <h2 id="shipped-example-inventory"><a class="header" href="#shipped-example-inventory">Shipped example inventory</a></h2>
 <h3 id="m1-ownership-and-owned-allocation"><a class="header" href="#m1-ownership-and-owned-allocation">M1: ownership and owned allocation</a></h3>
 <p>Positive:</p>
@@ -11474,7 +12726,7 @@ and the repository-level <code>docs/editor-sync.md</code> matrix.</p>
 <li><code>examples/fail_mem_shared_ptr_write_m3</code></li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div>
-<h1 id="ownership"><a class="header" href="#ownership">Ownership</a></h1>
+<h1 id="ownership-1"><a class="header" href="#ownership-1">Ownership</a></h1>
 <p>FOL’s V3 memory model uses compile-time ownership. It does not add a garbage
 collector, runtime ownership tags, or user-defined destructors.</p>
 <p>V3 ships unique heap ownership, move checking, lexical borrowing, and typed
@@ -12194,7 +13446,7 @@ routing, structured diagnostics and explanations, formatter/tool commands, LSP
 diagnostics/navigation/completion/tokens, Tree-sitter grammar/queries/corpus,
 tests, docs, and the book. The exact cross-layer mapping lives in
 <a href="#end-to-end-feature-completeness">Compiler Integration</a>
-and the repository-level <code>docs/editor-sync.md</code> matrix.</p>
+and the <a href="#editor-sync">Editor Sync Contract</a> matrix.</p>
 <h2 id="shipped-example-inventory-1"><a class="header" href="#shipped-example-inventory-1">Shipped example inventory</a></h2>
 <p>This is the canonical processor example inventory. The milestone chapters and
 the V3 processor plan link here instead of maintaining smaller lists that can
@@ -14651,6 +15903,676 @@ folc tool asm inspect  kernel.o
 <code>M1001</code>–<code>M3001</code> diagnostics, document symbols for assembly functions, and hover
 cards displaying calling-convention register mappings (<code>$param -&gt; reg</code>),
 instruction register/flag/stack effects, and static CFG/ABI summaries.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="design-records"><a class="header" href="#design-records">Design Records</a></h1>
+<p>These pages record the scope and decisions of the V2 milestones: what “full V2”
+means, how the runtime and backend are built, which repository gates enforce it,
+and what the generics and standards milestones delivered. Integration tests read
+them and fail when they no longer match the compiler.</p>
+<ul>
+<li><a href="#v2-full-contract">V2 Full Contract</a></li>
+<li><a href="#v2-runtime-and-backend-strategy">V2 Runtime And Backend Strategy</a></li>
+<li><a href="#v2-quality-gates">V2 Quality Gates</a></li>
+<li><a href="#v2-generics-milestone-1">V2 Generics Milestone 1</a></li>
+<li><a href="#v2-standards-milestone-2">V2 Standards Milestone 2</a></li>
+</ul>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="v2-full-contract"><a class="header" href="#v2-full-contract">V2 Full Contract</a></h1>
+<p>This note freezes what “full V2” means for the current FOL codebase.</p>
+<p>It does not mean every later example in the book.
+It does not include the broader dispatch/inference direction shown in some
+future-facing examples.</p>
+<p>Current full <code>V2</code> target:</p>
+<ul>
+<li>executable generic routines</li>
+<li>generic types</li>
+<li>executable protocol standards</li>
+<li>standards-as-constraints</li>
+</ul>
+<p>Still out of scope for this <code>V2</code> target:</p>
+<ul>
+<li>blueprint standards</li>
+<li>extended standards</li>
+<li>standards as ordinary concrete value types</li>
+<li>broad dispatch driven by standards</li>
+<li>broader inference driven by standards</li>
+<li>object-style dispatch semantics</li>
+</ul>
+<p>The implementation rule is:</p>
+<ul>
+<li>land one exact compiler/runtime/editor contract for the surfaces above</li>
+<li>keep later dispatch-oriented work outside <code>V2</code> until chosen explicitly</li>
+</ul>
+<h2 id="generic-type-contract"><a class="header" href="#generic-type-contract">Generic Type Contract</a></h2>
+<p>Full <code>V2</code> includes generic types.</p>
+<p>Chosen contract:</p>
+<ul>
+<li>generic type declarations are part of full <code>V2</code></li>
+<li>the canonical declaration surface follows the existing parser-owned shape, for
+example <code>typ Box(T: item): rec = { ... };</code></li>
+<li>generic records and generic aliases are part of the target</li>
+<li>generic argument arity must be explicit and exact</li>
+<li>generic types remain a compile-time instantiation surface under the chosen
+monomorphization strategy</li>
+</ul>
+<p>Still outside this generic-type contract:</p>
+<ul>
+<li>generic inference for type arguments by unrelated contextual usage</li>
+<li>generic constraints beyond standards-as-constraints</li>
+<li>a second runtime-owned reified generic type system</li>
+</ul>
+<h2 id="constraint-contract"><a class="header" href="#constraint-contract">Constraint Contract</a></h2>
+<p>Full <code>V2</code> includes standards-as-constraints.</p>
+<p>Chosen contract:</p>
+<ul>
+<li>generic constraints are expressed through standards</li>
+<li>protocol standards are the only constraint surface in the full <code>V2</code> target</li>
+<li>constrained generic routines remain procedural call binding, not object
+dispatch</li>
+<li>constraint satisfaction is checked statically through declared conformance</li>
+</ul>
+<p>Still outside this constraint contract:</p>
+<ul>
+<li>non-standard generic constraint languages</li>
+<li>blueprint standards as constraints</li>
+<li>extended standards as constraints</li>
+<li>dispatch or inference driven by constraints</li>
+</ul>
+<h2 id="blueprint-standards"><a class="header" href="#blueprint-standards">Blueprint Standards</a></h2>
+<p>Blueprint standards are part of the shipped full <code>V2</code> contract
+(workstream M).</p>
+<p>Decision:</p>
+<ul>
+<li><code>std X: blu</code> declares required data fields as a static contract</li>
+<li>conformance is checked at type declaration time against the conformer’s
+record fields</li>
+<li>there is no data inheritance and no runtime component; blueprints stay
+purely compile-time field-shape checks</li>
+<li><code>examples/standards_blueprint_m2</code> is the canonical positive example and
+<code>examples/fail_standard_blueprint_m2</code> pins the rejection wording</li>
+</ul>
+<h2 id="extended-standards"><a class="header" href="#extended-standards">Extended Standards</a></h2>
+<p>Extended standards are part of the shipped full <code>V2</code> contract
+(workstream N).</p>
+<p>Decision:</p>
+<ul>
+<li><code>std X: ext</code> combines required routines and required fields in one
+standard</li>
+<li>conformance checks both halves with the same static machinery as
+protocol and blueprint standards</li>
+<li><code>examples/standards_extended_m2</code> is the canonical positive example</li>
+</ul>
+<h2 id="dispatch-and-inference"><a class="header" href="#dispatch-and-inference">Dispatch And Inference</a></h2>
+<p>Broader dispatch and inference semantics are not part of the full <code>V2</code> target.</p>
+<p>Decision:</p>
+<ul>
+<li>full <code>V2</code> does not include standards-driven dispatch</li>
+<li>full <code>V2</code> does not include broader inference driven by standards</li>
+<li>constrained generic calls remain procedural and statically checked</li>
+<li>future dispatch-oriented examples in the book should be read as later work,
+not current <code>V2</code></li>
+</ul>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="v2-runtime-and-backend-strategy"><a class="header" href="#v2-runtime-and-backend-strategy">V2 Runtime And Backend Strategy</a></h1>
+<p>This note freezes the execution strategy for the current full <code>V2</code> target.</p>
+<p>Chosen strategy:</p>
+<ul>
+<li>monomorphization for executable generic routines</li>
+<li>monomorphization for generic type instantiations</li>
+<li>monomorphized conformance-aware code generation for standards-as-constraints</li>
+</ul>
+<p>This means:</p>
+<ul>
+<li>lowering should resolve supported generic and constrained uses into concrete
+instantiated lowered routines and lowered types</li>
+<li>backend emission should not introduce a second witness/dictionary calling
+convention for the current <code>V2</code> target</li>
+<li>standard-constrained calls should become ordinary emitted receiver-qualified
+or monomorphized routine calls after compile-time conformance checking</li>
+<li>protocol standards should remain procedural contracts, not a runtime object
+model</li>
+<li><code>fol-runtime</code> remains a runtime support crate, not a second generic or
+standards object system</li>
+</ul>
+<p>Explicit non-goals for this strategy:</p>
+<ul>
+<li>no dictionary passing for the current <code>V2</code> target</li>
+<li>no hybrid generic dispatch model</li>
+<li>no object-style runtime vtables</li>
+</ul>
+<p>Implementation rule:</p>
+<ul>
+<li><code>fol-lower</code> and <code>fol-backend</code> should use one monomorphization model</li>
+<li>tests and snapshots should describe instantiated lowered routines/types rather
+than mixed strategy output</li>
+</ul>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="v2-quality-gates"><a class="header" href="#v2-quality-gates">V2 Quality Gates</a></h1>
+<p>This file turns the plan’s cross-cutting <code>V2</code> gates into tracked repository
+contract.</p>
+<h2 id="compiler-pipeline-gate"><a class="header" href="#compiler-pipeline-gate">Compiler Pipeline Gate</a></h2>
+<p>Every executable <code>V2</code> language slice must land with:</p>
+<ul>
+<li>parser coverage in <code>test/parser</code></li>
+<li>resolver coverage in <code>test/resolver</code></li>
+<li>typecheck coverage in <code>test/typecheck</code></li>
+<li>lowering coverage in <code>lang/compiler/fol-lower</code></li>
+<li>backend or emitted-Rust coverage in <code>test/integration_tests</code></li>
+<li>compile-and-run app or example coverage in <code>test/apps</code> or <code>test/integration_tests</code></li>
+</ul>
+<p>The current canonical roots for the shipped <code>V2</code> matrix are:</p>
+<ul>
+<li><code>test/parser/test_parser_parts/v2_generics_m1.rs</code></li>
+<li><code>test/resolver/test_resolver_parts/generic_routines.rs</code></li>
+<li><code>test/typecheck/test_typecheck_generics_m1.rs</code></li>
+<li><code>test/typecheck/test_typecheck_standards_m2.rs</code></li>
+<li><code>lang/compiler/fol-lower/src/decls/tests.rs</code></li>
+<li><code>test/integration_tests/integration_editor_and_build.rs</code></li>
+<li><code>test/apps/test_apps.rs</code></li>
+</ul>
+<h2 id="tooling-gate"><a class="header" href="#tooling-gate">Tooling Gate</a></h2>
+<p>Every shipped <code>V2</code> slice must land with:</p>
+<ul>
+<li>editor-opened example coverage</li>
+<li>hover and definition coverage for new declarations</li>
+<li>tree-sitter query coverage for the shipped example matrix</li>
+</ul>
+<p>The current canonical roots for the shipped <code>V2</code> tooling gate are:</p>
+<ul>
+<li><code>lang/tooling/fol-editor/src/lsp/tests/example_models.rs</code></li>
+<li><code>lang/tooling/fol-editor/src/tree_sitter.rs</code></li>
+<li><code>test/integration_tests/integration_editor_and_build.rs</code></li>
+</ul>
+<h2 id="contract-gate"><a class="header" href="#contract-gate">Contract Gate</a></h2>
+<p>Every shipped <code>V2</code> slice must land with:</p>
+<ul>
+<li>the relevant book chapter updated</li>
+<li>docs notes updated or deleted</li>
+<li>the example matrix updated</li>
+<li>negative examples updated when the semantic boundary changes</li>
+</ul>
+<p>The current canonical roots for the shipped <code>V2</code> contract gate are:</p>
+<ul>
+<li><a href="#v2-full-contract">V2 Full Contract</a></li>
+<li><a href="#v2-generics-milestone-1">V2 Generics Milestone 1</a></li>
+<li><a href="#v2-standards-milestone-2">V2 Standards Milestone 2</a></li>
+<li><code>book/src/500_items/500_generics.md</code></li>
+<li><code>book/src/500_items/400_standards.md</code></li>
+<li><code>examples</code></li>
+<li><code>test/integration_tests/integration_editor_and_build.rs</code></li>
+</ul>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="v2-generics-milestone-1"><a class="header" href="#v2-generics-milestone-1">V2 Generics Milestone 1</a></h1>
+<p>Scope:</p>
+<ul>
+<li>this note records the shipped generics surface and the examples that pin it</li>
+<li>the full language contract lives in <a href="#v2-full-contract">V2 Full Contract</a></li>
+</ul>
+<p>This note freezes the intended scope for the first <code>V2</code> generics milestone.</p>
+<p>It is not the full <code>V2</code> generic design.
+It is not the standards/conformance plan.
+It is not the later dispatch and inference plan.</p>
+<p>The goal of Milestone 1 is narrower:</p>
+<ul>
+<li>make one honest generic-routine core real end to end</li>
+</ul>
+<h2 id="included-target"><a class="header" href="#included-target">Included target</a></h2>
+<p>Milestone 1 is about generic routines only.</p>
+<p>The intended supported subset is:</p>
+<ul>
+<li>generic routine declarations</li>
+<li>type parameters only</li>
+<li>generic parameter references in routine parameter types</li>
+<li>generic parameter references in routine return types</li>
+<li>direct routine calls with narrow argument-driven inference only</li>
+</ul>
+<p>Milestone 1 call contract:</p>
+<ul>
+<li>direct calls like <code>pick(1)</code> are the only supported generic call path</li>
+<li>explicit generic-call syntax is not part of Milestone 1</li>
+<li>contextual return-type inference is not part of Milestone 1</li>
+<li>generic routines are not first-class plain routine values in Milestone 1</li>
+<li>postfix template-call syntax such as <code>value$</code> is a separate parser surface and
+remains unsupported for generic-call semantics</li>
+</ul>
+<p>The compiler should only claim this milestone when the feature is real across:</p>
+<ul>
+<li>parser</li>
+<li>resolver</li>
+<li>typecheck</li>
+<li>diagnostics</li>
+<li>later stages needed by the chosen subset</li>
+<li>editor/tree-sitter audit</li>
+</ul>
+<h2 id="explicitly-out-of-scope"><a class="header" href="#explicitly-out-of-scope">Explicitly out of scope</a></h2>
+<p>The following stay outside Milestone 1:</p>
+<ul>
+<li>generic type declarations</li>
+<li>standards/protocol conformance</li>
+<li>blueprints</li>
+<li>extensions</li>
+<li>rich generic constraint solving</li>
+<li>advanced generic inference</li>
+<li>broad dispatch work</li>
+<li>object-style dispatch interpretation</li>
+</ul>
+<h2 id="current-implemented-milestone-1-truth"><a class="header" href="#current-implemented-milestone-1-truth">Current implemented Milestone 1 truth</a></h2>
+<p>At the current repo state after the landed Milestone 1 semantic slices:</p>
+<ul>
+<li>parser accepts generic routine declarations in the chosen narrow shape</li>
+<li>parser owns duplicate generic-parameter name rejection before resolver</li>
+<li>resolver binds routine-local generic parameter symbols in supported type positions</li>
+<li>typecheck supports direct generic routine calls with narrow argument-driven inference</li>
+<li>generic routine values remain unsupported</li>
+<li>generic routine lowering now succeeds for the shipped Milestone 1 examples</li>
+<li>backend execution now works for the shipped positive Milestone 1 examples</li>
+<li>receiver-qualified generic routines now lower and execute through method sugar</li>
+<li>concrete instantiated generic-type receivers such as <code>Box[int]</code> now lower and execute too</li>
+<li>generic receiver routines such as <code>fun (Box[T])get(T)(): T</code> now lower,
+monomorphize into concrete per-instantiation clones, and execute</li>
+<li>receiver-qualified routine bodies can read receiver state through <code>self</code></li>
+<li>generic type templates are recorded for every source unit before other
+declarations lower, so cross-file generic instantiation no longer depends
+on file ordering</li>
+<li>default-argument generic routines are part of the current executable M1 subset</li>
+<li>generic routines with concrete recoverable error types are part of the current executable M1 subset</li>
+<li>full <code>V2</code> execution examples now also exist for:
+<ul>
+<li><code>examples/generic_type_exec_m1m2</code></li>
+<li><code>examples/generic_standard_constraint_m1m2</code></li>
+</ul>
+</li>
+<li>generic type declarations now use the positively named semantic-check fixture
+<code>examples/generic_type_semantic_m1m2</code></li>
+<li>nested generic-type composition now typechecks and executes for the checked
+nested-record subset such as <code>Box[Box[int]]</code></li>
+<li>generic type instantiations now carry nominal identity: <code>Box[int]</code> and
+<code>Cup[int]</code> stay distinct types even when they share a field shape, so a
+method shared by name dispatches to each base’s own receiver routine instead
+of gating as ambiguous; runtime-pinned by
+<code>examples/generic_receiver_overload_m1m2</code></li>
+<li>a generic standard now works as a generic-parameter constraint
+(<code>fun drive(T: Holder[int])(...)</code>): the standard’s own parameters are bound to
+the constraint arguments, so a constraint call substitutes them (a required
+<code>fun fetch(): Item</code> on <code>Holder[int]</code> types as <code>int</code>) and the conformer must
+claim the standard at matching arguments; runtime-pinned by
+<code>examples/generic_standard_constraint_generic_m1m2</code></li>
+</ul>
+<p>That means the current honest boundary is:</p>
+<ul>
+<li>parser/resolver/typecheck fixtures, lowered snapshots, editor-opened
+examples, and compile-and-run examples are the current validation path for
+Milestone 1 generic routine examples</li>
+<li>the chosen executable M1 edge cases are now:
+<ul>
+<li>receiver-qualified generic routines</li>
+<li>concrete instantiated generic-type receivers</li>
+<li>default-argument generic routines</li>
+<li>generic routines with concrete recoverable error types</li>
+</ul>
+</li>
+<li>generic error shells remain explicitly unsupported in M1</li>
+<li>no narrowing slice should pretend resolver owns duplicate generic-name
+diagnostics when parser already rejects them first</li>
+<li>no narrowing slice should claim all generic edge cases work in Milestone 1
+before those cases are chosen and tested explicitly</li>
+</ul>
+<h2 id="immediate-implementation-rule"><a class="header" href="#immediate-implementation-rule">Immediate implementation rule</a></h2>
+<p>Milestone 1 should not silently absorb later <code>V2</code> work.</p>
+<p>In particular:</p>
+<ul>
+<li>no generic types</li>
+<li>no standards-as-constraints semantics inside the narrow Milestone 1 core</li>
+<li>no full inference</li>
+<li>no explicit generic-call syntax</li>
+<li>no broad dispatch rules</li>
+</ul>
+<p>If those surfaces are parsed but not part of the chosen semantic subset, they
+must fail explicitly and locally.</p>
+<h2 id="hardening-obligations"><a class="header" href="#hardening-obligations">Hardening obligations</a></h2>
+<p>Milestone 1 is already implemented narrowly enough that hardening now matters
+more than widening.</p>
+<p>Positive obligations:</p>
+<ul>
+<li>parser must keep accepted generic routine headers stable</li>
+<li>resolver must keep generic parameters routine-local and visible in supported
+type positions</li>
+<li>typecheck must keep direct argument-driven inference stable for the current
+subset</li>
+<li>editor-opened example packages must remain clean through parse/resolve/typecheck</li>
+</ul>
+<p>Negative obligations:</p>
+<ul>
+<li>malformed generic headers must fail clearly in parser</li>
+<li>duplicate generic parameter names remain parser-owned</li>
+<li>generic parameter references outside routine scope must fail in resolver</li>
+<li>generic routine values must fail in typecheck</li>
+<li>non-standard generic constraints must fail explicitly</li>
+<li>lowering must continue to succeed for the shipped examples</li>
+<li>backend execution must continue to succeed for the shipped positive examples</li>
+<li>broader edge cases must keep explicit tests and explicit acceptance/rejection</li>
+</ul>
+<p>Hardening examples that should remain in sync:</p>
+<ul>
+<li>positive
+<ul>
+<li><code>examples/generic_routine_m1</code></li>
+<li><code>examples/generic_routine_pair_m1</code></li>
+<li><code>examples/generic_routine_cross_file_m1</code></li>
+<li><code>examples/generic_receiver_m1</code></li>
+<li><code>examples/generic_receiver_cross_file_m1</code></li>
+<li><code>examples/generic_type_semantic_m1m2</code></li>
+<li><code>examples/generic_type_exec_m1m2</code></li>
+<li><code>examples/generic_standard_constraint_m1m2</code></li>
+</ul>
+</li>
+<li>negative
+<ul>
+<li><code>examples/fail_generic_misuse_m1</code></li>
+<li><code>examples/fail_generic_cross_file_m1</code></li>
+<li><code>examples/fail_generic_receiver_m1</code></li>
+<li><code>examples/fail_generic_standard_constraint_m1m2</code></li>
+</ul>
+</li>
+</ul>
+<p>Current hardened example matrix:</p>
+<ul>
+<li>positive lowered examples</li>
+<li>positive executable examples beyond the narrow M1 core
+<ul>
+<li><code>examples/generic_type_exec_m1m2</code></li>
+<li><code>examples/generic_standard_constraint_m1m2</code></li>
+</ul>
+</li>
+<li>positive executable generic-receiver examples
+<ul>
+<li><code>examples/generic_receiver_m1</code></li>
+<li><code>examples/generic_receiver_cross_file_m1</code></li>
+</ul>
+</li>
+<li>positive semantic-check or lowered examples
+<ul>
+<li><code>examples/generic_routine_m1</code></li>
+<li><code>examples/generic_routine_pair_m1</code></li>
+<li><code>examples/generic_routine_cross_file_m1</code></li>
+<li><code>examples/generic_type_semantic_m1m2</code></li>
+</ul>
+</li>
+<li>negative semantic-boundary examples
+<ul>
+<li><code>examples/fail_generic_misuse_m1</code></li>
+<li><code>examples/fail_generic_cross_file_m1</code></li>
+<li><code>examples/fail_generic_receiver_m1</code></li>
+<li><code>examples/fail_generic_standard_constraint_m1m2</code></li>
+</ul>
+</li>
+</ul>
+<h2 id="second-pass-hardening-targets"><a class="header" href="#second-pass-hardening-targets">Second-pass hardening targets</a></h2>
+<p>The first hardening pass covered the broad Milestone 1 contract.
+The second pass is narrower and deeper.</p>
+<p>Current hardening targets:</p>
+<ul>
+<li>receiver-qualified generic routines
+<ul>
+<li>parser, typecheck, lowering, and runtime now pin the current truth</li>
+</ul>
+</li>
+<li>richer signature-position generic usage
+<ul>
+<li>nested optional, error-shell, and container positions must keep explicit
+current behavior</li>
+</ul>
+</li>
+<li>default arguments in generic routines
+<ul>
+<li>executable behavior is now pinned for matching inference cases</li>
+</ul>
+</li>
+<li>concrete recoverable error types in generic routines
+<ul>
+<li>executable behavior is now pinned for current <code>check(...)</code> usage</li>
+</ul>
+</li>
+<li>imported and cross-file generic routine calls
+<ul>
+<li><code>loc</code>/workspace cases must be pinned independently from single-file cases</li>
+</ul>
+</li>
+<li>editor and tree-sitter coverage depth
+<ul>
+<li>checked-in generic examples need deeper real-example coverage, not only
+open-cleanly checks</li>
+</ul>
+</li>
+</ul>
+<p>Current deeper hardening boundaries now pinned too:</p>
+<ul>
+<li>generic hover and definition on checked-in examples are covered</li>
+<li>plain completion still does not pretend generic-smart suggestions where the
+current editor does not provide them</li>
+<li>nested generic-type composition is pinned for the checked nested-record
+subset without widening into recursive generic self-instantiation</li>
+<li>the negative generic-constraint conformance example is:
+<ul>
+<li><code>examples/fail_generic_standard_constraint_m1m2</code></li>
+</ul>
+</li>
+</ul>
+<h2 id="current-documented-narrow-limits"><a class="header" href="#current-documented-narrow-limits">Current documented narrow limits</a></h2>
+<p>The shipped narrow <code>V2</code> surface still keeps these limits explicit:</p>
+<ul>
+<li>underconstrained generic calls are rejected instead of using broader
+solver-style inference</li>
+<li>generic routines are not first-class routine values</li>
+<li>generic error shells remain unsupported in the Milestone 1 routine subset</li>
+<li>recursive value edges remain rejected, including recursive generic
+instantiation through an inline container; V3 owned heap edges such as
+<code>opt @Node</code> are now legal and lower nominally to <code>Option&lt;Box&lt;Node&gt;&gt;</code>; the
+remaining boundary is pinned by <code>examples/fail_generic_recursive_m1m2</code></li>
+</ul>
+<p>If any of these limits change, they should move through a dedicated
+implementation slice with parser, typecheck, editor, doc, and example updates
+rather than disappearing from the contract silently.</p>
+<p>Second-pass hardening must not widen Milestone 1 into:</p>
+<ul>
+<li>generic constraints</li>
+<li>generic types</li>
+<li>first-class generic routine values</li>
+<li>broad generic edge-case support without explicit tests</li>
+</ul>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="v2-standards-milestone-2"><a class="header" href="#v2-standards-milestone-2">V2 Standards Milestone 2</a></h1>
+<p>Scope:</p>
+<ul>
+<li>this note records the shipped standards surface and the examples that pin it</li>
+<li>the full language contract lives in <a href="#v2-full-contract">V2 Full Contract</a></li>
+</ul>
+<p>This note freezes the intended scope for the second <code>V2</code> milestone.</p>
+<p>It follows the completed generic-routine Milestone 1.
+It is not the whole remaining <code>V2</code> contract design.
+It is not the later dispatch and inference plan.</p>
+<p>The goal of Milestone 2 is narrower:</p>
+<ul>
+<li>make one honest standards/conformance core real end to end</li>
+</ul>
+<h2 id="included-target-1"><a class="header" href="#included-target-1">Included target</a></h2>
+<p>Milestone 2 starts with protocol standards first.</p>
+<p>The intended supported subset is:</p>
+<ul>
+<li>named protocol standards declared with <code>std name: pro = { ... }</code></li>
+<li>required receiver-qualified routine signatures only</li>
+<li>type-side conformance headers written through the existing type-contract
+syntax, for example <code>typ Rect()(geo): rec = { ... }</code></li>
+</ul>
+<p>Milestone 2 contract note:</p>
+<ul>
+<li><code>pro</code> is the first supported standard kind</li>
+<li>required routines are the first supported contract members</li>
+<li>required data members remain out of scope for the first semantic batch</li>
+<li>conformance remains procedural, not object-dispatch based</li>
+<li>standards are not ordinary concrete value or parameter types</li>
+<li>exact routine-signature matching is required for conformance</li>
+<li>extra overloads are allowed when one exact required-routine match exists</li>
+<li>exact-match ambiguity still stops at the resolver duplicate boundary</li>
+</ul>
+<h2 id="explicitly-out-of-scope-1"><a class="header" href="#explicitly-out-of-scope-1">Explicitly out of scope</a></h2>
+<p>The following stay outside Milestone 2 unless a later slice changes the scope
+deliberately:</p>
+<ul>
+<li>blueprint standards as semantic contracts</li>
+<li>extended standards as semantic contracts</li>
+<li>standards with generic constraints</li>
+<li>standards as concrete ordinary value types</li>
+<li>dispatch and inference based on standards</li>
+<li>object-style method dispatch</li>
+<li>richer extension machinery</li>
+</ul>
+<h2 id="current-implemented-truth"><a class="header" href="#current-implemented-truth">Current implemented truth</a></h2>
+<p>At the current repo state after the landed Milestone 2 semantic slices:</p>
+<ul>
+<li>parser accepts protocol, blueprint, and extended standards</li>
+<li>parser accepts explicit type-side contract headers</li>
+<li>resolver collects top-level standard symbols</li>
+<li>resolver resolves type-side contract references against those symbols</li>
+<li>typecheck implements protocol-only procedural conformance for required
+receiver-qualified routines</li>
+<li>blueprint and extended standards remain explicitly unsupported</li>
+<li>lowering now preserves protocol-standard and conformance metadata for
+diagnostics, audits, and backend-owned procedural lowering</li>
+<li>backend execution now works for the checked-in positive protocol examples
+through ordinary receiver-qualified routine emission, not through a second
+runtime object model</li>
+</ul>
+<h2 id="immediate-implementation-rule-1"><a class="header" href="#immediate-implementation-rule-1">Immediate implementation rule</a></h2>
+<p>Milestone 2 should not silently absorb later <code>V2</code> work.</p>
+<p>In particular:</p>
+<ul>
+<li>no blueprint semantics until chosen explicitly</li>
+<li>no extended-standard semantics until chosen explicitly</li>
+<li>no standards-as-dispatch</li>
+<li>no generic-constrained standards</li>
+<li>no pretending parser support alone means contracts are implemented</li>
+</ul>
+<p>If those surfaces are parsed but not part of the chosen semantic subset, they
+must fail explicitly and locally.</p>
+<h2 id="hardening-obligations-1"><a class="header" href="#hardening-obligations-1">Hardening obligations</a></h2>
+<p>Milestone 2 is now at the stage where edge-case coverage matters more than
+widening.</p>
+<p>Positive obligations:</p>
+<ul>
+<li>parser must keep accepted protocol-standard syntax stable</li>
+<li>resolver must keep standard symbols and type-side claims stable across files</li>
+<li>typecheck must keep protocol conformance stable for the current subset</li>
+<li>editor-opened example packages must remain clean through parse/resolve/typecheck</li>
+</ul>
+<p>Negative obligations:</p>
+<ul>
+<li>malformed standard bodies must fail clearly</li>
+<li>malformed conformance claims must fail clearly</li>
+<li>unsupported <code>blu</code> and <code>ext</code> claims must fail clearly</li>
+<li>standards used as ordinary types must fail clearly</li>
+<li>generic constraints using standards must follow the full <code>V2</code> constraints contract</li>
+<li>backend/runtime execution must stay procedural rather than drifting into object dispatch</li>
+<li>docs must not imply that lowered protocol metadata creates a runtime witness,
+vtable, or object-dispatch layer</li>
+</ul>
+<p>Hardening examples that should remain in sync:</p>
+<ul>
+<li>positive
+<ul>
+<li><code>examples/standards_protocol_m2</code></li>
+<li><code>examples/standards_protocol_pair_m2</code></li>
+<li><code>examples/standards_protocol_multi_m2</code></li>
+</ul>
+</li>
+<li>negative
+<ul>
+<li><code>examples/fail_standard_blueprint_m2</code></li>
+<li><code>examples/fail_standard_as_type_m2</code></li>
+<li><code>examples/fail_standard_missing_routine_m2</code></li>
+<li><code>examples/fail_standard_signature_m2</code></li>
+<li><code>examples/fail_standard_import_ambiguity_m2</code></li>
+</ul>
+</li>
+</ul>
+<p>Current hardened example matrix:</p>
+<ul>
+<li>positive executable examples
+<ul>
+<li><code>examples/standards_protocol_m2</code></li>
+<li><code>examples/standards_protocol_pair_m2</code></li>
+<li><code>examples/standards_protocol_multi_m2</code></li>
+</ul>
+</li>
+<li>negative semantic-boundary examples
+<ul>
+<li><code>examples/fail_standard_blueprint_m2</code></li>
+<li><code>examples/fail_standard_as_type_m2</code></li>
+<li><code>examples/fail_standard_missing_routine_m2</code></li>
+<li><code>examples/fail_standard_signature_m2</code></li>
+<li><code>examples/fail_standard_import_ambiguity_m2</code></li>
+</ul>
+</li>
+</ul>
+<h2 id="current-documented-narrow-limits-1"><a class="header" href="#current-documented-narrow-limits-1">Current documented narrow limits</a></h2>
+<p>The shipped narrow <code>V2</code> standards subset still keeps these limits explicit:</p>
+<ul>
+<li>protocol standards support only the current required routine-signature surface</li>
+<li>generic required routine signatures remain unsupported</li>
+<li>receiver-qualified required routine signatures remain unsupported</li>
+<li>capturing required routine signatures remain unsupported</li>
+<li>standards cannot be used as ordinary value types</li>
+<li>default standard implementations remain unsupported</li>
+</ul>
+<p>If the project lifts any of these limits, that should happen in a dedicated
+implementation slice with compiler, backend, editor, doc, and example work in
+the same change set.</p>
+<h2 id="second-pass-hardening-targets-1"><a class="header" href="#second-pass-hardening-targets-1">Second-pass hardening targets</a></h2>
+<p>The first hardening pass covered the broad Milestone 2 protocol subset.
+The second pass is focused on deeper edge-case truth.</p>
+<p>Current hardening targets:</p>
+<ul>
+<li>multi-standard conformance on one type
+<ul>
+<li>resolver, typecheck, and examples must all agree on the exact subset</li>
+</ul>
+</li>
+<li>imported-standard conformance truth
+<ul>
+<li>cross-file and imported claims must be pinned at typecheck, not only
+resolver</li>
+</ul>
+</li>
+<li>unsupported requirement-shape diagnostics
+<ul>
+<li>each unsupported required-routine shape should keep one exact message path</li>
+</ul>
+</li>
+<li>deeper editor and tree-sitter coverage
+<ul>
+<li>standards examples need more than open-cleanly and highlight-only checks</li>
+</ul>
+</li>
+</ul>
+<p>Current deeper hardening boundaries now pinned too:</p>
+<ul>
+<li>imported-standard ambiguity is represented by:
+<ul>
+<li><code>examples/fail_standard_import_ambiguity_m2</code></li>
+</ul>
+</li>
+<li>standards contract-header hover and definition are covered on checked-in
+examples</li>
+<li>required standard routine hover is still not claimed as a broader V2 editor
+feature</li>
+</ul>
+<p>Second-pass hardening must keep these surfaces out of scope:</p>
+<ul>
+<li>blueprint standards</li>
+<li>extended standards</li>
+<li>standards as ordinary concrete types</li>
+<li>standards-driven dispatch or broader inference</li>
+</ul>
 
                     </main>
 
