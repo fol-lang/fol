@@ -83,13 +83,15 @@ fn folc() -> PathBuf {
 }
 
 fn stage_example() -> PathBuf {
+    static NEXT_STAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
-        "fol-v4-c-import-{}-{}",
+        "fol-v4-c-import-{}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock")
-            .as_nanos()
+            .as_nanos(),
+        NEXT_STAGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let source = repo_root().join("examples/v4_c_import_scalar");
     copy_tree(&source, &root);
