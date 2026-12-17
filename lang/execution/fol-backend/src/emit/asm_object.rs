@@ -12,7 +12,7 @@ use fol_lower::{
     LoweredTypeTable, LoweredWorkspace,
 };
 use fol_resolver::PackageIdentity;
-use fol_types::{FloatWidth, IntWidth, ResolvedTarget, TargetArch};
+use fol_types::{FloatWidth, IntWidth, ResolvedTarget, TargetArch, TargetExecution};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -50,14 +50,68 @@ pub(crate) fn resolved_target_to_asma(target: &ResolvedTarget) -> Option<TargetS
     })
 }
 
-pub(crate) fn matching_asm_arm(
+pub(crate) enum AsmRenderOutcome {
+    UseFallback,
+    EmitOnly(String),
+    EmitWithFallback {
+        dispatch: String,
+        rust_fn_name: String,
+        fallback_name: String,
+    },
+}
+
+pub(crate) fn matching_asm_arms(
     spec: &LoweredAsmSpec,
     target_arch: TargetArch,
-) -> Option<&LoweredAsmArm> {
-    let want = fol_arch_to_asma(target_arch)?;
-    spec.arms
+) -> (Vec<&LoweredAsmArm>, Option<&LoweredAsmArm>) {
+    let Some(want) = fol_arch_to_asma(target_arch) else {
+        return (Vec::new(), None);
+    };
+    let mut feature_arms = Vec::new();
+    let mut baseline_arm = None;
+    for arm in &spec.arms {
+        if Arch::parse(&arm.arch) == Some(want) {
+            if arm.features.is_empty() {
+                baseline_arm = Some(arm);
+            } else {
+                feature_arms.push(arm);
+            }
+        }
+    }
+    feature_arms.sort_by(|a, b| {
+        b.features
+            .len()
+            .cmp(&a.features.len())
+            .then_with(|| a.features.cmp(&b.features))
+    });
+    (feature_arms, baseline_arm)
+}
+
+fn feature_check_expr(arch: Arch, features: &[String], execution: TargetExecution) -> String {
+    let checks: Vec<String> = features
         .iter()
-        .find(|arm| Arch::parse(&arm.arch) == Some(want))
+        .map(|feat| match (arch, execution) {
+            (Arch::X86_64, TargetExecution::Hosted) => {
+                let rust_feat = match feat.as_str() {
+                    "lzcnt" => "abm",
+                    other => other,
+                };
+                format!("std::arch::is_x86_feature_detected!(\"{rust_feat}\")")
+            }
+            (Arch::Aarch64, TargetExecution::Hosted) => {
+                format!("std::arch::is_aarch64_feature_detected!(\"{feat}\")")
+            }
+            (Arch::Riscv64, TargetExecution::Hosted) => {
+                format!("(cfg!(target_feature = \"{feat}\") || fol_runtime::cpu::riscv_has_feature(\"{feat}\"))")
+            }
+            _ => format!("cfg!(target_feature = \"{feat}\")"),
+        })
+        .collect();
+    if checks.is_empty() {
+        "true".to_string()
+    } else {
+        checks.join(" && ")
+    }
 }
 
 fn lowered_type_to_asma_abi(table: &LoweredTypeTable, id: LoweredTypeId) -> Option<AbiType> {
@@ -99,21 +153,23 @@ fn lowered_type_to_c_rust_type(
     }
 }
 
-/// Renders a zero-codegen `extern "C"` bridge for an `asm` routine matching `target_arch`.
-/// Returns `Ok(None)` when the routine should instead emit its lowered FOL `fallback` body.
+/// Renders a zero-codegen `extern "C"` bridge (or cached CPU feature dispatcher) for an `asm`
+/// routine matching `target_arch`.
 pub(crate) fn render_asm_routine_if_active(
     workspace: &LoweredWorkspace,
     package_identity: &PackageIdentity,
     routine: &LoweredRoutine,
     type_table: &LoweredTypeTable,
     target_arch: TargetArch,
-) -> BackendResult<Option<String>> {
+    execution: TargetExecution,
+) -> BackendResult<AsmRenderOutcome> {
     let Some(spec) = &routine.asm_spec else {
-        return Ok(None);
+        return Ok(AsmRenderOutcome::UseFallback);
     };
-    if spec.external_file.is_none() && matching_asm_arm(spec, target_arch).is_none() {
+    let (feature_arms, baseline_arm) = matching_asm_arms(spec, target_arch);
+    if spec.external_file.is_none() && feature_arms.is_empty() && baseline_arm.is_none() {
         if spec.has_fallback {
-            return Ok(None);
+            return Ok(AsmRenderOutcome::UseFallback);
         }
         return Err(BackendError::new(
             BackendErrorKind::Unsupported,
@@ -144,6 +200,7 @@ pub(crate) fn render_asm_routine_if_active(
     };
 
     let rust_fn_name = mangle_routine_name(package_identity, routine.id, &routine.name);
+    let mut fn_param_names = Vec::with_capacity(routine.params.len());
     let mut fn_params = Vec::with_capacity(routine.params.len());
     let mut ext_params = Vec::with_capacity(routine.params.len());
     let mut call_args = Vec::with_capacity(routine.params.len());
@@ -155,6 +212,7 @@ pub(crate) fn render_asm_routine_if_active(
             .get(local_id)
             .map(|l| mangle_local_name(package_identity, routine.id, l.id, l.name.as_deref()))
             .unwrap_or_else(|| format!("p{idx}"));
+        fn_param_names.push(pname.clone());
         let fol_rust_ty = render_rust_type_in_workspace(Some(workspace), type_table, param_ty_id)?;
         match type_table.get(param_ty_id) {
             Some(LoweredType::Borrowed { inner, mutable }) => {
@@ -213,8 +271,89 @@ pub(crate) fn render_asm_routine_if_active(
         }
     };
 
+    if spec.external_file.is_none() && !feature_arms.is_empty() {
+        let arch = fol_arch_to_asma(target_arch).ok_or_else(|| {
+            BackendError::new(
+                BackendErrorKind::Unsupported,
+                format!(
+                    "M3001: unsupported target arch '{target_arch:?}' for asm feature dispatch"
+                ),
+            )
+        })?;
+        let ext_sig = ext_params.join(", ");
+        let c_args = call_args.join(", ");
+        let wrap_call = |sym: &str| {
+            let raw = format!("unsafe {{ {sym}({c_args}) }}");
+            if ret_is_bool {
+                format!("({raw}) != 0")
+            } else {
+                raw
+            }
+        };
+
+        let mut extern_decls = Vec::new();
+        let mut init_branches = Vec::new();
+        let mut match_arms = Vec::new();
+        for (idx, arm) in feature_arms.iter().enumerate() {
+            let sym = format!("{}__f{idx}", spec.link_symbol);
+            let sel_id = idx + 1;
+            extern_decls.push(format!("    fn {sym}({ext_sig}) -> {ret_c_ty};"));
+            let cond = feature_check_expr(arch, &arm.features, execution);
+            let prefix = if idx == 0 { "if" } else { "else if" };
+            init_branches.push(format!("        {prefix} {cond} {{ {sel_id}u8 }}"));
+            match_arms.push(format!("        {sel_id} => {},", wrap_call(&sym)));
+        }
+
+        let (default_arm, needs_fol_fallback) = if baseline_arm.is_some() {
+            let base_sym = format!("{}__base", spec.link_symbol);
+            extern_decls.push(format!("    fn {base_sym}({ext_sig}) -> {ret_c_ty};"));
+            (wrap_call(&base_sym), None)
+        } else if spec.has_fallback {
+            let fb_name = format!("{rust_fn_name}__fallback");
+            let call = format!("{fb_name}({})", fn_param_names.join(", "));
+            (call, Some(fb_name))
+        } else {
+            return Err(BackendError::new(
+                BackendErrorKind::Unsupported,
+                format!(
+                    "M3001: asm routine '{}' has feature-gated arms for '{arch}' without a baseline arm or fallback",
+                    routine.name
+                ),
+            ));
+        };
+        init_branches.push("        else { 255u8 }".to_string());
+        match_arms.push(format!("        _ => {default_arm},"));
+
+        let dispatch = format!(
+            "extern \"C\" {{\n{}\n}}\n\
+             #[inline(always)]\n\
+             pub fn {rust_fn_name}({}) -> {ret_fol_ty} {{\n\
+                 static __FOL_ASM_SEL: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);\n\
+                 let mut __sel = __FOL_ASM_SEL.load(core::sync::atomic::Ordering::Relaxed);\n\
+                 if __sel == 0 {{\n\
+                     __sel =\n{}\n        ;\n\
+                     __FOL_ASM_SEL.store(__sel, core::sync::atomic::Ordering::Relaxed);\n\
+                 }}\n\
+                 match __sel {{\n{}\n    }}\n\
+             }}\n",
+            extern_decls.join("\n"),
+            fn_params.join(", "),
+            init_branches.join("\n"),
+            match_arms.join("\n"),
+        );
+
+        return Ok(match needs_fol_fallback {
+            Some(fallback_name) => AsmRenderOutcome::EmitWithFallback {
+                dispatch,
+                rust_fn_name,
+                fallback_name,
+            },
+            None => AsmRenderOutcome::EmitOnly(dispatch),
+        });
+    }
+
     if spec.inline_hint && spec.external_file.is_none() {
-        if let Some(arm) = matching_asm_arm(spec, target_arch) {
+        if let Some(arm) = baseline_arm {
             if let Some(inline_rendered) = try_render_inline_core_asm(
                 spec,
                 arm,
@@ -229,7 +368,7 @@ pub(crate) fn render_asm_routine_if_active(
                 type_table,
                 target_arch,
             ) {
-                return Ok(Some(inline_rendered));
+                return Ok(AsmRenderOutcome::EmitOnly(inline_rendered));
             }
         }
     }
@@ -257,7 +396,7 @@ pub(crate) fn render_asm_routine_if_active(
         ret_fol_ty,
         body_expr,
     );
-    Ok(Some(rendered))
+    Ok(AsmRenderOutcome::EmitOnly(rendered))
 }
 
 fn canonical_inline_reg(arch: Arch, class: RegClass, id: u8) -> Option<String> {
@@ -685,7 +824,25 @@ pub(crate) fn emit_workspace_asm_objects(
                 external_files.insert(ext_path.clone());
                 continue;
             }
-            if let Some(arm) = matching_asm_arm(spec, target_arch) {
+            let (feature_arms, baseline_arm) = matching_asm_arms(spec, target_arch);
+            if !feature_arms.is_empty() {
+                for (idx, arm) in feature_arms.into_iter().enumerate() {
+                    active_routines.push((
+                        routine,
+                        spec,
+                        arm,
+                        format!("{}__f{idx}", spec.link_symbol),
+                    ));
+                }
+                if let Some(base) = baseline_arm {
+                    active_routines.push((
+                        routine,
+                        spec,
+                        base,
+                        format!("{}__base", spec.link_symbol),
+                    ));
+                }
+            } else if let Some(arm) = baseline_arm {
                 if spec.inline_hint {
                     if let Some(sig_id) = routine.signature {
                         if let Some(LoweredType::Routine(sig)) = type_table.get(sig_id) {
@@ -704,7 +861,7 @@ pub(crate) fn emit_workspace_asm_objects(
                         }
                     }
                 }
-                active_routines.push((routine, spec, arm));
+                active_routines.push((routine, spec, arm, spec.link_symbol.clone()));
             } else if !spec.has_fallback {
                 return Err(BackendError::new(
                     BackendErrorKind::Unsupported,
@@ -782,7 +939,7 @@ pub(crate) fn emit_workspace_asm_objects(
 
     // 2. Assemble all inline `asm` declarations into one cached `.o`
     let mut text_sec = Section::text(target_spec.arch);
-    for (routine, spec, arm) in active_routines {
+    for (routine, spec, arm, link_symbol) in active_routines {
         let sig_id = routine.signature.ok_or_else(|| {
             BackendError::new(
                 BackendErrorKind::InvalidInput,
@@ -837,7 +994,7 @@ pub(crate) fn emit_workspace_asm_objects(
             consts: spec.layout_consts.clone(),
         };
         let mut func = asma::syntax::parse_function_body(
-            &spec.link_symbol,
+            &link_symbol,
             target_spec.arch,
             asma_sig,
             &arm.body,

@@ -115,6 +115,7 @@ const CORPUS_V4_C_IMPORT: &str = include_str!("../tree-sitter/test/corpus/v4_c_i
 const CORPUS_V4_C_BUILD: &str = include_str!("../tree-sitter/test/corpus/v4_c_build.txt");
 const CORPUS_V5_LOGIC_PROOF: &str = include_str!("../tree-sitter/test/corpus/v5_logic_proof.txt");
 const CORPUS_V5_LAWFUL: &str = include_str!("../tree-sitter/test/corpus/v5_lawful.txt");
+const CORPUS_V6_ASM: &str = include_str!("../tree-sitter/test/corpus/v6_asm.txt");
 const SHOWCASE_FIXTURE: &str =
     include_str!("../../../../test/apps/showcases/full_v1_showcase/app/main.fol");
 static GENERATED_GRAMMAR_SOURCE: OnceLock<String> = OnceLock::new();
@@ -214,6 +215,10 @@ pub fn fol_tree_sitter_corpus() -> &'static [TreeSitterCorpusCase] {
         TreeSitterCorpusCase {
             name: "v5_lawful",
             source: CORPUS_V5_LAWFUL,
+        },
+        TreeSitterCorpusCase {
+            name: "v6_asm",
+            source: CORPUS_V6_ASM,
         },
     ]
 }
@@ -1418,7 +1423,7 @@ mod tests {
     #[test]
     fn corpus_smoke_cases_cover_real_language_surfaces() {
         let corpus = fol_tree_sitter_corpus();
-        assert_eq!(corpus.len(), 16);
+        assert_eq!(corpus.len(), 17);
         for case in corpus {
             assert!(
                 case.source.contains("\n---\n"),

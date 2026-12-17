@@ -4,9 +4,10 @@ use crate::{
         routine_error_type,
     },
     instructions::{
-        is_optional_borrow_slot, render_borrow_or_local_name,
-        render_core_instruction_for_execution_with_moves, render_local_name,
-        render_result_assignment, with_direct_borrows, LastUseMoveKind,
+        current_hoisted_slices, hoisted_slice_for, is_optional_borrow_slot,
+        render_borrow_or_local_name, render_core_instruction_for_execution_with_moves,
+        render_local_name, render_result_assignment, with_direct_borrows, with_hoisted_slices,
+        LastUseMoveKind,
     },
     mangle_local_name, BackendError, BackendErrorKind, BackendResult,
 };
@@ -953,6 +954,51 @@ fn collect_instr_operands(
         LoweredInstrKind::CallIndirect { callee, args, .. } => {
             reads.push(*callee);
             reads.extend(args.iter().copied());
+        }
+    }
+}
+
+fn collect_scope_blocks_and_ids(
+    scope: &Scope,
+    scope_ids: &mut BTreeSet<usize>,
+    blocks: &mut Vec<LoweredBlockId>,
+) {
+    scope_ids.insert(scope.id);
+    for stmt in &scope.stmts {
+        match stmt {
+            Stmt::BlockInstrs { block } | Stmt::Terminator { block } => {
+                if !blocks.contains(block) {
+                    blocks.push(*block);
+                }
+            }
+            Stmt::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                collect_scope_blocks_and_ids(then_branch, scope_ids, blocks);
+                collect_scope_blocks_and_ids(else_branch, scope_ids, blocks);
+            }
+            Stmt::Switch {
+                block,
+                cases,
+                default,
+                ..
+            } => {
+                if !blocks.contains(block) {
+                    blocks.push(*block);
+                }
+                for (_, _, arm) in cases {
+                    collect_scope_blocks_and_ids(arm, scope_ids, blocks);
+                }
+                if let Some(def) = default {
+                    collect_scope_blocks_and_ids(def, scope_ids, blocks);
+                }
+            }
+            Stmt::Loop { body, .. } => {
+                collect_scope_blocks_and_ids(body, scope_ids, blocks);
+            }
+            Stmt::Break(_) | Stmt::Continue(_) => {}
         }
     }
 }
@@ -2571,13 +2617,224 @@ impl<'a> EmitCtx<'a> {
                     self.emit_switch(*scrutinee, cases, default.as_ref(), indent, out)?;
                 }
                 Stmt::Loop { header, body } => {
-                    out.push_str(&format!("{pad}'blk_{header}: loop {{\n"));
-                    self.emit_scope(body, indent + 1, out)?;
-                    out.push_str(&format!("{pad}}}\n"));
+                    let hoistable = self.find_hoistable_loop_slices(body);
+                    if hoistable.is_empty() {
+                        out.push_str(&format!("{pad}'blk_{header}: loop {{\n"));
+                        self.emit_scope(body, indent + 1, out)?;
+                        out.push_str(&format!("{pad}}}\n"));
+                    } else {
+                        let mut merged = current_hoisted_slices();
+                        let mut emitted_any = false;
+                        for (local_id, needs_mut) in hoistable {
+                            let Some(local) = self.routine.locals.get(local_id) else {
+                                continue;
+                            };
+                            let Some(local_ty) = local.type_id else {
+                                continue;
+                            };
+                            let local_name = render_borrow_or_local_name(
+                                self.type_table,
+                                self.package_identity,
+                                self.routine,
+                                local_id,
+                            )?;
+                            let slice_var = format!("__fol_slice_{header}_{}", local_id.0);
+                            let slice_init = match self.type_table.get(local_ty) {
+                                Some(LoweredType::Borrowed { .. }) => {
+                                    if needs_mut {
+                                        format!("(&mut *{local_name}).as_mut_slice()")
+                                    } else {
+                                        format!("(&*{local_name}).as_slice()")
+                                    }
+                                }
+                                Some(LoweredType::Owned { .. }) => {
+                                    if needs_mut {
+                                        format!("(&mut *{local_name}).as_mut_slice()")
+                                    } else {
+                                        format!("(&*{local_name}).as_slice()")
+                                    }
+                                }
+                                _ => {
+                                    if needs_mut {
+                                        format!("{local_name}.as_mut_slice()")
+                                    } else {
+                                        format!("{local_name}.as_slice()")
+                                    }
+                                }
+                            };
+                            out.push_str(&format!("{pad}let {slice_var} = {slice_init};\n"));
+                            merged.insert(local_id, (slice_var, needs_mut));
+                            emitted_any = true;
+                        }
+                        if emitted_any {
+                            let _slice_guard = with_hoisted_slices(merged);
+                            out.push_str(&format!("{pad}'blk_{header}: loop {{\n"));
+                            self.emit_scope(body, indent + 1, out)?;
+                            out.push_str(&format!("{pad}}}\n"));
+                        } else {
+                            out.push_str(&format!("{pad}'blk_{header}: loop {{\n"));
+                            self.emit_scope(body, indent + 1, out)?;
+                            out.push_str(&format!("{pad}}}\n"));
+                        }
+                    }
                 }
             }
         }
         Ok(())
+    }
+
+    fn find_hoistable_loop_slices(&self, body: &Scope) -> Vec<(LoweredLocalId, bool)> {
+        if self.execution != TargetExecution::Hosted {
+            return Vec::new();
+        }
+        let mut inner_scopes = BTreeSet::new();
+        let mut inner_blocks = Vec::new();
+        collect_scope_blocks_and_ids(body, &mut inner_scopes, &mut inner_blocks);
+
+        let mut declared_inside = BTreeSet::new();
+        for sid in &inner_scopes {
+            if let Some(locals) = self.scope_decls.get(sid) {
+                declared_inside.extend(locals.iter().copied());
+            }
+        }
+
+        let mut borrowed_anywhere = BTreeSet::new();
+        for instr in self.routine.instructions.iter() {
+            match &instr.kind {
+                LoweredInstrKind::ConstructBorrow { owner, .. } => {
+                    borrowed_anywhere.insert(*owner);
+                }
+                LoweredInstrKind::ConstructPointer { value, .. }
+                | LoweredInstrKind::ConstructOwned { value, .. } => {
+                    borrowed_anywhere.insert(*value);
+                }
+                _ => {}
+            }
+        }
+
+        let mut indexed: BTreeMap<LoweredLocalId, bool> = BTreeMap::new();
+        let mut disqualified = BTreeSet::new();
+        let mut reads = Vec::new();
+        let mut writes = Vec::new();
+        let mut switch_bindings = Vec::new();
+
+        for &blk_id in &inner_blocks {
+            let Some(blk) = self.routine.blocks.get(blk_id) else {
+                continue;
+            };
+            for &instr_id in &blk.instructions {
+                if self.skip_instrs.contains(&instr_id) {
+                    continue;
+                }
+                let Some(instr) = self.routine.instructions.get(instr_id) else {
+                    continue;
+                };
+                if let Some(res) = instr.result {
+                    disqualified.insert(res);
+                }
+                let allowed_target: Option<(LoweredLocalId, bool, bool)> = match &instr.kind {
+                    LoweredInstrKind::IndexAccess { container, index } if container != index => {
+                        Some((*container, false, true))
+                    }
+                    LoweredInstrKind::LengthOf { operand } => Some((*operand, false, false)),
+                    LoweredInstrKind::StoreIndex {
+                        base,
+                        path,
+                        index,
+                        value,
+                    } if path.is_empty() && base != index && base != value => {
+                        Some((*base, true, true))
+                    }
+                    LoweredInstrKind::ReadPlace { base, path }
+                    | LoweredInstrKind::LengthOfPlace { base, path }
+                        if matches!(path.first(), Some(LoweredPlaceProj::Index(_)))
+                            && !path.iter().any(
+                                |p| matches!(p, LoweredPlaceProj::Index(idx) if idx == base),
+                            ) =>
+                    {
+                        Some((*base, false, true))
+                    }
+                    LoweredInstrKind::StoreField {
+                        base, path, value, ..
+                    } if matches!(path.first(), Some(LoweredPlaceProj::Index(_)))
+                        && value != base
+                        && !path
+                            .iter()
+                            .any(|p| matches!(p, LoweredPlaceProj::Index(idx) if idx == base)) =>
+                    {
+                        Some((*base, true, true))
+                    }
+                    _ => None,
+                };
+
+                reads.clear();
+                writes.clear();
+                collect_instr_operands(instr, &mut reads, &mut writes);
+                let allowed_local = allowed_target.map(|(l, _, _)| l);
+                for &r in &reads {
+                    if Some(r) != allowed_local {
+                        disqualified.insert(r);
+                    }
+                }
+                for &w in &writes {
+                    if Some(w) != allowed_local {
+                        disqualified.insert(w);
+                    }
+                }
+                if let Some((target, needs_mut, is_index)) = allowed_target {
+                    if is_index {
+                        let entry = indexed.entry(target).or_insert(false);
+                        *entry |= needs_mut;
+                    }
+                }
+            }
+            if let Some(term) = &blk.terminator {
+                reads.clear();
+                switch_bindings.clear();
+                collect_terminator_locals(term, &mut reads, &mut switch_bindings);
+                disqualified.extend(reads.iter().copied());
+                disqualified.extend(switch_bindings.iter().map(|(_, l)| *l));
+            }
+        }
+
+        let mut out = Vec::new();
+        for (local_id, needs_mut) in indexed {
+            if disqualified.contains(&local_id)
+                || declared_inside.contains(&local_id)
+                || borrowed_anywhere.contains(&local_id)
+                || hoisted_slice_for(local_id).is_some()
+                || self.routine.mutex_params.contains(&local_id)
+                || is_optional_borrow_slot(self.type_table, self.routine, local_id)
+            {
+                continue;
+            }
+            let Some(ty_id) = self.routine.locals.get(local_id).and_then(|l| l.type_id) else {
+                continue;
+            };
+            let can_hoist_mut = match self.type_table.get(ty_id) {
+                Some(LoweredType::Vector { .. }) => Some(true),
+                Some(LoweredType::Sequence { .. }) => Some(false),
+                Some(LoweredType::Borrowed { inner, mutable }) => match self.type_table.get(*inner)
+                {
+                    Some(LoweredType::Vector { .. }) => Some(*mutable),
+                    Some(LoweredType::Sequence { .. }) => Some(false),
+                    _ => None,
+                },
+                Some(LoweredType::Owned { inner }) => match self.type_table.get(*inner) {
+                    Some(LoweredType::Vector { .. }) => Some(true),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let Some(can_mut) = can_hoist_mut else {
+                continue;
+            };
+            if needs_mut && !can_mut {
+                continue;
+            }
+            out.push((local_id, needs_mut));
+        }
+        out
     }
 
     fn emit_switch(

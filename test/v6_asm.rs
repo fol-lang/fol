@@ -1147,3 +1147,322 @@ int main(void) {{
         );
     }
 }
+
+#[test]
+fn cpu_feature_gated_asm_arms_auto_dispatch_and_cache() {
+    let dir = fol_testkit::TempFixture::new("fol-v6-asm-feature-dispatch");
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("package.yaml"),
+        "name: asm_feat\nversion: 0.1.0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("build.fol"),
+        r#"pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "asm_feat", version = "0.1.0" });
+    var graph = build.graph();
+    var app = graph.add_exe({
+        name = "asm_feat",
+        root = "src/main.fol",
+    });
+    graph.install(app);
+    graph.add_run(app);
+    return;
+};
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/main.fol"),
+        r#"
+asm[] tier_tag(x: int[64]): int[64] = {
+    x86_64+avx2+fma = {
+        lea $ret, [$x + 200]
+        ret
+    };
+    x86_64+avx2 = {
+        lea $ret, [$x + 100]
+        ret
+    };
+    x86_64 = {
+        lea $ret, [$x + 10]
+        ret
+    };
+    aarch64+crc+dotprod = {
+        add $ret, $x, #200
+        ret
+    };
+    aarch64 = {
+        add $ret, $x, #10
+        ret
+    };
+    riscv64+v = {
+        addi $ret, $x, 200
+        ret
+    };
+    riscv64 = {
+        addi $ret, $x, 10
+        ret
+    };
+};
+
+asm[] feat_with_fol_fallback(x: int[64]): int[64] = {
+    x86_64+sse4_2 = {
+        lea $ret, [$x + 7]
+        ret
+    };
+    fallback = {
+        return x + 7;
+    };
+};
+
+asm[] dot_packed_u8(a[bor]: arr[int[32], 8], b[bor]: arr[int[32], 8]): int[64] = {
+    x86_64+avx2 = {
+        vmovdqu ymm0, [$a]
+        vmovdqu ymm1, [$b]
+        vpmaddubsw ymm2, ymm0, ymm1
+        vmovdqu ymm3, ymm2
+        vperm2i128 ymm4, ymm2, ymm3, 1
+        vpaddw ymm2, ymm2, ymm4
+        movd eax, xmm2
+        and eax, 0xffff
+        vzeroupper
+        ret
+    };
+    x86_64 = {
+        mov eax, [$a]
+        mov ecx, [$b]
+        imul eax, ecx
+        ret
+    };
+};
+
+pro[] main(): int = {
+    var t1: int[64] = tier_tag(5);
+    var t2: int[64] = tier_tag(5);
+    var fb: int[64] = feat_with_fol_fallback(35);
+    // Low 2 bytes of lane 0: a=(2,3), b=(4,5) -> 2*4 + 3*5 = 23; lane 16..17 identical -> 23+23 = 46!
+    var a: arr[int[32], 8] = { 0x00000302, 0, 0, 0, 0x00000302, 0, 0, 0 };
+    var b: arr[int[32], 8] = { 0x00000504, 0, 0, 0, 0x00000504, 0, 0, 0 };
+    var dp: int[64] = dot_packed_u8([bor]a, [bor]b);
+    var tier_ok: bol = (t1 == t2) and (t1 == 205 or t1 == 105 or t1 == 15);
+    var dp_ok: bol = (dp == 46) or (dp == 0x0302 * 0x0504);
+    if (tier_ok and fb == 42 and dp_ok) {
+        return 0;
+    } else {
+        return 1;
+    };
+};
+"#,
+    )
+    .unwrap();
+
+    let (ok, out, err) = run_folc(root, &["code", "emit", "rust", "src/main.fol"]);
+    assert!(ok, "emit rust for feature dispatch failed:\n{out}\n{err}");
+    let mut emitted_rs = String::new();
+    fn collect_rs(dir: &std::path::Path, out: &mut String) {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    collect_rs(&p, out);
+                } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
+                    if let Ok(text) = std::fs::read_to_string(&p) {
+                        out.push_str(&text);
+                    }
+                }
+            }
+        }
+    }
+    collect_rs(&root.join("target"), &mut emitted_rs);
+    assert!(
+        emitted_rs.contains("AtomicU8")
+            && emitted_rs.contains("is_x86_feature_detected!(\"avx2\")")
+            && emitted_rs.contains("is_x86_feature_detected!(\"fma\")")
+            && emitted_rs.contains("is_x86_feature_detected!(\"sse4.2\")")
+            && emitted_rs.contains("__f0")
+            && emitted_rs.contains("__base")
+            && emitted_rs.contains("__fallback"),
+        "expected cached AtomicU8 feature dispatch in emitted Rust:\n{emitted_rs}"
+    );
+
+    let (ok, out, err) = run_folc(root, &["code", "run", "src/main.fol"]);
+    assert!(ok, "feature-gated asm run failed:\n{out}\n{err}");
+}
+
+#[test]
+fn cpu_feature_gated_asm_rejects_unknown_feature_and_missing_baseline() {
+    let dir = fol_testkit::TempFixture::new("fol-v6-asm-feature-errors");
+    let root = dir.path();
+    std::fs::create_dir_all(root).unwrap();
+
+    let cases = [
+        (
+            "unknown_feat.fol",
+            r#"
+asm[] bad_feat(x: int[64]): int[64] = {
+    x86_64+avx999 = {
+        mov $ret, $x
+        ret
+    };
+    x86_64 = {
+        mov $ret, $x
+        ret
+    };
+};
+fun[] main(): int = { return 0; };
+"#,
+            "M3001",
+        ),
+        (
+            "missing_baseline.fol",
+            r#"
+asm[] no_base(x: int[64]): int[64] = {
+    x86_64+avx2 = {
+        mov $ret, $x
+        ret
+    };
+};
+fun[] main(): int = { return 0; };
+"#,
+            "M3001",
+        ),
+        (
+            "dup_feat.fol",
+            r#"
+asm[] dup_f(x: int[64]): int[64] = {
+    x86_64+avx2+fma = {
+        mov $ret, $x
+        ret
+    };
+    x86_64+fma+avx2 = {
+        mov $ret, $x
+        ret
+    };
+    x86_64 = {
+        mov $ret, $x
+        ret
+    };
+};
+fun[] main(): int = { return 0; };
+"#,
+            "M3001",
+        ),
+    ];
+
+    for (file, src, expected_code) in cases {
+        let p = root.join(file);
+        std::fs::write(&p, src).unwrap();
+        let (ok, out, err) = run_folc(root, &["code", "check", file]);
+        let combined = format!("{out}\n{err}");
+        assert!(
+            !ok && combined.contains(expected_code),
+            "expected {file} to fail with {expected_code}, got ok={ok}:\n{combined}"
+        );
+    }
+}
+
+#[test]
+fn loop_invariant_folvec_slice_hoisting_emits_slice_helpers_and_runs() {
+    let dir = fol_testkit::TempFixture::new("fol-v6-loop-slice-hoist");
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("package.yaml"),
+        "name: slice_hoist\nversion: 0.1.0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("build.fol"),
+        r#"pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "slice_hoist", version = "0.1.0" });
+    var graph = build.graph();
+    var app = graph.add_exe({
+        name = "slice_hoist",
+        root = "src/main.fol",
+        fol_model = "memo",
+    });
+    graph.install(app);
+    graph.add_run(app);
+    return;
+};
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/main.fol"),
+        r#"
+typ Cell: rec = {
+    ch: int[32];
+    fg: int[32];
+};
+
+fun[] sum_vec(v[bor]: vec[int[64]]): int[64] = {
+    var[mut] i: int[64] = 0;
+    var n: int[64] = .len(v);
+    var[mut] acc: int[64] = 0;
+    while (i < n) {
+        acc = acc + v[i];
+        i = i + 1;
+    };
+    return acc;
+};
+
+pro[] fill_cells(cells[mut, bor]: vec[Cell], ch: int[32], fg: int[32]): non = {
+    var[mut] i: int[64] = 0;
+    var n: int[64] = .len(cells);
+    while (i < n) {
+        cells[i].ch = ch;
+        cells[i].fg = fg;
+        i = i + 1;
+    };
+    return;
+};
+
+pro[] main(): int = {
+    var[mut] nums: vec[int[64]] = { 10, 20, 30, 40 };
+    var[mut] cells: vec[Cell] = { { ch = 0, fg = 0 }, { ch = 0, fg = 0 } };
+    fill_cells([mut, bor]cells, 65, 7);
+    var total: int[64] = sum_vec([bor]nums);
+    if (total == 100 and cells[0].ch == 65 and cells[1].fg == 7) {
+        return 0;
+    } else {
+        return 1;
+    };
+};
+"#,
+    )
+    .unwrap();
+
+    let (ok, out, err) = run_folc(root, &["code", "emit", "rust", "src/main.fol"]);
+    assert!(ok, "emit rust for slice hoisting failed:\n{out}\n{err}");
+    let mut emitted_rs = String::new();
+    fn collect_rs(dir: &std::path::Path, out: &mut String) {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    collect_rs(&p, out);
+                } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
+                    if let Ok(text) = std::fs::read_to_string(&p) {
+                        out.push_str(&text);
+                    }
+                }
+            }
+        }
+    }
+    collect_rs(&root.join("target"), &mut emitted_rs);
+    assert!(
+        emitted_rs.contains("__fol_slice_")
+            && emitted_rs.contains("rt::slice_get_ref")
+            && emitted_rs.contains("rt::slice_get_mut"),
+        "expected loop-invariant slice hoisting in emitted Rust:\n{emitted_rs}"
+    );
+
+    let (ok, out, err) = run_folc(root, &["code", "run", "src/main.fol"]);
+    assert!(ok, "slice-hoisted run failed:\n{out}\n{err}");
+}

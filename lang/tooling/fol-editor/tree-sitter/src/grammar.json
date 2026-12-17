@@ -56,6 +56,10 @@
           "name": "log_decl"
         },
         {
+          "type": "SYMBOL",
+          "name": "asm_decl"
+        },
+        {
           "type": "SEQ",
           "members": [
             {
@@ -945,6 +949,316 @@
         }
       ]
     },
+    "asm_decl": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "asm"
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "FIELD",
+              "name": "modifiers",
+              "content": {
+                "type": "SYMBOL",
+                "name": "decl_modifiers"
+              }
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "FIELD",
+          "name": "name",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_any_name"
+          }
+        },
+        {
+          "type": "SYMBOL",
+          "name": "params"
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "return_type"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "STRING",
+          "value": "="
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "asm_dispatch_block"
+            },
+            {
+              "type": "PREC",
+              "value": -1,
+              "content": {
+                "type": "SYMBOL",
+                "name": "asm_raw_block"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "asm_dispatch_block": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "{"
+        },
+        {
+          "type": "REPEAT1",
+          "content": {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "asm_target_arm"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "asm_fallback_arm"
+              }
+            ]
+          }
+        },
+        {
+          "type": "STRING",
+          "value": "}"
+        }
+      ]
+    },
+    "asm_target_arm": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "FIELD",
+          "name": "arch",
+          "content": {
+            "type": "SYMBOL",
+            "name": "asm_arch_name"
+          }
+        },
+        {
+          "type": "REPEAT",
+          "content": {
+            "type": "SEQ",
+            "members": [
+              {
+                "type": "STRING",
+                "value": "+"
+              },
+              {
+                "type": "FIELD",
+                "name": "feature",
+                "content": {
+                  "type": "SYMBOL",
+                  "name": "asm_feature_name"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "STRING",
+          "value": "="
+        },
+        {
+          "type": "FIELD",
+          "name": "body",
+          "content": {
+            "type": "SYMBOL",
+            "name": "asm_raw_block"
+          }
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "STRING",
+              "value": ";"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        }
+      ]
+    },
+    "asm_fallback_arm": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "fallback"
+        },
+        {
+          "type": "STRING",
+          "value": "="
+        },
+        {
+          "type": "FIELD",
+          "name": "body",
+          "content": {
+            "type": "SYMBOL",
+            "name": "block"
+          }
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "STRING",
+              "value": ";"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        }
+      ]
+    },
+    "asm_arch_name": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "x86_64"
+        },
+        {
+          "type": "STRING",
+          "value": "x64"
+        },
+        {
+          "type": "STRING",
+          "value": "amd64"
+        },
+        {
+          "type": "STRING",
+          "value": "aarch64"
+        },
+        {
+          "type": "STRING",
+          "value": "arm64"
+        },
+        {
+          "type": "STRING",
+          "value": "riscv64"
+        },
+        {
+          "type": "STRING",
+          "value": "rv64"
+        },
+        {
+          "type": "STRING",
+          "value": "riscv64gc"
+        }
+      ]
+    },
+    "asm_feature_name": {
+      "type": "TOKEN",
+      "content": {
+        "type": "PATTERN",
+        "value": "[A-Za-z_][A-Za-z0-9_]*(\\.[0-9]+)?"
+      }
+    },
+    "asm_raw_block": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "{"
+        },
+        {
+          "type": "REPEAT",
+          "content": {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "asm_param"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "asm_label"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "asm_symbol"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "identifier"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "asm_raw_token"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "asm_raw_block"
+              }
+            ]
+          }
+        },
+        {
+          "type": "STRING",
+          "value": "}"
+        }
+      ]
+    },
+    "asm_param": {
+      "type": "TOKEN",
+      "content": {
+        "type": "PATTERN",
+        "value": "\\$[A-Za-z_][A-Za-z0-9_]*"
+      }
+    },
+    "asm_label": {
+      "type": "TOKEN",
+      "content": {
+        "type": "PATTERN",
+        "value": "\\.[A-Za-z_][A-Za-z0-9_]*:"
+      }
+    },
+    "asm_symbol": {
+      "type": "TOKEN",
+      "content": {
+        "type": "PATTERN",
+        "value": "@[A-Za-z_][A-Za-z0-9_]*"
+      }
+    },
+    "asm_raw_token": {
+      "type": "TOKEN",
+      "content": {
+        "type": "PREC",
+        "value": -1,
+        "content": {
+          "type": "PATTERN",
+          "value": "[^{}/\\s$@]+|[/$@]"
+        }
+      }
+    },
     "_typ_names": {
       "type": "SEQ",
       "members": [
@@ -1554,6 +1868,10 @@
                 {
                   "type": "STRING",
                   "value": "mod"
+                },
+                {
+                  "type": "STRING",
+                  "value": "asm"
                 }
               ]
             },
@@ -1592,6 +1910,10 @@
                 {
                   "type": "STRING",
                   "value": "mod"
+                },
+                {
+                  "type": "STRING",
+                  "value": "asm"
                 }
               ]
             },
@@ -10240,6 +10562,10 @@
     [
       "binder_group",
       "expr_atom"
+    ],
+    [
+      "asm_dispatch_block",
+      "asm_raw_block"
     ]
   ],
   "precedences": [],

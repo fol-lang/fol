@@ -86,6 +86,7 @@ impl AstParser {
             let (body, body_line, body_col) = self.capture_raw_braced_asm_block(tokens)?;
             arms.push(AsmTargetArm {
                 arch: single_arch.to_string(),
+                features: Vec::new(),
                 body,
                 body_line,
                 body_col,
@@ -118,6 +119,43 @@ impl AstParser {
                 )?;
                 let _ = tokens.bump();
                 self.skip_ignorable(tokens)?;
+
+                let mut features = Vec::new();
+                while matches!(
+                    tokens.curr(false).map(|t| t.key().clone()),
+                    Ok(KEYWORD::Symbol(SYMBOL::Plus))
+                ) {
+                    if arm_name == "fallback" {
+                        return Err(ParseError::from_token(
+                            &cur,
+                            "CPU feature gates are not allowed on 'fallback' arm".to_string(),
+                        ));
+                    }
+                    let _ = tokens.bump();
+                    self.skip_ignorable(tokens)?;
+                    let feat_tok = tokens.curr(false)?;
+                    let mut feat =
+                        Self::expect_named_label(&feat_tok, "Expected CPU feature name after '+'")?;
+                    let _ = tokens.bump();
+                    if matches!(
+                        tokens.curr(false).map(|t| t.key().clone()),
+                        Ok(KEYWORD::Symbol(SYMBOL::Dot))
+                    ) {
+                        let _ = tokens.bump();
+                        let minor_tok = tokens.curr(false)?;
+                        feat.push('.');
+                        feat.push_str(minor_tok.con());
+                        let _ = tokens.bump();
+                    }
+                    let normalized_feat = match feat.to_ascii_lowercase().as_str() {
+                        "sse4_1" => "sse4.1".to_string(),
+                        "sse4_2" => "sse4.2".to_string(),
+                        other => other.to_string(),
+                    };
+                    features.push(normalized_feat);
+                    self.skip_ignorable(tokens)?;
+                }
+
                 let arm_eq = tokens.curr(false)?;
                 if !matches!(arm_eq.key(), KEYWORD::Symbol(SYMBOL::Equal)) {
                     return Err(ParseError::from_token(
@@ -148,6 +186,7 @@ impl AstParser {
                     let (body, body_line, body_col) = self.capture_raw_braced_asm_block(tokens)?;
                     arms.push(AsmTargetArm {
                         arch: normalized.to_string(),
+                        features,
                         body,
                         body_line,
                         body_col,

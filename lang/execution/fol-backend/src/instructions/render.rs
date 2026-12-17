@@ -449,12 +449,69 @@ fn render_place_reference(
                 format!("{what} base does not retain a lowered type"),
             )
         })?;
-    let (mut cur_type, mut cur_ref) = if mutable {
-        mutable_storage_reference(type_table, base_type, &base_name)?
+    let (mut cur_type, mut cur_ref, remaining_path) = if let (
+        Some((slice_var, slice_is_mut)),
+        Some((fol_lower::LoweredPlaceProj::Index(first_idx), rest)),
+    ) =
+        (super::hoisted_slice_for(base_id), path.split_first())
+    {
+        if !mutable || slice_is_mut {
+            let mut inner_ty = base_type;
+            while let Some(LoweredType::Borrowed { inner, .. } | LoweredType::Owned { inner }) =
+                type_table.get(inner_ty)
+            {
+                inner_ty = *inner;
+            }
+            if let Some(
+                LoweredType::Vector { element_type } | LoweredType::Sequence { element_type },
+            ) = type_table.get(inner_ty)
+            {
+                let idx_name = render_local_name(package_identity, routine, *first_idx)?;
+                let helper = if mutable {
+                    "rt::slice_get_mut"
+                } else {
+                    "rt::slice_get_ref"
+                };
+                let indexed_ref = format!("{helper}({slice_var}, {idx_name})");
+                let (next_type, next_ref) = if matches!(
+                    type_table.get(*element_type),
+                    Some(LoweredType::Owned { .. } | LoweredType::Borrowed { .. })
+                ) {
+                    let place = format!("(*({indexed_ref}))");
+                    if mutable {
+                        mutable_storage_reference(type_table, *element_type, &place)?
+                    } else {
+                        observed_storage_reference(type_table, *element_type, &place)
+                    }
+                } else {
+                    (*element_type, indexed_ref)
+                };
+                (next_type, next_ref, rest)
+            } else {
+                let (ct, cr) = if mutable {
+                    mutable_storage_reference(type_table, base_type, &base_name)?
+                } else {
+                    observed_storage_reference(type_table, base_type, &base_name)
+                };
+                (ct, cr, path)
+            }
+        } else {
+            let (ct, cr) = if mutable {
+                mutable_storage_reference(type_table, base_type, &base_name)?
+            } else {
+                observed_storage_reference(type_table, base_type, &base_name)
+            };
+            (ct, cr, path)
+        }
     } else {
-        observed_storage_reference(type_table, base_type, &base_name)
+        let (ct, cr) = if mutable {
+            mutable_storage_reference(type_table, base_type, &base_name)?
+        } else {
+            observed_storage_reference(type_table, base_type, &base_name)
+        };
+        (ct, cr, path)
     };
-    for step in path {
+    for step in remaining_path {
         match step {
             fol_lower::LoweredPlaceProj::Field(field) => {
                 let field_type =
@@ -1783,6 +1840,15 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
             index,
             value,
         } => {
+            let index_name = render_local_name(package_identity, routine, *index)?;
+            let value = transfer(*value)?;
+            if path.is_empty() {
+                if let Some((slice_var, true)) = super::hoisted_slice_for(*base) {
+                    return Ok(format!(
+                        "rt::slice_set({slice_var}, {index_name}, {value});"
+                    ));
+                }
+            }
             let (container_type, container_ref) = render_place_reference(
                 workspace,
                 type_table,
@@ -1793,8 +1859,6 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                 true,
                 "indexed assignment",
             )?;
-            let index_name = render_local_name(package_identity, routine, *index)?;
-            let value = transfer(*value)?;
             let call = match type_table.get(container_type) {
                 Some(LoweredType::Array { .. }) => {
                     format!("rt::arr_set({container_ref}, {index_name}, {value});")
@@ -2159,6 +2223,9 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
         LoweredInstrKind::LengthOf { operand } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let operand_id = *operand;
+            if let Some((slice_var, _)) = super::hoisted_slice_for(operand_id) {
+                return Ok(format!("{result} = {slice_var}.len() as rt::FolInt;"));
+            }
             let operand =
                 render_borrow_or_local_name(type_table, package_identity, routine, operand_id)?;
             let operand_type = routine
@@ -3102,6 +3169,14 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
             let (runtime_type, container_ref) =
                 observed_storage_reference(type_table, type_id, &container_name);
             let elem_is_copy = crate::types::type_is_copy(workspace, type_table, result_type);
+            if let Some((slice_var, _)) = super::hoisted_slice_for(*container) {
+                let expression = if elem_is_copy {
+                    format!("*rt::slice_get_ref({slice_var}, {index_name})")
+                } else {
+                    format!("rt::slice_get_ref({slice_var}, {index_name}).clone()")
+                };
+                return Ok(format!("{result} = {expression};"));
+            }
             let expression = match type_table.get(runtime_type) {
                 Some(LoweredType::Array { .. }) => {
                     if elem_is_copy {

@@ -275,6 +275,7 @@ pub fn lower_routine_declarations(
                                     .iter()
                                     .map(|a| crate::LoweredAsmArm {
                                         arch: a.arch.clone(),
+                                        features: a.features.clone(),
                                         body: a.body.clone(),
                                         body_line: a.body_line,
                                         body_col: a.body_col,

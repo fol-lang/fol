@@ -29,8 +29,9 @@ pub use crate::containers::{
     index_array_mut, index_array_ref, index_seq, index_set, index_vec, index_vec_mut,
     index_vec_ref, insert_map, insert_vec, keys_map, lookup_map, pop_vec, push_vec, remove_map,
     remove_vec, render_array, render_map, render_seq, render_set, render_vec, reserve_vec,
-    seq_get_ref, slice_seq, slice_vec, sort_vec, store_array, store_vec, swap_vec, truncate_vec,
-    values_map, vec_get_mut, vec_get_ref, vec_set, FolArray, FolSetWalk,
+    seq_get_ref, slice_get_mut, slice_get_ref, slice_seq, slice_set, slice_vec, sort_vec,
+    store_array, store_vec, swap_vec, truncate_vec, values_map, vec_get_mut, vec_get_ref, vec_set,
+    FolArray, FolSetWalk,
 };
 pub use crate::error::{assert_message, assert_that, require};
 pub use crate::shell::{
@@ -99,12 +100,12 @@ impl FolStr {
         self.0.into_owned()
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -276,12 +277,12 @@ impl<T> FolVec<T> {
         Self(values)
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn as_slice(&self) -> &[T] {
         self.0.as_slice()
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn as_mut_slice(&mut self) -> &mut [T] {
         self.0.as_mut_slice()
     }
@@ -291,12 +292,12 @@ impl<T> FolVec<T> {
         self.0
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn push(&mut self, value: T) {
         self.0.push(value);
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn pop(&mut self) -> Option<T> {
         self.0.pop()
     }
@@ -326,12 +327,12 @@ impl<T> FolVec<T> {
         self.0.reserve(additional);
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -380,12 +381,12 @@ impl<T> FolSeq<T> {
         self.0
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

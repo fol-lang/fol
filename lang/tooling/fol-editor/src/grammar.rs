@@ -4,7 +4,7 @@ pub const SOURCE_KIND_NAMES: &[&str] = &["loc", "pkg"];
 pub const CONTAINER_TYPE_NAMES: &[&str] = &["arr", "vec", "seq", "set", "map", "rel"];
 pub const SHELL_TYPE_NAMES: &[&str] = &["opt", "err"];
 
-const EXTRA_SOURCE_KINDS: &[&str] = &["mod"];
+const EXTRA_SOURCE_KINDS: &[&str] = &["mod", "asm"];
 const EXTRA_CONTAINER_TYPES: &[&str] = &["mat"];
 const SCHEMA_URL: &str =
     "https://tree-sitter.github.io/tree-sitter/assets/schemas/grammar.schema.json";
@@ -434,6 +434,7 @@ fn add_declaration_rules(g: &mut GrammarSpec) {
             sym("fun_decl"),
             sym("pro_decl"),
             sym("log_decl"),
+            sym("asm_decl"),
             seq([sym("thm_decl"), s(";")]),
             sym("typ_decl"),
             sym("ali_decl"),
@@ -604,6 +605,81 @@ fn add_declaration_rules(g: &mut GrammarSpec) {
             field("declaration", sym("plain_log_decl")),
         ]),
     );
+    g.rule(
+        "asm_decl",
+        seq([
+            s("asm"),
+            opt(field("modifiers", sym("decl_modifiers"))),
+            field("name", sym("_any_name")),
+            sym("params"),
+            opt(sym("return_type")),
+            s("="),
+            choice([sym("asm_dispatch_block"), prec(-1, sym("asm_raw_block"))]),
+        ]),
+    );
+    g.rule(
+        "asm_dispatch_block",
+        seq([
+            s("{"),
+            rep1(choice([sym("asm_target_arm"), sym("asm_fallback_arm")])),
+            s("}"),
+        ]),
+    );
+    g.rule(
+        "asm_target_arm",
+        seq([
+            field("arch", sym("asm_arch_name")),
+            rep(seq([s("+"), field("feature", sym("asm_feature_name"))])),
+            s("="),
+            field("body", sym("asm_raw_block")),
+            opt(s(";")),
+        ]),
+    );
+    g.rule(
+        "asm_fallback_arm",
+        seq([
+            s("fallback"),
+            s("="),
+            field("body", sym("block")),
+            opt(s(";")),
+        ]),
+    );
+    g.rule(
+        "asm_arch_name",
+        choice([
+            s("x86_64"),
+            s("x64"),
+            s("amd64"),
+            s("aarch64"),
+            s("arm64"),
+            s("riscv64"),
+            s("rv64"),
+            s("riscv64gc"),
+        ]),
+    );
+    g.rule(
+        "asm_feature_name",
+        tok(pat("[A-Za-z_][A-Za-z0-9_]*(\\.[0-9]+)?")),
+    );
+    g.rule(
+        "asm_raw_block",
+        seq([
+            s("{"),
+            rep(choice([
+                sym("asm_param"),
+                sym("asm_label"),
+                sym("asm_symbol"),
+                sym("identifier"),
+                sym("asm_raw_token"),
+                sym("asm_raw_block"),
+            ])),
+            s("}"),
+        ]),
+    );
+    g.rule("asm_param", tok(pat("\\$[A-Za-z_][A-Za-z0-9_]*")));
+    g.rule("asm_label", tok(pat("\\.[A-Za-z_][A-Za-z0-9_]*:")));
+    g.rule("asm_symbol", tok(pat("@[A-Za-z_][A-Za-z0-9_]*")));
+    g.rule("asm_raw_token", tok(prec(-1, pat("[^{}/\\s$@]+|[/$@]"))));
     g.rule(
         "_typ_names",
         sep1(field("name", sym("_ident_or_quoted")), s(",")),
@@ -2446,6 +2522,7 @@ fn add_conflicts(g: &mut GrammarSpec) {
         &["con_decl", "typed_binding"],
         &["modifier_list", "ghost_modifier_list"],
         &["binder_group", "expr_atom"],
+        &["asm_dispatch_block", "asm_raw_block"],
     ];
     for set in sets {
         g.conflict(set);

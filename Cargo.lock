@@ -209,6 +209,7 @@ dependencies = [
  "fol-testkit",
  "fol-typecheck",
  "fol-types",
+ "follang-asma",
  "serde",
  "serde_json",
  "tree-sitter",
@@ -407,7 +408,7 @@ checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
 [[package]]
 name = "follang-asma"
 version = "0.1.0"
-source = "git+https://github.com/fol-lang/asma?rev=349520255865b713cf256d4f9742639492945b02#349520255865b713cf256d4f9742639492945b02"
+source = "git+https://github.com/fol-lang/asma?rev=94bc217785eb9cd552e6275596f5aed8ba3a86cd#94bc217785eb9cd552e6275596f5aed8ba3a86cd"
 dependencies = [
  "blake3",
  "object",

@@ -7,6 +7,7 @@
 (pro_decl declaration: (method_decl name: (identifier) @symbol.method))
 (log_decl declaration: (plain_log_decl name: (identifier) @symbol.function))
 (thm_decl name: (identifier) @symbol.function)
+(asm_decl name: (identifier) @symbol.function)
 (typ_decl name: (identifier) @symbol.type)
 (ali_decl name: (identifier) @symbol.type)
 (var_decl (typed_binding name: (identifier) @symbol.variable))

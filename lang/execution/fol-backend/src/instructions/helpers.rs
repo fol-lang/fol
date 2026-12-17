@@ -666,6 +666,38 @@ pub(crate) fn with_direct_borrows(
     DirectBorrowsGuard { previous }
 }
 
+type HoistedSliceMap = std::collections::BTreeMap<fol_lower::LoweredLocalId, (String, bool)>;
+
+thread_local! {
+    static HOISTED_SLICES: std::cell::RefCell<HoistedSliceMap> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+pub(crate) struct HoistedSlicesGuard {
+    previous: HoistedSliceMap,
+}
+
+impl Drop for HoistedSlicesGuard {
+    fn drop(&mut self) {
+        HOISTED_SLICES.with(|slot| {
+            *slot.borrow_mut() = std::mem::take(&mut self.previous);
+        });
+    }
+}
+
+pub(crate) fn with_hoisted_slices(map: HoistedSliceMap) -> HoistedSlicesGuard {
+    let previous = HOISTED_SLICES.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), map));
+    HoistedSlicesGuard { previous }
+}
+
+pub(crate) fn current_hoisted_slices() -> HoistedSliceMap {
+    HOISTED_SLICES.with(|slot| slot.borrow().clone())
+}
+
+pub(crate) fn hoisted_slice_for(local_id: fol_lower::LoweredLocalId) -> Option<(String, bool)> {
+    HOISTED_SLICES.with(|slot| slot.borrow().get(&local_id).cloned())
+}
+
 pub(crate) fn is_optional_borrow_slot(
     type_table: &LoweredTypeTable,
     routine: &LoweredRoutine,

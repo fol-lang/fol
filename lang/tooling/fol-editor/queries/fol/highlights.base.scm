@@ -7,6 +7,20 @@
 (fun_decl "fun" @keyword.function)
 (pro_decl "pro" @keyword.function)
 (log_decl "log" @keyword.function)
+(asm_decl "asm" @keyword.function)
+(asm_decl name: (identifier) @function)
+(asm_decl "=" @operator)
+(asm_dispatch_block "{" @punctuation.bracket "}" @punctuation.bracket)
+(asm_target_arm arch: (asm_arch_name) @type.builtin)
+(asm_target_arm "+" @operator)
+(asm_target_arm feature: (asm_feature_name) @attribute)
+(asm_target_arm "=" @operator)
+(asm_fallback_arm "fallback" @keyword.conditional)
+(asm_fallback_arm "=" @operator)
+(asm_raw_block "{" @punctuation.bracket "}" @punctuation.bracket)
+(asm_param) @variable.parameter
+(asm_label) @label
+(asm_symbol) @function
 (thm_decl "thm" @keyword.function)
 (proof_block "prf" @keyword)
 (tactic name: (identifier) @keyword)
@@ -86,6 +100,7 @@
 (spawn_expr "spn" @keyword)
 (spawn_expr "det" @keyword)
 __FOL_SOURCE_KIND_LINES__
+(use_decl source_kind: (source_kind "asm" @keyword.import))
 (use_decl ":" @punctuation.delimiter)
 (use_decl "=" @operator)
 (use_decl "{" @punctuation.bracket "}" @punctuation.bracket)

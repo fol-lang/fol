@@ -10,7 +10,7 @@ name = "fol_frontend"
 path = "src/lib.rs"
 
 [dependencies]
-asma = { package = "follang-asma", version = "=0.1.0", git = "https://github.com/fol-lang/asma", rev = "349520255865b713cf256d4f9742639492945b02" }
+asma = { package = "follang-asma", version = "=0.1.0", git = "https://github.com/fol-lang/asma", rev = "94bc217785eb9cd552e6275596f5aed8ba3a86cd" }
 serde_json = "1"
 fol-package = { path = "../../compiler/fol-package" }
 fol-stream = { path = "../../compiler/fol-stream" }
