@@ -22,9 +22,6 @@
 //! - `dfr`/`edf` cannot consume one: those blocks run at scope exit with no
 //!   caller to report a release failure to, which is the case `lin` exists to
 //!   avoid.
-//!
-//! The decision this implements, including why the `report` rule is the
-//! restrictive option on purpose, is `plan/FINISHED/V4_LINEAR_RESOURCES.md`.
 
 use crate::{CheckedType, TypecheckError, TypecheckErrorKind, TypedProgram};
 use fol_parser::ast::{

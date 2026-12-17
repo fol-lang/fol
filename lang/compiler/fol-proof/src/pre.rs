@@ -1,7 +1,7 @@
 //! Pre-syntax: the surface-shaped input the elaborator reads.
 //!
-//! Every node mirrors one construct of `plan/FINISHED/V5_PROOF.md` sections
-//! 5.5–5.7 and carries a byte-offset [`Span`] into its source file. The parser
+//! Every node mirrors one construct of the proof language and carries a
+//! byte-offset [`Span`] into its source file. The parser
 //! AST is converted into these types one node at a time; nothing here is
 //! resolved or typed yet.
 

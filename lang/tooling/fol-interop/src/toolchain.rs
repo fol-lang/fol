@@ -267,8 +267,7 @@ fn language_standard(dialect: Option<&str>) -> Result<LanguageStandard, InteropT
 /// endianness, pointer width -- are read from `fol_types::ResolvedTarget`
 /// rather than restated here, so FOL and PARC cannot disagree about the same
 /// target. What stays explicit is the part PARC has and FOL does not: the C
-/// data model, language standard, extension profile, and ABI flags. Section 4.4
-/// of plan/FINISHED/V4_PLAN.md requires exactly this split.
+/// data model, language standard, extension profile, and ABI flags.
 fn certified_target(
     triple: &str,
     compiler: CompilerIdentity,

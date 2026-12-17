@@ -5,7 +5,7 @@
 //! classifier rejects never becomes an `AbiType`, so a consumer of this table
 //! never has to ask whether a shape is legal.
 //!
-//! Section 4.6 of `plan/FINISHED/V4_PLAN.md` is the normative matrix.
+//! The book's Interop chapter lists what crosses the boundary.
 
 use std::collections::BTreeMap;
 

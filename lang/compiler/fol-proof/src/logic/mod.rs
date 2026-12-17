@@ -1,4 +1,4 @@
-//! The logicals bridge (`plan/FINISHED/V5_PROOF.md` 5.10): a checked
+//! The logicals bridge: a checked
 //! `fol-logic` program mounted as kernel declarations, and `evl` on its ground
 //! queries.
 //!

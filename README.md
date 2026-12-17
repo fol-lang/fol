@@ -113,8 +113,7 @@ devShells.default  the contributor shell: rustc, tree-sitter, gcc, clang, musl
 devShells.release  the musl static-release shell
 ```
 
-Linux only (`x86_64-linux`, `aarch64-linux`), matching the certified lanes in
-`plan/FINISHED/V4_PLAN.md` section 16.3.
+Linux only (`x86_64-linux`, `aarch64-linux`).
 
 #### What the derivation contains
 

@@ -77,4 +77,4 @@ The authoritative version split is:
 Borrow give-back uses the `!borrow` prefix. Ownership behavior never depends on
 identifier casing, and there is no alternate parenthesized parameter grammar.
 
-See the memory chapters and `plan/VERSIONS.md` for the version boundary.
+See the [memory chapters](../../800_memory/_index.md) for the version boundary.

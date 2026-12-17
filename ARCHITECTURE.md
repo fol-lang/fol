@@ -508,8 +508,6 @@ wires the full pipeline together based on the user's command
 
 ## Version milestones
 
-See `plan/VERSIONS.md` for the full rationale.
-
 - **V1** — the shipped core language: scalars, records, entries, routines,
   control flow, containers, recoverable errors, aliases, the current `dfr`
   form, runtime models, and the build surface.
@@ -541,8 +539,7 @@ See `plan/VERSIONS.md` for the full rationale.
   a provider's allocation rather than copying it, and importing a C struct with
   anonymous members. The exclusions are
   enumerated in the
-  [Interop chapter](book/src/950_interop/_index.md) and tracked in
-  `plan/FINISHED/V4_PLAN.md`.
+  [Interop chapter](book/src/950_interop/_index.md).
 
 ### V3 completeness boundary
 

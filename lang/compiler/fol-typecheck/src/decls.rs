@@ -292,7 +292,7 @@ fn reject_fun_mutable_receiver(
         return Ok(());
     }
     let message =
-        "a 'fun' cannot take a mutable '[mut, bor]' receiver; declare it 'pro' (V3_MEM §4.2: a fun may not accept mutable input loans). A shared '[bor]' receiver is allowed on a fun";
+        "a 'fun' cannot take a mutable '[mut, bor]' receiver; declare it 'pro', since a fun may not accept mutable input loans. A shared '[bor]' receiver is allowed on a fun";
     Err(node_origin(resolved, node).map_or_else(
         || TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
         |origin| TypecheckError::with_origin(TypecheckErrorKind::InvalidInput, message, origin),

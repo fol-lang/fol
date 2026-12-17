@@ -18,8 +18,8 @@ pub(crate) fn type_literal(
 ) -> Result<CheckedTypeId, TypecheckError> {
     Ok(match literal {
         // A literal adopts the width it is being stored at, and a constant that
-        // does not fit is rejected here rather than silently truncated
-        // (`plan/FINISHED/V4_SCALAR_WIDTHS.md`). Without the target it is plain `int`.
+        // does not fit is rejected here rather than silently truncated.
+        // Without the target it is plain `int`.
         Literal::Integer(value) => {
             integer_constant_type(typed, resolved, node, false, *value, expected_type)?
         }
@@ -908,8 +908,7 @@ pub(crate) fn bare_integer_literal(node: &AstNode) -> Option<u128> {
 
 /// The type of the integer constant `-magnitude` (when `negative`) or
 /// `magnitude`: the width it is stored at, or `int` without one. A constant
-/// that does not fit is refused rather than truncated
-/// (`plan/FINISHED/V4_SCALAR_WIDTHS.md`).
+/// that does not fit is refused rather than truncated.
 pub(crate) fn integer_constant_type(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,

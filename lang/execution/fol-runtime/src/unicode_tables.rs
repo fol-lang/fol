@@ -1,7 +1,7 @@
 // GENERATED — do not edit by hand.
 //
-// Derived from the unicode-normalization crate by `gen.rs` (recorded in
-// PLAN.md). The crate is a build-time tool, not a dependency:
+// Derived from the unicode-normalization crate (see `tools/README.md`).
+// The crate is a build-time tool, not a dependency:
 // fol-runtime is compiled by a bare `rustc` with no `--extern`, so it can
 // only carry plain data. Regenerate rather than editing.
 

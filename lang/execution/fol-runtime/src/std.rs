@@ -2571,7 +2571,7 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 /// value round-trips exactly through `time_from_parts`.
 ///
 /// UTC only. Local time needs the OS timezone database, which is a TZif parse
-/// this runtime has no dependency for — see `PLAN.md`.
+/// this runtime has no dependency for.
 pub fn time_parts(millis: crate::value::FolInt) -> FolVec<crate::value::FolInt> {
     let days = millis.div_euclid(86_400_000);
     let rest = millis.rem_euclid(86_400_000);

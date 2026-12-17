@@ -1,6 +1,6 @@
 //! Every C construct the boundary meets, and what it does with each.
 //!
-//! `V4_CONTINUE.md` closed 35 of 35 tasks with every lane green, and the
+//! V4 closed with every lane green, and the
 //! boundary still could not bind Lua, SQLite, or zlib. Nothing was measuring
 //! the *shape* of what crosses -- only that the shapes already chosen kept
 //! working. This is that measurement.
@@ -17,7 +17,7 @@
 //!   test until its row moves, because a gap that quietly starts working is a
 //!   gap nobody wrote down.
 //!
-//! Run by `make test-v4-c-shapes`. Tracked in `plan/FINISHED/V4_GAPS.md`.
+//! Run by `make test-v4-c-shapes`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -102,8 +102,7 @@ enum Verdict {
     Binds,
     /// Refused deliberately; the phrase must appear in the diagnostic.
     Refused(&'static str),
-    /// Refused at bind, and that is the defect. `plan/FINISHED/V4_GAPS.md` carries the
-    /// reason.
+    /// Refused at bind, and that is the defect.
     ///
     /// Unconstructed while the corpus has none. It stays as the vocabulary for
     /// the next shape found refused, which is what
@@ -1697,7 +1696,7 @@ fn every_c_construct_lands_where_the_gap_plan_says() {
             )),
             Verdict::Refused(phrase) | Verdict::Blocker(phrase) if ok => wrong.push(format!(
                 "{}: expected refusal ({phrase}) but it bound. If this gap \
-                 closed, move its row in this file and in plan/FINISHED/V4_GAPS.md.",
+                 closed, move its row in this file.",
                 shape.name
             )),
             Verdict::Refused(phrase) if !phrase.is_empty() && !output.contains(phrase) => wrong
@@ -1724,7 +1723,7 @@ fn every_c_construct_lands_where_the_gap_plan_says() {
                 if mounted {
                     wrong.push(format!(
                         "{}: now mounts ({why}). If this gap closed, move its row \
-                         here and in plan/FINISHED/V4_GAPS.md.",
+                         here.",
                         shape.name
                     ));
                 } else if !report.contains(at_mount) {
@@ -1902,7 +1901,7 @@ fn the_blocker_count_is_what_the_gap_plan_records() {
     assert_eq!(
         blockers,
         Vec::<&str>::new(),
-        "plan/FINISHED/V4_GAPS.md names these blockers; this list and that one move together"
+        "a shape is still a Blocker; close the gap or reclassify its row"
     );
 }
 

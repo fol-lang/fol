@@ -109,8 +109,7 @@ mod tests {
         assert!(names.contains(&"len"));
         assert!(names.contains(&"echo"));
         // `de_alloc` was a placeholder with no allocator or destructor model
-        // behind it; V4 handles release through linear handles instead
-        // (plan/FINISHED/V4_LINEAR_RESOURCES.md).
+        // behind it; V4 handles release through linear handles instead.
         assert!(!names.contains(&"de_alloc"));
         assert!(!names.contains(&"pointer_value"));
         assert!(!names.contains(&"give_back"));
@@ -245,7 +244,7 @@ mod tests {
     fn explicit_deallocation_is_not_registered() {
         // The placeholder was deleted rather than left reserved: it named no
         // allocator and no destructor provenance, and a linear handle now
-        // carries release (plan/FINISHED/V4_LINEAR_RESOURCES.md).
+        // carries release.
         assert!(intrinsic_by_canonical_name("de_alloc").is_none());
     }
 

@@ -17,7 +17,7 @@ var value = pending | await;
 
 `| async` starts the call on an OS thread and produces a one-shot eventual.
 `| await` blocks the current OS thread until that computation finishes. A local
-binding may name the eventual with its lexical lifetime elided (V3_MEM §8.1):
+binding may name the eventual with its lexical lifetime elided:
 `evt[T]` for an infallible call and `evt[T / E]` for a recoverable one, e.g.
 `var work: evt[int] = compute(7) | async`. The public lifetime-carrying
 `evt[L, T]` spelling is also a namable type, naming the region the eventual
