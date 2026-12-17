@@ -654,7 +654,10 @@ pub fn callback_bind_alias(keeper: *mut core::ffi::c_void, context_key: *mut cor
 pub unsafe fn callback_noop_drop(_: *mut core::ffi::c_void) {}
 
 /// Retain a heap-allocated callback table under `keeper` until `callback_release_kept`.
-pub fn callback_keep_table(
+///
+/// # Safety
+/// `ptr` must be valid to pass once to `drop_fn` when `keeper` is released.
+pub unsafe fn callback_keep_table(
     keeper: *mut core::ffi::c_void,
     ptr: *mut core::ffi::c_void,
     drop_fn: unsafe fn(*mut core::ffi::c_void),
@@ -792,7 +795,9 @@ mod kept_callback_tests {
             let counter = unsafe { Box::from_raw(ptr as *mut Arc<AtomicUsize>) };
             counter.fetch_add(10, Ordering::SeqCst);
         }
-        callback_keep_table(keeper_token, table_drops, drop_table);
+        unsafe {
+            callback_keep_table(keeper_token, table_drops, drop_table);
+        }
 
         assert!(callback_kept_at::<DropCounter>(keeper_token, 42).is_some());
         let addr_raw = handle_addr as usize;

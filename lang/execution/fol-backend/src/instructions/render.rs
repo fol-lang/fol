@@ -825,6 +825,12 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
             Ok(format!("{result} = {expr};"))
         }
         LoweredInstrKind::StoreGlobal { global, value } => {
+            if execution.is_portable() {
+                return Err(BackendError::new(
+                    BackendErrorKind::Unsupported,
+                    "mutable globals are not supported on portable targets",
+                ));
+            }
             let (global_identity, global_decl) = resolve_global_decl(workspace, *global)?;
             validate_global_storage_type(type_table, global_decl.type_id)?;
             let value = transfer(*value)?;
@@ -1122,11 +1128,27 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                 if (!kept && !portable::scoped_context(callbacks))
                     || !buffer_args.is_empty()
                     || !string_args.is_empty()
+                    || !raw_bytes_args.is_empty()
+                    || !string_list_args.is_empty()
+                    || written_arg.is_some()
                     || (kept && error_type.is_some())
                 {
                     return Err(portable::unsupported(
                         "requires one explicit context and an infallible registration when retained",
                     ));
+                }
+                let mut consumed = String::new();
+                for (position, arg) in args.iter().enumerate() {
+                    if callback_args.contains(&position)
+                        || handle_passing(type_table, routine, *arg) != Some(HandlePassing::Owned)
+                    {
+                        continue;
+                    }
+                    let local_name = render_local_name(package_identity, routine, *arg)?;
+                    consumed.push_str(&format!(
+                        "let __fol_raw_{position} = core::mem::take(&mut {local_name}).into_raw();\n"
+                    ));
+                    rendered_args[position] = format!("__fol_raw_{position}");
                 }
                 let value = args
                     .get(callback_args[0])
@@ -1165,15 +1187,58 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                 rendered_args.push("__lease.context()".into());
                 let module = crate::mangle::foreign_adapter_module_name(alias);
                 let adapter = crate::mangle::escape_rust_field_ident(adapter);
-                let call = format!(
+                let adopts_handle = instruction.result.is_some_and(|result_id| {
+                    matches!(
+                        handle_passing(type_table, routine, result_id),
+                        Some(HandlePassing::Owned)
+                    )
+                });
+                let adopts_optional_handle = instruction
+                    .result
+                    .and_then(|result_id| routine.locals.get(result_id))
+                    .and_then(|local| local.type_id)
+                    .and_then(|type_id| type_table.get(type_id))
+                    .is_some_and(|ty| match ty {
+                        fol_lower::LoweredType::Optional { inner } => matches!(
+                            type_table.get(*inner),
+                            Some(fol_lower::LoweredType::ForeignHandle { .. })
+                        ),
+                        _ => false,
+                    });
+                let adopt_portable = |inner: &str| {
+                    format!(
+                        "{{ let __fol_handle = rt::FolHandle::from_raw({inner}); \
+                         if __fol_handle.is_null() {{ rt::handle_produced_null(\"{symbol}\"); }} \
+                         __fol_handle }}"
+                    )
+                };
+                let adopt_optional_portable = |inner: &str| {
+                    format!(
+                        "{{ let __fol_ptr = {inner}; \
+                         if __fol_ptr.is_null() {{ rt::FolOption::nil() }} \
+                         else {{ rt::FolOption::some(rt::FolHandle::from_raw(__fol_ptr)) }} }}"
+                    )
+                };
+                let raw_call = format!(
                     "{}::{module}::{adapter}({})",
                     crate::mangle::FOREIGN_ADAPTER_CRATE,
                     rendered_args.join(", ")
                 );
                 let call = if error_type.is_some() {
-                    format!("match {call} {{ Ok(value) => rt::FolRecover::Ok(value), Err(error) => rt::FolRecover::Err(error) }}")
+                    let ok_val = if adopts_handle {
+                        adopt_portable("value")
+                    } else if adopts_optional_handle {
+                        adopt_optional_portable("value")
+                    } else {
+                        "value".to_string()
+                    };
+                    format!("match {raw_call} {{ Ok(value) => rt::FolRecover::Ok({ok_val}), Err(error) => rt::FolRecover::Err(error) }}")
+                } else if adopts_handle {
+                    adopt_portable(&raw_call)
+                } else if adopts_optional_handle {
+                    adopt_optional_portable(&raw_call)
                 } else {
-                    call
+                    raw_call
                 };
                 let assignment = if instruction.result.is_some() {
                     format!(
@@ -1211,7 +1276,7 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                          unsafe extern \"C\" fn __fol_trampoline_0({params}) -> {out} {{\n\
                              __CALLBACKS.try_dispatch(__context, |routine| routine.call({forwarded})).expect(\"invalid portable callback context\")\n\
                          }}\n\
-                         {preflight}\n\
+                         {consumed}{preflight}\n\
                          let mut __lease = __CALLBACKS.try_register({value}).expect(\"portable callback registration failed\");\n\
                          let __value = {call};\n\
                          {release}\n\
@@ -1219,6 +1284,19 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                      }};",
                     params = abi_args.join(", "),
                     forwarded = portable::tuple(&cb_args),
+                ));
+            }
+            if execution.is_portable()
+                && (!callback_args.is_empty()
+                    || !string_args.is_empty()
+                    || !string_list_args.is_empty()
+                    || !buffer_args.is_empty()
+                    || !raw_bytes_args.is_empty()
+                    || written_arg.is_some())
+            {
+                return Err(BackendError::new(
+                    BackendErrorKind::Unsupported,
+                    "hosted foreign string/buffer/callback marshaling is not supported on portable targets",
                 ));
             }
 
@@ -1360,7 +1438,7 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                 if let Some(keeper) = *callback_kept_by {
                     let keeper_expr = rendered_args[keeper].clone();
                     released.push_str(&format!(
-                        "    rt::callback_keep_table(({keeper_expr}).cast(), __fol_table_slot.0, __fol_table_slot.1);\n"
+                        "    unsafe {{ rt::callback_keep_table(({keeper_expr}).cast(), __fol_table_slot.0, __fol_table_slot.1); }}\n"
                     ));
                 }
             }
@@ -1493,7 +1571,7 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                     )
                 });
             let keep_ret_table = if *callback_kept_by_return && *callback_table_kept {
-                "rt::callback_keep_table(__fol_ret_ctx, __fol_table_slot.0, __fol_table_slot.1); "
+                "unsafe { rt::callback_keep_table(__fol_ret_ctx, __fol_table_slot.0, __fol_table_slot.1); } "
             } else {
                 ""
             };
@@ -1545,6 +1623,12 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                 });
             let record_vec_slot = match &record_vec_result {
                 Some((elem_type_id, rec_alias, rec_name)) => {
+                    if execution.is_portable() {
+                        return Err(BackendError::new(
+                            BackendErrorKind::Unsupported,
+                            "record vector foreign returns are not supported on portable targets",
+                        ));
+                    }
                     let fol_elem = crate::types::render_rust_type_in_workspace(
                         workspace,
                         type_table,
@@ -1610,6 +1694,12 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                     format!(
                         "{{ {declare} match {callee_name}({args}) {{ \
                          Ok(()) => rt::FolRecover::Ok(__fol_rec), \
+                         Err(__fol_err) => rt::FolRecover::Err(__fol_err) }} }}"
+                    )
+                } else if let Some((declare, args)) = &record_vec_slot {
+                    format!(
+                        "{{ {declare} match {callee_name}({args}) {{ \
+                         Ok(()) => rt::FolRecover::Ok(rt_model::FolVec::from_items(__fol_vec)), \
                          Err(__fol_err) => rt::FolRecover::Err(__fol_err) }} }}"
                     )
                 } else {
@@ -1777,7 +1867,8 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
         }
         LoweredInstrKind::AwaitEventual { eventual, .. } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
-            let eventual = render_local_name(package_identity, routine, *eventual)?;
+            let eventual =
+                render_borrow_or_local_name(type_table, package_identity, routine, *eventual)?;
             Ok(format!("{result} = {eventual}.await_value();"))
         }
         LoweredInstrKind::InitChannel { channel } => {
@@ -1786,14 +1877,16 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
         }
         LoweredInstrKind::ChannelSender { channel } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
-            let channel = render_local_name(package_identity, routine, *channel)?;
+            let channel =
+                render_borrow_or_local_name(type_table, package_identity, routine, *channel)?;
             Ok(format!(
                 "{result} = {channel}.acquire_sender().expect(\"channel transmitter must be acquired before receiver use\");"
             ))
         }
         LoweredInstrKind::ChannelReceiver { channel } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
-            let channel = render_local_name(package_identity, routine, *channel)?;
+            let channel =
+                render_borrow_or_local_name(type_table, package_identity, routine, *channel)?;
             Ok(format!(
                 "{result} = {channel}.acquire_receiver().expect(\"channel receiver must be transferred before it is received on again\");"
             ))
@@ -1802,7 +1895,8 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
             // A send yields a must-handle `err[T]`: `nil` on delivery, or the
             // unsent payload wrapped as an error when the receiver has closed.
             let result = rendered_result_local(package_identity, routine, instruction)?;
-            let channel = render_local_name(package_identity, routine, *channel)?;
+            let channel =
+                render_borrow_or_local_name(type_table, package_identity, routine, *channel)?;
             let value = transfer(*value)?;
             Ok(format!(
                 "{result} = match {channel}.send({value}) {{ Ok(()) => rt::FolError::nil(), Err(__fol_unsent) => rt::FolError::new(__fol_unsent) }};"
@@ -1810,17 +1904,20 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
         }
         LoweredInstrKind::ChannelReceiveOptional { channel } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
-            let channel = render_local_name(package_identity, routine, *channel)?;
+            let channel =
+                render_borrow_or_local_name(type_table, package_identity, routine, *channel)?;
             Ok(format!("{result} = {channel}.receive_optional();"))
         }
         LoweredInstrKind::ChannelTryReceive { channel } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
-            let channel = render_local_name(package_identity, routine, *channel)?;
+            let channel =
+                render_borrow_or_local_name(type_table, package_identity, routine, *channel)?;
             Ok(format!("{result} = {channel}.try_receive();"))
         }
         LoweredInstrKind::ChannelIsClosed { channel } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
-            let channel = render_local_name(package_identity, routine, *channel)?;
+            let channel =
+                render_borrow_or_local_name(type_table, package_identity, routine, *channel)?;
             Ok(format!("{result} = {channel}.is_closed();"))
         }
         LoweredInstrKind::ProcessorYield => Ok("rt::yield_processor();".to_string()),
@@ -2143,7 +2240,7 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                     "{result} = {guard}.as_ref().expect(\"mutex field access requires .lock()\").{field}.clone();"
                 ))
             } else if result_moves {
-                Ok(format!("{result} = std::mem::take(&mut {base}.{field});"))
+                Ok(format!("{result} = {mem}::take(&mut {base}.{field});"))
             } else {
                 let result_id = instruction.result.ok_or_else(|| {
                     BackendError::new(
@@ -2329,7 +2426,8 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                 ("echo", [value]) | ("write", [value]) | ("write_err", [value])
                     if instruction.result.is_none() =>
                 {
-                    let name = render_local_name(package_identity, routine, *value)?;
+                    let name =
+                        render_borrow_or_local_name(type_table, package_identity, routine, *value)?;
                     let is_borrowed = routine
                         .locals
                         .get(*value)
@@ -2768,6 +2866,12 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
             shared,
             type_id,
         } => {
+            if execution.is_portable() {
+                return Err(BackendError::new(
+                    BackendErrorKind::Unsupported,
+                    "heap-backed pointers are not supported on portable targets",
+                ));
+            }
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let value = transfer(*value)?;
             let sync = matches!(
@@ -2784,10 +2888,15 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
             Ok(format!("{result} = {constructor}::new({value});"))
         }
         LoweredInstrKind::WeakDowngrade { pointer, type_id } => {
+            if execution.is_portable() {
+                return Err(BackendError::new(
+                    BackendErrorKind::Unsupported,
+                    "weak pointers are not supported on portable targets",
+                ));
+            }
             let result = rendered_result_local(package_identity, routine, instruction)?;
-            let pointer = render_local_name(package_identity, routine, *pointer)?;
-            // The weak handle's own type is `ptr[weak, ...]`; whether it is an
-            // `Arc`/`Rc` downgrade follows its `sync` flag.
+            let pointer =
+                render_borrow_or_local_name(type_table, package_identity, routine, *pointer)?;
             let sync = matches!(
                 type_table.get(*type_id),
                 Some(LoweredType::Pointer { sync: true, .. })
@@ -2800,10 +2909,17 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
             Ok(format!("{result} = {origin}::downgrade(&{pointer});"))
         }
         LoweredInstrKind::WeakUpgrade { pointer, .. } => {
+            if execution.is_portable() {
+                return Err(BackendError::new(
+                    BackendErrorKind::Unsupported,
+                    "weak pointers are not supported on portable targets",
+                ));
+            }
             let result = rendered_result_local(package_identity, routine, instruction)?;
-            let pointer = render_local_name(package_identity, routine, *pointer)?;
+            let pointer =
+                render_borrow_or_local_name(type_table, package_identity, routine, *pointer)?;
             Ok(format!(
-                "{result} = match {pointer}.upgrade() {{ std::option::Option::Some(v) => rt::FolOption::Some(v), std::option::Option::None => rt::FolOption::Nil }};"
+                "{result} = match {pointer}.upgrade() {{ core::option::Option::Some(v) => rt::FolOption::Some(v), core::option::Option::None => rt::FolOption::Nil }};"
             ))
         }
         LoweredInstrKind::DerefPointer { pointer, consuming } => {
@@ -2839,21 +2955,33 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
             }
             let dereferences = "*".repeat(wrapper_dereferences + 1);
             if *consuming {
-                // Generated control flow keeps named locals structurally
-                // initialized across dispatch blocks. Replace the consumed
-                // unique pointer with its backend-only default sentinel before
-                // moving T out of the allocation.
+                let outer_deref = "*".repeat(wrapper_dereferences);
                 Ok(format!(
-                    "{result} = {dereferences}std::mem::take(&mut {pointer});"
+                    "{result} = *{mem}::take(&mut {outer_deref}{pointer});"
                 ))
             } else {
                 Ok(format!("{result} = ({dereferences}{pointer}).clone();"))
             }
         }
         LoweredInstrKind::StoreDeref { pointer, value } => {
-            let pointer = render_local_name(package_identity, routine, *pointer)?;
+            let pointer_id = *pointer;
+            let pointer =
+                render_borrow_or_local_name(type_table, package_identity, routine, pointer_id)?;
+            let mut wrapper_dereferences = 0usize;
+            if let Some(mut ty_id) = routine.locals.get(pointer_id).and_then(|l| l.type_id) {
+                while let Some(LoweredType::Owned { inner } | LoweredType::Borrowed { inner, .. }) =
+                    type_table.get(ty_id)
+                {
+                    ty_id = *inner;
+                    wrapper_dereferences += 1;
+                }
+                if !matches!(type_table.get(ty_id), Some(LoweredType::Pointer { .. })) {
+                    wrapper_dereferences = 0;
+                }
+            }
+            let dereferences = "*".repeat(wrapper_dereferences + 1);
             let value = transfer(*value)?;
-            Ok(format!("*{pointer} = {value};"))
+            Ok(format!("{dereferences}{pointer} = {value};"))
         }
         LoweredInstrKind::GiveBackBorrow { borrow } => {
             let name = render_local_name(package_identity, routine, *borrow)?;
@@ -3149,7 +3277,8 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                     "move-only index results require an explicit removal operation; clone-based index reads are not supported",
                 ));
             }
-            let container_name = render_local_name(package_identity, routine, *container)?;
+            let container_name =
+                render_borrow_or_local_name(type_table, package_identity, routine, *container)?;
             let index_name = render_local_name(package_identity, routine, *index)?;
             let container_local = routine.locals.get(*container).ok_or_else(|| {
                 BackendError::new(
@@ -3263,7 +3392,8 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                     "move-only slice results are not supported; slice emission would clone unique ownership",
                 ));
             }
-            let container_name = render_local_name(package_identity, routine, *container)?;
+            let container_name =
+                render_borrow_or_local_name(type_table, package_identity, routine, *container)?;
             let start_name = render_local_name(package_identity, routine, *start)?;
             let end_name = render_local_name(package_identity, routine, *end)?;
             let container_local = routine.locals.get(*container).ok_or_else(|| {
@@ -3390,7 +3520,8 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                     routine,
                     left_id,
                 )?;
-                let right_name = render_local_name(package_identity, routine, *right)?;
+                let right_name =
+                    render_borrow_or_local_name(type_table, package_identity, routine, *right)?;
                 let right_is_borrowed = routine
                     .locals
                     .get(*right)
@@ -3525,6 +3656,12 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                 )?;
                 return Ok(format!("{result} = {value};"));
             }
+            if execution.is_portable() {
+                return Err(BackendError::new(
+                    BackendErrorKind::Unsupported,
+                    "routine values are not supported on portable targets",
+                ));
+            }
             let callee_has_borrow = callee_decl
                 .signature
                 .and_then(|sig| type_table.get(sig))
@@ -3577,7 +3714,9 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
             };
             let env_names = env
                 .iter()
-                .map(|local_id| render_local_name(package_identity, routine, *local_id))
+                .map(|local_id| {
+                    render_borrow_or_local_name(type_table, package_identity, routine, *local_id)
+                })
                 .collect::<BackendResult<Vec<_>>>()?;
             let visible_params = signature.params.get(env.len()..).ok_or_else(|| {
                 BackendError::new(
@@ -3602,20 +3741,50 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                 )?;
                 return Ok(format!("{result} = {value};"));
             }
-            let closure_params = visible_params
+            if execution.is_portable() {
+                return Err(BackendError::new(
+                    BackendErrorKind::Unsupported,
+                    "closure values are not supported on portable targets",
+                ));
+            }
+            let visible_has_borrow = visible_params
                 .iter()
-                .enumerate()
-                .map(|(index, type_id)| {
-                    crate::types::render_rust_type_in_workspace(workspace, type_table, *type_id)
-                        .map(|rendered| format!("__p{index}: {rendered}"))
-                })
-                .collect::<BackendResult<Vec<_>>>()?
-                .join(", ");
-            // The environment values move into the closure and are re-cloned
-            // on every invocation, matching FOL's per-call value semantics.
-            let call_args = env_names
-                .iter()
-                .map(|name| format!("{name}.clone()"))
+                .any(|type_id| type_table.contains_borrowed(*type_id));
+            let closure_params = if visible_has_borrow {
+                (0..visible_params.len())
+                    .map(|index| format!("__p{index}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            } else {
+                visible_params
+                    .iter()
+                    .enumerate()
+                    .map(|(index, type_id)| {
+                        crate::types::render_rust_type_in_workspace(workspace, type_table, *type_id)
+                            .map(|rendered| format!("__p{index}: {rendered}"))
+                    })
+                    .collect::<BackendResult<Vec<_>>>()?
+                    .join(", ")
+            };
+            let env_types = &signature.params[..env.len()];
+            let mut env_args = Vec::with_capacity(env_names.len());
+            for (name, &type_id) in env_names.iter().zip(env_types.iter()) {
+                if crate::types::type_is_copy(workspace, type_table, type_id) {
+                    env_args.push(name.clone());
+                } else if capture_is_non_clone(workspace, type_table, type_id) {
+                    return Err(BackendError::new(
+                        BackendErrorKind::Unsupported,
+                        format!(
+                            "closure '{}' cannot capture non-Clone value '{name}'",
+                            callee_decl.name
+                        ),
+                    ));
+                } else {
+                    env_args.push(format!("{name}.clone()"));
+                }
+            }
+            let call_args = env_args
+                .into_iter()
                 .chain((0..visible_params.len()).map(|index| format!("__p{index}")))
                 .collect::<Vec<_>>()
                 .join(", ");
@@ -3653,6 +3822,33 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
 /// arms use this to pick float operators over the faulting integer helpers;
 /// an untyped local falls back to the integer form, matching the historical
 /// `pow` dispatch.
+fn capture_is_non_clone(
+    workspace: Option<&LoweredWorkspace>,
+    type_table: &LoweredTypeTable,
+    type_id: LoweredTypeId,
+) -> bool {
+    if matches!(
+        type_table.get(type_id),
+        Some(LoweredType::Borrowed { mutable: true, .. })
+    ) {
+        return true;
+    }
+    if let Some(workspace) = workspace {
+        let mut cache = crate::types::TypeRenderCache::new(workspace);
+        let flags = cache.flags_for(workspace, type_table, type_id);
+        return flags.has_foreign_handle || flags.has_non_clone_concurrency;
+    }
+    matches!(
+        type_table.get(type_id),
+        Some(
+            LoweredType::ForeignHandle { .. }
+                | LoweredType::Channel { .. }
+                | LoweredType::ChannelReceiver { .. }
+                | LoweredType::Eventual { .. }
+        )
+    )
+}
+
 fn operand_is_float(
     type_table: &LoweredTypeTable,
     routine: &LoweredRoutine,
