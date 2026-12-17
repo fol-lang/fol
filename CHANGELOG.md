@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.6.0] - 2026-12-17
+
+### <!-- 0 -->⛰️  Features
+
+- Add fol-json crate
+- Add v6 assembly work
+
+### <!-- 2 -->🚜 Refactor
+
+- Drop tree-sitter and cc crates
+- Replace serde with fol-json
+- Replace stacker with fol-stack
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.6.0
+- Record tree-sitter crate removal
+- Record zero-dependency state
+- Drop stale C build script notes
+
+### Build
+
+- Repin siblings for blake3 avx-512
+- Repin siblings for blake3 asm
+- Vendor tree-sitter runtime 0.26.11
+- Repin siblings to zero-dep revisions
+- Gate tree-sitter runtime
+
 ## [0.5.2] - 2026-12-15
 
 ### <!-- 1 -->🐛 Bug Fixes
