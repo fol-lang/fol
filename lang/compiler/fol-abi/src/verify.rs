@@ -199,9 +199,6 @@ fn borrows(candidate: &CandidateType) -> bool {
 }
 
 fn check_c_member_name(name: &str, role: &str) -> Option<AbiRejection> {
-    if let Some(rejection) = crate::compat::classify_external_symbol(name) {
-        return Some(rejection);
-    }
     if crate::compat::is_c_or_cpp_keyword(name) {
         return Some(AbiRejection::InvalidExternalSymbol {
             symbol: name.to_string(),
@@ -210,7 +207,7 @@ fn check_c_member_name(name: &str, role: &str) -> Option<AbiRejection> {
             ),
         });
     }
-    None
+    crate::compat::classify_external_symbol(name)
 }
 
 fn walk(
@@ -571,5 +568,19 @@ mod code_tests {
             };
             assert!(!verify_type("n", &bad_int).is_empty());
         }
+
+        let c_kw_field = CandidateType::Record {
+            name: Some("Pair".to_string()),
+            fields: vec![("long".to_string(), i32_ty)],
+        };
+        let kw_errors = verify_type("p", &c_kw_field);
+        assert!(
+            kw_errors.iter().any(|item| matches!(
+                &item.rejection,
+                AbiRejection::InvalidExternalSymbol { symbol, reason }
+                    if symbol == "long" && reason.contains("C or C++ keyword")
+            )),
+            "C keyword field 'long' should report C or C++ keyword reason: {kw_errors:?}"
+        );
     }
 }
