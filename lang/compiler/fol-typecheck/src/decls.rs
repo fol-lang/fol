@@ -4817,13 +4817,11 @@ pub(crate) fn substitute_generic_checked_type(
             lifetime,
         } => {
             let inner = substitute_generic_checked_type(typed, inner, bindings, origin)?;
-            Ok(typed
-                .type_table_mut()
-                .intern(CheckedType::Borrowed {
-                    inner,
-                    mutable,
-                    lifetime,
-                }))
+            Ok(typed.type_table_mut().intern(CheckedType::Borrowed {
+                inner,
+                mutable,
+                lifetime,
+            }))
         }
         CheckedType::Pointer {
             target,

@@ -17,6 +17,9 @@ pub fn mod_int<T: FolDivide>(left: T, right: T) -> T {
 }
 
 /// Unchecked integer quotient for proof-verified non-zero, non-overflowing divisors.
+///
+/// # Safety
+/// Caller must guarantee `right != 0` and `(left, right)` does not overflow signed division.
 #[inline(always)]
 pub unsafe fn div_int_unchecked<T: FolDivide>(left: T, right: T) -> T {
     debug_assert!(!right.is_zero(), "div_int_unchecked: zero divisor");
@@ -31,6 +34,9 @@ pub unsafe fn div_int_unchecked<T: FolDivide>(left: T, right: T) -> T {
 }
 
 /// Unchecked integer remainder for proof-verified non-zero, non-overflowing divisors.
+///
+/// # Safety
+/// Caller must guarantee `right != 0` and `(left, right)` does not overflow signed remainder.
 #[inline(always)]
 pub unsafe fn mod_int_unchecked<T: FolDivide>(left: T, right: T) -> T {
     debug_assert!(!right.is_zero(), "mod_int_unchecked: zero divisor");

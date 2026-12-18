@@ -375,7 +375,8 @@ mod tests {
         assert!(
             wrong_reborrow
                 .iter()
-                .any(|e| e.message().contains("lifetime 'M'") && e.message().contains("lifetime 'L'")),
+                .any(|e| e.message().contains("lifetime 'M'")
+                    && e.message().contains("lifetime 'L'")),
             "expected named lifetime error on reborrow return, got: {wrong_reborrow:?}"
         );
 

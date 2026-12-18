@@ -85,6 +85,8 @@ pub mod core {
         }
     }
 
+    /// # Safety
+    /// Caller must guarantee `0 <= index < N`.
     #[inline(always)]
     pub unsafe fn arr_get_ref_unchecked<T, const N: usize>(
         values: &FolArray<T, N>,
@@ -94,6 +96,8 @@ pub mod core {
         values.get_unchecked(index as usize)
     }
 
+    /// # Safety
+    /// Caller must guarantee `0 <= index < N`.
     #[inline(always)]
     pub unsafe fn arr_get_mut_unchecked<T, const N: usize>(
         values: &mut FolArray<T, N>,
@@ -103,6 +107,8 @@ pub mod core {
         values.get_unchecked_mut(index as usize)
     }
 
+    /// # Safety
+    /// Caller must guarantee `0 <= index < N`.
     #[inline(always)]
     pub unsafe fn arr_set_unchecked<T, const N: usize>(
         values: &mut FolArray<T, N>,

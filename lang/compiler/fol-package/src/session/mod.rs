@@ -549,8 +549,8 @@ impl PackageSession {
             let root_lib = std::fs::canonicalize(canonical_root.join("lib.fol"))
                 .unwrap_or_else(|_| canonical_root.join("lib.fol"));
             for unit in &mut syntax.source_units {
-                let unit_path = std::fs::canonicalize(&unit.path)
-                    .unwrap_or_else(|_| PathBuf::from(&unit.path));
+                let unit_path =
+                    std::fs::canonicalize(&unit.path).unwrap_or_else(|_| PathBuf::from(&unit.path));
                 if unit_path == root_lib {
                     unit.items.retain(|item| {
                         let mut inner = &item.node;

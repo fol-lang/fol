@@ -286,9 +286,7 @@ pub fn check(
                 }
                 if let ProofErrorKind::LawUnproven(u) = &diag.error.kind {
                     if u.standard == "contract" && u.law == "spec" {
-                        if let Some(contract) =
-                            input.contracts.iter().find(|c| c.routine == u.ty)
-                        {
+                        if let Some(contract) = input.contracts.iter().find(|c| c.routine == u.ty) {
                             diag.counterexample = crate::fuzz::falsify_contract(
                                 &mut session,
                                 r,

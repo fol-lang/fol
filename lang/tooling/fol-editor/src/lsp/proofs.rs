@@ -280,24 +280,23 @@ impl SemanticSnapshot {
                 start: insert_pos,
                 end: insert_pos,
             };
-            let push_action = |out: &mut Vec<super::types::LspCodeAction>,
-                               title: String,
-                               new_text: String| {
-                let mut changes = std::collections::BTreeMap::new();
-                changes.insert(
-                    uri.to_string(),
-                    vec![crate::LspTextEdit {
-                        range: insert_range,
-                        new_text,
-                    }],
-                );
-                out.push(super::types::LspCodeAction {
-                    title,
-                    kind: "quickfix".to_string(),
-                    diagnostics: vec![diag.clone()],
-                    edit: super::types::LspWorkspaceEdit { changes },
-                });
-            };
+            let push_action =
+                |out: &mut Vec<super::types::LspCodeAction>, title: String, new_text: String| {
+                    let mut changes = std::collections::BTreeMap::new();
+                    changes.insert(
+                        uri.to_string(),
+                        vec![crate::LspTextEdit {
+                            range: insert_range,
+                            new_text,
+                        }],
+                    );
+                    out.push(super::types::LspCodeAction {
+                        title,
+                        kind: "quickfix".to_string(),
+                        diagnostics: vec![diag.clone()],
+                        edit: super::types::LspWorkspaceEdit { changes },
+                    });
+                };
             push_action(
                 &mut actions,
                 "Insert `admit;` placeholder".to_string(),

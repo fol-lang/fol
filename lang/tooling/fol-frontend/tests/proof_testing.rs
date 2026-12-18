@@ -253,7 +253,15 @@ fn proof_tool_goals_and_axioms_emit_structured_json() {
     );
     let goals_res = run_args(
         pkg.path(),
-        &["fol", "tool", "proof", "goals", "test/spec.fol:3:5", "--output", "json"],
+        &[
+            "fol",
+            "tool",
+            "proof",
+            "goals",
+            "test/spec.fol:3:5",
+            "--output",
+            "json",
+        ],
     )
     .expect("proof goals --output json should succeed");
     let goals_json: fol_json::Value =

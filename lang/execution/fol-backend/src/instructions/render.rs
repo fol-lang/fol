@@ -3368,13 +3368,17 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
             if let Some((slice_var, _)) = super::hoisted_slice_for(*container) {
                 let expression = match (proven_safe, elem_is_copy) {
                     (true, true) => {
-                        format!("unsafe {{ *rt::slice_get_ref_unchecked({slice_var}, {index_name}) }}")
+                        format!(
+                            "unsafe {{ *rt::slice_get_ref_unchecked({slice_var}, {index_name}) }}"
+                        )
                     }
                     (true, false) => {
                         format!("unsafe {{ rt::slice_get_ref_unchecked({slice_var}, {index_name}) }}.clone()")
                     }
                     (false, true) => format!("*rt::slice_get_ref({slice_var}, {index_name})"),
-                    (false, false) => format!("rt::slice_get_ref({slice_var}, {index_name}).clone()"),
+                    (false, false) => {
+                        format!("rt::slice_get_ref({slice_var}, {index_name}).clone()")
+                    }
                 };
                 return Ok(format!("{result} = {expression};"));
             }

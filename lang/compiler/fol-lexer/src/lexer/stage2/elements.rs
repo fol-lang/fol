@@ -45,12 +45,7 @@ impl Elements {
         }
     }
     pub fn curr(&self, ignore: bool) -> Con<Element> {
-        if ignore
-            && self
-                .curr
-                .as_ref()
-                .is_ok_and(|tok| tok.key().is_space())
-        {
+        if ignore && self.curr.as_ref().is_ok_and(|tok| tok.key().is_space()) {
             self.peek(0, false)
         } else {
             self.curr.clone()
@@ -61,12 +56,7 @@ impl Elements {
     }
     pub fn peek(&self, index: usize, ignore: bool) -> Con<Element> {
         let mut u = index.min(SLIDER - 1);
-        if ignore
-            && self.next[u]
-                .as_ref()
-                .is_ok_and(|tok| tok.key().is_space())
-            && u + 1 < SLIDER
-        {
+        if ignore && self.next[u].as_ref().is_ok_and(|tok| tok.key().is_space()) && u + 1 < SLIDER {
             u += 1;
         }
         self.next[u].clone()

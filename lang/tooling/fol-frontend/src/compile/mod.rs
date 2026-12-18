@@ -2131,11 +2131,8 @@ pub(crate) fn front_end_member(
         if let Some(std_root_str) =
             fol_package::effective_std_root(resolver_config.std_root.as_deref())
         {
-            resolver_config.allowed_std_submodules = compute_needed_std_submodules(
-                package_root,
-                &prepared,
-                Path::new(&std_root_str),
-            );
+            resolver_config.allowed_std_submodules =
+                compute_needed_std_submodules(package_root, &prepared, Path::new(&std_root_str));
             if timings {
                 eprintln!(
                     "[fol-timings] std_filter={:?}",

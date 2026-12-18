@@ -1743,15 +1743,15 @@ fn parse_asm_tool_command(
             }
             "--samples" => {
                 let raw = cursor.take_value(&tok, "samples")?;
-                samples = raw.parse::<usize>().map_err(|_| {
-                    ParseError::invalid(format!("invalid --samples value: {raw}"))
-                })?;
+                samples = raw
+                    .parse::<usize>()
+                    .map_err(|_| ParseError::invalid(format!("invalid --samples value: {raw}")))?;
             }
             "--seed" => {
                 let raw = cursor.take_value(&tok, "seed")?;
-                seed = raw.parse::<u64>().map_err(|_| {
-                    ParseError::invalid(format!("invalid --seed value: {raw}"))
-                })?;
+                seed = raw
+                    .parse::<u64>()
+                    .map_err(|_| ParseError::invalid(format!("invalid --seed value: {raw}")))?;
             }
             "--json" => output.output = Some(OutputMode::Json),
             val if !val.starts_with('-') && path.is_none() => path = Some(tok),

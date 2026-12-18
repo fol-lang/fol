@@ -203,7 +203,9 @@ impl Element {
     }
 
     pub fn digit(&mut self, code: &mut stage0::Elements) -> Vod {
-        if code.curr_char()? == '0' && matches!(code.peek_char(0)?, 'x' | 'X' | 'o' | 'O' | 'b' | 'B') {
+        if code.curr_char()? == '0'
+            && matches!(code.peek_char(0)?, 'x' | 'X' | 'o' | 'O' | 'b' | 'B')
+        {
             self.push(code)?;
             match code.peek_char(0)? {
                 'x' | 'X' => {
@@ -218,7 +220,9 @@ impl Element {
                 }
                 'b' | 'B' => {
                     self.bump(code)?;
-                    self.scan_prefixed_numeric(code, LITERAL::Binary, |ch| matches!(ch, '0' | '1'))?;
+                    self.scan_prefixed_numeric(code, LITERAL::Binary, |ch| {
+                        matches!(ch, '0' | '1')
+                    })?;
                 }
                 _ => {}
             }

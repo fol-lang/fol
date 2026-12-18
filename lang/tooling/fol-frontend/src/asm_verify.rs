@@ -10,7 +10,9 @@ use fol_backend::{
     prepare_backend_build_paths, write_generated_crate, BackendBuildProfile, BackendConfig,
     BackendFolModel, BackendProductKind, BackendSession,
 };
-use fol_lower::{LoweredBuiltinType, LoweredType, LoweredTypeId, LoweredTypeTable, LoweredWorkspace};
+use fol_lower::{
+    LoweredBuiltinType, LoweredType, LoweredTypeId, LoweredTypeTable, LoweredWorkspace,
+};
 use fol_types::{FloatWidth, IntWidth, ResolvedTarget, TargetArch};
 use std::ffi::OsString;
 use std::fs;
@@ -96,7 +98,10 @@ fn classify_scalar(table: &LoweredTypeTable, id: LoweredTypeId) -> Option<Scalar
     }
 }
 
-fn classify_params(table: &LoweredTypeTable, param_types: &[LoweredTypeId]) -> Option<Vec<ParamKind>> {
+fn classify_params(
+    table: &LoweredTypeTable,
+    param_types: &[LoweredTypeId],
+) -> Option<Vec<ParamKind>> {
     let mut out = Vec::with_capacity(param_types.len());
     let mut idx = 0usize;
     while idx < param_types.len() {
@@ -183,19 +188,18 @@ fn load_lowered_for_path(
     config: &FrontendConfig,
 ) -> FrontendResult<(LoweredWorkspace, BackendFolModel)> {
     if target_path.is_file() {
-        let mut stream = fol_stream::FileStream::from_file(
-            target_path
-                .to_str()
-                .ok_or_else(|| FrontendError::new(FrontendErrorKind::InvalidInput, "non-UTF-8 path"))?,
-        )
-        .map_err(|e| FrontendError::new(FrontendErrorKind::CommandFailed, e.to_string()))?;
+        let mut stream =
+            fol_stream::FileStream::from_file(target_path.to_str().ok_or_else(|| {
+                FrontendError::new(FrontendErrorKind::InvalidInput, "non-UTF-8 path")
+            })?)
+            .map_err(|e| FrontendError::new(FrontendErrorKind::CommandFailed, e.to_string()))?;
         let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
         let mut parser = fol_parser::ast::AstParser::new();
         let syntax = parser
             .parse_package(&mut lexer)
             .map_err(FrontendError::from_errors)?;
-        let resolved = fol_resolver::resolve_package_workspace(syntax)
-            .map_err(FrontendError::from_errors)?;
+        let resolved =
+            fol_resolver::resolve_package_workspace(syntax).map_err(FrontendError::from_errors)?;
         let typed = fol_typecheck::Typechecker::new()
             .check_resolved_workspace(resolved)
             .map_err(FrontendError::from_errors)?;
@@ -311,12 +315,16 @@ fn render_verify_driver(targets: &[VerifyTarget], samples: usize, seed: u64) -> 
     out.push_str("        self.0 = x; x\n");
     out.push_str("    }\n");
     out.push_str("}\n\n");
-    out.push_str("const SIMD_LENS: &[usize] = &[0, 1, 2, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65];\n\n");
+    out.push_str(
+        "const SIMD_LENS: &[usize] = &[0, 1, 2, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65];\n\n",
+    );
     out.push_str("fn main() {\n");
     out.push_str(&format!("    let mut rng = Rng::new({seed}u64);\n"));
     out.push_str("    let mut any_failed = false;\n");
     for (idx, _target) in targets.iter().enumerate() {
-        out.push_str(&format!("    if !verify_{idx}(&mut rng) {{ any_failed = true; }}\n"));
+        out.push_str(&format!(
+            "    if !verify_{idx}(&mut rng) {{ any_failed = true; }}\n"
+        ));
     }
     out.push_str("    if any_failed { std::process::exit(1); }\n");
     out.push_str("}\n\n");
@@ -336,7 +344,10 @@ fn render_verify_driver(targets: &[VerifyTarget], samples: usize, seed: u64) -> 
             match p {
                 ParamKind::Scalar(sk) => {
                     let expr = render_scalar_gen(*sk, "sample");
-                    out.push_str(&format!("        let p{pidx}: {} = {expr};\n", sk.rust_ty()));
+                    out.push_str(&format!(
+                        "        let p{pidx}: {} = {expr};\n",
+                        sk.rust_ty()
+                    ));
                     asm_args.push(format!("p{pidx}"));
                     fb_args.push(format!("p{pidx}"));
                     fmt_parts.push(format!("format!(\"p{pidx}={{:?}}\", p{pidx})"));
@@ -362,9 +373,7 @@ fn render_verify_driver(targets: &[VerifyTarget], samples: usize, seed: u64) -> 
                     if *mutable {
                         asm_args.push(format!("&mut p{pidx}_asm"));
                         fb_args.push(format!("&mut p{pidx}_fb"));
-                        mut_checks.push(format!(
-                            "p{pidx}_asm.as_slice() == p{pidx}_fb.as_slice()"
-                        ));
+                        mut_checks.push(format!("p{pidx}_asm.as_slice() == p{pidx}_fb.as_slice()"));
                     } else {
                         asm_args.push(format!("&p{pidx}_asm"));
                         fb_args.push(format!("&p{pidx}_fb"));
@@ -467,9 +476,7 @@ fn render_verify_driver(targets: &[VerifyTarget], samples: usize, seed: u64) -> 
         };
 
         out.push_str(&format!("        if !({full_eq}) {{\n"));
-        out.push_str(&format!(
-            "            let inputs = {inputs_expr};\n"
-        ));
+        out.push_str(&format!("            let inputs = {inputs_expr};\n"));
         out.push_str(&format!(
             "            println!(\"FAIL\\t{}\\t{{sample}}\\t{{inputs}}\\t{{asm_val:?}}\\t{{fb_val:?}}\");\n",
             target.display_name
@@ -555,15 +562,24 @@ pub fn run_asm_verify(
             continue;
         }
         let Some(sig_id) = asm_routine.signature else {
-            skipped_routines.push((asm_routine.name.clone(), "missing routine signature".to_string()));
+            skipped_routines.push((
+                asm_routine.name.clone(),
+                "missing routine signature".to_string(),
+            ));
             continue;
         };
         let Some(LoweredType::Routine(sig)) = lowered.type_table().get(sig_id) else {
-            skipped_routines.push((asm_routine.name.clone(), "non-routine signature".to_string()));
+            skipped_routines.push((
+                asm_routine.name.clone(),
+                "non-routine signature".to_string(),
+            ));
             continue;
         };
         if sig.error_type.is_some() {
-            skipped_routines.push((asm_routine.name.clone(), "recoverable return unsupported".to_string()));
+            skipped_routines.push((
+                asm_routine.name.clone(),
+                "recoverable return unsupported".to_string(),
+            ));
             continue;
         }
         let Some(params) = classify_params(lowered.type_table(), &sig.params) else {
@@ -581,10 +597,7 @@ pub fn run_asm_verify(
             continue;
         };
 
-        let Some(pkg_plan) = pkg_layouts
-            .iter()
-            .find(|p| p.package_identity == pkg_id)
-        else {
+        let Some(pkg_plan) = pkg_layouts.iter().find(|p| p.package_identity == pkg_id) else {
             continue;
         };
         let ns_plan = ns_layouts.iter().find(|n| {
@@ -626,10 +639,8 @@ pub fn run_asm_verify(
     }
 
     let seq = VERIFY_RUN_SEQ.fetch_add(1, Ordering::Relaxed);
-    let temp_root: PathBuf = std::env::temp_dir().join(format!(
-        "fol_asm_verify_{}_{seq}",
-        std::process::id()
-    ));
+    let temp_root: PathBuf =
+        std::env::temp_dir().join(format!("fol_asm_verify_{}_{seq}", std::process::id()));
     let _ = fs::remove_dir_all(&temp_root);
     fs::create_dir_all(&temp_root).map_err(|e| {
         FrontendError::new(
@@ -847,15 +858,8 @@ fun[] main(): int = { return 0; };
             working_directory: fixture.path().to_path_buf(),
             ..FrontendConfig::default()
         };
-        let ok = run_asm_verify(
-            Some(good.to_str().unwrap()),
-            None,
-            64,
-            42,
-            true,
-            &config,
-        )
-        .expect("matching asm vs fallback should pass");
+        let ok = run_asm_verify(Some(good.to_str().unwrap()), None, 64, 42, true, &config)
+            .expect("matching asm vs fallback should pass");
         let payload = ok.payload.expect("json payload");
         let parsed: fol_json::Value = fol_json::from_str(&payload).expect("valid json");
         assert_eq!(parsed["ok"].as_bool(), Some(true));
@@ -905,18 +909,13 @@ fun[] main(): int = { return 0; };
         )
         .unwrap();
 
-        let err = run_asm_verify(
-            Some(bad.to_str().unwrap()),
-            None,
-            64,
-            42,
-            false,
-            &config,
-        )
-        .expect_err("buggy asm arm must fail differential verification");
+        let err = run_asm_verify(Some(bad.to_str().unwrap()), None, 64, 42, false, &config)
+            .expect_err("buggy asm arm must fail differential verification");
         let msg = err.to_string();
         assert!(
-            msg.contains("FAIL count_nonzero_buggy") && msg.contains("asm=") && msg.contains("fallback="),
+            msg.contains("FAIL count_nonzero_buggy")
+                && msg.contains("asm=")
+                && msg.contains("fallback="),
             "expected concrete mismatch witness, got: {msg}"
         );
     }

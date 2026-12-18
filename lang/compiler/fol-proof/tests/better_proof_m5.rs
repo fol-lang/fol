@@ -335,8 +335,7 @@ fun[] main(): int = {
         "conditional theorem with Prop precondition must NOT enter verified_total_routines"
     );
     assert!(
-        rust_opt.contains("rt::div_int_unchecked(")
-            && rust_opt.contains("rt::mod_int_unchecked("),
+        rust_opt.contains("rt::div_int_unchecked(") && rust_opt.contains("rt::mod_int_unchecked("),
         "expected unchecked div/mod in safe_div_mod:\n{rust_opt}"
     );
     assert!(

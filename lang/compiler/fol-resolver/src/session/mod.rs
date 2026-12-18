@@ -437,13 +437,12 @@ impl ResolverSession {
                             }
                         }
                     }
-                    self.package_session
-                        .load_formal_package_directory_filtered(
-                            &std_root,
-                            store_root.as_deref(),
-                            &excluded_dirs,
-                            Some(allowed),
-                        )
+                    self.package_session.load_formal_package_directory_filtered(
+                        &std_root,
+                        store_root.as_deref(),
+                        &excluded_dirs,
+                        Some(allowed),
+                    )
                 } else {
                     self.package_session
                         .load_formal_package_directory(&std_root, store_root.as_deref())
