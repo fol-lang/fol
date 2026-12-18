@@ -98,6 +98,7 @@ pub struct FrontendCommandResult {
     /// be piped or `eval`'d; JSON carries it in a `payload` field.
     pub payload: Option<String>,
     pub timing: Option<ProgressSummary>,
+    pub diagnostics: Vec<fol_diagnostics::Diagnostic>,
 }
 
 impl FrontendCommandResult {
@@ -108,6 +109,7 @@ impl FrontendCommandResult {
             artifacts: Vec::new(),
             payload: None,
             timing: None,
+            diagnostics: Vec::new(),
         }
     }
 
@@ -123,6 +125,11 @@ impl FrontendCommandResult {
 
     pub fn with_timing(mut self, timing: ProgressSummary) -> Self {
         self.timing = Some(timing);
+        self
+    }
+
+    pub fn with_diagnostics(mut self, diagnostics: Vec<fol_diagnostics::Diagnostic>) -> Self {
+        self.diagnostics = diagnostics;
         self
     }
 }

@@ -1,5 +1,5 @@
 use fol_frontend::{
-    fetch_workspace, fetch_workspace_with_config, prepare_workspace_packages,
+    check_workspace, fetch_workspace, fetch_workspace_with_config, prepare_workspace_packages,
     update_workspace_with_config, FrontendConfig, FrontendWorkspace, PackageRoot, WorkspaceRoot,
 };
 use std::fs;
@@ -604,5 +604,137 @@ fn fetch_does_not_delete_the_std_tree_it_materializes_from() {
     assert!(
         std_root.join("io/lib.fol").is_file(),
         "fetch must not delete nested std sources it copies from"
+    );
+}
+
+#[test]
+fn colliding_workspace_git_aliases_resolve_to_distinct_repos() {
+    let root = temp_root("colliding_git_aliases_resolve");
+    let repo_a = root.join("remote-a");
+    let repo_b = root.join("remote-b");
+
+    for (repo, pkg_name, export_dir, fn_name, ret_val) in [
+        (&repo_a, "dep_a", "a_assets", "only_in_a", 11),
+        (&repo_b, "dep_b", "b_assets", "only_in_b", 22),
+    ] {
+        fs::create_dir_all(repo.join("src")).expect("repo src should be creatable");
+        fs::create_dir_all(repo.join("assets")).expect("repo assets should be creatable");
+        fs::write(repo.join("assets/info.txt"), pkg_name).expect("repo asset should be writable");
+        fs::write(
+            repo.join("build.fol"),
+            format!(
+                concat!(
+                    "pro[] build(): non = {{\n",
+                    "    var build = .build();\n",
+                    "    build.meta({{ name = \"{pkg_name}\", version = \"0.1.0\" }});\n",
+                    "    var graph = build.graph();\n",
+                    "    var lib = graph.add_static_lib({{ name = \"{pkg_name}\", root = \"src/lib.fol\" }});\n",
+                    "    var dir = graph.dir_from_root(\"assets\");\n",
+                    "    build.export_dir({{ name = \"{export_dir}\", dir = dir }});\n",
+                    "    graph.install(lib);\n",
+                    "}};\n",
+                ),
+                pkg_name = pkg_name,
+                export_dir = export_dir,
+            ),
+        )
+        .expect("repo build should be writable");
+        fs::write(
+            repo.join("src/lib.fol"),
+            format!("fun[exp] {fn_name}(): int = {{ return {ret_val}; }};\n"),
+        )
+        .expect("repo source should be writable");
+        git(repo, &["init", "--initial-branch=main"]);
+        git(repo, &["config", "user.name", "FOL"]);
+        git(repo, &["config", "user.email", "fol@example.com"]);
+        git(repo, &["add", "."]);
+        git(repo, &["commit", "-m", "init"]);
+    }
+
+    let member_a = root.join("member_a");
+    let member_b = root.join("member_b");
+    for (dir, member_name, repo, export_dir, fn_name) in [
+        (&member_a, "member_a", &repo_a, "a_assets", "only_in_a"),
+        (&member_b, "member_b", &repo_b, "b_assets", "only_in_b"),
+    ] {
+        fs::create_dir_all(dir.join("src")).expect("member src should be creatable");
+        fs::write(
+            dir.join("build.fol"),
+            format!(
+                concat!(
+                    "pro[] build(): non = {{\n",
+                    "    var build = .build();\n",
+                    "    build.meta({{ name = \"{member_name}\", version = \"0.1.0\" }});\n",
+                    "    build.add_dep({{ alias = \"dep\", source = \"git\", target = \"git+file://{repo}\" }});\n",
+                    "    var graph = build.graph();\n",
+                    "    var dep = graph.dependency({{ alias = \"dep\", package = \"dep\" }});\n",
+                    "    var assets = dep.dir(\"{export_dir}\");\n",
+                    "    var app = graph.add_exe({{ name = \"{member_name}\", root = \"src/main.fol\" }});\n",
+                    "    graph.install(app);\n",
+                    "}};\n",
+                ),
+                member_name = member_name,
+                repo = repo.display(),
+                export_dir = export_dir,
+            ),
+        )
+        .expect("member build should be writable");
+        fs::write(
+            dir.join("src/main.fol"),
+            format!(
+                concat!(
+                    "use dep: pkg = {{\"dep\"}};\n",
+                    "fun[] main(): int = {{ return dep::{fn_name}(); }};\n",
+                ),
+                fn_name = fn_name,
+            ),
+        )
+        .expect("member source should be writable");
+    }
+
+    let store_root = root.join(".fol/pkg");
+    let workspace = FrontendWorkspace {
+        root: WorkspaceRoot::new(root.to_path_buf()),
+        members: vec![PackageRoot::new(member_a), PackageRoot::new(member_b)],
+        std_root_override: None,
+        package_store_root_override: Some(store_root.clone()),
+        build_root: root.join(".fol/build"),
+        cache_root: root.join(".fol/cache"),
+        git_cache_root: root.join(".fol/cache/git"),
+        install_prefix: root.join(".fol/install"),
+    };
+
+    fetch_workspace(&workspace).expect("fetch with colliding git aliases should succeed");
+    assert!(store_root.join("member_a__dep/build.fol").is_file());
+    assert!(store_root.join("member_b__dep/build.fol").is_file());
+    assert!(
+        !store_root.join("dep").exists(),
+        "ambiguous unscoped slot should not remain after collision"
+    );
+
+    check_workspace(&workspace)
+        .expect("both workspace members should resolve their own distinct git repos");
+
+    let stale_unscoped = store_root.join("dep");
+    fs::create_dir_all(stale_unscoped.join("src")).unwrap();
+    fs::create_dir_all(stale_unscoped.join("assets")).unwrap();
+    fs::copy(
+        store_root.join("member_a__dep/build.fol"),
+        stale_unscoped.join("build.fol"),
+    )
+    .unwrap();
+    fs::copy(
+        store_root.join("member_a__dep/src/lib.fol"),
+        stale_unscoped.join("src/lib.fol"),
+    )
+    .unwrap();
+    fs::copy(
+        store_root.join("member_a__dep/assets/info.txt"),
+        stale_unscoped.join("assets/info.txt"),
+    )
+    .unwrap();
+
+    check_workspace(&workspace).expect(
+        "scoped <parent>__<alias> slots must take precedence over an unscoped <alias> slot",
     );
 }

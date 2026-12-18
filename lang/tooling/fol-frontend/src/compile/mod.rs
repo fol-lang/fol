@@ -2315,6 +2315,7 @@ pub(crate) fn resolve_dependency_file(
         .map_err(FrontendError::from)?;
     let root = resolve_dependency_query_root(
         package_root,
+        Some(metadata.name.as_str()),
         &crate::roots::store_read_root(config, workspace),
         crate::roots::std_root(config, workspace).as_deref(),
         metadata
@@ -2385,6 +2386,7 @@ pub(crate) fn validate_build_dependency_queries_with_eval(
             .find(|dependency| dependency.alias == query.dependency_alias);
         let dependency_root = resolve_dependency_query_root(
             package_root,
+            Some(metadata.name.as_str()),
             &package_store_root,
             std_root.as_deref(),
             metadata_dependency,
@@ -2450,8 +2452,23 @@ pub(crate) fn validate_build_dependency_queries_with_eval(
     Ok(())
 }
 
+fn resolve_store_alias_root(
+    package_store_root: &Path,
+    parent_name: Option<&str>,
+    alias: &str,
+) -> std::path::PathBuf {
+    if let Some(parent) = parent_name {
+        let scoped = package_store_root.join(crate::fetch::scoped_store_slot_name(parent, alias));
+        if scoped.join("build.fol").is_file() {
+            return scoped;
+        }
+    }
+    package_store_root.join(alias)
+}
+
 fn resolve_dependency_query_root(
     package_root: &Path,
+    parent_name: Option<&str>,
     package_store_root: &Path,
     std_root: Option<&Path>,
     metadata_dependency: Option<&fol_package::PackageDependencyDecl>,
@@ -2466,11 +2483,13 @@ fn resolve_dependency_query_root(
                 package_store_root.join(&dependency.target)
             }
             fol_package::PackageDependencySourceKind::Git => {
-                package_store_root.join(&dependency.alias)
+                resolve_store_alias_root(package_store_root, parent_name, &dependency.alias)
             }
-            fol_package::PackageDependencySourceKind::Internal => std_root
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| package_store_root.join(&dependency.alias)),
+            fol_package::PackageDependencySourceKind::Internal => {
+                std_root.map(Path::to_path_buf).unwrap_or_else(|| {
+                    resolve_store_alias_root(package_store_root, parent_name, &dependency.alias)
+                })
+            }
         });
     }
 
@@ -2483,7 +2502,8 @@ fn resolve_dependency_query_root(
         if package_root.join("build.fol").is_file() {
             return Ok(package_root);
         }
-        let alias_root = package_store_root.join(&dependency.alias);
+        let alias_root =
+            resolve_store_alias_root(package_store_root, parent_name, &dependency.alias);
         if alias_root.join("build.fol").is_file() {
             return Ok(alias_root);
         }
@@ -2550,11 +2570,12 @@ fn resolve_artifact_dependency_c_imports_inner(
     if pending.is_empty() && !build_path.is_file() {
         return Ok(());
     }
-    let metadata_dependencies = match fol_package::parse_package_metadata_from_build(&build_path) {
-        Ok(meta) => meta.dependencies,
-        Err(error) if !pending.is_empty() => return Err(FrontendError::from(error)),
-        Err(_) => Vec::new(),
-    };
+    let (parent_name, metadata_dependencies) =
+        match fol_package::parse_package_metadata_from_build(&build_path) {
+            Ok(meta) => (Some(meta.name), meta.dependencies),
+            Err(error) if !pending.is_empty() => return Err(FrontendError::from(error)),
+            Err(_) => (None, Vec::new()),
+        };
     let has_non_internal_dep = metadata_dependencies
         .iter()
         .any(|dep| dep.source_kind != fol_package::PackageDependencySourceKind::Internal)
@@ -2581,6 +2602,7 @@ fn resolve_artifact_dependency_c_imports_inner(
             .find(|dependency| dependency.alias == req.dependency_alias);
         let dep_root = resolve_dependency_query_root(
             package_root,
+            parent_name.as_deref(),
             &package_store_root,
             std_root.as_deref(),
             metadata_dependency,
@@ -2658,6 +2680,7 @@ fn resolve_artifact_dependency_c_imports_inner(
         }
         let dep_root = resolve_dependency_query_root(
             package_root,
+            parent_name.as_deref(),
             &package_store_root,
             std_root.as_deref(),
             Some(dep),
@@ -2680,6 +2703,7 @@ fn resolve_artifact_dependency_c_imports_inner(
         }
         if let Ok(dep_root) = resolve_dependency_query_root(
             package_root,
+            parent_name.as_deref(),
             &package_store_root,
             std_root.as_deref(),
             None,
@@ -3258,6 +3282,69 @@ fn frontend_role_for_product(kind: fol_backend::BackendProductKind) -> FrontendA
 /// The action graph owns the ordering, the declared output, and the
 /// missing-output rule; `fol-backend` supplies the compile step itself, because
 /// `fol-build` depends on neither and cannot call it.
+fn validate_run_action_artifact(artifact: &str) -> Result<std::path::PathBuf, String> {
+    let rel = std::path::Path::new(artifact);
+    let mut has_normal = false;
+    for component in rel.components() {
+        match component {
+            std::path::Component::Normal(_) => has_normal = true,
+            std::path::Component::CurDir => {}
+            std::path::Component::RootDir
+            | std::path::Component::Prefix(_)
+            | std::path::Component::ParentDir => {
+                return Err(format!(
+                    "run action artifact '{artifact}' must be a relative path inside staging"
+                ));
+            }
+        }
+    }
+    if !has_normal {
+        return Err(format!(
+            "run action artifact '{artifact}' must be a non-empty relative path inside staging"
+        ));
+    }
+    Ok(rel.to_path_buf())
+}
+
+fn resolve_run_action_executable(
+    artifact: &str,
+    staging: &std::path::Path,
+    produced: Option<&(String, fol_backend::BackendArtifact)>,
+) -> Result<std::path::PathBuf, String> {
+    let rel = validate_run_action_artifact(artifact)?;
+    if let Some((
+        produced_artifact,
+        fol_backend::BackendArtifact::CompiledBinary { binary_path, .. },
+    )) = produced
+    {
+        if produced_artifact == artifact {
+            return Ok(std::path::PathBuf::from(binary_path));
+        }
+    }
+    let candidate = staging.join(&rel);
+    if !candidate.is_file() {
+        return Err(format!(
+            "run action for '{artifact}' has no compiled executable"
+        ));
+    }
+    let canonical_staging = staging.canonicalize().map_err(|error| {
+        format!(
+            "run action staging directory '{}' could not be resolved: {error}",
+            staging.display()
+        )
+    })?;
+    let canonical_candidate = candidate.canonicalize().map_err(|error| {
+        format!("run action artifact '{artifact}' could not be resolved: {error}")
+    })?;
+    if !canonical_candidate.starts_with(&canonical_staging) {
+        return Err(format!(
+            "run action artifact '{artifact}' escapes staging directory '{}'",
+            staging.display()
+        ));
+    }
+    Ok(canonical_candidate)
+}
+
 fn run_compile_action(
     label: &str,
     session: &fol_backend::BackendSession,
@@ -3270,7 +3357,7 @@ fn run_compile_action(
         session: &'a fol_backend::BackendSession,
         config: &'a fol_backend::BackendConfig,
         output_root: &'a std::path::Path,
-        produced: Option<fol_backend::BackendArtifact>,
+        produced: Option<(String, fol_backend::BackendArtifact)>,
     }
 
     impl fol_package::build_materialize::ActionExecutor for BackendCompile<'_> {
@@ -3279,7 +3366,7 @@ fn run_compile_action(
                 fol_backend::emit_backend_artifact(self.session, self.config, self.output_root)
             })
             .map_err(|error| error.to_string())?;
-            self.produced = Some(emitted);
+            self.produced = Some((artifact.to_string(), emitted));
             Ok(())
         }
 
@@ -3316,21 +3403,8 @@ fn run_compile_action(
             args: &[String],
             staging: &std::path::Path,
         ) -> Result<(), String> {
-            let executable = match &self.produced {
-                Some(fol_backend::BackendArtifact::CompiledBinary { binary_path, .. }) => {
-                    std::path::PathBuf::from(binary_path)
-                }
-                _ => {
-                    let candidate = staging.join(artifact);
-                    if candidate.is_file() {
-                        candidate
-                    } else {
-                        return Err(format!(
-                            "run action for '{artifact}' has no compiled executable"
-                        ));
-                    }
-                }
-            };
+            let executable =
+                resolve_run_action_executable(artifact, staging, self.produced.as_ref())?;
             let output = std::process::Command::new(&executable)
                 .args(args)
                 .current_dir(staging)
@@ -3385,12 +3459,15 @@ fn run_compile_action(
     )
     .map_err(|error| FrontendError::new(FrontendErrorKind::CommandFailed, error.to_string()))?;
 
-    executor.produced.ok_or_else(|| {
-        FrontendError::new(
-            FrontendErrorKind::CommandFailed,
-            "the compile action reported success without producing an artifact",
-        )
-    })
+    executor
+        .produced
+        .map(|(_, artifact)| artifact)
+        .ok_or_else(|| {
+            FrontendError::new(
+                FrontendErrorKind::CommandFailed,
+                "the compile action reported success without producing an artifact",
+            )
+        })
 }
 
 pub(super) enum ResolvedDependencyExport {
@@ -3411,9 +3488,9 @@ pub(super) fn resolve_dependency_exported_path(
     expected_kind: fol_build::BuildRuntimeDependencyExportKind,
 ) -> FrontendResult<ResolvedDependencyExport> {
     let build_path = package_root.join("build.fol");
-    let metadata_deps = fol_package::parse_package_metadata_from_build(&build_path)
-        .map(|metadata| metadata.dependencies)
-        .unwrap_or_default();
+    let (parent_name, metadata_deps) = fol_package::parse_package_metadata_from_build(&build_path)
+        .map(|metadata| (Some(metadata.name), metadata.dependencies))
+        .unwrap_or_else(|_| (None, Vec::new()));
     let package_evaluated = evaluate_package_build(package_root, config)?;
     let package_store_root = crate::roots::store_read_root(config, workspace);
     let std_root = crate::roots::std_root(config, workspace);
@@ -3427,6 +3504,7 @@ pub(super) fn resolve_dependency_exported_path(
     });
     let dep_root = resolve_dependency_query_root(
         package_root,
+        parent_name.as_deref(),
         &package_store_root,
         std_root.as_deref(),
         metadata_dep,

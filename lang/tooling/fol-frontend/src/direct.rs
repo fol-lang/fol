@@ -127,12 +127,38 @@ pub fn run_direct_compile(
         }
     };
 
+    finalize_direct_compile(
+        config,
+        frontend_config,
+        machine_target,
+        fol_model,
+        stem,
+        progress,
+        lowered,
+        diagnostics,
+        axiom_lines,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_direct_compile(
+    config: &DirectCompileConfig,
+    frontend_config: &FrontendConfig,
+    machine_target: fol_backend::ResolvedTarget,
+    fol_model: fol_backend::BackendFolModel,
+    stem: String,
+    progress: crate::progress::BuildProgress,
+    lowered: LoweredWorkspace,
+    diagnostics: DiagnosticReport,
+    axiom_lines: Vec<String>,
+) -> FrontendResult<FrontendCommandResult> {
     if diagnostics.has_errors() {
         let _ = progress.finish();
         return Err(FrontendError::from_errors(diagnostics.diagnostics));
     }
+    let preserved_diagnostics = diagnostics.diagnostics;
 
-    match &config.mode {
+    let result: FrontendResult<FrontendCommandResult> = match &config.mode {
         DirectCompileMode::Auto {
             dump_lowered,
             emit_rust,
@@ -176,79 +202,77 @@ pub fn run_direct_compile(
                     Some(snapshot_path),
                 ));
                 result.summary = format!("emitted lowered snapshot for {}", config.input);
-                return Ok(result);
-            }
-
-            if lowered.entry_candidates().is_empty() {
+                Ok(result)
+            } else if lowered.entry_candidates().is_empty() {
                 result.summary = format!("compiled {} without runnable entrypoint", config.input);
                 append_axiom_lines(&mut result.summary, &axiom_lines);
-                return Ok(result);
-            }
-
-            let sanitizers = crate::compile::requested_sanitizers(frontend_config)?;
-            let backend_session = BackendSession::new(lowered);
-            let output_root = frontend_config.working_directory.join("target");
-            let artifact = crate::progress::with_active_progress(progress.handle(), || {
-                crate::progress::with_backend_progress(&stem, || {
-                    emit_backend_artifact(
-                        &backend_session,
-                        &BackendConfig {
-                            machine_target: machine_target.clone(),
-                            build_profile: backend_profile_for_direct_compile(frontend_config),
-                            mode: if *emit_rust {
-                                BackendMode::EmitSource
-                            } else {
-                                BackendMode::BuildArtifact
+                Ok(result)
+            } else {
+                let sanitizers = crate::compile::requested_sanitizers(frontend_config)?;
+                let backend_session = BackendSession::new(lowered);
+                let output_root = frontend_config.working_directory.join("target");
+                let artifact = crate::progress::with_active_progress(progress.handle(), || {
+                    crate::progress::with_backend_progress(&stem, || {
+                        emit_backend_artifact(
+                            &backend_session,
+                            &BackendConfig {
+                                machine_target: machine_target.clone(),
+                                build_profile: backend_profile_for_direct_compile(frontend_config),
+                                mode: if *emit_rust {
+                                    BackendMode::EmitSource
+                                } else {
+                                    BackendMode::BuildArtifact
+                                },
+                                fol_model,
+                                keep_build_dir: *keep_build_dir || frontend_config.keep_build_dir,
+                                sanitizers,
+                                ..BackendConfig::default()
                             },
-                            fol_model,
-                            keep_build_dir: *keep_build_dir || frontend_config.keep_build_dir,
-                            sanitizers,
-                            ..BackendConfig::default()
-                        },
-                        &output_root,
-                    )
+                            &output_root,
+                        )
+                    })
                 })
-            })
-            .map_err(|error| {
-                FrontendError::new(FrontendErrorKind::CommandFailed, error.to_string())
-            })?;
-            let timing = progress.finish();
+                .map_err(|error| {
+                    FrontendError::new(FrontendErrorKind::CommandFailed, error.to_string())
+                })?;
+                let timing = progress.finish();
 
-            result.summary = summarize_emitted_artifact(&artifact);
-            append_axiom_lines(&mut result.summary, &axiom_lines);
-            result = result.with_timing(timing);
-            match artifact {
-                fol_backend::BackendArtifact::FirmwareImage { .. }
-                | fol_backend::BackendArtifact::BrowserModule { .. } => {
-                    return Err(FrontendError::new(
-                        FrontendErrorKind::Internal,
-                        "direct compilation cannot select a board or browser product",
-                    ));
+                result.summary = summarize_emitted_artifact(&artifact);
+                append_axiom_lines(&mut result.summary, &axiom_lines);
+                result = result.with_timing(timing);
+                match artifact {
+                    fol_backend::BackendArtifact::FirmwareImage { .. }
+                    | fol_backend::BackendArtifact::BrowserModule { .. } => {
+                        return Err(FrontendError::new(
+                            FrontendErrorKind::Internal,
+                            "direct compilation cannot select a board or browser product",
+                        ));
+                    }
+                    fol_backend::BackendArtifact::RustSourceCrate { root, .. } => {
+                        result.artifacts.push(FrontendArtifactSummary::new(
+                            FrontendArtifactKind::EmittedRust,
+                            "emitted-rust",
+                            Some(PathBuf::from(root)),
+                        ));
+                    }
+                    fol_backend::BackendArtifact::CompiledBinary {
+                        crate_root,
+                        binary_path,
+                    } => {
+                        result.artifacts.push(FrontendArtifactSummary::new(
+                            FrontendArtifactKind::EmittedRust,
+                            "backend-crate",
+                            Some(PathBuf::from(crate_root)),
+                        ));
+                        result.artifacts.push(FrontendArtifactSummary::new(
+                            FrontendArtifactKind::Binary,
+                            "binary",
+                            Some(PathBuf::from(binary_path)),
+                        ));
+                    }
                 }
-                fol_backend::BackendArtifact::RustSourceCrate { root, .. } => {
-                    result.artifacts.push(FrontendArtifactSummary::new(
-                        FrontendArtifactKind::EmittedRust,
-                        "emitted-rust",
-                        Some(PathBuf::from(root)),
-                    ));
-                }
-                fol_backend::BackendArtifact::CompiledBinary {
-                    crate_root,
-                    binary_path,
-                } => {
-                    result.artifacts.push(FrontendArtifactSummary::new(
-                        FrontendArtifactKind::EmittedRust,
-                        "backend-crate",
-                        Some(PathBuf::from(crate_root)),
-                    ));
-                    result.artifacts.push(FrontendArtifactSummary::new(
-                        FrontendArtifactKind::Binary,
-                        "binary",
-                        Some(PathBuf::from(binary_path)),
-                    ));
-                }
+                Ok(result)
             }
-            Ok(result)
         }
         DirectCompileMode::Check => {
             let timing = progress.finish();
@@ -423,7 +447,8 @@ pub fn run_direct_compile(
                 )),
             }
         }
-    }
+    };
+    result.map(|command_result| command_result.with_diagnostics(preserved_diagnostics))
 }
 
 /// Emit a rendered report, machine-readable output included, on stdout.
@@ -445,29 +470,50 @@ fn append_axiom_lines(summary: &mut String, axiom_lines: &[String]) {
     }
 }
 
-pub fn run_direct_compile_with_io(
+fn build_diagnostic_report(diagnostics: &[fol_diagnostics::Diagnostic]) -> DiagnosticReport {
+    let mut report = DiagnosticReport::new();
+    for diagnostic in diagnostics {
+        report.add_diagnostic(diagnostic.clone());
+    }
+    report
+}
+
+fn render_direct_success_json(
+    output: &crate::FrontendOutput,
+    result: &FrontendCommandResult,
+) -> Option<String> {
+    let rendered = output.render_command_summary(result).ok()?;
+    let Ok(mut value) = fol_json::from_str::<fol_json::Value>(&rendered) else {
+        return Some(rendered);
+    };
+    let report = build_diagnostic_report(&result.diagnostics);
+    if let Ok(diag_value) =
+        fol_json::from_str::<fol_json::Value>(&report.output(OutputFormat::Json))
+    {
+        if let (Some(object), Some(diag_object)) = (value.as_object_mut(), diag_value.as_object()) {
+            for key in ["error_count", "warning_count", "diagnostics"] {
+                if let Some(field) = diag_object.get(key) {
+                    object.insert(key.to_string(), field.clone());
+                }
+            }
+        }
+    }
+    fol_json::to_string_pretty(&value).ok().or(Some(rendered))
+}
+
+fn emit_direct_compile_outcome(
     config: &DirectCompileConfig,
     frontend_config: &FrontendConfig,
+    outcome: FrontendResult<FrontendCommandResult>,
     stdout: &mut impl std::io::Write,
 ) -> i32 {
-    match run_direct_compile(config, frontend_config) {
+    match outcome {
         Ok(result) => {
             match frontend_config.output.mode {
                 OutputMode::Json => {
                     let output = crate::FrontendOutput::new(frontend_config.output);
-                    if let Ok(rendered) = output.render_command_summary(&result) {
-                        if let Ok(mut value) = fol_json::from_str::<fol_json::Value>(&rendered) {
-                            if let Some(object) = value.as_object_mut() {
-                                object.insert("error_count".to_string(), fol_json::json!(0));
-                                object.insert("warning_count".to_string(), fol_json::json!(0));
-                                object.insert("diagnostics".to_string(), fol_json::json!([]));
-                            }
-                            if let Ok(merged) = fol_json::to_string_pretty(&value) {
-                                emit_report(stdout, &merged, false);
-                            }
-                        } else {
-                            emit_report(stdout, &rendered, false);
-                        }
+                    if let Some(rendered) = render_direct_success_json(&output, &result) {
+                        emit_report(stdout, &rendered, false);
                     }
                 }
                 OutputMode::Human | OutputMode::Plain => {
@@ -497,6 +543,15 @@ pub fn run_direct_compile_with_io(
                     ) {
                         let _ = writeln!(stdout, "Compilation successful");
                     }
+                    if !result.diagnostics.is_empty() {
+                        let report = build_diagnostic_report(&result.diagnostics);
+                        let rendered = match frontend_config.output.mode {
+                            OutputMode::Human => crate::pretty::render_report_pretty(&report),
+                            OutputMode::Plain => report.output(OutputFormat::Human),
+                            OutputMode::Json => unreachable!(),
+                        };
+                        emit_report(stdout, &rendered, false);
+                    }
                 }
             }
             0
@@ -523,6 +578,15 @@ pub fn run_direct_compile_with_io(
             1
         }
     }
+}
+
+pub fn run_direct_compile_with_io(
+    config: &DirectCompileConfig,
+    frontend_config: &FrontendConfig,
+    stdout: &mut impl std::io::Write,
+) -> i32 {
+    let outcome = run_direct_compile(config, frontend_config);
+    emit_direct_compile_outcome(config, frontend_config, outcome, stdout)
 }
 
 fn compile_file_with_axioms(
@@ -1014,6 +1078,115 @@ mod tests {
             run_direct_compile(&config, &deny_config).is_err(),
             "direct mode with proof_deny_admit must reject admit"
         );
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn direct_compile_preserves_warnings_on_success_and_emits_them_in_json() {
+        let root = fol_testkit::TempFixture::new("fol_direct_warning_json");
+        fs::create_dir_all(&root).unwrap();
+        let input = root.join("main.fol");
+        fs::write(&input, "fun[] main(): int = { return 0; };\n").unwrap();
+
+        let config = DirectCompileConfig {
+            input: input.display().to_string(),
+            std_root: None,
+            package_store_root: None,
+            mode: DirectCompileMode::Check,
+        };
+        let frontend_config = FrontendConfig {
+            working_directory: root.to_path_buf(),
+            output: crate::FrontendOutputConfig {
+                mode: crate::OutputMode::Json,
+            },
+            ..FrontendConfig::default()
+        };
+
+        let machine_target = super::resolved_backend_target(&frontend_config).unwrap();
+        let fol_model =
+            crate::compile::runtime_model_for_direct_input(input.as_path(), &frontend_config)
+                .unwrap();
+        let mut diagnostics = fol_diagnostics::DiagnosticReport::new();
+        let mut axiom_lines = Vec::new();
+        let lowered = super::compile_file_with_axioms(
+            &config.input,
+            &crate::roots::direct_resolver_config(&frontend_config, input.as_path()),
+            fol_model,
+            machine_target.pointer_width(),
+            &frontend_config,
+            &mut diagnostics,
+            &mut axiom_lines,
+        )
+        .expect("input should compile cleanly");
+        diagnostics.add_diagnostic(fol_diagnostics::Diagnostic::warning(
+            "W1001",
+            "unused local binding",
+        ));
+
+        let progress = crate::progress::BuildProgress::start(
+            frontend_config.output.mode,
+            5,
+            "main.fol".to_string(),
+        );
+        let result = super::finalize_direct_compile(
+            &config,
+            &frontend_config,
+            machine_target,
+            fol_model,
+            "main.fol".to_string(),
+            progress,
+            lowered,
+            diagnostics,
+            axiom_lines,
+        )
+        .expect("non-error warnings must not fail direct compile");
+
+        assert_eq!(result.diagnostics.len(), 1);
+        assert_eq!(
+            result.diagnostics[0].severity,
+            fol_diagnostics::Severity::Warning
+        );
+        assert_eq!(result.diagnostics[0].code.as_str(), "W1001");
+
+        let mut json_buf = Vec::new();
+        let exit = super::emit_direct_compile_outcome(
+            &config,
+            &frontend_config,
+            Ok(result.clone()),
+            &mut json_buf,
+        );
+        assert_eq!(exit, 0);
+        let parsed: fol_json::Value =
+            fol_json::from_str(&String::from_utf8(json_buf).unwrap()).unwrap();
+        assert_eq!(parsed["error_count"], 0);
+        assert_eq!(parsed["warning_count"], 1);
+        assert_eq!(parsed["diagnostics"].as_array().unwrap().len(), 1);
+        assert_eq!(parsed["diagnostics"][0]["severity"], "Warning");
+        assert_eq!(parsed["diagnostics"][0]["code"], "W1001");
+        assert_eq!(parsed["diagnostics"][0]["message"], "unused local binding");
+
+        let plain_config = FrontendConfig {
+            output: crate::FrontendOutputConfig {
+                mode: crate::OutputMode::Plain,
+            },
+            ..frontend_config.clone()
+        };
+        let mut plain_buf = Vec::new();
+        let plain_exit =
+            super::emit_direct_compile_outcome(&config, &plain_config, Ok(result), &mut plain_buf);
+        assert_eq!(plain_exit, 0);
+        let plain_out = String::from_utf8(plain_buf).unwrap();
+        assert!(plain_out.contains("unused local binding"), "{plain_out}");
+
+        let mut clean_json = Vec::new();
+        let clean_exit = run_direct_compile_with_io(&config, &frontend_config, &mut clean_json);
+        assert_eq!(clean_exit, 0);
+        let clean_parsed: fol_json::Value =
+            fol_json::from_str(&String::from_utf8(clean_json).unwrap()).unwrap();
+        assert_eq!(clean_parsed["error_count"], 0);
+        assert_eq!(clean_parsed["warning_count"], 0);
+        assert_eq!(clean_parsed["diagnostics"].as_array().unwrap().len(), 0);
+
         fs::remove_dir_all(root).ok();
     }
 }

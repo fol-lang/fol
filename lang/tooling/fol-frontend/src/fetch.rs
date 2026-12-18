@@ -363,7 +363,7 @@ pub(crate) fn sync_local_dependencies_with_config(
     Ok(())
 }
 
-fn scoped_store_slot_name(parent_id: &str, alias: &str) -> String {
+pub(crate) fn scoped_store_slot_name(parent_id: &str, alias: &str) -> String {
     let sanitized_parent: String = parent_id
         .chars()
         .map(|ch| {
@@ -381,9 +381,17 @@ fn scoped_lock_alias(parent_id: &str, alias: &str) -> String {
     format!("{parent_id}::{alias}")
 }
 
+#[derive(Clone, Copy)]
 enum ProjectionMode {
     Link,
     Copy,
+}
+
+struct AliasOwner {
+    parents: Vec<String>,
+    target: PathBuf,
+    mode: ProjectionMode,
+    collided: bool,
 }
 
 fn materialize_into_store_slot(
@@ -397,43 +405,72 @@ fn materialize_into_store_slot(
     }
 }
 
+fn remove_store_slot_if_safe(slot: &Path, protected: &[&Path]) -> FrontendResult<()> {
+    if std::fs::symlink_metadata(slot).is_err() {
+        return Ok(());
+    }
+    let slot_path = comparable_path(slot);
+    for path in protected {
+        let protected_path = comparable_path(path);
+        if slot_path == protected_path
+            || protected_path.starts_with(&slot_path)
+            || slot_path.starts_with(&protected_path)
+        {
+            return Ok(());
+        }
+    }
+    remove_existing_store_slot(slot)
+}
+
 fn project_scoped_store_alias(
     package_store_root: &Path,
-    alias_owners: &mut BTreeMap<String, (String, PathBuf, ProjectionMode)>,
+    alias_owners: &mut BTreeMap<String, AliasOwner>,
     parent_id: &str,
     alias: &str,
     source_root: &Path,
     mode: ProjectionMode,
 ) -> FrontendResult<PathBuf> {
     let canonical_source = comparable_path(source_root);
-    match alias_owners.get(alias) {
+    match alias_owners.get_mut(alias) {
         None => {
+            let stale_scoped = package_store_root.join(scoped_store_slot_name(parent_id, alias));
+            remove_store_slot_if_safe(&stale_scoped, &[canonical_source.as_path()])?;
             let slot = package_store_root.join(alias);
-            materialize_into_store_slot(
-                &slot,
-                source_root,
-                match mode {
-                    ProjectionMode::Link => ProjectionMode::Link,
-                    ProjectionMode::Copy => ProjectionMode::Copy,
-                },
-            )?;
+            materialize_into_store_slot(&slot, source_root, mode)?;
             alias_owners.insert(
                 alias.to_string(),
-                (parent_id.to_string(), canonical_source, mode),
+                AliasOwner {
+                    parents: vec![parent_id.to_string()],
+                    target: canonical_source,
+                    mode,
+                    collided: false,
+                },
             );
             Ok(slot)
         }
-        Some((_, existing_target, _)) if *existing_target == canonical_source => {
-            Ok(package_store_root.join(alias))
+        Some(owner) if owner.target == canonical_source => {
+            if owner.collided {
+                let scoped = package_store_root.join(scoped_store_slot_name(parent_id, alias));
+                materialize_into_store_slot(&scoped, source_root, mode)?;
+                Ok(scoped)
+            } else {
+                let stale_scoped =
+                    package_store_root.join(scoped_store_slot_name(parent_id, alias));
+                remove_store_slot_if_safe(&stale_scoped, &[canonical_source.as_path()])?;
+                if !owner.parents.iter().any(|existing| existing == parent_id) {
+                    owner.parents.push(parent_id.to_string());
+                }
+                Ok(package_store_root.join(alias))
+            }
         }
-        Some((prev_parent, prev_target, prev_mode)) => {
-            let prev_scoped = package_store_root.join(scoped_store_slot_name(prev_parent, alias));
-            if std::fs::symlink_metadata(&prev_scoped).is_err() {
-                let prev_copy_mode = match prev_mode {
-                    ProjectionMode::Link => ProjectionMode::Link,
-                    ProjectionMode::Copy => ProjectionMode::Copy,
-                };
-                materialize_into_store_slot(&prev_scoped, prev_target, prev_copy_mode)?;
+        Some(owner) => {
+            if !owner.collided {
+                for prev_parent in &owner.parents {
+                    let prev_scoped =
+                        package_store_root.join(scoped_store_slot_name(prev_parent, alias));
+                    materialize_into_store_slot(&prev_scoped, &owner.target, owner.mode)?;
+                }
+                owner.collided = true;
             }
             let scoped = package_store_root.join(scoped_store_slot_name(parent_id, alias));
             materialize_into_store_slot(&scoped, source_root, mode)?;
@@ -542,6 +579,20 @@ pub fn prepare_workspace_packages_with_config(
     })
 }
 
+fn write_package_lockfile(
+    path: &Path,
+    lockfile: &fol_package::PackageLockfile,
+) -> FrontendResult<()> {
+    let rendered =
+        fol_package::try_render_package_lockfile(lockfile).map_err(FrontendError::from)?;
+    write_file_atomically(path, &rendered).map_err(|error| {
+        FrontendError::new(
+            crate::FrontendErrorKind::CommandFailed,
+            format!("failed to write lockfile '{}': {}", path.display(), error),
+        )
+    })
+}
+
 pub fn fetch_workspace_with_config(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
@@ -557,20 +608,7 @@ pub fn fetch_workspace_with_config(
         .map_err(|error| with_fetch_guidance(error, config))?;
     progress.set_stage(crate::progress::StageKind::Install, "fol.lock", None, true);
     if !config.locked_fetch {
-        write_file_atomically(
-            &resolution.lockfile_path,
-            &fol_package::render_package_lockfile(&resolution.lockfile),
-        )
-        .map_err(|error| {
-            FrontendError::new(
-                crate::FrontendErrorKind::CommandFailed,
-                format!(
-                    "failed to write lockfile '{}': {}",
-                    resolution.lockfile_path.display(),
-                    error
-                ),
-            )
-        })?;
+        write_package_lockfile(&resolution.lockfile_path, &resolution.lockfile)?;
     }
     let stale_pruned = prune_stale_git_materializations(workspace, config, &resolution.lockfile)?;
     let timing = progress.finish();
@@ -707,7 +745,7 @@ fn resolve_workspace_fetch(
     let mut resolved_dependencies = Vec::new();
     let mut raw_git_lock_entries: Vec<(String, String, fol_package::PackageLockEntry)> = Vec::new();
     let mut seen_lock_keys = BTreeSet::new();
-    let mut alias_owners: BTreeMap<String, (String, PathBuf, ProjectionMode)> = BTreeMap::new();
+    let mut alias_owners: BTreeMap<String, AliasOwner> = BTreeMap::new();
     let existing_lockfile = if config.locked_fetch {
         Some(load_existing_lockfile(workspace)?)
     } else {
@@ -922,6 +960,13 @@ fn resolve_workspace_fetch(
                     queued_roots.push(PathBuf::from(loaded.identity.canonical_root));
                 }
             }
+        }
+    }
+
+    for (alias, owner) in &alias_owners {
+        if owner.collided {
+            let unscoped = package_store_root.join(alias);
+            remove_store_slot_if_safe(&unscoped, &[owner.target.as_path()])?;
         }
     }
 
@@ -1702,6 +1747,79 @@ mod tests {
         let err = super::copy_package_projection(&loop_src, &dst)
             .expect_err("symlink loop in projection must fail");
         assert!(err.message().contains("cycle"));
+
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn write_package_lockfile_rejects_newline_and_carriage_return_fields() {
+        let root = temp_root("lockfile_newline_reject");
+        fs::create_dir_all(&root).unwrap();
+        let lock_path = root.join("fol.lock");
+
+        for (label, alias, locator, revision, mat_root) in [
+            (
+                "alias_lf",
+                "bad\nalias",
+                "git+https://example.com/a",
+                "abc",
+                "/tmp/a",
+            ),
+            (
+                "locator_cr",
+                "dep",
+                "git+https://example.com/a\rinject",
+                "abc",
+                "/tmp/a",
+            ),
+            (
+                "rev_lf",
+                "dep",
+                "git+https://example.com/a",
+                "abc\ndef",
+                "/tmp/a",
+            ),
+            (
+                "root_crlf",
+                "dep",
+                "git+https://example.com/a",
+                "abc",
+                "/tmp/a\r\nb",
+            ),
+        ] {
+            let lockfile = fol_package::PackageLockfile::new(vec![fol_package::PackageLockEntry {
+                alias: alias.to_string(),
+                source_kind: fol_package::PackageDependencySourceKind::Git,
+                locator: locator.to_string(),
+                selected_revision: revision.to_string(),
+                materialized_root: mat_root.to_string(),
+            }]);
+            let err = super::write_package_lockfile(&lock_path, &lockfile)
+                .expect_err("lockfile fields with CR/LF must return an error");
+            assert!(
+                err.message()
+                    .contains("must not contain newline characters"),
+                "{label}: {}",
+                err.message()
+            );
+            assert!(
+                !lock_path.exists(),
+                "{label}: invalid lockfile must not be written to disk"
+            );
+        }
+
+        let valid = fol_package::PackageLockfile::new(vec![fol_package::PackageLockEntry {
+            alias: "dep".to_string(),
+            source_kind: fol_package::PackageDependencySourceKind::Git,
+            locator: "git+https://example.com/a".to_string(),
+            selected_revision: "deadbeef".to_string(),
+            materialized_root: "/tmp/a".to_string(),
+        }]);
+        super::write_package_lockfile(&lock_path, &valid)
+            .expect("valid lockfile should write cleanly");
+        let parsed = fol_package::parse_package_lockfile(&fs::read_to_string(&lock_path).unwrap())
+            .expect("written lockfile should parse back");
+        assert_eq!(parsed, valid);
 
         fs::remove_dir_all(root).ok();
     }
