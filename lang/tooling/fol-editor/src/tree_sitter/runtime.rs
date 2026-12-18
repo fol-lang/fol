@@ -199,17 +199,20 @@ impl Parser {
         if !(MIN_COMPATIBLE_LANGUAGE_VERSION..=LANGUAGE_VERSION).contains(&version) {
             return Err(LanguageError(version));
         }
-        unsafe { ts_parser_set_language(self.0.as_ptr(), language.0) };
+        if !unsafe { ts_parser_set_language(self.0.as_ptr(), language.0) } {
+            return Err(LanguageError(version));
+        }
         Ok(())
     }
 
     pub(crate) fn parse(&mut self, text: &str) -> Option<Tree> {
+        let len = u32::try_from(text.len()).ok()?;
         let tree = unsafe {
             ts_parser_parse_string(
                 self.0.as_ptr(),
                 std::ptr::null(),
                 text.as_ptr().cast::<c_char>(),
-                text.len() as u32,
+                len,
             )
         };
         NonNull::new(tree).map(Tree)
@@ -289,8 +292,10 @@ impl<'tree> Node<'tree> {
         unsafe { ts_node_end_point(self.0) }.into()
     }
 
-    pub(crate) fn utf8_text(self, source: &[u8]) -> Result<&str, std::str::Utf8Error> {
-        std::str::from_utf8(&source[self.byte_range()])
+    pub(crate) fn utf8_text<'a>(self, source: &'a [u8]) -> Option<&'a str> {
+        source
+            .get(self.byte_range())
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
     }
 
     pub(crate) fn to_sexp(self) -> String {
@@ -397,7 +402,7 @@ enum TextPredicate {
 
 pub(crate) struct Query {
     ptr: NonNull<TSQuery>,
-    capture_names: Box<[&'static str]>,
+    capture_names: Box<[Box<str>]>,
     text_predicates: Box<[Box<[TextPredicate]>]>,
 }
 
@@ -423,20 +428,22 @@ impl Query {
         let capture_count = unsafe { ts_query_capture_count(ptr) };
         let pattern_count = unsafe { ts_query_pattern_count(ptr) as usize };
 
-        let capture_names = (0..capture_count)
-            .map(|index| unsafe {
-                let mut length = 0u32;
-                let name = ts_query_capture_name_for_id(ptr, index, &mut length).cast::<u8>();
-                std::str::from_utf8_unchecked(std::slice::from_raw_parts(name, length as usize))
-            })
-            .collect::<Vec<&'static str>>();
-        let string_values = (0..string_count)
-            .map(|index| unsafe {
-                let mut length = 0u32;
-                let value = ts_query_string_value_for_id(ptr, index, &mut length).cast::<u8>();
-                std::str::from_utf8_unchecked(std::slice::from_raw_parts(value, length as usize))
-            })
-            .collect::<Vec<&str>>();
+        let mut capture_names = Vec::with_capacity(capture_count as usize);
+        for index in 0..capture_count {
+            let mut length = 0u32;
+            let name = unsafe { ts_query_capture_name_for_id(ptr, index, &mut length) };
+            let text =
+                read_query_c_str(name, length, QueryErrorKind::Capture, "capture name", index)?;
+            capture_names.push(text);
+        }
+        let mut string_values = Vec::with_capacity(string_count as usize);
+        for index in 0..string_count {
+            let mut length = 0u32;
+            let value = unsafe { ts_query_string_value_for_id(ptr, index, &mut length) };
+            let text =
+                read_query_c_str(value, length, QueryErrorKind::Syntax, "string value", index)?;
+            string_values.push(text);
+        }
 
         let mut text_predicates_vec = Vec::with_capacity(pattern_count);
         for pattern in 0..pattern_count {
@@ -478,13 +485,19 @@ impl Query {
     }
 
     fn compile(language: &Language, source: &str) -> Result<*mut TSQuery, QueryError> {
+        let source_len = u32::try_from(source.len()).map_err(|_| QueryError {
+            row: 0,
+            column: 0,
+            message: "Query source exceeds u32::MAX bytes".to_string(),
+            kind: QueryErrorKind::Syntax,
+        })?;
         let mut error_offset = 0u32;
         let mut error_type = 0u32;
         let ptr = unsafe {
             ts_query_new(
                 language.0,
                 source.as_ptr().cast::<c_char>(),
-                source.len() as u32,
+                source_len,
                 &mut error_offset,
                 &mut error_type,
             )
@@ -501,20 +514,23 @@ impl Query {
             });
         }
 
-        let offset = error_offset as usize;
-        let mut line_start = 0;
-        let mut row = 0;
+        let mut offset = (error_offset as usize).min(source.len());
+        while offset > 0 && !source.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        let mut line_start = 0usize;
+        let mut row = 0usize;
         let mut line_containing_error = None;
-        for line in source.lines() {
-            let line_end = line_start + line.len() + 1;
+        for raw_line in source.split('\n') {
+            let line_end = line_start + raw_line.len() + 1;
             if line_end > offset {
-                line_containing_error = Some(line);
+                line_containing_error = Some(raw_line.strip_suffix('\r').unwrap_or(raw_line));
                 break;
             }
             line_start = line_end;
             row += 1;
         }
-        let column = offset - line_start;
+        let column = offset.saturating_sub(line_start);
 
         let (message, kind) = match error_type {
             QUERY_ERROR_NODE_TYPE | QUERY_ERROR_FIELD | QUERY_ERROR_CAPTURE => {
@@ -550,7 +566,10 @@ impl Query {
             _ => (
                 line_containing_error.map_or_else(
                     || "Unexpected EOF".to_string(),
-                    |line| line.to_string() + "\n" + &" ".repeat(offset - line_start) + "^",
+                    |line| {
+                        let caret = column.min(line.len());
+                        line.to_string() + "\n" + &" ".repeat(caret) + "^"
+                    },
                 ),
                 if error_type == QUERY_ERROR_STRUCTURE {
                     QueryErrorKind::Structure
@@ -567,16 +586,44 @@ impl Query {
         })
     }
 
-    pub(crate) fn capture_names(&self) -> &[&str] {
+    pub(crate) fn capture_names(&self) -> &[Box<str>] {
         &self.capture_names
     }
+}
+
+fn read_query_c_str(
+    ptr: *const c_char,
+    length: u32,
+    kind: QueryErrorKind,
+    label: &str,
+    index: u32,
+) -> Result<Box<str>, QueryError> {
+    if length == 0 {
+        return Ok(Box::<str>::from(""));
+    }
+    if ptr.is_null() {
+        return Err(QueryError {
+            row: 0,
+            column: 0,
+            message: format!("{label} {index} returned null pointer"),
+            kind,
+        });
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), length as usize) };
+    let text = std::str::from_utf8(bytes).map_err(|error| QueryError {
+        row: 0,
+        column: 0,
+        message: format!("{label} {index} is not valid UTF-8: {error}"),
+        kind,
+    })?;
+    Ok(Box::<str>::from(text))
 }
 
 fn parse_predicate(
     row: usize,
     p: &[TSQueryPredicateStep],
-    capture_names: &[&str],
-    string_values: &[&str],
+    capture_names: &[Box<str>],
+    string_values: &[Box<str>],
 ) -> Result<Option<TextPredicate>, QueryError> {
     if p[0].kind != PREDICATE_STEP_STRING {
         return Err(predicate_error(
@@ -588,7 +635,7 @@ fn parse_predicate(
         ));
     }
 
-    let operator_name = string_values[p[0].value_id as usize];
+    let operator_name = &*string_values[p[0].value_id as usize];
     let predicate = match operator_name {
         "eq?" | "not-eq?" | "any-eq?" | "any-not-eq?" => {
             if p.len() != 3 {
@@ -616,7 +663,7 @@ fn parse_predicate(
             } else {
                 TextPredicate::EqString(
                     p[1].value_id,
-                    string_values[p[2].value_id as usize].into(),
+                    string_values[p[2].value_id as usize].clone(),
                     is_positive,
                     match_all,
                 )
@@ -650,7 +697,7 @@ fn parse_predicate(
             }
             let is_positive = operator_name == "match?" || operator_name == "any-match?";
             let match_all = matches!(operator_name, "match?" | "not-match?");
-            let regex = string_values[p[2].value_id as usize];
+            let regex = &*string_values[p[2].value_id as usize];
             let compiled = Regex::new(regex).map_err(|error| match error {
                 RegexError::Invalid(_) => predicate_error(row, format!("Invalid regex '{regex}'")),
                 RegexError::Unsupported(detail) => {
@@ -692,7 +739,7 @@ fn parse_predicate(
                         ),
                     ));
                 }
-                values.push(Box::<str>::from(string_values[arg.value_id as usize]));
+                values.push(string_values[arg.value_id as usize].clone());
             }
             TextPredicate::AnyString(
                 p[1].value_id,
@@ -709,8 +756,8 @@ fn parse_predicate(
 fn check_property(
     row: usize,
     function_name: &str,
-    capture_names: &[&str],
-    string_values: &[&str],
+    capture_names: &[Box<str>],
+    string_values: &[Box<str>],
     args: &[TSQueryPredicateStep],
 ) -> Result<(), QueryError> {
     if args.is_empty() || args.len() > 3 {
@@ -739,9 +786,9 @@ fn check_property(
             }
             capture_id = Some(arg.value_id);
         } else if key.is_none() {
-            key = Some(string_values[arg.value_id as usize]);
+            key = Some(&*string_values[arg.value_id as usize]);
         } else if value.is_none() {
-            value = Some(string_values[arg.value_id as usize]);
+            value = Some(&*string_values[arg.value_id as usize]);
         } else {
             return Err(predicate_error(
                 row,
@@ -843,7 +890,9 @@ impl<'tree> Iterator for QueryCaptures<'_, 'tree> {
 
 impl QueryCaptures<'_, '_> {
     fn node_text(&self, node: TSNode) -> &[u8] {
-        &self.text[Node(node, PhantomData).byte_range()]
+        self.text
+            .get(Node(node, PhantomData).byte_range())
+            .unwrap_or(&[])
     }
 
     fn satisfies_text_predicates(&self, pattern_index: usize, captures: &[TSQueryCapture]) -> bool {
@@ -871,7 +920,7 @@ impl QueryCaptures<'_, '_> {
                             return true;
                         }
                     }
-                    nodes_1.next().is_none() && nodes_2.next().is_none()
+                    nodes_1.next().is_none() && nodes_2.next().is_none() && *match_all_nodes
                 }
                 TextPredicate::EqString(i, s, is_positive, match_all_nodes) => {
                     for node in nodes(*i) {
@@ -883,7 +932,7 @@ impl QueryCaptures<'_, '_> {
                             return true;
                         }
                     }
-                    true
+                    *match_all_nodes
                 }
                 TextPredicate::MatchString(i, regex, is_positive, match_all_nodes) => {
                     for node in nodes(*i) {
@@ -895,7 +944,7 @@ impl QueryCaptures<'_, '_> {
                             return true;
                         }
                     }
-                    true
+                    *match_all_nodes
                 }
                 TextPredicate::AnyString(i, values, is_positive) => {
                     for node in nodes(*i) {
@@ -907,5 +956,82 @@ impl QueryCaptures<'_, '_> {
                     true
                 }
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Language, Parser, Query, QueryCursor, TSLanguage};
+
+    unsafe extern "C" {
+        fn tree_sitter_fol() -> *const TSLanguage;
+    }
+
+    fn fol_language() -> Language {
+        unsafe { Language::from_raw(tree_sitter_fol()) }
+    }
+
+    #[test]
+    fn any_eq_and_any_match_reject_non_matching_and_empty_captures() {
+        let language = fol_language();
+        let source = "fun[] alpha(): int = { return 1; };\n";
+        let mut parser = Parser::new();
+        parser.set_language(&language).unwrap();
+        let tree = parser.parse(source).unwrap();
+
+        let eq_query =
+            Query::new(&language, "((identifier) @name (#any-eq? @name \"beta\"))").unwrap();
+        let mut cursor = QueryCursor::new();
+        let eq_matches: Vec<_> = cursor
+            .captures(&eq_query, tree.root_node(), source.as_bytes())
+            .collect();
+        assert!(eq_matches.is_empty());
+
+        let match_query = Query::new(
+            &language,
+            "((identifier) @name (#any-match? @name \"^beta$\"))",
+        )
+        .unwrap();
+        let match_results: Vec<_> = cursor
+            .captures(&match_query, tree.root_node(), source.as_bytes())
+            .collect();
+        assert!(match_results.is_empty());
+
+        let empty_capture_query = Query::new(
+            &language,
+            "(fun_decl declaration: (plain_fun_decl name: (identifier) @fn_name generics: (generic_params)? @missing) (#any-eq? @missing \"anything\"))",
+        )
+        .unwrap();
+        let empty_results: Vec<_> = cursor
+            .captures(&empty_capture_query, tree.root_node(), source.as_bytes())
+            .collect();
+        assert!(empty_results.is_empty());
+    }
+
+    #[test]
+    fn utf8_text_handles_short_buffer_without_panicking() {
+        let language = fol_language();
+        let source = "fun[] alpha(): int = { return 1; };\n";
+        let mut parser = Parser::new();
+        parser.set_language(&language).unwrap();
+        let tree = parser.parse(source).unwrap();
+        assert_eq!(tree.root_node().utf8_text(b"short"), None);
+    }
+
+    #[test]
+    fn query_compile_handles_crlf_error_offsets() {
+        let language = fol_language();
+        let bad_query = "(identifier) @a\r\n(identifier) @b\r\n(not_a_real_node_kind) @c\r\n";
+        let err = Query::new(&language, bad_query)
+            .err()
+            .expect("query should fail");
+        assert_eq!(err.row, 2);
+        assert!(err.to_string().contains("not_a_real_node_kind"));
+
+        let syntax_bad = "(identifier) @a\r\n(\r\n";
+        let syntax_err = Query::new(&language, syntax_bad)
+            .err()
+            .expect("syntax should fail");
+        assert!(!syntax_err.to_string().is_empty());
     }
 }
