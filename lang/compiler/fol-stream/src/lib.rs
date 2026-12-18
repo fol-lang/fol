@@ -497,16 +497,23 @@ fn walk_dir(
             if is_ignored_dir_name(&filename) {
                 continue;
             }
-            let canonical_target = std::fs::canonicalize(&entry_path).map_err(|e| {
-                StreamError::InvalidPath(format!(
-                    "Cannot resolve symlink {}: {}",
-                    entry_path.display(),
-                    e
-                ))
-            })?;
+            let is_fol_entry = entry_path.extension().and_then(OsStr::to_str) == Some("fol");
+            let canonical_target = match std::fs::canonicalize(&entry_path) {
+                Ok(target) => target,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !is_fol_entry => {
+                    continue;
+                }
+                Err(e) => {
+                    return Err(StreamError::InvalidPath(format!(
+                        "Cannot resolve symlink {}: {}",
+                        entry_path.display(),
+                        e
+                    )));
+                }
+            };
             let is_dir_target = canonical_target.is_dir();
-            let is_fol_target = entry_path.extension().and_then(OsStr::to_str) == Some("fol")
-                || canonical_target.extension().and_then(OsStr::to_str) == Some("fol");
+            let is_fol_target =
+                is_fol_entry || canonical_target.extension().and_then(OsStr::to_str) == Some("fol");
             if is_dir_target || is_fol_target {
                 if !canonical_target.starts_with(canonical_root) {
                     return Err(StreamError::InvalidPath(format!(
@@ -945,5 +952,32 @@ mod unit_tests {
             "Expected InvalidPath for escaping symlink, got {:?}",
             escape_err
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn from_dir_skips_dangling_non_fol_symlinks_but_rejects_dangling_fol_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let root = fol_testkit::TempFixture::new("fol_stream_dangling_symlink");
+        fs::create_dir_all(&root).expect("Should create root");
+        fs::write(
+            root.join("main.fol"),
+            "fun[] main(): int = { return 1; };\n",
+        )
+        .expect("Should write main.fol");
+        symlink("/nonexistent/target", root.join("dangling.link"))
+            .expect("Should create dangling non-.fol symlink");
+
+        let discovered = from_dir(root.to_str().expect("UTF-8 path"))
+            .expect("Dangling non-.fol symlink should be skipped");
+        assert_eq!(discovered.len(), 1);
+        assert!(discovered[0].ends_with("main.fol"));
+
+        symlink("/nonexistent/missing.fol", root.join("dangling.fol"))
+            .expect("Should create dangling .fol symlink");
+        let dangling_fol_err = from_dir(root.to_str().expect("UTF-8 path"))
+            .expect_err("Dangling .fol symlink must still be rejected");
+        assert!(matches!(dangling_fol_err, StreamError::InvalidPath(_)));
     }
 }
