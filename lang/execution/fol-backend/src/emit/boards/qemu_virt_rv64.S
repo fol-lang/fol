@@ -34,7 +34,7 @@ __fol_virt_start:
 __fol_virt_vector:
     csrrw sp, sscratch, sp
     beqz sp, .Lrv64_bad_nested
-    addi sp, sp, -144
+    addi sp, sp, -320
     sd ra,   0(sp)
     sd t0,   8(sp)
     sd t1,  16(sp)
@@ -54,7 +54,63 @@ __fol_virt_vector:
     csrr t0, sscratch
     sd t0, 128(sp)
     csrw sscratch, zero
+    csrr t0, sstatus
+    sd t0, 136(sp)
+    li t1, 0x6000
+    and t1, t0, t1
+    beqz t1, .Lrv64_skip_fp_save
+    csrr t1, fcsr
+    sd t1, 144(sp)
+    fsd ft0,  152(sp)
+    fsd ft1,  160(sp)
+    fsd ft2,  168(sp)
+    fsd ft3,  176(sp)
+    fsd ft4,  184(sp)
+    fsd ft5,  192(sp)
+    fsd ft6,  200(sp)
+    fsd ft7,  208(sp)
+    fsd fa0,  216(sp)
+    fsd fa1,  224(sp)
+    fsd fa2,  232(sp)
+    fsd fa3,  240(sp)
+    fsd fa4,  248(sp)
+    fsd fa5,  256(sp)
+    fsd fa6,  264(sp)
+    fsd fa7,  272(sp)
+    fsd ft8,  280(sp)
+    fsd ft9,  288(sp)
+    fsd ft10, 296(sp)
+    fsd ft11, 304(sp)
+.Lrv64_skip_fp_save:
     call __fol_virt_trap
+    ld t0, 136(sp)
+    li t1, 0x6000
+    and t1, t0, t1
+    beqz t1, .Lrv64_skip_fp_restore
+    fld ft0,  152(sp)
+    fld ft1,  160(sp)
+    fld ft2,  168(sp)
+    fld ft3,  176(sp)
+    fld ft4,  184(sp)
+    fld ft5,  192(sp)
+    fld ft6,  200(sp)
+    fld ft7,  208(sp)
+    fld fa0,  216(sp)
+    fld fa1,  224(sp)
+    fld fa2,  232(sp)
+    fld fa3,  240(sp)
+    fld fa4,  248(sp)
+    fld fa5,  256(sp)
+    fld fa6,  264(sp)
+    fld fa7,  272(sp)
+    fld ft8,  280(sp)
+    fld ft9,  288(sp)
+    fld ft10, 296(sp)
+    fld ft11, 304(sp)
+    ld t1, 144(sp)
+    csrw fcsr, t1
+    csrw sstatus, t0
+.Lrv64_skip_fp_restore:
     ld t0, 128(sp)
     csrw sscratch, t0
     ld ra,   0(sp)
@@ -73,7 +129,7 @@ __fol_virt_vector:
     ld a5, 104(sp)
     ld a6, 112(sp)
     ld a7, 120(sp)
-    addi sp, sp, 144
+    addi sp, sp, 320
     csrrw sp, sscratch, sp
     sret
 .Lrv64_bad_nested:

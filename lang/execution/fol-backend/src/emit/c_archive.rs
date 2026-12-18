@@ -91,6 +91,7 @@ pub(super) fn validate_config(config: &BackendConfig) -> BackendResult<&Resolved
         || !plan.native_attachments.include_paths.is_empty()
         || !plan.native_attachments.library_paths.is_empty()
         || !plan.native_attachments.link_inputs.is_empty()
+        || !plan.native_attachments.asm_sources.is_empty()
         || config.native_link_plan.as_ref().is_some_and(|plan| {
             !plan.atoms.is_empty() || !plan.search_paths.is_empty() || plan.soname.is_some()
         })
