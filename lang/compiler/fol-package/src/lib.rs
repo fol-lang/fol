@@ -159,7 +159,8 @@ pub use locator::{
     PackageGitTransport, PackageLocator, PackageLocatorKind,
 };
 pub use lockfile::{
-    parse_package_lockfile, render_package_lockfile, PackageLockEntry, PackageLockfile,
+    parse_package_lockfile, render_package_lockfile, try_render_package_lockfile,
+    validate_package_lockfile, PackageLockEntry, PackageLockfile,
 };
 pub use metadata::{
     extract_package_dependencies_from_build, extract_package_metadata_fields_from_build,
