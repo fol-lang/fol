@@ -401,14 +401,76 @@ fn source(
     Ok(sources)
 }
 
-/// Sophisticated directory traversal with .mod handling
-///
-/// Key innovation: .mod directories are SKIPPED during traversal!
-/// This allows for modular organization where .mod directories contain
-/// mixed file types and module-specific code that's handled separately.
+fn is_ignored_dir_name(filename: &str) -> bool {
+    filename.ends_with(".mod")
+        || matches!(
+            filename,
+            ".fol" | ".git" | ".direnv" | "target" | "result" | "node_modules"
+        )
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct DirIdentity {
+    dev: u64,
+    ino: u64,
+}
+
+#[cfg(not(unix))]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct DirIdentity {
+    path: PathBuf,
+}
+
+fn dir_identity(path: &Path) -> Result<DirIdentity, StreamError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(path).map_err(|e| {
+            StreamError::ReadFailed(format!("Cannot stat directory {}: {}", path.display(), e))
+        })?;
+        Ok(DirIdentity {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let canonical = std::fs::canonicalize(path).map_err(|e| {
+            StreamError::ReadFailed(format!(
+                "Cannot resolve directory {}: {}",
+                path.display(),
+                e
+            ))
+        })?;
+        Ok(DirIdentity { path: canonical })
+    }
+}
+
 fn from_dir(directory: &str) -> Result<Vec<String>, StreamError> {
+    let root_path = Path::new(directory);
+    let canonical_root = std::fs::canonicalize(root_path).map_err(|e| {
+        StreamError::ReadFailed(format!("Cannot resolve directory {}: {}", directory, e))
+    })?;
+    let mut visited = std::collections::HashSet::new();
+    visited.insert(dir_identity(&canonical_root)?);
+    let mut files = Vec::new();
+    walk_dir(root_path, &canonical_root, &mut visited, &mut files)?;
+    Ok(files)
+}
+
+fn walk_dir(
+    directory: &Path,
+    canonical_root: &Path,
+    visited: &mut std::collections::HashSet<DirIdentity>,
+    files: &mut Vec<String>,
+) -> Result<(), StreamError> {
     let paths = std::fs::read_dir(directory).map_err(|e| {
-        StreamError::ReadFailed(format!("Cannot read directory {}: {}", directory, e))
+        StreamError::ReadFailed(format!(
+            "Cannot read directory {}: {}",
+            directory.display(),
+            e
+        ))
     })?;
     let mut entries = paths
         .collect::<Result<Vec<_>, _>>()
@@ -419,35 +481,76 @@ fn from_dir(directory: &str) -> Result<Vec<String>, StreamError> {
             .cmp(&right.file_name().to_string_lossy())
     });
 
-    let mut files = Vec::new();
-
     for entry in entries {
-        let filepath = entry.path().to_string_lossy().to_string();
+        let entry_path = entry.path();
+        let filepath = entry_path.to_string_lossy().to_string();
         let filename = entry.file_name().to_string_lossy().to_string();
+        let file_type = entry.file_type().map_err(|e| {
+            StreamError::ReadFailed(format!(
+                "Cannot inspect directory entry {}: {}",
+                entry_path.display(),
+                e
+            ))
+        })?;
 
-        if entry.path().is_dir() {
-            if filename.ends_with(".mod")
-                || matches!(
-                    filename.as_str(),
-                    ".fol" | ".git" | ".direnv" | "target" | "result" | "node_modules"
-                )
-            {
+        if file_type.is_symlink() {
+            if is_ignored_dir_name(&filename) {
                 continue;
             }
-
-            let recursive_files = from_dir(&filepath)?;
-            files.extend(recursive_files);
-        } else {
-            // Only include .fol files
-            if let Some(extension) = entry.path().extension().and_then(OsStr::to_str) {
-                if extension == "fol" {
+            let canonical_target = std::fs::canonicalize(&entry_path).map_err(|e| {
+                StreamError::InvalidPath(format!(
+                    "Cannot resolve symlink {}: {}",
+                    entry_path.display(),
+                    e
+                ))
+            })?;
+            let is_dir_target = canonical_target.is_dir();
+            let is_fol_target = entry_path.extension().and_then(OsStr::to_str) == Some("fol")
+                || canonical_target.extension().and_then(OsStr::to_str) == Some("fol");
+            if is_dir_target || is_fol_target {
+                if !canonical_target.starts_with(canonical_root) {
+                    return Err(StreamError::InvalidPath(format!(
+                        "Symlink {} escapes source root {}",
+                        entry_path.display(),
+                        canonical_root.display()
+                    )));
+                }
+                if is_dir_target {
+                    let identity = dir_identity(&canonical_target)?;
+                    if !visited.insert(identity) {
+                        return Err(StreamError::InvalidPath(format!(
+                            "Symlink cycle detected at {}",
+                            entry_path.display()
+                        )));
+                    }
+                    walk_dir(&entry_path, canonical_root, visited, files)?;
+                } else {
                     files.push(filepath);
                 }
             }
+            continue;
+        }
+
+        if file_type.is_dir() {
+            if is_ignored_dir_name(&filename) {
+                continue;
+            }
+            let identity = dir_identity(&entry_path)?;
+            if !visited.insert(identity) {
+                return Err(StreamError::InvalidPath(format!(
+                    "Directory cycle detected at {}",
+                    entry_path.display()
+                )));
+            }
+            walk_dir(&entry_path, canonical_root, visited, files)?;
+        } else if file_type.is_file()
+            && entry_path.extension().and_then(OsStr::to_str) == Some("fol")
+        {
+            files.push(filepath);
         }
     }
 
-    Ok(files)
+    Ok(())
 }
 
 /// Validate input path and return canonical path
@@ -801,5 +904,46 @@ mod unit_tests {
             Some("already_fine")
         );
         assert_eq!(sanitize_package_name(""), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn from_dir_rejects_symlink_loops_and_root_escapes() {
+        use std::os::unix::fs::symlink;
+
+        let loop_root = fol_testkit::TempFixture::new("fol_stream_symlink_loop");
+        fs::create_dir_all(&loop_root).expect("Should create loop_root");
+        fs::write(
+            loop_root.join("main.fol"),
+            "fun[] main(): int = { return 1; };\n",
+        )
+        .expect("Should write main.fol");
+        symlink(".", loop_root.join("loop")).expect("Should create symlink loop");
+
+        let loop_err = from_dir(loop_root.to_str().expect("UTF-8 path"))
+            .expect_err("Symlink loop must error instead of recursing");
+        assert!(
+            matches!(loop_err, StreamError::InvalidPath(_)),
+            "Expected InvalidPath for symlink loop, got {:?}",
+            loop_err
+        );
+
+        let escape_root = fol_testkit::TempFixture::new("fol_stream_symlink_escape");
+        let outside_root = fol_testkit::TempFixture::new("fol_stream_symlink_outside");
+        fs::create_dir_all(&escape_root).expect("Should create escape_root");
+        fs::create_dir_all(&outside_root).expect("Should create outside_root");
+        let outside_file = outside_root.join("secret.fol");
+        fs::write(&outside_file, "fun[] secret(): int = { return 0; };\n")
+            .expect("Should write outside.fol");
+        symlink(&outside_file, escape_root.join("escape.fol"))
+            .expect("Should create escaping file symlink");
+
+        let escape_err = from_dir(escape_root.to_str().expect("UTF-8 path"))
+            .expect_err("Escaping .fol symlink must be rejected");
+        assert!(
+            matches!(escape_err, StreamError::InvalidPath(_)),
+            "Expected InvalidPath for escaping symlink, got {:?}",
+            escape_err
+        );
     }
 }
