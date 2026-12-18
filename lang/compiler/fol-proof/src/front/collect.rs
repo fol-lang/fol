@@ -506,8 +506,8 @@ fn prune_unreachable_std(input: &mut ProofInput) {
             }
         };
         insert_chain(raw);
-        if !ns.is_empty() {
-            let full = full_path(ns, raw);
+        for len in (1..=ns.len()).rev() {
+            let full = full_path(&ns[..len], raw);
             insert_chain(&full);
         }
     };
@@ -583,8 +583,8 @@ fn prune_unreachable_std(input: &mut ProofInput) {
             }
         };
         insert_chain(raw);
-        if !ns.is_empty() {
-            let full = full_path(ns, raw);
+        for len in (1..=ns.len()).rev() {
+            let full = full_path(&ns[..len], raw);
             insert_chain(&full);
         }
         any
@@ -592,6 +592,16 @@ fn prune_unreachable_std(input: &mut ProofInput) {
     while changed {
         changed = false;
         for d in &input.decls {
+            if d.package == "std" && !reachable.contains(&d.path) {
+                if let Some(stem) = d.path.strip_suffix("::inv") {
+                    if let Some((routine, tail)) = stem.rsplit_once("::") {
+                        if tail.starts_with("loop") && reachable.contains(routine) {
+                            reachable.insert(d.path.clone());
+                            changed = true;
+                        }
+                    }
+                }
+            }
             if d.package == "std" && reachable.contains(&d.path) {
                 for m in crate::cache::mentioned_paths(&d.module.decls[0]) {
                     if insert_with_ns(&d.module.namespace, &m, &mut reachable) {
@@ -601,11 +611,14 @@ fn prune_unreachable_std(input: &mut ProofInput) {
             }
         }
         for c in &input.contracts {
+            let spec_path = format!("{}::spec", c.routine);
             if c.package == "std"
-                && (reachable.contains(&c.routine)
-                    || reachable.contains(&format!("{}::spec", c.routine)))
+                && (reachable.contains(&c.routine) || reachable.contains(&spec_path))
             {
                 if reachable.insert(c.routine.clone()) {
+                    changed = true;
+                }
+                if reachable.insert(spec_path) {
                     changed = true;
                 }
                 let mut tmp = Vec::new();
@@ -614,6 +627,17 @@ fn prune_unreachable_std(input: &mut ProofInput) {
                 }
                 for m in tmp {
                     if insert_with_ns(&c.namespace, &m, &mut reachable) {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        for li in &input.loop_invariants {
+            if li.package == "std" && reachable.contains(&li.routine) {
+                let mut tmp = Vec::new();
+                crate::cache::collect_paths(&li.term, &mut tmp);
+                for m in tmp {
+                    if insert_with_ns(&li.namespace, &m, &mut reachable) {
                         changed = true;
                     }
                 }

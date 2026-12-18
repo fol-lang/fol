@@ -33,14 +33,6 @@ rat_neg(r: Rat): Rat = {
     return { num = 0 - r.num, den = r.den };
 };
 
-fun[exp] rat_add(a: Rat, b: Rat): Rat = {
-    return { num = a.num * b.den + b.num * a.den, den = a.den * b.den };
-};
-
-fun[exp] rat_sub(a: Rat, b: Rat): Rat = {
-    return { num = a.num * b.den - b.num * a.den, den = a.den * b.den };
-};
-
 fun[exp] gcd(a: int, b: int): int = {
     if (b <= 0) {
         return 1;
@@ -70,8 +62,16 @@ fun[exp] rat_reduce(r: Rat): Rat = {
     return { num = r.num / g, den = r.den / g };
 };
 
+fun[exp] rat_add(a: Rat, b: Rat): Rat = {
+    return rat_reduce({ num = a.num * b.den + b.num * a.den, den = a.den * b.den });
+};
+
+fun[exp] rat_sub(a: Rat, b: Rat): Rat = {
+    return rat_reduce({ num = a.num * b.den - b.num * a.den, den = a.den * b.den });
+};
+
 fun[exp] rat_mul(a: Rat, b: Rat): Rat = {
-    return { num = a.num * b.num, den = a.den * b.den };
+    return rat_reduce({ num = a.num * b.num, den = a.den * b.den });
 };
 
 fun[exp, req = b.num != 0]
@@ -96,11 +96,493 @@ fun[exp] rat_le(a: Rat, b: Rat): bol = {
 fun[exp, gho] rat_small(r: Rat): prp =
     -1000000000 <= r.num and r.num <= 1000000000 and 0 < r.den and r.den <= 1000000000;
 
+fun[exp, gho] rat_equiv(r: Rat, num, den: big): prp =
+    r.num * den == num * r.den;
+
+fun[gho] rat_divides(g, x: big): prp =
+    exi q: big, x == g * q;
+
+thm nonneg_mul_nonneg(x, y: big):
+    0 <= x and 0 <= y -> 0 <= x * y = prf {
+    fix h;
+    ring;
+};
+
+thm tdiv_mul_cancel(g, q: big):
+    0 < g -> big::tdiv(g * q, g) == q = prf {
+    fix hg;
+    hav hnz: g != 0;
+    lia;
+    hav hlt = big::tmod_lt(g * q, g, hnz);
+    hav hd = big::tmod_def(g * q, g);
+    hav htri: q + 1 <= big::tdiv(g * q, g) or big::tdiv(g * q, g) == q or big::tdiv(g * q, g) + 1 <= q;
+    lia;
+    cas htri {
+        is inl(hlo) -> {
+            cas hlo {
+                is inl(hbig) -> {
+                    hav hp: 0 <= g and 0 <= big::tdiv(g * q, g) - (q + 1);
+                    lia;
+                    hav hm = nonneg_mul_nonneg(g, big::tdiv(g * q, g) - (q + 1), hp);
+                    hav heq: g * (big::tdiv(g * q, g) - (q + 1)) == g * big::tdiv(g * q, g) - g * q - g;
+                    ring;
+                    lia;
+                };
+                is inr(heq) -> { qed heq; };
+            };
+        };
+        is inr(hsmall) -> {
+            hav hp: 0 <= g and 0 <= q - (big::tdiv(g * q, g) + 1);
+            lia;
+            hav hm = nonneg_mul_nonneg(g, q - (big::tdiv(g * q, g) + 1), hp);
+            hav heq: g * (q - (big::tdiv(g * q, g) + 1)) == g * q - g * big::tdiv(g * q, g) - g;
+            ring;
+            lia;
+        };
+    };
+};
+
+thm quot_in_i64(g, x, q: big):
+    0 < g -> x == g * q ->
+    -9223372036854775808 <= x and x <= 9223372036854775807 ->
+    -9223372036854775808 <= q and q <= 9223372036854775807 = prf {
+    fix hg, hx, hb;
+    cas big::decLe(0, q) {
+        is isTrue(hq0) -> {
+            hav hp: 0 <= g - 1 and 0 <= q;
+            lia;
+            hav hm = nonneg_mul_nonneg(g - 1, q, hp);
+            hav heq: (g - 1) * q == g * q - q;
+            ring;
+            lia;
+        };
+        is isFalse(hqn) -> {
+            hav hp: 0 <= g - 1 and 0 <= 0 - q;
+            lia;
+            hav hm = nonneg_mul_nonneg(g - 1, 0 - q, hp);
+            hav heq: (g - 1) * (0 - q) == q - g * q;
+            ring;
+            lia;
+        };
+    };
+};
+
+thm quot_pos(g, x, q: big):
+    0 < g -> 0 < x -> x == g * q -> 0 < q = prf {
+    fix hg, hx, heq;
+    cas big::decLt(0, q) {
+        is isTrue(hp) -> { qed hp; };
+        is isFalse(hnp) -> {
+            hav hp: 0 <= g and 0 <= 0 - q;
+            lia;
+            hav hm = nonneg_mul_nonneg(g, 0 - q, hp);
+            hav heq2: g * (0 - q) == 0 - g * q;
+            ring;
+            lia;
+        };
+    };
+};
+
+thm gcd_step_divides(g, x, y: big):
+    rat_divides(g, y) -> rat_divides(g, big::tmod(x, y)) -> rat_divides(g, x) = prf {
+    unf rat_divides;
+    fix hy, hr;
+    cas hy {
+        is intro(qy, hqy) -> {
+            cas hr {
+                is intro(qr, hqr) -> {
+                    hav hd = big::tmod_def(x, y);
+                    hav hrhs: y * big::tdiv(x, y) + big::tmod(x, y) == g * (qy * big::tdiv(x, y) + qr);
+                    rew hqr;
+                    rew hqy;
+                    ring;
+                    wit qy * big::tdiv(x, y) + qr;
+                    lia;
+                };
+            };
+        };
+    };
+};
+
+thm gcd_neg_step_divides(g, x, y: big):
+    rat_divides(g, y) -> rat_divides(g, 0 - big::tmod(x, y)) -> rat_divides(g, x) = prf {
+    unf rat_divides;
+    fix hy, hr;
+    cas hy {
+        is intro(qy, hqy) -> {
+            cas hr {
+                is intro(qr, hqr) -> {
+                    hav hd = big::tmod_def(x, y);
+                    hav hrhs: y * big::tdiv(x, y) - (0 - big::tmod(x, y)) == g * (qy * big::tdiv(x, y) - qr);
+                    rew hqr;
+                    rew hqy;
+                    ring;
+                    wit qy * big::tdiv(x, y) - qr;
+                    lia;
+                };
+            };
+        };
+    };
+};
+
+thm gcd_loop_spec(k: nat):
+    all x, y: int,
+        big::nat_abs(y) < k ->
+        0 < x -> 0 <= y -> y < x ->
+        out::holds(gcd::loop0(x, y), fun(g: int) => 0 < g and g <= x and rat_divides(g, x) and rat_divides(g, y)) = prf {
+    ind k {
+        is zero -> { fix x, y, hk, hx, hy0, hyx; exf; lia; };
+        is succ(m, ih) -> {
+            fix x, y, hk, hx, hy0, hyx;
+            unf gcd::loop0;
+            cas big::decEq(y, 0) {
+                is isTrue(hyz) -> {
+                    shw 0 < x and x <= x and rat_divides(x, x) and rat_divides(x, y);
+                    ctr;
+                    ctr;
+                    ctr;
+                    lia;
+                    lia;
+                    unf rat_divides;
+                    wit 1;
+                    lia;
+                    unf rat_divides;
+                    wit 0;
+                    lia;
+                };
+                is isFalse(hynz) -> {
+                    unf int::nz, int::nov, int::chk;
+                    cas big::decEq(y, 0) {
+                        is isTrue(hbad) -> { exf; qed hynz(hbad); };
+                        is isFalse(hyne0) -> {
+                            hav hx0: 0 <= x;
+                            lia;
+                            hav hrem0 = big::tmod_nonneg(x, y, hx0);
+                            hav hremlt = big::tmod_lt(x, y, hyne0);
+                            cas big::decEq(x, -9223372036854775808) {
+                                is isTrue(hbad) -> { exf; lia; };
+                                is isFalse(hxmin) -> {
+                                    cas big::decLe(-9223372036854775808, big::tmod(x, y)) {
+                                        is isFalse(hbad) -> { exf; lia; };
+                                        is isTrue(hrlo) -> {
+                                            cas big::decLe(big::tmod(x, y), 9223372036854775807) {
+                                                is isFalse(hbad) -> { exf; lia; };
+                                                is isTrue(hrhi) -> {
+                                                    app out::holds_mono;
+                                                    app ih;
+                                                    lia;
+                                                    lia;
+                                                    lia;
+                                                    lia;
+                                                    fix g, hg;
+                                                    cas hg {
+                                                        is intro(h1, hdy) -> {
+                                                            cas h1 {
+                                                                is intro(h2, hdx) -> {
+                                                                    ctr;
+                                                                    ctr;
+                                                                    ctr;
+                                                                    lia;
+                                                                    lia;
+                                                                    qed gcd_step_divides(g, x, y, hdx, hdy);
+                                                                    qed hdx;
+                                                                };
+                                                            };
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+thm gcd_spec(a, b: int):
+    0 < b ->
+    out::holds(gcd(a, b), fun(g: int) => 0 < g and g <= b and rat_divides(g, a) and rat_divides(g, b)) = prf {
+    fix hb;
+    unf gcd;
+    cas big::decLe(b, 0) {
+        is isTrue(hbad) -> { exf; lia; };
+        is isFalse(hbgt) -> {
+            unf int::nz, int::nov, int::chk;
+            cas big::decEq(b, 0) {
+                is isTrue(hbad) -> { exf; lia; };
+                is isFalse(hbnz) -> {
+                    hav hremlt = big::tmod_lt(a, b, hbnz);
+                    cas big::decEq(a, -9223372036854775808) {
+                        is isTrue(hamin) -> {
+                            cas big::decEq(b, -1) {
+                                is isTrue(hbad) -> { exf; lia; };
+                                is isFalse(hbne1) -> {
+                                    cas big::decLe(-9223372036854775808, big::tmod(a, b)) {
+                                        is isFalse(hbad) -> { exf; lia; };
+                                        is isTrue(hrlo) -> {
+                                            cas big::decLe(big::tmod(a, b), 9223372036854775807) {
+                                                is isFalse(hbad) -> { exf; lia; };
+                                                is isTrue(hrhi) -> {
+                                                    cas big::decLt(big::tmod(a, b), 0) {
+                                                        is isTrue(hneg) -> {
+                                                            unf int::chk;
+                                                            cas big::decLe(-9223372036854775808, 0 - big::tmod(a, b)) {
+                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                is isTrue(hnlo) -> {
+                                                                    cas big::decLe(0 - big::tmod(a, b), 9223372036854775807) {
+                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                        is isTrue(hnhi) -> {
+                                                                            app out::holds_mono;
+                                                                            app gcd_loop_spec(nat::succ(big::nat_abs(0 - big::tmod(a, b))));
+                                                                            lia;
+                                                                            lia;
+                                                                            lia;
+                                                                            lia;
+                                                                            fix g, hg;
+                                                                            cas hg {
+                                                                                is intro(h1, hdn) -> {
+                                                                                    cas h1 {
+                                                                                        is intro(h2, hdb) -> {
+                                                                                            ctr;
+                                                                                            ctr;
+                                                                                            ctr;
+                                                                                            lia;
+                                                                                            lia;
+                                                                                            qed gcd_neg_step_divides(g, a, b, hdb, hdn);
+                                                                                            qed hdb;
+                                                                                        };
+                                                                                    };
+                                                                                };
+                                                                            };
+                                                                        };
+                                                                    };
+                                                                };
+                                                            };
+                                                        };
+                                                        is isFalse(hnn) -> {
+                                                            app out::holds_mono;
+                                                            app gcd_loop_spec(nat::succ(big::nat_abs(big::tmod(a, b))));
+                                                            lia;
+                                                            lia;
+                                                            lia;
+                                                            lia;
+                                                            fix g, hg;
+                                                            cas hg {
+                                                                is intro(h1, hdr) -> {
+                                                                    cas h1 {
+                                                                        is intro(h2, hdb) -> {
+                                                                            ctr;
+                                                                            ctr;
+                                                                            ctr;
+                                                                            lia;
+                                                                            lia;
+                                                                            qed gcd_step_divides(g, a, b, hdb, hdr);
+                                                                            qed hdb;
+                                                                        };
+                                                                    };
+                                                                };
+                                                            };
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                        is isFalse(hanotmin) -> {
+                            cas big::decLe(-9223372036854775808, big::tmod(a, b)) {
+                                is isFalse(hbad) -> { exf; lia; };
+                                is isTrue(hrlo) -> {
+                                    cas big::decLe(big::tmod(a, b), 9223372036854775807) {
+                                        is isFalse(hbad) -> { exf; lia; };
+                                        is isTrue(hrhi) -> {
+                                            cas big::decLt(big::tmod(a, b), 0) {
+                                                is isTrue(hneg) -> {
+                                                    unf int::chk;
+                                                    cas big::decLe(-9223372036854775808, 0 - big::tmod(a, b)) {
+                                                        is isFalse(hbad) -> { exf; lia; };
+                                                        is isTrue(hnlo) -> {
+                                                            cas big::decLe(0 - big::tmod(a, b), 9223372036854775807) {
+                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                is isTrue(hnhi) -> {
+                                                                    app out::holds_mono;
+                                                                    app gcd_loop_spec(nat::succ(big::nat_abs(0 - big::tmod(a, b))));
+                                                                    lia;
+                                                                    lia;
+                                                                    lia;
+                                                                    lia;
+                                                                    fix g, hg;
+                                                                    cas hg {
+                                                                        is intro(h1, hdn) -> {
+                                                                            cas h1 {
+                                                                                is intro(h2, hdb) -> {
+                                                                                    ctr;
+                                                                                    ctr;
+                                                                                    ctr;
+                                                                                    lia;
+                                                                                    lia;
+                                                                                    qed gcd_neg_step_divides(g, a, b, hdb, hdn);
+                                                                                    qed hdb;
+                                                                                };
+                                                                            };
+                                                                        };
+                                                                    };
+                                                                };
+                                                            };
+                                                        };
+                                                    };
+                                                };
+                                                is isFalse(hnn) -> {
+                                                    app out::holds_mono;
+                                                    app gcd_loop_spec(nat::succ(big::nat_abs(big::tmod(a, b))));
+                                                    lia;
+                                                    lia;
+                                                    lia;
+                                                    lia;
+                                                    fix g, hg;
+                                                    cas hg {
+                                                        is intro(h1, hdr) -> {
+                                                            cas h1 {
+                                                                is intro(h2, hdb) -> {
+                                                                    ctr;
+                                                                    ctr;
+                                                                    ctr;
+                                                                    lia;
+                                                                    lia;
+                                                                    qed gcd_step_divides(g, a, b, hdb, hdr);
+                                                                    qed hdb;
+                                                                };
+                                                            };
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+thm tdiv_eq_of_mul(x, g, q: big):
+    0 < g -> x == g * q -> big::tdiv(x, g) == q = prf {
+    fix hg, hx;
+    cas hx {
+        is refl -> { qed tdiv_mul_cancel(g, q, hg); };
+    };
+};
+
+thm cross_eq_of_mul(rn, rd, g, qa, qb: big):
+    rn == g * qa -> rd == g * qb -> qa * rd == rn * qb = prf {
+    fix h1, h2;
+    cas h1 {
+        is refl -> {
+            cas h2 {
+                is refl -> ring;
+            };
+        };
+    };
+};
+
+thm[exp] rat_reduce_spec(r: Rat):
+    0 < r.den ->
+    out::holds(rat_reduce(r), fun(res: Rat) => 0 < res.den and rat_equiv(res, r.num, r.den)) = prf {
+    fix hden;
+    unf rat_reduce;
+    cas big::decEq(r.num, 0) {
+        is isTrue(hz) -> {
+            unf rat_equiv;
+            lia;
+        };
+        is isFalse(hnz) -> {
+            app out::holds_then;
+            qed gcd_spec(r.num, r.den, hden);
+            fix g, hg;
+            cas hg {
+                is intro(h1, hdb) -> {
+                    cas h1 {
+                        is intro(h2, hda) -> {
+                            rvt hda, hdb;
+                            unf rat_divides;
+                            fix hda, hdb;
+                            cas hda {
+                                is intro(qa, hqa) -> {
+                                    cas hdb {
+                                        is intro(qb, hqb) -> {
+                                            hav hgpos: 0 < g;
+                                            lia;
+                                            hav hna: -9223372036854775808 <= r.num and r.num <= 9223372036854775807;
+                                            lia;
+                                            hav hnb: -9223372036854775808 <= r.den and r.den <= 9223372036854775807;
+                                            lia;
+                                            hav hqa_b = quot_in_i64(g, r.num, qa, hgpos, hqa, hna);
+                                            hav hqb_b = quot_in_i64(g, r.den, qb, hgpos, hqb, hnb);
+                                            hav hqb_p = quot_pos(g, r.den, qb, hgpos, hden, hqb);
+                                            hav hca = tdiv_eq_of_mul(r.num, g, qa, hgpos, hqa);
+                                            hav hcb = tdiv_eq_of_mul(r.den, g, qb, hgpos, hqb);
+                                            hav heq = cross_eq_of_mul(r.num, r.den, g, qa, qb, hqa, hqb);
+                                            unf rat_equiv;
+                                            rew hca, hcb;
+                                            lia;
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+thm out_holds_same_rat(o: out[Rat, nvr]):
+    out::holds(o, fun(r: Rat) => tru) ->
+    out::holds(o, fun(x: Rat) => out::holds(o, fun(y: Rat) => x.num == y.num and x.den == y.den)) = prf {
+    cas o {
+        is ret(v) -> { fix _; unf out::holds; ctr; rfl; rfl; };
+        is rpt(e) -> { fix h; unf out::holds; exf; qed h; };
+        is brk -> { fix h; unf out::holds; exf; qed h; };
+    };
+};
+
+thm rat_ext(a, b: Rat):
+    a.num == b.num -> a.den == b.den -> a == b = prf {
+    cas a {
+        is mk(n1, d1) -> {
+            cas b {
+                is mk(n2, d2) -> {
+                    fix hn, hd;
+                    hav hen = int::ext(n1, n2, hn);
+                    hav hed = int::ext(d1, d2, hd);
+                    cas hen {
+                        is refl -> {
+                            cas hed {
+                                is refl -> rfl;
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
 thm[exp] rat_add_spec(a, b: Rat):
     rat_small(a) and rat_small(b) ->
-    0 < rat_add(a, b).den
-    and (rat_add(a, b).num == a.num * b.den + b.num * a.den
-         and rat_add(a, b).den == a.den * b.den) = prf {
+    out::holds(rat_add(a, b), fun(r: Rat) => 0 < r.den and rat_equiv(r, a.num * b.den + b.num * a.den, a.den * b.den)) = prf {
     unf rat_small;
     fix h;
     hav hb1: -1000000000 <= a.num and a.num <= 1000000000 and -1000000000 <= b.den and b.den <= 1000000000;
@@ -115,15 +597,60 @@ thm[exp] rat_add_spec(a, b: Rat):
     hav hm2 = mul_bound(b.num, a.den, hb2);
     hav hm3 = mul_bound(a.den, b.den, hb3);
     hav hpos = pos_mul_pos(a.den, b.den, hp);
-    unf rat_add;
-    lia;
+    unf rat_add, int::chk;
+    cas big::decLe(-9223372036854775808, a.num * b.den) {
+        is isFalse(hbad) -> { exf; lia; };
+        is isTrue(h1lo) -> {
+            cas big::decLe(a.num * b.den, 9223372036854775807) {
+                is isFalse(hbad) -> { exf; lia; };
+                is isTrue(h1hi) -> {
+                    unf int::chk;
+                    cas big::decLe(-9223372036854775808, b.num * a.den) {
+                        is isFalse(hbad) -> { exf; lia; };
+                        is isTrue(h2lo) -> {
+                            cas big::decLe(b.num * a.den, 9223372036854775807) {
+                                is isFalse(hbad) -> { exf; lia; };
+                                is isTrue(h2hi) -> {
+                                    unf int::chk;
+                                    cas big::decLe(-9223372036854775808, a.num * b.den + b.num * a.den) {
+                                        is isFalse(hbad) -> { exf; lia; };
+                                        is isTrue(hsl) -> {
+                                            cas big::decLe(a.num * b.den + b.num * a.den, 9223372036854775807) {
+                                                is isFalse(hbad) -> { exf; lia; };
+                                                is isTrue(hsh) -> {
+                                                    unf int::chk;
+                                                    cas big::decLe(-9223372036854775808, a.den * b.den) {
+                                                        is isFalse(hbad) -> { exf; lia; };
+                                                        is isTrue(hdl) -> {
+                                                            cas big::decLe(a.den * b.den, 9223372036854775807) {
+                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                is isTrue(hdh) -> {
+                                                                    app out::holds_then;
+                                                                    qed rat_reduce_spec(Rat::mk(int::mk(a.num * b.den + b.num * a.den, hsl, hsh), int::mk(a.den * b.den, hdl, hdh)), hpos);
+                                                                    fix r, hr;
+                                                                    unf out::holds;
+                                                                    qed hr;
+                                                                };
+                                                            };
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
 };
 
 thm[exp] rat_sub_spec(a, b: Rat):
     rat_small(a) and rat_small(b) ->
-    0 < rat_sub(a, b).den
-    and (rat_sub(a, b).num == a.num * b.den - b.num * a.den
-         and rat_sub(a, b).den == a.den * b.den) = prf {
+    out::holds(rat_sub(a, b), fun(r: Rat) => 0 < r.den and rat_equiv(r, a.num * b.den - b.num * a.den, a.den * b.den)) = prf {
     unf rat_small;
     fix h;
     hav hb1: -1000000000 <= a.num and a.num <= 1000000000 and -1000000000 <= b.den and b.den <= 1000000000;
@@ -138,15 +665,60 @@ thm[exp] rat_sub_spec(a, b: Rat):
     hav hm2 = mul_bound(b.num, a.den, hb2);
     hav hm3 = mul_bound(a.den, b.den, hb3);
     hav hpos = pos_mul_pos(a.den, b.den, hp);
-    unf rat_sub;
-    lia;
+    unf rat_sub, int::chk;
+    cas big::decLe(-9223372036854775808, a.num * b.den) {
+        is isFalse(hbad) -> { exf; lia; };
+        is isTrue(h1lo) -> {
+            cas big::decLe(a.num * b.den, 9223372036854775807) {
+                is isFalse(hbad) -> { exf; lia; };
+                is isTrue(h1hi) -> {
+                    unf int::chk;
+                    cas big::decLe(-9223372036854775808, b.num * a.den) {
+                        is isFalse(hbad) -> { exf; lia; };
+                        is isTrue(h2lo) -> {
+                            cas big::decLe(b.num * a.den, 9223372036854775807) {
+                                is isFalse(hbad) -> { exf; lia; };
+                                is isTrue(h2hi) -> {
+                                    unf int::chk;
+                                    cas big::decLe(-9223372036854775808, a.num * b.den - b.num * a.den) {
+                                        is isFalse(hbad) -> { exf; lia; };
+                                        is isTrue(hsl) -> {
+                                            cas big::decLe(a.num * b.den - b.num * a.den, 9223372036854775807) {
+                                                is isFalse(hbad) -> { exf; lia; };
+                                                is isTrue(hsh) -> {
+                                                    unf int::chk;
+                                                    cas big::decLe(-9223372036854775808, a.den * b.den) {
+                                                        is isFalse(hbad) -> { exf; lia; };
+                                                        is isTrue(hdl) -> {
+                                                            cas big::decLe(a.den * b.den, 9223372036854775807) {
+                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                is isTrue(hdh) -> {
+                                                                    app out::holds_then;
+                                                                    qed rat_reduce_spec(Rat::mk(int::mk(a.num * b.den - b.num * a.den, hsl, hsh), int::mk(a.den * b.den, hdl, hdh)), hpos);
+                                                                    fix r, hr;
+                                                                    unf out::holds;
+                                                                    qed hr;
+                                                                };
+                                                            };
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
 };
 
 thm[exp] rat_mul_spec(a, b: Rat):
     rat_small(a) and rat_small(b) ->
-    0 < rat_mul(a, b).den
-    and (rat_mul(a, b).num == a.num * b.num
-         and rat_mul(a, b).den == a.den * b.den) = prf {
+    out::holds(rat_mul(a, b), fun(r: Rat) => 0 < r.den and rat_equiv(r, a.num * b.num, a.den * b.den)) = prf {
     unf rat_small;
     fix h;
     hav hb1: -1000000000 <= a.num and a.num <= 1000000000 and -1000000000 <= b.num and b.num <= 1000000000;
@@ -158,8 +730,33 @@ thm[exp] rat_mul_spec(a, b: Rat):
     hav hm1 = mul_bound(a.num, b.num, hb1);
     hav hm3 = mul_bound(a.den, b.den, hb3);
     hav hpos = pos_mul_pos(a.den, b.den, hp);
-    unf rat_mul;
-    lia;
+    unf rat_mul, int::chk;
+    cas big::decLe(-9223372036854775808, a.num * b.num) {
+        is isFalse(hbad) -> { exf; lia; };
+        is isTrue(h1lo) -> {
+            cas big::decLe(a.num * b.num, 9223372036854775807) {
+                is isFalse(hbad) -> { exf; lia; };
+                is isTrue(h1hi) -> {
+                    unf int::chk;
+                    cas big::decLe(-9223372036854775808, a.den * b.den) {
+                        is isFalse(hbad) -> { exf; lia; };
+                        is isTrue(hdl) -> {
+                            cas big::decLe(a.den * b.den, 9223372036854775807) {
+                                is isFalse(hbad) -> { exf; lia; };
+                                is isTrue(hdh) -> {
+                                    app out::holds_then;
+                                    qed rat_reduce_spec(Rat::mk(int::mk(a.num * b.num, h1lo, h1hi), int::mk(a.den * b.den, hdl, hdh)), hpos);
+                                    fix r, hr;
+                                    unf out::holds;
+                                    qed hr;
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
 };
 
 thm[exp] rat_eq_refl(a: Rat):
@@ -199,6 +796,25 @@ thm[exp] rat_le_refl(a: Rat):
     lia;
 };
 
+thm rat_reduce_same(r1, r2: Rat):
+    0 < r1.den -> r1 == r2 ->
+    out::holds(rat_reduce(r1),
+        fun(x: Rat) => out::holds(rat_reduce(r2),
+            fun(y: Rat) => x.num == y.num and x.den == y.den)) = prf {
+    fix hpos, heq;
+    cas heq {
+        is refl -> {
+            hav hred = rat_reduce_spec(r1, hpos);
+            hav htr: out::holds(rat_reduce(r1), fun(r: Rat) => tru);
+            app out::holds_mono;
+            qed hred;
+            fix r, _;
+            ctr;
+            qed out_holds_same_rat(rat_reduce(r1), htr);
+        };
+    };
+};
+
 thm[exp] rat_add_comm(a, b: Rat):
     rat_small(a) and rat_small(b) ->
     rat_add(a, b).num == rat_add(b, a).num and rat_add(a, b).den == rat_add(b, a).den = prf {
@@ -210,13 +826,193 @@ thm[exp] rat_add_comm(a, b: Rat):
     lia;
     hav hb3: -1000000000 <= a.den and a.den <= 1000000000 and -1000000000 <= b.den and b.den <= 1000000000;
     lia;
+    hav hp: 0 < a.den and 0 < b.den;
+    lia;
     hav hm1 = mul_bound(a.num, b.den, hb1);
     hav hm2 = mul_bound(b.num, a.den, hb2);
     hav hm3 = mul_bound(a.den, b.den, hb3);
+    hav hpos = pos_mul_pos(a.den, b.den, hp);
     hav hcomm: a.den * b.den == b.den * a.den;
     ring;
-    unf rat_add;
-    lia;
+    ctr;
+    unf rat_add, int::chk;
+    cas big::decLe(-9223372036854775808, a.num * b.den) {
+        is isFalse(hbad) -> { exf; lia; };
+        is isTrue(h1l) -> {
+            cas big::decLe(a.num * b.den, 9223372036854775807) {
+                is isFalse(hbad) -> { exf; lia; };
+                is isTrue(h1h) -> {
+                    unf int::chk;
+                    cas big::decLe(-9223372036854775808, b.num * a.den) {
+                        is isFalse(hbad) -> { exf; lia; };
+                        is isTrue(h2l) -> {
+                            cas big::decLe(b.num * a.den, 9223372036854775807) {
+                                is isFalse(hbad) -> { exf; lia; };
+                                is isTrue(h2h) -> {
+                                    unf int::chk;
+                                    cas big::decLe(-9223372036854775808, a.num * b.den + b.num * a.den) {
+                                        is isFalse(hbad) -> { exf; lia; };
+                                        is isTrue(hsl) -> {
+                                            cas big::decLe(a.num * b.den + b.num * a.den, 9223372036854775807) {
+                                                is isFalse(hbad) -> { exf; lia; };
+                                                is isTrue(hsh) -> {
+                                                    unf int::chk;
+                                                    cas big::decLe(-9223372036854775808, a.den * b.den) {
+                                                        is isFalse(hbad) -> { exf; lia; };
+                                                        is isTrue(hdl) -> {
+                                                            cas big::decLe(a.den * b.den, 9223372036854775807) {
+                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                is isTrue(hdh) -> {
+                                                                    cas big::decLe(-9223372036854775808, b.num * a.den + a.num * b.den) {
+                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                        is isTrue(hs2l) -> {
+                                                                            cas big::decLe(b.num * a.den + a.num * b.den, 9223372036854775807) {
+                                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                                is isTrue(hs2h) -> {
+                                                                                    cas big::decLe(-9223372036854775808, b.den * a.den) {
+                                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                                        is isTrue(hd2l) -> {
+                                                                                            cas big::decLe(b.den * a.den, 9223372036854775807) {
+                                                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                                                is isTrue(hd2h) -> {
+                                                                                                    hav hr: Rat::mk(int::mk(a.num * b.den + b.num * a.den, hsl, hsh), int::mk(a.den * b.den, hdl, hdh)) == Rat::mk(int::mk(b.num * a.den + a.num * b.den, hs2l, hs2h), int::mk(b.den * a.den, hd2l, hd2h));
+                                                                                                    app rat_ext;
+                                                                                                    lia;
+                                                                                                    lia;
+                                                                                                    app out::holds_then;
+                                                                                                    app rat_reduce_same;
+                                                                                                    qed hpos;
+                                                                                                    qed hr;
+                                                                                                    fix x, hx;
+                                                                                                    unf out::holds;
+                                                                                                    cas big::decLe(-9223372036854775808, a.num * b.den) {
+                                                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                                                        is isTrue(ha1l) -> {
+                                                                                                            cas big::decLe(a.num * b.den, 9223372036854775807) {
+                                                                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                                                                is isTrue(ha1h) -> {
+                                                                                                                    app out::holds_then;
+                                                                                                                    qed hx;
+                                                                                                                    fix y, hy;
+                                                                                                                    unf out::holds;
+                                                                                                                    cas hy { is intro(hn, _) -> { qed hn; }; };
+                                                                                                                };
+                                                                                                            };
+                                                                                                        };
+                                                                                                    };
+                                                                                                };
+                                                                                            };
+                                                                                        };
+                                                                                    };
+                                                                                };
+                                                                            };
+                                                                        };
+                                                                    };
+                                                                };
+                                                            };
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+    unf rat_add, int::chk;
+    cas big::decLe(-9223372036854775808, a.num * b.den) {
+        is isFalse(hbad) -> { exf; lia; };
+        is isTrue(h1l) -> {
+            cas big::decLe(a.num * b.den, 9223372036854775807) {
+                is isFalse(hbad) -> { exf; lia; };
+                is isTrue(h1h) -> {
+                    unf int::chk;
+                    cas big::decLe(-9223372036854775808, b.num * a.den) {
+                        is isFalse(hbad) -> { exf; lia; };
+                        is isTrue(h2l) -> {
+                            cas big::decLe(b.num * a.den, 9223372036854775807) {
+                                is isFalse(hbad) -> { exf; lia; };
+                                is isTrue(h2h) -> {
+                                    unf int::chk;
+                                    cas big::decLe(-9223372036854775808, a.num * b.den + b.num * a.den) {
+                                        is isFalse(hbad) -> { exf; lia; };
+                                        is isTrue(hsl) -> {
+                                            cas big::decLe(a.num * b.den + b.num * a.den, 9223372036854775807) {
+                                                is isFalse(hbad) -> { exf; lia; };
+                                                is isTrue(hsh) -> {
+                                                    unf int::chk;
+                                                    cas big::decLe(-9223372036854775808, a.den * b.den) {
+                                                        is isFalse(hbad) -> { exf; lia; };
+                                                        is isTrue(hdl) -> {
+                                                            cas big::decLe(a.den * b.den, 9223372036854775807) {
+                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                is isTrue(hdh) -> {
+                                                                    cas big::decLe(-9223372036854775808, b.num * a.den + a.num * b.den) {
+                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                        is isTrue(hs2l) -> {
+                                                                            cas big::decLe(b.num * a.den + a.num * b.den, 9223372036854775807) {
+                                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                                is isTrue(hs2h) -> {
+                                                                                    cas big::decLe(-9223372036854775808, b.den * a.den) {
+                                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                                        is isTrue(hd2l) -> {
+                                                                                            cas big::decLe(b.den * a.den, 9223372036854775807) {
+                                                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                                                is isTrue(hd2h) -> {
+                                                                                                    hav hr: Rat::mk(int::mk(a.num * b.den + b.num * a.den, hsl, hsh), int::mk(a.den * b.den, hdl, hdh)) == Rat::mk(int::mk(b.num * a.den + a.num * b.den, hs2l, hs2h), int::mk(b.den * a.den, hd2l, hd2h));
+                                                                                                    app rat_ext;
+                                                                                                    lia;
+                                                                                                    lia;
+                                                                                                    app out::holds_then;
+                                                                                                    app rat_reduce_same;
+                                                                                                    qed hpos;
+                                                                                                    qed hr;
+                                                                                                    fix x, hx;
+                                                                                                    unf out::holds;
+                                                                                                    cas big::decLe(-9223372036854775808, a.num * b.den) {
+                                                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                                                        is isTrue(ha1l) -> {
+                                                                                                            cas big::decLe(a.num * b.den, 9223372036854775807) {
+                                                                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                                                                is isTrue(ha1h) -> {
+                                                                                                                    app out::holds_then;
+                                                                                                                    qed hx;
+                                                                                                                    fix y, hy;
+                                                                                                                    unf out::holds;
+                                                                                                                    cas hy { is intro(_, hd) -> { qed hd; }; };
+                                                                                                                };
+                                                                                                            };
+                                                                                                        };
+                                                                                                    };
+                                                                                                };
+                                                                                            };
+                                                                                        };
+                                                                                    };
+                                                                                };
+                                                                            };
+                                                                        };
+                                                                    };
+                                                                };
+                                                            };
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
 };
 
 thm[exp] rat_mul_comm(a, b: Rat):
@@ -228,14 +1024,130 @@ thm[exp] rat_mul_comm(a, b: Rat):
     lia;
     hav hb3: -1000000000 <= a.den and a.den <= 1000000000 and -1000000000 <= b.den and b.den <= 1000000000;
     lia;
+    hav hp: 0 < a.den and 0 < b.den;
+    lia;
     hav hm1 = mul_bound(a.num, b.num, hb1);
     hav hm3 = mul_bound(a.den, b.den, hb3);
+    hav hpos = pos_mul_pos(a.den, b.den, hp);
     hav hcn: a.num * b.num == b.num * a.num;
     ring;
     hav hcd: a.den * b.den == b.den * a.den;
     ring;
-    unf rat_mul;
-    lia;
+    ctr;
+    unf rat_mul, int::chk;
+    cas big::decLe(-9223372036854775808, a.num * b.num) {
+        is isFalse(hbad) -> { exf; lia; };
+        is isTrue(h1l) -> {
+            cas big::decLe(a.num * b.num, 9223372036854775807) {
+                is isFalse(hbad) -> { exf; lia; };
+                is isTrue(h1h) -> {
+                    unf int::chk;
+                    cas big::decLe(-9223372036854775808, a.den * b.den) {
+                        is isFalse(hbad) -> { exf; lia; };
+                        is isTrue(hdl) -> {
+                            cas big::decLe(a.den * b.den, 9223372036854775807) {
+                                is isFalse(hbad) -> { exf; lia; };
+                                is isTrue(hdh) -> {
+                                    cas big::decLe(-9223372036854775808, b.num * a.num) {
+                                        is isFalse(hbad) -> { exf; lia; };
+                                        is isTrue(h2l) -> {
+                                            cas big::decLe(b.num * a.num, 9223372036854775807) {
+                                                is isFalse(hbad) -> { exf; lia; };
+                                                is isTrue(h2h) -> {
+                                                    cas big::decLe(-9223372036854775808, b.den * a.den) {
+                                                        is isFalse(hbad) -> { exf; lia; };
+                                                        is isTrue(hd2l) -> {
+                                                            cas big::decLe(b.den * a.den, 9223372036854775807) {
+                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                is isTrue(hd2h) -> {
+                                                                    hav hr: Rat::mk(int::mk(a.num * b.num, h1l, h1h), int::mk(a.den * b.den, hdl, hdh)) == Rat::mk(int::mk(b.num * a.num, h2l, h2h), int::mk(b.den * a.den, hd2l, hd2h));
+                                                                    app rat_ext;
+                                                                    lia;
+                                                                    lia;
+                                                                    app out::holds_then;
+                                                                    app rat_reduce_same;
+                                                                    qed hpos;
+                                                                    qed hr;
+                                                                    fix x, hx;
+                                                                    unf out::holds;
+                                                                    app out::holds_then;
+                                                                    qed hx;
+                                                                    fix y, hy;
+                                                                    unf out::holds;
+                                                                    cas hy { is intro(hn, _) -> { qed hn; }; };
+                                                                };
+                                                            };
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+    unf rat_mul, int::chk;
+    cas big::decLe(-9223372036854775808, a.num * b.num) {
+        is isFalse(hbad) -> { exf; lia; };
+        is isTrue(h1l) -> {
+            cas big::decLe(a.num * b.num, 9223372036854775807) {
+                is isFalse(hbad) -> { exf; lia; };
+                is isTrue(h1h) -> {
+                    unf int::chk;
+                    cas big::decLe(-9223372036854775808, a.den * b.den) {
+                        is isFalse(hbad) -> { exf; lia; };
+                        is isTrue(hdl) -> {
+                            cas big::decLe(a.den * b.den, 9223372036854775807) {
+                                is isFalse(hbad) -> { exf; lia; };
+                                is isTrue(hdh) -> {
+                                    cas big::decLe(-9223372036854775808, b.num * a.num) {
+                                        is isFalse(hbad) -> { exf; lia; };
+                                        is isTrue(h2l) -> {
+                                            cas big::decLe(b.num * a.num, 9223372036854775807) {
+                                                is isFalse(hbad) -> { exf; lia; };
+                                                is isTrue(h2h) -> {
+                                                    cas big::decLe(-9223372036854775808, b.den * a.den) {
+                                                        is isFalse(hbad) -> { exf; lia; };
+                                                        is isTrue(hd2l) -> {
+                                                            cas big::decLe(b.den * a.den, 9223372036854775807) {
+                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                is isTrue(hd2h) -> {
+                                                                    hav hr: Rat::mk(int::mk(a.num * b.num, h1l, h1h), int::mk(a.den * b.den, hdl, hdh)) == Rat::mk(int::mk(b.num * a.num, h2l, h2h), int::mk(b.den * a.den, hd2l, hd2h));
+                                                                    app rat_ext;
+                                                                    lia;
+                                                                    lia;
+                                                                    app out::holds_then;
+                                                                    app rat_reduce_same;
+                                                                    qed hpos;
+                                                                    qed hr;
+                                                                    fix x, hx;
+                                                                    unf out::holds;
+                                                                    app out::holds_then;
+                                                                    qed hx;
+                                                                    fix y, hy;
+                                                                    unf out::holds;
+                                                                    cas hy { is intro(_, hd) -> { qed hd; }; };
+                                                                };
+                                                            };
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
 };
 
 thm[exp] rat_neg_involutive(r: Rat):

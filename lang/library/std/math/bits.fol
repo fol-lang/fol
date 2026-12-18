@@ -228,7 +228,8 @@ thm div_ceil_arith_big(a, b, q, r: big):
 };
 
 // Ceiling division `ceil(a / b)` for non-negative `a` and positive `b`.
-fun[exp] div_ceil(a: int, b: int): int = {
+fun[exp, req = 0 <= a and b > 0]
+div_ceil(a: int, b: int): int = {
     if (a < 0 or b <= 0) {
         return 0;
     } else {
@@ -239,6 +240,64 @@ fun[exp] div_ceil(a: int, b: int): int = {
     } else {
     };
     return q + 1;
+};
+
+thm tdiv_half_of_ge2(a, b: big):
+    0 <= a and 2 <= b -> 2 * big::tdiv(a, b) <= a = prf {
+    fix h;
+    hav hab: 0 <= a and 0 < b;
+    lia;
+    hav ha0: 0 <= a;
+    lia;
+    hav hq = tdiv_nonneg_big(a, b, hab);
+    hav hr = big::tmod_nonneg(a, b, ha0);
+    hav hd = big::tmod_def(a, b);
+    hav hp: 0 <= (b - 2) * big::tdiv(a, b);
+    hav hb2: 0 <= b - 2;
+    lia;
+    ring;
+    hav heq: (b - 2) * big::tdiv(a, b) == b * big::tdiv(a, b) - 2 * big::tdiv(a, b);
+    ring;
+    lia;
+};
+
+thm tmod_one_big(a, b: big):
+    0 <= a -> b == 1 -> big::tmod(a, b) == 0 = prf {
+    fix ha, hb;
+    cas hb {
+        is refl -> {
+            hav hp: 0 < big::ofNat(1) and 0 <= a;
+            lia;
+            hav hm = tmod_mul_zero_big(1, a, hp);
+            hav heq: 1 * a == a;
+            lia;
+            rew[rev] heq;
+            qed hm;
+        };
+    };
+};
+
+thm[exp] (div_ceil)spec(a, b: int):
+    0 <= a and b > 0 -> out::holds(div_ceil(a, b), fun(res: int) => tru) = prf {
+    fix h;
+    hav hq = tdiv_nonneg_big(a, b, h);
+    hav hle = tdiv_le_self_big(a, b, h);
+    cas big::decEq(b, 1) {
+        is isTrue(hb1) -> {
+            hav ha0: 0 <= a;
+            lia;
+            hav hm1 = tmod_one_big(a, b, ha0, hb1);
+            unf div_ceil;
+            lia;
+        };
+        is isFalse(hbne1) -> {
+            hav hb2: 0 <= a and 2 <= b;
+            lia;
+            hav hhalf = tdiv_half_of_ge2(a, b, hb2);
+            unf div_ceil;
+            lia;
+        };
+    };
 };
 
 thm[exp] div_ceil_nonneg(a, b: int):
@@ -382,7 +441,8 @@ thm[exp] next_pow2_five: next_pow2(5) == 8 = prf {
 };
 
 // Exact integer square root `floor(sqrt(n))` via binary search.
-fun[exp] isqrt(n: int): int = {
+fun[exp, req = n >= 0]
+isqrt(n: int): int = {
     if (n < 0) {
         return 0;
     } else {
@@ -509,4 +569,15 @@ thm[exp] isqrt_spec(n: int):
     fix hn;
     app isqrt_spec_full;
     lia;
+};
+
+thm[exp] (isqrt)spec(n: int):
+    n >= 0 -> out::holds(isqrt(n), fun(res: int) => tru) = prf {
+    fix hn;
+    hav hbounds: 0 <= n and n <= 9223372036854775807;
+    lia;
+    app out::holds_mono;
+    qed isqrt_spec_full(n, hbounds);
+    fix res, _;
+    ctr;
 };

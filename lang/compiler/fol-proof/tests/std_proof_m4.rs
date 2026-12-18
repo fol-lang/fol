@@ -148,15 +148,9 @@ thm use_rat_laws(a, b: std::math::Rat):
     std::math::rat_eq(a, a) == true
     and ((std::math::rat_eq(a, b) <-> std::math::rat_eq(b, a))
          and (std::math::rat_le(a, a) == true
-              and ((0 < std::math::rat_add(a, b).den
-                    and (std::math::rat_add(a, b).num == a.num * b.den + b.num * a.den
-                         and std::math::rat_add(a, b).den == a.den * b.den))
-                   and ((0 < std::math::rat_sub(a, b).den
-                         and (std::math::rat_sub(a, b).num == a.num * b.den - b.num * a.den
-                              and std::math::rat_sub(a, b).den == a.den * b.den))
-                        and ((0 < std::math::rat_mul(a, b).den
-                              and (std::math::rat_mul(a, b).num == a.num * b.num
-                                   and std::math::rat_mul(a, b).den == a.den * b.den))
+              and (out::holds(std::math::rat_add(a, b), fun(r: std::math::Rat) => 0 < r.den and std::math::rat_equiv(r, a.num * b.den + b.num * a.den, a.den * b.den))
+                   and (out::holds(std::math::rat_sub(a, b), fun(r: std::math::Rat) => 0 < r.den and std::math::rat_equiv(r, a.num * b.den - b.num * a.den, a.den * b.den))
+                        and (out::holds(std::math::rat_mul(a, b), fun(r: std::math::Rat) => 0 < r.den and std::math::rat_equiv(r, a.num * b.num, a.den * b.den))
                              and ((std::math::rat_add(a, b).num == std::math::rat_add(b, a).num
                                    and std::math::rat_add(a, b).den == std::math::rat_add(b, a).den)
                                   and ((std::math::rat_mul(a, b).num == std::math::rat_mul(b, a).num
@@ -253,7 +247,18 @@ fun[] main(): int = {
     var q1: std::math::Rat = std::math::rat_new(1, 2);
     var q2: std::math::Rat = std::math::rat_new(1, 3);
     var qsum: std::math::Rat = std::math::rat_add(q1, q2);
-    if (std::math::rat_eq(qsum, std::math::rat_new(5, 6))) { ok = ok + 1; } else {};
+    var qone: std::math::Rat = std::math::rat_add(q1, q1);
+    var qmul: std::math::Rat = std::math::rat_mul(std::math::rat_new(2, 3), std::math::rat_new(3, 4));
+    var[mut] qacc: std::math::Rat = std::math::rat_from_int(0);
+    var[mut] qi: int = 0;
+    loop (qi < 64) {
+        qacc = std::math::rat_add(qacc, q1);
+        qi = qi + 1;
+    };
+    if (std::math::rat_eq(qsum, std::math::rat_new(5, 6))
+        and qone.num == 1 and qone.den == 1
+        and qmul.num == 1 and qmul.den == 2
+        and qacc.num == 32 and qacc.den == 1) { ok = ok + 1; } else {};
     var r1: std::math::Range = std::math::range_new(2, 10);
     var r2: std::math::Range = std::math::range_new(6, 14);
     if (std::math::range_clamp(r1, 99) == 10 and std::math::range_len(r1) == 8) { ok = ok + 1; } else {};
