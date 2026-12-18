@@ -1,5 +1,72 @@
 # Changelog
 
+## [0.6.2] - 2026-12-18
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Embed json payloads unescaped
+- Key dep cache by LD_LIBRARY_PATH
+- Prove rect_intersect and rat_div specs
+- Fix json count and dep exports
+- Prefer PATH gcc over FOL_H7_GCC
+- Reduce rat ops and verify std specs
+- Widen err and byte-vec hex
+- Restore v3 closure and ptr diags
+- Fix cli, direct mode, and installs
+- Harden paths, fetch, bind, and asm
+- Store install payload and unlock
+- Harden paths, locks, and graph eval
+- Improve symbols, asm LSP, and queries
+- Fix LSP overlays, UTF-8, and caches
+- Harden LSP transport and runtime
+- Keep linear duplication error
+- Skip dangling non-fol symlinks
+- Check C/C++ keywords before reserved
+- Allow float elements in vec.sort
+- Fix fs streaming, perf loops, std root
+- Harden math, vecs, nums, fmt, grid, sync
+- Fix codec, json, path, csv, jsondoc
+- Fix stack, scopes, defaults, fold
+- Block injection, harden cache/lock
+- Harden lookahead and recovery
+- Guard symlinks and fix LSP cap
+- Close soundness and generic gaps
+- Persist fuel across clauses
+- Layout, verify, json, manifest checks
+- Path-sensitive fin, scopes, captures
+- Fix render borrows, closures, P1-19
+- Fix structurer, types, and generics
+- Fix asm, wasm, rv64, and rlib cache
+- Harden ABI wrapper, header, surface
+- Harden depth, floats, enums, and drop
+- Pin asm inputs and fix CFI order
+- Harden reflection, contracts, and LIA
+- Harden archives, locking, and CLI
+- Harden adapters, targets, and ELF
+- Harden unix, mmap, abi, and std io
+- Verify restored nested inductives
+- Level geq and tc cache lparams
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.6.2
+- Fix book contradictions, drift, and audit
+- Drop references to untracked plan files
+
+### <!-- 4 -->⚡ Performance
+
+- Fix last_index_of and encode_flat
+
+### <!-- 6 -->🧪 Testing
+
+- Sync bundled std doc check and showcase
+- Harden editor, guard, and runtime tests
+- Unify toolchain helpers and v6_asm
+
+### <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Harden workflows, flake, and lock script
+
 ## [0.6.1] - 2026-12-17
 
 ### <!-- 1 -->🐛 Bug Fixes
