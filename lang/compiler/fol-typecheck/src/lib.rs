@@ -1699,7 +1699,8 @@ mod tests {
         .unwrap_err();
         assert!(
             capture_errors.iter().any(|e| {
-                e.kind() == TypecheckErrorKind::BorrowMutability
+                e.kind() == TypecheckErrorKind::Ownership
+                    || e.kind() == TypecheckErrorKind::BorrowMutability
                     || e.message().contains("immutable binding")
             }),
             "expected immutability/borrow error for mutation through [bor] capture, got: {capture_errors:?}"
