@@ -371,6 +371,10 @@ fn tool_help() -> String {
   {c7}  Get completions at a position
   {c8}  Get semantic tokens for a file
   {c9}  Tree-sitter commands
+  {cc}  Bind foreign C interfaces
+  {cd}  Inspect, check, and package C ABI surfaces
+  {ce}  Inspect proof axioms, goals, and fuzz contracts
+  {cf}  Disassemble, inspect, check, and assemble .asm files
   {ca}  {aa}  Clean build artifacts
   {cb}  {ab}  Generate shell completion
 
@@ -390,6 +394,10 @@ fn tool_help() -> String {
         c7 = cmd("complete", 15),
         c8 = cmd("semantic-tokens", 15),
         c9 = cmd("tree", 15),
+        cc = cmd("bind", 15),
+        cd = cmd("abi", 15),
+        ce = cmd("proof", 15),
+        cf = cmd("asm", 15),
         ca = cmd("clean", 15),
         cb = cmd("completion", 15),
         aa = alias("[aliases: cl, purge]        "),
@@ -485,6 +493,10 @@ fn tool_subcommand_usage(sub: &str) -> String {
         }
         "complete" => "Usage: fol tool complete <PATH> --line <N> --character <N>".to_string(),
         "tree" => "Usage: fol tool tree <COMMAND>".to_string(),
+        "bind" => "Usage: fol tool bind c [OPTIONS]".to_string(),
+        "abi" => abi_usage(),
+        "proof" => proof_usage(),
+        "asm" => asm_tool_usage(),
         "clean" | "cl" | "purge" => "Usage: fol tool clean".to_string(),
         "completion" | "completions" | "comp" => {
             "Usage: fol tool completion <bash|zsh|fish>".to_string()
@@ -1080,7 +1092,16 @@ fn parse_run_command(
         if token == "-h" || token == "--help" {
             return Err(ParseError::help(code_subcommand_usage("run")));
         }
-        if token == "--frozen-abi" {
+        if token == "--recheck" {
+            cursor.advance();
+            cmd.recheck = true;
+        } else if token == "--deny-admit" {
+            cursor.advance();
+            cmd.deny_admit = true;
+        } else if token == "--proof-opt" {
+            cursor.advance();
+            cmd.proof_opt = true;
+        } else if token == "--frozen-abi" {
             cursor.advance();
             cmd.frozen_abi = true;
         } else if is_flag(token) {
@@ -1142,10 +1163,16 @@ fn parse_test_command(
                 }
                 "--debug" => cmd.profile.debug = true,
                 "--release" => cmd.profile.release = true,
+                "--std-root" => cmd.roots.std_root = Some(cursor.take_value(&token, "std-root")?),
+                "--package-store-root" => {
+                    cmd.roots.package_store_root =
+                        Some(cursor.take_value(&token, "package-store-root")?)
+                }
                 "--path" => cmd.path = Some(cursor.take_value(&token, "path")?),
                 "--locked" => cmd.locked = true,
                 "--recheck" => cmd.recheck = true,
                 "--deny-admit" => cmd.deny_admit = true,
+                "--proof-opt" => cmd.proof_opt = true,
                 "--proof-only" => cmd.proof_only = true,
                 "--fuzz" => {
                     let (_, inline) = split_eq(&token);
@@ -1507,7 +1534,12 @@ fn parse_abi_command(
 
     let command = match sub.as_str() {
         "inspect" => {
-            // One positional path, because there is nothing else to name.
+            if positional.len() > 1 {
+                return Err(ParseError::invalid(format!(
+                    "unexpected argument '{}' for `fol tool abi inspect`",
+                    positional[1]
+                )));
+            }
             let manifest = positional.into_iter().next().unwrap_or_default();
             if manifest.is_empty() {
                 return Err(ParseError::missing(
@@ -1517,9 +1549,11 @@ fn parse_abi_command(
             AbiSubcommand::Inspect(AbiInspectCommand { manifest })
         }
         "check" => {
-            // Named rather than positional: two paths in one order is exactly
-            // the shape a reader gets backwards, and getting it backwards
-            // reverses the verdict.
+            if let Some(extra) = positional.first() {
+                return Err(ParseError::invalid(format!(
+                    "unexpected argument '{extra}' for `fol tool abi check`"
+                )));
+            }
             for (value, flag) in [(&baseline, "--baseline"), (&candidate, "--candidate")] {
                 if value.is_empty() {
                     return Err(ParseError::missing(format!(
@@ -1534,6 +1568,11 @@ fn parse_abi_command(
             })
         }
         "package" => {
+            if let Some(extra) = positional.first() {
+                return Err(ParseError::invalid(format!(
+                    "unexpected argument '{extra}' for `fol tool abi package`"
+                )));
+            }
             for (value, flag) in [(&prefix, "--prefix"), (&out, "--out")] {
                 if value.is_empty() {
                     return Err(ParseError::missing(format!(
@@ -1625,14 +1664,25 @@ fn proof_usage() -> String {
         .to_string()
 }
 
+fn asm_tool_usage() -> String {
+    "Usage: fol tool asm disasm <PATH> [--symbol <NAME>] [--arch <ARCH>] [--annotated] [--output <MODE>|--json]\n\
+     \x20      fol tool asm inspect <PATH> [--symbol <NAME>] [--output <MODE>|--json]\n\
+     \x20      fol tool asm check <PATH> [--output <MODE>|--json]\n\
+     \x20      fol tool asm asm <PATH> -o|--out <OUTPUT.o> [--target <TRIPLE>] [--output <MODE>|--json]"
+        .to_string()
+}
+
 fn parse_asm_tool_command(
     cursor: &mut ArgCursor,
     mut output: FrontendOutputArgs,
 ) -> Result<AsmToolCommand, ParseError> {
     let sub = cursor
         .advance()
-        .ok_or_else(|| ParseError::missing("Usage: fol tool asm disasm|inspect|check|asm <PATH>"))?
+        .ok_or_else(|| ParseError::help(asm_tool_usage()))?
         .to_string();
+    if matches!(sub.as_str(), "-h" | "--help") {
+        return Err(ParseError::help(asm_tool_usage()));
+    }
     let mut path: Option<String> = None;
     let mut symbol: Option<String> = None;
     let mut arch: Option<String> = None;
@@ -1640,43 +1690,28 @@ fn parse_asm_tool_command(
     let mut output_path: Option<String> = None;
     let mut target: Option<String> = None;
 
-    while let Some(tok) = cursor.advance() {
-        match tok {
+    while let Some(tok) = cursor.advance().map(str::to_string) {
+        let (key, _) = split_eq(&tok);
+        match key {
+            "-h" | "--help" => return Err(ParseError::help(asm_tool_usage())),
             "--symbol" | "-s" => {
-                symbol = Some(
-                    cursor
-                        .advance()
-                        .ok_or_else(|| ParseError::missing("--symbol requires a name"))?
-                        .to_string(),
-                );
+                symbol = Some(cursor.take_value(&tok, "symbol")?);
             }
             "--arch" | "-a" => {
-                arch = Some(
-                    cursor
-                        .advance()
-                        .ok_or_else(|| ParseError::missing("--arch requires an architecture"))?
-                        .to_string(),
-                );
+                arch = Some(cursor.take_value(&tok, "arch")?);
             }
             "--annotated" => annotated = true,
-            "-o" | "--output" => {
-                output_path = Some(
-                    cursor
-                        .advance()
-                        .ok_or_else(|| ParseError::missing("-o requires an output path"))?
-                        .to_string(),
-                );
+            "-o" | "--out" => {
+                output_path = Some(cursor.take_value(&tok, "out")?);
+            }
+            "--output" => {
+                output.output = Some(parse_output_mode(&cursor.take_value(&tok, "output")?)?);
             }
             "--target" => {
-                target = Some(
-                    cursor
-                        .advance()
-                        .ok_or_else(|| ParseError::missing("--target requires a target triple"))?
-                        .to_string(),
-                );
+                target = Some(cursor.take_value(&tok, "target")?);
             }
             "--json" => output.output = Some(OutputMode::Json),
-            val if !val.starts_with('-') && path.is_none() => path = Some(val.to_string()),
+            val if !val.starts_with('-') && path.is_none() => path = Some(tok),
             other => {
                 return Err(ParseError::invalid(format!(
                     "unexpected argument for `fol tool asm {sub}`: {other}"
@@ -1981,6 +2016,10 @@ fn parse_build_flag(
         "--keep-build-dir" => {
             if let Some(k) = keep_build_dir {
                 *k = true;
+            } else {
+                return Err(ParseError::invalid(
+                    "--keep-build-dir is not supported for `fol code check`".to_string(),
+                ));
             }
         }
         "--step" => step.step = Some(cursor.take_value(token, "step")?),

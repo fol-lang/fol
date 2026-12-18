@@ -109,6 +109,14 @@ pub fn map_document_workspace(
     path: &Path,
     config: &EditorConfig,
 ) -> EditorResult<EditorWorkspaceMapping> {
+    map_document_workspace_with_build_source(path, config, None)
+}
+
+pub(crate) fn map_document_workspace_with_build_source(
+    path: &Path,
+    config: &EditorConfig,
+    build_source_override: Option<&str>,
+) -> EditorResult<EditorWorkspaceMapping> {
     let absolute = canonical_document_path(path)?;
     let roots = discover_workspace_roots(
         absolute.parent().ok_or_else(|| {
@@ -122,7 +130,9 @@ pub fn map_document_workspace(
     let inference = roots
         .package_root
         .as_ref()
-        .map(|package_root| recover_active_fol_model(package_root, &absolute))
+        .map(|package_root| {
+            recover_active_fol_model(package_root, &absolute, build_source_override)
+        })
         .unwrap_or_default();
     Ok(EditorWorkspaceMapping {
         document_path: absolute,
@@ -365,13 +375,21 @@ pub(crate) fn overlay_source_path(path: &Path, root: &Path) -> Option<PathBuf> {
     })
 }
 
+fn canonicalize_or_parent(path: &Path) -> Option<PathBuf> {
+    path.canonicalize().ok().or_else(|| {
+        let parent = path.parent()?.canonicalize().ok()?;
+        let name = path.file_name()?;
+        Some(parent.join(name))
+    })
+}
+
 fn relative_overlay_path(path: &Path, root: &Path) -> Option<PathBuf> {
     path.strip_prefix(root)
         .ok()
         .map(Path::to_path_buf)
         .or_else(|| {
             let canonical_root = root.canonicalize().ok()?;
-            let canonical_path = path.canonicalize().ok()?;
+            let canonical_path = canonicalize_or_parent(path)?;
             canonical_path
                 .strip_prefix(canonical_root)
                 .ok()
@@ -535,13 +553,23 @@ struct EvaluatedArtifactSourceScope {
     active_fol_model: TypecheckCapabilityModel,
 }
 
-fn recover_active_fol_model(package_root: &Path, document_path: &Path) -> ActiveFolModelInference {
+fn recover_active_fol_model(
+    package_root: &Path,
+    document_path: &Path,
+    build_source_override: Option<&str>,
+) -> ActiveFolModelInference {
     let build_path = package_root.join("build.fol");
-    let Some(build_source) = fs::read_to_string(&build_path).ok() else {
-        return ActiveFolModelInference {
-            unresolved: true,
-            ..ActiveFolModelInference::default()
-        };
+    let build_source = match build_source_override {
+        Some(source) => source.to_string(),
+        None => match fs::read_to_string(&build_path) {
+            Ok(source) => source,
+            Err(_) => {
+                return ActiveFolModelInference {
+                    unresolved: true,
+                    ..ActiveFolModelInference::default()
+                };
+            }
+        },
     };
     let Some(package_root_text) = package_root.to_str().map(str::to_string) else {
         return ActiveFolModelInference {
@@ -549,18 +577,31 @@ fn recover_active_fol_model(package_root: &Path, document_path: &Path) -> Active
             ..ActiveFolModelInference::default()
         };
     };
-    let Some(evaluated) = evaluate_build_source(
-        &BuildEvaluationRequest {
-            package_root: package_root_text.clone(),
-            inputs: BuildEvaluationInputs {
-                working_directory: package_root_text,
-                ..BuildEvaluationInputs::default()
+    let eval_call = || {
+        evaluate_build_source(
+            &BuildEvaluationRequest {
+                package_root: package_root_text.clone(),
+                inputs: BuildEvaluationInputs {
+                    working_directory: package_root_text.clone(),
+                    ..BuildEvaluationInputs::default()
+                },
+                operations: Vec::new(),
             },
-            operations: Vec::new(),
-        },
-        &build_path,
-        &build_source,
-    )
+            &build_path,
+            &build_source,
+        )
+    };
+    let Some(evaluated) = (if let Some(override_source) = build_source_override {
+        let mut overlay = fol_stream::SourceOverlay::new();
+        let shared: std::sync::Arc<str> = std::sync::Arc::from(override_source);
+        overlay.insert(build_path.clone(), std::sync::Arc::clone(&shared));
+        if let Ok(canon) = build_path.canonicalize() {
+            overlay.insert(canon, shared);
+        }
+        fol_stream::with_source_overlay(&overlay, eval_call)
+    } else {
+        eval_call()
+    })
     .ok()
     .flatten() else {
         return ActiveFolModelInference {
@@ -620,9 +661,8 @@ fn infer_active_fol_model(
             ..ActiveFolModelInference::default()
         };
     };
-    let canonical_document = document_path
-        .canonicalize()
-        .unwrap_or_else(|_| document_path.to_path_buf());
+    let canonical_document =
+        canonicalize_or_parent(document_path).unwrap_or_else(|| document_path.to_path_buf());
     let mut evaluated_scopes = Vec::with_capacity(artifacts.len());
     for artifact in artifacts {
         if artifact.root_module.trim().is_empty() {

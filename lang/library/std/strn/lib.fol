@@ -228,7 +228,11 @@ fun[exp] last_index_of(text: str, needle: str): int = {
     var n: int = .len(needle);
     var[mut] i: int = .len(text) - n;
     loop[dec = big::nat_abs(i + 1)](i >= 0) {
-        if (.str_sub(text, i, n) == needle) {
+        var[mut] j: int = 0;
+        loop[dec = big::nat_abs(n - j)](j < n and .str_byte(text, i + j) == .str_byte(needle, j)) {
+            j = j + 1;
+        };
+        if (j == n) {
             return i;
         } else {
         };

@@ -807,6 +807,9 @@ impl BuildBodyExecutor {
                     }
                 };
                 if package.trim().is_empty()
+                    || package.starts_with('-')
+                    || package == "."
+                    || package == ".."
                     || package.contains('/')
                     || package.contains('\\')
                     || package.chars().any(char::is_whitespace)

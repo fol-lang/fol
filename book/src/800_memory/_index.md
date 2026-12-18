@@ -4,9 +4,7 @@ This section explains FOL's V3 memory model: explicit ownership operations
 (`[mov]`/`[cpy]`/`[cln]`/`[bor]` and friends) at every transfer boundary,
 non-lexical borrows, static places and partial moves, named and elided
 lifetimes, capability standards, custom finalization, closure environments,
-and the unique/shared/weak/synchronized pointer family. The normative contract
-is `plan/FINISHED/V3_MEM.md`; the first-shipped historical subset is recorded in its
-Appendix A.
+and the unique/shared/weak/synchronized pointer family.
 
 The main topics are:
 

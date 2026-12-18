@@ -119,9 +119,9 @@ fn public_board_build_outputs_elf_and_map_without_host_runtime() {
             std::env::var_os("FOL_TEST_BOARD_REQUIRED").is_none(),
             "{error}"
         );
-        eprintln!(
-            "board cross-build skipped; use the compiler Nix shell and make test-board-image"
-        );
+        fol_testkit::skip(&format!(
+            "board cross-build unavailable ({error}); use the compiler Nix shell and make test-board-image"
+        ));
         return;
     }
     let (_temp, workspace) = fixture(
@@ -210,9 +210,9 @@ fn cortex_m_static_c_archive_has_c_artifacts_and_no_startup_or_unwinding() {
             std::env::var_os("FOL_TEST_BOARD_REQUIRED").is_none(),
             "{error}"
         );
-        eprintln!(
-            "Cortex-M archive cross-build skipped; run make test-board-image in the Nix shell"
-        );
+        fol_testkit::skip(&format!(
+            "Cortex-M archive cross-build unavailable ({error}); run make test-board-image in the Nix shell"
+        ));
         return;
     }
     for profile in ["debug", "release-safe"] {
@@ -284,9 +284,9 @@ fn cortex_m_static_archive_requires_an_export_allowlist() {
             std::env::var_os("FOL_TEST_BOARD_REQUIRED").is_none(),
             "{error}"
         );
-        eprintln!(
-            "Cortex-M archive cross-build skipped; run make test-board-image in the Nix shell"
-        );
+        fol_testkit::skip(&format!(
+            "Cortex-M archive cross-build unavailable ({error}); run make test-board-image in the Nix shell"
+        ));
         return;
     }
     let (_temp, workspace) = c_archive_fixture("core", "debug", false);
@@ -307,7 +307,9 @@ fn rv64_toolchain() -> bool {
                 std::env::var_os("FOL_TEST_BOARD_REQUIRED").is_none(),
                 "{error}"
             );
-            eprintln!("RV64 cross-build skipped; run make test-board-image in the pinned shell");
+            fol_testkit::skip(&format!(
+                "RV64 cross-build unavailable ({error}); run make test-board-image in the pinned shell"
+            ));
             false
         }
     }
@@ -410,7 +412,9 @@ fn public_browser_build_publishes_wasm_and_owned_contract() {
             std::env::var_os("FOL_TEST_BOARD_REQUIRED").is_none(),
             "{error}"
         );
-        eprintln!("browser cross-build skipped; use the compiler Nix shell");
+        fol_testkit::skip(&format!(
+            "browser cross-build unavailable ({error}); use the compiler Nix shell"
+        ));
         return;
     }
     let (_temp, workspace) = fixture(

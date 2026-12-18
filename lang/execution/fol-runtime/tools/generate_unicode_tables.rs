@@ -25,8 +25,8 @@ fn main() {
     out.push_str(
         "// GENERATED — do not edit by hand.\n\
          //\n\
-         // Derived from the unicode-normalization crate by `gen.rs` (recorded in\n\
-         // PLAN.md). The crate is a build-time tool, not a dependency:\n\
+         // Derived from the unicode-normalization crate (see `tools/README.md`).\n\
+         // The crate is a build-time tool, not a dependency:\n\
          // fol-runtime is compiled by a bare `rustc` with no `--extern`, so it can\n\
          // only carry plain data. Regenerate rather than editing.\n\n",
     );

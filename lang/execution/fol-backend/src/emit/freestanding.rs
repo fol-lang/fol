@@ -195,6 +195,16 @@ fn validate_type(
     }
 }
 
+#[cfg(test)]
+pub(super) fn validate_routine_for_test(
+    workspace: &LoweredWorkspace,
+    environment: PortableEnvironment,
+    routine: &LoweredRoutine,
+    seen: &mut BTreeSet<LoweredTypeId>,
+) -> BackendResult<()> {
+    validate_routine(workspace, environment, routine, seen)
+}
+
 fn validate_routine(
     workspace: &LoweredWorkspace,
     environment: PortableEnvironment,
@@ -216,6 +226,58 @@ fn validate_routine(
             routine.name
         )));
     };
+    if let Some(spec) = &routine.asm_spec {
+        if spec.external_file.is_some() {
+            return Err(reject(format!(
+                "does not support external assembly modules in '{}'",
+                routine.name
+            )));
+        }
+        let target_arch = match environment {
+            PortableEnvironment::Board(TargetBoard::Mps2An386)
+            | PortableEnvironment::CArchive { .. } => fol_types::TargetArch::ThumbV7em,
+            PortableEnvironment::Board(TargetBoard::QemuVirtRv64) => {
+                fol_types::TargetArch::Riscv64Gc
+            }
+            PortableEnvironment::Browser => fol_types::TargetArch::Wasm32,
+        };
+        let (feature_arms, baseline_arm) = super::asm_object::matching_asm_arms(spec, target_arch);
+        if !feature_arms.is_empty() {
+            return Err(reject(format!(
+                "does not support out-of-line feature-dispatched asm in '{}'",
+                routine.name
+            )));
+        }
+        if let Some(arm) = baseline_arm {
+            let full_params: Vec<LoweredTypeId> = routine
+                .receiver_type
+                .into_iter()
+                .chain(signature.params.iter().copied())
+                .collect();
+            let inlinable = spec.inline_hint
+                && signature.error_type.is_none()
+                && super::asm_object::can_inline_asm_body(
+                    spec,
+                    arm,
+                    &full_params,
+                    signature.return_type,
+                    workspace.type_table(),
+                    target_arch,
+                )
+                .is_some();
+            if !inlinable {
+                return Err(reject(format!(
+                    "does not support out-of-line asm routine '{}'",
+                    routine.name
+                )));
+            }
+        } else if !spec.has_fallback {
+            return Err(reject(format!(
+                "does not support asm routine '{}' without a compatible fallback",
+                routine.name
+            )));
+        }
+    }
     for id in signature
         .params
         .iter()
@@ -328,6 +390,9 @@ fn portable_operation(kind: &LoweredInstrKind, environment: PortableEnvironment)
                     || portable_callback::retained_context(callbacks))
                 && buffer_args.is_empty()
                 && string_args.is_empty()
+                && callbacks.raw_bytes_args.is_empty()
+                && callbacks.string_list_args.is_empty()
+                && callbacks.written_arg.is_none()
         }
         BinaryOp { op, .. } => *op != LoweredBinaryOp::Pow,
         IntrinsicCall { intrinsic, .. } => {

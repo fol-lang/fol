@@ -139,8 +139,8 @@ struct Exec<'e> {
     keep_bindings: bool,
     fuel: Option<u64>,
     spent: u64,
-    join_steps: u64,
-    novel: BTreeSet<Tuple>,
+    join_steps: &'e mut u64,
+    novel: &'e mut BTreeSet<(usize, Tuple)>,
     out: Vec<Derived>,
 }
 
@@ -188,7 +188,7 @@ impl<'e> Exec<'e> {
                 return Ok(());
             }
             if let Some(fuel) = self.fuel {
-                if self.novel.insert(tuple.clone())
+                if self.novel.insert((self.head_node, tuple.clone()))
                     && self.spent.saturating_add(self.novel.len() as u64) > fuel
                 {
                     return Err(EvalError::FuelExhausted { fuel });
@@ -223,8 +223,8 @@ impl<'e> Exec<'e> {
                 for store in self.sources(node, version).into_iter().flatten() {
                     for tuple in store.matching(bound, arity, &key) {
                         if let Some(fuel) = self.fuel {
-                            self.join_steps += 1;
-                            if self.join_steps > fuel.saturating_mul(4096).max(65_536) {
+                            *self.join_steps = self.join_steps.saturating_add(1);
+                            if *self.join_steps > fuel.saturating_mul(4096).max(65_536) {
                                 return Err(EvalError::FuelExhausted { fuel });
                             }
                         }
@@ -303,6 +303,7 @@ struct Engine<'a, 'g> {
     keep_bindings: bool,
     fuel: Option<u64>,
     spent: u64,
+    join_steps: u64,
 }
 
 impl Engine<'_, '_> {
@@ -346,6 +347,7 @@ impl Engine<'_, '_> {
         delta: Option<usize>,
         stores: &mut [Store],
         deltas: &mut BTreeMap<usize, Store>,
+        pending_novel: &mut BTreeSet<(usize, Tuple)>,
     ) -> Result<Vec<Derived>, EvalError> {
         let program = self.env.program;
         let plan = self
@@ -395,8 +397,8 @@ impl Engine<'_, '_> {
             keep_bindings: self.keep_bindings,
             fuel: self.fuel,
             spent: self.spent,
-            join_steps: 0,
-            novel: BTreeSet::new(),
+            join_steps: &mut self.join_steps,
+            novel: pending_novel,
             out: Vec::new(),
         };
         let mut bindings = vec![None; clause.vars.len()];
@@ -419,6 +421,7 @@ impl Engine<'_, '_> {
                 .any(|dep| dep.node == members[0]);
         let mut deltas: BTreeMap<usize, Store> = BTreeMap::new();
         let mut next: BTreeMap<usize, Vec<Derived>> = BTreeMap::new();
+        let mut pending_novel: BTreeSet<(usize, Tuple)> = BTreeSet::new();
 
         for &node in members {
             let (relation, rules, _) =
@@ -428,8 +431,16 @@ impl Engine<'_, '_> {
                 if !literals.is_empty() {
                     continue;
                 }
-                let derived =
-                    self.run_clause(node, relation, clause, &[], None, stores, &mut deltas)?;
+                let derived = self.run_clause(
+                    node,
+                    relation,
+                    clause,
+                    &[],
+                    None,
+                    stores,
+                    &mut deltas,
+                    &mut pending_novel,
+                )?;
                 next.entry(node).or_default().extend(derived);
             }
         }
@@ -485,6 +496,7 @@ impl Engine<'_, '_> {
                 progressed |= !fresh.is_empty();
                 deltas.insert(node, Store::new(fresh));
             }
+            pending_novel.clear();
             if !progressed {
                 return Ok(());
             }
@@ -502,6 +514,7 @@ impl Engine<'_, '_> {
                             Some(delta),
                             stores,
                             &mut deltas,
+                            &mut pending_novel,
                         )?;
                         next.entry(node).or_default().extend(derived);
                     }
@@ -552,6 +565,7 @@ impl<'a> Evaluation<'a> {
             keep_bindings: options.provenance,
             fuel: options.fuel,
             spent: 0,
+            join_steps: 0,
         };
         for component in tarjan(&succ) {
             let members: Vec<usize> = component

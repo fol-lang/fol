@@ -146,17 +146,21 @@ pub fn dispatch_direct_grouped_command(
 ) -> FrontendResult<FrontendCommandResult> {
     match command {
         FrontendCommand::Code(command) => match &command.command {
-            CodeSubcommand::Build(command) => crate::run_direct_compile(
-                &DirectCompileConfig {
-                    input: command.target.input.clone().unwrap_or_default(),
-                    std_root: command.roots.std_root.clone(),
-                    package_store_root: command.roots.package_store_root.clone(),
-                    mode: DirectCompileMode::Build {
-                        keep_build_dir: command.keep_build_dir,
+            CodeSubcommand::Build(command) => {
+                let routed =
+                    config_for_roots_keep_build(config, &command.roots, command.keep_build_dir);
+                crate::run_direct_compile(
+                    &DirectCompileConfig {
+                        input: command.target.input.clone().unwrap_or_default(),
+                        std_root: command.roots.std_root.clone(),
+                        package_store_root: command.roots.package_store_root.clone(),
+                        mode: DirectCompileMode::Build {
+                            keep_build_dir: routed.keep_build_dir,
+                        },
                     },
-                },
-                &config_for_roots_keep_build(config, &command.roots, command.keep_build_dir),
-            ),
+                    &routed,
+                )
+            }
             CodeSubcommand::Check(command) => crate::run_direct_compile(
                 &DirectCompileConfig {
                     input: command.target.input.clone().unwrap_or_default(),
@@ -166,30 +170,38 @@ pub fn dispatch_direct_grouped_command(
                 },
                 &config_for_roots(config, &command.roots),
             ),
-            CodeSubcommand::Run(command) => crate::run_direct_compile(
-                &DirectCompileConfig {
-                    input: command.target.input.clone().unwrap_or_default(),
-                    std_root: command.roots.std_root.clone(),
-                    package_store_root: command.roots.package_store_root.clone(),
-                    mode: DirectCompileMode::Run {
-                        keep_build_dir: command.keep_build_dir,
-                        args: command.args.clone(),
-                    },
-                },
-                &config_for_roots_keep_build(config, &command.roots, command.keep_build_dir),
-            ),
-            CodeSubcommand::Emit(command) => match &command.command {
-                EmitSubcommand::Rust(emit) => crate::run_direct_compile(
+            CodeSubcommand::Run(command) => {
+                let routed =
+                    config_for_roots_keep_build(config, &command.roots, command.keep_build_dir);
+                crate::run_direct_compile(
                     &DirectCompileConfig {
-                        input: emit.target.input.clone().unwrap_or_default(),
-                        std_root: emit.roots.std_root.clone(),
-                        package_store_root: emit.roots.package_store_root.clone(),
-                        mode: DirectCompileMode::EmitRust {
-                            keep_build_dir: emit.keep_build_dir,
+                        input: command.target.input.clone().unwrap_or_default(),
+                        std_root: command.roots.std_root.clone(),
+                        package_store_root: command.roots.package_store_root.clone(),
+                        mode: DirectCompileMode::Run {
+                            keep_build_dir: routed.keep_build_dir,
+                            args: command.args.clone(),
                         },
                     },
-                    &config_for_roots_keep_build(config, &emit.roots, emit.keep_build_dir),
-                ),
+                    &routed,
+                )
+            }
+            CodeSubcommand::Emit(command) => match &command.command {
+                EmitSubcommand::Rust(emit) => {
+                    let routed =
+                        config_for_roots_keep_build(config, &emit.roots, emit.keep_build_dir);
+                    crate::run_direct_compile(
+                        &DirectCompileConfig {
+                            input: emit.target.input.clone().unwrap_or_default(),
+                            std_root: emit.roots.std_root.clone(),
+                            package_store_root: emit.roots.package_store_root.clone(),
+                            mode: DirectCompileMode::EmitRust {
+                                keep_build_dir: routed.keep_build_dir,
+                            },
+                        },
+                        &routed,
+                    )
+                }
                 EmitSubcommand::Lowered(emit) => crate::run_direct_compile(
                     &DirectCompileConfig {
                         input: emit.target.input.clone().unwrap_or_default(),
@@ -277,13 +289,16 @@ pub fn dispatch_workspace_command(
                     &run.args,
                 )
             }
-            CodeSubcommand::Test(_) => dispatch_workspace_code_route(
-                workspace,
-                config,
-                &code.command,
-                FrontendProfile::Debug,
-                &[],
-            ),
+            CodeSubcommand::Test(test) => {
+                let routed_config = config_for_roots(config, &test.roots);
+                dispatch_workspace_code_route(
+                    workspace,
+                    &routed_config,
+                    &code.command,
+                    FrontendProfile::Debug,
+                    &[],
+                )
+            }
             CodeSubcommand::Emit(command) => match &command.command {
                 EmitSubcommand::Rust(emit) => compile::emit_rust_with_config(
                     workspace,
@@ -397,7 +412,7 @@ pub fn config_for_roots_keep_build(
     keep_build_dir: bool,
 ) -> FrontendConfig {
     let mut config = config_for_roots(base, roots);
-    config.keep_build_dir = keep_build_dir;
+    config.keep_build_dir |= keep_build_dir;
     config
 }
 
@@ -465,10 +480,32 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
-    let args: Vec<String> = args
-        .into_iter()
-        .map(|arg| arg.into().into_string().unwrap_or_default())
-        .collect();
+    let mut args_vec = Vec::new();
+    for raw in args {
+        match raw.into().into_string() {
+            Ok(valid) => args_vec.push(valid),
+            Err(invalid) => {
+                let output = FrontendOutput::new(FrontendOutputConfig::default());
+                let error = FrontendError::new(
+                    FrontendErrorKind::InvalidInput,
+                    format!(
+                        "CLI argument '{}' is not valid UTF-8",
+                        invalid.to_string_lossy()
+                    ),
+                );
+                match output.render_error(&error) {
+                    Ok(rendered) => {
+                        let _ = writeln!(stderr, "{rendered}");
+                    }
+                    Err(render_error) => {
+                        let _ = writeln!(stderr, "FrontendInternal: {render_error}");
+                    }
+                }
+                return 1;
+            }
+        }
+    }
+    let args = args_vec;
 
     // Enable ANSI colors when stdout is a terminal (before help text is rendered).
     crate::ansi::set_enabled(crate::ansi::default_enabled_for_terminal(

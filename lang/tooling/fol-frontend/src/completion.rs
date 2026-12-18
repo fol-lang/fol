@@ -218,6 +218,104 @@ static COMMAND_TREE: &[CmdEntry] = &[
                 }],
             },
             CmdEntry {
+                name: "bind",
+                aliases: &[],
+                hidden: false,
+                subcommands: &[CmdEntry {
+                    name: "c",
+                    aliases: &[],
+                    hidden: false,
+                    subcommands: &[],
+                }],
+            },
+            CmdEntry {
+                name: "abi",
+                aliases: &[],
+                hidden: false,
+                subcommands: &[
+                    CmdEntry {
+                        name: "inspect",
+                        aliases: &[],
+                        hidden: false,
+                        subcommands: &[],
+                    },
+                    CmdEntry {
+                        name: "check",
+                        aliases: &[],
+                        hidden: false,
+                        subcommands: &[],
+                    },
+                    CmdEntry {
+                        name: "package",
+                        aliases: &[],
+                        hidden: false,
+                        subcommands: &[],
+                    },
+                ],
+            },
+            CmdEntry {
+                name: "proof",
+                aliases: &[],
+                hidden: false,
+                subcommands: &[
+                    CmdEntry {
+                        name: "axioms",
+                        aliases: &[],
+                        hidden: false,
+                        subcommands: &[],
+                    },
+                    CmdEntry {
+                        name: "show",
+                        aliases: &[],
+                        hidden: false,
+                        subcommands: &[],
+                    },
+                    CmdEntry {
+                        name: "goals",
+                        aliases: &[],
+                        hidden: false,
+                        subcommands: &[],
+                    },
+                    CmdEntry {
+                        name: "fuzz",
+                        aliases: &[],
+                        hidden: false,
+                        subcommands: &[],
+                    },
+                ],
+            },
+            CmdEntry {
+                name: "asm",
+                aliases: &[],
+                hidden: false,
+                subcommands: &[
+                    CmdEntry {
+                        name: "disasm",
+                        aliases: &[],
+                        hidden: false,
+                        subcommands: &[],
+                    },
+                    CmdEntry {
+                        name: "inspect",
+                        aliases: &[],
+                        hidden: false,
+                        subcommands: &[],
+                    },
+                    CmdEntry {
+                        name: "check",
+                        aliases: &[],
+                        hidden: false,
+                        subcommands: &[],
+                    },
+                    CmdEntry {
+                        name: "asm",
+                        aliases: &["assemble"],
+                        hidden: false,
+                        subcommands: &[],
+                    },
+                ],
+            },
+            CmdEntry {
                 name: "clean",
                 aliases: &["cl", "purge"],
                 hidden: false,
@@ -706,5 +804,20 @@ mod tests {
 
         assert!(code_emit.contains(&"rust".to_string()));
         assert!(work.contains(&"info".to_string()));
+    }
+
+    #[test]
+    fn tool_completions_include_bind_abi_proof_and_asm() {
+        let tools = internal_complete_matches(&["tool".to_string(), "".to_string()]);
+        for name in ["bind", "abi", "proof", "asm"] {
+            assert!(
+                tools.contains(&name.to_string()),
+                "missing tool completion '{name}' in {tools:?}"
+            );
+        }
+        let asm_subs =
+            internal_complete_matches(&["tool".to_string(), "asm".to_string(), "".to_string()]);
+        assert!(asm_subs.contains(&"check".to_string()));
+        assert!(asm_subs.contains(&"disasm".to_string()));
     }
 }

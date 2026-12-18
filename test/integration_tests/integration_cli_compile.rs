@@ -134,6 +134,7 @@ fn test_release_workflow_ships_fetchable_toolchain_artifacts() {
         ("verify:", "needs: guard"),
         ("create_release:", "needs: verify"),
         ("toolchain:", "needs: create_release"),
+        ("publish_release:", "needs: toolchain"),
     ] {
         let job_at = release_workflow
             .find(job)
@@ -144,6 +145,35 @@ fn test_release_workflow_ships_fetchable_toolchain_artifacts() {
             "the {job} job should declare '{needs}'"
         );
     }
+
+    assert!(
+        release_workflow.contains("--draft") && release_workflow.contains("--draft=false"),
+        "release workflow should create a draft release and publish after uploads"
+    );
+    assert!(
+        release_workflow.contains("follang-(asma|parc|linc|gerc)"),
+        "release workflow SBOM should include follang-asma alongside parc/linc/gerc"
+    );
+    assert!(
+        release_workflow.contains(".locks.nodes.nixpkgs.locked"),
+        "release workflow provenance should target locks.nodes.nixpkgs.locked"
+    );
+
+    let mut rust_cache_pins = std::collections::BTreeSet::new();
+    for workflow in ["tests.yml", "network.yml", "release.yml"] {
+        let text = std::fs::read_to_string(repo_root().join(".github/workflows").join(workflow))
+            .unwrap_or_else(|_| panic!("{workflow} should exist"));
+        let line = text
+            .lines()
+            .find(|line| line.contains("Swatinem/rust-cache@"))
+            .unwrap_or_else(|| panic!("{workflow} should pin Swatinem/rust-cache"));
+        rust_cache_pins.insert(line.trim().to_string());
+    }
+    assert_eq!(
+        rust_cache_pins.len(),
+        1,
+        "Swatinem/rust-cache pin drifted across workflows: {rust_cache_pins:?}"
+    );
 }
 
 #[test]

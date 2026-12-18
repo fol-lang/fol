@@ -232,10 +232,35 @@ pub fn resolve_type_definition(
 ) -> Result<(), ResolverError> {
     match type_def {
         TypeDefinition::Record {
-            fields, members, ..
+            fields,
+            field_meta,
+            field_order,
+            members,
         } => {
-            for field_type in fields.values() {
-                resolve_type_reference(session, program, source_unit_id, scope_id, field_type)?;
+            let ordered_names: Vec<&String> = if !field_order.is_empty() {
+                field_order.iter().collect()
+            } else {
+                let mut keys: Vec<&String> = fields.keys().collect();
+                keys.sort();
+                keys
+            };
+            for name in ordered_names {
+                if let Some(field_type) = fields.get(name) {
+                    resolve_type_reference(session, program, source_unit_id, scope_id, field_type)?;
+                }
+                if let Some(default_expr) =
+                    field_meta.get(name).and_then(|meta| meta.default.as_ref())
+                {
+                    super::traverse_node(
+                        session,
+                        program,
+                        source_unit_id,
+                        scope_id,
+                        default_expr,
+                        false,
+                        None,
+                    )?;
+                }
             }
             for member in members {
                 super::traverse_node(
@@ -255,21 +280,44 @@ pub fn resolve_type_definition(
             variant_order,
             members,
         } => {
-            for variant_type in variants.values().flatten() {
-                resolve_type_reference(session, program, source_unit_id, scope_id, variant_type)?;
-            }
-            for meta in variant_order
-                .iter()
-                .filter_map(|name| variant_meta.get(name))
-            {
-                for field in &meta.fields {
+            let ordered_names: Vec<&String> = if !variant_order.is_empty() {
+                variant_order.iter().collect()
+            } else {
+                let mut keys: Vec<&String> = variants.keys().collect();
+                keys.sort();
+                keys
+            };
+            for name in ordered_names {
+                if let Some(Some(variant_type)) = variants.get(name) {
                     resolve_type_reference(
                         session,
                         program,
                         source_unit_id,
                         scope_id,
-                        &field.param_type,
+                        variant_type,
                     )?;
+                }
+                if let Some(meta) = variant_meta.get(name) {
+                    for field in &meta.fields {
+                        resolve_type_reference(
+                            session,
+                            program,
+                            source_unit_id,
+                            scope_id,
+                            &field.param_type,
+                        )?;
+                    }
+                    if let Some(default_expr) = &meta.default {
+                        super::traverse_node(
+                            session,
+                            program,
+                            source_unit_id,
+                            scope_id,
+                            default_expr,
+                            false,
+                            None,
+                        )?;
+                    }
                 }
             }
             for member in members {

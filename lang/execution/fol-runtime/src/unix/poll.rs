@@ -1,3 +1,4 @@
+use std::ffi::c_long;
 use std::io;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::time::{Duration, Instant};
@@ -7,7 +8,10 @@ use crate::std::{clear_os_error, note_os_error};
 use crate::unix::fd::{
     dup_cloexec, fd_table, FdResource, STDERR_HANDLE, STDIN_HANDLE, STDOUT_HANDLE,
 };
-use crate::unix::{any_signal_pending, eintr_retry, report_i64, SigSet};
+use crate::unix::{
+    alloc_io_buffer, any_signal_pending, eintr_retry, ioctl_int, ioctl_ptr, report_i64, SigSet,
+    MAX_IO_CHUNK,
+};
 use crate::value::{FolBool, FolInt};
 
 const F_GETFL: i32 = 3;
@@ -23,8 +27,31 @@ const TFD_CLOEXEC: i32 = 0o2000000;
 const EFD_NONBLOCK: i32 = 0o4000;
 const EFD_CLOEXEC: i32 = 0o2000000;
 const SIG_BLOCK: i32 = 0;
+const SIG_SETMASK: i32 = 2;
 const CLOCK_REALTIME: i32 = 0;
 const CLOCK_MONOTONIC: i32 = 1;
+
+const TCSBRK: u32 = 0x5409;
+const TCXONC: u32 = 0x540A;
+const TCFLSH: u32 = 0x540B;
+const TIOCEXCL: u32 = 0x540C;
+const TIOCNXCL: u32 = 0x540D;
+const TIOCSCTTY: u32 = 0x540E;
+const TIOCGPGRP: u32 = 0x540F;
+const TIOCSPGRP: u32 = 0x5410;
+const TIOCOUTQ: u32 = 0x5411;
+const TIOCGWINSZ: u32 = 0x5413;
+const TIOCSWINSZ: u32 = 0x5414;
+const TIOCMGET: u32 = 0x5415;
+const TIOCMBIS: u32 = 0x5416;
+const TIOCMBIC: u32 = 0x5417;
+const TIOCMSET: u32 = 0x5418;
+const FIONREAD: u32 = 0x541B;
+const FIONBIO: u32 = 0x5421;
+const TIOCNOTTY: u32 = 0x5422;
+const TCSBRKP: u32 = 0x5425;
+const FIONCLEX: u32 = 0x5450;
+const FIOCLEX: u32 = 0x5451;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -45,8 +72,8 @@ struct EpollEvent {
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Timespec {
-    tv_sec: i64,
-    tv_nsec: i64,
+    tv_sec: c_long,
+    tv_nsec: c_long,
 }
 
 #[repr(C)]
@@ -146,8 +173,11 @@ pub fn fd_poll(
         }
     }
 
-    let deadline =
-        (timeout_ms >= 0).then(|| Instant::now() + Duration::from_millis(timeout_ms as u64));
+    let deadline = if timeout_ms >= 0 {
+        Instant::now().checked_add(Duration::from_millis(timeout_ms as u64))
+    } else {
+        None
+    };
     loop {
         let slice_ms = match deadline {
             None => -1,
@@ -224,7 +254,16 @@ pub fn fd_read(handle: FolInt, count: FolInt) -> FolVec<u8> {
         clear_os_error();
         return FolVec::from_items(Vec::new());
     }
-    let mut buf = vec![0u8; count as usize];
+    let read_len = usize::try_from(count)
+        .unwrap_or(MAX_IO_CHUNK)
+        .min(MAX_IO_CHUNK);
+    let mut buf = match alloc_io_buffer(read_len) {
+        Ok(buf) => buf,
+        Err(error) => {
+            note_os_error(&error);
+            return FolVec::from_items(Vec::new());
+        }
+    };
     let raw = entry.raw_fd();
     match eintr_retry(|| unsafe { raw_poll::read(raw, buf.as_mut_ptr(), buf.len()) }) {
         Ok(n) => {
@@ -312,14 +351,16 @@ pub fn fd_dup2(from: FolInt, to_fd: FolInt) -> FolInt {
         if src == dst {
             return Ok(dst as FolInt);
         }
-        let rc = if dst <= 2 {
-            unsafe { raw_poll::dup2(src, dst) }
-        } else {
-            unsafe { raw_poll::dup3(src, dst, O_CLOEXEC) }
-        };
-        if rc < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let rc = fd_table().dup2_checked(dst, || {
+            let rc = eintr_retry(|| {
+                if dst <= 2 {
+                    unsafe { raw_poll::dup2(src, dst) as isize }
+                } else {
+                    unsafe { raw_poll::dup3(src, dst, O_CLOEXEC) as isize }
+                }
+            })?;
+            Ok(rc as i32)
+        })?;
         Ok(rc as FolInt)
     })())
 }
@@ -378,8 +419,11 @@ pub fn epoll_wait(ep: FolInt, max_events: FolInt, timeout_ms: FolInt) -> FolVec<
         }
     };
     let mut events = vec![EpollEvent { events: 0, data: 0 }; cap];
-    let deadline =
-        (timeout_ms >= 0).then(|| Instant::now() + Duration::from_millis(timeout_ms as u64));
+    let deadline = if timeout_ms >= 0 {
+        Instant::now().checked_add(Duration::from_millis(timeout_ms as u64))
+    } else {
+        None
+    };
     loop {
         let slice_ms = match deadline {
             None => -1,
@@ -419,24 +463,40 @@ pub fn epoll_wait(ep: FolInt, max_events: FolInt, timeout_ms: FolInt) -> FolVec<
     }
 }
 
+fn signalfd_open_with<F>(signals: &[FolInt], open_fn: F) -> io::Result<FolInt>
+where
+    F: FnOnce(&SigSet) -> i32,
+{
+    let mut mask = SigSet::empty();
+    for &sig in signals {
+        let s = i32::try_from(sig)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid signal"))?;
+        mask.add(s)?;
+    }
+    let mut oldset = SigSet::empty();
+    if unsafe { raw_poll::sigprocmask(SIG_BLOCK, &mask, &mut oldset) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let raw = open_fn(&mask);
+    if raw < 0 {
+        let err = io::Error::last_os_error();
+        let _ = unsafe { raw_poll::sigprocmask(SIG_SETMASK, &oldset, std::ptr::null_mut()) };
+        return Err(err);
+    }
+    let owned = unsafe { OwnedFd::from_raw_fd(raw) };
+    match fd_table().insert(FdResource::SignalFd(owned)) {
+        Ok(handle) => Ok(handle),
+        Err(err) => {
+            let _ = unsafe { raw_poll::sigprocmask(SIG_SETMASK, &oldset, std::ptr::null_mut()) };
+            Err(err)
+        }
+    }
+}
+
 pub fn signalfd_open(signals: FolVec<FolInt>) -> FolInt {
-    report_i64((|| {
-        let mut mask = SigSet::empty();
-        for &sig in signals.as_slice() {
-            let s = i32::try_from(sig)
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid signal"))?;
-            mask.add(s)?;
-        }
-        if unsafe { raw_poll::sigprocmask(SIG_BLOCK, &mask, std::ptr::null_mut()) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let raw = unsafe { raw_poll::signalfd(-1, &mask, SFD_NONBLOCK | SFD_CLOEXEC) };
-        if raw < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let owned = unsafe { OwnedFd::from_raw_fd(raw) };
-        fd_table().insert(FdResource::SignalFd(owned))
-    })())
+    report_i64(signalfd_open_with(signals.as_slice(), |mask| unsafe {
+        raw_poll::signalfd(-1, mask, SFD_NONBLOCK | SFD_CLOEXEC)
+    }))
 }
 
 pub fn signalfd_read(handle: FolInt) -> FolVec<FolInt> {
@@ -449,16 +509,19 @@ pub fn signalfd_read(handle: FolInt) -> FolVec<FolInt> {
     };
     let mut info = std::mem::MaybeUninit::<SignalfdSiginfo>::zeroed();
     let size = std::mem::size_of::<SignalfdSiginfo>();
-    let rc = unsafe { raw_poll::read(entry.raw_fd(), info.as_mut_ptr() as *mut u8, size) };
-    if rc < 0 {
-        let err = io::Error::last_os_error();
-        if err.kind() == io::ErrorKind::WouldBlock {
-            clear_os_error();
-        } else {
-            note_os_error(&err);
+    let rc = match eintr_retry(|| unsafe {
+        raw_poll::read(entry.raw_fd(), info.as_mut_ptr() as *mut u8, size)
+    }) {
+        Ok(n) => n,
+        Err(err) => {
+            if err.kind() == io::ErrorKind::WouldBlock {
+                clear_os_error();
+            } else {
+                note_os_error(&err);
+            }
+            return FolVec::from_items(Vec::new());
         }
-        return FolVec::from_items(Vec::new());
-    }
+    };
     if (rc as usize) < size {
         note_os_error(&io::Error::new(
             io::ErrorKind::UnexpectedEof,
@@ -499,9 +562,13 @@ fn ms_to_timespec(ms: FolInt) -> io::Result<Timespec> {
             "negative timer duration",
         ));
     }
+    let sec = c_long::try_from(ms / 1000)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "timer duration overflow"))?;
+    let nsec = c_long::try_from((ms % 1000) * 1_000_000)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "timer duration overflow"))?;
     Ok(Timespec {
-        tv_sec: ms / 1000,
-        tv_nsec: (ms % 1000) * 1_000_000,
+        tv_sec: sec,
+        tv_nsec: nsec,
     })
 }
 
@@ -529,14 +596,24 @@ pub fn timerfd_read(handle: FolInt) -> FolInt {
         }
     };
     let mut expirations = 0u64;
-    let rc = unsafe { raw_poll::read(entry.raw_fd(), &mut expirations as *mut u64 as *mut u8, 8) };
-    if rc < 0 {
-        let err = io::Error::last_os_error();
-        if err.kind() == io::ErrorKind::WouldBlock {
-            clear_os_error();
-            return 0;
+    let rc = match eintr_retry(|| unsafe {
+        raw_poll::read(entry.raw_fd(), &mut expirations as *mut u64 as *mut u8, 8)
+    }) {
+        Ok(n) => n,
+        Err(err) => {
+            if err.kind() == io::ErrorKind::WouldBlock {
+                clear_os_error();
+                return 0;
+            }
+            note_os_error(&err);
+            return -1;
         }
-        note_os_error(&err);
+    };
+    if rc != 8 {
+        note_os_error(&io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "short timerfd read",
+        ));
         return -1;
     }
     clear_os_error();
@@ -584,28 +661,28 @@ pub fn eventfd_read(handle: FolInt) -> FolInt {
         }
     };
     let mut val = 0u64;
-    let rc = unsafe { raw_poll::read(entry.raw_fd(), &mut val as *mut u64 as *mut u8, 8) };
-    if rc < 0 {
-        let err = io::Error::last_os_error();
-        if err.kind() == io::ErrorKind::WouldBlock {
-            clear_os_error();
-            return 0;
+    let rc = match eintr_retry(|| unsafe {
+        raw_poll::read(entry.raw_fd(), &mut val as *mut u64 as *mut u8, 8)
+    }) {
+        Ok(n) => n,
+        Err(err) => {
+            if err.kind() == io::ErrorKind::WouldBlock {
+                clear_os_error();
+                return 0;
+            }
+            note_os_error(&err);
+            return -1;
         }
-        note_os_error(&err);
+    };
+    if rc != 8 {
+        note_os_error(&io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "short eventfd read",
+        ));
         return -1;
     }
     clear_os_error();
     val.min(i64::MAX as u64) as FolInt
-}
-
-#[cfg(target_env = "musl")]
-extern "C" {
-    fn ioctl(fd: i32, request: i32, ...) -> i32;
-}
-
-#[cfg(not(target_env = "musl"))]
-extern "C" {
-    fn ioctl(fd: i32, request: usize, ...) -> i32;
 }
 
 std::thread_local! {
@@ -616,8 +693,75 @@ pub fn fd_ioctl_rc() -> FolInt {
     LAST_IOCTL_RC.with(|cell| cell.get())
 }
 
+enum AllowedPtrIoctl {
+    None,
+    I32,
+    Winsize,
+}
+
+fn allowlist_ptr_ioctl(request: FolInt) -> io::Result<(u32, AllowedPtrIoctl)> {
+    let req = u32::try_from(request)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "unsupported ioctl request"))?;
+    let kind = match req {
+        FIONREAD | TIOCOUTQ | TIOCGPGRP | TIOCSPGRP | TIOCMGET | TIOCMBIS | TIOCMBIC | TIOCMSET
+        | FIONBIO => AllowedPtrIoctl::I32,
+        TIOCGWINSZ | TIOCSWINSZ => AllowedPtrIoctl::Winsize,
+        TIOCNOTTY | TIOCEXCL | TIOCNXCL | FIOCLEX | FIONCLEX => AllowedPtrIoctl::None,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unsupported ioctl request",
+            ))
+        }
+    };
+    Ok((req, kind))
+}
+
+fn allowlist_int_ioctl(request: FolInt, value: FolInt) -> io::Result<(u32, i32)> {
+    let req = u32::try_from(request)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "unsupported ioctl request"))?;
+    let arg = i32::try_from(value)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid ioctl integer arg"))?;
+    let valid = match req {
+        TIOCSCTTY => matches!(arg, 0 | 1),
+        TCFLSH => matches!(arg, 0..=2),
+        TCXONC => matches!(arg, 0..=3),
+        TCSBRK | TCSBRKP => arg >= 0,
+        TIOCNOTTY | TIOCEXCL | TIOCNXCL | FIOCLEX | FIONCLEX => arg == 0,
+        _ => false,
+    };
+    if !valid {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "unsupported ioctl request or argument",
+        ));
+    }
+    Ok((req, arg))
+}
+
 pub fn fd_ioctl(handle: FolInt, request: FolInt, bytes: FolVec<u8>) -> FolVec<u8> {
     let mut buf = bytes.as_slice().to_vec();
+    let (req, kind) = match allowlist_ptr_ioctl(request) {
+        Ok(spec) => spec,
+        Err(error) => {
+            note_os_error(&error);
+            LAST_IOCTL_RC.with(|cell| cell.set(-1));
+            return FolVec::from_items(buf);
+        }
+    };
+    let expected_len = match kind {
+        AllowedPtrIoctl::None => 0,
+        AllowedPtrIoctl::I32 => 4,
+        AllowedPtrIoctl::Winsize => 8,
+    };
+    if buf.len() != expected_len {
+        note_os_error(&io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "ioctl buffer size mismatch",
+        ));
+        LAST_IOCTL_RC.with(|cell| cell.set(-1));
+        return FolVec::from_items(buf);
+    }
     let entry = match fd_table().resolve(handle) {
         Ok(e) => e,
         Err(error) => {
@@ -627,18 +771,34 @@ pub fn fd_ioctl(handle: FolInt, request: FolInt, bytes: FolVec<u8>) -> FolVec<u8
         }
     };
     let raw = entry.raw_fd();
-    let ptr = if buf.is_empty() {
-        std::ptr::null_mut()
-    } else {
-        buf.as_mut_ptr()
+    let result = match kind {
+        AllowedPtrIoctl::None => {
+            eintr_retry(|| unsafe { ioctl_ptr::<u8>(raw, req, std::ptr::null_mut()) as isize })
+        }
+        AllowedPtrIoctl::I32 => {
+            let mut arg = i32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]);
+            let res = eintr_retry(|| unsafe { ioctl_ptr(raw, req, &mut arg) as isize });
+            if res.is_ok() {
+                buf.copy_from_slice(&arg.to_ne_bytes());
+            }
+            res
+        }
+        AllowedPtrIoctl::Winsize => {
+            let mut arg = [
+                u16::from_ne_bytes([buf[0], buf[1]]),
+                u16::from_ne_bytes([buf[2], buf[3]]),
+                u16::from_ne_bytes([buf[4], buf[5]]),
+                u16::from_ne_bytes([buf[6], buf[7]]),
+            ];
+            let res = eintr_retry(|| unsafe { ioctl_ptr(raw, req, &mut arg) as isize });
+            if res.is_ok() {
+                for (i, word) in arg.iter().enumerate() {
+                    buf[i * 2..i * 2 + 2].copy_from_slice(&word.to_ne_bytes());
+                }
+            }
+            res
+        }
     };
-    let result = eintr_retry(|| {
-        #[cfg(target_env = "musl")]
-        let rc = unsafe { ioctl(raw, request as i32, ptr) };
-        #[cfg(not(target_env = "musl"))]
-        let rc = unsafe { ioctl(raw, request as usize, ptr) };
-        rc as isize
-    });
     match result {
         Ok(rc) => {
             clear_os_error();
@@ -655,27 +815,130 @@ pub fn fd_ioctl(handle: FolInt, request: FolInt, bytes: FolVec<u8>) -> FolVec<u8
 
 pub fn fd_ioctl_int(handle: FolInt, request: FolInt, value: FolInt) -> FolInt {
     report_i64((|| {
+        let (req, arg) = allowlist_int_ioctl(request, value)?;
         let entry = fd_table().resolve(handle)?;
         let raw = entry.raw_fd();
-        let rc = eintr_retry(|| {
-            #[cfg(target_env = "musl")]
-            let rc = unsafe { ioctl(raw, request as i32, value as usize) };
-            #[cfg(not(target_env = "musl"))]
-            let rc = unsafe { ioctl(raw, request as usize, value as usize) };
-            rc as isize
-        })?;
+        let rc = eintr_retry(|| unsafe { ioctl_int(raw, req, arg) as isize })?;
         Ok(rc as FolInt)
     })())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{EpollEvent, SignalfdSiginfo};
+    use super::*;
+    use crate::std::{os_error_kind, pipe_open};
 
     #[test]
     fn poll_and_event_struct_sizes_match_linux_abi() {
         let expected_epoll = if cfg!(target_arch = "x86_64") { 12 } else { 16 };
         assert_eq!(std::mem::size_of::<EpollEvent>(), expected_epoll);
         assert_eq!(std::mem::size_of::<SignalfdSiginfo>(), 128);
+    }
+
+    #[test]
+    fn fd_ioctl_rejects_unknown_requests_and_wrong_buffer_sizes() {
+        let pipe = pipe_open();
+        let (pr, pw) = (pipe.as_slice()[0], pipe.as_slice()[1]);
+
+        let _ = fd_ioctl(pr, 0xDEAD_BEEF, FolVec::from_items(vec![0u8; 4]));
+        assert_eq!(fd_ioctl_rc(), -1);
+        assert_eq!(os_error_kind(), 13);
+
+        // Undersized buffer for FIONREAD must be rejected without calling ioctl.
+        let _ = fd_ioctl(pr, FIONREAD as FolInt, FolVec::from_items(vec![0u8; 1]));
+        assert_eq!(fd_ioctl_rc(), -1);
+        assert_eq!(os_error_kind(), 13);
+
+        // Pointer-taking ioctl FIONREAD must be rejected by fd_ioctl_int.
+        assert_eq!(fd_ioctl_int(pr, FIONREAD as FolInt, 0), -1);
+        assert_eq!(os_error_kind(), 13);
+
+        // Valid FIONREAD with exact 4-byte buffer succeeds.
+        assert_eq!(fd_write(pw, FolVec::from_items(vec![1, 2, 3])), 3);
+        let out = fd_ioctl(pr, FIONREAD as FolInt, FolVec::from_items(vec![0u8; 4]));
+        assert_eq!(fd_ioctl_rc(), 0);
+        assert_eq!(i32::from_ne_bytes(out.as_slice().try_into().unwrap()), 3);
+
+        assert_eq!(fd_close(pr), 0);
+        assert_eq!(fd_close(pw), 0);
+    }
+
+    #[test]
+    fn fd_dup2_refuses_to_clobber_fd_owned_by_runtime() {
+        let pipe = pipe_open();
+        let (pr, pw) = (pipe.as_slice()[0], pipe.as_slice()[1]);
+        let raw_w = fd_raw(pw);
+        assert!(raw_w >= 3);
+        assert_eq!(fd_dup2(pr, raw_w), -1);
+        assert_eq!(os_error_kind(), 13);
+        assert_eq!(fd_close(pr), 0);
+        assert_eq!(fd_close(pw), 0);
+    }
+
+    #[test]
+    fn fd_poll_and_epoll_wait_handle_i64_max_timeout_without_panic() {
+        let ev = eventfd_open(1);
+        assert!(ev >= 100);
+        let polled = fd_poll(
+            FolVec::from_items(vec![ev]),
+            FolVec::from_items(vec![1]),
+            i64::MAX,
+        );
+        assert_eq!(polled.as_slice(), &[ev, 1]);
+
+        let ep = epoll_open();
+        assert!(ep >= 100);
+        assert_eq!(epoll_ctl(ep, 1, ev, 1), 0);
+        let ready = epoll_wait(ep, 4, i64::MAX);
+        assert_eq!(ready.as_slice(), &[ev, 1]);
+
+        assert_eq!(fd_close(ep), 0);
+        assert_eq!(fd_close(ev), 0);
+    }
+
+    #[test]
+    fn timerfd_and_eventfd_read_reject_short_reads() {
+        let pipe = pipe_open();
+        let (pr, pw) = (pipe.as_slice()[0], pipe.as_slice()[1]);
+        assert_eq!(fd_write(pw, FolVec::from_items(vec![7])), 1);
+        assert_eq!(timerfd_read(pr), -1);
+        assert_eq!(os_error_kind(), 15);
+
+        assert_eq!(fd_write(pw, FolVec::from_items(vec![9])), 1);
+        assert_eq!(eventfd_read(pr), -1);
+        assert_eq!(os_error_kind(), 15);
+
+        assert_eq!(fd_close(pr), 0);
+        assert_eq!(fd_close(pw), 0);
+    }
+
+    #[test]
+    fn signalfd_open_restores_signal_mask_on_failure() {
+        const SIGUSR2: i32 = 12;
+        let mut before = SigSet::empty();
+        assert_eq!(
+            unsafe { raw_poll::sigprocmask(SIG_SETMASK, std::ptr::null(), &mut before) },
+            0
+        );
+        let res = signalfd_open_with(&[SIGUSR2 as FolInt], |_| -1);
+        assert!(res.is_err());
+        let mut after = SigSet::empty();
+        assert_eq!(
+            unsafe { raw_poll::sigprocmask(SIG_SETMASK, std::ptr::null(), &mut after) },
+            0
+        );
+        assert_eq!(before.val, after.val);
+    }
+
+    #[test]
+    fn fd_read_caps_extreme_counts_without_aborting() {
+        let pipe = pipe_open();
+        let (pr, pw) = (pipe.as_slice()[0], pipe.as_slice()[1]);
+        assert_eq!(fd_write(pw, FolVec::from_items(b"hi".to_vec())), 2);
+        let data = fd_read(pr, i64::MAX);
+        assert_eq!(data.as_slice(), b"hi");
+        assert_eq!(os_error_kind(), 0);
+        assert_eq!(fd_close(pr), 0);
+        assert_eq!(fd_close(pw), 0);
     }
 }

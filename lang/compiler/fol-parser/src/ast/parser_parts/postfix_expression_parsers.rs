@@ -103,11 +103,10 @@ impl AstParser {
                     // Explicit generic call turbofish: `ident::[TypeArgs](args)`.
                     // The qualified-path parser bails out when it peeks
                     // `::[`, leaving the `::` for this postfix branch.
-                    let is_eligible_callee = match &node {
-                        AstNode::Identifier { .. } => true,
-                        AstNode::QualifiedIdentifier { path } => !path.is_qualified(),
-                        _ => false,
-                    };
+                    let is_eligible_callee = matches!(
+                        &node,
+                        AstNode::Identifier { .. } | AstNode::QualifiedIdentifier { .. }
+                    );
                     if is_eligible_callee
                         && matches!(
                             self.next_significant_key_from_window(tokens),

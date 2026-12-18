@@ -20,6 +20,7 @@
 //! control, so the lane cannot pass by not running. It skips when no
 //! sanitizer-capable compiler is present, and says so.
 
+use fol_testkit::{copy_tree as copy_dir, strip_ansi};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -29,24 +30,6 @@ fn repo_root() -> PathBuf {
 
 fn store_root() -> PathBuf {
     repo_root().join("lang/library")
-}
-
-fn strip_ansi(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut chars = value.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\u{1b}' && matches!(chars.peek(), Some('[')) {
-            chars.next();
-            for next in chars.by_ref() {
-                if next.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-            continue;
-        }
-        out.push(ch);
-    }
-    out
 }
 
 /// A compiler that can actually build and run a sanitized binary.
@@ -80,22 +63,6 @@ fn can_sanitize(candidate: &str, scratch: &Path) -> bool {
         && Command::new(&binary)
             .output()
             .is_ok_and(|run| run.status.success())
-}
-
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).expect("destination should be creatable");
-    for entry in std::fs::read_dir(from).expect("source should be readable") {
-        let entry = entry.expect("entry should be readable");
-        let target = to.join(entry.file_name());
-        if entry.path().is_dir() {
-            if entry.file_name() == ".fol" {
-                continue;
-            }
-            copy_dir(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), &target).expect("file should copy");
-        }
-    }
 }
 
 /// Build one checked-in example and return its install prefix.
@@ -431,25 +398,19 @@ mod import_side {
     /// rustc links through `cc`, so the provider is compiled by the GCC family
     /// that owns the runtime the link pulls in.
     fn import_compiler(scratch: &Path) -> Option<(String, PathBuf)> {
-        let compiler = match std::env::var("FOL_INTEROP_GCC") {
-            Ok(path) => path,
-            Err(_) => {
-                let found = Command::new("sh")
-                    .args(["-c", "command -v gcc"])
-                    .output()
-                    .ok()?;
-                String::from_utf8_lossy(&found.stdout).trim().to_string()
-            }
-        };
-        if compiler.is_empty() {
-            return None;
-        }
-        let temp = std::env::var_os("FOL_INTEROP_TEMP")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-            .canonicalize()
-            .ok()?;
-        can_sanitize(&compiler, scratch).then_some((compiler, temp))
+        let temp = fol_testkit::interop_temp()?;
+        let candidates = [
+            std::env::var("FOL_INTEROP_GCC")
+                .ok()
+                .filter(|s| !s.is_empty()),
+            fol_testkit::which("gcc"),
+            fol_testkit::c_compiler(),
+        ];
+        let compiler = candidates
+            .into_iter()
+            .flatten()
+            .find(|candidate| can_sanitize(candidate, scratch))?;
+        Some((compiler, temp))
     }
 
     fn folc_in(root: &Path, compiler: &str, temp: &Path, args: &[&str]) -> (bool, String) {

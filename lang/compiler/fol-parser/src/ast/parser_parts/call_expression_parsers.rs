@@ -188,6 +188,7 @@ impl AstParser {
     ) -> Result<Vec<AstNode>, ParseError> {
         let mut args = Vec::new();
         let mut seen_named_arg = false;
+        let mut closed = false;
         for _ in 0..256 {
             self.skip_layout(tokens)?;
             let pending_comments = self.collect_comment_nodes(tokens)?;
@@ -209,6 +210,7 @@ impl AstParser {
                     args.extend(pending_comments);
                 }
                 let _ = tokens.bump();
+                closed = true;
                 break;
             }
 
@@ -250,18 +252,28 @@ impl AstParser {
                     Ok(KEYWORD::Symbol(SYMBOL::RoundC))
                 ) {
                     let _ = tokens.bump();
+                    closed = true;
                     break;
                 }
                 continue;
             }
             if matches!(sep.key(), KEYWORD::Symbol(SYMBOL::RoundC)) {
                 let _ = tokens.bump();
+                closed = true;
                 break;
             }
 
             return Err(ParseError::from_token(
                 &sep,
                 "Expected ',', ';', or ')' in call arguments".to_string(),
+            ));
+        }
+
+        if !closed {
+            let token = tokens.curr(false)?;
+            return Err(ParseError::from_token(
+                &token,
+                "Call argument list exceeded 256-argument parser limit".to_string(),
             ));
         }
 

@@ -6767,38 +6767,33 @@ fn test_bundled_std_docs_and_readme_keep_the_shipped_surface_honest() {
         );
     }
 
-    // Every shipped module and routine must appear in both documents, so a new
-    // std wrapper cannot land undocumented.
+    // Every shipped std module directory and canonical example must appear in
+    // both documents, while removed or unshipped modules remain absent.
+    let mut modules: Vec<String> = std::fs::read_dir(repo_root().join("lang/library/std"))
+        .expect("bundled std root should be readable")
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    modules.sort();
+    assert!(
+        !modules.is_empty(),
+        "bundled std should ship module directories"
+    );
+    for module in &modules {
+        let needle = format!("std::{module}");
+        assert!(
+            bundled_std_docs.contains(&needle),
+            "bundled std docs should mention shipped module '{needle}'"
+        );
+        assert!(
+            bundled_std_readme.contains(&needle),
+            "bundled std readme should mention shipped module '{needle}'"
+        );
+    }
+
     for needle in [
-        "std.fmt",
-        "std.fmt.math",
-        "std.io",
-        "std.term",
-        "std.time",
-        "std.strn",
-        "std.os",
-        "std.fs",
-        "fmt::int_to_str(int): str",
-        "fmt::math::answer(): int",
-        "io::echo_int(int): int",
-        "io::echo_str(str): str",
-        "io::echo_bool(bol): bol",
-        "io::echo_chr(chr): chr",
-        "io::write(str): str",
-        "io::read_key(): int",
-        "io::read_key_ms(int): int",
-        "term::raw_mode(bol): bol",
-        "term::cols(): int",
-        "term::rows(): int",
-        "time::sleep_ms(int): int",
-        "time::now_ms(): int",
-        "strn::sub(str, int, int): str",
-        "strn::byte_at(str, int): int",
-        "strn::from_byte(int): str",
-        "os::env(str): str",
-        "os::shell(str): int",
-        "fs::dir_list(str): str",
-        "fs::read_file(str): str",
+        "fmt/root.fol",
         "examples/std_bundled_fmt",
         "examples/std_bundled_io",
         "examples/std_alias_pkg",
@@ -6814,8 +6809,14 @@ fn test_bundled_std_docs_and_readme_keep_the_shipped_surface_honest() {
         );
     }
 
-    // Modules that still ship no source may not be advertised.
-    for forbidden in ["std.memo", "std.net", "std.http"] {
+    // Removed or unshipped modules may not be advertised.
+    for forbidden in [
+        "std.memo",
+        "std.net",
+        "std.http",
+        "std.fmt.math",
+        "fmt::math::answer",
+    ] {
         assert!(
             !bundled_std_docs.contains(forbidden),
             "bundled std docs should not claim unshipped surface '{forbidden}'"

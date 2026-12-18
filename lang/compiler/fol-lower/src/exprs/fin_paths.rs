@@ -74,40 +74,60 @@ pub(crate) struct FinPath {
     pub form: Option<FinalizeEachForm>,
 }
 
-/// The container form for a type whose elements are themselves `fin`, if any.
-fn container_form(
+/// The container forms for a type whose elements are themselves `fin`, if any.
+fn container_forms(
     typed_package: &TypedPackage,
     type_id: CheckedTypeId,
-) -> Option<(FinalizeEachForm, CheckedTypeId)> {
+) -> Vec<(FinalizeEachForm, CheckedTypeId)> {
     let resolves_to_fin = |candidate| typed_package.program.type_resolves_to_fin(candidate);
-    match structural_type(typed_package, type_id)? {
+    let Some(structural) = structural_type(typed_package, type_id) else {
+        return Vec::new();
+    };
+    match structural {
         CheckedType::Vector { element_type } | CheckedType::Sequence { element_type } => {
-            resolves_to_fin(element_type).then_some((FinalizeEachForm::Linear, element_type))
+            if resolves_to_fin(element_type) {
+                vec![(FinalizeEachForm::Linear, element_type)]
+            } else {
+                Vec::new()
+            }
         }
         CheckedType::Array { element_type, .. } => {
-            resolves_to_fin(element_type).then_some((FinalizeEachForm::Array, element_type))
+            if resolves_to_fin(element_type) {
+                vec![(FinalizeEachForm::Array, element_type)]
+            } else {
+                Vec::new()
+            }
         }
         CheckedType::Set { member_types } => member_types
-            .iter()
-            .find(|member| resolves_to_fin(**member))
-            .map(|member| (FinalizeEachForm::Set, *member)),
+            .into_iter()
+            .filter(|member| resolves_to_fin(*member))
+            .map(|member| (FinalizeEachForm::Set, member))
+            .collect(),
         CheckedType::Map {
             key_type,
             value_type,
         } => {
+            let mut forms = Vec::new();
             if resolves_to_fin(value_type) {
-                Some((FinalizeEachForm::MapValue, value_type))
-            } else {
-                resolves_to_fin(key_type).then_some((FinalizeEachForm::MapKey, key_type))
+                forms.push((FinalizeEachForm::MapValue, value_type));
             }
+            if resolves_to_fin(key_type) {
+                forms.push((FinalizeEachForm::MapKey, key_type));
+            }
+            forms
         }
         CheckedType::Optional { inner } => {
-            resolves_to_fin(inner).then_some((FinalizeEachForm::OptionalPayload, inner))
+            if resolves_to_fin(inner) {
+                vec![(FinalizeEachForm::OptionalPayload, inner)]
+            } else {
+                Vec::new()
+            }
         }
         CheckedType::Error { inner } => inner
             .filter(|inner| resolves_to_fin(*inner))
-            .map(|inner| (FinalizeEachForm::ErrorPayload, inner)),
-        _ => None,
+            .map(|inner| vec![(FinalizeEachForm::ErrorPayload, inner)])
+            .unwrap_or_default(),
+        _ => Vec::new(),
     }
 }
 
@@ -123,12 +143,15 @@ fn collect(
     if !visiting.insert(type_id) {
         return;
     }
-    if let Some((form, element_type)) = container_form(typed_package, type_id) {
-        found.push(FinPath {
-            path: path.clone(),
-            type_id: element_type,
-            form: Some(form),
-        });
+    let forms = container_forms(typed_package, type_id);
+    if !forms.is_empty() {
+        for (form, element_type) in forms {
+            found.push(FinPath {
+                path: path.clone(),
+                type_id: element_type,
+                form: Some(form),
+            });
+        }
     } else if let Some(CheckedType::Record { fields }) = structural_type(typed_package, type_id) {
         for (name, field_type) in fields {
             path.push(name);

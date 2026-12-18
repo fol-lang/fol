@@ -23,10 +23,8 @@ con[exp] SOCK_STREAM: int = 1;
 con[exp] SOCK_DGRAM: int = 2;
 con[exp] SOCK_SEQPACKET: int = 5;
 
-con[exp] PROT_NONE: int = 0;
 con[exp] PROT_READ: int = 1;
 con[exp] PROT_WRITE: int = 2;
-con[exp] PROT_EXEC: int = 4;
 
 pro[exp] poll(handles: vec[int], events: vec[int], timeout_ms: int): vec[int] = {
     return .fd_poll(handles, events, timeout_ms);
@@ -153,8 +151,9 @@ pro[exp] memfd_create(name: str, initial_size: int): int = {
     return .memfd_create(name, initial_size);
 };
 
-pro[exp] shm_open(name: str, create: int, mode: int): int = {
-    return .shm_open(name, create, mode);
+// mode: 0 opens existing, 1 creates if missing, 2 creates exclusively.
+pro[exp] shm_open(name: str, mode: int, size: int): int = {
+    return .shm_open(name, mode, size);
 };
 
 pro[exp] shm_unlink(name: str): int = {

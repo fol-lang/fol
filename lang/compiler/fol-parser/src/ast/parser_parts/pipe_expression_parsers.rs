@@ -245,7 +245,8 @@ impl AstParser {
     ) -> Result<AstNode, ParseError> {
         let mut lhs = self.parse_logical_or_expression(tokens)?;
 
-        for _ in 0..32 {
+        let mut stages = 0usize;
+        loop {
             let leading_comments = self.collect_comments_before(tokens, |key| {
                 matches!(key, KEYWORD::Symbol(SYMBOL::Pipe))
             })?;
@@ -257,6 +258,14 @@ impl AstParser {
             if !matches!(op_token.key(), KEYWORD::Symbol(SYMBOL::Pipe)) {
                 break;
             }
+
+            if stages >= 32 {
+                return Err(ParseError::from_token(
+                    &op_token,
+                    "Pipe expression exceeded 32-stage parser limit".to_string(),
+                ));
+            }
+            stages += 1;
 
             let consume_count = if matches!(
                 self.next_significant_key_from_window(tokens),

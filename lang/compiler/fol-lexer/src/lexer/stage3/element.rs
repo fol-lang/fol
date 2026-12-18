@@ -1,6 +1,6 @@
 use crate::lexer::stage2;
 use crate::point;
-use crate::token::{literal::LITERAL, void::VOID};
+use crate::token::{literal::LITERAL, symbol::SYMBOL, void::VOID};
 use crate::token::{KEYWORD, KEYWORD::*};
 use crate::{LexerError, Vod};
 use std::fmt;
@@ -86,8 +86,7 @@ impl Element {
                 || Self::is_trailing_float_terminator(&el.peek(1, false)?.key())))
             || (el.curr(false)?.key().is_dot()
                 && el.peek(0, false)?.key().is_decimal()
-                && (el.seek(0, false)?.key().is_continue()
-                    || el.seek(0, false)?.key().is_operator()))
+                && Self::allows_leading_dot_float(&el.seek(0, false)?.key()))
             || (el.curr(false)?.key().is_number() && el.seek(0, false)?.key().is_operator())
         {
             self.make_number(el)?;
@@ -99,7 +98,7 @@ impl Element {
         {
             self.set_key(Identifier);
         } else if (el.curr(false)?.key().is_numberish() && el.seek(0, false)?.key().is_continue())
-            && (el.peek(0, false)?.key().is_number()
+            && (el.peek(0, false)?.key().is_decimal()
                 && (el.seek(0, false)?.key().is_continue()
                     || el.seek(0, false)?.key().is_operator()
                     || el.seek(0, false)?.key().is_eol()))
@@ -107,6 +106,30 @@ impl Element {
             self.make_number(el)?;
         }
         Ok(())
+    }
+
+    fn allows_leading_dot_float(key: &KEYWORD) -> bool {
+        key.is_continue()
+            || key.is_operator()
+            || matches!(
+                key,
+                KEYWORD::Symbol(
+                    SYMBOL::Minus
+                        | SYMBOL::Plus
+                        | SYMBOL::Equal
+                        | SYMBOL::Star
+                        | SYMBOL::Root
+                        | SYMBOL::Percent
+                        | SYMBOL::Carret
+                        | SYMBOL::Colon
+                        | SYMBOL::Pipe
+                        | SYMBOL::Bang
+                        | SYMBOL::And
+                        | SYMBOL::Query
+                        | SYMBOL::AngleO
+                        | SYMBOL::AngleC
+                )
+            )
     }
 
     fn is_trailing_float_terminator(key: &KEYWORD) -> bool {
@@ -119,7 +142,9 @@ impl Element {
     }
 
     pub fn make_number(&mut self, el: &mut stage2::Elements) -> Vod {
-        self.set_key(Literal(LITERAL::Decimal));
+        if el.curr(false)?.key().is_decimal() {
+            self.set_key(Literal(LITERAL::Decimal));
+        }
 
         if el.curr(false)?.key().is_decimal()
             && el.peek(0, false)?.key().is_dot()

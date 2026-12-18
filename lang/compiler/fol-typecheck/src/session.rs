@@ -376,6 +376,7 @@ impl TypecheckSession {
                     return_type,
                     error_type,
                     has_default_body: routine.has_default_body,
+                    procedure: routine.procedure,
                 });
             }
             let mut required_fields = Vec::with_capacity(foreign_std.required_fields.len());
@@ -394,11 +395,24 @@ impl TypecheckSession {
                     field_type,
                 });
             }
+            let translated_generic_params = foreign_std
+                .generic_params
+                .iter()
+                .map(|sym| {
+                    translate_symbol_id(
+                        typed,
+                        &foreign_package.identity,
+                        &foreign_package.program,
+                        *sym,
+                        mounted_symbol_map,
+                    )
+                })
+                .collect();
             typed.record_typed_standard(crate::TypedStandard {
                 symbol_id: local_symbol_id,
                 scope_id: foreign_std.scope_id,
                 kind: foreign_std.kind,
-                generic_params: foreign_std.generic_params.clone(),
+                generic_params: translated_generic_params,
                 required_routines,
                 required_fields,
             });
@@ -452,6 +466,41 @@ impl TypecheckSession {
                 )
             })
             .transpose()?;
+        let translated_generic_params: Vec<SymbolId> = foreign_type
+            .generic_params
+            .iter()
+            .map(|sym| {
+                translate_symbol_id(
+                    typed,
+                    &foreign_package.identity,
+                    &foreign_package.program,
+                    *sym,
+                    mounted_symbol_map,
+                )
+            })
+            .collect();
+        let translated_generic_constraints = self.import_generic_constraints(
+            typed,
+            &foreign_package.identity,
+            &foreign_package.program,
+            &foreign_type.generic_constraints,
+            mounted_symbol_map,
+            imported_cache,
+        )?;
+        for (source_sym, local_sym) in foreign_type
+            .generic_params
+            .iter()
+            .zip(translated_generic_params.iter())
+        {
+            if let Some(capabilities) = foreign_package
+                .program
+                .generic_capability_constraints(*source_sym)
+            {
+                for capability in capabilities.clone() {
+                    typed.record_generic_capability_constraint(*local_sym, capability);
+                }
+            }
+        }
         let typed_symbol = typed.typed_symbol_mut(local_symbol_id).ok_or_else(|| {
             TypecheckError::new(
                 TypecheckErrorKind::SymbolTableCorrupted,
@@ -467,8 +516,9 @@ impl TypecheckSession {
         typed_symbol.declared_type = Some(translated);
         typed_symbol.receiver_type = translated_receiver;
         typed_symbol.param_defaults = foreign_type.param_defaults.clone();
-        typed_symbol.generic_params = foreign_type.generic_params.clone();
-        typed_symbol.generic_constraints = foreign_type.generic_constraints.clone();
+        typed_symbol.generic_params = translated_generic_params;
+        typed_symbol.generic_constraints = translated_generic_constraints;
+        typed_symbol.is_mutex = foreign_type.is_mutex;
         typed_symbol.is_channel_sender_capture = foreign_type.is_channel_sender_capture;
         typed_symbol.channel_receiver_params = foreign_type.channel_receiver_params.clone();
         typed_symbol.is_procedure = foreign_type.is_procedure;
@@ -634,12 +684,17 @@ impl TypecheckSession {
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 if kind == crate::DeclaredTypeKind::GenericParameter {
-                    // Generic parameters are opaque placeholders; expanding
-                    // their declared type would chase a self-reference.
+                    let local_symbol = translate_symbol_id(
+                        target_program,
+                        source_identity,
+                        source_program,
+                        symbol,
+                        mounted_symbol_map,
+                    );
                     target_program
                         .type_table_mut()
                         .intern(CheckedType::Declared {
-                            symbol,
+                            symbol: local_symbol,
                             name,
                             kind,
                             args: translated_args,
@@ -962,9 +1017,32 @@ impl TypecheckSession {
                         )?,
                     );
                 }
-                target_program.type_table_mut().intern(CheckedType::Record {
-                    fields: translated_fields,
-                })
+                let interned = target_program.type_table_mut().intern(CheckedType::Record {
+                    fields: translated_fields.clone(),
+                });
+                if let Some(source_layout) = source_program.record_layout(source_type_id) {
+                    let mut translated_layout = Vec::with_capacity(source_layout.len());
+                    for field in source_layout {
+                        let type_id = match translated_fields.get(&field.name).copied() {
+                            Some(id) => id,
+                            None => self.import_type_id(
+                                target_program,
+                                source_identity,
+                                source_program,
+                                field.type_id,
+                                mounted_symbol_map,
+                                imported_cache,
+                            )?,
+                        };
+                        translated_layout.push(crate::RecordFieldLayout {
+                            name: field.name.clone(),
+                            type_id,
+                            default: field.default.clone(),
+                        });
+                    }
+                    target_program.set_record_layout(interned, translated_layout);
+                }
+                interned
             }
             CheckedType::Entry { variants } => {
                 let mut translated_variants = BTreeMap::new();
@@ -1044,16 +1122,31 @@ impl TypecheckSession {
                         )
                     })
                     .transpose()?;
+                let translated_generic_params: Vec<SymbolId> = signature
+                    .generic_params
+                    .iter()
+                    .map(|sym| {
+                        translate_symbol_id(
+                            target_program,
+                            source_identity,
+                            source_program,
+                            *sym,
+                            mounted_symbol_map,
+                        )
+                    })
+                    .collect();
+                let translated_generic_constraints = self.import_generic_constraints(
+                    target_program,
+                    source_identity,
+                    source_program,
+                    &signature.generic_constraints,
+                    mounted_symbol_map,
+                    imported_cache,
+                )?;
                 let interned = target_program.type_table_mut().intern(CheckedType::Routine(
                     crate::RoutineType {
-                        // Carried across the boundary rather than dropped, so an
-                        // imported generic routine can be instantiated at the
-                        // call site. The parameter symbols stay FOREIGN ids,
-                        // matching how the generic-parameter types themselves
-                        // are imported, so both sides of a binding refer to the
-                        // same opaque placeholder and substitution matches.
-                        generic_params: signature.generic_params.clone(),
-                        generic_constraints: signature.generic_constraints.clone(),
+                        generic_params: translated_generic_params.clone(),
+                        generic_constraints: translated_generic_constraints,
                         param_names: signature.param_names.clone(),
                         param_defaults: signature.param_defaults.clone(),
                         variadic_index: signature.variadic_index,
@@ -1061,22 +1154,21 @@ impl TypecheckSession {
                         params,
                         return_type,
                         error_type,
-                        env_lifetime: false,
+                        env_lifetime: signature.env_lifetime,
                         procedure: signature.procedure,
                     },
                 ));
-                // The capability bounds must cross with the parameters. The
-                // bound check looks each parameter symbol up in the IMPORTING
-                // program's constraint map and skips one it cannot find, so
-                // importing parameters without their bounds would accept
-                // `sort` on an unordered element and fail later in rustc.
-                for generic_symbol in &signature.generic_params {
+                for (source_sym, local_sym) in signature
+                    .generic_params
+                    .iter()
+                    .zip(translated_generic_params.iter())
+                {
                     if let Some(capabilities) =
-                        source_program.generic_capability_constraints(*generic_symbol)
+                        source_program.generic_capability_constraints(*source_sym)
                     {
                         for capability in capabilities.clone() {
                             target_program
-                                .record_generic_capability_constraint(*generic_symbol, capability);
+                                .record_generic_capability_constraint(*local_sym, capability);
                         }
                     }
                 }
@@ -1084,9 +1176,87 @@ impl TypecheckSession {
             }
         };
 
+        if source_program.type_claims_lin(source_type_id) {
+            target_program.record_lin_type(translated);
+        }
+        if source_program.type_claims_fin(source_type_id) {
+            target_program.record_fin_type(translated);
+        }
         imported_cache.insert((source_identity.clone(), source_type_id), translated);
         Ok(translated)
     }
+
+    fn import_generic_constraints(
+        &mut self,
+        target_program: &mut TypedProgram,
+        source_identity: &PackageIdentity,
+        source_program: &TypedProgram,
+        constraints: &BTreeMap<SymbolId, Vec<crate::GenericConstraint>>,
+        mounted_symbol_map: &BTreeMap<(PackageIdentity, SymbolId), SymbolId>,
+        imported_cache: &mut BTreeMap<(PackageIdentity, CheckedTypeId), CheckedTypeId>,
+    ) -> Result<BTreeMap<SymbolId, Vec<crate::GenericConstraint>>, TypecheckError> {
+        let mut translated = BTreeMap::new();
+        for (param_symbol, list) in constraints {
+            let local_param = translate_symbol_id(
+                target_program,
+                source_identity,
+                source_program,
+                *param_symbol,
+                mounted_symbol_map,
+            );
+            let mut translated_list = Vec::with_capacity(list.len());
+            for constraint in list {
+                let local_standard = translate_symbol_id(
+                    target_program,
+                    source_identity,
+                    source_program,
+                    constraint.standard,
+                    mounted_symbol_map,
+                );
+                let args = constraint
+                    .args
+                    .iter()
+                    .map(|arg| {
+                        self.import_type_id(
+                            target_program,
+                            source_identity,
+                            source_program,
+                            *arg,
+                            mounted_symbol_map,
+                            imported_cache,
+                        )
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                translated_list.push(crate::GenericConstraint {
+                    standard: local_standard,
+                    args,
+                });
+            }
+            translated.insert(local_param, translated_list);
+        }
+        Ok(translated)
+    }
+}
+
+fn translate_symbol_id(
+    target_program: &mut TypedProgram,
+    source_identity: &PackageIdentity,
+    source_program: &TypedProgram,
+    symbol: SymbolId,
+    mounted_symbol_map: &BTreeMap<(PackageIdentity, SymbolId), SymbolId>,
+) -> SymbolId {
+    let origin = source_program
+        .declaration_origin(symbol)
+        .cloned()
+        .unwrap_or_else(|| MountedSymbolProvenance {
+            package_identity: source_identity.clone(),
+            foreign_symbol: symbol,
+        });
+    let key = (origin.package_identity.clone(), origin.foreign_symbol);
+    mounted_symbol_map
+        .get(&key)
+        .copied()
+        .unwrap_or_else(|| target_program.intern_external_declaration(origin))
 }
 
 fn validate_implicit_closure_captures(

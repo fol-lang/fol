@@ -225,7 +225,8 @@ pub fn execute_workspace_build_route(
                     &effective_config,
                     request.profile,
                     &resolved.selections,
-                    requested_step == FrontendBuildStep::Build.as_str(),
+                    requested_step == FrontendBuildStep::Build.as_str()
+                        || requested_step == "install",
                 )
             }
         }
@@ -344,18 +345,26 @@ pub(crate) fn plan_member_execution_from_graph(
             // the multi-artifact heuristic only applies to unresolved
             // default selections.
             let ambiguous_selection = selection.is_none()
-                && step_has_ambiguous_default_selection(evaluated, step.default_kind);
-            // The default `build` step over several executables builds all
-            // of them; only `run`/`test` genuinely need a single target.
+                && step_has_ambiguous_default_selection(graph, evaluated, step.default_kind);
+            // The default `build` or `install` step over several targets fans out
+            // over all of them; only `run`/`test` require a single target.
             let fan_out_selections = if ambiguous_selection
-                && step.default_kind == Some(fol_package::BuildDefaultStepKind::Build)
-            {
-                all_selections(
-                    member,
-                    graph,
-                    evaluated,
-                    fol_package::build_runtime::BuildRuntimeArtifactKind::Executable,
-                )
+                && matches!(
+                    step.default_kind,
+                    Some(fol_package::BuildDefaultStepKind::Build)
+                        | Some(fol_package::BuildDefaultStepKind::Install)
+                ) {
+                match step.default_kind {
+                    Some(fol_package::BuildDefaultStepKind::Install) => {
+                        install_selections(member, graph, evaluated)
+                    }
+                    _ => all_selections(
+                        member,
+                        graph,
+                        evaluated,
+                        fol_package::build_runtime::BuildRuntimeArtifactKind::Executable,
+                    ),
+                }
             } else {
                 Vec::new()
             };
@@ -363,7 +372,7 @@ pub(crate) fn plan_member_execution_from_graph(
                 selection,
                 ambiguous_selection,
                 fan_out_selections,
-                available_models: models_for_step(evaluated, &step.name, step.default_kind),
+                available_models: models_for_step(graph, evaluated, &step.name, step.default_kind),
                 description: step.description,
                 default_kind: step.default_kind,
                 name: step.name,
@@ -449,6 +458,10 @@ fn selection_for_step(
             evaluated,
             fol_package::build_runtime::BuildRuntimeArtifactKind::Test,
         ),
+        Some(fol_package::BuildDefaultStepKind::Install) => {
+            let installed = install_selections(member, graph, evaluated);
+            (installed.len() == 1).then(|| installed.into_iter().next().unwrap())
+        }
         _ => None,
     }
 }
@@ -570,6 +583,7 @@ fn synthesized_default_steps(
 }
 
 fn step_has_ambiguous_default_selection(
+    graph: &fol_package::BuildGraph,
     evaluated: &fol_package::build_eval::EvaluatedBuildProgram,
     default_kind: Option<fol_package::BuildDefaultStepKind>,
 ) -> bool {
@@ -586,6 +600,9 @@ fn step_has_ambiguous_default_selection(
                 evaluated,
                 fol_package::build_runtime::BuildRuntimeArtifactKind::Test,
             ) > 1
+        }
+        Some(fol_package::BuildDefaultStepKind::Install) => {
+            install_target_artifacts(graph, evaluated).len() > 1
         }
         _ => false,
     }
@@ -622,6 +639,7 @@ fn artifact_models(
 }
 
 fn models_for_step(
+    graph: &fol_package::BuildGraph,
     evaluated: &fol_package::build_eval::EvaluatedBuildProgram,
     step_name: &str,
     default_kind: Option<fol_package::BuildDefaultStepKind>,
@@ -657,8 +675,77 @@ fn models_for_step(
             evaluated,
             fol_package::build_runtime::BuildRuntimeArtifactKind::Test,
         ),
+        Some(fol_package::BuildDefaultStepKind::Install) => {
+            let mut models = install_target_artifacts(graph, evaluated)
+                .into_iter()
+                .map(|artifact| backend_fol_model(artifact.fol_model))
+                .collect::<Vec<_>>();
+            models.sort_by_key(|model| match model {
+                fol_backend::BackendFolModel::Core => 0,
+                fol_backend::BackendFolModel::Memo => 1,
+                fol_backend::BackendFolModel::Std => 1,
+            });
+            models.dedup();
+            models
+        }
         _ => Vec::new(),
     }
+}
+
+fn install_target_artifacts<'a>(
+    graph: &fol_package::BuildGraph,
+    evaluated: &'a fol_package::build_eval::EvaluatedBuildProgram,
+) -> Vec<&'a fol_package::build_runtime::BuildRuntimeArtifact> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut artifacts = Vec::new();
+    for install in graph.installs() {
+        if let Some(fol_package::BuildInstallTarget::Artifact(artifact_id)) = &install.target {
+            if seen.insert(*artifact_id) {
+                if let Some(artifact) = evaluated
+                    .artifacts
+                    .iter()
+                    .find(|candidate| candidate.artifact_id == *artifact_id)
+                {
+                    artifacts.push(artifact);
+                }
+            }
+        }
+    }
+    if !artifacts.is_empty() {
+        return artifacts;
+    }
+    let executables = evaluated
+        .artifacts
+        .iter()
+        .filter(|artifact| {
+            artifact.kind == fol_package::build_runtime::BuildRuntimeArtifactKind::Executable
+        })
+        .collect::<Vec<_>>();
+    if !executables.is_empty() {
+        return executables;
+    }
+    evaluated
+        .artifacts
+        .iter()
+        .filter(|artifact| {
+            matches!(
+                artifact.kind,
+                fol_package::build_runtime::BuildRuntimeArtifactKind::StaticLibrary
+                    | fol_package::build_runtime::BuildRuntimeArtifactKind::SharedLibrary
+            )
+        })
+        .collect()
+}
+
+fn install_selections(
+    member: &FrontendMemberBuildRoute,
+    graph: &fol_package::BuildGraph,
+    evaluated: &fol_package::build_eval::EvaluatedBuildProgram,
+) -> Vec<crate::compile::FrontendArtifactExecutionSelection> {
+    install_target_artifacts(graph, evaluated)
+        .into_iter()
+        .map(|artifact| artifact_selection(member, graph, evaluated, artifact))
+        .collect()
 }
 
 /// Every artifact of the given kind as an execution selection, in
@@ -760,7 +847,7 @@ fn step_execution_kind_from_default(
         fol_package::BuildDefaultStepKind::Run => Some(FrontendStepExecutionKind::Run),
         fol_package::BuildDefaultStepKind::Test => Some(FrontendStepExecutionKind::Test),
         fol_package::BuildDefaultStepKind::Check => Some(FrontendStepExecutionKind::Check),
-        fol_package::BuildDefaultStepKind::Install => None,
+        fol_package::BuildDefaultStepKind::Install => Some(FrontendStepExecutionKind::Build),
     }
 }
 
@@ -894,24 +981,18 @@ fn unknown_workspace_build_step_error(
         .map(|member| member.package_name.as_str())
         .collect::<Vec<_>>();
 
-    // A graph that declares only libraries has no `build` step because
-    // `synthesized_default_steps` emits steps for executables and tests only.
-    // Reporting that as a missing step is true and useless: the user did not
-    // forget to declare one, and V4 cannot build a library yet. Say that.
     if matches!(requested_step, "build" | "run" | "test")
         && declares_no_runnable_artifact(member_plans)
     {
-        {
-            return FrontendError::new(
-                FrontendErrorKind::InvalidInput,
-                format!(
-                    "workspace members {} declare no executable or test artifact, so there \
-                     is no '{requested_step}' step to run. Building a library artifact is \
-                     not yet supported. Add an executable artifact, or use 'fol code check'",
-                    members.join(", ")
-                ),
-            );
-        }
+        return FrontendError::new(
+            FrontendErrorKind::InvalidInput,
+            format!(
+                "workspace members {} declare no executable or test artifact, so there \
+                 is no default '{requested_step}' step to run. Name an explicit step with \
+                 '--step <NAME>', add an executable/test artifact, or use 'fol code check'",
+                members.join(", ")
+            ),
+        );
     }
 
     let known_steps = render_known_workspace_steps(member_plans);

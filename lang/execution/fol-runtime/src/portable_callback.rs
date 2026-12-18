@@ -102,6 +102,17 @@ impl<T: Copy + Send + Sync, const N: usize> CallbackRegistry<T, N> {
         Ok(Unlock(&self.lock))
     }
 
+    fn lock_spin(&self) -> Unlock<'_> {
+        while self
+            .lock
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        Unlock(&self.lock)
+    }
+
     pub fn try_register(&self, value: T) -> Result<Registration<'_, T, N>, CallbackError> {
         let _guard = self.try_lock()?;
         let mut index = 0;
@@ -159,7 +170,7 @@ impl<T: Copy + Send + Sync, const N: usize> CallbackRegistry<T, N> {
     }
 
     fn revoke(&self, index: usize, token: NonZeroUsize) -> Result<(), CallbackError> {
-        let _guard = self.try_lock()?;
+        let _guard = self.lock_spin();
         let entry = self.entries.get(index).ok_or(CallbackError::WrongContext)?;
         if unsafe { (&*entry.get()).as_ref().map(|(id, _)| *id) } != Some(token) {
             return Err(CallbackError::WrongContext);
@@ -254,9 +265,10 @@ impl FolHandle {
     }
 
     pub fn into_raw(mut self) -> *mut c_void {
+        let address = core::mem::replace(&mut self.address, core::ptr::null_mut());
         self.try_release_callbacks()
             .expect("callback keeper has an active dispatch");
-        core::mem::replace(&mut self.address, core::ptr::null_mut())
+        address
     }
 
     pub fn assert_callback_slot(&self) {
@@ -465,5 +477,68 @@ mod tests {
         );
         assert_eq!(REGISTRY.try_dispatch(live, |v| *v), Ok(19));
         assert_eq!(replacement.into_raw(), address);
+    }
+
+    #[test]
+    fn concurrent_dispatch_and_revoke_spin_instead_of_busy_panic() {
+        let registry = CallbackRegistry::<u32, 4>::new();
+        let keeper = registry.try_register(7).unwrap();
+        let keeper_ctx = keeper.context().addr();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let dispatcher = scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    let _ = registry
+                        .try_dispatch(core::ptr::without_provenance_mut(keeper_ctx), |v| *v);
+                }
+            });
+            for round in 0..256u32 {
+                let mut reg = loop {
+                    match registry.try_register(round) {
+                        Ok(r) => break r,
+                        Err(CallbackError::Busy) => core::hint::spin_loop(),
+                        Err(other) => panic!("unexpected register error: {other:?}"),
+                    }
+                };
+                reg.try_revoke().unwrap();
+            }
+            done.store(true, Ordering::Relaxed);
+            dispatcher.join().unwrap();
+        });
+        drop(keeper);
+    }
+
+    #[test]
+    fn into_raw_panic_during_active_dispatch_does_not_double_panic() {
+        static REGISTRY: CallbackRegistry<u32, 1> = CallbackRegistry::new();
+        let address = core::ptr::without_provenance_mut(0x2040);
+        let owner = FolHandle::from_raw(address);
+        let lease = REGISTRY.try_register(5).unwrap();
+        let token = lease.context().addr();
+        owner.retain_callback(lease);
+        let entered = Barrier::new(2);
+        let exit = Barrier::new(2);
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                assert_eq!(
+                    REGISTRY.try_dispatch(core::ptr::without_provenance_mut(token), |v| {
+                        entered.wait();
+                        exit.wait();
+                        *v
+                    }),
+                    Ok(5)
+                );
+            });
+            entered.wait();
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let _ = owner.into_raw();
+            }));
+            assert!(panicked.is_err());
+            exit.wait();
+            worker.join().unwrap();
+        });
+        assert!(REGISTRY
+            .revoke(0, NonZeroUsize::new(token).unwrap())
+            .is_ok());
     }
 }

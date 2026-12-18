@@ -148,14 +148,18 @@ pub(super) fn analyze_document_semantics<'a>(
                 .and_then(|name| name.to_str())
                 == Some("build.fol")
         });
+    let all_open_docs_exist_on_disk = open_docs.iter().all(|doc| {
+        crate::workspace::overlay_source_path(doc.path.as_path(), &mapping.analysis_root).is_none()
+            || doc.path.as_path().exists()
+    });
     let can_use_virtual_overlay = mapping.package_root.as_deref().is_some_and(|pkg_root| {
         !has_unsaved_build_fol
             && mapping
                 .active_internal_standard_aliases
                 .iter()
                 .all(|alias| pkg_root.join(".fol/pkg").join(alias).exists())
-            && (mapping.document_path.exists()
-                || mapping.document_path.parent().is_some_and(Path::is_dir))
+            && mapping.document_path.exists()
+            && all_open_docs_exist_on_disk
     });
 
     if can_use_virtual_overlay {

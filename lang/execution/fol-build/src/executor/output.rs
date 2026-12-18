@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 // ---- Execution output container ---
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ExecutionOutput {
     pub operations: Vec<BuildEvaluationOperation>,
     pub generated_files: Vec<BuildRuntimeGeneratedFile>,

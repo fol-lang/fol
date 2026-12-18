@@ -31,7 +31,7 @@ BK_SELF            `self`
 
 BK_BREAK           `break`
 BK_RETURN          `return`
-BK_YEILD           `yield`
+BK_YIELD           `yield`
 BK_DFR             `dfr`
 BK_PANIC           `panic`
 BK_REPORT          `report`
@@ -65,6 +65,7 @@ AK_VAR             `var`
 AK_FUN             `fun`
 AK_PRO             `pro`
 AK_LOG             `log`
+AK_ASM             `asm`
 AK_TYP             `typ`
 AK_STD             `std`
 
@@ -88,9 +89,9 @@ PK_EXI             `exi`
 
 ```
 
-These are reserved for theorems, proof blocks, and the `all` / `exi` binders
-(see [Proofs](../925_proofs/_index.md)). No grammar accepts them yet, so a
-program cannot use them at all, not even as names.
+These keywords introduce theorems, proof blocks, and the `all` / `exi` binders
+(see [Proofs](../925_proofs/_index.md)) and are reserved so programs cannot use
+them as ordinary identifiers.
 
 
 
@@ -103,7 +104,7 @@ TK_CHR             `chr`
 TK_BOL             `bol`
 
 TK_ARR             `arr`
-TTKVEC             `vec`
+TK_VEC             `vec`
 TK_SEQ             `seq`
 TK_MAT             `mat`
 TK_SET             `set`
@@ -138,7 +139,7 @@ TYPE KEYWORDS - TK:
 
 
 
-Note that all of the **type keywords** are of three characters long. It is recomanded that new identifiers not to be of the same number of characters, as one day in the future that same identifier can be used s a keyword in FOL compiler.
+Note that all of the **type keywords** are three characters long. It is recommended that new identifiers avoid three-character names that could collide with future type keywords.
 
 
 ## OK (option keywords)

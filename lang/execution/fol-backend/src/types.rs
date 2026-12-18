@@ -68,7 +68,9 @@ pub fn render_rust_type_in_workspace(
                 mangle_type_name(package, declaration.runtime_type, &declaration.name)
             ))
         }
-        LoweredType::GenericParameter { name } => Ok(sanitize_backend_ident(name)),
+        LoweredType::GenericParameter { name } => {
+            Ok(crate::mangle::sanitize_generic_param_name(name))
+        }
         LoweredType::Named {
             package, symbol, ..
         } => {
@@ -623,102 +625,347 @@ fn type_is_copy_inner(
     result
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TypeTraitFlags {
+    pub has_float: bool,
+    pub has_routine: bool,
+    pub has_weak: bool,
+    pub has_sender: bool,
+    pub has_underivable_array: bool,
+    pub has_foreign_handle: bool,
+    pub has_non_clone_concurrency: bool,
+}
+
+impl TypeTraitFlags {
+    fn merge(&mut self, other: Self) {
+        self.has_float |= other.has_float;
+        self.has_routine |= other.has_routine;
+        self.has_weak |= other.has_weak;
+        self.has_sender |= other.has_sender;
+        self.has_underivable_array |= other.has_underivable_array;
+        self.has_foreign_handle |= other.has_foreign_handle;
+        self.has_non_clone_concurrency |= other.has_non_clone_concurrency;
+    }
+}
+
+pub(crate) struct TypeRenderCache {
+    asm_used_records: std::collections::BTreeSet<LoweredTypeId>,
+    trait_flags: std::collections::HashMap<LoweredTypeId, TypeTraitFlags>,
+}
+
+impl TypeRenderCache {
+    pub(crate) fn new(workspace: &LoweredWorkspace) -> Self {
+        let asm_used_records = collect_asm_used_records(workspace);
+        Self {
+            asm_used_records,
+            trait_flags: std::collections::HashMap::new(),
+        }
+    }
+
+    pub(crate) fn record_used_in_asm(&self, runtime_type: LoweredTypeId) -> bool {
+        self.asm_used_records.contains(&runtime_type)
+    }
+
+    pub(crate) fn flags_for(
+        &mut self,
+        workspace: &LoweredWorkspace,
+        type_table: &LoweredTypeTable,
+        type_id: LoweredTypeId,
+    ) -> TypeTraitFlags {
+        if let Some(&cached) = self.trait_flags.get(&type_id) {
+            return cached;
+        }
+        let mut visiting = std::collections::BTreeSet::new();
+        let (flags, hit_cycle) = self.compute_flags(workspace, type_table, type_id, &mut visiting);
+        if !hit_cycle {
+            self.trait_flags.insert(type_id, flags);
+        }
+        flags
+    }
+
+    fn compute_flags(
+        &mut self,
+        workspace: &LoweredWorkspace,
+        type_table: &LoweredTypeTable,
+        type_id: LoweredTypeId,
+        visiting: &mut std::collections::BTreeSet<LoweredTypeId>,
+    ) -> (TypeTraitFlags, bool) {
+        if let Some(&cached) = self.trait_flags.get(&type_id) {
+            return (cached, false);
+        }
+        if !visiting.insert(type_id) {
+            return (TypeTraitFlags::default(), true);
+        }
+        let Some(ty) = type_table.get(type_id) else {
+            visiting.remove(&type_id);
+            return (TypeTraitFlags::default(), false);
+        };
+        let mut flags = TypeTraitFlags::default();
+        let mut hit_cycle = false;
+        match ty {
+            LoweredType::Builtin(LoweredBuiltinType::Float(_)) => flags.has_float = true,
+            LoweredType::Routine(_) => flags.has_routine = true,
+            LoweredType::ChannelSender { .. } => flags.has_sender = true,
+            LoweredType::ForeignHandle { .. } => flags.has_foreign_handle = true,
+            LoweredType::Channel { .. }
+            | LoweredType::ChannelReceiver { .. }
+            | LoweredType::Eventual { .. } => flags.has_non_clone_concurrency = true,
+            LoweredType::Pointer {
+                weak: true, target, ..
+            } => {
+                flags.has_weak = true;
+                let (child, cyc) = self.compute_flags(workspace, type_table, *target, visiting);
+                flags.merge(child);
+                hit_cycle |= cyc;
+            }
+            LoweredType::Pointer { target, .. } => {
+                let (child, cyc) = self.compute_flags(workspace, type_table, *target, visiting);
+                flags.merge(child);
+                hit_cycle |= cyc;
+            }
+            LoweredType::Array { element_type, size } => {
+                if size.is_some_and(|n| n > 32) {
+                    flags.has_underivable_array = true;
+                }
+                let (child, cyc) =
+                    self.compute_flags(workspace, type_table, *element_type, visiting);
+                flags.merge(child);
+                hit_cycle |= cyc;
+            }
+            LoweredType::Vector { element_type } | LoweredType::Sequence { element_type } => {
+                let (child, cyc) =
+                    self.compute_flags(workspace, type_table, *element_type, visiting);
+                flags.merge(child);
+                hit_cycle |= cyc;
+            }
+            LoweredType::Optional { inner }
+            | LoweredType::Owned { inner }
+            | LoweredType::Borrowed { inner, .. } => {
+                let (child, cyc) = self.compute_flags(workspace, type_table, *inner, visiting);
+                flags.merge(child);
+                hit_cycle |= cyc;
+            }
+            LoweredType::Error { inner: Some(inner) } => {
+                let (child, cyc) = self.compute_flags(workspace, type_table, *inner, visiting);
+                flags.merge(child);
+                hit_cycle |= cyc;
+            }
+            LoweredType::Map {
+                key_type,
+                value_type,
+            } => {
+                let (k, ck) = self.compute_flags(workspace, type_table, *key_type, visiting);
+                let (v, cv) = self.compute_flags(workspace, type_table, *value_type, visiting);
+                flags.merge(k);
+                flags.merge(v);
+                hit_cycle |= ck | cv;
+            }
+            LoweredType::Set { member_types }
+            | LoweredType::Relation {
+                columns: member_types,
+            } => {
+                for &m in member_types {
+                    let (child, cyc) = self.compute_flags(workspace, type_table, m, visiting);
+                    flags.merge(child);
+                    hit_cycle |= cyc;
+                }
+            }
+            LoweredType::Record { fields, .. } => {
+                for &fid in fields.values() {
+                    let (child, cyc) = self.compute_flags(workspace, type_table, fid, visiting);
+                    flags.merge(child);
+                    hit_cycle |= cyc;
+                }
+            }
+            LoweredType::Entry { variants } => {
+                for payload in variants.values().flatten() {
+                    let (child, cyc) =
+                        self.compute_flags(workspace, type_table, *payload, visiting);
+                    flags.merge(child);
+                    hit_cycle |= cyc;
+                }
+            }
+            LoweredType::Named {
+                package, symbol, ..
+            } => {
+                if let Some(decl) = workspace
+                    .package(package)
+                    .and_then(|pkg| pkg.type_decls.get(symbol))
+                {
+                    match &decl.kind {
+                        LoweredTypeDeclKind::Alias { target_type } => {
+                            let (child, cyc) =
+                                self.compute_flags(workspace, type_table, *target_type, visiting);
+                            flags.merge(child);
+                            hit_cycle |= cyc;
+                        }
+                        LoweredTypeDeclKind::Record { fields } => {
+                            for field in fields {
+                                let (child, cyc) = self.compute_flags(
+                                    workspace,
+                                    type_table,
+                                    field.type_id,
+                                    visiting,
+                                );
+                                flags.merge(child);
+                                hit_cycle |= cyc;
+                            }
+                        }
+                        LoweredTypeDeclKind::Entry { variants } => {
+                            for variant in variants {
+                                if let Some(payload) = variant.payload_type {
+                                    let (child, cyc) = self
+                                        .compute_flags(workspace, type_table, payload, visiting);
+                                    flags.merge(child);
+                                    hit_cycle |= cyc;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        visiting.remove(&type_id);
+        if !hit_cycle {
+            self.trait_flags.insert(type_id, flags);
+        }
+        (flags, hit_cycle)
+    }
+}
+
+fn collect_mentioned_types(
+    type_table: &LoweredTypeTable,
+    id: LoweredTypeId,
+    out: &mut std::collections::BTreeSet<LoweredTypeId>,
+) {
+    if !out.insert(id) {
+        return;
+    }
+    match type_table.get(id) {
+        Some(LoweredType::Borrowed { inner, .. })
+        | Some(LoweredType::Owned { inner })
+        | Some(LoweredType::Vector {
+            element_type: inner,
+        })
+        | Some(LoweredType::Array {
+            element_type: inner,
+            ..
+        }) => collect_mentioned_types(type_table, *inner, out),
+        Some(LoweredType::Record { fields, .. }) => {
+            for &fid in fields.values() {
+                collect_mentioned_types(type_table, fid, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_asm_used_records(
+    workspace: &LoweredWorkspace,
+) -> std::collections::BTreeSet<LoweredTypeId> {
+    let type_table = workspace.type_table();
+    let mut asm_routine_ids = std::collections::HashSet::new();
+    let mut asm_bodies = Vec::new();
+    let mut mentioned = std::collections::BTreeSet::new();
+    for pkg in workspace.packages() {
+        for routine in pkg.routine_decls.values() {
+            let Some(spec) = &routine.asm_spec else {
+                continue;
+            };
+            asm_routine_ids.insert(routine.id);
+            for arm in &spec.arms {
+                asm_bodies.push(arm.body.as_str());
+            }
+            if let Some(sig_id) = routine.signature {
+                if let Some(LoweredType::Routine(sig)) = type_table.get(sig_id) {
+                    for &pid in &sig.params {
+                        collect_mentioned_types(type_table, pid, &mut mentioned);
+                    }
+                }
+            }
+        }
+    }
+    if asm_routine_ids.is_empty() {
+        return mentioned;
+    }
+    for pkg in workspace.packages() {
+        for routine in pkg.routine_decls.values() {
+            for instr in routine.instructions.iter() {
+                if let fol_lower::LoweredInstrKind::Call { callee, args, .. } = &instr.kind {
+                    if asm_routine_ids.contains(callee) {
+                        for &arg_local in args {
+                            if let Some(lty) = routine
+                                .locals
+                                .get(arg_local)
+                                .and_then(|local| local.type_id)
+                            {
+                                collect_mentioned_types(type_table, lty, &mut mentioned);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !asm_bodies.is_empty() {
+        for pkg in workspace.packages() {
+            for decl in pkg.type_decls.values() {
+                if matches!(decl.kind, LoweredTypeDeclKind::Record { .. })
+                    && !mentioned.contains(&decl.runtime_type)
+                    && asm_bodies.iter().any(|body| body.contains(&decl.name))
+                {
+                    mentioned.insert(decl.runtime_type);
+                }
+            }
+        }
+    }
+    mentioned
+}
+
 fn aggregate_derives(
     workspace: &LoweredWorkspace,
     type_table: &LoweredTypeTable,
     field_types: impl Iterator<Item = LoweredTypeId>,
     include_default: bool,
     is_copy: bool,
+    portable: bool,
+    cache: &mut TypeRenderCache,
 ) -> String {
-    let mut has_float = false;
-    let mut has_routine = false;
-    let mut has_weak = false;
-    let mut has_sender = false;
-    let mut has_underivable_array = false;
-    let mut has_foreign_handle = false;
-    // Derive blockers propagate transitively through named/pointer fields (a
-    // Rust derive bound on the aggregate reaches every referenced type), so each
-    // check crosses `Named` boundaries via the workspace declarations.
+    let mut flags = TypeTraitFlags::default();
     for type_id in field_types {
-        if type_transitively_contains(
-            workspace,
-            type_table,
-            type_id,
-            &|ty| matches!(ty, LoweredType::Builtin(LoweredBuiltinType::Float(_))),
-            &mut std::collections::BTreeSet::new(),
-        ) {
-            has_float = true;
-        }
-        if type_transitively_contains_routine(workspace, type_table, type_id) {
-            has_routine = true;
-        }
-        if type_transitively_contains_underivable_array(workspace, type_table, type_id) {
-            has_underivable_array = true;
-        }
-        if type_transitively_contains(
-            workspace,
-            type_table,
-            type_id,
-            &|ty| matches!(ty, LoweredType::Pointer { weak: true, .. }),
-            &mut std::collections::BTreeSet::new(),
-        ) {
-            has_weak = true;
-        }
-        if type_transitively_contains(
-            workspace,
-            type_table,
-            type_id,
-            &|ty| matches!(ty, LoweredType::ChannelSender { .. }),
-            &mut std::collections::BTreeSet::new(),
-        ) {
-            has_sender = true;
-        }
-        if type_transitively_contains(
-            workspace,
-            type_table,
-            type_id,
-            &|ty| matches!(ty, LoweredType::ForeignHandle { .. }),
-            &mut std::collections::BTreeSet::new(),
-        ) {
-            has_foreign_handle = true;
-        }
+        flags.merge(cache.flags_for(workspace, type_table, type_id));
     }
-    // A routine field is an `Rc<dyn Fn>` closure handle, which implements
-    // neither `Debug` nor `PartialEq`; a `Weak<T>` field implements neither
-    // `PartialEq` nor `Eq`; a `FolHandle` implements neither `Clone` nor `Ord`.
+    let blocks_clone_and_eq = flags.has_foreign_handle || flags.has_non_clone_concurrency;
+    let blocks_debug = flags.has_routine || (portable && flags.has_foreign_handle);
     let mut derives = vec![];
-    if !has_routine {
+    if !blocks_debug {
         derives.push("Debug");
     }
-    if is_copy && !has_foreign_handle {
+    if is_copy && !blocks_clone_and_eq {
         derives.push("Copy");
     }
-    if !has_foreign_handle {
+    if !blocks_clone_and_eq {
         derives.push("Clone");
     }
-    // Ordering rides along with equality: FOL's `ord` capability admits an
-    // aggregate whose fields are orderable, and `.sort()` on a `vec[Record]`
-    // typechecks on that basis, so the emitted type has to actually support the
-    // comparison. Without the derive that call passed typecheck and then failed
-    // in rustc asking for `#[derive(PartialOrd)]`.
-    //
-    // The gate is the same as `PartialEq`'s because the field requirements are:
-    // every runtime type reachable as a FOL field that implements `PartialEq`
-    // also implements `PartialOrd`. `Rc<dyn Fn>` closures and `Weak<T>` handles
-    // implement neither.
-    if !has_weak && !has_routine && !has_sender {
+    let blocks_eq = flags.has_weak
+        || flags.has_routine
+        || flags.has_sender
+        || flags.has_non_clone_concurrency
+        || (portable && flags.has_foreign_handle);
+    if !blocks_eq {
         derives.push("PartialEq");
-        if !has_foreign_handle {
+        if !flags.has_foreign_handle {
             derives.push("PartialOrd");
         }
-        if !has_float {
+        if !flags.has_float {
             derives.push("Eq");
-            if !has_foreign_handle {
+            if !flags.has_foreign_handle {
                 derives.push("Ord");
             }
         }
     }
-    if include_default && !has_routine && !has_underivable_array {
+    if include_default && !flags.has_routine && !flags.has_underivable_array {
         derives.push("Default");
     }
     format!("#[derive({})]", derives.join(", "))
@@ -729,6 +976,25 @@ pub fn render_record_definition(
     package_identity: &PackageIdentity,
     type_decl: &LoweredTypeDecl,
     type_table: &LoweredTypeTable,
+) -> BackendResult<String> {
+    let mut cache = TypeRenderCache::new(workspace);
+    render_record_definition_with_cache(
+        workspace,
+        package_identity,
+        type_decl,
+        type_table,
+        false,
+        &mut cache,
+    )
+}
+
+pub(crate) fn render_record_definition_with_cache(
+    workspace: &LoweredWorkspace,
+    package_identity: &PackageIdentity,
+    type_decl: &LoweredTypeDecl,
+    type_table: &LoweredTypeTable,
+    portable: bool,
+    cache: &mut TypeRenderCache,
 ) -> BackendResult<String> {
     let LoweredTypeDeclKind::Record { fields } = &type_decl.kind else {
         return Err(BackendError::new(
@@ -758,15 +1024,15 @@ pub fn render_record_definition(
         fields.iter().map(|field| field.type_id),
         true,
         is_copy,
+        portable,
+        cache,
     );
     let type_name = mangle_type_name(package_identity, type_decl.runtime_type, &type_decl.name);
-    // A record holding a routine value cannot derive `Default` (an `Rc<dyn Fn>`
-    // has none), so hand-write one that builds every field from its own default
-    // expression. Callers still reach the record through `Default::default()`.
-    let default_impl = if fields.iter().any(|field| {
-        type_transitively_contains_routine(workspace, type_table, field.type_id)
-            || type_transitively_contains_underivable_array(workspace, type_table, field.type_id)
-    }) {
+    let needs_manual_default = fields.iter().any(|field| {
+        let f = cache.flags_for(workspace, type_table, field.type_id);
+        f.has_routine || f.has_underivable_array
+    });
+    let default_impl = if needs_manual_default {
         let rendered_defaults = fields
             .iter()
             .map(|field| {
@@ -788,35 +1054,16 @@ pub fn render_record_definition(
     } else {
         String::new()
     };
-    // A record mounted from a C header gets C's layout, because the provider
-    // reads it at C's offsets. The fields are already in declaration order by
-    // the time they reach here, which is the other half of that promise --
-    // `repr(C)` on a reordered struct would be a different struct with the
-    // same name.
-    //
-    // Only imported records: FOL's own are Rust's to lay out, and pinning them
-    // would forbid rearrangements the language is entitled to make.
     let (layout, layout_assertion) = match type_table.get(type_decl.runtime_type) {
         Some(fol_lower::LoweredType::ForeignRecord {
             alias, name, align, ..
         }) => {
-            // Checked, not argued. `repr(C)` plus declaration order should
-            // reproduce what GERC measured, and "should" is not a thing to
-            // hand C an address on: this compares the two real types and fails
-            // the build if they ever disagree.
             let provider = format!(
                 "{}::{}::{}",
                 crate::mangle::FOREIGN_ADAPTER_CRATE,
                 crate::mangle::foreign_adapter_module_name(alias),
                 fol_abi::record_layout_alias(name),
             );
-            // Per field, not just the whole: size and alignment agree between
-            // two structs whose fields are in a different order, so checking
-            // only those would pass a transposition -- the one failure this
-            // boundary has actually produced before. `offset_of!` on each
-            // field is the check that cannot.
-            // Opaque filler has no provider field to compare with; the size
-            // and alignment checks below still cover it.
             let offsets = fields
                 .iter()
                 .filter(|field| !field.name.starts_with(fol_abi::OPAQUE_FIELD_PREFIX))
@@ -841,15 +1088,13 @@ pub fn render_record_definition(
                  \"imported record '{name}' does not have the alignment the C header measured\"\n);\n\
                  {offsets}"
             );
-            // A raised C alignment is reproduced, or the provider could read
-            // a FOL value the C compiler assumed was more aligned than it is.
             let repr = match align {
                 Some(bytes) => format!("#[repr(C, align({bytes}))]\n"),
                 None => "#[repr(C)]\n".to_string(),
             };
             (repr, assertion)
         }
-        _ if workspace_uses_record_in_asm(workspace, type_decl) => {
+        _ if cache.record_used_in_asm(type_decl.runtime_type) => {
             ("#[repr(C)]\n".to_string(), String::new())
         }
         _ => (String::new(), String::new()),
@@ -857,87 +1102,6 @@ pub fn render_record_definition(
     Ok(format!(
         "{derives}\n{layout}pub struct {type_name} {{\n{rendered_fields}\n}}\n{default_impl}{layout_assertion}"
     ))
-}
-
-fn lowered_type_mentions_target(
-    type_table: &LoweredTypeTable,
-    id: LoweredTypeId,
-    target: LoweredTypeId,
-) -> bool {
-    if id == target {
-        return true;
-    }
-    match type_table.get(id) {
-        Some(LoweredType::Borrowed { inner, .. })
-        | Some(LoweredType::Owned { inner })
-        | Some(LoweredType::Vector {
-            element_type: inner,
-        })
-        | Some(LoweredType::Array {
-            element_type: inner,
-            ..
-        }) => lowered_type_mentions_target(type_table, *inner, target),
-        Some(LoweredType::Record { fields, .. }) => fields
-            .values()
-            .any(|&fid| lowered_type_mentions_target(type_table, fid, target)),
-        _ => false,
-    }
-}
-
-fn workspace_uses_record_in_asm(workspace: &LoweredWorkspace, type_decl: &LoweredTypeDecl) -> bool {
-    let type_table = workspace.type_table();
-    let mut asm_routine_ids = std::collections::HashSet::new();
-    for pkg in workspace.packages() {
-        for routine in pkg.routine_decls.values() {
-            let Some(spec) = &routine.asm_spec else {
-                continue;
-            };
-            asm_routine_ids.insert(routine.id);
-            if spec
-                .arms
-                .iter()
-                .any(|arm| arm.body.contains(&type_decl.name))
-            {
-                return true;
-            }
-            if let Some(sig_id) = routine.signature {
-                if let Some(LoweredType::Routine(sig)) = type_table.get(sig_id) {
-                    for &pid in &sig.params {
-                        if lowered_type_mentions_target(type_table, pid, type_decl.runtime_type) {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if asm_routine_ids.is_empty() {
-        return false;
-    }
-    for pkg in workspace.packages() {
-        for routine in pkg.routine_decls.values() {
-            for instr in routine.instructions.iter() {
-                if let fol_lower::LoweredInstrKind::Call { callee, args, .. } = &instr.kind {
-                    if asm_routine_ids.contains(callee) {
-                        for &arg_local in args {
-                            if let Some(local) = routine.locals.get(arg_local) {
-                                if let Some(lty) = local.type_id {
-                                    if lowered_type_mentions_target(
-                                        type_table,
-                                        lty,
-                                        type_decl.runtime_type,
-                                    ) {
-                                        return true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    false
 }
 
 pub fn render_record_trait_impl(
@@ -1003,6 +1167,25 @@ pub fn render_entry_definition(
     type_decl: &LoweredTypeDecl,
     type_table: &LoweredTypeTable,
 ) -> BackendResult<String> {
+    let mut cache = TypeRenderCache::new(workspace);
+    render_entry_definition_with_cache(
+        workspace,
+        package_identity,
+        type_decl,
+        type_table,
+        false,
+        &mut cache,
+    )
+}
+
+pub(crate) fn render_entry_definition_with_cache(
+    workspace: &LoweredWorkspace,
+    package_identity: &PackageIdentity,
+    type_decl: &LoweredTypeDecl,
+    type_table: &LoweredTypeTable,
+    portable: bool,
+    cache: &mut TypeRenderCache,
+) -> BackendResult<String> {
     let LoweredTypeDeclKind::Entry { variants } = &type_decl.kind else {
         return Err(BackendError::new(
             BackendErrorKind::InvalidInput,
@@ -1016,8 +1199,13 @@ pub fn render_entry_definition(
         .collect::<BackendResult<Vec<_>>>()?
         .join("\n");
     let type_name = mangle_type_name(package_identity, type_decl.runtime_type, &type_decl.name);
-    let default_variant =
-        render_entry_default_variant(workspace, type_decl.runtime_type, variants, type_table)?;
+    let default_variant = render_entry_default_variant(
+        workspace,
+        type_decl.runtime_type,
+        variants,
+        type_table,
+        cache,
+    )?;
     let is_copy = type_is_copy(Some(workspace), type_table, type_decl.runtime_type);
     let derives = aggregate_derives(
         workspace,
@@ -1025,6 +1213,8 @@ pub fn render_entry_definition(
         variants.iter().filter_map(|variant| variant.payload_type),
         false,
         is_copy,
+        portable,
+        cache,
     );
 
     Ok(format!(
@@ -1205,6 +1395,7 @@ fn render_entry_default_variant(
     entry_runtime_type: LoweredTypeId,
     variants: &[LoweredVariantLayout],
     type_table: &LoweredTypeTable,
+    cache: &mut TypeRenderCache,
 ) -> BackendResult<String> {
     if variants.is_empty() {
         return Err(BackendError::new(
@@ -1237,10 +1428,11 @@ fn render_entry_default_variant(
             )
         })?;
     Ok(match default_variant.payload_type {
-        // A routine payload has no `Default`, so the variant is built from the
-        // payload type's own default expression instead.
         Some(payload_type)
-            if type_transitively_contains_routine(workspace, type_table, payload_type) =>
+            if {
+                let f = cache.flags_for(workspace, type_table, payload_type);
+                f.has_routine || f.has_underivable_array
+            } =>
         {
             format!(
                 "Self::{}({})",
@@ -1948,6 +2140,117 @@ mod tests {
         assert_eq!(
             render_rust_type(&table, recoverable_fn_id),
             Ok("std::rc::Rc<dyn Fn() -> rt::FolRecover<rt::FolInt, rt_model::FolStr>>".to_string())
+        );
+    }
+
+    #[test]
+    fn concurrency_aggregates_only_derive_debug_and_default() {
+        let workspace = sample_lowered_workspace();
+        let package_identity = workspace.entry_package().identity.clone();
+        let unit_id = workspace.entry_package().source_units[0].source_unit_id;
+        let mut table = workspace.type_table().clone();
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
+        let ch_id = table.intern(LoweredType::Channel {
+            element_type: int_id,
+        });
+        let rx_id = table.intern(LoweredType::ChannelReceiver {
+            element_type: int_id,
+        });
+        let ev_id = table.intern(LoweredType::Eventual {
+            value_type: int_id,
+            error_type: None,
+        });
+        for (idx, field_ty) in [(50, ch_id), (51, rx_id), (52, ev_id)] {
+            let decl = LoweredTypeDecl {
+                symbol_id: fol_resolver::SymbolId(idx),
+                source_unit_id: unit_id,
+                name: format!("Holder{idx}"),
+                runtime_type: fol_lower::LoweredTypeId(1000 + idx),
+                kind: LoweredTypeDeclKind::Record {
+                    fields: vec![fol_lower::LoweredFieldLayout {
+                        name: "inner".to_string(),
+                        type_id: field_ty,
+                    }],
+                },
+            };
+            let rendered =
+                render_record_definition(&workspace, &package_identity, &decl, &table).unwrap();
+            assert!(
+                rendered.starts_with("#[derive(Debug, Default)]\n"),
+                "expected Debug+Default only, got:\n{rendered}"
+            );
+        }
+    }
+
+    #[test]
+    fn entry_default_variant_with_large_array_uses_from_fn() {
+        let workspace = sample_lowered_workspace();
+        let package_identity = workspace.entry_package().identity.clone();
+        let unit_id = workspace.entry_package().source_units[0].source_unit_id;
+        let mut table = workspace.type_table().clone();
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
+        let arr_id = table.intern(LoweredType::Array {
+            element_type: int_id,
+            size: Some(40),
+        });
+        let decl = LoweredTypeDecl {
+            symbol_id: fol_resolver::SymbolId(60),
+            source_unit_id: unit_id,
+            name: "BigEntry".to_string(),
+            runtime_type: fol_lower::LoweredTypeId(1060),
+            kind: LoweredTypeDeclKind::Entry {
+                variants: vec![LoweredVariantLayout {
+                    name: "Buf".to_string(),
+                    discriminant: 0,
+                    explicit: false,
+                    payload_type: Some(arr_id),
+                }],
+            },
+        };
+        let rendered =
+            render_entry_definition(&workspace, &package_identity, &decl, &table).unwrap();
+        assert!(
+            rendered.contains("core::array::from_fn"),
+            "expected core::array::from_fn in Entry Default impl:\n{rendered}"
+        );
+        assert!(!rendered.contains("Self::Buf(Default::default())"));
+    }
+
+    #[test]
+    fn portable_foreign_handle_record_omits_debug_and_partial_eq() {
+        let workspace = sample_lowered_workspace();
+        let package_identity = workspace.entry_package().identity.clone();
+        let unit_id = workspace.entry_package().source_units[0].source_unit_id;
+        let mut table = workspace.type_table().clone();
+        let handle_id = table.intern(LoweredType::ForeignHandle {
+            alias: "c".to_string(),
+            domain: "Ctx".to_string(),
+        });
+        let decl = LoweredTypeDecl {
+            symbol_id: fol_resolver::SymbolId(61),
+            source_unit_id: unit_id,
+            name: "Wrap".to_string(),
+            runtime_type: fol_lower::LoweredTypeId(1061),
+            kind: LoweredTypeDeclKind::Record {
+                fields: vec![fol_lower::LoweredFieldLayout {
+                    name: "h".to_string(),
+                    type_id: handle_id,
+                }],
+            },
+        };
+        let mut cache = super::TypeRenderCache::new(&workspace);
+        let rendered = super::render_record_definition_with_cache(
+            &workspace,
+            &package_identity,
+            &decl,
+            &table,
+            true,
+            &mut cache,
+        )
+        .unwrap();
+        assert!(
+            rendered.starts_with("#[derive(Default)]\n"),
+            "got:\n{rendered}"
         );
     }
 }

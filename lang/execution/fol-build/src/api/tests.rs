@@ -1061,3 +1061,34 @@ fn output_handles_cover_local_and_dependency_generated_sources() {
         } if dependency_alias == "core" && output_name == "bindings"
     ));
 }
+
+#[test]
+fn build_name_and_install_path_reject_traversal() {
+    assert_eq!(
+        validate_build_name("."),
+        Err(BuildApiNameError::InvalidCharacter('.'))
+    );
+    assert_eq!(
+        validate_build_name(".."),
+        Err(BuildApiNameError::InvalidCharacter('.'))
+    );
+
+    let mut graph = BuildGraph::new();
+    let mut api = BuildApi::with_install_prefix(&mut graph, "/opt/demo");
+    assert!(api
+        .install_file(InstallFileRequest {
+            name: "escape".to_string(),
+            path: "../outside.txt".to_string(),
+            depends_on: Vec::new(),
+        })
+        .is_err());
+    assert!(api
+        .install_dir(InstallDirRequest {
+            name: "escape-dir".to_string(),
+            path: "/etc/passwd".to_string(),
+            depends_on: Vec::new(),
+        })
+        .is_err());
+    assert!(api.graph().installs().is_empty());
+    assert!(api.graph().steps().is_empty());
+}

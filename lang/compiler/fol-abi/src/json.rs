@@ -269,11 +269,16 @@ impl Reader<'_> {
         if self.peek()? == b'-' {
             self.offset += 1;
         }
+        let digits_start = self.offset;
         while matches!(self.bytes.get(self.offset), Some(b'0'..=b'9')) {
             self.offset += 1;
         }
-        // A fraction or exponent is not a mistake to round; the schema has no
-        // place to put one, so reading it would silently change the value.
+        if self.offset == digits_start {
+            return Err(JsonError::InvalidNumber { offset: start });
+        }
+        if self.bytes[digits_start] == b'0' && self.offset > digits_start + 1 {
+            return Err(JsonError::InvalidNumber { offset: start });
+        }
         if matches!(self.bytes.get(self.offset), Some(b'.' | b'e' | b'E')) {
             return Err(JsonError::InvalidNumber { offset: start });
         }
@@ -292,6 +297,12 @@ impl Reader<'_> {
             self.offset += 1;
             match byte {
                 b'"' => return Ok(text),
+                0x00..=0x1F => {
+                    return Err(JsonError::UnexpectedByte {
+                        offset: self.offset - 1,
+                        found: byte as char,
+                    })
+                }
                 b'\\' => {
                     let escape = self.peek()?;
                     self.offset += 1;
@@ -313,8 +324,6 @@ impl Reader<'_> {
                     });
                 }
                 _ => {
-                    // Multi-byte UTF-8 arrives one byte at a time here, so the
-                    // whole sequence is collected before it is decoded.
                     let start = self.offset - 1;
                     while self
                         .bytes
@@ -335,16 +344,40 @@ impl Reader<'_> {
         }
     }
 
-    fn read_unicode_escape(&mut self) -> Result<char, JsonError> {
+    fn read_hex_u16(&mut self) -> Result<u16, JsonError> {
         let start = self.offset;
         let end = start + 4;
         let digits = self.bytes.get(start..end).ok_or(JsonError::UnexpectedEnd)?;
+        if !digits.iter().all(u8::is_ascii_hexdigit) {
+            return Err(JsonError::InvalidEscape { offset: start });
+        }
         let text =
             std::str::from_utf8(digits).map_err(|_| JsonError::InvalidEscape { offset: start })?;
-        let code = u32::from_str_radix(text, 16)
+        let code = u16::from_str_radix(text, 16)
             .map_err(|_| JsonError::InvalidEscape { offset: start })?;
         self.offset = end;
-        char::from_u32(code).ok_or(JsonError::InvalidEscape { offset: start })
+        Ok(code)
+    }
+
+    fn read_unicode_escape(&mut self) -> Result<char, JsonError> {
+        let start = self.offset;
+        let code = self.read_hex_u16()?;
+        if (0xD800..=0xDBFF).contains(&code) {
+            if self.bytes.get(self.offset..self.offset + 2) != Some(b"\\u") {
+                return Err(JsonError::InvalidEscape { offset: start });
+            }
+            self.offset += 2;
+            let low = self.read_hex_u16()?;
+            if !(0xDC00..=0xDFFF).contains(&low) {
+                return Err(JsonError::InvalidEscape { offset: start });
+            }
+            let combined = 0x10000 + ((u32::from(code - 0xD800) << 10) | u32::from(low - 0xDC00));
+            return char::from_u32(combined).ok_or(JsonError::InvalidEscape { offset: start });
+        }
+        if (0xDC00..=0xDFFF).contains(&code) {
+            return Err(JsonError::InvalidEscape { offset: start });
+        }
+        char::from_u32(u32::from(code)).ok_or(JsonError::InvalidEscape { offset: start })
     }
 
     fn read_array(&mut self) -> Result<JsonValue, JsonError> {
@@ -546,6 +579,25 @@ mod tests {
         assert_eq!(value.integer_field("max").expect("max"), i64::MAX);
         assert_eq!(value.integer_field("zero").expect("zero"), 0);
         assert_eq!(value.integer_field("neg").expect("neg"), -1);
+    }
+
+    #[test]
+    fn rfc8259_surrogates_hex_controls_and_leading_zeros_are_enforced() {
+        let emoji = JsonValue::parse(r#""\uD83D\uDE00""#).expect("valid surrogate pair");
+        assert_eq!(emoji.as_str(), Some("😀"));
+
+        assert!(JsonValue::parse(r#""\uD83D""#).is_err());
+        assert!(JsonValue::parse(r#""\uDE00""#).is_err());
+        assert!(JsonValue::parse(r#""\uD83D\u0041""#).is_err());
+        assert!(JsonValue::parse(r#""\u+041""#).is_err());
+        assert!(JsonValue::parse(r#""\u-041""#).is_err());
+        assert!(JsonValue::parse("\"\x01\"").is_err());
+        assert!(JsonValue::parse("\"\n\"").is_err());
+        assert!(JsonValue::parse("01").is_err());
+        assert!(JsonValue::parse("-01").is_err());
+        assert!(JsonValue::parse("-").is_err());
+        assert_eq!(JsonValue::parse("0").expect("zero").as_i64(), Some(0));
+        assert_eq!(JsonValue::parse("-0").expect("neg zero").as_i64(), Some(0));
     }
 }
 

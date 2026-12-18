@@ -45,6 +45,15 @@ pub fn render_adapter_module_with_dispatch(
     raw_sigs: &crate::interface::RawFnSignatures,
     dispatch: &AdapterDispatch,
 ) -> Result<String, AdapterError> {
+    let no_std = is_no_std_target(&interface.target);
+    if no_std && matches!(dispatch, AdapterDispatch::Dynamic { .. }) {
+        return Err(AdapterError::UnsupportedType {
+            symbol: interface.alias.clone(),
+            detail: "dynamic loading requires std and is not supported on no_std targets"
+                .to_string(),
+        });
+    }
+
     let mut rendered = String::new();
     rendered.push_str(&format!(
         "// Generated FOL-owned safe adapters for C import '{}'.\n\
@@ -114,6 +123,14 @@ pub fn render_adapter_module_with_dispatch(
             continue;
         }
         if routine.loader.is_some() || is_dynamic {
+            if no_std {
+                return Err(AdapterError::UnsupportedType {
+                    symbol: routine.symbol.clone(),
+                    detail:
+                        "runtime symbol loading requires std and is not supported on no_std targets"
+                            .to_string(),
+                });
+            }
             rendered.push_str(&render_symbol_resolver(
                 interface, routine, raw_crate, raw_sigs, is_dynamic,
             )?);
@@ -124,19 +141,25 @@ pub fn render_adapter_module_with_dispatch(
         if !routine.renders_adapter() {
             continue;
         }
-        rendered.push_str(&render_adapter(interface, routine, raw_crate, is_dynamic)?);
+        rendered.push_str(&render_adapter(
+            interface, routine, raw_crate, is_dynamic, no_std,
+        )?);
     }
 
     rendered.push_str("}\n");
     Ok(rendered)
 }
 
+fn is_no_std_target(target: &fol_types::ResolvedTarget) -> bool {
+    target.rust_target_triple() == crate::CORTEX_M_STATIC_IMPORT_TARGET
+        || target.os() == fol_types::TargetOs::BareMetal
+}
+
 fn render_dynamic_runtime(default_soname: &str) -> String {
     format!(
         "    const __FOL_DEFAULT_SONAME: &str = {default_soname:?};\n\
          \x20   const __FOL_RTLD_NOW_LOCAL: core::ffi::c_int = 2;\n\
-         \x20   static __FOL_DL_HANDLE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();\n\
-         \x20   static __FOL_DL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());\n\
+         \x20   static __FOL_DL_HANDLE: std::sync::Mutex<Option<(std::string::String, usize)>> = std::sync::Mutex::new(None);\n\
          \x20   static __FOL_DL_ERR: std::sync::Mutex<std::string::String> = std::sync::Mutex::new(std::string::String::new());\n\
          \x20   extern \"C\" {{\n\
          \x20       fn dlopen(filename: *const core::ffi::c_char, flags: core::ffi::c_int) -> *mut core::ffi::c_void;\n\
@@ -149,12 +172,11 @@ fn render_dynamic_runtime(default_soname: &str) -> String {
          \x20       }}\n\
          \x20   }}\n\
          \x20   fn __fol_open_path(path: &str) -> Result<usize, std::string::String> {{\n\
-         \x20       if let Some(&h) = __FOL_DL_HANDLE.get() {{\n\
-         \x20           return Ok(h);\n\
-         \x20       }}\n\
-         \x20       let _guard = __FOL_DL_LOCK.lock().unwrap_or_else(|e| e.into_inner());\n\
-         \x20       if let Some(&h) = __FOL_DL_HANDLE.get() {{\n\
-         \x20           return Ok(h);\n\
+         \x20       let mut guard = __FOL_DL_HANDLE.lock().unwrap_or_else(|e| e.into_inner());\n\
+         \x20       if let Some((ref loaded_path, h)) = *guard {{\n\
+         \x20           if loaded_path == path {{\n\
+         \x20               return Ok(h);\n\
+         \x20           }}\n\
          \x20       }}\n\
          \x20       let cpath = std::ffi::CString::new(path)\n\
          \x20           .map_err(|_| std::string::String::from(\"library path contains interior NUL\"))?;\n\
@@ -175,11 +197,20 @@ fn render_dynamic_runtime(default_soname: &str) -> String {
          \x20       }}\n\
          \x20       __fol_set_dl_err(std::string::String::new());\n\
          \x20       let addr = handle as usize;\n\
-         \x20       let _ = __FOL_DL_HANDLE.set(addr);\n\
+         \x20       *guard = Some((std::string::String::from(path), addr));\n\
          \x20       Ok(addr)\n\
          \x20   }}\n\
+         \x20   fn __fol_current_or_default() -> Result<usize, std::string::String> {{\n\
+         \x20       {{\n\
+         \x20           let guard = __FOL_DL_HANDLE.lock().unwrap_or_else(|e| e.into_inner());\n\
+         \x20           if let Some((_, h)) = *guard {{\n\
+         \x20               return Ok(h);\n\
+         \x20           }}\n\
+         \x20       }}\n\
+         \x20       __fol_open_path(__FOL_DEFAULT_SONAME)\n\
+         \x20   }}\n\
          \x20   fn __fol_resolve_sym(name: &str) -> *mut core::ffi::c_void {{\n\
-         \x20       let handle = __fol_open_path(__FOL_DEFAULT_SONAME).unwrap_or_else(|err| {{\n\
+         \x20       let handle = __fol_current_or_default().unwrap_or_else(|err| {{\n\
          \x20           panic!(\"fol interop fault: failed to dynamically load '{{__FOL_DEFAULT_SONAME}}': {{err}}\")\n\
          \x20       }});\n\
          \x20       let cname = std::ffi::CString::new(name).expect(\"C symbol has no interior NUL\");\n\
@@ -207,7 +238,7 @@ fn render_symbol_resolver(
             symbol: symbol.clone(),
             detail: "missing raw C function signature for runtime symbol dispatch".to_string(),
         })?;
-    let resolve_expr = if let Some(loader) = &routine.loader {
+    let helper = if let Some(loader) = &routine.loader {
         let loader_uses_slot = is_dynamic
             || interface
                 .routines
@@ -218,44 +249,45 @@ fn render_symbol_resolver(
         } else {
             format!("{raw_crate}::{loader}")
         };
-        format!(
+        let resolve_expr = format!(
             "let __cname = std::ffi::CString::new({symbol:?}).expect(\"symbol has no NUL\");\n\
-             \x20           // SAFETY: `{loader}` resolves a C proc address for `{symbol}`.\n\
-             \x20           let __raw = unsafe {{ {loader_call}(__cname.as_ptr() as *const _) }};\n\
-             \x20           let __addr = __fol_proc_addr(__raw);\n\
-             \x20           if __addr == 0 {{\n\
-             \x20               panic!(\"fol interop fault: loader '{loader}' returned NULL for '{symbol}'\");\n\
-             \x20           }}\n\
-             \x20           __addr"
-        )
-    } else {
-        format!("__fol_resolve_sym({symbol:?}) as usize")
-    };
-    let helper = if routine.loader.is_some() {
+             \x20               // SAFETY: `{loader}` resolves a C proc address for `{symbol}`.\n\
+             \x20               let __raw = unsafe {{ {loader_call}(__cname.as_ptr() as *const _) }};\n\
+             \x20               let __addr = __fol_proc_addr(__raw);\n\
+             \x20               if __addr == 0 {{\n\
+             \x20                   panic!(\"fol interop fault: loader '{loader}' returned NULL for '{symbol}'\");\n\
+             \x20               }}\n\
+             \x20               __addr"
+        );
         format!(
             "    #[inline]\n\
              \x20   fn __fol_sym_{symbol}() -> {fn_sig} {{\n\
              \x20       #[inline(always)]\n\
              \x20       fn __fol_proc_addr<T>(v: T) -> usize {{\n\
-             \x20           // SAFETY: proc-address loaders return either a raw pointer or Option<fn>.\n\
+             \x20           const {{ assert!(core::mem::size_of::<T>() == core::mem::size_of::<usize>()); }}\n\
+             \x20           // SAFETY: proc-address loaders return a pointer-sized raw pointer or Option<fn>.\n\
              \x20           unsafe {{ core::mem::transmute_copy(&v) }}\n\
              \x20       }}\n\
-             \x20       static __SLOT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();\n\
-             \x20       let __addr = *__SLOT.get_or_init(|| {{\n\
-             \x20           {resolve_expr}\n\
-             \x20       }});\n\
-             \x20       // SAFETY: resolved pointer matches header-measured C signature for `{symbol}`.\n\
-             \x20       unsafe {{ core::mem::transmute(__addr) }}\n\
+             \x20       static __SLOT: std::sync::OnceLock<{fn_sig}> = std::sync::OnceLock::new();\n\
+             \x20       *__SLOT.get_or_init(|| {{\n\
+             \x20           let __addr = {{\n\
+             \x20               {resolve_expr}\n\
+             \x20           }};\n\
+             \x20           // SAFETY: resolved pointer matches header-measured C signature for `{symbol}`.\n\
+             \x20           unsafe {{ core::mem::transmute::<usize, {fn_sig}>(__addr) }}\n\
+             \x20       }})\n\
              \x20   }}\n"
         )
     } else {
         format!(
             "    #[inline]\n\
              \x20   fn __fol_sym_{symbol}() -> {fn_sig} {{\n\
-             \x20       static __SLOT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();\n\
-             \x20       let __addr = *__SLOT.get_or_init(|| {resolve_expr});\n\
-             \x20       // SAFETY: resolved pointer matches header-measured C signature for `{symbol}`.\n\
-             \x20       unsafe {{ core::mem::transmute(__addr) }}\n\
+             \x20       static __SLOT: std::sync::OnceLock<{fn_sig}> = std::sync::OnceLock::new();\n\
+             \x20       *__SLOT.get_or_init(|| {{\n\
+             \x20           let __ptr = __fol_resolve_sym({symbol:?});\n\
+             \x20           // SAFETY: resolved pointer matches header-measured C signature for `{symbol}`.\n\
+             \x20           unsafe {{ core::mem::transmute::<*mut core::ffi::c_void, {fn_sig}>(__ptr) }}\n\
+             \x20       }})\n\
              \x20   }}\n"
         )
     };
@@ -275,6 +307,7 @@ fn render_adapter(
     routine: &ImportedRoutine,
     raw_crate: &str,
     is_dynamic: bool,
+    no_std: bool,
 ) -> Result<String, AdapterError> {
     if routine.symbol == crate::interface::DYNAMIC_LOAD_SYMBOL {
         return Ok(
@@ -294,7 +327,7 @@ fn render_adapter(
     if routine.symbol == crate::interface::DYNAMIC_AVAILABLE_SYMBOL {
         return Ok("    #[inline]\n\
              \x20   pub fn available() -> bool {\n\
-             \x20       __fol_open_path(__FOL_DEFAULT_SONAME).is_ok()\n\
+             \x20       __fol_current_or_default().is_ok()\n\
              \x20   }\n"
             .to_string());
     }
@@ -306,7 +339,7 @@ fn render_adapter(
             .to_string());
     }
     if let Some(read) = &routine.field_read {
-        return render_field_read(interface, routine, read);
+        return render_field_read(interface, routine, read, no_std);
     }
     let raw = if routine.loader.is_some() || is_dynamic {
         format!("(__fol_sym_{}())", routine.symbol)
@@ -357,7 +390,7 @@ fn render_adapter(
         params.push(format!(
             "{}: {}",
             rust_param_name(&parameter.name),
-            rust_scalar(&interface.types, parameter.type_id, &routine.symbol)?
+            rust_scalar(&interface.types, parameter.type_id, &routine.symbol, no_std)?
         ));
         // A written buffer's capacity is the FOL vector's own length, checked
         // against what the provider needs before the call.
@@ -386,7 +419,7 @@ fn render_adapter(
             params.push(format!(
                 "{}: {}",
                 rust_param_name(&length.name),
-                rust_scalar(&interface.types, length.type_id, &routine.symbol)?
+                rust_scalar(&interface.types, length.type_id, &routine.symbol, no_std)?
             ));
         }
         if let Some(len_name) = routine
@@ -403,7 +436,7 @@ fn render_adapter(
             params.push(format!(
                 "{}: {}",
                 rust_param_name(&length.name),
-                rust_scalar(&interface.types, length.type_id, &routine.symbol)?
+                rust_scalar(&interface.types, length.type_id, &routine.symbol, no_std)?
             ));
         }
     }
@@ -429,11 +462,12 @@ fn render_adapter(
     // A produced buffer is its own shape: the provider's memory is validated,
     // copied out of, and released before the call returns, so nothing FOL
     // holds afterwards points into it.
-    if let Some(body) = owned_buffer_body(interface, routine, raw_crate, &raw, is_dynamic)? {
+    if let Some(body) = owned_buffer_body(interface, routine, raw_crate, &raw, is_dynamic, no_std)?
+    {
         return Ok(format!(
             "    #[inline]\n    pub fn {}({params}) -> {} {{\n{body}    }}\n",
             rust_param_name(&routine.fol_name),
-            owned_buffer_return(interface, routine)?,
+            owned_buffer_return(interface, routine, no_std)?,
         ));
     }
 
@@ -444,6 +478,13 @@ fn render_adapter(
         interface.types.get(routine.result),
         Some(AbiType::CopiedString)
     ) {
+        if no_std {
+            return Err(AdapterError::UnsupportedType {
+                symbol: routine.symbol.clone(),
+                detail: "copied string return requires std and is not supported on no_std targets"
+                    .to_string(),
+            });
+        }
         let call_args = routine
             .parameters
             .iter()
@@ -479,13 +520,13 @@ fn render_adapter(
     // adapter owns that pointer's storage, checks both numbers, and hands the
     // count to the call site, which shortens FOL's vector to it.
     if let Some(written) = &routine.written {
-        return render_written_buffer(interface, routine, written, &raw, &params);
+        return render_written_buffer(interface, routine, written, &raw, &params, no_std);
     }
     if let Some(table) = &routine.callback_table {
-        return render_callback_table(interface, routine, table, raw_crate, &raw, &params);
+        return render_callback_table(interface, routine, table, raw_crate, &raw, &params, no_std);
     }
     if routine.borrowed_array_length.is_some() {
-        return render_borrowed_array(interface, routine, &raw, &params);
+        return render_borrowed_array(interface, routine, &raw, &params, no_std);
     }
 
     match &routine.error {
@@ -506,13 +547,17 @@ fn render_adapter(
             if let Some(AbiType::Record { name: record, .. }) = interface.types.get(routine.result)
             {
                 let out_type = fol_abi::record_layout_alias(record);
+                let symbol = &routine.symbol;
                 let body = format!(
-                    "    // SAFETY: `{raw}` is the LINC-certified declaration of a symbol this\n\
-                     \x20   // provider defines, called with the arity and types the header\n\
-                     \x20   // states and the overlay accepted. `__fol_out` is the address of a\n\
-                     \x20   // live FOL local layout-identical to this record; the generated\n\
-                     \x20   // call site is the only caller and takes that address itself.\n\
-                     \x20   unsafe {{ core::ptr::write(__fol_out, {raw}({call_args})) }}\n"
+                    "        assert!(\n\
+                     \x20           !__fol_out.is_null() && __fol_out.is_aligned(),\n\
+                     \x20           \"fol interop fault: '{symbol}' received null or unaligned out pointer\"\n\
+                     \x20       );\n\
+                     \x20       // SAFETY: `{raw}` is the LINC-certified declaration of a symbol this\n\
+                     \x20       // provider defines, called with the arity and types the header\n\
+                     \x20       // states and the overlay accepted. `__fol_out` is verified non-null\n\
+                     \x20       // and aligned for `{out_type}`.\n\
+                     \x20       unsafe {{ core::ptr::write(__fol_out, {raw}({call_args})) }}\n"
                 );
                 return Ok(format!(
                     "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    \
@@ -564,7 +609,7 @@ fn render_adapter(
                 Some(AbiType::Void) => String::new(),
                 _ => format!(
                     " -> {}",
-                    rust_scalar(&interface.types, routine.result, &routine.symbol)?
+                    rust_scalar(&interface.types, routine.result, &routine.symbol, no_std)?
                 ),
             };
             Ok(format!(
@@ -584,7 +629,8 @@ fn render_adapter(
                 }
             })?;
 
-            let status_type = rust_scalar(&interface.types, routine.result, &routine.symbol)?;
+            let status_type =
+                rust_scalar(&interface.types, routine.result, &routine.symbol, no_std)?;
 
             // The out storage belongs to the adapter, so a caller cannot
             // observe it before the status has been checked.
@@ -639,11 +685,15 @@ fn render_adapter(
                 out_target(&interface.types, routine, index)
             {
                 let out_type = fol_abi::record_layout_alias(record);
+                let symbol = &routine.symbol;
                 let body = format!(
-                    "        // SAFETY: `{raw}` is the LINC-certified declaration of a symbol\n\
-                     \x20       // this provider defines. `__fol_out` is the address of a live\n\
-                     \x20       // FOL local layout-identical to this record; the generated call\n\
-                     \x20       // site is the only caller and takes that address itself.\n\
+                    "        assert!(\n\
+                     \x20           !__fol_out.is_null() && __fol_out.is_aligned(),\n\
+                     \x20           \"fol interop fault: '{symbol}' received null or unaligned out pointer\"\n\
+                     \x20       );\n\
+                     \x20       // SAFETY: `{raw}` is the LINC-certified declaration of a symbol\n\
+                     \x20       // this provider defines. `__fol_out` is verified non-null and\n\
+                     \x20       // aligned for `{out_type}`.\n\
                      \x20       let __fol_status = unsafe {{ {raw}({call_args}) }};\n\
                      \x20       match __fol_status {{\n\
                      \x20           {success_arms} => Ok(()),\n\
@@ -659,6 +709,14 @@ fn render_adapter(
             }
 
             if out_is_string {
+                if no_std {
+                    return Err(AdapterError::UnsupportedType {
+                        symbol: routine.symbol.clone(),
+                        detail:
+                            "copied out-string requires std and is not supported on no_std targets"
+                                .to_string(),
+                    });
+                }
                 let body = format!(
                     "        let mut __fol_out: *mut core::ffi::c_void = core::ptr::null_mut();\n\
                      \x20       // SAFETY: `{raw}` is the LINC-certified declaration of a symbol\n\
@@ -685,7 +743,7 @@ fn render_adapter(
                 ));
             }
 
-            let out_type = out_pointee(&interface.types, routine, index)?;
+            let out_type = out_pointee(&interface.types, routine, index, no_std)?;
             // A plain `Result`, not the FOL runtime's carrier: this crate is
             // linked without the runtime, and the call site converts. That
             // keeps the adapter layer dependency-free.
@@ -737,6 +795,7 @@ fn render_callback_table(
     raw_crate: &str,
     raw: &str,
     params: &str,
+    no_std: bool,
 ) -> Result<String, AdapterError> {
     let symbol = &routine.symbol;
     if !matches!(routine.error, ImportErrorConvention::Infallible) {
@@ -751,7 +810,7 @@ fn render_callback_table(
     let mut filled = String::new();
     for field in &table.fields {
         let name = &field.field;
-        let spelled = rust_scalar(&interface.types, field.type_id, symbol)?;
+        let spelled = rust_scalar(&interface.types, field.type_id, symbol, no_std)?;
         declared.push_str(&format!("            {name}: {spelled},\n"));
         asserted.push_str(&format!(
             "        const _: () = assert!(core::mem::offset_of!(__FolTable, {name}) \
@@ -798,7 +857,7 @@ fn render_callback_table(
         Some(AbiType::Void) => String::new(),
         _ => format!(
             " -> {}",
-            rust_scalar(&interface.types, routine.result, symbol)?
+            rust_scalar(&interface.types, routine.result, symbol, no_std)?
         ),
     };
     let return_cast = match interface.types.get(routine.result) {
@@ -806,6 +865,13 @@ fn render_callback_table(
         _ => "",
     };
     if kept_table {
+        if no_std {
+            return Err(AdapterError::UnsupportedType {
+                symbol: symbol.clone(),
+                detail: "kept callback table requires std and is not supported on no_std targets"
+                    .to_string(),
+            });
+        }
         let sep = if params.is_empty() { "" } else { ", " };
         return Ok(format!(
             "    #[inline]\n    pub fn {name}({params}{sep}__fol_kept_table: &mut (*mut core::ffi::c_void, unsafe fn(*mut core::ffi::c_void))){return_type} {{\n        \
@@ -836,7 +902,7 @@ fn render_callback_table(
          // SAFETY: `{raw}` is the LINC-certified declaration of a symbol this\n        \
          // provider defines. `__fol_table` has the provider's record layout, asserted\n        \
          // field by field above, and lives for the whole call.\n        \
-         unsafe {{ {raw}({call_args}) }}\n    }}\n",
+         unsafe {{ {raw}({call_args}){return_cast} }}\n    }}\n",
         name = rust_param_name(&routine.fol_name),
     ))
 }
@@ -850,6 +916,7 @@ fn render_written_buffer(
     written: &fol_abi::WrittenBuffer,
     raw: &str,
     params: &str,
+    no_std: bool,
 ) -> Result<String, AdapterError> {
     let symbol = &routine.symbol;
     let buffer = rust_param_name(&written.parameter);
@@ -865,7 +932,7 @@ fn render_written_buffer(
         .ok_or_else(|| AdapterError::UnknownType {
             symbol: symbol.clone(),
         })
-        .and_then(|target| rust_scalar(&interface.types, target, symbol))?;
+        .and_then(|target| rust_scalar(&interface.types, target, symbol, no_std))?;
     let call_args = routine
         .parameters
         .iter()
@@ -916,7 +983,7 @@ fn render_written_buffer(
                 Some(AbiType::Void) => String::new(),
                 _ => format!(
                     " -> {}",
-                    rust_scalar(&interface.types, routine.result, symbol)?
+                    rust_scalar(&interface.types, routine.result, symbol, no_std)?
                 ),
             };
             Ok(format!(
@@ -927,7 +994,7 @@ fn render_written_buffer(
         // The count is read only on a status the overlay calls success; on any
         // other, nothing was written that FOL may read, and the count stays 0.
         ImportErrorConvention::Status { success, .. } => {
-            let status_type = rust_scalar(&interface.types, routine.result, symbol)?;
+            let status_type = rust_scalar(&interface.types, routine.result, symbol, no_std)?;
             let success_arms = success
                 .iter()
                 .map(|code| code.to_string())
@@ -952,19 +1019,21 @@ fn render_borrowed_array(
     routine: &ImportedRoutine,
     raw: &str,
     params: &str,
+    no_std: bool,
 ) -> Result<String, AdapterError> {
+    let symbol = &routine.symbol;
     let len_index =
         routine
             .borrowed_array_length_index()
             .ok_or_else(|| AdapterError::UnsupportedType {
-                symbol: routine.symbol.clone(),
+                symbol: symbol.clone(),
                 detail: "borrowed_array_length parameter was not resolved".to_string(),
             })?;
     let len_name = rust_param_name(&routine.parameters[len_index].name);
-    let len_type = out_pointee(&interface.types, routine, len_index)?;
+    let len_type = out_pointee(&interface.types, routine, len_index, no_std)?;
     let Some(AbiType::CopiedSlice { element }) = interface.types.get(routine.result) else {
         return Err(AdapterError::UnsupportedType {
-            symbol: routine.symbol.clone(),
+            symbol: symbol.clone(),
             detail: "borrowed_array_length routine must return CopiedSlice".to_string(),
         });
     };
@@ -987,29 +1056,64 @@ fn render_borrowed_array(
              let mut {len_name}: {len_type} = 0;\n        \
              // SAFETY: `{raw}` is a certified symbol; `&mut {len_name}` receives the element count.\n        \
              let __fol_ptr = unsafe {{ {raw}({call_args}) }};\n        \
-             let __fol_count = {len_name} as usize;\n        \
+             let __fol_count = usize::try_from({len_name}).unwrap_or_else(|_| {{\n            \
+             panic!(\"fol interop fault: '{symbol}' reported invalid length {{}}\", {len_name});\n        \
+             }});\n        \
              if __fol_ptr.is_null() || __fol_count == 0 {{\n            \
              return;\n        \
              }}\n        \
+             assert!(\n            \
+             __fol_count.checked_mul(core::mem::size_of::<{out_type}>()).is_some_and(|n| n <= isize::MAX as usize),\n            \
+             \"fol interop fault: '{symbol}' reported oversized length {{}}\",\n            \
+             __fol_count\n        \
+             );\n        \
+             assert!(\n            \
+             __fol_ptr.is_aligned(),\n            \
+             \"fol interop fault: '{symbol}' returned unaligned pointer\"\n        \
+             );\n        \
              let __fol_dst = __fol_alloc(__fol_count);\n        \
-             // SAFETY: `__fol_ptr` holds `__fol_count` records and `__fol_dst` is layout-identical caller storage.\n        \
+             assert!(\n            \
+             !__fol_dst.is_null() && __fol_dst.is_aligned(),\n            \
+             \"fol interop fault: '{symbol}' received null or unaligned destination pointer\"\n        \
+             );\n        \
+             // SAFETY: `__fol_ptr` and `__fol_dst` are verified non-null, aligned, and within isize::MAX bytes.\n        \
              unsafe {{ core::ptr::copy_nonoverlapping(__fol_ptr, __fol_dst, __fol_count); }}\n    \
              }}\n"
         ));
     }
-    let elem_ty = rust_scalar(&interface.types, *element, &routine.symbol)?;
+    if no_std {
+        return Err(AdapterError::UnsupportedType {
+            symbol: symbol.clone(),
+            detail:
+                "borrowed scalar array copy requires std and is not supported on no_std targets"
+                    .to_string(),
+        });
+    }
+    let elem_ty = rust_scalar(&interface.types, *element, symbol, no_std)?;
     Ok(format!(
         "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    \
          pub fn {name}({params}) -> std::vec::Vec<{elem_ty}> {{\n        \
          let mut {len_name}: {len_type} = 0;\n        \
          // SAFETY: `{raw}` is a certified symbol; `&mut {len_name}` receives the element count.\n        \
          let __fol_ptr = unsafe {{ {raw}({call_args}) }};\n        \
-         let __fol_count = {len_name} as usize;\n        \
+         let __fol_count = usize::try_from({len_name}).unwrap_or_else(|_| {{\n            \
+         panic!(\"fol interop fault: '{symbol}' reported invalid length {{}}\", {len_name});\n        \
+         }});\n        \
          if __fol_ptr.is_null() || __fol_count == 0 {{\n            \
          return std::vec::Vec::new();\n        \
          }}\n        \
-         // SAFETY: `__fol_ptr` is non-null and valid for `__fol_count` elements.\n        \
-         unsafe {{ core::slice::from_raw_parts(__fol_ptr as *const {elem_ty}, __fol_count).to_vec() }}\n    \
+         let __fol_typed = __fol_ptr as *const {elem_ty};\n        \
+         assert!(\n            \
+         __fol_count.checked_mul(core::mem::size_of::<{elem_ty}>()).is_some_and(|n| n <= isize::MAX as usize),\n            \
+         \"fol interop fault: '{symbol}' reported oversized length {{}}\",\n            \
+         __fol_count\n        \
+         );\n        \
+         assert!(\n            \
+         __fol_typed.is_aligned(),\n            \
+         \"fol interop fault: '{symbol}' returned unaligned pointer\"\n        \
+         );\n        \
+         // SAFETY: `__fol_typed` is verified non-null, aligned, and valid for `__fol_count` elements.\n        \
+         unsafe {{ core::slice::from_raw_parts(__fol_typed, __fol_count).to_vec() }}\n    \
          }}\n"
     ))
 }
@@ -1018,6 +1122,7 @@ fn render_field_read(
     interface: &ImportedInterface,
     routine: &ImportedRoutine,
     read: &fol_abi::FieldRead,
+    no_std: bool,
 ) -> Result<String, AdapterError> {
     let Some(fol_abi::HandleUse { domain, role }) = &routine.handle else {
         return Err(AdapterError::UnsupportedType {
@@ -1032,57 +1137,95 @@ fn render_field_read(
     let record = handle_pointee_alias(&owner);
     let field = &read.field;
     let name = rust_param_name(&routine.fol_name);
+    let handle_guard = format!(
+        "let __fol_handle = handle.cast::<{record}>();\n        \
+         assert!(\n            \
+         !__fol_handle.is_null() && __fol_handle.is_aligned(),\n            \
+         \"fol interop fault: '{name}' received null or unaligned handle\"\n        \
+         );"
+    );
     match read.kind {
         fol_abi::FieldReadKind::ScalarOrHandle => {
             let (return_type, value) = match interface.types.get(routine.result) {
                 Some(AbiType::OpaqueHandle { .. }) if read.by_address => (
                     "*mut core::ffi::c_void".to_string(),
-                    format!("core::ptr::addr_of_mut!((*handle.cast::<{record}>()).{field}).cast()"),
+                    format!("core::ptr::addr_of_mut!((*__fol_handle).{field}).cast()"),
                 ),
                 Some(AbiType::OpaqueHandle { .. }) => (
                     "*mut core::ffi::c_void".to_string(),
-                    format!("(*handle.cast::<{record}>()).{field}.cast()"),
+                    format!("(*__fol_handle).{field}.cast()"),
                 ),
                 _ => {
-                    let scalar = rust_scalar(&interface.types, routine.result, &routine.symbol)?;
-                    let value = format!("(*handle.cast::<{record}>()).{field} as {scalar}");
+                    let scalar =
+                        rust_scalar(&interface.types, routine.result, &routine.symbol, no_std)?;
+                    let value = format!("(*__fol_handle).{field} as {scalar}");
                     (scalar, value)
                 }
             };
             Ok(format!(
                 "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    \
                  pub fn {name}(handle: *mut core::ffi::c_void) -> {return_type} {{\n        \
-                 // SAFETY: `handle` is a live `{owner}` handle whose pointee is `{record}`.\n        \
+                 {handle_guard}\n        \
+                 // SAFETY: `__fol_handle` is verified non-null and aligned for `{record}`.\n        \
                  unsafe {{ {value} }}\n    }}\n"
             ))
         }
-        fol_abi::FieldReadKind::CopiedString => Ok(format!(
-            "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    \
-             pub fn {name}(handle: *mut core::ffi::c_void) -> std::string::String {{\n        \
-             // SAFETY: `handle` is a live `{owner}` handle whose pointee is `{record}`.\n        \
-             let __p = unsafe {{ (*handle.cast::<{record}>()).{field} }};\n        \
-             if __p.is_null() {{\n            \
-             return std::string::String::new();\n        \
-             }}\n        \
-             // SAFETY: `{field}` is declared as a NUL-terminated C string pointer.\n        \
-             unsafe {{ core::ffi::CStr::from_ptr(__p as *const core::ffi::c_char).to_string_lossy().into_owned() }}\n    \
-             }}\n"
-        )),
-        fol_abi::FieldReadKind::ByteSlice => Ok(format!(
-            "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    \
-             pub fn {name}(handle: *mut core::ffi::c_void, count: i64) -> std::vec::Vec<u8> {{\n        \
-             if count <= 0 {{\n            \
-             return std::vec::Vec::new();\n        \
-             }}\n        \
-             // SAFETY: `handle` is a live `{owner}` handle whose pointee is `{record}`.\n        \
-             let __p = unsafe {{ (*handle.cast::<{record}>()).{field} }};\n        \
-             if __p.is_null() {{\n            \
-             return std::vec::Vec::new();\n        \
-             }}\n        \
-             // SAFETY: caller supplies the byte count for `{field}`.\n        \
-             unsafe {{ core::slice::from_raw_parts(__p as *const u8, count as usize).to_vec() }}\n    \
-             }}\n"
-        )),
+        fol_abi::FieldReadKind::CopiedString => {
+            if no_std {
+                return Err(AdapterError::UnsupportedType {
+                    symbol: routine.symbol.clone(),
+                    detail:
+                        "copied string field read requires std and is not supported on no_std targets"
+                            .to_string(),
+                });
+            }
+            Ok(format!(
+                "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    \
+                 pub fn {name}(handle: *mut core::ffi::c_void) -> std::string::String {{\n        \
+                 {handle_guard}\n        \
+                 // SAFETY: `__fol_handle` is verified non-null and aligned for `{record}`.\n        \
+                 let __p = unsafe {{ (*__fol_handle).{field} }};\n        \
+                 if __p.is_null() {{\n            \
+                 return std::string::String::new();\n        \
+                 }}\n        \
+                 // SAFETY: `{field}` is declared as a NUL-terminated C string pointer.\n        \
+                 unsafe {{ core::ffi::CStr::from_ptr(__p as *const core::ffi::c_char).to_string_lossy().into_owned() }}\n    \
+                 }}\n"
+            ))
+        }
+        fol_abi::FieldReadKind::ByteSlice => {
+            if no_std {
+                return Err(AdapterError::UnsupportedType {
+                    symbol: routine.symbol.clone(),
+                    detail:
+                        "byte slice field read requires std and is not supported on no_std targets"
+                            .to_string(),
+                });
+            }
+            Ok(format!(
+                "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    \
+                 pub fn {name}(handle: *mut core::ffi::c_void, count: i64) -> std::vec::Vec<u8> {{\n        \
+                 {handle_guard}\n        \
+                 if count <= 0 {{\n            \
+                 return std::vec::Vec::new();\n        \
+                 }}\n        \
+                 let __fol_count = usize::try_from(count).unwrap_or_else(|_| {{\n            \
+                 panic!(\"fol interop fault: invalid byte count on '{name}'\");\n        \
+                 }});\n        \
+                 assert!(\n            \
+                 __fol_count <= isize::MAX as usize,\n            \
+                 \"fol interop fault: oversized byte count on '{name}'\"\n        \
+                 );\n        \
+                 // SAFETY: `__fol_handle` is verified non-null and aligned for `{record}`.\n        \
+                 let __p = unsafe {{ (*__fol_handle).{field} }};\n        \
+                 if __p.is_null() {{\n            \
+                 return std::vec::Vec::new();\n        \
+                 }}\n        \
+                 // SAFETY: caller supplies the byte count for `{field}`.\n        \
+                 unsafe {{ core::slice::from_raw_parts(__p as *const u8, __fol_count).to_vec() }}\n    \
+                 }}\n"
+            ))
+        }
         fol_abi::FieldReadKind::ArrayElement { double_indirection } => {
             if let Some(AbiType::Record { name: rec_name, .. }) =
                 interface.types.get(routine.result)
@@ -1091,16 +1234,25 @@ fn render_field_read(
                 return Ok(format!(
                     "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    \
                      pub fn {name}(handle: *mut core::ffi::c_void, index: i64, __fol_out: *mut {out_type}) {{\n        \
-                     if index < 0 {{\n            \
+                     {handle_guard}\n        \
+                     assert!(\n            \
+                     !__fol_out.is_null() && __fol_out.is_aligned(),\n            \
+                     \"fol interop fault: '{name}' received null or unaligned out pointer\"\n        \
+                     );\n        \
+                     let __fol_index = usize::try_from(index).unwrap_or_else(|_| {{\n            \
                      panic!(\"fol interop fault: negative array index on '{name}'\");\n        \
-                     }}\n        \
-                     // SAFETY: `handle` is a live `{owner}` handle whose pointee is `{record}`.\n        \
-                     let __p = unsafe {{ (*handle.cast::<{record}>()).{field} }};\n        \
+                     }});\n        \
+                     // SAFETY: `__fol_handle` is verified non-null and aligned for `{record}`.\n        \
+                     let __p = unsafe {{ (*__fol_handle).{field} }};\n        \
                      if __p.is_null() {{\n            \
                      panic!(\"fol interop fault: null array pointer on '{name}'\");\n        \
                      }}\n        \
-                     // SAFETY: caller bounds `index` by the struct's count field and `__fol_out` matches layout.\n        \
-                     unsafe {{ core::ptr::write(__fol_out, core::ptr::read(__p.add(index as usize))); }}\n    \
+                     assert!(\n            \
+                     __p.is_aligned(),\n            \
+                     \"fol interop fault: unaligned array pointer on '{name}'\"\n        \
+                     );\n        \
+                     // SAFETY: caller bounds `index` by the struct's count field and pointers are verified aligned.\n        \
+                     unsafe {{ core::ptr::write(__fol_out, core::ptr::read(__p.add(__fol_index))); }}\n    \
                      }}\n"
                 ));
             }
@@ -1109,40 +1261,50 @@ fn render_field_read(
                 Some(AbiType::OpaqueHandle { .. })
             ) {
                 let expr = if double_indirection {
-                    "(*__p.add(index as usize)).cast()"
+                    "(*__p.add(__fol_index)).cast()"
                 } else {
-                    "__p.add(index as usize).cast()"
+                    "__p.add(__fol_index).cast()"
                 };
                 return Ok(format!(
                     "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    \
                      pub fn {name}(handle: *mut core::ffi::c_void, index: i64) -> *mut core::ffi::c_void {{\n        \
-                     if index < 0 {{\n            \
+                     {handle_guard}\n        \
+                     let Ok(__fol_index) = usize::try_from(index) else {{\n            \
                      return core::ptr::null_mut();\n        \
-                     }}\n        \
-                     // SAFETY: `handle` is a live `{owner}` handle whose pointee is `{record}`.\n        \
-                     let __p = unsafe {{ (*handle.cast::<{record}>()).{field} }};\n        \
+                     }};\n        \
+                     // SAFETY: `__fol_handle` is verified non-null and aligned for `{record}`.\n        \
+                     let __p = unsafe {{ (*__fol_handle).{field} }};\n        \
                      if __p.is_null() {{\n            \
                      return core::ptr::null_mut();\n        \
                      }}\n        \
-                     // SAFETY: caller bounds `index` by the struct's count field.\n        \
+                     assert!(\n            \
+                     __p.is_aligned(),\n            \
+                     \"fol interop fault: unaligned array pointer on '{name}'\"\n        \
+                     );\n        \
+                     // SAFETY: caller bounds `index` by the struct's count field and `__p` is aligned.\n        \
                      unsafe {{ {expr} }}\n    \
                      }}\n"
                 ));
             }
-            let scalar = rust_scalar(&interface.types, routine.result, &routine.symbol)?;
+            let scalar = rust_scalar(&interface.types, routine.result, &routine.symbol, no_std)?;
             Ok(format!(
                 "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    \
                  pub fn {name}(handle: *mut core::ffi::c_void, index: i64) -> {scalar} {{\n        \
-                 if index < 0 {{\n            \
+                 {handle_guard}\n        \
+                 let __fol_index = usize::try_from(index).unwrap_or_else(|_| {{\n            \
                  panic!(\"fol interop fault: negative array index on '{name}'\");\n        \
-                 }}\n        \
-                 // SAFETY: `handle` is a live `{owner}` handle whose pointee is `{record}`.\n        \
-                 let __p = unsafe {{ (*handle.cast::<{record}>()).{field} }};\n        \
+                 }});\n        \
+                 // SAFETY: `__fol_handle` is verified non-null and aligned for `{record}`.\n        \
+                 let __p = unsafe {{ (*__fol_handle).{field} }};\n        \
                  if __p.is_null() {{\n            \
                  panic!(\"fol interop fault: null array pointer on '{name}'\");\n        \
                  }}\n        \
-                 // SAFETY: caller bounds `index` by the struct's count field.\n        \
-                 unsafe {{ *__p.add(index as usize) as {scalar} }}\n    \
+                 assert!(\n            \
+                 __p.is_aligned(),\n            \
+                 \"fol interop fault: unaligned array pointer on '{name}'\"\n        \
+                 );\n        \
+                 // SAFETY: caller bounds `index` by the struct's count field and `__p` is aligned.\n        \
+                 unsafe {{ *__p.add(__fol_index) as {scalar} }}\n    \
                  }}\n"
             ))
         }
@@ -1177,7 +1339,15 @@ fn record_behind(
 fn owned_buffer_return(
     interface: &ImportedInterface,
     routine: &ImportedRoutine,
+    no_std: bool,
 ) -> Result<String, AdapterError> {
+    if no_std {
+        return Err(AdapterError::UnsupportedType {
+            symbol: routine.symbol.clone(),
+            detail: "owned buffer allocation requires std and is not supported on no_std targets"
+                .to_string(),
+        });
+    }
     let Some(AbiType::Pointer { target, .. }) = interface.types.get(routine.result) else {
         return Err(AdapterError::UnsupportedType {
             symbol: routine.symbol.clone(),
@@ -1186,7 +1356,7 @@ fn owned_buffer_return(
     };
     Ok(format!(
         "std::vec::Vec<{}>",
-        rust_scalar(&interface.types, *target, &routine.symbol)?
+        rust_scalar(&interface.types, *target, &routine.symbol, no_std)?
     ))
 }
 
@@ -1205,12 +1375,20 @@ fn owned_buffer_body(
     raw_crate: &str,
     raw: &str,
     is_dynamic: bool,
+    no_std: bool,
 ) -> Result<Option<String>, AdapterError> {
     let Some(use_) = &routine.owned_buffer else {
         return Ok(None);
     };
     if use_.role != fol_abi::BufferRole::Produces {
         return Ok(None);
+    }
+    if no_std {
+        return Err(AdapterError::UnsupportedType {
+            symbol: routine.symbol.clone(),
+            detail: "owned buffer allocation requires std and is not supported on no_std targets"
+                .to_string(),
+        });
     }
     let (Some(destroy), Some(length_index)) =
         (&routine.owned_destroy, routine.owned_length_index())
@@ -1220,8 +1398,15 @@ fn owned_buffer_body(
             detail: "a produced buffer with no resolved release or length".to_string(),
         });
     };
+    let Some(AbiType::Pointer { target, .. }) = interface.types.get(routine.result) else {
+        return Err(AdapterError::UnsupportedType {
+            symbol: routine.symbol.clone(),
+            detail: "a produced buffer whose result is not a pointer".to_string(),
+        });
+    };
+    let elem_ty = rust_scalar(&interface.types, *target, &routine.symbol, no_std)?;
     let length_name = rust_param_name(&routine.parameters[length_index].name);
-    let length_type = out_pointee(&interface.types, routine, length_index)?;
+    let length_type = out_pointee(&interface.types, routine, length_index, no_std)?;
     let capacity_index = routine.owned_capacity_index();
 
     let destroy_has_loader = interface
@@ -1233,24 +1418,38 @@ fn owned_buffer_body(
     } else {
         format!("{raw_crate}::{destroy}")
     };
+    let symbol = &routine.symbol;
+    let zero_release = release_arguments(interface, routine, destroy, "0")?;
     let mut lines = vec![format!("        let mut {length_name}: {length_type} = 0;")];
     let mut capacity_check = Vec::new();
+    let mut invalid_length_release = zero_release.clone();
     if let Some(index) = capacity_index {
         let name = rust_param_name(&routine.parameters[index].name);
-        let ty = out_pointee(&interface.types, routine, index)?;
+        let ty = out_pointee(&interface.types, routine, index, no_std)?;
         lines.push(format!("        let mut {name}: {ty} = 0;"));
         let refused_release = release_arguments(interface, routine, destroy, &name)?;
+        invalid_length_release = refused_release.clone();
         capacity_check = vec![
-            format!("        if {length_name} > {name} {{"),
+            format!("        let __fol_cap = match usize::try_from({name}) {{"),
+            "            Ok(cap) => cap,".to_string(),
+            "            Err(_) => {".to_string(),
+            "                // SAFETY: the address came from this domain's producer and is released before faulting."
+                .to_string(),
+            format!("                unsafe {{ {destroy_callee}({zero_release}) }};"),
+            format!(
+                "                panic!(\"fol interop fault: '{symbol}' reported an invalid buffer capacity\");"
+            ),
+            "            }".to_string(),
+            "        };".to_string(),
+            "        if __fol_len > __fol_cap {".to_string(),
             "            // SAFETY: the address came from this domain's one producer and is"
                 .to_string(),
             "            // released once, at the capacity it reported, and never read."
                 .to_string(),
             format!("            unsafe {{ {destroy_callee}({refused_release}) }};"),
             format!(
-                "            panic!(\"fol interop fault: '{}' reported a longer buffer than \
-                 the capacity it allocated\");",
-                routine.symbol
+                "            panic!(\"fol interop fault: '{symbol}' reported a longer buffer than \
+                 the capacity it allocated\");"
             ),
             "        }".to_string(),
         ];
@@ -1271,7 +1470,6 @@ fn owned_buffer_body(
         .join(", ");
 
     let release_args = release_arguments(interface, routine, destroy, &length_name)?;
-    let symbol = &routine.symbol;
     lines.extend([
         format!("        // SAFETY: `{raw}` is the LINC-certified declaration of a symbol this"),
         "        // provider defines. The out storage is live locals of the declared types,".to_string(),
@@ -1288,16 +1486,38 @@ fn owned_buffer_body(
         "            }".to_string(),
         "            return std::vec::Vec::new();".to_string(),
         "        }".to_string(),
+        format!("        let __fol_len = match usize::try_from({length_name}) {{"),
+        format!(
+            "            Ok(len) if len.checked_mul(core::mem::size_of::<{elem_ty}>()).is_some_and(|n| n <= isize::MAX as usize) => len,"
+        ),
+        "            _ => {".to_string(),
+        "                // SAFETY: the address came from this domain's producer and is released before faulting."
+            .to_string(),
+        format!("                unsafe {{ {destroy_callee}({invalid_length_release}) }};"),
+        format!(
+            "                panic!(\"fol interop fault: '{symbol}' reported an invalid buffer length\");"
+        ),
+        "            }".to_string(),
+        "        };".to_string(),
     ]);
     lines.extend(capacity_check);
     lines.extend([
+        format!("        let __fol_typed = __fol_address as *const {elem_ty};"),
+        "        if !__fol_typed.is_aligned() {".to_string(),
+        "            // SAFETY: the address came from this domain's producer and is released before faulting."
+            .to_string(),
+        format!("            unsafe {{ {destroy_callee}({release_args}) }};"),
+        format!(
+            "            panic!(\"fol interop fault: '{symbol}' returned an unaligned buffer pointer\");"
+        ),
+        "        }".to_string(),
         "        // Copied, never adopted: this allocation is the provider's, and freeing"
             .to_string(),
         "        // it with FOL's allocator would be freeing memory that allocator never"
             .to_string(),
         "        // made.".to_string(),
         "        let __fol_copy = unsafe {".to_string(),
-        format!("            core::slice::from_raw_parts(__fol_address as *const _, {length_name} as usize)"),
+        "            core::slice::from_raw_parts(__fol_typed, __fol_len)".to_string(),
         "        }".to_string(),
         "        .to_vec();".to_string(),
         "        // SAFETY: the address came from this domain's one producer and has not"
@@ -1362,6 +1582,7 @@ fn out_pointee(
     types: &AbiTypeTable,
     routine: &ImportedRoutine,
     index: usize,
+    no_std: bool,
 ) -> Result<String, AdapterError> {
     let parameter = &routine.parameters[index];
     let Some(AbiType::Pointer { target, .. }) = types.get(parameter.type_id) else {
@@ -1370,7 +1591,7 @@ fn out_pointee(
             parameter: parameter.name.clone(),
         });
     };
-    rust_scalar(types, *target, &routine.symbol)
+    rust_scalar(types, *target, &routine.symbol, no_std)
 }
 
 /// One argument as it is passed to the raw provider.
@@ -1445,10 +1666,9 @@ fn cast_argument(
             } else if behind_pointer {
                 name
             } else {
-                // SAFETY: `{name}` is the address of a live FOL local whose
-                // type is layout-identical to this record; the generated call
-                // site is its only caller and takes that address itself.
-                format!("unsafe {{ core::ptr::read({name}) }}")
+                format!(
+                    "{{ assert!(!{name}.is_null() && {name}.is_aligned(), \"fol interop fault: null or unaligned record argument '{name}'\"); unsafe {{ core::ptr::read({name}) }} }}"
+                )
             }
         }
         // A context the provider declares as something other than `void *`:
@@ -1503,6 +1723,7 @@ fn callback_component(
     types: &AbiTypeTable,
     type_id: AbiTypeId,
     symbol: &str,
+    no_std: bool,
 ) -> Result<String, AdapterError> {
     if let Some(AbiType::OpaqueHandle { name }) = types.get(type_id) {
         return Ok(format!("*mut {}", handle_pointee_alias(name)));
@@ -1515,13 +1736,14 @@ fn callback_component(
     if let Some(AbiType::CopiedStringList) = types.get(type_id) {
         return Ok("*mut *const core::ffi::c_char".to_string());
     }
-    rust_scalar(types, type_id, symbol)
+    rust_scalar(types, type_id, symbol, no_std)
 }
 
 fn rust_scalar(
     types: &AbiTypeTable,
     type_id: AbiTypeId,
     symbol: &str,
+    no_std: bool,
 ) -> Result<String, AdapterError> {
     let Some(abi_type) = types.get(type_id) else {
         return Err(AdapterError::UnknownType {
@@ -1584,11 +1806,21 @@ fn rust_scalar(
                 fol_abi::AbiMutability::Const => "const",
                 fol_abi::AbiMutability::Mutable => "mut",
             },
-            rust_scalar(types, *element, symbol)?
+            rust_scalar(types, *element, symbol, no_std)?
         ),
         AbiType::OffsetPointer => "i64".to_string(),
         AbiType::CopiedSlice { element } => {
-            format!("std::vec::Vec<{}>", rust_scalar(types, *element, symbol)?)
+            if no_std {
+                return Err(AdapterError::UnsupportedType {
+                    symbol: symbol.to_string(),
+                    detail: "copied slice requires std and is not supported on no_std targets"
+                        .to_string(),
+                });
+            }
+            format!(
+                "std::vec::Vec<{}>",
+                rust_scalar(types, *element, symbol, no_std)?
+            )
         }
         // An address token: a record's private pointer or a function pointer
         // handed back. The adapter passes it through as the bare address it is.
@@ -1606,8 +1838,27 @@ fn rust_scalar(
         // FOL's own string, not an address. This is the one place the adapter
         // hands back an owned value: the bytes are read and copied before the
         // call returns, so nothing FOL holds points into the provider.
-        AbiType::CopiedString => "std::string::String".to_string(),
-        AbiType::CopiedStringList => "std::vec::Vec<std::string::String>".to_string(),
+        AbiType::CopiedString => {
+            if no_std {
+                return Err(AdapterError::UnsupportedType {
+                    symbol: symbol.to_string(),
+                    detail: "copied string requires std and is not supported on no_std targets"
+                        .to_string(),
+                });
+            }
+            "std::string::String".to_string()
+        }
+        AbiType::CopiedStringList => {
+            if no_std {
+                return Err(AdapterError::UnsupportedType {
+                    symbol: symbol.to_string(),
+                    detail:
+                        "copied string list requires std and is not supported on no_std targets"
+                            .to_string(),
+                });
+            }
+            "std::vec::Vec<std::string::String>".to_string()
+        }
         // Only the address: the length travels as its own parameter, which is
         // the shape C has and the reason the pairing had to be declared.
         AbiType::BorrowedSlice {
@@ -1619,7 +1870,7 @@ fn rust_scalar(
                 fol_abi::AbiMutability::Const => "const",
                 fol_abi::AbiMutability::Mutable => "mut",
             },
-            rust_scalar(types, *element, symbol)?
+            rust_scalar(types, *element, symbol, no_std)?
         ),
         // The provider's own struct, under the name this module re-exports it
         // as. A record crosses by address, so this is the pointee spelled
@@ -1628,7 +1879,7 @@ fn rust_scalar(
         // Inline elements, the same `[T; N]` on both sides; only ever reached
         // as part of a record's spelling, since a record crosses by address.
         AbiType::Array { element, len } => {
-            format!("[{}; {len}]", rust_scalar(types, *element, symbol)?)
+            format!("[{}; {len}]", rust_scalar(types, *element, symbol, no_std)?)
         }
         // Rendered as GERC projects a C function pointer, with the context
         // restored at the front: the canonical shape puts it first, and the
@@ -1646,7 +1897,7 @@ fn rust_scalar(
             // so the function-pointer type is GERC's exactly.
             let mut components = parameters
                 .iter()
-                .map(|parameter| callback_component(types, *parameter, symbol))
+                .map(|parameter| callback_component(types, *parameter, symbol, no_std))
                 .collect::<Result<Vec<_>, _>>()?;
             let context_type = match keeper_record {
                 Some(record) => format!("*mut {}", fol_abi::record_layout_alias(record)),
@@ -1662,7 +1913,7 @@ fn rust_scalar(
             rendered.push(')');
             if !matches!(types.get(*result), Some(AbiType::Void)) {
                 rendered.push_str(" -> ");
-                rendered.push_str(&callback_component(types, *result, symbol)?);
+                rendered.push_str(&callback_component(types, *result, symbol, no_std)?);
             }
             rendered.push('>');
             rendered
@@ -2034,6 +2285,10 @@ mod tests {
             "got:\n{rendered}"
         );
         assert!(
+            rendered.contains("!__fol_out.is_null() && __fol_out.is_aligned()"),
+            "got:\n{rendered}"
+        );
+        assert!(
             rendered.contains("core::ptr::write(__fol_out, fol_raw::c_math_add_one(value))"),
             "got:\n{rendered}"
         );
@@ -2044,6 +2299,454 @@ mod tests {
                 "#[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    pub fn add_one("
             ),
             "got:\n{rendered}"
+        );
+    }
+
+    #[test]
+    fn borrowed_array_and_owned_buffer_validate_signed_lengths_and_alignment() {
+        let mut interface = scalar_interface();
+        let i32_id = interface.types.intern_int(fol_types::IntWidth::I32);
+        let len_ptr = interface.types.intern(AbiType::Pointer {
+            target: i32_id,
+            mutability: AbiMutability::Mutable,
+            nullability: AbiNullability::NonNull,
+            ownership: AbiOwnership::Borrowed,
+            escape: AbiEscape::CallScoped,
+            destructor: None,
+        });
+        let copied_slice = interface
+            .types
+            .intern(AbiType::CopiedSlice { element: i32_id });
+        let buf_ptr = interface.types.intern(AbiType::Pointer {
+            target: i32_id,
+            mutability: AbiMutability::Mutable,
+            nullability: AbiNullability::Nullable,
+            ownership: AbiOwnership::Transferred,
+            escape: AbiEscape::CallScoped,
+            destructor: Some("c_free_buf".to_string()),
+        });
+        let void_id = interface.types.intern(AbiType::Void);
+
+        let mut borrowed = interface.routines[0].clone();
+        borrowed.symbol = "c_borrowed_items".to_string();
+        borrowed.fol_name = "borrowed_items".to_string();
+        borrowed.parameters = vec![AbiParameter {
+            name: "len".to_string(),
+            type_id: len_ptr,
+            direction: AbiDirection::Out,
+        }];
+        borrowed.result = copied_slice;
+        borrowed.borrowed_array_length = Some("len".to_string());
+
+        let mut producer = interface.routines[0].clone();
+        producer.symbol = "c_make_buf".to_string();
+        producer.fol_name = "make_buf".to_string();
+        producer.parameters = vec![
+            AbiParameter {
+                name: "len".to_string(),
+                type_id: len_ptr,
+                direction: AbiDirection::Out,
+            },
+            AbiParameter {
+                name: "cap".to_string(),
+                type_id: len_ptr,
+                direction: AbiDirection::Out,
+            },
+        ];
+        producer.result = buf_ptr;
+        producer.owned_buffer = Some(fol_abi::OwnedBufferUse {
+            domain: "Buf".to_string(),
+            role: fol_abi::BufferRole::Produces,
+            length: "len".to_string(),
+            capacity: Some("cap".to_string()),
+        });
+        producer.owned_destroy = Some("c_free_buf".to_string());
+
+        let mut destroy = interface.routines[0].clone();
+        destroy.symbol = "c_free_buf".to_string();
+        destroy.fol_name = "free_buf".to_string();
+        destroy.parameters = vec![
+            AbiParameter {
+                name: "ptr".to_string(),
+                type_id: buf_ptr,
+                direction: AbiDirection::In,
+            },
+            AbiParameter {
+                name: "len".to_string(),
+                type_id: i32_id,
+                direction: AbiDirection::In,
+            },
+        ];
+        destroy.result = void_id;
+        destroy.owned_buffer = Some(fol_abi::OwnedBufferUse {
+            domain: "Buf".to_string(),
+            role: fol_abi::BufferRole::Consumes,
+            length: "len".to_string(),
+            capacity: None,
+        });
+
+        interface.routines = vec![borrowed, producer, destroy];
+        let rendered = render_adapter_module(&interface, "fol_raw", &Default::default())
+            .expect("buffer adapters should render");
+
+        assert!(
+            rendered.contains("usize::try_from(len)"),
+            "got:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("usize::try_from(cap)"),
+            "got:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("__fol_typed.is_aligned()"),
+            "got:\n{rendered}"
+        );
+        assert!(rendered.contains("isize::MAX as usize"), "got:\n{rendered}");
+        assert!(
+            !rendered.contains("len as usize"),
+            "signed len must not cast directly with `as usize`; got:\n{rendered}"
+        );
+    }
+
+    #[test]
+    fn field_read_and_by_value_record_check_null_and_alignment() {
+        let mut interface = scalar_interface();
+        let i32_id = interface.types.intern_int(fol_types::IntWidth::I32);
+        let handle_id = interface.types.intern(AbiType::OpaqueHandle {
+            name: "Node".to_string(),
+        });
+        let record_id = interface.types.intern(AbiType::Record {
+            name: "Pair".to_string(),
+            fields: vec![fol_abi::AbiField {
+                name: "x".to_string(),
+                type_id: i32_id,
+            }],
+            align: None,
+        });
+
+        let mut getter = interface.routines[0].clone();
+        getter.symbol = "node_val".to_string();
+        getter.fol_name = "node_val".to_string();
+        getter.parameters = vec![AbiParameter {
+            name: "handle".to_string(),
+            type_id: handle_id,
+            direction: AbiDirection::In,
+        }];
+        getter.result = i32_id;
+        getter.handle = Some(fol_abi::HandleUse {
+            domain: "Node".to_string(),
+            role: fol_abi::HandleRole::Borrows,
+        });
+        getter.field_read = Some(fol_abi::FieldRead {
+            field: "val".to_string(),
+            by_address: false,
+            kind: fol_abi::FieldReadKind::ScalarOrHandle,
+        });
+
+        let mut take_rec = interface.routines[0].clone();
+        take_rec.symbol = "c_take_pair".to_string();
+        take_rec.fol_name = "take_pair".to_string();
+        take_rec.parameters = vec![AbiParameter {
+            name: "pair".to_string(),
+            type_id: record_id,
+            direction: AbiDirection::In,
+        }];
+        take_rec.result = i32_id;
+
+        interface.routines = vec![getter, take_rec];
+        let rendered = render_adapter_module(&interface, "fol_raw", &Default::default())
+            .expect("field read and record adapters should render");
+
+        assert!(
+            rendered.contains("!__fol_handle.is_null() && __fol_handle.is_aligned()"),
+            "got:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("!pair.is_null() && pair.is_aligned()"),
+            "got:\n{rendered}"
+        );
+    }
+
+    #[test]
+    fn loader_and_dynamic_resolvers_use_size_assert_typed_oncelock_and_reopenable_mutex() {
+        let mut interface = scalar_interface();
+        interface.routines.truncate(1);
+        interface.routines[0].loader = Some("get_proc".to_string());
+        crate::interface::attach_dynamic_loader_routines(&mut interface);
+
+        let mut raw_sigs = crate::interface::RawFnSignatures::new();
+        raw_sigs.insert(
+            "c_math_add_one".to_string(),
+            "unsafe extern \"C\" fn(i32) -> i32".to_string(),
+        );
+        let rendered = render_adapter_module_with_dispatch(
+            &interface,
+            "fol_raw",
+            &Default::default(),
+            &raw_sigs,
+            &AdapterDispatch::Dynamic {
+                default_soname: "libmath.so".to_string(),
+            },
+        )
+        .expect("dynamic loader adapter should render");
+
+        assert!(
+            rendered.contains(
+                "const { assert!(core::mem::size_of::<T>() == core::mem::size_of::<usize>()); }"
+            ),
+            "got:\n{rendered}"
+        );
+        assert!(
+            rendered
+                .contains("static __SLOT: std::sync::OnceLock<unsafe extern \"C\" fn(i32) -> i32>"),
+            "got:\n{rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "static __FOL_DL_HANDLE: std::sync::Mutex<Option<(std::string::String, usize)>>"
+            ),
+            "got:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("if loaded_path == path"),
+            "load must reopen when a different path is requested; got:\n{rendered}"
+        );
+    }
+
+    #[test]
+    fn non_kept_callback_table_returning_handle_emits_return_cast() {
+        let mut interface = scalar_interface();
+        let handle = interface.types.intern(AbiType::OpaqueHandle {
+            name: "Ctx".to_string(),
+        });
+        let void_id = interface.types.intern(AbiType::Void);
+        let cb = interface.types.intern(AbiType::Callback {
+            parameters: Vec::new(),
+            result: void_id,
+            context: fol_abi::CallbackContextSlot::Absent,
+            keeper_record: None,
+        });
+        interface.routines.truncate(1);
+        interface.routines[0].parameters = vec![AbiParameter {
+            name: "on_step".to_string(),
+            type_id: cb,
+            direction: AbiDirection::In,
+        }];
+        interface.routines[0].result = handle;
+        interface.routines[0].callback_table = Some(fol_abi::CallbackTable {
+            parameter: "ops".to_string(),
+            record: "StepOps".to_string(),
+            fields: vec![fol_abi::CallbackTableField {
+                field: "step".to_string(),
+                type_id: cb,
+                callback: Some("on_step".to_string()),
+            }],
+        });
+
+        let rendered = render_adapter_module(&interface, "fol_raw", &Default::default())
+            .expect("callback table adapter should render");
+        assert!(
+            rendered.contains("as *mut core::ffi::c_void }"),
+            "non-kept callback table returning handle must emit return_cast; got:\n{rendered}"
+        );
+    }
+
+    #[test]
+    fn cortex_m_no_std_adapter_emits_no_std_paths_and_rejects_std_features() {
+        let mut interface = scalar_interface();
+        interface.target = fol_types::ResolvedTarget::resolve(crate::CORTEX_M_STATIC_IMPORT_TARGET)
+            .expect("cortex-m target");
+
+        let rendered = render_adapter_module(&interface, "fol_raw", &Default::default())
+            .expect("scalar cortex-m adapter should render");
+        assert!(
+            !rendered.contains("std::"),
+            "no_std cortex-m adapter must contain zero std:: paths; got:\n{rendered}"
+        );
+
+        let copied_str = interface.types.intern(AbiType::CopiedString);
+        interface.routines[0].result = copied_str;
+        let err = render_adapter_module(&interface, "fol_raw", &Default::default()).unwrap_err();
+        assert!(
+            matches!(err, AdapterError::UnsupportedType { .. }),
+            "expected no_std rejection, got: {err}"
+        );
+    }
+
+    #[test]
+    fn generated_adapters_reject_negative_lengths_null_handles_and_bad_dynamic_load_at_runtime() {
+        let mut interface = scalar_interface();
+        let i32_id = interface.types.intern_int(fol_types::IntWidth::I32);
+        let len_ptr = interface.types.intern(AbiType::Pointer {
+            target: i32_id,
+            mutability: AbiMutability::Mutable,
+            nullability: AbiNullability::NonNull,
+            ownership: AbiOwnership::Borrowed,
+            escape: AbiEscape::CallScoped,
+            destructor: None,
+        });
+        let copied_slice = interface
+            .types
+            .intern(AbiType::CopiedSlice { element: i32_id });
+        let buf_ptr = interface.types.intern(AbiType::Pointer {
+            target: i32_id,
+            mutability: AbiMutability::Mutable,
+            nullability: AbiNullability::Nullable,
+            ownership: AbiOwnership::Transferred,
+            escape: AbiEscape::CallScoped,
+            destructor: Some("c_free_buf".to_string()),
+        });
+        let void_id = interface.types.intern(AbiType::Void);
+        let handle_id = interface.types.intern(AbiType::OpaqueHandle {
+            name: "Node".to_string(),
+        });
+
+        let mut borrowed = interface.routines[0].clone();
+        borrowed.symbol = "c_borrowed_items".to_string();
+        borrowed.fol_name = "borrowed_items".to_string();
+        borrowed.parameters = vec![AbiParameter {
+            name: "len".to_string(),
+            type_id: len_ptr,
+            direction: AbiDirection::Out,
+        }];
+        borrowed.result = copied_slice;
+        borrowed.borrowed_array_length = Some("len".to_string());
+
+        let mut producer = interface.routines[0].clone();
+        producer.symbol = "c_make_buf".to_string();
+        producer.fol_name = "make_buf".to_string();
+        producer.parameters = vec![AbiParameter {
+            name: "len".to_string(),
+            type_id: len_ptr,
+            direction: AbiDirection::Out,
+        }];
+        producer.result = buf_ptr;
+        producer.owned_buffer = Some(fol_abi::OwnedBufferUse {
+            domain: "Buf".to_string(),
+            role: fol_abi::BufferRole::Produces,
+            length: "len".to_string(),
+            capacity: None,
+        });
+        producer.owned_destroy = Some("c_free_buf".to_string());
+
+        let mut destroy = interface.routines[0].clone();
+        destroy.symbol = "c_free_buf".to_string();
+        destroy.fol_name = "free_buf".to_string();
+        destroy.parameters = vec![
+            AbiParameter {
+                name: "ptr".to_string(),
+                type_id: buf_ptr,
+                direction: AbiDirection::In,
+            },
+            AbiParameter {
+                name: "len".to_string(),
+                type_id: i32_id,
+                direction: AbiDirection::In,
+            },
+        ];
+        destroy.result = void_id;
+        destroy.owned_buffer = Some(fol_abi::OwnedBufferUse {
+            domain: "Buf".to_string(),
+            role: fol_abi::BufferRole::Consumes,
+            length: "len".to_string(),
+            capacity: None,
+        });
+
+        let mut getter = interface.routines[0].clone();
+        getter.symbol = "node_val".to_string();
+        getter.fol_name = "node_val".to_string();
+        getter.parameters = vec![AbiParameter {
+            name: "handle".to_string(),
+            type_id: handle_id,
+            direction: AbiDirection::In,
+        }];
+        getter.result = i32_id;
+        getter.handle = Some(fol_abi::HandleUse {
+            domain: "Node".to_string(),
+            role: fol_abi::HandleRole::Borrows,
+        });
+        getter.field_read = Some(fol_abi::FieldRead {
+            field: "val".to_string(),
+            by_address: false,
+            kind: fol_abi::FieldReadKind::ScalarOrHandle,
+        });
+
+        interface.routines = vec![borrowed, producer, destroy, getter];
+        let pointees = std::collections::BTreeMap::from([("Node".to_string(), "Node".to_string())]);
+        let linked_adapter =
+            render_adapter_module(&interface, "crate::fol_raw", &pointees).unwrap();
+
+        let mut dyn_interface = scalar_interface();
+        dyn_interface.alias = "c_dyn".to_string();
+        dyn_interface.routines.clear();
+        crate::interface::attach_dynamic_loader_routines(&mut dyn_interface);
+        let dyn_adapter = render_adapter_module_with_dispatch(
+            &dyn_interface,
+            "crate::fol_raw",
+            &Default::default(),
+            &Default::default(),
+            &AdapterDispatch::Dynamic {
+                default_soname: "libc.so.6".to_string(),
+            },
+        )
+        .unwrap();
+
+        let fixture = fol_testkit::TempFixture::new("fol_adapter_runtime_checks");
+        std::fs::create_dir_all(fixture.path()).unwrap();
+        let src = fixture.path().join("driver.rs");
+        let bin = fixture.path().join("driver");
+        let program = format!(
+            "pub mod fol_raw {{\n\
+             \x20   use std::sync::atomic::{{AtomicBool, Ordering}};\n\
+             \x20   pub static FREED: AtomicBool = AtomicBool::new(false);\n\
+             \x20   #[repr(C)]\n\
+             \x20   pub struct Node {{ pub val: i32 }}\n\
+             \x20   static ELEM: i32 = 7;\n\
+             \x20   pub unsafe fn c_borrowed_items(len: *mut i32) -> *const i32 {{\n\
+             \x20       unsafe {{ *len = -1; }}\n\
+             \x20       &ELEM as *const i32\n\
+             \x20   }}\n\
+             \x20   pub unsafe fn c_make_buf(len: *mut i32) -> *mut i32 {{\n\
+             \x20       unsafe {{ *len = -1; }}\n\
+             \x20       &ELEM as *const i32 as *mut i32\n\
+             \x20   }}\n\
+             \x20   pub unsafe fn c_free_buf(_ptr: *mut i32, _len: i32) {{\n\
+             \x20       FREED.store(true, Ordering::SeqCst);\n\
+             \x20   }}\n\
+             }}\n\
+             {linked_adapter}\n\
+             {dyn_adapter}\n\
+             fn main() {{\n\
+             \x20   assert!(std::panic::catch_unwind(|| cimp__c_math::borrowed_items()).is_err());\n\
+             \x20   assert!(std::panic::catch_unwind(|| cimp__c_math::make_buf()).is_err());\n\
+             \x20   assert!(fol_raw::FREED.load(std::sync::atomic::Ordering::SeqCst));\n\
+             \x20   assert!(std::panic::catch_unwind(|| cimp__c_math::node_val(core::ptr::null_mut())).is_err());\n\
+             \x20   let _ = cimp__c_dyn::available();\n\
+             \x20   let bad = std::ffi::CString::new(\"/nonexistent/libfol_missing.so\").unwrap();\n\
+             \x20   assert!(!cimp__c_dyn::load(bad.as_ptr()));\n\
+             }}\n"
+        );
+        std::fs::write(&src, program).unwrap();
+
+        let compile = std::process::Command::new("rustc")
+            .args(["--edition", "2021"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .expect("rustc should execute");
+        assert!(
+            compile.status.success(),
+            "generated adapter failed rustc:\n{}",
+            String::from_utf8_lossy(&compile.stderr)
+        );
+        let run = std::process::Command::new(&bin)
+            .output()
+            .expect("driver should execute");
+        assert!(
+            run.status.success(),
+            "runtime check failed:\n{}",
+            String::from_utf8_lossy(&run.stderr)
         );
     }
 }

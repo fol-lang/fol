@@ -44,10 +44,16 @@ fn workspace_rust_sources() -> Vec<PathBuf> {
 fn every_test_skip_goes_through_the_testkit_helper() {
     let root = repo_root();
     let helper = root.join("lang/tooling/fol-testkit/src/lib.rs");
+    let eprintln_prefix = ["eprintln", "!("].concat();
     let needles = [
-        ["eprintln!(\"", "skipping"].concat(),
-        ["eprintln!(\"", "SKIP"].concat(),
+        [eprintln_prefix.as_str(), "\"", "skip", "ping"].concat(),
+        [eprintln_prefix.as_str(), "\"", "SK", "IP"].concat(),
         ["fn ", "skip("].concat(),
+    ];
+    let skip_words = [
+        ["skip", "ping"].concat(),
+        ["skip", "ped"].concat(),
+        ["SK", "IP"].concat(),
     ];
     let mut offenders = Vec::new();
     for file in workspace_rust_sources() {
@@ -57,13 +63,31 @@ fn every_test_skip_goes_through_the_testkit_helper() {
         let Ok(text) = fs::read_to_string(&file) else {
             continue;
         };
-        for (index, line) in text.lines().enumerate() {
+        let lines: Vec<&str> = text.lines().collect();
+        for (index, line) in lines.iter().enumerate() {
             if needles.iter().any(|needle| line.contains(needle.as_str())) {
                 offenders.push(format!(
                     "{}:{}",
                     file.strip_prefix(&root).unwrap_or(&file).display(),
                     index + 1
                 ));
+                continue;
+            }
+            if line.contains(eprintln_prefix.as_str()) {
+                let mut stmt = (*line).to_string();
+                let mut cursor = index;
+                while !stmt.contains(");") && cursor + 1 < lines.len() && cursor - index < 6 {
+                    cursor += 1;
+                    stmt.push(' ');
+                    stmt.push_str(lines[cursor]);
+                }
+                if skip_words.iter().any(|word| stmt.contains(word.as_str())) {
+                    offenders.push(format!(
+                        "{}:{}",
+                        file.strip_prefix(&root).unwrap_or(&file).display(),
+                        index + 1
+                    ));
+                }
             }
         }
     }

@@ -124,16 +124,7 @@ pub(crate) fn scan_complete_header_with_loaders(
     let entry_header = if extra_headers.is_empty() {
         header
     } else {
-        static UMBRELLA_COUNTER: std::sync::atomic::AtomicU64 =
-            std::sync::atomic::AtomicU64::new(0);
-        let seq = UMBRELLA_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let pid = std::process::id();
-        let dir = std::env::temp_dir().join(format!("fol_umbrella_{pid}_{seq}"));
-        std::fs::create_dir_all(&dir).map_err(|source| InteropSourceError::Io {
-            operation: "create umbrella header directory",
-            path: dir.clone(),
-            source,
-        })?;
+        let dir = create_exclusive_umbrella_dir(&std::env::temp_dir())?;
         let canonical_dir = canonical_directory(&dir)?;
         let umbrella_path = canonical_dir.join("umbrella.h");
         let mut contents = String::new();
@@ -1562,6 +1553,49 @@ mod tests {
     }
 }
 
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
+fn create_exclusive_umbrella_dir(parent: &Path) -> Result<PathBuf, InteropSourceError> {
+    static UMBRELLA_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let pid = std::process::id();
+    for _ in 0..64 {
+        let seq = UMBRELLA_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = parent.join(format!("fol_umbrella_{pid}_{seq}_{nanos:x}"));
+        match create_private_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(source) => {
+                return Err(InteropSourceError::Io {
+                    operation: "create umbrella header directory",
+                    path: dir,
+                    source,
+                });
+            }
+        }
+    }
+    Err(InteropSourceError::Io {
+        operation: "create umbrella header directory",
+        path: parent.to_path_buf(),
+        source: std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "failed to allocate unique umbrella header directory",
+        ),
+    })
+}
+
 #[cfg(test)]
 mod compiler_probe_tests {
     use super::ask_compiler;
@@ -1579,5 +1613,26 @@ mod compiler_probe_tests {
                 .contains("run the C compiler for its own defaults"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn exclusive_umbrella_dir_rejects_collision_and_sets_private_mode() {
+        let fixture = fol_testkit::TempFixture::new("fol_umbrella_exclusive");
+        std::fs::create_dir_all(fixture.path()).unwrap();
+
+        let existing = fixture.path().join("preexisting");
+        std::fs::create_dir(&existing).unwrap();
+        let err = super::create_private_dir(&existing).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+
+        let dir_a = super::create_exclusive_umbrella_dir(fixture.path()).unwrap();
+        let dir_b = super::create_exclusive_umbrella_dir(fixture.path()).unwrap();
+        assert_ne!(dir_a, dir_b);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&dir_a).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+        }
     }
 }

@@ -1154,14 +1154,21 @@ fn lower_expression_observed_inner(
                 target_type,
                 value,
             )?;
-            lower_assignment_target(
+            let assigned = lower_assignment_target(
                 typed_package,
                 current_identity,
                 decl_index,
                 cursor,
                 target,
                 lowered_value,
-            )
+            )?;
+            if let Some(symbol) = target_symbol {
+                if matches!(target.as_ref(), AstNode::Identifier { .. }) {
+                    cursor.moved_symbols.remove(&symbol.id);
+                    cursor.early_finalized.remove(&symbol.id);
+                }
+            }
+            Ok(assigned)
         }
         AstNode::FunctionCall {
             surface: CallSurface::DotIntrinsic,
@@ -1330,6 +1337,16 @@ fn lower_expression_observed_inner(
                         ),
                     )
                 })?;
+                let default_callee = super::calls::resolve_constraint_default_callee(
+                    typed_package,
+                    type_table,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    method,
+                    receiver.type_id,
+                    *syntax_id,
+                );
                 let result_local = cursor.allocate_local(result_type, None);
                 cursor.push_instr(
                     Some(result_local),
@@ -1337,6 +1354,7 @@ fn lower_expression_observed_inner(
                         method: method.clone(),
                         args: lowered_args,
                         error_type,
+                        default_callee,
                     },
                 )?;
                 return Ok(LoweredValue {
@@ -1759,6 +1777,28 @@ fn lower_expression_observed_inner(
                     result_type,
                 );
             }
+            if cursor.routine.local_symbols.contains_key(&symbol_id) {
+                if let Some(origin) = typed_package
+                    .program
+                    .resolved()
+                    .syntax_index()
+                    .origin(syntax_id)
+                {
+                    if let Some(file) = origin.file.as_deref() {
+                        if typed_package
+                            .program
+                            .moved_binding_origin_at(symbol_id, file, origin.line, origin.column)
+                            .is_some_and(|moved| {
+                                moved.file.as_deref() == Some(file)
+                                    && moved.line == origin.line
+                                    && moved.column == origin.column
+                            })
+                        {
+                            cursor.moved_symbols.insert(symbol_id);
+                        }
+                    }
+                }
+            }
             cursor.lower_identifier_reference(
                 current_identity,
                 decl_index,
@@ -1856,6 +1896,28 @@ fn lower_expression_observed_inner(
                     crate::control::LoweredOperand::Int(constant.value),
                     result_type,
                 );
+            }
+            if cursor.routine.local_symbols.contains_key(&symbol_id) {
+                if let Some(origin) = typed_package
+                    .program
+                    .resolved()
+                    .syntax_index()
+                    .origin(syntax_id)
+                {
+                    if let Some(file) = origin.file.as_deref() {
+                        if typed_package
+                            .program
+                            .moved_binding_origin_at(symbol_id, file, origin.line, origin.column)
+                            .is_some_and(|moved| {
+                                moved.file.as_deref() == Some(file)
+                                    && moved.line == origin.line
+                                    && moved.column == origin.column
+                            })
+                        {
+                            cursor.moved_symbols.insert(symbol_id);
+                        }
+                    }
+                }
             }
             cursor.lower_identifier_reference(
                 current_identity,
@@ -2793,7 +2855,7 @@ pub(crate) fn lower_anonymous_routine(
     decl_index: &WorkspaceDeclIndex,
     cursor: &mut RoutineCursor<'_>,
     source_unit_id: SourceUnitId,
-    _scope_id: ScopeId,
+    enclosing_scope_id: ScopeId,
     syntax_id: Option<fol_parser::ast::SyntaxNodeId>,
     captures: &[fol_parser::ast::RoutineCapture],
     params: &[fol_parser::ast::Parameter],
@@ -2975,24 +3037,21 @@ pub(crate) fn lower_anonymous_routine(
         for (capture, (_, capture_type, capture_name)) in
             captures.iter().zip(capture_lowered_types.iter())
         {
-            let outer_local = cursor
-                .routine
-                .local_symbols
-                .iter()
-                .find_map(|(symbol_id, local_id)| {
-                    typed_package
-                        .program
-                        .resolved()
-                        .symbol(*symbol_id)
-                        .is_some_and(|symbol| symbol.name == capture.name)
-                        .then_some(*local_id)
-                })
-                .ok_or_else(|| {
-                    LoweringError::with_kind(
-                        LoweringErrorKind::InvalidInput,
-                        format!("closure capture '{capture_name}' does not retain an outer local",),
-                    )
-                })?;
+            let (outer_symbol, outer_local) = super::calls::resolve_capture_outer_local(
+                typed_package,
+                cursor,
+                enclosing_scope_id,
+                capture,
+            )
+            .ok_or_else(|| {
+                LoweringError::with_kind(
+                    LoweringErrorKind::InvalidInput,
+                    format!("closure capture '{capture_name}' does not retain an outer local"),
+                )
+            })?;
+            if capture.operation == Some(fol_parser::ast::OwnershipOption::Move) {
+                cursor.moved_symbols.insert(outer_symbol);
+            }
             let env_local = cursor.allocate_local(*capture_type, None);
             cursor.push_instr(
                 Some(env_local),
@@ -3276,6 +3335,7 @@ fn lower_short_circuit_expression(
         else_block,
     })?;
 
+    let fin_before_right = cursor.snapshot_fin_state();
     cursor.switch_block(right_block)?;
     let right_value = lower_expression_observed(
         typed_package,
@@ -3289,6 +3349,7 @@ fn lower_short_circuit_expression(
         None,
         right,
     )?;
+    cursor.restore_fin_state(fin_before_right);
     cursor.push_instr(
         None,
         LoweredInstrKind::StoreLocal {

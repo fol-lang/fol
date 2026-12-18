@@ -22,16 +22,31 @@ fun[exp] contains(T: ord + clone)(members: vec[T], value: T): bol = {
     return vecs::binary_search(members, [cln]value) >= 0;
 };
 
-// Inserting an element already present returns the set unchanged, so calling
-// this twice is the same as calling it once.
+// Inserts `value` in sorted order, leaving `members` unchanged if already present.
 fun[exp] insert(T: ord + clone)(members: vec[T], value: T): vec[T] = {
-    if (contains(members, [cln]value)) {
-        return members;
-    } else {
+    var total: int = .len(members);
+    var[mut] low: int = 0;
+    var[mut] high: int = total;
+    loop (low < high) {
+        var mid: int = low + (high - low) / 2;
+        if (members[mid] == value) {
+            return members;
+        } else {
+            if (members[mid] < value) {
+                low = mid + 1;
+            } else {
+                high = mid;
+            };
+        };
     };
     var[mut] out: vec[T] = [mov]members;
     out.push([cln]value);
-    return vecs::sort([mov]out);
+    var[mut] i: int = total;
+    loop (i > low) {
+        out.swap(i, i - 1);
+        i = i - 1;
+    };
+    return out;
 };
 
 fun[exp] remove(T: ord + clone)(members: vec[T], value: T): vec[T] = {

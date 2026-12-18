@@ -492,13 +492,32 @@ pub(crate) struct RoutineCursor<'a> {
     pub(crate) defer_scopes: Vec<ActiveDeferScope>,
     pub(crate) anonymous_routines: Vec<LoweredRoutine>,
     pub(crate) next_routine_index: usize,
-    /// Bindings already consumed by an explicit `[fin]value` on the path being
-    /// lowered. Typecheck records that move, but a `when`/`select` arm restores
-    /// its ownership flow when the arm ends -- so by the time the scope exit was
-    /// emitted the record was gone, and the finalizer ran a second time on a
-    /// value the first run had already emptied. Tracked per path here, and
-    /// restored around each arm so a sibling arm still finalizes at its own exit.
+    /// Bindings already consumed by an explicit `[fin]value` on the current path.
     pub(crate) early_finalized: std::collections::BTreeSet<SymbolId>,
+    /// Bindings moved out of their local slot on the current path.
+    pub(crate) moved_symbols: std::collections::BTreeSet<SymbolId>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PathFinState {
+    pub(crate) early_finalized: std::collections::BTreeSet<SymbolId>,
+    pub(crate) moved_symbols: std::collections::BTreeSet<SymbolId>,
+}
+
+impl PathFinState {
+    pub(crate) fn merge_fallthrough(acc: &mut Option<Self>, branch: &Self) {
+        match acc {
+            None => *acc = Some(branch.clone()),
+            Some(existing) => {
+                existing
+                    .early_finalized
+                    .retain(|symbol| branch.early_finalized.contains(symbol));
+                existing
+                    .moved_symbols
+                    .retain(|symbol| branch.moved_symbols.contains(symbol));
+            }
+        }
+    }
 }
 
 impl<'a> RoutineCursor<'a> {
@@ -512,9 +531,22 @@ impl<'a> RoutineCursor<'a> {
             loop_exit_blocks: Vec::new(),
             defer_scopes: Vec::new(),
             early_finalized: std::collections::BTreeSet::new(),
+            moved_symbols: std::collections::BTreeSet::new(),
             anonymous_routines: Vec::new(),
             next_routine_index: 0,
         }
+    }
+
+    pub(crate) fn snapshot_fin_state(&self) -> PathFinState {
+        PathFinState {
+            early_finalized: self.early_finalized.clone(),
+            moved_symbols: self.moved_symbols.clone(),
+        }
+    }
+
+    pub(crate) fn restore_fin_state(&mut self, state: PathFinState) {
+        self.early_finalized = state.early_finalized;
+        self.moved_symbols = state.moved_symbols;
     }
 
     /// Where the current block ends right now, so instructions appended after
@@ -604,6 +636,14 @@ impl<'a> RoutineCursor<'a> {
 
     pub(crate) fn defer_scopes_snapshot(&self) -> Vec<ActiveDeferScope> {
         self.defer_scopes.clone()
+    }
+
+    pub(crate) fn restore_defer_scopes(&mut self, scopes: Vec<ActiveDeferScope>) {
+        self.defer_scopes = scopes;
+    }
+
+    pub(crate) fn pop_top_defer_entry(&mut self) -> Option<DeferredBody> {
+        self.defer_scopes.last_mut()?.entries.pop()
     }
 
     pub(crate) fn nearest_loop_defer_depth(&self) -> Option<usize> {

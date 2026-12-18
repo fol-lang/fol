@@ -31,6 +31,7 @@ fun[exp] none(): int = {
 
 con OPEN_OBJ: str = "{";
 con OPEN_ARR: str = "[";
+con CLOSE_ARR: str = "]";
 con QUOTE: str = "\"";
 con MINUS: str = "-";
 
@@ -156,12 +157,15 @@ fun build_object(nodes: vec[Node], text: str): Built = {
         var cut: int = json::key_split_point(entry);
         if (cut > 0) {
             var raw: str = strn::trim(.str_sub(entry, 0, cut));
-            var key: str = json::unescape(.str_sub(raw, 1, .len(raw) - 2));
-            var member: Built = push_node([mov]out, MEMBER, key);
-            var slot: int = member.index;
-            var made: Built = build_value([mov]member.nodes, .str_sub(entry, cut + 1, .len(entry) - cut - 1));
-            out = set_first([mov]made.nodes, slot, made.index);
-            children.push(slot);
+            if (.len(raw) >= 2 and strn::starts_with(raw, QUOTE) and strn::ends_with(raw, QUOTE)) {
+                var key: str = json::unescape(.str_sub(raw, 1, .len(raw) - 2));
+                var member: Built = push_node([mov]out, MEMBER, key);
+                var slot: int = member.index;
+                var made: Built = build_value([mov]member.nodes, .str_sub(entry, cut + 1, .len(entry) - cut - 1));
+                out = set_first([mov]made.nodes, slot, made.index);
+                children.push(slot);
+            } else {
+            };
         } else {
         };
         i = i + 1;
@@ -177,13 +181,14 @@ fun build_object(nodes: vec[Node], text: str): Built = {
 con[exp] MAX_DEPTH: int = 512;
 
 fun[exp] parse(text: str): Doc = {
-    if (json::is_balanced(text) == false or json::max_depth(text) > MAX_DEPTH) {
+    var trimmed: str = strn::trim(text);
+    if (.len(trimmed) == 0 or json::is_balanced(trimmed) == false or json::max_depth(trimmed) > MAX_DEPTH) {
         var[mut] empty: vec[Node] = {};
         return { nodes = [mov]empty, root = none() };
     } else {
     };
     var[mut] start: vec[Node] = {};
-    var built: Built = build_value([mov]start, text);
+    var built: Built = build_value([mov]start, trimmed);
     return { nodes = [mov]built.nodes, root = built.index };
 };
 
@@ -286,69 +291,106 @@ fun[exp] length_of(doc: Doc[bor], index: int): int = {
     return .len(child_indices(doc, index));
 };
 
-// Dotted path with bracketed indices: `user.tags[1]`.
+// Dotted path with bracketed indices: `user.tags[1]`, `[0]`, `m[1][0]`.
 fun[exp] path(doc: Doc[bor], from: str): int = {
     var[mut] here: int = doc.root;
     var steps: vec[str] = strn::split(from, ".");
     var[mut] i: int = 0;
     var total: int = .len(steps);
-    loop (i < total) {
+    loop (i < total and here >= 0) {
         var step: str = steps[i];
-        var open: int = strn::find(step, "[");
+        var open: int = strn::find(step, OPEN_ARR);
         if (open < 0) {
             here = field(doc, here, step);
         } else {
-            var name: str = .str_sub(step, 0, open);
-            here = field(doc, here, name);
-            var rest: str = .str_sub(step, open, .len(step) - open);
-            var digits: str = strn::replace(strn::replace(rest, "[", ""), "]", "");
-            here = element(doc, here, strn::to_int(digits, 0 - 1));
+            if (open > 0) {
+                var name: str = .str_sub(step, 0, open);
+                here = field(doc, here, name);
+            } else {
+            };
+            var[mut] pos: int = open;
+            var step_len: int = .len(step);
+            loop (pos < step_len and here >= 0) {
+                if (.str_byte(step, pos) != 91) {
+                    return none();
+                } else {
+                };
+                var close: int = strn::find_from(step, CLOSE_ARR, pos + 1);
+                if (close < 0) {
+                    return none();
+                } else {
+                };
+                var digits: str = .str_sub(step, pos + 1, close - pos - 1);
+                here = element(doc, here, strn::to_int(digits, 0 - 1));
+                pos = close + 1;
+            };
         };
         i = i + 1;
     };
     return here;
 };
 
-fun[exp] render(doc: Doc[bor], index: int): str = {
+fun append_str(buf: vec[u8], text: str): vec[u8] = {
+    var[mut] out: vec[u8] = [mov]buf;
+    var bytes: vec[u8] = .str_bytes(text);
+    each (b in bytes) {
+        out.push(b);
+    };
+    return out;
+};
+
+fun render_into(doc: Doc[bor], index: int, buf: vec[u8]): vec[u8] = {
+    var[mut] out: vec[u8] = [mov]buf;
     var kind: int = kind_of(doc, index);
     if (kind == STR) {
-        return json::encode_string(text_of(doc, index));
+        return append_str([mov]out, json::encode_string(text_of(doc, index)));
     } else {
     };
     if (kind == NUM or kind == BOOL or kind == NULL) {
-        return text_of(doc, index);
+        return append_str([mov]out, text_of(doc, index));
     } else {
     };
     if (kind == ARR) {
         var items: vec[int] = child_indices(doc, index);
-        var[mut] out: str = "[";
+        out.push(91);
         var[mut] i: int = 0;
-        loop (i < .len(items)) {
+        var total: int = .len(items);
+        loop (i < total) {
             if (i > 0) {
-                out = out + ",";
+                out.push(44);
             } else {
             };
-            out = out + render(doc, items[i]);
+            out = render_into(doc, items[i], [mov]out);
             i = i + 1;
         };
-        return out + "]";
+        out.push(93);
+        return out;
     } else {
     };
     if (kind == OBJ) {
         var members: vec[int] = child_indices(doc, index);
-        var[mut] out: str = "{";
+        out.push(123);
         var[mut] i: int = 0;
-        loop (i < .len(members)) {
+        var total: int = .len(members);
+        loop (i < total) {
             if (i > 0) {
-                out = out + ",";
+                out.push(44);
             } else {
             };
-            out = out + json::encode_string(text_of(doc, members[i])) + ":"
-            + render(doc, member_value(doc, members[i]));
+            out = append_str([mov]out, json::encode_string(text_of(doc, members[i])));
+            out.push(58);
+            out = render_into(doc, member_value(doc, members[i]), [mov]out);
             i = i + 1;
         };
-        return out + "}";
+        out.push(125);
+        return out;
     } else {
     };
-    return "";
+    return out;
+};
+
+fun[exp] render(doc: Doc[bor], index: int): str = {
+    var[mut] out: vec[u8] = {};
+    out = render_into(doc, index, [mov]out);
+    return .str_from_bytes(out);
 };

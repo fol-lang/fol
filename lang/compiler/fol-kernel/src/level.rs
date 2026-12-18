@@ -423,7 +423,7 @@ impl Store {
         }
         let (pa, ka) = self.level_to_offset(a);
         let (pb, kb) = self.level_to_offset(b);
-        if pa == pb || self.level_is_zero(pa) {
+        if pa == pb || self.level_is_zero(pb) {
             return ka >= kb;
         }
         if ka == kb && ka > 0 {
@@ -516,6 +516,15 @@ mod tests {
         let two = s.level_of_u64(2);
         assert!(s.level_is_geq(two, one));
         assert!(!s.level_is_geq(one, two));
+        let ssu = s.level_succ(su);
+        assert!(!s.level_is_geq(one, lu));
+        assert!(!s.level_is_geq(two, lu));
+        assert!(!s.level_is_geq(two, max_uv));
+        assert!(!s.level_is_geq(two, imax));
+        assert!(!s.level_is_geq(one, su));
+        assert!(s.level_is_geq(ssu, one));
+        assert!(s.level_is_geq(ssu, two));
+        assert!(!s.level_is_geq(su, two));
     }
 
     #[test]

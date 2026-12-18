@@ -14,7 +14,8 @@ use fol_parser::ast::{AstNode, CallSurface, ParsedTopLevel};
 
 use super::references::{
     is_builtin_diagnostic_call, record_function_call_reference, record_identifier_reference,
-    record_qualified_function_call_reference, record_qualified_identifier_reference,
+    record_qualified_call_as_function_reference, record_qualified_function_call_reference,
+    record_qualified_identifier_reference,
 };
 use super::scope::{
     insert_generic_symbols, insert_local_named_symbol, insert_local_symbol,
@@ -123,17 +124,15 @@ fn traverse_node_inner(
                     SymbolKind::Routine,
                 )?;
             }
-            for opt in options {
-                if let fol_parser::ast::FunOption::Decreases(expr)
-                | fol_parser::ast::FunOption::Requires(expr)
-                | fol_parser::ast::FunOption::Ensures(expr) = opt
-                {
-                    with_ghost_depth(session, true, |session| {
-                        proofs::best_effort(session, program, source_unit_id, scope_id, expr);
-                        Ok::<(), ResolverError>(())
-                    })?;
-                }
-            }
+            let contracts: Vec<&AstNode> = options
+                .iter()
+                .filter_map(|opt| match opt {
+                    fol_parser::ast::FunOption::Decreases(expr)
+                    | fol_parser::ast::FunOption::Requires(expr)
+                    | fol_parser::ast::FunOption::Ensures(expr) => Some(expr.as_ref()),
+                    _ => None,
+                })
+                .collect();
             with_ghost_depth(session, node.is_erased_declaration(), |session| {
                 routines::traverse_named_routine(
                     session,
@@ -147,6 +146,7 @@ fn traverse_node_inner(
                     params,
                     return_type,
                     error_type,
+                    &contracts,
                     body,
                     inquiries,
                 )
@@ -160,16 +160,14 @@ fn traverse_node_inner(
             fallback,
             ..
         } => {
-            for opt in options {
-                if let fol_parser::ast::AsmOption::Requires(expr)
-                | fol_parser::ast::AsmOption::Ensures(expr) = opt
-                {
-                    with_ghost_depth(session, true, |session| {
-                        proofs::best_effort(session, program, source_unit_id, scope_id, expr);
-                        Ok::<(), ResolverError>(())
-                    })?;
-                }
-            }
+            let contracts: Vec<&AstNode> = options
+                .iter()
+                .filter_map(|opt| match opt {
+                    fol_parser::ast::AsmOption::Requires(expr)
+                    | fol_parser::ast::AsmOption::Ensures(expr) => Some(expr.as_ref()),
+                    _ => None,
+                })
+                .collect();
             let empty_generics: Vec<fol_parser::ast::Generic> = Vec::new();
             let empty_captures: Vec<fol_parser::ast::RoutineCapture> = Vec::new();
             let empty_inquiries: Vec<AstNode> = Vec::new();
@@ -186,6 +184,7 @@ fn traverse_node_inner(
                 params,
                 return_type,
                 &None,
+                &contracts,
                 fallback.as_deref().unwrap_or(&empty_body),
                 &empty_inquiries,
             )?;
@@ -407,6 +406,7 @@ fn traverse_node_inner(
         }
         AstNode::FunctionCall {
             name,
+            type_args,
             args,
             syntax_id,
             ..
@@ -416,15 +416,38 @@ fn traverse_node_inner(
                     .filter(|_| session.ghost_depth == 0)
                     .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
                     .cloned();
-                let found = record_function_call_reference(
+                let found = if name.contains("::") {
+                    let path = fol_parser::ast::QualifiedPath::with_syntax_id(
+                        name.split("::").map(str::to_string).collect(),
+                        *syntax_id,
+                    );
+                    record_qualified_call_as_function_reference(
+                        program,
+                        source_unit_id,
+                        scope_id,
+                        &path,
+                        session.ghost_depth == 0,
+                    )
+                } else {
+                    record_function_call_reference(
+                        program,
+                        source_unit_id,
+                        scope_id,
+                        name,
+                        *syntax_id,
+                        origin,
+                    )
+                };
+                ghost_lenient(session, found)?;
+            }
+            for type_arg in type_args {
+                types::resolve_type_reference(
+                    session,
                     program,
                     source_unit_id,
                     scope_id,
-                    name,
-                    *syntax_id,
-                    origin,
-                );
-                ghost_lenient(session, found)?;
+                    type_arg,
+                )?;
             }
             for arg in args {
                 traverse_node(
@@ -915,14 +938,18 @@ fn traverse_node_inner(
                 routine_context,
             )?;
             if !is_top_level_node {
-                for name in binding_names(pattern) {
-                    insert_local_symbol(
+                for (name, name_syntax_id) in binding_names(pattern) {
+                    let origin = name_syntax_id
+                        .and_then(|id| program.syntax_index().origin(id))
+                        .cloned();
+                    insert_local_symbol_with_origin(
                         program,
                         source_unit_id,
                         scope_id,
                         &name,
                         SymbolKind::DestructureBinding,
                         format!("symbol#{}", fol_types::canonical_identifier_key(&name)),
+                        origin,
                     )?;
                 }
             }

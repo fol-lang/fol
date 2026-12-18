@@ -1235,3 +1235,105 @@ fn build_source_evaluator_validates_build_handle_helper_param_types() {
         err.message()
     );
 }
+
+#[test]
+fn build_source_evaluator_honors_return_and_break_control_flow() {
+    let source = concat!(
+        "pro[] build(): non = {\n",
+        "    var graph = .build().graph();\n",
+        "    for (name in {\"first\", \"second\"}) {\n",
+        "        graph.step(name);\n",
+        "        break;\n",
+        "    };\n",
+        "    when (true) {\n",
+        "        {\n",
+        "            graph.step(\"before-return\");\n",
+        "            return;\n",
+        "        }\n",
+        "    };\n",
+        "    graph.step(\"after-return\");\n",
+        "};\n",
+    );
+    let (package_root, build_path) = temp_build_package(source);
+    let request = BuildEvaluationRequest {
+        package_root: package_root.display().to_string(),
+        inputs: BuildEvaluationInputs {
+            working_directory: package_root.display().to_string(),
+            ..BuildEvaluationInputs::default()
+        },
+        operations: Vec::new(),
+    };
+
+    let evaluated = evaluate_build_source(&request, &build_path, source)
+        .expect("control flow build should evaluate")
+        .expect("build body should produce operations");
+    let step_names: Vec<&str> = evaluated
+        .result
+        .graph
+        .steps()
+        .iter()
+        .map(|step| step.name.as_str())
+        .collect();
+    assert_eq!(step_names, vec!["first", "before-return"]);
+}
+
+#[test]
+fn build_source_evaluator_rejects_unsupported_iterable_items_asm_escape_and_dash_pkg_config() {
+    let bad_list = concat!(
+        "pro[] build(): non = {\n",
+        "    var graph = .build().graph();\n",
+        "    for (x in {1}) {\n",
+        "        graph.step(\"never\");\n",
+        "    };\n",
+        "    return;\n",
+        "};\n",
+    );
+    let (root, path) = temp_build_package(bad_list);
+    let req = BuildEvaluationRequest {
+        package_root: root.display().to_string(),
+        inputs: BuildEvaluationInputs {
+            working_directory: root.display().to_string(),
+            ..BuildEvaluationInputs::default()
+        },
+        operations: Vec::new(),
+    };
+    assert!(evaluate_build_source(&req, &path, bad_list).is_err());
+
+    let bad_asm = concat!(
+        "pro[] build(): non = {\n",
+        "    var graph = .build().graph();\n",
+        "    var app = graph.add_exe({ name = \"demo\", root = \"src/main.fol\" });\n",
+        "    app.add_asm(\"../outside.asm\");\n",
+        "    return;\n",
+        "};\n",
+    );
+    let (root, path) = temp_build_package(bad_asm);
+    let req = BuildEvaluationRequest {
+        package_root: root.display().to_string(),
+        inputs: BuildEvaluationInputs {
+            working_directory: root.display().to_string(),
+            ..BuildEvaluationInputs::default()
+        },
+        operations: Vec::new(),
+    };
+    assert!(evaluate_build_source(&req, &path, bad_asm).is_err());
+
+    let bad_pkg = concat!(
+        "pro[] build(): non = {\n",
+        "    var graph = .build().graph();\n",
+        "    var p = graph.pkg_config(\"-foo\");\n",
+        "    return;\n",
+        "};\n",
+    );
+    let (root, path) = temp_build_package(bad_pkg);
+    let req = BuildEvaluationRequest {
+        package_root: root.display().to_string(),
+        inputs: BuildEvaluationInputs {
+            working_directory: root.display().to_string(),
+            ..BuildEvaluationInputs::default()
+        },
+        operations: Vec::new(),
+    };
+    assert!(evaluate_build_source(&req, &path, bad_pkg).is_err());
+    assert!(crate::graph::pkg_config_header_reference("$pkg_config/-foo/header/a.h").is_none());
+}

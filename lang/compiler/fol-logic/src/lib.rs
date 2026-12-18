@@ -1,4 +1,4 @@
-//! The checked rule IR behind FOL logicals (`plan/FINISHED/V5_LOGIC.md`):
+//! The checked rule IR behind FOL logicals:
 //! Datalog with stratified negation.
 //!
 //! - [`ir`]: relations, clauses, literals, terms. The front end lowers `rel`
@@ -15,8 +15,8 @@
 //! - [`reference`]: the naive oracle the engine is differential-tested
 //!   against.
 //! - [`derive`]: derivation DAGs for derived tuples and closed-world evidence
-//!   for absent ones, each with an independent checker. This is what `evl` in
-//!   `plan/FINISHED/V5_PROOF.md` P5 elaborates into kernel terms.
+//!   for absent ones, each with an independent checker. This is what `evl`
+//!   elaborates into kernel terms.
 //!
 //! Relation parameters are instantiated per distinct argument: a
 //! [`Target`] names a rule set together with the concrete relations bound to

@@ -107,22 +107,98 @@ fn editor_format_directory(root: &Path) -> FrontendResult<FrontendCommandResult>
     ))
 }
 
+#[cfg(unix)]
+type DirVisitKey = (u64, u64);
+#[cfg(not(unix))]
+type DirVisitKey = std::path::PathBuf;
+
+fn dir_visit_key(path: &Path) -> FrontendResult<DirVisitKey> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(path).map_err(|error| {
+            FrontendError::new(
+                FrontendErrorKind::InvalidInput,
+                format!("failed to inspect '{}': {error}", path.display()),
+            )
+        })?;
+        Ok((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::canonicalize(path).map_err(|error| {
+            FrontendError::new(
+                FrontendErrorKind::InvalidInput,
+                format!("failed to canonicalize '{}': {error}", path.display()),
+            )
+        })
+    }
+}
+
 fn collect_fol_sources(root: &Path, out: &mut Vec<std::path::PathBuf>) -> FrontendResult<()> {
-    let entries = std::fs::read_dir(root).map_err(|error| {
+    let canonical_root = std::fs::canonicalize(root).map_err(|error| {
         FrontendError::new(
             FrontendErrorKind::InvalidInput,
-            format!("failed to read '{}': {error}", root.display()),
+            format!("failed to resolve '{}': {error}", root.display()),
+        )
+    })?;
+    let mut visited = std::collections::BTreeSet::new();
+    collect_fol_sources_inner(&canonical_root, &canonical_root, out, &mut visited)
+}
+
+fn collect_fol_sources_inner(
+    source_root: &Path,
+    dir: &Path,
+    out: &mut Vec<std::path::PathBuf>,
+    visited: &mut std::collections::BTreeSet<DirVisitKey>,
+) -> FrontendResult<()> {
+    let visit_key = dir_visit_key(dir)?;
+    if !visited.insert(visit_key) {
+        return Err(FrontendError::new(
+            FrontendErrorKind::InvalidInput,
+            format!(
+                "refusing to traverse '{}': directory cycle detected at '{}'",
+                source_root.display(),
+                dir.display()
+            ),
+        ));
+    }
+    let entries = std::fs::read_dir(dir).map_err(|error| {
+        FrontendError::new(
+            FrontendErrorKind::InvalidInput,
+            format!("failed to read '{}': {error}", dir.display()),
         )
     })?;
     for entry in entries.flatten() {
         let path = entry.path();
-        // A symlink could walk out of the tree the caller named.
-        let Ok(metadata) = entry.metadata() else {
+        let Ok(file_type) = entry.file_type() else {
             continue;
         };
-        if metadata.is_dir() {
-            collect_fol_sources(&path, out)?;
-        } else if metadata.is_file() && path.extension().is_some_and(|extension| extension == "fol")
+        if file_type.is_symlink() {
+            let Ok(resolved) = std::fs::canonicalize(&path) else {
+                continue;
+            };
+            if !resolved.starts_with(source_root) {
+                return Err(FrontendError::new(
+                    FrontendErrorKind::InvalidInput,
+                    format!(
+                        "symlink '{}' escapes source root '{}'",
+                        path.display(),
+                        source_root.display()
+                    ),
+                ));
+            }
+            if resolved.is_dir() {
+                collect_fol_sources_inner(source_root, &resolved, out, visited)?;
+            } else if resolved.is_file()
+                && path.extension().is_some_and(|extension| extension == "fol")
+            {
+                out.push(path);
+            }
+        } else if file_type.is_dir() {
+            collect_fol_sources_inner(source_root, &path, out, visited)?;
+        } else if file_type.is_file()
+            && path.extension().is_some_and(|extension| extension == "fol")
         {
             out.push(path);
         }
@@ -417,5 +493,36 @@ mod tests {
             .any(|note| note.contains("fol tool lsp")));
 
         std::fs::remove_dir_all(&config.working_directory).ok();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn collect_fol_sources_rejects_symlink_loops_and_escapes() {
+        let root = temp_root("symlink_guard");
+        let outside = root.join("outside");
+        let tree = root.join("tree");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(
+            outside.join("secret.fol"),
+            "fun[] main(): int = { return 0; };\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.fol"), tree.join("escape.fol")).unwrap();
+
+        let mut out = Vec::new();
+        let err = super::collect_fol_sources(&tree, &mut out)
+            .expect_err("escaping symlink must be rejected");
+        assert!(err.message().contains("escapes"));
+
+        let loop_tree = root.join("loop_tree");
+        std::fs::create_dir_all(&loop_tree).unwrap();
+        std::os::unix::fs::symlink(&loop_tree, loop_tree.join("self_loop")).unwrap();
+        let mut out = Vec::new();
+        let err = super::collect_fol_sources(&loop_tree, &mut out)
+            .expect_err("symlink directory loop must be rejected");
+        assert!(err.message().contains("cycle"));
+
+        std::fs::remove_dir_all(root).ok();
     }
 }

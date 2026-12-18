@@ -136,19 +136,38 @@ fun[exp] fill(T: clone)(count: int, value: T): vec[T] = {
 };
 
 // Clamps rather than faulting: a start past the end yields an empty vector.
-fun[exp] slice(T: clone)(values: vec[T], start: int, count: int): vec[T] = {
+fun slice_range(T: clone)(values: vec[T], from: int, stop: int): vec[T] = {
     var[mut] out: vec[T] = {};
-    var total: int = .len(values);
-    var[mut] i: int = start;
-    var stop: int = start + count;
-    loop[dec = big::nat_abs(stop - i)](i < stop and i < total) {
-        if (i >= 0) {
-            out.push([cln]values[i]);
-        } else {
-        };
+    var[mut] i: int = from;
+    loop[dec = big::nat_abs(stop - i)](i < stop) {
+        out.push([cln]values[i]);
         i = i + 1;
     };
     return out;
+};
+
+fun[exp] slice(T: clone)(values: vec[T], start: int, count: int): vec[T] = {
+    var total: int = .len(values);
+    if (count <= 0 or start >= total) {
+        var[mut] empty: vec[T] = {};
+        return empty;
+    } else {
+    };
+    var[mut] from: int = start;
+    var[mut] take: int = count;
+    if (from < 0) {
+        take = from + take;
+        if (take <= 0) {
+            var[mut] empty2: vec[T] = {};
+            return empty2;
+        } else {
+        };
+        from = 0;
+    } else {
+    };
+    var avail: int = total - from;
+    var stop: int = from + .min(take, avail);
+    return slice_range(values, from, stop);
 };
 
 fun[exp] concat(T: clone)(left: vec[T], right: vec[T]): vec[T] = {

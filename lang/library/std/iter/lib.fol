@@ -110,12 +110,9 @@ fun[exp] take(T: clone)(values: vec[T], count: int): vec[T] = {
 
 fun[exp] skip(T: clone)(values: vec[T], count: int): vec[T] = {
     var[mut] out: vec[T] = {};
-    var[mut] i: int = count;
+    var[mut] i: int = .max(0, count);
     loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
-        if (i >= 0) {
-            out.push([cln]values[i]);
-        } else {
-        };
+        out.push([cln]values[i]);
         i = i + 1;
     };
     return out;

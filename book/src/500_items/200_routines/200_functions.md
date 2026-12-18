@@ -239,6 +239,7 @@ generator support.
 An earlier design sketch proposed a container-returning routine that yielded
 one value at a time:
 
+<!-- fol: design -->
 ```
 fun someIter: vec[int] = {
     var curInt = 0;

@@ -387,7 +387,6 @@ impl Element {
             '=' => self.key = Symbol(SYMBOL::Equal),
             '+' => self.key = Symbol(SYMBOL::Plus),
             '-' => self.key = Symbol(SYMBOL::Minus),
-            '_' => self.key = Symbol(SYMBOL::Under),
             '*' => self.key = Symbol(SYMBOL::Star),
             '~' => self.key = Symbol(SYMBOL::Home),
             '/' => self.key = Symbol(SYMBOL::Root),
@@ -398,8 +397,6 @@ impl Element {
             '&' => self.key = Symbol(SYMBOL::And),
             '@' => self.key = Symbol(SYMBOL::At),
             '$' => self.key = Symbol(SYMBOL::Dollar),
-            '°' => self.key = Symbol(SYMBOL::Degree),
-            '§' => self.key = Symbol(SYMBOL::Sign),
             _ => self.key = Illegal,
         }
         Ok(())

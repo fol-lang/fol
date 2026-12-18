@@ -205,14 +205,28 @@ impl AstParser {
 
         let mut cases = Vec::new();
         let mut default = None;
+        let mut closed = false;
 
         for _ in 0..1024 {
             self.skip_ignorable(tokens)?;
             let token = tokens.curr(false)?;
 
+            if token.key().is_eof() {
+                return Err(ParseError::from_token(
+                    &token,
+                    "Expected '}' to close when statement".to_string(),
+                ));
+            }
+
             if matches!(token.key(), KEYWORD::Symbol(SYMBOL::CurlyC)) {
                 let _ = tokens.bump();
+                closed = true;
                 break;
+            }
+
+            if matches!(token.key(), KEYWORD::Symbol(SYMBOL::Semi)) {
+                let _ = tokens.bump();
+                continue;
             }
 
             if matches!(token.key(), KEYWORD::Keyword(BUILDIN::Case)) {
@@ -398,12 +412,24 @@ impl AstParser {
             }
 
             if matches!(token.key(), KEYWORD::Symbol(SYMBOL::CurlyO)) {
+                if default.is_some() {
+                    return Err(ParseError::from_token(
+                        &token,
+                        "Duplicate default arm in when statement".to_string(),
+                    ));
+                }
                 let body = self.parse_branch_body(tokens)?;
                 default = Some(body);
                 continue;
             }
 
             if matches!(token.key(), KEYWORD::Symbol(SYMBOL::Star)) {
+                if default.is_some() {
+                    return Err(ParseError::from_token(
+                        &token,
+                        "Duplicate default arm in when statement".to_string(),
+                    ));
+                }
                 let _ = tokens.bump();
                 self.skip_ignorable(tokens)?;
                 let next = tokens.curr(false)?;
@@ -422,6 +448,12 @@ impl AstParser {
             }
 
             if matches!(token.key(), KEYWORD::Symbol(SYMBOL::Dollar)) {
+                if default.is_some() {
+                    return Err(ParseError::from_token(
+                        &token,
+                        "Duplicate default arm in when statement".to_string(),
+                    ));
+                }
                 let _ = tokens.bump();
                 self.skip_ignorable(tokens)?;
                 let body = self.parse_branch_body(tokens)?;
@@ -429,7 +461,18 @@ impl AstParser {
                 continue;
             }
 
-            let _ = tokens.bump();
+            return Err(ParseError::from_token(
+                &token,
+                format!("Unexpected token '{}' in when statement", token.con()),
+            ));
+        }
+
+        if !closed {
+            let token = tokens.curr(false)?;
+            return Err(ParseError::from_token(
+                &token,
+                "When statement exceeded 1024-case parser limit".to_string(),
+            ));
         }
 
         Ok(AstNode::When {
@@ -913,11 +956,15 @@ impl AstParser {
             }
         };
 
+        let mut completed = false;
         for _ in 0..128 {
             self.skip_ignorable(tokens)?;
             let token = match tokens.curr(false) {
                 Ok(token) => token,
-                Err(_) => return Ok(target),
+                Err(_) => {
+                    completed = true;
+                    break;
+                }
             };
 
             match token.key() {
@@ -957,8 +1004,19 @@ impl AstParser {
                 KEYWORD::Symbol(SYMBOL::SquarO) => {
                     target = self.parse_index_or_slice_assignment_target(tokens, target)?;
                 }
-                _ => break,
+                _ => {
+                    completed = true;
+                    break;
+                }
             }
+        }
+
+        if !completed {
+            let token = tokens.curr(false)?;
+            return Err(ParseError::from_token(
+                &token,
+                "Assignment target chain exceeded 128-segment parser limit".to_string(),
+            ));
         }
 
         Ok(if dereference {

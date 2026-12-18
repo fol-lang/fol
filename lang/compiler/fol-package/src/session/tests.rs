@@ -1080,3 +1080,58 @@ fn package_store_targets_that_leave_the_store_are_refused() {
         "{error}"
     );
 }
+
+#[test]
+fn formal_package_errors_on_missing_eager_local_dep_and_unwinds_loading_stack() {
+    let temp_root = unique_temp_root("missing_eager_local_dep");
+    let pkg_root = temp_root.join("app");
+    fs::create_dir_all(pkg_root.join("src")).expect("create app/src");
+    fs::write(
+        pkg_root.join("build.fol"),
+        formal_build_fixture("app", &[("missing", "loc", "../nonexistent")]),
+    )
+    .expect("write app build.fol");
+    fs::write(pkg_root.join("src/lib.fol"), "var[exp] x: int = 1;\n").expect("write lib");
+
+    let mut session = PackageSession::new();
+    let error = session
+        .load_formal_package_directory(&pkg_root, None)
+        .expect_err("missing eager local dependency must error");
+    assert_eq!(error.kind(), crate::PackageErrorKind::InvalidInput);
+    assert_eq!(
+        session.loading_depth(),
+        0,
+        "loading_stack must unwind cleanly on early error"
+    );
+    fs::remove_dir_all(&temp_root).ok();
+}
+
+#[test]
+fn remote_materialized_package_rejects_escaping_local_dependency() {
+    let temp_root = unique_temp_root("remote_escaping_loc");
+    let pkg_root = temp_root.join("remote_pkg");
+    let outside = temp_root.join("outside");
+    fs::create_dir_all(pkg_root.join("src")).expect("create pkg/src");
+    fs::create_dir_all(outside.join("src")).expect("create outside/src");
+    fs::write(
+        outside.join("build.fol"),
+        formal_build_fixture("outside", &[]),
+    )
+    .expect("write outside build.fol");
+    fs::write(outside.join("src/lib.fol"), "var[exp] s: int = 1;\n").expect("write outside lib");
+    fs::write(
+        pkg_root.join("build.fol"),
+        formal_build_fixture("remote_pkg", &[("escape", "loc", "../outside")]),
+    )
+    .expect("write pkg build.fol");
+    fs::write(pkg_root.join("src/lib.fol"), "var[exp] x: int = 1;\n").expect("write pkg lib");
+
+    let mut session = PackageSession::new();
+    let error = session
+        .load_materialized_package(&pkg_root)
+        .expect_err("materialized remote package must reject escaping loc dependency");
+    assert_eq!(error.kind(), crate::PackageErrorKind::InvalidInput);
+    assert!(error.to_string().contains("escapes package root"));
+    assert_eq!(session.loading_depth(), 0);
+    fs::remove_dir_all(&temp_root).ok();
+}

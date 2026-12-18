@@ -84,7 +84,11 @@ fun[exp] file_stem(value: str): str = {
 fun[exp] with_extension(value: str, ext: str): str = {
     var base: str = parent(value);
     var stem: str = file_stem(value);
-    var renamed: str = stem + DOT + ext;
+    var[mut] renamed: str = stem;
+    if (.len(ext) > 0) {
+        renamed = stem + DOT + ext;
+    } else {
+    };
     if (.len(base) == 0) {
         return renamed;
     } else {
@@ -119,8 +123,16 @@ fun[exp] normalize(value: str): str = {
         var part: str = parts[i];
         if (part == DOT) {
         } else {
-            if (part == UP and .len(kept) > 0) {
-                kept.pop();
+            if (part == UP) {
+                var n: int = .len(kept);
+                if (n > 0 and kept[n - 1] != UP) {
+                    kept.pop();
+                } else {
+                    if (rooted == false) {
+                        kept.push(UP);
+                    } else {
+                    };
+                };
             } else {
                 kept.push(part);
             };

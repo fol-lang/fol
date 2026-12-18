@@ -1,3 +1,4 @@
+use std::ffi::c_long;
 use std::io;
 use std::mem::{size_of, zeroed};
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
@@ -5,7 +6,7 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use crate::memo::{FolStr, FolVec};
 use crate::std::{clear_os_error, note_os_error};
 use crate::unix::fd::{fd_table, FdResource};
-use crate::unix::{eintr_retry, report_i64};
+use crate::unix::{alloc_io_buffer, eintr_retry, report_i64, MAX_IO_CHUNK};
 use crate::value::FolInt;
 
 const AF_UNIX: i32 = 1;
@@ -15,14 +16,19 @@ const SOCK_SEQPACKET: i32 = 5;
 const SOCK_CLOEXEC: i32 = 0o2000000;
 
 const SOL_SOCKET: i32 = 1;
+const IPPROTO_TCP: i32 = 6;
 const IPPROTO_IPV6: i32 = 41;
+const TCP_NODELAY: i32 = 1;
 const SO_REUSEADDR: i32 = 2;
 const SO_ERROR: i32 = 4;
 const SO_SNDBUF: i32 = 7;
 const SO_RCVBUF: i32 = 8;
 const SO_KEEPALIVE: i32 = 9;
 const SO_REUSEPORT: i32 = 15;
+const SO_PASSCRED: i32 = 16;
 const SO_PEERCRED: i32 = 17;
+const SO_RCVTIMEO: i32 = 20;
+const SO_SNDTIMEO: i32 = 21;
 const IPV6_V6ONLY: i32 = 26;
 
 const SCM_RIGHTS: i32 = 1;
@@ -41,7 +47,11 @@ struct IoVec {
     iov_len: usize,
 }
 
-#[cfg(target_env = "musl")]
+#[cfg(all(
+    target_env = "musl",
+    target_pointer_width = "64",
+    target_endian = "little"
+))]
 #[repr(C)]
 struct Msghdr {
     msg_name: *mut u8,
@@ -52,6 +62,36 @@ struct Msghdr {
     msg_control: *mut u8,
     msg_controllen: u32,
     _pad2: i32,
+    msg_flags: i32,
+}
+
+#[cfg(all(
+    target_env = "musl",
+    target_pointer_width = "64",
+    target_endian = "big"
+))]
+#[repr(C)]
+struct Msghdr {
+    msg_name: *mut u8,
+    msg_namelen: u32,
+    msg_iov: *mut IoVec,
+    _pad1: i32,
+    msg_iovlen: i32,
+    msg_control: *mut u8,
+    _pad2: i32,
+    msg_controllen: u32,
+    msg_flags: i32,
+}
+
+#[cfg(all(target_env = "musl", target_pointer_width = "32"))]
+#[repr(C)]
+struct Msghdr {
+    msg_name: *mut u8,
+    msg_namelen: u32,
+    msg_iov: *mut IoVec,
+    msg_iovlen: i32,
+    msg_control: *mut u8,
+    msg_controllen: u32,
     msg_flags: i32,
 }
 
@@ -67,11 +107,36 @@ struct Msghdr {
     msg_flags: i32,
 }
 
-#[cfg(target_env = "musl")]
+#[cfg(all(
+    target_env = "musl",
+    target_pointer_width = "64",
+    target_endian = "little"
+))]
 #[repr(C)]
 struct Cmsghdr {
     cmsg_len: u32,
     _pad: u32,
+    cmsg_level: i32,
+    cmsg_type: i32,
+}
+
+#[cfg(all(
+    target_env = "musl",
+    target_pointer_width = "64",
+    target_endian = "big"
+))]
+#[repr(C)]
+struct Cmsghdr {
+    _pad: u32,
+    cmsg_len: u32,
+    cmsg_level: i32,
+    cmsg_type: i32,
+}
+
+#[cfg(all(target_env = "musl", target_pointer_width = "32"))]
+#[repr(C)]
+struct Cmsghdr {
+    cmsg_len: u32,
     cmsg_level: i32,
     cmsg_type: i32,
 }
@@ -82,6 +147,12 @@ struct Cmsghdr {
     cmsg_len: usize,
     cmsg_level: i32,
     cmsg_type: i32,
+}
+
+#[repr(C)]
+struct Timeval {
+    tv_sec: c_long,
+    tv_usec: c_long,
 }
 
 #[repr(C)]
@@ -262,7 +333,7 @@ pub fn unix_socketpair(kind: FolInt) -> FolVec<FolInt> {
     }
 }
 
-#[cfg(target_env = "musl")]
+#[cfg(all(target_env = "musl", target_pointer_width = "64"))]
 fn make_msghdr(iov: *mut IoVec, ctrl: *mut u8, ctrl_len: usize) -> Msghdr {
     Msghdr {
         msg_name: std::ptr::null_mut(),
@@ -273,6 +344,19 @@ fn make_msghdr(iov: *mut IoVec, ctrl: *mut u8, ctrl_len: usize) -> Msghdr {
         msg_control: ctrl,
         msg_controllen: ctrl_len as u32,
         _pad2: 0,
+        msg_flags: 0,
+    }
+}
+
+#[cfg(all(target_env = "musl", target_pointer_width = "32"))]
+fn make_msghdr(iov: *mut IoVec, ctrl: *mut u8, ctrl_len: usize) -> Msghdr {
+    Msghdr {
+        msg_name: std::ptr::null_mut(),
+        msg_namelen: 0,
+        msg_iov: iov,
+        msg_iovlen: 1,
+        msg_control: ctrl,
+        msg_controllen: ctrl_len as u32,
         msg_flags: 0,
     }
 }
@@ -290,11 +374,20 @@ fn make_msghdr(iov: *mut IoVec, ctrl: *mut u8, ctrl_len: usize) -> Msghdr {
     }
 }
 
-#[cfg(target_env = "musl")]
+#[cfg(all(target_env = "musl", target_pointer_width = "64"))]
 fn make_cmsghdr(len: usize, level: i32, ty: i32) -> Cmsghdr {
     Cmsghdr {
         cmsg_len: len as u32,
         _pad: 0,
+        cmsg_level: level,
+        cmsg_type: ty,
+    }
+}
+
+#[cfg(all(target_env = "musl", target_pointer_width = "32"))]
+fn make_cmsghdr(len: usize, level: i32, ty: i32) -> Cmsghdr {
+    Cmsghdr {
+        cmsg_len: len as u32,
         cmsg_level: level,
         cmsg_type: ty,
     }
@@ -356,12 +449,14 @@ pub fn unix_recv_fds(handle: FolInt, max_bytes: FolInt, max_fds: FolInt) -> FolV
     let result = (|| -> io::Result<Vec<FolInt>> {
         let sock = fd_table().resolve(handle)?;
         let byte_cap = usize::try_from(max_bytes)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid max_bytes"))?;
+            .ok()
+            .filter(|&n| n <= MAX_IO_CHUNK)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid max_bytes"))?;
         let fd_cap = usize::try_from(max_fds)
             .ok()
             .filter(|&n| n <= 253)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid max_fds"))?;
-        let mut buf = vec![0u8; byte_cap];
+        let mut buf = alloc_io_buffer(byte_cap)?;
         let mut iov = IoVec {
             iov_base: buf.as_mut_ptr(),
             iov_len: buf.len(),
@@ -481,15 +576,24 @@ pub fn unix_peer_cred(handle: FolInt) -> FolVec<FolInt> {
     }
 }
 
-fn map_sock_opt(option: FolInt, allow_so_error: bool) -> io::Result<(i32, i32)> {
+enum SockOptKind {
+    Int(i32, i32),
+    TimevalMs(i32, i32),
+}
+
+fn map_sock_opt(option: FolInt, allow_so_error: bool) -> io::Result<SockOptKind> {
     match option {
-        1 => Ok((SOL_SOCKET, SO_REUSEADDR)),
-        2 => Ok((SOL_SOCKET, SO_REUSEPORT)),
-        3 => Ok((SOL_SOCKET, SO_KEEPALIVE)),
-        4 => Ok((SOL_SOCKET, SO_RCVBUF)),
-        5 => Ok((SOL_SOCKET, SO_SNDBUF)),
-        6 => Ok((IPPROTO_IPV6, IPV6_V6ONLY)),
-        7 if allow_so_error => Ok((SOL_SOCKET, SO_ERROR)),
+        1 => Ok(SockOptKind::Int(SOL_SOCKET, SO_REUSEADDR)),
+        2 => Ok(SockOptKind::Int(SOL_SOCKET, SO_REUSEPORT)),
+        3 => Ok(SockOptKind::Int(SOL_SOCKET, SO_KEEPALIVE)),
+        4 => Ok(SockOptKind::Int(IPPROTO_TCP, TCP_NODELAY)),
+        5 => Ok(SockOptKind::Int(SOL_SOCKET, SO_RCVBUF)),
+        6 => Ok(SockOptKind::Int(SOL_SOCKET, SO_SNDBUF)),
+        7 => Ok(SockOptKind::TimevalMs(SOL_SOCKET, SO_RCVTIMEO)),
+        8 => Ok(SockOptKind::TimevalMs(SOL_SOCKET, SO_SNDTIMEO)),
+        9 => Ok(SockOptKind::Int(SOL_SOCKET, SO_PASSCRED)),
+        10 => Ok(SockOptKind::Int(IPPROTO_IPV6, IPV6_V6ONLY)),
+        11 if allow_so_error => Ok(SockOptKind::Int(SOL_SOCKET, SO_ERROR)),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "unknown socket option",
@@ -500,20 +604,52 @@ fn map_sock_opt(option: FolInt, allow_so_error: bool) -> io::Result<(i32, i32)> 
 pub fn sock_set_opt(handle: FolInt, option: FolInt, value: FolInt) -> FolInt {
     report_i64((|| {
         let sock = fd_table().resolve(handle)?;
-        let (level, name) = map_sock_opt(option, false)?;
-        let val = i32::try_from(value)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "socket option overflow"))?;
-        if unsafe {
-            setsockopt(
-                sock.raw_fd(),
-                level,
-                name,
-                &val as *const i32 as *const u8,
-                size_of::<i32>() as u32,
-            )
-        } < 0
-        {
-            return Err(io::Error::last_os_error());
+        match map_sock_opt(option, false)? {
+            SockOptKind::Int(level, name) => {
+                let val = i32::try_from(value).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "socket option overflow")
+                })?;
+                if unsafe {
+                    setsockopt(
+                        sock.raw_fd(),
+                        level,
+                        name,
+                        &val as *const i32 as *const u8,
+                        size_of::<i32>() as u32,
+                    )
+                } < 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            SockOptKind::TimevalMs(level, name) => {
+                if value < 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "negative socket timeout",
+                    ));
+                }
+                let tv = Timeval {
+                    tv_sec: c_long::try_from(value / 1000).map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidInput, "socket timeout overflow")
+                    })?,
+                    tv_usec: c_long::try_from((value % 1000) * 1000).map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidInput, "socket timeout overflow")
+                    })?,
+                };
+                if unsafe {
+                    setsockopt(
+                        sock.raw_fd(),
+                        level,
+                        name,
+                        &tv as *const Timeval as *const u8,
+                        size_of::<Timeval>() as u32,
+                    )
+                } < 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+            }
         }
         Ok(0)
     })())
@@ -522,28 +658,57 @@ pub fn sock_set_opt(handle: FolInt, option: FolInt, value: FolInt) -> FolInt {
 pub fn sock_get_opt(handle: FolInt, option: FolInt) -> FolInt {
     report_i64((|| {
         let sock = fd_table().resolve(handle)?;
-        let (level, name) = map_sock_opt(option, true)?;
-        let mut val: i32 = 0;
-        let mut len = size_of::<i32>() as u32;
-        if unsafe {
-            getsockopt(
-                sock.raw_fd(),
-                level,
-                name,
-                &mut val as *mut i32 as *mut u8,
-                &mut len,
-            )
-        } < 0
-        {
-            return Err(io::Error::last_os_error());
+        match map_sock_opt(option, true)? {
+            SockOptKind::Int(level, name) => {
+                let mut val: i32 = 0;
+                let mut len = size_of::<i32>() as u32;
+                if unsafe {
+                    getsockopt(
+                        sock.raw_fd(),
+                        level,
+                        name,
+                        &mut val as *mut i32 as *mut u8,
+                        &mut len,
+                    )
+                } < 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(val as FolInt)
+            }
+            SockOptKind::TimevalMs(level, name) => {
+                let mut tv = Timeval {
+                    tv_sec: 0,
+                    tv_usec: 0,
+                };
+                let mut len = size_of::<Timeval>() as u32;
+                if unsafe {
+                    getsockopt(
+                        sock.raw_fd(),
+                        level,
+                        name,
+                        &mut tv as *mut Timeval as *mut u8,
+                        &mut len,
+                    )
+                } < 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                #[allow(clippy::unnecessary_cast)]
+                let ms = (tv.tv_sec as i64)
+                    .saturating_mul(1000)
+                    .saturating_add((tv.tv_usec as i64) / 1000);
+                Ok(ms)
+            }
         }
-        Ok(val as FolInt)
     })())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{cmsg_align, cmsg_len, cmsg_space, Cmsghdr, Msghdr, SockaddrUn, UCred};
+    use super::*;
+    use crate::std::{os_error_kind, tcp_close, tcp_listen};
+    use crate::unix::fd_close;
     use std::mem::size_of;
 
     #[test]
@@ -556,5 +721,49 @@ mod tests {
         assert_eq!(cmsg_len(4), 20);
         assert_eq!(cmsg_space(4), 24);
         assert_eq!(cmsg_space(12), 32);
+    }
+
+    #[test]
+    fn sock_opts_align_with_std_os_constants() {
+        let listener = tcp_listen(FolStr::new("127.0.0.1:0"));
+        assert!(listener >= 100);
+        assert_eq!(sock_set_opt(listener, 1, 1), 0); // OPT_REUSEADDR
+        assert!(sock_get_opt(listener, 1) != 0);
+        assert_eq!(sock_set_opt(listener, 2, 1), 0); // OPT_REUSEPORT
+        assert!(sock_get_opt(listener, 2) != 0);
+        assert_eq!(sock_set_opt(listener, 3, 1), 0); // OPT_KEEPALIVE
+        assert!(sock_get_opt(listener, 3) != 0);
+        assert_eq!(sock_set_opt(listener, 4, 1), 0); // OPT_TCP_NODELAY
+        assert!(sock_get_opt(listener, 4) != 0);
+        assert_eq!(sock_set_opt(listener, 5, 16384), 0); // OPT_RCVBUF
+        assert!(sock_get_opt(listener, 5) > 0);
+        assert_eq!(sock_set_opt(listener, 6, 16384), 0); // OPT_SNDBUF
+        assert!(sock_get_opt(listener, 6) > 0);
+        assert_eq!(sock_set_opt(listener, 7, 150), 0); // OPT_RCVTIMEO_MS
+        assert!(sock_get_opt(listener, 7) >= 100);
+        assert_eq!(sock_set_opt(listener, 8, 150), 0); // OPT_SNDTIMEO_MS
+        assert!(sock_get_opt(listener, 8) >= 100);
+        assert_eq!(sock_get_opt(listener, 11), 0); // OPT_ERROR
+        assert_eq!(sock_set_opt(listener, 11, 0), -1); // OPT_ERROR is get-only
+        assert_eq!(os_error_kind(), 13);
+        assert_eq!(tcp_close(listener), 0);
+
+        let pair = unix_socketpair(1);
+        let (sa, sb) = (pair.as_slice()[0], pair.as_slice()[1]);
+        assert_eq!(sock_set_opt(sa, 9, 1), 0); // OPT_PASSCRED
+        assert!(sock_get_opt(sa, 9) != 0);
+        assert_eq!(fd_close(sa), 0);
+        assert_eq!(fd_close(sb), 0);
+    }
+
+    #[test]
+    fn unix_recv_fds_rejects_excessive_byte_cap_without_aborting() {
+        let pair = unix_socketpair(1);
+        let (sa, sb) = (pair.as_slice()[0], pair.as_slice()[1]);
+        let res = unix_recv_fds(sb, i64::MAX, 0);
+        assert!(res.as_slice().is_empty());
+        assert_eq!(os_error_kind(), 13);
+        assert_eq!(fd_close(sa), 0);
+        assert_eq!(fd_close(sb), 0);
     }
 }

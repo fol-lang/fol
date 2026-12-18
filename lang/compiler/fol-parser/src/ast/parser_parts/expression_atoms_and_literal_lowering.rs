@@ -40,19 +40,17 @@ impl AstParser {
         &self,
         tokens: &mut fol_lexer::lexer::stage3::Elements,
     ) -> Result<(), ParseError> {
-        let mut count = 0u32;
         while let Ok(token) = tokens.curr(false) {
             if Self::key_is_layout_ignorable(&token.key()) {
-                count += 1;
-                if count > 128 {
-                    return Err(ParseError::from_token(
-                        &token,
-                        "skip_layout exceeded 128-token limit; possible infinite layout loop"
-                            .to_string(),
-                    ));
-                }
+                let before = tokens.token_position();
                 if tokens.bump().is_none() {
                     break;
+                }
+                if tokens.token_position() == before {
+                    return Err(ParseError::from_token(
+                        &token,
+                        "skip_layout failed to advance token position".to_string(),
+                    ));
                 }
                 continue;
             }
@@ -100,19 +98,17 @@ impl AstParser {
         &self,
         tokens: &mut fol_lexer::lexer::stage3::Elements,
     ) -> Result<(), ParseError> {
-        let mut count = 0u32;
         while let Ok(token) = tokens.curr(false) {
             if Self::key_is_soft_ignorable(&token.key()) {
-                count += 1;
-                if count > 128 {
-                    return Err(ParseError::from_token(
-                        &token,
-                        "skip_ignorable exceeded 128-token limit; possible infinite ignorable loop"
-                            .to_string(),
-                    ));
-                }
+                let before = tokens.token_position();
                 if tokens.bump().is_none() {
                     break;
+                }
+                if tokens.token_position() == before {
+                    return Err(ParseError::from_token(
+                        &token,
+                        "skip_ignorable failed to advance token position".to_string(),
+                    ));
                 }
                 continue;
             }
@@ -463,16 +459,25 @@ impl AstParser {
 
     /// Parse a simple literal for testing
     pub fn parse_literal(&self, value: &str) -> Result<AstNode, ParseError> {
-        if value.starts_with('"') && value.ends_with('"') {
+        if let Some(inner) = value.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
             return Ok(Self::lower_width_based_text_literal(
-                Self::decode_cooked_literal(&value[1..value.len() - 1]),
+                Self::decode_cooked_literal(inner),
             ));
         }
 
-        if value.starts_with('\'') && value.ends_with('\'') {
-            return Ok(Self::lower_width_based_text_literal(
-                value[1..value.len() - 1].to_string(),
-            ));
+        if let Some(inner) = value.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+            return Ok(Self::lower_width_based_text_literal(inner.to_string()));
+        }
+
+        if value.starts_with('"') || value.starts_with('\'') {
+            return Err(ParseError {
+                kind: ParseErrorKind::Literal,
+                message: format!("Unterminated quoted literal '{value}'"),
+                file: None,
+                line: 0,
+                column: 0,
+                length: value.len().max(1),
+            });
         }
 
         let normalized = value.replace('_', "");

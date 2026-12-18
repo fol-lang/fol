@@ -422,6 +422,14 @@ fn load_build_module_package(
 
 // ---- Main executor ---
 
+#[derive(Debug, Clone)]
+pub(super) enum ControlFlow {
+    Continue,
+    Break,
+    Return(Option<ExecValue>),
+}
+
+#[derive(Clone)]
 pub struct BuildBodyExecutor {
     pub(super) scope: BTreeMap<String, ExecValue>,
     pub(super) helpers: BTreeMap<String, HelperRoutine>,
@@ -561,7 +569,7 @@ impl BuildBodyExecutor {
 
     /// Execute the build routine body and return the collected output.
     pub fn execute(mut self, body: &[AstNode]) -> Result<ExecutionOutput, BuildEvaluationError> {
-        self.exec_body(body)?;
+        let _ = self.exec_body(body)?;
         Ok(self.output)
     }
 
@@ -576,7 +584,10 @@ impl BuildBodyExecutor {
         self
     }
 
-    pub(super) fn exec_body(&mut self, stmts: &[AstNode]) -> Result<(), BuildEvaluationError> {
+    pub(super) fn with_recursion_guard<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, BuildEvaluationError>,
+    ) -> Result<T, BuildEvaluationError> {
         self.recursion_depth += 1;
         if self.recursion_depth > MAX_EVAL_DEPTH {
             self.recursion_depth -= 1;
@@ -585,14 +596,30 @@ impl BuildBodyExecutor {
                 format!("build script exceeded maximum recursion depth ({MAX_EVAL_DEPTH})"),
             ));
         }
-        for stmt in stmts {
-            self.exec_stmt(stmt)?;
-        }
+        let result = f(self);
         self.recursion_depth -= 1;
-        Ok(())
+        result
     }
 
-    pub(super) fn exec_stmt(&mut self, stmt: &AstNode) -> Result<(), BuildEvaluationError> {
+    pub(super) fn exec_body(
+        &mut self,
+        stmts: &[AstNode],
+    ) -> Result<ControlFlow, BuildEvaluationError> {
+        self.with_recursion_guard(|this| {
+            for stmt in stmts {
+                match this.exec_stmt(stmt)? {
+                    ControlFlow::Continue => {}
+                    flow @ (ControlFlow::Break | ControlFlow::Return(_)) => return Ok(flow),
+                }
+            }
+            Ok(ControlFlow::Continue)
+        })
+    }
+
+    pub(super) fn exec_stmt(
+        &mut self,
+        stmt: &AstNode,
+    ) -> Result<ControlFlow, BuildEvaluationError> {
         match stmt {
             AstNode::VarDecl {
                 name,
@@ -605,7 +632,7 @@ impl BuildBodyExecutor {
                 }
                 let Some(value) = value.as_deref() else {
                     self.last_value = None;
-                    return Ok(());
+                    return Ok(ControlFlow::Continue);
                 };
                 if let Some(v) = self.eval_expr(value)? {
                     if !is_valid_identifier(name) {
@@ -628,7 +655,7 @@ impl BuildBodyExecutor {
                 } else {
                     self.last_value = None;
                 }
-                Ok(())
+                Ok(ControlFlow::Continue)
             }
 
             AstNode::FunctionCall {
@@ -638,12 +665,22 @@ impl BuildBodyExecutor {
                 ..
             } => {
                 self.last_value = self.eval_expr(stmt)?;
-                Ok(())
+                Ok(ControlFlow::Continue)
             }
 
-            AstNode::Return { .. } | AstNode::Break => {
+            AstNode::Return { value, .. } => {
+                let returned = if let Some(value) = value.as_deref() {
+                    self.eval_expr(value)?
+                } else {
+                    None
+                };
                 self.last_value = None;
-                Ok(())
+                Ok(ControlFlow::Return(returned))
+            }
+
+            AstNode::Break => {
+                self.last_value = None;
+                Ok(ControlFlow::Break)
             }
 
             AstNode::When {
@@ -651,22 +688,22 @@ impl BuildBodyExecutor {
                 cases,
                 default,
             } => {
-                self.exec_when(expr, cases, default.as_deref())?;
+                let flow = self.exec_when(expr, cases, default.as_deref())?;
                 self.last_value = None;
-                Ok(())
+                Ok(flow)
             }
 
             AstNode::Loop {
                 condition, body, ..
             } => {
-                self.exec_loop(condition, body)?;
+                let flow = self.exec_loop(condition, body)?;
                 self.last_value = None;
-                Ok(())
+                Ok(flow)
             }
 
             other => {
                 self.last_value = self.eval_expr(other)?;
-                Ok(())
+                Ok(ControlFlow::Continue)
             }
         }
     }
@@ -676,54 +713,39 @@ impl BuildBodyExecutor {
         expr: &AstNode,
         cases: &[WhenCase],
         default: Option<&[AstNode]>,
-    ) -> Result<(), BuildEvaluationError> {
-        // When there are no case sub-clauses, the outer `expr` acts as a boolean gate:
-        // `when(condition) { { body } }` — run body only when condition is truthy.
-        // `when(condition) { stmts }` — the parser puts direct statements into `default`.
+    ) -> Result<ControlFlow, BuildEvaluationError> {
         if cases.is_empty() {
             if self.eval_condition(expr)? {
                 if let Some(default_body) = default {
-                    self.exec_body(default_body)?;
+                    return self.exec_body(default_body);
                 }
             }
-            return Ok(());
+            return Ok(ControlFlow::Continue);
         }
 
-        // When case sub-clauses are present, the outer expr is the match subject.
-        // Each `case(value)` is compared with that subject; the first match wins.
         let subject = self.eval_when_value(expr)?;
-        let mut matched = false;
         for case in cases {
-            match case {
-                WhenCase::Case { condition, body } => {
-                    let case_value = self.eval_when_value(condition)?;
-                    if matches!(
-                        (&subject, &case_value),
-                        (Some(subject), Some(case_value)) if subject == case_value
-                    ) {
-                        self.exec_body(body)?;
-                        matched = true;
-                        break;
-                    }
-                }
-                _ => {
-                    // Is/In/Has/On — not supported in build evaluation
+            if let WhenCase::Case { condition, body } = case {
+                let case_value = self.eval_when_value(condition)?;
+                if matches!(
+                    (&subject, &case_value),
+                    (Some(subject), Some(case_value)) if subject == case_value
+                ) {
+                    return self.exec_body(body);
                 }
             }
         }
-        if !matched {
-            if let Some(default_body) = default {
-                self.exec_body(default_body)?;
-            }
+        if let Some(default_body) = default {
+            return self.exec_body(default_body);
         }
-        Ok(())
+        Ok(ControlFlow::Continue)
     }
 
     pub(super) fn exec_loop(
         &mut self,
         condition: &LoopCondition,
         body: &[AstNode],
-    ) -> Result<(), BuildEvaluationError> {
+    ) -> Result<ControlFlow, BuildEvaluationError> {
         match condition {
             LoopCondition::Iteration { var, iterable, .. } => {
                 let items = self.eval_iterable(iterable)?;
@@ -735,7 +757,11 @@ impl BuildBodyExecutor {
                         ));
                     }
                     self.scope.insert(var.clone(), item);
-                    self.exec_body(body)?;
+                    match self.exec_body(body)? {
+                        ControlFlow::Continue => {}
+                        ControlFlow::Break => break,
+                        ControlFlow::Return(value) => return Ok(ControlFlow::Return(value)),
+                    }
                 }
             }
             LoopCondition::Condition(_) => {
@@ -745,27 +771,17 @@ impl BuildBodyExecutor {
                 ));
             }
         }
-        Ok(())
+        Ok(ControlFlow::Continue)
     }
 
     pub(super) fn exec_body_with_return(
         &mut self,
         stmts: &[AstNode],
     ) -> Result<Option<ExecValue>, BuildEvaluationError> {
-        for stmt in stmts {
-            match stmt {
-                AstNode::Return { value, .. } => {
-                    if let Some(value) = value.as_deref() {
-                        return self.eval_expr(value);
-                    }
-                    return Ok(None);
-                }
-                _ => {
-                    self.exec_stmt(stmt)?;
-                }
-            }
+        match self.exec_body(stmts)? {
+            ControlFlow::Return(value) => Ok(value),
+            ControlFlow::Continue | ControlFlow::Break => Ok(self.last_value.clone()),
         }
-        Ok(self.last_value.clone())
     }
 
     pub(super) fn append_step_dependencies(

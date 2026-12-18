@@ -143,12 +143,16 @@ pub fn run_asm_tool(
                 .map_err(|e| FrontendError::new(FrontendErrorKind::CommandFailed, e.to_string()))?;
             let report = analyze_module(&module);
             if report.has_errors() {
-                let msg = report
-                    .diagnostics
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let msg = if json {
+                    asma_json!(&report)?
+                } else {
+                    report
+                        .diagnostics
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
                 return Err(FrontendError::new(FrontendErrorKind::CommandFailed, msg));
             }
             assemble_module(&module)
@@ -201,7 +205,7 @@ pub fn run_asm_tool(
                     format!("failed to write '{}': {e}", out_full.display()),
                 )
             })?;
-            Ok(FrontendCommandResult::new(
+            let mut res = FrontendCommandResult::new(
                 "asm assemble",
                 format!(
                     "assembled {} -> {} ({} bytes)",
@@ -209,7 +213,23 @@ pub fn run_asm_tool(
                     output_path,
                     obj.len()
                 ),
-            ))
+            );
+            if json {
+                let target_label = target
+                    .clone()
+                    .unwrap_or_else(|| format!("{}", target_spec.arch));
+                let payload = fol_json::json!({
+                    "input": path,
+                    "output": output_path,
+                    "target": target_label,
+                    "bytes": obj.len(),
+                });
+                res.payload =
+                    Some(fol_json::to_string_pretty(&payload).map_err(|e| {
+                        FrontendError::new(FrontendErrorKind::Internal, e.to_string())
+                    })?);
+            }
+            Ok(res)
         }
     }
 }
@@ -245,4 +265,75 @@ fn render_analysis_human(report: &asma::analyze::AnalysisReport) -> String {
         out.push_str(&format!("  {d}\n"));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run_asm_tool;
+    use crate::cli::args::FrontendOutputArgs;
+    use crate::cli::{AsmToolCommand, AsmToolSubcommand};
+    use crate::{FrontendConfig, OutputMode};
+
+    #[test]
+    fn asm_tool_emits_json_for_assemble_and_check_errors() {
+        let fixture = fol_testkit::TempFixture::new("fol_asm_tool_json");
+        std::fs::create_dir_all(fixture.path()).unwrap();
+        let valid_asm = fixture.path().join("ok.asm");
+        let out_obj = fixture.path().join("ok.o");
+        std::fs::write(
+            &valid_asm,
+            ".arch x86_64\n.abi sysv\n\nfn ok() -> i64 {\n  mov rax, 0\n  ret\n}\n",
+        )
+        .unwrap();
+
+        let config = FrontendConfig {
+            working_directory: fixture.path().to_path_buf(),
+            ..FrontendConfig::default()
+        };
+        let assemble_res = run_asm_tool(
+            &AsmToolCommand {
+                output: FrontendOutputArgs {
+                    output: Some(OutputMode::Json),
+                },
+                command: AsmToolSubcommand::Assemble {
+                    path: valid_asm.display().to_string(),
+                    output_path: out_obj.display().to_string(),
+                    target: None,
+                },
+            },
+            &config,
+        )
+        .expect("asm assemble --json should succeed");
+        let payload = assemble_res
+            .payload
+            .expect("asm assemble --json must attach JSON payload");
+        let parsed: fol_json::Value =
+            fol_json::from_str(&payload).expect("assemble payload should be valid JSON");
+        assert!(parsed["bytes"].as_u64().unwrap_or(0) > 0);
+
+        let bad_asm = fixture.path().join("bad.asm");
+        std::fs::write(&bad_asm, "not valid asm").unwrap();
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let exit = crate::run_from_args_with_io(
+            [
+                "fol",
+                "tool",
+                "asm",
+                "check",
+                bad_asm.to_str().unwrap(),
+                "--json",
+            ],
+            &mut stdout,
+            &mut stderr,
+        );
+        assert_eq!(exit, 1);
+        let err_json = String::from_utf8(stderr).unwrap();
+        let parsed_err: fol_json::Value =
+            fol_json::from_str(err_json.trim()).expect("asm check --json error must be valid JSON");
+        let diagnostics = parsed_err["diagnostics"]
+            .as_array()
+            .expect("asm check --json error must emit a diagnostics array");
+        assert!(!diagnostics.is_empty());
+    }
 }

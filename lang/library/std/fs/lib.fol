@@ -1,5 +1,6 @@
 // Filesystem reads.
 
+use os: loc = {"../os"};
 use vecs: loc = {"../vecs"};
 use path: loc = {"../path"};
 
@@ -106,21 +107,78 @@ fun[exp] decoder(): Decoder = {
     return { carry = {}, text = "" };
 };
 
-fun[exp] feed(state: Decoder, chunk: vec[u8]): Decoder = {
-    var pending: vec[u8] = vecs::concat(state.carry, chunk);
-    var ready: int = .utf8_prefix_len(pending);
-    var total: int = .len(pending);
-    // A zero-length prefix on a non-empty buffer is either a genuinely
-    // malformed byte or a sequence still arriving; holding it is correct for
-    // the second and harmless for the first, which `.str_from_bytes` then
-    // reports as empty at the end.
-    var decoded: str = .str_from_bytes(vecs::slice(pending, 0, ready));
-    var rest: vec[u8] = vecs::slice(pending, ready, total - ready);
-    return { carry = rest, text = decoded };
+fun utf8_need(b: int): int = {
+    if (b >= 194 and b <= 223) {
+        return 2;
+    } else {
+    };
+    if (b >= 224 and b <= 239) {
+        return 3;
+    } else {
+    };
+    if (b >= 240 and b <= 244) {
+        return 4;
+    } else {
+    };
+    return 0;
 };
 
-// Reads a whole file through a fixed-size window, never holding more than one
-// chunk plus a partial character.
+fun utf8_maybe_incomplete(bytes: vec[u8], start: int, total: int): bol = {
+    var rem: int = total - start;
+    if (rem <= 0) {
+        return false;
+    } else {
+    };
+    var lead: int = .widen(bytes[start]);
+    var need: int = utf8_need(lead);
+    if (need == 0 or rem >= need) {
+        return false;
+    } else {
+    };
+    var[mut] k: int = 1;
+    loop (k < rem) {
+        var cont: int = .widen(bytes[start + k]);
+        if (cont < 128 or cont > 191) {
+            return false;
+        } else {
+        };
+        k = k + 1;
+    };
+    return true;
+};
+
+fun[exp] feed(state: Decoder, chunk: vec[u8]): Decoder = {
+    var pending: vec[u8] = vecs::concat(state.carry, chunk);
+    var total: int = .len(pending);
+    var[mut] out: vec[u8] = {};
+    var[mut] pos: int = 0;
+    var[mut] done: bol = false;
+    loop (pos < total and done == false) {
+        var slice: vec[u8] = vecs::slice(pending, pos, total - pos);
+        var ready: int = .utf8_prefix_len(slice);
+        if (ready > 0) {
+            var[mut] i: int = 0;
+            loop (i < ready) {
+                out.push(pending[pos + i]);
+                i = i + 1;
+            };
+            pos = pos + ready;
+        } else {
+            if (utf8_maybe_incomplete(pending, pos, total)) {
+                done = true;
+            } else {
+                out.push(239);
+                out.push(191);
+                out.push(189);
+                pos = pos + 1;
+            };
+        };
+    };
+    var rest: vec[u8] = vecs::slice(pending, pos, total - pos);
+    return { carry = rest, text = .str_from_bytes(out) };
+};
+
+// Reads a file in fixed-size chunks, decoding UTF-8 across chunk boundaries.
 pro[exp] read_streamed(path: str, chunk: int): str = {
     var handle: int = open_read(path);
     if (handle < 0) {
@@ -128,19 +186,33 @@ pro[exp] read_streamed(path: str, chunk: int): str = {
     } else {
     };
     var[mut] state: Decoder = decoder();
-    var[mut] out: str = "";
+    var[mut] out: vec[u8] = {};
     var[mut] going: bol = true;
     loop (going) {
         var piece: vec[u8] = .file_read(handle, chunk);
         if (.len(piece) == 0) {
+            if (os::failed()) {
+                var ignored_err: int = close(handle);
+                return "";
+            } else {
+            };
             going = false;
         } else {
             state = feed(state, piece);
-            out = out + state.text;
+            var text_bytes: vec[u8] = .str_bytes(state.text);
+            each (b in text_bytes) {
+                out.push(b);
+            };
         };
     };
+    if (.len(state.carry) > 0) {
+        out.push(239);
+        out.push(191);
+        out.push(189);
+    } else {
+    };
     var done: int = close(handle);
-    return out;
+    return .str_from_bytes(out);
 };
 
 // The absolute path with symlinks and `..` resolved ON DISK.
@@ -183,12 +255,18 @@ pro[exp] write_atomic(target: str, contents: str): int = {
     } else {
     };
     var bytes: vec[u8] = .str_bytes(contents);
-    var written: int = write_chunk(handle, bytes);
-    if (written != .len(bytes)) {
-        var ignored_close: int = close(handle);
-        var ignored_write: int = .remove_file(scratch);
-        return 0 - 1;
-    } else {
+    var total: int = .len(bytes);
+    var[mut] written_total: int = 0;
+    loop (written_total < total) {
+        var chunk: vec[u8] = vecs::slice(bytes, written_total, total - written_total);
+        var written: int = write_chunk(handle, [mov]chunk);
+        if (written <= 0) {
+            var ignored_close: int = close(handle);
+            var ignored_write: int = .remove_file(scratch);
+            return 0 - 1;
+        } else {
+        };
+        written_total = written_total + written;
     };
     if (sync(handle) != 0) {
         var ignored_sync_close: int = close(handle);

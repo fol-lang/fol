@@ -15,8 +15,13 @@ pub(crate) struct EvaluatedPackageBuild {
 }
 
 type BuildFileCacheKey = (PathBuf, u64, std::time::SystemTime);
-type BuildFileCacheMap =
-    std::collections::HashMap<BuildFileCacheKey, std::sync::Arc<EvaluatedPackageBuild>>;
+
+struct CachedEvaluatedBuild {
+    evaluated: std::sync::Arc<EvaluatedPackageBuild>,
+    loaded_file_stamps: Vec<BuildFileCacheKey>,
+}
+
+type BuildFileCacheMap = std::collections::HashMap<BuildFileCacheKey, CachedEvaluatedBuild>;
 
 fn package_build_cache() -> &'static std::sync::Mutex<BuildFileCacheMap> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<BuildFileCacheMap>> =
@@ -29,6 +34,24 @@ fn build_file_cache_key(build_path: &Path) -> Option<BuildFileCacheKey> {
     let meta = std::fs::metadata(&canonical).ok()?;
     let modified = meta.modified().ok()?;
     Some((canonical, meta.len(), modified))
+}
+
+fn loaded_files_match(stamps: &[BuildFileCacheKey]) -> bool {
+    stamps
+        .iter()
+        .all(|stamp| build_file_cache_key(&stamp.0).as_ref() == Some(stamp))
+}
+
+fn collect_loaded_file_stamps(
+    package_root: &Path,
+    loaded_build_files: &[String],
+) -> Option<Vec<BuildFileCacheKey>> {
+    let mut stamps = Vec::with_capacity(loaded_build_files.len());
+    for file in loaded_build_files {
+        let path = canonical_or_join(package_root, file);
+        stamps.push(build_file_cache_key(&path)?);
+    }
+    Some(stamps)
 }
 
 pub(crate) struct LibrarySourcePlan {
@@ -47,7 +70,9 @@ pub(crate) fn evaluate_package_build_file(
     if let Some(key) = cache_key.as_ref() {
         if let Ok(guard) = package_build_cache().lock() {
             if let Some(cached) = guard.get(key) {
-                return Ok(std::sync::Arc::clone(cached));
+                if loaded_files_match(&cached.loaded_file_stamps) {
+                    return Ok(std::sync::Arc::clone(&cached.evaluated));
+                }
             }
         }
     }
@@ -99,10 +124,21 @@ pub(crate) fn evaluate_package_build_file(
             ),
         )
     })?;
+    let loaded_file_stamps =
+        collect_loaded_file_stamps(package_root, &exec_output.loaded_build_files);
     let evaluated = std::sync::Arc::new(EvaluatedPackageBuild { exec_output, plan });
-    if let Some(key) = cache_key {
+    if let (Some(key), Some(stamps)) = (cache_key, loaded_file_stamps) {
         if let Ok(mut guard) = package_build_cache().lock() {
-            guard.insert(key, std::sync::Arc::clone(&evaluated));
+            if guard.len() >= 256 {
+                guard.clear();
+            }
+            guard.insert(
+                key,
+                CachedEvaluatedBuild {
+                    evaluated: std::sync::Arc::clone(&evaluated),
+                    loaded_file_stamps: stamps,
+                },
+            );
         }
     }
     Ok(evaluated)
@@ -121,7 +157,9 @@ fn resolve_module_root_dir(package_root: &Path, root_module: &str) -> Option<Pat
     if trimmed.is_empty() {
         return None;
     }
-    let candidate = package_root.join(trimmed);
+    let canonical_root =
+        std::fs::canonicalize(package_root).unwrap_or_else(|_| package_root.to_path_buf());
+    let candidate = canonical_root.join(trimmed);
     let dir = if candidate.is_dir() {
         candidate
     } else if candidate.is_file() || trimmed.ends_with(".fol") {
@@ -129,8 +167,11 @@ fn resolve_module_root_dir(package_root: &Path, root_module: &str) -> Option<Pat
     } else {
         candidate
     };
-    let canonical = std::fs::canonicalize(&dir).unwrap_or(dir);
-    canonical.is_dir().then_some(canonical)
+    let canonical = std::fs::canonicalize(&dir).ok()?;
+    if !canonical.is_dir() || !canonical.starts_with(&canonical_root) {
+        return None;
+    }
+    Some(canonical)
 }
 
 fn common_ancestor_bounded(dirs: &[PathBuf], floor: &Path) -> PathBuf {
@@ -959,5 +1000,87 @@ mod tests {
         assert!(surface.generated_outputs.is_empty());
 
         fs::remove_dir_all(&root).expect("fixture root should be removable");
+    }
+
+    #[test]
+    fn resolve_module_root_dir_rejects_paths_escaping_package_root() {
+        let parent = unique_temp_root("module_root_escape");
+        let pkg = parent.join("pkg");
+        let outside = parent.join("outside");
+        fs::create_dir_all(pkg.join("src")).expect("create pkg/src");
+        fs::create_dir_all(&outside).expect("create outside");
+
+        assert!(super::resolve_module_root_dir(&pkg, "src").is_some());
+        assert!(super::resolve_module_root_dir(&pkg, "../outside").is_none());
+        fs::remove_dir_all(&parent).ok();
+    }
+
+    #[test]
+    fn evaluate_package_build_file_invalidates_cache_when_loaded_subfile_changes() {
+        let root = unique_temp_root("cache_invalidation_loaded_file");
+        fs::create_dir_all(root.join("build")).expect("create build dir");
+        fs::create_dir_all(root.join("src")).expect("create src dir");
+        fs::write(root.join("src/lib.fol"), "var[exp] a: int = 1;\n").expect("write lib");
+        fs::write(
+            root.join("build/helper.fol"),
+            concat!(
+                "pro[] add_mods(): non = {\n",
+                "    var graph = .build().graph();\n",
+                "    graph.add_module({ name = \"m1\", root = \"src/lib.fol\" });\n",
+                "    return;\n",
+                "};\n",
+            ),
+        )
+        .expect("write helper");
+        fs::write(
+            root.join("build.fol"),
+            concat!(
+                "use helper: loc = { \"build/helper\" };\n",
+                "pro[] build(): non = {\n",
+                "    var b = .build();\n",
+                "    b.meta({ name = \"cache_demo\", version = \"0.1.0\" });\n",
+                "    helper::add_mods();\n",
+                "    return;\n",
+                "};\n",
+            ),
+        )
+        .expect("write build.fol");
+
+        let first = super::evaluate_package_build_file(&root).expect("first eval");
+        let first_names: Vec<_> = first
+            .exec_output
+            .operations
+            .iter()
+            .filter_map(|op| match &op.kind {
+                crate::BuildEvaluationOperationKind::AddModule(req) => Some(req.name.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(first_names, vec!["m1"]);
+
+        fs::write(
+            root.join("build/helper.fol"),
+            concat!(
+                "pro[] add_mods(): non = {\n",
+                "    var graph = .build().graph();\n",
+                "    graph.add_module({ name = \"m2_updated\", root = \"src/lib.fol\" });\n",
+                "    return;\n",
+                "};\n",
+            ),
+        )
+        .expect("rewrite helper");
+
+        let second = super::evaluate_package_build_file(&root).expect("second eval");
+        let second_names: Vec<_> = second
+            .exec_output
+            .operations
+            .iter()
+            .filter_map(|op| match &op.kind {
+                crate::BuildEvaluationOperationKind::AddModule(req) => Some(req.name.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(second_names, vec!["m2_updated"]);
+        fs::remove_dir_all(&root).ok();
     }
 }

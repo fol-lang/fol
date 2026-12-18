@@ -118,20 +118,28 @@ Toolchain Management chapter for the full contract.
 
 ### Layered view
 
-Every crate only depends on crates in the same layer or a layer above it.
+Every crate only depends on crates in the same layer or a layer above it. The
+entire workspace has **zero third-party external crates**: `Cargo.lock` locks
+only the 4 pinned FOL companion crates (`follang-asma`, `follang-gerc`,
+`follang-linc`, `follang-parc`). Foundational utilities (`fol-json`,
+`fol-stack`, `fol-kernel`, and `fol-editor`'s tree-sitter binding) are
+implemented in-tree.
 
 ```
 LAYER 0 — foundations (no workspace dependencies)
 
-  ┌───────────┐  ┌────────────┐  ┌─────────────────┐  ┌────────────────┐  ┌─────────────┐
-  │ fol-types │  │ fol-stream │  │ fol-diagnostics │  │ fol-intrinsics │  │ fol-runtime │
-  │           │  │            │  │                 │  │                │  │             │
-  │ shared    │  │ files to   │  │ error display   │  │ builtin ops    │  │ containers, │
-  │ traits,   │  │ character  │  │ and diagnostic  │  │ registry       │  │ strings,    │
-  │ core defs │  │ streams    │  │ formatting      │  │ (.eq, .len,    │  │ ABI types   │
-  │           │  │            │  │                 │  │  .echo, etc)   │  │ for output  │
-  └───────────┘  └────────────┘  └─────────────────┘  └────────────────┘  │ binaries    │
-       │              │                  │                    │           └─────────────┘
+  ┌───────────┐  ┌───────────┐  ┌──────────┐  ┌───────────┐  ┌────────────┐
+  │ fol-types │  │ fol-stack │  │ fol-json │  │ fol-logic │  │ fol-kernel │
+  └───────────┘  └───────────┘  └──────────┘  └───────────┘  └────────────┘
+  ┌────────────┐  ┌─────────────────┐  ┌────────────────┐  ┌─────────────┐
+  │ fol-stream │  │ fol-diagnostics │  │ fol-intrinsics │  │ fol-runtime │
+  │            │  │                 │  │                │  │             │
+  │ files to   │  │ error display   │  │ builtin ops    │  │ containers, │
+  │ character  │  │ and diagnostic  │  │ registry       │  │ strings,    │
+  │ streams    │  │ formatting      │  │ (.eq, .len,    │  │ ABI types   │
+  │            │  │                 │  │  .echo, etc)   │  │ for output  │
+  └────────────┘  └─────────────────┘  └────────────────┘  │ binaries    │
+        │                  │                    │          └─────────────┘
        │              │                  │                    │                   │
 -------│--------------│------------------│--------------------│-------------------------
        │              │                  │                    │                   │
@@ -501,14 +509,12 @@ parse/highlight/symbol commands.
 
 ### fol-frontend orchestrates everything
 
-`fol-frontend` is the only crate that depends on nearly every other
-crate. It is the CLI binary (`fol`) and the orchestration point that
-wires the full pipeline together based on the user's command
-(`build`, `run`, `test`, `check`, `edit`).
+`fol-frontend` is the only crate that depends on nearly every other crate. It
+builds the `folc` engine binary (dispatched by the `fol` toolchain manager from
+`fol-self`) and wires the full pipeline together across `work`, `pack`, `code`,
+and `tool` commands (`abi`, `bind`, `proof`, `asm`, `lsp`, `format`, `tree`).
 
 ## Version milestones
-
-See `plan/VERSIONS.md` for the full rationale.
 
 - **V1** — the shipped core language: scalars, records, entries, routines,
   control flow, containers, recoverable errors, aliases, the current `dfr`
@@ -524,6 +530,17 @@ See `plan/VERSIONS.md` for the full rationale.
   ownership-aware `dfr` / `edf`. Its processor pillar provides OS-thread task
   spawning, channels, `select`, `[mux]`, and internal eventuals through
   `| async` / `| await`.
+
+- **V4** — C ABI and interoperability: static and shared library exports with
+  generated headers/manifests (`fol-abi`) and checked C imports via the pinned
+  PARC/LINC/GERC pipeline (`fol-interop`).
+
+- **V5** — logicals and proofs: stratified Datalog relations (`fol-logic`) and
+  formal verification over the zero-dependency trusted kernel (`fol-kernel` and
+  `fol-proof`).
+
+- **V6** — inline and standalone multi-architecture assembly (`asm` routines,
+  `.asm` modules, and `fol tool asm`) via `follang-asma`.
 
 - **V4** — the interop and backend-boundary release. What has landed: a
   canonical C ABI model with preserved layout facts, real native artifact
@@ -541,8 +558,7 @@ See `plan/VERSIONS.md` for the full rationale.
   a provider's allocation rather than copying it, and importing a C struct with
   anonymous members. The exclusions are
   enumerated in the
-  [Interop chapter](book/src/950_interop/_index.md) and tracked in
-  `plan/FINISHED/V4_PLAN.md`.
+  [Interop chapter](book/src/950_interop/_index.md).
 
 ### V3 completeness boundary
 

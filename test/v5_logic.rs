@@ -1072,7 +1072,9 @@ fn reach_baseline(edges: &[(i64, i64)], nodes: usize) -> usize {
 #[test]
 fn transitive_closure_stays_within_its_budget() {
     if cfg!(debug_assertions) {
-        eprintln!("transitive closure budget: skipped in a debug build; `make test-logic` runs it in release");
+        fol_testkit::skip_in_debug(
+            "transitive closure budget; `make test-logic` runs it in release",
+        );
         return;
     }
     let fixture = fol_testkit::TempFixture::new("fol_v5_logic_closure");
@@ -1133,7 +1135,7 @@ fn each_fol(tuples: usize) -> String {
 #[test]
 fn each_over_a_relation_stays_linear() {
     if cfg!(debug_assertions) {
-        eprintln!("each budget: skipped in a debug build; `make test-logic` runs it in release");
+        fol_testkit::skip_in_debug("each budget; `make test-logic` runs it in release");
         return;
     }
     let fixture = fol_testkit::TempFixture::new("fol_v5_logic_each");

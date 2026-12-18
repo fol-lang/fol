@@ -82,20 +82,28 @@ fun[exp] unescape(text: str): str = {
                     if (nb == 116) {
                         out.push(9);
                     } else {
-                        if (nb == 117 and i + 5 < total) {
-                            var hex: str = .str_sub(text, i + 2, 4);
-                            var point: int = hex_value(hex);
-                            if (point >= 0 and point < 55296) {
-                                var encoded: vec[u8] = .str_bytes(.chr_to_str(.int_to_chr(point)));
-                                each (eb in encoded) {
-                                    out.push(eb);
-                                };
-                                i = i + 4;
-                            } else {
-                                out.push(next_byte);
-                            };
+                        if (nb == 98) {
+                            out.push(8);
                         } else {
-                            out.push(next_byte);
+                            if (nb == 102) {
+                                out.push(12);
+                            } else {
+                                if (nb == 117 and i + 5 < total) {
+                                    var hex: str = .str_sub(text, i + 2, 4);
+                                    var point: int = hex_value(hex);
+                                    if ((point >= 0 and point < 55296) or (point > 57343 and point <= 65535)) {
+                                        var encoded: vec[u8] = .str_bytes(.chr_to_str(.int_to_chr(point)));
+                                        each (eb in encoded) {
+                                            out.push(eb);
+                                        };
+                                        i = i + 4;
+                                    } else {
+                                        out.push(next_byte);
+                                    };
+                                } else {
+                                    out.push(next_byte);
+                                };
+                            };
                         };
                     };
                 };

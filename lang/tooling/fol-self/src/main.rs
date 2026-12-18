@@ -16,9 +16,105 @@ compile_error!("fol is linux-only");
 use std::env;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::io::AsRawFd;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::Once;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+const SIGINT: i32 = 2;
+const SIGTERM: i32 = 15;
+const LOCK_EX: i32 = 2;
+const LOCK_UN: i32 = 8;
+const RESTORE_CURSOR: &[u8] = b"\r\x1b[2K\x1b[?25h";
+
+static SIGNAL_HANDLERS_INSTALLED: Once = Once::new();
+static SIGNAL_RECEIVED: AtomicI32 = AtomicI32::new(0);
+static CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+extern "C" {
+    fn flock(fd: i32, operation: i32) -> i32;
+    fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+    fn write(fd: i32, buf: *const u8, count: usize) -> isize;
+    fn _exit(status: i32) -> !;
+}
+
+extern "C" fn handle_termination_signal(sig: i32) {
+    if CURSOR_HIDDEN.swap(false, Ordering::AcqRel) {
+        // SAFETY: writing a static byte slice to stderr (fd 2) is async-signal-safe.
+        unsafe {
+            let _ = write(2, RESTORE_CURSOR.as_ptr(), RESTORE_CURSOR.len());
+        }
+    }
+    if SIGNAL_RECEIVED.swap(sig, Ordering::AcqRel) != 0 {
+        // SAFETY: `_exit` is async-signal-safe and exits on repeated termination signal.
+        unsafe {
+            _exit(128 + sig);
+        }
+    }
+}
+
+fn install_signal_handlers() {
+    SIGNAL_HANDLERS_INSTALLED.call_once(|| {
+        // SAFETY: `handle_termination_signal` uses only async-signal-safe operations.
+        unsafe {
+            let _ = signal(SIGINT, handle_termination_signal);
+            let _ = signal(SIGTERM, handle_termination_signal);
+        }
+    });
+}
+
+fn interrupted_signal() -> Option<i32> {
+    let sig = SIGNAL_RECEIVED.load(Ordering::Acquire);
+    (sig != 0).then_some(sig)
+}
+
+fn check_interrupted() -> Result<(), String> {
+    if let Some(sig) = interrupted_signal() {
+        return Err(format!("interrupted by signal {sig}"));
+    }
+    Ok(())
+}
+
+struct HomeLock {
+    file: fs::File,
+}
+
+impl HomeLock {
+    fn acquire(home: &Path) -> Result<Self, String> {
+        fs::create_dir_all(home)
+            .map_err(|error| format!("cannot create {}: {error}", home.display()))?;
+        let lock_path = home.join(".install.lock");
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|error| format!("cannot open lock {}: {error}", lock_path.display()))?;
+        loop {
+            check_interrupted()?;
+            // SAFETY: `file` is a live open file descriptor owned by this struct.
+            let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX) };
+            if rc == 0 {
+                return Ok(Self { file });
+            }
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(format!("cannot lock {}: {err}", lock_path.display()));
+        }
+    }
+}
+
+impl Drop for HomeLock {
+    fn drop(&mut self) {
+        // SAFETY: `self.file` remains open until after `drop` finishes.
+        let _ = unsafe { flock(self.file.as_raw_fd(), LOCK_UN) };
+    }
+}
 
 const DISPATCH_DEPTH_ENV: &str = "FOL_DISPATCH_DEPTH";
 const MAX_DISPATCH_DEPTH: u32 = 4;
@@ -34,6 +130,9 @@ const MAX_COPY_DEPTH: u32 = 64;
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let code = run(&args);
+    if let Some(sig) = interrupted_signal() {
+        std::process::exit(128 + sig);
+    }
     std::process::exit(code);
 }
 
@@ -99,9 +198,11 @@ struct SelfProgress {
 impl SelfProgress {
     fn start(total: usize) -> Self {
         use std::io::{IsTerminal, Write};
+        install_signal_handlers();
         let interactive = std::io::stderr().is_terminal();
         let color = color_allowed(interactive);
         if interactive {
+            CURSOR_HIDDEN.store(true, Ordering::Release);
             let _ = write!(std::io::stderr(), "\x1b[?25l");
             let _ = std::io::stderr().flush();
         }
@@ -168,7 +269,7 @@ impl SelfProgress {
 impl Drop for SelfProgress {
     fn drop(&mut self) {
         use std::io::Write;
-        if self.interactive {
+        if self.interactive && CURSOR_HIDDEN.swap(false, Ordering::AcqRel) {
             let mut err = std::io::stderr().lock();
             let _ = write!(err, "\r\x1b[2K\x1b[?25h");
             let _ = err.flush();
@@ -801,13 +902,10 @@ fn resolve_installed(home: &Path, spec: &Spec) -> Option<ResolvedToolchain> {
         return None;
     }
     let dir = toolchain_dir(home, spec).ok()?;
-    let bin = dir.join("folc");
-    if !bin.is_file() {
-        return None;
-    }
+    validate_toolchain_layout(&dir).ok()?;
     Some(ResolvedToolchain {
         spec: spec.clone(),
-        bin,
+        bin: dir.join("folc"),
         std_root: dir.join("std"),
         std_explicit: false,
         linked: false,
@@ -929,7 +1027,7 @@ fn home_toolchains(home: &Path) -> Vec<Toolchain> {
             let Ok(spec) = validated_spec(&name) else {
                 continue;
             };
-            if spec.is_version() && path.join("folc").is_file() {
+            if spec.is_version() && validate_toolchain_layout(&path).is_ok() {
                 toolchains.push(Toolchain {
                     spec,
                     linked: false,
@@ -1078,7 +1176,7 @@ fn dispatch(override_spec: Option<&str>, rest: &[String]) -> i32 {
     let toolchain = match resolved {
         Ok(toolchain) => toolchain,
         Err(message) => {
-            if help_like {
+            if help_like && override_spec.is_none() {
                 print_fallback_help();
                 return 0;
             }
@@ -1138,13 +1236,10 @@ fn run_self(override_spec: Option<&str>, args: &[String]) -> i32 {
         Ok(home) => home,
         Err(message) => return fail(&message),
     };
-    if let Err(message) = ensure_home_layout(&home) {
-        return fail(&message);
-    }
     let rest = &args[1..];
     let result = match subcommand {
-        "install" => self_install(&home, rest),
-        "link" => self_link(&home, rest),
+        "install" => ensure_home_layout(&home).and_then(|()| self_install(&home, rest)),
+        "link" => ensure_home_layout(&home).and_then(|()| self_link(&home, rest)),
         "default" => self_default(&home, rest),
         "list" => self_list(&home, rest),
         "remove" => self_remove(&home, rest),
@@ -1222,6 +1317,7 @@ impl Drop for Staging {
 }
 
 fn staging(root: &Path, label: &str) -> Result<Staging, String> {
+    install_signal_handlers();
     let path = root.join(format!(".staging-{label}-{}", unique_suffix()));
     fs::create_dir_all(&path)
         .map_err(|error| format!("cannot create {}: {error}", path.display()))?;
@@ -1261,7 +1357,7 @@ fn validate_toolchain_layout(dir: &Path) -> Result<(), String> {
 fn swap_into_place(staged: &Path, destination: &Path, root: &Path) -> Result<(), String> {
     contained_in(root, destination)?;
     let backup = root.join(format!(".trash-{}", unique_suffix()));
-    let had_previous = destination.exists();
+    let had_previous = destination.symlink_metadata().is_ok();
     if had_previous {
         assert_removable_child(root, destination)?;
         fs::rename(destination, &backup).map_err(|error| {
@@ -1315,6 +1411,7 @@ fn install_from_source(home: &Path, spec: &Spec, repo: &Path) -> Result<(), Stri
         ));
     }
 
+    let _lock = HomeLock::acquire(home)?;
     let root = resolved_toolchains_root(home)?;
     let destination = toolchain_dir(home, spec)?;
     let staged = staging(&root, "src")?;
@@ -1322,10 +1419,13 @@ fn install_from_source(home: &Path, spec: &Spec, repo: &Path) -> Result<(), Stri
 
     let mut progress = SelfProgress::start(4);
     progress.step("Staging", &format!("fol {}", spec.bare()));
+    check_interrupted()?;
     copy_file_preserving_mode(&bin, &staged_root.join("folc"))?;
     progress.step("Copying", "std");
+    check_interrupted()?;
     copy_tree(&std_source, &staged_root.join("std"), 0)?;
     progress.step("Copying", "fol-runtime");
+    check_interrupted()?;
     let runtime_destination = staged_root.join("runtime");
     fs::create_dir_all(&runtime_destination)
         .map_err(|error| format!("cannot create {}: {error}", runtime_destination.display()))?;
@@ -1340,6 +1440,7 @@ fn install_from_source(home: &Path, spec: &Spec, repo: &Path) -> Result<(), Stri
     )?;
 
     progress.step("Installing", &destination.display().to_string());
+    check_interrupted()?;
     validate_toolchain_layout(staged_root)?;
     swap_into_place(staged_root, &destination, &root)?;
     progress.finish();
@@ -1366,6 +1467,7 @@ fn install_from_network(home: &Path, spec: &Spec) -> Result<(), String> {
     let sums_name = format!("SHA256SUMS-{target}");
     let sums_url = format!("{RELEASE_URL_BASE}/v{version}/{sums_name}");
 
+    let _lock = HomeLock::acquire(home)?;
     let root = resolved_toolchains_root(home)?;
     let destination = toolchain_dir(home, spec)?;
     let staged = staging(&root, "net")?;
@@ -1374,6 +1476,7 @@ fn install_from_network(home: &Path, spec: &Spec) -> Result<(), String> {
 
     let mut progress = SelfProgress::start(5);
     progress.step("Fetching", &archive_name);
+    check_interrupted()?;
     fetch(&archive_url, &archive).map_err(|error| {
         format!(
             "cannot fetch fol {version} from {archive_url}\n  {error}\n  \
@@ -1381,6 +1484,7 @@ fn install_from_network(home: &Path, spec: &Spec) -> Result<(), String> {
         )
     })?;
     progress.step("Fetching", &sums_name);
+    check_interrupted()?;
     fetch(&sums_url, &sums).map_err(|error| {
         format!(
             "cannot fetch the checksums for fol {version} from {sums_url}\n  {error}\n  \
@@ -1388,10 +1492,12 @@ fn install_from_network(home: &Path, spec: &Spec) -> Result<(), String> {
         )
     })?;
     progress.step("Verifying", "SHA256SUMS");
+    check_interrupted()?;
     verify_download(&archive, &sums, &archive_name)?;
     audit_archive_members(&archive)?;
 
     progress.step("Unpacking", &archive_name);
+    check_interrupted()?;
     let unpacked = staged.path().join("unpack");
     fs::create_dir_all(&unpacked)
         .map_err(|error| format!("cannot create {}: {error}", unpacked.display()))?;
@@ -1403,6 +1509,7 @@ fn install_from_network(home: &Path, spec: &Spec) -> Result<(), String> {
         .arg("--no-same-owner")
         .arg("--no-same-permissions")
         .status();
+    check_interrupted()?;
     match status {
         Ok(status) if status.success() => {}
         Ok(status) => {
@@ -1414,6 +1521,7 @@ fn install_from_network(home: &Path, spec: &Spec) -> Result<(), String> {
     }
 
     progress.step("Installing", &destination.display().to_string());
+    check_interrupted()?;
     validate_toolchain_layout(&unpacked)
         .map_err(|error| format!("the archive from {archive_url} is incomplete: {error}"))?;
     swap_into_place(&unpacked, &destination, &root)?;
@@ -1454,7 +1562,15 @@ fn fetch(url: &str, output: &Path) -> Result<(), String> {
         Err(_) => {}
     }
     let wget = Command::new("wget")
-        .args(["-q", "--timeout=300", "--tries=2", url, "-O"])
+        .args([
+            "-q",
+            "--https-only",
+            "--secure-protocol=TLSv1_2",
+            "--timeout=300",
+            "--tries=2",
+            url,
+            "-O",
+        ])
         .arg(output)
         .status();
     match wget {
@@ -1479,10 +1595,35 @@ impl Drop for UpdateScratch {
     }
 }
 
-/// The newest published version, read from where GitHub's `releases/latest`
-/// redirects (`…/releases/tag/vX.Y.Z`).
+fn extract_release_version_from_url(url: &str) -> Option<String> {
+    url.trim()
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .and_then(|tag| tag.strip_prefix('v'))
+        .filter(|version| is_version_shape(version))
+        .map(str::to_string)
+}
+
+fn extract_release_version_from_text(text: &str) -> Option<String> {
+    if let Some(version) = extract_release_version_from_url(text) {
+        return Some(version);
+    }
+    for line in text.lines().rev() {
+        for token in line.split_whitespace().rev() {
+            let trimmed = token.trim_matches(|c| matches!(c, '"' | '\'' | '<' | '>' | '[' | ']'));
+            if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+                if let Some(version) = extract_release_version_from_url(trimmed) {
+                    return Some(version);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn latest_release_version() -> Result<String, String> {
-    let output = Command::new("curl")
+    let curl = Command::new("curl")
         .args([
             "-fsSL",
             "--proto",
@@ -1498,9 +1639,30 @@ fn latest_release_version() -> Result<String, String> {
             "%{url_effective}",
             RELEASE_LATEST_URL,
         ])
+        .output();
+    if let Ok(output) = curl {
+        if !output.status.success() {
+            return Err(format!(
+                "cannot reach {RELEASE_LATEST_URL}\n  name a version instead: fol self update <version>"
+            ));
+        }
+        let url = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        return extract_release_version_from_text(&url).ok_or_else(|| {
+            format!("the newest release resolved to '{url}', which names no version")
+        });
+    }
+    let output = Command::new("wget")
+        .args([
+            "--spider",
+            "--https-only",
+            "--secure-protocol=TLSv1_2",
+            "--timeout=60",
+            "--tries=2",
+            RELEASE_LATEST_URL,
+        ])
         .output()
         .map_err(|_| {
-            "finding the newest release needs curl\n  name a version instead: fol self update <version>"
+            "finding the newest release needs curl or wget\n  name a version instead: fol self update <version>"
                 .to_string()
         })?;
     if !output.status.success() {
@@ -1508,13 +1670,64 @@ fn latest_release_version() -> Result<String, String> {
             "cannot reach {RELEASE_LATEST_URL}\n  name a version instead: fol self update <version>"
         ));
     }
-    let url = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    url.rsplit('/')
-        .next()
-        .and_then(|tag| tag.strip_prefix('v'))
-        .filter(|version| is_version_shape(version))
-        .map(str::to_string)
-        .ok_or_else(|| format!("the newest release resolved to '{url}', which names no version"))
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    extract_release_version_from_text(&combined).ok_or_else(|| {
+        format!(
+            "the newest release resolved to '{}', which names no version",
+            combined.trim()
+        )
+    })
+}
+
+fn create_new_file(path: &Path) -> std::io::Result<()> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map(|_| ())
+}
+
+fn create_exclusive_update_files(dir: &Path, exe: &Path) -> Result<(PathBuf, PathBuf), String> {
+    static UPDATE_COUNTER: AtomicU64 = AtomicU64::new(0);
+    for _ in 0..64 {
+        let seq = UPDATE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let stamp = format!("{}-{seq}", unique_suffix());
+        let staged = dir.join(format!(".fol-update-{stamp}"));
+        let sums = dir.join(format!(".fol-update-{stamp}.sums"));
+        match create_new_file(&staged) {
+            Ok(()) => match create_new_file(&sums) {
+                Ok(()) => return Ok((staged, sums)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let _ = fs::remove_file(&staged);
+                    continue;
+                }
+                Err(error) => {
+                    let _ = fs::remove_file(&staged);
+                    return Err(format!(
+                        "cannot write beside {}: {error}\n  \
+                         this fol was probably installed by a package manager; update it there",
+                        exe.display()
+                    ));
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!(
+                    "cannot write beside {}: {error}\n  \
+                     this fol was probably installed by a package manager; update it there",
+                    exe.display()
+                ));
+            }
+        }
+    }
+    Err(format!(
+        "cannot allocate unique update staging file beside {}",
+        exe.display()
+    ))
 }
 
 /// Replaces this manager with a published release's binary: the newest, or the
@@ -1534,40 +1747,36 @@ fn self_update(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
+    install_signal_handlers();
     let exe = env::current_exe()
         .and_then(|path| path.canonicalize())
         .map_err(|error| format!("cannot locate this manager binary: {error}"))?;
     let dir = exe
         .parent()
         .ok_or_else(|| format!("{} has no parent directory", exe.display()))?;
-    let stamp = unique_suffix();
-    let staged = dir.join(format!(".fol-update-{stamp}"));
-    let sums = dir.join(format!(".fol-update-{stamp}.sums"));
+    let (staged, sums) = create_exclusive_update_files(dir, &exe)?;
     let _scratch = UpdateScratch {
         paths: vec![staged.clone(), sums.clone()],
     };
-    fs::write(&staged, b"").map_err(|error| {
-        format!(
-            "cannot write beside {}: {error}\n  \
-             this fol was probably installed by a package manager; update it there",
-            exe.display()
-        )
-    })?;
 
     let target = release_target();
     let asset = format!("fol-v{version}-{target}");
     let asset_url = format!("{RELEASE_URL_BASE}/v{version}/{asset}");
     let sums_name = format!("SHA256SUMS-{target}");
     let sums_url = format!("{RELEASE_URL_BASE}/v{version}/{sums_name}");
+    check_interrupted()?;
     fetch(&asset_url, &staged)
         .map_err(|error| format!("cannot fetch fol {version} from {asset_url}\n  {error}"))?;
+    check_interrupted()?;
     fetch(&sums_url, &sums).map_err(|error| {
         format!(
             "cannot fetch the checksums for fol {version} from {sums_url}\n  {error}\n  \
              a release without {sums_name} cannot be verified and will not be installed"
         )
     })?;
+    check_interrupted()?;
     verify_download(&staged, &sums, &asset)?;
+    check_interrupted()?;
     fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
         .map_err(|error| format!("cannot mark {} executable: {error}", staged.display()))?;
     fs::rename(&staged, &exe)
@@ -1612,7 +1821,9 @@ fn sha256_of_file(path: &Path) -> Result<String, String> {
 fn parse_sha256sums(content: &str, file_name: &str) -> Option<String> {
     for line in content.lines() {
         let mut fields = line.split_whitespace();
-        let digest = fields.next()?;
+        let Some(digest) = fields.next() else {
+            continue;
+        };
         if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             continue;
         }
@@ -1645,11 +1856,72 @@ fn verify_download(archive: &Path, sums: &Path, file_name: &str) -> Result<(), S
     Ok(())
 }
 
+fn audit_tar_verbose_listing(listing: &str) -> Result<(), String> {
+    for raw_line in listing.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut rest = line.trim_start();
+        let mut mode = "";
+        for idx in 0..5 {
+            let Some(end) = rest.find(char::is_whitespace) else {
+                return Err(format!("malformed archive member entry '{line}'"));
+            };
+            if idx == 0 {
+                mode = &rest[..end];
+            }
+            rest = rest[end..].trim_start();
+        }
+        let mode_char = mode
+            .chars()
+            .next()
+            .ok_or_else(|| format!("malformed archive member entry '{line}'"))?;
+        let member = rest;
+        if !matches!(mode_char, '-' | 'd') {
+            return Err(format!(
+                "unsafe archive member '{member}' (disallowed entry type '{mode_char}')"
+            ));
+        }
+        if member.is_empty() {
+            return Err(format!("malformed archive member entry '{line}'"));
+        }
+        let path = Path::new(member);
+        if path.is_absolute()
+            || path
+                .components()
+                .any(|component| matches!(component, Component::ParentDir))
+        {
+            return Err(format!("unsafe archive member '{member}'"));
+        }
+        let mut normalized = path
+            .components()
+            .filter(|component| !matches!(component, Component::CurDir));
+        match normalized.next() {
+            None => {
+                if mode_char != 'd' {
+                    return Err(format!("unsafe archive member '{member}'"));
+                }
+            }
+            Some(Component::Normal(first)) => {
+                let first = first.to_string_lossy();
+                if !matches!(first.as_ref(), "folc" | "std" | "runtime") {
+                    return Err(format!("unexpected archive member '{member}'"));
+                }
+            }
+            Some(_) => {
+                return Err(format!("unsafe archive member '{member}'"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Reject archives that would write outside the toolchain directory or carry
 /// anything beyond the three expected payloads.
 fn audit_archive_members(archive: &Path) -> Result<(), String> {
     let output = Command::new("tar")
-        .arg("-tzf")
+        .arg("-tvzf")
         .arg(archive)
         .output()
         .map_err(|error| format!("cannot run tar: {error}"))?;
@@ -1660,29 +1932,7 @@ fn audit_archive_members(archive: &Path) -> Result<(), String> {
         ));
     }
     let listing = String::from_utf8_lossy(&output.stdout);
-    for member in listing.lines() {
-        let member = member.trim();
-        if member.is_empty() {
-            continue;
-        }
-        let path = Path::new(member);
-        if path.is_absolute()
-            || path
-                .components()
-                .any(|component| matches!(component, Component::ParentDir))
-        {
-            return Err(format!("unsafe archive member '{member}'"));
-        }
-        let first = path
-            .components()
-            .next()
-            .map(|component| component.as_os_str().to_string_lossy().to_string())
-            .unwrap_or_default();
-        if !matches!(first.as_str(), "folc" | "std" | "runtime" | "." | "") {
-            return Err(format!("unexpected archive member '{member}'"));
-        }
-    }
-    Ok(())
+    audit_tar_verbose_listing(&listing)
 }
 
 // ------------------------------------------------------------ self: link …
@@ -1731,12 +1981,20 @@ fn self_link(home: &Path, args: &[String]) -> Result<(), String> {
             repo.display()
         ));
     }
-    for (label, value) in [("bin", &explicit_bin), ("std", &explicit_std)] {
+    for (label, value) in [
+        ("repo", Some(&repo)),
+        ("--bin", explicit_bin.as_ref()),
+        ("--std", explicit_std.as_ref()),
+    ] {
         if let Some(path) = value {
             let text = path.to_string_lossy();
-            if text.contains('"') || text.contains('\n') {
+            if text.contains('"')
+                || text.contains('\n')
+                || text.contains('\r')
+                || text.contains('\\')
+            {
                 return Err(format!(
-                    "the --{label} path may not contain quotes or newlines"
+                    "the {label} path may not contain quotes, backslashes, or newlines"
                 ));
             }
         }
@@ -1768,6 +2026,7 @@ fn self_default(home: &Path, args: &[String]) -> Result<(), String> {
         }
         Some("--unset") => {
             no_extra_args(&args[1..], USAGE)?;
+            ensure_home_layout(home)?;
             config_set_default(home, None)?;
             println!("default toolchain cleared");
             Ok(())
@@ -1784,6 +2043,7 @@ fn self_default(home: &Path, args: &[String]) -> Result<(), String> {
                     "toolchain '{spec}' is not installed\n  run: fol self install {spec}"
                 ));
             }
+            ensure_home_layout(home)?;
             config_set_default(home, Some(&spec))?;
             println!("default toolchain is now {spec}");
             Ok(())
@@ -1840,6 +2100,16 @@ fn self_remove(home: &Path, args: &[String]) -> Result<(), String> {
         return Err(format!("usage: {USAGE}"));
     };
     let spec = validated_spec(raw)?;
+    if !toolchains_root(home).is_dir() {
+        if let Some(system) = resolve_system(&spec) {
+            return Err(format!(
+                "toolchain '{spec}' is a system toolchain ({}); remove it with the package manager that installed it",
+                system.bin.parent().unwrap_or(&system.bin).display()
+            ));
+        }
+        return Err(format!("toolchain '{spec}' is not installed"));
+    }
+    let _lock = HomeLock::acquire(home)?;
     let root = resolved_toolchains_root(home)?;
     let was_default = default_spec(home).is_some_and(|default| default.matches(&spec.raw));
 
@@ -1941,6 +2211,7 @@ fn copy_tree(source: &Path, destination: &Path, depth: u32) -> Result<(), String
     let entries = fs::read_dir(source)
         .map_err(|error| format!("cannot read {}: {error}", source.display()))?;
     for entry in entries {
+        check_interrupted()?;
         let entry = entry.map_err(|error| format!("cannot read {}: {error}", source.display()))?;
         let from = entry.path();
         let to = destination.join(entry.file_name());
@@ -2116,5 +2387,111 @@ ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100 *./dist/wanted.
             Some("0000000000000000000000000000000000000000000000000000000000000001".to_string())
         );
         assert_eq!(first_hex64("SHA256(file)= DEADBEEF\n"), None);
+    }
+
+    #[test]
+    fn checksum_parser_skips_leading_and_middle_blank_lines() {
+        let content = "\n   \n\
+00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff  first.tar.gz\n\
+\n\
+\t\n\
+ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100  wanted.tar.gz\n";
+        assert_eq!(
+            parse_sha256sums(content, "wanted.tar.gz"),
+            Some("ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100".to_string())
+        );
+    }
+
+    #[test]
+    fn audit_tar_verbose_listing_rejects_links_and_dot_slash_escapes() {
+        let valid = "\
+drwxr-xr-x root/root 0 2026-01-01 00:00 ./\n\
+-rwxr-xr-x root/root 100 2026-01-01 00:00 ./folc\n\
+drwxr-xr-x root/root 0 2026-01-01 00:00 ./std/\n\
+-rw-r--r-- root/root 10 2026-01-01 00:00 ./std/lib.fol\n\
+-rw-r--r-- root/root 10 2026-01-01 00:00 runtime/Cargo.toml\n";
+        assert!(audit_tar_verbose_listing(valid).is_ok());
+
+        let symlink = "lrwxrwxrwx root/root 0 2026-01-01 00:00 ./std/link -> /etc/passwd\n";
+        assert!(audit_tar_verbose_listing(symlink).is_err());
+
+        let hardlink = "hrwxr-xr-x root/root 0 2026-01-01 00:00 ./folc link to /bin/sh\n";
+        assert!(audit_tar_verbose_listing(hardlink).is_err());
+
+        let dot_evil = "-rw-r--r-- root/root 10 2026-01-01 00:00 ./evil\n";
+        assert!(audit_tar_verbose_listing(dot_evil).is_err());
+
+        let device = "crw-r--r-- root/root 1,3 2026-01-01 00:00 ./std/null\n";
+        assert!(audit_tar_verbose_listing(device).is_err());
+    }
+
+    #[test]
+    fn release_version_extracts_from_wget_spider_output() {
+        let wget_stderr = "\
+Spider mode enabled. Check if remote file exists.\n\
+--2026-01-01 00:00:00--  https://github.com/fol-lang/fol/releases/latest\n\
+Location: https://github.com/fol-lang/fol/releases/tag/v1.4.2 [following]\n\
+--2026-01-01 00:00:00--  https://github.com/fol-lang/fol/releases/tag/v1.4.2\n\
+Remote file exists.\n";
+        assert_eq!(
+            extract_release_version_from_text(wget_stderr),
+            Some("1.4.2".to_string())
+        );
+    }
+
+    #[test]
+    fn create_exclusive_update_files_handles_existing_collisions() {
+        let dir = env::temp_dir().join(format!("fol_self_create_new_{}", unique_suffix()));
+        fs::create_dir_all(&dir).unwrap();
+        let existing = dir.join("already");
+        fs::write(&existing, b"x").unwrap();
+        assert_eq!(
+            create_new_file(&existing).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+
+        let exe = dir.join("fol");
+        let (staged_a, sums_a) = create_exclusive_update_files(&dir, &exe).unwrap();
+        let (staged_b, sums_b) = create_exclusive_update_files(&dir, &exe).unwrap();
+        assert_ne!(staged_a, staged_b);
+        assert!(staged_a.is_file() && sums_a.is_file());
+        assert!(staged_b.is_file() && sums_b.is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn swap_into_place_refuses_dangling_symlink_destination() {
+        let root = env::temp_dir().join(format!("fol_self_dangling_{}", unique_suffix()));
+        fs::create_dir_all(&root).unwrap();
+        let staged = root.join(".staging-test");
+        fs::create_dir_all(&staged).unwrap();
+        let destination = root.join("v1.0.0");
+        std::os::unix::fs::symlink(root.join("nonexistent-target"), &destination).unwrap();
+        assert!(!destination.exists());
+        assert!(destination.symlink_metadata().is_ok());
+
+        let err = swap_into_place(&staged, &destination, &root).unwrap_err();
+        assert!(err.contains("symlink"), "unexpected error: {err}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_installed_requires_complete_toolchain_layout() {
+        let home = env::temp_dir().join(format!("fol_self_incomplete_{}", unique_suffix()));
+        let dir = home.join("toolchains/v0.9.0");
+        fs::create_dir_all(&dir).unwrap();
+        let folc = dir.join("folc");
+        fs::write(&folc, b"#!/bin/sh\n").unwrap();
+        fs::set_permissions(&folc, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let spec = validated_version("0.9.0").unwrap();
+        assert!(resolve_installed(&home, &spec).is_none());
+
+        fs::create_dir_all(dir.join("std")).unwrap();
+        fs::write(dir.join("std/lib.fol"), b"").unwrap();
+        fs::create_dir_all(dir.join("runtime/src")).unwrap();
+        fs::write(dir.join("runtime/Cargo.toml"), b"").unwrap();
+        assert!(resolve_installed(&home, &spec).is_some());
+        let _ = fs::remove_dir_all(&home);
     }
 }

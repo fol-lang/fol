@@ -19,6 +19,7 @@ fun[exp] parse_row(line: str): vec[str] = {
     var[mut] current: vec[u8] = {};
     var bytes: vec[u8] = .str_bytes(line);
     var[mut] quoted: bol = false;
+    var[mut] in_field: bol = false;
     var[mut] i: int = 0;
     var total: int = .len(bytes);
     loop (i < total) {
@@ -37,14 +38,17 @@ fun[exp] parse_row(line: str): vec[str] = {
                 current.push(byte);
             };
         } else {
-            if (b == 34) {
+            if (b == 34 and in_field == false) {
                 quoted = true;
+                in_field = true;
             } else {
                 if (b == 44) {
                     fields.push(.str_from_bytes(current));
                     current = {};
+                    in_field = false;
                 } else {
                     current.push(byte);
+                    in_field = true;
                 };
             };
         };
@@ -54,11 +58,21 @@ fun[exp] parse_row(line: str): vec[str] = {
     return fields;
 };
 
-// A field needs quoting when it holds a comma, a quote or a newline; quoting
-// everything would round-trip but is noisy to read.
+// Quotes fields containing commas, quotes, or line breaks.
 fun[exp] encode_field(value: str): str = {
-    var plain: bol = strn::contains(value, COMMA) or strn::contains(value, QUOTE);
-    if (plain) {
+    var bytes: vec[u8] = .str_bytes(value);
+    var[mut] needs_quote: bol = false;
+    var[mut] i: int = 0;
+    var total: int = .len(bytes);
+    loop (i < total and needs_quote == false) {
+        var b: int = .widen(bytes[i]);
+        if (b == 44 or b == 34 or b == 10 or b == 13) {
+            needs_quote = true;
+        } else {
+        };
+        i = i + 1;
+    };
+    if (needs_quote) {
         return QUOTE + strn::replace(value, QUOTE, QUOTE + QUOTE) + QUOTE;
     } else {
     };
@@ -83,17 +97,26 @@ fun[exp] encode_row(fields: vec[str]): str = {
     return .str_from_bytes(out);
 };
 
-// A trailing newline yields no extra empty record, which is what every CSV
-// writer produces and every reader expects.
+fun strip_cr(line: str): str = {
+    var n: int = .len(line);
+    if (n > 0 and .str_byte(line, n - 1) == 13) {
+        return .str_sub(line, 0, n - 1);
+    } else {
+    };
+    return line;
+};
+
+// Splits CSV text into rows, stripping trailing CR and ignoring a final empty line.
 fun[exp] parse(text: str): vec[str] = {
     var lines: vec[str] = strn::lines(text);
     var[mut] out: vec[str] = {};
     var[mut] i: int = 0;
     var total: int = .len(lines);
     loop (i < total) {
-        if (i == total - 1 and .len(lines[i]) == 0) {
+        var row: str = strip_cr(lines[i]);
+        if (i == total - 1 and .len(row) == 0) {
         } else {
-            out.push(lines[i]);
+            out.push(row);
         };
         i = i + 1;
     };

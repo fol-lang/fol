@@ -49,6 +49,7 @@ pub enum LspDiagnosticSeverity {
     Error = 1,
     Warning = 2,
     Information = 3,
+    Hint = 4,
 }
 
 impl ToJson for LspDiagnosticSeverity {
@@ -64,6 +65,7 @@ impl FromJson for LspDiagnosticSeverity {
             1 => Ok(Self::Error),
             2 => Ok(Self::Warning),
             3 => Ok(Self::Information),
+            4 => Ok(Self::Hint),
             _ => Err(fol_json::Error::custom(format!(
                 "invalid severity: {value}"
             ))),
@@ -104,21 +106,92 @@ pub struct LspDiagnostic {
     pub message: String,
     pub related_information: Vec<LspDiagnosticRelatedInformation>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LspDiagnosticWire {
+    range: LspRange,
+    severity: Option<LspDiagnosticSeverity>,
+    code: Option<fol_json::Value>,
+    source: Option<String>,
+    message: String,
+    related_information: Vec<LspDiagnosticRelatedInformation>,
+    legacy_related_information: Vec<LspDiagnosticRelatedInformation>,
+}
 fol_json::json_struct! {
-    LspDiagnostic {
+    LspDiagnosticWire {
         range: "range",
-        severity: "severity",
-        code: "code",
-        source: "source",
+        severity: "severity" [default],
+        code: "code" [default],
+        source: "source" [default],
         message: "message",
-        related_information: "related_information" [default, skip_if = Vec::is_empty],
+        related_information: "relatedInformation" [default],
+        legacy_related_information: "related_information" [default],
+    }
+}
+
+impl ToJson for LspDiagnostic {
+    fn to_json(&self, out: &mut Writer) {
+        let mut state = out.begin_object();
+        out.field(&mut state, "range", &self.range);
+        out.field(&mut state, "severity", &self.severity);
+        if !self.code.is_empty() {
+            out.field(&mut state, "code", &self.code);
+        }
+        if !self.source.is_empty() {
+            out.field(&mut state, "source", &self.source);
+        }
+        out.field(&mut state, "message", &self.message);
+        if !self.related_information.is_empty() {
+            out.field(&mut state, "relatedInformation", &self.related_information);
+        }
+        out.end_object(state);
+    }
+}
+
+impl FromJson for LspDiagnostic {
+    fn from_json(input: &mut Reader<'_>) -> fol_json::Result<Self> {
+        let wire = LspDiagnosticWire::from_json(input)?;
+        let code = match &wire.code {
+            None | Some(fol_json::Value::Null) => String::new(),
+            Some(fol_json::Value::String(text)) => text.clone(),
+            Some(fol_json::Value::Number(num)) => {
+                if let Some(signed) = num.as_i64() {
+                    signed.to_string()
+                } else if let Some(unsigned) = num.as_u64() {
+                    unsigned.to_string()
+                } else {
+                    return Err(fol_json::Error::custom(
+                        "diagnostic code must be a string or integer",
+                    ));
+                }
+            }
+            Some(_) => {
+                return Err(fol_json::Error::custom(
+                    "diagnostic code must be a string or integer",
+                ));
+            }
+        };
+        let related_information = if !wire.related_information.is_empty() {
+            wire.related_information
+        } else {
+            wire.legacy_related_information
+        };
+        Ok(Self {
+            range: wire.range,
+            severity: wire.severity.unwrap_or(LspDiagnosticSeverity::Error),
+            code,
+            source: wire.source.unwrap_or_default(),
+            message: wire.message,
+            related_information,
+        })
     }
 }
 
 pub fn location_to_range(location: &DiagnosticLocation) -> LspRange {
-    let line = location.line.saturating_sub(1) as u32;
-    let start_character = location.column.saturating_sub(1) as u32;
-    let end_character = start_character + location.length.unwrap_or(1).max(1) as u32;
+    let line = u32::try_from(location.line.saturating_sub(1)).unwrap_or(u32::MAX);
+    let start_character = u32::try_from(location.column.saturating_sub(1)).unwrap_or(u32::MAX);
+    let length = u32::try_from(location.length.unwrap_or(1).max(1)).unwrap_or(u32::MAX);
+    let end_character = start_character.saturating_add(length);
     LspRange {
         start: LspPosition {
             line,
@@ -540,5 +613,57 @@ mod tests {
 
         assert_eq!(result.len(), 1);
         assert!(result[0].message.contains("duplicate"));
+    }
+
+    #[test]
+    fn lsp_diagnostic_json_supports_standard_schema_and_hint() {
+        let raw = r#"{
+            "range": {"start": {"line": 1, "character": 2}, "end": {"line": 1, "character": 5}},
+            "severity": 4,
+            "code": 404,
+            "message": "hint message",
+            "relatedInformation": [
+                {
+                    "location": {
+                        "uri": "file:///tmp/a.fol",
+                        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}
+                    },
+                    "message": "first seen here"
+                }
+            ]
+        }"#;
+        let parsed: LspDiagnostic =
+            fol_json::from_str(raw).expect("standard LSP diagnostic should deserialize");
+        assert_eq!(parsed.severity, LspDiagnosticSeverity::Hint);
+        assert_eq!(parsed.code, "404");
+        assert_eq!(parsed.source, "");
+        assert_eq!(parsed.related_information.len(), 1);
+
+        let serialized = fol_json::to_string(&parsed).expect("should serialize");
+        assert!(serialized.contains("\"relatedInformation\""));
+        assert!(!serialized.contains("\"related_information\""));
+
+        let minimal = r#"{
+            "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+            "message": "bare"
+        }"#;
+        let parsed_min: LspDiagnostic =
+            fol_json::from_str(minimal).expect("minimal LSP diagnostic should deserialize");
+        assert_eq!(parsed_min.severity, LspDiagnosticSeverity::Error);
+        assert_eq!(parsed_min.code, "");
+        assert_eq!(parsed_min.source, "");
+    }
+
+    #[test]
+    fn location_to_range_saturates_large_positions() {
+        let range = location_to_range(&DiagnosticLocation {
+            file: None,
+            line: usize::MAX,
+            column: usize::MAX,
+            length: Some(usize::MAX),
+        });
+        assert_eq!(range.start.line, u32::MAX);
+        assert_eq!(range.start.character, u32::MAX);
+        assert_eq!(range.end.character, u32::MAX);
     }
 }

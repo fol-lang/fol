@@ -18,16 +18,53 @@ type LoweredSignature = (
     Option<fol_lower::LoweredTypeId>,
 );
 
-/// Find a routine by its FOL path and describe its signature.
-///
-/// A path is matched on its last segment, because the lowered routine carries
-/// its declared name rather than a fully qualified path. An ambiguous match is
-/// refused rather than resolved by order.
-fn resolve_signature(session: &BackendSession, path: &str) -> Option<LoweredSignature> {
-    let wanted = path.rsplit("::").next().unwrap_or(path);
-    let workspace = session.workspace();
-    let table = workspace.type_table();
+fn namespace_module_path(plan: &crate::layout::NamespaceLayoutPlan) -> String {
+    plan.relative_file
+        .trim_end_matches(".rs")
+        .trim_end_matches("/mod")
+        .replace('/', "::")
+}
 
+fn find_exported_routine<'a>(
+    session: &'a BackendSession,
+    path: &str,
+) -> Option<(&'a fol_lower::LoweredPackage, &'a fol_lower::LoweredRoutine)> {
+    let workspace = session.workspace();
+    if path.contains("::") {
+        let mut qualified_found = None;
+        for package in workspace.packages() {
+            let pkg_prefix = format!("{}::", package.identity.display_name);
+            for routine in package.routine_decls.values() {
+                let Some(source_unit_id) = routine.source_unit_id else {
+                    continue;
+                };
+                let Some(unit) = package
+                    .source_units
+                    .iter()
+                    .find(|unit| unit.source_unit_id == source_unit_id)
+                else {
+                    continue;
+                };
+                let full_path = format!("{}::{}", unit.namespace, routine.name);
+                let relative_path = unit
+                    .namespace
+                    .strip_prefix(&pkg_prefix)
+                    .map(|ns| format!("{ns}::{}", routine.name));
+                let matches_qualified = path == full_path || relative_path.as_deref() == Some(path);
+                if matches_qualified {
+                    if qualified_found.is_some() {
+                        return None;
+                    }
+                    qualified_found = Some((package, routine));
+                }
+            }
+        }
+        if qualified_found.is_some() {
+            return qualified_found;
+        }
+    }
+
+    let wanted = path.rsplit("::").next().unwrap_or(path);
     let mut found = None;
     for package in workspace.packages() {
         for routine in package.routine_decls.values() {
@@ -35,70 +72,129 @@ fn resolve_signature(session: &BackendSession, path: &str) -> Option<LoweredSign
                 continue;
             }
             if found.is_some() {
-                // Two routines share the name; the allowlist cannot say which.
                 return None;
             }
-            let signature = routine.signature?;
-            let Some(fol_lower::types::LoweredType::Routine(signature)) = table.get(signature)
-            else {
-                return None;
-            };
-            let params = routine
-                .receiver_type
-                .into_iter()
-                .chain(signature.params.iter().copied())
-                .enumerate()
-                .map(|(index, id)| (format!("arg{index}"), id))
-                .collect();
-            found = Some((params, signature.return_type, signature.error_type));
+            found = Some((package, routine));
         }
     }
     found
 }
 
-/// The private Rust path a wrapper calls.
-///
-/// Routines live at `packages::<package module>::<namespace module>`, so the
-/// namespace layout is consulted rather than the path being guessed. The
-/// mangled leaf keeps its internal ID; only the wrapper carries a public name.
-fn internal_path(session: &BackendSession, path: &str) -> Option<String> {
-    let wanted = path.rsplit("::").next().unwrap_or(path);
-    let namespaces = crate::layout::plan_namespace_layouts(session);
-    for package in session.workspace().packages() {
-        for routine in package.routine_decls.values() {
-            if routine.name != wanted {
-                continue;
-            }
-            let source_unit_id = routine.source_unit_id?;
-            let namespace = namespaces.iter().find(|plan| {
-                plan.package_identity == package.identity
-                    && plan.source_unit_ids.contains(&source_unit_id)
-            })?;
-            return Some(format!(
-                "crate::packages::{}::{}::{}",
-                crate::mangle_package_module_name(&package.identity),
-                namespace.module_name,
-                crate::mangle_routine_name(&package.identity, routine.id, &routine.name)
-            ));
-        }
-    }
-    None
+fn resolve_signature(session: &BackendSession, path: &str) -> Option<LoweredSignature> {
+    let table = session.workspace().type_table();
+    let (_, routine) = find_exported_routine(session, path)?;
+    let signature = routine.signature?;
+    let Some(fol_lower::types::LoweredType::Routine(signature)) = table.get(signature) else {
+        return None;
+    };
+    let params = routine
+        .receiver_type
+        .into_iter()
+        .chain(signature.params.iter().copied())
+        .enumerate()
+        .map(|(index, id)| (format!("arg{index}"), id))
+        .collect();
+    Some((params, signature.return_type, signature.error_type))
 }
 
-/// Every named record declaration in the workspace, in source field order.
-///
-/// Collected from the type *declarations* rather than the interned types,
-/// because a record's interned form holds its fields in a `BTreeMap` and a C
-/// struct's field order decides every offset. Two records whose fields differ
-/// only in order are one interned type and two different structs.
+fn internal_path(session: &BackendSession, path: &str) -> Option<String> {
+    let namespaces = crate::layout::plan_namespace_layouts(session);
+    let (package, routine) = find_exported_routine(session, path)?;
+    let source_unit_id = routine.source_unit_id?;
+    let namespace = namespaces.iter().find(|plan| {
+        plan.package_identity == package.identity && plan.source_unit_ids.contains(&source_unit_id)
+    })?;
+    Some(format!(
+        "crate::packages::{}::{}::{}",
+        crate::mangle_package_module_name(&package.identity),
+        namespace_module_path(namespace),
+        crate::mangle_routine_name(&package.identity, routine.id, &routine.name)
+    ))
+}
+
+fn abi_aggregate_names(
+    session: &BackendSession,
+) -> std::collections::BTreeMap<(fol_resolver::PackageIdentity, fol_lower::LoweredTypeId), String> {
+    let namespaces = crate::layout::plan_namespace_layouts(session);
+    let mut short_counts: std::collections::BTreeMap<&str, usize> =
+        std::collections::BTreeMap::new();
+    for package in session.workspace().packages() {
+        for declaration in package.type_decls.values() {
+            if matches!(
+                declaration.kind,
+                fol_lower::LoweredTypeDeclKind::Record { .. }
+                    | fol_lower::LoweredTypeDeclKind::Entry { .. }
+            ) {
+                *short_counts.entry(declaration.name.as_str()).or_insert(0) += 1;
+            }
+        }
+    }
+
+    let mut names = std::collections::BTreeMap::new();
+    let mut ns_counts: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    let mut preliminary = Vec::new();
+    for package in session.workspace().packages() {
+        for declaration in package.type_decls.values() {
+            if !matches!(
+                declaration.kind,
+                fol_lower::LoweredTypeDeclKind::Record { .. }
+                    | fol_lower::LoweredTypeDeclKind::Entry { .. }
+            ) {
+                continue;
+            }
+            let base_name = if short_counts
+                .get(declaration.name.as_str())
+                .copied()
+                .unwrap_or(0)
+                <= 1
+            {
+                declaration.name.clone()
+            } else {
+                let ns_prefix = namespaces
+                    .iter()
+                    .find(|plan| {
+                        plan.package_identity == package.identity
+                            && plan.source_unit_ids.contains(&declaration.source_unit_id)
+                    })
+                    .map(|plan| namespace_module_path(plan).replace("::", "_"))
+                    .unwrap_or_else(|| "root".to_string());
+                format!("{ns_prefix}_{}", declaration.name)
+            };
+            *ns_counts.entry(base_name.clone()).or_insert(0) += 1;
+            preliminary.push((package, declaration, base_name));
+        }
+    }
+    for (package, declaration, base_name) in preliminary {
+        let final_name = if ns_counts.get(&base_name).copied().unwrap_or(0) <= 1 {
+            base_name
+        } else {
+            format!(
+                "{}_{base_name}",
+                crate::sanitize_backend_ident(&package.identity.display_name)
+            )
+        };
+        names.insert(
+            (package.identity.clone(), declaration.runtime_type),
+            final_name,
+        );
+    }
+    names
+}
+
 fn record_declarations(session: &BackendSession) -> fol_lower::abi::AbiRecordMap {
+    let abi_names = abi_aggregate_names(session);
     let mut records = fol_lower::abi::AbiRecordMap::new();
     for package in session.workspace().packages() {
         for declaration in package.type_decls.values() {
+            let abi_name = abi_names
+                .get(&(package.identity.clone(), declaration.runtime_type))
+                .cloned()
+                .unwrap_or_else(|| declaration.name.clone());
             let projected = match &declaration.kind {
                 fol_lower::LoweredTypeDeclKind::Record { fields } => {
                     fol_lower::abi::AbiAggregateDecl::Record {
-                        name: declaration.name.clone(),
+                        name: abi_name,
                         fields: fields
                             .iter()
                             .map(|field| (field.name.clone(), field.type_id))
@@ -106,13 +202,6 @@ fn record_declarations(session: &BackendSession) -> fol_lower::abi::AbiRecordMap
                     }
                 }
                 fol_lower::LoweredTypeDeclKind::Entry { variants } => {
-                    // Ordered by tag rather than by declaration, so moving a
-                    // variant in the source is a no-op on the manifest. A
-                    // record cannot do this -- field order decides offsets --
-                    // but a tagged variant's position means nothing once the
-                    // tag is written down. An untagged entry sorts by the
-                    // position it was already numbered from, so this is
-                    // identity there.
                     let mut ordered: Vec<_> = variants
                         .iter()
                         .enumerate()
@@ -126,7 +215,7 @@ fn record_declarations(session: &BackendSession) -> fol_lower::abi::AbiRecordMap
                         .collect();
                     ordered.sort_by_key(|(tag, index, _)| tag.unwrap_or(*index as i64));
                     fol_lower::abi::AbiAggregateDecl::Entry {
-                        name: declaration.name.clone(),
+                        name: abi_name,
                         variants: ordered
                             .into_iter()
                             .map(|(tag, _, variant)| {
@@ -143,11 +232,6 @@ fn record_declarations(session: &BackendSession) -> fol_lower::abi::AbiRecordMap
     records
 }
 
-/// The private Rust path of FOL's own type for each exported record.
-///
-/// The wrapper converts between this and the generated `repr(C)` twin, so it
-/// needs the real path rather than a guess: FOL's record types are namespaced
-/// and ID-mangled exactly like its routines.
 fn internal_record_paths(
     session: &BackendSession,
     surface: &ResolvedAbiSurface,
@@ -157,8 +241,6 @@ fn internal_record_paths(
         match ty {
             fol_abi::AbiType::Record { name, .. }
             | fol_abi::AbiType::Entry { name, .. }
-            // A handle domain names the FOL type it stands for, so the wrapper
-            // needs that type's Rust path to box and unbox through it.
             | fol_abi::AbiType::OpaqueHandle { name } => {
                 wanted.insert(name.clone());
             }
@@ -166,11 +248,18 @@ fn internal_record_paths(
         }
     }
 
+    let abi_names = abi_aggregate_names(session);
     let mut paths = std::collections::BTreeMap::new();
     let namespaces = crate::layout::plan_namespace_layouts(session);
     for package in session.workspace().packages() {
         for declaration in package.type_decls.values() {
-            if !wanted.contains(&declaration.name) {
+            let abi_name = abi_names
+                .get(&(package.identity.clone(), declaration.runtime_type))
+                .cloned()
+                .unwrap_or_else(|| declaration.name.clone());
+            let matches_abi = wanted.contains(&abi_name);
+            let matches_short = wanted.contains(&declaration.name);
+            if !matches_abi && !matches_short {
                 continue;
             }
             let Some(namespace) = namespaces.iter().find(|plan| {
@@ -179,19 +268,22 @@ fn internal_record_paths(
             }) else {
                 continue;
             };
-            paths.insert(
-                declaration.name.clone(),
-                format!(
-                    "crate::packages::{}::{}::{}",
-                    crate::mangle_package_module_name(&package.identity),
-                    namespace.module_name,
-                    crate::mangle_type_name(
-                        &package.identity,
-                        declaration.runtime_type,
-                        &declaration.name
-                    )
-                ),
+            let rust_path = format!(
+                "crate::packages::{}::{}::{}",
+                crate::mangle_package_module_name(&package.identity),
+                namespace_module_path(namespace),
+                crate::mangle_type_name(
+                    &package.identity,
+                    declaration.runtime_type,
+                    &declaration.name
+                )
             );
+            if matches_abi {
+                paths.insert(abi_name, rust_path.clone());
+            }
+            if matches_short {
+                paths.entry(declaration.name.clone()).or_insert(rust_path);
+            }
         }
     }
     paths

@@ -227,6 +227,20 @@ impl FdTable {
             None
         }
     }
+
+    pub(crate) fn dup2_checked<F>(&self, dst: RawFd, dup_op: F) -> io::Result<RawFd>
+    where
+        F: FnOnce() -> io::Result<RawFd>,
+    {
+        let map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if map.values().any(|entry| entry.raw_fd() == dst) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "target fd is owned by runtime",
+            ));
+        }
+        dup_op()
+    }
 }
 
 pub(crate) fn fd_table() -> &'static FdTable {
@@ -251,5 +265,35 @@ pub(crate) fn dup_cloexec(fd: RawFd) -> io::Result<OwnedFd> {
         Err(io::Error::last_os_error())
     } else {
         Ok(unsafe { OwnedFd::from_raw_fd(new_fd) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fd_table_resolves_stdio_and_manages_owned_entries() {
+        let table = FdTable::new();
+        assert_eq!(table.resolve(STDIN_HANDLE).unwrap().raw_fd(), 0);
+        assert_eq!(table.resolve(STDOUT_HANDLE).unwrap().raw_fd(), 1);
+        assert_eq!(table.resolve(STDERR_HANDLE).unwrap().raw_fd(), 2);
+        assert!(table.contains(STDIN_HANDLE));
+
+        let dup = dup_cloexec(0).unwrap();
+        let raw = dup.as_raw_fd();
+        let handle = table.insert(FdResource::Raw(dup)).unwrap();
+        assert!(handle >= 100);
+        assert!(table.contains(handle));
+        assert_eq!(table.resolve(handle).unwrap().raw_fd(), raw);
+        assert!(table.dup2_checked(raw, || Ok(raw)).is_err());
+
+        assert!(table
+            .remove_matching(handle, |kind| kind == FdKind::File)
+            .is_none());
+        assert!(table
+            .remove_matching(handle, |kind| kind == FdKind::Raw)
+            .is_some());
+        assert!(!table.contains(handle));
     }
 }

@@ -368,6 +368,13 @@ fn translate_over(
     generics: &[String],
     vars: &[ExprId],
 ) -> R<ReflectedFn> {
+    if routine.asm_spec.is_some() {
+        return Err(ReflectError::new(
+            path,
+            "asm",
+            "assembly routines cannot be reflected from fallback bodies",
+        ));
+    }
     let sig = routine
         .signature
         .and_then(|s| ws.type_table().get(s).cloned())
@@ -1465,6 +1472,8 @@ impl Tx<'_> {
                             let rw = self.result_width(result)?;
                             return self.chk(&rw, v, result, b, i, env, depth);
                         }
+                        ("str_from_bytes", [bs], _) => Some(self.capp("String.from_bytes", &[*bs])),
+                        ("str_bytes", [s], _) => Some(self.capp("String.to_bytes", &[*s])),
                         ("assert", [c, ..], _) => {
                             let c = *c;
                             return self.assert(c, b, i, env, depth);
@@ -1850,8 +1859,7 @@ impl Tx<'_> {
     }
 
     /// `.narrow(a)` from width `from` to the result's width: `res.ok` of the
-    /// value when it fits, through `K.fit`, and otherwise `res.err` of the
-    /// value as an `int`, which holds every source `int` holds.
+    /// value when it fits, through `K.fit`, and otherwise `res.err` of `a`.
     fn narrow(
         &mut self,
         from: &Width,
@@ -1859,15 +1867,10 @@ impl Tx<'_> {
         result: Option<LoweredLocalId>,
         error_type: LoweredTypeId,
     ) -> R<ExprId> {
-        let int = crate::widths::width_for(fol_types::IntWidth::I64, self.e.pointer_width);
-        if self.width_of(error_type) != Some(int)
-            || !int
-                .int
-                .contains_range_of_for(from.int, self.e.pointer_width)
-        {
+        if self.width_of(error_type) != Some(*from) {
             return Err(self.err(
                 format!("`.narrow` from `{}`", from.fol),
-                "it reports the value wrapped to `int`, which is not reflectable",
+                "its error type does not match the source width",
             ));
         }
         let to = self.result_width(result)?;
@@ -1881,19 +1884,7 @@ impl Tx<'_> {
             let w = self.e.mk_local("_", ot, BinderInfo::Default);
             self.e.k.store.mk_lambda_fvars(&[w], res)
         };
-        let reported = {
-            let (lo, hi) = self.e.width_bounds(&int);
-            let (flo, fhi) = self.e.width_bounds(from);
-            let k = self.e.k.store.name(from.kernel);
-            let below = self.e.k.store.mk_proj(k, 1, a);
-            let above = self.e.k.store.mk_proj(k, 2, a);
-            let l1 = self.e.decide_le(lo, flo);
-            let h1 = self.capp("Int.le_trans", &[lo, flo, v, l1, below]);
-            let l2 = self.e.decide_le(fhi, hi);
-            let h2 = self.capp("Int.le_trans", &[v, fhi, hi, above, l2]);
-            self.capp(&int.name("mk"), &[v, h1, h2])
-        };
-        let on_non = self.capp("res.err", &[t, et, reported]);
+        let on_non = self.capp("res.err", &[t, et, a]);
         let on_som = {
             let x = self.e.mk_local("x", t, BinderInfo::Default);
             let ok = self.capp("res.ok", &[t, et, x]);
@@ -2634,11 +2625,24 @@ impl Tx<'_> {
                 let st = self.tuple(args, &sr_tys);
                 let o = self.app(sr_rec, &[st, proof]);
                 let (t, fe) = (self.r_ty, self.e_ty);
-                if recoverable {
-                    let res = self.capp("res", &[t, fe]);
-                    return self.bind_cps("out.catch", &[t, fe], res, o, result, b, i, env, depth);
-                }
-                return self.bind_cps("out.then", &[t, fe], t, o, result, b, i, env, depth);
+                let mut_params: Vec<usize> = self
+                    .mut_borrow_params
+                    .iter()
+                    .map(|(idx, _, _)| *idx)
+                    .collect();
+                return self.finish_call(
+                    t,
+                    fe,
+                    o,
+                    &mut_params,
+                    arg_locals,
+                    recoverable,
+                    result,
+                    b,
+                    i,
+                    env,
+                    depth,
+                );
             }
         }
         let f = self
@@ -2663,42 +2667,139 @@ impl Tx<'_> {
             [t, fe] => (*t, *fe),
             _ => return Err(self.err("call", "the callee's type is not an outcome")),
         };
-        if recoverable {
-            let res = self.capp("res", &[t, fe]);
-            return self.bind_cps("out.catch", &[t, fe], res, o, result, b, i, env, depth);
+        self.finish_call(
+            t,
+            fe,
+            o,
+            &f.mut_borrow_params,
+            arg_locals,
+            recoverable,
+            result,
+            b,
+            i,
+            env,
+            depth,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_call(
+        &mut self,
+        t: ExprId,
+        fe: ExprId,
+        o: ExprId,
+        mut_borrow_params: &[usize],
+        arg_locals: &[LoweredLocalId],
+        recoverable: bool,
+        result: Option<LoweredLocalId>,
+        b: LoweredBlockId,
+        i: usize,
+        env: &mut Env,
+        depth: usize,
+    ) -> R<ExprId> {
+        if mut_borrow_params.is_empty() {
+            if recoverable {
+                let res = self.capp("res", &[t, fe]);
+                return self.bind_cps("out.catch", &[t, fe], res, o, result, b, i, env, depth);
+            }
+            return self.bind_cps("out.then", &[t, fe], t, o, result, b, i, env, depth);
         }
-        if !f.mut_borrow_params.is_empty() {
+        let prod_name = self.e.k.store.name("Prod");
+        if recoverable {
+            let mut base_t = t;
+            for _ in 0..mut_borrow_params.len() {
+                let (_, pargs) = self.e.k.store.app_args(base_t);
+                if pargs.len() == 2 {
+                    base_t = pargs[0];
+                } else {
+                    return Err(self.err("call", "packed mutable borrow return is not a Prod"));
+                }
+            }
+            let res_packed = self.capp("res", &[t, fe]);
+            let caught = self
+                .e
+                .mk_local("res_caught", res_packed, BinderInfo::Default);
+            let mark0 = self.ctx.len();
+            self.push(caught, "res_caught", LocalKind::Param);
+
             let packed = self.e.mk_local("res_pack", t, BinderInfo::Default);
-            let mark = self.ctx.len();
+            let mark_ok = self.ctx.len();
             self.push(packed, "res_pack", LocalKind::Param);
-            let prod_name = self.e.k.store.name("Prod");
             let mut cur = packed;
-            let mut updates = Vec::with_capacity(f.mut_borrow_params.len());
-            for &pidx in f.mut_borrow_params.iter().rev() {
+            let mut updates = Vec::with_capacity(mut_borrow_params.len());
+            for &pidx in mut_borrow_params.iter().rev() {
                 let updated_val = self.e.k.store.mk_proj(prod_name, 1, cur);
                 cur = self.e.k.store.mk_proj(prod_name, 0, cur);
                 if let Some(&arg_loc) = arg_locals.get(pidx) {
                     updates.push((arg_loc, updated_val));
                 }
             }
-            let mut env2 = env.clone();
+            let mut env_ok = env.clone();
             if let Some(r) = result {
-                env2.insert(r, cur);
+                let ok_val = self.capp("res.ok", &[base_t, fe, cur]);
+                env_ok.insert(r, ok_val);
             }
             let mut borrow_writebacks = Vec::new();
             for (arg_loc, val) in updates {
-                env2.insert(arg_loc, val);
+                env_ok.insert(arg_loc, val);
                 if let Some((owner, path, true)) = self.borrows.get(&arg_loc).cloned() {
                     borrow_writebacks.push((owner, path, val));
                 }
             }
-            let rest = self.apply_writebacks(&borrow_writebacks, b, i, &mut env2, depth);
-            self.ctx.truncate(mark);
-            let k = self.e.k.store.mk_lambda_fvars(&[packed], rest?);
+            let rest_ok = self.apply_writebacks(&borrow_writebacks, b, i, &mut env_ok, depth);
+            self.ctx.truncate(mark_ok);
+            let on_ok = self.e.k.store.mk_lambda_fvars(&[packed], rest_ok?);
+
+            let err_v = self.e.mk_local("res_err", fe, BinderInfo::Default);
+            let mark_err = self.ctx.len();
+            self.push(err_v, "res_err", LocalKind::Param);
+            let mut env_err = env.clone();
+            if let Some(r) = result {
+                let err_val = self.capp("res.err", &[base_t, fe, err_v]);
+                env_err.insert(r, err_val);
+            }
+            let rest_err = self.run(b, i + 1, &mut env_err, depth);
+            self.ctx.truncate(mark_err);
+            let on_err = self.e.k.store.mk_lambda_fvars(&[err_v], rest_err?);
+
+            let w = self.e.mk_local("_", res_packed, BinderInfo::Default);
+            let out_ty = self.out_ty();
+            let motive = self.e.k.store.mk_lambda_fvars(&[w], out_ty);
+            let rec = self.cl("res.rec", &[1]);
+            let body = self.app(rec, &[t, fe, motive, on_ok, on_err, caught]);
+            self.ctx.truncate(mark0);
+            let k = self.e.k.store.mk_lambda_fvars(&[caught], body);
             let (r, e) = (self.r_ty, self.e_ty);
-            return Ok(self.capp("out.then", &[t, fe, r, e, o, k]));
+            return Ok(self.capp("out.catch", &[t, fe, r, e, o, k]));
         }
-        self.bind_cps("out.then", &[t, fe], t, o, result, b, i, env, depth)
+        let packed = self.e.mk_local("res_pack", t, BinderInfo::Default);
+        let mark = self.ctx.len();
+        self.push(packed, "res_pack", LocalKind::Param);
+        let mut cur = packed;
+        let mut updates = Vec::with_capacity(mut_borrow_params.len());
+        for &pidx in mut_borrow_params.iter().rev() {
+            let updated_val = self.e.k.store.mk_proj(prod_name, 1, cur);
+            cur = self.e.k.store.mk_proj(prod_name, 0, cur);
+            if let Some(&arg_loc) = arg_locals.get(pidx) {
+                updates.push((arg_loc, updated_val));
+            }
+        }
+        let mut env2 = env.clone();
+        if let Some(r) = result {
+            env2.insert(r, cur);
+        }
+        let mut borrow_writebacks = Vec::new();
+        for (arg_loc, val) in updates {
+            env2.insert(arg_loc, val);
+            if let Some((owner, path, true)) = self.borrows.get(&arg_loc).cloned() {
+                borrow_writebacks.push((owner, path, val));
+            }
+        }
+        let rest = self.apply_writebacks(&borrow_writebacks, b, i, &mut env2, depth);
+        self.ctx.truncate(mark);
+        let k = self.e.k.store.mk_lambda_fvars(&[packed], rest?);
+        let (r, e) = (self.r_ty, self.e_ty);
+        Ok(self.capp("out.then", &[t, fe, r, e, o, k]))
     }
 
     fn apply_writebacks(

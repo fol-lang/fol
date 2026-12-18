@@ -3,7 +3,7 @@ use crate::{
     FrontendError, FrontendResult, FrontendWorkspace,
 };
 use fol_package::{DependencyBuildEvaluationMode, PackageDependencySourceKind};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,7 +99,47 @@ fn should_skip_projection_dir(name: &std::ffi::OsStr) -> bool {
     })
 }
 
+#[cfg(unix)]
+type DirVisitKey = (u64, u64);
+#[cfg(not(unix))]
+type DirVisitKey = PathBuf;
+
+fn dir_visit_key(path: &Path) -> FrontendResult<DirVisitKey> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(path).map_err(FrontendError::from)?;
+        Ok((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::canonicalize(path).map_err(FrontendError::from)
+    }
+}
+
 fn copy_package_projection(from: &Path, to: &Path) -> FrontendResult<()> {
+    let canonical_root = std::fs::canonicalize(from).map_err(FrontendError::from)?;
+    let mut visited = BTreeSet::new();
+    copy_package_projection_inner(&canonical_root, &canonical_root, to, &mut visited)
+}
+
+fn copy_package_projection_inner(
+    source_root: &Path,
+    from: &Path,
+    to: &Path,
+    visited: &mut BTreeSet<DirVisitKey>,
+) -> FrontendResult<()> {
+    let visit_key = dir_visit_key(from)?;
+    if !visited.insert(visit_key) {
+        return Err(FrontendError::new(
+            crate::FrontendErrorKind::InvalidInput,
+            format!(
+                "refusing to copy package tree '{}': directory cycle detected at '{}'",
+                source_root.display(),
+                from.display()
+            ),
+        ));
+    }
     std::fs::create_dir_all(to).map_err(FrontendError::from)?;
     for entry in std::fs::read_dir(from).map_err(FrontendError::from)? {
         let entry = entry.map_err(FrontendError::from)?;
@@ -108,23 +148,33 @@ fn copy_package_projection(from: &Path, to: &Path) -> FrontendResult<()> {
         let to_path = to.join(&file_name);
         let file_type = entry.file_type().map_err(FrontendError::from)?;
         if file_type.is_symlink() {
-            if !from_path.exists() {
+            let Ok(resolved) = std::fs::canonicalize(&from_path) else {
                 continue;
+            };
+            if !resolved.starts_with(source_root) {
+                return Err(FrontendError::new(
+                    crate::FrontendErrorKind::InvalidInput,
+                    format!(
+                        "symlink '{}' escapes package root '{}'",
+                        from_path.display(),
+                        source_root.display()
+                    ),
+                ));
             }
-            if from_path.is_dir() {
+            if resolved.is_dir() {
                 if should_skip_projection_dir(&file_name) {
                     continue;
                 }
-                copy_package_projection(&from_path, &to_path)?;
-            } else {
-                std::fs::copy(&from_path, &to_path).map_err(FrontendError::from)?;
+                copy_package_projection_inner(source_root, &resolved, &to_path, visited)?;
+            } else if resolved.is_file() {
+                std::fs::copy(&resolved, &to_path).map_err(FrontendError::from)?;
             }
         } else if file_type.is_dir() {
             if should_skip_projection_dir(&file_name) {
                 continue;
             }
-            copy_package_projection(&from_path, &to_path)?;
-        } else {
+            copy_package_projection_inner(source_root, &from_path, &to_path, visited)?;
+        } else if file_type.is_file() {
             std::fs::copy(&from_path, &to_path).map_err(FrontendError::from)?;
         }
     }
@@ -292,7 +342,7 @@ pub(crate) fn sync_local_dependencies_with_config(
         }
     }
 
-    if local_links.is_empty() {
+    if local_links.is_empty() && internal_std_aliases.is_empty() {
         return Ok(());
     }
 
@@ -313,14 +363,83 @@ pub(crate) fn sync_local_dependencies_with_config(
     Ok(())
 }
 
-fn project_git_dependency_alias(
+fn scoped_store_slot_name(parent_id: &str, alias: &str) -> String {
+    let sanitized_parent: String = parent_id
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("{sanitized_parent}__{alias}")
+}
+
+fn scoped_lock_alias(parent_id: &str, alias: &str) -> String {
+    format!("{parent_id}::{alias}")
+}
+
+enum ProjectionMode {
+    Link,
+    Copy,
+}
+
+fn materialize_into_store_slot(
+    slot: &Path,
+    source_root: &Path,
+    mode: ProjectionMode,
+) -> FrontendResult<()> {
+    match mode {
+        ProjectionMode::Link => link_local_dependency_into_store(slot, source_root),
+        ProjectionMode::Copy => project_dependency_into_store(slot, source_root),
+    }
+}
+
+fn project_scoped_store_alias(
     package_store_root: &Path,
+    alias_owners: &mut BTreeMap<String, (String, PathBuf, ProjectionMode)>,
+    parent_id: &str,
     alias: &str,
-    materialized_root: &Path,
+    source_root: &Path,
+    mode: ProjectionMode,
 ) -> FrontendResult<PathBuf> {
-    let alias_root = package_store_root.join(alias);
-    project_dependency_into_store(&alias_root, materialized_root)?;
-    Ok(alias_root)
+    let canonical_source = comparable_path(source_root);
+    match alias_owners.get(alias) {
+        None => {
+            let slot = package_store_root.join(alias);
+            materialize_into_store_slot(
+                &slot,
+                source_root,
+                match mode {
+                    ProjectionMode::Link => ProjectionMode::Link,
+                    ProjectionMode::Copy => ProjectionMode::Copy,
+                },
+            )?;
+            alias_owners.insert(
+                alias.to_string(),
+                (parent_id.to_string(), canonical_source, mode),
+            );
+            Ok(slot)
+        }
+        Some((_, existing_target, _)) if *existing_target == canonical_source => {
+            Ok(package_store_root.join(alias))
+        }
+        Some((prev_parent, prev_target, prev_mode)) => {
+            let prev_scoped = package_store_root.join(scoped_store_slot_name(prev_parent, alias));
+            if std::fs::symlink_metadata(&prev_scoped).is_err() {
+                let prev_copy_mode = match prev_mode {
+                    ProjectionMode::Link => ProjectionMode::Link,
+                    ProjectionMode::Copy => ProjectionMode::Copy,
+                };
+                materialize_into_store_slot(&prev_scoped, prev_target, prev_copy_mode)?;
+            }
+            let scoped = package_store_root.join(scoped_store_slot_name(parent_id, alias));
+            materialize_into_store_slot(&scoped, source_root, mode)?;
+            Ok(scoped)
+        }
+    }
 }
 
 fn dependency_git_locator(
@@ -380,13 +499,21 @@ fn dependency_git_locator(
 pub fn prepare_workspace_packages(
     workspace: &FrontendWorkspace,
 ) -> FrontendResult<FrontendPackagePreparation> {
+    prepare_workspace_packages_with_config(workspace, &FrontendConfig::default())
+}
+
+pub fn prepare_workspace_packages_with_config(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+) -> FrontendResult<FrontendPackagePreparation> {
     let package_config = fol_package::PackageConfig {
-        std_root: crate::roots::std_root(&FrontendConfig::default(), workspace)
+        std_root: crate::roots::std_root(config, workspace)
             .as_ref()
             .map(|path| path.to_string_lossy().to_string()),
-        package_store_root: workspace
+        package_store_root: config
             .package_store_root_override
             .as_ref()
+            .or(workspace.package_store_root_override.as_ref())
             .map(|path| path.to_string_lossy().to_string()),
         package_cache_root: Some(workspace.cache_root.to_string_lossy().to_string()),
         package_git_cache_root: Some(workspace.git_cache_root.to_string_lossy().to_string()),
@@ -563,7 +690,7 @@ fn resolve_workspace_fetch(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
 ) -> FrontendResult<FetchResolution> {
-    let preparation = prepare_workspace_packages(workspace)?;
+    let preparation = prepare_workspace_packages_with_config(workspace, config)?;
     let package_store_root = select_package_store_root(config, workspace);
     let git_store_root = select_git_store_root(config, workspace);
     let git_session =
@@ -578,14 +705,15 @@ fn resolve_workspace_fetch(
     let mut seen_roots = BTreeSet::new();
     let mut resolved_packages = Vec::new();
     let mut resolved_dependencies = Vec::new();
-    let mut git_lock_entries = Vec::new();
+    let mut raw_git_lock_entries: Vec<(String, String, fol_package::PackageLockEntry)> = Vec::new();
     let mut seen_lock_keys = BTreeSet::new();
+    let mut alias_owners: BTreeMap<String, (String, PathBuf, ProjectionMode)> = BTreeMap::new();
     let existing_lockfile = if config.locked_fetch {
         Some(load_existing_lockfile(workspace)?)
     } else {
         None
     };
-    let mut seen_git_aliases = BTreeSet::new();
+    let mut seen_git_lock_pairs: BTreeSet<(String, String)> = BTreeSet::new();
     let fetch_options = fol_package::PackageGitFetchOptions {
         offline: config.offline_fetch,
         refresh: config.refresh_fetch,
@@ -603,6 +731,7 @@ fn resolve_workspace_fetch(
         let metadata = fol_package::parse_package_metadata_from_build(&build_path)
             .map_err(FrontendError::from)?;
         fol_package::parse_package_build(&build_path).map_err(FrontendError::from)?;
+        let parent_id = metadata.name.clone();
 
         resolved_packages.push(ResolvedDependencyPackage {
             alias: metadata.name.clone(),
@@ -623,9 +752,13 @@ fn resolve_workspace_fetch(
                         .map_err(FrontendError::from)?;
                     fol_package::parse_package_build(&dependency_build)
                         .map_err(FrontendError::from)?;
-                    link_local_dependency_into_store(
-                        &package_store_root.join(&dependency.alias),
+                    project_scoped_store_alias(
+                        &package_store_root,
+                        &mut alias_owners,
+                        &parent_id,
+                        &dependency.alias,
                         &dependency_root,
+                        ProjectionMode::Link,
                     )?;
                     resolved_dependencies.push(ResolvedDependencyPackage {
                         alias: dependency.alias.clone(),
@@ -658,25 +791,32 @@ fn resolve_workspace_fetch(
                 }
                 fol_package::PackageDependencySourceKind::Git => {
                     let locator = dependency_git_locator(&dependency)?;
+                    let scoped_alias = scoped_lock_alias(&parent_id, &dependency.alias);
+                    let dep_locator = dependency.git_locator_string();
                     let materialization = if let Some(lockfile) = &existing_lockfile {
                         let entry = lockfile
                             .entries
                             .iter()
-                            .find(|entry| entry.alias == dependency.alias)
+                            .find(|entry| entry.alias == scoped_alias)
+                            .or_else(|| {
+                                lockfile
+                                    .entries
+                                    .iter()
+                                    .find(|entry| entry.alias == dependency.alias)
+                            })
                             .ok_or_else(|| {
                                 lock_mismatch_error(format!(
                                     "missing git dependency '{}' in fol.lock",
                                     dependency.alias
                                 ))
                             })?;
-                        if entry.locator != dependency.git_locator_string() {
+                        if entry.locator != dep_locator {
                             return Err(lock_mismatch_error(format!(
                                 "git dependency '{}' points to '{}' in build.fol metadata but '{}' in fol.lock",
-                                dependency.alias,
-                                dependency.git_locator_string(),
-                                entry.locator
+                                dependency.alias, dep_locator, entry.locator
                             )));
                         }
+                        seen_git_lock_pairs.insert((entry.alias.clone(), entry.locator.clone()));
                         let was_missing = !Path::new(&entry.materialized_root).is_dir();
                         git_session
                             .materialize_revision_with_options(
@@ -695,11 +835,13 @@ fn resolve_workspace_fetch(
                             .materialize_selected_revision_with_options(&locator, fetch_options)
                             .map_err(FrontendError::from)?
                     };
-                    seen_git_aliases.insert(dependency.alias.clone());
-                    project_git_dependency_alias(
+                    project_scoped_store_alias(
                         &package_store_root,
+                        &mut alias_owners,
+                        &parent_id,
                         &dependency.alias,
                         &materialization.store_root,
+                        ProjectionMode::Copy,
                     )?;
                     let loaded = package_session
                         .load_materialized_package(&materialization.store_root)
@@ -715,6 +857,7 @@ fn resolve_workspace_fetch(
                     queued_roots.push(PathBuf::from(loaded.identity.canonical_root.clone()));
 
                     let lock_key = (
+                        parent_id.clone(),
                         dependency.alias.clone(),
                         locator
                             .normalized_git_identity()
@@ -722,17 +865,20 @@ fn resolve_workspace_fetch(
                         materialization.selected_revision.clone(),
                     );
                     if seen_lock_keys.insert(lock_key) {
-                        let dependency_alias = dependency.alias.clone();
-                        git_lock_entries.push(fol_package::PackageLockEntry {
-                            alias: dependency_alias,
-                            source_kind: fol_package::PackageDependencySourceKind::Git,
-                            locator: dependency.git_locator_string(),
-                            selected_revision: materialization.selected_revision.clone(),
-                            materialized_root: materialization
-                                .store_root
-                                .to_string_lossy()
-                                .to_string(),
-                        });
+                        raw_git_lock_entries.push((
+                            parent_id.clone(),
+                            dependency.alias.clone(),
+                            fol_package::PackageLockEntry {
+                                alias: dependency.alias.clone(),
+                                source_kind: fol_package::PackageDependencySourceKind::Git,
+                                locator: dep_locator,
+                                selected_revision: materialization.selected_revision.clone(),
+                                materialized_root: materialization
+                                    .store_root
+                                    .to_string_lossy()
+                                    .to_string(),
+                            },
+                        ));
                     }
                 }
                 fol_package::PackageDependencySourceKind::Internal => {
@@ -745,18 +891,23 @@ fn resolve_workspace_fetch(
                             ),
                         ));
                     }
-                    let std_root = crate::roots::std_root(&FrontendConfig::default(), workspace)
-                        .ok_or_else(|| {
-                            FrontendError::new(
-                                crate::FrontendErrorKind::InvalidInput,
-                                format!(
-                                    "internal dependency '{}' requires bundled std or an explicit --std-root <DIR> override",
-                                    dependency.alias
-                                ),
-                            )
-                        })?;
-                    let alias_root = package_store_root.join(&dependency.alias);
-                    project_dependency_into_store(&alias_root, &std_root)?;
+                    let std_root = crate::roots::std_root(config, workspace).ok_or_else(|| {
+                        FrontendError::new(
+                            crate::FrontendErrorKind::InvalidInput,
+                            format!(
+                                "internal dependency '{}' requires bundled std or an explicit --std-root <DIR> override",
+                                dependency.alias
+                            ),
+                        )
+                    })?;
+                    let alias_root = project_scoped_store_alias(
+                        &package_store_root,
+                        &mut alias_owners,
+                        &parent_id,
+                        &dependency.alias,
+                        &std_root,
+                        ProjectionMode::Copy,
+                    )?;
                     let loaded = package_session
                         .load_materialized_package(&alias_root)
                         .map_err(FrontendError::from)?;
@@ -774,19 +925,45 @@ fn resolve_workspace_fetch(
         }
     }
 
-    git_lock_entries.sort_by(|left, right| left.alias.cmp(&right.alias));
+    let mut locators_by_alias: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (_, alias, entry) in &raw_git_lock_entries {
+        locators_by_alias
+            .entry(alias.clone())
+            .or_default()
+            .insert(entry.locator.clone());
+    }
+    let mut git_lock_entries: Vec<fol_package::PackageLockEntry> = Vec::new();
+    let mut emitted_keys: BTreeSet<(String, String, String)> = BTreeSet::new();
+    for (parent, alias, mut entry) in raw_git_lock_entries {
+        if locators_by_alias
+            .get(&alias)
+            .is_some_and(|targets| targets.len() > 1)
+        {
+            entry.alias = scoped_lock_alias(&parent, &alias);
+        }
+        let dedup_key = (
+            entry.alias.clone(),
+            entry.locator.clone(),
+            entry.selected_revision.clone(),
+        );
+        if emitted_keys.insert(dedup_key) {
+            git_lock_entries.push(entry);
+        }
+    }
+
+    git_lock_entries.sort_by(|left, right| {
+        left.alias
+            .cmp(&right.alias)
+            .then_with(|| left.locator.cmp(&right.locator))
+    });
     let lockfile = fol_package::PackageLockfile::new(git_lock_entries);
     if let Some(existing_lockfile) = &existing_lockfile {
-        let existing_aliases = existing_lockfile
+        let existing_pairs = existing_lockfile
             .entries
             .iter()
-            .map(|entry| entry.alias.as_str())
+            .map(|entry| (entry.alias.clone(), entry.locator.clone()))
             .collect::<BTreeSet<_>>();
-        let new_aliases = seen_git_aliases
-            .iter()
-            .map(|alias| alias.as_str())
-            .collect::<BTreeSet<_>>();
-        if existing_aliases != new_aliases {
+        if existing_pairs != seen_git_lock_pairs {
             return Err(lock_mismatch_error(
                 "build.fol git dependencies do not match the aliases pinned in fol.lock",
             ));
@@ -1372,6 +1549,159 @@ mod tests {
                 .map(|path| path.to_string_lossy().contains("rev_"))
                 .unwrap_or(false)
         }));
+
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn fetch_workspace_honors_std_root_override_and_syncs_std_only_aliases() {
+        let root = temp_root("std_only_override");
+        let custom_std = root.join("custom-std");
+        fs::create_dir_all(custom_std.join("src")).unwrap();
+        fs::write(custom_std.join("build.fol"), semantic_lib_build("std")).unwrap();
+        fs::write(custom_std.join("src/lib.fol"), "var[exp] ok: int = 1;\n").unwrap();
+
+        let app = root.join("app");
+        fs::create_dir_all(app.join("src")).unwrap();
+        fs::write(
+            app.join("build.fol"),
+            concat!(
+                "pro[] build(): non = {\n",
+                "    var build = .build();\n",
+                "    build.meta({ name = \"app\", version = \"0.1.0\" });\n",
+                "    build.add_dep({ alias = \"std\", source = \"internal\", target = \"standard\" });\n",
+                "    var graph = build.graph();\n",
+                "    var app = graph.add_exe({ name = \"app\", root = \"src/main.fol\" });\n",
+                "    graph.install(app);\n",
+                "};\n",
+            ),
+        )
+        .unwrap();
+        fs::write(
+            app.join("src/main.fol"),
+            "fun[] main(): int = { return 0; };\n",
+        )
+        .unwrap();
+
+        let workspace = FrontendWorkspace {
+            root: WorkspaceRoot::new(root.to_path_buf()),
+            members: vec![PackageRoot::new(app)],
+            std_root_override: None,
+            package_store_root_override: None,
+            build_root: root.join(".fol/build"),
+            cache_root: root.join(".fol/cache"),
+            git_cache_root: root.join(".fol/cache/git"),
+            install_prefix: root.join(".fol/install"),
+        };
+        let config = FrontendConfig {
+            std_root_override: Some(custom_std.clone()),
+            ..FrontendConfig::default()
+        };
+
+        super::sync_local_dependencies_with_config(&workspace, &config)
+            .expect("sync should link std-only internal aliases");
+        assert!(root.join(".fol/pkg/std/build.fol").is_file());
+
+        fetch_workspace_with_config(&workspace, &config)
+            .expect("fetch should honor FrontendConfig --std-root");
+        assert!(root.join(".fol/pkg/std/src/lib.fol").is_file());
+
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn fetch_workspace_scopes_colliding_aliases_across_members_under_locked_fetch() {
+        let root = temp_root("colliding_alias_lock");
+        let repo_a = root.join("remote-a");
+        let repo_b = root.join("remote-b");
+        create_package_repo(&repo_a, "dep_a", "0.1.0");
+        create_package_repo(&repo_b, "dep_b", "0.1.0");
+
+        let member_a = root.join("member_a");
+        let member_b = root.join("member_b");
+        for (dir, name, repo) in [
+            (&member_a, "member_a", &repo_a),
+            (&member_b, "member_b", &repo_b),
+        ] {
+            fs::create_dir_all(dir.join("src")).unwrap();
+            fs::write(
+                dir.join("build.fol"),
+                format!(
+                    concat!(
+                        "pro[] build(): non = {{\n",
+                        "    var build = .build();\n",
+                        "    build.meta({{ name = \"{name}\", version = \"0.1.0\" }});\n",
+                        "    build.add_dep({{ alias = \"dep\", source = \"git\", target = \"git+file://{repo}\" }});\n",
+                        "    var graph = build.graph();\n",
+                        "    var app = graph.add_exe({{ name = \"{name}\", root = \"src/main.fol\" }});\n",
+                        "    graph.install(app);\n",
+                        "}};\n",
+                    ),
+                    name = name,
+                    repo = repo.display(),
+                ),
+            )
+            .unwrap();
+            fs::write(
+                dir.join("src/main.fol"),
+                "fun[] main(): int = { return 0; };\n",
+            )
+            .unwrap();
+        }
+
+        let workspace = FrontendWorkspace {
+            root: WorkspaceRoot::new(root.to_path_buf()),
+            members: vec![PackageRoot::new(member_a), PackageRoot::new(member_b)],
+            std_root_override: None,
+            package_store_root_override: Some(root.join(".fol/pkg")),
+            build_root: root.join(".fol/build"),
+            cache_root: root.join(".fol/cache"),
+            git_cache_root: root.join(".fol/cache/git"),
+            install_prefix: root.join(".fol/install"),
+        };
+
+        fetch_workspace(&workspace).expect("initial fetch with colliding aliases should succeed");
+        let lockfile_text = fs::read_to_string(root.join("fol.lock")).unwrap();
+        let parsed = fol_package::parse_package_lockfile(&lockfile_text).unwrap();
+        assert_eq!(parsed.entries.len(), 2);
+        assert!(parsed.entries.iter().any(|e| e.alias == "member_a::dep"));
+        assert!(parsed.entries.iter().any(|e| e.alias == "member_b::dep"));
+        assert!(root.join(".fol/pkg/member_a__dep/build.fol").is_file());
+        assert!(root.join(".fol/pkg/member_b__dep/build.fol").is_file());
+
+        fetch_workspace_with_config(
+            &workspace,
+            &FrontendConfig {
+                locked_fetch: true,
+                ..FrontendConfig::default()
+            },
+        )
+        .expect("locked fetch with colliding aliases should succeed");
+
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn copy_package_projection_rejects_symlink_escape_and_cycle() {
+        let root = temp_root("projection_symlink");
+        let outside = root.join("outside.txt");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(&outside, "secret").unwrap();
+        std::os::unix::fs::symlink(&outside, src.join("escape.txt")).unwrap();
+
+        let err = super::copy_package_projection(&src, &dst)
+            .expect_err("escaping symlink in projection must fail");
+        assert!(err.message().contains("escapes"));
+
+        let loop_src = root.join("loop_src");
+        fs::create_dir_all(&loop_src).unwrap();
+        std::os::unix::fs::symlink(&loop_src, loop_src.join("loop")).unwrap();
+        let err = super::copy_package_projection(&loop_src, &dst)
+            .expect_err("symlink loop in projection must fail");
+        assert!(err.message().contains("cycle"));
 
         fs::remove_dir_all(root).ok();
     }

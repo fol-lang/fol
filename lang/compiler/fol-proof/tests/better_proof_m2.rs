@@ -213,3 +213,65 @@ fun[] main(): int = {
         "contracts and loop invariants must erase identically from emitted Rust"
     );
 }
+
+#[test]
+fn p1_07_unmeasured_loop_inv_is_diagnosed() {
+    let dead_branch = r#"
+fun[exp, ens = res >= 0] dead_loop(n: int): int = {
+    var[mut] i: int = 0;
+    if (false) {
+        loop[inv = 0 <= i](i < n) {
+            i = i + 1;
+        };
+    } else {
+    };
+    return 0;
+};
+"#;
+    let out = check_source("p1_07_unmeasured_dead", dead_branch);
+    assert!(
+        !out.is_ok(),
+        "unmeasured loop[inv] must produce a diagnostic instead of silently skipping"
+    );
+    assert!(
+        out.diagnostics
+            .iter()
+            .any(|d| d.error.to_string().contains("dec")),
+        "expected missing measure diagnostic, got: {:?}",
+        out.diagnostics
+    );
+
+    let standalone_pro = r#"
+pro[exp] pro_loop(n: int): int = {
+    var[mut] i: int = 0;
+    loop[inv = 0 <= i](i < n) {
+        i = i + 1;
+    };
+    return i;
+};
+"#;
+    let out2 = check_source("p1_07_pro_loop_unmeasured", standalone_pro);
+    assert!(
+        !out2.is_ok(),
+        "ProDecl unmeasured loop[inv] must be collected and diagnosed"
+    );
+}
+
+#[test]
+fn p1_07_type_invariant_reports_real_source_span() {
+    let src = r#"
+
+
+
+typ[inv = self.nonexistent > 0] Bad: rec = {
+    var x: int;
+};
+"#;
+    let out = check_source("p1_07_type_inv_span", src);
+    assert!(!out.is_ok(), "expected type invariant error");
+    assert!(
+        out.diagnostics.iter().any(|d| d.line >= 5),
+        "expected diagnostic on line >= 5 (not default line 1), got: {:?}",
+        out.diagnostics
+    );
+}

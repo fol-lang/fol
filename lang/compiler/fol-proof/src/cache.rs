@@ -205,6 +205,30 @@ pub fn fingerprint_decl(e: &Engine, ns: &[String], d: &Decl) -> u64 {
         h = fnv1a(p.as_bytes(), h);
         h = fnv1a(&dep.to_le_bytes(), h);
     }
+    h = fnv1a(b"#smp_set", h);
+    let mut active_smp: Vec<(String, u64)> = e
+        .globals
+        .smp
+        .iter()
+        .map(|&name_id| {
+            let rendered = e.k.store.render_name(name_id);
+            let fol_path = crate::names::fol_path(&rendered);
+            let fp = e
+                .globals
+                .fingerprints
+                .get(&fol_path)
+                .or_else(|| e.globals.fingerprints.get(&rendered))
+                .copied()
+                .unwrap_or(0);
+            (fol_path, fp)
+        })
+        .collect();
+    active_smp.sort();
+    active_smp.dedup();
+    for (name, fp) in active_smp {
+        h = fnv1a(name.as_bytes(), h);
+        h = fnv1a(&fp.to_le_bytes(), h);
+    }
     h
 }
 
@@ -267,5 +291,57 @@ impl VerdictCache {
             rest = &rest[body_end..];
         }
         Some(c)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::Session;
+
+    #[test]
+    fn fingerprint_decl_changes_when_active_smp_lemmas_change() {
+        let mut session = Session::new().expect("session");
+        let decl = Decl {
+            span: Span::default(),
+            kind: DeclKind::Thm(ThmDecl {
+                name: Ident::new("t", Span::default()),
+                generics: Vec::new(),
+                params: Vec::new(),
+                prop: Term::new(
+                    TermKind::Name(Path::single("True", Span::default())),
+                    Span::default(),
+                ),
+                proof: None,
+                opts: ThmOptions::default(),
+            }),
+        };
+        let fp_before = fingerprint_decl(&session.engine, &[], &decl);
+
+        let lemma = session.engine.k.store.name("custom.smp_rule");
+        session.engine.globals.smp.push(lemma);
+        let fp_with_smp = fingerprint_decl(&session.engine, &[], &decl);
+        assert_ne!(
+            fp_before, fp_with_smp,
+            "adding an ambient [smp] lemma must change fingerprint_decl"
+        );
+
+        session
+            .engine
+            .globals
+            .fingerprints
+            .insert("custom::smp_rule".to_string(), 0x1234_5678);
+        let fp_modified = fingerprint_decl(&session.engine, &[], &decl);
+        assert_ne!(
+            fp_with_smp, fp_modified,
+            "modifying an active [smp] lemma must change fingerprint_decl"
+        );
+
+        session.engine.globals.smp.pop();
+        let fp_removed = fingerprint_decl(&session.engine, &[], &decl);
+        assert_eq!(
+            fp_before, fp_removed,
+            "removing the ambient [smp] lemma must restore the prior fingerprint"
+        );
     }
 }

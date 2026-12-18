@@ -124,3 +124,29 @@ checked_clamp(x: int, lo: int, hi: int): int = {
     assert!(report.targets_checked >= 2);
     assert!(report.samples_tested >= 32);
 }
+
+#[test]
+fn p2_15_fuzz_catches_failing_unit_param_theorem() {
+    let report = fuzz_source(
+        "p2_15_fuzz_unit",
+        r#"
+fun[exp] always_zero(): int = {
+    return 0;
+};
+
+thm unit_false(u: unt): always_zero() == 1 = prf {
+    admit;
+};
+"#,
+        16,
+    );
+    assert!(
+        report.samples_tested > 0,
+        "expected unt samples to be executed, got 0"
+    );
+    assert!(
+        !report.is_ok(),
+        "expected fuzz to falsify theorem with unt parameter"
+    );
+    assert!(report.failures[0].decl.ends_with("unit_false"));
+}

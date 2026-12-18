@@ -107,19 +107,53 @@ fn stage(
     manifest: &fol_abi::AbiManifest,
     license: Option<&Path>,
 ) -> FrontendResult<Staged> {
+    let artifact = &manifest.surface.artifact;
+    if artifact.is_empty()
+        || artifact == "."
+        || artifact == ".."
+        || artifact.starts_with('-')
+        || artifact.contains('/')
+        || artifact.contains('\\')
+    {
+        return Err(invalid(format!(
+            "invalid ABI archive artifact name '{artifact}'"
+        )));
+    }
+    let canonical_prefix = std::fs::canonicalize(prefix)
+        .map_err(|error| invalid(format!("could not resolve {}: {error}", prefix.display())))?;
     let fixture = TempDirectory::new("fol-abi-package")?;
-    let root = fixture.path().join(&manifest.surface.artifact);
+    let root = fixture.path().join(artifact);
     std::fs::create_dir_all(&root)
         .map_err(|error| failed(format!("could not stage the archive: {error}")))?;
 
     for relative in files {
+        if relative.is_absolute()
+            || relative
+                .components()
+                .any(|component| !matches!(component, std::path::Component::Normal(_)))
+        {
+            return Err(invalid(format!(
+                "unsafe archive member path '{}'",
+                relative.display()
+            )));
+        }
+        let source = prefix.join(relative);
+        let canonical_source = std::fs::canonicalize(&source)
+            .map_err(|error| failed(format!("could not stage {}: {error}", relative.display())))?;
+        if !canonical_source.starts_with(&canonical_prefix) || !canonical_source.is_file() {
+            return Err(invalid(format!(
+                "{} escapes the prefix '{}'",
+                relative.display(),
+                prefix.display()
+            )));
+        }
         let destination = root.join(relative);
         if let Some(parent) = destination.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
                 failed(format!("could not stage {}: {error}", relative.display()))
             })?;
         }
-        std::fs::copy(prefix.join(relative), &destination)
+        std::fs::copy(&canonical_source, &destination)
             .map_err(|error| failed(format!("could not stage {}: {error}", relative.display())))?;
     }
 
@@ -217,19 +251,96 @@ fn sbom_document(manifest: &fol_abi::AbiManifest) -> String {
     out
 }
 
+#[cfg(unix)]
+type DirVisitKey = (u64, u64);
+#[cfg(not(unix))]
+type DirVisitKey = PathBuf;
+
+fn dir_visit_key(path: &Path) -> FrontendResult<DirVisitKey> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(path)
+            .map_err(|error| invalid(format!("could not inspect {}: {error}", path.display())))?;
+        Ok((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::canonicalize(path)
+            .map_err(|error| invalid(format!("could not resolve {}: {error}", path.display())))
+    }
+}
+
 /// Every regular file under `directory`, as paths relative to `prefix`.
 fn collect(directory: &Path, prefix: &Path, into: &mut Vec<PathBuf>) -> FrontendResult<()> {
+    let canonical_prefix = std::fs::canonicalize(prefix)
+        .map_err(|error| invalid(format!("could not resolve {}: {error}", prefix.display())))?;
+    let canonical_dir = std::fs::canonicalize(directory).map_err(|error| {
+        invalid(format!(
+            "could not resolve {}: {error}",
+            directory.display()
+        ))
+    })?;
+    if !canonical_dir.starts_with(&canonical_prefix) {
+        return Err(invalid(format!(
+            "{} escapes the prefix '{}'",
+            directory.display(),
+            prefix.display()
+        )));
+    }
+    let mut visited = std::collections::BTreeSet::new();
+    collect_inner(&canonical_dir, &canonical_prefix, into, &mut visited)
+}
+
+fn collect_inner(
+    directory: &Path,
+    canonical_prefix: &Path,
+    into: &mut Vec<PathBuf>,
+    visited: &mut std::collections::BTreeSet<DirVisitKey>,
+) -> FrontendResult<()> {
+    let visit_key = dir_visit_key(directory)?;
+    if !visited.insert(visit_key) {
+        return Err(invalid(format!(
+            "directory cycle detected at {} under prefix {}",
+            directory.display(),
+            canonical_prefix.display()
+        )));
+    }
     let entries = std::fs::read_dir(directory)
         .map_err(|error| invalid(format!("could not read {}: {error}", directory.display())))?;
     for entry in entries {
         let entry =
             entry.map_err(|error| invalid(format!("could not read a directory entry: {error}")))?;
         let path = entry.path();
-        if path.is_dir() {
-            collect(&path, prefix, into)?;
-        } else {
+        let file_type = entry
+            .file_type()
+            .map_err(|error| invalid(format!("could not inspect {}: {error}", path.display())))?;
+        if file_type.is_symlink() {
+            let resolved = std::fs::canonicalize(&path).map_err(|error| {
+                invalid(format!(
+                    "broken symlink {} under prefix: {error}",
+                    path.display()
+                ))
+            })?;
+            if !resolved.starts_with(canonical_prefix) {
+                return Err(invalid(format!(
+                    "{} escapes the prefix through a symlink",
+                    path.display()
+                )));
+            }
+            if resolved.is_dir() {
+                collect_inner(&resolved, canonical_prefix, into, visited)?;
+            } else if resolved.is_file() {
+                let relative = path
+                    .strip_prefix(canonical_prefix)
+                    .map_err(|_| failed(format!("{} escaped the prefix", path.display())))?;
+                into.push(relative.to_path_buf());
+            }
+        } else if file_type.is_dir() {
+            collect_inner(&path, canonical_prefix, into, visited)?;
+        } else if file_type.is_file() {
             let relative = path
-                .strip_prefix(prefix)
+                .strip_prefix(canonical_prefix)
                 .map_err(|_| failed(format!("{} escaped the prefix", path.display())))?;
             into.push(relative.to_path_buf());
         }
@@ -334,6 +445,7 @@ fn pack(root: &Path, out: &Path) -> FrontendResult<()> {
         .args(["-cf", "-"])
         .arg("-C")
         .arg(parent)
+        .arg("--")
         .arg(name)
         .stdout(Stdio::piped())
         .stderr(create(&tar_log)?)
@@ -424,5 +536,35 @@ impl TempDirectory {
 impl Drop for TempDirectory {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collect;
+
+    #[test]
+    #[cfg(unix)]
+    fn collect_rejects_symlink_escape_and_cycle() {
+        let fixture = fol_testkit::TempFixture::new("fol_abi_package_symlinks");
+        let prefix = fixture.path().join("prefix");
+        let outside = fixture.path().join("outside");
+        std::fs::create_dir_all(&prefix).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("leak.h"), "int x;\n").unwrap();
+        std::os::unix::fs::symlink(outside.join("leak.h"), prefix.join("leak.h")).unwrap();
+
+        let mut files = Vec::new();
+        let err = collect(&prefix, &prefix, &mut files)
+            .expect_err("escaping symlink under prefix must fail");
+        assert!(err.message().contains("escapes"));
+
+        let cycle_prefix = fixture.path().join("cycle_prefix");
+        std::fs::create_dir_all(&cycle_prefix).unwrap();
+        std::os::unix::fs::symlink(&cycle_prefix, cycle_prefix.join("loop")).unwrap();
+        let mut files = Vec::new();
+        let err = collect(&cycle_prefix, &cycle_prefix, &mut files)
+            .expect_err("symlink loop under prefix must fail");
+        assert!(err.message().contains("cycle"));
     }
 }

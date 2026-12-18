@@ -2723,7 +2723,15 @@ impl<'a> EmitCtx<'a> {
                 continue;
             };
             for &instr_id in &blk.instructions {
+                if let Some(&collapsed_dest) = self.store_collapses.get(&instr_id) {
+                    disqualified.insert(collapsed_dest);
+                }
                 if self.skip_instrs.contains(&instr_id) {
+                    if let Some(instr) = self.routine.instructions.get(instr_id) {
+                        if let LoweredInstrKind::StoreLocal { local, .. } = instr.kind {
+                            disqualified.insert(local);
+                        }
+                    }
                     continue;
                 }
                 let Some(instr) = self.routine.instructions.get(instr_id) else {
@@ -2811,8 +2819,15 @@ impl<'a> EmitCtx<'a> {
             let Some(ty_id) = self.routine.locals.get(local_id).and_then(|l| l.type_id) else {
                 continue;
             };
+            let param_is_mutable = !self.routine.params.contains(&local_id)
+                || crate::signatures::param_needs_mut_binding(
+                    self.routine,
+                    self.type_table,
+                    local_id,
+                    ty_id,
+                );
             let can_hoist_mut = match self.type_table.get(ty_id) {
-                Some(LoweredType::Vector { .. }) => Some(true),
+                Some(LoweredType::Vector { .. }) => Some(param_is_mutable),
                 Some(LoweredType::Sequence { .. }) => Some(false),
                 Some(LoweredType::Borrowed { inner, mutable }) => match self.type_table.get(*inner)
                 {
@@ -2821,7 +2836,7 @@ impl<'a> EmitCtx<'a> {
                     _ => None,
                 },
                 Some(LoweredType::Owned { inner }) => match self.type_table.get(*inner) {
-                    Some(LoweredType::Vector { .. }) => Some(true),
+                    Some(LoweredType::Vector { .. }) => Some(param_is_mutable),
                     _ => None,
                 },
                 _ => None,
@@ -3163,5 +3178,400 @@ mod tests {
         };
         let mut stack = Vec::new();
         assert!(builder.build_region(0, None, &mut stack).is_some());
+    }
+
+    #[test]
+    fn loop_slice_hoisting_disqualifies_collapsed_store_target() {
+        let workspace = crate::testing::sample_lowered_workspace();
+        let pkg = workspace.entry_package().identity.clone();
+        let mut table = workspace.type_table().clone();
+        let int_id = table.intern_builtin(fol_lower::LoweredBuiltinType::Int(
+            fol_types::IntWidth::DEFAULT,
+        ));
+        let bool_id = table.intern_builtin(fol_lower::LoweredBuiltinType::Bool);
+        let vec_id = table.intern(fol_lower::LoweredType::Vector {
+            element_type: int_id,
+        });
+        let sig_id = table.intern(fol_lower::LoweredType::Routine(
+            fol_lower::LoweredRoutineType {
+                params: vec![vec_id, bool_id],
+                return_type: Some(int_id),
+                error_type: None,
+            },
+        ));
+        let mut routine =
+            LoweredRoutine::new(LoweredRoutineId(20), "reassign_vec", LoweredBlockId(0));
+        routine.signature = Some(sig_id);
+        let v = routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(0),
+            type_id: Some(vec_id),
+            name: Some("v".to_string()),
+        });
+        let cond = routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(1),
+            type_id: Some(bool_id),
+            name: Some("c".to_string()),
+        });
+        let idx = routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(2),
+            type_id: Some(int_id),
+            name: Some("idx".to_string()),
+        });
+        let elem = routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(3),
+            type_id: Some(int_id),
+            name: Some("elem".to_string()),
+        });
+        let fresh = routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(4),
+            type_id: Some(vec_id),
+            name: Some("fresh".to_string()),
+        });
+        routine.params.push(v);
+        routine.params.push(cond);
+
+        let i_zero = routine.instructions.push(fol_lower::LoweredInstr {
+            id: fol_lower::LoweredInstrId(0),
+            result: Some(idx),
+            kind: fol_lower::LoweredInstrKind::Const(fol_lower::LoweredOperand::Int(0)),
+        });
+        let i_idx = routine.instructions.push(fol_lower::LoweredInstr {
+            id: fol_lower::LoweredInstrId(1),
+            result: Some(elem),
+            kind: fol_lower::LoweredInstrKind::IndexAccess {
+                container: v,
+                index: idx,
+            },
+        });
+        let i_mk = routine.instructions.push(fol_lower::LoweredInstr {
+            id: fol_lower::LoweredInstrId(2),
+            result: Some(fresh),
+            kind: fol_lower::LoweredInstrKind::ConstructLinear {
+                kind: fol_lower::LoweredLinearKind::Vector,
+                type_id: vec_id,
+                elements: vec![elem],
+            },
+        });
+        let i_store = routine.instructions.push(fol_lower::LoweredInstr {
+            id: fol_lower::LoweredInstrId(3),
+            result: None,
+            kind: fol_lower::LoweredInstrKind::StoreLocal {
+                local: v,
+                value: fresh,
+            },
+        });
+
+        routine.blocks.push(LoweredBlock {
+            id: LoweredBlockId(0),
+            instructions: vec![i_zero],
+            terminator: Some(LoweredTerminator::Jump {
+                target: LoweredBlockId(1),
+            }),
+        });
+        routine.blocks.push(LoweredBlock {
+            id: LoweredBlockId(1),
+            instructions: vec![],
+            terminator: Some(LoweredTerminator::Branch {
+                condition: cond,
+                then_block: LoweredBlockId(2),
+                else_block: LoweredBlockId(3),
+            }),
+        });
+        routine.blocks.push(LoweredBlock {
+            id: LoweredBlockId(2),
+            instructions: vec![i_idx, i_mk, i_store],
+            terminator: Some(LoweredTerminator::Jump {
+                target: LoweredBlockId(1),
+            }),
+        });
+        routine.blocks.push(LoweredBlock {
+            id: LoweredBlockId(3),
+            instructions: vec![],
+            terminator: Some(LoweredTerminator::Return { value: Some(idx) }),
+        });
+
+        let rendered = super::try_render_structured_routine(
+            &workspace,
+            &pkg,
+            &routine,
+            &table,
+            fol_types::TargetExecution::Hosted,
+            &[],
+        )
+        .expect("structured render")
+        .expect("reducible routine");
+        assert!(
+            !rendered.contains("__fol_slice_"),
+            "collapsed StoreLocal to v must prevent hoisting slice of v:\n{rendered}"
+        );
+    }
+
+    #[test]
+    fn loop_mutating_by_value_vec_param_emits_mut_param_and_hoists_cleanly() {
+        let workspace = crate::testing::sample_lowered_workspace();
+        let pkg = workspace.entry_package().identity.clone();
+        let mut table = workspace.type_table().clone();
+        let int_id = table.intern_builtin(fol_lower::LoweredBuiltinType::Int(
+            fol_types::IntWidth::DEFAULT,
+        ));
+        let bool_id = table.intern_builtin(fol_lower::LoweredBuiltinType::Bool);
+        let vec_id = table.intern(fol_lower::LoweredType::Vector {
+            element_type: int_id,
+        });
+        let sig_id = table.intern(fol_lower::LoweredType::Routine(
+            fol_lower::LoweredRoutineType {
+                params: vec![vec_id, bool_id],
+                return_type: Some(int_id),
+                error_type: None,
+            },
+        ));
+        let mut routine =
+            LoweredRoutine::new(LoweredRoutineId(21), "mut_vec_param", LoweredBlockId(0));
+        routine.signature = Some(sig_id);
+        let v = routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(0),
+            type_id: Some(vec_id),
+            name: Some("v".to_string()),
+        });
+        let cond = routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(1),
+            type_id: Some(bool_id),
+            name: Some("c".to_string()),
+        });
+        let idx = routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(2),
+            type_id: Some(int_id),
+            name: Some("idx".to_string()),
+        });
+        routine.params.push(v);
+        routine.params.push(cond);
+
+        let i_zero = routine.instructions.push(fol_lower::LoweredInstr {
+            id: fol_lower::LoweredInstrId(0),
+            result: Some(idx),
+            kind: fol_lower::LoweredInstrKind::Const(fol_lower::LoweredOperand::Int(0)),
+        });
+        let i_set = routine.instructions.push(fol_lower::LoweredInstr {
+            id: fol_lower::LoweredInstrId(1),
+            result: None,
+            kind: fol_lower::LoweredInstrKind::StoreIndex {
+                base: v,
+                path: vec![],
+                index: idx,
+                value: idx,
+            },
+        });
+        routine.blocks.push(LoweredBlock {
+            id: LoweredBlockId(0),
+            instructions: vec![i_zero],
+            terminator: Some(LoweredTerminator::Jump {
+                target: LoweredBlockId(1),
+            }),
+        });
+        routine.blocks.push(LoweredBlock {
+            id: LoweredBlockId(1),
+            instructions: vec![],
+            terminator: Some(LoweredTerminator::Branch {
+                condition: cond,
+                then_block: LoweredBlockId(2),
+                else_block: LoweredBlockId(3),
+            }),
+        });
+        routine.blocks.push(LoweredBlock {
+            id: LoweredBlockId(2),
+            instructions: vec![i_set],
+            terminator: Some(LoweredTerminator::Jump {
+                target: LoweredBlockId(1),
+            }),
+        });
+        routine.blocks.push(LoweredBlock {
+            id: LoweredBlockId(3),
+            instructions: vec![],
+            terminator: Some(LoweredTerminator::Return { value: Some(idx) }),
+        });
+
+        let sig = crate::signatures::render_routine_signature(&workspace, &pkg, &routine, &table)
+            .expect("signature");
+        assert!(
+            sig.contains("mut l__pkg__entry__app__r21__l0__v"),
+            "mutated by-value vec param must be declared mut:\n{sig}"
+        );
+        let body = super::try_render_structured_routine(
+            &workspace,
+            &pkg,
+            &routine,
+            &table,
+            fol_types::TargetExecution::Hosted,
+            &[],
+        )
+        .expect("structured render")
+        .expect("reducible");
+        assert!(
+            body.contains(".as_mut_slice()"),
+            "expected hoisted mut slice:\n{body}"
+        );
+    }
+
+    #[test]
+    fn store_collapse_eliminates_temp_store_local_pair() {
+        let workspace = crate::testing::sample_lowered_workspace();
+        let pkg = workspace.entry_package().identity.clone();
+        let mut table = workspace.type_table().clone();
+        let int_id = table.intern_builtin(fol_lower::LoweredBuiltinType::Int(
+            fol_types::IntWidth::DEFAULT,
+        ));
+        let sig_id = table.intern(fol_lower::LoweredType::Routine(
+            fol_lower::LoweredRoutineType {
+                params: vec![],
+                return_type: Some(int_id),
+                error_type: None,
+            },
+        ));
+        let mut routine =
+            LoweredRoutine::new(LoweredRoutineId(22), "collapse_test", LoweredBlockId(0));
+        routine.signature = Some(sig_id);
+        let tmp = routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(0),
+            type_id: Some(int_id),
+            name: Some("tmp".to_string()),
+        });
+        let dst = routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(1),
+            type_id: Some(int_id),
+            name: Some("dst".to_string()),
+        });
+        let i0 = routine.instructions.push(fol_lower::LoweredInstr {
+            id: fol_lower::LoweredInstrId(0),
+            result: Some(tmp),
+            kind: fol_lower::LoweredInstrKind::Const(fol_lower::LoweredOperand::Int(42)),
+        });
+        let i1 = routine.instructions.push(fol_lower::LoweredInstr {
+            id: fol_lower::LoweredInstrId(1),
+            result: None,
+            kind: fol_lower::LoweredInstrKind::StoreLocal {
+                local: dst,
+                value: tmp,
+            },
+        });
+        routine.blocks.push(LoweredBlock {
+            id: LoweredBlockId(0),
+            instructions: vec![i0, i1],
+            terminator: Some(LoweredTerminator::Return { value: Some(dst) }),
+        });
+
+        let rendered = super::try_render_structured_routine(
+            &workspace,
+            &pkg,
+            &routine,
+            &table,
+            fol_types::TargetExecution::Hosted,
+            &[],
+        )
+        .expect("structured render")
+        .expect("reducible");
+        assert!(rendered.contains("l__pkg__entry__app__r22__l1__dst = 42"));
+        assert!(!rendered.contains("l__pkg__entry__app__r22__l0__tmp"));
+    }
+
+    #[test]
+    fn option_branch_and_last_use_move_render_cleanly() {
+        let workspace = crate::testing::sample_lowered_workspace();
+        let pkg = workspace.entry_package().identity.clone();
+        let mut table = workspace.type_table().clone();
+        let str_id = table.intern_builtin(fol_lower::LoweredBuiltinType::Str);
+        let bool_id = table.intern_builtin(fol_lower::LoweredBuiltinType::Bool);
+        let opt_str = table.intern(fol_lower::LoweredType::Optional { inner: str_id });
+        let sig_id = table.intern(fol_lower::LoweredType::Routine(
+            fol_lower::LoweredRoutineType {
+                params: vec![opt_str],
+                return_type: Some(str_id),
+                error_type: None,
+            },
+        ));
+        let mut routine =
+            LoweredRoutine::new(LoweredRoutineId(23), "opt_if_let", LoweredBlockId(0));
+        routine.signature = Some(sig_id);
+        let opt = routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(0),
+            type_id: Some(opt_str),
+            name: Some("opt".to_string()),
+        });
+        let is_nil = routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(1),
+            type_id: Some(bool_id),
+            name: Some("is_nil".to_string()),
+        });
+        let unwrapped = routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(2),
+            type_id: Some(str_id),
+            name: Some("val".to_string()),
+        });
+        let fallback = routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(3),
+            type_id: Some(str_id),
+            name: Some("fb".to_string()),
+        });
+        routine.params.push(opt);
+
+        let check_nil_id = fol_intrinsics::intrinsic_by_canonical_name("check")
+            .or_else(|| fol_intrinsics::intrinsic_by_canonical_name("eq"))
+            .map(|i| i.id);
+        let i_check = routine.instructions.push(fol_lower::LoweredInstr {
+            id: fol_lower::LoweredInstrId(0),
+            result: Some(is_nil),
+            kind: fol_lower::LoweredInstrKind::CheckRecoverable { operand: opt },
+        });
+        let _ = check_nil_id;
+        let i_unwrap = routine.instructions.push(fol_lower::LoweredInstr {
+            id: fol_lower::LoweredInstrId(1),
+            result: Some(unwrapped),
+            kind: fol_lower::LoweredInstrKind::UnwrapShell { operand: opt },
+        });
+        let i_fb = routine.instructions.push(fol_lower::LoweredInstr {
+            id: fol_lower::LoweredInstrId(2),
+            result: Some(fallback),
+            kind: fol_lower::LoweredInstrKind::Const(fol_lower::LoweredOperand::Str(
+                "none".to_string(),
+            )),
+        });
+        routine.blocks.push(LoweredBlock {
+            id: LoweredBlockId(0),
+            instructions: vec![i_check],
+            terminator: Some(LoweredTerminator::Branch {
+                condition: is_nil,
+                then_block: LoweredBlockId(1),
+                else_block: LoweredBlockId(2),
+            }),
+        });
+        routine.blocks.push(LoweredBlock {
+            id: LoweredBlockId(1),
+            instructions: vec![i_fb],
+            terminator: Some(LoweredTerminator::Return {
+                value: Some(fallback),
+            }),
+        });
+        routine.blocks.push(LoweredBlock {
+            id: LoweredBlockId(2),
+            instructions: vec![i_unwrap],
+            terminator: Some(LoweredTerminator::Return {
+                value: Some(unwrapped),
+            }),
+        });
+
+        let rendered = super::try_render_structured_routine(
+            &workspace,
+            &pkg,
+            &routine,
+            &table,
+            fol_types::TargetExecution::Hosted,
+            &[],
+        )
+        .expect("structured render")
+        .expect("reducible");
+        assert!(rendered.contains("if "));
+        assert!(
+            !rendered.contains("l__pkg__entry__app__r23__l3__fb.clone()"),
+            "last-use return of fallback should move without cloning:\n{rendered}"
+        );
     }
 }

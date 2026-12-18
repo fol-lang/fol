@@ -41,6 +41,29 @@ pub fn sanitize_backend_ident(raw: &str) -> String {
 /// `super`/`Self` cannot be raw identifiers, so those few fall back to the
 /// `_kw` suffix (the same escape module names use). String-literal positions
 /// (runtime field labels) must keep the raw FOL name and NOT use this.
+pub fn sanitize_generic_param_name(raw: &str) -> String {
+    let valid_direct = !raw.is_empty()
+        && raw != "_"
+        && !raw.starts_with("G__")
+        && raw
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && fol_types::rust_ident::escape_rust_identifier(raw) == raw;
+    if valid_direct {
+        raw.to_string()
+    } else {
+        let mut encoded = String::with_capacity(3 + raw.len() * 2);
+        encoded.push_str("G__");
+        for byte in raw.bytes() {
+            use std::fmt::Write;
+            let _ = write!(&mut encoded, "{byte:02x}");
+        }
+        encoded
+    }
+}
+
 pub fn escape_rust_field_ident(name: &str) -> String {
     fol_types::rust_ident::escape_rust_identifier(name)
 }
@@ -229,5 +252,31 @@ mod keyword_tests {
         assert_eq!(sanitize_backend_ident("impl"), "impl_kw");
         assert_eq!(sanitize_backend_ident("type"), "type_kw");
         assert_eq!(sanitize_backend_ident("helper"), "helper");
+    }
+
+    #[test]
+    fn generic_param_sanitization_is_collision_free() {
+        use super::sanitize_generic_param_name;
+        assert_ne!(
+            sanitize_generic_param_name("T"),
+            sanitize_generic_param_name("t")
+        );
+        assert_ne!(
+            sanitize_generic_param_name("_T"),
+            sanitize_generic_param_name("T")
+        );
+        assert_ne!(
+            sanitize_generic_param_name("A_B"),
+            sanitize_generic_param_name("a__b")
+        );
+        assert_ne!(
+            sanitize_generic_param_name("type"),
+            sanitize_generic_param_name("type_kw")
+        );
+        assert_ne!(
+            sanitize_generic_param_name("G__74797065"),
+            sanitize_generic_param_name("type")
+        );
+        assert_ne!(sanitize_generic_param_name("_"), "_");
     }
 }

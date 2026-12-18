@@ -8,8 +8,45 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
+
+static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("artifact");
+    let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    if let Err(error) = fs::write(&tmp, bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn copy_file_atomically(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let bytes = fs::read(src)?;
+    write_bytes_atomically(dst, &bytes)
+}
+
+fn unique_temp_path(target: &Path) -> PathBuf {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("artifact");
+    let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()))
+}
 
 use super::skeleton::emit_generated_crate_skeleton_for_config;
 
@@ -1253,6 +1290,130 @@ fn collect_rs_files_sorted(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+fn extract_static_lib_name(spec: &str) -> Option<&str> {
+    let rest = spec.strip_prefix("static")?;
+    let (_, name) = rest.split_once('=')?;
+    let name = name.split(':').next().unwrap_or(name).trim();
+    (!name.is_empty()).then_some(name)
+}
+
+fn collect_link_search_dirs(args: &[OsString]) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut idx = 0;
+    while idx < args.len() {
+        let arg = args[idx].to_string_lossy();
+        let raw_dir = if arg == "-L" {
+            idx += 1;
+            args.get(idx).map(|value| value.to_string_lossy())
+        } else {
+            arg.strip_prefix("-L").map(std::borrow::Cow::Borrowed)
+        };
+        if let Some(raw) = raw_dir {
+            let trimmed = raw
+                .strip_prefix("native=")
+                .or_else(|| raw.strip_prefix("all="))
+                .or_else(|| raw.strip_prefix("dependency="))
+                .or_else(|| raw.strip_prefix("crate="))
+                .unwrap_or(raw.as_ref());
+            if !trimmed.is_empty() {
+                dirs.push(PathBuf::from(trimmed));
+            }
+        }
+        idx += 1;
+    }
+    dirs
+}
+
+fn hash_static_archive_for_name(name: &str, search_dirs: &[PathBuf], out: &mut Vec<u8>) {
+    let candidates = [
+        format!("lib{name}.a"),
+        format!("{name}.lib"),
+        format!("{name}.a"),
+    ];
+    for dir in search_dirs {
+        for candidate in &candidates {
+            let path = dir.join(candidate);
+            if path.is_file() {
+                if let Ok(bytes) = fs::read(&path) {
+                    out.extend_from_slice(b"\0STATIC:");
+                    out.extend_from_slice(path.to_string_lossy().as_bytes());
+                    out.push(0);
+                    out.extend_from_slice(&bytes);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_rlib_cache_keys(
+    rustc_id: &str,
+    crate_root: &Path,
+    runtime_rlib: &Path,
+    machine_target: &ResolvedTarget,
+    profile: BackendBuildProfile,
+    panic_strategy: crate::config::BackendPanicStrategy,
+    strip_symbols: bool,
+    effective_link_args: &[OsString],
+) -> (String, String) {
+    let mut rs_files = Vec::new();
+    collect_rs_files_sorted(&crate_root.join("src"), &mut rs_files);
+    let mut rs_buf = Vec::new();
+    rs_buf.extend_from_slice(rustc_id.as_bytes());
+    rs_buf.push(0);
+    rs_buf.extend_from_slice(machine_target.rust_target_triple().as_bytes());
+    rs_buf
+        .extend_from_slice(format!("|{profile:?}|{panic_strategy:?}|{strip_symbols}|").as_bytes());
+    rs_buf.extend_from_slice(runtime_rlib.to_string_lossy().as_bytes());
+    if let Ok(rt_bytes) = fs::read(runtime_rlib) {
+        rs_buf.push(0);
+        rs_buf.extend_from_slice(&rt_bytes);
+    }
+    for f in &rs_files {
+        rs_buf.extend_from_slice(b"\0FILE:");
+        rs_buf.extend_from_slice(f.to_string_lossy().as_bytes());
+        rs_buf.push(0);
+        if let Ok(bytes) = fs::read(f) {
+            rs_buf.extend_from_slice(&bytes);
+        }
+    }
+    let rs_digest = asma::content_digest_hex(&rs_buf);
+
+    let search_dirs = collect_link_search_dirs(effective_link_args);
+    let mut full_buf = rs_digest.as_bytes().to_vec();
+    let mut idx = 0;
+    while idx < effective_link_args.len() {
+        let arg = &effective_link_args[idx];
+        full_buf.push(0);
+        let arg_str = arg.to_string_lossy();
+        full_buf.extend_from_slice(arg_str.as_bytes());
+        if let Some(path_str) = arg_str.strip_prefix("link-arg=") {
+            let p = Path::new(path_str);
+            if p.is_file() {
+                if let Ok(bytes) = fs::read(p) {
+                    full_buf.push(0);
+                    full_buf.extend_from_slice(&bytes);
+                }
+            }
+        } else if arg_str == "-l" {
+            if let Some(next) = effective_link_args.get(idx + 1) {
+                let next_str = next.to_string_lossy();
+                if let Some(lib_name) = extract_static_lib_name(&next_str) {
+                    hash_static_archive_for_name(lib_name, &search_dirs, &mut full_buf);
+                }
+            }
+        } else if let Some(spec) = arg_str.strip_prefix("-l") {
+            if let Some(lib_name) = extract_static_lib_name(spec) {
+                hash_static_archive_for_name(lib_name, &search_dirs, &mut full_buf);
+            }
+        }
+        idx += 1;
+    }
+    let full_digest = asma::content_digest_hex(&full_buf);
+    (rs_digest, full_digest)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn try_fast_asm_relink_or_cache(
     crate_root: &Path,
@@ -1272,39 +1433,17 @@ fn try_fast_asm_relink_or_cache(
         return Ok(None);
     }
 
-    let mut rs_files = Vec::new();
-    collect_rs_files_sorted(&crate_root.join("src"), &mut rs_files);
-    let mut rs_buf = Vec::new();
-    rs_buf.extend_from_slice(machine_target.rust_target_triple().as_bytes());
-    rs_buf
-        .extend_from_slice(format!("|{profile:?}|{panic_strategy:?}|{strip_symbols}|").as_bytes());
-    rs_buf.extend_from_slice(runtime_rlib.to_string_lossy().as_bytes());
-    for f in &rs_files {
-        rs_buf.extend_from_slice(b"\0FILE:");
-        rs_buf.extend_from_slice(f.to_string_lossy().as_bytes());
-        rs_buf.push(0);
-        if let Ok(bytes) = fs::read(f) {
-            rs_buf.extend_from_slice(&bytes);
-        }
-    }
-    let rs_digest = asma::content_digest_hex(&rs_buf);
-
-    let mut full_buf = rs_digest.as_bytes().to_vec();
-    for arg in effective_link_args {
-        full_buf.push(0);
-        let arg_str = arg.to_string_lossy();
-        full_buf.extend_from_slice(arg_str.as_bytes());
-        if let Some(path_str) = arg_str.strip_prefix("link-arg=") {
-            let p = Path::new(path_str);
-            if p.is_file() {
-                if let Ok(bytes) = fs::read(p) {
-                    full_buf.push(0);
-                    full_buf.extend_from_slice(&bytes);
-                }
-            }
-        }
-    }
-    let full_digest = asma::content_digest_hex(&full_buf);
+    let rustc_id = crate::identity::rustc_identity();
+    let (rs_digest, full_digest) = compute_rlib_cache_keys(
+        &rustc_id,
+        crate_root,
+        runtime_rlib,
+        machine_target,
+        profile,
+        panic_strategy,
+        strip_symbols,
+        effective_link_args,
+    );
 
     let cache_root = crate_root
         .parent()
@@ -1322,7 +1461,7 @@ fn try_fast_asm_relink_or_cache(
     })?;
     let cached_bin = cache_dir.join(format!("bin_{}", &full_digest[..16]));
     if cached_bin.is_file() {
-        fs::copy(&cached_bin, binary_path).map_err(|e| {
+        copy_file_atomically(&cached_bin, binary_path).map_err(|e| {
             BackendError::new(
                 BackendErrorKind::BuildFailure,
                 format!(
@@ -1346,7 +1485,7 @@ fn try_fast_asm_relink_or_cache(
             )
             .replacen("\nfn main() {", "\npub fn __fol_cached_main() {", 1);
         let lib_rs = cache_dir.join("lib.rs");
-        fs::write(&lib_rs, lib_src).map_err(|e| {
+        write_bytes_atomically(&lib_rs, lib_src.as_bytes()).map_err(|e| {
             BackendError::new(
                 BackendErrorKind::BuildFailure,
                 format!(
@@ -1355,6 +1494,7 @@ fn try_fast_asm_relink_or_cache(
                 ),
             )
         })?;
+        let tmp_rlib = unique_temp_path(&cached_rlib);
         let mut rlib_cmd = Command::new("rustc");
         rlib_cmd
             .current_dir(crate_root)
@@ -1373,24 +1513,38 @@ fn try_fast_asm_relink_or_cache(
             .arg("-L")
             .arg(format!("dependency={}", runtime_dir.display()))
             .arg("-o")
-            .arg(&cached_rlib);
+            .arg(&tmp_rlib);
         apply_rustc_profile_args(&mut rlib_cmd, profile, panic_strategy);
         let out = rlib_cmd.output().map_err(|e| {
+            let _ = fs::remove_file(&tmp_rlib);
             BackendError::new(
                 BackendErrorKind::BuildFailure,
                 format!("failed to launch rustc for cached rlib: {e}"),
             )
         })?;
         if !out.status.success() {
+            let _ = fs::remove_file(&tmp_rlib);
             return Ok(None);
+        }
+        if let Err(error) = fs::rename(&tmp_rlib, &cached_rlib) {
+            let _ = fs::remove_file(&tmp_rlib);
+            if !cached_rlib.is_file() {
+                return Err(BackendError::new(
+                    BackendErrorKind::BuildFailure,
+                    format!(
+                        "failed to publish cached rlib '{}': {error}",
+                        cached_rlib.display()
+                    ),
+                ));
+            }
         }
     }
 
     let stub_rs = cache_dir.join("relink_main.rs");
     if !stub_rs.is_file() {
-        let _ = fs::write(
+        let _ = write_bytes_atomically(
             &stub_rs,
-            "extern crate fol_app;\nfn main() { fol_app::__fol_cached_main(); }\n",
+            b"extern crate fol_app;\nfn main() { fol_app::__fol_cached_main(); }\n",
         );
     }
     crate::progress::notify(crate::BackendProgressEvent::CompileAndLink {
@@ -1409,8 +1563,6 @@ fn try_fast_asm_relink_or_cache(
         .arg(machine_target.rust_target_triple())
         .arg("--crate-type")
         .arg("bin")
-        .arg("-C")
-        .arg("opt-level=0")
         .arg(&stub_rs)
         .arg("--extern")
         .arg(format!("fol_app={}", cached_rlib.display()))
@@ -1422,11 +1574,22 @@ fn try_fast_asm_relink_or_cache(
         .arg(format!("dependency={}", runtime_dir.display()))
         .arg("-o")
         .arg(binary_path);
-    if panic_strategy == crate::config::BackendPanicStrategy::Abort {
-        link_cmd.arg("-C").arg("panic=abort");
-    }
-    if strip_symbols && profile == BackendBuildProfile::Release {
-        link_cmd.arg("-C").arg("strip=symbols");
+    match profile {
+        BackendBuildProfile::Debug => {
+            link_cmd.arg("-C").arg("opt-level=0");
+            if panic_strategy == crate::config::BackendPanicStrategy::Abort {
+                link_cmd.arg("-C").arg("panic=abort");
+            }
+        }
+        BackendBuildProfile::Release => {
+            apply_rustc_profile_args(&mut link_cmd, profile, panic_strategy);
+            apply_final_release_args(
+                &mut link_cmd,
+                profile,
+                crate::model::BackendProductKind::Executable,
+                strip_symbols,
+            );
+        }
     }
     link_cmd.args(effective_link_args);
     let out = link_cmd.output().map_err(|e| {
@@ -1452,7 +1615,7 @@ fn try_fast_asm_relink_or_cache(
             ),
         ));
     }
-    let _ = fs::copy(binary_path, &cached_bin);
+    let _ = copy_file_atomically(binary_path, &cached_bin);
     Ok(Some(binary_path.to_path_buf()))
 }
 
@@ -1974,5 +2137,87 @@ mod sanitizer_link_tests {
                 && error.to_string().contains("x86_64-unknown-linux-musl"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn rlib_cache_keys_invalidate_on_rustc_identity_and_static_archive_changes() {
+        let fixture = fol_testkit::TempFixture::new("fol_rlib_cache_key_test");
+        let crate_root = fixture.path().join("crate");
+        let src_dir = crate_root.join("src");
+        let lib_dir = fixture.path().join("libs");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&lib_dir).unwrap();
+        fs::write(src_dir.join("main.rs"), "fn main() {}\n").unwrap();
+        let runtime_rlib = fixture.path().join("libfol_runtime.rlib");
+        fs::write(&runtime_rlib, b"runtime-v1").unwrap();
+        let static_archive = lib_dir.join("libhelper.a");
+        fs::write(&static_archive, b"archive-v1").unwrap();
+
+        let target = ResolvedTarget::resolve("x86_64-unknown-linux-gnu").unwrap();
+        let link_args = vec![
+            OsString::from("-L"),
+            OsString::from(format!("native={}", lib_dir.display())),
+            OsString::from("-lstatic=helper"),
+        ];
+
+        let (rs_a, full_a) = compute_rlib_cache_keys(
+            "rustc 1.85.0",
+            &crate_root,
+            &runtime_rlib,
+            &target,
+            BackendBuildProfile::Release,
+            crate::config::BackendPanicStrategy::Unwind,
+            true,
+            &link_args,
+        );
+        let (rs_b, full_b) = compute_rlib_cache_keys(
+            "rustc 1.86.0",
+            &crate_root,
+            &runtime_rlib,
+            &target,
+            BackendBuildProfile::Release,
+            crate::config::BackendPanicStrategy::Unwind,
+            true,
+            &link_args,
+        );
+        assert_ne!(rs_a, rs_b, "rustc identity must invalidate rs cache key");
+        assert_ne!(
+            full_a, full_b,
+            "rustc identity must invalidate full cache key"
+        );
+
+        fs::write(&static_archive, b"archive-v2").unwrap();
+        let (rs_c, full_c) = compute_rlib_cache_keys(
+            "rustc 1.85.0",
+            &crate_root,
+            &runtime_rlib,
+            &target,
+            BackendBuildProfile::Release,
+            crate::config::BackendPanicStrategy::Unwind,
+            true,
+            &link_args,
+        );
+        assert_eq!(rs_a, rs_c);
+        assert_ne!(
+            full_a, full_c,
+            "-lstatic= archive byte edits must invalidate full cache key"
+        );
+    }
+
+    #[test]
+    fn write_bytes_atomically_replaces_file_without_leaving_temp_files() {
+        let fixture = fol_testkit::TempFixture::new("fol_atomic_write_test");
+        fs::create_dir_all(fixture.path()).unwrap();
+        let target = fixture.path().join("cached.o");
+        write_bytes_atomically(&target, b"first").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"first");
+        write_bytes_atomically(&target, b"second-payload").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"second-payload");
+        let entries: Vec<_> = fs::read_dir(fixture.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["cached.o".to_string()]);
     }
 }

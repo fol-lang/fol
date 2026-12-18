@@ -137,6 +137,7 @@ fun[exp] isqrt(n: int): int
 
 typ[exp, inv = self.den > 0] Rat: rec = { var num: int; var den: int; };
 fun[exp] rat_new(numerator: int, denominator: int): Rat
+fun[exp] rat_reduce(r: Rat): Rat
 fun[exp] rat_from_int(n: int): Rat
 fun[exp] rat_neg(r: Rat): Rat
 fun[exp] rat_add(a: Rat, b: Rat): Rat

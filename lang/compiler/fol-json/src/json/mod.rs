@@ -9,6 +9,9 @@ mod ryu;
 mod value;
 mod write;
 
+#[cfg(test)]
+mod tests;
+
 use std::io;
 
 pub use self::error::{Category, Error, Result, Unexpected};

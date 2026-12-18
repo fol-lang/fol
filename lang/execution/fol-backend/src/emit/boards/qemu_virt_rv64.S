@@ -8,6 +8,8 @@ __fol_virt_start:
     csrw sie, zero
     li t0, 0xc6600
     csrc sstatus, t0
+    li t0, 0x2000
+    csrs sstatus, t0
     csrw satp, zero
     sfence.vma
     lla sp, __fol_boot_stack

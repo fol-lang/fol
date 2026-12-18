@@ -1,5 +1,6 @@
 //! End-to-end verification of multiple `add_c_import` attachments on a single artifact.
 
+use fol_testkit::{interop_gcc, interop_temp, which};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -7,25 +8,10 @@ fn store_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lang/library")
 }
 
-fn which(program: &str) -> Option<String> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|directory| directory.join(program))
-        .find(|candidate| candidate.is_file())
-        .map(|candidate| candidate.to_string_lossy().into_owned())
-}
-
 fn require_toolchain() -> Option<(String, String, PathBuf)> {
-    let cc = std::env::var_os("FOL_INTEROP_GCC")
-        .and_then(|value| value.to_str().map(str::to_string))
-        .or_else(|| which("gcc"))
-        .or_else(|| which("cc"))?;
+    let cc = interop_gcc()?;
     let ar = which("ar")?;
-    let temp = std::env::var_os("FOL_INTEROP_TEMP")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .canonicalize()
-        .ok()?;
+    let temp = interop_temp()?;
     Some((cc, ar, temp))
 }
 

@@ -1239,3 +1239,490 @@ fn const_global_loads_emit_direct_path_without_once_lock() {
         "l__pkg__entry__app__r17__l1__s = crate::packages::pkg__entry__app::root::g__pkg__entry__app__g1__tag;"
     );
 }
+
+#[test]
+fn multi_block_borrowed_locals_unwrap_in_echo_index_slice_concat_store_deref_and_channel() {
+    let package_identity = package_identity("app", PackageSourceKind::Entry, "/workspace/app");
+    let mut table = LoweredTypeTable::new();
+    let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
+    let str_id = table.intern_builtin(LoweredBuiltinType::Str);
+    let bool_id = table.intern_builtin(LoweredBuiltinType::Bool);
+    let vec_int = table.intern(LoweredType::Vector {
+        element_type: int_id,
+    });
+    let bor_vec = table.intern(LoweredType::Borrowed {
+        inner: vec_int,
+        mutable: false,
+    });
+    let bor_str = table.intern(LoweredType::Borrowed {
+        inner: str_id,
+        mutable: false,
+    });
+    let bor_mut_int = table.intern(LoweredType::Borrowed {
+        inner: int_id,
+        mutable: true,
+    });
+    let ch_int = table.intern(LoweredType::Channel {
+        element_type: int_id,
+    });
+    let bor_ch = table.intern(LoweredType::Borrowed {
+        inner: ch_int,
+        mutable: false,
+    });
+
+    let mut routine = LoweredRoutine::new(LoweredRoutineId(40), "multi_bor", LoweredBlockId(0));
+    // Two blocks make non-param borrowed locals optional borrow slots.
+    routine.blocks.push(fol_lower::LoweredBlock {
+        id: LoweredBlockId(0),
+        instructions: vec![],
+        terminator: None,
+    });
+    routine.blocks.push(fol_lower::LoweredBlock {
+        id: LoweredBlockId(1),
+        instructions: vec![],
+        terminator: None,
+    });
+
+    let bvec = routine.locals.push(LoweredLocal {
+        id: LoweredLocalId(0),
+        type_id: Some(bor_vec),
+        name: Some("bvec".to_string()),
+    });
+    let bstr = routine.locals.push(LoweredLocal {
+        id: LoweredLocalId(1),
+        type_id: Some(bor_str),
+        name: Some("bstr".to_string()),
+    });
+    let bmut = routine.locals.push(LoweredLocal {
+        id: LoweredLocalId(2),
+        type_id: Some(bor_mut_int),
+        name: Some("bmut".to_string()),
+    });
+    let bch = routine.locals.push(LoweredLocal {
+        id: LoweredLocalId(3),
+        type_id: Some(bor_ch),
+        name: Some("bch".to_string()),
+    });
+    let idx = routine.locals.push(LoweredLocal {
+        id: LoweredLocalId(4),
+        type_id: Some(int_id),
+        name: Some("idx".to_string()),
+    });
+    let out_int = routine.locals.push(LoweredLocal {
+        id: LoweredLocalId(5),
+        type_id: Some(int_id),
+        name: Some("out_int".to_string()),
+    });
+    let out_vec = routine.locals.push(LoweredLocal {
+        id: LoweredLocalId(6),
+        type_id: Some(vec_int),
+        name: Some("out_vec".to_string()),
+    });
+    let out_str = routine.locals.push(LoweredLocal {
+        id: LoweredLocalId(7),
+        type_id: Some(str_id),
+        name: Some("out_str".to_string()),
+    });
+    let lhs_str = routine.locals.push(LoweredLocal {
+        id: LoweredLocalId(8),
+        type_id: Some(str_id),
+        name: Some("lhs_str".to_string()),
+    });
+    let out_bool = routine.locals.push(LoweredLocal {
+        id: LoweredLocalId(9),
+        type_id: Some(bool_id),
+        name: Some("out_bool".to_string()),
+    });
+
+    let echo_id = fol_intrinsics::intrinsic_by_canonical_name("echo")
+        .expect("echo")
+        .id;
+    let echo_instr = LoweredInstr {
+        id: LoweredInstrId(0),
+        result: None,
+        kind: LoweredInstrKind::RuntimeHook {
+            intrinsic: echo_id,
+            args: vec![bstr],
+            error_type: None,
+        },
+    };
+    let idx_instr = LoweredInstr {
+        id: LoweredInstrId(1),
+        result: Some(out_int),
+        kind: LoweredInstrKind::IndexAccess {
+            container: bvec,
+            index: idx,
+        },
+    };
+    let slice_instr = LoweredInstr {
+        id: LoweredInstrId(2),
+        result: Some(out_vec),
+        kind: LoweredInstrKind::SliceAccess {
+            container: bvec,
+            start: idx,
+            end: idx,
+        },
+    };
+    let concat_instr = LoweredInstr {
+        id: LoweredInstrId(3),
+        result: Some(out_str),
+        kind: LoweredInstrKind::BinaryOp {
+            op: fol_lower::control::LoweredBinaryOp::Add,
+            left: lhs_str,
+            right: bstr,
+        },
+    };
+    let store_deref_instr = LoweredInstr {
+        id: LoweredInstrId(4),
+        result: None,
+        kind: LoweredInstrKind::StoreDeref {
+            pointer: bmut,
+            value: idx,
+        },
+    };
+    let ch_closed_instr = LoweredInstr {
+        id: LoweredInstrId(5),
+        result: Some(out_bool),
+        kind: LoweredInstrKind::ChannelIsClosed { channel: bch },
+    };
+
+    for (label, instr) in [
+        ("echo", &echo_instr),
+        ("index", &idx_instr),
+        ("slice", &slice_instr),
+        ("concat", &concat_instr),
+        ("store_deref", &store_deref_instr),
+        ("ch_closed", &ch_closed_instr),
+    ] {
+        let rendered = render_core_instruction(&package_identity, &table, &routine, instr)
+            .unwrap_or_else(|err| panic!("{label} failed: {err}"));
+        assert!(
+            rendered.contains("borrowed slot initialized"),
+            "{label} must unwrap optional borrow slot:\n{rendered}"
+        );
+    }
+}
+
+#[test]
+fn consuming_deref_of_borrowed_unique_pointer_takes_inner_box_and_uses_core_mem_in_freestanding() {
+    let package_identity = package_identity("app", PackageSourceKind::Entry, "/workspace/app");
+    let mut table = LoweredTypeTable::new();
+    let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
+    let unique_ptr = table.intern(LoweredType::Pointer {
+        target: int_id,
+        raw: false,
+        shared: false,
+        weak: false,
+        sync: false,
+        mutable: false,
+    });
+    let bor_mut_ptr = table.intern(LoweredType::Borrowed {
+        inner: unique_ptr,
+        mutable: true,
+    });
+    let mut routine =
+        LoweredRoutine::new(LoweredRoutineId(41), "consume_bor_ptr", LoweredBlockId(0));
+    let ptr_local = routine.locals.push(LoweredLocal {
+        id: LoweredLocalId(0),
+        type_id: Some(bor_mut_ptr),
+        name: Some("p".to_string()),
+    });
+    let out_local = routine.locals.push(LoweredLocal {
+        id: LoweredLocalId(1),
+        type_id: Some(int_id),
+        name: Some("out".to_string()),
+    });
+    routine.params.push(ptr_local);
+    let instr = LoweredInstr {
+        id: LoweredInstrId(0),
+        result: Some(out_local),
+        kind: LoweredInstrKind::DerefPointer {
+            pointer: ptr_local,
+            consuming: true,
+        },
+    };
+
+    let hosted = render_core_instruction(&package_identity, &table, &routine, &instr)
+        .expect("hosted consuming deref");
+    assert_eq!(
+        hosted,
+        "l__pkg__entry__app__r41__l1__out = *std::mem::take(&mut *l__pkg__entry__app__r41__l0__p);"
+    );
+
+    let freestanding = crate::instructions::render_core_instruction_for_execution(
+        None,
+        &package_identity,
+        &table,
+        &routine,
+        &instr,
+        fol_types::TargetExecution::Freestanding,
+    )
+    .expect("freestanding consuming deref");
+    assert_eq!(
+        freestanding,
+        "l__pkg__entry__app__r41__l1__out = *core::mem::take(&mut *l__pkg__entry__app__r41__l0__p);"
+    );
+}
+
+#[test]
+fn closure_ref_omits_borrow_param_types_and_rejects_non_clone_captures() {
+    let package_identity = package_identity("app", PackageSourceKind::Entry, "/workspace/app");
+    let mut table = LoweredTypeTable::new();
+    let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
+    let bor_int = table.intern(LoweredType::Borrowed {
+        inner: int_id,
+        mutable: false,
+    });
+    let handle_id = table.intern(LoweredType::ForeignHandle {
+        alias: "c".to_string(),
+        domain: "Ctx".to_string(),
+    });
+    let copy_closure_sig = table.intern(LoweredType::Routine(fol_lower::LoweredRoutineType {
+        params: vec![int_id, bor_int],
+        return_type: Some(int_id),
+        error_type: None,
+    }));
+    let handle_closure_sig = table.intern(LoweredType::Routine(fol_lower::LoweredRoutineType {
+        params: vec![handle_id, int_id],
+        return_type: Some(int_id),
+        error_type: None,
+    }));
+    let visible_sig = table.intern(LoweredType::Routine(fol_lower::LoweredRoutineType {
+        params: vec![bor_int],
+        return_type: Some(int_id),
+        error_type: None,
+    }));
+
+    let mut copy_callee = LoweredRoutine::new(LoweredRoutineId(50), "cb_copy", LoweredBlockId(0));
+    copy_callee.source_unit_id = Some(SourceUnitId(0));
+    copy_callee.signature = Some(copy_closure_sig);
+    let mut handle_callee =
+        LoweredRoutine::new(LoweredRoutineId(51), "cb_handle", LoweredBlockId(0));
+    handle_callee.source_unit_id = Some(SourceUnitId(0));
+    handle_callee.signature = Some(handle_closure_sig);
+
+    let mut package = LoweredPackage::new(fol_lower::LoweredPackageId(0), package_identity.clone());
+    package.source_units.push(LoweredSourceUnit {
+        source_unit_id: SourceUnitId(0),
+        path: "app/main.fol".to_string(),
+        package: "app".to_string(),
+        namespace: "app".to_string(),
+    });
+    package.routine_decls.insert(copy_callee.id, copy_callee);
+    package
+        .routine_decls
+        .insert(handle_callee.id, handle_callee);
+
+    let workspace = LoweredWorkspace::new(
+        package_identity.clone(),
+        BTreeMap::from([(package_identity.clone(), package)]),
+        Vec::new(),
+        table.clone(),
+        LoweredSourceMap::new(),
+        LoweredRecoverableAbi::v1(int_id),
+    );
+
+    let mut caller = LoweredRoutine::new(LoweredRoutineId(52), "caller", LoweredBlockId(0));
+    let env_int = caller.locals.push(LoweredLocal {
+        id: LoweredLocalId(0),
+        type_id: Some(int_id),
+        name: Some("k".to_string()),
+    });
+    let env_handle = caller.locals.push(LoweredLocal {
+        id: LoweredLocalId(1),
+        type_id: Some(handle_id),
+        name: Some("h".to_string()),
+    });
+    let out_cb = caller.locals.push(LoweredLocal {
+        id: LoweredLocalId(2),
+        type_id: Some(visible_sig),
+        name: Some("f".to_string()),
+    });
+
+    let ok_instr = LoweredInstr {
+        id: LoweredInstrId(0),
+        result: Some(out_cb),
+        kind: LoweredInstrKind::ClosureRef {
+            routine: LoweredRoutineId(50),
+            env: vec![env_int],
+        },
+    };
+    let rendered = render_core_instruction_in_workspace(
+        Some(&workspace),
+        &package_identity,
+        &table,
+        &caller,
+        &ok_instr,
+    )
+    .expect("closure with borrow param");
+    assert!(
+        rendered.contains("move |__p0|"),
+        "borrow param closure must omit explicit lifetime type:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains(".clone()"),
+        "copy capture must not emit .clone():\n{rendered}"
+    );
+
+    let err_instr = LoweredInstr {
+        id: LoweredInstrId(1),
+        result: Some(out_cb),
+        kind: LoweredInstrKind::ClosureRef {
+            routine: LoweredRoutineId(51),
+            env: vec![env_handle],
+        },
+    };
+    let err = render_core_instruction_in_workspace(
+        Some(&workspace),
+        &package_identity,
+        &table,
+        &caller,
+        &err_instr,
+    )
+    .expect_err("non-Clone FolHandle capture must be rejected");
+    assert_eq!(err.kind(), BackendErrorKind::Unsupported);
+}
+
+#[test]
+fn fallible_record_vec_and_freestanding_callback_handle_foreign_calls_render_cleanly() {
+    let package_identity = package_identity("app", PackageSourceKind::Entry, "/workspace/app");
+    let mut table = LoweredTypeTable::new();
+    let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
+    let frec_id = table.intern(LoweredType::ForeignRecord {
+        alias: "c".to_string(),
+        name: "Item".to_string(),
+        fields: vec![("x".to_string(), int_id)],
+        align: None,
+    });
+    let vec_frec = table.intern(LoweredType::Vector {
+        element_type: frec_id,
+    });
+    let handle_id = table.intern(LoweredType::ForeignHandle {
+        alias: "c".to_string(),
+        domain: "Ctx".to_string(),
+    });
+    let cb_sig = table.intern(LoweredType::Routine(fol_lower::LoweredRoutineType {
+        params: vec![int_id],
+        return_type: Some(int_id),
+        error_type: None,
+    }));
+
+    let mut package = LoweredPackage::new(fol_lower::LoweredPackageId(0), package_identity.clone());
+    package.source_units.push(LoweredSourceUnit {
+        source_unit_id: SourceUnitId(0),
+        path: "app/main.fol".to_string(),
+        package: "app".to_string(),
+        namespace: "app".to_string(),
+    });
+    package.type_decls.insert(
+        SymbolId(90),
+        fol_lower::LoweredTypeDecl {
+            symbol_id: SymbolId(90),
+            source_unit_id: SourceUnitId(0),
+            name: "Item".to_string(),
+            runtime_type: frec_id,
+            kind: fol_lower::LoweredTypeDeclKind::Record {
+                fields: vec![fol_lower::LoweredFieldLayout {
+                    name: "x".to_string(),
+                    type_id: int_id,
+                }],
+            },
+        },
+    );
+    let workspace = LoweredWorkspace::new(
+        package_identity.clone(),
+        BTreeMap::from([(package_identity.clone(), package)]),
+        Vec::new(),
+        table.clone(),
+        LoweredSourceMap::new(),
+        LoweredRecoverableAbi::v1(int_id),
+    );
+
+    let mut routine = LoweredRoutine::new(LoweredRoutineId(60), "ffi_checks", LoweredBlockId(0));
+    let out_vec = routine.locals.push(LoweredLocal {
+        id: LoweredLocalId(0),
+        type_id: Some(vec_frec),
+        name: Some("items".to_string()),
+    });
+    let cb_local = routine.locals.push(LoweredLocal {
+        id: LoweredLocalId(1),
+        type_id: Some(cb_sig),
+        name: Some("cb".to_string()),
+    });
+    let in_handle = routine.locals.push(LoweredLocal {
+        id: LoweredLocalId(2),
+        type_id: Some(handle_id),
+        name: Some("in_h".to_string()),
+    });
+    let out_handle = routine.locals.push(LoweredLocal {
+        id: LoweredLocalId(3),
+        type_id: Some(handle_id),
+        name: Some("out_h".to_string()),
+    });
+
+    let rec_vec_call = LoweredInstr {
+        id: LoweredInstrId(0),
+        result: Some(out_vec),
+        kind: LoweredInstrKind::ForeignCall {
+            alias: "c".to_string(),
+            adapter: "get_items".to_string(),
+            symbol: "c_get_items".to_string(),
+            args: vec![],
+            error_type: Some(int_id),
+            callbacks: Box::default(),
+            buffer_args: vec![],
+            string_args: vec![],
+        },
+    };
+    let rec_vec_rs = render_core_instruction_in_workspace(
+        Some(&workspace),
+        &package_identity,
+        &table,
+        &routine,
+        &rec_vec_call,
+    )
+    .expect("fallible record vec call");
+    assert!(
+        rec_vec_rs.contains("rt_model::FolVec::from_items(__fol_vec)"),
+        "fallible record vec call must allocate and wrap __fol_vec:\n{rec_vec_rs}"
+    );
+    assert!(rec_vec_rs.contains("rt::FolRecover::Ok(rt_model::FolVec::from_items(__fol_vec))"));
+
+    let cbs = fol_lower::ForeignCallbacks {
+        callback_args: vec![0],
+        callback_context: true,
+        ..Default::default()
+    };
+    let freestanding_call = LoweredInstr {
+        id: LoweredInstrId(1),
+        result: Some(out_handle),
+        kind: LoweredInstrKind::ForeignCall {
+            alias: "c".to_string(),
+            adapter: "transform".to_string(),
+            symbol: "c_transform".to_string(),
+            args: vec![cb_local, in_handle],
+            error_type: None,
+            callbacks: Box::new(cbs),
+            buffer_args: vec![],
+            string_args: vec![],
+        },
+    };
+    let freestanding_rs = crate::instructions::render_core_instruction_for_execution(
+        Some(&workspace),
+        &package_identity,
+        &table,
+        &routine,
+        &freestanding_call,
+        fol_types::TargetExecution::Freestanding,
+    )
+    .expect("freestanding callback call with handles");
+    assert!(
+        freestanding_rs
+            .contains("core::mem::take(&mut l__pkg__entry__app__r60__l2__in_h).into_raw()"),
+        "freestanding callback call must consume owned handle arg:\n{freestanding_rs}"
+    );
+    assert!(
+        freestanding_rs.contains("rt::FolHandle::from_raw("),
+        "freestanding callback call must adopt returned handle:\n{freestanding_rs}"
+    );
+}

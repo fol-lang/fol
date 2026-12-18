@@ -175,7 +175,7 @@ impl AstParser {
                     let token = tokens.curr(false)?;
                     return Err(ParseError::from_token(
                         &token,
-                        "Expected zero type arguments for none[...]".to_string(),
+                        "Expected zero type arguments for non[...]".to_string(),
                     ));
                 }
                 Ok(Some(FolType::None))

@@ -259,7 +259,7 @@ const SHAPES: &[Shape] = &[
     Shape {
         example: "v4_c_string_arg",
         kind: Kind::Crossing,
-        documented_as: &["a FOL closure invoked by the provider"],
+        documented_as: &["a FOL `str` passed as a NUL-terminated C string"],
         retired: &[],
     },
     Shape {

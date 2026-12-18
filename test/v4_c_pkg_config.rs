@@ -1,5 +1,6 @@
 //! End-to-end verification of `graph.pkg_config(...)` handles and automatic ELF `DT_NEEDED` resolution.
 
+use fol_testkit::{c_compiler, interop_gcc, interop_temp, which};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -7,25 +8,10 @@ fn store_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lang/library")
 }
 
-fn which(program: &str) -> Option<String> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|directory| directory.join(program))
-        .find(|candidate| candidate.is_file())
-        .map(|candidate| candidate.to_string_lossy().into_owned())
-}
-
 fn require_toolchain() -> Option<(String, String, PathBuf)> {
-    let cc = std::env::var_os("FOL_INTEROP_GCC")
-        .and_then(|value| value.to_str().map(str::to_string))
-        .or_else(|| which("gcc"))
-        .or_else(|| which("cc"))?;
+    let cc = interop_gcc()?;
     let pkg_config = which("pkg-config")?;
-    let temp = std::env::var_os("FOL_INTEROP_TEMP")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .canonicalize()
-        .ok()?;
+    let temp = interop_temp()?;
     Some((cc, pkg_config, temp))
 }
 
@@ -39,7 +25,8 @@ fn build_shared_lib(
     let c_path = dir.join(format!("{name}.c"));
     let so_path = dir.join(format!("lib{name}.so"));
     std::fs::write(&c_path, source).expect("write C source");
-    let mut cmd = Command::new(cc);
+    let link_cc = c_compiler().unwrap_or_else(|| cc.to_string());
+    let mut cmd = Command::new(&link_cc);
     cmd.args([
         "-shared",
         "-fPIC",

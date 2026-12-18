@@ -12,9 +12,9 @@ pub fn render_report(report: &DiagnosticReport) -> String {
         output.push('\n');
         if report.error_count > 0 {
             let label = if report.error_count == 1 { "" } else { "s" };
-            if report.diagnostics.len() >= 50 {
+            if report.is_truncated() {
                 output.push_str(&format!(
-                    "error: found {}+ error{} (output truncated)",
+                    "error: found {} error{} (output truncated)",
                     report.error_count, label,
                 ));
             } else {
@@ -68,43 +68,45 @@ pub fn render_diagnostic(diagnostic: &Diagnostic) -> String {
             output.push_str(&format!("  {} line {}:{}", "-->", loc.line, loc.column));
         }
 
-        match source::load_source_line(loc) {
-            Ok(source_line) => {
-                let line_number = loc.line.to_string();
-                let gutter_width = line_number.len();
-                output.push('\n');
-                output.push_str(&format!("  {} |", " ".repeat(gutter_width)));
-                output.push('\n');
-                output.push_str(&format!("  {} | {}", line_number, source_line));
-                output.push('\n');
-                output.push_str(&format!(
-                    "  {} | {}",
-                    " ".repeat(gutter_width),
-                    source::primary_underline(loc, &source_line)
-                ));
-                if let Some(message) = diagnostic
-                    .primary_label()
-                    .and_then(|label| label.message.as_deref())
-                {
-                    output.push(' ');
-                    output.push_str(message);
+        if loc.line > 0 {
+            match source::load_source_line(loc) {
+                Ok(source_line) => {
+                    let line_number = loc.line.to_string();
+                    let gutter_width = line_number.len();
+                    output.push('\n');
+                    output.push_str(&format!("  {} |", " ".repeat(gutter_width)));
+                    output.push('\n');
+                    output.push_str(&format!("  {} | {}", line_number, source_line));
+                    output.push('\n');
+                    output.push_str(&format!(
+                        "  {} | {}",
+                        " ".repeat(gutter_width),
+                        source::primary_underline(loc, &source_line)
+                    ));
+                    if let Some(message) = diagnostic
+                        .primary_label()
+                        .and_then(|label| label.message.as_deref())
+                    {
+                        output.push(' ');
+                        output.push_str(message);
+                    }
                 }
-            }
-            Err(source::SourceSnippetError::MissingFilePath) => {}
-            Err(source::SourceSnippetError::ReadFailed) => {
-                output.push('\n');
-                output.push_str(&format!(
-                    "  {} source unavailable: could not read {}",
-                    "note:",
-                    loc.file.as_deref().unwrap_or("<unknown>")
-                ));
-            }
-            Err(source::SourceSnippetError::MissingLine) => {
-                output.push('\n');
-                output.push_str(&format!(
-                    "  {} source unavailable: line {} is outside the file",
-                    "note:", loc.line
-                ));
+                Err(source::SourceSnippetError::MissingFilePath) => {}
+                Err(source::SourceSnippetError::ReadFailed) => {
+                    output.push('\n');
+                    output.push_str(&format!(
+                        "  {} source unavailable: could not read {}",
+                        "note:",
+                        loc.file.as_deref().unwrap_or("<unknown>")
+                    ));
+                }
+                Err(source::SourceSnippetError::MissingLine) => {
+                    output.push('\n');
+                    output.push_str(&format!(
+                        "  {} source unavailable: line {} is outside the file",
+                        "note:", loc.line
+                    ));
+                }
             }
         }
     }
@@ -279,5 +281,29 @@ mod tests {
         assert!(rendered.contains("warning[W4005]: warning renderer"));
         assert!(rendered.contains("info[I4006]: info renderer"));
         assert!(rendered.contains("warning: 1 warning"));
+    }
+
+    #[test]
+    fn render_diagnostic_omits_snippet_for_line_zero() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock should be monotonic enough for test file naming")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("fol_diagnostics_line0_{stamp}.fol"));
+        std::fs::write(&path, "first_line_content\n").expect("write temp source");
+
+        let diagnostic =
+            Diagnostic::error("R4007", "line zero error").with_primary_label(DiagnosticLocation {
+                file: Some(path.to_string_lossy().into_owned()),
+                line: 0,
+                column: 1,
+                length: Some(1),
+            });
+
+        let rendered = super::render_diagnostic(&diagnostic);
+        let _ = std::fs::remove_file(&path);
+
+        assert!(!rendered.contains("first_line_content"));
+        assert!(!rendered.contains("outside the file"));
     }
 }

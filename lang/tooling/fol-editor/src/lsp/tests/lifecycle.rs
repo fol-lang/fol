@@ -1160,20 +1160,66 @@ fn lsp_server_reuses_semantic_snapshots_for_unchanged_workspace_symbol_requests(
         fol_json::from_value(second.result.unwrap()).unwrap();
 
     assert_eq!(analyze_document_diagnostics_call_count(), 1);
-    assert_eq!(analyze_document_semantics_call_count(), 2);
+    assert_eq!(analyze_document_semantics_call_count(), 1);
     assert_eq!(
         analysis_stage_counts(),
         super::super::analysis::AnalysisStageCounts {
-            materialize_overlay: 2,
-            parse_directory_diagnostics: 2,
-            load_directory_package: 2,
-            resolve_workspace: 2,
-            typecheck_workspace: 2,
+            materialize_overlay: 1,
+            parse_directory_diagnostics: 1,
+            load_directory_package: 1,
+            resolve_workspace: 1,
+            typecheck_workspace: 1,
         }
     );
     assert_eq!(first_symbols, second_symbols);
     assert_eq!(first_symbols.len(), 1);
     assert_eq!(first_symbols[0].name, "helper");
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn workspace_symbols_deduplicates_per_package_root_and_evicts_closed_snapshots() {
+    let (root, uri) = sample_package_root("workspace_symbol_dedup");
+    fs::write(
+        root.join("src/main.fol"),
+        "fun[] main(): int = {\n    return alpha() + beta();\n};\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/alpha.fol"),
+        "fun[] alpha(): int = {\n    return 1;\n};\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/beta.fol"),
+        "fun[] beta(): int = {\n    return 2;\n};\n",
+    )
+    .unwrap();
+    let text = fs::read_to_string(root.join("src/main.fol")).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+
+    reset_analyze_document_semantics_call_count();
+    open_document(&mut server, uri.clone(), &text);
+    assert_eq!(analyze_document_semantics_call_count(), 1);
+
+    let symbols = server.workspace_symbols("").unwrap();
+    let names: Vec<&str> = symbols.iter().map(|s| s.name.as_str()).collect();
+    assert!(
+        names.contains(&"main") && names.contains(&"alpha") && names.contains(&"beta"),
+        "expected all package symbols, got {names:?}"
+    );
+    assert_eq!(
+        analyze_document_semantics_call_count(),
+        1,
+        "workspace_symbols must compile each package root at most once"
+    );
+    assert_eq!(
+        server.session.semantic_snapshots.len(),
+        1,
+        "closed files must not retain snapshots in cache"
+    );
+    assert!(server.session.semantic_snapshots.contains_key(&uri));
 
     fs::remove_dir_all(root).ok();
 }

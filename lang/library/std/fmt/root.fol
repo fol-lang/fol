@@ -14,6 +14,10 @@ con DIGITS: str = "0123456789abcdefghijklmnopqrstuvwxyz";
 // How many decimal digits a value renders as, sign excluded. This is what
 // column alignment and `pad_int` actually need.
 fun[exp] digit_count(value: int): int = {
+    if (value == 0 - 9223372036854775807 - 1) {
+        return 19;
+    } else {
+    };
     var[mut] left: int = .abs(value);
     if (left == 0) {
         return 1;
@@ -58,8 +62,7 @@ thm digit_count_loop_ge(n: nat):
     };
 };
 
-// Bases 2 through 36. A negative value keeps a leading minus rather than being
-// rendered as its two's-complement bit pattern, so the result round-trips.
+// Formats an integer in bases 2 through 36, preserving a leading minus sign.
 fun[exp] to_radix(value: int, radix: int): str = {
     if (radix < 2 or radix > 36) {
         return "";
@@ -71,21 +74,28 @@ fun[exp] to_radix(value: int, radix: int): str = {
     };
     var negative: bol = value < 0;
     var[mut] left: int = value;
-    if (negative) {
+    if (negative == false) {
         left = 0 - value;
     } else {
     };
-    var[mut] built: str = "";
-    loop (left > 0) {
-        var digit: int = left % radix;
-        built = .str_sub(DIGITS, digit, 1) + built;
+    var digit_bytes: vec[u8] = .str_bytes(DIGITS);
+    var[mut] rev: vec[u8] = {};
+    loop (left < 0) {
+        var digit: int = 0 - (left % radix);
+        rev.push(digit_bytes[digit]);
         left = left / radix;
     };
+    var[mut] out: vec[u8] = {};
     if (negative) {
-        return "-" + built;
+        out.push(45);
     } else {
     };
-    return built;
+    var[mut] i: int = .len(rev) - 1;
+    loop (i >= 0) {
+        out.push(rev[i]);
+        i = i - 1;
+    };
+    return .str_from_bytes(out);
 };
 
 fun[exp] to_hex(value: int): str = {
@@ -100,50 +110,62 @@ fun[exp] to_oct(value: int): str = {
     return to_radix(value, 8);
 };
 
-// Zero-padded to `width`, with the sign kept outside the padding so
-// `pad_int(-7, 4)` is `-007` rather than `0-07`.
+// Zero-pads the digits of `value` to `width`, keeping any leading sign outside.
 fun[exp] pad_int(value: int, width: int): str = {
     var negative: bol = value < 0;
-    var[mut] digits: str = .int_to_str(value);
+    var raw: vec[u8] = .str_bytes(.int_to_str(value));
+    var[mut] start: int = 0;
     if (negative) {
-        digits = .str_sub(digits, 1, .len(digits) - 1);
+        start = 1;
     } else {
     };
-    var missing: int = width - .len(digits);
+    var digit_len: int = .len(raw) - start;
+    var missing: int = width - digit_len;
+    var[mut] out: vec[u8] = {};
+    if (negative) {
+        out.push(45);
+    } else {
+    };
     var[mut] i: int = 0;
     loop (i < missing) {
-        digits = "0" + digits;
+        out.push(48);
         i = i + 1;
     };
-    if (negative) {
-        return "-" + digits;
-    } else {
+    var[mut] j: int = start;
+    var total: int = .len(raw);
+    loop (j < total) {
+        out.push(raw[j]);
+        j = j + 1;
     };
-    return digits;
+    return .str_from_bytes(out);
 };
 
-// Groups of three from the right, e.g. 1234567 becomes 1,234,567.
+// Inserts `sep` every three digits from the right.
 fun[exp] with_thousands(value: int, sep: str): str = {
     var negative: bol = value < 0;
-    var[mut] digits: str = .int_to_str(value);
+    var raw: vec[u8] = .str_bytes(.int_to_str(value));
+    var sep_bytes: vec[u8] = .str_bytes(sep);
+    var[mut] start: int = 0;
     if (negative) {
-        digits = .str_sub(digits, 1, .len(digits) - 1);
+        start = 1;
     } else {
     };
-    var total: int = .len(digits);
-    var[mut] built: str = "";
+    var total: int = .len(raw) - start;
+    var[mut] out: vec[u8] = {};
+    if (negative) {
+        out.push(45);
+    } else {
+    };
     var[mut] i: int = 0;
     loop (i < total) {
         if (i > 0 and (total - i) % 3 == 0) {
-            built = built + sep;
+            each (sb in sep_bytes) {
+                out.push(sb);
+            };
         } else {
         };
-        built = built + .str_sub(digits, i, 1);
+        out.push(raw[start + i]);
         i = i + 1;
     };
-    if (negative) {
-        return "-" + built;
-    } else {
-    };
-    return built;
+    return .str_from_bytes(out);
 };

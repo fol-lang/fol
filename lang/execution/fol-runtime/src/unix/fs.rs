@@ -1,4 +1,4 @@
-use std::ffi::{c_char, CStr};
+use std::ffi::{c_char, c_long, c_ulong, CStr};
 use std::io;
 use std::mem::{size_of, zeroed};
 use std::os::fd::{FromRawFd, OwnedFd};
@@ -8,34 +8,34 @@ use std::path::Path;
 use crate::memo::{FolStr, FolVec};
 use crate::std::{clear_os_error, mono_ns, note_os_error};
 use crate::unix::fd::{fd_table, FdResource, ResolvedFd};
-use crate::unix::{cstring, eintr_retry, report_i64};
+use crate::unix::{alloc_io_buffer, cstring, eintr_retry, report_i64, MAX_IO_CHUNK};
 use crate::value::{FolBool, FolInt};
 
 const AT_FDCWD: i32 = -100;
-const UTIME_NOW: i64 = 1_073_741_823;
-const UTIME_OMIT: i64 = 1_073_741_822;
+const UTIME_NOW: c_long = 1_073_741_823;
+const UTIME_OMIT: c_long = 1_073_741_822;
 const IN_NONBLOCK: i32 = 0o4000;
 const IN_CLOEXEC: i32 = 0o2000000;
 
 #[repr(C)]
 struct Timespec {
-    tv_sec: i64,
-    tv_nsec: i64,
+    tv_sec: c_long,
+    tv_nsec: c_long,
 }
 
 #[repr(C)]
 struct StatVfs {
-    f_bsize: u64,
-    f_frsize: u64,
+    f_bsize: c_ulong,
+    f_frsize: c_ulong,
     f_blocks: u64,
     f_bfree: u64,
     f_bavail: u64,
     f_files: u64,
     f_ffree: u64,
     f_favail: u64,
-    f_fsid: u64,
-    f_flag: u64,
-    f_namemax: u64,
+    f_fsid: c_ulong,
+    f_flag: c_ulong,
+    f_namemax: c_ulong,
     _spare: [i32; 6],
 }
 
@@ -53,8 +53,8 @@ extern "C" {
     fn chown(path: *const c_char, owner: u32, group: u32) -> i32;
     fn lchown(path: *const c_char, owner: u32, group: u32) -> i32;
     fn fchown(fd: i32, owner: u32, group: u32) -> i32;
-    fn truncate(path: *const c_char, length: i64) -> i32;
-    fn ftruncate(fd: i32, length: i64) -> i32;
+    fn truncate(path: *const c_char, length: c_long) -> i32;
+    fn ftruncate(fd: i32, length: c_long) -> i32;
     fn link(oldpath: *const c_char, newpath: *const c_char) -> i32;
     fn mkfifo(path: *const c_char, mode: u32) -> i32;
     fn utimensat(
@@ -65,8 +65,8 @@ extern "C" {
     ) -> i32;
     fn umask(mask: u32) -> u32;
     fn statvfs(path: *const c_char, buf: *mut StatVfs) -> i32;
-    fn pread(fd: i32, buf: *mut u8, count: usize, offset: i64) -> isize;
-    fn pwrite(fd: i32, buf: *const u8, count: usize, offset: i64) -> isize;
+    fn pread(fd: i32, buf: *mut u8, count: usize, offset: c_long) -> isize;
+    fn pwrite(fd: i32, buf: *const u8, count: usize, offset: c_long) -> isize;
     fn inotify_init1(flags: i32) -> i32;
     fn inotify_add_watch(fd: i32, pathname: *const c_char, mask: u32) -> i32;
     fn inotify_rm_watch(fd: i32, wd: i32) -> i32;
@@ -238,8 +238,10 @@ pub fn file_truncate(path: FolStr, size: FolInt) -> FolInt {
                 "negative truncate size",
             ));
         }
+        let len = c_long::try_from(size)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "truncate size overflow"))?;
         let cpath = cstring(path.as_str())?;
-        if unsafe { truncate(cpath.as_ptr(), size) } < 0 {
+        if unsafe { truncate(cpath.as_ptr(), len) } < 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(0)
@@ -254,8 +256,10 @@ pub fn fd_truncate(handle: FolInt, size: FolInt) -> FolInt {
                 "negative truncate size",
             ));
         }
+        let len = c_long::try_from(size)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "truncate size overflow"))?;
         let entry = fd_table().resolve(handle)?;
-        if unsafe { ftruncate(entry.raw_fd(), size) } < 0 {
+        if unsafe { ftruncate(entry.raw_fd(), len) } < 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(0)
@@ -285,29 +289,33 @@ pub fn file_mkfifo(path: FolStr, mode: FolInt) -> FolInt {
     })())
 }
 
-fn ns_to_utimespec(ns: FolInt) -> Timespec {
+fn ns_to_utimespec(ns: FolInt) -> io::Result<Timespec> {
     if ns == -1 {
-        Timespec {
+        Ok(Timespec {
             tv_sec: 0,
             tv_nsec: UTIME_OMIT,
-        }
+        })
     } else if ns == -2 {
-        Timespec {
+        Ok(Timespec {
             tv_sec: 0,
             tv_nsec: UTIME_NOW,
-        }
+        })
     } else {
-        Timespec {
-            tv_sec: ns.div_euclid(1_000_000_000),
-            tv_nsec: ns.rem_euclid(1_000_000_000),
-        }
+        let sec = c_long::try_from(ns.div_euclid(1_000_000_000))
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "timestamp overflow"))?;
+        let nsec = c_long::try_from(ns.rem_euclid(1_000_000_000))
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "timestamp overflow"))?;
+        Ok(Timespec {
+            tv_sec: sec,
+            tv_nsec: nsec,
+        })
     }
 }
 
 pub fn file_utimens(path: FolStr, atime_ns: FolInt, mtime_ns: FolInt) -> FolInt {
     report_i64((|| {
         let cpath = cstring(path.as_str())?;
-        let times = [ns_to_utimespec(atime_ns), ns_to_utimespec(mtime_ns)];
+        let times = [ns_to_utimespec(atime_ns)?, ns_to_utimespec(mtime_ns)?];
         if unsafe { utimensat(AT_FDCWD, cpath.as_ptr(), &times, 0) } < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -371,9 +379,28 @@ pub fn file_pread(handle: FolInt, offset: FolInt, count: FolInt) -> FolVec<u8> {
         clear_os_error();
         return FolVec::from_items(Vec::new());
     }
-    let mut buf = vec![0u8; count as usize];
+    let off = match c_long::try_from(offset) {
+        Ok(off) => off,
+        Err(_) => {
+            note_os_error(&io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "pread offset overflow",
+            ));
+            return FolVec::from_items(Vec::new());
+        }
+    };
+    let read_len = usize::try_from(count)
+        .unwrap_or(MAX_IO_CHUNK)
+        .min(MAX_IO_CHUNK);
+    let mut buf = match alloc_io_buffer(read_len) {
+        Ok(buf) => buf,
+        Err(error) => {
+            note_os_error(&error);
+            return FolVec::from_items(Vec::new());
+        }
+    };
     let raw = entry.raw_fd();
-    match eintr_retry(|| unsafe { pread(raw, buf.as_mut_ptr(), buf.len(), offset) }) {
+    match eintr_retry(|| unsafe { pread(raw, buf.as_mut_ptr(), buf.len(), off) }) {
         Ok(n) => {
             clear_os_error();
             buf.truncate(n as usize);
@@ -394,13 +421,15 @@ pub fn file_pwrite(handle: FolInt, offset: FolInt, bytes: FolVec<u8>) -> FolInt 
                 "negative pwrite offset",
             ));
         }
+        let off = c_long::try_from(offset)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "pwrite offset overflow"))?;
         let payload = bytes.as_slice();
         let entry = fd_table().resolve(handle)?;
         if payload.is_empty() {
             return Ok(0);
         }
         let raw = entry.raw_fd();
-        let n = eintr_retry(|| unsafe { pwrite(raw, payload.as_ptr(), payload.len(), offset) })?;
+        let n = eintr_retry(|| unsafe { pwrite(raw, payload.as_ptr(), payload.len(), off) })?;
         Ok(n as FolInt)
     })())
 }
@@ -451,16 +480,17 @@ pub fn inotify_read(handle: FolInt) -> FolVec<FolStr> {
         }
     };
     let mut buf = [0u8; 8192];
-    let rc = unsafe { read(entry.raw_fd(), buf.as_mut_ptr(), buf.len()) };
-    if rc < 0 {
-        let err = io::Error::last_os_error();
-        if err.kind() == io::ErrorKind::WouldBlock {
-            clear_os_error();
-        } else {
-            note_os_error(&err);
+    let rc = match eintr_retry(|| unsafe { read(entry.raw_fd(), buf.as_mut_ptr(), buf.len()) }) {
+        Ok(n) => n,
+        Err(err) => {
+            if err.kind() == io::ErrorKind::WouldBlock {
+                clear_os_error();
+            } else {
+                note_os_error(&err);
+            }
+            return FolVec::from_items(Vec::new());
         }
-        return FolVec::from_items(Vec::new());
-    }
+    };
     let total = rc as usize;
     let hdr_size = size_of::<InotifyEvent>();
     let mut offset = 0usize;
@@ -490,12 +520,55 @@ pub fn inotify_read(handle: FolInt) -> FolVec<FolStr> {
 
 #[cfg(test)]
 mod tests {
-    use super::{InotifyEvent, StatVfs};
+    use super::*;
+    use crate::std::{file_close, file_open, os_error_kind};
+    use crate::unix::fd_close;
     use std::mem::size_of;
 
     #[test]
     fn fs_abi_struct_sizes_match_linux_abi() {
         assert_eq!(size_of::<StatVfs>(), 112);
         assert_eq!(size_of::<InotifyEvent>(), 16);
+    }
+
+    #[test]
+    fn fs_pread_pwrite_caps_huge_count_and_inotify_reports_events() {
+        let dir = std::env::temp_dir().join(format!("fol_fs_unit_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = temp_file_in(
+            FolStr::new(dir.to_string_lossy().into_owned()),
+            FolStr::new("p-"),
+        );
+        assert!(!file.as_str().is_empty());
+
+        let h = file_open(file.clone(), 3);
+        assert!(h >= 100);
+        assert_eq!(file_pwrite(h, 2, FolVec::from_items(b"xyz".to_vec())), 3);
+        assert_eq!(file_pread(h, 2, i64::MAX).as_slice(), b"xyz");
+        assert_eq!(os_error_kind(), 0);
+        assert_eq!(file_pread(h, -1, 4).as_slice().len(), 0);
+        assert_eq!(os_error_kind(), 13);
+        assert_eq!(fd_truncate(h, 5), 0);
+        assert_eq!(fd_stat(h).as_slice()[7], 5);
+        assert_eq!(file_close(h), 0);
+
+        let vfs = fs_statvfs(FolStr::new(dir.to_string_lossy().into_owned()));
+        assert_eq!(vfs.as_slice().len(), 8);
+        assert!(vfs.as_slice()[0] > 0);
+
+        let ino = inotify_open();
+        assert!(ino >= 100);
+        let wd = inotify_watch(ino, FolStr::new(dir.to_string_lossy().into_owned()), 0x100);
+        assert!(wd >= 0);
+        assert!(inotify_read(ino).as_slice().is_empty());
+        assert_eq!(os_error_kind(), 0);
+        std::fs::write(dir.join("hit.txt"), b"1").unwrap();
+        let evs = inotify_read(ino);
+        assert!(evs.as_slice().iter().any(|s| s.as_str() == "hit.txt"));
+        assert_eq!(inotify_unwatch(ino, wd), 0);
+        assert_eq!(fd_close(ino), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

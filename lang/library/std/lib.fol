@@ -3,6 +3,10 @@
 // dumped here.
 use os: loc = {"os"};
 use fs: loc = {"fs"};
+use io: loc = {"io"};
+use strn: loc = {"strn"};
+use time: loc = {"time"};
+use fmt: loc = {"fmt"};
 use vecs: loc = {"vecs"};
 use chars: loc = {"chars"};
 use path: loc = {"path"};

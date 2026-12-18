@@ -7,6 +7,7 @@
 //!
 //! Run by `make test-v4-c`.
 
+use fol_testkit::{c_compiler, copy_tree as copy_dir, strip_ansi};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -16,40 +17,6 @@ fn repo_root() -> PathBuf {
 
 fn store_root() -> PathBuf {
     repo_root().join("lang/library")
-}
-
-fn strip_ansi(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut chars = value.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\u{1b}' && matches!(chars.peek(), Some('[')) {
-            chars.next();
-            for next in chars.by_ref() {
-                if next.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-            continue;
-        }
-        out.push(ch);
-    }
-    out
-}
-
-fn c_compiler() -> Option<String> {
-    if let Some(clang) = std::env::var_os("FOL_H7_CLANG") {
-        return clang.to_str().map(str::to_string);
-    }
-    for candidate in ["clang", "cc", "gcc"] {
-        if Command::new(candidate)
-            .arg("--version")
-            .output()
-            .is_ok_and(|out| out.status.success())
-        {
-            return Some(candidate.to_string());
-        }
-    }
-    None
 }
 
 /// Copy the checked-in slice example into a scratch directory and build it.
@@ -111,22 +78,6 @@ fn build_named_slice(fixture: &fol_testkit::TempFixture, example: &str) -> PathB
         "{example} failed to build:\n{text}"
     );
     root.join(".fol/install")
-}
-
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).expect("destination should be creatable");
-    for entry in std::fs::read_dir(from).expect("source should be readable") {
-        let entry = entry.expect("entry should be readable");
-        let target = to.join(entry.file_name());
-        if entry.path().is_dir() {
-            if entry.file_name() == ".fol" {
-                continue;
-            }
-            copy_dir(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), &target).expect("file should copy");
-        }
-    }
 }
 
 /// Compile and run the checked-in C consumer against an installed prefix.

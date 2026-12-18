@@ -504,3 +504,106 @@ fn the_proofs_chapter_checks_every_theorem() {
         );
     }
 }
+
+#[test]
+fn book_pages_avoid_local_paths_and_retired_contradictions() {
+    let root = repo_root();
+    let mut findings = Vec::new();
+
+    for page in book_pages(&root) {
+        let label = page_label(&root, &page);
+        let text = std::fs::read_to_string(&page).expect("book page should be readable");
+        let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+
+        if text.contains("/home/bresilla/") {
+            findings.push(format!(
+                "{label} contains a machine-local /home/bresilla/ link"
+            ));
+        }
+        if label == "book/src/055_build/600_artifacts.md" {
+            for retired in ["declared only", "fol code build docs"] {
+                if flat.contains(retired) {
+                    findings.push(format!("{label} still contains retired phrase {retired:?}"));
+                }
+            }
+        }
+        if label == "book/src/950_interop/_index.md" {
+            for retired in [
+                "multiple imports per artifact remain uncertified",
+                "is not yet importable",
+                "as sibling checkouts",
+            ] {
+                if flat.contains(retired) {
+                    findings.push(format!("{label} still contains retired phrase {retired:?}"));
+                }
+            }
+        }
+        if label == "book/src/100_lexical/100_keywords.md" {
+            for retired in [
+                "No grammar accepts them yet",
+                "BK_YEILD",
+                "TTKVEC",
+                "recomanded",
+            ] {
+                if text.contains(retired) {
+                    findings.push(format!("{label} still contains outdated text {retired:?}"));
+                }
+            }
+        }
+        if label == "book/src/625_library/400_data.md" && flat.contains("FOL has no recursive type")
+        {
+            findings.push(format!("{label} still claims FOL has no recursive type"));
+        }
+    }
+
+    assert!(
+        findings.is_empty(),
+        "book audit found stale or contradictory documentation:\n{}",
+        findings.join("\n")
+    );
+}
+
+#[test]
+fn book_non_fragment_routines_have_valid_headers() {
+    let root = repo_root();
+    let mut invalid = Vec::new();
+
+    for page in book_pages(&root) {
+        let label = page_label(&root, &page);
+        let text = std::fs::read_to_string(&page).expect("book page should be readable");
+        let lines: Vec<&str> = text.lines().collect();
+        let mut index = 0;
+        while index < lines.len() {
+            let trimmed = lines[index].trim_end();
+            if trimmed == "```fol" || trimmed == "```" {
+                let marked =
+                    index > 0 && matches!(lines[index - 1].trim(), DESIGN_MARKER | FRAGMENT_MARKER);
+                let mut cursor = index + 1;
+                while cursor < lines.len() && lines[cursor].trim_end() != "```" {
+                    if !marked {
+                        let line = lines[cursor].trim_start();
+                        let header = line.split("= {").next().unwrap_or("");
+                        let missing_brackets = ["pro ", "fun ", "log ", "asm "]
+                            .iter()
+                            .any(|kw| line.starts_with(kw))
+                            && header.contains(": ")
+                            && !header.contains('(')
+                            && !header.split(':').next().unwrap_or("").contains('[');
+                        if missing_brackets {
+                            invalid.push(format!("{label}:{}: {line}", cursor + 1));
+                        }
+                    }
+                    cursor += 1;
+                }
+                index = cursor;
+            }
+            index += 1;
+        }
+    }
+
+    assert!(
+        invalid.is_empty(),
+        "non-fragment routine headers missing `[]`/`()` parameter syntax:\n{}",
+        invalid.join("\n")
+    );
+}

@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use crate::memo::{FolStr, FolVec};
 use crate::std::{clear_os_error, note_os_error, spawn_registered_child};
 use crate::unix::fd::{dup_cloexec, fd_table, FdResource};
-use crate::unix::report_i64;
+use crate::unix::{ioctl_int, ioctl_ptr, report_i64};
 use crate::value::{FolBool, FolInt};
 
 const O_RDWR: i32 = 2;
@@ -56,36 +56,6 @@ extern "C" {
     fn tcgetpgrp(fd: i32) -> i32;
     fn tcsetpgrp(fd: i32, pgrp: i32) -> i32;
     fn setsid() -> i32;
-}
-
-#[cfg(target_env = "musl")]
-extern "C" {
-    fn ioctl(fd: i32, request: i32, ...) -> i32;
-}
-
-#[cfg(not(target_env = "musl"))]
-extern "C" {
-    fn ioctl(fd: i32, request: usize, ...) -> i32;
-}
-
-#[cfg(target_env = "musl")]
-unsafe fn ioctl_ptr<T>(fd: i32, req: u32, ptr: *mut T) -> i32 {
-    ioctl(fd, req as i32, ptr)
-}
-
-#[cfg(not(target_env = "musl"))]
-unsafe fn ioctl_ptr<T>(fd: i32, req: u32, ptr: *mut T) -> i32 {
-    ioctl(fd, req as usize, ptr)
-}
-
-#[cfg(target_env = "musl")]
-unsafe fn ioctl_int(fd: i32, req: u32, val: i32) -> i32 {
-    ioctl(fd, req as i32, val)
-}
-
-#[cfg(not(target_env = "musl"))]
-unsafe fn ioctl_int(fd: i32, req: u32, val: i32) -> i32 {
-    ioctl(fd, req as usize, val)
 }
 
 fn to_u16_dim(val: FolInt, name: &str) -> io::Result<u16> {
@@ -367,12 +337,35 @@ pub fn tty_setpgrp(handle: FolInt, pgid: FolInt) -> FolInt {
 
 #[cfg(test)]
 mod tests {
-    use super::{Termios, Winsize};
+    use super::*;
+    use crate::std::os_error_kind;
+    use crate::unix::fd_close;
     use std::mem::size_of;
 
     #[test]
     fn pty_and_termios_struct_sizes_match_linux_abi() {
         assert_eq!(size_of::<Winsize>(), 8);
         assert_eq!(size_of::<Termios>(), 60);
+    }
+
+    #[test]
+    fn pty_open_resize_and_termios_round_trip() {
+        let pair = pty_open(80, 24, 0, 0);
+        let (master, slave) = (pair.as_slice()[0], pair.as_slice()[1]);
+        assert!(master >= 100 && slave >= 100);
+        assert!(tty_isatty(master));
+        assert!(tty_name(slave).as_str().starts_with("/dev/pts/"));
+        assert_eq!(tty_size(master).as_slice(), &[80, 24, 0, 0]);
+        assert_eq!(pty_resize(master, 100, 30, 0, 0), 0);
+        assert_eq!(tty_size(master).as_slice(), &[100, 30, 0, 0]);
+
+        let attrs = tty_getattr(slave);
+        assert_eq!(attrs.as_slice().len(), 6);
+        assert_eq!(tty_setattr(slave, 0, attrs), 0);
+        assert_eq!(pty_resize(master, -1, 24, 0, 0), -1);
+        assert_eq!(os_error_kind(), 13);
+
+        assert_eq!(fd_close(slave), 0);
+        assert_eq!(fd_close(master), 0);
     }
 }

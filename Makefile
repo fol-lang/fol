@@ -365,7 +365,7 @@ test-v4-doc-matrix:
 
 # The C boundary's shape: every construct a real header contains, and what the
 # boundary does with each. Binding is not the gate a caller meets, so each
-# accepted row is also mounted. Tracked in plan/FINISHED/V4_GAPS.md.
+# accepted row is also mounted.
 test-v4-c-shapes:
 	@cargo test -p fol --test v4_c_shapes -- --nocapture
 
@@ -437,8 +437,9 @@ abi-check:
 		cargo test -p fol-abi; \
 		cargo test -p fol-backend "abi::"
 
-# The only #[ignore]d tests in the tree fetch real repositories over the
-# network, so they stay out of `verify` and run on demand (and nightly in CI).
+# Ignored integration tests that fetch real repositories over the network.
+# Run on demand or via .github/workflows/network.yml; other opt-in #[ignore]
+# suites (such as test-kernel-corpus and test-logic-rule-shard) have their own targets.
 test-network:
 	@cargo test -p fol --test integration -- $(TEST_ARGS) --ignored
 

@@ -219,3 +219,80 @@ thm first_or_nonempty: first_or(lst::cons(9, lst::nil), 42) == 9 = prf { evl; };
 "#,
     );
 }
+
+#[test]
+fn p1_07_recoverable_and_self_recursive_mut_borrow_calls_unpack_writebacks() {
+    let src = r#"
+typ Pair: rec = {
+    var left: int;
+    var right: int;
+};
+
+pro[exp] bump_checked(p[mut, bor]: Pair, ok: bol): int / int = {
+    if (ok) {
+        p.left = p.left + 1;
+        return p.left;
+    } else {
+        report -1;
+    };
+};
+
+pro[exp] try_bump(x: int, y: int, ok: bol): int = {
+    var[mut] p: Pair = { left = x, right = y };
+    var v: int = bump_checked([mut, bor]p, ok) || 0;
+    return p.left + v;
+};
+
+fun[dec = big::nat_abs(n)] measure_donor(n: int): int = {
+    return n;
+};
+
+pro[exp] bump_n(p[mut, bor]: Pair, n: int): int = {
+    if (n <= 0) {
+        return p.left;
+    } else {
+        p.left = p.left + 1;
+        var _inner: int = bump_n([mut, bor]p, n - 1);
+        return p.left;
+    };
+};
+
+pro[exp] run_bump_n(x: int, n: int): int = {
+    var[mut] p: Pair = { left = x, right = 0 };
+    var _r: int = bump_n([mut, bor]p, n);
+    return p.left;
+};
+
+thm try_bump_ok: try_bump(3, 4, true) == 8 = prf { evl; };
+thm try_bump_err: try_bump(3, 4, false) == 3 = prf { evl; };
+thm run_bump_n_eval: run_bump_n(10, 3) == 13 = prf { evl; };
+"#;
+    let temp = fol_testkit::TempFixture::new("p1_07_mut_borrow_calls");
+    std::fs::create_dir_all(temp.path()).expect("scratch");
+    let file = temp.join("main.fol");
+    std::fs::write(&file, src).expect("write");
+    let (mut input, lowered) = rsupport::front_path(&file).expect("front");
+    let lowered = lowered.expect("lower");
+    let donor_term = input
+        .fn_measures
+        .iter()
+        .find(|(k, _)| k.ends_with("measure_donor"))
+        .map(|(_, t)| t.clone())
+        .expect("donor measure");
+    let bump_n_path = fol_proof::reflect::Reflector::new(&lowered, Default::default())
+        .routines()
+        .into_iter()
+        .find(|(p, _)| p.ends_with("bump_n"))
+        .map(|(p, _)| p)
+        .expect("bump_n routine");
+    input.fn_measures.insert(bump_n_path, donor_term);
+    let out = check(&input, Some(&lowered), &ProofOptions::default());
+    let msgs: Vec<String> = out
+        .diagnostics
+        .iter()
+        .map(|d| format!("{}:{}: {}", d.line, d.column, d.error))
+        .collect();
+    assert!(out.is_ok(), "p1_07 failed:\n{}", msgs.join("\n"));
+    assert_eq!(out.theorems().count(), 3);
+    assert!(out.theorems().all(|v| v.accepted));
+}

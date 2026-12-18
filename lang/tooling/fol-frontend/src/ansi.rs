@@ -49,6 +49,7 @@ const BG_RED: &str = "41";
 const BG_GREEN: &str = "42";
 const BG_YELLOW: &str = "43";
 const BG_BLUE: &str = "44";
+#[allow(dead_code)]
 const BG_CYAN: &str = "46";
 
 pub fn default_enabled_for_terminal(is_terminal: bool) -> bool {
@@ -148,6 +149,7 @@ impl Styled {
     pub fn on_blue(self) -> Self {
         self.with(BG_BLUE)
     }
+    #[allow(dead_code)]
     pub fn on_cyan(self) -> Self {
         self.with(BG_CYAN)
     }

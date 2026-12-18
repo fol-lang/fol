@@ -230,25 +230,36 @@ pub(crate) fn frontend_config_from_cli(
         Some(FrontendCommand::Code(command)) => match &command.command {
             CodeSubcommand::Build(command) => {
                 config.locked_fetch = command.locked;
-                config.proof_recheck = command.recheck;
-                config.proof_deny_admit = command.deny_admit
-                    || matches!(config.profile_override, Some(FrontendProfile::Release));
-                config.proof_opt = command.proof_opt;
+                apply_proof_args(
+                    &mut config,
+                    command.recheck,
+                    command.deny_admit,
+                    command.proof_opt,
+                );
                 config.frozen_abi |= command.frozen_abi;
                 apply_build_step_args(&mut config, &command.step);
                 apply_build_option_args(&mut config, &command.options);
             }
             CodeSubcommand::Run(command) => {
                 config.locked_fetch = command.locked;
+                apply_proof_args(
+                    &mut config,
+                    command.recheck,
+                    command.deny_admit,
+                    command.proof_opt,
+                );
                 config.frozen_abi |= command.frozen_abi;
                 apply_build_step_args(&mut config, &command.step);
                 apply_build_option_args(&mut config, &command.options);
             }
             CodeSubcommand::Test(command) => {
                 config.locked_fetch = command.locked;
-                config.proof_recheck = command.recheck;
-                config.proof_deny_admit = command.deny_admit
-                    || matches!(config.profile_override, Some(FrontendProfile::Release));
+                apply_proof_args(
+                    &mut config,
+                    command.recheck,
+                    command.deny_admit,
+                    command.proof_opt,
+                );
                 config.proof_only = command.proof_only;
                 config.proof_fuzz_samples = command.fuzz;
                 config.frozen_abi |= command.frozen_abi;
@@ -257,8 +268,7 @@ pub(crate) fn frontend_config_from_cli(
             }
             CodeSubcommand::Check(command) => {
                 config.locked_fetch = command.locked;
-                config.proof_recheck = command.recheck;
-                config.proof_deny_admit = command.deny_admit;
+                apply_proof_args(&mut config, command.recheck, command.deny_admit, false);
                 config.frozen_abi |= command.frozen_abi;
                 apply_build_step_args(&mut config, &command.step);
                 apply_build_option_args(&mut config, &command.options);
@@ -269,6 +279,13 @@ pub(crate) fn frontend_config_from_cli(
         _ => {}
     }
     config
+}
+
+fn apply_proof_args(config: &mut FrontendConfig, recheck: bool, deny_admit: bool, proof_opt: bool) {
+    config.proof_recheck = recheck;
+    config.proof_deny_admit =
+        deny_admit || matches!(config.profile_override, Some(FrontendProfile::Release));
+    config.proof_opt = proof_opt;
 }
 
 fn apply_build_option_args(config: &mut FrontendConfig, options: &cli::BuildOptionArgs) {
@@ -327,7 +344,16 @@ fn command_output_mode(cli: &FrontendCli) -> Option<OutputMode> {
             };
             local.or(command.output.output)
         }
-        Some(FrontendCommand::Tool(command)) => command.output.output,
+        Some(FrontendCommand::Tool(command)) => {
+            let local = match &command.command {
+                ToolSubcommand::Bind(bind) => bind.output.output,
+                ToolSubcommand::Abi(abi) => abi.output.output,
+                ToolSubcommand::Proof(proof) => proof.output.output,
+                ToolSubcommand::Asm(asm) => asm.output.output,
+                _ => None,
+            };
+            local.or(command.output.output)
+        }
         Some(FrontendCommand::Complete(_)) | None => None,
     }
 }
@@ -886,5 +912,57 @@ mod tests {
         assert!(result.summary.contains("checked 1 workspace package(s)"));
 
         std::fs::remove_dir_all(&workspace.root.root).ok();
+    }
+
+    #[test]
+    fn global_keep_build_dir_and_proof_flags_apply_uniformly_across_code_commands() {
+        let _env = EnvironmentGuard::removed(FRONTEND_ENV_KEYS);
+
+        let keep_cli = FrontendCli::parse_from(["fol", "--keep-build-dir", "code", "build"]);
+        let keep_cfg = frontend_config_from_cli(&keep_cli, None);
+        assert!(keep_cfg.keep_build_dir);
+        let merged = dispatch::config_for_roots_keep_build(
+            &keep_cfg,
+            &cli::CompileRootArgs::default(),
+            false,
+        );
+        assert!(merged.keep_build_dir);
+
+        for args in [
+            vec!["fol", "--release", "code", "build", "--proof-opt"],
+            vec!["fol", "--release", "code", "run", "--proof-opt"],
+            vec!["fol", "--release", "code", "test", "--proof-opt"],
+        ] {
+            let cli = FrontendCli::parse_from(args);
+            let cfg = frontend_config_from_cli(&cli, None);
+            assert!(cfg.proof_deny_admit, "release must enable proof_deny_admit");
+            assert!(cfg.proof_opt, "--proof-opt must be forwarded");
+        }
+
+        let check_cli = FrontendCli::parse_from(["fol", "--release", "code", "check"]);
+        let check_cfg = frontend_config_from_cli(&check_cli, None);
+        assert!(
+            check_cfg.proof_deny_admit,
+            "release code check must enable proof_deny_admit"
+        );
+
+        let asm_cli = FrontendCli::parse_from(["fol", "tool", "asm", "check", "foo.asm", "--json"]);
+        let asm_cfg = frontend_config_from_cli(&asm_cli, None);
+        assert_eq!(asm_cfg.output.mode, OutputMode::Json);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn non_utf8_cli_argument_is_rejected_cleanly() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let bad = OsString::from_vec(vec![b'f', b'o', 0xff]);
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let code = run_from_args_with_io([OsString::from("fol"), bad], &mut stdout, &mut stderr);
+        assert_eq!(code, 1);
+        let err_text = String::from_utf8_lossy(&stderr);
+        assert!(err_text.contains("not valid UTF-8"), "{err_text}");
     }
 }

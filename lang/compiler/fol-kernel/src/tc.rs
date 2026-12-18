@@ -57,6 +57,7 @@ pub struct TypeCheckerCache {
     eqv: FxMap<ExprId, ExprId>,
     failure: FxSet<(ExprId, ExprId)>,
     env_len: usize,
+    lparams: Option<Vec<NameId>>,
 }
 
 impl Clone for TypeCheckerCache {
@@ -74,6 +75,7 @@ impl TypeCheckerCache {
         self.eqv.clear();
         self.failure.clear();
         self.env_len = 0;
+        self.lparams = None;
     }
 }
 
@@ -81,6 +83,7 @@ pub struct TypeChecker<'a> {
     pub store: &'a mut Store,
     env: &'a Environment,
     lparams: Option<Vec<NameId>>,
+    cache_lparams: Option<Vec<NameId>>,
     limits: Limits,
     fuel: u64,
     depth: u32,
@@ -111,6 +114,7 @@ impl<'a> TypeChecker<'a> {
             store,
             env,
             lparams: None,
+            cache_lparams: cache.lparams,
             limits,
             fuel: limits.fuel,
             depth: 0,
@@ -133,11 +137,17 @@ impl<'a> TypeChecker<'a> {
             eqv: self.eqv,
             failure: self.failure,
             env_len: self.env.len(),
+            lparams: self.lparams,
         }
     }
 
     /// Restricts checked levels to the given universe parameters.
     pub fn with_level_params(mut self, params: &[NameId]) -> TypeChecker<'a> {
+        if self.cache_lparams.as_deref() != Some(params) {
+            self.infer_cache.clear();
+            self.infer_only_cache.clear();
+            self.cache_lparams = Some(params.to_vec());
+        }
         self.lparams = Some(params.to_vec());
         self
     }
@@ -283,6 +293,9 @@ impl<'a> TypeChecker<'a> {
         let r = self.infer_inner(e, infer_only);
         self.leave();
         let r = r?;
+        if self.lparams.is_none() && self.cache_lparams.is_some() {
+            self.cache_lparams = None;
+        }
         if infer_only {
             self.infer_only_cache.insert(e, r);
         } else {
@@ -1634,5 +1647,56 @@ impl<'a> TypeChecker<'a> {
         }
         let st = self.infer(s)?;
         self.is_def_eq_core(t_ty, st)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_invalidates_across_level_params() {
+        let mut store = Store::new();
+        let env = Environment::new();
+        let u = store.name("u");
+        let lu = store.level_param(u);
+        let sort_u = store.mk_sort(lu);
+
+        let mut tc = TypeChecker::new(&mut store, &env, Limits::default()).with_level_params(&[u]);
+        assert!(tc.check(sort_u).is_ok());
+        let cache = tc.into_cache();
+
+        let mut tc = TypeChecker::with_cache(&mut store, &env, Limits::default(), cache)
+            .with_level_params(&[u]);
+        assert!(tc.check(sort_u).is_ok());
+        assert_eq!(tc.fuel_used(), 0);
+        let cache = tc.into_cache();
+
+        let mut tc = TypeChecker::with_cache(&mut store, &env, Limits::default(), cache)
+            .with_level_params(&[]);
+        assert!(matches!(
+            tc.check(sort_u),
+            Err(KernelError::UndefinedLevelParam { ref param }) if param == "u"
+        ));
+    }
+
+    #[test]
+    fn cache_invalidates_from_unrestricted_to_restricted_level_params() {
+        let mut store = Store::new();
+        let env = Environment::new();
+        let u = store.name("u");
+        let lu = store.level_param(u);
+        let sort_u = store.mk_sort(lu);
+
+        let mut tc = TypeChecker::new(&mut store, &env, Limits::default());
+        assert!(tc.check(sort_u).is_ok());
+        let cache = tc.into_cache();
+
+        let mut tc = TypeChecker::with_cache(&mut store, &env, Limits::default(), cache)
+            .with_level_params(&[]);
+        assert!(matches!(
+            tc.check(sort_u),
+            Err(KernelError::UndefinedLevelParam { ref param }) if param == "u"
+        ));
     }
 }

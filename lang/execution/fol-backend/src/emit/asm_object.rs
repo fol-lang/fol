@@ -114,7 +114,7 @@ fn feature_check_expr(arch: Arch, features: &[String], execution: TargetExecutio
     }
 }
 
-fn lowered_type_to_asma_abi(table: &LoweredTypeTable, id: LoweredTypeId) -> Option<AbiType> {
+fn lowered_type_to_asma_abi_param(table: &LoweredTypeTable, id: LoweredTypeId) -> Option<AbiType> {
     match table.get(id)? {
         LoweredType::Builtin(LoweredBuiltinType::Bool) => Some(AbiType::Bool),
         LoweredType::Builtin(LoweredBuiltinType::Int(w)) => Some(match w {
@@ -132,10 +132,15 @@ fn lowered_type_to_asma_abi(table: &LoweredTypeTable, id: LoweredTypeId) -> Opti
             FloatWidth::F32 => AbiType::F32,
             FloatWidth::F64 | FloatWidth::Arch => AbiType::F64,
         }),
-        LoweredType::Pointer { .. }
-        | LoweredType::ForeignHandle { .. }
-        | LoweredType::Borrowed { .. } => Some(AbiType::Ptr),
+        LoweredType::Pointer { raw: true, .. } | LoweredType::Borrowed { .. } => Some(AbiType::Ptr),
         _ => None,
+    }
+}
+
+fn lowered_type_to_asma_abi_ret(table: &LoweredTypeTable, id: LoweredTypeId) -> Option<AbiType> {
+    match table.get(id)? {
+        LoweredType::Borrowed { .. } => None,
+        _ => lowered_type_to_asma_abi_param(table, id),
     }
 }
 
@@ -199,13 +204,44 @@ pub(crate) fn render_asm_routine_if_active(
         ));
     };
 
+    if sig.error_type.is_some() {
+        return Err(BackendError::new(
+            BackendErrorKind::Unsupported,
+            format!(
+                "asm routine '{}' cannot declare a recoverable error type",
+                routine.name
+            ),
+        ));
+    }
+
+    let full_param_types: Vec<LoweredTypeId> = routine
+        .receiver_type
+        .into_iter()
+        .chain(sig.params.iter().copied())
+        .collect();
+    if routine.params.len() != full_param_types.len() {
+        return Err(BackendError::new(
+            BackendErrorKind::InvalidInput,
+            format!(
+                "asm routine '{}' parameter count mismatch ({} locals vs {} signature types)",
+                routine.name,
+                routine.params.len(),
+                full_param_types.len()
+            ),
+        ));
+    }
+
     let rust_fn_name = mangle_routine_name(package_identity, routine.id, &routine.name);
     let mut fn_param_names = Vec::with_capacity(routine.params.len());
     let mut fn_params = Vec::with_capacity(routine.params.len());
     let mut ext_params = Vec::with_capacity(routine.params.len());
     let mut call_args = Vec::with_capacity(routine.params.len());
 
-    for (idx, (&local_id, &param_ty_id)) in routine.params.iter().zip(sig.params.iter()).enumerate()
+    for (idx, (&local_id, &param_ty_id)) in routine
+        .params
+        .iter()
+        .zip(full_param_types.iter())
+        .enumerate()
     {
         let pname = routine
             .locals
@@ -360,10 +396,9 @@ pub(crate) fn render_asm_routine_if_active(
                 &rust_fn_name,
                 &fn_params,
                 &call_args,
-                &sig.params,
+                &full_param_types,
                 sig.return_type,
                 &ret_fol_ty,
-                &ret_c_ty,
                 ret_is_bool,
                 type_table,
                 target_arch,
@@ -413,6 +448,7 @@ fn canonical_inline_reg(arch: Arch, class: RegClass, id: u8) -> Option<String> {
         (Arch::Riscv64, RegClass::Fp) => asma::arch::riscv64::regs::FPR_ABI
             .get(id as usize)
             .map(|s| (*s).to_string()),
+        (Arch::Riscv64, RegClass::Vec) if id < 32 => Some(format!("v{id}")),
         _ => None,
     }
 }
@@ -475,7 +511,302 @@ type InlineAsmCandidate = (
     bool,
 );
 
-fn can_inline_asm_body(
+fn is_known_pure_inline_mnemonic(arch: Arch, mnemonic: &str) -> bool {
+    match arch {
+        Arch::X86_64 => matches!(
+            mnemonic,
+            "mov"
+                | "movzx"
+                | "movsx"
+                | "movsxd"
+                | "lea"
+                | "xchg"
+                | "add"
+                | "sub"
+                | "imul"
+                | "mul"
+                | "inc"
+                | "dec"
+                | "neg"
+                | "and"
+                | "or"
+                | "xor"
+                | "not"
+                | "test"
+                | "cmp"
+                | "shl"
+                | "shr"
+                | "sar"
+                | "sal"
+                | "rol"
+                | "ror"
+                | "shld"
+                | "shrd"
+                | "bt"
+                | "bts"
+                | "btr"
+                | "btc"
+                | "bsf"
+                | "bsr"
+                | "tzcnt"
+                | "lzcnt"
+                | "popcnt"
+                | "bswap"
+                | "cbw"
+                | "cwde"
+                | "cdqe"
+                | "cwd"
+                | "cdq"
+                | "cqo"
+                | "andn"
+                | "bextr"
+                | "blsi"
+                | "blsmsk"
+                | "blsr"
+                | "bzhi"
+                | "mulx"
+                | "pdep"
+                | "pext"
+                | "rorx"
+                | "sarx"
+                | "shlx"
+                | "shrx"
+                | "cmove"
+                | "cmovne"
+                | "cmovl"
+                | "cmovle"
+                | "cmovg"
+                | "cmovge"
+                | "cmova"
+                | "cmovae"
+                | "cmovb"
+                | "cmovbe"
+                | "cmovs"
+                | "cmovns"
+                | "sete"
+                | "setne"
+                | "setl"
+                | "setle"
+                | "setg"
+                | "setge"
+                | "seta"
+                | "setae"
+                | "setb"
+                | "setbe"
+                | "sets"
+                | "setns"
+                | "movss"
+                | "movsd"
+                | "movaps"
+                | "movups"
+                | "movapd"
+                | "movupd"
+                | "movd"
+                | "movq"
+                | "movdqa"
+                | "movdqu"
+                | "addss"
+                | "addsd"
+                | "subss"
+                | "subsd"
+                | "mulss"
+                | "mulsd"
+                | "divss"
+                | "divsd"
+                | "sqrtss"
+                | "sqrtsd"
+                | "minss"
+                | "minsd"
+                | "maxss"
+                | "maxsd"
+                | "xorps"
+                | "xorpd"
+                | "andps"
+                | "andpd"
+                | "orps"
+                | "orpd"
+                | "cvtss2sd"
+                | "cvtsd2ss"
+                | "cvtsi2ss"
+                | "cvtsi2sd"
+                | "cvttss2si"
+                | "cvttsd2si"
+                | "pxor"
+                | "pand"
+                | "por"
+        ),
+        Arch::Aarch64 => matches!(
+            mnemonic,
+            "mov"
+                | "movz"
+                | "movn"
+                | "movk"
+                | "mvn"
+                | "add"
+                | "adds"
+                | "sub"
+                | "subs"
+                | "neg"
+                | "negs"
+                | "mul"
+                | "madd"
+                | "msub"
+                | "umulh"
+                | "smulh"
+                | "and"
+                | "ands"
+                | "orr"
+                | "orn"
+                | "eor"
+                | "eon"
+                | "bic"
+                | "bics"
+                | "lsl"
+                | "lsr"
+                | "asr"
+                | "ror"
+                | "extr"
+                | "clz"
+                | "rbit"
+                | "rev"
+                | "rev16"
+                | "rev32"
+                | "cnt"
+                | "sxtb"
+                | "sxth"
+                | "sxtw"
+                | "uxtb"
+                | "uxth"
+                | "uxtw"
+                | "bfm"
+                | "sbfm"
+                | "ubfm"
+                | "ubfx"
+                | "sbfx"
+                | "bfi"
+                | "bfxil"
+                | "cmp"
+                | "cmn"
+                | "tst"
+                | "csel"
+                | "csinc"
+                | "csinv"
+                | "csneg"
+                | "cset"
+                | "fmov"
+                | "fadd"
+                | "fsub"
+                | "fmul"
+                | "fdiv"
+                | "fneg"
+                | "fabs"
+                | "fsqrt"
+                | "fcvt"
+                | "scvtf"
+                | "ucvtf"
+                | "fcvtzs"
+                | "fcvtzu"
+        ),
+        Arch::Riscv64 => matches!(
+            mnemonic,
+            "mv" | "li"
+                | "lui"
+                | "auipc"
+                | "add"
+                | "addi"
+                | "addw"
+                | "addiw"
+                | "sub"
+                | "subw"
+                | "neg"
+                | "negw"
+                | "mul"
+                | "mulh"
+                | "mulhu"
+                | "mulhsu"
+                | "mulw"
+                | "and"
+                | "andi"
+                | "or"
+                | "ori"
+                | "xor"
+                | "xori"
+                | "not"
+                | "sll"
+                | "slli"
+                | "sllw"
+                | "slliw"
+                | "srl"
+                | "srli"
+                | "srlw"
+                | "srliw"
+                | "sra"
+                | "srai"
+                | "sraw"
+                | "sraiw"
+                | "slt"
+                | "slti"
+                | "sltu"
+                | "sltiu"
+                | "seqz"
+                | "snez"
+                | "sltz"
+                | "sgtz"
+                | "sext.w"
+                | "zext.w"
+                | "clz"
+                | "ctz"
+                | "cpop"
+                | "clzw"
+                | "ctzw"
+                | "cpopw"
+                | "andn"
+                | "orn"
+                | "xnor"
+                | "rol"
+                | "ror"
+                | "rori"
+                | "rolw"
+                | "rorw"
+                | "min"
+                | "minu"
+                | "max"
+                | "maxu"
+                | "rev8"
+                | "orc.b"
+                | "fmv.s"
+                | "fmv.d"
+                | "fadd.s"
+                | "fadd.d"
+                | "fsub.s"
+                | "fsub.d"
+                | "fmul.s"
+                | "fmul.d"
+                | "fdiv.s"
+                | "fdiv.d"
+                | "fsqrt.s"
+                | "fsqrt.d"
+                | "fcvt.d.s"
+                | "fcvt.s.d"
+                | "fcvt.d.l"
+                | "fcvt.l.d"
+        ),
+    }
+}
+
+fn inline_asm_abi_type_name(abi_ty: AbiType, is_fp: bool) -> &'static str {
+    if is_fp {
+        if abi_ty == AbiType::F32 {
+            "f32"
+        } else {
+            "f64"
+        }
+    } else {
+        "u64"
+    }
+}
+
+pub(crate) fn can_inline_asm_body(
     spec: &LoweredAsmSpec,
     arm: &LoweredAsmArm,
     sig_params: &[LoweredTypeId],
@@ -488,10 +819,13 @@ fn can_inline_asm_body(
         Some(raw) => CallingConv::parse_for_arch(raw, arch)?,
         None => arch.default_calling_conv(),
     };
+    if spec.param_names.len() != sig_params.len() {
+        return None;
+    }
     let mut abi_params = Vec::with_capacity(sig_params.len());
     let mut has_ptr_or_mut = false;
     for (pname, &pty_id) in spec.param_names.iter().zip(sig_params.iter()) {
-        let abi_ty = lowered_type_to_asma_abi(type_table, pty_id)?;
+        let abi_ty = lowered_type_to_asma_abi_param(type_table, pty_id)?;
         if matches!(abi_ty, AbiType::Ptr) {
             has_ptr_or_mut = true;
         }
@@ -502,7 +836,7 @@ fn can_inline_asm_body(
     }
     let abi_ret = match sig_ret {
         None => AbiType::Void,
-        Some(rt_id) => lowered_type_to_asma_abi(type_table, rt_id)?,
+        Some(rt_id) => lowered_type_to_asma_abi_ret(type_table, rt_id)?,
     };
     let asma_sig = AbiSignature::new(abi_params, abi_ret, cc);
     let ctx = BodyParseContext {
@@ -521,7 +855,7 @@ fn can_inline_asm_body(
         return None;
     }
 
-    // Require all params and return to live in registers.
+    // Require all params and return to live in registers without conflicting widths.
     let param_locs = asma_sig.param_locations(arch);
     if param_locs
         .iter()
@@ -532,6 +866,26 @@ fn can_inline_asm_body(
     let ret_loc = asma_sig.return_location(arch);
     if matches!(ret_loc, Some(AbiLocation::Stack { .. })) {
         return None;
+    }
+    let ret_reg_desc = match &ret_loc {
+        Some(AbiLocation::Reg { name, is_fp, .. }) => {
+            let (asm_reg, key) = inline_asm_reg_and_key(arch, name, *is_fp)?;
+            let asm_ty = inline_asm_abi_type_name(asma_sig.ret, *is_fp);
+            Some((asm_reg, key, asm_ty))
+        }
+        _ => None,
+    };
+    for (_, p_abi_ty, loc) in &param_locs {
+        let AbiLocation::Reg { name, is_fp, .. } = loc else {
+            return None;
+        };
+        let (asm_reg, reg_key) = inline_asm_reg_and_key(arch, name, *is_fp)?;
+        let p_asm_ty = inline_asm_abi_type_name(*p_abi_ty, *is_fp);
+        if let Some((ret_asm_reg, ret_key, ret_asm_ty)) = &ret_reg_desc {
+            if ret_key == &reg_key && (ret_asm_reg != &asm_reg || *ret_asm_ty != p_asm_ty) {
+                return None;
+            }
+        }
     }
 
     // Require a single trailing `ret` and no earlier `ret`, `Data`, `push`/`pop`, or `ymm` writes.
@@ -583,7 +937,7 @@ fn can_inline_asm_body(
                     touches_mem = true;
                     has_side_effect = true;
                 }
-                if matches!(m, "rdtsc" | "cpuid" | "div" | "idiv" | "pause" | "nop") {
+                if !is_known_pure_inline_mnemonic(arch, m) {
                     has_side_effect = true;
                 }
                 for op in &inst.operands {
@@ -650,7 +1004,6 @@ fn try_render_inline_core_asm(
     sig_params: &[LoweredTypeId],
     sig_ret: Option<LoweredTypeId>,
     ret_fol_ty: &str,
-    ret_c_ty: &str,
     ret_is_bool: bool,
     type_table: &LoweredTypeTable,
     target_arch: TargetArch,
@@ -664,11 +1017,7 @@ fn try_render_inline_core_asm(
     let ret_info = match &ret_loc {
         Some(AbiLocation::Reg { name, is_fp, .. }) => {
             let (asm_reg, key) = inline_asm_reg_and_key(arch, name, *is_fp)?;
-            let asm_ty = if *is_fp {
-                ret_c_ty.to_string()
-            } else {
-                "u64".to_string()
-            };
+            let asm_ty = inline_asm_abi_type_name(asma_sig.ret, *is_fp).to_string();
             Some((asm_reg, key, *is_fp, asm_ty))
         }
         _ => None,
@@ -683,17 +1032,13 @@ fn try_render_inline_core_asm(
             return None;
         };
         let (asm_reg, reg_key) = inline_asm_reg_and_key(arch, name, *is_fp)?;
-        let (in_expr, p_asm_ty) = if *is_fp {
-            let ty = if *p_abi_ty == AbiType::F32 {
-                "f32"
-            } else {
-                "f64"
-            };
-            (call_args[idx].clone(), ty)
+        let p_asm_ty = inline_asm_abi_type_name(*p_abi_ty, *is_fp);
+        let in_expr = if *is_fp {
+            call_args[idx].clone()
         } else if matches!(p_abi_ty, AbiType::Ptr) {
-            (format!("({}) as usize as u64", call_args[idx]), "u64")
+            format!("({}) as usize as u64", call_args[idx])
         } else {
-            (format!("({}) as u64", call_args[idx]), "u64")
+            format!("({}) as u64", call_args[idx])
         };
 
         if let Some((ret_asm_reg, ret_key, _, ret_asm_ty)) = &ret_info {
@@ -702,7 +1047,7 @@ fn try_render_inline_core_asm(
                     asm_ops.push(format!("inout(\"{asm_reg}\") ({in_expr}) => __asm_ret"));
                     ret_bound = true;
                 } else {
-                    asm_ops.push(format!("in(\"{asm_reg}\") ({in_expr})"));
+                    return None;
                 }
                 bound_regs.insert(reg_key);
                 continue;
@@ -846,15 +1191,21 @@ pub(crate) fn emit_workspace_asm_objects(
                 if spec.inline_hint {
                     if let Some(sig_id) = routine.signature {
                         if let Some(LoweredType::Routine(sig)) = type_table.get(sig_id) {
-                            if can_inline_asm_body(
-                                spec,
-                                arm,
-                                &sig.params,
-                                sig.return_type,
-                                type_table,
-                                target_arch,
-                            )
-                            .is_some()
+                            let full_params: Vec<LoweredTypeId> = routine
+                                .receiver_type
+                                .into_iter()
+                                .chain(sig.params.iter().copied())
+                                .collect();
+                            if sig.error_type.is_none()
+                                && can_inline_asm_body(
+                                    spec,
+                                    arm,
+                                    &full_params,
+                                    sig.return_type,
+                                    type_table,
+                                    target_arch,
+                                )
+                                .is_some()
                             {
                                 continue;
                             }
@@ -923,7 +1274,7 @@ pub(crate) fn emit_workspace_asm_objects(
         let digest = asma::content_digest_hex(&obj_bytes);
         let obj_path = asm_dir.join(format!("fol_asm_mod_{}.{ext}", &digest[..16]));
         if !obj_path.exists() {
-            fs::write(&obj_path, &obj_bytes).map_err(|e| {
+            super::build::write_bytes_atomically(&obj_path, &obj_bytes).map_err(|e| {
                 BackendError::new(
                     BackendErrorKind::EmissionFailure,
                     format!("failed to write asm object '{}': {e}", obj_path.display()),
@@ -956,9 +1307,23 @@ pub(crate) fn emit_workspace_asm_objects(
             ));
         };
 
-        let mut abi_params = Vec::with_capacity(sig.params.len());
-        for (pname, &pty_id) in spec.param_names.iter().zip(sig.params.iter()) {
-            let abi_ty = lowered_type_to_asma_abi(type_table, pty_id).ok_or_else(|| {
+        if sig.error_type.is_some() {
+            return Err(BackendError::new(
+                BackendErrorKind::Unsupported,
+                format!(
+                    "asm routine '{}' cannot declare a recoverable error type",
+                    routine.name
+                ),
+            ));
+        }
+        let full_param_types: Vec<LoweredTypeId> = routine
+            .receiver_type
+            .into_iter()
+            .chain(sig.params.iter().copied())
+            .collect();
+        let mut abi_params = Vec::with_capacity(full_param_types.len());
+        for (pname, &pty_id) in spec.param_names.iter().zip(full_param_types.iter()) {
+            let abi_ty = lowered_type_to_asma_abi_param(type_table, pty_id).ok_or_else(|| {
                 BackendError::new(
                     BackendErrorKind::InvalidInput,
                     format!(
@@ -974,7 +1339,7 @@ pub(crate) fn emit_workspace_asm_objects(
         }
         let abi_ret = match sig.return_type {
             None => AbiType::Void,
-            Some(rt_id) => lowered_type_to_asma_abi(type_table, rt_id).ok_or_else(|| {
+            Some(rt_id) => lowered_type_to_asma_abi_ret(type_table, rt_id).ok_or_else(|| {
                 BackendError::new(
                     BackendErrorKind::InvalidInput,
                     format!(
@@ -985,8 +1350,15 @@ pub(crate) fn emit_workspace_asm_objects(
             })?,
         };
         let cc = match spec.abi.as_deref() {
-            Some(raw) => CallingConv::parse_for_arch(raw, target_spec.arch)
-                .unwrap_or(target_spec.calling_conv),
+            Some(raw) => CallingConv::parse_for_arch(raw, target_spec.arch).ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    format!(
+                        "unknown calling convention '{raw}' for arch '{}' in asm routine '{}'",
+                        target_spec.arch, routine.name
+                    ),
+                )
+            })?,
             None => target_spec.calling_conv,
         };
         let asma_sig = AbiSignature::new(abi_params, abi_ret, cc);
@@ -1017,7 +1389,7 @@ pub(crate) fn emit_workspace_asm_objects(
     let digest = asma::content_digest_hex(&obj_bytes);
     let obj_path = asm_dir.join(format!("fol_asm_{}.{ext}", &digest[..16]));
     if !obj_path.exists() {
-        fs::write(&obj_path, &obj_bytes).map_err(|e| {
+        super::build::write_bytes_atomically(&obj_path, &obj_bytes).map_err(|e| {
             BackendError::new(
                 BackendErrorKind::EmissionFailure,
                 format!("failed to write asm object '{}': {e}", obj_path.display()),
@@ -1026,4 +1398,280 @@ pub(crate) fn emit_workspace_asm_objects(
     }
     emitted_objs.push(obj_path);
     Ok(emitted_objs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::sample_lowered_workspace;
+    use fol_lower::{
+        LoweredAsmArm, LoweredAsmSpec, LoweredBuiltinType, LoweredLocal, LoweredLocalId,
+        LoweredRoutine, LoweredRoutineId, LoweredRoutineType, LoweredType, LoweredTypeTable,
+    };
+    use fol_types::{FloatWidth, IntWidth, ResolvedTarget, TargetArch};
+    use std::collections::BTreeMap;
+
+    fn make_spec(
+        body: &str,
+        arch: &str,
+        param_names: &[&str],
+        abi: Option<&str>,
+    ) -> LoweredAsmSpec {
+        LoweredAsmSpec {
+            arms: vec![LoweredAsmArm {
+                arch: arch.to_string(),
+                features: Vec::new(),
+                body: body.to_string(),
+                body_line: 1,
+                body_col: 1,
+            }],
+            has_fallback: false,
+            link_symbol: "test_asm_sym".to_string(),
+            param_names: param_names.iter().map(|s| s.to_string()).collect(),
+            abi: abi.map(str::to_string),
+            allow_unsaved: false,
+            inline_hint: true,
+            layout_consts: BTreeMap::new(),
+            external_file: None,
+        }
+    }
+
+    fn workspace_with_asm_routine(
+        name: &str,
+        spec: LoweredAsmSpec,
+    ) -> (LoweredWorkspace, LoweredRoutine) {
+        let base = sample_lowered_workspace();
+        let mut table = base.type_table().clone();
+        let i64_id = table.intern(LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::I64)));
+        let sig_id = table.intern(LoweredType::Routine(LoweredRoutineType {
+            params: vec![i64_id],
+            return_type: Some(i64_id),
+            error_type: None,
+        }));
+        let entry_id = base.entry_package().identity.clone();
+        let unit_id = base.entry_package().source_units[0].source_unit_id;
+        let mut routine =
+            LoweredRoutine::new(LoweredRoutineId(99), name, fol_lower::LoweredBlockId(0));
+        routine.source_unit_id = Some(unit_id);
+        routine.signature = Some(sig_id);
+        routine.params.push(LoweredLocalId(0));
+        routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(0),
+            type_id: Some(i64_id),
+            name: Some("x".to_string()),
+        });
+        routine.asm_spec = Some(spec);
+
+        let mut packages = BTreeMap::new();
+        for pkg in base.packages() {
+            let mut cloned = pkg.clone();
+            if cloned.identity == entry_id {
+                cloned.routine_decls.insert(routine.id, routine.clone());
+            }
+            packages.insert(cloned.identity.clone(), cloned);
+        }
+        let ws = LoweredWorkspace::new(
+            entry_id,
+            packages,
+            base.entry_candidates().to_vec(),
+            table,
+            base.source_map().clone(),
+            base.recoverable_abi().clone(),
+        );
+        (ws, routine)
+    }
+
+    #[test]
+    fn inline_float_to_float_uses_inout_without_register_conflict() {
+        let mut table = LoweredTypeTable::new();
+        let flt_id = table.intern(LoweredType::Builtin(LoweredBuiltinType::Float(
+            FloatWidth::DEFAULT,
+        )));
+        let spec = make_spec("addsd $x, $x\nret", "x86_64", &["x"], None);
+        let rendered = try_render_inline_core_asm(
+            &spec,
+            &spec.arms[0],
+            "fn_double_f",
+            &["x: rt::FolFloat".to_string()],
+            &["x".to_string()],
+            &[flt_id],
+            Some(flt_id),
+            "rt::FolFloat",
+            false,
+            &table,
+            TargetArch::X86_64,
+        )
+        .expect("matching flt -> flt should inline cleanly");
+        assert!(rendered.contains("inout(\"xmm0\") (x) => __asm_ret"));
+        assert!(!rendered.contains("lateout(\"xmm0\")"));
+    }
+
+    #[test]
+    fn overlapping_mixed_width_float_param_and_return_falls_back_out_of_line() {
+        let mut table = LoweredTypeTable::new();
+        let f32_id = table.intern(LoweredType::Builtin(LoweredBuiltinType::Float(
+            FloatWidth::F32,
+        )));
+        let f64_id = table.intern(LoweredType::Builtin(LoweredBuiltinType::Float(
+            FloatWidth::F64,
+        )));
+        let spec = make_spec("cvtss2sd xmm0, xmm0\nret", "x86_64", &["x"], None);
+        assert!(
+            can_inline_asm_body(
+                &spec,
+                &spec.arms[0],
+                &[f32_id],
+                Some(f64_id),
+                &table,
+                TargetArch::X86_64
+            )
+            .is_none(),
+            "mixed-width xmm0 overlap must not inline"
+        );
+    }
+
+    #[test]
+    fn non_allowlisted_instructions_do_not_emit_pure() {
+        assert!(!is_known_pure_inline_mnemonic(Arch::X86_64, "rdrand"));
+        assert!(!is_known_pure_inline_mnemonic(Arch::X86_64, "rdseed"));
+        assert!(!is_known_pure_inline_mnemonic(Arch::Aarch64, "mrs"));
+        assert!(!is_known_pure_inline_mnemonic(Arch::Riscv64, "csrr"));
+        assert!(!is_known_pure_inline_mnemonic(Arch::Riscv64, "rdcycle"));
+        assert!(!is_known_pure_inline_mnemonic(Arch::Riscv64, "rdtime"));
+        assert!(is_known_pure_inline_mnemonic(Arch::X86_64, "popcnt"));
+
+        let mut table = LoweredTypeTable::new();
+        let i64_id = table.intern(LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::I64)));
+        let spec = make_spec("rdtsc\nret", "x86_64", &[], None);
+        let rendered = try_render_inline_core_asm(
+            &spec,
+            &spec.arms[0],
+            "fn_rdtsc",
+            &[],
+            &[],
+            &[],
+            Some(i64_id),
+            "i64",
+            false,
+            &table,
+            TargetArch::X86_64,
+        )
+        .expect("rdtsc should still inline without pure");
+        assert!(
+            !rendered.contains("pure"),
+            "unexpected pure in:\n{rendered}"
+        );
+    }
+
+    #[test]
+    fn riscv64_vec_registers_have_canonical_inline_names() {
+        assert_eq!(
+            canonical_inline_reg(Arch::Riscv64, RegClass::Vec, 0),
+            Some("v0".to_string())
+        );
+        assert_eq!(
+            canonical_inline_reg(Arch::Riscv64, RegClass::Vec, 31),
+            Some("v31".to_string())
+        );
+        assert_eq!(canonical_inline_reg(Arch::Riscv64, RegClass::Vec, 32), None);
+    }
+
+    #[test]
+    fn unknown_abi_in_object_emission_returns_error() {
+        let mut spec = make_spec("mov rax, $x\nret", "x86_64", &["x"], Some("bogus_cc"));
+        spec.inline_hint = false;
+        let (ws, _) = workspace_with_asm_routine("bad_abi", spec);
+
+        let session = BackendSession::new(ws);
+        let config = BackendConfig {
+            machine_target: ResolvedTarget::resolve("x86_64-unknown-linux-gnu").unwrap(),
+            ..Default::default()
+        };
+        let fixture = fol_testkit::TempFixture::new("fol_asm_unknown_abi");
+        let err = emit_workspace_asm_objects(&session, &config, fixture.path())
+            .expect_err("unknown .abi must error");
+        assert!(err
+            .message()
+            .contains("unknown calling convention 'bogus_cc'"));
+    }
+
+    #[test]
+    fn managed_pointer_is_rejected_for_inline_asm_abi_ptr() {
+        let mut table = LoweredTypeTable::new();
+        let i64_id = table.intern(LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::I64)));
+        let raw_ptr = table.intern(LoweredType::Pointer {
+            target: i64_id,
+            raw: true,
+            shared: false,
+            weak: false,
+            sync: false,
+            mutable: false,
+        });
+        let unique_ptr = table.intern(LoweredType::Pointer {
+            target: i64_id,
+            raw: false,
+            shared: false,
+            weak: false,
+            sync: false,
+            mutable: false,
+        });
+        assert_eq!(
+            lowered_type_to_asma_abi_param(&table, raw_ptr),
+            Some(AbiType::Ptr)
+        );
+        assert_eq!(
+            lowered_type_to_asma_abi_ret(&table, raw_ptr),
+            Some(AbiType::Ptr)
+        );
+        assert_eq!(lowered_type_to_asma_abi_param(&table, unique_ptr), None);
+        assert_eq!(lowered_type_to_asma_abi_ret(&table, unique_ptr), None);
+    }
+
+    #[test]
+    fn c_archive_and_wasm_runtime_templates_are_portable() {
+        assert!(super::super::c_archive::CRATE_ROOT.contains("target_arch = \"x86_64\""));
+        assert!(super::super::c_archive::CRATE_ROOT.contains("ud2"));
+        assert!(super::super::c_archive::CRATE_ROOT.contains("udf #0"));
+        assert!(super::super::c_archive::CRATE_ROOT.contains("ebreak"));
+        let wasm_rt = include_str!("wasm_runtime.rs");
+        assert!(!wasm_rt.contains("without_provenance_mut"));
+        assert!(wasm_rt.contains("with_exposed_provenance_mut"));
+        let rv64_s = include_str!("boards/qemu_virt_rv64.S");
+        assert!(rv64_s.contains("csrs sstatus, t0"));
+    }
+
+    #[test]
+    fn freestanding_rejects_out_of_line_asm_on_rv64_board_and_c_archive() {
+        let mut spec = make_spec("mv a0, $x\nret", "riscv64", &["x"], None);
+        spec.inline_hint = false;
+        let (ws, routine) = workspace_with_asm_routine("rv64_ool", spec);
+
+        let mut seen = BTreeSet::new();
+        let rv64_err = super::super::freestanding::validate_routine_for_test(
+            &ws,
+            super::super::freestanding::PortableEnvironment::Board(
+                fol_types::TargetBoard::QemuVirtRv64,
+            ),
+            &routine,
+            &mut seen,
+        );
+        assert!(
+            rv64_err.is_err(),
+            "out-of-line rv64 asm must be rejected on board"
+        );
+
+        let mut seen2 = BTreeSet::new();
+        let carch_err = super::super::freestanding::validate_routine_for_test(
+            &ws,
+            super::super::freestanding::PortableEnvironment::CArchive {
+                certified_import: false,
+            },
+            &routine,
+            &mut seen2,
+        );
+        assert!(
+            carch_err.is_err(),
+            "asm without fallback must be rejected on CArchive"
+        );
+    }
 }

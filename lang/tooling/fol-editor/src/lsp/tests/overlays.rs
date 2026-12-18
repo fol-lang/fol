@@ -199,3 +199,64 @@ fn failed_incremental_notification_does_not_apply_earlier_changes() {
     assert_eq!(still_open.text, text);
     assert_eq!(definition(&mut server, &consumer), original);
 }
+
+#[test]
+fn unsaved_new_file_not_on_disk_publishes_diagnostics() {
+    let (root, _main_uri) = sample_package_root("unsaved_new_file");
+    let new_file = root.join("src/new_file.fol");
+    assert!(!new_file.exists());
+    let new_uri = format!("file://{}", new_file.display());
+    let broken_new = "fun[] broken(): int = {\n    return \"not_an_int\";\n};\n";
+
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    let published = open_document(&mut server, new_uri.clone(), broken_new);
+    let codes = diagnostics(&published, &new_uri);
+    assert!(
+        !codes.is_empty(),
+        "unsaved new file with type error should publish diagnostics: {published:?}"
+    );
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn build_fol_did_change_remaps_model_without_save() {
+    let (root, main_uri) = sample_package_root("build_did_change_remap");
+    let core_build = concat!(
+        "pro[] build(): non = {\n",
+        "    var build = .build();\n",
+        "    build.meta({ name = \"sample\", version = \"0.1.0\" });\n",
+        "    var graph = build.graph();\n",
+        "    graph.add_exe({ name = \"sample\", root = \"src/main.fol\", fol_model = \"core\" });\n",
+        "    return;\n",
+        "};\n",
+    );
+    let memo_build = core_build.replace("fol_model = \"core\"", "fol_model = \"memo\"");
+    fs::write(root.join("build.fol"), core_build).unwrap();
+
+    let main_source = concat!(
+        "typ Node: rec = {\n",
+        "    var value: int;\n",
+        "};\n",
+        "fun[] main(): int = {\n",
+        "    @var owner: Node = { value = 1 };\n",
+        "    return owner.value;\n",
+        "};\n",
+    );
+    fs::write(root.join("src/main.fol"), main_source).unwrap();
+    let build_uri = format!("file://{}", root.join("build.fol").display());
+
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    let initial = open_document(&mut server, main_uri.clone(), main_source);
+    assert!(
+        !diagnostics(&initial, &main_uri).is_empty(),
+        "core model should reject @var allocation: {initial:?}"
+    );
+
+    open_document(&mut server, build_uri.clone(), core_build);
+    let after_change = change(&mut server, &build_uri, 2, &memo_build);
+    assert!(
+        diagnostics(&after_change, &main_uri).is_empty(),
+        "switching build.fol to memo via didChange without save should clear core error: {after_change:?}"
+    );
+    fs::remove_dir_all(root).ok();
+}

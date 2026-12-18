@@ -146,6 +146,7 @@ impl PackageSession {
             canonical_root_str,
             PackageSourceKind::Package,
             Some(store_root),
+            false,
         )
     }
 
@@ -186,6 +187,7 @@ impl PackageSession {
                         canonical_root_str,
                         PackageSourceKind::Package,
                         Some(store_root),
+                        false,
                     )?
                 };
                 let subpath =
@@ -219,6 +221,7 @@ impl PackageSession {
             canonical_root_str,
             PackageSourceKind::Package,
             None,
+            true,
         )
     }
 
@@ -234,6 +237,7 @@ impl PackageSession {
             canonical_root_str,
             PackageSourceKind::Package,
             store_root,
+            false,
         )
     }
 
@@ -310,6 +314,7 @@ impl PackageSession {
         canonical_root_str: String,
         source_kind: PackageSourceKind,
         store_root: Option<&Path>,
+        restrict_local_to_root: bool,
     ) -> Result<PreparedPackage, PackageError> {
         if let Some(cached) = self.cached_package_by_root(source_kind, &canonical_root_str) {
             return Ok(cached);
@@ -336,10 +341,42 @@ impl PackageSession {
             display_name: metadata.name.clone(),
         };
 
-        self.begin_loading(&identity)?;
+        let confined_to_root = restrict_local_to_root
+            || store_root.is_some_and(|store| {
+                let canon_store =
+                    std::fs::canonicalize(store).unwrap_or_else(|_| store.to_path_buf());
+                canonical_root.starts_with(&canon_store)
+            });
 
+        self.begin_loading(&identity)?;
+        let prepared_result = self.load_formal_package_root_body(
+            canonical_root,
+            identity.clone(),
+            metadata,
+            build,
+            source_kind,
+            store_root,
+            confined_to_root,
+        );
+        self.finish_loading();
+
+        let prepared = prepared_result?;
+        self.cache_package(prepared.clone());
+        Ok(prepared)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn load_formal_package_root_body(
+        &mut self,
+        canonical_root: &Path,
+        identity: PackageIdentity,
+        metadata: crate::PackageMetadata,
+        build: PackageBuildDefinition,
+        source_kind: PackageSourceKind,
+        store_root: Option<&Path>,
+        confined_to_root: bool,
+    ) -> Result<PreparedPackage, PackageError> {
         if let Some(cached) = self.cached_package(&identity).cloned() {
-            self.finish_loading();
             return Ok(cached);
         }
 
@@ -348,46 +385,85 @@ impl PackageSession {
         }) {
             match dependency.source_kind {
                 PackageDependencySourceKind::PackageStore => {
-                    if let Some(store_root) = store_root {
-                        let path_segments = dependency
-                            .target
-                            .split('/')
-                            .filter(|segment| !segment.trim().is_empty())
-                            .enumerate()
-                            .map(|(index, part)| UsePathSegment {
-                                separator: (index > 0)
-                                    .then_some(fol_parser::ast::UsePathSeparator::Slash),
-                                spelling: part.to_string(),
-                            })
-                            .collect::<Vec<_>>();
-                        self.load_package_from_store(store_root, &path_segments)?;
-                    }
+                    let Some(store_root) = store_root else {
+                        return Err(PackageError::new(
+                            PackageErrorKind::InvalidInput,
+                            format!(
+                                "eager package dependency '{}' target '{}' requires a package store root",
+                                dependency.alias, dependency.target
+                            ),
+                        ));
+                    };
+                    let path_segments = dependency
+                        .target
+                        .split('/')
+                        .filter(|segment| !segment.trim().is_empty())
+                        .enumerate()
+                        .map(|(index, part)| UsePathSegment {
+                            separator: (index > 0)
+                                .then_some(fol_parser::ast::UsePathSeparator::Slash),
+                            spelling: part.to_string(),
+                        })
+                        .collect::<Vec<_>>();
+                    self.load_package_from_store(store_root, &path_segments)?;
                 }
                 PackageDependencySourceKind::Local => {
                     let target_path = Path::new(&dependency.target);
+                    if confined_to_root && target_path.is_absolute() {
+                        return Err(PackageError::new(
+                            PackageErrorKind::InvalidInput,
+                            format!(
+                                "remote or store package '{}' cannot declare absolute local dependency '{}' -> '{}'",
+                                metadata.name, dependency.alias, dependency.target
+                            ),
+                        ));
+                    }
                     let direct_root = if target_path.is_absolute() {
                         target_path.to_path_buf()
                     } else {
                         canonical_root.join(target_path)
                     };
                     let candidate = if direct_root.join("build.fol").is_file() {
-                        Some(direct_root)
+                        Some((direct_root, true))
                     } else {
                         store_root
                             .map(|store| store.join(&dependency.alias))
                             .filter(|path| path.join("build.fol").is_file())
+                            .map(|path| (path, false))
                     };
-                    if let Some(dep_root) = candidate {
-                        let canonical_dep =
-                            canonical_directory_root(&dep_root, PackageSourceKind::Package)?;
-                        let canonical_dep_str = canonical_dep.to_string_lossy().to_string();
-                        self.load_formal_package_root(
-                            canonical_dep.as_path(),
-                            canonical_dep_str,
-                            PackageSourceKind::Package,
-                            store_root,
-                        )?;
+                    let Some((dep_root, from_direct_target)) = candidate else {
+                        return Err(PackageError::new(
+                            PackageErrorKind::InvalidInput,
+                            format!(
+                                "eager local dependency '{}' target '{}' is missing required build.fol",
+                                dependency.alias, dependency.target
+                            ),
+                        ));
+                    };
+                    let canonical_dep =
+                        canonical_directory_root(&dep_root, PackageSourceKind::Package)?;
+                    if confined_to_root
+                        && from_direct_target
+                        && !canonical_dep.starts_with(canonical_root)
+                    {
+                        return Err(PackageError::new(
+                            PackageErrorKind::InvalidInput,
+                            format!(
+                                "remote or store package '{}' local dependency '{}' escapes package root '{}'",
+                                metadata.name,
+                                dependency.alias,
+                                canonical_root.display()
+                            ),
+                        ));
                     }
+                    let canonical_dep_str = canonical_dep.to_string_lossy().to_string();
+                    self.load_formal_package_root(
+                        canonical_dep.as_path(),
+                        canonical_dep_str,
+                        PackageSourceKind::Package,
+                        store_root,
+                        confined_to_root,
+                    )?;
                 }
                 PackageDependencySourceKind::Git => {
                     if let Some(store_root) = store_root {
@@ -401,6 +477,7 @@ impl PackageSession {
                                 canonical_dep_str,
                                 PackageSourceKind::Package,
                                 Some(store_root),
+                                true,
                             )?;
                         }
                     }
@@ -414,40 +491,33 @@ impl PackageSession {
             }
         }
 
-        let prepared_result = evaluate_package_build_file(canonical_root).and_then(|eval| {
-            let source_plan = resolve_library_source_plan(canonical_root, &metadata.name, &eval);
-            let syntax = parse_filtered_directory_package_syntax(
-                &source_plan.source_root,
-                Some(canonical_root),
-                &metadata.name,
-                source_kind,
-                &source_plan.excluded_files,
-                &source_plan.excluded_dirs,
-                &source_plan.exe_root_files,
-            )?;
-            let mut dependency_surfaces = DependencyBuildSurfaceSet::new();
-            dependency_surfaces.add(project_dependency_surface_from_eval(
-                &metadata.name,
-                canonical_root,
-                &syntax,
-                &eval,
-            )?);
-            Ok(PreparedPackage::with_controls(
-                identity.clone(),
-                metadata,
-                build,
-                source_plan.exports,
-                Some(dependency_surfaces),
-                None,
-                syntax,
-            ))
-        });
-
-        self.finish_loading();
-
-        let prepared = prepared_result?;
-        self.cache_package(prepared.clone());
-        Ok(prepared)
+        let eval = evaluate_package_build_file(canonical_root)?;
+        let source_plan = resolve_library_source_plan(canonical_root, &metadata.name, &eval);
+        let syntax = parse_filtered_directory_package_syntax(
+            &source_plan.source_root,
+            Some(canonical_root),
+            &metadata.name,
+            source_kind,
+            &source_plan.excluded_files,
+            &source_plan.excluded_dirs,
+            &source_plan.exe_root_files,
+        )?;
+        let mut dependency_surfaces = DependencyBuildSurfaceSet::new();
+        dependency_surfaces.add(project_dependency_surface_from_eval(
+            &metadata.name,
+            canonical_root,
+            &syntax,
+            &eval,
+        )?);
+        Ok(PreparedPackage::with_controls(
+            identity,
+            metadata,
+            build,
+            source_plan.exports,
+            Some(dependency_surfaces),
+            None,
+            syntax,
+        ))
     }
 }
 

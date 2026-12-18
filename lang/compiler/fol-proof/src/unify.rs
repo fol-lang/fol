@@ -280,23 +280,122 @@ impl Engine {
             ExprKind::Proj(_, _, x) => x,
             _ => return Ok(None),
         };
-        match self.unassigned_head(x) {
-            Some(m) if self.meta.decls[m].kind == crate::meta::MVarKind::Instance => {}
+        let m = match self.unassigned_head(x) {
+            Some(m) if self.meta.decls[m].kind == crate::meta::MVarKind::Instance => m,
             _ => return Ok(None),
-        }
+        };
+        let (_, x_args) = self.k.store.app_args(x);
+        let ctx_len = self.meta.decls[m].ctx_len.min(x_args.len());
+        let ctx: Vec<ExprId> = x_args[..ctx_len]
+            .iter()
+            .copied()
+            .filter(|&a| matches!(self.k.store.kind(a), ExprKind::FVar(_)))
+            .collect();
         let xty = self.infer(x)?;
         for inst in self.globals.instances.clone() {
             let snap = self.meta.snapshot();
-            let (c, cty) = self.const_with_fresh_levels(inst)?;
+            let (c, cty, sub_insts) = self.instantiate_instance_candidate(inst, &ctx)?;
             if self.defeq(xty, cty, Transparency::Default)?
                 && self.defeq(x, c, Transparency::Default)?
+                && self.solve_sub_instances(&sub_insts, &ctx, 8, false)?
                 && self.defeq(t, s, tr)?
+                && self.solve_sub_instances(&sub_insts, &ctx, 8, true)?
             {
                 return Ok(Some(true));
             }
             self.meta.rollback(snap);
         }
         Ok(None)
+    }
+
+    fn instantiate_instance_candidate(
+        &mut self,
+        inst: fol_kernel::NameId,
+        ctx: &[ExprId],
+    ) -> FR<(ExprId, ExprId, Vec<ExprId>)> {
+        let (mut c, mut cty) = self.const_with_fresh_levels(inst)?;
+        let mut sub_insts = Vec::new();
+        loop {
+            let wcty = self.whnf_pi(cty)?;
+            let ExprKind::Pi(_, bi, d, b) = self.k.store.kind(wcty) else {
+                break;
+            };
+            let kind = match bi {
+                BinderInfo::Implicit | BinderInfo::StrictImplicit => crate::meta::MVarKind::Natural,
+                BinderInfo::InstImplicit | BinderInfo::Default => crate::meta::MVarKind::Instance,
+            };
+            let (arg, _) = self.fresh_mvar(ctx, d, kind);
+            if kind == crate::meta::MVarKind::Instance {
+                sub_insts.push(arg);
+            }
+            c = self.app(c, &[arg]);
+            cty = self.k.store.instantiate1(b, arg);
+        }
+        Ok((c, cty, sub_insts))
+    }
+
+    fn solve_sub_instances(
+        &mut self,
+        sub_insts: &[ExprId],
+        ctx: &[ExprId],
+        depth: usize,
+        strict: bool,
+    ) -> FR<bool> {
+        for &sub in sub_insts {
+            let sub = self.instantiate(sub);
+            let Some(m) = self.unassigned_head(sub) else {
+                continue;
+            };
+            if self.meta.decls[m].kind != crate::meta::MVarKind::Instance {
+                continue;
+            }
+            let sub_ty = self.infer(sub)?;
+            let sub_ty = self.instantiate(sub_ty);
+            if !strict && self.has_mvar(sub_ty) {
+                continue;
+            }
+            if !self.synth_instance_for_mvar(sub, sub_ty, ctx, depth)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn synth_instance_for_mvar(
+        &mut self,
+        target: ExprId,
+        target_ty: ExprId,
+        ctx: &[ExprId],
+        depth: usize,
+    ) -> FR<bool> {
+        if depth == 0 {
+            return Ok(false);
+        }
+        self.tick()?;
+        for &local in ctx.iter().rev() {
+            let Some(lty) = self.local_type(local) else {
+                continue;
+            };
+            let snap = self.meta.snapshot();
+            if self.defeq(target_ty, lty, Transparency::Default)?
+                && self.defeq(target, local, Transparency::Default)?
+            {
+                return Ok(true);
+            }
+            self.meta.rollback(snap);
+        }
+        for inst in self.globals.instances.clone() {
+            let snap = self.meta.snapshot();
+            let (c, cty, sub_insts) = self.instantiate_instance_candidate(inst, ctx)?;
+            if self.defeq(target_ty, cty, Transparency::Default)?
+                && self.defeq(target, c, Transparency::Default)?
+                && self.solve_sub_instances(&sub_insts, ctx, depth - 1, true)?
+            {
+                return Ok(true);
+            }
+            self.meta.rollback(snap);
+        }
+        Ok(false)
     }
 
     fn unfoldable(&self, e: ExprId, tr: Transparency) -> Option<u32> {
@@ -515,5 +614,140 @@ fn level_mentions(s: &fol_kernel::Store, l: LevelId, n: fol_kernel::NameId) -> b
         LevelKind::Max(a, b) | LevelKind::IMax(a, b) => {
             level_mentions(s, a, n) || level_mentions(s, b, n)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{kernel_limits, DEFAULT_FUEL};
+    use crate::meta::MVarKind;
+    use crate::session::Session;
+    use fol_kernel::{Declaration, Hints, InductiveDecl, InductiveType};
+
+    #[test]
+    fn try_instances_instantiates_parameterized_pi_instances() {
+        let mut session = Session::new().expect("session");
+        let e = &mut session.engine;
+
+        let zero = e.k.store.level_zero();
+        let one = e.k.store.wk.one;
+        let ty1 = e.k.store.mk_sort(one);
+        let nat = e.nat_ty();
+        let list_c = e.k.store.mk_const(e.n.list, &[zero]);
+
+        let inst_name = e.k.store.name("TestInst");
+        let ctor_name = e.k.store.name("TestInst.mk");
+        let a_param = e.mk_local("a", ty1, BinderInfo::Default);
+        let inst_ty = e.k.store.mk_pi_fvars(&[a_param], ty1);
+        let inst_a = {
+            let c = e.cnst(inst_name, &[]);
+            e.app(c, &[a_param])
+        };
+        let val_param = e.mk_local("v", nat, BinderInfo::Default);
+        let ctor_ty = e.k.store.mk_pi_fvars(&[a_param, val_param], inst_a);
+        e.add_decl(
+            Declaration::Inductive(InductiveDecl {
+                level_params: Vec::new(),
+                num_params: 1,
+                types: vec![InductiveType {
+                    name: inst_name,
+                    ty: inst_ty,
+                    ctors: vec![(ctor_name, ctor_ty)],
+                }],
+            }),
+            kernel_limits(DEFAULT_FUEL),
+        )
+        .expect("declare TestInst");
+
+        // instNat : TestInst Nat := TestInst.mk Nat 42
+        let inst_nat = e.k.store.name("TestInst.nat");
+        let inst_nat_ty = {
+            let c = e.cnst(inst_name, &[]);
+            e.app(c, &[nat])
+        };
+        let n42 = e.nat_lit(42);
+        let inst_nat_val = {
+            let mk = e.cnst(ctor_name, &[]);
+            e.app(mk, &[nat, n42])
+        };
+        e.add_decl(
+            Declaration::Definition {
+                name: inst_nat,
+                level_params: Vec::new(),
+                ty: inst_nat_ty,
+                value: inst_nat_val,
+                hints: Hints::Regular(1),
+            },
+            kernel_limits(DEFAULT_FUEL),
+        )
+        .expect("declare TestInst.nat");
+        e.globals.instances.push(inst_nat);
+
+        // instList : {a : Type} -> TestInst a -> TestInst (List a)
+        //          := fun {a} ia => TestInst.mk (List a) (Nat.add (TestInst.0 ia) 1)
+        let inst_list = e.k.store.name("TestInst.list");
+        let a_imp = e.mk_local("a", ty1, BinderInfo::Implicit);
+        let inst_a_imp = {
+            let c = e.cnst(inst_name, &[]);
+            e.app(c, &[a_imp])
+        };
+        let ia = e.mk_local("ia", inst_a_imp, BinderInfo::InstImplicit);
+        let list_a = e.app(list_c, &[a_imp]);
+        let inst_list_a = {
+            let c = e.cnst(inst_name, &[]);
+            e.app(c, &[list_a])
+        };
+        let proj_ia = e.k.store.mk_proj(inst_name, 0, ia);
+        let n1 = e.nat_lit(1);
+        let add_c = e.cnst(e.n.nat_add, &[]);
+        let sum = e.app(add_c, &[proj_ia, n1]);
+        let mk_list = {
+            let mk = e.cnst(ctor_name, &[]);
+            e.app(mk, &[list_a, sum])
+        };
+        let inst_list_ty = e.k.store.mk_pi_fvars(&[a_imp, ia], inst_list_a);
+        let inst_list_val = e.k.store.mk_lambda_fvars(&[a_imp, ia], mk_list);
+        e.add_decl(
+            Declaration::Definition {
+                name: inst_list,
+                level_params: Vec::new(),
+                ty: inst_list_ty,
+                value: inst_list_val,
+                hints: Hints::Regular(2),
+            },
+            kernel_limits(DEFAULT_FUEL),
+        )
+        .expect("declare TestInst.list");
+        e.globals.instances.push(inst_list);
+
+        // Single level: TestInst (List Nat) -> projection reduces to 43.
+        let list_nat = e.app(list_c, &[nat]);
+        let target_ty = {
+            let c = e.cnst(inst_name, &[]);
+            e.app(c, &[list_nat])
+        };
+        let (m, _) = e.fresh_mvar(&[], target_ty, MVarKind::Instance);
+        let proj_m = e.k.store.mk_proj(inst_name, 0, m);
+        let n43 = e.nat_lit(43);
+        assert!(e.unify(proj_m, n43).expect("unify List Nat"));
+        let solved = e.instantiate(m);
+        assert!(!e.has_mvar(solved), "instance mvar should be fully solved");
+
+        // Nested level: TestInst (List (List Nat)) -> projection reduces to 44.
+        let list_list_nat = e.app(list_c, &[list_nat]);
+        let target_ty2 = {
+            let c = e.cnst(inst_name, &[]);
+            e.app(c, &[list_list_nat])
+        };
+        let (m2, _) = e.fresh_mvar(&[], target_ty2, MVarKind::Instance);
+        let proj_m2 = e.k.store.mk_proj(inst_name, 0, m2);
+        let n44 = e.nat_lit(44);
+        assert!(e.unify(proj_m2, n44).expect("unify List (List Nat)"));
+        let solved2 = e.instantiate(m2);
+        assert!(
+            !e.has_mvar(solved2),
+            "nested instance mvar should be fully solved"
+        );
     }
 }

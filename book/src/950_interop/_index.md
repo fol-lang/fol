@@ -167,8 +167,9 @@ guessing its identity, and accepts the GCC and clang families. The selected FOL
 target must equal every sibling target fingerprint before generated files or
 backend compilation are allowed.
 
-Other Linux architectures, Apple targets, Windows targets, frameworks, import
-libraries, and multiple imports per artifact remain uncertified.
+Other Linux architectures, Apple targets, Windows targets, frameworks, and
+import libraries remain uncertified. Multiple `add_c_import` attachments on one
+artifact are supported and verified by `test/v4_c_multi_import.rs`.
 
 ## What crosses
 
@@ -209,6 +210,7 @@ Importing, C to FOL — FOL calls a C provider through a checked manifest:
 | a list of handles with its count (`const git_commit *parents[]`) | a `buffer` whose elements are a domain's handles: a borrowed `vec[D[bor]]` of loans, crossing as an array of their addresses |
 | an output buffer whose written count comes back through a pointer (`EVP_DigestFinal_ex`), or whose count carries the room in and back under a status (zlib's `compress`) | `written_buffer` / `written_length` / `written_capacity` (and `written_length_in = "capacity"`): a mutable loan of a FOL vector with at least the declared room, shortened to what the provider wrote |
 | a provider-allocated buffer | a FOL vector, copied and released in the call |
+| a NUL-terminated C string parameter (`const char *`) | `string`: a FOL `str` passed as a NUL-terminated C string |
 | status codes | FOL's ordinary or recoverable channel, per the overlay |
 | opaque handles | a `lin` linear resource with a paired destroy routine |
 | a handle's public fields (`face->num_glyphs`, `face->glyph->outline`) | `fields` on the domain: one getter per field through a borrowed handle -- a scalar copied out, a pointer or embedded record handed back as a borrow-only domain's handle |
@@ -975,9 +977,9 @@ shared, and a text position one of them lacks is simply not that one's.
 
 A kept callback needs a real context: `callback_context = "none"` with
 `callback_kept_by` is refused, because without a context there is nothing the
-provider hands back to find the closure by. A provider that keeps its context
-somewhere other than the call that installs the callback — expat's
-`XML_SetUserData` — is not yet importable.
+provider hands back to find the closure by. Providers that store user data
+through a separate setter (such as expat's `XML_SetUserData`) use
+`context_setter`, described below.
 
 See `examples/v4_c_callback_kept`, and `examples/v4_c_sqlite`, whose progress
 handler is one: SQLite keeps it on the connection and fires it from inside
@@ -1130,8 +1132,8 @@ text through all three keys at once.
 
 ## Verification commands
 
-Run these on GNU/Linux from the FOL root with `parc`, `linc`, and `gerc` as
-sibling checkouts:
+Run these on GNU/Linux from the FOL root (Cargo fetches the pinned `parc`,
+`linc`, and `gerc` revisions automatically):
 
 ```sh
 make interop-check interop-locked test-interop

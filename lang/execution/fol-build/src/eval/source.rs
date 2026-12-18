@@ -16,7 +16,7 @@ pub fn evaluate_build_source(
     build_path: &Path,
     _source: &str,
 ) -> Result<Option<EvaluatedBuildSource>, BuildEvaluationError> {
-    let Some((executor, body)) = BuildBodyExecutor::from_file(build_path)? else {
+    let Some((template_executor, body)) = BuildBodyExecutor::from_file(build_path)? else {
         return Ok(None);
     };
     let mut resolved_inputs = request.inputs.options.clone();
@@ -26,7 +26,8 @@ pub fn evaluate_build_source(
     if let Some(optimize) = request.inputs.optimize {
         resolved_inputs.insert("optimize".to_string(), optimize.as_str().to_string());
     }
-    let first_output = executor
+    let first_output = template_executor
+        .clone()
         .with_resolved_inputs(resolved_inputs)
         .with_install_prefix(request.inputs.install_prefix.clone())
         .execute(&body)?;
@@ -42,21 +43,12 @@ pub fn evaluate_build_source(
         operations: first_output.operations,
     })?;
 
-    // Execute a second time with declarations, defaults, and CLI overrides
-    // resolved. This makes conditional graph construction deterministic and
-    // ensures option handles cannot leak unresolved spellings into artifacts.
-    let Some((executor, body)) = BuildBodyExecutor::from_file(build_path)? else {
-        return Err(BuildEvaluationError::new(
-            BuildEvaluationErrorKind::Internal,
-            "build entry disappeared between evaluation passes",
-        ));
-    };
     let resolved_inputs = first_result
         .resolved_options
         .iter()
         .map(|(name, value)| (name.to_string(), value.to_string()))
         .collect();
-    let exec_output = executor
+    let exec_output = template_executor
         .with_resolved_inputs(resolved_inputs)
         .with_install_prefix(request.inputs.install_prefix.clone())
         .execute(&body)?;

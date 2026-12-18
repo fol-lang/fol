@@ -149,11 +149,17 @@ impl PackageGitSourceSession {
                 })?;
             }
             let repository = git.repository.as_str();
+            validate_git_repository_arg(repository, locator)?;
             let staging = staging_path(&cache_root);
             remove_stale_staging(&staging, locator)?;
             run_git(
                 None,
-                &["clone", repository, staging.to_string_lossy().as_ref()],
+                &[
+                    "clone",
+                    "--",
+                    repository,
+                    staging.to_string_lossy().as_ref(),
+                ],
                 locator,
                 "clone into source cache",
             )?;
@@ -185,17 +191,20 @@ impl PackageGitSourceSession {
             )
         })?;
         let spec = if let Some(rev) = &git.selector.rev {
+            validate_git_ref_arg("rev", rev, locator)?;
             format!("{rev}^{{commit}}")
         } else if let Some(tag) = &git.selector.tag {
+            validate_git_ref_arg("tag", tag, locator)?;
             format!("refs/tags/{tag}^{{commit}}")
         } else if let Some(branch) = &git.selector.branch {
+            validate_git_ref_arg("branch", branch, locator)?;
             format!("refs/remotes/origin/{branch}^{{commit}}")
         } else {
             let cached = format!("{CACHED_DEFAULT_HEAD}^{{commit}}");
             for candidate in [cached.as_str(), "refs/remotes/origin/HEAD^{commit}"] {
                 if let Ok(revision) = run_git_capture(
                     Some(cache_root),
-                    &["rev-parse", "--verify", candidate],
+                    &["rev-parse", "--verify", "--end-of-options", candidate],
                     locator,
                     "resolve cached default revision",
                 ) {
@@ -206,7 +215,7 @@ impl PackageGitSourceSession {
         };
         run_git_capture(
             Some(cache_root),
-            &["rev-parse", spec.as_str()],
+            &["rev-parse", "--verify", "--end-of-options", spec.as_str()],
             locator,
             "resolve selected revision",
         )
@@ -249,7 +258,9 @@ impl PackageGitSourceSession {
         let selected_revision = if revision.trim().is_empty() {
             self.resolve_revision(locator, &cache_root)?
         } else {
-            revision.trim().to_string()
+            let trimmed = revision.trim();
+            validate_git_ref_arg("revision", trimmed, locator)?;
+            trimmed.to_string()
         };
         self.verify_selected_revision(locator, &selected_revision)?;
         let materialization = PackageGitMaterialization::new(
@@ -284,6 +295,7 @@ impl PackageGitSourceSession {
             &[
                 "clone",
                 "--no-checkout",
+                "--",
                 cache_root.to_string_lossy().as_ref(),
                 staging.to_string_lossy().as_ref(),
             ],
@@ -292,7 +304,7 @@ impl PackageGitSourceSession {
         )?;
         run_git(
             Some(&staging),
-            &["checkout", "--force", selected_revision.as_str()],
+            &["checkout", "--force", selected_revision.as_str(), "--"],
             locator,
             "check out pinned revision",
         )?;
@@ -337,6 +349,47 @@ pub fn wrap_git_failure(
             detail.into()
         ),
     )
+}
+
+fn validate_git_repository_arg(
+    repository: &str,
+    locator: &PackageLocator,
+) -> Result<(), PackageError> {
+    if repository.is_empty()
+        || repository.starts_with('-')
+        || repository.chars().any(|ch| ch.is_control())
+    {
+        return Err(PackageError::new(
+            PackageErrorKind::InvalidInput,
+            format!(
+                "git dependency '{}' has unsafe repository argument '{}'",
+                locator.raw, repository
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_git_ref_arg(
+    label: &str,
+    value: &str,
+    locator: &PackageLocator,
+) -> Result<(), PackageError> {
+    if value.is_empty()
+        || value.starts_with('-')
+        || value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err(PackageError::new(
+            PackageErrorKind::InvalidInput,
+            format!(
+                "git dependency '{}' has invalid {label} selector '{}'",
+                locator.raw, value
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// An exclusive lock on one repository's cache, held while it is cloned,
@@ -824,6 +877,21 @@ mod tests {
 
         assert!(error.message().contains("offline git cache"));
         std::fs::remove_dir_all(temp_root).ok();
+    }
+
+    #[test]
+    fn resolve_revision_rejects_option_like_selectors() {
+        let temp_root = temp_root("reject_option_rev");
+        let cache = temp_root.join("cache");
+        let store = temp_root.join("store");
+        let session = PackageGitSourceSession::new(&cache, &store);
+        let mut locator = crate::parse_package_locator("https://github.com/bresilla/logtiny.git")
+            .expect("valid locator");
+        locator.git.as_mut().expect("git locator").selector.rev = Some("--all".to_string());
+        let err = session
+            .resolve_revision(&locator, &cache)
+            .expect_err("rev='--all' must be rejected");
+        assert!(err.message().contains("invalid rev selector"));
     }
 
     fn temp_root(label: &str) -> fol_testkit::TempFixture {

@@ -435,11 +435,18 @@ fn lsp_publishes_live_proof_diagnostics_goals_after_and_tactic_completions() {
         "expected hypothesis `h` in proof argument completions: {arg_completions:?}"
     );
 
-    // Persistent verdict cache exists under `.fol/build/proof/lsp.verdicts`.
+    // Verdict cache lives outside the user workspace in temp/XDG cache.
     assert!(
-        root.join(".fol/build/proof/lsp.verdicts").exists(),
-        "expected persistent LSP verdict cache file"
+        !root.join(".fol").exists(),
+        "LSP proof check must not mutate workspace with .fol/"
     );
+    let cache_file = super::super::proofs::lsp_proof_cache_path(&root);
+    assert!(
+        cache_file.exists(),
+        "expected persistent LSP verdict cache at {}",
+        cache_file.display()
+    );
+    let _ = fs::remove_file(&cache_file);
 
     fs::remove_dir_all(root).ok();
 }

@@ -1,7 +1,13 @@
-use crate::source_scan::{mask_comments, scan_source, BraceEvent, BraceKind};
+use crate::source_scan::{mask_comments, scan_source};
 use crate::{EditorError, EditorErrorKind, EditorResult, LspPosition, LspRange};
 
 const INDENT_WIDTH: usize = 4;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IndentDelim {
+    Brace,
+    Group { indented: bool },
+}
 
 pub fn format_document(text: &str) -> String {
     if text.is_empty() {
@@ -10,20 +16,12 @@ pub fn format_document(text: &str) -> String {
 
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let source_scan = scan_source(&normalized);
-    // The scanner tracks `{}` only, which is the block structure. A call or a
-    // literal split across lines is held open by `(`/`[` instead, and without
-    // counting those every continuation line was parked at the statement's own
-    // indent -- the arguments of a wrapped call sat level with the call itself.
-    // `masked_code` blanks BOTH comments and string bodies. The comment-only
-    // mask counts a `[` inside a string literal as structural, which silently
-    // adds an indent level to every line after it for the rest of the file.
     let masked_lines = source_scan
         .masked_code
         .split('\n')
         .map(str::to_string)
         .collect::<Vec<_>>();
-    let mut continuation = 0usize;
-    let mut depth = 0usize;
+    let mut stack: Vec<(IndentDelim, usize)> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
 
     for (line_index, raw_line) in normalized.split('\n').enumerate() {
@@ -40,20 +38,11 @@ pub fn format_document(text: &str) -> String {
             continue;
         }
 
-        let line_events = source_scan
-            .braces
-            .iter()
-            .filter(|event| event.position.line == line_index as u32)
-            .copied()
-            .collect::<Vec<_>>();
         let masked_line = masked_lines
             .get(line_index)
             .map(String::as_str)
             .unwrap_or("");
-        // A line that opens with the closer sits at the level it closes back to.
-        let indent_depth = depth
-            .saturating_sub(leading_closing_brace_count(raw_line, &line_events))
-            + continuation.saturating_sub(leading_group_closers(masked_line));
+        let indent_depth = indent_depth_for_line(&stack, masked_line);
         if protection.starts_protected {
             lines.push(raw_line.to_string());
         } else {
@@ -65,20 +54,13 @@ pub fn format_document(text: &str) -> String {
             };
             lines.push(format!("{indent}{content}"));
         }
-        depth = update_brace_depth(&line_events, depth);
-        // `graph.add_exe({` opens a group AND a block on one line. The block
-        // already indents what follows, so counting the group as well would
-        // indent it twice; the group closes on the same line as the block.
-        let opens_block = line_events
-            .iter()
-            .any(|event| event.kind == BraceKind::Open);
-        // A line that opens a block must not ALSO add a group level -- the
-        // block already indents what follows. Its group CLOSERS still count,
-        // though: `) {` ending a wrapped `loop` condition closes the group it
-        // opened, and skipping that left the level stuck on for the whole file.
-        continuation = update_group_depth(masked_line, continuation, opens_block);
+        update_delim_stack(&mut stack, masked_line, line_index);
     }
 
+    let depth = stack
+        .iter()
+        .filter(|(delim, _)| matches!(delim, IndentDelim::Brace))
+        .count();
     let ends_in_protected_content = source_scan.terminal_unclosed;
     if !ends_in_protected_content {
         while matches!(lines.last(), Some(line) if line.is_empty()) {
@@ -187,52 +169,80 @@ impl FormatResult {
     }
 }
 
-fn leading_closing_brace_count(line: &str, events: &[BraceEvent]) -> usize {
-    let first_non_whitespace = line.chars().position(|ch| !ch.is_whitespace()).unwrap_or(0) as u32;
-    let mut expected_character = first_non_whitespace;
-    events
+fn indent_depth_for_line(stack: &[(IndentDelim, usize)], masked_line: &str) -> usize {
+    let mut depth = stack
         .iter()
-        .take_while(|event| {
-            if event.kind == BraceKind::Close && event.position.character == expected_character {
-                expected_character += 1;
-                true
-            } else {
-                false
+        .filter(|(delim, _)| {
+            matches!(
+                delim,
+                IndentDelim::Brace | IndentDelim::Group { indented: true }
+            )
+        })
+        .count();
+    let mut preview: Vec<IndentDelim> = stack.iter().map(|(delim, _)| *delim).collect();
+    for ch in masked_line.trim_start().chars() {
+        match ch {
+            '}' => {
+                if let Some(pos) = preview
+                    .iter()
+                    .rposition(|d| matches!(d, IndentDelim::Brace))
+                {
+                    preview.remove(pos);
+                    depth = depth.saturating_sub(1);
+                }
             }
-        })
-        .count()
+            ')' | ']' => {
+                if let Some(pos) = preview
+                    .iter()
+                    .rposition(|d| matches!(d, IndentDelim::Group { .. }))
+                {
+                    if matches!(preview.remove(pos), IndentDelim::Group { indented: true }) {
+                        depth = depth.saturating_sub(1);
+                    }
+                }
+            }
+            _ => break,
+        }
+    }
+    depth
 }
 
-/// How many `)`/`]` a line opens with, so the line closing a wrapped group
-/// lines up with the line that opened it rather than with its contents.
-fn leading_group_closers(masked_line: &str) -> usize {
-    masked_line
-        .trim_start()
-        .chars()
-        .take_while(|ch| matches!(ch, ')' | ']'))
-        .count()
-}
-
-/// Net unclosed `(`/`[` after this line. Braces are the block structure and are
-/// counted separately; these two only ever mean "this statement continues".
-/// Only consulted for lines that do not open a block of their own.
-fn update_group_depth(masked_line: &str, initial_depth: usize, opens_block: bool) -> usize {
-    masked_line
-        .chars()
-        .fold(initial_depth, |depth, ch| match ch {
-            '(' | '[' if !opens_block => depth + 1,
-            ')' | ']' => depth.saturating_sub(1),
-            _ => depth,
-        })
-}
-
-fn update_brace_depth(events: &[BraceEvent], initial_depth: usize) -> usize {
-    events
+fn update_delim_stack(stack: &mut Vec<(IndentDelim, usize)>, masked_line: &str, line_index: usize) {
+    for ch in masked_line.chars() {
+        match ch {
+            '{' => stack.push((IndentDelim::Brace, line_index)),
+            '(' | '[' => stack.push((IndentDelim::Group { indented: true }, line_index)),
+            '}' => {
+                if let Some(pos) = stack
+                    .iter()
+                    .rposition(|(d, _)| matches!(d, IndentDelim::Brace))
+                {
+                    stack.remove(pos);
+                }
+            }
+            ')' | ']' => {
+                if let Some(pos) = stack
+                    .iter()
+                    .rposition(|(d, _)| matches!(d, IndentDelim::Group { .. }))
+                {
+                    stack.remove(pos);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(last_brace) = stack
         .iter()
-        .fold(initial_depth, |depth, event| match event.kind {
-            BraceKind::Open => depth + 1,
-            BraceKind::Close => depth.saturating_sub(1),
-        })
+        .rposition(|(d, l)| matches!(d, IndentDelim::Brace) && *l == line_index)
+    {
+        for (delim, opened_line) in &mut stack[..last_brace] {
+            if *opened_line == line_index {
+                if let IndentDelim::Group { indented } = delim {
+                    *indented = false;
+                }
+            }
+        }
+    }
 }
 
 fn whole_document_range(text: &str) -> LspRange {
@@ -534,5 +544,38 @@ fun[] main(): int = {\n    return helper();\n};\n"
         assert_eq!(edit.range.start.character, 0);
         assert_eq!(edit.range.end.line, 2);
         assert_eq!(edit.range.end.character, 2);
+    }
+
+    #[test]
+    fn formatter_indents_nested_call_with_brace_records_cleanly() {
+        let source = concat!(
+            "pro[] build(): non = {\n",
+            "outer(\n",
+            "inner({\n",
+            "x = 1,\n",
+            "}),\n",
+            "second,\n",
+            ");\n",
+            "foo({ x = 1 },\n",
+            "y,\n",
+            ");\n",
+            "};\n",
+        );
+        let expected = concat!(
+            "pro[] build(): non = {\n",
+            "    outer(\n",
+            "        inner({\n",
+            "            x = 1,\n",
+            "        }),\n",
+            "        second,\n",
+            "    );\n",
+            "    foo({ x = 1 },\n",
+            "        y,\n",
+            "    );\n",
+            "};\n",
+        );
+
+        assert_eq!(format_document(source), expected);
+        assert_eq!(format_document(expected), expected);
     }
 }

@@ -1185,6 +1185,17 @@ pub(crate) fn type_ownership_op(
             ));
         }
     }
+    if (copy || clone) && typed.type_resolves_to_lin(operand_type) {
+        return Err(with_node_origin(
+            resolved,
+            node,
+            TypecheckErrorKind::Ownership,
+            format!(
+                "'{}' is a linear resource and cannot be duplicated; only '[mov]' and '[fin]' consume one",
+                super::helpers::describe_type(typed, operand_type)
+            ),
+        ));
+    }
     if copy && crate::decls::type_lacks_copy(typed, operand_type)? {
         return Err(with_node_origin(
             resolved,

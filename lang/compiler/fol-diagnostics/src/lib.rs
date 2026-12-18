@@ -43,14 +43,6 @@ impl DiagnosticReport {
     }
 
     pub fn add_diagnostic(&mut self, diagnostic: Diagnostic) {
-        // Hard cap at 50 diagnostics
-        if self.diagnostics.len() >= 50 {
-            return;
-        }
-
-        // Suppress only an exact consecutive duplicate. Diagnostics sharing a
-        // code and line can still identify different files, columns, messages,
-        // labels, or recovery guidance and must remain visible.
         if self.diagnostics.last() == Some(&diagnostic) {
             return;
         }
@@ -60,7 +52,36 @@ impl DiagnosticReport {
             Severity::Warning => self.warning_count += 1,
             Severity::Info => {}
         }
-        self.diagnostics.push(diagnostic);
+
+        if self.diagnostics.len() < 50 {
+            self.diagnostics.push(diagnostic);
+            return;
+        }
+
+        if diagnostic.severity == Severity::Error {
+            if let Some(pos) = self
+                .diagnostics
+                .iter()
+                .rposition(|existing| existing.severity != Severity::Error)
+            {
+                self.diagnostics.remove(pos);
+                self.diagnostics.push(diagnostic);
+            }
+        }
+    }
+
+    pub fn is_truncated(&self) -> bool {
+        let displayed_errors = self
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == Severity::Error)
+            .count();
+        let displayed_warnings = self
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == Severity::Warning)
+            .count();
+        self.error_count > displayed_errors || self.warning_count > displayed_warnings
     }
 
     pub fn add_from<T: ToDiagnostic>(&mut self, producer: &T) {
@@ -579,5 +600,40 @@ mod tests {
             "should cap at 50, got {}",
             report.diagnostics.len()
         );
+        assert_eq!(report.error_count, 100);
+        assert!(report.is_truncated());
+    }
+
+    #[test]
+    fn error_after_fifty_warnings_is_preserved_and_counted() {
+        let mut report = DiagnosticReport::new();
+        for i in 0..50 {
+            report.add_diagnostic(Diagnostic::warning("W1001", format!("warning {}", i)));
+        }
+        report.add_diagnostic(Diagnostic::error("E1001", "late error"));
+
+        assert!(report.has_errors());
+        assert_eq!(report.error_count, 1);
+        assert_eq!(report.warning_count, 50);
+        assert_eq!(report.diagnostics.len(), 50);
+        assert!(report.is_truncated());
+        assert!(report
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error && d.message == "late error"));
+    }
+
+    #[test]
+    fn exact_fifty_diagnostics_does_not_report_truncated() {
+        let mut report = DiagnosticReport::new();
+        for i in 0..49 {
+            report.add_diagnostic(Diagnostic::warning("W1001", format!("warning {}", i)));
+        }
+        report.add_diagnostic(Diagnostic::error("E1001", "final error"));
+
+        assert_eq!(report.diagnostics.len(), 50);
+        assert!(!report.is_truncated());
+        let rendered = report.output(OutputFormat::Human);
+        assert!(!rendered.contains("output truncated"));
     }
 }

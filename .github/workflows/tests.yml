@@ -32,7 +32,7 @@ jobs:
       matrix:
         include:
           - lane: checks
-            targets: fmt-check lint interop-check tree-check book-check
+            targets: fmt-check lint interop-check tree-check book-check test-freestanding-runtime
           - lane: crates
             targets: test-crates
           - lane: editor

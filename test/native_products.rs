@@ -6,6 +6,7 @@
 //!
 //! Run by `make test-native`.
 
+use fol_testkit::{c_compiler, strip_ansi};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -15,41 +16,6 @@ fn repo_root() -> PathBuf {
 
 fn store_root() -> PathBuf {
     repo_root().join("lang/library")
-}
-
-fn strip_ansi(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut chars = value.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\u{1b}' && matches!(chars.peek(), Some('[')) {
-            chars.next();
-            for next in chars.by_ref() {
-                if next.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-            continue;
-        }
-        out.push(ch);
-    }
-    out
-}
-
-/// A C compiler, or `None` when the suite is running outside `nix develop`.
-fn c_compiler() -> Option<String> {
-    if let Some(clang) = std::env::var_os("FOL_H7_CLANG") {
-        return clang.to_str().map(str::to_string);
-    }
-    for candidate in ["clang", "cc", "gcc"] {
-        if Command::new(candidate)
-            .arg("--version")
-            .output()
-            .is_ok_and(|out| out.status.success())
-        {
-            return Some(candidate.to_string());
-        }
-    }
-    None
 }
 
 /// Write a package declaring one library artifact of `kind`.

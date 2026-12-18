@@ -326,6 +326,13 @@ pub fn collect_with_reader(
                         name,
                         body,
                         ..
+                    }
+                    | AstNode::ProDecl {
+                        syntax_id,
+                        options,
+                        name,
+                        body,
+                        ..
                     } => {
                         let owner = super::laws::owner_namespace(&conv, node, &ns);
                         let routine = full_path(&owner, name);
@@ -392,8 +399,13 @@ pub fn collect_with_reader(
                             }
                         }
                     }
-                    AstNode::TypeDecl { options, name, .. } => {
-                        let span = Span::default();
+                    AstNode::TypeDecl {
+                        syntax_id,
+                        options,
+                        name,
+                        ..
+                    } => {
+                        let span = conv.span_of(*syntax_id).unwrap_or_default();
                         let mut invs = Vec::new();
                         for opt in options {
                             if let TypeOption::Invariant(expr) = opt {
@@ -444,7 +456,7 @@ pub fn collect_with_reader(
 
 fn node_has_contract_or_inv(node: &AstNode) -> bool {
     match strip_comments(node) {
-        AstNode::FunDecl { options, body, .. } => {
+        AstNode::FunDecl { options, body, .. } | AstNode::ProDecl { options, body, .. } => {
             options
                 .iter()
                 .any(|o| matches!(o, FunOption::Requires(_) | FunOption::Ensures(_)))
@@ -465,20 +477,20 @@ fn node_contains_loop_inv(node: &AstNode) -> bool {
         AstNode::Loop {
             invariants, body, ..
         } => !invariants.is_empty() || body.iter().any(node_contains_loop_inv),
-        AstNode::When { cases, default, .. } => {
-            cases.iter().any(|c| match c {
-                WhenCase::Case { body, .. }
-                | WhenCase::Is { body, .. }
-                | WhenCase::In { body, .. }
-                | WhenCase::Has { body, .. }
-                | WhenCase::On { body, .. }
-                | WhenCase::Of { body, .. } => body.iter().any(node_contains_loop_inv),
-            }) || default
-                .as_ref()
-                .is_some_and(|b| b.iter().any(node_contains_loop_inv))
+        AstNode::FunDecl { .. }
+        | AstNode::ProDecl { .. }
+        | AstNode::LogDecl { .. }
+        | AstNode::AnonymousFun { .. }
+        | AstNode::AnonymousPro { .. } => false,
+        other => {
+            let mut found = false;
+            other.for_each_child(&mut |child| {
+                if !found && node_contains_loop_inv(child) {
+                    found = true;
+                }
+            });
+            found
         }
-        AstNode::Block { statements, .. } => statements.iter().any(node_contains_loop_inv),
-        _ => false,
     }
 }
 
@@ -494,8 +506,8 @@ fn prune_unreachable_std(input: &mut ProofInput) {
             }
         };
         insert_chain(raw);
-        if !ns.is_empty() {
-            let full = full_path(ns, raw);
+        for len in (1..=ns.len()).rev() {
+            let full = full_path(&ns[..len], raw);
             insert_chain(&full);
         }
     };
@@ -571,8 +583,8 @@ fn prune_unreachable_std(input: &mut ProofInput) {
             }
         };
         insert_chain(raw);
-        if !ns.is_empty() {
-            let full = full_path(ns, raw);
+        for len in (1..=ns.len()).rev() {
+            let full = full_path(&ns[..len], raw);
             insert_chain(&full);
         }
         any
@@ -580,6 +592,16 @@ fn prune_unreachable_std(input: &mut ProofInput) {
     while changed {
         changed = false;
         for d in &input.decls {
+            if d.package == "std" && !reachable.contains(&d.path) {
+                if let Some(stem) = d.path.strip_suffix("::inv") {
+                    if let Some((routine, tail)) = stem.rsplit_once("::") {
+                        if tail.starts_with("loop") && reachable.contains(routine) {
+                            reachable.insert(d.path.clone());
+                            changed = true;
+                        }
+                    }
+                }
+            }
             if d.package == "std" && reachable.contains(&d.path) {
                 for m in crate::cache::mentioned_paths(&d.module.decls[0]) {
                     if insert_with_ns(&d.module.namespace, &m, &mut reachable) {
@@ -589,11 +611,14 @@ fn prune_unreachable_std(input: &mut ProofInput) {
             }
         }
         for c in &input.contracts {
+            let spec_path = format!("{}::spec", c.routine);
             if c.package == "std"
-                && (reachable.contains(&c.routine)
-                    || reachable.contains(&format!("{}::spec", c.routine)))
+                && (reachable.contains(&c.routine) || reachable.contains(&spec_path))
             {
                 if reachable.insert(c.routine.clone()) {
+                    changed = true;
+                }
+                if reachable.insert(spec_path) {
                     changed = true;
                 }
                 let mut tmp = Vec::new();
@@ -602,6 +627,17 @@ fn prune_unreachable_std(input: &mut ProofInput) {
                 }
                 for m in tmp {
                     if insert_with_ns(&c.namespace, &m, &mut reachable) {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        for li in &input.loop_invariants {
+            if li.package == "std" && reachable.contains(&li.routine) {
+                let mut tmp = Vec::new();
+                crate::cache::collect_paths(&li.term, &mut tmp);
+                for m in tmp {
+                    if insert_with_ns(&li.namespace, &m, &mut reachable) {
                         changed = true;
                     }
                 }
@@ -664,7 +700,7 @@ fn is_exec_logic(node: &AstNode) -> bool {
 
 fn node_has_measure(node: &AstNode) -> bool {
     match strip_comments(node) {
-        AstNode::FunDecl { options, body, .. } => {
+        AstNode::FunDecl { options, body, .. } | AstNode::ProDecl { options, body, .. } => {
             options.iter().any(|o| {
                 matches!(
                     o,
@@ -840,4 +876,105 @@ fn order_by_dependency(decls: Vec<ProofDecl>) -> Vec<ProofDecl> {
     }
     let mut slots: Vec<Option<ProofDecl>> = decls.into_iter().map(Some).collect();
     order.into_iter().filter_map(|i| slots[i].take()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fol_parser::ast::{Literal, LoopCondition, SelectArm, VarOption};
+
+    fn dummy_loop_with_inv() -> AstNode {
+        AstNode::Loop {
+            syntax_id: Some(SyntaxNodeId(1)),
+            condition: Box::new(LoopCondition::Condition(Box::new(AstNode::Literal(
+                Literal::Boolean(true),
+            )))),
+            decreases: None,
+            invariants: vec![AstNode::Literal(Literal::Boolean(true))],
+            body: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn pro_decl_contracts_and_nested_loop_invs_are_detected() {
+        let pro_with_req = AstNode::ProDecl {
+            syntax_id: Some(SyntaxNodeId(2)),
+            options: vec![FunOption::Requires(Box::new(AstNode::Literal(
+                Literal::Boolean(true),
+            )))],
+            generics: Vec::new(),
+            name: "p".to_string(),
+            receiver_type: None,
+            captures: Vec::new(),
+            params: Vec::new(),
+            return_type: None,
+            error_type: None,
+            body: Vec::new(),
+            inquiries: Vec::new(),
+        };
+        assert!(node_has_contract_or_inv(&pro_with_req));
+        assert!(node_has_measure(&pro_with_req));
+
+        let lp = dummy_loop_with_inv();
+        let containers = vec![
+            AstNode::Select {
+                syntax_id: None,
+                arms: vec![SelectArm {
+                    channel: AstNode::Literal(Literal::Integer(0)),
+                    binding: "v".to_string(),
+                    binding_syntax_id: None,
+                    body: vec![lp.clone()],
+                }],
+                default: None,
+            },
+            AstNode::Dfr {
+                syntax_id: None,
+                captures: Vec::new(),
+                body: vec![lp.clone()],
+            },
+            AstNode::Edf {
+                syntax_id: None,
+                captures: Vec::new(),
+                body: vec![lp.clone()],
+            },
+            AstNode::PipeOrHandler {
+                syntax_id: None,
+                binding: "e".to_string(),
+                binding_syntax_id: None,
+                body: vec![lp.clone()],
+            },
+            AstNode::VarDecl {
+                syntax_id: None,
+                options: vec![VarOption::Mutable],
+                name: "x".to_string(),
+                type_hint: None,
+                value: Some(Box::new(lp.clone())),
+            },
+            AstNode::Spawn {
+                detached: false,
+                task: Box::new(lp),
+            },
+        ];
+        for container in &containers {
+            assert!(
+                node_contains_loop_inv(container),
+                "expected loop[inv] to be found inside {container:?}"
+            );
+            let pro_with_body = AstNode::ProDecl {
+                syntax_id: Some(SyntaxNodeId(3)),
+                options: Vec::new(),
+                generics: Vec::new(),
+                name: "q".to_string(),
+                receiver_type: None,
+                captures: Vec::new(),
+                params: Vec::new(),
+                return_type: None,
+                error_type: None,
+                body: vec![container.clone()],
+                inquiries: Vec::new(),
+            };
+            assert!(node_has_contract_or_inv(&pro_with_body));
+            assert!(node_has_measure(&pro_with_body));
+        }
+    }
 }

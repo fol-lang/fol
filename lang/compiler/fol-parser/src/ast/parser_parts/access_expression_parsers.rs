@@ -246,6 +246,11 @@ impl AstParser {
                     "Expected ',', ';', or ']' in pattern access".to_string(),
                 ));
             }
+            let token = tokens.curr(false)?;
+            return Err(ParseError::from_token(
+                &token,
+                "Pattern access exceeded 64-pattern parser limit".to_string(),
+            ));
         }
 
         if let Some(reverse) = self.consume_slice_separator(tokens)? {
@@ -365,6 +370,11 @@ impl AstParser {
                     "Expected ',', ';', or ']' in pattern assignment target".to_string(),
                 ));
             }
+            let token = tokens.curr(false)?;
+            return Err(ParseError::from_token(
+                &token,
+                "Pattern assignment target exceeded 64-pattern parser limit".to_string(),
+            ));
         }
 
         if let Some(reverse) = self.consume_slice_separator(tokens)? {

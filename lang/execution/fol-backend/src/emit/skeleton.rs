@@ -1,10 +1,9 @@
 use crate::{
     mangle_package_module_name, plan_generated_crate_layout, plan_namespace_layouts,
-    plan_package_layouts, render_entry_definition, render_entry_trait_impl,
-    render_global_declaration, render_record_definition, render_record_trait_impl,
-    render_rust_type_in_workspace, BackendArtifact, BackendConfig, BackendError, BackendErrorKind,
-    BackendMainEntryResultObservation, BackendResult, BackendRuntimeTier, BackendSession,
-    EmittedRustFile,
+    plan_package_layouts, render_entry_trait_impl, render_global_declaration,
+    render_record_trait_impl, render_rust_type_in_workspace, BackendArtifact, BackendConfig,
+    BackendError, BackendErrorKind, BackendMainEntryResultObservation, BackendResult,
+    BackendRuntimeTier, BackendSession, EmittedRustFile,
 };
 use fol_lower::{LoweredBuiltinType, LoweredType, LoweredTypeId};
 use fol_types::{TargetBoard, TargetExecution};
@@ -305,11 +304,17 @@ pub fn emit_namespace_module_shells_for_config(
 ) -> BackendResult<Vec<EmittedRustFile>> {
     let mut files = Vec::new();
     let runtime_tier = config.runtime_tier();
+    let mut type_cache = crate::types::TypeRenderCache::new(session.workspace());
     for namespace_plan in plan_namespace_layouts(session) {
         let execution = config.machine_target.execution();
         let target_arch = config.machine_target.arch();
-        let emitted_items =
-            render_namespace_items(session, &namespace_plan, execution, target_arch)?;
+        let emitted_items = render_namespace_items(
+            session,
+            &namespace_plan,
+            execution,
+            target_arch,
+            &mut type_cache,
+        )?;
         let mut contents = if execution.is_portable() {
             "use fol_runtime::core as rt;\nuse fol_runtime::core as rt_model;\n".to_string()
         } else {
@@ -820,6 +825,7 @@ fn render_namespace_items(
     namespace_plan: &crate::NamespaceLayoutPlan,
     execution: TargetExecution,
     target_arch: fol_types::TargetArch,
+    type_cache: &mut crate::types::TypeRenderCache,
 ) -> BackendResult<String> {
     let Some(package) = session
         .workspace()
@@ -842,46 +848,54 @@ fn render_namespace_items(
     types.sort_by_key(|type_decl| type_decl.runtime_type.0);
     for type_decl in &types {
         let rendered = match &type_decl.kind {
-            fol_lower::LoweredTypeDeclKind::Record { .. } => render_record_definition(
-                session.workspace(),
-                &namespace_plan.package_identity,
-                type_decl,
-                session.workspace().type_table(),
-            )
-            .and_then(|definition| {
-                if execution.is_portable() {
-                    return Ok(definition);
-                }
-                Ok(format!(
-                    "{definition}\n{}",
-                    render_record_trait_impl(
-                        session.workspace(),
-                        &namespace_plan.package_identity,
-                        type_decl,
-                        session.workspace().type_table()
-                    )?
-                ))
-            }),
-            fol_lower::LoweredTypeDeclKind::Entry { .. } => render_entry_definition(
-                session.workspace(),
-                &namespace_plan.package_identity,
-                type_decl,
-                session.workspace().type_table(),
-            )
-            .and_then(|definition| {
-                if execution.is_portable() {
-                    return Ok(definition);
-                }
-                Ok(format!(
-                    "{definition}\n{}",
-                    render_entry_trait_impl(
-                        session.workspace(),
-                        &namespace_plan.package_identity,
-                        type_decl,
-                        session.workspace().type_table()
-                    )?
-                ))
-            }),
+            fol_lower::LoweredTypeDeclKind::Record { .. } => {
+                crate::types::render_record_definition_with_cache(
+                    session.workspace(),
+                    &namespace_plan.package_identity,
+                    type_decl,
+                    session.workspace().type_table(),
+                    execution.is_portable(),
+                    type_cache,
+                )
+                .and_then(|definition| {
+                    if execution.is_portable() {
+                        return Ok(definition);
+                    }
+                    Ok(format!(
+                        "{definition}\n{}",
+                        render_record_trait_impl(
+                            session.workspace(),
+                            &namespace_plan.package_identity,
+                            type_decl,
+                            session.workspace().type_table()
+                        )?
+                    ))
+                })
+            }
+            fol_lower::LoweredTypeDeclKind::Entry { .. } => {
+                crate::types::render_entry_definition_with_cache(
+                    session.workspace(),
+                    &namespace_plan.package_identity,
+                    type_decl,
+                    session.workspace().type_table(),
+                    execution.is_portable(),
+                    type_cache,
+                )
+                .and_then(|definition| {
+                    if execution.is_portable() {
+                        return Ok(definition);
+                    }
+                    Ok(format!(
+                        "{definition}\n{}",
+                        render_entry_trait_impl(
+                            session.workspace(),
+                            &namespace_plan.package_identity,
+                            type_decl,
+                            session.workspace().type_table()
+                        )?
+                    ))
+                })
+            }
             fol_lower::LoweredTypeDeclKind::Alias { .. } => Ok(String::new()),
         };
         let rendered = rendered?;

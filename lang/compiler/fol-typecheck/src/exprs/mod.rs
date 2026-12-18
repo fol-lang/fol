@@ -1002,7 +1002,7 @@ fn type_node_with_expectation_inner(
             if let Some(ext_path) = external_file {
                 crate::asm_check::verify_external_asm_file(ext_path, routine_origin.clone())?;
             } else {
-                crate::asm_check::verify_asm_decl(
+                crate::asm_check::verify_asm_decl_in_scope(
                     typed,
                     resolved,
                     name,
@@ -1013,6 +1013,7 @@ fn type_node_with_expectation_inner(
                     arms,
                     fallback.is_some(),
                     routine_origin.clone(),
+                    Some(routine_scope),
                 )?;
             }
             if let Some(fb_body) = fallback {
@@ -1466,6 +1467,7 @@ fn type_node_with_expectation_inner(
                 lowered_params.push(lowered_capture_type);
             }
             let is_procedure = matches!(node, AstNode::AnonymousPro { .. });
+            let anon_sig_origin = node_origin(resolved, node);
             for param in params {
                 let mut param_type =
                     decls::lower_type(typed, resolved, routine_scope, &param.param_type)?;
@@ -1503,6 +1505,12 @@ fn type_node_with_expectation_inner(
                         anonymous_channel_message,
                     ));
                 }
+                helpers::reject_nested_fin_storage(
+                    typed,
+                    param_type,
+                    anon_sig_origin.clone(),
+                    &format!("parameter '{}'", param.name),
+                )?;
                 if let Ok(param_symbol_id) = decls::find_symbol_id_in_scope(
                     resolved,
                     context.source_unit_id,
@@ -1518,6 +1526,14 @@ fn type_node_with_expectation_inner(
                 None | Some(FolType::None) => None,
                 Some(ty) => Some(decls::lower_type(typed, resolved, routine_scope, ty)?),
             };
+            if let Some(expected_return_type) = expected_return_type {
+                helpers::reject_nested_fin_storage(
+                    typed,
+                    expected_return_type,
+                    anon_sig_origin.clone(),
+                    "return type",
+                )?;
+            }
             let expected_error_type = error_type
                 .as_ref()
                 .map(|ty| decls::lower_type(typed, resolved, routine_scope, ty))
@@ -3093,36 +3109,49 @@ fn register_deferred_outer_binding_uses_in_node(
     captured_symbols: &std::collections::BTreeSet<fol_resolver::SymbolId>,
     node: &AstNode,
 ) -> Result<(), TypecheckError> {
-    if let AstNode::Identifier {
-        syntax_id: Some(syntax_id),
-        ..
-    } = helpers::strip_comments(node)
-    {
-        let reference = resolved
-            .reference_at(*syntax_id, ReferenceKind::Identifier)
-            .ok_or_else(|| {
+    let stripped = helpers::strip_comments(node);
+    let referenced_symbol = match stripped {
+        AstNode::Identifier {
+            syntax_id: Some(syntax_id),
+            ..
+        } => {
+            let reference = resolved
+                .reference_at(*syntax_id, ReferenceKind::Identifier)
+                .ok_or_else(|| {
+                    internal_error(
+                        "dfr/edf identifier use lost its resolved reference",
+                        origin_for(resolved, *syntax_id),
+                    )
+                })?;
+            let symbol = reference.resolved.ok_or_else(|| {
                 internal_error(
-                    "dfr/edf identifier use lost its resolved reference",
+                    "dfr/edf identifier use remained unresolved after successful typing",
                     origin_for(resolved, *syntax_id),
                 )
             })?;
-        let symbol = reference.resolved.ok_or_else(|| {
-            internal_error(
-                "dfr/edf identifier use remained unresolved after successful typing",
-                origin_for(resolved, *syntax_id),
-            )
-        })?;
+            Some((*syntax_id, symbol))
+        }
+        AstNode::FunctionCall {
+            syntax_id: Some(syntax_id),
+            ..
+        } => resolved
+            .reference_at(*syntax_id, ReferenceKind::FunctionCall)
+            .and_then(|reference| reference.resolved)
+            .map(|symbol| (*syntax_id, symbol)),
+        _ => None,
+    };
+    if let Some((syntax_id, symbol)) = referenced_symbol {
         let declaration_scope = resolved
             .symbol(symbol)
             .map(|symbol| symbol.scope)
             .ok_or_else(|| {
                 internal_error(
                     "dfr/edf identifier use lost its resolved symbol",
-                    origin_for(resolved, *syntax_id),
+                    origin_for(resolved, syntax_id),
                 )
             })?;
         if scope_is_same_or_ancestor(resolved, declaration_scope, registration_scope) {
-            let origin = origin_for(resolved, *syntax_id).ok_or_else(|| {
+            let origin = origin_for(resolved, syntax_id).ok_or_else(|| {
                 internal_error("dfr/edf identifier use lost its syntax origin", None)
             })?;
             // §2.3: every routine-local outer binding a delayed block uses must

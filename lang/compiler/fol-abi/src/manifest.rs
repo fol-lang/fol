@@ -75,22 +75,17 @@ fn render_type(id: AbiTypeId, ty: &AbiType) -> String {
                     .map(|name| quoted(name))
                     .unwrap_or_else(|| "null".to_string()),
             ));
-            fields.push(("escape".to_string(), quoted(&format!("{escape:?}"))));
-            fields.push(("mutability".to_string(), quoted(&format!("{mutability:?}"))));
-            fields.push((
-                "nullability".to_string(),
-                quoted(&format!("{nullability:?}")),
-            ));
-            fields.push(("ownership".to_string(), quoted(&format!("{ownership:?}"))));
+            fields.push(("escape".to_string(), quoted(escape.as_str())));
+            fields.push(("mutability".to_string(), quoted(mutability.as_str())));
+            fields.push(("nullability".to_string(), quoted(nullability.as_str())));
+            fields.push(("ownership".to_string(), quoted(ownership.as_str())));
             fields.push(("target".to_string(), target.0.to_string()));
         }
         AbiType::Record {
             name,
             fields: record_fields,
-            ..
+            align,
         } => {
-            // Field order is semantic: it decides every offset, so it is
-            // emitted as declared and never sorted.
             let rendered = record_fields
                 .iter()
                 .map(|field| {
@@ -102,6 +97,9 @@ fn render_type(id: AbiTypeId, ty: &AbiType) -> String {
                 })
                 .collect::<Vec<_>>()
                 .join(",");
+            if let Some(align) = align {
+                fields.push(("align".to_string(), align.to_string()));
+            }
             fields.push(("fields".to_string(), format!("[{rendered}]")));
             fields.push(("name".to_string(), quoted(name)));
         }
@@ -135,23 +133,23 @@ fn render_type(id: AbiTypeId, ty: &AbiType) -> String {
             mutability,
         } => {
             fields.push(("element".to_string(), element.0.to_string()));
-            fields.push(("mutability".to_string(), quoted(&format!("{mutability:?}"))));
+            fields.push(("mutability".to_string(), quoted(mutability.as_str())));
         }
         AbiType::CString { mutability } => {
-            fields.push(("mutability".to_string(), quoted(&format!("{mutability:?}"))));
+            fields.push(("mutability".to_string(), quoted(mutability.as_str())));
         }
         AbiType::CStringList { counted } => {
             fields.push(("counted".to_string(), counted.to_string()));
         }
         AbiType::RawBytes { mutability } => {
-            fields.push(("mutability".to_string(), quoted(&format!("{mutability:?}"))));
+            fields.push(("mutability".to_string(), quoted(mutability.as_str())));
         }
         AbiType::RawSlice {
             element,
             mutability,
         } => {
             fields.push(("element".to_string(), element.0.to_string()));
-            fields.push(("mutability".to_string(), quoted(&format!("{mutability:?}"))));
+            fields.push(("mutability".to_string(), quoted(mutability.as_str())));
         }
         AbiType::OffsetPointer => {}
         AbiType::CopiedSlice { element } => {
@@ -579,22 +577,94 @@ fn read_surface(value: &JsonValue) -> Result<ResolvedAbiSurface, ManifestError> 
         }
     }
 
+    for (id, ty) in types.iter() {
+        for referenced in ty.referenced_type_ids() {
+            if types.get(referenced).is_none() {
+                return Err(ManifestError::DanglingTypeId {
+                    symbol: format!("type#{}", id.0),
+                    id: referenced.0 as i64,
+                });
+            }
+        }
+    }
+
     let mut routines = Vec::new();
     for entry in value.array_field("routines")? {
         routines.push(read_routine(entry, &types)?);
     }
 
     let abi = value.field("abi")?;
+    let major = u32::try_from(abi.integer_field("major")?).map_err(|_| {
+        ManifestError::Json(JsonError::WrongType {
+            field: "major".to_string(),
+            expected: "a non-negative 32-bit integer",
+        })
+    })?;
+    let minor = u32::try_from(abi.integer_field("minor")?).map_err(|_| {
+        ManifestError::Json(JsonError::WrongType {
+            field: "minor".to_string(),
+            expected: "a non-negative 32-bit integer",
+        })
+    })?;
     Ok(ResolvedAbiSurface {
         artifact: value.string_field("artifact")?.to_string(),
-        major: u32::try_from(abi.integer_field("major")?).unwrap_or(0),
-        minor: u32::try_from(abi.integer_field("minor")?).unwrap_or(0),
+        major,
+        minor,
         interface: crate::interface::ForeignInterface {
             target,
             types,
             routines,
         },
     })
+}
+
+fn read_mutability(entry: &JsonValue) -> Result<crate::types::AbiMutability, ManifestError> {
+    crate::types::AbiMutability::from_keyword(entry.string_field("mutability")?).ok_or_else(|| {
+        ManifestError::Json(JsonError::WrongType {
+            field: "mutability".to_string(),
+            expected: "\"const\" or \"mutable\"",
+        })
+    })
+}
+
+fn read_nullability(entry: &JsonValue) -> Result<crate::types::AbiNullability, ManifestError> {
+    crate::types::AbiNullability::from_keyword(entry.string_field("nullability")?).ok_or_else(
+        || {
+            ManifestError::Json(JsonError::WrongType {
+                field: "nullability".to_string(),
+                expected: "\"non-null\" or \"nullable\"",
+            })
+        },
+    )
+}
+
+fn read_ownership(entry: &JsonValue) -> Result<crate::types::AbiOwnership, ManifestError> {
+    crate::types::AbiOwnership::from_keyword(entry.string_field("ownership")?).ok_or_else(|| {
+        ManifestError::Json(JsonError::WrongType {
+            field: "ownership".to_string(),
+            expected: "\"borrowed\" or \"transferred\"",
+        })
+    })
+}
+
+fn read_escape(entry: &JsonValue) -> Result<crate::types::AbiEscape, ManifestError> {
+    crate::types::AbiEscape::from_keyword(entry.string_field("escape")?).ok_or_else(|| {
+        ManifestError::Json(JsonError::WrongType {
+            field: "escape".to_string(),
+            expected: "\"call-scoped\" or \"retained\"",
+        })
+    })
+}
+
+fn read_optional_string(entry: &JsonValue, field: &str) -> Result<Option<String>, ManifestError> {
+    match entry.field(field)? {
+        JsonValue::Null => Ok(None),
+        JsonValue::String(text) => Ok(Some(text.clone())),
+        _ => Err(ManifestError::Json(JsonError::WrongType {
+            field: field.to_string(),
+            expected: "a string or null",
+        })),
+    }
 }
 
 fn read_type(entry: &JsonValue) -> Result<AbiType, ManifestError> {
@@ -615,48 +685,24 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ManifestError> {
         },
         "pointer" => AbiType::Pointer {
             target: read_type_index(entry.integer_field("target")?)?,
-            mutability: match entry.string_field("mutability")? {
-                "Const" => crate::types::AbiMutability::Const,
-                _ => crate::types::AbiMutability::Mutable,
-            },
-            nullability: match entry.string_field("nullability")? {
-                "Nullable" => crate::types::AbiNullability::Nullable,
-                _ => crate::types::AbiNullability::NonNull,
-            },
-            ownership: match entry.string_field("ownership")? {
-                "Transferred" => crate::types::AbiOwnership::Transferred,
-                _ => crate::types::AbiOwnership::Borrowed,
-            },
-            escape: match entry.string_field("escape")? {
-                "Retained" => crate::types::AbiEscape::Retained,
-                _ => crate::types::AbiEscape::CallScoped,
-            },
-            destructor: match entry.field("destructor")? {
-                JsonValue::Null => None,
-                other => other.as_str().map(str::to_string),
-            },
+            mutability: read_mutability(entry)?,
+            nullability: read_nullability(entry)?,
+            ownership: read_ownership(entry)?,
+            escape: read_escape(entry)?,
+            destructor: read_optional_string(entry, "destructor")?,
         },
         "c-string" => AbiType::CString {
-            mutability: match entry.string_field("mutability")? {
-                "Const" => crate::types::AbiMutability::Const,
-                _ => crate::types::AbiMutability::Mutable,
-            },
+            mutability: read_mutability(entry)?,
         },
         "c-string-list" => AbiType::CStringList {
-            counted: matches!(entry.field("counted")?, JsonValue::Bool(true)),
+            counted: entry.bool_field("counted")?,
         },
         "raw-bytes" => AbiType::RawBytes {
-            mutability: match entry.string_field("mutability")? {
-                "Const" => crate::types::AbiMutability::Const,
-                _ => crate::types::AbiMutability::Mutable,
-            },
+            mutability: read_mutability(entry)?,
         },
         "raw-slice" => AbiType::RawSlice {
             element: read_type_index(entry.integer_field("element")?)?,
-            mutability: match entry.string_field("mutability")? {
-                "Const" => crate::types::AbiMutability::Const,
-                _ => crate::types::AbiMutability::Mutable,
-            },
+            mutability: read_mutability(entry)?,
         },
         "offset-pointer" => AbiType::OffsetPointer,
         "copied-slice" => AbiType::CopiedSlice {
@@ -675,10 +721,7 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ManifestError> {
         },
         "borrowed-slice" => AbiType::BorrowedSlice {
             element: read_type_index(entry.integer_field("element")?)?,
-            mutability: match entry.string_field("mutability")? {
-                "Const" => crate::types::AbiMutability::Const,
-                _ => crate::types::AbiMutability::Mutable,
-            },
+            mutability: read_mutability(entry)?,
         },
         "record" => {
             let mut fields = Vec::new();
@@ -688,10 +731,26 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ManifestError> {
                     type_id: read_type_index(field.integer_field("type")?)?,
                 });
             }
+            let align = match entry.as_object().and_then(|object| object.get("align")) {
+                None | Some(JsonValue::Null) => None,
+                Some(_) => {
+                    let raw = entry.integer_field("align")?;
+                    let parsed = u64::try_from(raw)
+                        .ok()
+                        .filter(|value| value.is_power_of_two())
+                        .ok_or_else(|| {
+                            ManifestError::Json(JsonError::WrongType {
+                                field: "align".to_string(),
+                                expected: "a power-of-two byte alignment",
+                            })
+                        })?;
+                    Some(parsed)
+                }
+            };
             AbiType::Record {
                 name: entry.string_field("name")?.to_string(),
                 fields,
-                align: None,
+                align,
             }
         }
         "entry" => {
@@ -702,7 +761,13 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ManifestError> {
                     discriminant: variant.integer_field("discriminant")?,
                     payload: match variant.field("payload")? {
                         JsonValue::Null => None,
-                        other => Some(read_type_index(other.as_i64().unwrap_or(-1))?),
+                        JsonValue::Integer(raw) => Some(read_type_index(*raw)?),
+                        _ => {
+                            return Err(ManifestError::Json(JsonError::WrongType {
+                                field: "payload".to_string(),
+                                expected: "a type index or null",
+                            }))
+                        }
                     },
                 });
             }
@@ -718,7 +783,13 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ManifestError> {
         "callback" => {
             let mut parameters = Vec::new();
             for parameter in entry.array_field("parameters")? {
-                parameters.push(read_type_index(parameter.as_i64().unwrap_or(-1))?);
+                let raw = parameter.as_i64().ok_or_else(|| {
+                    ManifestError::Json(JsonError::WrongType {
+                        field: "parameters".to_string(),
+                        expected: "a type index",
+                    })
+                })?;
+                parameters.push(read_type_index(raw)?);
             }
             AbiType::Callback {
                 parameters,
@@ -733,10 +804,7 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ManifestError> {
                         })
                     }
                 },
-                keeper_record: match entry.field("keeper_record")? {
-                    JsonValue::Null => None,
-                    other => other.as_str().map(str::to_string),
-                },
+                keeper_record: read_optional_string(entry, "keeper_record")?,
             }
         }
         other => {
@@ -755,9 +823,15 @@ fn read_routine(entry: &JsonValue, types: &AbiTypeTable) -> Result<ForeignRoutin
             name: parameter.string_field("name")?.to_string(),
             type_id: read_referenced_type(parameter.integer_field("type")?, types, &symbol)?,
             direction: match parameter.string_field("direction")? {
+                "in" => crate::interface::AbiDirection::In,
                 "out" => crate::interface::AbiDirection::Out,
                 "inout" => crate::interface::AbiDirection::InOut,
-                _ => crate::interface::AbiDirection::In,
+                _ => {
+                    return Err(ManifestError::Json(JsonError::WrongType {
+                        field: "direction".to_string(),
+                        expected: "\"in\", \"out\", or \"inout\"",
+                    }))
+                }
             },
         });
     }
@@ -797,9 +871,15 @@ fn read_routine(entry: &JsonValue, types: &AbiTypeTable) -> Result<ForeignRoutin
         result: read_referenced_type(entry.integer_field("result")?, types, &symbol)?,
         error: match entry.field("error")? {
             JsonValue::Null => AbiErrorContract::Infallible,
-            other => AbiErrorContract::Recoverable {
-                error_type: read_referenced_type(other.as_i64().unwrap_or(-1), types, &symbol)?,
+            JsonValue::Integer(raw) => AbiErrorContract::Recoverable {
+                error_type: read_referenced_type(*raw, types, &symbol)?,
             },
+            _ => {
+                return Err(ManifestError::Json(JsonError::WrongType {
+                    field: "error".to_string(),
+                    expected: "a type index or null",
+                }))
+            }
         },
         // Neither selection nor effects nor origin is an ABI fact, so the
         // manifest does not carry them and a read-back surface uses the
@@ -944,10 +1024,23 @@ fn render_routine_with_types(routine: &ForeignRoutine, table: &AbiTypeTable) -> 
 
 /// A type rendered structurally, independent of its id.
 fn expand_type(id: AbiTypeId, table: &AbiTypeTable) -> String {
+    let mut visiting = std::collections::BTreeSet::new();
+    expand_type_inner(id, table, &mut visiting)
+}
+
+fn expand_type_inner(
+    id: AbiTypeId,
+    table: &AbiTypeTable,
+    visiting: &mut std::collections::BTreeSet<AbiTypeId>,
+) -> String {
+    if !visiting.insert(id) {
+        return format!("cycle({})", id.0);
+    }
     let Some(ty) = table.get(id) else {
+        visiting.remove(&id);
         return "?".to_string();
     };
-    match ty {
+    let rendered = match ty {
         AbiType::Scalar(scalar) => scalar.c_type(),
         AbiType::Void => "void".to_string(),
         AbiType::Pointer {
@@ -959,17 +1052,30 @@ fn expand_type(id: AbiTypeId, table: &AbiTypeTable) -> String {
             destructor,
         } => format!(
             "ptr({},{mutability:?},{nullability:?},{ownership:?},{escape:?},{})",
-            expand_type(*target, table),
+            expand_type_inner(*target, table, visiting),
             destructor.as_deref().unwrap_or("-")
         ),
-        AbiType::Record { name, fields, .. } => format!(
-            "record {name}({})",
-            fields
-                .iter()
-                .map(|field| format!("{}:{}", field.name, expand_type(field.type_id, table)))
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
+        AbiType::Record {
+            name,
+            fields,
+            align,
+        } => {
+            let align_suffix = align
+                .map(|bytes| format!("@align({bytes})"))
+                .unwrap_or_default();
+            format!(
+                "record {name}{align_suffix}({})",
+                fields
+                    .iter()
+                    .map(|field| format!(
+                        "{}:{}",
+                        field.name,
+                        expand_type_inner(field.type_id, table, visiting)
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        }
         AbiType::Entry {
             name,
             tag,
@@ -985,7 +1091,7 @@ fn expand_type(id: AbiTypeId, table: &AbiTypeTable) -> String {
                     variant.discriminant,
                     variant
                         .payload
-                        .map(|id| expand_type(id, table))
+                        .map(|id| expand_type_inner(id, table, visiting))
                         .unwrap_or_else(|| "-".to_string())
                 ))
                 .collect::<Vec<_>>()
@@ -996,7 +1102,10 @@ fn expand_type(id: AbiTypeId, table: &AbiTypeTable) -> String {
             element,
             mutability,
         } => {
-            format!("slice({},{mutability:?})", expand_type(*element, table))
+            format!(
+                "slice({},{mutability:?})",
+                expand_type_inner(*element, table, visiting)
+            )
         }
         AbiType::CString { mutability } => format!("cstring({mutability:?})"),
         AbiType::CStringList { counted } => format!("cstring_list({counted})"),
@@ -1004,14 +1113,22 @@ fn expand_type(id: AbiTypeId, table: &AbiTypeTable) -> String {
         AbiType::RawSlice {
             element,
             mutability,
-        } => format!("raw_slice({},{mutability:?})", expand_type(*element, table)),
+        } => format!(
+            "raw_slice({},{mutability:?})",
+            expand_type_inner(*element, table, visiting)
+        ),
         AbiType::OffsetPointer => "offset_ptr".to_string(),
         AbiType::CopiedSlice { element } => {
-            format!("copied_slice({})", expand_type(*element, table))
+            format!(
+                "copied_slice({})",
+                expand_type_inner(*element, table, visiting)
+            )
         }
         AbiType::CopiedString => "copied cstring".to_string(),
         AbiType::CopiedStringList => "copied cstring list".to_string(),
-        AbiType::Array { element, len } => format!("{}[{len}]", expand_type(*element, table)),
+        AbiType::Array { element, len } => {
+            format!("{}[{len}]", expand_type_inner(*element, table, visiting))
+        }
         AbiType::OpaqueHandle { name } => format!("handle {name}"),
         AbiType::Callback {
             parameters, result, ..
@@ -1019,10 +1136,129 @@ fn expand_type(id: AbiTypeId, table: &AbiTypeTable) -> String {
             "callback({}) -> {}",
             parameters
                 .iter()
-                .map(|id| expand_type(*id, table))
+                .map(|id| expand_type_inner(*id, table, visiting))
                 .collect::<Vec<_>>()
                 .join(","),
-            expand_type(*result, table)
+            expand_type_inner(*result, table, visiting)
         ),
+    };
+    visiting.remove(&id);
+    rendered
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interface::{
+        AbiCallingConvention, AbiDirection, AbiEffects, AbiErrorContract, AbiFacing, AbiParameter,
+        AbiSourceOrigin, ExportSelection, ForeignInterface, ForeignRoutine,
+    };
+    use crate::types::{AbiEscape, AbiField, AbiMutability, AbiNullability, AbiOwnership};
+
+    fn sample_manifest() -> AbiManifest {
+        let mut types = AbiTypeTable::new();
+        let u64_id = types.intern_int(fol_types::IntWidth::U64);
+        let rec_id = types.intern(AbiType::Record {
+            name: "AlignedState".to_string(),
+            fields: vec![AbiField {
+                name: "word".to_string(),
+                type_id: u64_id,
+            }],
+            align: Some(64),
+        });
+        let ptr_id = types.intern(AbiType::Pointer {
+            target: rec_id,
+            mutability: AbiMutability::Const,
+            nullability: AbiNullability::NonNull,
+            ownership: AbiOwnership::Borrowed,
+            escape: AbiEscape::CallScoped,
+            destructor: None,
+        });
+        let list_id = types.intern(AbiType::CStringList { counted: true });
+        let void_id = types.intern(AbiType::Void);
+        let surface = ResolvedAbiSurface {
+            artifact: "demo".to_string(),
+            major: 1,
+            minor: 2,
+            interface: ForeignInterface {
+                target: fol_types::ResolvedTarget::resolve("x86_64-linux-gnu").expect("target"),
+                types,
+                routines: vec![ForeignRoutine {
+                    fol_path: "demo::run".to_string(),
+                    symbol: "demo_run".to_string(),
+                    convention: AbiCallingConvention::C,
+                    facing: AbiFacing::Export,
+                    parameters: vec![
+                        AbiParameter {
+                            name: "state".to_string(),
+                            type_id: ptr_id,
+                            direction: AbiDirection::In,
+                        },
+                        AbiParameter {
+                            name: "args".to_string(),
+                            type_id: list_id,
+                            direction: AbiDirection::In,
+                        },
+                    ],
+                    result: void_id,
+                    error: AbiErrorContract::Infallible,
+                    handle: None,
+                    selection: ExportSelection {
+                        package_visible: true,
+                        abi_selected: true,
+                    },
+                    effects: AbiEffects::default(),
+                    origin: AbiSourceOrigin::default(),
+                }],
+            },
+        };
+        AbiManifest {
+            surface,
+            provenance: BuildProvenance {
+                compiler: "0.6.1".to_string(),
+                runtime: "fol-runtime".to_string(),
+                profile: "debug".to_string(),
+                native_inputs: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn record_align_round_trips_and_enum_casing_is_lowercase() {
+        let manifest = sample_manifest();
+        let json = manifest.canonical_json();
+        assert!(json.contains("\"align\":64"));
+        assert!(json.contains("\"mutability\":\"const\""));
+        assert!(json.contains("\"nullability\":\"non-null\""));
+        assert!(json.contains("\"ownership\":\"borrowed\""));
+        assert!(json.contains("\"escape\":\"call-scoped\""));
+
+        let parsed = AbiManifest::parse(&json).expect("round-trip parse");
+        assert_eq!(parsed, manifest);
+    }
+
+    #[test]
+    fn rejects_bogus_enums_negative_versions_non_booleans_and_bad_align() {
+        let json = sample_manifest().canonical_json();
+        for (old, new) in [
+            ("\"mutability\":\"const\"", "\"mutability\":\"bogus\""),
+            ("\"mutability\":\"const\"", "\"mutability\":\"Const\""),
+            ("\"direction\":\"in\"", "\"direction\":\"sideways\""),
+            ("\"major\":1", "\"major\":-1"),
+            ("\"minor\":2", "\"minor\":-5"),
+            ("\"counted\":true", "\"counted\":\"yes\""),
+            ("\"destructor\":null", "\"destructor\":123"),
+            ("\"align\":64", "\"align\":3"),
+            ("\"target\":1", "\"target\":999"),
+        ] {
+            let mutated = json.replacen(old, new, 1);
+            assert_ne!(mutated, json, "expected mutation for {old} -> {new}");
+            let err =
+                AbiManifest::parse(&mutated).expect_err(&format!("manifest should reject {new}"));
+            assert!(
+                !matches!(err, ManifestError::FingerprintMismatch { .. }),
+                "expected validation error for {new}, got {err:?}"
+            );
+        }
     }
 }

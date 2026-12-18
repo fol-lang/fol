@@ -173,7 +173,10 @@ impl AstParser {
                 if tokens.bump().is_none() {
                     break;
                 }
-                self.skip_layout(tokens).map_err(|e| vec![e])?;
+                if let Err(error) = self.skip_layout(tokens) {
+                    errors.push(error);
+                    break;
+                }
                 continue;
             }
 
@@ -192,10 +195,13 @@ impl AstParser {
                 );
                 match self.parse_binding_alternative_decl(tokens) {
                     Ok(nodes) => {
-                        self.consume_required_semicolon(tokens)
-                            .map_err(|e| vec![e])?;
-                        self.extend_top_level_entries(&mut entries, &token, nodes);
-                        self.bump_if_no_progress(tokens, before);
+                        if let Err(error) = self.consume_required_semicolon(tokens) {
+                            errors.push(error);
+                            self.sync_to_next_declaration(tokens);
+                        } else {
+                            self.extend_top_level_entries(&mut entries, &token, nodes);
+                            self.bump_if_no_progress(tokens, before);
+                        }
                     }
                     Err(error) => {
                         errors.push(error);
@@ -216,10 +222,13 @@ impl AstParser {
                 );
                 match self.parse_var_decl(tokens) {
                     Ok(nodes) => {
-                        self.consume_required_semicolon(tokens)
-                            .map_err(|e| vec![e])?;
-                        self.extend_top_level_entries(&mut entries, &token, nodes);
-                        self.bump_if_no_progress(tokens, before);
+                        if let Err(error) = self.consume_required_semicolon(tokens) {
+                            errors.push(error);
+                            self.sync_to_next_declaration(tokens);
+                        } else {
+                            self.extend_top_level_entries(&mut entries, &token, nodes);
+                            self.bump_if_no_progress(tokens, before);
+                        }
                     }
                     Err(error) => {
                         errors.push(error);
@@ -240,10 +249,13 @@ impl AstParser {
                 );
                 match self.parse_con_decl(tokens) {
                     Ok(nodes) => {
-                        self.consume_required_semicolon(tokens)
-                            .map_err(|e| vec![e])?;
-                        self.extend_top_level_entries(&mut entries, &token, nodes);
-                        self.bump_if_no_progress(tokens, before);
+                        if let Err(error) = self.consume_required_semicolon(tokens) {
+                            errors.push(error);
+                            self.sync_to_next_declaration(tokens);
+                        } else {
+                            self.extend_top_level_entries(&mut entries, &token, nodes);
+                            self.bump_if_no_progress(tokens, before);
+                        }
                     }
                     Err(error) => {
                         errors.push(error);
@@ -264,10 +276,13 @@ impl AstParser {
                 );
                 match self.parse_lab_decl(tokens) {
                     Ok(nodes) => {
-                        self.consume_required_semicolon(tokens)
-                            .map_err(|e| vec![e])?;
-                        self.extend_top_level_entries(&mut entries, &token, nodes);
-                        self.bump_if_no_progress(tokens, before);
+                        if let Err(error) = self.consume_required_semicolon(tokens) {
+                            errors.push(error);
+                            self.sync_to_next_declaration(tokens);
+                        } else {
+                            self.extend_top_level_entries(&mut entries, &token, nodes);
+                            self.bump_if_no_progress(tokens, before);
+                        }
                     }
                     Err(error) => {
                         errors.push(error);
@@ -288,10 +303,13 @@ impl AstParser {
                 );
                 match self.parse_use_decl(tokens) {
                     Ok(nodes) => {
-                        self.consume_required_semicolon(tokens)
-                            .map_err(|e| vec![e])?;
-                        self.extend_top_level_entries(&mut entries, &token, nodes);
-                        self.bump_if_no_progress(tokens, before);
+                        if let Err(error) = self.consume_required_semicolon(tokens) {
+                            errors.push(error);
+                            self.sync_to_next_declaration(tokens);
+                        } else {
+                            self.extend_top_level_entries(&mut entries, &token, nodes);
+                            self.bump_if_no_progress(tokens, before);
+                        }
                     }
                     Err(error) => {
                         errors.push(error);
@@ -312,10 +330,13 @@ impl AstParser {
                 );
                 match self.parse_asm_decl(tokens) {
                     Ok(node) => {
-                        self.consume_required_semicolon(tokens)
-                            .map_err(|e| vec![e])?;
-                        self.push_top_level_entry(&mut entries, &token, node);
-                        self.bump_if_no_progress(tokens, before);
+                        if let Err(error) = self.consume_required_semicolon(tokens) {
+                            errors.push(error);
+                            self.sync_to_next_declaration(tokens);
+                        } else {
+                            self.push_top_level_entry(&mut entries, &token, node);
+                            self.bump_if_no_progress(tokens, before);
+                        }
                     }
                     Err(error) => {
                         errors.push(error);
@@ -336,10 +357,13 @@ impl AstParser {
                 );
                 match self.parse_seg_decl(tokens) {
                     Ok(node) => {
-                        self.consume_required_semicolon(tokens)
-                            .map_err(|e| vec![e])?;
-                        self.push_top_level_entry(&mut entries, &token, node);
-                        self.bump_if_no_progress(tokens, before);
+                        if let Err(error) = self.consume_required_semicolon(tokens) {
+                            errors.push(error);
+                            self.sync_to_next_declaration(tokens);
+                        } else {
+                            self.push_top_level_entry(&mut entries, &token, node);
+                            self.bump_if_no_progress(tokens, before);
+                        }
                     }
                     Err(error) => {
                         errors.push(error);
@@ -360,10 +384,13 @@ impl AstParser {
                 );
                 match self.parse_std_decl(tokens) {
                     Ok(node) => {
-                        self.consume_required_semicolon(tokens)
-                            .map_err(|e| vec![e])?;
-                        self.push_top_level_entry(&mut entries, &token, node);
-                        self.bump_if_no_progress(tokens, before);
+                        if let Err(error) = self.consume_required_semicolon(tokens) {
+                            errors.push(error);
+                            self.sync_to_next_declaration(tokens);
+                        } else {
+                            self.push_top_level_entry(&mut entries, &token, node);
+                            self.bump_if_no_progress(tokens, before);
+                        }
                     }
                     Err(error) => {
                         errors.push(error);
@@ -384,10 +411,13 @@ impl AstParser {
                 );
                 match self.parse_def_decl(tokens) {
                     Ok(node) => {
-                        self.consume_required_semicolon(tokens)
-                            .map_err(|e| vec![e])?;
-                        self.push_top_level_entry(&mut entries, &token, node);
-                        self.bump_if_no_progress(tokens, before);
+                        if let Err(error) = self.consume_required_semicolon(tokens) {
+                            errors.push(error);
+                            self.sync_to_next_declaration(tokens);
+                        } else {
+                            self.push_top_level_entry(&mut entries, &token, node);
+                            self.bump_if_no_progress(tokens, before);
+                        }
                     }
                     Err(error) => {
                         errors.push(error);
@@ -408,10 +438,13 @@ impl AstParser {
                 );
                 match self.parse_alias_decl(tokens) {
                     Ok(node) => {
-                        self.consume_required_semicolon(tokens)
-                            .map_err(|e| vec![e])?;
-                        self.push_top_level_entry(&mut entries, &token, node);
-                        self.bump_if_no_progress(tokens, before);
+                        if let Err(error) = self.consume_required_semicolon(tokens) {
+                            errors.push(error);
+                            self.sync_to_next_declaration(tokens);
+                        } else {
+                            self.push_top_level_entry(&mut entries, &token, node);
+                            self.bump_if_no_progress(tokens, before);
+                        }
                     }
                     Err(error) => {
                         errors.push(error);
@@ -432,10 +465,13 @@ impl AstParser {
                 );
                 match self.parse_type_decl(tokens) {
                     Ok(nodes) => {
-                        self.consume_required_semicolon(tokens)
-                            .map_err(|e| vec![e])?;
-                        self.extend_top_level_entries(&mut entries, &token, nodes);
-                        self.bump_if_no_progress(tokens, before);
+                        if let Err(error) = self.consume_required_semicolon(tokens) {
+                            errors.push(error);
+                            self.sync_to_next_declaration(tokens);
+                        } else {
+                            self.extend_top_level_entries(&mut entries, &token, nodes);
+                            self.bump_if_no_progress(tokens, before);
+                        }
                     }
                     Err(error) => {
                         errors.push(error);
@@ -456,10 +492,13 @@ impl AstParser {
                 );
                 match self.parse_fun_decl(tokens) {
                     Ok(node) => {
-                        self.consume_required_semicolon(tokens)
-                            .map_err(|e| vec![e])?;
-                        self.push_top_level_entry(&mut entries, &token, node);
-                        self.bump_if_no_progress(tokens, before);
+                        if let Err(error) = self.consume_required_semicolon(tokens) {
+                            errors.push(error);
+                            self.sync_to_next_declaration(tokens);
+                        } else {
+                            self.push_top_level_entry(&mut entries, &token, node);
+                            self.bump_if_no_progress(tokens, before);
+                        }
                     }
                     Err(error) => {
                         errors.push(error);
@@ -480,10 +519,13 @@ impl AstParser {
                 );
                 match self.parse_log_decl(tokens) {
                     Ok(node) => {
-                        self.consume_required_semicolon(tokens)
-                            .map_err(|e| vec![e])?;
-                        self.push_top_level_entry(&mut entries, &token, node);
-                        self.bump_if_no_progress(tokens, before);
+                        if let Err(error) = self.consume_required_semicolon(tokens) {
+                            errors.push(error);
+                            self.sync_to_next_declaration(tokens);
+                        } else {
+                            self.push_top_level_entry(&mut entries, &token, node);
+                            self.bump_if_no_progress(tokens, before);
+                        }
                     }
                     Err(error) => {
                         errors.push(error);
@@ -504,10 +546,13 @@ impl AstParser {
                 );
                 match self.parse_thm_decl(tokens) {
                     Ok(node) => {
-                        self.consume_required_semicolon(tokens)
-                            .map_err(|e| vec![e])?;
-                        self.push_top_level_entry(&mut entries, &token, node);
-                        self.bump_if_no_progress(tokens, before);
+                        if let Err(error) = self.consume_required_semicolon(tokens) {
+                            errors.push(error);
+                            self.sync_to_next_declaration(tokens);
+                        } else {
+                            self.push_top_level_entry(&mut entries, &token, node);
+                            self.bump_if_no_progress(tokens, before);
+                        }
                     }
                     Err(error) => {
                         errors.push(error);
@@ -528,10 +573,13 @@ impl AstParser {
                 );
                 match self.parse_pro_decl(tokens) {
                     Ok(node) => {
-                        self.consume_required_semicolon(tokens)
-                            .map_err(|e| vec![e])?;
-                        self.push_top_level_entry(&mut entries, &token, node);
-                        self.bump_if_no_progress(tokens, before);
+                        if let Err(error) = self.consume_required_semicolon(tokens) {
+                            errors.push(error);
+                            self.sync_to_next_declaration(tokens);
+                        } else {
+                            self.push_top_level_entry(&mut entries, &token, node);
+                            self.bump_if_no_progress(tokens, before);
+                        }
                     }
                     Err(error) => {
                         errors.push(error);
@@ -816,7 +864,10 @@ impl AstParser {
                 if tokens.bump().is_none() {
                     break;
                 }
-                self.skip_layout(tokens).map_err(|e| vec![e])?;
+                if let Err(error) = self.skip_layout(tokens) {
+                    errors.push(error);
+                    break;
+                }
                 continue;
             }
 
@@ -880,9 +931,12 @@ impl AstParser {
                 );
                 match self.parse_dot_builtin_call_expr(tokens) {
                     Ok(node) => {
-                        self.push_top_level_entry(&mut entries, &token, node);
-                        self.consume_required_semicolon(tokens)
-                            .map_err(|e| vec![e])?;
+                        if let Err(error) = self.consume_required_semicolon(tokens) {
+                            errors.push(error);
+                            self.sync_to_next_declaration(tokens);
+                        } else {
+                            self.push_top_level_entry(&mut entries, &token, node);
+                        }
                     }
                     Err(error) => errors.push(error),
                 }

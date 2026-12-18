@@ -39,23 +39,24 @@ impl AstParser {
             .ok()
             .is_some_and(|token| matches!(token.key(), KEYWORD::Symbol(SYMBOL::Star)));
         let is_bracket = self.peek_is_deref_bracket(tokens);
+        let mut significant = tokens
+            .next_slice()
+            .iter()
+            .filter_map(|candidate| candidate.as_ref().ok())
+            .filter(|token| !Self::key_is_soft_ignorable(&token.key()));
         if is_star || is_bracket {
-            // Skip the deref marker: nothing for `*`, the `drf` + `]` for `[drf]`.
             let skip = if is_bracket { 2 } else { 0 };
-            let significant = tokens
-                .next_slice()
-                .iter()
-                .filter_map(|t| t.as_ref().ok())
-                .filter(|token| !Self::key_is_soft_ignorable(&token.key()))
-                .skip(skip)
-                .take(2)
-                .collect::<Vec<_>>();
-            return matches!(
-                significant.as_slice(),
-                [name, assign]
-                    if Self::token_can_be_logical_name(&name.key())
-                        && matches!(assign.key(), KEYWORD::Symbol(SYMBOL::Equal))
-            );
+            for _ in 0..skip {
+                if significant.next().is_none() {
+                    return false;
+                }
+            }
+            let Some(root) = significant.next() else {
+                return false;
+            };
+            if !Self::token_can_be_logical_name(&root.key()) && !root.key().is_textual_literal() {
+                return false;
+            }
         }
         let mut found_compound_symbol = false;
         let mut saw_index = false;
@@ -63,16 +64,8 @@ impl AstParser {
         let mut round_depth = 0usize;
         let mut expect_member_ident = false;
         let mut expect_path_ident = false;
-        for candidate in tokens.next_slice() {
-            let token = match candidate {
-                Ok(token) => token,
-                Err(_) => continue,
-            };
-
+        for token in significant {
             let key = token.key();
-            if Self::key_is_soft_ignorable(&key) {
-                continue;
-            }
 
             if matches!(key, KEYWORD::Symbol(SYMBOL::SquarO)) {
                 // Only an index on the TARGET counts. A `[` inside call

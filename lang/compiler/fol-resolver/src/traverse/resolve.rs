@@ -329,7 +329,9 @@ fn resolve_qualified_root(
     missing_role: &str,
     origin: Option<fol_parser::ast::SyntaxOrigin>,
 ) -> Result<(ScopeId, String, bool), ResolverError> {
-    if root_segment == program.package_name() {
+    if fol_types::canonical_identifier_key(root_segment)
+        == fol_types::canonical_identifier_key(program.package_name())
+    {
         return Ok((
             program.program_scope,
             program.package_name().to_string(),

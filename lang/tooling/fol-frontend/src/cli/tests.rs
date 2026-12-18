@@ -80,6 +80,9 @@ fn run_command_preserves_passthrough_args() {
                 step: BuildStepArgs::default(),
                 locked: false,
                 keep_build_dir: false,
+                recheck: false,
+                deny_admit: false,
+                proof_opt: false,
                 frozen_abi: false,
                 args: vec!["--flag".to_string(), "value".to_string()],
             }),
@@ -1065,6 +1068,9 @@ fn fetch_and_locked_workflow_flags_parse_on_commands() {
                 step: BuildStepArgs::default(),
                 locked: true,
                 keep_build_dir: false,
+                recheck: false,
+                deny_admit: false,
+                proof_opt: false,
                 frozen_abi: false,
                 args: Vec::new(),
             }),
@@ -1078,12 +1084,14 @@ fn fetch_and_locked_workflow_flags_parse_on_commands() {
             command: CodeSubcommand::Test(TestCommand {
                 output: default_output_args(),
                 profile: default_profile_args(),
+                roots: CompileRootArgs::default(),
                 options: BuildOptionArgs::default(),
                 step: BuildStepArgs::default(),
                 path: None,
                 locked: true,
                 recheck: false,
                 deny_admit: false,
+                proof_opt: false,
                 proof_only: false,
                 fuzz: None,
                 frozen_abi: false,
@@ -1438,4 +1446,78 @@ fn proof_tool_parses_axioms_show_and_goals() {
         }
         other => panic!("unexpected parse: {other:?}"),
     }
+}
+
+#[test]
+fn cli_supports_test_roots_proof_opt_abi_extra_args_asm_help_and_tool_help() {
+    let test_cli = parse_clean(&[
+        "fol",
+        "code",
+        "test",
+        "--std-root",
+        "/tmp/std",
+        "--package-store-root",
+        "/tmp/pkg",
+        "--proof-opt",
+    ]);
+    match test_cli.command {
+        Some(FrontendCommand::Code(CodeCommand {
+            command: CodeSubcommand::Test(t),
+            ..
+        })) => {
+            assert_eq!(t.roots.std_root.as_deref(), Some("/tmp/std"));
+            assert_eq!(t.roots.package_store_root.as_deref(), Some("/tmp/pkg"));
+            assert!(t.proof_opt);
+        }
+        other => panic!("unexpected test parse: {other:?}"),
+    }
+
+    assert!(
+        FrontendCli::try_parse_from(["fol", "tool", "abi", "inspect", "a.json", "extra"]).is_err()
+    );
+    assert!(FrontendCli::try_parse_from([
+        "fol",
+        "tool",
+        "abi",
+        "check",
+        "--baseline",
+        "a.json",
+        "--candidate",
+        "b.json",
+        "extra",
+    ])
+    .is_err());
+
+    let asm_help = FrontendCli::try_parse_from(["fol", "tool", "asm", "--help"])
+        .expect_err("tool asm --help should return help");
+    assert!(matches!(asm_help.kind, crate::cli::ParseErrorKind::Help(_)));
+
+    let asm_cli = parse_clean(&[
+        "fol", "tool", "asm", "asm", "in.asm", "--out", "out.o", "--output", "json",
+    ]);
+    match asm_cli.command {
+        Some(FrontendCommand::Tool(ToolCommand {
+            command: ToolSubcommand::Asm(asm),
+            ..
+        })) => {
+            assert_eq!(asm.output.output, Some(OutputMode::Json));
+            assert!(matches!(
+                asm.command,
+                crate::cli::AsmToolSubcommand::Assemble { ref output_path, .. } if output_path == "out.o"
+            ));
+        }
+        other => panic!("unexpected asm parse: {other:?}"),
+    }
+
+    let tool_help = FrontendCli::try_parse_from(["fol", "tool", "--help"])
+        .expect_err("tool --help should return help");
+    let help_text = tool_help.to_string();
+    for name in ["bind", "abi", "proof", "asm"] {
+        assert!(help_text.contains(name), "tool --help missing {name}");
+    }
+
+    assert!(
+        FrontendCli::try_parse_from(["fol", "code", "check", "--keep-build-dir"]).is_err(),
+        "code check must reject --keep-build-dir"
+    );
 }

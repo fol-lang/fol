@@ -1088,6 +1088,17 @@ fn read_interface(value: &JsonValue) -> Result<ImportedInterface, ImportManifest
         }
     }
 
+    for (id, ty) in types.iter() {
+        for referenced in ty.referenced_type_ids() {
+            if types.get(referenced).is_none() {
+                return Err(ImportManifestError::DanglingTypeId {
+                    symbol: format!("type#{}", id.0),
+                    id: referenced.0 as i64,
+                });
+            }
+        }
+    }
+
     let mut routines = Vec::new();
     for entry in value.array_field("routines")? {
         routines.push(read_routine(entry, &types)?);
@@ -1161,6 +1172,49 @@ fn read_constant_value(
     Ok(value)
 }
 
+fn read_mutability(entry: &JsonValue) -> Result<AbiMutability, ImportManifestError> {
+    AbiMutability::from_keyword(entry.string_field("mutability")?).ok_or_else(|| {
+        ImportManifestError::Json(JsonError::WrongType {
+            field: "mutability".to_string(),
+            expected: "\"const\" or \"mutable\"",
+        })
+    })
+}
+
+fn read_nullability(entry: &JsonValue) -> Result<AbiNullability, ImportManifestError> {
+    AbiNullability::from_keyword(entry.string_field("nullability")?).ok_or_else(|| {
+        ImportManifestError::Json(JsonError::WrongType {
+            field: "nullability".to_string(),
+            expected: "\"non-null\" or \"nullable\"",
+        })
+    })
+}
+
+fn read_ownership(entry: &JsonValue) -> Result<AbiOwnership, ImportManifestError> {
+    AbiOwnership::from_keyword(entry.string_field("ownership")?).ok_or_else(|| {
+        ImportManifestError::Json(JsonError::WrongType {
+            field: "ownership".to_string(),
+            expected: "\"borrowed\" or \"transferred\"",
+        })
+    })
+}
+
+fn read_escape(entry: &JsonValue) -> Result<AbiEscape, ImportManifestError> {
+    AbiEscape::from_keyword(entry.string_field("escape")?).ok_or_else(|| {
+        ImportManifestError::Json(JsonError::WrongType {
+            field: "escape".to_string(),
+            expected: "\"call-scoped\" or \"retained\"",
+        })
+    })
+}
+
+fn read_optional_bool(entry: &JsonValue, field: &str) -> Result<bool, ImportManifestError> {
+    match entry.as_object().and_then(|object| object.get(field)) {
+        None => Ok(false),
+        Some(_) => Ok(entry.bool_field(field)?),
+    }
+}
+
 fn read_type(entry: &JsonValue) -> Result<AbiType, ImportManifestError> {
     let kind = entry.string_field("kind")?;
     Ok(match kind {
@@ -1189,13 +1243,20 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ImportManifestError> {
                 });
             }
             let align = match entry.as_object().and_then(|object| object.get("align")) {
-                Some(_) => Some(u64::try_from(entry.integer_field("align")?).map_err(|_| {
-                    ImportManifestError::Json(JsonError::WrongType {
-                        field: "align".to_string(),
-                        expected: "a byte alignment",
-                    })
-                })?),
-                None => None,
+                None | Some(JsonValue::Null) => None,
+                Some(_) => {
+                    let raw = entry.integer_field("align")?;
+                    let parsed = u64::try_from(raw)
+                        .ok()
+                        .filter(|value| value.is_power_of_two())
+                        .ok_or_else(|| {
+                            ImportManifestError::Json(JsonError::WrongType {
+                                field: "align".to_string(),
+                                expected: "a power-of-two byte alignment",
+                            })
+                        })?;
+                    Some(parsed)
+                }
             };
             AbiType::Record {
                 name: entry.string_field("name")?.to_string(),
@@ -1212,41 +1273,29 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ImportManifestError> {
                     })
                 })?,
             ),
-            mutability: match entry.string_field("mutability")? {
-                "const" => AbiMutability::Const,
-                _ => AbiMutability::Mutable,
-            },
-            nullability: match entry.string_field("nullability")? {
-                "nullable" => AbiNullability::Nullable,
-                _ => AbiNullability::NonNull,
-            },
-            ownership: match entry.string_field("ownership")? {
-                "transferred" => AbiOwnership::Transferred,
-                _ => AbiOwnership::Borrowed,
-            },
-            escape: match entry.string_field("escape")? {
-                "retained" => AbiEscape::Retained,
-                _ => AbiEscape::CallScoped,
-            },
+            mutability: read_mutability(entry)?,
+            nullability: read_nullability(entry)?,
+            ownership: read_ownership(entry)?,
+            escape: read_escape(entry)?,
             destructor: match entry.field("destructor")? {
                 JsonValue::Null => None,
-                other => other.as_str().map(str::to_string),
+                JsonValue::String(text) => Some(text.clone()),
+                _ => {
+                    return Err(ImportManifestError::Json(JsonError::WrongType {
+                        field: "destructor".to_string(),
+                        expected: "a string or null",
+                    }))
+                }
             },
         },
         "c-string" => AbiType::CString {
-            mutability: match entry.string_field("mutability")? {
-                "mutable" => AbiMutability::Mutable,
-                _ => AbiMutability::Const,
-            },
+            mutability: read_mutability(entry)?,
         },
         "c-string-list" => AbiType::CStringList {
-            counted: matches!(entry.field("counted")?, JsonValue::Bool(true)),
+            counted: entry.bool_field("counted")?,
         },
         "raw-bytes" => AbiType::RawBytes {
-            mutability: match entry.string_field("mutability")? {
-                "mutable" => AbiMutability::Mutable,
-                _ => AbiMutability::Const,
-            },
+            mutability: read_mutability(entry)?,
         },
         "raw-slice" => AbiType::RawSlice {
             element: AbiTypeId(
@@ -1257,10 +1306,7 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ImportManifestError> {
                     })
                 })?,
             ),
-            mutability: match entry.string_field("mutability")? {
-                "mutable" => AbiMutability::Mutable,
-                _ => AbiMutability::Const,
-            },
+            mutability: read_mutability(entry)?,
         },
         "offset-pointer" => AbiType::OffsetPointer,
         "copied-slice" => AbiType::CopiedSlice {
@@ -1300,10 +1346,7 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ImportManifestError> {
                     })
                 })?,
             ),
-            mutability: match entry.string_field("mutability")? {
-                "mutable" => AbiMutability::Mutable,
-                _ => AbiMutability::Const,
-            },
+            mutability: read_mutability(entry)?,
         },
         "opaque-handle" => AbiType::OpaqueHandle {
             name: entry.string_field("name")?.to_string(),
@@ -1320,28 +1363,41 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ImportManifestError> {
                         }))?;
                 parameters.push(callback_type_index(index)?);
             }
+            let has_context = entry.bool_field("context")?;
+            let context_last = read_optional_bool(entry, "context_last")?;
+            if !has_context && context_last {
+                return Err(ImportManifestError::Json(JsonError::WrongType {
+                    field: "context_last".to_string(),
+                    expected: "false when context is absent",
+                }));
+            }
+            let context = if has_context {
+                if context_last {
+                    crate::types::CallbackContextSlot::Last
+                } else {
+                    crate::types::CallbackContextSlot::First
+                }
+            } else {
+                crate::types::CallbackContextSlot::Absent
+            };
+            let keeper_record = match entry
+                .as_object()
+                .and_then(|object| object.get("keeper_record"))
+            {
+                None | Some(JsonValue::Null) => None,
+                Some(JsonValue::String(text)) => Some(text.clone()),
+                Some(_) => {
+                    return Err(ImportManifestError::Json(JsonError::WrongType {
+                        field: "keeper_record".to_string(),
+                        expected: "a string or null",
+                    }))
+                }
+            };
             AbiType::Callback {
                 parameters,
                 result: callback_type_index(entry.integer_field("result")?)?,
-                context: match (
-                    entry.field("context")?,
-                    entry
-                        .as_object()
-                        .and_then(|object| object.get("context_last")),
-                ) {
-                    (JsonValue::Bool(true), Some(JsonValue::Bool(true))) => {
-                        crate::types::CallbackContextSlot::Last
-                    }
-                    (JsonValue::Bool(true), _) => crate::types::CallbackContextSlot::First,
-                    _ => crate::types::CallbackContextSlot::Absent,
-                },
-                keeper_record: match entry
-                    .as_object()
-                    .and_then(|object| object.get("keeper_record"))
-                {
-                    Some(_) => Some(entry.string_field("keeper_record")?.to_string()),
-                    None => None,
-                },
+                context,
+                keeper_record,
             }
         }
         other => {
@@ -1363,9 +1419,15 @@ fn read_routine(
             name: parameter.string_field("name")?.to_string(),
             type_id: read_type_id(parameter.integer_field("type")?, types, &symbol)?,
             direction: match parameter.string_field("direction")? {
+                "in" => AbiDirection::In,
                 "out" => AbiDirection::Out,
                 "inout" => AbiDirection::InOut,
-                _ => AbiDirection::In,
+                _ => {
+                    return Err(ImportManifestError::Json(JsonError::WrongType {
+                        field: "direction".to_string(),
+                        expected: "\"in\", \"out\", or \"inout\"",
+                    }))
+                }
             },
         });
     }
@@ -1386,8 +1448,8 @@ fn read_routine(
         result: read_type_id(entry.integer_field("result")?, types, &symbol)?,
         error: read_error(entry.field("error")?)?,
         effects: ImportEffects {
-            allocates: matches!(effects_value.field("allocates")?, JsonValue::Bool(true)),
-            hosted: matches!(effects_value.field("hosted")?, JsonValue::Bool(true)),
+            allocates: effects_value.bool_field("allocates")?,
+            hosted: effects_value.bool_field("hosted")?,
         },
         handle: read_handle(entry.field("handle")?)?,
         callback: read_callback(entry.field("callback")?)?,
@@ -1474,7 +1536,7 @@ fn read_routine(
                 }));
             }
         },
-        nullable_result: matches!(entry.field("nullable_result"), Ok(JsonValue::Bool(true))),
+        nullable_result: read_optional_bool(entry, "nullable_result")?,
         borrowed_array_length: match entry.field("borrowed_array_length") {
             Ok(JsonValue::String(s)) => Some(s.clone()),
             Ok(JsonValue::Null) | Err(_) => None,
@@ -1485,7 +1547,7 @@ fn read_routine(
                 }));
             }
         },
-        out_string: matches!(entry.field("out_string"), Ok(JsonValue::Bool(true))),
+        out_string: read_optional_bool(entry, "out_string")?,
         owned_buffer: owned.0,
         owned_destroy: owned.1,
         context_setter_for: match entry.field("context_setter_for")? {
@@ -1561,14 +1623,7 @@ fn read_routine(
                     fields.push(crate::import::CallbackTableField {
                         field: field.string_field("field")?.to_string(),
                         callback,
-                        type_id: AbiTypeId(usize::try_from(field.integer_field("type")?).map_err(
-                            |_| {
-                                ImportManifestError::Json(JsonError::WrongType {
-                                    field: "type".to_string(),
-                                    expected: "a type index",
-                                })
-                            },
-                        )?),
+                        type_id: read_type_id(field.integer_field("type")?, types, &symbol)?,
                     });
                 }
                 Some(crate::import::CallbackTable {
@@ -1624,8 +1679,18 @@ fn read_routine(
         },
         origin: AbiSourceOrigin {
             file: origin_value.string_field("file")?.to_string(),
-            line: u32::try_from(origin_value.integer_field("line")?).unwrap_or(0),
-            column: u32::try_from(origin_value.integer_field("column")?).unwrap_or(0),
+            line: u32::try_from(origin_value.integer_field("line")?).map_err(|_| {
+                ImportManifestError::Json(JsonError::WrongType {
+                    field: "line".to_string(),
+                    expected: "a non-negative 32-bit integer",
+                })
+            })?,
+            column: u32::try_from(origin_value.integer_field("column")?).map_err(|_| {
+                ImportManifestError::Json(JsonError::WrongType {
+                    field: "column".to_string(),
+                    expected: "a non-negative 32-bit integer",
+                })
+            })?,
         },
         parameters,
         symbol,
@@ -2747,5 +2812,85 @@ mod tests {
         let parsed = ImportManifest::parse(&json).expect("round-trip parse");
         assert_eq!(parsed, manifest);
         assert_eq!(parsed.canonical_json(), json);
+    }
+
+    #[test]
+    fn import_manifest_rejects_bogus_enums_dangling_types_and_invalid_coercions() {
+        let mut manifest = scalar_manifest();
+        let i32_id = manifest
+            .interface
+            .types
+            .intern_int(fol_types::IntWidth::I32);
+        let ptr_id = manifest.interface.types.intern(AbiType::Pointer {
+            target: i32_id,
+            mutability: AbiMutability::Const,
+            nullability: AbiNullability::NonNull,
+            ownership: AbiOwnership::Borrowed,
+            escape: AbiEscape::CallScoped,
+            destructor: None,
+        });
+        let list_id = manifest
+            .interface
+            .types
+            .intern(AbiType::CStringList { counted: true });
+        let rec_id = manifest.interface.types.intern(AbiType::Record {
+            name: "State".to_string(),
+            fields: vec![crate::types::AbiField {
+                name: "x".to_string(),
+                type_id: i32_id,
+            }],
+            align: Some(16),
+        });
+        let mut routine = manifest.interface.routines[0].clone();
+        routine.fol_name = "checked".to_string();
+        routine.symbol = "checked".to_string();
+        routine.parameters = vec![
+            AbiParameter {
+                name: "p".to_string(),
+                type_id: ptr_id,
+                direction: AbiDirection::In,
+            },
+            AbiParameter {
+                name: "l".to_string(),
+                type_id: list_id,
+                direction: AbiDirection::In,
+            },
+            AbiParameter {
+                name: "s".to_string(),
+                type_id: rec_id,
+                direction: AbiDirection::In,
+            },
+        ];
+        manifest.interface.routines.push(routine);
+        manifest
+            .interface
+            .routines
+            .sort_by(|a, b| a.fol_name.cmp(&b.fol_name));
+
+        let json = manifest.canonical_json();
+        assert!(ImportManifest::parse(&json).is_ok());
+
+        for (old, new) in [
+            ("\"mutability\":\"const\"", "\"mutability\":\"bogus\""),
+            ("\"nullability\":\"non-null\"", "\"nullability\":\"maybe\""),
+            ("\"ownership\":\"borrowed\"", "\"ownership\":\"shared\""),
+            ("\"escape\":\"call-scoped\"", "\"escape\":\"forever\""),
+            ("\"direction\":\"in\"", "\"direction\":\"sideways\""),
+            ("\"counted\":true", "\"counted\":\"yes\""),
+            ("\"destructor\":null", "\"destructor\":123"),
+            ("\"allocates\":false", "\"allocates\":\"no\""),
+            ("\"line\":1", "\"line\":-1"),
+            ("\"align\":16", "\"align\":3"),
+            ("\"target\":0", "\"target\":999"),
+        ] {
+            let mutated = json.replacen(old, new, 1);
+            assert_ne!(mutated, json, "expected mutation for {old} -> {new}");
+            let err = ImportManifest::parse(&mutated)
+                .expect_err(&format!("import manifest should reject {new}"));
+            assert!(
+                !matches!(err, ImportManifestError::FingerprintMismatch { .. }),
+                "expected validation error for {new}, got {err:?}"
+            );
+        }
     }
 }
