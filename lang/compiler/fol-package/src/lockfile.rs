@@ -1,8 +1,21 @@
 use crate::{PackageDependencySourceKind, PackageError, PackageErrorKind};
-use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 const LOCKFILE_VERSION: u32 = 1;
+const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
+const FNV_PRIME: u64 = 0x00000100000001b3;
+
+fn fnv1a_bytes(hash: &mut u64, bytes: &[u8]) {
+    for &byte in bytes {
+        *hash ^= u64::from(byte);
+        *hash = hash.wrapping_mul(FNV_PRIME);
+    }
+}
+
+fn fnv1a_str(hash: &mut u64, value: &str) {
+    fnv1a_bytes(hash, &(value.len() as u64).to_le_bytes());
+    fnv1a_bytes(hash, value.as_bytes());
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageLockfile {
@@ -28,12 +41,17 @@ impl PackageLockfile {
     }
 
     pub fn identity_hash(&self) -> String {
-        let mut hasher = DefaultHasher::new();
-        self.version.hash(&mut hasher);
+        let mut hash = FNV_OFFSET_BASIS;
+        fnv1a_bytes(&mut hash, &self.version.to_le_bytes());
+        fnv1a_bytes(&mut hash, &(self.entries.len() as u64).to_le_bytes());
         for entry in &self.entries {
-            entry.hash(&mut hasher);
+            fnv1a_str(&mut hash, &entry.alias);
+            fnv1a_str(&mut hash, source_kind_label(entry.source_kind));
+            fnv1a_str(&mut hash, &entry.locator);
+            fnv1a_str(&mut hash, &entry.selected_revision);
+            fnv1a_str(&mut hash, &entry.materialized_root);
         }
-        format!("{:016x}", hasher.finish())
+        format!("{hash:016x}")
     }
 }
 
@@ -47,23 +65,52 @@ impl Hash for PackageLockEntry {
     }
 }
 
+fn reject_lockfile_newlines(field: &str, value: &str) -> Result<(), PackageError> {
+    if value.contains('\n') || value.contains('\r') {
+        return Err(PackageError::new(
+            PackageErrorKind::InvalidInput,
+            format!("package lockfile field '{field}' must not contain newline characters"),
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_package_lockfile(lockfile: &PackageLockfile) -> Result<(), PackageError> {
+    for entry in &lockfile.entries {
+        reject_lockfile_newlines("alias", &entry.alias)?;
+        reject_lockfile_newlines("locator", &entry.locator)?;
+        reject_lockfile_newlines("revision", &entry.selected_revision)?;
+        reject_lockfile_newlines("root", &entry.materialized_root)?;
+    }
+    Ok(())
+}
+
+pub fn try_render_package_lockfile(lockfile: &PackageLockfile) -> Result<String, PackageError> {
+    validate_package_lockfile(lockfile)?;
+    Ok(render_package_lockfile(lockfile))
+}
+
+fn sanitize_single_line(value: &str) -> String {
+    value.replace(['\r', '\n'], " ")
+}
+
 pub fn render_package_lockfile(lockfile: &PackageLockfile) -> String {
     let mut rendered = format!("version: {}\n", lockfile.version);
     for entry in &lockfile.entries {
         rendered.push_str("- alias: ");
-        rendered.push_str(&entry.alias);
+        rendered.push_str(&sanitize_single_line(&entry.alias));
         rendered.push('\n');
         rendered.push_str("  source: ");
         rendered.push_str(source_kind_label(entry.source_kind));
         rendered.push('\n');
         rendered.push_str("  locator: ");
-        rendered.push_str(&entry.locator);
+        rendered.push_str(&sanitize_single_line(&entry.locator));
         rendered.push('\n');
         rendered.push_str("  revision: ");
-        rendered.push_str(&entry.selected_revision);
+        rendered.push_str(&sanitize_single_line(&entry.selected_revision));
         rendered.push('\n');
         rendered.push_str("  root: ");
-        rendered.push_str(&entry.materialized_root);
+        rendered.push_str(&sanitize_single_line(&entry.materialized_root));
         rendered.push('\n');
     }
     rendered
@@ -76,10 +123,22 @@ pub fn parse_package_lockfile(raw: &str) -> Result<PackageLockfile, PackageError
 
     for line in raw.lines() {
         let trimmed = line.trim_end();
+        if trimmed.contains('\r') {
+            return Err(PackageError::new(
+                PackageErrorKind::InvalidInput,
+                "package lockfile line must not contain embedded carriage returns",
+            ));
+        }
         if trimmed.is_empty() {
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("version: ") {
+            if version.is_some() {
+                return Err(PackageError::new(
+                    PackageErrorKind::InvalidInput,
+                    "package lockfile declares duplicate 'version' header",
+                ));
+            }
             version = Some(rest.trim().parse::<u32>().map_err(|_| {
                 PackageError::new(
                     PackageErrorKind::InvalidInput,
@@ -105,18 +164,66 @@ pub fn parse_package_lockfile(raw: &str) -> Result<PackageLockfile, PackageError
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("  source: ") {
+            if current.alias.is_none() {
+                return Err(PackageError::new(
+                    PackageErrorKind::InvalidInput,
+                    "package lockfile field 'source' appeared before '- alias:'",
+                ));
+            }
+            if current.source_kind.is_some() {
+                return Err(PackageError::new(
+                    PackageErrorKind::InvalidInput,
+                    "package lockfile entry contains duplicate field 'source'",
+                ));
+            }
             current.source_kind = Some(parse_source_kind(rest.trim())?);
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("  locator: ") {
+            if current.alias.is_none() {
+                return Err(PackageError::new(
+                    PackageErrorKind::InvalidInput,
+                    "package lockfile field 'locator' appeared before '- alias:'",
+                ));
+            }
+            if current.locator.is_some() {
+                return Err(PackageError::new(
+                    PackageErrorKind::InvalidInput,
+                    "package lockfile entry contains duplicate field 'locator'",
+                ));
+            }
             current.locator = Some(rest.trim().to_string());
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("  revision: ") {
+            if current.alias.is_none() {
+                return Err(PackageError::new(
+                    PackageErrorKind::InvalidInput,
+                    "package lockfile field 'revision' appeared before '- alias:'",
+                ));
+            }
+            if current.selected_revision.is_some() {
+                return Err(PackageError::new(
+                    PackageErrorKind::InvalidInput,
+                    "package lockfile entry contains duplicate field 'revision'",
+                ));
+            }
             current.selected_revision = Some(rest.trim().to_string());
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("  root: ") {
+            if current.alias.is_none() {
+                return Err(PackageError::new(
+                    PackageErrorKind::InvalidInput,
+                    "package lockfile field 'root' appeared before '- alias:'",
+                ));
+            }
+            if current.materialized_root.is_some() {
+                return Err(PackageError::new(
+                    PackageErrorKind::InvalidInput,
+                    "package lockfile entry contains duplicate field 'root'",
+                ));
+            }
             current.materialized_root = Some(rest.trim().to_string());
             continue;
         }
@@ -308,5 +415,27 @@ mod tests {
 
         assert!(rendered.contains("#tag:v0.1.2#hash:f49abfa1038f"));
         assert_eq!(reparsed, lockfile);
+    }
+
+    #[test]
+    fn package_lockfile_rejects_newlines_duplicate_keys_and_hashes_deterministically() {
+        let bad = PackageLockfile::new(vec![PackageLockEntry {
+            alias: "evil\n- alias: injected".to_string(),
+            source_kind: PackageDependencySourceKind::Git,
+            locator: "https://github.com/a/b.git".to_string(),
+            selected_revision: "abc".to_string(),
+            materialized_root: ".fol/pkg/b".to_string(),
+        }]);
+        assert!(super::try_render_package_lockfile(&bad).is_err());
+
+        let dup_ver = "version: 1\nversion: 1\n";
+        assert!(parse_package_lockfile(dup_ver).is_err());
+
+        let dup_field = "version: 1\n- alias: a\n  source: git\n  source: loc\n  locator: x\n  revision: r\n  root: p\n";
+        assert!(parse_package_lockfile(dup_field).is_err());
+
+        let golden = sample_lockfile().identity_hash();
+        assert_eq!(golden.len(), 16);
+        assert_eq!(golden, sample_lockfile().identity_hash());
     }
 }

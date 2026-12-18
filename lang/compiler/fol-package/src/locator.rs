@@ -115,6 +115,21 @@ pub fn parse_package_locator(raw: &str) -> Result<PackageLocator, PackageError> 
 
 fn parse_package_locator_shape(raw: &str) -> Result<PackageLocator, PackageError> {
     let trimmed = raw.trim();
+    if trimmed.starts_with('-') {
+        return Err(PackageError::new(
+            PackageErrorKind::InvalidInput,
+            format!("package locator '{}' must not begin with '-'", raw),
+        ));
+    }
+    if trimmed.chars().any(|ch| ch.is_control()) {
+        return Err(PackageError::new(
+            PackageErrorKind::InvalidInput,
+            format!(
+                "package locator '{}' must not contain control characters",
+                raw
+            ),
+        ));
+    }
     if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
         return parse_https_git_locator(trimmed);
     }
@@ -181,6 +196,7 @@ fn parse_https_git_locator(raw: &str) -> Result<PackageLocator, PackageError> {
             ),
         ));
     }
+    reject_git_whitespace_or_control(raw)?;
 
     Ok(PackageLocator::git(
         raw.to_string(),
@@ -192,6 +208,7 @@ fn parse_https_git_locator(raw: &str) -> Result<PackageLocator, PackageError> {
 
 fn parse_ssh_git_locator(raw: &str) -> Result<PackageLocator, PackageError> {
     reject_selector_query(raw)?;
+    reject_git_whitespace_or_control(raw)?;
     let repository = raw.to_string();
     let Some((user_host, repo_path)) = repository.split_once(':') else {
         return Err(PackageError::new(
@@ -202,7 +219,7 @@ fn parse_ssh_git_locator(raw: &str) -> Result<PackageLocator, PackageError> {
             ),
         ));
     };
-    let Some((_user, host)) = user_host.split_once('@') else {
+    let Some((user, host)) = user_host.split_once('@') else {
         return Err(PackageError::new(
             PackageErrorKind::InvalidInput,
             format!(
@@ -211,6 +228,24 @@ fn parse_ssh_git_locator(raw: &str) -> Result<PackageLocator, PackageError> {
             ),
         ));
     };
+    if !is_valid_ssh_user(user) {
+        return Err(PackageError::new(
+            PackageErrorKind::InvalidInput,
+            format!(
+                "git package locator '{}' has invalid ssh user '{}'",
+                raw, user
+            ),
+        ));
+    }
+    if repo_path.starts_with('-') {
+        return Err(PackageError::new(
+            PackageErrorKind::InvalidInput,
+            format!(
+                "git package locator '{}' has repository path starting with '-'",
+                raw
+            ),
+        ));
+    }
     let path_segments = repo_path
         .split('/')
         .map(str::trim)
@@ -247,12 +282,92 @@ fn parse_git_scheme_locator(raw: &str) -> Result<PackageLocator, PackageError> {
     let git_prefixed = raw.trim_start_matches("git+").trim();
     reject_selector_query(git_prefixed)?;
     let repository = git_prefixed.to_string();
-    if repository.is_empty()
-        || !(repository.starts_with("https://")
-            || repository.starts_with("http://")
-            || repository.starts_with("ssh://")
-            || repository.starts_with("file://"))
+    if let Some(rest) = repository.strip_prefix("file://") {
+        if rest.chars().any(|ch| ch.is_control()) {
+            return Err(PackageError::new(
+                PackageErrorKind::InvalidInput,
+                format!("git package locator '{}' contains control characters", raw),
+            ));
+        }
+        let segments: Vec<&str> = rest
+            .split('/')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .collect();
+        if segments.is_empty() || rest.starts_with('-') {
+            return Err(PackageError::new(
+                PackageErrorKind::InvalidInput,
+                format!(
+                    "git package locator '{}' must include a non-empty file path",
+                    raw
+                ),
+            ));
+        }
+    } else if let Some(rest) = repository
+        .strip_prefix("https://")
+        .or_else(|| repository.strip_prefix("http://"))
+        .or_else(|| repository.strip_prefix("ssh://"))
     {
+        reject_git_whitespace_or_control(&repository)?;
+        let Some((authority, path)) = rest.split_once('/') else {
+            return Err(PackageError::new(
+                PackageErrorKind::InvalidInput,
+                format!(
+                    "git package locator '{}' must include a host and non-empty repository path",
+                    raw
+                ),
+            ));
+        };
+        let host_port = if let Some((user, host_port)) = authority.split_once('@') {
+            if !is_valid_ssh_user(user) {
+                return Err(PackageError::new(
+                    PackageErrorKind::InvalidInput,
+                    format!("git package locator '{}' has invalid user '{}'", raw, user),
+                ));
+            }
+            host_port
+        } else {
+            authority
+        };
+        let host = match host_port.split_once(':') {
+            Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => {
+                host
+            }
+            Some(_) => {
+                return Err(PackageError::new(
+                    PackageErrorKind::InvalidInput,
+                    format!(
+                        "git package locator '{}' has invalid port in authority '{}'",
+                        raw, host_port
+                    ),
+                ));
+            }
+            None => host_port,
+        };
+        if !is_valid_hostname(host) {
+            return Err(PackageError::new(
+                PackageErrorKind::InvalidInput,
+                format!(
+                    "git package locator '{}' has invalid hostname '{}'; hostnames may only contain alphanumeric characters, dots, and hyphens",
+                    raw, host
+                ),
+            ));
+        }
+        let segments: Vec<&str> = path
+            .split('/')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .collect();
+        if segments.is_empty() {
+            return Err(PackageError::new(
+                PackageErrorKind::InvalidInput,
+                format!(
+                    "git package locator '{}' must include a non-empty repository path",
+                    raw
+                ),
+            ));
+        }
+    } else {
         return Err(PackageError::new(
             PackageErrorKind::InvalidInput,
             format!(
@@ -270,6 +385,19 @@ fn parse_git_scheme_locator(raw: &str) -> Result<PackageLocator, PackageError> {
     ))
 }
 
+fn reject_git_whitespace_or_control(raw: &str) -> Result<(), PackageError> {
+    if raw.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        return Err(PackageError::new(
+            PackageErrorKind::InvalidInput,
+            format!(
+                "git package locator '{}' must not contain whitespace or control characters",
+                raw
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn reject_selector_query(raw: &str) -> Result<(), PackageError> {
     if raw.split_once('?').is_some() {
         return Err(PackageError::new(
@@ -283,8 +411,20 @@ fn reject_selector_query(raw: &str) -> Result<(), PackageError> {
     Ok(())
 }
 
+fn is_valid_ssh_user(user: &str) -> bool {
+    !user.is_empty()
+        && !user.starts_with('-')
+        && user
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' || ch == '-')
+}
+
 fn is_valid_hostname(host: &str) -> bool {
-    if host.is_empty() {
+    let bytes = host.as_bytes();
+    if bytes.is_empty()
+        || !bytes[0].is_ascii_alphanumeric()
+        || !bytes[bytes.len() - 1].is_ascii_alphanumeric()
+    {
         return false;
     }
     host.chars()
@@ -329,6 +469,8 @@ fn normalize_git_repository_identity(raw: &str) -> String {
                 .map_or(rest, |(_, host)| host)
                 .to_string(),
         }
+    } else if let Some(rest) = trimmed.strip_prefix("file://") {
+        rest.to_string()
     } else if let Some(rest) = trimmed.strip_prefix("git@") {
         rest.replace(':', "/")
     } else {
@@ -738,5 +880,29 @@ mod escape_tests {
         ] {
             parse_package_locator(raw).unwrap_or_else(|error| panic!("{raw}: {error}"));
         }
+    }
+
+    #[test]
+    fn git_option_injection_and_empty_paths_are_rejected() {
+        for raw in [
+            "-oProxyCommand=id@example.com:a/b.git",
+            "git@-host:a/b.git",
+            "git+ssh://-oProxyCommand=id@example.com/a/b.git",
+            "git+https://host",
+            "git+https://host/",
+            "git+https://-badhost/a/b.git",
+        ] {
+            assert!(
+                parse_package_locator(raw).is_err(),
+                "locator '{raw}' must be rejected"
+            );
+        }
+
+        let file_locator =
+            parse_package_locator("git+file:///tmp/org/repo").expect("git+file:// should parse");
+        assert_eq!(
+            file_locator.normalized_git_identity().as_deref(),
+            Some("tmp/org/repo")
+        );
     }
 }

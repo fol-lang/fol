@@ -69,8 +69,9 @@ impl PackageDependencyDecl {
 }
 
 pub fn parse_package_metadata_from_build(path: &Path) -> Result<PackageMetadata, PackageError> {
-    let fields = extract_package_metadata_fields_from_build(path)?;
-    let dependencies = extract_package_dependencies_from_build(path)?;
+    let parsed = parse_build_package_for_metadata(path)?;
+    let fields = extract_package_metadata_fields_from_parsed(path, &parsed)?;
+    let dependencies = extract_package_dependencies_from_parsed(path, &parsed)?;
     materialize_package_metadata_from_build(path, fields, dependencies)
 }
 
@@ -78,7 +79,14 @@ pub fn extract_package_metadata_fields_from_build(
     path: &Path,
 ) -> Result<Vec<ExtractedPackageMetadataField>, PackageError> {
     let parsed = parse_build_package_for_metadata(path)?;
-    let build_body = canonical_build_body(&parsed).ok_or_else(|| {
+    extract_package_metadata_fields_from_parsed(path, &parsed)
+}
+
+fn extract_package_metadata_fields_from_parsed(
+    path: &Path,
+    parsed: &ParsedPackage,
+) -> Result<Vec<ExtractedPackageMetadataField>, PackageError> {
+    let build_body = canonical_build_body(parsed).ok_or_else(|| {
         PackageError::new(
             PackageErrorKind::InvalidInput,
             format!(
@@ -92,7 +100,7 @@ pub fn extract_package_metadata_fields_from_build(
     let mut string_bindings = BTreeMap::new();
     collect_metadata_fields(
         build_body,
-        &parsed,
+        parsed,
         &mut build_aliases,
         &mut string_bindings,
         &mut fields,
@@ -104,7 +112,14 @@ pub fn extract_package_dependencies_from_build(
     path: &Path,
 ) -> Result<Vec<ExtractedPackageDependencyDecl>, PackageError> {
     let parsed = parse_build_package_for_metadata(path)?;
-    let build_body = canonical_build_body(&parsed).ok_or_else(|| {
+    extract_package_dependencies_from_parsed(path, &parsed)
+}
+
+fn extract_package_dependencies_from_parsed(
+    path: &Path,
+    parsed: &ParsedPackage,
+) -> Result<Vec<ExtractedPackageDependencyDecl>, PackageError> {
+    let build_body = canonical_build_body(parsed).ok_or_else(|| {
         PackageError::new(
             PackageErrorKind::InvalidInput,
             format!(
@@ -118,11 +133,11 @@ pub fn extract_package_dependencies_from_build(
     let mut string_bindings = BTreeMap::new();
     collect_dependency_decls(
         build_body,
-        &parsed,
+        parsed,
         &mut build_aliases,
         &mut string_bindings,
         &mut dependencies,
-    );
+    )?;
     Ok(dependencies)
 }
 
@@ -247,23 +262,34 @@ fn collect_metadata_fields(
                 }
             }
             AstNode::When { cases, default, .. } => {
-                for case in cases {
-                    if let fol_parser::ast::WhenCase::Case { body, .. } = case {
-                        let mut aliases = build_aliases.clone();
-                        let mut bindings = string_bindings.clone();
-                        collect_metadata_fields(body, parsed, &mut aliases, &mut bindings, fields);
-                    }
-                }
-                if let Some(default_body) = default {
+                let mut seen_across_arms = BTreeSet::<String>::new();
+                let mut process_arm = |arm_body: &[AstNode]| {
                     let mut aliases = build_aliases.clone();
                     let mut bindings = string_bindings.clone();
+                    let mut arm_fields = Vec::new();
                     collect_metadata_fields(
-                        default_body,
+                        arm_body,
                         parsed,
                         &mut aliases,
                         &mut bindings,
-                        fields,
+                        &mut arm_fields,
                     );
+                    let mut seen_in_arm = BTreeSet::<String>::new();
+                    for field in arm_fields {
+                        let first_in_arm = seen_in_arm.insert(field.name.clone());
+                        if !first_in_arm || !seen_across_arms.contains(&field.name) {
+                            fields.push(field);
+                        }
+                    }
+                    seen_across_arms.extend(seen_in_arm);
+                };
+                for case in cases {
+                    if let fol_parser::ast::WhenCase::Case { body, .. } = case {
+                        process_arm(body);
+                    }
+                }
+                if let Some(default_body) = default {
+                    process_arm(default_body);
                 }
             }
             AstNode::Loop { body, .. } | AstNode::Dfr { body, .. } => {
@@ -287,7 +313,7 @@ fn collect_dependency_decls(
     build_aliases: &mut BTreeSet<String>,
     string_bindings: &mut BTreeMap<String, String>,
     dependencies: &mut Vec<ExtractedPackageDependencyDecl>,
-) {
+) -> Result<(), PackageError> {
     for node in nodes {
         match node {
             AstNode::VarDecl {
@@ -336,13 +362,37 @@ fn collect_dependency_decls(
                         }
                         "hash" => git_hash = value,
                         "mode" => {
-                            if let Some(value) = value {
-                                if let Some(parsed_mode) =
-                                    DependencyBuildEvaluationMode::parse(value.as_str())
-                                {
-                                    evaluation_mode = parsed_mode;
-                                }
-                            }
+                            let Some(raw_mode) = value else {
+                                let message = "dependency evaluation mode must be a string literal";
+                                return Err(match origin.clone() {
+                                    Some(origin) => PackageError::with_origin(
+                                        PackageErrorKind::InvalidInput,
+                                        message,
+                                        origin,
+                                    ),
+                                    None => {
+                                        PackageError::new(PackageErrorKind::InvalidInput, message)
+                                    }
+                                });
+                            };
+                            let Some(parsed_mode) =
+                                DependencyBuildEvaluationMode::parse(raw_mode.as_str())
+                            else {
+                                let message = format!(
+                                    "unsupported dependency evaluation mode '{raw_mode}'; expected 'eager', 'lazy', or 'on-demand'"
+                                );
+                                return Err(match origin.clone() {
+                                    Some(origin) => PackageError::with_origin(
+                                        PackageErrorKind::InvalidInput,
+                                        message,
+                                        origin,
+                                    ),
+                                    None => {
+                                        PackageError::new(PackageErrorKind::InvalidInput, message)
+                                    }
+                                });
+                            };
+                            evaluation_mode = parsed_mode;
                         }
                         _ => {}
                     }
@@ -360,35 +410,41 @@ fn collect_dependency_decls(
                 }
             }
             AstNode::When { cases, default, .. } => {
-                for case in cases {
-                    if let fol_parser::ast::WhenCase::Case { body, .. } = case {
-                        let mut aliases = build_aliases.clone();
-                        let mut bindings = string_bindings.clone();
-                        collect_dependency_decls(
-                            body,
-                            parsed,
-                            &mut aliases,
-                            &mut bindings,
-                            dependencies,
-                        );
-                    }
-                }
-                if let Some(default_body) = default {
+                let mut seen_across_arms = BTreeSet::<String>::new();
+                let mut process_arm = |arm_body: &[AstNode]| -> Result<(), PackageError> {
                     let mut aliases = build_aliases.clone();
                     let mut bindings = string_bindings.clone();
+                    let mut arm_deps = Vec::new();
                     collect_dependency_decls(
-                        default_body,
+                        arm_body,
                         parsed,
                         &mut aliases,
                         &mut bindings,
-                        dependencies,
-                    );
+                        &mut arm_deps,
+                    )?;
+                    let mut seen_in_arm = BTreeSet::<String>::new();
+                    for dep in arm_deps {
+                        let first_in_arm = seen_in_arm.insert(dep.alias.clone());
+                        if !first_in_arm || !seen_across_arms.contains(&dep.alias) {
+                            dependencies.push(dep);
+                        }
+                    }
+                    seen_across_arms.extend(seen_in_arm);
+                    Ok(())
+                };
+                for case in cases {
+                    if let fol_parser::ast::WhenCase::Case { body, .. } = case {
+                        process_arm(body)?;
+                    }
+                }
+                if let Some(default_body) = default {
+                    process_arm(default_body)?;
                 }
             }
             AstNode::Loop { body, .. } | AstNode::Dfr { body, .. } => {
                 let mut aliases = build_aliases.clone();
                 let mut bindings = string_bindings.clone();
-                collect_dependency_decls(body, parsed, &mut aliases, &mut bindings, dependencies);
+                collect_dependency_decls(body, parsed, &mut aliases, &mut bindings, dependencies)?;
             }
             AstNode::Block { statements, .. } => {
                 let mut aliases = build_aliases.clone();
@@ -399,11 +455,12 @@ fn collect_dependency_decls(
                     &mut aliases,
                     &mut bindings,
                     dependencies,
-                );
+                )?;
             }
             _ => {}
         }
     }
+    Ok(())
 }
 
 fn materialize_package_metadata_from_build(
@@ -1099,5 +1156,46 @@ mod tests {
         assert!(!is_valid_package_name(&long_name));
         let max_name = "a".repeat(256);
         assert!(is_valid_package_name(&max_name));
+    }
+
+    #[test]
+    fn conditional_when_arms_allow_mutually_exclusive_metadata_and_deps() {
+        let build_path = write_build_fixture(
+            "when_conditional_meta",
+            concat!(
+                "pro[] build(): non = {\n",
+                "    var build = .build();\n",
+                "    when (true) {\n",
+                "        case (true) { build.meta({ name = \"demo\", version = \"0.1.0\" }); }\n",
+                "        * { build.meta({ name = \"demo\", version = \"0.2.0\" }); }\n",
+                "    };\n",
+                "};\n",
+            ),
+        );
+        let metadata = parse_package_metadata_from_build(&build_path)
+            .expect("mutually exclusive when arms should not conflict");
+        assert_eq!(metadata.name, "demo");
+        fs::remove_dir_all(build_path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn add_dep_rejects_invalid_evaluation_mode() {
+        let build_path = write_build_fixture(
+            "invalid_dep_mode",
+            concat!(
+                "pro[] build(): non = {\n",
+                "    var build = .build();\n",
+                "    build.meta({ name = \"demo\", version = \"0.1.0\" });\n",
+                "    build.add_dep({ alias = \"core\", source = \"pkg\", target = \"core\", mode = \"lazzy\" });\n",
+                "};\n",
+            ),
+        );
+        let error = parse_package_metadata_from_build(&build_path)
+            .expect_err("unknown mode='lazzy' must fail");
+        assert_eq!(error.kind(), crate::PackageErrorKind::InvalidInput);
+        assert!(error
+            .message()
+            .contains("unsupported dependency evaluation mode"));
+        fs::remove_dir_all(build_path.parent().unwrap()).ok();
     }
 }

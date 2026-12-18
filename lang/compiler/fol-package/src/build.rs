@@ -61,16 +61,6 @@ pub fn parse_package_build(path: &Path) -> Result<PackageBuildDefinition, Packag
             format!("package build file '{}' is not valid UTF-8", path.display()),
         )
     })?;
-    let source = std::fs::read_to_string(path).map_err(|error| {
-        PackageError::new(
-            PackageErrorKind::InvalidInput,
-            format!(
-                "package loader could not read package build file '{}': {}",
-                path.display(),
-                error
-            ),
-        )
-    })?;
     let mut stream = FileStream::from_file(path_str).map_err(|error| {
         PackageError::new(
             PackageErrorKind::InvalidInput,
@@ -82,16 +72,53 @@ pub fn parse_package_build(path: &Path) -> Result<PackageBuildDefinition, Packag
         )
     })?;
     let mut lexer = Elements::init(&mut stream);
+    let has_bracketed_pro_build = has_bracketed_pro_build_header(&lexer);
     let mut parser = AstParser::new();
     let parsed = parser
         .parse_package(&mut lexer)
         .map_err(|errors| build_parse_error(path, errors))?;
 
-    if !source.contains("pro[] build(") {
+    if !has_bracketed_pro_build {
         return Err(missing_canonical_build_error(None));
     }
 
     extract_package_build_definition(&parsed)
+}
+
+fn has_bracketed_pro_build_header(lexer: &Elements) -> bool {
+    use fol_lexer::token::{buildin::BUILDIN, symbol::SYMBOL, KEYWORD};
+    let tokens: Vec<_> = std::iter::once(lexer.curr(false))
+        .chain(lexer.next_slice().iter().cloned())
+        .filter_map(Result::ok)
+        .filter(|tok| !tok.key().is_void() && !tok.key().is_comment())
+        .collect();
+    let mut i = 0;
+    while i < tokens.len() {
+        if matches!(tokens[i].key(), KEYWORD::Keyword(BUILDIN::Pro)) {
+            let mut j = i + 1;
+            if j < tokens.len() && matches!(tokens[j].key(), KEYWORD::Symbol(SYMBOL::SquarO)) {
+                let mut depth = 1usize;
+                j += 1;
+                while j < tokens.len() && depth > 0 {
+                    match tokens[j].key() {
+                        KEYWORD::Symbol(SYMBOL::SquarO) => depth += 1,
+                        KEYWORD::Symbol(SYMBOL::SquarC) => depth -= 1,
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                if depth == 0
+                    && j + 1 < tokens.len()
+                    && tokens[j].con().trim() == "build"
+                    && matches!(tokens[j + 1].key(), KEYWORD::Symbol(SYMBOL::RoundO))
+                {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 pub fn parse_package_build_mode(path: &Path) -> Result<PackageBuildMode, PackageError> {
@@ -392,5 +419,20 @@ mod tests {
         assert_eq!(build, PackageBuildDefinition::semantic_only());
 
         fs::remove_dir_all(build_path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn package_build_parser_accepts_formatted_and_exported_pro_build_headers() {
+        for (label, source) in [
+            ("newline", "pro[]\nbuild(): non = {\n    return;\n};\n"),
+            ("spaced", "pro[] build (): non = {\n    return;\n};\n"),
+            ("exported", "pro[exp] build(): non = {\n    return;\n};\n"),
+        ] {
+            let build_path = write_build_fixture(label, source);
+            let parsed = parse_package_build(&build_path)
+                .unwrap_or_else(|e| panic!("{label} build header should parse: {e}"));
+            assert_eq!(parsed.mode(), PackageBuildMode::ModernOnly);
+            fs::remove_dir_all(build_path.parent().unwrap()).ok();
+        }
     }
 }
