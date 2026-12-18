@@ -1020,6 +1020,7 @@ fn resolve_constraint_calls(
             method,
             args,
             error_type,
+            default_callee,
         } = &instr.kind
         else {
             continue;
@@ -1048,11 +1049,9 @@ fn resolve_constraint_calls(
             })?;
 
         // Explicit receiver routines on the concrete conformer win; the
-        // standard's default body (a receiver-less routine) is the fallback
-        // and takes the call without the receiver argument.
+        // standard's resolved default body is the fallback.
         let mut explicit_target: Option<LoweredRoutineId> = None;
         let mut generic_target: Option<LoweredRoutineId> = None;
-        let mut default_target: Option<LoweredRoutineId> = None;
         for package in packages.values() {
             for candidate in package.routine_decls.values() {
                 if candidate.name != *method {
@@ -1067,15 +1066,12 @@ fn resolve_constraint_calls(
                     {
                         generic_target.get_or_insert(candidate.id);
                     }
-                    None => {
-                        default_target.get_or_insert(candidate.id);
-                    }
                     _ => {}
                 }
             }
         }
         let explicit_target = explicit_target.or(generic_target);
-        let (callee, call_args) = match (explicit_target, default_target) {
+        let (callee, call_args) = match (explicit_target, *default_callee) {
             (Some(callee), _) => (callee, args.clone()),
             (None, Some(callee)) => (callee, args[1..].to_vec()),
             (None, None) => {

@@ -257,33 +257,16 @@ pub(crate) fn lower_body_sequence(
     }
 
     if cursor.defer_scope_depth() > entry_depth {
-        let deferred = cursor.pop_defer_scope().ok_or_else(|| {
-            LoweringError::with_kind(
-                LoweringErrorKind::InvalidInput,
-                "active dfr scope disappeared before body finished lowering",
-            )
-        })?;
-        if !cursor.current_block_terminated()? {
-            lower_deferred_entries(
-                typed_package,
-                type_table,
-                checked_type_map,
-                current_identity,
-                decl_index,
-                cursor,
-                deferred.entries,
-                false,
-            )?;
-            lower_mutex_unlocks(cursor, deferred.mutex_guards)?;
-            lower_finalizations(
-                typed_package,
-                type_table,
-                decl_index,
-                cursor,
-                deferred.finalizations,
-            )?;
-            lower_lexical_drops(cursor, deferred.lexical_drops)?;
-        }
+        unwind_defer_scopes_to_depth(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            entry_depth,
+            false,
+        )?;
     }
 
     Ok(final_value)
@@ -435,13 +418,9 @@ fn register_fin_params(
     Ok(())
 }
 
-/// Emit each `fin` local's custom finalizer at scope exit, in reverse
-/// initialization order (V3_MEM §6.2), before the structural drops. A local that
-/// has been moved out of its declaring scope is skipped: its new owner is
-/// responsible for finalizing it, so finalizing the moved-from sentinel here
-/// would run the finalizer on a stale value.
+/// Emit each `fin` local's custom finalizer at scope exit in reverse
+/// initialization order, skipping bindings already finalized or moved on this path.
 fn lower_finalizations(
-    typed_package: &fol_typecheck::TypedPackage,
     type_table: &crate::LoweredTypeTable,
     decl_index: &WorkspaceDeclIndex,
     cursor: &mut RoutineCursor<'_>,
@@ -451,20 +430,8 @@ fn lower_finalizations(
         if cursor.current_block_terminated()? {
             break;
         }
-        // Already spent by an explicit `[fin]` on this path.
-        if cursor.early_finalized.contains(&entry.symbol) {
-            continue;
-        }
-        // A `[mov]` capture into a dfr/edf block reads as a move but keeps the
-        // value in this frame: the block's environment dies at this same scope
-        // exit, so the finalizer still runs here, after the deferred bodies.
-        if typed_package
-            .program
-            .moved_binding_origin(entry.symbol)
-            .is_some()
-            && !typed_package
-                .program
-                .binding_owned_by_deferred_block(entry.symbol)
+        if cursor.early_finalized.contains(&entry.symbol)
+            || cursor.moved_symbols.contains(&entry.symbol)
         {
             continue;
         }
@@ -522,36 +489,50 @@ fn lower_finalizations(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn lower_deferred_entries(
+pub(crate) fn unwind_defer_scopes_to_depth(
     typed_package: &fol_typecheck::TypedPackage,
     type_table: &crate::LoweredTypeTable,
     checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
     current_identity: &PackageIdentity,
     decl_index: &WorkspaceDeclIndex,
     cursor: &mut RoutineCursor<'_>,
-    entries: Vec<super::cursor::DeferredBody>,
+    target_depth: usize,
     error_exit: bool,
 ) -> Result<(), LoweringError> {
-    for deferred in entries
-        .into_iter()
-        .rev()
-        .filter(|deferred| error_exit || !deferred.error_only)
-    {
-        let _ = lower_body_sequence(
-            typed_package,
-            type_table,
-            checked_type_map,
-            current_identity,
-            decl_index,
-            cursor,
-            deferred.source_unit_id,
-            deferred.scope_id,
-            &deferred.body,
-            DeferScopeKind::Ordinary,
-        )?;
+    while cursor.defer_scope_depth() > target_depth {
+        if cursor.current_block_terminated()? {
+            cursor.pop_defer_scope();
+            continue;
+        }
+        while let Some(deferred) = cursor.pop_top_defer_entry() {
+            if !error_exit && deferred.error_only {
+                continue;
+            }
+            let _ = lower_body_sequence(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                deferred.source_unit_id,
+                deferred.scope_id,
+                &deferred.body,
+                DeferScopeKind::Ordinary,
+            )?;
+            if cursor.current_block_terminated()? {
+                break;
+            }
+        }
+        let Some(scope) = cursor.pop_defer_scope() else {
+            break;
+        };
         if cursor.current_block_terminated()? {
             break;
         }
+        lower_mutex_unlocks(cursor, scope.mutex_guards)?;
+        lower_finalizations(type_table, decl_index, cursor, scope.finalizations)?;
+        lower_lexical_drops(cursor, scope.lexical_drops)?;
     }
     Ok(())
 }
@@ -601,31 +582,19 @@ fn lower_all_active_defers(
     cursor: &mut RoutineCursor<'_>,
     error_exit: bool,
 ) -> Result<(), LoweringError> {
-    for scope in cursor.defer_scopes_snapshot().into_iter().rev() {
-        lower_deferred_entries(
-            typed_package,
-            type_table,
-            checked_type_map,
-            current_identity,
-            decl_index,
-            cursor,
-            scope.entries,
-            error_exit,
-        )?;
-        if cursor.current_block_terminated()? {
-            break;
-        }
-        lower_mutex_unlocks(cursor, scope.mutex_guards)?;
-        lower_finalizations(
-            typed_package,
-            type_table,
-            decl_index,
-            cursor,
-            scope.finalizations,
-        )?;
-        lower_lexical_drops(cursor, scope.lexical_drops)?;
-    }
-    Ok(())
+    let saved_scopes = cursor.defer_scopes_snapshot();
+    let result = unwind_defer_scopes_to_depth(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        0,
+        error_exit,
+    );
+    cursor.restore_defer_scopes(saved_scopes);
+    result
 }
 
 fn lower_defers_until_loop_exit(
@@ -639,32 +608,19 @@ fn lower_defers_until_loop_exit(
     let Some(loop_depth) = cursor.nearest_loop_defer_depth() else {
         return Ok(());
     };
-    let scopes = cursor.defer_scopes_snapshot();
-    for scope in scopes.into_iter().skip(loop_depth).rev() {
-        lower_deferred_entries(
-            typed_package,
-            type_table,
-            checked_type_map,
-            current_identity,
-            decl_index,
-            cursor,
-            scope.entries,
-            false,
-        )?;
-        if cursor.current_block_terminated()? {
-            return Ok(());
-        }
-        lower_mutex_unlocks(cursor, scope.mutex_guards)?;
-        lower_finalizations(
-            typed_package,
-            type_table,
-            decl_index,
-            cursor,
-            scope.finalizations,
-        )?;
-        lower_lexical_drops(cursor, scope.lexical_drops)?;
-    }
-    Ok(())
+    let saved_scopes = cursor.defer_scopes_snapshot();
+    let result = unwind_defer_scopes_to_depth(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        loop_depth,
+        false,
+    );
+    cursor.restore_defer_scopes(saved_scopes);
+    result
 }
 
 pub(crate) fn lower_report_terminator(
@@ -685,7 +641,9 @@ pub(crate) fn lower_report_terminator(
         cursor,
         true,
     )?;
-    cursor.terminate_current_block(crate::LoweredTerminator::Report { value: lowered })?;
+    if !cursor.current_block_terminated()? {
+        cursor.terminate_current_block(crate::LoweredTerminator::Report { value: lowered })?;
+    }
     Ok(())
 }
 
@@ -707,7 +665,9 @@ pub(crate) fn lower_panic_terminator(
         cursor,
         false,
     )?;
-    cursor.terminate_current_block(crate::LoweredTerminator::Panic { value: lowered })?;
+    if !cursor.current_block_terminated()? {
+        cursor.terminate_current_block(crate::LoweredTerminator::Panic { value: lowered })?;
+    }
     Ok(())
 }
 
@@ -832,6 +792,17 @@ pub(crate) fn lower_body_node(
                     },
                 )?;
                 cursor.routine.local_symbols.insert(symbol, element_local);
+                super::bindings::register_binding_cleanup(
+                    typed_package,
+                    type_table,
+                    checked_type_map,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    symbol,
+                    element_local,
+                    binding_type,
+                )?;
             }
             Ok(None)
         }
@@ -957,9 +928,11 @@ pub(crate) fn lower_body_node(
                     cursor,
                     false,
                 )?;
-                cursor.terminate_current_block(crate::LoweredTerminator::Return {
-                    value: Some(lowered.local_id),
-                })?;
+                if !cursor.current_block_terminated()? {
+                    cursor.terminate_current_block(crate::LoweredTerminator::Return {
+                        value: Some(lowered.local_id),
+                    })?;
+                }
                 Ok(None)
             }
             None => {
@@ -972,7 +945,11 @@ pub(crate) fn lower_body_node(
                     cursor,
                     false,
                 )?;
-                cursor.terminate_current_block(crate::LoweredTerminator::Return { value: None })?;
+                if !cursor.current_block_terminated()? {
+                    cursor.terminate_current_block(crate::LoweredTerminator::Return {
+                        value: None,
+                    })?;
+                }
                 Ok(None)
             }
         },
@@ -1225,8 +1202,11 @@ pub(crate) fn lower_body_node(
                 decl_index,
                 cursor,
             )?;
-            cursor
-                .terminate_current_block(crate::LoweredTerminator::Jump { target: exit_block })?;
+            if !cursor.current_block_terminated()? {
+                cursor.terminate_current_block(crate::LoweredTerminator::Jump {
+                    target: exit_block,
+                })?;
+            }
             Ok(None)
         }
         // Routine-local imports bind an alias during resolution; they have
@@ -1373,6 +1353,16 @@ pub(crate) fn lower_body_node(
                     )?;
                     lowered_args.push(value.local_id);
                 }
+                let default_callee = super::calls::resolve_constraint_default_callee(
+                    typed_package,
+                    type_table,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    method,
+                    receiver.type_id,
+                    *syntax_id,
+                );
                 let result_local =
                     result_type.map(|result_type| cursor.allocate_local(result_type, None));
                 cursor.push_instr(
@@ -1381,6 +1371,7 @@ pub(crate) fn lower_body_node(
                         method: method.clone(),
                         args: lowered_args,
                         error_type,
+                        default_callee,
                     },
                 )?;
                 return Ok(result_local

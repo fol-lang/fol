@@ -1,5 +1,7 @@
-use super::body::lower_body_sequence;
-use super::cursor::{DeferScopeKind, LoweredValue, RoutineCursor, WorkspaceDeclIndex};
+use super::body::{lower_body_sequence, unwind_defer_scopes_to_depth};
+use super::cursor::{
+    DeferScopeKind, LoweredValue, PathFinState, RoutineCursor, WorkspaceDeclIndex,
+};
 use super::expressions::lower_expression_observed;
 use crate::{
     control::{LoweredBinaryOp, LoweredInstrKind, LoweredOperand},
@@ -264,7 +266,9 @@ pub(crate) fn lower_when_statement(
         })?;
         cursor.switch_block(body_block)?;
         if let Some(default) = default {
-            let __fin_before_branch = cursor.early_finalized.clone();
+            let default_scope =
+                inline_body_scope(typed_package, scope_id, default).unwrap_or(scope_id);
+            let fin_before_branch = cursor.snapshot_fin_state();
             let _ = lower_body_sequence(
                 typed_package,
                 type_table,
@@ -273,11 +277,11 @@ pub(crate) fn lower_when_statement(
                 decl_index,
                 cursor,
                 source_unit_id,
-                scope_id,
+                default_scope,
                 default,
                 DeferScopeKind::Ordinary,
             )?;
-            cursor.early_finalized = __fin_before_branch;
+            cursor.restore_fin_state(fin_before_branch);
         }
         if !cursor.current_block_terminated()? {
             cursor.terminate_current_block(crate::LoweredTerminator::Jump {
@@ -289,7 +293,8 @@ pub(crate) fn lower_when_statement(
     }
 
     let mut after_block = None;
-    let mut has_fallthrough = false;
+    let fin_before_when = cursor.snapshot_fin_state();
+    let mut fallthrough_fin: Option<PathFinState> = None;
 
     for (index, case) in cases.iter().enumerate() {
         // An `on(v)` branch (V3_MEM §3.3 shell choice) tests whether the shell
@@ -372,7 +377,6 @@ pub(crate) fn lower_when_statement(
             cursor.routine.local_symbols.insert(symbol, payload_local);
         }
         let body_scope = inline_body_scope(typed_package, scope_id, body).unwrap_or(scope_id);
-        let __fin_before_branch = cursor.early_finalized.clone();
         let _ = lower_body_sequence(
             typed_package,
             type_table,
@@ -385,14 +389,14 @@ pub(crate) fn lower_when_statement(
             body,
             DeferScopeKind::Ordinary,
         )?;
-        cursor.early_finalized = __fin_before_branch;
         if !cursor.current_block_terminated()? {
+            PathFinState::merge_fallthrough(&mut fallthrough_fin, &cursor.snapshot_fin_state());
             let after_block = ensure_after_block(cursor, &mut after_block);
             cursor.terminate_current_block(crate::LoweredTerminator::Jump {
                 target: after_block,
             })?;
-            has_fallthrough = true;
         }
+        cursor.restore_fin_state(fin_before_when.clone());
 
         if Some(else_block) != after_block {
             cursor.switch_block(else_block)?;
@@ -400,8 +404,7 @@ pub(crate) fn lower_when_statement(
     }
 
     if let Some(default) = default {
-        let __fin_before_branch = cursor.early_finalized.clone();
-        has_fallthrough |= lower_default_when_body(
+        if lower_default_when_body(
             typed_package,
             type_table,
             checked_type_map,
@@ -412,11 +415,16 @@ pub(crate) fn lower_when_statement(
             scope_id,
             default,
             &mut after_block,
-        )?;
-        cursor.early_finalized = __fin_before_branch;
+        )? {
+            PathFinState::merge_fallthrough(&mut fallthrough_fin, &cursor.snapshot_fin_state());
+        }
+        cursor.restore_fin_state(fin_before_when.clone());
+    } else {
+        PathFinState::merge_fallthrough(&mut fallthrough_fin, &fin_before_when);
     }
 
-    if let Some(after_block) = after_block.filter(|_| has_fallthrough) {
+    cursor.restore_fin_state(fallthrough_fin.unwrap_or(fin_before_when));
+    if let Some(after_block) = after_block {
         cursor.switch_block(after_block)?;
     }
 
@@ -479,6 +487,7 @@ pub(crate) fn lower_loop_statement(
 
             cursor.switch_block(body_block)?;
             cursor.push_loop_exit(exit_block);
+            let fin_before_loop = cursor.snapshot_fin_state();
             let _ = lower_body_sequence(
                 typed_package,
                 type_table,
@@ -491,6 +500,7 @@ pub(crate) fn lower_loop_statement(
                 body,
                 DeferScopeKind::Loop,
             )?;
+            cursor.restore_fin_state(fin_before_loop);
             cursor.pop_loop_exit();
             if !cursor.current_block_terminated()? {
                 cursor.terminate_current_block(crate::LoweredTerminator::Jump {
@@ -666,6 +676,9 @@ pub(crate) fn lower_loop_statement(
             // Body: extract element, bind loop variable, run body
             cursor.switch_block(body_block)?;
             cursor.push_loop_exit(exit_block);
+            let iter_fin_before = cursor.snapshot_fin_state();
+            let iter_defer_depth = cursor.defer_scope_depth();
+            cursor.push_defer_scope(DeferScopeKind::Loop);
 
             // element = container[index]
             let element_local = cursor.allocate_local(binder_type_id, None);
@@ -684,10 +697,22 @@ pub(crate) fn lower_loop_statement(
                     value: element_local,
                 },
             )?;
+            super::bindings::register_binding_cleanup(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                binder_symbol_id,
+                binder_local,
+                binder_type_id,
+            )?;
 
             // Optional guard condition
             if let Some(guard) = condition.as_deref() {
                 let guard_block = cursor.create_block();
+                let guard_false_block = cursor.create_block();
                 let lowered_guard = lower_expression(
                     typed_package,
                     type_table,
@@ -703,12 +728,34 @@ pub(crate) fn lower_loop_statement(
                 cursor.terminate_current_block(crate::LoweredTerminator::Branch {
                     condition: lowered_guard.local_id,
                     then_block: guard_block,
-                    else_block: increment_block,
+                    else_block: guard_false_block,
                 })?;
+
+                // Guard failed: clean up iteration binder before incrementing
+                cursor.switch_block(guard_false_block)?;
+                let saved_iter_scopes = cursor.defer_scopes_snapshot();
+                let fin_before_guard_false = cursor.snapshot_fin_state();
+                unwind_defer_scopes_to_depth(
+                    typed_package,
+                    type_table,
+                    checked_type_map,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    iter_defer_depth,
+                    false,
+                )?;
+                cursor.restore_defer_scopes(saved_iter_scopes);
+                cursor.restore_fin_state(fin_before_guard_false);
+                if !cursor.current_block_terminated()? {
+                    cursor.terminate_current_block(crate::LoweredTerminator::Jump {
+                        target: increment_block,
+                    })?;
+                }
 
                 // Guard passed: run body
                 cursor.switch_block(guard_block)?;
-                let __fin_before_branch = cursor.early_finalized.clone();
+                let fin_before_branch = cursor.snapshot_fin_state();
                 let _ = lower_body_sequence(
                     typed_package,
                     type_table,
@@ -719,9 +766,19 @@ pub(crate) fn lower_loop_statement(
                     source_unit_id,
                     binder_scope_id,
                     body,
-                    DeferScopeKind::Loop,
+                    DeferScopeKind::Ordinary,
                 )?;
-                cursor.early_finalized = __fin_before_branch;
+                unwind_defer_scopes_to_depth(
+                    typed_package,
+                    type_table,
+                    checked_type_map,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    iter_defer_depth,
+                    false,
+                )?;
+                cursor.restore_fin_state(fin_before_branch);
                 if !cursor.current_block_terminated()? {
                     cursor.terminate_current_block(crate::LoweredTerminator::Jump {
                         target: increment_block,
@@ -756,7 +813,7 @@ pub(crate) fn lower_loop_statement(
                 })?;
             } else {
                 // No guard: run body directly
-                let __fin_before_branch = cursor.early_finalized.clone();
+                let fin_before_branch = cursor.snapshot_fin_state();
                 let _ = lower_body_sequence(
                     typed_package,
                     type_table,
@@ -767,9 +824,19 @@ pub(crate) fn lower_loop_statement(
                     source_unit_id,
                     binder_scope_id,
                     body,
-                    DeferScopeKind::Loop,
+                    DeferScopeKind::Ordinary,
                 )?;
-                cursor.early_finalized = __fin_before_branch;
+                unwind_defer_scopes_to_depth(
+                    typed_package,
+                    type_table,
+                    checked_type_map,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    iter_defer_depth,
+                    false,
+                )?;
+                cursor.restore_fin_state(fin_before_branch);
 
                 // Increment index
                 if !cursor.current_block_terminated()? {
@@ -799,6 +866,7 @@ pub(crate) fn lower_loop_statement(
                     })?;
                 }
             }
+            cursor.restore_fin_state(iter_fin_before);
             cursor.pop_loop_exit();
 
             cursor.switch_block(exit_block)?;
@@ -899,6 +967,9 @@ fn lower_channel_iteration(
 
     cursor.switch_block(body_block)?;
     cursor.push_loop_exit(exit_block);
+    let iter_fin_before = cursor.snapshot_fin_state();
+    let iter_defer_depth = cursor.defer_scope_depth();
+    cursor.push_defer_scope(DeferScopeKind::Loop);
     let element_local = cursor.allocate_local(binder_type_id, None);
     cursor.push_instr(
         Some(element_local),
@@ -913,9 +984,21 @@ fn lower_channel_iteration(
             value: element_local,
         },
     )?;
+    super::bindings::register_binding_cleanup(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        binder_symbol_id,
+        binder_local,
+        binder_type_id,
+    )?;
 
     if let Some(guard) = condition {
         let guard_body_block = cursor.create_block();
+        let guard_false_block = cursor.create_block();
         let continue_block = cursor.create_block();
         let lowered_guard = super::expressions::lower_expression(
             typed_package,
@@ -931,10 +1014,30 @@ fn lower_channel_iteration(
         cursor.terminate_current_block(crate::LoweredTerminator::Branch {
             condition: lowered_guard.local_id,
             then_block: guard_body_block,
-            else_block: continue_block,
+            else_block: guard_false_block,
         })?;
+        cursor.switch_block(guard_false_block)?;
+        let saved_iter_scopes = cursor.defer_scopes_snapshot();
+        let fin_before_guard_false = cursor.snapshot_fin_state();
+        unwind_defer_scopes_to_depth(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            iter_defer_depth,
+            false,
+        )?;
+        cursor.restore_defer_scopes(saved_iter_scopes);
+        cursor.restore_fin_state(fin_before_guard_false);
+        if !cursor.current_block_terminated()? {
+            cursor.terminate_current_block(crate::LoweredTerminator::Jump {
+                target: continue_block,
+            })?;
+        }
         cursor.switch_block(guard_body_block)?;
-        let __fin_before_branch = cursor.early_finalized.clone();
+        let fin_before_branch = cursor.snapshot_fin_state();
         let _ = lower_body_sequence(
             typed_package,
             type_table,
@@ -945,9 +1048,19 @@ fn lower_channel_iteration(
             source_unit_id,
             binder_scope_id,
             body,
-            DeferScopeKind::Loop,
+            DeferScopeKind::Ordinary,
         )?;
-        cursor.early_finalized = __fin_before_branch;
+        unwind_defer_scopes_to_depth(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            iter_defer_depth,
+            false,
+        )?;
+        cursor.restore_fin_state(fin_before_branch);
         if !cursor.current_block_terminated()? {
             cursor.terminate_current_block(crate::LoweredTerminator::Jump {
                 target: continue_block,
@@ -955,7 +1068,7 @@ fn lower_channel_iteration(
         }
         cursor.switch_block(continue_block)?;
     } else {
-        let __fin_before_branch = cursor.early_finalized.clone();
+        let fin_before_branch = cursor.snapshot_fin_state();
         let _ = lower_body_sequence(
             typed_package,
             type_table,
@@ -966,15 +1079,26 @@ fn lower_channel_iteration(
             source_unit_id,
             binder_scope_id,
             body,
-            DeferScopeKind::Loop,
+            DeferScopeKind::Ordinary,
         )?;
-        cursor.early_finalized = __fin_before_branch;
+        unwind_defer_scopes_to_depth(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            iter_defer_depth,
+            false,
+        )?;
+        cursor.restore_fin_state(fin_before_branch);
     }
     if !cursor.current_block_terminated()? {
         cursor.terminate_current_block(crate::LoweredTerminator::Jump {
             target: header_block,
         })?;
     }
+    cursor.restore_fin_state(iter_fin_before);
     cursor.pop_loop_exit();
     cursor.switch_block(exit_block)?;
     Ok(())
@@ -1011,6 +1135,8 @@ pub(crate) fn lower_select_statement(
 
     let mut used_scopes = std::collections::BTreeSet::new();
     let mut channels = Vec::with_capacity(arms.len());
+    let fin_before_select = cursor.snapshot_fin_state();
+    let mut fallthrough_fin: Option<PathFinState> = None;
     for arm in arms {
         let channel_node = match &arm.channel {
             AstNode::ChannelAccess {
@@ -1127,7 +1253,7 @@ pub(crate) fn lower_select_statement(
                 value: value_local,
             },
         )?;
-        let __fin_before_branch = cursor.early_finalized.clone();
+        cursor.restore_fin_state(fin_before_select.clone());
         let _ = lower_body_sequence(
             typed_package,
             type_table,
@@ -1140,11 +1266,12 @@ pub(crate) fn lower_select_statement(
             &arm.body,
             DeferScopeKind::Ordinary,
         )?;
-        cursor.early_finalized = __fin_before_branch;
         if !cursor.current_block_terminated()? {
+            PathFinState::merge_fallthrough(&mut fallthrough_fin, &cursor.snapshot_fin_state());
             cursor
                 .terminate_current_block(crate::LoweredTerminator::Jump { target: exit_block })?;
         }
+        cursor.restore_fin_state(fin_before_select.clone());
         cursor.switch_block(next_arm_block)?;
     }
 
@@ -1164,7 +1291,7 @@ pub(crate) fn lower_select_statement(
                     })
             })
             .unwrap_or(scope_id);
-        let __fin_before_branch = cursor.early_finalized.clone();
+        cursor.restore_fin_state(fin_before_select.clone());
         let _ = lower_body_sequence(
             typed_package,
             type_table,
@@ -1177,12 +1304,14 @@ pub(crate) fn lower_select_statement(
             default,
             DeferScopeKind::Ordinary,
         )?;
-        cursor.early_finalized = __fin_before_branch;
         if !cursor.current_block_terminated()? {
+            PathFinState::merge_fallthrough(&mut fallthrough_fin, &cursor.snapshot_fin_state());
             cursor
                 .terminate_current_block(crate::LoweredTerminator::Jump { target: exit_block })?;
         }
+        cursor.restore_fin_state(fin_before_select.clone());
     } else {
+        PathFinState::merge_fallthrough(&mut fallthrough_fin, &fin_before_select);
         let mut all_closed = None;
         for channel in channels {
             let closed = cursor.allocate_local(bool_type, None);
@@ -1219,6 +1348,7 @@ pub(crate) fn lower_select_statement(
             target: header_block,
         })?;
     }
+    cursor.restore_fin_state(fallthrough_fin.unwrap_or(fin_before_select));
     cursor.switch_block(exit_block)?;
     Ok(())
 }
@@ -1236,7 +1366,7 @@ fn lower_default_when_body(
     default: &[AstNode],
     after_block: &mut Option<LoweredBlockId>,
 ) -> Result<bool, LoweringError> {
-    let __fin_before_branch = cursor.early_finalized.clone();
+    let default_scope = inline_body_scope(typed_package, scope_id, default).unwrap_or(scope_id);
     let _ = lower_body_sequence(
         typed_package,
         type_table,
@@ -1245,11 +1375,10 @@ fn lower_default_when_body(
         decl_index,
         cursor,
         source_unit_id,
-        scope_id,
+        default_scope,
         default,
         DeferScopeKind::Ordinary,
     )?;
-    cursor.early_finalized = __fin_before_branch;
     if !cursor.current_block_terminated()? {
         let after_block = ensure_after_block(cursor, after_block);
         cursor.terminate_current_block(crate::LoweredTerminator::Jump {
@@ -1319,6 +1448,8 @@ pub(crate) fn lower_when_expression(
 
     let join_block = cursor.create_block();
     let mut join_local = None;
+    let fin_before_when = cursor.snapshot_fin_state();
+    let mut fallthrough_fin: Option<PathFinState> = None;
 
     for (index, case) in cases.iter().enumerate() {
         // See `lower_when_statement`: `on(v)` tests shell presence and binds the
@@ -1399,7 +1530,7 @@ pub(crate) fn lower_when_expression(
             )?;
             cursor.routine.local_symbols.insert(symbol, payload_local);
         }
-        let __fin_before_branch = cursor.early_finalized.clone();
+        let body_scope = inline_body_scope(typed_package, scope_id, body).unwrap_or(scope_id);
         let branch_value = lower_body_sequence(
             typed_package,
             type_table,
@@ -1408,11 +1539,14 @@ pub(crate) fn lower_when_expression(
             decl_index,
             cursor,
             source_unit_id,
-            scope_id,
+            body_scope,
             body,
             DeferScopeKind::Ordinary,
         )?;
-        cursor.early_finalized = __fin_before_branch;
+        if !cursor.current_block_terminated()? {
+            PathFinState::merge_fallthrough(&mut fallthrough_fin, &cursor.snapshot_fin_state());
+        }
+        cursor.restore_fin_state(fin_before_when.clone());
         lower_when_branch_value(cursor, &mut join_local, branch_value, join_block)?;
 
         if else_block != join_block {
@@ -1420,7 +1554,7 @@ pub(crate) fn lower_when_expression(
         }
     }
 
-    let __fin_before_branch = cursor.early_finalized.clone();
+    let default_scope = inline_body_scope(typed_package, scope_id, default).unwrap_or(scope_id);
     let default_value = lower_body_sequence(
         typed_package,
         type_table,
@@ -1429,11 +1563,14 @@ pub(crate) fn lower_when_expression(
         decl_index,
         cursor,
         source_unit_id,
-        scope_id,
+        default_scope,
         default,
         DeferScopeKind::Ordinary,
     )?;
-    cursor.early_finalized = __fin_before_branch;
+    if !cursor.current_block_terminated()? {
+        PathFinState::merge_fallthrough(&mut fallthrough_fin, &cursor.snapshot_fin_state());
+    }
+    cursor.restore_fin_state(fallthrough_fin.unwrap_or(fin_before_when));
     lower_when_branch_value(cursor, &mut join_local, default_value, join_block)?;
 
     cursor.switch_block(join_block)?;
@@ -2183,6 +2320,8 @@ fn try_lower_when_statement_switch(
         }
         None => None,
     };
+    let fin_before_switch = cursor.snapshot_fin_state();
+    let mut fallthrough_fin: Option<PathFinState> = None;
     cursor.terminate_current_block(crate::LoweredTerminator::Switch {
         scrutinee: subject.local_id,
         cases: switch_cases,
@@ -2209,7 +2348,7 @@ fn try_lower_when_statement_switch(
                     .unwrap_or(scope_id),
             ),
         };
-        let __fin_before_branch = cursor.early_finalized.clone();
+        cursor.restore_fin_state(fin_before_switch.clone());
         let _ = lower_body_sequence(
             typed_package,
             type_table,
@@ -2222,18 +2361,19 @@ fn try_lower_when_statement_switch(
             body,
             DeferScopeKind::Ordinary,
         )?;
-        cursor.early_finalized = __fin_before_branch;
         if !cursor.current_block_terminated()? {
+            PathFinState::merge_fallthrough(&mut fallthrough_fin, &cursor.snapshot_fin_state());
             let after = ensure_after_block(cursor, &mut after_block);
             cursor.terminate_current_block(crate::LoweredTerminator::Jump { target: after })?;
             has_fallthrough = true;
         }
+        cursor.restore_fin_state(fin_before_switch.clone());
     }
 
     if let (Some(default_body), Some(default_block)) = (default, default_block) {
         cursor.switch_block(default_block)?;
-        let __fin_before_branch = cursor.early_finalized.clone();
-        has_fallthrough |= lower_default_when_body(
+        cursor.restore_fin_state(fin_before_switch.clone());
+        if lower_default_when_body(
             typed_package,
             type_table,
             checked_type_map,
@@ -2244,11 +2384,18 @@ fn try_lower_when_statement_switch(
             scope_id,
             default_body,
             &mut after_block,
-        )?;
-        cursor.early_finalized = __fin_before_branch;
+        )? {
+            PathFinState::merge_fallthrough(&mut fallthrough_fin, &cursor.snapshot_fin_state());
+            has_fallthrough = true;
+        }
+        cursor.restore_fin_state(fin_before_switch.clone());
+    } else if default.is_none() && is_int_switch {
+        PathFinState::merge_fallthrough(&mut fallthrough_fin, &fin_before_switch);
     }
 
-    if let Some(after) = after_block.filter(|_| has_fallthrough) {
+    let _ = has_fallthrough;
+    cursor.restore_fin_state(fallthrough_fin.unwrap_or(fin_before_switch));
+    if let Some(after) = after_block {
         cursor.switch_block(after)?;
     }
     Ok(true)
@@ -2305,6 +2452,8 @@ fn try_lower_when_expression_switch(
         arm_blocks.push(block);
     }
     let default_block = default.map(|_| cursor.create_block());
+    let fin_before_switch = cursor.snapshot_fin_state();
+    let mut fallthrough_fin: Option<PathFinState> = None;
     cursor.terminate_current_block(crate::LoweredTerminator::Switch {
         scrutinee: subject.local_id,
         cases: switch_cases,
@@ -2332,7 +2481,7 @@ fn try_lower_when_expression_switch(
                     .unwrap_or(scope_id),
             ),
         };
-        let __fin_before_branch = cursor.early_finalized.clone();
+        cursor.restore_fin_state(fin_before_switch.clone());
         let branch_value = lower_body_sequence(
             typed_package,
             type_table,
@@ -2345,13 +2494,18 @@ fn try_lower_when_expression_switch(
             body,
             DeferScopeKind::Ordinary,
         )?;
-        cursor.early_finalized = __fin_before_branch;
+        if !cursor.current_block_terminated()? {
+            PathFinState::merge_fallthrough(&mut fallthrough_fin, &cursor.snapshot_fin_state());
+        }
+        cursor.restore_fin_state(fin_before_switch.clone());
         lower_when_branch_value(cursor, &mut join_local, branch_value, join_block)?;
     }
 
     if let (Some(default_body), Some(default_block)) = (default, default_block) {
         cursor.switch_block(default_block)?;
-        let __fin_before_branch = cursor.early_finalized.clone();
+        cursor.restore_fin_state(fin_before_switch.clone());
+        let default_scope =
+            inline_body_scope(typed_package, scope_id, default_body).unwrap_or(scope_id);
         let default_value = lower_body_sequence(
             typed_package,
             type_table,
@@ -2360,14 +2514,18 @@ fn try_lower_when_expression_switch(
             decl_index,
             cursor,
             source_unit_id,
-            scope_id,
+            default_scope,
             default_body,
             DeferScopeKind::Ordinary,
         )?;
-        cursor.early_finalized = __fin_before_branch;
+        if !cursor.current_block_terminated()? {
+            PathFinState::merge_fallthrough(&mut fallthrough_fin, &cursor.snapshot_fin_state());
+        }
+        cursor.restore_fin_state(fin_before_switch.clone());
         lower_when_branch_value(cursor, &mut join_local, default_value, join_block)?;
     }
 
+    cursor.restore_fin_state(fallthrough_fin.unwrap_or(fin_before_switch));
     cursor.switch_block(join_block)?;
     let value = join_local.ok_or_else(|| {
         LoweringError::with_kind(

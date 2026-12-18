@@ -1028,3 +1028,395 @@ fn int_when_statement_lowers_to_switch_with_const_refs() {
         "defaultless int switch must target an after block"
     );
 }
+
+#[test]
+fn fin_early_return_runs_finalizer_before_later_move() {
+    let lowered = lower_fixture_workspace(
+        "typ Handle()(fin): rec = { id: int };\n\
+         pro (Handle)finalize(): non = { return; };\n\
+         pro[] take(h: Handle): non = { return; };\n\
+         pro[] run(early: bol): int = {\n\
+             var h: Handle = { id = 1 };\n\
+             when(early) {\n\
+                 case(true) { return 1; }\n\
+                 * { }\n\
+             }\n\
+             take([mov]h);\n\
+             return 2;\n\
+         };\n\
+         pro[] main(): int = { return run(true); };\n",
+    );
+    let package = lowered.entry_package();
+    let finalize_id = package
+        .routine_decls
+        .values()
+        .find(|routine| routine.name == "finalize")
+        .expect("finalize routine should exist")
+        .id;
+    let run = package
+        .routine_decls
+        .values()
+        .find(|routine| routine.name == "run")
+        .expect("run routine should exist");
+    let finalize_calls = run
+        .instructions
+        .iter()
+        .filter(|instr| matches!(instr.kind, LoweredInstrKind::Call { callee, .. } if callee == finalize_id))
+        .count();
+    assert_eq!(
+        finalize_calls, 1,
+        "early return must finalize h while post-move return skips finalize"
+    );
+}
+
+#[test]
+fn fin_branch_move_still_finalizes_unmoved_sibling_arm() {
+    let lowered = lower_fixture_workspace(
+        "typ Handle()(fin): rec = { id: int };\n\
+         pro (Handle)finalize(): non = { return; };\n\
+         pro[] take(h: Handle): non = { return; };\n\
+         pro[] run(flag: bol): int = {\n\
+             var h: Handle = { id = 1 };\n\
+             when(flag) {\n\
+                 case(true) { take([mov]h); return 1; }\n\
+                 * { return 2; }\n\
+             }\n\
+         };\n\
+         pro[] main(): int = { return run(false); };\n",
+    );
+    let package = lowered.entry_package();
+    let finalize_id = package
+        .routine_decls
+        .values()
+        .find(|routine| routine.name == "finalize")
+        .expect("finalize routine should exist")
+        .id;
+    let run = package
+        .routine_decls
+        .values()
+        .find(|routine| routine.name == "run")
+        .expect("run routine should exist");
+    let finalize_calls = run
+        .instructions
+        .iter()
+        .filter(|instr| matches!(instr.kind, LoweredInstrKind::Call { callee, .. } if callee == finalize_id))
+        .count();
+    assert_eq!(
+        finalize_calls, 1,
+        "unmoved sibling arm must still finalize h while moved arm skips it"
+    );
+}
+
+#[test]
+fn fin_map_and_set_containers_finalize_keys_values_and_all_members() {
+    let lowered = lower_fixture_workspace(
+        "typ FinKey()(fin): rec = { id: int };\n\
+         pro (FinKey)finalize(): non = { return; };\n\
+         typ FinVal()(fin): rec = { id: int };\n\
+         pro (FinVal)finalize(): non = { return; };\n\
+         pro[] main(): int = {\n\
+             var pairs: map[FinKey, FinVal] = {{ { id = 1 }, { id = 2 } }};\n\
+             var items: set[FinKey, FinVal] = { { id = 3 }, { id = 4 } };\n\
+             return 0;\n\
+         };\n",
+    );
+    let main = lowered
+        .entry_package()
+        .routine_decls
+        .values()
+        .find(|routine| routine.name == "main")
+        .expect("main routine should exist");
+    let forms: Vec<crate::FinalizeEachForm> = main
+        .instructions
+        .iter()
+        .filter_map(|instr| match instr.kind {
+            LoweredInstrKind::FinalizeEach { form, .. } => Some(form),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        forms.contains(&crate::FinalizeEachForm::MapKey),
+        "map[FinKey, FinVal] must finalize MapKey"
+    );
+    assert!(
+        forms.contains(&crate::FinalizeEachForm::MapValue),
+        "map[FinKey, FinVal] must finalize MapValue"
+    );
+    assert_eq!(
+        forms
+            .iter()
+            .filter(|form| **form == crate::FinalizeEachForm::Set)
+            .count(),
+        2,
+        "set[FinKey, FinVal] must emit FinalizeEach for every fin member type"
+    );
+}
+
+#[test]
+fn all_terminating_when_without_default_switches_into_after_block() {
+    let lowered = lower_fixture_workspace(
+        "typ Mode: ent = { var A; var B; };\n\
+         fun[] run(m: Mode, target: Mode): int = {\n\
+             when(m) {\n\
+                 case(target) { return 0; }\n\
+                 case(Mode.A) { return 1; }\n\
+                 case(Mode.B) { return 2; }\n\
+             }\n\
+             return 3;\n\
+         };\n\
+         fun[] main(): int = { return run(Mode.A, Mode.B); };\n",
+    );
+    let run = lowered
+        .entry_package()
+        .routine_decls
+        .values()
+        .find(|routine| routine.name == "run")
+        .expect("run routine should exist");
+    for block in run.blocks.iter() {
+        assert!(
+            block.terminator.is_some(),
+            "reachable block {:?} must have a terminator",
+            block.id
+        );
+    }
+}
+
+#[test]
+fn when_expression_and_default_bodies_resolve_inner_dfr_scopes() {
+    let lowered = lower_fixture_workspace(
+        "pro[] note(v: int): non = { return; };\n\
+         pro[] pick_bool(flag: bol): int = {\n\
+             var out: int = when(flag) {\n\
+                 is true {\n\
+                     dfr { note(1); };\n\
+                     10\n\
+                 }\n\
+                 * {\n\
+                     dfr { note(2); };\n\
+                     20\n\
+                 }\n\
+             };\n\
+             return out;\n\
+         };\n\
+         pro[] pick_int(code: int): int = {\n\
+             var out: int = when(code) {\n\
+                 is 1 {\n\
+                     dfr { note(3); };\n\
+                     30\n\
+                 }\n\
+                 * {\n\
+                     dfr { note(4); };\n\
+                     40\n\
+                 }\n\
+             };\n\
+             return out;\n\
+         };\n\
+         pro[] main(): int = { return pick_bool(true) + pick_int(1); };\n",
+    );
+    assert!(lowered
+        .entry_package()
+        .routine_decls
+        .values()
+        .any(|r| r.name == "pick_bool"));
+    assert!(lowered
+        .entry_package()
+        .routine_decls
+        .values()
+        .any(|r| r.name == "pick_int"));
+}
+
+#[test]
+fn shadowed_closure_capture_resolves_inner_local_by_symbol_id() {
+    let lowered = lower_fixture_workspace(
+        "fun[] main(): int = {\n\
+             var x: int = 1;\n\
+             var[mut] out: int = 0;\n\
+             {\n\
+                 var x: int = 2;\n\
+                 var f: {fun (): int} = fun()[x[cpy]]: int = { return x; };\n\
+                 out = f();\n\
+             };\n\
+             return x + out;\n\
+         };\n",
+    );
+    let main = lowered
+        .entry_package()
+        .routine_decls
+        .values()
+        .find(|routine| routine.name == "main")
+        .expect("main routine should exist");
+    let x_locals: Vec<crate::LoweredLocalId> = main
+        .locals
+        .iter_with_ids()
+        .filter_map(|(id, local)| (local.name.as_deref() == Some("x")).then_some(id))
+        .collect();
+    assert_eq!(
+        x_locals.len(),
+        2,
+        "expected outer and inner shadowed x locals"
+    );
+    let inner_x = x_locals[1];
+    let env_local = main
+        .instructions
+        .iter()
+        .find_map(|instr| match &instr.kind {
+            LoweredInstrKind::ClosureRef { env, .. } => env.first().copied(),
+            _ => None,
+        })
+        .expect("closure should capture env local");
+    let loaded_from = main
+        .instructions
+        .iter()
+        .find_map(|instr| match (&instr.result, &instr.kind) {
+            (Some(res), LoweredInstrKind::LoadLocal { local }) if *res == env_local => Some(*local),
+            _ => None,
+        })
+        .expect("env local should be loaded from captured outer local");
+    assert_eq!(
+        loaded_from, inner_x,
+        "closure must capture inner shadowed x, not outer x"
+    );
+}
+
+#[test]
+fn destructure_and_iteration_register_cleanup_and_dfr_unwinds_cleanly() {
+    let lowered = lower_fixture_workspace(
+        "typ Handle()(fin): rec = { id: int };\n\
+         pro (Handle)finalize(): non = { return; };\n\
+         pro[] note(): non = { return; };\n\
+         pro[] test_iter_channel(ch: chn[Handle]): int = {\n\
+             loop(item in ch[rx]) {\n\
+                 var seen: int = item.id;\n\
+             }\n\
+             return 0;\n\
+         };\n\
+         pro[] test_dfr_outer_fin(): int = {\n\
+             var outer: Handle = { id = 9 };\n\
+             {\n\
+                 dfr { note(); };\n\
+                 return 2;\n\
+             };\n\
+         };\n\
+         pro[] main(): int = {\n\
+             var ch: chn[Handle];\n\
+             var pair: vec[int] = { 1, 2 };\n\
+             var a, b = pair;\n\
+             return a + b + test_iter_channel([mov]ch) + test_dfr_outer_fin();\n\
+         };\n",
+    );
+    let package = lowered.entry_package();
+    let finalize_id = package
+        .routine_decls
+        .values()
+        .find(|routine| routine.name == "finalize")
+        .expect("finalize routine should exist")
+        .id;
+
+    let iter_fn = package
+        .routine_decls
+        .values()
+        .find(|routine| routine.name == "test_iter_channel")
+        .expect("test_iter_channel should exist");
+    let iter_fin_calls = iter_fn
+        .instructions
+        .iter()
+        .filter(|instr| matches!(instr.kind, LoweredInstrKind::Call { callee, .. } if callee == finalize_id))
+        .count();
+    assert!(
+        iter_fin_calls >= 1,
+        "iteration loop fin binder must be finalized"
+    );
+
+    let dfr_fn = package
+        .routine_decls
+        .values()
+        .find(|routine| routine.name == "test_dfr_outer_fin")
+        .expect("test_dfr_outer_fin should exist");
+    let dfr_fin_calls = dfr_fn
+        .instructions
+        .iter()
+        .filter(|instr| matches!(instr.kind, LoweredInstrKind::Call { callee, .. } if callee == finalize_id))
+        .count();
+    assert_eq!(
+        dfr_fin_calls, 1,
+        "dfr returning early must still finalize outer fin local without double termination"
+    );
+}
+
+#[test]
+fn diverging_dfr_body_does_not_double_terminate_enclosing_return() {
+    let fixture =
+        fol_testkit::TempFixture::new("fol_lower_div_dfr").with_file("fol_lower_div_dfr.fol");
+    std::fs::write(&fixture, "pro[] main(): non = {\n    return;\n};\n").expect("write fixture");
+    let mut stream =
+        FileStream::from_file(fixture.to_str().expect("utf8 path")).expect("open fixture");
+    let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+    let mut parser = AstParser::new();
+    let syntax = parser.parse_package(&mut lexer).expect("parse");
+    let resolved = resolve_package_workspace(syntax).expect("resolve");
+    let typed_ws = Typechecker::new()
+        .check_resolved_workspace(resolved)
+        .expect("typecheck");
+    let typed_pkg = typed_ws.entry_package();
+    let source_unit_id = fol_resolver::SourceUnitId(0);
+    let scope_id = fol_resolver::ScopeId(0);
+
+    let type_table = crate::LoweredTypeTable::new();
+    let checked_type_map = std::collections::BTreeMap::new();
+    let decl_index = crate::exprs::cursor::WorkspaceDeclIndex::default();
+    let mut routine =
+        crate::LoweredRoutine::new(crate::LoweredRoutineId(0), "test", crate::LoweredBlockId(0));
+    let entry = routine.blocks.push(crate::LoweredBlock {
+        id: crate::LoweredBlockId(0),
+        instructions: Vec::new(),
+        terminator: None,
+    });
+    routine.entry_block = entry;
+    let mut cursor = crate::exprs::cursor::RoutineCursor::new(&mut routine, entry);
+    cursor.push_defer_scope(crate::exprs::cursor::DeferScopeKind::Ordinary);
+    let outer_local = cursor.allocate_local(crate::LoweredTypeId(0), Some("outer".to_string()));
+    cursor
+        .register_lexical_drop(outer_local)
+        .expect("register outer drop");
+    cursor.push_defer_scope(crate::exprs::cursor::DeferScopeKind::Ordinary);
+    cursor
+        .register_defer(
+            source_unit_id,
+            scope_id,
+            &[fol_parser::ast::AstNode::Return {
+                syntax_id: None,
+                value: None,
+            }],
+            false,
+        )
+        .expect("register diverging defer");
+
+    crate::exprs::body::lower_panic_terminator(
+        typed_pkg,
+        &type_table,
+        &checked_type_map,
+        &typed_pkg.identity,
+        &decl_index,
+        &mut cursor,
+        None,
+    )
+    .expect("diverging defer inside panic terminator must not double-terminate or recurse");
+
+    assert!(
+        matches!(
+            routine
+                .blocks
+                .get(entry)
+                .and_then(|b| b.terminator.as_ref()),
+            Some(LoweredTerminator::Return { value: None })
+        ),
+        "diverging dfr Return terminator should stand without being overwritten"
+    );
+    assert!(
+        routine.instructions.iter().any(|instr| matches!(
+            instr.kind,
+            LoweredInstrKind::DropLocal { local } if local == outer_local
+        )),
+        "outer scope lexical drop must still run when inner dfr returns"
+    );
+}

@@ -106,36 +106,84 @@ pub(crate) fn lower_local_binding(
     {
         cursor.routine.mutex_params.insert(local_id);
     }
-    // A `fin` local runs its custom finalizer at scope exit (V3_MEM §6.1). A fin
-    // record is affine (move-only) so its finalizer sees the complete value; the
-    // finalize call consumes the local, so it takes the place of the structural
-    // lexical drop rather than being emitted alongside it.
-    let claims_fin = typed_package
-        .program
-        .typed_symbol(symbol_id)
-        .and_then(|symbol| symbol.declared_type)
-        .is_some_and(|checked_type| typed_package.program.type_resolves_to_fin(checked_type));
+    register_binding_cleanup(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        symbol_id,
+        local_id,
+        type_id,
+    )?;
+
+    if let Some(value) = value {
+        let lowered_value = lower_expression_expected(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            Some(type_id),
+            value,
+        )?;
+        cursor.push_instr(
+            None,
+            LoweredInstrKind::StoreLocal {
+                local: local_id,
+                value: lowered_value.local_id,
+            },
+        )?;
+        Ok(Some(LoweredValue {
+            local_id,
+            type_id,
+            recoverable_error_type: None,
+        }))
+    } else {
+        if matches!(
+            type_table.get(type_id),
+            Some(crate::LoweredType::Channel { .. })
+        ) {
+            cursor.push_instr(None, LoweredInstrKind::InitChannel { channel: local_id })?;
+        }
+        Ok(Some(LoweredValue {
+            local_id,
+            type_id,
+            recoverable_error_type: None,
+        }))
+    }
+}
+
+/// Register scope-exit finalizers or lexical drops for a newly bound local.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn register_binding_cleanup(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    symbol_id: fol_resolver::SymbolId,
+    local_id: crate::LoweredLocalId,
+    type_id: LoweredTypeId,
+) -> Result<(), LoweringError> {
     let type_id_checked = typed_package
         .program
         .typed_symbol(symbol_id)
         .and_then(|symbol| symbol.declared_type);
+    let claims_fin = type_id_checked
+        .is_some_and(|checked_type| typed_package.program.type_resolves_to_fin(checked_type));
     let holds_nested_fin = type_id_checked.is_some_and(|checked| {
         !claims_fin && super::fin_paths::has_fin_field(typed_package, checked)
     });
     if type_table.moves_on_transfer(type_id) && !claims_fin && !holds_nested_fin {
-        // A binding can be moved on one continuing branch and reinitialized
-        // on another. Typecheck conservatively records the merged binding as
-        // moved so later reads are rejected, but the reinitialized branch
-        // still owns a value that must be released at lexical exit. Backend
-        // moves leave the named slot holding its default sentinel, so one
-        // unconditional lexical drop is valid on both paths.
         cursor.register_lexical_drop(local_id)?;
     }
 
-    // A record holding a `fin` field is finalized through that field at scope
-    // exit. Registering the paths here (rather than only whole `fin` locals) is
-    // what makes containment work; the holder's structural drop is suppressed
-    // below because reading the field out partially moves it.
     let nested_fin_paths = if claims_fin {
         Vec::new()
     } else {
@@ -186,42 +234,5 @@ pub(crate) fn lower_local_binding(
         })?;
     }
 
-    if let Some(value) = value {
-        let lowered_value = lower_expression_expected(
-            typed_package,
-            type_table,
-            checked_type_map,
-            current_identity,
-            decl_index,
-            cursor,
-            source_unit_id,
-            scope_id,
-            Some(type_id),
-            value,
-        )?;
-        cursor.push_instr(
-            None,
-            LoweredInstrKind::StoreLocal {
-                local: local_id,
-                value: lowered_value.local_id,
-            },
-        )?;
-        Ok(Some(LoweredValue {
-            local_id,
-            type_id,
-            recoverable_error_type: None,
-        }))
-    } else {
-        if matches!(
-            type_table.get(type_id),
-            Some(crate::LoweredType::Channel { .. })
-        ) {
-            cursor.push_instr(None, LoweredInstrKind::InitChannel { channel: local_id })?;
-        }
-        Ok(Some(LoweredValue {
-            local_id,
-            type_id,
-            recoverable_error_type: None,
-        }))
-    }
+    Ok(())
 }

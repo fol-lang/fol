@@ -614,6 +614,7 @@ pub enum LoweredInstrKind {
         method: String,
         args: Vec<LoweredLocalId>,
         error_type: Option<LoweredTypeId>,
+        default_callee: Option<LoweredRoutineId>,
     },
 }
 

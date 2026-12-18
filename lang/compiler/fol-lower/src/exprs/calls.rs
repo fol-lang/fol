@@ -645,6 +645,7 @@ pub(crate) fn lower_pipe_or_expression(
     // Lower the fallback arm first: a recoverable arm (chained `a || b || c`)
     // re-wraps the whole expression as recoverable, which changes the join
     // carrier from the plain value to the still-wrapped recoverable.
+    let fin_before_pipe_or = cursor.snapshot_fin_state();
     cursor.switch_block(error_block)?;
     let fallback_value = lower_pipe_or_fallback(
         typed_package,
@@ -658,6 +659,7 @@ pub(crate) fn lower_pipe_or_expression(
         &observed_left,
         right,
     )?;
+    cursor.restore_fin_state(fin_before_pipe_or);
 
     let arm_recover = fallback_value
         .as_ref()
@@ -1512,27 +1514,21 @@ pub(crate) fn lower_spawn_call(
             })?;
         let mut capture_args = Vec::with_capacity(captures.len());
         for (capture_index, capture) in captures.iter().enumerate() {
-            let outer_local = cursor
-                .routine
-                .local_symbols
-                .iter()
-                .find_map(|(symbol_id, local_id)| {
-                    typed_package
-                        .program
-                        .resolved()
-                        .symbol(*symbol_id)
-                        .is_some_and(|symbol| symbol.name == capture.name)
-                        .then_some(*local_id)
-                })
-                .ok_or_else(|| {
-                    LoweringError::with_kind(
-                        LoweringErrorKind::InvalidInput,
-                        format!(
-                            "spawn capture '{}' does not retain an outer local",
-                            capture.name
-                        ),
-                    )
-                })?;
+            let (outer_symbol, outer_local) =
+                resolve_capture_outer_local(typed_package, cursor, scope_id, capture).ok_or_else(
+                    || {
+                        LoweringError::with_kind(
+                            LoweringErrorKind::InvalidInput,
+                            format!(
+                                "spawn capture '{}' does not retain an outer local",
+                                capture.name
+                            ),
+                        )
+                    },
+                )?;
+            if capture.operation == Some(fol_parser::ast::OwnershipOption::Move) {
+                cursor.moved_symbols.insert(outer_symbol);
+            }
             let capture_type = cursor
                 .anonymous_routines
                 .iter()
@@ -2365,6 +2361,126 @@ fn lowered_symbol_error_type(
     signature
         .error_type
         .and_then(|error_type| checked_type_map.get(&error_type).copied())
+}
+
+pub(crate) fn resolve_capture_outer_local(
+    typed_package: &fol_typecheck::TypedPackage,
+    cursor: &RoutineCursor<'_>,
+    enclosing_scope: ScopeId,
+    capture: &fol_parser::ast::RoutineCapture,
+) -> Option<(fol_resolver::SymbolId, crate::LoweredLocalId)> {
+    let resolved = typed_package.program.resolved();
+    if let Some(outer_symbol) = capture
+        .syntax_id
+        .and_then(|syntax_id| resolved.reference_at(syntax_id, ReferenceKind::Identifier))
+        .and_then(|reference| reference.resolved)
+    {
+        if let Some(&local_id) = cursor.routine.local_symbols.get(&outer_symbol) {
+            return Some((outer_symbol, local_id));
+        }
+    }
+    let canonical_name = fol_types::canonical_identifier_key(&capture.name);
+    let mut current_scope = Some(enclosing_scope);
+    while let Some(scope_id) = current_scope {
+        for symbol in resolved.symbols_named_in_scope(scope_id, &canonical_name) {
+            if matches!(
+                symbol.kind,
+                SymbolKind::ValueBinding
+                    | SymbolKind::Parameter
+                    | SymbolKind::Capture
+                    | SymbolKind::DestructureBinding
+                    | SymbolKind::LabelBinding
+            ) {
+                if let Some(&local_id) = cursor.routine.local_symbols.get(&symbol.id) {
+                    return Some((symbol.id, local_id));
+                }
+            }
+        }
+        current_scope = resolved.scope(scope_id).and_then(|scope| scope.parent);
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_constraint_default_callee(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &RoutineCursor<'_>,
+    method: &str,
+    receiver_type: LoweredTypeId,
+    call_syntax_id: Option<fol_parser::ast::SyntaxNodeId>,
+) -> Option<crate::LoweredRoutineId> {
+    let syntax_id = call_syntax_id?;
+    let target_symbol_id = typed_package.program.method_call_target(syntax_id)?;
+    let resolved = typed_package.program.resolved();
+
+    let mut unwrapped = receiver_type;
+    let param_name = loop {
+        match type_table.get(unwrapped) {
+            Some(crate::LoweredType::GenericParameter { name }) => break Some(name.as_str()),
+            Some(crate::LoweredType::Borrowed { inner, .. })
+            | Some(crate::LoweredType::Owned { inner })
+            | Some(crate::LoweredType::Pointer { target: inner, .. }) => unwrapped = *inner,
+            _ => break None,
+        }
+    };
+
+    let mut standard_symbols = std::collections::BTreeSet::new();
+    if let Some(routine_symbol) = cursor.routine.symbol_id {
+        if let Some(typed_routine) = typed_package.program.typed_symbol(routine_symbol) {
+            for (param_symbol, constraints) in &typed_routine.generic_constraints {
+                if param_name.is_none()
+                    || resolved
+                        .symbol(*param_symbol)
+                        .is_some_and(|symbol| Some(symbol.name.as_str()) == param_name)
+                {
+                    for constraint in constraints {
+                        standard_symbols.insert(constraint.standard);
+                    }
+                }
+            }
+        }
+    }
+    if standard_symbols.is_empty() {
+        for typed_symbol in typed_package.program.all_typed_symbols() {
+            for (param_symbol, constraints) in &typed_symbol.generic_constraints {
+                if param_name.is_none()
+                    || resolved
+                        .symbol(*param_symbol)
+                        .is_some_and(|symbol| Some(symbol.name.as_str()) == param_name)
+                {
+                    for constraint in constraints {
+                        standard_symbols.insert(constraint.standard);
+                    }
+                }
+            }
+        }
+    }
+
+    for standard_symbol_id in standard_symbols {
+        let Some(standard) = typed_package.program.typed_standard(standard_symbol_id) else {
+            continue;
+        };
+        let std_package = resolved
+            .symbol(standard_symbol_id)
+            .and_then(|symbol| symbol.mounted_from.as_ref().map(|m| &m.package_identity))
+            .unwrap_or(current_identity);
+        for requirement in &standard.required_routines {
+            if requirement.has_default_body
+                && requirement.symbol_id == target_symbol_id
+                && requirement.name == method
+            {
+                if let Some(routine_id) =
+                    decl_index.routine_id_for_symbol(std_package, requirement.symbol_id)
+                {
+                    return Some(routine_id);
+                }
+            }
+        }
+    }
+    None
 }
 
 pub(crate) fn resolve_method_target(

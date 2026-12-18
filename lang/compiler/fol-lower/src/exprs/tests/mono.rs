@@ -288,3 +288,75 @@ fn processor_calls_to_generic_templates_are_rewritten() {
         );
     }
 }
+
+#[test]
+fn constraint_call_does_not_pick_unrelated_receiverless_function_as_default() {
+    let root = fol_testkit::TempFixture::new("fol_lower_constraint_scope");
+    let other_dir = root.path().join("other");
+    let app_dir = root.path().join("app");
+    std::fs::create_dir_all(&other_dir).expect("create other package dir");
+    std::fs::create_dir_all(&app_dir).expect("create app package dir");
+    std::fs::write(
+        other_dir.join("lib.fol"),
+        "fun[exp] show(): int = { return 999; };\n",
+    )
+    .expect("write other/lib.fol");
+    std::fs::write(
+        app_dir.join("main.fol"),
+        "use other: loc = {\"../other\"};\n\
+         std Show: pro = {\n\
+             fun show(): int = { return 42; };\n\
+         };\n\
+         typ Box()(Show): rec = { x: int };\n\
+         fun render(T: Show)(item: T): int = {\n\
+             return item.show();\n\
+         };\n\
+         fun[] main(): int = {\n\
+             var b: Box = { x = 1 };\n\
+             return render(b) + other::show();\n\
+         };\n",
+    )
+    .expect("write app/main.fol");
+
+    let mut stream = fol_stream::FileStream::from_folder(app_dir.to_str().expect("utf8 app dir"))
+        .expect("open app folder");
+    let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+    let mut parser = fol_parser::ast::AstParser::new();
+    let syntax = parser.parse_package(&mut lexer).expect("parse app package");
+    let resolved = fol_resolver::resolve_package_workspace(syntax).expect("resolve workspace");
+    let typed = fol_typecheck::Typechecker::new()
+        .check_resolved_workspace(resolved)
+        .expect("typecheck workspace");
+    let workspace = crate::LoweringSession::new(typed)
+        .lower_workspace()
+        .expect("lower workspace");
+
+    let package = workspace.entry_package();
+    let render = package
+        .routine_decls
+        .values()
+        .find(|routine| routine.name == "render")
+        .expect("monomorphized render should exist");
+    let called_id = render
+        .instructions
+        .iter()
+        .find_map(|instr| match instr.kind {
+            LoweredInstrKind::Call { callee, .. } => Some(callee),
+            _ => None,
+        })
+        .expect("render should call the Show default method");
+    let called_routine = package
+        .routine_decls
+        .get(&called_id)
+        .expect("called routine must be in the defining standard package");
+    let returns_42 = called_routine.instructions.iter().any(|instr| {
+        matches!(
+            instr.kind,
+            LoweredInstrKind::Const(crate::LoweredOperand::Int(42))
+        )
+    });
+    assert!(
+        returns_42,
+        "constraint call must dispatch to the standard default body (42), not other::show()"
+    );
+}
