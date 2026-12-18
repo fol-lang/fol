@@ -968,13 +968,15 @@ fn render_namespace_items(
                 rust_fn_name,
                 fallback_name,
             } => {
-                let rendered = crate::signatures::render_routine_definition_for_execution(
-                    session.workspace(),
-                    &namespace_plan.package_identity,
-                    routine,
-                    session.workspace().type_table(),
-                    execution,
-                )?;
+                let rendered =
+                    crate::signatures::render_routine_definition_for_execution_with_cache(
+                        session.workspace(),
+                        &namespace_plan.package_identity,
+                        routine,
+                        session.workspace().type_table(),
+                        execution,
+                        type_cache,
+                    )?;
                 let renamed = rendered.replacen(
                     &format!("pub fn {rust_fn_name}("),
                     &format!("fn {fallback_name}("),
@@ -986,12 +988,13 @@ fn render_namespace_items(
             }
             super::asm_object::AsmRenderOutcome::UseFallback => {}
         }
-        let rendered = crate::signatures::render_routine_definition_for_execution(
+        let rendered = crate::signatures::render_routine_definition_for_execution_with_cache(
             session.workspace(),
             &namespace_plan.package_identity,
             routine,
             session.workspace().type_table(),
             execution,
+            type_cache,
         )?;
         items.push(rendered);
     }

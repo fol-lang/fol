@@ -614,7 +614,7 @@ pub(crate) fn render_core_instruction_for_execution(
     instruction: &LoweredInstr,
     execution: TargetExecution,
 ) -> BackendResult<String> {
-    render_core_instruction_for_execution_with_moves(
+    render_core_instruction_for_execution_with_cache(
         workspace,
         package_identity,
         type_table,
@@ -622,10 +622,12 @@ pub(crate) fn render_core_instruction_for_execution(
         instruction,
         execution,
         None,
+        None,
     )
 }
 
-pub(crate) fn render_core_instruction_for_execution_with_moves(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_core_instruction_for_execution_with_cache(
     workspace: Option<&LoweredWorkspace>,
     package_identity: &PackageIdentity,
     type_table: &LoweredTypeTable,
@@ -633,6 +635,7 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
     instruction: &LoweredInstr,
     execution: TargetExecution,
     move_hints: Option<&std::collections::BTreeMap<LoweredLocalId, LastUseMoveKind>>,
+    mut type_cache: Option<&mut crate::types::TypeRenderCache>,
 ) -> BackendResult<String> {
     let mem = match execution {
         TargetExecution::Hosted => "std::mem",
@@ -1259,7 +1262,8 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                             "requires a borrowed opaque handle as keeper",
                         ));
                     }
-                    let keeper = render_local_name(package_identity, routine, keeper)?;
+                    let keeper =
+                        render_borrow_or_local_name(type_table, package_identity, routine, keeper)?;
                     (
                         format!("{keeper}.assert_callback_slot();"),
                         format!("{keeper}.retain_callback(__lease);"),
@@ -2274,7 +2278,9 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
             })?;
             let rendered_args = args
                 .iter()
-                .map(|local_id| render_local_name(package_identity, routine, *local_id))
+                .map(|local_id| {
+                    render_borrow_or_local_name(type_table, package_identity, routine, *local_id)
+                })
                 .collect::<BackendResult<Vec<_>>>()?;
             let expression = render_native_intrinsic_expression(entry.name, &rendered_args)?;
             match instruction.result {
@@ -3765,18 +3771,25 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
             };
             let env_types = &signature.params[..env.len()];
             let mut env_args = Vec::with_capacity(env_names.len());
+            let mut fallback_cache = None;
             for (name, &type_id) in env_names.iter().zip(env_types.iter()) {
                 if crate::types::type_is_copy(workspace, type_table, type_id) {
                     env_args.push(name.clone());
-                } else if capture_is_non_clone(workspace, type_table, type_id) {
-                    return Err(BackendError::new(
-                        BackendErrorKind::Unsupported,
-                        format!(
-                            "closure '{}' cannot capture non-Clone value '{name}'",
-                            callee_decl.name
-                        ),
-                    ));
                 } else {
+                    let cache = match type_cache.as_deref_mut() {
+                        Some(cache) => cache,
+                        None => fallback_cache
+                            .get_or_insert_with(crate::types::TypeRenderCache::for_trait_flags),
+                    };
+                    if capture_is_non_clone(workspace, type_table, type_id, cache) {
+                        return Err(BackendError::new(
+                            BackendErrorKind::Unsupported,
+                            format!(
+                                "closure '{}' cannot capture non-Clone value '{name}'",
+                                callee_decl.name
+                            ),
+                        ));
+                    }
                     env_args.push(format!("{name}.clone()"));
                 }
             }
@@ -3794,7 +3807,8 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
             args,
             error_type: _,
         } => {
-            let callee_name = render_local_name(package_identity, routine, *callee)?;
+            let callee_name =
+                render_borrow_or_local_name(type_table, package_identity, routine, *callee)?;
             let args = args
                 .iter()
                 .map(|local_id| transfer(*local_id))
@@ -3823,6 +3837,7 @@ fn capture_is_non_clone(
     workspace: Option<&LoweredWorkspace>,
     type_table: &LoweredTypeTable,
     type_id: LoweredTypeId,
+    cache: &mut crate::types::TypeRenderCache,
 ) -> bool {
     if matches!(
         type_table.get(type_id),
@@ -3831,9 +3846,9 @@ fn capture_is_non_clone(
         return true;
     }
     if let Some(workspace) = workspace {
-        let mut cache = crate::types::TypeRenderCache::new(workspace);
-        let flags = cache.flags_for(workspace, type_table, type_id);
-        return flags.has_foreign_handle || flags.has_non_clone_concurrency;
+        return cache
+            .flags_for(workspace, type_table, type_id)
+            .has_non_clone;
     }
     matches!(
         type_table.get(type_id),

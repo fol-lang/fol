@@ -69,7 +69,12 @@ pub(crate) fn render_terminator_for_execution(
         ),
         LoweredTerminator::Return { value } => match value {
             Some(value) => {
-                let value = render_local_name(package_identity, routine, *value)?;
+                let value = crate::instructions::render_borrow_or_local_name(
+                    type_table,
+                    package_identity,
+                    routine,
+                    *value,
+                )?;
                 if routine_returns_recoverable(type_table, routine)? {
                     Ok(format!("return rt::FolRecover::ok({value});"))
                 } else {
@@ -86,7 +91,12 @@ pub(crate) fn render_terminator_for_execution(
         },
         LoweredTerminator::Report { value } => match value {
             Some(value) => {
-                let name = render_local_name(package_identity, routine, *value)?;
+                let name = crate::instructions::render_borrow_or_local_name(
+                    type_table,
+                    package_identity,
+                    routine,
+                    *value,
+                )?;
                 let boxed = routine_error_type(type_table, routine)?.is_some_and(|err_ty| {
                     crate::types::should_box_recover_error(workspace, type_table, err_ty, execution)
                 });
@@ -100,7 +110,12 @@ pub(crate) fn render_terminator_for_execution(
         },
         LoweredTerminator::Panic { value } => match value {
             Some(value) => {
-                let name = render_local_name(package_identity, routine, *value)?;
+                let name = crate::instructions::render_borrow_or_local_name(
+                    type_table,
+                    package_identity,
+                    routine,
+                    *value,
+                )?;
                 Ok(format!("panic!(\"{{}}\", rt::render_echo(&{name}));"))
             }
             None => Ok("panic!(\"panic\");".to_string()),
@@ -681,5 +696,74 @@ mod tests {
         assert!(rendered.contains("11 => { __fol_next_block = 12; }"));
         assert!(rendered.contains("_ => { __fol_next_block = 13; }"));
         assert!(rendered.ends_with("} continue;"));
+    }
+
+    #[test]
+    fn multi_block_terminators_unwrap_optional_borrow_slots() {
+        let package_identity = package_identity("app", PackageSourceKind::Entry, "/workspace/app");
+        let mut table = LoweredTypeTable::new();
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
+        let bor_int = table.intern(LoweredType::Borrowed {
+            inner: int_id,
+            mutable: false,
+        });
+        let sig_id = table.intern(LoweredType::Routine(fol_lower::LoweredRoutineType {
+            params: vec![],
+            return_type: Some(bor_int),
+            error_type: Some(bor_int),
+        }));
+        let mut routine =
+            LoweredRoutine::new(LoweredRoutineId(8), "borrow_term", LoweredBlockId(0));
+        routine.signature = Some(sig_id);
+        routine.blocks.push(fol_lower::LoweredBlock {
+            id: LoweredBlockId(0),
+            instructions: Vec::new(),
+            terminator: None,
+        });
+        routine.blocks.push(fol_lower::LoweredBlock {
+            id: LoweredBlockId(1),
+            instructions: Vec::new(),
+            terminator: None,
+        });
+        let slot = routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(0),
+            type_id: Some(bor_int),
+            name: Some("slot".to_string()),
+        });
+
+        let ret = render_terminator(
+            &package_identity,
+            &table,
+            &routine,
+            &LoweredTerminator::Return { value: Some(slot) },
+        )
+        .expect("return terminator");
+        let rep = render_terminator(
+            &package_identity,
+            &table,
+            &routine,
+            &LoweredTerminator::Report { value: Some(slot) },
+        )
+        .expect("report terminator");
+        let pan = render_terminator(
+            &package_identity,
+            &table,
+            &routine,
+            &LoweredTerminator::Panic { value: Some(slot) },
+        )
+        .expect("panic terminator");
+
+        assert!(
+            ret.contains(".expect(\"borrowed slot initialized\")"),
+            "{ret}"
+        );
+        assert!(
+            rep.contains(".expect(\"borrowed slot initialized\")"),
+            "{rep}"
+        );
+        assert!(
+            pan.contains(".expect(\"borrowed slot initialized\")"),
+            "{pan}"
+        );
     }
 }

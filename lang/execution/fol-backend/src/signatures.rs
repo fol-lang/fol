@@ -1,7 +1,7 @@
 use crate::{
     instructions::{
         reads_relation_position, reads_set_position, relation_walk_name,
-        render_core_instruction_for_execution, render_mutex_guard_name, set_walk_name,
+        render_core_instruction_for_execution_with_cache, render_mutex_guard_name, set_walk_name,
         validate_global_storage_type,
     },
     mangle_global_name, mangle_local_name, mangle_routine_name, render_rust_type_in_workspace,
@@ -455,6 +455,25 @@ pub(crate) fn render_routine_definition_for_execution(
     type_table: &LoweredTypeTable,
     execution: TargetExecution,
 ) -> BackendResult<String> {
+    let mut type_cache = crate::types::TypeRenderCache::for_trait_flags();
+    render_routine_definition_for_execution_with_cache(
+        workspace,
+        package_identity,
+        routine,
+        type_table,
+        execution,
+        &mut type_cache,
+    )
+}
+
+pub(crate) fn render_routine_definition_for_execution_with_cache(
+    workspace: &LoweredWorkspace,
+    package_identity: &PackageIdentity,
+    routine: &LoweredRoutine,
+    type_table: &LoweredTypeTable,
+    execution: TargetExecution,
+    type_cache: &mut crate::types::TypeRenderCache,
+) -> BackendResult<String> {
     let header = render_routine_signature_for_execution(
         workspace,
         package_identity,
@@ -526,13 +545,14 @@ pub(crate) fn render_routine_definition_for_execution(
         ""
     };
 
-    if let Some(structured_body) = crate::structurer::try_render_structured_routine(
+    if let Some(structured_body) = crate::structurer::try_render_structured_routine_with_cache(
         workspace,
         package_identity,
         routine,
         type_table,
         execution,
         &extra_top_decls,
+        type_cache,
     )? {
         return Ok(format!("{inline_attr}{header} {{\n{structured_body}}}\n"));
     }
@@ -584,6 +604,7 @@ pub(crate) fn render_routine_definition_for_execution(
                     type_table,
                     "    ",
                     execution,
+                    type_cache,
                 )?;
                 return Ok(format!("{header} {{\n{local_section}{body}\n}}\n"));
             }
@@ -601,6 +622,7 @@ pub(crate) fn render_routine_definition_for_execution(
                 block,
                 type_table,
                 execution,
+                type_cache,
             )
         })
         .collect::<BackendResult<Vec<_>>>()?
@@ -909,6 +931,7 @@ fn render_block(
     block: &fol_lower::LoweredBlock,
     type_table: &LoweredTypeTable,
     execution: TargetExecution,
+    type_cache: &mut crate::types::TypeRenderCache,
 ) -> BackendResult<String> {
     let body = render_block_body(
         workspace,
@@ -918,6 +941,7 @@ fn render_block(
         type_table,
         "                ",
         execution,
+        type_cache,
     )?;
     Ok(format!(
         "            {} => {{\n{body}\n            }},",
@@ -925,6 +949,7 @@ fn render_block(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_block_body(
     workspace: &LoweredWorkspace,
     package_identity: &PackageIdentity,
@@ -933,6 +958,7 @@ fn render_block_body(
     type_table: &LoweredTypeTable,
     indentation: &str,
     execution: TargetExecution,
+    type_cache: &mut crate::types::TypeRenderCache,
 ) -> BackendResult<String> {
     let instructions = block
         .instructions
@@ -946,13 +972,15 @@ fn render_block_body(
             })?;
             Ok(format!(
                 "{indentation}{}",
-                render_core_instruction_for_execution(
+                render_core_instruction_for_execution_with_cache(
                     Some(workspace),
                     package_identity,
                     type_table,
                     routine,
                     instruction,
                     execution,
+                    None,
+                    Some(type_cache),
                 )?
             ))
         })

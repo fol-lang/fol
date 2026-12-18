@@ -5,7 +5,7 @@ use crate::{
     },
     instructions::{
         current_hoisted_slices, hoisted_slice_for, is_optional_borrow_slot,
-        render_borrow_or_local_name, render_core_instruction_for_execution_with_moves,
+        render_borrow_or_local_name, render_core_instruction_for_execution_with_cache,
         render_local_name, render_result_assignment, with_direct_borrows, with_hoisted_slices,
         LastUseMoveKind,
     },
@@ -2025,6 +2025,7 @@ fn collect_store_collapses(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn try_render_structured_routine(
     workspace: &LoweredWorkspace,
     package_identity: &PackageIdentity,
@@ -2032,6 +2033,27 @@ pub(crate) fn try_render_structured_routine(
     type_table: &LoweredTypeTable,
     execution: TargetExecution,
     extra_top_decls: &[String],
+) -> BackendResult<Option<String>> {
+    let mut cache = crate::types::TypeRenderCache::for_trait_flags();
+    try_render_structured_routine_with_cache(
+        workspace,
+        package_identity,
+        routine,
+        type_table,
+        execution,
+        extra_top_decls,
+        &mut cache,
+    )
+}
+
+pub(crate) fn try_render_structured_routine_with_cache(
+    workspace: &LoweredWorkspace,
+    package_identity: &PackageIdentity,
+    routine: &LoweredRoutine,
+    type_table: &LoweredTypeTable,
+    execution: TargetExecution,
+    extra_top_decls: &[String],
+    type_cache: &mut crate::types::TypeRenderCache,
 ) -> BackendResult<Option<String>> {
     let Some(cfg) = analyze_cfg(routine) else {
         return Ok(None);
@@ -2251,6 +2273,7 @@ pub(crate) fn try_render_structured_routine(
         store_collapses: &store_collapses,
         extra_root_decls: extra_top_decls,
         root_scope_id: root_scope.id,
+        type_cache: std::cell::RefCell::new(type_cache),
     };
     let _direct_borrows_guard = with_direct_borrows(&direct_borrows);
     ctx.emit_scope(&root_scope, 1, &mut out)?;
@@ -2275,6 +2298,7 @@ struct EmitCtx<'a> {
     store_collapses: &'a BTreeMap<LoweredInstrId, LoweredLocalId>,
     extra_root_decls: &'a [String],
     root_scope_id: usize,
+    type_cache: std::cell::RefCell<&'a mut crate::types::TypeRenderCache>,
 }
 
 impl<'a> EmitCtx<'a> {
@@ -2433,7 +2457,7 @@ impl<'a> EmitCtx<'a> {
                             }
                             continue;
                         }
-                        let rendered = render_core_instruction_for_execution_with_moves(
+                        let rendered = render_core_instruction_for_execution_with_cache(
                             Some(self.workspace),
                             self.package_identity,
                             self.type_table,
@@ -2441,6 +2465,7 @@ impl<'a> EmitCtx<'a> {
                             instr,
                             self.execution,
                             self.last_use_moves.get(&instr_id),
+                            Some(&mut *self.type_cache.borrow_mut()),
                         )?;
                         if let Some(res_id) = instr.result {
                             if let Some(&dest_id) = self.store_collapses.get(&instr_id) {
