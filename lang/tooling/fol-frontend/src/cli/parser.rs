@@ -1692,7 +1692,8 @@ fn asm_tool_usage() -> String {
     "Usage: fol tool asm disasm <PATH> [--symbol <NAME>] [--arch <ARCH>] [--annotated] [--output <MODE>|--json]\n\
      \x20      fol tool asm inspect <PATH> [--symbol <NAME>] [--output <MODE>|--json]\n\
      \x20      fol tool asm check <PATH> [--output <MODE>|--json]\n\
-     \x20      fol tool asm asm <PATH> -o|--out <OUTPUT.o> [--target <TRIPLE>] [--output <MODE>|--json]"
+     \x20      fol tool asm asm <PATH> -o|--out <OUTPUT.o> [--target <TRIPLE>] [--output <MODE>|--json]\n\
+     \x20      fol tool asm verify [PATH] [--routine <NAME>] [--samples <N>] [--seed <U64>] [--output <MODE>|--json]"
         .to_string()
 }
 
@@ -1713,6 +1714,9 @@ fn parse_asm_tool_command(
     let mut annotated = false;
     let mut output_path: Option<String> = None;
     let mut target: Option<String> = None;
+    let mut routine: Option<String> = None;
+    let mut samples: usize = 256;
+    let mut seed: u64 = 0x5EED_A540_0001;
 
     while let Some(tok) = cursor.advance().map(str::to_string) {
         let (key, _) = split_eq(&tok);
@@ -1734,6 +1738,21 @@ fn parse_asm_tool_command(
             "--target" => {
                 target = Some(cursor.take_value(&tok, "target")?);
             }
+            "--routine" | "-r" => {
+                routine = Some(cursor.take_value(&tok, "routine")?);
+            }
+            "--samples" => {
+                let raw = cursor.take_value(&tok, "samples")?;
+                samples = raw.parse::<usize>().map_err(|_| {
+                    ParseError::invalid(format!("invalid --samples value: {raw}"))
+                })?;
+            }
+            "--seed" => {
+                let raw = cursor.take_value(&tok, "seed")?;
+                seed = raw.parse::<u64>().map_err(|_| {
+                    ParseError::invalid(format!("invalid --seed value: {raw}"))
+                })?;
+            }
             "--json" => output.output = Some(OutputMode::Json),
             val if !val.starts_with('-') && path.is_none() => path = Some(tok),
             other => {
@@ -1742,6 +1761,18 @@ fn parse_asm_tool_command(
                 )));
             }
         }
+    }
+
+    if sub == "verify" {
+        return Ok(AsmToolCommand {
+            output,
+            command: AsmToolSubcommand::Verify {
+                path,
+                routine,
+                samples,
+                seed,
+            },
+        });
     }
 
     let path = path.ok_or_else(|| {
@@ -1764,7 +1795,7 @@ fn parse_asm_tool_command(
         },
         _ => {
             return Err(ParseError::invalid_subcommand(format!(
-                "unknown asm subcommand '{sub}' (expected disasm, inspect, check, or asm)"
+                "unknown asm subcommand '{sub}' (expected disasm, inspect, check, asm, or verify)"
             )));
         }
     };

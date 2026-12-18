@@ -8,6 +8,7 @@ mod skeleton;
 mod tests;
 mod wasm;
 
+pub use asm_object::emit_workspace_asm_objects;
 pub use build::{
     backend_build_paths, build_generated_crate_with_auxiliary_plan,
     build_generated_crate_with_rustc, build_generated_crate_with_rustc_args,

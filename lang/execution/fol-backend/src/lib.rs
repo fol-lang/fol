@@ -63,7 +63,7 @@ pub use emit::{
     build_runtime_rlib_with_rustc, emit_backend_artifact, emit_cargo_toml,
     emit_generated_crate_skeleton, emit_generated_crate_skeleton_for_config, emit_main_rs,
     emit_main_rs_for_config, emit_namespace_module_shells, emit_namespace_module_shells_for_config,
-    emit_package_module_shells, prepare_backend_build_paths, prepare_backend_runtime_build_dir,
+    emit_package_module_shells, emit_workspace_asm_objects, prepare_backend_build_paths, prepare_backend_runtime_build_dir,
     prepare_generated_build_dir, summarize_emitted_artifact, write_generated_crate,
     ENTRY_ARG_USAGE_EXIT_STATUS,
 };

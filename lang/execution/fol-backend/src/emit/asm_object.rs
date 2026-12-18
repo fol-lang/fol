@@ -1137,7 +1137,7 @@ fn try_render_inline_core_asm(
 }
 
 /// Assembles all active inline `asm` routines and imported `.asm` modules into cached `.o` files.
-pub(crate) fn emit_workspace_asm_objects(
+pub fn emit_workspace_asm_objects(
     session: &BackendSession,
     config: &BackendConfig,
     build_root: &Path,

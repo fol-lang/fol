@@ -570,6 +570,40 @@ impl LoweredWorkspace {
         }
     }
 
+    /// Clones every `asm` routine that has a `fallback` body into a sibling
+    /// pure-FOL routine (`asm_spec = None`) so differential verifiers can call
+    /// both implementations from the same generated crate.
+    pub fn clone_asm_fallbacks_for_verification(
+        &mut self,
+    ) -> Vec<(PackageIdentity, LoweredRoutineId, LoweredRoutineId)> {
+        let mut pairs = Vec::new();
+        for (pkg_id, pkg) in &mut self.packages {
+            let mut next_idx = pkg
+                .routine_decls
+                .keys()
+                .map(|id| id.0 + 1)
+                .max()
+                .unwrap_or(0);
+            let candidates: Vec<(LoweredRoutineId, crate::LoweredRoutine)> = pkg
+                .routine_decls
+                .iter()
+                .filter(|(_, r)| r.asm_spec.as_ref().is_some_and(|s| s.has_fallback))
+                .map(|(&id, r)| (id, r.clone()))
+                .collect();
+            for (asm_id, mut fb) in candidates {
+                let fb_id = LoweredRoutineId(next_idx);
+                next_idx += 1;
+                fb.id = fb_id;
+                fb.name = format!("{}__fol_verify_fallback", fb.name);
+                fb.symbol_id = None;
+                fb.asm_spec = None;
+                pkg.routine_decls.insert(fb_id, fb);
+                pairs.push((pkg_id.clone(), asm_id, fb_id));
+            }
+        }
+        pairs
+    }
+
     fn routine_fol_path(
         &self,
         pkg: &LoweredPackage,

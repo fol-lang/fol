@@ -333,6 +333,12 @@ pub enum AsmToolSubcommand {
         output_path: String,
         target: Option<String>,
     },
+    Verify {
+        path: Option<String>,
+        routine: Option<String>,
+        samples: usize,
+        seed: u64,
+    },
 }
 
 /// `fol tool proof axioms|show|goals`: queries over the checked proofs of the
