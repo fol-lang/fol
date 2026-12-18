@@ -42,7 +42,7 @@ instructions.
 
 ```
 $FOL_HOME/
-├── toolchains/v0.6.1/{folc, std/, runtime/}   ← immutable, self-contained units
+├── toolchains/v0.6.2/{folc, std/, runtime/}   ← immutable, self-contained units
 ├── toolchains/dev.toml                        ← a linked source checkout
 ├── pkg/                                       ← shared package store (read-only to builds)
 └── config                                     ← default toolchain

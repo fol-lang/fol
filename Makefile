@@ -456,7 +456,7 @@ print-version:
 t: test
 
 # Every gate once: `test`, plus the lanes whose binaries `test` does not run.
-verify: fmt-check lint test test-logic test-v4-sanitize interop-check test-interop tree-check book-check
+verify: fmt-check lint test test-logic test-v4-sanitize interop-check test-interop tree-check book-check test-freestanding-runtime
 
 verify-all: verify test-network test-kernel-corpus
 
@@ -484,6 +484,7 @@ help:
 	@echo "  interop-check Verify the sibling lock and compile the H7 integration"
 	@echo "  interop-locked Require exact clean sibling revisions and remotes"
 	@echo "  test-interop Run the required Linux/GCC H7 link-and-run smoke"
+	@echo "  test-freestanding-runtime Check freestanding runtime compilation without std"
 	@echo "  test-logic   Run the logicals differential, end-to-end, and closure-budget suites"
 	@echo "  test-kernel  Run the proof-kernel corpus, negative, and fuzz gate"
 	@echo "  test-proof   Run the prover's core, automation, lia, and negative corpora"

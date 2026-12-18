@@ -499,8 +499,8 @@ cross-compiling.
 
 The LSP server in `fol-editor` runs the compiler pipeline up through
 `fol-typecheck` to produce diagnostics, hover information, go-to-
-definition, and document symbols. It does not invoke lowering or the
-backend — only the front-end phases needed for editor feedback.
+definition, and document symbols, and runs lowering and `fol-proof` for
+`fol/goals` and theorem hover. It does not invoke the backend.
 
 That compiler reuse does not make every editor mirror automatic. Syntax and UX
 changes still require an explicit audit of completion, semantic tokens,
@@ -531,23 +531,12 @@ and `tool` commands (`abi`, `bind`, `proof`, `asm`, `lsp`, `format`, `tree`).
   spawning, channels, `select`, `[mux]`, and internal eventuals through
   `| async` / `| await`.
 
-- **V4** — C ABI and interoperability: static and shared library exports with
-  generated headers/manifests (`fol-abi`) and checked C imports via the pinned
-  PARC/LINC/GERC pipeline (`fol-interop`).
-
-- **V5** — logicals and proofs: stratified Datalog relations (`fol-logic`) and
-  formal verification over the zero-dependency trusted kernel (`fol-kernel` and
-  `fol-proof`).
-
-- **V6** — inline and standalone multi-architecture assembly (`asm` routines,
-  `.asm` modules, and `fol tool asm`) via `follang-asma`.
-
-- **V4** — the interop and backend-boundary release. What has landed: a
-  canonical C ABI model with preserved layout facts, real native artifact
-  families and ordered link plans, C export through generated headers with
-  status/out-parameter wrappers and contained panics, bounded C header import
-  through the pinned PARC/LINC/GERC pipeline, C structs and enums crossing
-  inbound and as results, opaque handles as linear resources in both
+- **V4** — the interop and backend-boundary release (`fol-abi` and
+  `fol-interop`). What has landed: a canonical C ABI model with preserved layout
+  facts, static and shared library exports with generated headers and ABI
+  manifests, status/out-parameter wrappers with contained panics, bounded C
+  header import through the pinned PARC/LINC/GERC pipeline, C structs and enums
+  crossing inbound and as results, opaque handles as linear resources in both
   directions, callbacks invoked during the call or kept by a handle or a
   caller-owned record, tagged unions behind a pointer, aligned records, entries
   carrying stated ABI discriminants, pointer/length buffers pairing into one FOL
@@ -556,9 +545,15 @@ and `tool` commands (`abi`, `bind`, `proof`, `asm`, `lsp`, `format`, `tree`).
 
   Still outside it: Rust interop, general foreign declaration syntax, adopting
   a provider's allocation rather than copying it, and importing a C struct with
-  anonymous members. The exclusions are
-  enumerated in the
+  anonymous members. The exclusions are enumerated in the
   [Interop chapter](book/src/950_interop/_index.md).
+
+- **V5** — logicals and proofs: stratified Datalog relations (`fol-logic`) and
+  formal verification over the zero-dependency trusted kernel (`fol-kernel` and
+  `fol-proof`).
+
+- **V6** — inline and standalone multi-architecture assembly (`asm` routines,
+  `.asm` modules, and `fol tool asm`) via `follang-asma`.
 
 ### V3 completeness boundary
 

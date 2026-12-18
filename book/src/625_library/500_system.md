@@ -513,7 +513,7 @@ pro[exp] recv_fds(sock: int, max_bytes: int, max_fds: int): vec[int]
 pro[exp] peer_cred(sock: int): vec[int]
 
 pro[exp] memfd_create(name: str, initial_size: int): int
-pro[exp] shm_open(name: str, create: int, mode: int): int
+pro[exp] shm_open(name: str, mode: int, size: int): int
 pro[exp] shm_unlink(name: str): int
 pro[exp] mmap_open(fd: int, offset: int, length: int, prot: int, shared: bol): int
 pro[exp] mmap_close(map: int): int

@@ -201,8 +201,9 @@ Library and test artifact config records follow the same optional fields:
 
 Adds a shared (dynamic) library artifact to the graph.
 
-> **Not yet implemented**, exactly as for `add_static_lib` above: the artifact
-> is recorded and no `.so` is produced.
+`fol code build` produces `lib<name>.so` (or `.dylib` on macOS) and installs it
+under the package's install prefix (`.fol/install/lib/`) alongside any generated
+C headers and ABI manifests.
 
 ```fol
 var sdk = graph.add_shared_lib({ name = "sdk", root = "src/sdk/lib.fol" });
