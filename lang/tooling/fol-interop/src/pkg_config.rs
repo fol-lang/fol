@@ -474,7 +474,13 @@ pub fn resolve_shared_dependencies(
     Ok(sorted)
 }
 
-type SharedDepCacheKey = (PathBuf, u64, std::time::SystemTime, PathBuf);
+type SharedDepCacheKey = (
+    PathBuf,
+    u64,
+    std::time::SystemTime,
+    PathBuf,
+    Option<std::ffi::OsString>,
+);
 type SharedDepCacheMap = std::collections::HashMap<SharedDepCacheKey, Vec<PathBuf>>;
 
 fn shared_dep_cache() -> &'static std::sync::Mutex<SharedDepCacheMap> {
@@ -484,6 +490,18 @@ fn shared_dep_cache() -> &'static std::sync::Mutex<SharedDepCacheMap> {
 }
 
 fn shared_dep_cache_key(provider_canon: &Path, compiler: &Path) -> Option<SharedDepCacheKey> {
+    shared_dep_cache_key_with_ld_library_path(
+        provider_canon,
+        compiler,
+        std::env::var_os("LD_LIBRARY_PATH"),
+    )
+}
+
+fn shared_dep_cache_key_with_ld_library_path(
+    provider_canon: &Path,
+    compiler: &Path,
+    ld_library_path: Option<std::ffi::OsString>,
+) -> Option<SharedDepCacheKey> {
     let meta = std::fs::metadata(provider_canon).ok()?;
     let modified = meta.modified().ok()?;
     let compiler_canon = compiler
@@ -494,6 +512,7 @@ fn shared_dep_cache_key(provider_canon: &Path, compiler: &Path) -> Option<Shared
         meta.len(),
         modified,
         compiler_canon,
+        ld_library_path,
     ))
 }
 
@@ -930,5 +949,36 @@ mod tests {
 
         assert_eq!(super::read_elf_soname(&elf_path), None);
         assert_eq!(super::read_elf_dt_needed(&elf_path), None);
+    }
+
+    #[test]
+    fn shared_dep_cache_key_tracks_ld_library_path() {
+        let dir = fol_testkit::TempFixture::new("fol_shared_dep_cache_key");
+        std::fs::create_dir_all(dir.path()).expect("temp dir");
+        let lib = dir.path().join("libdemo.so");
+        std::fs::write(&lib, b"\x7fELF").expect("write dummy lib");
+        let lib_canon = lib.canonicalize().expect("canonicalize dummy lib");
+        let fake_cc = std::path::Path::new("/nonexistent-cc");
+
+        let unset = super::shared_dep_cache_key_with_ld_library_path(&lib_canon, fake_cc, None)
+            .expect("cache key without LD_LIBRARY_PATH");
+        let first = super::shared_dep_cache_key_with_ld_library_path(
+            &lib_canon,
+            fake_cc,
+            Some(std::ffi::OsString::from("/opt/a")),
+        )
+        .expect("cache key with first LD_LIBRARY_PATH");
+        let second = super::shared_dep_cache_key_with_ld_library_path(
+            &lib_canon,
+            fake_cc,
+            Some(std::ffi::OsString::from("/opt/b")),
+        )
+        .expect("cache key with second LD_LIBRARY_PATH");
+        let from_env =
+            super::shared_dep_cache_key(&lib_canon, fake_cc).expect("cache key from environment");
+
+        assert_ne!(unset, first);
+        assert_ne!(first, second);
+        assert_eq!(from_env.4, std::env::var_os("LD_LIBRARY_PATH"));
     }
 }
