@@ -54,6 +54,7 @@ fn collect_loaded_file_stamps(
     Some(stamps)
 }
 
+#[derive(Debug)]
 pub(crate) struct LibrarySourcePlan {
     pub source_root: PathBuf,
     pub excluded_files: BTreeSet<PathBuf>,
@@ -152,26 +153,86 @@ fn dir_contains_fol_files(dir: &Path) -> bool {
             .is_some_and(|sources| !sources.is_empty())
 }
 
-fn resolve_module_root_dir(package_root: &Path, root_module: &str) -> Option<PathBuf> {
+fn path_escapes_root_lexically(path: &Path) -> bool {
+    let mut depth: isize = 0;
+    for component in path.components() {
+        match component {
+            std::path::Component::ParentDir => {
+                depth -= 1;
+                if depth < 0 {
+                    return true;
+                }
+            }
+            std::path::Component::Normal(_) => depth += 1,
+            std::path::Component::CurDir => {}
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => return true,
+        }
+    }
+    false
+}
+
+fn resolve_module_root_dir(
+    package_root: &Path,
+    root_module: &str,
+) -> Result<Option<PathBuf>, PackageError> {
     let trimmed = root_module.trim();
     if trimmed.is_empty() {
-        return None;
+        return Ok(None);
     }
     let canonical_root =
         std::fs::canonicalize(package_root).unwrap_or_else(|_| package_root.to_path_buf());
-    let candidate = canonical_root.join(trimmed);
+    let rel_path = Path::new(trimmed);
+    let candidate = canonical_root.join(rel_path);
+    if let Ok(canonical_candidate) = std::fs::canonicalize(&candidate) {
+        if !canonical_candidate.starts_with(&canonical_root) {
+            return Err(PackageError::new(
+                PackageErrorKind::InvalidInput,
+                format!(
+                    "package module root '{}' escapes package root '{}'",
+                    root_module,
+                    canonical_root.display()
+                ),
+            ));
+        }
+    } else if (rel_path.is_absolute() && !rel_path.starts_with(&canonical_root))
+        || (!rel_path.is_absolute() && path_escapes_root_lexically(rel_path))
+    {
+        return Err(PackageError::new(
+            PackageErrorKind::InvalidInput,
+            format!(
+                "package module root '{}' escapes package root '{}'",
+                root_module,
+                canonical_root.display()
+            ),
+        ));
+    }
     let dir = if candidate.is_dir() {
         candidate
     } else if candidate.is_file() || trimmed.ends_with(".fol") {
-        candidate.parent()?.to_path_buf()
+        let Some(parent) = candidate.parent() else {
+            return Ok(None);
+        };
+        parent.to_path_buf()
     } else {
         candidate
     };
-    let canonical = std::fs::canonicalize(&dir).ok()?;
-    if !canonical.is_dir() || !canonical.starts_with(&canonical_root) {
-        return None;
+    let Ok(canonical) = std::fs::canonicalize(&dir) else {
+        return Ok(None);
+    };
+    if !canonical.starts_with(&canonical_root) {
+        return Err(PackageError::new(
+            PackageErrorKind::InvalidInput,
+            format!(
+                "package module root '{}' escapes package root '{}'",
+                root_module,
+                canonical_root.display()
+            ),
+        ));
     }
-    Some(canonical)
+    if !canonical.is_dir() {
+        return Ok(None);
+    }
+    Ok(Some(canonical))
 }
 
 fn common_ancestor_bounded(dirs: &[PathBuf], floor: &Path) -> PathBuf {
@@ -223,7 +284,7 @@ pub(crate) fn resolve_library_source_plan(
     canonical_root: &Path,
     package_name: &str,
     eval: &EvaluatedPackageBuild,
-) -> LibrarySourcePlan {
+) -> Result<LibrarySourcePlan, PackageError> {
     let modules_by_name: BTreeMap<&str, &str> = eval
         .exec_output
         .operations
@@ -236,22 +297,61 @@ pub(crate) fn resolve_library_source_plan(
         })
         .collect();
 
-    let exported_module_pairs: Vec<(&str, PathBuf)> = eval
+    let mut exported_module_pairs: Vec<(&str, PathBuf)> = Vec::new();
+    for exp in eval
         .exec_output
         .dependency_exports
         .iter()
         .filter(|exp| exp.kind == fol_build::BuildRuntimeDependencyExportKind::Module)
-        .filter_map(|exp| {
-            let root_mod = modules_by_name.get(exp.target_name.as_str())?;
-            let dir = resolve_module_root_dir(canonical_root, root_mod)?;
-            Some((exp.name.as_str(), dir))
-        })
-        .collect();
+    {
+        if let Some(root_mod) = modules_by_name.get(exp.target_name.as_str()) {
+            if let Some(dir) = resolve_module_root_dir(canonical_root, root_mod)? {
+                exported_module_pairs.push((exp.name.as_str(), dir));
+            }
+        }
+    }
 
     let canonical_src = canonical_root.join("src");
-    let canonical_src_real =
-        std::fs::canonicalize(&canonical_src).unwrap_or_else(|_| canonical_src.clone());
-    let src_has_fol = dir_contains_fol_files(&canonical_src_real);
+    let canonical_src_real = match std::fs::canonicalize(&canonical_src) {
+        Ok(real) => {
+            if !real.starts_with(canonical_root) {
+                return Err(PackageError::new(
+                    PackageErrorKind::InvalidInput,
+                    format!(
+                        "package source directory '{}' escapes package root '{}'",
+                        canonical_src.display(),
+                        canonical_root.display()
+                    ),
+                ));
+            }
+            Some(real)
+        }
+        Err(_) => None,
+    };
+    let src_has_fol = canonical_src_real
+        .as_deref()
+        .is_some_and(dir_contains_fol_files);
+
+    let mut lib_dir: Option<PathBuf> = None;
+    for op in &eval.exec_output.operations {
+        let root_module = match &op.kind {
+            BuildEvaluationOperationKind::AddStaticLib(req) => match &req.root_module {
+                fol_build::api::BuildArtifactConfigValue::Literal(root) => Some(root.as_str()),
+                _ => None,
+            },
+            BuildEvaluationOperationKind::AddSharedLib(req) => match &req.root_module {
+                fol_build::api::BuildArtifactConfigValue::Literal(root) => Some(root.as_str()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(root) = root_module {
+            let resolved = resolve_module_root_dir(canonical_root, root)?;
+            if lib_dir.is_none() {
+                lib_dir = resolved;
+            }
+        }
+    }
 
     let source_root = if !exported_module_pairs.is_empty() {
         let dirs: Vec<PathBuf> = exported_module_pairs
@@ -259,34 +359,19 @@ pub(crate) fn resolve_library_source_plan(
             .map(|(_, d)| d.clone())
             .collect();
         let common = common_ancestor_bounded(&dirs, canonical_root);
-        if src_has_fol && common.starts_with(&canonical_src_real) {
-            canonical_src_real.clone()
+        if let Some(ref src_dir) = canonical_src_real {
+            if src_has_fol && common.starts_with(src_dir) {
+                src_dir.clone()
+            } else {
+                common
+            }
         } else {
             common
         }
-    } else if let Some(lib_dir) = eval
-        .exec_output
-        .operations
-        .iter()
-        .find_map(|op| match &op.kind {
-            BuildEvaluationOperationKind::AddStaticLib(req) => match &req.root_module {
-                fol_build::api::BuildArtifactConfigValue::Literal(root) => {
-                    resolve_module_root_dir(canonical_root, root)
-                }
-                _ => None,
-            },
-            BuildEvaluationOperationKind::AddSharedLib(req) => match &req.root_module {
-                fol_build::api::BuildArtifactConfigValue::Literal(root) => {
-                    resolve_module_root_dir(canonical_root, root)
-                }
-                _ => None,
-            },
-            _ => None,
-        })
-    {
+    } else if let Some(lib_dir) = lib_dir {
         lib_dir
     } else if src_has_fol {
-        canonical_src_real.clone()
+        canonical_src_real.expect("src_has_fol implies canonical_src_real")
     } else {
         canonical_root.to_path_buf()
     };
@@ -351,13 +436,13 @@ pub(crate) fn resolve_library_source_plan(
         })
         .collect();
 
-    LibrarySourcePlan {
+    Ok(LibrarySourcePlan {
         source_root,
         excluded_files,
         excluded_dirs,
         exe_root_files,
         exports,
-    }
+    })
 }
 
 pub fn dependency_modules_from_exports(
@@ -1010,8 +1095,74 @@ mod tests {
         fs::create_dir_all(pkg.join("src")).expect("create pkg/src");
         fs::create_dir_all(&outside).expect("create outside");
 
-        assert!(super::resolve_module_root_dir(&pkg, "src").is_some());
-        assert!(super::resolve_module_root_dir(&pkg, "../outside").is_none());
+        assert!(super::resolve_module_root_dir(&pkg, "src")
+            .expect("in-root src should succeed")
+            .is_some());
+        assert!(super::resolve_module_root_dir(&pkg, "../outside").is_err());
+        assert!(super::resolve_module_root_dir(&pkg, "../missing_outside").is_err());
+        fs::remove_dir_all(&parent).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_library_source_plan_rejects_symlinked_src_and_escaping_root_module() {
+        use std::os::unix::fs::symlink;
+
+        let parent = unique_temp_root("source_plan_escape");
+        let outside = parent.join("outside");
+        fs::create_dir_all(&outside).expect("create outside");
+        fs::write(outside.join("secret.fol"), "var[exp] s: int = 1;\n").expect("write outside");
+
+        let symlink_pkg = parent.join("symlink_pkg");
+        fs::create_dir_all(&symlink_pkg).expect("create symlink_pkg");
+        symlink(&outside, symlink_pkg.join("src")).expect("symlink src -> outside");
+        fs::write(
+            symlink_pkg.join("build.fol"),
+            concat!(
+                "pro[] build(): non = {\n",
+                "    var b = .build();\n",
+                "    b.meta({ name = \"sym\", version = \"0.1.0\" });\n",
+                "    return;\n",
+                "};\n",
+            ),
+        )
+        .expect("write build.fol");
+
+        let canonical_symlink_pkg = fs::canonicalize(&symlink_pkg).expect("canonicalize pkg");
+        let eval = super::evaluate_package_build_file(&canonical_symlink_pkg).expect("eval build");
+        let err = super::resolve_library_source_plan(&canonical_symlink_pkg, "sym", &eval)
+            .expect_err("symlinked src outside package root must error");
+        assert!(err.message().contains("escapes package root"));
+
+        let escape_mod_pkg = parent.join("escape_mod_pkg");
+        fs::create_dir_all(escape_mod_pkg.join("src")).expect("create escape_mod_pkg/src");
+        fs::write(
+            escape_mod_pkg.join("src/lib.fol"),
+            "var[exp] ok: int = 1;\n",
+        )
+        .expect("write local lib");
+        fs::write(
+            escape_mod_pkg.join("build.fol"),
+            concat!(
+                "pro[] build(): non = {\n",
+                "    var b = .build();\n",
+                "    b.meta({ name = \"esc\", version = \"0.1.0\" });\n",
+                "    var g = b.graph();\n",
+                "    g.add_static_lib({ name = \"esc\", root = \"../outside/secret.fol\" });\n",
+                "    return;\n",
+                "};\n",
+            ),
+        )
+        .expect("write escape build.fol");
+
+        let canonical_escape_pkg = fs::canonicalize(&escape_mod_pkg).expect("canonicalize pkg");
+        let eval_escape =
+            super::evaluate_package_build_file(&canonical_escape_pkg).expect("eval build");
+        let mod_err =
+            super::resolve_library_source_plan(&canonical_escape_pkg, "esc", &eval_escape)
+                .expect_err("escaping root_module must error instead of falling back");
+        assert!(mod_err.message().contains("escapes package root"));
+
         fs::remove_dir_all(&parent).ok();
     }
 
