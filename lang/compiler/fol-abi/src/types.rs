@@ -62,6 +62,23 @@ pub enum AbiMutability {
     Mutable,
 }
 
+impl AbiMutability {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Const => "const",
+            Self::Mutable => "mutable",
+        }
+    }
+
+    pub fn from_keyword(text: &str) -> Option<Self> {
+        match text {
+            "const" => Some(Self::Const),
+            "mutable" => Some(Self::Mutable),
+            _ => None,
+        }
+    }
+}
+
 /// Whether a pointer may be null.
 ///
 /// Section 4.8 makes optional wrapping the nullability marker: `ptr[raw, T]` is
@@ -71,6 +88,23 @@ pub enum AbiMutability {
 pub enum AbiNullability {
     NonNull,
     Nullable,
+}
+
+impl AbiNullability {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NonNull => "non-null",
+            Self::Nullable => "nullable",
+        }
+    }
+
+    pub fn from_keyword(text: &str) -> Option<Self> {
+        match text {
+            "non-null" => Some(Self::NonNull),
+            "nullable" => Some(Self::Nullable),
+            _ => None,
+        }
+    }
 }
 
 /// Who releases a pointed-to resource.
@@ -83,6 +117,23 @@ pub enum AbiOwnership {
     Transferred,
 }
 
+impl AbiOwnership {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Borrowed => "borrowed",
+            Self::Transferred => "transferred",
+        }
+    }
+
+    pub fn from_keyword(text: &str) -> Option<Self> {
+        match text {
+            "borrowed" => Some(Self::Borrowed),
+            "transferred" => Some(Self::Transferred),
+            _ => None,
+        }
+    }
+}
+
 /// Whether a pointer may outlive the call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum AbiEscape {
@@ -90,6 +141,23 @@ pub enum AbiEscape {
     CallScoped,
     /// May be retained, with the ownership rule saying who releases it.
     Retained,
+}
+
+impl AbiEscape {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CallScoped => "call-scoped",
+            Self::Retained => "retained",
+        }
+    }
+
+    pub fn from_keyword(text: &str) -> Option<Self> {
+        match text {
+            "call-scoped" => Some(Self::CallScoped),
+            "retained" => Some(Self::Retained),
+            _ => None,
+        }
+    }
 }
 
 /// One field of a POD record.
@@ -275,6 +343,38 @@ impl AbiType {
             Self::BorrowedSlice { .. } => "borrowed-slice",
             Self::OpaqueHandle { .. } => "opaque-handle",
             Self::Callback { .. } => "callback",
+        }
+    }
+
+    pub fn referenced_type_ids(&self) -> Vec<AbiTypeId> {
+        match self {
+            Self::Pointer { target, .. } => vec![*target],
+            Self::Record { fields, .. } => fields.iter().map(|field| field.type_id).collect(),
+            Self::Entry { variants, .. } => variants
+                .iter()
+                .filter_map(|variant| variant.payload)
+                .collect(),
+            Self::RawSlice { element, .. }
+            | Self::CopiedSlice { element }
+            | Self::Array { element, .. }
+            | Self::BorrowedSlice { element, .. } => vec![*element],
+            Self::Callback {
+                parameters, result, ..
+            } => {
+                let mut ids = parameters.clone();
+                ids.push(*result);
+                ids
+            }
+            Self::Scalar(_)
+            | Self::Void
+            | Self::BorrowedString
+            | Self::CString { .. }
+            | Self::CStringList { .. }
+            | Self::RawBytes { .. }
+            | Self::OffsetPointer
+            | Self::CopiedString
+            | Self::CopiedStringList
+            | Self::OpaqueHandle { .. } => Vec::new(),
         }
     }
 }

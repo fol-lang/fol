@@ -13,6 +13,7 @@
 //! alignment, and rounds its size up to the struct alignment.
 
 use crate::types::{AbiScalar, AbiType, AbiTypeId, AbiTypeTable};
+use std::collections::BTreeSet;
 
 /// Where one field sits inside its record.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,8 +31,7 @@ pub struct RecordLayout {
     pub size: u64,
     pub align: u64,
     pub fields: Vec<FieldPlacement>,
-    /// Padding bytes the layout inserted, for a reader asking where the size
-    /// went. Not asserted -- it is implied by the offsets and the size.
+    /// Padding bytes inserted by field alignment and trailing rounding.
     pub padding: u64,
 }
 
@@ -42,6 +42,12 @@ pub enum LayoutError {
     UnknownType,
     /// A shape with no fixed size on the certified targets.
     Unsized { kind: &'static str },
+    /// A type whose layout references itself through a cycle.
+    Cycle { id: AbiTypeId },
+    /// A size, offset, or alignment computation overflowed `u64`.
+    Overflow,
+    /// A declared alignment is zero or not a power of two.
+    InvalidAlignment { align: u64 },
 }
 
 impl std::fmt::Display for LayoutError {
@@ -51,6 +57,11 @@ impl std::fmt::Display for LayoutError {
             Self::Unsized { kind } => {
                 write!(f, "a {kind} has no fixed size on the certified targets")
             }
+            Self::Cycle { id } => write!(f, "cyclic ABI layout detected at type {id}"),
+            Self::Overflow => f.write_str("ABI layout calculation overflowed u64"),
+            Self::InvalidAlignment { align } => {
+                write!(f, "ABI alignment {align} is not a power of two")
+            }
         }
     }
 }
@@ -59,24 +70,68 @@ impl std::error::Error for LayoutError {}
 
 /// The size and alignment of one ABI type.
 pub fn size_and_align(table: &AbiTypeTable, id: AbiTypeId) -> Result<(u64, u64), LayoutError> {
-    match table.get(id).ok_or(LayoutError::UnknownType)? {
+    let mut visiting = BTreeSet::new();
+    size_and_align_inner(table, id, &mut visiting)
+}
+
+fn size_and_align_inner(
+    table: &AbiTypeTable,
+    id: AbiTypeId,
+    visiting: &mut BTreeSet<AbiTypeId>,
+) -> Result<(u64, u64), LayoutError> {
+    if !visiting.insert(id) {
+        return Err(LayoutError::Cycle { id });
+    }
+    let result = match table.get(id).ok_or(LayoutError::UnknownType)? {
         AbiType::Scalar(scalar) => {
             let bytes = scalar_bytes(*scalar);
-            // Every scalar the boundary carries is naturally aligned: none is
-            // wider than 8 bytes, and none is over- or under-aligned.
             Ok((bytes, bytes))
         }
-        // A pointer is 8 bytes on both certified targets, which are LP64.
-        AbiType::Pointer { .. } | AbiType::OpaqueHandle { .. } => Ok((8, 8)),
+        AbiType::Pointer { .. } | AbiType::OpaqueHandle { .. } | AbiType::Callback { .. } => {
+            Ok((8, 8))
+        }
+        AbiType::Array { element, len } => {
+            let (elem_size, elem_align) = size_and_align_inner(table, *element, visiting)?;
+            let total = elem_size.checked_mul(*len).ok_or(LayoutError::Overflow)?;
+            Ok((total, elem_align))
+        }
         AbiType::Record { .. } => {
-            let layout = record_layout(table, id)?;
+            let layout = record_layout_inner(table, id, visiting)?;
             Ok((layout.size, layout.align))
+        }
+        AbiType::Entry { tag, variants, .. } => {
+            let tag_bytes = scalar_bytes(AbiScalar::Int(*tag));
+            let mut has_payload = false;
+            let mut max_payload_size = 0u64;
+            let mut max_payload_align = 1u64;
+            for variant in variants {
+                if let Some(payload_id) = variant.payload {
+                    has_payload = true;
+                    let (p_size, p_align) = size_and_align_inner(table, payload_id, visiting)?;
+                    max_payload_size = max_payload_size.max(p_size);
+                    max_payload_align = max_payload_align.max(p_align);
+                }
+            }
+            if !has_payload {
+                Ok((tag_bytes, tag_bytes))
+            } else {
+                let union_size = align_up(max_payload_size, max_payload_align)?;
+                let payload_offset = align_up(tag_bytes, max_payload_align)?;
+                let struct_align = tag_bytes.max(max_payload_align);
+                let unpadded = payload_offset
+                    .checked_add(union_size)
+                    .ok_or(LayoutError::Overflow)?;
+                let total = align_up(unpadded, struct_align)?;
+                Ok((total, struct_align))
+            }
         }
         AbiType::Void => Err(LayoutError::Unsized { kind: "void" }),
         other => Err(LayoutError::Unsized {
             kind: other.kind_name(),
         }),
-    }
+    };
+    visiting.remove(&id);
+    result
 }
 
 fn scalar_bytes(scalar: AbiScalar) -> u64 {
@@ -86,7 +141,6 @@ fn scalar_bytes(scalar: AbiScalar) -> u64 {
         }
         AbiScalar::Float(fol_types::FloatWidth::F32) => 4,
         AbiScalar::Float(_) => 8,
-        // `fol_bool_t` is `uint8_t`, `fol_char_t` is `uint32_t`.
         AbiScalar::Bool => 1,
         AbiScalar::Char => 4,
     }
@@ -94,6 +148,16 @@ fn scalar_bytes(scalar: AbiScalar) -> u64 {
 
 /// Lay out one record in source field order.
 pub fn record_layout(table: &AbiTypeTable, id: AbiTypeId) -> Result<RecordLayout, LayoutError> {
+    let mut visiting = BTreeSet::new();
+    visiting.insert(id);
+    record_layout_inner(table, id, &mut visiting)
+}
+
+fn record_layout_inner(
+    table: &AbiTypeTable,
+    id: AbiTypeId,
+    visiting: &mut BTreeSet<AbiTypeId>,
+) -> Result<RecordLayout, LayoutError> {
     let AbiType::Record {
         name,
         fields,
@@ -109,27 +173,26 @@ pub fn record_layout(table: &AbiTypeTable, id: AbiTypeId) -> Result<RecordLayout
     let mut used = 0u64;
 
     for field in fields {
-        let (size, field_align) = size_and_align(table, field.type_id)?;
-        // Advance to the next offset this field's alignment allows. The gap is
-        // padding, which is what makes a struct larger than its fields.
-        offset = align_up(offset, field_align);
+        let (size, field_align) = size_and_align_inner(table, field.type_id, visiting)?;
+        offset = align_up(offset, field_align)?;
         placements.push(FieldPlacement {
             name: field.name.clone(),
             offset,
             size,
             align: field_align,
         });
-        offset += size;
-        used += size;
+        offset = offset.checked_add(size).ok_or(LayoutError::Overflow)?;
+        used = used.checked_add(size).ok_or(LayoutError::Overflow)?;
         align = align.max(field_align);
     }
-    // A declared alignment only ever raises the fields' own.
     if let Some(raised) = raised {
+        if *raised == 0 || !raised.is_power_of_two() {
+            return Err(LayoutError::InvalidAlignment { align: *raised });
+        }
         align = align.max(*raised);
     }
 
-    // Round the total up so an array of these stays aligned.
-    let size = align_up(offset, align);
+    let size = align_up(offset, align)?;
     Ok(RecordLayout {
         name: name.clone(),
         size,
@@ -139,11 +202,18 @@ pub fn record_layout(table: &AbiTypeTable, id: AbiTypeId) -> Result<RecordLayout
     })
 }
 
-fn align_up(offset: u64, align: u64) -> u64 {
-    if align <= 1 {
-        return offset;
+fn align_up(offset: u64, align: u64) -> Result<u64, LayoutError> {
+    if align == 0 || !align.is_power_of_two() {
+        return Err(LayoutError::InvalidAlignment { align });
     }
-    offset.div_ceil(align) * align
+    if align == 1 {
+        return Ok(offset);
+    }
+    let mask = align - 1;
+    offset
+        .checked_add(mask)
+        .map(|value| value & !mask)
+        .ok_or(LayoutError::Overflow)
 }
 
 #[cfg(test)]
@@ -323,6 +393,102 @@ mod tests {
         assert_eq!(
             size_and_align(&table, id),
             Err(LayoutError::Unsized { kind: "void" })
+        );
+    }
+
+    #[test]
+    fn array_entry_and_callback_have_expected_layouts() {
+        let mut table = AbiTypeTable::new();
+        let i32_id = table.intern_int(fol_types::IntWidth::I32);
+        let i64_id = table.intern_int(fol_types::IntWidth::I64);
+        let arr_id = table.intern(AbiType::Array {
+            element: i32_id,
+            len: 5,
+        });
+        assert_eq!(size_and_align(&table, arr_id).expect("array"), (20, 4));
+
+        let cb_id = table.intern(AbiType::Callback {
+            parameters: vec![i32_id],
+            result: i64_id,
+            context: crate::CallbackContextSlot::First,
+            keeper_record: None,
+        });
+        assert_eq!(size_and_align(&table, cb_id).expect("callback"), (8, 8));
+
+        let tag_only = table.intern(AbiType::Entry {
+            name: "Kind".to_string(),
+            tag: fol_types::IntWidth::I32,
+            variants: vec![crate::types::AbiVariant {
+                name: "A".to_string(),
+                discriminant: 0,
+                payload: None,
+            }],
+        });
+        assert_eq!(size_and_align(&table, tag_only).expect("tag-only"), (4, 4));
+
+        let tagged = table.intern(AbiType::Entry {
+            name: "Val".to_string(),
+            tag: fol_types::IntWidth::I32,
+            variants: vec![
+                crate::types::AbiVariant {
+                    name: "Empty".to_string(),
+                    discriminant: 0,
+                    payload: None,
+                },
+                crate::types::AbiVariant {
+                    name: "Wide".to_string(),
+                    discriminant: 1,
+                    payload: Some(i64_id),
+                },
+            ],
+        });
+        assert_eq!(size_and_align(&table, tagged).expect("tagged"), (16, 8));
+    }
+
+    #[test]
+    fn cyclic_record_invalid_alignment_and_overflow_are_rejected() {
+        let mut table = AbiTypeTable::new();
+        let self_ref = table.intern(AbiType::Record {
+            name: "Loop".to_string(),
+            fields: vec![AbiField {
+                name: "next".to_string(),
+                type_id: AbiTypeId(0),
+            }],
+            align: None,
+        });
+        assert_eq!(
+            size_and_align(&table, self_ref),
+            Err(LayoutError::Cycle { id: self_ref })
+        );
+        assert_eq!(
+            record_layout(&table, self_ref),
+            Err(LayoutError::Cycle { id: self_ref })
+        );
+
+        let mut bad_align_table = AbiTypeTable::new();
+        let u8_id = bad_align_table.intern_int(fol_types::IntWidth::U8);
+        let bad = bad_align_table.intern(AbiType::Record {
+            name: "Bad".to_string(),
+            fields: vec![AbiField {
+                name: "x".to_string(),
+                type_id: u8_id,
+            }],
+            align: Some(3),
+        });
+        assert_eq!(
+            record_layout(&bad_align_table, bad),
+            Err(LayoutError::InvalidAlignment { align: 3 })
+        );
+
+        let mut overflow_table = AbiTypeTable::new();
+        let u64_id = overflow_table.intern_int(fol_types::IntWidth::U64);
+        let huge = overflow_table.intern(AbiType::Array {
+            element: u64_id,
+            len: u64::MAX,
+        });
+        assert_eq!(
+            size_and_align(&overflow_table, huge),
+            Err(LayoutError::Overflow)
         );
     }
 }

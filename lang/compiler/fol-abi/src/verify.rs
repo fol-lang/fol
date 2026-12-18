@@ -150,10 +150,7 @@ pub fn verify_type_at(
     let mut seen: Vec<String> = Vec::new();
     walk(&mut found, &mut seen, vec![root.to_string()], candidate);
 
-    // A callback is something C *supplies*, so a parameter is the only place
-    // it can appear. Returning one would hand C a pointer to a FOL closure
-    // whose environment stops existing when the call returns.
-    if position != AbiPosition::Parameter && matches!(candidate, CandidateType::Callback { .. }) {
+    if position != AbiPosition::Parameter && contains_callback(candidate) {
         found.push(AbiClassification::new(
             vec![root.to_string()],
             AbiRejection::RoutineOrProtocolObject {
@@ -162,9 +159,6 @@ pub fn verify_type_at(
         ));
     }
 
-    // A borrowed view is checked against the position separately from the
-    // structural walk: the shape is fine either way, and it is only the
-    // direction that makes it illegal.
     if position.outlives_call() && borrows(candidate) {
         found.push(AbiClassification::new(
             vec![root.to_string()],
@@ -176,17 +170,47 @@ pub fn verify_type_at(
     found
 }
 
+/// Whether a type contains a callback anywhere in its graph.
+fn contains_callback(candidate: &CandidateType) -> bool {
+    match candidate {
+        CandidateType::Callback { .. } => true,
+        CandidateType::Record { fields, .. } => {
+            fields.iter().any(|(_, field)| contains_callback(field))
+        }
+        CandidateType::Entry { variants, .. } => variants
+            .iter()
+            .any(|(_, _, payload)| payload.as_ref().is_some_and(contains_callback)),
+        CandidateType::RawPointer { target, .. } => contains_callback(target),
+        _ => false,
+    }
+}
+
 /// Whether a type lends memory it does not own.
 fn borrows(candidate: &CandidateType) -> bool {
     match candidate {
         CandidateType::BorrowedString => true,
-        // A record carrying a view lends it just as surely as a bare one.
         CandidateType::Record { fields, .. } => fields.iter().any(|(_, field)| borrows(field)),
         CandidateType::Entry { variants, .. } => variants
             .iter()
             .any(|(_, _, payload)| payload.as_ref().is_some_and(borrows)),
+        CandidateType::RawPointer { target, .. } => borrows(target),
         _ => false,
     }
+}
+
+fn check_c_member_name(name: &str, role: &str) -> Option<AbiRejection> {
+    if let Some(rejection) = crate::compat::classify_external_symbol(name) {
+        return Some(rejection);
+    }
+    if crate::compat::is_c_or_cpp_keyword(name) {
+        return Some(AbiRejection::InvalidExternalSymbol {
+            symbol: name.to_string(),
+            reason: format!(
+                "it is a C or C++ keyword, so the generated header could not declare the {role}"
+            ),
+        });
+    }
+    None
 }
 
 fn walk(
@@ -208,13 +232,21 @@ fn walk(
                     spelling: spelling.clone(),
                 },
             ),
+            Some(8 | 16 | 32 | 64) => {}
             Some(128) => reject(
                 found,
                 AbiRejection::OversizedInteger {
                     spelling: spelling.clone(),
                 },
             ),
-            Some(_) => {}
+            Some(other) => reject(
+                found,
+                AbiRejection::UnsupportedLayout {
+                    detail: format!(
+                        "integer '{spelling}' has unsupported ABI width of {other} bits; only 8, 16, 32, and 64 are supported"
+                    ),
+                },
+            ),
         },
         CandidateType::Float { .. } | CandidateType::Bool | CandidateType::Void => {}
         CandidateType::Char { encoding } => {
@@ -246,8 +278,6 @@ fn walk(
                 spelling: spelling.clone(),
             },
         ),
-        // Only the shape here: whether a callback is legal at all depends on
-        // the position, which is checked once in `verify_type_at`.
         CandidateType::Callback { parameters, result } => {
             for (index, parameter) in parameters.iter().enumerate() {
                 let mut nested = path.clone();
@@ -257,6 +287,22 @@ fn walk(
             if !matches!(result.as_ref(), CandidateType::Void) {
                 let mut nested = path.clone();
                 nested.push("<callback result>".to_string());
+                if contains_callback(result) {
+                    found.push(AbiClassification::new(
+                        nested.clone(),
+                        AbiRejection::RoutineOrProtocolObject {
+                            spelling: "a callback in result position".to_string(),
+                        },
+                    ));
+                }
+                if borrows(result) {
+                    found.push(AbiClassification::new(
+                        nested.clone(),
+                        AbiRejection::BorrowedViewOutlivesCall {
+                            position: "result".to_string(),
+                        },
+                    ));
+                }
                 walk(found, active, nested, result);
             }
         }
@@ -320,24 +366,27 @@ fn walk(
                 reject(found, AbiRejection::AnonymousAggregate);
                 return;
             };
+            if let Some(rejection) = check_c_member_name(name, "record") {
+                reject(found, rejection);
+            }
             if active.contains(name) {
                 reject(found, AbiRejection::RecursiveByValue { name: name.clone() });
                 return;
             }
             active.push(name.clone());
+            let mut seen_fields = std::collections::BTreeSet::new();
             for (field_name, field) in fields {
                 let mut nested = path.clone();
                 nested.push(field_name.clone());
-                // The header spells each field by its FOL name, which may be
-                // any identifier FOL allows, including C and C++ keywords.
-                if crate::compat::is_c_or_cpp_keyword(field_name) {
+                if let Some(rejection) = check_c_member_name(field_name, "field") {
+                    found.push(AbiClassification::new(nested.clone(), rejection));
+                }
+                if !seen_fields.insert(field_name.as_str()) {
                     found.push(AbiClassification::new(
                         nested.clone(),
                         AbiRejection::InvalidExternalSymbol {
                             symbol: field_name.clone(),
-                            reason: "it is a C or C++ keyword, so the generated header could \
-                                     not declare the field"
-                                .to_string(),
+                            reason: format!("duplicate field '{field_name}' in record '{name}'"),
                         },
                     ));
                 }
@@ -350,6 +399,9 @@ fn walk(
                 reject(found, AbiRejection::AnonymousAggregate);
                 return;
             };
+            if let Some(rejection) = check_c_member_name(name, "entry") {
+                reject(found, rejection);
+            }
             if variants.iter().any(|(_, tag, _)| tag.is_none()) {
                 reject(
                     found,
@@ -363,10 +415,36 @@ fn walk(
                 return;
             }
             active.push(name.clone());
-            for (variant_name, _, payload) in variants {
+            let mut seen_variants = std::collections::BTreeSet::new();
+            let mut seen_tags = std::collections::BTreeSet::new();
+            for (variant_name, tag, payload) in variants {
+                let mut nested = path.clone();
+                nested.push(variant_name.clone());
+                if let Some(rejection) = check_c_member_name(variant_name, "variant") {
+                    found.push(AbiClassification::new(nested.clone(), rejection));
+                }
+                if !seen_variants.insert(variant_name.as_str()) {
+                    found.push(AbiClassification::new(
+                        nested.clone(),
+                        AbiRejection::InvalidExternalSymbol {
+                            symbol: variant_name.clone(),
+                            reason: format!("duplicate variant '{variant_name}' in entry '{name}'"),
+                        },
+                    ));
+                }
+                if let Some(discriminant) = tag {
+                    if !seen_tags.insert(*discriminant) {
+                        found.push(AbiClassification::new(
+                            nested.clone(),
+                            AbiRejection::UnsupportedLayout {
+                                detail: format!(
+                                    "duplicate discriminant {discriminant} in entry '{name}'"
+                                ),
+                            },
+                        ));
+                    }
+                }
                 if let Some(payload) = payload {
-                    let mut nested = path.clone();
-                    nested.push(variant_name.clone());
                     walk(found, active, nested, payload);
                 }
             }
@@ -430,6 +508,68 @@ mod code_tests {
         ];
         for (rejection, expected) in cases {
             assert_eq!(rejection.diagnostic_code(), expected);
+        }
+    }
+
+    #[test]
+    fn rejects_nested_callbacks_keywords_duplicates_and_invalid_int_widths() {
+        use super::{verify_type, verify_type_at, AbiPosition, CandidateType};
+
+        let i32_ty = CandidateType::Int {
+            spelling: "i32".to_string(),
+            bits: Some(32),
+        };
+        let nested_cb = CandidateType::Record {
+            name: Some("Carrier".to_string()),
+            fields: vec![(
+                "cb".to_string(),
+                CandidateType::Callback {
+                    parameters: vec![i32_ty.clone()],
+                    result: Box::new(CandidateType::Void),
+                },
+            )],
+        };
+        assert!(!verify_type_at("ret", &nested_cb, AbiPosition::Result).is_empty());
+
+        let kw_record = CandidateType::Record {
+            name: Some("class".to_string()),
+            fields: vec![("x".to_string(), i32_ty.clone())],
+        };
+        assert!(!verify_type("r", &kw_record).is_empty());
+
+        let dup_fields = CandidateType::Record {
+            name: Some("Dup".to_string()),
+            fields: vec![
+                ("x".to_string(), i32_ty.clone()),
+                ("x".to_string(), i32_ty.clone()),
+            ],
+        };
+        assert!(!verify_type("r", &dup_fields).is_empty());
+
+        let dup_entry = CandidateType::Entry {
+            name: Some("Status".to_string()),
+            variants: vec![
+                ("Ok".to_string(), Some(1), None),
+                ("Err".to_string(), Some(1), None),
+            ],
+        };
+        assert!(!verify_type("e", &dup_entry).is_empty());
+
+        let kw_variant = CandidateType::Entry {
+            name: Some("template".to_string()),
+            variants: vec![
+                ("operator".to_string(), Some(0), None),
+                ("operator".to_string(), Some(1), None),
+            ],
+        };
+        assert!(verify_type("e", &kw_variant).len() >= 3);
+
+        for bad_bits in [0u16, 24u16] {
+            let bad_int = CandidateType::Int {
+                spelling: format!("i{bad_bits}"),
+                bits: Some(bad_bits),
+            };
+            assert!(!verify_type("n", &bad_int).is_empty());
         }
     }
 }
