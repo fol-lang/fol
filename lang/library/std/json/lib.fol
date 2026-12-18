@@ -376,33 +376,21 @@ fun[exp] decode_array(text: str): vec[str] = {
 
 fun[exp] encode_flat(values: map[str, str]): str = {
     var keys: vec[str] = values.keys();
-    var[mut] out: vec[u8] = {};
-    out.push(123);
+    var[mut] out: str = OPEN_OBJ;
     var[mut] i: int = 0;
     var total: int = .len(keys);
     loop (i < total) {
         if (i > 0) {
-            out.push(44);
+            out = out + COMMA;
         } else {
         };
         var key: str = keys[i];
         var found: opt[str] = values.get(key);
         when(found) {
-            on(value) {
-                var kbytes: vec[u8] = .str_bytes(encode_string(key));
-                each (b in kbytes) {
-                    out.push(b);
-                };
-                out.push(58);
-                var vbytes: vec[u8] = .str_bytes(encode_string(value));
-                each (b in vbytes) {
-                    out.push(b);
-                };
-            }
+            on(value) { out = out + encode_string(key) + COLON + encode_string(value); }
             * { }
         }
         i = i + 1;
     };
-    out.push(125);
-    return .str_from_bytes(out);
+    return out + CLOSE_OBJ;
 };
