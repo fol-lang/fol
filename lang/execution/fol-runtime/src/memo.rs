@@ -16,22 +16,24 @@ pub use crate::aggregate::{
 };
 pub use crate::builtins::{
     abs, acos, asin, atan, atan2, bit_and, bit_not, bit_or, bit_xor, checked_add, checked_div,
-    checked_mul, checked_sub, chr_to_int, chr_to_str, clz, cos, ctz, div_int, exp, flt_abs,
-    flt_bits, flt_ceil, flt_ceil_f, flt_copysign, flt_floor, flt_floor_f, flt_from_bits,
-    flt_is_finite, flt_mul_add, flt_next_after, flt_rem, flt_round, flt_to_int, flt_trunc_f, hypot,
-    int_to_chr, int_to_flt, is_inf, is_nan, len, ln, log10, log2, max, min, mod_int, parse_flt,
-    parse_flt_strict, pop_count, pow, pow_float, rotl, rotr, saturating_add, saturating_mul,
-    saturating_sub, shl, shr, sin, sqrt, tan, ult, ushr, wrapping_add, wrapping_mul, wrapping_sub,
-    FolLength,
+    checked_mul, checked_sub, chr_to_int, chr_to_str, clz, cos, ctz, div_int, div_int_unchecked,
+    exp, flt_abs, flt_bits, flt_ceil, flt_ceil_f, flt_copysign, flt_floor, flt_floor_f,
+    flt_from_bits, flt_is_finite, flt_mul_add, flt_next_after, flt_rem, flt_round, flt_to_int,
+    flt_trunc_f, hypot, int_to_chr, int_to_flt, is_inf, is_nan, len, ln, log10, log2, max, min,
+    mod_int, mod_int_unchecked, parse_flt, parse_flt_strict, pop_count, pow, pow_float, rotl, rotr,
+    saturating_add, saturating_mul, saturating_sub, shl, shr, sin, sqrt, tan, ult, ushr,
+    wrapping_add, wrapping_mul, wrapping_sub, FolLength,
 };
 pub use crate::containers::{
-    arr_get_mut, arr_get_ref, arr_set, clear_map, clear_vec, contains_map, get_map, index_array,
-    index_array_mut, index_array_ref, index_seq, index_set, index_vec, index_vec_mut,
-    index_vec_ref, insert_map, insert_vec, keys_map, lookup_map, pop_vec, push_vec, remove_map,
-    remove_vec, render_array, render_map, render_seq, render_set, render_vec, reserve_vec,
-    seq_get_ref, slice_get_mut, slice_get_ref, slice_seq, slice_set, slice_vec, sort_vec,
-    store_array, store_vec, swap_vec, truncate_vec, values_map, vec_get_mut, vec_get_ref, vec_set,
-    FolArray, FolSetWalk,
+    arr_get_mut, arr_get_mut_unchecked, arr_get_ref, arr_get_ref_unchecked, arr_set,
+    arr_set_unchecked, clear_map, clear_vec, contains_map, get_map, index_array, index_array_mut,
+    index_array_ref, index_seq, index_set, index_vec, index_vec_mut, index_vec_ref, insert_map,
+    insert_vec, keys_map, lookup_map, pop_vec, push_vec, remove_map, remove_vec, render_array,
+    render_map, render_seq, render_set, render_vec, reserve_vec, seq_get_ref,
+    seq_get_ref_unchecked, slice_get_mut, slice_get_mut_unchecked, slice_get_ref,
+    slice_get_ref_unchecked, slice_seq, slice_set, slice_set_unchecked, slice_vec, sort_vec,
+    store_array, store_vec, swap_vec, truncate_vec, values_map, vec_get_mut, vec_get_mut_unchecked,
+    vec_get_ref, vec_get_ref_unchecked, vec_set, vec_set_unchecked, FolArray, FolSetWalk,
 };
 pub use crate::error::{assert_message, assert_that, require};
 pub use crate::shell::{

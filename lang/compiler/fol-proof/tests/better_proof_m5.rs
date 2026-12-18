@@ -252,3 +252,100 @@ fun[] main(): int = {
         "proved (Box)safe_add should be marked proven_safe"
     );
 }
+
+#[test]
+fn m1_proof_opt_v2_elides_div_mod_and_bounds_only_for_unconditional_total_proofs() {
+    let src = r#"
+fun[exp] safe_div_mod(a: int): int = {
+    if (a > -1000 and a < 1000) {
+        return (a / 3) + (a % 3);
+    } else {
+        return 0;
+    };
+};
+
+thm safe_div_mod_total(a: int): .ret(safe_div_mod(a)) = prf {
+    unf safe_div_mod;
+    lia;
+};
+
+fun[exp] safe_vec_rw(a: int, b: int): int = {
+    if (a > -1000 and a < 1000 and b > -1000 and b < 1000) {
+        var[mut] xs: vec[int] = { a, b };
+        xs[1] = a;
+        return xs[0] + xs[1];
+    } else {
+        return 0;
+    };
+};
+
+thm safe_vec_rw_total(a: int, b: int): .ret(safe_vec_rw(a, b)) = prf {
+    unf safe_vec_rw;
+    lia;
+};
+
+fun[exp] cond_div(a: int): int = {
+    return a / 2;
+};
+
+thm cond_div_guarded(a: int): a > -1000 and a < 1000 -> .ret(cond_div(a)) = prf {
+    fix h;
+    unf cond_div;
+    lia;
+};
+
+fun[] main(): int = {
+    return safe_div_mod(17) + safe_vec_rw(10, 20) + cond_div(10);
+};
+"#;
+
+    let (out_no_opt, rust_no_opt) = emit_rust("m1_v2_no_opt", src, false);
+    assert!(out_no_opt.is_ok(), "{:?}", out_no_opt.diagnostics);
+    assert!(
+        !rust_no_opt.contains("div_int_unchecked")
+            && !rust_no_opt.contains("mod_int_unchecked")
+            && !rust_no_opt.contains("get_ref_unchecked")
+            && !rust_no_opt.contains("set_unchecked"),
+        "unchecked helpers must not appear without --proof-opt:\n{rust_no_opt}"
+    );
+
+    let (out_opt, rust_opt) = emit_rust("m1_v2_with_opt", src, true);
+    assert!(out_opt.is_ok(), "{:?}", out_opt.diagnostics);
+    assert!(
+        out_opt
+            .verified_total_routines
+            .iter()
+            .any(|p| p.ends_with("safe_div_mod")),
+        "expected safe_div_mod in verified_total_routines: {:?}",
+        out_opt.verified_total_routines
+    );
+    assert!(
+        out_opt
+            .verified_total_routines
+            .iter()
+            .any(|p| p.ends_with("safe_vec_rw")),
+        "expected safe_vec_rw in verified_total_routines: {:?}",
+        out_opt.verified_total_routines
+    );
+    assert!(
+        !out_opt
+            .verified_total_routines
+            .iter()
+            .any(|p| p.ends_with("cond_div")),
+        "conditional theorem with Prop precondition must NOT enter verified_total_routines"
+    );
+    assert!(
+        rust_opt.contains("rt::div_int_unchecked(")
+            && rust_opt.contains("rt::mod_int_unchecked("),
+        "expected unchecked div/mod in safe_div_mod:\n{rust_opt}"
+    );
+    assert!(
+        rust_opt.contains("rt::vec_get_ref_unchecked(")
+            && rust_opt.contains("rt::vec_set_unchecked("),
+        "expected unchecked vec read/write in safe_vec_rw:\n{rust_opt}"
+    );
+    assert!(
+        rust_opt.contains("rt::div_int("),
+        "cond_div (preconditioned) must retain checked rt::div_int:\n{rust_opt}"
+    );
+}

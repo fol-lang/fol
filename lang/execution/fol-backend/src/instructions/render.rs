@@ -428,6 +428,7 @@ fn render_place_reference(
     base_id: fol_lower::LoweredLocalId,
     path: &[fol_lower::LoweredPlaceProj],
     mutable: bool,
+    proven_safe: bool,
     what: &str,
 ) -> BackendResult<(LoweredTypeId, String)> {
     let base_name = if routine.mutex_params.contains(&base_id) {
@@ -467,12 +468,21 @@ fn render_place_reference(
             ) = type_table.get(inner_ty)
             {
                 let idx_name = render_local_name(package_identity, routine, *first_idx)?;
-                let helper = if mutable {
-                    "rt::slice_get_mut"
+                let indexed_ref = if proven_safe {
+                    let helper = if mutable {
+                        "rt::slice_get_mut_unchecked"
+                    } else {
+                        "rt::slice_get_ref_unchecked"
+                    };
+                    format!("unsafe {{ {helper}({slice_var}, {idx_name}) }}")
                 } else {
-                    "rt::slice_get_ref"
+                    let helper = if mutable {
+                        "rt::slice_get_mut"
+                    } else {
+                        "rt::slice_get_ref"
+                    };
+                    format!("{helper}({slice_var}, {idx_name})")
                 };
-                let indexed_ref = format!("{helper}({slice_var}, {idx_name})");
                 let (next_type, next_ref) = if matches!(
                     type_table.get(*element_type),
                     Some(LoweredType::Owned { .. } | LoweredType::Borrowed { .. })
@@ -544,20 +554,40 @@ fn render_place_reference(
                 }
                 let (elem_type, indexed_ref) = match type_table.get(container_ty) {
                     Some(LoweredType::Vector { element_type }) => {
-                        let helper = if mutable {
-                            "rt::vec_get_mut"
+                        let expr = if proven_safe {
+                            let helper = if mutable {
+                                "rt::vec_get_mut_unchecked"
+                            } else {
+                                "rt::vec_get_ref_unchecked"
+                            };
+                            format!("unsafe {{ {helper}({cur_ref}, {index_name}) }}")
                         } else {
-                            "rt::vec_get_ref"
+                            let helper = if mutable {
+                                "rt::vec_get_mut"
+                            } else {
+                                "rt::vec_get_ref"
+                            };
+                            format!("{helper}({cur_ref}, {index_name})")
                         };
-                        (*element_type, format!("{helper}({cur_ref}, {index_name})"))
+                        (*element_type, expr)
                     }
                     Some(LoweredType::Array { element_type, .. }) => {
-                        let helper = if mutable {
-                            "rt::arr_get_mut"
+                        let expr = if proven_safe {
+                            let helper = if mutable {
+                                "rt::arr_get_mut_unchecked"
+                            } else {
+                                "rt::arr_get_ref_unchecked"
+                            };
+                            format!("unsafe {{ {helper}({cur_ref}, {index_name}) }}")
                         } else {
-                            "rt::arr_get_ref"
+                            let helper = if mutable {
+                                "rt::arr_get_mut"
+                            } else {
+                                "rt::arr_get_ref"
+                            };
+                            format!("{helper}({cur_ref}, {index_name})")
                         };
-                        (*element_type, format!("{helper}({cur_ref}, {index_name})"))
+                        (*element_type, expr)
                     }
                     other => {
                         return Err(BackendError::new(
@@ -809,6 +839,7 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                     base_id,
                     path,
                     true,
+                    routine.proven_safe_instrs.contains(&instruction.id),
                     "field assignment",
                 )?;
                 Ok(format!("({parent_ref}).{field} = {value};"))
@@ -1941,13 +1972,16 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
             index,
             value,
         } => {
+            let proven_safe = routine.proven_safe_instrs.contains(&instruction.id);
             let index_name = render_local_name(package_identity, routine, *index)?;
             let value = transfer(*value)?;
             if path.is_empty() {
                 if let Some((slice_var, true)) = super::hoisted_slice_for(*base) {
-                    return Ok(format!(
-                        "rt::slice_set({slice_var}, {index_name}, {value});"
-                    ));
+                    return Ok(if proven_safe {
+                        format!("unsafe {{ rt::slice_set_unchecked({slice_var}, {index_name}, {value}) }};")
+                    } else {
+                        format!("rt::slice_set({slice_var}, {index_name}, {value});")
+                    });
                 }
             }
             let (container_type, container_ref) = render_place_reference(
@@ -1958,14 +1992,23 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                 *base,
                 path,
                 true,
+                proven_safe,
                 "indexed assignment",
             )?;
             let call = match type_table.get(container_type) {
                 Some(LoweredType::Array { .. }) => {
-                    format!("rt::arr_set({container_ref}, {index_name}, {value});")
+                    if proven_safe {
+                        format!("unsafe {{ rt::arr_set_unchecked({container_ref}, {index_name}, {value}) }};")
+                    } else {
+                        format!("rt::arr_set({container_ref}, {index_name}, {value});")
+                    }
                 }
                 Some(LoweredType::Vector { .. }) => {
-                    format!("rt::vec_set({container_ref}, {index_name}, {value});")
+                    if proven_safe {
+                        format!("unsafe {{ rt::vec_set_unchecked({container_ref}, {index_name}, {value}) }};")
+                    } else {
+                        format!("rt::vec_set({container_ref}, {index_name}, {value});")
+                    }
                 }
                 other => {
                     return Err(BackendError::new(
@@ -1988,6 +2031,7 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                 *base,
                 path,
                 false,
+                routine.proven_safe_instrs.contains(&instruction.id),
                 "place read",
             )?;
             if crate::types::type_is_copy(workspace, type_table, leaf_type) {
@@ -2006,6 +2050,7 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                 *base,
                 path,
                 false,
+                routine.proven_safe_instrs.contains(&instruction.id),
                 "place length",
             )?;
             Ok(format!("{result} = rt::len({target_ref});"))
@@ -2025,6 +2070,7 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                 *base,
                 path,
                 !op.is_read_only(),
+                false,
                 if op.is_read_only() {
                     "container read"
                 } else {
@@ -2805,6 +2851,7 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                     *owner_id,
                     path,
                     *mutable,
+                    false,
                     "borrow construction",
                 )?;
                 let result_id = instruction.result.ok_or_else(|| {
@@ -3189,6 +3236,7 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                 *base,
                 &path,
                 !read_only,
+                false,
                 if read_only {
                     "relation read"
                 } else {
@@ -3315,37 +3363,52 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
             };
             let (runtime_type, container_ref) =
                 observed_storage_reference(type_table, type_id, &container_name);
+            let proven_safe = routine.proven_safe_instrs.contains(&instruction.id);
             let elem_is_copy = crate::types::type_is_copy(workspace, type_table, result_type);
             if let Some((slice_var, _)) = super::hoisted_slice_for(*container) {
-                let expression = if elem_is_copy {
-                    format!("*rt::slice_get_ref({slice_var}, {index_name})")
-                } else {
-                    format!("rt::slice_get_ref({slice_var}, {index_name}).clone()")
+                let expression = match (proven_safe, elem_is_copy) {
+                    (true, true) => {
+                        format!("unsafe {{ *rt::slice_get_ref_unchecked({slice_var}, {index_name}) }}")
+                    }
+                    (true, false) => {
+                        format!("unsafe {{ rt::slice_get_ref_unchecked({slice_var}, {index_name}) }}.clone()")
+                    }
+                    (false, true) => format!("*rt::slice_get_ref({slice_var}, {index_name})"),
+                    (false, false) => format!("rt::slice_get_ref({slice_var}, {index_name}).clone()"),
                 };
                 return Ok(format!("{result} = {expression};"));
             }
             let expression = match type_table.get(runtime_type) {
-                Some(LoweredType::Array { .. }) => {
-                    if elem_is_copy {
-                        format!("*rt::arr_get_ref({container_ref}, {index_name})")
-                    } else {
-                        format!("rt::arr_get_ref({container_ref}, {index_name}).clone()")
+                Some(LoweredType::Array { .. }) => match (proven_safe, elem_is_copy) {
+                    (true, true) => {
+                        format!("unsafe {{ *rt::arr_get_ref_unchecked({container_ref}, {index_name}) }}")
                     }
-                }
-                Some(LoweredType::Vector { .. }) => {
-                    if elem_is_copy {
-                        format!("*rt::vec_get_ref({container_ref}, {index_name})")
-                    } else {
-                        format!("rt::vec_get_ref({container_ref}, {index_name}).clone()")
+                    (true, false) => {
+                        format!("unsafe {{ rt::arr_get_ref_unchecked({container_ref}, {index_name}) }}.clone()")
                     }
-                }
-                Some(LoweredType::Sequence { .. }) => {
-                    if elem_is_copy {
-                        format!("*rt::seq_get_ref({container_ref}, {index_name})")
-                    } else {
-                        format!("rt::seq_get_ref({container_ref}, {index_name}).clone()")
+                    (false, true) => format!("*rt::arr_get_ref({container_ref}, {index_name})"),
+                    (false, false) => format!("rt::arr_get_ref({container_ref}, {index_name}).clone()"),
+                },
+                Some(LoweredType::Vector { .. }) => match (proven_safe, elem_is_copy) {
+                    (true, true) => {
+                        format!("unsafe {{ *rt::vec_get_ref_unchecked({container_ref}, {index_name}) }}")
                     }
-                }
+                    (true, false) => {
+                        format!("unsafe {{ rt::vec_get_ref_unchecked({container_ref}, {index_name}) }}.clone()")
+                    }
+                    (false, true) => format!("*rt::vec_get_ref({container_ref}, {index_name})"),
+                    (false, false) => format!("rt::vec_get_ref({container_ref}, {index_name}).clone()"),
+                },
+                Some(LoweredType::Sequence { .. }) => match (proven_safe, elem_is_copy) {
+                    (true, true) => {
+                        format!("unsafe {{ *rt::seq_get_ref_unchecked({container_ref}, {index_name}) }}")
+                    }
+                    (true, false) => {
+                        format!("unsafe {{ rt::seq_get_ref_unchecked({container_ref}, {index_name}) }}.clone()")
+                    }
+                    (false, true) => format!("*rt::seq_get_ref({container_ref}, {index_name})"),
+                    (false, false) => format!("rt::seq_get_ref({container_ref}, {index_name}).clone()"),
+                },
                 Some(LoweredType::Set { .. }) if reads_set_position(type_table, routine, instruction) => {
                     format!(
                         "rt::require({}.at({container_ref}, {index_name}))",
@@ -3594,6 +3657,8 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                 LoweredBinaryOp::Div => {
                     if operand_is_float(type_table, routine, left_id) {
                         format!("{left} / {right}")
+                    } else if safe_int_arith {
+                        format!("unsafe {{ rt::div_int_unchecked({left}, {right}) }}")
                     } else {
                         format!("rt::div_int({left}, {right})")
                     }
@@ -3601,6 +3666,8 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                 LoweredBinaryOp::Mod => {
                     if operand_is_float(type_table, routine, left_id) {
                         format!("{left} % {right}")
+                    } else if safe_int_arith {
+                        format!("unsafe {{ rt::mod_int_unchecked({left}, {right}) }}")
                     } else {
                         format!("rt::mod_int({left}, {right})")
                     }

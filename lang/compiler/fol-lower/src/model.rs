@@ -512,8 +512,8 @@ impl LoweredWorkspace {
         &self.recoverable_abi
     }
 
-    /// Marks integer `Add`/`Sub`/`Mul` instructions inside unconditionally total
-    /// routines (whose FOL paths are in `verified_total`) as proven overflow-free.
+    /// Marks arithmetic, division, and indexed access instructions inside
+    /// unconditionally total routines as proven fault-free.
     pub fn mark_proven_safe_routines(
         &mut self,
         verified_total: &std::collections::BTreeSet<String>,
@@ -544,15 +544,26 @@ impl LoweredWorkspace {
                 continue;
             };
             for instr in routine.instructions.iter() {
-                if matches!(
-                    instr.kind,
+                let is_safe_target = match &instr.kind {
                     crate::control::LoweredInstrKind::BinaryOp {
-                        op: crate::control::LoweredBinaryOp::Add
+                        op:
+                            crate::control::LoweredBinaryOp::Add
                             | crate::control::LoweredBinaryOp::Sub
-                            | crate::control::LoweredBinaryOp::Mul,
+                            | crate::control::LoweredBinaryOp::Mul
+                            | crate::control::LoweredBinaryOp::Div
+                            | crate::control::LoweredBinaryOp::Mod,
                         ..
                     }
-                ) {
+                    | crate::control::LoweredInstrKind::IndexAccess { .. }
+                    | crate::control::LoweredInstrKind::StoreIndex { .. } => true,
+                    crate::control::LoweredInstrKind::ReadPlace { path, .. }
+                    | crate::control::LoweredInstrKind::StoreField { path, .. }
+                    | crate::control::LoweredInstrKind::LengthOfPlace { path, .. } => path
+                        .iter()
+                        .any(|step| matches!(step, crate::control::LoweredPlaceProj::Index(_))),
+                    _ => false,
+                };
+                if is_safe_target {
                     routine.proven_safe_instrs.insert(instr.id);
                 }
             }

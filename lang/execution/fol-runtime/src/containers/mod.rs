@@ -94,6 +94,81 @@ pub fn seq_get_ref<T>(values: &FolSeq<T>, index: FolInt) -> &T {
     slice_get_ref(values.as_slice(), index)
 }
 
+#[inline(always)]
+pub unsafe fn slice_get_ref_unchecked<T>(slice: &[T], index: FolInt) -> &T {
+    debug_assert!(
+        index >= 0 && (index as usize) < slice.len(),
+        "slice_get_ref_unchecked out of bounds: index={index}, len={}",
+        slice.len()
+    );
+    slice.get_unchecked(index as usize)
+}
+
+#[inline(always)]
+pub unsafe fn slice_get_mut_unchecked<T>(slice: &mut [T], index: FolInt) -> &mut T {
+    debug_assert!(
+        index >= 0 && (index as usize) < slice.len(),
+        "slice_get_mut_unchecked out of bounds: index={index}, len={}",
+        slice.len()
+    );
+    slice.get_unchecked_mut(index as usize)
+}
+
+#[inline(always)]
+pub unsafe fn slice_set_unchecked<T>(slice: &mut [T], index: FolInt, value: T) {
+    debug_assert!(
+        index >= 0 && (index as usize) < slice.len(),
+        "slice_set_unchecked out of bounds: index={index}, len={}",
+        slice.len()
+    );
+    *slice.get_unchecked_mut(index as usize) = value;
+}
+
+#[inline(always)]
+pub unsafe fn arr_get_ref_unchecked<T, const N: usize>(
+    values: &FolArray<T, N>,
+    index: FolInt,
+) -> &T {
+    slice_get_ref_unchecked(values.as_slice(), index)
+}
+
+#[inline(always)]
+pub unsafe fn arr_get_mut_unchecked<T, const N: usize>(
+    values: &mut FolArray<T, N>,
+    index: FolInt,
+) -> &mut T {
+    slice_get_mut_unchecked(values.as_mut_slice(), index)
+}
+
+#[inline(always)]
+pub unsafe fn arr_set_unchecked<T, const N: usize>(
+    values: &mut FolArray<T, N>,
+    index: FolInt,
+    value: T,
+) {
+    slice_set_unchecked(values.as_mut_slice(), index, value);
+}
+
+#[inline(always)]
+pub unsafe fn vec_get_ref_unchecked<T>(values: &FolVec<T>, index: FolInt) -> &T {
+    slice_get_ref_unchecked(values.as_slice(), index)
+}
+
+#[inline(always)]
+pub unsafe fn vec_get_mut_unchecked<T>(values: &mut FolVec<T>, index: FolInt) -> &mut T {
+    slice_get_mut_unchecked(values.as_mut_slice(), index)
+}
+
+#[inline(always)]
+pub unsafe fn vec_set_unchecked<T>(values: &mut FolVec<T>, index: FolInt, value: T) {
+    slice_set_unchecked(values.as_mut_slice(), index, value);
+}
+
+#[inline(always)]
+pub unsafe fn seq_get_ref_unchecked<T>(values: &FolSeq<T>, index: FolInt) -> &T {
+    slice_get_ref_unchecked(values.as_slice(), index)
+}
+
 fn normalize_index(index: FolInt, len: usize) -> Result<usize, RuntimeError> {
     checked_index(index, len).ok_or_else(|| {
         RuntimeError::new(

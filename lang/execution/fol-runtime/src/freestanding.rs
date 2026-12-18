@@ -17,7 +17,9 @@ pub mod core {
         handle_produced_null, CallbackRegistry, FolHandle, InlineRoutine,
     };
     pub use crate::portable_index::slice_bound;
-    pub use crate::portable_int::{div_int, mod_int, FolDivide};
+    pub use crate::portable_int::{
+        div_int, div_int_unchecked, mod_int, mod_int_unchecked, FolDivide,
+    };
     pub use crate::value::{impossible, FolBool, FolChar, FolFloat, FolInt, FolNever};
 
     pub type FolArray<T, const N: usize> = [T; N];
@@ -81,6 +83,34 @@ pub mod core {
             Some(slot) => *slot = value,
             None => array_out_of_bounds(index, N),
         }
+    }
+
+    #[inline(always)]
+    pub unsafe fn arr_get_ref_unchecked<T, const N: usize>(
+        values: &FolArray<T, N>,
+        index: FolInt,
+    ) -> &T {
+        debug_assert!(index >= 0 && (index as usize) < N);
+        values.get_unchecked(index as usize)
+    }
+
+    #[inline(always)]
+    pub unsafe fn arr_get_mut_unchecked<T, const N: usize>(
+        values: &mut FolArray<T, N>,
+        index: FolInt,
+    ) -> &mut T {
+        debug_assert!(index >= 0 && (index as usize) < N);
+        values.get_unchecked_mut(index as usize)
+    }
+
+    #[inline(always)]
+    pub unsafe fn arr_set_unchecked<T, const N: usize>(
+        values: &mut FolArray<T, N>,
+        index: FolInt,
+        value: T,
+    ) {
+        debug_assert!(index >= 0 && (index as usize) < N);
+        *values.get_unchecked_mut(index as usize) = value;
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
