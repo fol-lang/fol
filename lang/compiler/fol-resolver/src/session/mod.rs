@@ -24,6 +24,9 @@ pub struct ResolverConfig {
     /// import naming one of these aliases resolves to a synthesized namespace
     /// rather than being looked up in the package store.
     pub c_imports: Vec<fol_abi::ImportedInterface>,
+    /// Optional demand-driven filter restricting which bundled `std` submodules
+    /// are parsed and resolved when the entry package does not reference all of `std`.
+    pub allowed_std_submodules: Option<std::collections::BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -273,6 +276,45 @@ impl ResolverSession {
         store_root: &Path,
         import_target: &str,
     ) -> Result<(LoadedPackage, Option<String>), ResolverError> {
+        if let (Some(std_root_str), Some(allowed)) = (
+            self.config.std_root.as_deref(),
+            self.config.allowed_std_submodules.as_ref(),
+        ) {
+            let mut segments = import_target.split('/').filter(|s| !s.is_empty());
+            if let Some(first) = segments.next() {
+                let candidate = store_root.join(first);
+                let canon_cand = std::fs::canonicalize(&candidate).ok();
+                let canon_std = std::fs::canonicalize(std_root_str).ok();
+                if canon_cand.is_some() && canon_cand == canon_std {
+                    let std_root = PathBuf::from(std_root_str);
+                    let mut excluded_dirs = Vec::new();
+                    if let Ok(entries) = std::fs::read_dir(&std_root) {
+                        for entry in entries.flatten() {
+                            let path = entry.path();
+                            if path.is_dir() {
+                                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                                    if !allowed.contains(name) {
+                                        excluded_dirs.push(path);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let prepared = self
+                        .package_session
+                        .load_formal_package_directory_filtered(
+                            &std_root,
+                            Some(store_root),
+                            &excluded_dirs,
+                            Some(allowed),
+                        )?;
+                    let loaded = self.load_prepared_package(prepared)?;
+                    let rest: Vec<&str> = segments.collect();
+                    let subpath = (!rest.is_empty()).then(|| rest.join("::"));
+                    return Ok((loaded, subpath));
+                }
+            }
+        }
         let (prepared, subpath) = self
             .package_session
             .load_package_and_subpath_from_store_target(store_root, import_target)?;
@@ -381,12 +423,34 @@ impl ResolverSession {
                 if !std_root.join("build.fol").is_file() {
                     return None;
                 }
-                let result = self
-                    .package_session
-                    .load_formal_package_directory(&std_root, store_root.as_deref())
-                    .map_err(ResolverError::from)
-                    .and_then(|prepared| self.load_prepared_package(prepared))
-                    .map(|loaded| (loaded, subpath));
+                let result = if let Some(allowed) = &self.config.allowed_std_submodules {
+                    let mut excluded_dirs = Vec::new();
+                    if let Ok(entries) = std::fs::read_dir(&std_root) {
+                        for entry in entries.flatten() {
+                            let path = entry.path();
+                            if path.is_dir() {
+                                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                                    if !allowed.contains(name) {
+                                        excluded_dirs.push(path);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    self.package_session
+                        .load_formal_package_directory_filtered(
+                            &std_root,
+                            store_root.as_deref(),
+                            &excluded_dirs,
+                            Some(allowed),
+                        )
+                } else {
+                    self.package_session
+                        .load_formal_package_directory(&std_root, store_root.as_deref())
+                }
+                .map_err(ResolverError::from)
+                .and_then(|prepared| self.load_prepared_package(prepared))
+                .map(|loaded| (loaded, subpath));
                 Some(result)
             }
             _ => None,

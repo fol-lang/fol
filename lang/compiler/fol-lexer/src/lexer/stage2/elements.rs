@@ -3,66 +3,88 @@ use crate::lexer::stage2::Element;
 use crate::token::KEYWORD;
 use crate::{Con, Vod};
 use fol_stream::FileStream;
-use fol_types::{Win, SLIDER};
+use fol_types::SLIDER;
+use std::collections::VecDeque;
 
 pub struct Elements {
     elem: Box<dyn Iterator<Item = Con<Element>>>,
-    win: Win<Con<Element>>,
+    prev: VecDeque<Con<Element>>,
+    curr: Con<Element>,
+    next: VecDeque<Con<Element>>,
     _in_count: usize,
 }
 
 impl Elements {
     fn shift_window(&mut self, incoming: Con<Element>) -> Con<Element> {
-        let _ = self.win.0.remove(0);
-        self.win.0.push(self.win.1.clone());
-        self.win.1 = self.win.2.remove(0);
-        self.win.2.push(incoming);
-        self.win.1.clone()
+        self.prev.pop_front();
+        let next_curr = self
+            .next
+            .pop_front()
+            .unwrap_or_else(|| Ok(Element::default()));
+        let old_curr = std::mem::replace(&mut self.curr, next_curr);
+        self.prev.push_back(old_curr);
+        self.next.push_back(incoming);
+        self.curr.clone()
     }
     pub fn init(file: &mut FileStream) -> Self {
-        let mut prev = Vec::with_capacity(SLIDER);
-        let mut next = Vec::with_capacity(SLIDER);
+        let mut prev = VecDeque::with_capacity(SLIDER);
+        let mut next = VecDeque::with_capacity(SLIDER);
         let mut elem = Box::new(elements(file));
         for _ in 0..SLIDER {
-            prev.push(Ok(Element::default()))
+            prev.push_back(Ok(Element::default()));
         }
         for _ in 0..SLIDER {
-            next.push(elem.next().unwrap_or(Ok(Element::default())))
+            next.push_back(elem.next().unwrap_or(Ok(Element::default())));
         }
         Self {
             elem,
-            win: (prev, Ok(Element::default()), next),
+            prev,
+            curr: Ok(Element::default()),
+            next,
             _in_count: SLIDER,
         }
     }
     pub fn curr(&self, ignore: bool) -> Con<Element> {
-        if ignore && self.win.1.clone()?.key().is_space() {
+        if ignore
+            && self
+                .curr
+                .as_ref()
+                .is_ok_and(|tok| tok.key().is_space())
+        {
             self.peek(0, false)
         } else {
-            self.win.1.clone()
+            self.curr.clone()
         }
     }
     pub fn next_vec(&self) -> Vec<Con<Element>> {
-        self.win.2.clone()
+        self.next.iter().cloned().collect()
     }
     pub fn peek(&self, index: usize, ignore: bool) -> Con<Element> {
-        let mut u = if index >= SLIDER { SLIDER - 1 } else { index };
-        if ignore && self.next_vec()[u].clone()?.key().is_space() && u + 1 < SLIDER {
-            u += 1
-        };
-        self.next_vec()[u].clone()
+        let mut u = index.min(SLIDER - 1);
+        if ignore
+            && self.next[u]
+                .as_ref()
+                .is_ok_and(|tok| tok.key().is_space())
+            && u + 1 < SLIDER
+        {
+            u += 1;
+        }
+        self.next[u].clone()
     }
     pub fn prev_vec(&self) -> Vec<Con<Element>> {
-        let mut rev = self.win.0.clone();
-        rev.reverse();
-        rev
+        self.prev.iter().rev().cloned().collect()
     }
     pub fn seek(&self, index: usize, ignore: bool) -> Con<Element> {
-        let mut u = if index >= SLIDER { SLIDER - 1 } else { index };
-        if ignore && self.prev_vec()[u].clone()?.key().is_space() && u + 1 < SLIDER {
-            u += 1
-        };
-        self.prev_vec()[u].clone()
+        let mut u = index.min(SLIDER - 1);
+        if ignore
+            && self.prev[SLIDER - 1 - u]
+                .as_ref()
+                .is_ok_and(|tok| tok.key().is_space())
+            && u + 1 < SLIDER
+        {
+            u += 1;
+        }
+        self.prev[SLIDER - 1 - u].clone()
     }
     pub fn bump(&mut self) -> Option<Con<Element>> {
         match self.elem.next() {

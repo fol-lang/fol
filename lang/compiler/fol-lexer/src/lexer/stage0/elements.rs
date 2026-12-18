@@ -1,7 +1,8 @@
 use crate::point;
 use crate::Con;
 use fol_stream::{CharacterProvider, FileStream};
-use fol_types::{Win, SLIDER};
+use fol_types::SLIDER;
+use std::collections::VecDeque;
 use std::fmt;
 
 // Stage 0 owns raw character windowing only.
@@ -13,7 +14,9 @@ pub const SOURCE_BOUNDARY_CHAR: char = '\u{001D}';
 
 pub struct Elements {
     chars: Box<dyn Iterator<Item = Con<Part<char>>>>,
-    win: Win<Con<Part<char>>>,
+    prev: VecDeque<Con<Part<char>>>,
+    curr: Con<Part<char>>,
+    next: VecDeque<Con<Part<char>>>,
     _in_count: usize,
 }
 
@@ -64,51 +67,99 @@ impl Iterator for Gen {
 
 impl Elements {
     fn shift_window(&mut self, incoming: Con<Part<char>>) -> Con<Part<char>> {
-        let _ = self.win.0.remove(0);
-        self.win.0.push(self.win.1.clone());
-        self.win.1 = self.win.2.remove(0);
-        self.win.2.push(incoming);
-        self.win.1.clone()
+        self.prev.pop_front();
+        let next_curr = self
+            .next
+            .pop_front()
+            .unwrap_or_else(|| Ok(('\0', point::Location::default())));
+        let old_curr = std::mem::replace(&mut self.curr, next_curr);
+        self.prev.push_back(old_curr);
+        self.next.push_back(incoming);
+        self.curr.clone()
     }
     pub fn curr(&self) -> Con<Part<char>> {
-        self.win.1.clone()
+        self.curr.clone()
+    }
+    pub fn curr_char(&self) -> Con<char> {
+        match &self.curr {
+            Ok((ch, _)) => Ok(*ch),
+            Err(e) => Err(e.clone()),
+        }
+    }
+    pub fn peek_char(&self, index: usize) -> Con<char> {
+        let u = index.min(SLIDER - 1);
+        match &self.next[u] {
+            Ok((ch, _)) => Ok(*ch),
+            Err(e) => Err(e.clone()),
+        }
+    }
+    pub fn bump_void(&mut self) -> bool {
+        match self.chars.next() {
+            Some(v) => {
+                self.prev.pop_front();
+                let next_curr = self
+                    .next
+                    .pop_front()
+                    .unwrap_or_else(|| Ok(('\0', point::Location::default())));
+                let old_curr = std::mem::replace(&mut self.curr, next_curr);
+                self.prev.push_back(old_curr);
+                self.next.push_back(v);
+                true
+            }
+            None => {
+                if self._in_count > 0 {
+                    self.prev.pop_front();
+                    let next_curr = self
+                        .next
+                        .pop_front()
+                        .unwrap_or_else(|| Ok(('\0', point::Location::default())));
+                    let old_curr = std::mem::replace(&mut self.curr, next_curr);
+                    self.prev.push_back(old_curr);
+                    self.next.push_back(Ok(('\0', point::Location::default())));
+                    self._in_count -= 1;
+                    true
+                } else {
+                    false
+                }
+            }
+        }
     }
     ///next vector
     pub fn next_vec(&self) -> Vec<Con<Part<char>>> {
-        self.win.2.clone()
+        self.next.iter().cloned().collect()
     }
     pub fn peek(&self, index: usize) -> Con<Part<char>> {
-        let u = if index >= SLIDER { SLIDER - 1 } else { index };
-        self.next_vec()[u].clone()
+        let u = index.min(SLIDER - 1);
+        self.next[u].clone()
     }
     ///prev vector
     pub fn prev_vec(&self) -> Vec<Con<Part<char>>> {
-        let mut rev = self.win.0.clone();
-        rev.reverse();
-        rev
+        self.prev.iter().rev().cloned().collect()
     }
     pub fn seek(&self, index: usize) -> Con<Part<char>> {
-        let u = if index >= SLIDER { SLIDER - 1 } else { index };
-        self.prev_vec()[u].clone()
+        let u = index.min(SLIDER - 1);
+        self.prev[SLIDER - 1 - u].clone()
     }
 
     pub fn init(file: &mut FileStream) -> Self {
-        let mut prev = Vec::with_capacity(SLIDER);
-        let mut next = Vec::with_capacity(SLIDER);
+        let mut prev = VecDeque::with_capacity(SLIDER);
+        let mut next = VecDeque::with_capacity(SLIDER);
         let mut chars = Box::new(gen(std::mem::take(file)));
         for _ in 0..SLIDER {
-            prev.push(Ok(('\0', point::Location::default())))
+            prev.push_back(Ok(('\0', point::Location::default())));
         }
         for _ in 0..SLIDER {
-            next.push(
+            next.push_back(
                 chars
                     .next()
                     .unwrap_or(Ok(('\0', point::Location::default()))),
-            )
+            );
         }
         Self {
             chars,
-            win: (prev, Ok(('\0', point::Location::default())), next),
+            prev,
+            curr: Ok(('\0', point::Location::default())),
+            next,
             _in_count: SLIDER,
         }
     }
@@ -139,7 +190,7 @@ impl Iterator for Elements {
 
 impl fmt::Display for Elements {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match &self.win.1 {
+        match &self.curr {
             Ok((ch, loc)) => write!(f, "{loc} {ch}"),
             Err(_) => write!(f, "ERROR"),
         }

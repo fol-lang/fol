@@ -63,25 +63,26 @@ impl Element {
     }
 
     pub fn analyze(&mut self, code: &mut stage0::Elements) -> Vod {
-        if code.curr()?.0 == '/' && (code.peek(0)?.0 == '/' || code.peek(0)?.0 == '*') {
+        let ch = code.curr_char()?;
+        if ch == '/' && matches!(code.peek_char(0)?, '/' | '*') {
             self.slash_comment(code)?;
-        } else if code.curr()?.0 == stage0::SOURCE_BOUNDARY_CHAR {
+        } else if ch == stage0::SOURCE_BOUNDARY_CHAR {
             self.boundary(code)?;
-        } else if code.curr()?.0 == '`' {
+        } else if ch == '`' {
             self.backtick_comment(code)?;
-        } else if is_eof(&code.curr()?.0) {
+        } else if is_eof(&ch) {
             self.endfile(code)?;
-        } else if is_eol(&code.curr()?.0) {
+        } else if is_eol(&ch) {
             self.endline(code)?;
-        } else if is_space(&code.curr()?.0) {
+        } else if is_space(&ch) {
             self.space(code)?;
-        } else if code.curr()?.0 == '"' || code.curr()?.0 == '\'' {
+        } else if ch == '"' || ch == '\'' {
             self.encap(code)?;
-        } else if is_digit(&code.curr()?.0) {
+        } else if is_digit(&ch) {
             self.digit(code)?;
-        } else if is_symbol(&code.curr()?.0) {
+        } else if is_symbol(&ch) {
             self.symbol(code)?;
-        } else if is_alpha(&code.curr()?.0) {
+        } else if is_alpha(&ch) {
             self.alpha(code)?;
         } else {
             let (character, location) = code.curr()?;
@@ -95,15 +96,13 @@ impl Element {
 
     //checking
     pub fn slash_comment(&mut self, code: &mut stage0::Elements) -> Vod {
-        self.con.push(code.curr()?.0);
+        self.con.push(code.curr_char()?);
         self.bump(code)?;
-        if code.curr()?.0 == '/' {
-            // No unconditional bump past the second slash. An empty `//` has
-            // nothing after it, so that bump would consume the newline and the
-            // loop below -- which tests the character *after* the cursor --
-            // would then run on and swallow the following line.
-            while !is_eol(&code.peek(0)?.0) {
-                if is_eof(&code.peek(0)?.0) || code.peek(0)?.0 == stage0::SOURCE_BOUNDARY_CHAR {
+        let ch = code.curr_char()?;
+        if ch == '/' {
+            while !is_eol(&code.peek_char(0)?) {
+                let next = code.peek_char(0)?;
+                if is_eof(&next) || next == stage0::SOURCE_BOUNDARY_CHAR {
                     break;
                 };
                 self.bump(code)?;
@@ -111,15 +110,16 @@ impl Element {
             self.set_key(Comment(COMMENT::SlashLine));
             return Ok(());
         }
-        if code.curr()?.0 == '*' {
-            while !(code.curr()?.0 == '*' && code.peek(0)?.0 == '/') {
-                if is_eof(&code.peek(0)?.0) {
+        if ch == '*' {
+            while !(code.curr_char()? == '*' && code.peek_char(0)? == '/') {
+                let next = code.peek_char(0)?;
+                if is_eof(&next) {
                     return Err(LexerError::new(
                         "unterminated block comment: '/*' has no matching '*/'",
                         Some(self.loc.clone()),
                     ));
                 };
-                if code.peek(0)?.0 == stage0::SOURCE_BOUNDARY_CHAR {
+                if next == stage0::SOURCE_BOUNDARY_CHAR {
                     self.set_key(Illegal);
                     return Ok(());
                 };
@@ -142,10 +142,13 @@ impl Element {
     }
 
     pub fn backtick_comment(&mut self, code: &mut stage0::Elements) -> Vod {
-        // A backtick comment, which is also the documentation-comment form.
         self.push(code)?;
-        while code.peek(0)?.0 != '`' {
-            if code.peek(0)?.0 == '\0' || code.peek(0)?.0 == stage0::SOURCE_BOUNDARY_CHAR {
+        loop {
+            let next = code.peek_char(0)?;
+            if next == '`' {
+                break;
+            }
+            if next == '\0' || next == stage0::SOURCE_BOUNDARY_CHAR {
                 self.set_key(Illegal);
                 return Ok(());
             }
@@ -173,7 +176,11 @@ impl Element {
     pub fn endline(&mut self, code: &mut stage0::Elements) -> Vod {
         self.push(code)?;
         self.key = Void(VOID::EndLine);
-        while is_eol(&code.peek(0)?.0) || is_space(&code.peek(0)?.0) {
+        loop {
+            let next = code.peek_char(0)?;
+            if !is_eol(&next) && !is_space(&next) {
+                break;
+            }
             self.bump(code)?;
         }
         self.con = " ".to_string();
@@ -182,10 +189,10 @@ impl Element {
 
     pub fn space(&mut self, code: &mut stage0::Elements) -> Vod {
         self.push(code)?;
-        while is_space(&code.peek(0)?.0) {
+        while is_space(&code.peek_char(0)?) {
             self.bump(code)?;
         }
-        if is_eol(&code.peek(0)?.0) {
+        if is_eol(&code.peek_char(0)?) {
             self.bump(code)?;
             self.endline(code)?;
             return Ok(());
@@ -196,22 +203,24 @@ impl Element {
     }
 
     pub fn digit(&mut self, code: &mut stage0::Elements) -> Vod {
-        // Numeric scanning currently stops at the supported literal body.
-        // Identifier suffixes such as an imaginary-unit marker stay separate so the
-        // front end does not silently invent a numeric family it does not support.
-        if code.curr()?.0 == '0' && matches!(code.peek(0)?.0, 'x' | 'X' | 'o' | 'O' | 'b' | 'B') {
+        if code.curr_char()? == '0' && matches!(code.peek_char(0)?, 'x' | 'X' | 'o' | 'O' | 'b' | 'B') {
             self.push(code)?;
-            if matches!(code.peek(0)?.0, 'x' | 'X') {
-                self.bump(code)?;
-                self.scan_prefixed_numeric(code, LITERAL::Hexadecimal, |ch| {
-                    ch.is_ascii_digit() || matches!(ch, 'a'..='f' | 'A'..='F')
-                })?;
-            } else if matches!(code.peek(0)?.0, 'o' | 'O') {
-                self.bump(code)?;
-                self.scan_prefixed_numeric(code, LITERAL::Octal, |ch| matches!(ch, '0'..='7'))?;
-            } else if matches!(code.peek(0)?.0, 'b' | 'B') {
-                self.bump(code)?;
-                self.scan_prefixed_numeric(code, LITERAL::Binary, |ch| matches!(ch, '0' | '1'))?;
+            match code.peek_char(0)? {
+                'x' | 'X' => {
+                    self.bump(code)?;
+                    self.scan_prefixed_numeric(code, LITERAL::Hexadecimal, |ch| {
+                        ch.is_ascii_digit() || matches!(ch, 'a'..='f' | 'A'..='F')
+                    })?;
+                }
+                'o' | 'O' => {
+                    self.bump(code)?;
+                    self.scan_prefixed_numeric(code, LITERAL::Octal, |ch| matches!(ch, '0'..='7'))?;
+                }
+                'b' | 'B' => {
+                    self.bump(code)?;
+                    self.scan_prefixed_numeric(code, LITERAL::Binary, |ch| matches!(ch, '0' | '1'))?;
+                }
+                _ => {}
             }
         } else {
             self.push(code)?;
@@ -225,10 +234,13 @@ impl Element {
         let mut prev_underscore = false;
         let mut invalid = false;
 
-        while is_digit(&code.peek(0)?.0) || code.peek(0)?.0 == '_' {
+        loop {
+            let next = code.peek_char(0)?;
+            if !is_digit(&next) && next != '_' {
+                break;
+            }
             self.bump(code)?;
-            let current = code.curr()?.0;
-            if current == '_' {
+            if next == '_' {
                 if prev_underscore {
                     invalid = true;
                 }
@@ -265,7 +277,7 @@ impl Element {
         let mut invalid = false;
 
         loop {
-            let next = code.peek(0)?.0;
+            let next = code.peek_char(0)?;
             if is_eof(&next)
                 || is_eol(&next)
                 || is_space(&next)
@@ -280,7 +292,7 @@ impl Element {
             }
 
             self.bump(code)?;
-            let current = code.curr()?.0;
+            let current = next;
 
             if current == '_' {
                 if !saw_digit || prev_underscore {
@@ -311,7 +323,7 @@ impl Element {
     }
 
     pub fn encap(&mut self, code: &mut stage0::Elements) -> Vod {
-        let litsym = code.curr()?.0;
+        let litsym = code.curr_char()?;
         if litsym == '\'' {
             self.key = Literal(LITERAL::RawQuoted);
             self.scan_raw_quoted(code)?;
@@ -326,14 +338,14 @@ impl Element {
         self.push(code)?;
 
         loop {
-            let next = code.peek(0)?.0;
+            let next = code.peek_char(0)?;
             if next == '\0' || next == stage0::SOURCE_BOUNDARY_CHAR {
                 self.key = Illegal;
                 return Ok(());
             }
 
             self.bump(code)?;
-            if code.curr()?.0 == '\'' {
+            if next == '\'' {
                 return Ok(());
             }
         }
@@ -343,15 +355,15 @@ impl Element {
         self.push(code)?;
 
         loop {
-            let next = code.peek(0)?.0;
+            let next = code.peek_char(0)?;
             if next == '\0' || next == stage0::SOURCE_BOUNDARY_CHAR {
                 self.key = Illegal;
                 return Ok(());
             }
 
             self.bump(code)?;
-            if code.curr()?.0 == '\\' {
-                let escaped = code.peek(0)?.0;
+            if next == '\\' {
+                let escaped = code.peek_char(0)?;
                 if escaped == '\0' || escaped == stage0::SOURCE_BOUNDARY_CHAR {
                     self.key = Illegal;
                     return Ok(());
@@ -360,7 +372,7 @@ impl Element {
                 continue;
             }
 
-            if code.curr()?.0 == '"' {
+            if next == '"' {
                 return Ok(());
             }
         }
@@ -368,46 +380,47 @@ impl Element {
 
     pub fn symbol(&mut self, code: &mut stage0::Elements) -> Vod {
         self.push(code)?;
-        self.key = Symbol(SYMBOL::CurlyC);
-        match code.curr()?.0 {
-            '{' => self.key = Symbol(SYMBOL::CurlyO),
-            '}' => self.key = Symbol(SYMBOL::CurlyC),
-            '[' => self.key = Symbol(SYMBOL::SquarO),
-            ']' => self.key = Symbol(SYMBOL::SquarC),
-            '(' => self.key = Symbol(SYMBOL::RoundO),
-            ')' => self.key = Symbol(SYMBOL::RoundC),
-            '<' => self.key = Symbol(SYMBOL::AngleO),
-            '>' => self.key = Symbol(SYMBOL::AngleC),
-            ';' => self.key = Symbol(SYMBOL::Semi),
-            '\\' => self.key = Symbol(SYMBOL::Escape),
-            '.' => self.key = Symbol(SYMBOL::Dot),
-            ',' => self.key = Symbol(SYMBOL::Comma),
-            ':' => self.key = Symbol(SYMBOL::Colon),
-            '|' => self.key = Symbol(SYMBOL::Pipe),
-            '=' => self.key = Symbol(SYMBOL::Equal),
-            '+' => self.key = Symbol(SYMBOL::Plus),
-            '-' => self.key = Symbol(SYMBOL::Minus),
-            '*' => self.key = Symbol(SYMBOL::Star),
-            '~' => self.key = Symbol(SYMBOL::Home),
-            '/' => self.key = Symbol(SYMBOL::Root),
-            '%' => self.key = Symbol(SYMBOL::Percent),
-            '^' => self.key = Symbol(SYMBOL::Carret),
-            '?' => self.key = Symbol(SYMBOL::Query),
-            '!' => self.key = Symbol(SYMBOL::Bang),
-            '&' => self.key = Symbol(SYMBOL::And),
-            '@' => self.key = Symbol(SYMBOL::At),
-            '$' => self.key = Symbol(SYMBOL::Dollar),
-            _ => self.key = Illegal,
-        }
+        self.key = match code.curr_char()? {
+            '{' => Symbol(SYMBOL::CurlyO),
+            '}' => Symbol(SYMBOL::CurlyC),
+            '[' => Symbol(SYMBOL::SquarO),
+            ']' => Symbol(SYMBOL::SquarC),
+            '(' => Symbol(SYMBOL::RoundO),
+            ')' => Symbol(SYMBOL::RoundC),
+            '<' => Symbol(SYMBOL::AngleO),
+            '>' => Symbol(SYMBOL::AngleC),
+            ';' => Symbol(SYMBOL::Semi),
+            '\\' => Symbol(SYMBOL::Escape),
+            '.' => Symbol(SYMBOL::Dot),
+            ',' => Symbol(SYMBOL::Comma),
+            ':' => Symbol(SYMBOL::Colon),
+            '|' => Symbol(SYMBOL::Pipe),
+            '=' => Symbol(SYMBOL::Equal),
+            '+' => Symbol(SYMBOL::Plus),
+            '-' => Symbol(SYMBOL::Minus),
+            '*' => Symbol(SYMBOL::Star),
+            '~' => Symbol(SYMBOL::Home),
+            '/' => Symbol(SYMBOL::Root),
+            '%' => Symbol(SYMBOL::Percent),
+            '^' => Symbol(SYMBOL::Carret),
+            '?' => Symbol(SYMBOL::Query),
+            '!' => Symbol(SYMBOL::Bang),
+            '&' => Symbol(SYMBOL::And),
+            '@' => Symbol(SYMBOL::At),
+            '$' => Symbol(SYMBOL::Dollar),
+            _ => Illegal,
+        };
         Ok(())
     }
 
     pub fn alpha(&mut self, code: &mut stage0::Elements) -> Vod {
-        let mut con = code.curr()?.0.to_string();
         self.push(code)?;
-        while is_alpha(&code.peek(0)?.0) || is_digit(&code.peek(0)?.0) {
+        loop {
+            let next = code.peek_char(0)?;
+            if !is_alpha(&next) && !is_digit(&next) {
+                break;
+            }
             self.bump(code)?;
-            con.push(code.curr()?.0);
         }
         if self.con().contains("__") {
             self.set_key(Illegal);
@@ -476,14 +489,14 @@ impl Element {
     }
 
     pub fn push(&mut self, code: &mut stage0::Elements) -> Vod {
-        self.con.push(code.curr()?.0);
+        self.con.push(code.curr_char()?);
         Ok(())
     }
 
     pub fn bump(&mut self, code: &mut stage0::Elements) -> Vod {
-        code.bump();
+        code.bump_void();
         self.loc.set_len(self.loc.len() + 1);
-        self.con.push(code.curr()?.0);
+        self.con.push(code.curr_char()?);
         Ok(())
     }
 }

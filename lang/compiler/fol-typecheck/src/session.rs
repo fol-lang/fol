@@ -205,6 +205,7 @@ impl TypecheckSession {
             typed.target_board = self.target_board;
             typed.browser_wasm = self.browser_wasm;
             typed.pointer_width = self.pointer_width;
+            let t_pkg_0 = std::time::Instant::now();
             if let Err(mut package_errors) =
                 self.hydrate_mounted_symbol_types(&mut typed, typed_packages)
             {
@@ -216,13 +217,25 @@ impl TypecheckSession {
             } else if let Err(mut package_errors) = decls::lower_declaration_signatures(&mut typed)
             {
                 errors.append(&mut package_errors);
-            } else if let Err(mut package_errors) = exprs::type_program(&mut typed) {
-                errors.append(&mut package_errors);
             } else {
-                typed_packages.insert(
-                    identity.clone(),
-                    TypedPackage::new(identity.clone(), export_mounts, typed),
-                );
+                let t_decls = t_pkg_0.elapsed();
+                let t_exprs_0 = std::time::Instant::now();
+                if let Err(mut package_errors) = exprs::type_program(&mut typed) {
+                    errors.append(&mut package_errors);
+                } else {
+                    if std::env::var_os("FOL_TIMINGS").is_some() {
+                        eprintln!(
+                            "[fol-timings] typecheck pkg={} decls={:.1}ms bodies={:.1}ms",
+                            identity.display_name,
+                            t_decls.as_secs_f64() * 1000.0,
+                            t_exprs_0.elapsed().as_secs_f64() * 1000.0
+                        );
+                    }
+                    typed_packages.insert(
+                        identity.clone(),
+                        TypedPackage::new(identity.clone(), export_mounts, typed),
+                    );
+                }
             }
         }
 

@@ -2064,7 +2064,10 @@ pub(crate) fn front_end_member(
     target: Option<&fol_types::ResolvedTarget>,
     artifact_c_imports: Option<&[fol_package::BuildCImportAttachment]>,
 ) -> FrontendResult<(fol_proof::front::ProofInput, fol_lower::LoweredWorkspace)> {
+    let timings = std::env::var_os("FOL_TIMINGS").is_some();
+    let t_start = std::time::Instant::now();
     validate_build_dependency_queries(workspace, config, package_root)?;
+    let t_validate = t_start.elapsed();
     let display_name = package_root
         .file_name()
         .and_then(|name| name.to_str())
@@ -2076,12 +2079,14 @@ pub(crate) fn front_end_member(
         None,
         true,
     );
+    let t_parse_0 = std::time::Instant::now();
     let syntax = fol_package::parse_directory_package_syntax(
         source_scope,
         &display_name,
         fol_package::PackageSourceKind::Package,
     )
     .map_err(FrontendError::from)?;
+    let t_parse = t_parse_0.elapsed();
     let canonical_package_root = package_root.canonicalize().map_err(|error| {
         FrontendError::new(
             FrontendErrorKind::InvalidInput,
@@ -2122,21 +2127,43 @@ pub(crate) fn front_end_member(
     }
     let mut resolver_config = resolver_config(workspace, config);
     resolver_config.c_imports = c_imports.clone();
+    if std::env::var_os("FOL_FULL_STD").is_none() {
+        if let Some(std_root_str) =
+            fol_package::effective_std_root(resolver_config.std_root.as_deref())
+        {
+            resolver_config.allowed_std_submodules = compute_needed_std_submodules(
+                package_root,
+                &prepared,
+                Path::new(&std_root_str),
+            );
+            if timings {
+                eprintln!(
+                    "[fol-timings] std_filter={:?}",
+                    resolver_config.allowed_std_submodules
+                );
+            }
+        }
+    }
     crate::progress::report_stage(
         crate::progress::StageKind::Resolve,
         display_name.clone(),
         None,
         true,
     );
+    let t_resolve_0 = std::time::Instant::now();
     let resolved = fol_resolver::resolve_prepared_workspace_with_config(prepared, resolver_config)
         .map_err(FrontendError::from_errors)?;
+    let t_resolve = t_resolve_0.elapsed();
+    let t_proof_collect_0 = std::time::Instant::now();
     let input = fol_proof::front::collect(&resolved);
+    let t_proof_collect = t_proof_collect_0.elapsed();
     crate::progress::report_stage(
         crate::progress::StageKind::Check,
         display_name.clone(),
         None,
         true,
     );
+    let t_check_0 = std::time::Instant::now();
     let typed = fol_typecheck::Typechecker::with_config(fol_typecheck::TypecheckConfig {
         capability_model: typecheck_capability_model(fol_model),
     })
@@ -2146,10 +2173,31 @@ pub(crate) fn front_end_member(
     .with_c_imports(c_imports)
     .check_resolved_workspace(resolved)
     .map_err(FrontendError::from_errors)?;
-    crate::progress::report_stage(crate::progress::StageKind::Lower, display_name, None, true);
+    let t_check = t_check_0.elapsed();
+    crate::progress::report_stage(
+        crate::progress::StageKind::Lower,
+        display_name.clone(),
+        None,
+        true,
+    );
+    let t_lower_0 = std::time::Instant::now();
     let lowered = fol_lower::Lowerer::new()
         .lower_typed_workspace(typed)
         .map_err(FrontendError::from_errors)?;
+    let t_lower = t_lower_0.elapsed();
+    if timings {
+        eprintln!(
+            "[fol-timings] {} total={:.1}ms validate={:.1}ms parse={:.1}ms resolve={:.1}ms proof_collect={:.1}ms typecheck={:.1}ms lower={:.1}ms",
+            display_name,
+            t_start.elapsed().as_secs_f64() * 1000.0,
+            t_validate.as_secs_f64() * 1000.0,
+            t_parse.as_secs_f64() * 1000.0,
+            t_resolve.as_secs_f64() * 1000.0,
+            t_proof_collect.as_secs_f64() * 1000.0,
+            t_check.as_secs_f64() * 1000.0,
+            t_lower.as_secs_f64() * 1000.0,
+        );
+    }
     Ok((input, lowered))
 }
 
@@ -2988,6 +3036,165 @@ fn resolver_config(
     config: &FrontendConfig,
 ) -> fol_resolver::ResolverConfig {
     crate::roots::workspace_resolver_config(config, workspace)
+}
+
+/// Computes the exact transitive set of bundled `std` submodules referenced by
+/// `prepared`, or returns `None` to fall back to loading all of `std`.
+fn compute_needed_std_submodules(
+    package_root: &Path,
+    prepared: &fol_package::PreparedPackage,
+    std_root: &Path,
+) -> Option<std::collections::BTreeSet<String>> {
+    use fol_package::PackageDependencySourceKind;
+    use fol_parser::ast::{AstNode, QualifiedPath};
+    use std::collections::{BTreeSet, VecDeque};
+
+    let build_path = package_root.join("build.fol");
+    if build_path.is_file() {
+        let meta = fol_package::parse_package_metadata_from_build(&build_path).ok()?;
+        let has_other_deps = meta.dependencies.iter().any(|dep| {
+            !(dep.source_kind == PackageDependencySourceKind::Internal && dep.target == "standard")
+        });
+        if has_other_deps {
+            return None;
+        }
+    }
+
+    let std_lib_path = std_root.join("lib.fol");
+    let std_lib_text = std::fs::read_to_string(&std_lib_path).ok()?;
+    let mut known_mods = BTreeSet::new();
+    for raw_line in std_lib_text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with("//") {
+            continue;
+        }
+        let rest = line.strip_prefix("use ")?.trim();
+        let colon = rest.find(':')?;
+        let name = rest[..colon].trim();
+        let after_colon = rest[colon + 1..].trim();
+        if !after_colon.starts_with("loc") || !after_colon.contains(&format!("\"{name}\"")) {
+            return None;
+        }
+        if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            known_mods.insert(name.to_string());
+        } else {
+            return None;
+        }
+    }
+    if known_mods.is_empty() {
+        return None;
+    }
+
+    let canonical_pkg_root = std::fs::canonicalize(package_root).ok()?;
+    let mut std_aliases = BTreeSet::new();
+    let mut needed = BTreeSet::new();
+    for unit in &prepared.syntax.source_units {
+        let unit_dir = Path::new(&unit.path).parent().unwrap_or(package_root);
+        for item in &unit.items {
+            let mut inner = &item.node;
+            while let AstNode::Commented { node, .. } = inner {
+                inner = node;
+            }
+            if let AstNode::UseDecl {
+                name,
+                path_type,
+                import_target,
+                path_segments,
+                ..
+            } = inner
+            {
+                let first_seg = path_segments
+                    .first()
+                    .map(|s| s.spelling.as_str())
+                    .unwrap_or_else(|| import_target.split('/').next().unwrap_or(""));
+                let is_loc = matches!(path_type, fol_parser::ast::FolType::Location { .. });
+                let is_pkg = matches!(path_type, fol_parser::ast::FolType::Package { .. });
+                if is_loc {
+                    let target = fol_package::resolve_directory_target(unit_dir, import_target);
+                    let canon = std::fs::canonicalize(&target).ok()?;
+                    if !canon.starts_with(&canonical_pkg_root) {
+                        return None;
+                    }
+                }
+                if is_pkg && (first_seg == "std" || first_seg == "standard") {
+                    if let Some(sub) = path_segments.get(1) {
+                        if known_mods.contains(&sub.spelling) {
+                            needed.insert(sub.spelling.clone());
+                        }
+                    } else if let Some(sub) = import_target.split('/').nth(1) {
+                        if known_mods.contains(sub) {
+                            needed.insert(sub.to_string());
+                        }
+                    } else {
+                        std_aliases.insert(name.clone());
+                    }
+                }
+            }
+        }
+    }
+    let _ = std::marker::PhantomData::<QualifiedPath>;
+
+    if std_aliases.is_empty() && needed.is_empty() {
+        return None;
+    }
+
+    for unit in &prepared.syntax.source_units {
+        let text = std::fs::read_to_string(&unit.path).ok()?;
+        let bytes = text.as_bytes();
+        for alias in &std_aliases {
+            let needle = format!("{alias}::");
+            let mut search_from = 0usize;
+            while let Some(pos) = text[search_from..].find(&needle) {
+                let start = search_from + pos + needle.len();
+                let mut end = start;
+                while end < bytes.len()
+                    && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+                {
+                    end += 1;
+                }
+                let ident = &text[start..end];
+                if known_mods.contains(ident) {
+                    needed.insert(ident.to_string());
+                }
+                search_from = end.max(start);
+            }
+        }
+    }
+
+    let mut queue: VecDeque<String> = needed.iter().cloned().collect();
+    while let Some(module) = queue.pop_front() {
+        let dir = std_root.join(&module);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("fol") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let bytes = text.as_bytes();
+            let mut search_from = 0usize;
+            while let Some(pos) = text[search_from..].find("\"../") {
+                let start = search_from + pos + 4;
+                let mut end = start;
+                while end < bytes.len()
+                    && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+                {
+                    end += 1;
+                }
+                let dep = &text[start..end];
+                if known_mods.contains(dep) && needed.insert(dep.to_string()) {
+                    queue.push_back(dep.to_string());
+                }
+                search_from = end.max(start);
+            }
+        }
+    }
+
+    Some(needed)
 }
 
 fn resolve_scoped_c_import_interfaces(

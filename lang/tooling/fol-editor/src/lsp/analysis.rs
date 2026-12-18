@@ -353,6 +353,7 @@ fn analyze_document_in_roots(
                     .is_dir()
                     .then(|| package_store_root.to_string_lossy().to_string()),
                 c_imports: c_imports.clone(),
+                allowed_std_submodules: None,
             },
         ) {
             Ok(resolved) => resolved,

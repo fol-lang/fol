@@ -42,6 +42,7 @@ pub fn lower_path(path: &Path) -> Result<LoweredWorkspace, String> {
             std_root: Some(library_root().join("std").display().to_string()),
             package_store_root: Some(library_root().display().to_string()),
             c_imports: Vec::new(),
+            allowed_std_submodules: None,
         },
     )
     .map_err(|e| format!("resolve: {e:?}"))?;
@@ -90,6 +91,7 @@ pub fn front_path(
             std_root: Some(library_root().join("std").display().to_string()),
             package_store_root: Some(library_root().display().to_string()),
             c_imports: Vec::new(),
+            allowed_std_submodules: None,
         },
     )
     .map_err(|e| format!("resolve: {e:?}"))?;

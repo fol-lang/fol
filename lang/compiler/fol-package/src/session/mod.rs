@@ -230,14 +230,26 @@ impl PackageSession {
         package_root: &Path,
         store_root: Option<&Path>,
     ) -> Result<PreparedPackage, PackageError> {
+        self.load_formal_package_directory_filtered(package_root, store_root, &[], None)
+    }
+
+    pub fn load_formal_package_directory_filtered(
+        &mut self,
+        package_root: &Path,
+        store_root: Option<&Path>,
+        extra_excluded_dirs: &[PathBuf],
+        keep_root_uses: Option<&BTreeSet<String>>,
+    ) -> Result<PreparedPackage, PackageError> {
         let canonical_root = canonical_directory_root(package_root, PackageSourceKind::Package)?;
         let canonical_root_str = canonical_root.to_string_lossy().to_string();
-        self.load_formal_package_root(
+        self.load_formal_package_root_filtered(
             canonical_root.as_path(),
             canonical_root_str,
             PackageSourceKind::Package,
             store_root,
             false,
+            extra_excluded_dirs,
+            keep_root_uses,
         )
     }
 
@@ -316,6 +328,28 @@ impl PackageSession {
         store_root: Option<&Path>,
         restrict_local_to_root: bool,
     ) -> Result<PreparedPackage, PackageError> {
+        self.load_formal_package_root_filtered(
+            canonical_root,
+            canonical_root_str,
+            source_kind,
+            store_root,
+            restrict_local_to_root,
+            &[],
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn load_formal_package_root_filtered(
+        &mut self,
+        canonical_root: &Path,
+        canonical_root_str: String,
+        source_kind: PackageSourceKind,
+        store_root: Option<&Path>,
+        restrict_local_to_root: bool,
+        extra_excluded_dirs: &[PathBuf],
+        keep_root_uses: Option<&BTreeSet<String>>,
+    ) -> Result<PreparedPackage, PackageError> {
         if let Some(cached) = self.cached_package_by_root(source_kind, &canonical_root_str) {
             return Ok(cached);
         }
@@ -357,6 +391,8 @@ impl PackageSession {
             source_kind,
             store_root,
             confined_to_root,
+            extra_excluded_dirs,
+            keep_root_uses,
         );
         self.finish_loading();
 
@@ -375,6 +411,8 @@ impl PackageSession {
         source_kind: PackageSourceKind,
         store_root: Option<&Path>,
         confined_to_root: bool,
+        extra_excluded_dirs: &[PathBuf],
+        keep_root_uses: Option<&BTreeSet<String>>,
     ) -> Result<PreparedPackage, PackageError> {
         if let Some(cached) = self.cached_package(&identity).cloned() {
             return Ok(cached);
@@ -492,8 +530,13 @@ impl PackageSession {
         }
 
         let eval = evaluate_package_build_file(canonical_root)?;
-        let source_plan = resolve_library_source_plan(canonical_root, &metadata.name, &eval)?;
-        let syntax = parse_filtered_directory_package_syntax(
+        let mut source_plan = resolve_library_source_plan(canonical_root, &metadata.name, &eval)?;
+        source_plan.excluded_dirs.extend(
+            extra_excluded_dirs
+                .iter()
+                .map(|dir| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.clone())),
+        );
+        let mut syntax = parse_filtered_directory_package_syntax(
             &source_plan.source_root,
             Some(canonical_root),
             &metadata.name,
@@ -502,6 +545,28 @@ impl PackageSession {
             &source_plan.excluded_dirs,
             &source_plan.exe_root_files,
         )?;
+        if let Some(allowed) = keep_root_uses {
+            let root_lib = std::fs::canonicalize(canonical_root.join("lib.fol"))
+                .unwrap_or_else(|_| canonical_root.join("lib.fol"));
+            for unit in &mut syntax.source_units {
+                let unit_path = std::fs::canonicalize(&unit.path)
+                    .unwrap_or_else(|_| PathBuf::from(&unit.path));
+                if unit_path == root_lib {
+                    unit.items.retain(|item| {
+                        let mut inner = &item.node;
+                        while let fol_parser::ast::AstNode::Commented { node, .. } = inner {
+                            inner = node;
+                        }
+                        match inner {
+                            fol_parser::ast::AstNode::UseDecl { name, .. } => {
+                                allowed.contains(name)
+                            }
+                            _ => true,
+                        }
+                    });
+                }
+            }
+        }
         let mut dependency_surfaces = DependencyBuildSurfaceSet::new();
         dependency_surfaces.add(project_dependency_surface_from_eval(
             &metadata.name,
@@ -679,6 +744,8 @@ fn parse_filtered_directory_package_syntax(
             ),
         ));
     }
+    let timings = std::env::var_os("FOL_TIMINGS").is_some();
+    let t_stream_0 = std::time::Instant::now();
     let mut stream = FileStream::from_sources(sources).map_err(|error| {
         PackageError::new(
             PackageErrorKind::InvalidInput,
@@ -689,7 +756,11 @@ fn parse_filtered_directory_package_syntax(
             ),
         )
     })?;
+    let t_stream = t_stream_0.elapsed();
+    let t_lex_0 = std::time::Instant::now();
     let mut lexer = Elements::init(&mut stream);
+    let t_lex = t_lex_0.elapsed();
+    let t_parse_0 = std::time::Instant::now();
     let mut parser = AstParser::new();
 
     let mut parsed = parser.parse_package(&mut lexer).map_err(|diagnostics| {
@@ -740,6 +811,15 @@ fn parse_filtered_directory_package_syntax(
         }
         error
     })?;
+    if timings {
+        eprintln!(
+            "[fol-timings] pkg_parse={} stream={:.1}ms lex={:.1}ms parse={:.1}ms",
+            display_name,
+            t_stream.as_secs_f64() * 1000.0,
+            t_lex.as_secs_f64() * 1000.0,
+            t_parse_0.elapsed().as_secs_f64() * 1000.0,
+        );
+    }
     mark_build_subdir_units_as_build(root, &mut parsed);
     Ok(parsed)
 }
