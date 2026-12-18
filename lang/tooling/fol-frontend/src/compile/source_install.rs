@@ -71,7 +71,7 @@ fn resolve_dependency_directory(
     config: &FrontendConfig,
     package_root: &Path,
     raw: &str,
-) -> FrontendResult<(PathBuf, PathBuf)> {
+) -> FrontendResult<Option<(PathBuf, PathBuf)>> {
     let rest = raw
         .strip_prefix("$dep/")
         .ok_or_else(|| invalid(format!("expected $dep/ path, got '{raw}'")))?;
@@ -80,7 +80,7 @@ fn resolve_dependency_directory(
             "invalid dependency directory path '{raw}'"
         )));
     };
-    let (dep_root, exported_path) = super::resolve_dependency_exported_path(
+    let resolved = super::resolve_dependency_exported_path(
         workspace,
         config,
         package_root,
@@ -88,12 +88,23 @@ fn resolve_dependency_directory(
         export_name,
         fol_build::BuildRuntimeDependencyExportKind::Dir,
     )?;
-    let dep_package = dep_root
-        .canonicalize()
-        .map_err(|error| fs_error(&dep_root, error))?;
-    let normalized = fol_build::action_graph::canonical_relative_path(&exported_path)
-        .map_err(|reason| invalid(format!("dependency directory '{raw}': {reason}")))?;
-    Ok((dep_package, PathBuf::from(normalized)))
+    match resolved {
+        super::ResolvedDependencyExport::Path {
+            dep_root,
+            relative_path: exported_path,
+        } => {
+            let dep_package = dep_root
+                .canonicalize()
+                .map_err(|error| fs_error(&dep_root, error))?;
+            let normalized = fol_build::action_graph::canonical_relative_path(&exported_path)
+                .map_err(|reason| invalid(format!("dependency directory '{raw}': {reason}")))?;
+            Ok(Some((dep_package, PathBuf::from(normalized))))
+        }
+        super::ResolvedDependencyExport::DeferredGenerated => Ok(None),
+        super::ResolvedDependencyExport::InlineBytes(_) => Err(invalid(format!(
+            "dependency directory '{raw}' resolved to inline file bytes"
+        ))),
+    }
 }
 
 pub(super) fn plan(
@@ -153,7 +164,13 @@ pub(super) fn plan(
                         )));
                     }
                     let (source_package, source_relative) = if raw.starts_with("$dep/") {
-                        resolve_dependency_directory(workspace, config, &package, raw)?
+                        let Some(resolved) =
+                            resolve_dependency_directory(workspace, config, &package, raw)?
+                        else {
+                            reserved.insert(destination);
+                            continue;
+                        };
+                        resolved
                     } else {
                         (package.clone(), dest_relative.clone())
                     };

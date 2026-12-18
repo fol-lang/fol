@@ -456,7 +456,18 @@ pub fn run_direct_compile_with_io(
                 OutputMode::Json => {
                     let output = crate::FrontendOutput::new(frontend_config.output);
                     if let Ok(rendered) = output.render_command_summary(&result) {
-                        emit_report(stdout, &rendered, false);
+                        if let Ok(mut value) = fol_json::from_str::<fol_json::Value>(&rendered) {
+                            if let Some(object) = value.as_object_mut() {
+                                object.insert("error_count".to_string(), fol_json::json!(0));
+                                object.insert("warning_count".to_string(), fol_json::json!(0));
+                                object.insert("diagnostics".to_string(), fol_json::json!([]));
+                            }
+                            if let Ok(merged) = fol_json::to_string_pretty(&value) {
+                                emit_report(stdout, &merged, false);
+                            }
+                        } else {
+                            emit_report(stdout, &rendered, false);
+                        }
                     }
                 }
                 OutputMode::Human | OutputMode::Plain => {

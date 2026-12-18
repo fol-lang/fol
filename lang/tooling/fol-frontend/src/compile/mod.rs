@@ -1317,19 +1317,20 @@ fn build_selected_artifacts_inner(
                             else {
                                 continue;
                             };
-                            let destination = materialize_generated_file_install(
+                            if let Some(destination) = materialize_generated_file_install(
                                 workspace,
                                 config,
                                 &selection.package_root,
                                 &install_prefix,
                                 install,
                                 generated,
-                            )?;
-                            result.artifacts.push(FrontendArtifactSummary::new(
-                                FrontendArtifactKind::Installed,
-                                install.name.clone(),
-                                Some(destination),
-                            ));
+                            )? {
+                                result.artifacts.push(FrontendArtifactSummary::new(
+                                    FrontendArtifactKind::Installed,
+                                    install.name.clone(),
+                                    Some(destination),
+                                ));
+                            }
                         }
                         _ => {}
                     }
@@ -3392,6 +3393,15 @@ fn run_compile_action(
     })
 }
 
+pub(super) enum ResolvedDependencyExport {
+    Path {
+        dep_root: std::path::PathBuf,
+        relative_path: String,
+    },
+    InlineBytes(Vec<u8>),
+    DeferredGenerated,
+}
+
 pub(super) fn resolve_dependency_exported_path(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
@@ -3399,49 +3409,126 @@ pub(super) fn resolve_dependency_exported_path(
     alias: &str,
     export_name: &str,
     expected_kind: fol_build::BuildRuntimeDependencyExportKind,
-) -> FrontendResult<(std::path::PathBuf, String)> {
+) -> FrontendResult<ResolvedDependencyExport> {
     let build_path = package_root.join("build.fol");
     let metadata_deps = fol_package::parse_package_metadata_from_build(&build_path)
         .map(|metadata| metadata.dependencies)
         .unwrap_or_default();
-    let package_store_root = crate::fetch::select_package_store_root(config, workspace);
+    let package_evaluated = evaluate_package_build(package_root, config)?;
+    let package_store_root = crate::roots::store_read_root(config, workspace);
     let std_root = crate::roots::std_root(config, workspace);
     let metadata_dep = metadata_deps.iter().find(|dep| dep.alias == alias);
+    let evaluated_dep = package_evaluated.as_ref().and_then(|evaluated| {
+        evaluated
+            .result
+            .dependency_requests
+            .iter()
+            .find(|dep| dep.alias == alias)
+    });
     let dep_root = resolve_dependency_query_root(
         package_root,
         &package_store_root,
         std_root.as_deref(),
         metadata_dep,
-        None,
+        evaluated_dep,
     )?;
-    let dep_build_path = dep_root.join("build.fol");
-    if dep_build_path.is_file() {
-        let dep_source = std::fs::read_to_string(&dep_build_path).map_err(|error| {
-            FrontendError::new(
-                FrontendErrorKind::CommandFailed,
-                format!("could not read '{}': {error}", dep_build_path.display()),
-            )
-        })?;
-        let dep_inputs = build_evaluation_inputs(&dep_root, config)?;
-        let dep_request = fol_package::BuildEvaluationRequest {
-            package_root: dep_root.display().to_string(),
-            inputs: dep_inputs,
-            operations: Vec::new(),
-        };
-        if let Ok(Some(dep_evaluated)) =
-            fol_build::evaluate_build_source(&dep_request, &dep_build_path, &dep_source)
-        {
-            if let Some(export) = dep_evaluated
-                .evaluated
-                .dependency_exports
-                .iter()
-                .find(|export| export.name == export_name && export.kind == expected_kind)
-            {
-                return Ok((dep_root, export.target_name.clone()));
+    if let Some(dep_evaluated) = evaluate_package_build(&dep_root, config)? {
+        let matching_export = dep_evaluated
+            .evaluated
+            .dependency_exports
+            .iter()
+            .find(|export| {
+                export.name == export_name
+                    && match expected_kind {
+                        fol_build::BuildRuntimeDependencyExportKind::File => matches!(
+                            export.kind,
+                            fol_build::BuildRuntimeDependencyExportKind::File
+                                | fol_build::BuildRuntimeDependencyExportKind::Path
+                                | fol_build::BuildRuntimeDependencyExportKind::GeneratedOutput
+                        ),
+                        other => export.kind == other,
+                    }
+            });
+        if let Some(export) = matching_export {
+            match export.kind {
+                fol_build::BuildRuntimeDependencyExportKind::File => {
+                    return Ok(ResolvedDependencyExport::Path {
+                        dep_root,
+                        relative_path: export.target_name.clone(),
+                    });
+                }
+                fol_build::BuildRuntimeDependencyExportKind::Dir => {
+                    let is_generated_dir =
+                        dep_evaluated
+                            .result
+                            .graph
+                            .generated_files()
+                            .iter()
+                            .any(|file| {
+                                file.kind == fol_package::BuildGeneratedFileKind::GeneratedDir
+                                    && file.name == export.target_name
+                            });
+                    if is_generated_dir && !dep_root.join(&export.target_name).exists() {
+                        return Ok(ResolvedDependencyExport::DeferredGenerated);
+                    }
+                    return Ok(ResolvedDependencyExport::Path {
+                        dep_root,
+                        relative_path: export.target_name.clone(),
+                    });
+                }
+                fol_build::BuildRuntimeDependencyExportKind::Path
+                | fol_build::BuildRuntimeDependencyExportKind::GeneratedOutput => {
+                    let generated_path = dep_evaluated
+                        .evaluated
+                        .generated_files
+                        .iter()
+                        .find(|file| file.name == export.target_name)
+                        .map(|file| file.relative_path.clone())
+                        .unwrap_or_else(|| export.target_name.clone());
+                    if let Some(graph_file) = dep_evaluated
+                        .result
+                        .graph
+                        .generated_files()
+                        .iter()
+                        .find(|file| file.name == generated_path)
+                    {
+                        match graph_file.kind {
+                            fol_package::BuildGeneratedFileKind::Write => {
+                                if let Some(contents) = &graph_file.contents {
+                                    return Ok(ResolvedDependencyExport::InlineBytes(
+                                        contents.as_bytes().to_vec(),
+                                    ));
+                                }
+                            }
+                            fol_package::BuildGeneratedFileKind::Copy => {
+                                if let Some(source) = &graph_file.source_path {
+                                    return Ok(ResolvedDependencyExport::Path {
+                                        dep_root,
+                                        relative_path: source.clone(),
+                                    });
+                                }
+                            }
+                            fol_package::BuildGeneratedFileKind::CaptureOutput
+                            | fol_package::BuildGeneratedFileKind::GeneratedDir => {
+                                if !dep_root.join(&generated_path).exists() {
+                                    return Ok(ResolvedDependencyExport::DeferredGenerated);
+                                }
+                            }
+                        }
+                    }
+                    return Ok(ResolvedDependencyExport::Path {
+                        dep_root,
+                        relative_path: generated_path,
+                    });
+                }
+                _ => {}
             }
         }
     }
-    Ok((dep_root, export_name.to_string()))
+    Ok(ResolvedDependencyExport::Path {
+        dep_root,
+        relative_path: export_name.to_string(),
+    })
 }
 
 fn materialize_generated_file_install(
@@ -3451,7 +3538,7 @@ fn materialize_generated_file_install(
     install_prefix: &Path,
     install: &fol_package::BuildInstall,
     generated: &fol_package::BuildGeneratedFile,
-) -> FrontendResult<std::path::PathBuf> {
+) -> FrontendResult<Option<std::path::PathBuf>> {
     crate::progress::report_stage(
         crate::progress::StageKind::Install,
         install.name.clone(),
@@ -3499,7 +3586,7 @@ fn materialize_generated_file_install(
             })?,
         fol_package::BuildGeneratedFileKind::Copy => {
             let source_spec = generated.source_path.as_deref().unwrap_or(&generated.name);
-            let (source_root, source_rel) = if let Some(rest) = source_spec.strip_prefix("$dep/") {
+            let resolved_source = if let Some(rest) = source_spec.strip_prefix("$dep/") {
                 let Some((alias, export_name)) = rest.split_once('/') else {
                     return Err(FrontendError::new(
                         FrontendErrorKind::InvalidInput,
@@ -3518,54 +3605,67 @@ fn materialize_generated_file_install(
                     fol_build::BuildRuntimeDependencyExportKind::File,
                 )?
             } else {
-                (package_root.to_path_buf(), source_spec.to_string())
+                ResolvedDependencyExport::Path {
+                    dep_root: package_root.to_path_buf(),
+                    relative_path: source_spec.to_string(),
+                }
             };
-            let normalized = fol_build::action_graph::canonical_relative_path(&source_rel)
-                .map_err(|reason| {
-                    FrontendError::new(
-                        FrontendErrorKind::InvalidInput,
-                        format!(
-                            "install step '{}' source '{source_rel}': {reason}",
-                            install.name
-                        ),
-                    )
-                })?;
-            let canonical_root = source_root.canonicalize().map_err(|error| {
-                FrontendError::new(
-                    FrontendErrorKind::CommandFailed,
-                    format!("install step '{}': {error}", install.name),
-                )
-            })?;
-            let candidate = canonical_root.join(&normalized);
-            let canonical_source = candidate.canonicalize().map_err(|error| {
-                FrontendError::new(
-                    FrontendErrorKind::CommandFailed,
-                    format!(
-                        "install step '{}' could not resolve source '{}': {error}",
-                        install.name,
-                        candidate.display()
-                    ),
-                )
-            })?;
-            if !canonical_source.starts_with(&canonical_root) || !canonical_source.is_file() {
-                return Err(FrontendError::new(
-                    FrontendErrorKind::InvalidInput,
-                    format!(
-                        "install step '{}' source '{}' escapes package root",
-                        install.name, source_spec
-                    ),
-                ));
+            match resolved_source {
+                ResolvedDependencyExport::DeferredGenerated => return Ok(None),
+                ResolvedDependencyExport::InlineBytes(inline) => inline,
+                ResolvedDependencyExport::Path {
+                    dep_root: source_root,
+                    relative_path: source_rel,
+                } => {
+                    let normalized = fol_build::action_graph::canonical_relative_path(&source_rel)
+                        .map_err(|reason| {
+                            FrontendError::new(
+                                FrontendErrorKind::InvalidInput,
+                                format!(
+                                    "install step '{}' source '{source_rel}': {reason}",
+                                    install.name
+                                ),
+                            )
+                        })?;
+                    let canonical_root = source_root.canonicalize().map_err(|error| {
+                        FrontendError::new(
+                            FrontendErrorKind::CommandFailed,
+                            format!("install step '{}': {error}", install.name),
+                        )
+                    })?;
+                    let candidate = canonical_root.join(&normalized);
+                    let canonical_source = candidate.canonicalize().map_err(|error| {
+                        FrontendError::new(
+                            FrontendErrorKind::CommandFailed,
+                            format!(
+                                "install step '{}' could not resolve source '{}': {error}",
+                                install.name,
+                                candidate.display()
+                            ),
+                        )
+                    })?;
+                    if !canonical_source.starts_with(&canonical_root) || !canonical_source.is_file()
+                    {
+                        return Err(FrontendError::new(
+                            FrontendErrorKind::InvalidInput,
+                            format!(
+                                "install step '{}' source '{}' escapes package root",
+                                install.name, source_spec
+                            ),
+                        ));
+                    }
+                    std::fs::read(&canonical_source).map_err(|error| {
+                        FrontendError::new(
+                            FrontendErrorKind::CommandFailed,
+                            format!(
+                                "install step '{}' could not read '{}': {error}",
+                                install.name,
+                                canonical_source.display()
+                            ),
+                        )
+                    })?
+                }
             }
-            std::fs::read(&canonical_source).map_err(|error| {
-                FrontendError::new(
-                    FrontendErrorKind::CommandFailed,
-                    format!(
-                        "install step '{}' could not read '{}': {error}",
-                        install.name,
-                        canonical_source.display()
-                    ),
-                )
-            })?
         }
         fol_package::BuildGeneratedFileKind::CaptureOutput
         | fol_package::BuildGeneratedFileKind::GeneratedDir => {
@@ -3678,5 +3778,5 @@ fn materialize_generated_file_install(
             ),
         )
     })?;
-    Ok(final_destination)
+    Ok(Some(final_destination))
 }
