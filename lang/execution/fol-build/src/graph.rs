@@ -407,6 +407,8 @@ pub struct BuildGeneratedFile {
     pub id: BuildGeneratedFileId,
     pub kind: BuildGeneratedFileKind,
     pub name: String,
+    pub contents: Option<String>,
+    pub source_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -682,11 +684,23 @@ impl BuildGraph {
         kind: BuildGeneratedFileKind,
         name: impl Into<String>,
     ) -> BuildGeneratedFileId {
+        self.add_generated_file_with_payload(kind, name, None, None)
+    }
+
+    pub fn add_generated_file_with_payload(
+        &mut self,
+        kind: BuildGeneratedFileKind,
+        name: impl Into<String>,
+        contents: Option<String>,
+        source_path: Option<String>,
+    ) -> BuildGeneratedFileId {
         let id = BuildGeneratedFileId::from_index(self.generated_files.len());
         self.generated_files.push(BuildGeneratedFile {
             id,
             kind,
             name: name.into(),
+            contents,
+            source_path,
         });
         id
     }

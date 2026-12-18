@@ -108,8 +108,14 @@ fn io<T>(context: &str, result: std::io::Result<T>) -> Result<T, MaterializeErro
 /// holds it open would let two builds lock two different files of one name.
 #[derive(Debug)]
 pub struct MaterializeLock {
-    /// Held open for as long as the lock is held; closing it releases.
+    /// Held open for as long as the lock is held; unlocked and closed on drop.
     _file: fs::File,
+}
+
+impl Drop for MaterializeLock {
+    fn drop(&mut self) {
+        let _ = self._file.unlock();
+    }
 }
 
 impl MaterializeLock {

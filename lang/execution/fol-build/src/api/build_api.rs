@@ -475,9 +475,12 @@ impl<'a> BuildApi<'a> {
 
     pub fn write_file(&mut self, request: WriteFileRequest) -> Result<OutputHandle, BuildApiError> {
         validate_build_name(&request.name).map_err(super::types::BuildApiError::InvalidName)?;
-        let generated_file_id = self
-            .graph
-            .add_generated_file(crate::graph::BuildGeneratedFileKind::Write, request.path);
+        let generated_file_id = self.graph.add_generated_file_with_payload(
+            crate::graph::BuildGeneratedFileKind::Write,
+            request.path,
+            Some(request.contents),
+            None,
+        );
         Ok(OutputHandle {
             kind: OutputHandleKind::WrittenFile,
             locator: OutputHandleLocator::GeneratedFile(generated_file_id),
@@ -486,9 +489,11 @@ impl<'a> BuildApi<'a> {
 
     pub fn copy_file(&mut self, request: CopyFileRequest) -> Result<OutputHandle, BuildApiError> {
         validate_build_name(&request.name).map_err(super::types::BuildApiError::InvalidName)?;
-        let generated_file_id = self.graph.add_generated_file(
+        let generated_file_id = self.graph.add_generated_file_with_payload(
             crate::graph::BuildGeneratedFileKind::Copy,
             request.destination_path,
+            None,
+            Some(request.source_path),
         );
         Ok(OutputHandle {
             kind: OutputHandleKind::CopiedFile,
