@@ -49,16 +49,28 @@ pro[exp] swapped(slot: Counter, expected: int, desired: int): bol = {
     return .atomic_cas(slot.handle, expected, desired) == expected;
 };
 
-// Retries until it wins, which is how a lock-free update is built from cas: read,
-// compute, swap, and start over if another thread moved the value in between.
+// Atomically adds `delta` capped at `ceiling` using a CAS retry loop.
 pro[exp] add_saturating(slot: Counter, delta: int, ceiling: int): int = {
+    if (slot.handle <= 0) {
+        return 0;
+    } else {
+    };
     var[mut] settled: int = 0;
     loop (settled == 0) {
         var seen: int = .atomic_load(slot.handle);
-        var[mut] wanted: int = seen + delta;
-        if (wanted > ceiling) {
+        var[mut] wanted: int = ceiling;
+        if (delta > 0 and seen > 9223372036854775807 - delta) {
             wanted = ceiling;
         } else {
+            if (delta < 0 and seen < 0 - 9223372036854775807 - 1 - delta) {
+                wanted = 0 - 9223372036854775807 - 1;
+            } else {
+                wanted = seen + delta;
+            };
+            if (wanted > ceiling) {
+                wanted = ceiling;
+            } else {
+            };
         };
         if (.atomic_cas(slot.handle, seen, wanted) == seen) {
             settled = wanted;

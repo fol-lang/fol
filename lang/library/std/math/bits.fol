@@ -229,6 +229,10 @@ thm div_ceil_arith_big(a, b, q, r: big):
 
 // Ceiling division `ceil(a / b)` for non-negative `a` and positive `b`.
 fun[exp] div_ceil(a: int, b: int): int = {
+    if (a < 0 or b <= 0) {
+        return 0;
+    } else {
+    };
     var q: int = a / b;
     if (a % b == 0) {
         return q;
@@ -379,14 +383,18 @@ thm[exp] next_pow2_five: next_pow2(5) == 8 = prf {
 
 // Exact integer square root `floor(sqrt(n))` via binary search.
 fun[exp] isqrt(n: int): int = {
+    if (n < 0) {
+        return 0;
+    } else {
+    };
     if (n <= 1) {
         return n;
     } else {
     };
     var[mut] lo: int = 1;
     var[mut] hi: int = n;
-    if (hi > 2147483648) {
-        hi = 2147483648;
+    if (hi > 3037000500) {
+        hi = 3037000500;
     } else {
     };
     loop[dec = big::nat_abs(hi - lo)](lo + 1 < hi) {
@@ -413,8 +421,8 @@ thm lt_sq_of_ge2(n: big): 2 <= n -> n < n * n = prf {
 };
 
 thm sq_le_bound(x: big):
-    0 <= x and x <= 2147483648 ->
-    0 <= x * x and x * x <= 4611686018427387904 = prf {
+    0 <= x and x <= 3037000499 ->
+    0 <= x * x and x * x <= 9223372030926249001 = prf {
     fix h;
     ring;
 };
@@ -425,8 +433,8 @@ fun[exp, gho] isqrt_ok(n, r: int): prp =
 thm isqrt_loop_spec(k: nat):
     all n, lo, hi: int,
         hi - lo < big::ofNat(k) ->
-        0 <= n -> n <= 4611686018427387903 ->
-        1 <= lo -> lo < hi -> hi <= 2147483648 ->
+        0 <= n -> n <= 9223372036854775807 ->
+        1 <= lo -> lo < hi -> hi <= 3037000500 ->
         lo * lo <= n -> n < hi * hi ->
         isqrt_ok(n, isqrt::loop0(n, lo, hi)) = prf {
     ind k {
@@ -445,7 +453,7 @@ thm isqrt_loop_spec(k: nat):
                     lia;
                 };
                 is isTrue(hlt) -> {
-                    hav hmid_bounds: 0 <= lo + big::tdiv(hi - lo, 2) and lo + big::tdiv(hi - lo, 2) <= 2147483648;
+                    hav hmid_bounds: 0 <= lo + big::tdiv(hi - lo, 2) and lo + big::tdiv(hi - lo, 2) <= 3037000499;
                     lia;
                     hav hmid_sq = sq_le_bound(lo + big::tdiv(hi - lo, 2), hmid_bounds);
                     lia;
@@ -456,8 +464,8 @@ thm isqrt_loop_spec(k: nat):
 };
 
 thm isqrt_loop_spec_all(n, lo, hi: int):
-    0 <= n -> n <= 4611686018427387903 ->
-    1 <= lo -> lo < hi -> hi <= 2147483648 ->
+    0 <= n -> n <= 9223372036854775807 ->
+    1 <= lo -> lo < hi -> hi <= 3037000500 ->
     lo * lo <= n -> n < hi * hi ->
     isqrt_ok(n, isqrt::loop0(n, lo, hi)) = prf {
     fix hn0, hn1, hlo, hlt0, hhi, hsq0, hsq1;
@@ -465,8 +473,8 @@ thm isqrt_loop_spec_all(n, lo, hi: int):
     lia;
 };
 
-thm[exp] isqrt_spec(n: int):
-    0 <= n and n <= 4611686018427387903 ->
+thm[exp] isqrt_spec_full(n: int):
+    0 <= n and n <= 9223372036854775807 ->
     isqrt_ok(n, isqrt(n)) = prf {
     fix hn;
     hav hl = isqrt_loop_spec_all;
@@ -480,7 +488,7 @@ thm[exp] isqrt_spec(n: int):
             lia;
         };
         is isFalse(hgt1) -> {
-            cas big::decLt(2147483648, n) {
+            cas big::decLt(3037000500, n) {
                 is isTrue(hbig) -> {
                     lia;
                 };
@@ -493,4 +501,12 @@ thm[exp] isqrt_spec(n: int):
             };
         };
     };
+};
+
+thm[exp] isqrt_spec(n: int):
+    0 <= n and n <= 4611686018427387903 ->
+    isqrt_ok(n, isqrt(n)) = prf {
+    fix hn;
+    app isqrt_spec_full;
+    lia;
 };

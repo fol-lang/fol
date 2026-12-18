@@ -74,7 +74,8 @@ fun[exp] lcm(left: int, right: int): int = {
         return 0;
     } else {
     };
-    return .abs(left / gcd(left, right) * right);
+    var q: int = .abs(left / gcd(left, right));
+    return q * .abs(right);
 };
 
 fun[exp] pow_int(base: int, exponent: int): int = {
@@ -83,10 +84,18 @@ fun[exp] pow_int(base: int, exponent: int): int = {
     } else {
     };
     var[mut] out: int = 1;
+    var[mut] factor: int = base;
     var[mut] left: int = exponent;
     loop[dec = big::nat_abs(left)] (left > 0) {
-        out = out * base;
-        left = left - 1;
+        if (left % 2 != 0) {
+            out = out * factor;
+        } else {
+        };
+        left = left / 2;
+        if (left > 0) {
+            factor = factor * factor;
+        } else {
+        };
     };
     return out;
 };

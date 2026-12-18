@@ -74,7 +74,8 @@ rect_contains(r: Rect, px: int, py: int): bol = {
     return r.x <= px and px < r.x + r.w and r.y <= py and py < r.y + r.h;
 };
 
-fun[exp] rect_intersect(a: Rect, b: Rect): opt[Rect] = {
+fun[exp, req = -4611686018427387903 <= a.x and a.x <= 4611686018427387903 and a.w <= 4611686018427387903 and -4611686018427387903 <= a.y and a.y <= 4611686018427387903 and a.h <= 4611686018427387903 and -4611686018427387903 <= b.x and b.x <= 4611686018427387903 and b.w <= 4611686018427387903 and -4611686018427387903 <= b.y and b.y <= 4611686018427387903 and b.h <= 4611686018427387903]
+rect_intersect(a: Rect, b: Rect): opt[Rect] = {
     var x1: int = .max(a.x, b.x);
     var y1: int = .max(a.y, b.y);
     var x2: int = .min(a.x + a.w, b.x + b.w);

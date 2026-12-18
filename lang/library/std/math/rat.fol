@@ -41,8 +41,48 @@ fun[exp] rat_sub(a: Rat, b: Rat): Rat = {
     return { num = a.num * b.den - b.num * a.den, den = a.den * b.den };
 };
 
+fun[exp] gcd(a: int, b: int): int = {
+    if (b <= 0) {
+        return 1;
+    } else {
+    };
+    var[mut] rem: int = a % b;
+    if (rem < 0) {
+        rem = 0 - rem;
+    } else {
+    };
+    var[mut] x: int = b;
+    var[mut] y: int = rem;
+    loop[dec = big::nat_abs(y)](y != 0) {
+        var hold: int = y;
+        y = x % y;
+        x = hold;
+    };
+    return x;
+};
+
+fun[exp] rat_reduce(r: Rat): Rat = {
+    if (r.num == 0) {
+        return { num = 0, den = 1 };
+    } else {
+    };
+    var g: int = gcd(r.num, r.den);
+    return { num = r.num / g, den = r.den / g };
+};
+
 fun[exp] rat_mul(a: Rat, b: Rat): Rat = {
     return { num = a.num * b.num, den = a.den * b.den };
+};
+
+fun[exp, req = b.num != 0]
+rat_div(a: Rat, b: Rat): Rat = {
+    if (b.num < 0) {
+        var raw_neg: Rat = { num = (0 - a.num) * b.den, den = a.den * (0 - b.num) };
+        return rat_reduce(raw_neg);
+    } else {
+    };
+    var raw: Rat = { num = a.num * b.den, den = a.den * b.num };
+    return rat_reduce(raw);
 };
 
 fun[exp] rat_eq(a: Rat, b: Rat): bol = {

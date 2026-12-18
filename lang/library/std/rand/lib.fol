@@ -73,20 +73,45 @@ fun[exp] next(rng: Rng): Draw = {
     return { rng = { state = x }, value = scrambled };
 };
 
-// Uniform in `[low, high)`. Uses rejection like the OS version rather than a
-// modulo, so the low end is not favoured when the range does not divide evenly.
+// Draws a uniform value in `[low, high)`.
 fun[exp] next_range(rng: Rng, low: int, high: int): Draw = {
     if (high <= low) {
         return { rng = rng, value = low };
     } else {
     };
-    var span: int = high - low;
-    var limit: int = MASK63 - (MASK63 % span);
-    var[mut] step: Draw = next(rng);
-    loop (step.value >= limit) {
-        step = next(step.rng);
+    var fits_signed: bol = low >= 0
+        or high < 0
+        or (high == 0 and low > 0 - MASK63 - 1)
+        or (high > 0 and low >= high - MASK63);
+    if (fits_signed) {
+        var span: int = high - low;
+        var limit: int = MASK63 - (MASK63 % span);
+        var[mut] step: Draw = next(rng);
+        loop (step.value >= limit) {
+            step = next(step.rng);
+        };
+        return { rng = step.rng, value = low + (step.value % span) };
+    } else {
     };
-    return { rng = step.rng, value = low + (step.value % span) };
+    var[mut] cur: Rng = rng;
+    var[mut] found: bol = false;
+    var[mut] picked: int = low;
+    loop (found == false) {
+        var mag: Draw = next(cur);
+        var sign: Draw = next(mag.rng);
+        cur = sign.rng;
+        var[mut] candidate: int = mag.value;
+        if (sign.value % 2 != 0) {
+            candidate = 0 - 1 - mag.value;
+        } else {
+        };
+        if (candidate >= low and candidate < high) {
+            picked = candidate;
+            found = true;
+        } else {
+        };
+    };
+    return { rng = cur, value = picked };
 };
 
 fun[exp] next_bool(rng: Rng): Draw = {

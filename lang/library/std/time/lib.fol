@@ -31,8 +31,30 @@ pro[exp] local_offset(epoch_secs: int): int = {
     return .tz_offset_sec(epoch_secs);
 };
 
-// `.time_parts` reads **milliseconds**; the argument here is seconds, like the
-// rest of this module, so the shifted instant is scaled on the way in.
+con MAX_SECS_FOR_MS: int = 9223372036854775;
+
+// Converts UTC epoch seconds to local calendar parts via millisecond scaling.
 pro[exp] local_parts(epoch_secs: int): vec[int] = {
-    return .time_parts((epoch_secs + .tz_offset_sec(epoch_secs)) * 1000);
+    var offset: int = .tz_offset_sec(epoch_secs);
+    var max_s: int = MAX_SECS_FOR_MS;
+    var min_s: int = 0 - MAX_SECS_FOR_MS;
+    var[mut] shifted: int = 0;
+    if (offset > 0 and epoch_secs > max_s - offset) {
+        shifted = max_s;
+    } else {
+        if (offset < 0 and epoch_secs < min_s - offset) {
+            shifted = min_s;
+        } else {
+            shifted = epoch_secs + offset;
+            if (shifted > max_s) {
+                shifted = max_s;
+            } else {
+                if (shifted < min_s) {
+                    shifted = min_s;
+                } else {
+                };
+            };
+        };
+    };
+    return .time_parts(shifted * 1000);
 };
