@@ -92,6 +92,120 @@ rect_intersect(a: Rect, b: Rect): opt[Rect] = {
     return out;
 };
 
+thm span_intersect_bound(a0, al, b0, bl, ae, be: int):
+    -4611686018427387903 <= a0 and a0 <= 4611686018427387903 and 0 <= al and al <= 4611686018427387903 ->
+    -4611686018427387903 <= b0 and b0 <= 4611686018427387903 and 0 <= bl and bl <= 4611686018427387903 ->
+    ae == a0 + al -> be == b0 + bl ->
+    not (int::min(ae, be) < int::max(a0, b0)) ->
+    -9223372036854775808 <= int::min(ae, be) - int::max(a0, b0)
+    and int::min(ae, be) - int::max(a0, b0) <= 9223372036854775807 = prf {
+    fix ha, hb, hae, hbe, hge;
+    unf int::min, int::max;
+    lia;
+};
+
+thm[exp] (rect_intersect)spec(a, b: Rect):
+    Rect::inv(a) -> Rect::inv(b) ->
+    (-4611686018427387903 <= a.x and a.x <= 4611686018427387903 and a.w <= 4611686018427387903 and -4611686018427387903 <= a.y and a.y <= 4611686018427387903 and a.h <= 4611686018427387903 and -4611686018427387903 <= b.x and b.x <= 4611686018427387903 and b.w <= 4611686018427387903 and -4611686018427387903 <= b.y and b.y <= 4611686018427387903 and b.h <= 4611686018427387903) ->
+    out::holds(rect_intersect(a, b), fun(res: opt[Rect]) => tru) = prf {
+    unf Rect::inv;
+    fix ha, hb, hreq;
+    unf rect_intersect, int::chk;
+    cas big::decLe(-9223372036854775808, a.x + a.w) {
+        is isFalse(hbad) -> { exf; lia; };
+        is isTrue(hx1l) -> {
+            cas big::decLe(a.x + a.w, 9223372036854775807) {
+                is isFalse(hbad) -> { exf; lia; };
+                is isTrue(hx1h) -> {
+                    unf int::chk;
+                    cas big::decLe(-9223372036854775808, b.x + b.w) {
+                        is isFalse(hbad) -> { exf; lia; };
+                        is isTrue(hx2l) -> {
+                            cas big::decLe(b.x + b.w, 9223372036854775807) {
+                                is isFalse(hbad) -> { exf; lia; };
+                                is isTrue(hx2h) -> {
+                                    unf int::chk;
+                                    cas big::decLe(-9223372036854775808, a.y + a.h) {
+                                        is isFalse(hbad) -> { exf; lia; };
+                                        is isTrue(hy1l) -> {
+                                            cas big::decLe(a.y + a.h, 9223372036854775807) {
+                                                is isFalse(hbad) -> { exf; lia; };
+                                                is isTrue(hy1h) -> {
+                                                    unf int::chk;
+                                                    cas big::decLe(-9223372036854775808, b.y + b.h) {
+                                                        is isFalse(hbad) -> { exf; lia; };
+                                                        is isTrue(hy2l) -> {
+                                                            cas big::decLe(b.y + b.h, 9223372036854775807) {
+                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                is isTrue(hy2h) -> {
+                                                                    cas big::decLt(int::min(int::mk(a.x + a.w, hx1l, hx1h), int::mk(b.x + b.w, hx2l, hx2h)), int::max(a.x, b.x)) {
+                                                                        is isTrue(hxempty) -> { unf out::holds; };
+                                                                        is isFalse(hxok) -> {
+                                                                            unf out::holds;
+                                                                            cas big::decLt(int::min(int::mk(a.y + a.h, hy1l, hy1h), int::mk(b.y + b.h, hy2l, hy2h)), int::max(a.y, b.y)) {
+                                                                                is isTrue(hyempty) -> { ctr; };
+                                                                                is isFalse(hyok) -> {
+                                                                                    hav hxa: -4611686018427387903 <= a.x and a.x <= 4611686018427387903 and 0 <= a.w and a.w <= 4611686018427387903;
+                                                                                    lia;
+                                                                                    hav hxb: -4611686018427387903 <= b.x and b.x <= 4611686018427387903 and 0 <= b.w and b.w <= 4611686018427387903;
+                                                                                    lia;
+                                                                                    hav hya: -4611686018427387903 <= a.y and a.y <= 4611686018427387903 and 0 <= a.h and a.h <= 4611686018427387903;
+                                                                                    lia;
+                                                                                    hav hyb: -4611686018427387903 <= b.y and b.y <= 4611686018427387903 and 0 <= b.h and b.h <= 4611686018427387903;
+                                                                                    lia;
+                                                                                    hav hxe1: int::mk(a.x + a.w, hx1l, hx1h) == a.x + a.w;
+                                                                                    rfl;
+                                                                                    hav hxe2: int::mk(b.x + b.w, hx2l, hx2h) == b.x + b.w;
+                                                                                    rfl;
+                                                                                    hav hye1: int::mk(a.y + a.h, hy1l, hy1h) == a.y + a.h;
+                                                                                    rfl;
+                                                                                    hav hye2: int::mk(b.y + b.h, hy2l, hy2h) == b.y + b.h;
+                                                                                    rfl;
+                                                                                    hav hxbnd = span_intersect_bound(a.x, a.w, b.x, b.w, int::mk(a.x + a.w, hx1l, hx1h), int::mk(b.x + b.w, hx2l, hx2h), hxa, hxb, hxe1, hxe2, hxok);
+                                                                                    hav hybnd = span_intersect_bound(a.y, a.h, b.y, b.h, int::mk(a.y + a.h, hy1l, hy1h), int::mk(b.y + b.h, hy2l, hy2h), hya, hyb, hye1, hye2, hyok);
+                                                                                    unf int::chk;
+                                                                                    cas big::decLe(-9223372036854775808, int::min(int::mk(a.x + a.w, hx1l, hx1h), int::mk(b.x + b.w, hx2l, hx2h)) - int::max(a.x, b.x)) {
+                                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                                        is isTrue(hwl) -> {
+                                                                                            cas big::decLe(int::min(int::mk(a.x + a.w, hx1l, hx1h), int::mk(b.x + b.w, hx2l, hx2h)) - int::max(a.x, b.x), 9223372036854775807) {
+                                                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                                                is isTrue(hwh) -> {
+                                                                                                    unf int::chk;
+                                                                                                    cas big::decLe(-9223372036854775808, int::min(int::mk(a.y + a.h, hy1l, hy1h), int::mk(b.y + b.h, hy2l, hy2h)) - int::max(a.y, b.y)) {
+                                                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                                                        is isTrue(hhl) -> {
+                                                                                                            cas big::decLe(int::min(int::mk(a.y + a.h, hy1l, hy1h), int::mk(b.y + b.h, hy2l, hy2h)) - int::max(a.y, b.y), 9223372036854775807) {
+                                                                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                                                                is isTrue(hhh) -> { ctr; };
+                                                                                                            };
+                                                                                                        };
+                                                                                                    };
+                                                                                                };
+                                                                                            };
+                                                                                        };
+                                                                                    };
+                                                                                };
+                                                                            };
+                                                                        };
+                                                                    };
+                                                                };
+                                                            };
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
 fun[exp, req = -2000000000 <= r.x and r.x <= 2000000000 and r.w <= 2000000000 and -2000000000 <= r.y and r.y <= 2000000000 and r.h <= 2000000000 and 0 <= dx and dx <= 1000000000 and 0 <= dy and dy <= 1000000000, ens = res.w >= 0 and res.h >= 0]
 rect_inset(r: Rect, dx: int, dy: int): Rect = {
     var nw: int = .max(0, r.w - dx * 2);

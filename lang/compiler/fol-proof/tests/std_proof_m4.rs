@@ -193,6 +193,18 @@ thm use_geom_range(r: std::math::Range, x: int):
     qed std::math::range_clamp_contained(r, x);
 };
 
+thm use_rat_div_and_rect_intersect(a, b: std::math::Rat, r1, r2: std::math::Rect):
+    (0 < a.den -> 0 < b.den ->
+     (std::math::rat_small(a) and std::math::rat_small(b) and b.num != 0) ->
+     out::holds(std::math::rat_div(a, b), fun(res: std::math::Rat) => 0 < res.den))
+    and (r1.w >= 0 and r1.h >= 0 -> r2.w >= 0 and r2.h >= 0 ->
+     (-4611686018427387903 <= r1.x and r1.x <= 4611686018427387903 and r1.w <= 4611686018427387903 and -4611686018427387903 <= r1.y and r1.y <= 4611686018427387903 and r1.h <= 4611686018427387903 and -4611686018427387903 <= r2.x and r2.x <= 4611686018427387903 and r2.w <= 4611686018427387903 and -4611686018427387903 <= r2.y and r2.y <= 4611686018427387903 and r2.h <= 4611686018427387903) ->
+     out::holds(std::math::rect_intersect(r1, r2), fun(res: opt[std::math::Rect]) => tru)) = prf {
+    ctr;
+    qed std::math::rat_div::spec(a, b);
+    qed std::math::rect_intersect::spec(r1, r2);
+};
+
 fun[] exercise_geom(a, b: int): int = {
     var r: std::math::Range = std::math::range_new(0, 10);
     var box1: std::math::Rect = std::math::rect_new(0, 0, 10, 20);

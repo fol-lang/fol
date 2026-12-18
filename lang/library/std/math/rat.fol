@@ -5,14 +5,17 @@ typ[exp, inv = self.den > 0] Rat: rec = {
     var den: int;
 };
 
-thm mul_bound(x, y: int):
+fun[exp, gho] rat_small(r: Rat): prp =
+    -1000000000 <= r.num and r.num <= 1000000000 and 0 < r.den and r.den <= 1000000000;
+
+thm mul_bound(x, y: big):
     -1000000000 <= x and x <= 1000000000 and -1000000000 <= y and y <= 1000000000 ->
     -1000000000000000000 <= x * y and x * y <= 1000000000000000000 = prf {
     fix h;
     ring;
 };
 
-thm pos_mul_pos(x, y: int):
+thm pos_mul_pos(x, y: big):
     0 < x and 0 < y -> 0 < x * y = prf {
     fix h;
     ring;
@@ -74,7 +77,7 @@ fun[exp] rat_mul(a: Rat, b: Rat): Rat = {
     return rat_reduce({ num = a.num * b.num, den = a.den * b.den });
 };
 
-fun[exp, req = b.num != 0]
+fun[exp, req = rat_small(a) and rat_small(b) and b.num != 0]
 rat_div(a: Rat, b: Rat): Rat = {
     if (b.num < 0) {
         var raw_neg: Rat = { num = (0 - a.num) * b.den, den = a.den * (0 - b.num) };
@@ -92,9 +95,6 @@ fun[exp] rat_eq(a: Rat, b: Rat): bol = {
 fun[exp] rat_le(a: Rat, b: Rat): bol = {
     return a.num * b.den <= b.num * a.den;
 };
-
-fun[exp, gho] rat_small(r: Rat): prp =
-    -1000000000 <= r.num and r.num <= 1000000000 and 0 < r.den and r.den <= 1000000000;
 
 fun[exp, gho] rat_equiv(r: Rat, num, den: big): prp =
     r.num * den == num * r.den;
@@ -1154,6 +1154,126 @@ thm[exp] rat_neg_involutive(r: Rat):
     r.num != -9223372036854775808 and 0 < r.den ->
     rat_neg(rat_neg(r)).num == r.num and rat_neg(rat_neg(r)).den == r.den = prf {
     fix h;
-    unf rat_neg;
-    lia;
+    unf rat_neg, int::chk;
+    cas big::decLe(-9223372036854775808, 0 - r.num) {
+        is isFalse(hbad) -> { exf; lia; };
+        is isTrue(hlo) -> {
+            cas big::decLe(0 - r.num, 9223372036854775807) {
+                is isFalse(hbad) -> { exf; lia; };
+                is isTrue(hhi) -> {
+                    unf rat_neg;
+                    lia;
+                };
+            };
+        };
+    };
+};
+
+thm[exp] (rat_div)spec(a, b: Rat):
+    Rat::inv(a) -> Rat::inv(b) ->
+    (rat_small(a) and rat_small(b) and b.num != 0) ->
+    out::holds(rat_div(a, b), fun(res: Rat) => Rat::inv(res)) = prf {
+    unf Rat::inv, rat_small;
+    fix ha, hb, hreq;
+    unf rat_div;
+    cas big::decLt(b.num, 0) {
+        is isTrue(hneg) -> {
+            hav hb1: -1000000000 <= 0 - a.num and 0 - a.num <= 1000000000 and -1000000000 <= b.den and b.den <= 1000000000;
+            lia;
+            hav hb2: -1000000000 <= a.den and a.den <= 1000000000 and -1000000000 <= 0 - b.num and 0 - b.num <= 1000000000;
+            lia;
+            hav hp: 0 < a.den and 0 < 0 - b.num;
+            lia;
+            hav hm1 = mul_bound(0 - a.num, b.den, hb1);
+            hav hm2 = mul_bound(a.den, 0 - b.num, hb2);
+            hav hpos = pos_mul_pos(a.den, 0 - b.num, hp);
+            unf int::chk;
+            cas big::decLe(-9223372036854775808, 0 - a.num) {
+                is isFalse(hbad) -> { exf; lia; };
+                is isTrue(hna_l) -> {
+                    cas big::decLe(0 - a.num, 9223372036854775807) {
+                        is isFalse(hbad) -> { exf; lia; };
+                        is isTrue(hna_h) -> {
+                            unf int::chk;
+                            cas big::decLe(-9223372036854775808, (0 - a.num) * b.den) {
+                                is isFalse(hbad) -> { exf; lia; };
+                                is isTrue(h1l) -> {
+                                    cas big::decLe((0 - a.num) * b.den, 9223372036854775807) {
+                                        is isFalse(hbad) -> { exf; lia; };
+                                        is isTrue(h1h) -> {
+                                            unf int::chk;
+                                            cas big::decLe(-9223372036854775808, 0 - b.num) {
+                                                is isFalse(hbad) -> { exf; lia; };
+                                                is isTrue(hnb_l) -> {
+                                                    cas big::decLe(0 - b.num, 9223372036854775807) {
+                                                        is isFalse(hbad) -> { exf; lia; };
+                                                        is isTrue(hnb_h) -> {
+                                                            unf int::chk;
+                                                            cas big::decLe(-9223372036854775808, a.den * (0 - b.num)) {
+                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                is isTrue(h2l) -> {
+                                                                    cas big::decLe(a.den * (0 - b.num), 9223372036854775807) {
+                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                        is isTrue(h2h) -> {
+                                                                            app out::holds_then;
+                                                                            qed rat_reduce_spec(Rat::mk(int::mk((0 - a.num) * b.den, h1l, h1h), int::mk(a.den * (0 - b.num), h2l, h2h)), hpos);
+                                                                            fix r, hr;
+                                                                            unf out::holds;
+                                                                            cas hr { is intro(hp2, _) -> { qed hp2; }; };
+                                                                        };
+                                                                    };
+                                                                };
+                                                            };
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+        is isFalse(hnn) -> {
+            hav hb1: -1000000000 <= a.num and a.num <= 1000000000 and -1000000000 <= b.den and b.den <= 1000000000;
+            lia;
+            hav hb2: -1000000000 <= a.den and a.den <= 1000000000 and -1000000000 <= b.num and b.num <= 1000000000;
+            lia;
+            hav hp: 0 < a.den and 0 < b.num;
+            lia;
+            hav hm1 = mul_bound(a.num, b.den, hb1);
+            hav hm2 = mul_bound(a.den, b.num, hb2);
+            hav hpos = pos_mul_pos(a.den, b.num, hp);
+            unf int::chk;
+            cas big::decLe(-9223372036854775808, a.num * b.den) {
+                is isFalse(hbad) -> { exf; lia; };
+                is isTrue(h1l) -> {
+                    cas big::decLe(a.num * b.den, 9223372036854775807) {
+                        is isFalse(hbad) -> { exf; lia; };
+                        is isTrue(h1h) -> {
+                            unf int::chk;
+                            cas big::decLe(-9223372036854775808, a.den * b.num) {
+                                is isFalse(hbad) -> { exf; lia; };
+                                is isTrue(h2l) -> {
+                                    cas big::decLe(a.den * b.num, 9223372036854775807) {
+                                        is isFalse(hbad) -> { exf; lia; };
+                                        is isTrue(h2h) -> {
+                                            app out::holds_then;
+                                            qed rat_reduce_spec(Rat::mk(int::mk(a.num * b.den, h1l, h1h), int::mk(a.den * b.num, h2l, h2h)), hpos);
+                                            fix r, hr;
+                                            unf out::holds;
+                                            cas hr { is intro(hp2, _) -> { qed hp2; }; };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
 };
