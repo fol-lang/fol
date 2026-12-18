@@ -19,6 +19,7 @@
 //!
 //! Run by `make test-v4-c-shapes`.
 
+use fol_testkit::{interop_gcc, interop_temp, strip_ansi};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -30,64 +31,13 @@ fn store_root() -> PathBuf {
     repo_root().join("lang/library")
 }
 
-fn strip_ansi(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut chars = value.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\u{1b}' && matches!(chars.peek(), Some('[')) {
-            chars.next();
-            for next in chars.by_ref() {
-                if next.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-            continue;
-        }
-        out.push(ch);
-    }
-    out
-}
-
-fn interop_environment() -> Option<(String, PathBuf)> {
-    let compiler = std::env::var_os("FOL_INTEROP_GCC")
-        .and_then(|value| value.to_str().map(str::to_string))
-        .or_else(|| {
-            ["gcc", "cc"].into_iter().find_map(|candidate| {
-                Command::new(candidate)
-                    .arg("--version")
-                    .output()
-                    .is_ok_and(|out| out.status.success())
-                    .then(|| which(candidate))
-                    .flatten()
-            })
-        })?;
-    let temp = std::env::var_os("FOL_INTEROP_TEMP")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let temp = temp.canonicalize().ok()?;
-    Some((compiler, temp))
-}
-
-fn which(program: &str) -> Option<String> {
-    let output = Command::new("sh")
-        .arg("-c")
-        .arg(format!("command -v {program}"))
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
-        .filter(|path| !path.is_empty())
-}
-
 fn require_or_skip() -> Option<(String, PathBuf)> {
-    match interop_environment() {
-        Some(environment) => Some(environment),
-        None if std::env::var_os("FOL_H7_REQUIRED").is_some() => {
+    match (interop_gcc(), interop_temp()) {
+        (Some(compiler), Some(temp)) => Some((compiler, temp)),
+        _ if fol_testkit::skips_forbidden() => {
             panic!("FOL_H7_REQUIRED is set but no C toolchain or probe directory is available")
         }
-        None => None,
+        _ => None,
     }
 }
 

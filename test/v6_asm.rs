@@ -14,16 +14,12 @@ fn run_folc(dir: &Path, args: &[&str]) -> (bool, String, String) {
     )
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn inline_multiarch_asm_executes_and_bypasses_rust_codegen() {
     let dir = fol_testkit::TempFixture::new("fol-v6-asm-exec");
     let root = dir.path();
     std::fs::create_dir_all(root.join("src")).unwrap();
-    std::fs::write(
-        root.join("package.yaml"),
-        "name: asm_demo\nversion: 0.1.0\n",
-    )
-    .unwrap();
     std::fs::write(
         root.join("build.fol"),
         r#"
@@ -315,9 +311,11 @@ fun[] main(): int = {
         "expected proof audit to surface trusted asm contract, got:\n{combined}"
     );
 
-    // Run executes the linked standalone .asm module AND the inline asm routine!
-    let (ok, out, err) = run_folc(root, &["code", "run", "src/main.fol"]);
-    assert!(ok, "folc run failed:\nstdout:\n{out}\nstderr:\n{err}");
+    #[cfg(target_arch = "x86_64")]
+    {
+        let (ok, out, err) = run_folc(root, &["code", "run", "src/main.fol"]);
+        assert!(ok, "folc run failed:\nstdout:\n{out}\nstderr:\n{err}");
+    }
 }
 
 #[test]
@@ -414,13 +412,13 @@ fn folc_tool_asm_check_assemble_disasm_and_inspect() {
     );
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn build_fol_add_asm_assembles_and_links_in_workspace() {
     let dir = fol_testkit::TempFixture::new("fol-v6-build-add-asm");
     let root = dir.path();
     std::fs::create_dir_all(root.join("src")).unwrap();
 
-    std::fs::write(root.join("package.yaml"), "name: asm_ws\nversion: 0.1.0\n").unwrap();
     std::fs::write(
         root.join("build.fol"),
         r#"pro[] build(): non = {
@@ -467,6 +465,7 @@ fun[] main(): int = {
     );
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn borrowed_vec_and_repr_c_record_layout_mutation_in_asm() {
     let dir = fol_testkit::TempFixture::new("fol-v6-asm-borrowed-layout");
@@ -627,21 +626,29 @@ fun[] main(): int = {
         "expected asm[inline] leaf routines to bypass extern \"C\" bridge"
     );
 
-    // 2. Execute natively and verify results.
+    #[cfg(target_arch = "x86_64")]
+    let host_supports_run = std::arch::is_x86_feature_detected!("bmi2")
+        && std::arch::is_x86_feature_detected!("popcnt");
+    #[cfg(target_arch = "aarch64")]
+    let host_supports_run = true;
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    let host_supports_run = false;
+
+    if !host_supports_run {
+        fol_testkit::skip("host CPU lacks required asm[inline] instructions (bmi2/popcnt)");
+        return;
+    }
+
     let (ok, out, err) = run_folc(root, &["code", "run", "src/main.fol"]);
     assert!(ok, "asm[inline] run failed:\n{out}\n{err}");
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn hardened_narrow_inline_stack_args_and_asm_ptr_borrows() {
     let dir = fol_testkit::TempFixture::new("fol-v6-asm-hardening");
     let root = dir.path();
     std::fs::create_dir_all(root.join("src")).unwrap();
-    std::fs::write(
-        root.join("package.yaml"),
-        "name: asm_harden\nversion: 0.1.0\n",
-    )
-    .unwrap();
     std::fs::write(
         root.join("build.fol"),
         r#"
@@ -790,12 +797,12 @@ pro[] main(): int = {
     assert!(ok, "hardened regression run failed:\n{out}\n{err}");
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn round2_atomics_barriers_nested_records_and_ext_ptr_repr_c() {
     let dir = fol_testkit::TempFixture::new("fol-v6-asm-round2");
     let root = dir.path();
     std::fs::create_dir_all(root.join("src")).unwrap();
-    std::fs::write(root.join("package.yaml"), "name: asm_r2\nversion: 0.1.0\n").unwrap();
     std::fs::write(
         root.join("build.fol"),
         r#"
@@ -917,16 +924,12 @@ pro[] main(): int = {
     assert!(ok, "round2 regression run failed:\n{out}\n{err}");
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn fast_asm_relink_cache_invalidates_on_live_edits() {
     let dir = fol_testkit::TempFixture::new("fol-v6-asm-relink-cache");
     let root = dir.path();
     std::fs::create_dir_all(root.join("src")).unwrap();
-    std::fs::write(
-        root.join("package.yaml"),
-        "name: cache_probe\nversion: 0.1.0\n",
-    )
-    .unwrap();
     std::fs::write(
         root.join("build.fol"),
         r#"pro[] build(): non = {
@@ -1023,8 +1026,12 @@ fun[] main(): int = {{
     assert!(ok, "rebuild after asm[inline] edit failed:\n{out}\n{err}");
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn static_and_shared_libraries_bundle_asm_symbols_for_c_callers() {
+    let Some(compiler) = fol_testkit::require_c_compiler() else {
+        return;
+    };
     let dir = fol_testkit::TempFixture::new("fol-v6-asm-libs");
     let base = dir.path();
 
@@ -1034,11 +1041,6 @@ fn static_and_shared_libraries_bundle_asm_symbols_for_c_callers() {
     ] {
         let root = base.join(pkg_name);
         std::fs::create_dir_all(root.join("src")).unwrap();
-        std::fs::write(
-            root.join("package.yaml"),
-            format!("name: {pkg_name}\nversion: 0.1.0\n"),
-        )
-        .unwrap();
         std::fs::write(
             root.join("build.fol"),
             format!(
@@ -1121,7 +1123,7 @@ int main(void) {{
         .unwrap();
 
         let exe = root.join("driver");
-        let mut cc = std::process::Command::new("cc");
+        let mut cc = std::process::Command::new(&compiler);
         cc.arg("-I").arg(&inc_dir).arg(&c_src).arg(&lib_path);
         if kind == "add_static_lib" {
             cc.args(["-lpthread", "-ldl", "-lm"]);
@@ -1148,16 +1150,12 @@ int main(void) {{
     }
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn cpu_feature_gated_asm_arms_auto_dispatch_and_cache() {
     let dir = fol_testkit::TempFixture::new("fol-v6-asm-feature-dispatch");
     let root = dir.path();
     std::fs::create_dir_all(root.join("src")).unwrap();
-    std::fs::write(
-        root.join("package.yaml"),
-        "name: asm_feat\nversion: 0.1.0\n",
-    )
-    .unwrap();
     std::fs::write(
         root.join("build.fol"),
         r#"pro[] build(): non = {
@@ -1370,11 +1368,6 @@ fn loop_invariant_folvec_slice_hoisting_emits_slice_helpers_and_runs() {
     let dir = fol_testkit::TempFixture::new("fol-v6-loop-slice-hoist");
     let root = dir.path();
     std::fs::create_dir_all(root.join("src")).unwrap();
-    std::fs::write(
-        root.join("package.yaml"),
-        "name: slice_hoist\nversion: 0.1.0\n",
-    )
-    .unwrap();
     std::fs::write(
         root.join("build.fol"),
         r#"pro[] build(): non = {

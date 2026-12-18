@@ -10,6 +10,7 @@
 //!
 //! Run by `make test-v4-c-versioned`.
 
+use fol_testkit::{c_compiler, interop_gcc, interop_temp, strip_ansi, which};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -20,45 +21,10 @@ fn store_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lang/library")
 }
 
-fn strip_ansi(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut chars = value.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\u{1b}' && matches!(chars.peek(), Some('[')) {
-            chars.next();
-            for next in chars.by_ref() {
-                if next.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-            continue;
-        }
-        out.push(ch);
-    }
-    out
-}
-
-fn which(program: &str) -> Option<String> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|directory| directory.join(program))
-        .find(|candidate| candidate.is_file())
-        .map(|candidate| candidate.to_string_lossy().into_owned())
-}
-
 fn require_or_skip() -> Option<(String, PathBuf)> {
-    let compiler = std::env::var_os("FOL_INTEROP_GCC")
-        .and_then(|value| value.to_str().map(str::to_string))
-        .or_else(|| which("gcc"))
-        .or_else(|| which("cc"));
-    let temp = std::env::var_os("FOL_INTEROP_TEMP")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .canonicalize()
-        .ok();
-    match (compiler, temp) {
+    match (interop_gcc(), interop_temp()) {
         (Some(compiler), Some(temp)) => Some((compiler, temp)),
-        _ if std::env::var_os("FOL_H7_REQUIRED").is_some() => {
+        _ if fol_testkit::skips_forbidden() => {
             panic!("FOL_H7_REQUIRED is set but no C toolchain is available")
         }
         _ => None,
@@ -141,9 +107,10 @@ fn fol_binds_a_version_scripted_shared_library() {
     std::fs::write(native.join("adder.map"), MAP).expect("version script");
     std::fs::write(root.join("src/main.fol"), PROGRAM).expect("program");
 
+    let link_cc = c_compiler().unwrap_or_else(|| compiler.clone());
     let library = native.join("libadder.so");
     assert!(
-        Command::new(&compiler)
+        Command::new(&link_cc)
             .args(["-shared", "-fPIC"])
             .arg("-Wl,--version-script=native/adder.map")
             .arg("-o")
@@ -253,9 +220,10 @@ fn fol_binds_a_provider_whose_dependency_is_needed_through_a_symlink() {
     std::fs::write(native.join("prov.c"), PROV_SOURCE).expect("provider source");
     std::fs::write(root.join("src/main.fol"), PROV_PROGRAM).expect("program");
 
+    let link_cc = c_compiler().unwrap_or_else(|| compiler.clone());
     let compile = |args: &[&str]| {
         assert!(
-            Command::new(&compiler)
+            Command::new(&link_cc)
                 .args(args)
                 .current_dir(&root)
                 .status()

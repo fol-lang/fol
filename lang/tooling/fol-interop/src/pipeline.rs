@@ -1403,12 +1403,8 @@ mod tests {
     }
 
     fn explicit_gcc() -> Option<PathBuf> {
-        let required = std::env::var_os("FOL_H7_REQUIRED").is_some();
         let Some(supplied) = std::env::var_os("FOL_H7_GCC") else {
-            if required {
-                panic!("required fol-interop pipeline tests need an explicit FOL_H7_GCC");
-            }
-            eprintln!("interop pipeline stage test skipped; set FOL_H7_GCC to require it");
+            fol_testkit::skip("interop pipeline stage test needs FOL_H7_GCC");
             return None;
         };
         let supplied = PathBuf::from(supplied);

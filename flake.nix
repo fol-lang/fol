@@ -271,7 +271,7 @@
             export PATH="$PATH:$PWD:$PWD/target/debug:$PWD/target/release"
             export PKG_CONFIG_PATH="${pkgs.zeromq}/lib/pkgconfig''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
             export FOL_H7_GCC="${pkgs.gcc.cc}/bin/gcc"
-            export FOL_INTEROP_GCC="${pkgs.gcc.cc}/bin/gcc"
+            export FOL_INTEROP_GCC="${pkgs.gcc}/bin/gcc"
             export FOL_H7_MUSL_CC="${muslCc}"
             export FOL_H7_CLANG="${pkgs.clang}/bin/clang"
             export FOL_FREESTANDING_RUSTC="${rustToolchain}/bin/rustc"

@@ -11,37 +11,12 @@
 //!
 //! Run by `make test-v4-c-jansson`.
 
+use fol_testkit::{interop_gcc, interop_temp, strip_ansi};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn store_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lang/library")
-}
-
-fn strip_ansi(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut chars = value.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\u{1b}' && matches!(chars.peek(), Some('[')) {
-            chars.next();
-            for next in chars.by_ref() {
-                if next.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-            continue;
-        }
-        out.push(ch);
-    }
-    out
-}
-
-fn which(program: &str) -> Option<String> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|directory| directory.join(program))
-        .find(|candidate| candidate.is_file())
-        .map(|candidate| candidate.to_string_lossy().into_owned())
 }
 
 /// The system jansson: its shared library and the directory holding the header.
@@ -93,20 +68,11 @@ fn loader_dependencies(library: &Path) -> Vec<PathBuf> {
 }
 
 fn require_or_skip() -> Option<(String, PathBuf, PathBuf, PathBuf)> {
-    let compiler = std::env::var_os("FOL_INTEROP_GCC")
-        .and_then(|value| value.to_str().map(str::to_string))
-        .or_else(|| which("gcc"))
-        .or_else(|| which("cc"));
-    let temp = std::env::var_os("FOL_INTEROP_TEMP")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .canonicalize()
-        .ok();
-    match (compiler, temp, system_jansson()) {
+    match (interop_gcc(), interop_temp(), system_jansson()) {
         (Some(compiler), Some(temp), Some((library, include))) => {
             Some((compiler, temp, library, include))
         }
-        _ if std::env::var_os("FOL_H7_REQUIRED").is_some() => {
+        _ if fol_testkit::skips_forbidden() => {
             panic!("FOL_H7_REQUIRED is set but no C toolchain or system jansson is available")
         }
         _ => None,

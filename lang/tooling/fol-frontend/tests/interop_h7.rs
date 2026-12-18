@@ -67,12 +67,10 @@ fn run_locked_typed_pipeline(target: &str, compiler_variable: &str, libc_archive
         fol_interop::is_certified_interop_target(target),
         "{target} is not a promoted interop platform"
     );
-    let required = std::env::var_os("FOL_H7_REQUIRED").is_some();
     let Some(gcc) = std::env::var_os(compiler_variable) else {
-        if required {
-            panic!("make test-interop requires an explicit {compiler_variable}");
-        }
-        eprintln!("H7 {target} smoke skipped; run `make test-interop` to require it");
+        fol_testkit::skip(&format!(
+            "H7 {target} smoke requires an explicit {compiler_variable}; run `make test-interop` to require it"
+        ));
         return;
     };
     let gcc = canonical_tool(gcc, compiler_variable);
@@ -290,12 +288,12 @@ fn c_import_pipeline_fails_closed_at_each_owner() {
 }
 
 fn explicit_gcc() -> Option<PathBuf> {
-    let required = std::env::var_os("FOL_H7_REQUIRED").is_some();
     match std::env::var_os("FOL_H7_GCC") {
         Some(gcc) => Some(canonical_tool(gcc, "GCC")),
-        None if required => panic!("make test-interop requires an explicit FOL_H7_GCC"),
         None => {
-            eprintln!("H7 system smoke skipped; run `make test-interop` to require it");
+            fol_testkit::skip(
+                "H7 system smoke requires an explicit FOL_H7_GCC; run `make test-interop` to require it",
+            );
             None
         }
     }

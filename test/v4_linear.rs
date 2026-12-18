@@ -12,6 +12,7 @@
 //!
 //! Run by `make test-v4-linear`.
 
+use fol_testkit::{copy_tree as copy_dir, strip_ansi};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -21,40 +22,6 @@ fn repo_root() -> PathBuf {
 
 fn store_root() -> PathBuf {
     repo_root().join("lang/library")
-}
-
-fn strip_ansi(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut chars = value.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\u{1b}' && matches!(chars.peek(), Some('[')) {
-            chars.next();
-            for next in chars.by_ref() {
-                if next.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-            continue;
-        }
-        out.push(ch);
-    }
-    out
-}
-
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).expect("destination should be creatable");
-    for entry in std::fs::read_dir(from).expect("source should be readable") {
-        let entry = entry.expect("entry should be readable");
-        let target = to.join(entry.file_name());
-        if entry.path().is_dir() {
-            if entry.file_name() == ".fol" {
-                continue;
-            }
-            copy_dir(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), &target).expect("file should copy");
-        }
-    }
 }
 
 /// Run one subcommand against a copy of a checked-in example.

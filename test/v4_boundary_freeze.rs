@@ -291,8 +291,8 @@ fn v4_contract_header_compiles_as_c_and_cxx() {
     };
 
     let dir = repo_root().join("examples/v4_contract_header");
-    let scratch = std::env::temp_dir().join(format!("fol_header_freeze_{}", std::process::id()));
-    fs::create_dir_all(&scratch).expect("scratch dir should be creatable");
+    let scratch = fol_testkit::TempFixture::new("fol_header_freeze");
+    fs::create_dir_all(scratch.path()).expect("scratch dir should be creatable");
 
     for (name, source, std_flag, driver) in [
         (

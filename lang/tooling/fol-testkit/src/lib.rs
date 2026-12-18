@@ -11,6 +11,7 @@
 //! drop runs on the unwind path too.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -33,6 +34,120 @@ pub fn skip(reason: &str) {
         panic!("{REQUIRED_ENV} is set, so this lane may not skip: {reason}");
     }
     eprintln!("skipping: {reason}");
+}
+
+/// Emit a notice when a release-only benchmark is omitted in a debug build.
+pub fn skip_in_debug(reason: &str) {
+    eprintln!("debug build omits release benchmark: {reason}");
+}
+
+/// Strip ANSI CSI escape sequences from terminal output.
+pub fn strip_ansi(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' && matches!(chars.peek(), Some('[')) {
+            chars.next();
+            for next in chars.by_ref() {
+                if next.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Locate an executable on `PATH`.
+pub fn which(program: &str) -> Option<String> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|directory| directory.join(program))
+        .find(|candidate| candidate.is_file())
+        .map(|candidate| candidate.to_string_lossy().into_owned())
+}
+
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+fn runnable_tool(program: &str) -> Option<String> {
+    let resolved = which(program)?;
+    Command::new(&resolved)
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success())
+        .then_some(resolved)
+}
+
+/// Resolve the C compiler used for C-interop probing and object builds.
+pub fn interop_gcc() -> Option<String> {
+    non_empty_env("FOL_INTEROP_GCC")
+        .or_else(|| non_empty_env("FOL_H7_GCC"))
+        .or_else(|| runnable_tool("gcc"))
+        .or_else(|| runnable_tool("cc"))
+}
+
+/// Resolve a C compiler capable of compiling and linking host C targets.
+pub fn c_compiler() -> Option<String> {
+    non_empty_env("FOL_H7_CLANG")
+        .or_else(|| runnable_tool("clang"))
+        .or_else(|| runnable_tool("gcc"))
+        .or_else(|| runnable_tool("cc"))
+        .or_else(|| non_empty_env("FOL_INTEROP_GCC"))
+        .or_else(|| non_empty_env("FOL_H7_GCC"))
+}
+
+/// Resolve the canonical scratch directory used for C-interop probes.
+pub fn interop_temp() -> Option<PathBuf> {
+    std::env::var_os("FOL_INTEROP_TEMP")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .canonicalize()
+        .ok()
+}
+
+/// Resolve the interop C compiler and temp directory, skipping or failing if absent.
+pub fn require_interop_toolchain() -> Option<(String, PathBuf)> {
+    match (interop_gcc(), interop_temp()) {
+        (Some(compiler), Some(temp)) => Some((compiler, temp)),
+        _ => {
+            skip("no C toolchain or probe directory is available");
+            None
+        }
+    }
+}
+
+/// Resolve a host linking C compiler, skipping or failing if absent.
+pub fn require_c_compiler() -> Option<String> {
+    match c_compiler() {
+        Some(compiler) => Some(compiler),
+        None => {
+            skip("no C compiler is available");
+            None
+        }
+    }
+}
+
+/// Recursively copy a fixture tree, skipping generated `.fol` directories.
+pub fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("staging directory");
+    for entry in std::fs::read_dir(from).expect("readable source directory") {
+        let entry = entry.expect("directory entry");
+        let name = entry.file_name();
+        let target = to.join(&name);
+        if entry.file_type().expect("file type").is_dir() {
+            if name == ".fol" {
+                continue;
+            }
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).expect("copy fixture file");
+        }
+    }
 }
 
 /// Every fixture of one test process lives under a single parent directory.
@@ -253,5 +368,36 @@ mod tests {
 
         assert!(!dead.exists(), "a dead run's fixtures should be reaped");
         assert!(live.exists(), "the running process's own root must survive");
+    }
+
+    #[test]
+    fn strip_ansi_removes_csi_escape_sequences() {
+        assert_eq!(strip_ansi("\u{1b}[31merror\u{1b}[0m: bad"), "error: bad");
+        assert_eq!(strip_ansi("plain text"), "plain text");
+    }
+
+    #[test]
+    fn copy_tree_copies_files_and_skips_dot_fol() {
+        let src = TempFixture::new("copy_tree_src");
+        let dst = TempFixture::new("copy_tree_dst");
+        std::fs::create_dir_all(src.join("src")).expect("src dir");
+        std::fs::create_dir_all(src.join(".fol/cache")).expect(".fol dir");
+        std::fs::write(
+            src.join("src/main.fol"),
+            "fun[] main(): int = { return 0; };\n",
+        )
+        .expect("main.fol");
+        std::fs::write(src.join(".fol/cache/junk"), "ignored").expect("junk");
+
+        copy_tree(src.path(), dst.path());
+
+        assert!(dst.join("src/main.fol").is_file());
+        assert!(!dst.join(".fol").exists());
+    }
+
+    #[test]
+    fn which_finds_sh_and_misses_nonexistent_binary() {
+        assert!(which("sh").is_some());
+        assert!(which("fol_nonexistent_tool_123456").is_none());
     }
 }

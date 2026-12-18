@@ -12,6 +12,7 @@
 //!
 //! Run by `make test-v4-c-zlib`.
 
+use fol_testkit::{copy_tree, interop_gcc, interop_temp, strip_ansi};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -21,32 +22,6 @@ fn repo_root() -> PathBuf {
 
 fn store_root() -> PathBuf {
     repo_root().join("lang/library")
-}
-
-fn strip_ansi(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut chars = value.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\u{1b}' && matches!(chars.peek(), Some('[')) {
-            chars.next();
-            for next in chars.by_ref() {
-                if next.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-            continue;
-        }
-        out.push(ch);
-    }
-    out
-}
-
-fn which(program: &str) -> Option<String> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|directory| directory.join(program))
-        .find(|candidate| candidate.is_file())
-        .map(|candidate| candidate.to_string_lossy().into_owned())
 }
 
 /// The system's own zlib archive, found the way a consumer would.
@@ -86,32 +61,10 @@ fn host_archive_script(glob: &str) -> String {
     )
 }
 
-fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).expect("staging directory");
-    for entry in std::fs::read_dir(from).expect("readable example") {
-        let entry = entry.expect("directory entry");
-        let target = to.join(entry.file_name());
-        if entry.file_type().expect("file type").is_dir() {
-            copy_tree(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), &target).expect("copy example file");
-        }
-    }
-}
-
 fn require_or_skip() -> Option<(String, PathBuf, PathBuf)> {
-    let compiler = std::env::var_os("FOL_INTEROP_GCC")
-        .and_then(|value| value.to_str().map(str::to_string))
-        .or_else(|| which("gcc"))
-        .or_else(|| which("cc"));
-    let temp = std::env::var_os("FOL_INTEROP_TEMP")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .canonicalize()
-        .ok();
-    match (compiler, temp, system_libz()) {
+    match (interop_gcc(), interop_temp(), system_libz()) {
         (Some(compiler), Some(temp), Some(libz)) => Some((compiler, temp, libz)),
-        _ if std::env::var_os("FOL_H7_REQUIRED").is_some() => {
+        _ if fol_testkit::skips_forbidden() => {
             panic!("FOL_H7_REQUIRED is set but no C toolchain or system zlib is available")
         }
         _ => None,
