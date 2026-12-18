@@ -1510,4 +1510,220 @@ mod tests {
             "expected imported lin record leak error, got: {errors:?}"
         );
     }
+
+    #[test]
+    fn at_06_nested_generic_parameter_capability_bounds_are_enforced() {
+        let check_src = |name: &str, src: &str| {
+            let temp = fol_testkit::TempFixture::new(name);
+            std::fs::create_dir_all(&temp).unwrap();
+            let file = temp.join("main.fol");
+            std::fs::write(&file, src).unwrap();
+            let mut stream = fol_stream::FileStream::from_file(file.to_str().unwrap()).unwrap();
+            let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+            let parsed = fol_parser::ast::AstParser::new()
+                .parse_package(&mut lexer)
+                .unwrap();
+            let resolved = fol_resolver::resolve_package(parsed).unwrap();
+            Typechecker::new().check_resolved_program(resolved)
+        };
+
+        let header = "typ Wrap(T): rec = { item: T };\n\
+                      fun[] need_send(T: send)(x: T): int = { return 0; };\n\
+                      fun[] need_share(T: share)(x: T): int = { return 0; };\n\
+                      fun[] need_clone(T: clone)(x: T): int = { return 0; };\n\
+                      fun[] need_copy(T: copy)(x: T): int = { return 0; };\n";
+
+        assert!(
+            check_src(
+                "at_06_vec_send_fail",
+                &format!("{header}fun[] outer(U)(xs: vec[U]): int = {{ return need_send(xs); }};")
+            )
+            .is_err(),
+            "vec[U] without U: send must fail need_send"
+        );
+        assert!(
+            check_src(
+                "at_06_vec_send_ok",
+                &format!(
+                    "{header}fun[] outer(U: send)(xs: vec[U]): int = {{ return need_send(xs); }};"
+                )
+            )
+            .is_ok(),
+            "vec[U] with U: send must pass need_send"
+        );
+        assert!(
+            check_src(
+                "at_06_vec_share_cross_fail",
+                &format!(
+                    "{header}fun[] outer(U: send)(xs: vec[U]): int = {{ return need_share(xs); }};"
+                )
+            )
+            .is_err(),
+            "vec[U] with only U: send must fail need_share"
+        );
+        assert!(
+            check_src(
+                "at_06_vec_clone_fail",
+                &format!("{header}fun[] outer(U)(xs: vec[U]): int = {{ return need_clone(xs); }};")
+            )
+            .is_err(),
+            "vec[U] without U: clone must fail need_clone"
+        );
+        assert!(
+            check_src(
+                "at_06_opt_copy_fail",
+                &format!("{header}fun[] outer(U)(x: opt[U]): int = {{ return need_copy(x); }};")
+            )
+            .is_err(),
+            "opt[U] without U: copy must fail need_copy"
+        );
+        assert!(
+            check_src(
+                "at_06_opt_copy_ok",
+                &format!(
+                    "{header}fun[] outer(U: copy)(x: opt[U]): int = {{ return need_copy(x); }};"
+                )
+            )
+            .is_ok(),
+            "opt[U] with U: copy must pass need_copy"
+        );
+        assert!(
+            check_src(
+                "at_06_wrap_send_fail",
+                &format!("{header}fun[] outer(U)(w: Wrap[U]): int = {{ return need_send(w); }};")
+            )
+            .is_err(),
+            "Wrap[U] without U: send must fail need_send"
+        );
+    }
+
+    #[test]
+    fn at_07_cross_package_import_preserves_copy_capability_claim() {
+        let root = fol_testkit::TempFixture::new("at_07_copy_claim_import");
+        let dep_dir = root.join("dep");
+        let app_dir = root.join("app");
+        std::fs::create_dir_all(&dep_dir).unwrap();
+        std::fs::create_dir_all(&app_dir).unwrap();
+
+        std::fs::write(
+            dep_dir.join("lib.fol"),
+            "typ[exp] Pt()(copy): rec = { x: int, y: int };\n",
+        )
+        .unwrap();
+        std::fs::write(
+            app_dir.join("main.fol"),
+            "use dep: loc = { \"../dep\" };\n\
+             typ Wrap()(copy): rec = { p: dep::Pt };\n\
+             fun[] need_copy(T: copy)(v: T): int = { return 0; };\n\
+             fun[] main(): int = {\n\
+                 var p: dep::Pt = { x = 1, y = 2 };\n\
+                 var w: Wrap = { p = [cpy]p };\n\
+                 return need_copy(p) + need_copy(w);\n\
+             };\n",
+        )
+        .unwrap();
+
+        let mut stream =
+            fol_stream::FileStream::from_file(app_dir.join("main.fol").to_str().unwrap()).unwrap();
+        let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+        let parsed = fol_parser::ast::AstParser::new()
+            .parse_package(&mut lexer)
+            .unwrap();
+        let resolved = fol_resolver::resolve_package_workspace(parsed).unwrap();
+        Typechecker::new()
+            .check_resolved_workspace(resolved)
+            .expect("imported copy record must preserve its copy claim in downstream packages");
+    }
+
+    #[test]
+    fn at_08_map_with_fin_key_rejects_mutating_container_methods() {
+        let temp = fol_testkit::TempFixture::new("at_08_map_fin_key");
+        std::fs::create_dir_all(&temp).unwrap();
+        let file = temp.join("main.fol");
+        std::fs::write(
+            &file,
+            "typ FinKey()(fin): rec = { id: int };\n\
+             pro (FinKey)finalize(): non = { return; };\n\
+             pro[] main(): int = {\n\
+                 var[mut] m: map[FinKey, int] = {};\n\
+                 m.clear();\n\
+                 return 0;\n\
+             };\n",
+        )
+        .unwrap();
+        let mut stream = fol_stream::FileStream::from_file(file.to_str().unwrap()).unwrap();
+        let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+        let parsed = fol_parser::ast::AstParser::new()
+            .parse_package(&mut lexer)
+            .unwrap();
+        let resolved = fol_resolver::resolve_package(parsed).unwrap();
+        let errors = Typechecker::new()
+            .check_resolved_program(resolved)
+            .unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message().contains("container of 'fin' elements")),
+            "expected fin-container error for map[FinKey, int].clear(), got: {errors:?}"
+        );
+    }
+
+    #[test]
+    fn at_10_readonly_capture_and_destructure_enforce_mutability() {
+        let check_src = |name: &str, src: &str| {
+            let temp = fol_testkit::TempFixture::new(name);
+            std::fs::create_dir_all(&temp).unwrap();
+            let file = temp.join("main.fol");
+            std::fs::write(&file, src).unwrap();
+            let mut stream = fol_stream::FileStream::from_file(file.to_str().unwrap()).unwrap();
+            let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+            let parsed = fol_parser::ast::AstParser::new()
+                .parse_package(&mut lexer)
+                .unwrap();
+            let resolved = fol_resolver::resolve_package(parsed).unwrap();
+            Typechecker::new().check_resolved_program(resolved)
+        };
+
+        let capture_errors = check_src(
+            "at_10_readonly_capture",
+            "typ Pair: rec = { left: int, right: int };\n\
+             pro[] main(): int = {\n\
+                 var[mut] r: Pair = { left = 1, right = 2 };\n\
+                 var f = pro()[r[bor]]: int = {\n\
+                     r.left = 9;\n\
+                     return 0;\n\
+                 };\n\
+                 return 0;\n\
+             };\n",
+        )
+        .unwrap_err();
+        assert!(
+            capture_errors.iter().any(|e| {
+                e.kind() == TypecheckErrorKind::BorrowMutability
+                    || e.message().contains("immutable binding")
+            }),
+            "expected immutability/borrow error for mutation through [bor] capture, got: {capture_errors:?}"
+        );
+
+        let destructure_errors = check_src(
+            "at_10_destructure_immutable",
+            "typ Pair: rec = { left: int, right: int };\n\
+             fun[] mk(): set[Pair, int] = { return { { left = 1, right = 2 }, 3 }; };\n\
+             pro[] main(): int = {\n\
+                 var[mut] p: Pair = { left = 0, right = 0 };\n\
+                 {\n\
+                     var p, _n = mk();\n\
+                     p.left = 5;\n\
+                 }\n\
+                 return 0;\n\
+             };\n",
+        )
+        .unwrap_err();
+        assert!(
+            destructure_errors
+                .iter()
+                .any(|e| e.message().contains("immutable binding")),
+            "expected immutable binding error for destructure binding shadowing outer var[mut], got: {destructure_errors:?}"
+        );
+    }
 }

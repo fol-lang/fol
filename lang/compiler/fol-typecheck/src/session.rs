@@ -501,6 +501,14 @@ impl TypecheckSession {
                 }
             }
         }
+        if let Some(capabilities) = foreign_package
+            .program
+            .capability_claims(provenance.foreign_symbol)
+        {
+            for capability in capabilities.clone() {
+                typed.record_capability_claim(local_symbol_id, capability);
+            }
+        }
         let typed_symbol = typed.typed_symbol_mut(local_symbol_id).ok_or_else(|| {
             TypecheckError::new(
                 TypecheckErrorKind::SymbolTableCorrupted,
@@ -691,6 +699,14 @@ impl TypecheckSession {
                         symbol,
                         mounted_symbol_map,
                     );
+                    if let Some(capabilities) =
+                        source_program.generic_capability_constraints(symbol)
+                    {
+                        for capability in capabilities.clone() {
+                            target_program
+                                .record_generic_capability_constraint(local_symbol, capability);
+                        }
+                    }
                     target_program
                         .type_table_mut()
                         .intern(CheckedType::Declared {
@@ -711,6 +727,11 @@ impl TypecheckSession {
                     let mounted = mounted_symbol_map.get(&key).copied();
                     let local_symbol = mounted
                         .unwrap_or_else(|| target_program.intern_external_declaration(origin));
+                    if let Some(capabilities) = source_program.capability_claims(symbol) {
+                        for capability in capabilities.clone() {
+                            target_program.record_capability_claim(local_symbol, capability);
+                        }
+                    }
                     let shell_type =
                         target_program
                             .type_table_mut()

@@ -2273,7 +2273,7 @@ fn check_standard_conformance(
                         continue;
                     }
                 }
-                match first_field_transitively_non_thread_safe(typed, receiver_type) {
+                match first_field_transitively_non_thread_safe(typed, receiver_type, claim) {
                     Ok(Some(offending)) => {
                         let message = format!(
                             "'{claim}' is verified recursively: field '{offending}' transitively contains a value that is not {claim}-safe"
@@ -2892,12 +2892,14 @@ pub(crate) fn type_satisfies_capability(
                 && !type_transitively_non_thread_safe(
                     typed,
                     type_id,
+                    "send",
                     &mut std::collections::BTreeSet::new(),
                 )?
         }
         "share" => !type_transitively_non_thread_safe(
             typed,
             type_id,
+            "share",
             &mut std::collections::BTreeSet::new(),
         )?,
         "fin" => claims_fin,
@@ -5660,6 +5662,19 @@ fn type_contains_aggregate_lacking_declared_copy(
         return Ok(false);
     }
     let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
+    if let Some(CheckedType::Declared {
+        symbol,
+        kind: DeclaredTypeKind::GenericParameter,
+        ..
+    }) = typed.type_table().get(apparent)
+    {
+        if !typed
+            .generic_capability_constraints(*symbol)
+            .is_some_and(|caps| caps.contains("copy"))
+        {
+            return Ok(true);
+        }
+    }
     if let Some(CheckedType::Declared { symbol, .. }) = typed.type_table().get(type_id) {
         let is_aggregate = matches!(
             typed.type_table().get(apparent),
@@ -5823,6 +5838,13 @@ fn type_is_known_non_copy_inner(
             }
             any
         }
+        Some(CheckedType::Declared {
+            symbol,
+            kind: DeclaredTypeKind::GenericParameter,
+            ..
+        }) => !typed
+            .generic_capability_constraints(symbol)
+            .is_some_and(|caps| caps.contains("copy")),
         _ => false,
     })
 }
@@ -5857,12 +5879,23 @@ fn first_known_non_thread_safe_field(
 fn type_transitively_non_thread_safe(
     typed: &TypedProgram,
     type_id: CheckedTypeId,
+    required_capability: &str,
     visiting: &mut std::collections::BTreeSet<CheckedTypeId>,
 ) -> Result<bool, TypecheckError> {
     if type_is_known_non_thread_safe(typed, type_id)? {
         return Ok(true);
     }
     let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
+    if let Some(CheckedType::Declared {
+        symbol,
+        kind: DeclaredTypeKind::GenericParameter,
+        ..
+    }) = typed.type_table().get(apparent)
+    {
+        return Ok(!typed
+            .generic_capability_constraints(*symbol)
+            .is_some_and(|caps| caps.contains(required_capability)));
+    }
     if !visiting.insert(apparent) {
         return Ok(false);
     }
@@ -5901,7 +5934,7 @@ fn type_transitively_non_thread_safe(
         _ => {}
     }
     for field_type in nested {
-        if type_transitively_non_thread_safe(typed, field_type, visiting)? {
+        if type_transitively_non_thread_safe(typed, field_type, required_capability, visiting)? {
             return Ok(true);
         }
     }
@@ -5911,13 +5944,19 @@ fn type_transitively_non_thread_safe(
 fn first_field_transitively_non_thread_safe(
     typed: &TypedProgram,
     type_id: CheckedTypeId,
+    required_capability: &str,
 ) -> Result<Option<String>, TypecheckError> {
     let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
     match typed.type_table().get(apparent).cloned() {
         Some(CheckedType::Record { fields }) => {
             for (name, field_type) in &fields {
                 let mut visiting = std::collections::BTreeSet::new();
-                if type_transitively_non_thread_safe(typed, *field_type, &mut visiting)? {
+                if type_transitively_non_thread_safe(
+                    typed,
+                    *field_type,
+                    required_capability,
+                    &mut visiting,
+                )? {
                     return Ok(Some(name.clone()));
                 }
             }
@@ -5926,7 +5965,12 @@ fn first_field_transitively_non_thread_safe(
             for (name, payload) in &variants {
                 if let Some(payload_type) = payload {
                     let mut visiting = std::collections::BTreeSet::new();
-                    if type_transitively_non_thread_safe(typed, *payload_type, &mut visiting)? {
+                    if type_transitively_non_thread_safe(
+                        typed,
+                        *payload_type,
+                        required_capability,
+                        &mut visiting,
+                    )? {
                         return Ok(Some(name.clone()));
                     }
                 }
@@ -6018,6 +6062,16 @@ fn type_transitively_non_clone(
         return Ok(true);
     }
     let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
+    if let Some(CheckedType::Declared {
+        symbol,
+        kind: DeclaredTypeKind::GenericParameter,
+        ..
+    }) = typed.type_table().get(apparent)
+    {
+        return Ok(!typed
+            .generic_capability_constraints(*symbol)
+            .is_some_and(|caps| caps.contains("clone") || caps.contains("copy")));
+    }
     if !visiting.insert(apparent) {
         return Ok(false);
     }

@@ -1632,7 +1632,12 @@ pub(crate) fn ensure_assignable_target(
                 source_unit_id,
                 scope_id,
                 &binding_name,
-                &[SymbolKind::ValueBinding, SymbolKind::Parameter],
+                &[
+                    SymbolKind::Capture,
+                    SymbolKind::DestructureBinding,
+                    SymbolKind::ValueBinding,
+                    SymbolKind::Parameter,
+                ],
             );
             let declared = symbol
                 .and_then(|symbol| typed.typed_symbol(symbol))
@@ -1695,7 +1700,12 @@ pub(crate) fn ensure_assignable_target(
                 source_unit_id,
                 scope_id,
                 &binding_name,
-                &[SymbolKind::ValueBinding, SymbolKind::Parameter],
+                &[
+                    SymbolKind::Capture,
+                    SymbolKind::DestructureBinding,
+                    SymbolKind::ValueBinding,
+                    SymbolKind::Parameter,
+                ],
             );
             if symbol
                 .and_then(|symbol| typed.typed_symbol(symbol))
@@ -1863,6 +1873,8 @@ fn ensure_binding_reassignable(
         scope_id,
         name,
         &[
+            SymbolKind::Capture,
+            SymbolKind::DestructureBinding,
             SymbolKind::ValueBinding,
             SymbolKind::LabelBinding,
             SymbolKind::Parameter,
@@ -1872,7 +1884,10 @@ fn ensure_binding_reassignable(
     .is_some_and(|symbol| {
         matches!(
             symbol.kind,
-            SymbolKind::ValueBinding | SymbolKind::LabelBinding
+            SymbolKind::ValueBinding
+                | SymbolKind::LabelBinding
+                | SymbolKind::Capture
+                | SymbolKind::DestructureBinding
         ) && !symbol.is_mutable
     });
     if known_immutable {
@@ -1960,6 +1975,7 @@ pub(crate) fn resolve_container_method_receiver(
         &binding_name,
         &[
             SymbolKind::Capture,
+            SymbolKind::DestructureBinding,
             SymbolKind::ValueBinding,
             SymbolKind::Parameter,
         ],
@@ -2118,7 +2134,9 @@ pub(crate) fn resolve_container_method_receiver(
     // indexed path means one rule to reason about for `fin` containers.
     let finalized = match &family {
         ContainerFamily::Vector { element } => typed.type_resolves_to_fin(*element),
-        ContainerFamily::Map { value, .. } => typed.type_resolves_to_fin(*value),
+        ContainerFamily::Map { key, value } => {
+            typed.type_resolves_to_fin(*key) || typed.type_resolves_to_fin(*value)
+        }
         ContainerFamily::Relation { .. } => false,
     };
     if finalized {
@@ -2149,6 +2167,8 @@ fn binding_is_mutable_by_name(
         scope_id,
         name,
         &[
+            SymbolKind::Capture,
+            SymbolKind::DestructureBinding,
             SymbolKind::ValueBinding,
             SymbolKind::LabelBinding,
             SymbolKind::Parameter,

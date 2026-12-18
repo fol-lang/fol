@@ -659,18 +659,14 @@ fn walk_statement(
                     return Ok(None);
                 }
             }
-            let mut bodies: Vec<&[AstNode]> = arms.iter().map(|arm| arm.body.as_slice()).collect();
-            if let Some(body) = default {
-                bodies.push(body);
-            }
-            join_branches(
+            walk_select(
                 typed,
                 resolved,
                 index,
                 routine,
                 context,
-                bodies,
-                "select",
+                arms,
+                default,
                 state,
                 false,
                 break_exits,
@@ -678,26 +674,58 @@ fn walk_statement(
         }
 
         AstNode::Loop {
-            condition, body, ..
+            syntax_id,
+            condition,
+            body,
+            ..
         } => {
+            let mut binder_symbol = None;
+            let mut loop_breaks = Vec::new();
+            let mut body_state;
+            let entry: BTreeSet<SymbolId>;
+            let inner: Context;
             match condition.as_ref() {
                 fol_parser::ast::LoopCondition::Condition(expr) => {
+                    entry = state
+                        .iter()
+                        .filter(|(_, slot)| slot.held)
+                        .map(|(symbol, _)| *symbol)
+                        .collect();
+                    inner = Context {
+                        loop_entry: Some(state.keys().copied().collect()),
+                        in_deferred: context.in_deferred,
+                    };
+                    let mut cond_state = state.clone();
                     if !walk_expr(
                         typed,
                         resolved,
                         index,
                         routine,
-                        context,
+                        &inner,
                         expr,
-                        &mut state,
-                        break_exits.as_deref_mut(),
+                        &mut cond_state,
+                        Some(&mut loop_breaks),
                     )? {
-                        return Ok(None);
+                        return agree_on_release(loop_breaks, "loop");
                     }
+                    for symbol in &entry {
+                        if cond_state.get(symbol).is_some_and(|slot| !slot.held) {
+                            let slot = &state[symbol];
+                            return Err(error_at(
+                                format!(
+                                    "'{}' is released inside a loop, so a second iteration would release it again; move the release after the loop",
+                                    slot.name
+                                ),
+                                slot.acquired.clone(),
+                            ));
+                        }
+                    }
+                    body_state = cond_state;
                 }
                 fol_parser::ast::LoopCondition::Iteration {
+                    var,
                     iterable,
-                    condition,
+                    condition: guard,
                     ..
                 } => {
                     if !walk_expr(
@@ -712,44 +740,104 @@ fn walk_statement(
                     )? {
                         return Ok(None);
                     }
-                    if let Some(condition) = condition {
+                    entry = state
+                        .iter()
+                        .filter(|(_, slot)| slot.held)
+                        .map(|(symbol, _)| *symbol)
+                        .collect();
+                    inner = Context {
+                        loop_entry: Some(state.keys().copied().collect()),
+                        in_deferred: context.in_deferred,
+                    };
+                    binder_symbol = syntax_id
+                        .and_then(|id| resolved.scope_for_syntax(id))
+                        .and_then(|scope| {
+                            resolved
+                                .symbols_in_scope(scope)
+                                .into_iter()
+                                .find(|s| s.kind == SymbolKind::LoopBinder && s.name == *var)
+                        })
+                        .filter(|sym| symbol_is_linear(typed, sym.id))
+                        .map(|sym| (sym.id, var.clone(), sym.origin.clone()));
+                    body_state = state.clone();
+                    if let Some((sym, name, origin)) = &binder_symbol {
+                        body_state.insert(
+                            *sym,
+                            Slot {
+                                name: name.clone(),
+                                acquired: origin.clone(),
+                                held: true,
+                            },
+                        );
+                    }
+                    if let Some(guard) = guard {
                         if !walk_expr(
                             typed,
                             resolved,
                             index,
                             routine,
-                            context,
-                            condition,
-                            &mut state,
-                            break_exits.as_deref_mut(),
+                            &inner,
+                            guard,
+                            &mut body_state,
+                            Some(&mut loop_breaks),
                         )? {
-                            return Ok(None);
+                            let mut exits = vec![state];
+                            exits.extend(loop_breaks);
+                            return agree_on_release(exits, "loop");
+                        }
+                        for symbol in &entry {
+                            if body_state.get(symbol).is_some_and(|slot| !slot.held) {
+                                let slot = &state[symbol];
+                                return Err(error_at(
+                                    format!(
+                                        "'{}' is released inside a loop, so a second iteration would release it again; move the release after the loop",
+                                        slot.name
+                                    ),
+                                    slot.acquired.clone(),
+                                ));
+                            }
+                        }
+                        if let Some((sym, _, _)) = &binder_symbol {
+                            if let Some(slot) = body_state.get(sym) {
+                                if slot.held {
+                                    return Err(error_at(
+                                        format!(
+                                            "the loop guard can skip an iteration while still holding the linear resource '{}'; release it in the guard or check inside the loop body",
+                                            slot.name
+                                        ),
+                                        slot.acquired.clone(),
+                                    ));
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            let entry: BTreeSet<SymbolId> = state
-                .iter()
-                .filter(|(_, slot)| slot.held)
-                .map(|(symbol, _)| *symbol)
-                .collect();
-            let inner = Context {
-                loop_entry: Some(state.keys().copied().collect()),
-                in_deferred: context.in_deferred,
-            };
-            let mut loop_breaks = Vec::new();
-            if let Some(after) = walk_block(
+            if let Some(mut after) = walk_block(
                 typed,
                 resolved,
                 index,
                 routine,
                 &inner,
                 body,
-                state.clone(),
+                body_state,
                 false,
                 Some(&mut loop_breaks),
             )? {
+                if let Some((sym, _, _)) = &binder_symbol {
+                    if let Some(slot) = after.remove(sym) {
+                        if slot.held {
+                            return Err(error_at(
+                                format!(
+                                    "the scope ends while still holding the linear resource '{}'; release it with a consuming call or discard the failure with '[fin]{}'",
+                                    slot.name, slot.name
+                                ),
+                                slot.acquired,
+                            ));
+                        }
+                    }
+                }
                 for symbol in &entry {
                     if after.get(symbol).is_some_and(|slot| !slot.held) {
                         let slot = &state[symbol];
@@ -1111,21 +1199,104 @@ fn on_binding_symbol(
     Some((symbol.id, name.clone(), origin))
 }
 
+fn select_arm_binding_symbol(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    arm: &fol_parser::ast::SelectArm,
+    used_scopes: &mut BTreeSet<ScopeId>,
+    routine: &RoutineScope,
+) -> Option<(SymbolId, String, Option<SyntaxOrigin>)> {
+    let scope = arm
+        .binding_syntax_id
+        .and_then(|id| resolved.scope_for_syntax(id))
+        .or_else(|| {
+            resolved
+                .scopes
+                .iter_with_ids()
+                .find_map(|(scope_id, scope)| {
+                    (scope.source_unit == Some(routine.source_unit)
+                        && !used_scopes.contains(&scope_id)
+                        && scope.symbols.iter().any(|symbol_id| {
+                            resolved.symbol(*symbol_id).is_some_and(|symbol| {
+                                symbol.kind == SymbolKind::ValueBinding
+                                    && symbol.name == arm.binding
+                            })
+                        }))
+                    .then_some(scope_id)
+                })
+        })?;
+    used_scopes.insert(scope);
+    let symbol = resolved
+        .symbols_in_scope(scope)
+        .into_iter()
+        .find(|s| s.kind == SymbolKind::ValueBinding && s.name == arm.binding)?;
+    if !symbol_is_linear(typed, symbol.id) {
+        return None;
+    }
+    let origin = arm
+        .binding_syntax_id
+        .and_then(|id| resolved.syntax_index().origin(id).cloned())
+        .or_else(|| symbol.origin.clone());
+    Some((symbol.id, arm.binding.clone(), origin))
+}
+
 #[allow(clippy::too_many_arguments)]
-fn join_branches(
+fn walk_select(
     typed: &TypedProgram,
     resolved: &ResolvedProgram,
     index: &SymbolIndex,
     routine: &RoutineScope,
     context: &Context,
-    bodies: Vec<&[AstNode]>,
-    construct: &str,
+    arms: &[fol_parser::ast::SelectArm],
+    default: &Option<Vec<AstNode>>,
     state: State,
     value_producing: bool,
     mut break_exits: Option<&mut Vec<State>>,
 ) -> Result<Option<State>, TypecheckError> {
     let mut survivors: Vec<State> = Vec::new();
-    for body in bodies {
+    let mut used_scopes = BTreeSet::new();
+    for arm in arms {
+        let mut branch_state = state.clone();
+        let arm_binding =
+            select_arm_binding_symbol(typed, resolved, arm, &mut used_scopes, routine);
+        if let Some((sym, name, origin)) = &arm_binding {
+            branch_state.insert(
+                *sym,
+                Slot {
+                    name: name.clone(),
+                    acquired: origin.clone(),
+                    held: true,
+                },
+            );
+        }
+        if let Some(mut after) = walk_block(
+            typed,
+            resolved,
+            index,
+            routine,
+            context,
+            &arm.body,
+            branch_state,
+            value_producing,
+            break_exits.as_deref_mut(),
+        )? {
+            if let Some((sym, _, _)) = &arm_binding {
+                if let Some(slot) = after.remove(sym) {
+                    if slot.held {
+                        return Err(error_at(
+                            format!(
+                                "the scope ends while still holding the linear resource '{}'; release it with a consuming call or discard the failure with '[fin]{}'",
+                                slot.name, slot.name
+                            ),
+                            slot.acquired,
+                        ));
+                    }
+                }
+            }
+            survivors.push(after);
+        }
+    }
+    if let Some(body) = default {
         if let Some(after) = walk_block(
             typed,
             resolved,
@@ -1133,14 +1304,14 @@ fn join_branches(
             routine,
             context,
             body,
-            state.clone(),
+            state,
             value_producing,
-            break_exits.as_deref_mut(),
+            break_exits,
         )? {
             survivors.push(after);
         }
     }
-    agree_on_release(survivors, construct)
+    agree_on_release(survivors, "select")
 }
 
 fn agree_on_release(
@@ -1456,6 +1627,50 @@ fn walk_expr(
             }
             return Ok(false);
         }
+        AstNode::BinaryOp {
+            op: op @ (BinaryOperator::And | BinaryOperator::Or),
+            left,
+            right,
+        } => {
+            if !walk_expr(
+                typed,
+                resolved,
+                index,
+                routine,
+                context,
+                left,
+                state,
+                break_exits.as_deref_mut(),
+            )? {
+                return Ok(false);
+            }
+            let lhs_short_circuit = state.clone();
+            let mut rhs_state = state.clone();
+            let rhs_falls_through = walk_expr(
+                typed,
+                resolved,
+                index,
+                routine,
+                context,
+                right,
+                &mut rhs_state,
+                break_exits,
+            )?;
+            let mut survivors = vec![lhs_short_circuit];
+            if rhs_falls_through {
+                survivors.push(rhs_state);
+            }
+            let label = match op {
+                BinaryOperator::And => "and",
+                BinaryOperator::Or => "or",
+                _ => unreachable!(),
+            };
+            if let Some(joined) = agree_on_release(survivors, label)? {
+                *state = joined;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
         AstNode::PatternAccess {
             container,
             patterns,
@@ -1565,18 +1780,14 @@ fn walk_expr(
                     return Ok(false);
                 }
             }
-            let mut bodies: Vec<&[AstNode]> = arms.iter().map(|arm| arm.body.as_slice()).collect();
-            if let Some(body) = default {
-                bodies.push(body);
-            }
-            return match join_branches(
+            return match walk_select(
                 typed,
                 resolved,
                 index,
                 routine,
                 context,
-                bodies,
-                "select",
+                arms,
+                default,
                 state.clone(),
                 true,
                 break_exits,
@@ -1970,5 +2181,153 @@ pro[] bad(): non = {{
                 .contains("returns a linear resource and its result is discarded")),
             "{err:?}"
         );
+    }
+
+    #[test]
+    fn at_05_short_circuit_and_or_reject_conditional_linear_release() {
+        let and_source = format!(
+            "{LIN_HEADER}
+pro[] consume_bool(h: Handle): bol = {{
+    close([mov]h);
+    return true;
+}};
+pro[] bad_and(flag: bol): bol = {{
+    var h: Handle = make();
+    return flag and consume_bool([mov]h);
+}};
+"
+        );
+        let err = check(&and_source).unwrap_err();
+        assert!(
+            err.iter()
+                .any(|e| e.message().contains("released on some branches")),
+            "{err:?}"
+        );
+
+        let or_source = format!(
+            "{LIN_HEADER}
+pro[] consume_bool(h: Handle): bol = {{
+    close([mov]h);
+    return false;
+}};
+pro[] bad_or(flag: bol): bol = {{
+    var h: Handle = make();
+    return flag or consume_bool([mov]h);
+}};
+"
+        );
+        let err = check(&or_source).unwrap_err();
+        assert!(
+            err.iter()
+                .any(|e| e.message().contains("released on some branches")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn at_05_loop_condition_and_guard_reject_outer_linear_release() {
+        let tok_header = r#"
+typ Tok()(lin): rec = { id: int };
+fun[] make_tok(): Tok = { return { id = 1 }; };
+pro[] consume_bool(t: Tok): bol = {
+    [mov]t;
+    return false;
+};
+"#;
+        let cond_source = format!(
+            "{tok_header}
+pro[] bad_cond(): non = {{
+    var t: Tok = make_tok();
+    loop (consume_bool([mov]t)) {{
+    }}
+}};
+"
+        );
+        let err = check(&cond_source).unwrap_err();
+        assert!(
+            err.iter()
+                .any(|e| e.message().contains("released inside a loop")),
+            "{err:?}"
+        );
+
+        let guard_source = format!(
+            "{tok_header}
+pro[] bad_guard(xs: vec[int]): non = {{
+    var t: Tok = make_tok();
+    loop (x in xs when consume_bool([mov]t)) {{
+    }}
+}};
+"
+        );
+        let err = check(&guard_source).unwrap_err();
+        assert!(
+            err.iter()
+                .any(|e| e.message().contains("released inside a loop")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn at_05_iteration_loop_tracks_linear_binder() {
+        let bad_source = format!(
+            "{LIN_HEADER}
+pro[] bad_iter(ch: chn[Handle]): non = {{
+    loop (h in ch[rx]) {{
+        var id: int = h.id;
+    }}
+}};
+"
+        );
+        let err = check(&bad_source).unwrap_err();
+        assert!(
+            err.iter()
+                .any(|e| e.message().contains("still holding the linear resource")),
+            "{err:?}"
+        );
+
+        let ok_source = format!(
+            "{LIN_HEADER}
+pro[] ok_iter(ch: chn[Handle]): non = {{
+    loop (h in ch[rx]) {{
+        close([mov]h);
+    }}
+}};
+"
+        );
+        assert!(check(&ok_source).is_ok(), "{:?}", check(&ok_source));
+    }
+
+    #[test]
+    fn at_05_select_arm_tracks_linear_binding() {
+        let bad_source = format!(
+            "{LIN_HEADER}
+pro[] bad_select(ch: chn[Handle]): non = {{
+    select {{
+        when ch[rx] as h {{
+            var id: int = h.id;
+        }}
+    }}
+}};
+"
+        );
+        let err = check(&bad_source).unwrap_err();
+        assert!(
+            err.iter()
+                .any(|e| e.message().contains("still holding the linear resource")),
+            "{err:?}"
+        );
+
+        let ok_source = format!(
+            "{LIN_HEADER}
+pro[] ok_select(ch: chn[Handle]): non = {{
+    select {{
+        when ch[rx] as h {{
+            close([mov]h);
+        }}
+    }}
+}};
+"
+        );
+        assert!(check(&ok_source).is_ok(), "{:?}", check(&ok_source));
     }
 }
