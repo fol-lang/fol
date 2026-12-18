@@ -1063,21 +1063,12 @@ pub(crate) fn reject_repeated_outer_move(
     }))
 }
 
-/// §2.2: reject an untagged transfer of a CONCRETE move-only value at a transfer
-/// boundary (assignment, return, call argument, ...). Fires only for a bare
-/// identifier whose type moves on transfer and is not a generic parameter —
-/// generic-`T` transfers are conditional obligations tagged at the concrete call
-/// site. `describe` names the boundary in the diagnostic.
-pub(crate) fn reject_untagged_owned_transfer(
+/// Rejects a bare borrowed-environment closure identifier escaping its scope.
+pub(crate) fn reject_escaping_bor_env_closure(
     typed: &TypedProgram,
     resolved: &ResolvedProgram,
     value: &AstNode,
-    actual: crate::CheckedTypeId,
-    describe: &str,
 ) -> Result<(), TypecheckError> {
-    // §5.3: a closure whose environment holds loans is a local, nonescaping
-    // value — it cannot be returned, passed, stored, or rebound. Every such
-    // egress boundary routes through this helper with a bare identifier.
     if let AstNode::Identifier {
         syntax_id: Some(syntax_id),
         ..
@@ -1107,6 +1098,22 @@ pub(crate) fn reject_untagged_owned_transfer(
             ));
         }
     }
+    Ok(())
+}
+
+/// §2.2: reject an untagged transfer of a CONCRETE move-only value at a transfer
+/// boundary (assignment, return, call argument, ...). Fires only for a bare
+/// identifier whose type moves on transfer and is not a generic parameter —
+/// generic-`T` transfers are conditional obligations tagged at the concrete call
+/// site. `describe` names the boundary in the diagnostic.
+pub(crate) fn reject_untagged_owned_transfer(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    value: &AstNode,
+    actual: crate::CheckedTypeId,
+    describe: &str,
+) -> Result<(), TypecheckError> {
+    reject_escaping_bor_env_closure(typed, resolved, value)?;
     if matches!(
         super::helpers::strip_comments(value),
         AstNode::Identifier { .. }

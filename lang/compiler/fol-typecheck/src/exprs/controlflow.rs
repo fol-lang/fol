@@ -1068,6 +1068,7 @@ pub(crate) fn type_return(
         "return expression",
     )?
     .required_value("return expression does not have a type")?;
+    super::bindings::reject_escaping_bor_env_closure(typed, resolved, value)?;
     ensure_assignable(
         typed,
         expected,

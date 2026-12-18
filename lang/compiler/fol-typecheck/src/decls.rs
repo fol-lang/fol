@@ -3730,8 +3730,16 @@ fn lower_type_inner(
                 });
             }
             let raw = matches!(qualifier, PointerQualifier::Raw | PointerQualifier::RawMut);
-            if !raw {
-                reject_heap_backed_type_in_core(typed, resolved, typ, "ptr[...]", None)?;
+            if !raw && typed.capability_model() == crate::TypecheckCapabilityModel::Core {
+                let message = "ptr[...] pointer construction requires heap support and is unavailable in 'fol_model = core'; choose fol_model = 'memo'";
+                return Err(match type_origin(resolved, typ) {
+                    Some(origin) => TypecheckError::with_origin(
+                        TypecheckErrorKind::Unsupported,
+                        message,
+                        origin,
+                    ),
+                    None => TypecheckError::new(TypecheckErrorKind::Unsupported, message),
+                });
             }
             let mutable = matches!(qualifier, PointerQualifier::RawMut);
             let weak = matches!(qualifier, PointerQualifier::Weak);
