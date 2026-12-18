@@ -160,6 +160,7 @@ fn render_dynamic_runtime(default_soname: &str) -> String {
         "    const __FOL_DEFAULT_SONAME: &str = {default_soname:?};\n\
          \x20   const __FOL_RTLD_NOW_LOCAL: core::ffi::c_int = 2;\n\
          \x20   static __FOL_DL_HANDLE: std::sync::Mutex<Option<(std::string::String, usize)>> = std::sync::Mutex::new(None);\n\
+         \x20   static __FOL_DL_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);\n\
          \x20   static __FOL_DL_ERR: std::sync::Mutex<std::string::String> = std::sync::Mutex::new(std::string::String::new());\n\
          \x20   extern \"C\" {{\n\
          \x20       fn dlopen(filename: *const core::ffi::c_char, flags: core::ffi::c_int) -> *mut core::ffi::c_void;\n\
@@ -171,19 +172,17 @@ fn render_dynamic_runtime(default_soname: &str) -> String {
          \x20           *guard = msg;\n\
          \x20       }}\n\
          \x20   }}\n\
-         \x20   fn __fol_open_path(path: &str) -> Result<usize, std::string::String> {{\n\
+         \x20   fn __fol_open_path(path: &str) -> Result<(u64, usize), std::string::String> {{\n\
          \x20       let mut guard = __FOL_DL_HANDLE.lock().unwrap_or_else(|e| e.into_inner());\n\
          \x20       if let Some((ref loaded_path, h)) = *guard {{\n\
          \x20           if loaded_path == path {{\n\
-         \x20               return Ok(h);\n\
+         \x20               return Ok((__FOL_DL_GEN.load(std::sync::atomic::Ordering::Acquire), h));\n\
          \x20           }}\n\
          \x20       }}\n\
          \x20       let cpath = std::ffi::CString::new(path)\n\
          \x20           .map_err(|_| std::string::String::from(\"library path contains interior NUL\"))?;\n\
-         \x20       // SAFETY: `cpath` is a NUL-terminated library name/path; handle stays resident.\n\
          \x20       let handle = unsafe {{ dlopen(cpath.as_ptr(), __FOL_RTLD_NOW_LOCAL) }};\n\
          \x20       if handle.is_null() {{\n\
-         \x20           // SAFETY: `dlerror` returns NULL or a NUL-terminated error string.\n\
          \x20           let msg = unsafe {{\n\
          \x20               let err = dlerror();\n\
          \x20               if err.is_null() {{\n\
@@ -198,28 +197,28 @@ fn render_dynamic_runtime(default_soname: &str) -> String {
          \x20       __fol_set_dl_err(std::string::String::new());\n\
          \x20       let addr = handle as usize;\n\
          \x20       *guard = Some((std::string::String::from(path), addr));\n\
-         \x20       Ok(addr)\n\
+         \x20       let gen = __FOL_DL_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;\n\
+         \x20       Ok((gen, addr))\n\
          \x20   }}\n\
-         \x20   fn __fol_current_or_default() -> Result<usize, std::string::String> {{\n\
+         \x20   fn __fol_current_or_default() -> Result<(u64, usize), std::string::String> {{\n\
          \x20       {{\n\
          \x20           let guard = __FOL_DL_HANDLE.lock().unwrap_or_else(|e| e.into_inner());\n\
          \x20           if let Some((_, h)) = *guard {{\n\
-         \x20               return Ok(h);\n\
+         \x20               return Ok((__FOL_DL_GEN.load(std::sync::atomic::Ordering::Acquire), h));\n\
          \x20           }}\n\
          \x20       }}\n\
          \x20       __fol_open_path(__FOL_DEFAULT_SONAME)\n\
          \x20   }}\n\
-         \x20   fn __fol_resolve_sym(name: &str) -> *mut core::ffi::c_void {{\n\
-         \x20       let handle = __fol_current_or_default().unwrap_or_else(|err| {{\n\
+         \x20   fn __fol_resolve_sym(name: &str) -> (u64, *mut core::ffi::c_void) {{\n\
+         \x20       let (gen, handle) = __fol_current_or_default().unwrap_or_else(|err| {{\n\
          \x20           panic!(\"fol interop fault: failed to dynamically load '{{__FOL_DEFAULT_SONAME}}': {{err}}\")\n\
          \x20       }});\n\
          \x20       let cname = std::ffi::CString::new(name).expect(\"C symbol has no interior NUL\");\n\
-         \x20       // SAFETY: `handle` is a live process-resident dlopen handle and `cname` is NUL-terminated.\n\
          \x20       let ptr = unsafe {{ dlsym(handle as *mut core::ffi::c_void, cname.as_ptr()) }};\n\
          \x20       if ptr.is_null() {{\n\
          \x20           panic!(\"fol interop fault: symbol '{{name}}' not found in '{{__FOL_DEFAULT_SONAME}}'\");\n\
          \x20       }}\n\
-         \x20       ptr\n\
+         \x20       (gen, ptr)\n\
          \x20   }}\n\n"
     )
 }
@@ -251,7 +250,6 @@ fn render_symbol_resolver(
         };
         let resolve_expr = format!(
             "let __cname = std::ffi::CString::new({symbol:?}).expect(\"symbol has no NUL\");\n\
-             \x20               // SAFETY: `{loader}` resolves a C proc address for `{symbol}`.\n\
              \x20               let __raw = unsafe {{ {loader_call}(__cname.as_ptr() as *const _) }};\n\
              \x20               let __addr = __fol_proc_addr(__raw);\n\
              \x20               if __addr == 0 {{\n\
@@ -259,35 +257,73 @@ fn render_symbol_resolver(
              \x20               }}\n\
              \x20               __addr"
         );
-        format!(
-            "    #[inline]\n\
-             \x20   fn __fol_sym_{symbol}() -> {fn_sig} {{\n\
-             \x20       #[inline(always)]\n\
-             \x20       fn __fol_proc_addr<T>(v: T) -> usize {{\n\
-             \x20           const {{ assert!(core::mem::size_of::<T>() == core::mem::size_of::<usize>()); }}\n\
-             \x20           // SAFETY: proc-address loaders return a pointer-sized raw pointer or Option<fn>.\n\
-             \x20           unsafe {{ core::mem::transmute_copy(&v) }}\n\
-             \x20       }}\n\
-             \x20       static __SLOT: std::sync::OnceLock<{fn_sig}> = std::sync::OnceLock::new();\n\
-             \x20       *__SLOT.get_or_init(|| {{\n\
-             \x20           let __addr = {{\n\
-             \x20               {resolve_expr}\n\
-             \x20           }};\n\
-             \x20           // SAFETY: resolved pointer matches header-measured C signature for `{symbol}`.\n\
-             \x20           unsafe {{ core::mem::transmute::<usize, {fn_sig}>(__addr) }}\n\
-             \x20       }})\n\
-             \x20   }}\n"
-        )
+        if is_dynamic {
+            format!(
+                "    #[inline]\n\
+                 \x20   fn __fol_sym_{symbol}() -> {fn_sig} {{\n\
+                 \x20       #[inline(always)]\n\
+                 \x20       fn __fol_proc_addr<T>(v: T) -> usize {{\n\
+                 \x20           const {{ assert!(core::mem::size_of::<T>() == core::mem::size_of::<usize>()); }}\n\
+                 \x20           unsafe {{ core::mem::transmute_copy(&v) }}\n\
+                 \x20       }}\n\
+                 \x20       static __SLOT: std::sync::RwLock<Option<(u64, {fn_sig})>> = std::sync::RwLock::new(None);\n\
+                 \x20       let __cur_gen = __FOL_DL_GEN.load(std::sync::atomic::Ordering::Acquire);\n\
+                 \x20       if __cur_gen != 0 {{\n\
+                 \x20           let __guard = __SLOT.read().unwrap_or_else(|e| e.into_inner());\n\
+                 \x20           if let Some((__gen, __func)) = *__guard {{\n\
+                 \x20               if __gen == __cur_gen {{\n\
+                 \x20                   return __func;\n\
+                 \x20               }}\n\
+                 \x20           }}\n\
+                 \x20       }}\n\
+                 \x20       let __addr = {{\n\
+                 \x20           {resolve_expr}\n\
+                 \x20       }};\n\
+                 \x20       let __resolved_gen = __FOL_DL_GEN.load(std::sync::atomic::Ordering::Acquire);\n\
+                 \x20       let __func: {fn_sig} = unsafe {{ core::mem::transmute::<usize, {fn_sig}>(__addr) }};\n\
+                 \x20       let mut __guard = __SLOT.write().unwrap_or_else(|e| e.into_inner());\n\
+                 \x20       *__guard = Some((__resolved_gen, __func));\n\
+                 \x20       __func\n\
+                 \x20   }}\n"
+            )
+        } else {
+            format!(
+                "    #[inline]\n\
+                 \x20   fn __fol_sym_{symbol}() -> {fn_sig} {{\n\
+                 \x20       #[inline(always)]\n\
+                 \x20       fn __fol_proc_addr<T>(v: T) -> usize {{\n\
+                 \x20           const {{ assert!(core::mem::size_of::<T>() == core::mem::size_of::<usize>()); }}\n\
+                 \x20           unsafe {{ core::mem::transmute_copy(&v) }}\n\
+                 \x20       }}\n\
+                 \x20       static __SLOT: std::sync::OnceLock<{fn_sig}> = std::sync::OnceLock::new();\n\
+                 \x20       *__SLOT.get_or_init(|| {{\n\
+                 \x20           let __addr = {{\n\
+                 \x20               {resolve_expr}\n\
+                 \x20           }};\n\
+                 \x20           unsafe {{ core::mem::transmute::<usize, {fn_sig}>(__addr) }}\n\
+                 \x20       }})\n\
+                 \x20   }}\n"
+            )
+        }
     } else {
         format!(
             "    #[inline]\n\
              \x20   fn __fol_sym_{symbol}() -> {fn_sig} {{\n\
-             \x20       static __SLOT: std::sync::OnceLock<{fn_sig}> = std::sync::OnceLock::new();\n\
-             \x20       *__SLOT.get_or_init(|| {{\n\
-             \x20           let __ptr = __fol_resolve_sym({symbol:?});\n\
-             \x20           // SAFETY: resolved pointer matches header-measured C signature for `{symbol}`.\n\
-             \x20           unsafe {{ core::mem::transmute::<*mut core::ffi::c_void, {fn_sig}>(__ptr) }}\n\
-             \x20       }})\n\
+             \x20       static __SLOT: std::sync::RwLock<Option<(u64, {fn_sig})>> = std::sync::RwLock::new(None);\n\
+             \x20       let __cur_gen = __FOL_DL_GEN.load(std::sync::atomic::Ordering::Acquire);\n\
+             \x20       if __cur_gen != 0 {{\n\
+             \x20           let __guard = __SLOT.read().unwrap_or_else(|e| e.into_inner());\n\
+             \x20           if let Some((__gen, __func)) = *__guard {{\n\
+             \x20               if __gen == __cur_gen {{\n\
+             \x20                   return __func;\n\
+             \x20               }}\n\
+             \x20           }}\n\
+             \x20       }}\n\
+             \x20       let (__resolved_gen, __ptr) = __fol_resolve_sym({symbol:?});\n\
+             \x20       let __func: {fn_sig} = unsafe {{ core::mem::transmute::<*mut core::ffi::c_void, {fn_sig}>(__ptr) }};\n\
+             \x20       let mut __guard = __SLOT.write().unwrap_or_else(|e| e.into_inner());\n\
+             \x20       *__guard = Some((__resolved_gen, __func));\n\
+             \x20       __func\n\
              \x20   }}\n"
         )
     };
@@ -1421,7 +1457,8 @@ fn owned_buffer_body(
     let symbol = &routine.symbol;
     let zero_release = release_arguments(interface, routine, destroy, "0")?;
     let mut lines = vec![format!("        let mut {length_name}: {length_type} = 0;")];
-    let mut capacity_check = Vec::new();
+    let mut capacity_validate = Vec::new();
+    let mut capacity_bounds_check = Vec::new();
     let mut invalid_length_release = zero_release.clone();
     if let Some(index) = capacity_index {
         let name = rust_param_name(&routine.parameters[index].name);
@@ -1429,23 +1466,19 @@ fn owned_buffer_body(
         lines.push(format!("        let mut {name}: {ty} = 0;"));
         let refused_release = release_arguments(interface, routine, destroy, &name)?;
         invalid_length_release = refused_release.clone();
-        capacity_check = vec![
+        capacity_validate = vec![
             format!("        let __fol_cap = match usize::try_from({name}) {{"),
             "            Ok(cap) => cap,".to_string(),
             "            Err(_) => {".to_string(),
-            "                // SAFETY: the address came from this domain's producer and is released before faulting."
-                .to_string(),
             format!("                unsafe {{ {destroy_callee}({zero_release}) }};"),
             format!(
                 "                panic!(\"fol interop fault: '{symbol}' reported an invalid buffer capacity\");"
             ),
             "            }".to_string(),
             "        };".to_string(),
+        ];
+        capacity_bounds_check = vec![
             "        if __fol_len > __fol_cap {".to_string(),
-            "            // SAFETY: the address came from this domain's one producer and is"
-                .to_string(),
-            "            // released once, at the capacity it reported, and never read."
-                .to_string(),
             format!("            unsafe {{ {destroy_callee}({refused_release}) }};"),
             format!(
                 "            panic!(\"fol interop fault: '{symbol}' reported a longer buffer than \
@@ -1471,14 +1504,8 @@ fn owned_buffer_body(
 
     let release_args = release_arguments(interface, routine, destroy, &length_name)?;
     lines.extend([
-        format!("        // SAFETY: `{raw}` is the LINC-certified declaration of a symbol this"),
-        "        // provider defines. The out storage is live locals of the declared types,".to_string(),
-        "        // so the pointers handed over are valid for the whole call.".to_string(),
         format!("        let __fol_address = unsafe {{ {raw}({call_args}) }};"),
         "        if __fol_address.is_null() {".to_string(),
-        "            // A provider may report failure by returning NULL, and that is an".to_string(),
-        "            // empty buffer. Claiming a length for one is not: there is no memory".to_string(),
-        "            // the count could be describing.".to_string(),
         format!("            if {length_name} != 0 {{"),
         format!(
             "                panic!(\"fol interop fault: '{symbol}' returned NULL but reported a nonzero length\");"
@@ -1486,13 +1513,14 @@ fn owned_buffer_body(
         "            }".to_string(),
         "            return std::vec::Vec::new();".to_string(),
         "        }".to_string(),
+    ]);
+    lines.extend(capacity_validate);
+    lines.extend([
         format!("        let __fol_len = match usize::try_from({length_name}) {{"),
         format!(
             "            Ok(len) if len.checked_mul(core::mem::size_of::<{elem_ty}>()).is_some_and(|n| n <= isize::MAX as usize) => len,"
         ),
         "            _ => {".to_string(),
-        "                // SAFETY: the address came from this domain's producer and is released before faulting."
-            .to_string(),
         format!("                unsafe {{ {destroy_callee}({invalid_length_release}) }};"),
         format!(
             "                panic!(\"fol interop fault: '{symbol}' reported an invalid buffer length\");"
@@ -1500,7 +1528,7 @@ fn owned_buffer_body(
         "            }".to_string(),
         "        };".to_string(),
     ]);
-    lines.extend(capacity_check);
+    lines.extend(capacity_bounds_check);
     lines.extend([
         format!("        let __fol_typed = __fol_address as *const {elem_ty};"),
         "        if !__fol_typed.is_aligned() {".to_string(),
@@ -2497,8 +2525,15 @@ mod tests {
             "got:\n{rendered}"
         );
         assert!(
-            rendered
-                .contains("static __SLOT: std::sync::OnceLock<unsafe extern \"C\" fn(i32) -> i32>"),
+            rendered.contains(
+                "static __SLOT: std::sync::RwLock<Option<(u64, unsafe extern \"C\" fn(i32) -> i32)>>"
+            ),
+            "got:\n{rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "static __FOL_DL_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);"
+            ),
             "got:\n{rendered}"
         );
         assert!(
@@ -2746,6 +2781,187 @@ mod tests {
         assert!(
             run.status.success(),
             "runtime check failed:\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
+    #[test]
+    fn owned_buffer_validates_cap_before_len_and_dynamic_load_invalidates_symbol_cache() {
+        let mut cap_iface = scalar_interface();
+        let i32_id = cap_iface.types.intern_int(fol_types::IntWidth::I32);
+        let out_i32 = cap_iface.types.intern(AbiType::Pointer {
+            target: i32_id,
+            mutability: AbiMutability::Mutable,
+            nullability: AbiNullability::NonNull,
+            ownership: AbiOwnership::Borrowed,
+            escape: AbiEscape::CallScoped,
+            destructor: None,
+        });
+        let buf_ptr = cap_iface.types.intern(AbiType::Pointer {
+            target: i32_id,
+            mutability: AbiMutability::Mutable,
+            nullability: AbiNullability::Nullable,
+            ownership: AbiOwnership::Transferred,
+            escape: AbiEscape::CallScoped,
+            destructor: Some("c_free_cap_buf".to_string()),
+        });
+        let void_id = cap_iface.types.intern(AbiType::Void);
+
+        let mut producer = cap_iface.routines[0].clone();
+        producer.symbol = "c_make_cap_buf".to_string();
+        producer.fol_name = "make_cap_buf".to_string();
+        producer.parameters = vec![
+            AbiParameter {
+                name: "len".to_string(),
+                type_id: out_i32,
+                direction: AbiDirection::Out,
+            },
+            AbiParameter {
+                name: "cap".to_string(),
+                type_id: out_i32,
+                direction: AbiDirection::Out,
+            },
+        ];
+        producer.result = buf_ptr;
+        producer.owned_buffer = Some(fol_abi::OwnedBufferUse {
+            domain: "CapBuf".to_string(),
+            role: fol_abi::BufferRole::Produces,
+            length: "len".to_string(),
+            capacity: Some("cap".to_string()),
+        });
+        producer.owned_destroy = Some("c_free_cap_buf".to_string());
+
+        let mut destroy = cap_iface.routines[0].clone();
+        destroy.symbol = "c_free_cap_buf".to_string();
+        destroy.fol_name = "free_cap_buf".to_string();
+        destroy.parameters = vec![
+            AbiParameter {
+                name: "ptr".to_string(),
+                type_id: buf_ptr,
+                direction: AbiDirection::In,
+            },
+            AbiParameter {
+                name: "cap".to_string(),
+                type_id: i32_id,
+                direction: AbiDirection::In,
+            },
+        ];
+        destroy.result = void_id;
+        destroy.owned_buffer = Some(fol_abi::OwnedBufferUse {
+            domain: "CapBuf".to_string(),
+            role: fol_abi::BufferRole::Consumes,
+            length: "cap".to_string(),
+            capacity: None,
+        });
+
+        cap_iface.routines = vec![producer, destroy];
+        let cap_adapter =
+            render_adapter_module(&cap_iface, "crate::fol_raw", &Default::default()).unwrap();
+
+        let mut dyn_iface = scalar_interface();
+        dyn_iface.alias = "c_swap".to_string();
+        dyn_iface.routines.truncate(1);
+        dyn_iface.routines[0].symbol = "c_version".to_string();
+        dyn_iface.routines[0].fol_name = "version".to_string();
+        dyn_iface.routines[0].parameters.clear();
+        crate::interface::attach_dynamic_loader_routines(&mut dyn_iface);
+        let mut raw_sigs = crate::interface::RawFnSignatures::new();
+        raw_sigs.insert(
+            "c_version".to_string(),
+            "unsafe extern \"C\" fn() -> i32".to_string(),
+        );
+        let dyn_adapter = render_adapter_module_with_dispatch(
+            &dyn_iface,
+            "crate::fol_raw",
+            &Default::default(),
+            &raw_sigs,
+            &AdapterDispatch::Dynamic {
+                default_soname: "libmissing_default.so".to_string(),
+            },
+        )
+        .unwrap();
+
+        let fixture = fol_testkit::TempFixture::new("fol_adapter_cap_and_reload");
+        std::fs::create_dir_all(fixture.path()).unwrap();
+        let v1_rs = fixture.path().join("v1.rs");
+        let v2_rs = fixture.path().join("v2.rs");
+        let v1_so = fixture.path().join("libv1.so");
+        let v2_so = fixture.path().join("libv2.so");
+        std::fs::write(
+            &v1_rs,
+            "#[no_mangle] pub extern \"C\" fn c_version() -> i32 { 11 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &v2_rs,
+            "#[no_mangle] pub extern \"C\" fn c_version() -> i32 { 22 }\n",
+        )
+        .unwrap();
+        for (src, out) in [(&v1_rs, &v1_so), (&v2_rs, &v2_so)] {
+            let status = std::process::Command::new("rustc")
+                .args(["--edition", "2021", "--crate-type", "cdylib"])
+                .arg(src)
+                .arg("-o")
+                .arg(out)
+                .status()
+                .expect("rustc should build cdylib");
+            assert!(
+                status.success(),
+                "cdylib build failed for {}",
+                src.display()
+            );
+        }
+
+        let driver_rs = fixture.path().join("driver.rs");
+        let driver_bin = fixture.path().join("driver");
+        let program = format!(
+            "pub mod fol_raw {{\n\
+             \x20   use std::sync::atomic::{{AtomicI32, Ordering}};\n\
+             \x20   pub static FREED_CAP: AtomicI32 = AtomicI32::new(-99);\n\
+             \x20   static ELEM: i32 = 1;\n\
+             \x20   pub unsafe fn c_make_cap_buf(len: *mut i32, cap: *mut i32) -> *mut i32 {{\n\
+             \x20       unsafe {{ *len = -1; *cap = -1; }}\n\
+             \x20       &ELEM as *const i32 as *mut i32\n\
+             \x20   }}\n\
+             \x20   pub unsafe fn c_free_cap_buf(_ptr: *mut i32, cap: i32) {{\n\
+             \x20       FREED_CAP.store(cap, Ordering::SeqCst);\n\
+             \x20   }}\n\
+             }}\n\
+             {cap_adapter}\n\
+             {dyn_adapter}\n\
+             fn main() {{\n\
+             \x20   assert!(std::panic::catch_unwind(|| cimp__c_math::make_cap_buf()).is_err());\n\
+             \x20   assert_eq!(fol_raw::FREED_CAP.load(std::sync::atomic::Ordering::SeqCst), 0);\n\
+             \x20   let v1 = std::ffi::CString::new({v1_path:?}).unwrap();\n\
+             \x20   let v2 = std::ffi::CString::new({v2_path:?}).unwrap();\n\
+             \x20   assert!(cimp__c_swap::load(v1.as_ptr()));\n\
+             \x20   assert_eq!(cimp__c_swap::version(), 11);\n\
+             \x20   assert!(cimp__c_swap::load(v2.as_ptr()));\n\
+             \x20   assert_eq!(cimp__c_swap::version(), 22);\n\
+             }}\n",
+            v1_path = v1_so.to_string_lossy(),
+            v2_path = v2_so.to_string_lossy(),
+        );
+        std::fs::write(&driver_rs, program).unwrap();
+
+        let compile = std::process::Command::new("rustc")
+            .args(["--edition", "2021"])
+            .arg(&driver_rs)
+            .arg("-o")
+            .arg(&driver_bin)
+            .output()
+            .expect("rustc should compile driver");
+        assert!(
+            compile.status.success(),
+            "driver failed rustc:\n{}",
+            String::from_utf8_lossy(&compile.stderr)
+        );
+        let run = std::process::Command::new(&driver_bin)
+            .output()
+            .expect("driver should run");
+        assert!(
+            run.status.success(),
+            "driver failed at runtime:\n{}",
             String::from_utf8_lossy(&run.stderr)
         );
     }

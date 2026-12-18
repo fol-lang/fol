@@ -1316,14 +1316,24 @@ impl EditorLspServer {
                 continue;
             }
             let mapping = self.document_mapping(&document, &uri)?;
-            let Some(package_root) = mapping.package_root else {
-                continue;
+            let (canonical_root, canonical_scope) = match mapping.package_root {
+                Some(package_root) => {
+                    let canonical_pkg = package_root.canonicalize().unwrap_or(package_root);
+                    let canonical_scope = mapping
+                        .artifact_source_scope
+                        .map(|scope| scope.canonicalize().unwrap_or(scope));
+                    (canonical_pkg, canonical_scope)
+                }
+                None => {
+                    let canonical_doc = document
+                        .path
+                        .as_path()
+                        .canonicalize()
+                        .unwrap_or_else(|_| document.path.as_path().to_path_buf());
+                    (canonical_doc, None)
+                }
             };
-            let canonical_pkg = package_root.canonicalize().unwrap_or(package_root);
-            let canonical_scope = mapping
-                .artifact_source_scope
-                .map(|scope| scope.canonicalize().unwrap_or(scope));
-            if seen_roots.insert((canonical_pkg, canonical_scope)) {
+            if seen_roots.insert((canonical_root, canonical_scope)) {
                 representatives.push((uri, document));
             }
         }

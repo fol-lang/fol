@@ -190,18 +190,154 @@ fn fol_rust_type(
     }
 }
 
+fn contains_opaque_handle(
+    table: &AbiTypeTable,
+    id: AbiTypeId,
+    visited: &mut std::collections::BTreeSet<AbiTypeId>,
+) -> bool {
+    if !visited.insert(id) {
+        return false;
+    }
+    match table.get(id) {
+        Some(AbiType::OpaqueHandle { .. }) => true,
+        Some(AbiType::Record { fields, .. }) => fields
+            .iter()
+            .any(|field| contains_opaque_handle(table, field.type_id, visited)),
+        Some(AbiType::Entry { variants, .. }) => variants.iter().any(|variant| {
+            variant
+                .payload
+                .is_some_and(|payload| contains_opaque_handle(table, payload, visited))
+        }),
+        _ => false,
+    }
+}
+
 fn callback_param_outbound(
     table: &AbiTypeTable,
     id: AbiTypeId,
     expr: &str,
     record_paths: &std::collections::BTreeMap<String, String>,
 ) -> String {
-    if matches!(table.get(id), Some(AbiType::BorrowedString)) {
-        return format!(
+    callback_param_outbound_inner(table, id, expr, record_paths, false)
+}
+
+fn callback_param_outbound_inner(
+    table: &AbiTypeTable,
+    id: AbiTypeId,
+    expr: &str,
+    record_paths: &std::collections::BTreeMap<String, String>,
+    by_ref: bool,
+) -> String {
+    match table.get(id) {
+        Some(AbiType::BorrowedString) => format!(
             "{STR_VIEW_STRUCT} {{ ptr: {expr}.as_str().as_ptr(), len: {expr}.as_str().len() }}"
-        );
+        ),
+        Some(AbiType::OpaqueHandle { name }) => format!(
+            "match {}.adopt({expr}) {{\n                \
+             Some(__fol_token) => __fol_token,\n                \
+             None => panic!(\"failed to adopt opaque handle '{name}'\"),\n            }}",
+            handle_registry_name(name)
+        ),
+        Some(AbiType::Entry { name, variants, .. }) => {
+            let Some(path) = record_paths.get(name) else {
+                return if by_ref {
+                    format!("*{expr}")
+                } else {
+                    expr.to_string()
+                };
+            };
+            let struct_name = c_repr_struct_name(name);
+            let union_name = c_repr_union_name(name);
+            let has_payload = variants.iter().any(|variant| variant.payload.is_some());
+            let borrow = by_ref
+                || !contains_opaque_handle(table, id, &mut std::collections::BTreeSet::new());
+            let scrutinee = if by_ref {
+                expr.to_string()
+            } else if borrow {
+                format!("&{expr}")
+            } else {
+                expr.to_string()
+            };
+            let mut arms = String::new();
+            for variant in variants {
+                let ident = crate::mangle::escape_rust_field_ident(&variant.name);
+                let tag = variant.discriminant;
+                let arm = match (variant.payload, has_payload) {
+                    (Some(payload), _) => {
+                        let value = callback_param_outbound_inner(
+                            table,
+                            payload,
+                            "__fol_payload",
+                            record_paths,
+                            borrow,
+                        );
+                        format!(
+                            "{path}::{ident}(__fol_payload) => {struct_name} {{ tag: {tag}, \
+                             payload: {union_name} {{ {ident}: {value} }} }}"
+                        )
+                    }
+                    (None, true) => format!(
+                        "{path}::{ident} => {struct_name} {{ tag: {tag}, \
+                         payload: unsafe {{ core::mem::zeroed() }} }}"
+                    ),
+                    (None, false) => format!("{path}::{ident} => {struct_name} {{ tag: {tag} }}"),
+                };
+                arms.push_str(&format!("        {arm},\n"));
+            }
+            format!("match {scrutinee} {{\n{arms}    }}")
+        }
+        Some(AbiType::Record { name, fields, .. }) => {
+            let borrow = by_ref
+                || !contains_opaque_handle(table, id, &mut std::collections::BTreeSet::new());
+            let binding = if by_ref {
+                expr.to_string()
+            } else if borrow {
+                format!("&{expr}")
+            } else {
+                expr.to_string()
+            };
+            let assignments = fields
+                .iter()
+                .map(|field| {
+                    let ident = crate::mangle::escape_rust_field_ident(&field.name);
+                    let value = callback_param_outbound_inner(
+                        table,
+                        field.type_id,
+                        &format!("__fol_record.{ident}"),
+                        record_paths,
+                        false,
+                    );
+                    format!("{ident}: {value}")
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "{{ let __fol_record = {binding}; {} {{ {assignments} }} }}",
+                c_repr_struct_name(name)
+            )
+        }
+        Some(AbiType::Scalar(AbiScalar::Bool)) => {
+            if by_ref {
+                format!("if *{expr} {{ 1u8 }} else {{ 0u8 }}")
+            } else {
+                format!("if {expr} {{ 1u8 }} else {{ 0u8 }}")
+            }
+        }
+        Some(AbiType::Scalar(AbiScalar::Char)) => {
+            if by_ref {
+                format!("(*{expr}) as u32")
+            } else {
+                format!("({expr}) as u32")
+            }
+        }
+        _ => {
+            if by_ref {
+                format!("*{expr}")
+            } else {
+                expr.to_string()
+            }
+        }
     }
-    outbound_conversion(table, id, expr, record_paths)
 }
 
 fn callback_return_inbound(
@@ -799,6 +935,7 @@ pub(super) fn render_wrapper_with_policy(
     }
     if consumed_handles.len() > 1 {
         let invalid = super::status::INVALID_ARGUMENT;
+        let panic = super::status::PANIC;
         for left in 0..consumed_handles.len() {
             for right in (left + 1)..consumed_handles.len() {
                 let lhs = consumed_handles[left].1;
@@ -808,21 +945,69 @@ pub(super) fn render_wrapper_with_policy(
                 ));
             }
         }
-        out.push_str("    {\n");
         for (domain, param_name) in &consumed_handles {
             let registry = handle_registry_name(domain);
             out.push_str(&format!(
-                "        let Some(__fol_valid_{param_name}) = (unsafe {{ {registry}.lend_mut({param_name}) }}) else {{\n\
-                 \x20           return {invalid};\n\
-                 \x20       }};\n\
-                 \x20       let _ = &__fol_valid_{param_name};\n"
+                "    let mut __fol_valid_{param_name} = unsafe {{ {registry}.lend_mut({param_name}) }};\n"
             ));
         }
-        out.push_str("    }\n");
+        let any_none = consumed_handles
+            .iter()
+            .map(|(_, param_name)| format!("__fol_valid_{param_name}.is_none()"))
+            .collect::<Vec<_>>()
+            .join(" || ");
+        out.push_str(&format!(
+            "    if {any_none} {{\n\
+             \x20       let mut __fol_any_poisoned = false;\n\
+             \x20       let mut __fol_any_invalid = false;\n"
+        ));
+        for (domain, param_name) in &consumed_handles {
+            let registry = handle_registry_name(domain);
+            out.push_str(&format!(
+                "        if __fol_valid_{param_name}.is_none() {{\n\
+                 \x20           match unsafe {{ {registry}.take_with_health({param_name}) }} {{\n\
+                 \x20               Some((__fol_reclaimed, __fol_poisoned)) => {{\n\
+                 \x20                   __fol_any_poisoned |= __fol_poisoned;\n\
+                 \x20                   let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(__fol_reclaimed)));\n\
+                 \x20               }}\n\
+                 \x20               None => {{\n\
+                 \x20                   __fol_any_invalid = true;\n\
+                 \x20               }}\n\
+                 \x20           }}\n\
+                 \x20       }}\n"
+            ));
+        }
+        out.push_str(&format!(
+            "        if __fol_any_invalid {{\n\
+             \x20           return {invalid};\n\
+             \x20       }}\n\
+             \x20       if __fol_any_poisoned {{\n"
+        ));
+        for (domain, param_name) in &consumed_handles {
+            let registry = handle_registry_name(domain);
+            out.push_str(&format!(
+                "            if let Some(__fol_guard) = __fol_valid_{param_name}.take() {{\n\
+                 \x20               drop(__fol_guard);\n\
+                 \x20               if let Some((__fol_reclaimed, _)) = unsafe {{ {registry}.take_with_health({param_name}) }} {{\n\
+                 \x20                   let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(__fol_reclaimed)));\n\
+                 \x20               }}\n\
+                 \x20           }}\n"
+            ));
+        }
+        out.push_str(&format!(
+            "            return {panic};\n\
+             \x20       }}\n\
+             \x20       return {invalid};\n\
+             \x20   }}\n"
+        ));
     }
+    let multi_consume = consumed_handles.len() > 1;
     for parameter in &routine.parameters {
         if let Some(AbiType::OpaqueHandle { name }) = table.get(parameter.type_id) {
             if handle_role == fol_abi::HandleRole::Consumes {
+                if multi_consume && record_paths.contains_key(name.as_str()) {
+                    out.push_str(&format!("    drop(__fol_valid_{});\n", parameter.name));
+                }
                 out.push_str(&handle_inbound_take(
                     name,
                     &parameter.name,

@@ -460,7 +460,32 @@ fn analyze_document_in_roots(
             }
         }
     } else {
-        let diagnostics = parse_single_file_diagnostics(&mapping.document_path, &document.text)?;
+        let (diagnostics, resolved_workspace) =
+            match parse_single_file_package(&mapping.document_path, &document.text)? {
+                Ok(syntax) => {
+                    let canonical_root = mapping
+                        .analysis_root
+                        .canonicalize()
+                        .unwrap_or_else(|_| mapping.analysis_root.clone());
+                    let display_name = mapping
+                        .document_path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .and_then(fol_stream::sanitize_package_name)
+                        .unwrap_or_else(|| "main".to_string());
+                    let prepared = PreparedPackage::new(
+                        PackageIdentity {
+                            source_kind: PackageSourceKind::Entry,
+                            canonical_root: canonical_root.to_string_lossy().to_string(),
+                            display_name,
+                        },
+                        syntax,
+                    );
+                    let resolved = Resolver::new().resolve_prepared_workspace(prepared).ok();
+                    (Vec::new(), resolved)
+                }
+                Err(diagnostics) => (diagnostics, None),
+            };
         Ok(SemanticSnapshot {
             source_analysis_root: mapping.analysis_root.clone(),
             analyzed_analysis_root: mapping.analysis_root.clone(),
@@ -477,7 +502,7 @@ fn analyze_document_in_roots(
                 .filter(|diagnostic| diagnostic_targets_path(diagnostic, &mapping.document_path))
                 .map(|diagnostic| diagnostic_to_lsp(&diagnostic))
                 .collect(),
-            resolved_workspace: None,
+            resolved_workspace,
             typed_workspace: None,
             c_imports: Vec::new(),
             proof_input: None,
@@ -545,21 +570,22 @@ pub(super) fn diagnostic_targets_path(diagnostic: &Diagnostic, path: &Path) -> b
         .unwrap_or(false)
 }
 
-/// Parse a single file for diagnostics when no package root is available.
-///
-/// Uses an in-memory source/stream so no temp files are written to disk.
-pub(super) fn parse_single_file_diagnostics(
+fn parse_single_file_package(
     path: &Path,
     text: &str,
-) -> EditorResult<Vec<Diagnostic>> {
+) -> EditorResult<Result<fol_parser::ast::ParsedPackage, Vec<Diagnostic>>> {
     let path_str = path.to_string_lossy().to_string();
-    let package_name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("main");
+    let package_name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .and_then(fol_stream::sanitize_package_name)
+        .unwrap_or_else(|| "main".to_string());
     let source = Source {
         call: path_str.clone(),
         path: path_str,
         data: text.to_string(),
-        namespace: String::new(),
-        package: package_name.to_string(),
+        namespace: package_name.clone(),
+        package: package_name,
     };
     let mut stream = FileStream::from_preloaded(vec![source]).map_err(|error| {
         EditorError::new(
@@ -572,7 +598,17 @@ pub(super) fn parse_single_file_diagnostics(
     })?;
     let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
     let mut parser = AstParser::new();
-    match parser.parse_package(&mut lexer) {
+    Ok(parser.parse_package(&mut lexer))
+}
+
+/// Parse a single file for diagnostics when no package root is available.
+///
+/// Uses an in-memory source/stream so no temp files are written to disk.
+pub(super) fn parse_single_file_diagnostics(
+    path: &Path,
+    text: &str,
+) -> EditorResult<Vec<Diagnostic>> {
+    match parse_single_file_package(path, text)? {
         Ok(_) => Ok(Vec::new()),
         Err(diagnostics) => Ok(diagnostics),
     }

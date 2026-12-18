@@ -12,9 +12,10 @@ pub(crate) use helpers::{
     render_type_default_expr_in_workspace, resolve_routine_decl, validate_global_storage_type,
     with_direct_borrows, with_hoisted_slices, LastUseMoveKind,
 };
+#[cfg(test)]
+pub(crate) use render::render_core_instruction_for_execution;
 pub(crate) use render::{
     reads_relation_position, reads_set_position, relation_walk_name,
-    render_core_instruction_for_execution, render_core_instruction_for_execution_with_moves,
-    set_walk_name,
+    render_core_instruction_for_execution_with_cache, set_walk_name,
 };
 pub use render::{render_core_instruction, render_core_instruction_in_workspace};

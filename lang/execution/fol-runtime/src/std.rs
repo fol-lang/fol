@@ -507,12 +507,13 @@ pub fn write_ref(value: &FolStr) {
 struct KeyFeedState {
     buffered: std::collections::VecDeque<crate::value::FolInt>,
     closed: bool,
+    waiting_readers: usize,
+    in_flight: usize,
 }
 
 struct KeyFeed {
     requests: std::sync::mpsc::Sender<()>,
     shared: Arc<(Mutex<KeyFeedState>, std::sync::Condvar)>,
-    outstanding: std::sync::atomic::AtomicUsize,
 }
 
 impl KeyFeed {
@@ -525,6 +526,8 @@ impl KeyFeed {
             Mutex::new(KeyFeedState {
                 buffered: std::collections::VecDeque::new(),
                 closed: false,
+                waiting_readers: 0,
+                in_flight: 0,
             }),
             std::sync::Condvar::new(),
         ));
@@ -534,37 +537,50 @@ impl KeyFeed {
             while request_receiver.recv().is_ok() {
                 let value = read_one();
                 let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-                state.buffered.push_back(value);
+                state.in_flight = state.in_flight.saturating_sub(1);
                 if value == -1 {
                     state.closed = true;
+                    ready.notify_all();
+                    break;
                 }
+                state.buffered.push_back(value);
                 ready.notify_one();
             }
         });
         KeyFeed {
             requests: request_sender,
             shared,
-            outstanding: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
-    fn request(&self) {
-        if self.outstanding.load(Ordering::Acquire) == 0 {
-            self.outstanding.fetch_add(1, Ordering::AcqRel);
-            let _ = self.requests.send(());
+    fn request_if_needed(&self, state: &mut KeyFeedState, ready: &std::sync::Condvar) {
+        if !state.closed && state.buffered.is_empty() && state.in_flight == 0 {
+            if self.requests.send(()).is_ok() {
+                state.in_flight += 1;
+            } else {
+                state.closed = true;
+                ready.notify_all();
+            }
         }
     }
 
-    fn consumed(&self) {
-        let _ = self
-            .outstanding
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                Some(current.saturating_sub(1))
-            });
+    fn wake_next_if_waiting(&self, state: &mut KeyFeedState, ready: &std::sync::Condvar) {
+        if state.waiting_readers == 0 {
+            return;
+        }
+        if !state.buffered.is_empty() || state.closed {
+            ready.notify_one();
+        } else {
+            self.request_if_needed(state, ready);
+        }
     }
 
     fn idle(&self) -> bool {
-        self.outstanding.load(Ordering::Acquire) == 0
+        let (lock, _) = &*self.shared;
+        lock.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .in_flight
+            == 0
     }
 
     fn read_blocking(&self) -> crate::value::FolInt {
@@ -572,17 +588,21 @@ impl KeyFeed {
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         loop {
             if let Some(byte) = state.buffered.pop_front() {
-                self.consumed();
+                self.wake_next_if_waiting(&mut state, ready);
                 return byte;
             }
             if state.closed {
-                self.consumed();
                 return -1;
             }
-            self.request();
+            self.request_if_needed(&mut state, ready);
+            if state.closed {
+                return -1;
+            }
+            state.waiting_readers += 1;
             state = ready
                 .wait(state)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.waiting_readers -= 1;
         }
     }
 
@@ -593,28 +613,34 @@ impl KeyFeed {
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         loop {
             if let Some(byte) = state.buffered.pop_front() {
-                self.consumed();
+                self.wake_next_if_waiting(&mut state, ready);
                 return byte;
             }
             if state.closed {
-                self.consumed();
                 return -1;
             }
-            self.request();
+            self.request_if_needed(&mut state, ready);
+            if state.closed {
+                return -1;
+            }
             let Some(end) = deadline else {
+                state.waiting_readers += 1;
                 state = ready
                     .wait(state)
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
+                state.waiting_readers -= 1;
                 continue;
             };
             let remaining = end.saturating_duration_since(std::time::Instant::now());
             if remaining.is_zero() {
                 return -2;
             }
+            state.waiting_readers += 1;
             let (next, wait_result) = ready
                 .wait_timeout(state, remaining)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             state = next;
+            state.waiting_readers -= 1;
             if wait_result.timed_out() && state.buffered.is_empty() && !state.closed {
                 return -2;
             }
@@ -1235,20 +1261,14 @@ extern "C" {
     fn flock(fd: i32, operation: i32) -> i32;
 }
 
-/// Read under the lock rather than through `open_file_slot`, which hands back a
-/// CLONE — the clone's descriptor is closed the moment it drops, so locking it
-/// applied to an already-closed fd and failed. `flock` only needs the number,
-/// and the registry keeps the file open behind it.
-fn flock_fd(handle: crate::value::FolInt) -> Option<i32> {
-    crate::unix::fd::fd_table()
-        .get(handle)
-        .filter(|entry| {
-            matches!(
-                entry.kind(),
-                crate::unix::fd::FdKind::File | crate::unix::fd::FdKind::Pipe
-            )
-        })
-        .map(|entry| entry.raw_fd())
+/// Look up the live `FdEntry` for an open file or pipe handle.
+fn flock_entry(handle: crate::value::FolInt) -> Option<Arc<crate::unix::fd::FdEntry>> {
+    crate::unix::fd::fd_table().get(handle).filter(|entry| {
+        matches!(
+            entry.kind(),
+            crate::unix::fd::FdKind::File | crate::unix::fd::FdKind::Pipe
+        )
+    })
 }
 
 pub fn file_lock(
@@ -1259,7 +1279,7 @@ pub fn file_lock(
     const LOCK_SH: i32 = 1;
     const LOCK_EX: i32 = 2;
     const LOCK_NB: i32 = 4;
-    let Some(fd) = flock_fd(handle) else {
+    let Some(entry) = flock_entry(handle) else {
         note_os_error(&std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "unknown file handle",
@@ -1270,33 +1290,38 @@ pub fn file_lock(
     if !wait {
         operation |= LOCK_NB;
     }
-    // SAFETY: `fd` comes from a live `File` in the registry, so it is open for
-    // the duration of the call.
-    if unsafe { flock(fd, operation) } == 0 {
-        clear_os_error();
-        0
-    } else {
-        note_os_error(&std::io::Error::last_os_error());
-        -1
+    // SAFETY: `entry` retains the descriptor open across the blocking call.
+    match crate::unix::eintr_retry(|| unsafe { flock(entry.raw_fd(), operation) as isize }) {
+        Ok(_) => {
+            clear_os_error();
+            0
+        }
+        Err(err) => {
+            note_os_error(&err);
+            -1
+        }
     }
 }
 
 pub fn file_unlock(handle: crate::value::FolInt) -> crate::value::FolInt {
     const LOCK_UN: i32 = 8;
-    let Some(fd) = flock_fd(handle) else {
+    let Some(entry) = flock_entry(handle) else {
         note_os_error(&std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "unknown file handle",
         ));
         return -1;
     };
-    // SAFETY: as `file_lock`.
-    if unsafe { flock(fd, LOCK_UN) } == 0 {
-        clear_os_error();
-        0
-    } else {
-        note_os_error(&std::io::Error::last_os_error());
-        -1
+    // SAFETY: `entry` retains the descriptor open across the call.
+    match crate::unix::eintr_retry(|| unsafe { flock(entry.raw_fd(), LOCK_UN) as isize }) {
+        Ok(_) => {
+            clear_os_error();
+            0
+        }
+        Err(err) => {
+            note_os_error(&err);
+            -1
+        }
     }
 }
 
@@ -4707,6 +4732,58 @@ mod stream_and_text_tests {
         assert!(start.elapsed() < std::time::Duration::from_millis(500));
         assert!(tx.send(65).is_ok());
         assert_eq!(blocker.join().unwrap(), 65);
+        assert!(feed.idle());
+    }
+
+    #[test]
+    fn key_feed_concurrent_readers_drain_bytes_and_wake_all_on_eof() {
+        let (tx, rx) = std::sync::mpsc::channel::<crate::value::FolInt>();
+        let feed = std::sync::Arc::new(KeyFeed::spawn_with(move || rx.recv().unwrap_or(-1)));
+
+        let f1 = std::sync::Arc::clone(&feed);
+        let f2 = std::sync::Arc::clone(&feed);
+        let t1 = std::thread::spawn(move || f1.read_blocking());
+        let t2 = std::thread::spawn(move || f2.read_timeout(2_000));
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        assert!(tx.send(65).is_ok());
+        assert!(tx.send(66).is_ok());
+        let mut results = [t1.join().unwrap(), t2.join().unwrap()];
+        results.sort();
+        assert_eq!(results, [65, 66]);
+        assert!(feed.idle());
+
+        let e1 = std::sync::Arc::clone(&feed);
+        let e2 = std::sync::Arc::clone(&feed);
+        let e3 = std::sync::Arc::clone(&feed);
+        let w1 = std::thread::spawn(move || e1.read_blocking());
+        let w2 = std::thread::spawn(move || e2.read_blocking());
+        let w3 = std::thread::spawn(move || e3.read_timeout(2_000));
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        drop(tx);
+        assert_eq!(w1.join().unwrap(), -1);
+        assert_eq!(w2.join().unwrap(), -1);
+        assert_eq!(w3.join().unwrap(), -1);
+        assert!(feed.idle());
+    }
+
+    #[test]
+    fn file_lock_holds_fd_alive_across_concurrent_close() {
+        let dir = fol_testkit::TempFixture::new("flock_race");
+        std::fs::create_dir_all(dir.path()).unwrap();
+        let file_path = dir.path().join("lock.bin");
+        let path_str = FolStr::new(file_path.to_string_lossy().into_owned());
+
+        let holder = file_open(path_str.clone(), 3);
+        let waiter_handle = file_open(path_str, 3);
+        assert!(holder > 0 && waiter_handle > 0);
+        assert_eq!(file_lock(holder, true, false), 0);
+
+        let waiter = std::thread::spawn(move || file_lock(waiter_handle, true, true));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(file_close(waiter_handle), 0);
+        assert_eq!(file_unlock(holder), 0);
+        assert_eq!(waiter.join().unwrap(), 0);
+        assert_eq!(file_close(holder), 0);
     }
 
     #[test]

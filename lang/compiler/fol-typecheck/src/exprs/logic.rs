@@ -79,7 +79,7 @@ pub(crate) fn relation_call<'n>(
             args,
             ..
         } => (*syntax_id, ReferenceKind::FunctionCall, args.as_slice()),
-        AstNode::QualifiedFunctionCall { path, args } => (
+        AstNode::QualifiedFunctionCall { path, args, .. } => (
             path.syntax_id()?,
             ReferenceKind::QualifiedFunctionCall,
             args.as_slice(),

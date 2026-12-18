@@ -935,10 +935,17 @@ fn export_scalar_for_name(name: &str) -> Option<AbiScalar> {
 }
 
 fn int_width_for_name(name: &str) -> Option<fol_types::IntWidth> {
-    fol_types::IntWidth::ALL
-        .iter()
-        .copied()
-        .find(|width| width.as_str() == name)
+    Some(match name {
+        "i8" => fol_types::IntWidth::I8,
+        "i16" => fol_types::IntWidth::I16,
+        "i32" => fol_types::IntWidth::I32,
+        "i64" => fol_types::IntWidth::I64,
+        "u8" => fol_types::IntWidth::U8,
+        "u16" => fol_types::IntWidth::U16,
+        "u32" => fol_types::IntWidth::U32,
+        "u64" => fol_types::IntWidth::U64,
+        _ => return None,
+    })
 }
 
 /// How two interfaces relate.
@@ -1258,6 +1265,44 @@ mod tests {
             assert!(
                 !matches!(err, ManifestError::FingerprintMismatch { .. }),
                 "expected validation error for {new}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_non_c_abi_integer_widths_in_scalars_and_entry_tags() {
+        let json = sample_manifest().canonical_json();
+        for bad in ["arch", "uarch", "i128", "u128"] {
+            let mutated = json.replacen("\"scalar\":\"u64\"", &format!("\"scalar\":\"{bad}\""), 1);
+            assert_ne!(mutated, json);
+            let err = AbiManifest::parse(&mutated)
+                .expect_err(&format!("scalar width '{bad}' must be rejected"));
+            assert!(
+                matches!(err, ManifestError::UnknownScalar { ref name } if name == bad),
+                "expected UnknownScalar for {bad}, got {err:?}"
+            );
+        }
+
+        let mut manifest = sample_manifest();
+        let entry_id = manifest.surface.interface.types.intern(AbiType::Entry {
+            name: "Mode".to_string(),
+            tag: fol_types::IntWidth::I32,
+            variants: vec![crate::types::AbiVariant {
+                name: "Ready".to_string(),
+                discriminant: 0,
+                payload: None,
+            }],
+        });
+        manifest.surface.interface.routines[0].result = entry_id;
+        let entry_json = manifest.canonical_json();
+        for bad in ["arch", "uarch", "i128", "u128"] {
+            let mutated = entry_json.replacen("\"tag\":\"i32\"", &format!("\"tag\":\"{bad}\""), 1);
+            assert_ne!(mutated, entry_json);
+            let err = AbiManifest::parse(&mutated)
+                .expect_err(&format!("entry tag width '{bad}' must be rejected"));
+            assert!(
+                matches!(err, ManifestError::UnknownTagWidth { ref width } if width == bad),
+                "expected UnknownTagWidth for {bad}, got {err:?}"
             );
         }
     }

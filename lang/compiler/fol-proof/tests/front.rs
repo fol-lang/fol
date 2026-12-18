@@ -211,3 +211,30 @@ fn cached_verdicts_replay_and_a_changed_exec_routine_invalidates_them() {
         "a theorem about a changed routine is re-checked, not replayed: {refused:?}"
     );
 }
+
+#[test]
+fn qualified_generic_calls_work_in_proof_expressions() {
+    let temp = fol_testkit::TempFixture::new("fol_proof_qualified_generic_call");
+    std::fs::create_dir_all(temp.join("sub")).expect("scratch sub dir");
+    std::fs::write(
+        temp.join("sub/helper.fol"),
+        "fun[exp] id(T)(x: T): T = { return x; };\n",
+    )
+    .expect("write helper");
+    std::fs::write(
+        temp.join("main.fol"),
+        "thm sub_id_int: sub::id::[int](7) == 7 = prf { evl; };\n",
+    )
+    .expect("write main");
+
+    let (input, lowered) = rsupport::front_path(temp.path()).expect("resolves");
+    let lowered = lowered.expect("lowers");
+    let out = check(&input, Some(&lowered), &ProofOptions::default());
+    let msgs: Vec<String> = out
+        .diagnostics
+        .iter()
+        .map(|d| d.error.to_string())
+        .collect();
+    assert!(out.is_ok(), "{msgs:#?}");
+    assert_eq!(out.theorems().filter(|v| v.accepted).count(), 1);
+}

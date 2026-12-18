@@ -167,9 +167,10 @@ Tooling commands:
 - `fol tool completion <bash|zsh|fish>`
 - `fol tool abi inspect <MANIFEST>`
 - `fol tool abi check --baseline <MANIFEST> --candidate <MANIFEST> [--allow-breaking]`
+- `fol tool abi package --prefix <DIR> --out <ARCHIVE> [--license <PATH>]`
 - `fol tool bind c [--alias <NAME>] [--target <TRIPLE>]`
-- `fol tool proof <check|goals|cache> ...`
-- `fol tool asm <check|assemble|disasm|inspect> ...`
+- `fol tool proof <axioms|show|goals|fuzz> ...`
+- `fol tool asm <disasm|inspect|check|asm> ...`
 
 Examples:
 

@@ -411,7 +411,7 @@ impl BuildBodyExecutor {
                 }
             }
 
-            AstNode::QualifiedFunctionCall { path, args } => {
+            AstNode::QualifiedFunctionCall { path, args, .. } => {
                 let Some(key) = self.resolve_qualified_symbol_key(&path.segments) else {
                     return Err(BuildEvaluationError::new(
                         BuildEvaluationErrorKind::InvalidInput,

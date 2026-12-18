@@ -1638,6 +1638,140 @@ mod tests {
         assert!(wasm_rt.contains("with_exposed_provenance_mut"));
         let rv64_s = include_str!("boards/qemu_virt_rv64.S");
         assert!(rv64_s.contains("csrs sstatus, t0"));
+        assert!(rv64_s.contains("addi sp, sp, -320"));
+        assert!(rv64_s.contains("addi sp, sp, 320"));
+        assert!(rv64_s.contains("csrr t1, fcsr"));
+        assert!(rv64_s.contains("csrw fcsr, t1"));
+        assert!(rv64_s.contains("fsd ft0,"));
+        assert!(rv64_s.contains("fld ft0,"));
+        assert!(rv64_s.contains("fsd fa7,"));
+        assert!(rv64_s.contains("fld fa7,"));
+        assert!(rv64_s.contains("fsd ft11,"));
+        assert!(rv64_s.contains("fld ft11,"));
+    }
+
+    #[test]
+    fn portable_backends_reject_attached_asm_sources() {
+        let make_plan = |target: crate::ResolvedTarget,
+                         kind: fol_build::plan::ResolvedArtifactKind,
+                         board: Option<fol_types::TargetBoard>,
+                         asm_sources: Vec<String>| {
+            fol_build::plan::ResolvedArtifactPlan {
+                name: "demo".to_string(),
+                kind,
+                provenance: Default::default(),
+                root_source: "src/main.fol".to_string(),
+                inputs: Vec::new(),
+                fol_model: fol_build::artifact::BuildArtifactFolModel::Core,
+                target,
+                optimize: fol_build::option::BuildOptimizeMode::Debug,
+                board,
+                abi: Default::default(),
+                link_plan: Default::default(),
+                native_attachments: fol_build::artifact::BuildArtifactNativeAttachmentSet {
+                    include_paths: Vec::new(),
+                    library_paths: Vec::new(),
+                    link_inputs: Vec::new(),
+                    asm_sources,
+                },
+                outputs: Vec::new(),
+                installs: Vec::new(),
+            }
+        };
+
+        let board = fol_types::TargetBoard::QemuVirtRv64;
+        let board_target = crate::ResolvedTarget::resolve(board.rust_target_triple()).unwrap();
+        let mut board_cfg = crate::BackendConfig {
+            machine_target: board_target.clone(),
+            fol_model: crate::BackendFolModel::Core,
+            build_profile: crate::BackendBuildProfile::Debug,
+            artifact_plan: Some(make_plan(
+                board_target.clone(),
+                fol_build::plan::ResolvedArtifactKind::Executable,
+                Some(board),
+                Vec::new(),
+            )),
+            ..crate::BackendConfig::default()
+        };
+        assert!(super::super::freestanding::validate_config(&board_cfg, board).is_ok());
+        board_cfg
+            .artifact_plan
+            .as_mut()
+            .unwrap()
+            .native_attachments
+            .asm_sources
+            .push("extra.asm".to_string());
+        assert_eq!(
+            super::super::freestanding::validate_config(&board_cfg, board)
+                .unwrap_err()
+                .kind(),
+            crate::BackendErrorKind::Unsupported
+        );
+
+        let c_target = crate::ResolvedTarget::resolve("thumbv7em-none-eabi").unwrap();
+        let mut c_cfg = crate::BackendConfig {
+            machine_target: c_target.clone(),
+            fol_model: crate::BackendFolModel::Core,
+            build_profile: crate::BackendBuildProfile::Debug,
+            abi_exports: Some(crate::AbiExportRequestSet {
+                major: 1,
+                minor: 0,
+                exports: vec![fol_lower::abi::AbiExportRequest {
+                    routine: "api::ping".to_string(),
+                    symbol: "fol_demo_ping".to_string(),
+                    handle: None,
+                }],
+            }),
+            artifact_plan: Some(make_plan(
+                c_target.clone(),
+                fol_build::plan::ResolvedArtifactKind::StaticLibrary,
+                None,
+                Vec::new(),
+            )),
+            ..crate::BackendConfig::default()
+        };
+        assert!(super::super::c_archive::validate_config(&c_cfg).is_ok());
+        c_cfg
+            .artifact_plan
+            .as_mut()
+            .unwrap()
+            .native_attachments
+            .asm_sources
+            .push("extra.asm".to_string());
+        assert_eq!(
+            super::super::c_archive::validate_config(&c_cfg)
+                .unwrap_err()
+                .kind(),
+            crate::BackendErrorKind::Unsupported
+        );
+
+        let wasm_target = crate::ResolvedTarget::resolve("wasm32-unknown-unknown").unwrap();
+        let mut wasm_cfg = crate::BackendConfig {
+            machine_target: wasm_target.clone(),
+            fol_model: crate::BackendFolModel::Core,
+            build_profile: crate::BackendBuildProfile::Debug,
+            artifact_plan: Some(make_plan(
+                wasm_target.clone(),
+                fol_build::plan::ResolvedArtifactKind::Executable,
+                None,
+                Vec::new(),
+            )),
+            ..crate::BackendConfig::default()
+        };
+        assert!(super::super::wasm::validate_config(&wasm_cfg).is_ok());
+        wasm_cfg
+            .artifact_plan
+            .as_mut()
+            .unwrap()
+            .native_attachments
+            .asm_sources
+            .push("extra.asm".to_string());
+        assert_eq!(
+            super::super::wasm::validate_config(&wasm_cfg)
+                .unwrap_err()
+                .kind(),
+            crate::BackendErrorKind::Unsupported
+        );
     }
 
     #[test]

@@ -93,6 +93,7 @@ pub fn new_project_with_mode(
         artifacts: result.artifacts,
         payload: None,
         timing: None,
+        diagnostics: Vec::new(),
     })
 }
 

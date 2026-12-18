@@ -492,7 +492,7 @@ impl PackageSession {
         }
 
         let eval = evaluate_package_build_file(canonical_root)?;
-        let source_plan = resolve_library_source_plan(canonical_root, &metadata.name, &eval);
+        let source_plan = resolve_library_source_plan(canonical_root, &metadata.name, &eval)?;
         let syntax = parse_filtered_directory_package_syntax(
             &source_plan.source_root,
             Some(canonical_root),
@@ -579,6 +579,30 @@ fn parse_filtered_directory_package_syntax(
     excluded_dirs: &[PathBuf],
     exe_root_files: &BTreeSet<PathBuf>,
 ) -> Result<ParsedPackage, PackageError> {
+    if let Some(pkg_root) = formal_package_root {
+        let canonical_pkg_root =
+            std::fs::canonicalize(pkg_root).unwrap_or_else(|_| pkg_root.to_path_buf());
+        let canonical_source_root = std::fs::canonicalize(root).map_err(|error| {
+            PackageError::new(
+                PackageErrorKind::InvalidInput,
+                format!(
+                    "package loader could not resolve package source root '{}': {}",
+                    root.display(),
+                    error
+                ),
+            )
+        })?;
+        if !canonical_source_root.starts_with(&canonical_pkg_root) {
+            return Err(PackageError::new(
+                PackageErrorKind::InvalidInput,
+                format!(
+                    "package source root '{}' escapes package root '{}'",
+                    root.display(),
+                    canonical_pkg_root.display()
+                ),
+            ));
+        }
+    }
     let root_str = root.to_str().ok_or_else(|| {
         PackageError::new(
             PackageErrorKind::InvalidInput,

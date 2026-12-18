@@ -275,3 +275,85 @@ typ[inv = self.nonexistent > 0] Bad: rec = {
         out.diagnostics
     );
 }
+
+#[test]
+fn at_09_manual_spec_still_checks_loop_invs_and_ordinal_span() {
+    let manual_with_unmeasured = r#"
+fun[exp, ens = res == 0] with_manual_spec(n: int): int = {
+    var[mut] i: int = 0;
+    if (false) {
+        loop[inv = 0 <= i](i < n) {
+            i = i + 1;
+        };
+    } else {
+    };
+    return 0;
+};
+
+thm (with_manual_spec)spec(n: int): with_manual_spec(n) == 0 = prf {
+    unf with_manual_spec;
+    smp;
+};
+"#;
+    let out = check_source("at_09_manual_spec_unmeasured", manual_with_unmeasured);
+    assert!(
+        !out.is_ok(),
+        "unmeasured loop[inv] must be diagnosed even when manual f::spec exists"
+    );
+    assert!(
+        out.diagnostics
+            .iter()
+            .any(|d| d.error.to_string().contains("dec")),
+        "expected missing measure diagnostic, got: {:?}",
+        out.diagnostics
+    );
+
+    let two_loops = r#"
+fun[exp, req = 0 <= n and n <= 10, ens = res == n] two_loops(n: int): int = {
+    var[mut] i: int = 0;
+    loop[dec = big::nat_abs(n - i), inv = 0 <= i and i <= n](i < n) {
+        i = i + 1;
+    };
+    if (false) {
+
+
+
+        loop[inv = 0 <= i](i < n) {
+            i = i + 1;
+        };
+    } else {
+    };
+    return i;
+};
+"#;
+    let out2 = check_source("at_09_second_loop_span", two_loops);
+    assert!(!out2.is_ok(), "second unmeasured loop must fail");
+    assert!(
+        out2.diagnostics
+            .iter()
+            .any(|d| d.error.to_string().contains("dec") && d.line >= 10),
+        "expected diagnostic span on second loop (line >= 10), got: {:?}",
+        out2.diagnostics
+    );
+
+    let manual_with_bad_inv = r#"
+fun[exp, req = 0 <= n and n <= 10, ens = res == n] bad_inv_manual(n: int): int = {
+    var[mut] i: int = 0;
+    loop[dec = big::nat_abs(n - i), inv = true](i < n) {
+        i = i + 1;
+    };
+    return i;
+};
+
+thm (bad_inv_manual)spec(n: int): 0 <= n and n <= 10 -> bad_inv_manual(n) == n = prf {
+    fix h;
+    unf bad_inv_manual;
+    lia;
+};
+"#;
+    let out3 = check_source("at_09_manual_spec_bad_inv", manual_with_bad_inv);
+    assert!(
+        !out3.is_ok(),
+        "unprovable loop[inv] must be diagnosed even when manual f::spec exists"
+    );
+}

@@ -563,6 +563,42 @@ fn book_pages_avoid_local_paths_and_retired_contradictions() {
     );
 }
 
+fn find_invalid_non_fragment_routine_headers(label: &str, text: &str) -> Vec<String> {
+    let mut invalid = Vec::new();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut index = 0;
+    while index < lines.len() {
+        let trimmed = lines[index].trim_end();
+        if let Some(info) = trimmed.strip_prefix("```") {
+            let lang = info.trim();
+            let is_fol_block = lang.is_empty() || lang == "fol";
+            let marked =
+                index > 0 && matches!(lines[index - 1].trim(), DESIGN_MARKER | FRAGMENT_MARKER);
+            let mut cursor = index + 1;
+            while cursor < lines.len() && lines[cursor].trim_end() != "```" {
+                if is_fol_block && !marked {
+                    let line = lines[cursor].trim_start();
+                    let header = line.split("= {").next().unwrap_or("");
+                    let missing_brackets = ["pro ", "fun ", "log ", "asm "]
+                        .iter()
+                        .any(|kw| line.starts_with(kw))
+                        && header.contains(": ")
+                        && !header.contains('(')
+                        && !header.split(':').next().unwrap_or("").contains('[');
+                    if missing_brackets {
+                        invalid.push(format!("{label}:{}: {line}", cursor + 1));
+                    }
+                }
+                cursor += 1;
+            }
+            index = cursor + 1;
+            continue;
+        }
+        index += 1;
+    }
+    invalid
+}
+
 #[test]
 fn book_non_fragment_routines_have_valid_headers() {
     let root = repo_root();
@@ -571,39 +607,30 @@ fn book_non_fragment_routines_have_valid_headers() {
     for page in book_pages(&root) {
         let label = page_label(&root, &page);
         let text = std::fs::read_to_string(&page).expect("book page should be readable");
-        let lines: Vec<&str> = text.lines().collect();
-        let mut index = 0;
-        while index < lines.len() {
-            let trimmed = lines[index].trim_end();
-            if trimmed == "```fol" || trimmed == "```" {
-                let marked =
-                    index > 0 && matches!(lines[index - 1].trim(), DESIGN_MARKER | FRAGMENT_MARKER);
-                let mut cursor = index + 1;
-                while cursor < lines.len() && lines[cursor].trim_end() != "```" {
-                    if !marked {
-                        let line = lines[cursor].trim_start();
-                        let header = line.split("= {").next().unwrap_or("");
-                        let missing_brackets = ["pro ", "fun ", "log ", "asm "]
-                            .iter()
-                            .any(|kw| line.starts_with(kw))
-                            && header.contains(": ")
-                            && !header.contains('(')
-                            && !header.split(':').next().unwrap_or("").contains('[');
-                        if missing_brackets {
-                            invalid.push(format!("{label}:{}: {line}", cursor + 1));
-                        }
-                    }
-                    cursor += 1;
-                }
-                index = cursor;
-            }
-            index += 1;
-        }
+        invalid.extend(find_invalid_non_fragment_routine_headers(&label, &text));
     }
 
     assert!(
         invalid.is_empty(),
         "non-fragment routine headers missing `[]`/`()` parameter syntax:\n{}",
         invalid.join("\n")
+    );
+}
+
+#[test]
+fn non_fol_closing_fence_does_not_open_phantom_fol_block() {
+    let sample = concat!(
+        "```sh\n",
+        "echo hi\n",
+        "```\n",
+        "fun bad_prose: int = { return 0; };\n",
+        "```\n",
+        "fun real_bad: int = { return 1; };\n",
+        "```\n",
+    );
+    let invalid = find_invalid_non_fragment_routine_headers("sample.md", sample);
+    assert_eq!(
+        invalid,
+        vec!["sample.md:6: fun real_bad: int = { return 1; };"]
     );
 }

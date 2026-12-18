@@ -1438,6 +1438,7 @@ pub(crate) fn type_qualified_function_call(
     resolved: &ResolvedProgram,
     context: TypeContext,
     path: &QualifiedPath,
+    type_args: &[fol_parser::ast::FolType],
     args: &[AstNode],
 ) -> Result<TypedExpr, TypecheckError> {
     let syntax_id = path.syntax_id().ok_or_else(|| {
@@ -1464,18 +1465,49 @@ pub(crate) fn type_qualified_function_call(
             .is_some_and(|symbol| matches!(symbol.kind, SymbolKind::Type | SymbolKind::Alias))
         {
             let origin = origin_for(resolved, syntax_id);
-            let entry_type = typed
+            let has_generic_params = typed
                 .typed_symbol(symbol_id)
-                .and_then(|symbol| symbol.declared_type)
-                .ok_or_else(|| {
-                    TypecheckError::new(
-                        TypecheckErrorKind::Internal,
-                        format!(
-                            "entry constructor '{}' does not retain a checked type",
-                            path.joined()
+                .is_some_and(|symbol| !symbol.generic_params.is_empty());
+            let entry_type = if !type_args.is_empty() {
+                if !has_generic_params {
+                    let message = format!(
+                        "explicit generic type arguments supplied to '{}', which is not a generic entry type",
+                        path.joined()
+                    );
+                    return Err(match origin {
+                        Some(origin) => TypecheckError::with_origin(
+                            TypecheckErrorKind::InvalidInput,
+                            message,
+                            origin,
                         ),
-                    )
-                })?;
+                        None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
+                    });
+                }
+                let lowered_args = type_args
+                    .iter()
+                    .map(|arg| crate::decls::lower_type(typed, resolved, context.scope_id, arg))
+                    .collect::<Result<Vec<_>, _>>()?;
+                crate::decls::instantiate_declared_generic_type(
+                    typed,
+                    resolved,
+                    symbol_id,
+                    &lowered_args,
+                    origin.clone(),
+                )?
+            } else {
+                typed
+                    .typed_symbol(symbol_id)
+                    .and_then(|symbol| symbol.declared_type)
+                    .ok_or_else(|| {
+                        TypecheckError::new(
+                            TypecheckErrorKind::Internal,
+                            format!(
+                                "entry constructor '{}' does not retain a checked type",
+                                path.joined()
+                            ),
+                        )
+                    })?
+            };
             let apparent = apparent_type_id(typed, entry_type)?;
             let variant_name = path.segments.last().map(String::as_str).unwrap_or("");
             let Some(CheckedType::Entry { variants }) = typed.type_table().get(apparent).cloned()
@@ -1584,6 +1616,19 @@ pub(crate) fn type_qualified_function_call(
         reference_id,
         origin_for(resolved, syntax_id),
     )?;
+    let signature = if type_args.is_empty() {
+        signature
+    } else {
+        instantiate_signature_with_explicit_type_args(
+            typed,
+            resolved,
+            context,
+            &signature,
+            &path.joined(),
+            type_args,
+            origin_for(resolved, syntax_id),
+        )?
+    };
     let (signature, arg_effect) = check_call_arguments(
         typed,
         resolved,

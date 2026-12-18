@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Bind one routine of a C header with an overlay generated from its declaration.
+# Bind one routine of a C header using the package's `build.fol` C-import contract.
 # Usage: with the env below set, `bind-each.sh <routine>` prints OK|name|... or NO|name|...|reason.
-# env: SP (package dir with native/) HDR PROV KIND ALIAS DECLS (one prototype per line)
+# env: SP (package dir with build.fol and native/) ALIAS DECLS (one prototype per line)
 #      OPAQUE (lines `T` or `T=destroy`) FNPTR (fn-pointer typedef names) PTRT (typedefs that are pointers)
-#      optional: FNPTR_SIGS (`name|params`) KEPT=1 KEEPER_FNPTR KEEPER_SETTER KEEPER_SETTER_HANDLE CHAR_TYPEDEFS EXTRA
+#      optional: TARGET (default x86_64-unknown-linux-gnu) FNPTR_SIGS (`name|params`) KEPT=1 KEEPER_FNPTR
+#      KEEPER_SETTER KEEPER_SETTER_HANDLE CHAR_TYPEDEFS EXTRA
+# Note: `$d/o.toml` is written as a diagnostic draft; `fol tool bind c` reads header/provider/overlay
+#       declarations from `$SP/build.fol` (`--alias` and `--target` only).
 set -u
 n="$1"; d="$SP/each/$n"; mkdir -p "$d"
 decl=$(grep -m1 -P "\b${n}\s*\(" "$DECLS" | sed -E 's#/\*[^*]*\*/##g' || true)
@@ -105,8 +108,7 @@ setter_needed=0
 cd "$SP"
 out=$(FOL_INTEROP_GCC=$(command -v gcc) FOL_INTEROP_TEMP="$SP/tmpd" \
   "${FOLC:-folc}" tool bind c --alias "$ALIAS" \
-  --target x86_64-unknown-linux-gnu --header "$HDR" --provider "$PROV" \
-  --provider-kind "$KIND" --annotations "$d/o.toml" --out "$d/o.json" ${EXTRA:-} 2>&1)
+  --target "${TARGET:-x86_64-unknown-linux-gnu}" ${EXTRA:-} 2>&1)
 tag="ret=$ret cb=$ncb"
 if printf '%s' "$out" | grep -q "bound .* routine"; then echo "OK|$n|$tag"; else
   reason=$(printf '%s' "$out" | sed -E 's/\x1b\[[0-9;]*m//g' | grep -oP "(?<=A100[0-9]\] ).*" | grep -v "^'${n}'" | head -1)

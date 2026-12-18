@@ -421,6 +421,37 @@ fn lsp_server_workspace_symbols_sort_and_qualify_results_deterministically() {
 }
 
 #[test]
+fn lsp_server_returns_workspace_symbols_for_standalone_fol_files() {
+    let root = super::helpers::temp_root("workspace_symbols_standalone");
+    let file = root.join("standalone.fol");
+    let text = "fun[] standalone_helper(): int = {\n    return 42;\n};\n";
+    fs::write(&file, text).unwrap();
+    let uri = format!("file://{}", file.display());
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, uri, text);
+
+    let symbols = server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(901),
+            method: "workspace/symbol".to_string(),
+            params: Some(
+                fol_json::to_value(LspWorkspaceSymbolParams {
+                    query: "standalone_helper".to_string(),
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap()
+        .unwrap();
+    let symbols: Vec<LspWorkspaceSymbol> = fol_json::from_value(symbols.result.unwrap()).unwrap();
+
+    assert_eq!(symbols.len(), 1);
+    assert_eq!(symbols[0].name, "standalone_helper");
+    assert!(symbols[0].location.uri.ends_with("/standalone.fol"));
+}
+
+#[test]
 fn lsp_server_keeps_unresolved_and_malformed_documents_out_of_symbol_results() {
     let (root, uri) = sample_package_root("symbol_negative_v1");
     let text = "use std: pkg = {std};\nfun[] main(: int = {\n    return 0;\n};\n";

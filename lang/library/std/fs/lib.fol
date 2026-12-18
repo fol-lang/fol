@@ -107,70 +107,133 @@ fun[exp] decoder(): Decoder = {
     return { carry = {}, text = "" };
 };
 
-fun utf8_need(b: int): int = {
-    if (b >= 194 and b <= 223) {
-        return 2;
+fun utf8_is_cont(b: int): bol = {
+    return b >= 128 and b <= 191;
+};
+
+// Classifies bytes[pos..total]: 1..=4 valid length, 0 invalid byte, 5 incomplete tail.
+fun utf8_step(bytes: vec[u8], pos: int, total: int): int = {
+    var rem: int = total - pos;
+    var b0: int = .widen(bytes[pos]);
+    if (b0 < 128) {
+        return 1;
     } else {
     };
-    if (b >= 224 and b <= 239) {
-        return 3;
+    if (b0 >= 194 and b0 <= 223) {
+        if (rem < 2) {
+            return 5;
+        } else {
+        };
+        if (utf8_is_cont(.widen(bytes[pos + 1]))) {
+            return 2;
+        } else {
+            return 0;
+        };
     } else {
     };
-    if (b >= 240 and b <= 244) {
-        return 4;
+    if (b0 >= 224 and b0 <= 239) {
+        if (rem < 2) {
+            return 5;
+        } else {
+        };
+        var b1: int = .widen(bytes[pos + 1]);
+        var[mut] b1_ok: bol = utf8_is_cont(b1);
+        if (b0 == 224) {
+            b1_ok = b1 >= 160 and b1 <= 191;
+        } else {
+            if (b0 == 237) {
+                b1_ok = b1 >= 128 and b1 <= 159;
+            } else {
+            };
+        };
+        if (b1_ok == false) {
+            return 0;
+        } else {
+        };
+        if (rem < 3) {
+            return 5;
+        } else {
+        };
+        if (utf8_is_cont(.widen(bytes[pos + 2]))) {
+            return 3;
+        } else {
+            return 0;
+        };
+    } else {
+    };
+    if (b0 >= 240 and b0 <= 244) {
+        if (rem < 2) {
+            return 5;
+        } else {
+        };
+        var b1: int = .widen(bytes[pos + 1]);
+        var[mut] b1_ok: bol = utf8_is_cont(b1);
+        if (b0 == 240) {
+            b1_ok = b1 >= 144 and b1 <= 191;
+        } else {
+            if (b0 == 244) {
+                b1_ok = b1 >= 128 and b1 <= 143;
+            } else {
+            };
+        };
+        if (b1_ok == false) {
+            return 0;
+        } else {
+        };
+        if (rem < 3) {
+            return 5;
+        } else {
+        };
+        if (utf8_is_cont(.widen(bytes[pos + 2])) == false) {
+            return 0;
+        } else {
+        };
+        if (rem < 4) {
+            return 5;
+        } else {
+        };
+        if (utf8_is_cont(.widen(bytes[pos + 3]))) {
+            return 4;
+        } else {
+            return 0;
+        };
     } else {
     };
     return 0;
 };
 
-fun utf8_maybe_incomplete(bytes: vec[u8], start: int, total: int): bol = {
-    var rem: int = total - start;
-    if (rem <= 0) {
-        return false;
-    } else {
-    };
-    var lead: int = .widen(bytes[start]);
-    var need: int = utf8_need(lead);
-    if (need == 0 or rem >= need) {
-        return false;
-    } else {
-    };
-    var[mut] k: int = 1;
-    loop (k < rem) {
-        var cont: int = .widen(bytes[start + k]);
-        if (cont < 128 or cont > 191) {
-            return false;
-        } else {
-        };
-        k = k + 1;
-    };
-    return true;
-};
-
 fun[exp] feed(state: Decoder, chunk: vec[u8]): Decoder = {
     var pending: vec[u8] = vecs::concat(state.carry, chunk);
     var total: int = .len(pending);
+    var ready: int = .utf8_prefix_len(pending);
+    if (ready == total) {
+        return { carry = {}, text = .str_from_bytes(pending) };
+    } else {
+    };
     var[mut] out: vec[u8] = {};
     var[mut] pos: int = 0;
+    loop (pos < ready) {
+        out.push(pending[pos]);
+        pos = pos + 1;
+    };
     var[mut] done: bol = false;
     loop (pos < total and done == false) {
-        var slice: vec[u8] = vecs::slice(pending, pos, total - pos);
-        var ready: int = .utf8_prefix_len(slice);
-        if (ready > 0) {
-            var[mut] i: int = 0;
-            loop (i < ready) {
-                out.push(pending[pos + i]);
-                i = i + 1;
-            };
-            pos = pos + ready;
+        var step: int = utf8_step(pending, pos, total);
+        if (step == 5) {
+            done = true;
         } else {
-            if (utf8_maybe_incomplete(pending, pos, total)) {
-                done = true;
-            } else {
+            if (step == 0) {
                 out.push(239);
                 out.push(191);
                 out.push(189);
                 pos = pos + 1;
+            } else {
+                var[mut] i: int = 0;
+                loop (i < step) {
+                    out.push(pending[pos + i]);
+                    i = i + 1;
+                };
+                pos = pos + step;
             };
         };
     };

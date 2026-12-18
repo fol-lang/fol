@@ -439,8 +439,9 @@ impl AstParser {
         &self,
         tokens: &mut fol_lexer::lexer::stage3::Elements,
     ) {
-        for _ in 0..16 {
-            if tokens.bump().is_none() {
+        loop {
+            let before = tokens.token_position();
+            if tokens.bump().is_none() || tokens.token_position() == before {
                 break;
             }
 

@@ -1164,8 +1164,7 @@ fn lower_expression_observed_inner(
             )?;
             if let Some(symbol) = target_symbol {
                 if matches!(target.as_ref(), AstNode::Identifier { .. }) {
-                    cursor.moved_symbols.remove(&symbol.id);
-                    cursor.early_finalized.remove(&symbol.id);
+                    cursor.mark_symbol_reassigned(symbol.id)?;
                 }
             }
             Ok(assigned)
@@ -1226,7 +1225,7 @@ fn lower_expression_observed_inner(
                 )
             }
         }
-        AstNode::QualifiedFunctionCall { path, args } => {
+        AstNode::QualifiedFunctionCall { path, args, .. } => {
             if let Some(constructed) = try_lower_qualified_entry_constructor(
                 typed_package,
                 type_table,
@@ -1794,7 +1793,7 @@ fn lower_expression_observed_inner(
                                     && moved.column == origin.column
                             })
                         {
-                            cursor.moved_symbols.insert(symbol_id);
+                            cursor.mark_symbol_moved(symbol_id)?;
                         }
                     }
                 }
@@ -1914,7 +1913,7 @@ fn lower_expression_observed_inner(
                                     && moved.column == origin.column
                             })
                         {
-                            cursor.moved_symbols.insert(symbol_id);
+                            cursor.mark_symbol_moved(symbol_id)?;
                         }
                     }
                 }
@@ -3050,7 +3049,7 @@ pub(crate) fn lower_anonymous_routine(
                 )
             })?;
             if capture.operation == Some(fol_parser::ast::OwnershipOption::Move) {
-                cursor.moved_symbols.insert(outer_symbol);
+                cursor.mark_symbol_moved(outer_symbol)?;
             }
             let env_local = cursor.allocate_local(*capture_type, None);
             cursor.push_instr(
@@ -3349,17 +3348,22 @@ fn lower_short_circuit_expression(
         None,
         right,
     )?;
-    cursor.restore_fin_state(fin_before_right);
-    cursor.push_instr(
-        None,
-        LoweredInstrKind::StoreLocal {
-            local: result_local,
-            value: right_value.local_id,
-        },
-    )?;
+    let mut fin_at_join = Some(fin_before_right.clone());
     if !cursor.current_block_terminated()? {
+        super::cursor::PathFinState::merge_fallthrough(
+            &mut fin_at_join,
+            &cursor.snapshot_fin_state(),
+        );
+        cursor.push_instr(
+            None,
+            LoweredInstrKind::StoreLocal {
+                local: result_local,
+                value: right_value.local_id,
+            },
+        )?;
         cursor.terminate_current_block(crate::LoweredTerminator::Jump { target: join_block })?;
     }
+    cursor.restore_fin_state(fin_at_join.unwrap_or(fin_before_right));
 
     cursor.switch_block(join_block)?;
     Ok(LoweredValue {
@@ -3928,7 +3932,7 @@ fn lower_finalize_op(
             ReferenceKind::Identifier,
             name.as_str(),
         )?;
-        cursor.early_finalized.insert(symbol.id);
+        cursor.mark_symbol_early_finalized(symbol.id)?;
     }
     // `[fin]value` yields nothing usable; the value is returned only so the
     // statement position has a well-formed (and immediately discarded) result.
@@ -4125,6 +4129,51 @@ fn resolve_entry_variant_for_symbol<'a>(
     None
 }
 
+fn resolve_instantiated_entry_variant(
+    typed_package: &fol_typecheck::TypedPackage,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    syntax_id: fol_parser::ast::SyntaxNodeId,
+    variant_name: &str,
+    display_path: &str,
+) -> Result<(LoweredTypeId, LoweredTypeId), LoweringError> {
+    let missing = || {
+        LoweringError::with_kind(
+            LoweringErrorKind::InvalidInput,
+            format!("entry constructor '{display_path}' does not retain lowered variant metadata"),
+        )
+    };
+    let entry_checked = typed_package
+        .program
+        .typed_node(syntax_id)
+        .and_then(|node| node.inferred_type)
+        .ok_or_else(missing)?;
+    let entry_type_id = checked_type_map
+        .get(&entry_checked)
+        .copied()
+        .ok_or_else(missing)?;
+    let apparent_checked = typed_package
+        .program
+        .apparent_type_override(entry_checked)
+        .unwrap_or(entry_checked);
+    let Some(fol_typecheck::CheckedType::Entry { variants }) =
+        typed_package.program.type_table().get(apparent_checked)
+    else {
+        return Err(missing());
+    };
+    let payload_opt = variants.get(variant_name).copied().ok_or_else(missing)?;
+    let payload_checked = payload_opt.ok_or_else(|| {
+        LoweringError::with_kind(
+            LoweringErrorKind::InvalidInput,
+            format!("unit entry variant '{display_path}' cannot be constructed with arguments"),
+        )
+    })?;
+    let payload_type = checked_type_map
+        .get(&payload_checked)
+        .copied()
+        .ok_or_else(missing)?;
+    Ok((entry_type_id, payload_type))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn try_lower_qualified_entry_constructor(
     typed_package: &fol_typecheck::TypedPackage,
@@ -4158,33 +4207,35 @@ pub(crate) fn try_lower_qualified_entry_constructor(
         return Ok(None);
     }
     let variant_name = path.segments.last().map(String::as_str).unwrap_or("");
-    let entry_variant = resolve_entry_variant_for_symbol(
-        typed_package,
-        type_table,
-        checked_type_map,
-        current_identity,
-        decl_index,
-        resolved_symbol,
-        variant_name,
-    )
-    .ok_or_else(|| {
-        LoweringError::with_kind(
-            LoweringErrorKind::InvalidInput,
-            format!(
-                "entry constructor '{}' does not retain lowered variant metadata",
-                path.joined()
-            ),
-        )
-    })?;
-    let payload_type = entry_variant.payload_type.ok_or_else(|| {
-        LoweringError::with_kind(
-            LoweringErrorKind::InvalidInput,
-            format!(
-                "unit entry variant '{}' cannot be constructed with arguments",
-                path.joined()
-            ),
-        )
-    })?;
+    let (entry_type_id, payload_type) = if let Some(entry_variant) =
+        resolve_entry_variant_for_symbol(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            resolved_symbol,
+            variant_name,
+        ) {
+        let payload_type = entry_variant.payload_type.ok_or_else(|| {
+            LoweringError::with_kind(
+                LoweringErrorKind::InvalidInput,
+                format!(
+                    "unit entry variant '{}' cannot be constructed with arguments",
+                    path.joined()
+                ),
+            )
+        })?;
+        (entry_variant.type_id, payload_type)
+    } else {
+        resolve_instantiated_entry_variant(
+            typed_package,
+            checked_type_map,
+            syntax_id,
+            variant_name,
+            &path.joined(),
+        )?
+    };
     let [arg] = args else {
         return Err(LoweringError::with_kind(
             LoweringErrorKind::InvalidInput,
@@ -4207,18 +4258,18 @@ pub(crate) fn try_lower_qualified_entry_constructor(
         Some(payload_type),
         arg,
     )?;
-    let result_local = cursor.allocate_local(entry_variant.type_id, None);
+    let result_local = cursor.allocate_local(entry_type_id, None);
     cursor.push_instr(
         Some(result_local),
         LoweredInstrKind::ConstructEntry {
-            type_id: entry_variant.type_id,
+            type_id: entry_type_id,
             variant: variant_name.to_string(),
             payload: Some(lowered_payload.local_id),
         },
     )?;
     Ok(Some(LoweredValue {
         local_id: result_local,
-        type_id: entry_variant.type_id,
+        type_id: entry_type_id,
         recoverable_error_type: None,
     }))
 }

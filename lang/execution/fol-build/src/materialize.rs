@@ -559,9 +559,15 @@ fn published_root_lock_key(published_root: &Path) -> Result<String, MaterializeE
         "normalizing the publication root",
         std::path::absolute(published_root),
     )?;
-    let mut existing = absolute.clone();
     let mut tail = Vec::new();
-    while !existing.exists() {
+    let mut existing = if let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name())
+    {
+        tail.push(name.to_os_string());
+        parent.to_path_buf()
+    } else {
+        absolute
+    };
+    while fs::symlink_metadata(&existing).is_err() {
         let Some(name) = existing.file_name() else {
             break;
         };
@@ -1578,5 +1584,22 @@ mod tool_identity_tests {
             action.cache_identity(),
             "an absent tool should not invent an identity"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn published_root_lock_key_does_not_dereference_live_leaf_symlink() {
+        let fixture = fol_testkit::TempFixture::new("fol-publish-lock-key");
+        let target = fixture.path().join("target_dir");
+        let published = fixture.path().join("out");
+        std::fs::create_dir_all(&target).expect("target dir");
+        std::os::unix::fs::symlink(&target, &published).expect("leaf symlink");
+
+        let before = super::published_root_lock_key(&published).expect("lock key for symlink");
+        std::fs::remove_file(&published).expect("remove symlink");
+        std::fs::create_dir_all(&published).expect("create real dir");
+        let after = super::published_root_lock_key(&published).expect("lock key for real dir");
+
+        assert_eq!(before, after);
     }
 }

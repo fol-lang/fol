@@ -2054,9 +2054,10 @@ impl<'de> Reader<'de> {
             }
         };
         let res = if deny_unknown {
-            match self.next_key(&mut it)? {
-                Some(key) => Err(Error::unknown_field(key, &[])),
-                None => Ok(()),
+            match self.next_key(&mut it) {
+                Ok(Some(key)) => Err(Error::unknown_field(key, &[])),
+                Ok(None) => Ok(()),
+                Err(err) => Err(err),
             }
         } else {
             self.skip_entries(&mut it)

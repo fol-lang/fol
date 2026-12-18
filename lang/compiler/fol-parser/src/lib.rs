@@ -498,18 +498,68 @@ pro[] p(): non = {
                 AstNode::Return {
                     value: Some(expr), ..
                 } => match expr.as_ref() {
-                    AstNode::FunctionCall {
-                        name,
+                    AstNode::QualifiedFunctionCall {
+                        path,
                         type_args,
                         args,
-                        ..
                     } => {
-                        assert_eq!(name, "m::id");
+                        assert_eq!(path.segments, vec!["m", "id"]);
+                        assert!(path.syntax_id().is_some());
+                        assert!(path.final_syntax_id().is_some());
+                        assert_ne!(path.syntax_id(), path.final_syntax_id());
                         assert_eq!(type_args.len(), 1);
                         assert!(matches!(type_args[0], FolType::Int { .. }));
                         assert_eq!(args.len(), 1);
                     }
-                    other => panic!("expected FunctionCall, got {other:?}"),
+                    other => panic!("expected QualifiedFunctionCall, got {other:?}"),
+                },
+                other => panic!("expected Return, got {other:?}"),
+            },
+            other => panic!("expected FunDecl, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn qualified_generic_entry_constructor_and_quoted_colon_call_parse() {
+        let entry_pkg = parse_pkg("fun[] f(): int = { return mod::Opt::Some::[int](1); };")
+            .expect("qualified generic entry constructor should parse");
+        match &entry_pkg.source_units[0].items[0].node {
+            AstNode::FunDecl { body, .. } => match &body[0] {
+                AstNode::Return {
+                    value: Some(expr), ..
+                } => match expr.as_ref() {
+                    AstNode::QualifiedFunctionCall {
+                        path,
+                        type_args,
+                        args,
+                    } => {
+                        assert_eq!(path.segments, vec!["mod", "Opt", "Some"]);
+                        assert!(path.final_syntax_id().is_some());
+                        assert_ne!(path.syntax_id(), path.final_syntax_id());
+                        assert_eq!(type_args.len(), 1);
+                        assert!(matches!(type_args[0], FolType::Int { .. }));
+                        assert_eq!(args.len(), 1);
+                    }
+                    other => panic!("expected QualifiedFunctionCall, got {other:?}"),
+                },
+                other => panic!("expected Return, got {other:?}"),
+            },
+            other => panic!("expected FunDecl, got {other:?}"),
+        }
+
+        let quoted_pkg =
+            parse_pkg("fun[] \"a::b\"(x: int): int = { return x; };\nfun[] main(): int = { return \"a::b\"(1); };")
+                .expect("quoted callable containing :: should parse");
+        match &quoted_pkg.source_units[0].items[1].node {
+            AstNode::FunDecl { body, .. } => match &body[0] {
+                AstNode::Return {
+                    value: Some(expr), ..
+                } => match expr.as_ref() {
+                    AstNode::FunctionCall { name, args, .. } => {
+                        assert_eq!(name, "a::b");
+                        assert_eq!(args.len(), 1);
+                    }
+                    other => panic!("expected plain FunctionCall, got {other:?}"),
                 },
                 other => panic!("expected Return, got {other:?}"),
             },
@@ -580,5 +630,66 @@ pro[] p(): non = {
             "unexpected errors: {:?}",
             errs
         );
+    }
+
+    #[test]
+    fn deep_primary_prefix_chains_hit_nesting_limit() {
+        let cases = [
+            format!("fun[] f(x: int): int = {{ return {}x; }};", "-".repeat(120)),
+            format!(
+                "fun[] f(x: int): int = {{ return {}x; }};",
+                "[>]".repeat(120)
+            ),
+            format!(
+                "fun[] f(x: int): int = {{ return {}x; }};",
+                "[drf]".repeat(120)
+            ),
+            format!(
+                "fun[] f(x: int): int = {{ return {}x; }};",
+                "[mov]".repeat(120)
+            ),
+        ];
+        for src in cases {
+            let errs = parse_pkg(&src).expect_err("deep prefix chain must return nesting error");
+            assert!(
+                errs.iter().any(|e| e
+                    .message
+                    .contains("Nesting exceeds the maximum supported depth")),
+                "unexpected errors: {:?}",
+                errs
+            );
+        }
+    }
+
+    #[test]
+    fn pipe_stage_lookahead_stops_at_statement_terminators_and_handles_long_pipe_gaps() {
+        let bare_if = concat!(
+            "fun[] f(x: int): non = { x | if; };\n",
+            "fun[] g(y: int): non = { if (y > 0) { }; };\n",
+        );
+        let pkg = parse_pkg(bare_if)
+            .expect("lookahead must stop at ';' instead of scanning into subsequent functions");
+        assert_eq!(pkg.source_units[0].items.len(), 2);
+
+        let bare_loop = concat!(
+            "fun[] f(x: int): non = { x | loop; };\n",
+            "fun[] g(y: int): non = { if (y > 0) { }; };\n",
+        );
+        let errs = parse_pkg(bare_loop).expect_err("bare loop pipe stage must fail cleanly");
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("Unsupported expression token 'loop'")),
+            "lookahead must not treat bare loop as loop(...) statement: {:?}",
+            errs
+        );
+
+        let mut spaced_or = String::from("fun[] f(a: bol, b: bol): bol = {\n    return a |");
+        for i in 0..24 {
+            spaced_or.push_str(&format!("\n    // comment {i}"));
+        }
+        spaced_or.push_str("\n    | b;\n};\n");
+        let pkg = parse_pkg(&spaced_or)
+            .expect("logical or with >16 ignorable tokens between '|' and '|' should parse");
+        assert_eq!(pkg.source_units[0].items.len(), 1);
     }
 }

@@ -31,6 +31,8 @@ impl AstParser {
         tokens: &fol_lexer::lexer::stage3::Elements,
     ) -> bool {
         let mut depth = 0usize;
+        let mut bracket_depth = 0usize;
+        let mut curly_depth = 0usize;
         let mut saw_open = false;
 
         for candidate in tokens.next_slice() {
@@ -42,10 +44,39 @@ impl AstParser {
             if Self::key_is_soft_ignorable(&key) {
                 continue;
             }
+            if key.is_eof() || key.is_boundary() {
+                return false;
+            }
+
+            if !saw_open {
+                match key {
+                    KEYWORD::Symbol(SYMBOL::SquarO) => bracket_depth += 1,
+                    KEYWORD::Symbol(SYMBOL::SquarC) => {
+                        if bracket_depth == 0 {
+                            return false;
+                        }
+                        bracket_depth -= 1;
+                    }
+                    KEYWORD::Symbol(SYMBOL::RoundO) if bracket_depth == 0 => {
+                        saw_open = true;
+                        depth = 1;
+                    }
+                    KEYWORD::Symbol(SYMBOL::Semi)
+                    | KEYWORD::Symbol(SYMBOL::CurlyO)
+                    | KEYWORD::Symbol(SYMBOL::CurlyC)
+                    | KEYWORD::Symbol(SYMBOL::RoundC)
+                    | KEYWORD::Symbol(SYMBOL::Pipe)
+                        if bracket_depth == 0 =>
+                    {
+                        return false;
+                    }
+                    _ => {}
+                }
+                continue;
+            }
 
             match key {
                 KEYWORD::Symbol(SYMBOL::RoundO) => {
-                    saw_open = true;
                     depth += 1;
                 }
                 KEYWORD::Symbol(SYMBOL::RoundC) => {
@@ -53,17 +84,26 @@ impl AstParser {
                         return false;
                     }
                     depth -= 1;
-                    if saw_open && depth == 0 {
+                    if depth == 0 {
                         continue;
                     }
                 }
                 KEYWORD::Symbol(SYMBOL::CurlyO) | KEYWORD::Operator(OPERATOR::Flow)
-                    if saw_open && depth == 0 =>
+                    if depth == 0 =>
                 {
                     return true;
                 }
-                _ if saw_open && depth == 0 => {
+                _ if depth == 0 => {
                     return false;
+                }
+                KEYWORD::Symbol(SYMBOL::CurlyO) => {
+                    curly_depth += 1;
+                }
+                KEYWORD::Symbol(SYMBOL::CurlyC) => {
+                    if curly_depth == 0 {
+                        return false;
+                    }
+                    curly_depth -= 1;
                 }
                 _ => {}
             }

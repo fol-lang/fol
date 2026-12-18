@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.6.3] - 2026-12-18
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Preserve capture mutability order
+- Generic calls and map finalization
+- Fix aliases, lockfile, warnings
+- Close lin, cap, and mut holes
+- Guard fin drops and scope asm consts
+- Pack report borrows and check loops
+- Harden fs feed, nums lcm, and sync cas
+- Harden abi, keyfeed, flock, and fd
+- Guard popcnt, audit fences, and which
+- Avoid leaf symlink in lock key
+- Validate cap and reload dl slots
+- Harden signals, locks, and tar audit
+- Standalone symbols and proof cache
+- Save RV64 FP regs and check asm
+- Fix type flags, cache, borrow slots
+- Harden ABI handle and callback emit
+- Preserve mode in atomic file copy
+- Restrict manifest int widths to C ABI
+- Fix tagged_unit errors and tag checks
+- Validate fol symlink targets
+- Guard primary nesting and lookahead
+- Re-export lockfile helpers
+- Enforce source root containment
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.6.3
+- Align book, architecture, readme, and tools
+
 ## [0.6.2] - 2026-12-18
 
 ### <!-- 1 -->🐛 Bug Fixes

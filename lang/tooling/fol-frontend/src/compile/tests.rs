@@ -1488,3 +1488,62 @@ fn build_workspace_materializes_installed_dependency_directory() {
 
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn run_action_executable_validates_artifact_path_and_honors_compiled_artifact_name() {
+    let root = fol_testkit::TempFixture::new("fol_frontend_run_action_artifact");
+    let staging = root.join("staging");
+    let outside = root.join("outside.bin");
+    fs::create_dir_all(staging.join("bin")).unwrap();
+    fs::write(&outside, "outside").unwrap();
+    let staged_tool = staging.join("bin/other_tool");
+    fs::write(&staged_tool, "tool").unwrap();
+
+    let produced = (
+        "app".to_string(),
+        fol_backend::BackendArtifact::CompiledBinary {
+            crate_root: root.join("crate").display().to_string(),
+            binary_path: root.join("app_bin").display().to_string(),
+        },
+    );
+
+    for bad in [
+        "",
+        ".",
+        "/bin/sh",
+        "../outside.bin",
+        "bin/../../outside.bin",
+    ] {
+        let err = super::resolve_run_action_executable(bad, &staging, Some(&produced))
+            .expect_err("invalid or escaping run action artifact must be rejected");
+        assert!(
+            err.contains("relative path inside staging"),
+            "unexpected error for '{bad}': {err}"
+        );
+    }
+
+    let matched = super::resolve_run_action_executable("app", &staging, Some(&produced))
+        .expect("matching compiled artifact should resolve to produced binary");
+    assert_eq!(matched, root.join("app_bin"));
+
+    let missing_other = super::resolve_run_action_executable("other", &staging, Some(&produced))
+        .expect_err("mismatched artifact must not silently run the produced binary");
+    assert!(
+        missing_other.contains("has no compiled executable"),
+        "{missing_other}"
+    );
+
+    let staged = super::resolve_run_action_executable("bin/other_tool", &staging, Some(&produced))
+        .expect("mismatched artifact present inside staging should resolve inside staging");
+    assert_eq!(staged, staged_tool.canonicalize().unwrap());
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, staging.join("escape_link")).unwrap();
+        let err = super::resolve_run_action_executable("escape_link", &staging, None)
+            .expect_err("symlink escaping staging must be rejected");
+        assert!(err.contains("escapes staging"), "{err}");
+    }
+
+    fs::remove_dir_all(root).ok();
+}

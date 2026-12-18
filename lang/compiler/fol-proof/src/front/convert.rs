@@ -541,13 +541,31 @@ impl<'a> Converter<'a> {
                 }
                 self.apply(head, args, span)
             }
-            AstNode::QualifiedFunctionCall { path, args } => {
+            AstNode::QualifiedFunctionCall {
+                path,
+                type_args,
+                args,
+            } => {
                 let span = join(
                     self.span_or(path.syntax_id, fb),
                     self.span_or(path.final_syntax_id, fb),
                 );
                 let id = path.final_syntax_id.or(path.syntax_id);
-                let head = Term::new(TermKind::Name(self.path_of(id, &path.segments, span)), span);
+                let mut head =
+                    Term::new(TermKind::Name(self.path_of(id, &path.segments, span)), span);
+                if !type_args.is_empty() {
+                    let ts = type_args
+                        .iter()
+                        .map(|a| self.ty(a, span))
+                        .collect::<R<Vec<_>>>()?;
+                    head = Term::new(
+                        TermKind::Inst {
+                            func: Box::new(head),
+                            args: ts,
+                        },
+                        span,
+                    );
+                }
                 self.apply(head, args, span)
             }
             AstNode::Invoke { callee, args } => {

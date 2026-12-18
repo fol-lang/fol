@@ -218,9 +218,10 @@ pub enum AstNode {
         args: Vec<AstNode>,
     },
 
-    /// Qualified function call: a::b::call(args)
+    /// Qualified function call: a::b::call(args) or a::b::call::[TypeArgs](args)
     QualifiedFunctionCall {
         path: QualifiedPath,
+        type_args: Vec<FolType>,
         args: Vec<AstNode>,
     },
 

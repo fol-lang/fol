@@ -862,3 +862,85 @@ fn declaration_lowering_keeps_local_and_imported_packages_separate() {
         "owning package should not lower imported shells as local declarations"
     );
 }
+
+#[test]
+fn at_04_asm_layout_constants_resolve_per_module_scope() {
+    use std::fs;
+
+    let root = fol_testkit::TempFixture::new("fol_lower_at_04_asm_scope");
+    let alpha_dir = root.join("alpha");
+    let beta_dir = root.join("beta");
+    fs::create_dir_all(&alpha_dir).expect("should create alpha dir");
+    fs::create_dir_all(&beta_dir).expect("should create beta dir");
+    fs::write(
+        root.join("main.fol"),
+        "fun[] main(): int[64] = { return alpha::alpha_size() + beta::beta_size(); };\n",
+    )
+    .expect("should write main");
+    fs::write(
+        alpha_dir.join("header.fol"),
+        concat!(
+            "typ Header: rec = { a: int[64] };\n",
+            "asm[exp, x86_64] alpha_size(): int[64] = {\n",
+            "    mov $ret, .sizeof(Header);\n",
+            "    ret;\n",
+            "};\n",
+        ),
+    )
+    .expect("should write alpha module");
+    fs::write(
+        beta_dir.join("header.fol"),
+        concat!(
+            "typ Header: rec = { a: int[64], b: int[64] };\n",
+            "asm[exp, x86_64] beta_size(): int[64] = {\n",
+            "    mov $ret, .sizeof(Header);\n",
+            "    ret;\n",
+            "};\n",
+        ),
+    )
+    .expect("should write beta module");
+
+    let mut stream = FileStream::from_folder(root.to_str().expect("utf8 temp path"))
+        .expect("should open folder fixture");
+    let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+    let mut parser = AstParser::new();
+    let syntax = parser
+        .parse_package(&mut lexer)
+        .expect("multi-module asm fixture should parse");
+    let resolved =
+        resolve_package_workspace(syntax).expect("multi-module asm fixture should resolve");
+    let typed = Typechecker::new()
+        .check_resolved_workspace(resolved)
+        .expect("multi-module asm fixture should typecheck");
+    let lowered = crate::LoweringSession::new(typed)
+        .lower_workspace()
+        .expect("multi-module asm fixture should lower");
+
+    let entry = lowered.entry_package();
+    let alpha = entry
+        .routine_decls
+        .values()
+        .find(|r| r.name == "alpha_size")
+        .expect("alpha_size routine should exist");
+    let beta = entry
+        .routine_decls
+        .values()
+        .find(|r| r.name == "beta_size")
+        .expect("beta_size routine should exist");
+
+    assert_eq!(
+        alpha
+            .asm_spec
+            .as_ref()
+            .and_then(|s| s.layout_consts.get(".sizeof(Header)"))
+            .copied(),
+        Some(8)
+    );
+    assert_eq!(
+        beta.asm_spec
+            .as_ref()
+            .and_then(|s| s.layout_consts.get(".sizeof(Header)"))
+            .copied(),
+        Some(16)
+    );
+}

@@ -634,6 +634,8 @@ pub(crate) struct TypeTraitFlags {
     pub has_underivable_array: bool,
     pub has_foreign_handle: bool,
     pub has_non_clone_concurrency: bool,
+    pub has_raw_pointer: bool,
+    pub has_non_clone: bool,
 }
 
 impl TypeTraitFlags {
@@ -645,6 +647,8 @@ impl TypeTraitFlags {
         self.has_underivable_array |= other.has_underivable_array;
         self.has_foreign_handle |= other.has_foreign_handle;
         self.has_non_clone_concurrency |= other.has_non_clone_concurrency;
+        self.has_raw_pointer |= other.has_raw_pointer;
+        self.has_non_clone |= other.has_non_clone;
     }
 }
 
@@ -658,6 +662,13 @@ impl TypeRenderCache {
         let asm_used_records = collect_asm_used_records(workspace);
         Self {
             asm_used_records,
+            trait_flags: std::collections::HashMap::new(),
+        }
+    }
+
+    pub(crate) fn for_trait_flags() -> Self {
+        Self {
+            asm_used_records: std::collections::BTreeSet::new(),
             trait_flags: std::collections::HashMap::new(),
         }
     }
@@ -706,15 +717,35 @@ impl TypeRenderCache {
             LoweredType::Builtin(LoweredBuiltinType::Float(_)) => flags.has_float = true,
             LoweredType::Routine(_) => flags.has_routine = true,
             LoweredType::ChannelSender { .. } => flags.has_sender = true,
-            LoweredType::ForeignHandle { .. } => flags.has_foreign_handle = true,
+            LoweredType::ForeignHandle { .. } => {
+                flags.has_foreign_handle = true;
+                flags.has_non_clone = true;
+            }
             LoweredType::Channel { .. }
             | LoweredType::ChannelReceiver { .. }
-            | LoweredType::Eventual { .. } => flags.has_non_clone_concurrency = true,
+            | LoweredType::Eventual { .. } => {
+                flags.has_non_clone_concurrency = true;
+                flags.has_non_clone = true;
+            }
+            LoweredType::Pointer { raw: true, .. } => {
+                flags.has_raw_pointer = true;
+            }
             LoweredType::Pointer {
                 weak: true, target, ..
             } => {
                 flags.has_weak = true;
-                let (child, cyc) = self.compute_flags(workspace, type_table, *target, visiting);
+                let (mut child, cyc) = self.compute_flags(workspace, type_table, *target, visiting);
+                child.has_non_clone = false;
+                flags.merge(child);
+                hit_cycle |= cyc;
+            }
+            LoweredType::Pointer {
+                shared: true,
+                target,
+                ..
+            } => {
+                let (mut child, cyc) = self.compute_flags(workspace, type_table, *target, visiting);
+                child.has_non_clone = false;
                 flags.merge(child);
                 hit_cycle |= cyc;
             }
@@ -738,10 +769,14 @@ impl TypeRenderCache {
                 flags.merge(child);
                 hit_cycle |= cyc;
             }
-            LoweredType::Optional { inner }
-            | LoweredType::Owned { inner }
-            | LoweredType::Borrowed { inner, .. } => {
+            LoweredType::Optional { inner } | LoweredType::Owned { inner } => {
                 let (child, cyc) = self.compute_flags(workspace, type_table, *inner, visiting);
+                flags.merge(child);
+                hit_cycle |= cyc;
+            }
+            LoweredType::Borrowed { inner, mutable } => {
+                let (mut child, cyc) = self.compute_flags(workspace, type_table, *inner, visiting);
+                child.has_non_clone = *mutable;
                 flags.merge(child);
                 hit_cycle |= cyc;
             }
@@ -783,6 +818,18 @@ impl TypeRenderCache {
                         self.compute_flags(workspace, type_table, *payload, visiting);
                     flags.merge(child);
                     hit_cycle |= cyc;
+                }
+            }
+            LoweredType::ForeignRecord { .. } => {
+                if let Some(decl) = workspace.foreign_record_decl(type_id) {
+                    if let LoweredTypeDeclKind::Record { fields } = &decl.kind {
+                        for field in fields {
+                            let (child, cyc) =
+                                self.compute_flags(workspace, type_table, field.type_id, visiting);
+                            flags.merge(child);
+                            hit_cycle |= cyc;
+                        }
+                    }
                 }
             }
             LoweredType::Named {
@@ -936,16 +983,16 @@ fn aggregate_derives(
     for type_id in field_types {
         flags.merge(cache.flags_for(workspace, type_table, type_id));
     }
-    let blocks_clone_and_eq = flags.has_foreign_handle || flags.has_non_clone_concurrency;
+    let blocks_clone = flags.has_non_clone;
     let blocks_debug = flags.has_routine || (portable && flags.has_foreign_handle);
     let mut derives = vec![];
     if !blocks_debug {
         derives.push("Debug");
     }
-    if is_copy && !blocks_clone_and_eq {
+    if is_copy && !blocks_clone {
         derives.push("Copy");
     }
-    if !blocks_clone_and_eq {
+    if !blocks_clone {
         derives.push("Clone");
     }
     let blocks_eq = flags.has_weak
@@ -965,7 +1012,11 @@ fn aggregate_derives(
             }
         }
     }
-    if include_default && !flags.has_routine && !flags.has_underivable_array {
+    if include_default
+        && !flags.has_routine
+        && !flags.has_underivable_array
+        && !flags.has_raw_pointer
+    {
         derives.push("Default");
     }
     format!("#[derive({})]", derives.join(", "))
@@ -1030,7 +1081,7 @@ pub(crate) fn render_record_definition_with_cache(
     let type_name = mangle_type_name(package_identity, type_decl.runtime_type, &type_decl.name);
     let needs_manual_default = fields.iter().any(|field| {
         let f = cache.flags_for(workspace, type_table, field.type_id);
-        f.has_routine || f.has_underivable_array
+        f.has_routine || f.has_underivable_array || f.has_raw_pointer
     });
     let default_impl = if needs_manual_default {
         let rendered_defaults = fields
@@ -1431,7 +1482,7 @@ fn render_entry_default_variant(
         Some(payload_type)
             if {
                 let f = cache.flags_for(workspace, type_table, payload_type);
-                f.has_routine || f.has_underivable_array
+                f.has_routine || f.has_underivable_array || f.has_raw_pointer
             } =>
         {
             format!(
@@ -2252,5 +2303,192 @@ mod tests {
             rendered.starts_with("#[derive(Default)]\n"),
             "got:\n{rendered}"
         );
+    }
+
+    #[test]
+    fn foreign_record_with_float_suppresses_eq_and_ord_on_outer_record() {
+        let base = sample_lowered_workspace();
+        let package_identity = base.entry_package().identity.clone();
+        let mut package = base.entry_package().clone();
+        let unit_id = package.source_units[0].source_unit_id;
+        let mut table = base.type_table().clone();
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
+        let f64_id = table.intern_builtin(LoweredBuiltinType::Float(fol_types::FloatWidth::F64));
+        let foreign_rec_id = table.intern(LoweredType::ForeignRecord {
+            alias: "c".to_string(),
+            name: "Vec2".to_string(),
+            fields: vec![("x".to_string(), f64_id)],
+            align: None,
+        });
+        let foreign_decl = LoweredTypeDecl {
+            symbol_id: fol_resolver::SymbolId(70),
+            source_unit_id: unit_id,
+            name: "Vec2".to_string(),
+            runtime_type: foreign_rec_id,
+            kind: LoweredTypeDeclKind::Record {
+                fields: vec![fol_lower::LoweredFieldLayout {
+                    name: "x".to_string(),
+                    type_id: f64_id,
+                }],
+            },
+        };
+        package
+            .type_decls
+            .insert(foreign_decl.symbol_id, foreign_decl);
+        let workspace = fol_lower::LoweredWorkspace::new(
+            package_identity.clone(),
+            std::collections::BTreeMap::from([(package_identity.clone(), package)]),
+            Vec::new(),
+            table.clone(),
+            fol_lower::LoweredSourceMap::new(),
+            fol_lower::LoweredRecoverableAbi::v1(int_id),
+        );
+
+        let outer_decl = LoweredTypeDecl {
+            symbol_id: fol_resolver::SymbolId(71),
+            source_unit_id: unit_id,
+            name: "Outer".to_string(),
+            runtime_type: fol_lower::LoweredTypeId(1071),
+            kind: LoweredTypeDeclKind::Record {
+                fields: vec![fol_lower::LoweredFieldLayout {
+                    name: "v".to_string(),
+                    type_id: foreign_rec_id,
+                }],
+            },
+        };
+        let rendered =
+            render_record_definition(&workspace, &package_identity, &outer_decl, &table).unwrap();
+        let first_line = rendered.lines().next().unwrap_or("");
+        assert!(
+            first_line.contains("PartialEq") && first_line.contains("PartialOrd"),
+            "expected PartialEq+PartialOrd, got:\n{rendered}"
+        );
+        assert!(
+            !first_line.contains(", Eq") && !first_line.contains(", Ord"),
+            "must omit Eq and Ord for float-bearing ForeignRecord, got:\n{rendered}"
+        );
+    }
+
+    #[test]
+    fn raw_pointer_record_and_entry_use_manual_null_default() {
+        let workspace = sample_lowered_workspace();
+        let package_identity = workspace.entry_package().identity.clone();
+        let unit_id = workspace.entry_package().source_units[0].source_unit_id;
+        let mut table = workspace.type_table().clone();
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
+        let raw_ptr_id = table.intern(LoweredType::Pointer {
+            target: int_id,
+            mutable: true,
+            shared: false,
+            weak: false,
+            sync: false,
+            raw: true,
+        });
+        let rec_decl = LoweredTypeDecl {
+            symbol_id: fol_resolver::SymbolId(72),
+            source_unit_id: unit_id,
+            name: "RawHolder".to_string(),
+            runtime_type: fol_lower::LoweredTypeId(1072),
+            kind: LoweredTypeDeclKind::Record {
+                fields: vec![fol_lower::LoweredFieldLayout {
+                    name: "ptr".to_string(),
+                    type_id: raw_ptr_id,
+                }],
+            },
+        };
+        let rec_rendered =
+            render_record_definition(&workspace, &package_identity, &rec_decl, &table).unwrap();
+        let derive_line = rec_rendered.lines().next().unwrap_or("");
+        assert!(
+            !derive_line.contains("Default"),
+            "raw pointer record must not derive Default:\n{rec_rendered}"
+        );
+        assert!(
+            rec_rendered.contains("impl Default for")
+                && rec_rendered.contains("ptr: core::ptr::null_mut()"),
+            "raw pointer record must emit manual Default with null_mut:\n{rec_rendered}"
+        );
+
+        let entry_decl = LoweredTypeDecl {
+            symbol_id: fol_resolver::SymbolId(73),
+            source_unit_id: unit_id,
+            name: "RawEntry".to_string(),
+            runtime_type: fol_lower::LoweredTypeId(1073),
+            kind: LoweredTypeDeclKind::Entry {
+                variants: vec![LoweredVariantLayout {
+                    name: "Addr".to_string(),
+                    discriminant: 0,
+                    explicit: false,
+                    payload_type: Some(raw_ptr_id),
+                }],
+            },
+        };
+        let entry_rendered =
+            render_entry_definition(&workspace, &package_identity, &entry_decl, &table).unwrap();
+        assert!(
+            entry_rendered.contains("Self::Addr(core::ptr::null_mut())"),
+            "raw pointer entry default must use core::ptr::null_mut():\n{entry_rendered}"
+        );
+    }
+
+    #[test]
+    fn shared_and_weak_pointers_keep_clone_derive_over_non_clone_targets() {
+        let workspace = sample_lowered_workspace();
+        let package_identity = workspace.entry_package().identity.clone();
+        let unit_id = workspace.entry_package().source_units[0].source_unit_id;
+        let mut table = workspace.type_table().clone();
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
+        let ch_id = table.intern(LoweredType::Channel {
+            element_type: int_id,
+        });
+        let arc_ch = table.intern(LoweredType::Pointer {
+            target: ch_id,
+            mutable: false,
+            shared: true,
+            weak: false,
+            sync: true,
+            raw: false,
+        });
+        let weak_ch = table.intern(LoweredType::Pointer {
+            target: ch_id,
+            mutable: false,
+            shared: false,
+            weak: true,
+            sync: false,
+            raw: false,
+        });
+        let box_ch = table.intern(LoweredType::Pointer {
+            target: ch_id,
+            mutable: false,
+            shared: false,
+            weak: false,
+            sync: false,
+            raw: false,
+        });
+
+        for (idx, field_ty, expect_clone) in
+            [(80, arc_ch, true), (81, weak_ch, true), (82, box_ch, false)]
+        {
+            let decl = LoweredTypeDecl {
+                symbol_id: fol_resolver::SymbolId(idx),
+                source_unit_id: unit_id,
+                name: format!("PtrHolder{idx}"),
+                runtime_type: fol_lower::LoweredTypeId(1000 + idx),
+                kind: LoweredTypeDeclKind::Record {
+                    fields: vec![fol_lower::LoweredFieldLayout {
+                        name: "p".to_string(),
+                        type_id: field_ty,
+                    }],
+                },
+            };
+            let rendered =
+                render_record_definition(&workspace, &package_identity, &decl, &table).unwrap();
+            let derive_line = rendered.lines().next().unwrap_or("");
+            assert_eq!(
+                derive_line.contains("Clone"),
+                expect_clone,
+                "unexpected Clone derive for idx={idx}:\n{rendered}"
+            );
+        }
     }
 }

@@ -1079,7 +1079,11 @@ impl AstParser {
             self.parse_open_paren_and_call_args(tokens, "Expected '(' after function name")?;
 
         Ok(if path.is_qualified() {
-            AstNode::QualifiedFunctionCall { path, args }
+            AstNode::QualifiedFunctionCall {
+                path,
+                type_args: Vec::new(),
+                args,
+            }
         } else {
             AstNode::FunctionCall {
                 syntax_id: path.syntax_id(),

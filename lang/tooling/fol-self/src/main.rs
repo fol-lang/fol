@@ -28,39 +28,65 @@ const SIGTERM: i32 = 15;
 const LOCK_EX: i32 = 2;
 const LOCK_UN: i32 = 8;
 const RESTORE_CURSOR: &[u8] = b"\r\x1b[2K\x1b[?25h";
+const SIGSET_WORDS: usize = 128 / std::mem::size_of::<usize>();
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SigSet {
+    val: [usize; SIGSET_WORDS],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SigAction {
+    sa_handler: usize,
+    sa_mask: SigSet,
+    sa_flags: i32,
+    sa_restorer: usize,
+}
 
 static SIGNAL_HANDLERS_INSTALLED: Once = Once::new();
 static SIGNAL_RECEIVED: AtomicI32 = AtomicI32::new(0);
 static CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
 
 extern "C" {
+    fn __errno_location() -> *mut i32;
     fn flock(fd: i32, operation: i32) -> i32;
-    fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+    fn sigaction(signum: i32, act: *const SigAction, oldact: *mut SigAction) -> i32;
     fn write(fd: i32, buf: *const u8, count: usize) -> isize;
     fn _exit(status: i32) -> !;
 }
 
 extern "C" fn handle_termination_signal(sig: i32) {
+    let saved_errno = unsafe { *__errno_location() };
     if CURSOR_HIDDEN.swap(false, Ordering::AcqRel) {
-        // SAFETY: writing a static byte slice to stderr (fd 2) is async-signal-safe.
         unsafe {
             let _ = write(2, RESTORE_CURSOR.as_ptr(), RESTORE_CURSOR.len());
         }
     }
     if SIGNAL_RECEIVED.swap(sig, Ordering::AcqRel) != 0 {
-        // SAFETY: `_exit` is async-signal-safe and exits on repeated termination signal.
         unsafe {
             _exit(128 + sig);
         }
+    }
+    unsafe {
+        *__errno_location() = saved_errno;
     }
 }
 
 fn install_signal_handlers() {
     SIGNAL_HANDLERS_INSTALLED.call_once(|| {
-        // SAFETY: `handle_termination_signal` uses only async-signal-safe operations.
+        let action = SigAction {
+            sa_handler: handle_termination_signal as *const () as usize,
+            sa_mask: SigSet {
+                val: [0; SIGSET_WORDS],
+            },
+            sa_flags: 0,
+            sa_restorer: 0,
+        };
         unsafe {
-            let _ = signal(SIGINT, handle_termination_signal);
-            let _ = signal(SIGTERM, handle_termination_signal);
+            let _ = sigaction(SIGINT, &action, std::ptr::null_mut());
+            let _ = sigaction(SIGTERM, &action, std::ptr::null_mut());
         }
     });
 }
@@ -83,6 +109,7 @@ struct HomeLock {
 
 impl HomeLock {
     fn acquire(home: &Path) -> Result<Self, String> {
+        install_signal_handlers();
         fs::create_dir_all(home)
             .map_err(|error| format!("cannot create {}: {error}", home.display()))?;
         let lock_path = home.join(".install.lock");
@@ -1411,6 +1438,7 @@ fn install_from_source(home: &Path, spec: &Spec, repo: &Path) -> Result<(), Stri
         ));
     }
 
+    install_signal_handlers();
     let _lock = HomeLock::acquire(home)?;
     let root = resolved_toolchains_root(home)?;
     let destination = toolchain_dir(home, spec)?;
@@ -1467,6 +1495,7 @@ fn install_from_network(home: &Path, spec: &Spec) -> Result<(), String> {
     let sums_name = format!("SHA256SUMS-{target}");
     let sums_url = format!("{RELEASE_URL_BASE}/v{version}/{sums_name}");
 
+    install_signal_handlers();
     let _lock = HomeLock::acquire(home)?;
     let root = resolved_toolchains_root(home)?;
     let destination = toolchain_dir(home, spec)?;
@@ -1856,36 +1885,51 @@ fn verify_download(archive: &Path, sums: &Path, file_name: &str) -> Result<(), S
     Ok(())
 }
 
+fn next_listing_field<'a>(rest: &'a str, line: &str) -> Result<(&'a str, &'a str), String> {
+    let end = rest
+        .find(char::is_whitespace)
+        .ok_or_else(|| format!("malformed archive member entry '{line}'"))?;
+    Ok((&rest[..end], rest[end..].trim_start()))
+}
+
+fn parse_tar_verbose_entry(line: &str) -> Result<(char, &str), String> {
+    let rest = line.trim_start();
+    let (mode, rest) = next_listing_field(rest, line)?;
+    let mode_char = mode
+        .chars()
+        .next()
+        .ok_or_else(|| format!("malformed archive member entry '{line}'"))?;
+    if !matches!(mode_char, '-' | 'd') {
+        return Err(format!(
+            "unsafe archive member '{line}' (disallowed entry type '{mode_char}')"
+        ));
+    }
+    let (second, mut rest) = next_listing_field(rest, line)?;
+    let remaining_header_cols = if second.contains('/') {
+        // GNU tar: mode owner/group size YYYY-MM-DD HH:MM member
+        3
+    } else if !second.is_empty() && second.bytes().all(|b| b.is_ascii_digit()) {
+        // bsdtar: mode nlink user group size Mon Day Time|Year member
+        6
+    } else {
+        return Err(format!("malformed archive member entry '{line}'"));
+    };
+    for _ in 0..remaining_header_cols {
+        (_, rest) = next_listing_field(rest, line)?;
+    }
+    if rest.is_empty() {
+        return Err(format!("malformed archive member entry '{line}'"));
+    }
+    Ok((mode_char, rest))
+}
+
 fn audit_tar_verbose_listing(listing: &str) -> Result<(), String> {
     for raw_line in listing.lines() {
         let line = raw_line.trim_end_matches('\r');
         if line.trim().is_empty() {
             continue;
         }
-        let mut rest = line.trim_start();
-        let mut mode = "";
-        for idx in 0..5 {
-            let Some(end) = rest.find(char::is_whitespace) else {
-                return Err(format!("malformed archive member entry '{line}'"));
-            };
-            if idx == 0 {
-                mode = &rest[..end];
-            }
-            rest = rest[end..].trim_start();
-        }
-        let mode_char = mode
-            .chars()
-            .next()
-            .ok_or_else(|| format!("malformed archive member entry '{line}'"))?;
-        let member = rest;
-        if !matches!(mode_char, '-' | 'd') {
-            return Err(format!(
-                "unsafe archive member '{member}' (disallowed entry type '{mode_char}')"
-            ));
-        }
-        if member.is_empty() {
-            return Err(format!("malformed archive member entry '{line}'"));
-        }
+        let (mode_char, member) = parse_tar_verbose_entry(line)?;
         let path = Path::new(member);
         if path.is_absolute()
             || path
@@ -2000,6 +2044,8 @@ fn self_link(home: &Path, args: &[String]) -> Result<(), String> {
         }
     }
 
+    install_signal_handlers();
+    let _lock = HomeLock::acquire(home)?;
     let manifest = link_manifest_path(home, &spec)?;
     let mut body = format!("repo = \"{}\"\n", repo.display());
     if let Some(bin) = &explicit_bin {
@@ -2026,6 +2072,8 @@ fn self_default(home: &Path, args: &[String]) -> Result<(), String> {
         }
         Some("--unset") => {
             no_extra_args(&args[1..], USAGE)?;
+            install_signal_handlers();
+            let _lock = HomeLock::acquire(home)?;
             ensure_home_layout(home)?;
             config_set_default(home, None)?;
             println!("default toolchain cleared");
@@ -2034,6 +2082,8 @@ fn self_default(home: &Path, args: &[String]) -> Result<(), String> {
         Some(raw) => {
             no_extra_args(&args[1..], USAGE)?;
             let spec = validated_spec(raw)?;
+            install_signal_handlers();
+            let _lock = HomeLock::acquire(home)?;
             resolve_toolchain(home, &spec, false)?;
             if !installed_toolchains(home)
                 .iter()
@@ -2109,6 +2159,7 @@ fn self_remove(home: &Path, args: &[String]) -> Result<(), String> {
         }
         return Err(format!("toolchain '{spec}' is not installed"));
     }
+    install_signal_handlers();
     let _lock = HomeLock::acquire(home)?;
     let root = resolved_toolchains_root(home)?;
     let was_default = default_spec(home).is_some_and(|default| default.matches(&spec.raw));
@@ -2423,6 +2474,45 @@ drwxr-xr-x root/root 0 2026-01-01 00:00 ./std/\n\
 
         let device = "crw-r--r-- root/root 1,3 2026-01-01 00:00 ./std/null\n";
         assert!(audit_tar_verbose_listing(device).is_err());
+
+        let bsdtar_valid = "\
+drwxr-xr-x  0 root   root        0 Jan  1 00:00 ./\n\
+-rwxr-xr-x  0 root   root      100 Jan  1  2026 ./folc\n\
+drwxr-xr-x  0 0      0           0 Dec 18 14:00 ./std/\n\
+-rw-r--r--  0 0      0          10 Dec 18 14:00 ./std/lib.fol\n\
+-rw-r--r--  0 root   root       10 Jan  1  2026 runtime/Cargo.toml\n";
+        assert!(audit_tar_verbose_listing(bsdtar_valid).is_ok());
+
+        let bsdtar_symlink =
+            "lrwxrwxrwx  0 root   root        0 Jan  1 00:00 ./std/link -> /etc/passwd\n";
+        assert!(audit_tar_verbose_listing(bsdtar_symlink).is_err());
+
+        let bsdtar_escape = "-rw-r--r--  0 root   root       10 Jan  1 00:00 ../evil\n";
+        assert!(audit_tar_verbose_listing(bsdtar_escape).is_err());
+
+        let bsdtar_device = "crw-r--r--  0 root   root     1, 3 Jan  1 00:00 ./std/null\n";
+        assert!(audit_tar_verbose_listing(bsdtar_device).is_err());
+    }
+
+    #[test]
+    fn signal_handlers_install_without_sa_restart() {
+        const SA_RESTART: i32 = 0x1000_0000;
+        install_signal_handlers();
+        let mut old = SigAction {
+            sa_handler: 0,
+            sa_mask: SigSet {
+                val: [0; SIGSET_WORDS],
+            },
+            sa_flags: -1,
+            sa_restorer: 0,
+        };
+        let rc = unsafe { sigaction(SIGTERM, std::ptr::null(), &mut old) };
+        assert_eq!(rc, 0);
+        assert_eq!(
+            old.sa_handler,
+            handle_termination_signal as *const () as usize
+        );
+        assert_eq!(old.sa_flags & SA_RESTART, 0);
     }
 
     #[test]

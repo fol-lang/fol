@@ -186,6 +186,117 @@ fn multi_handle_consumes_validates_atomically_before_taking() {
     assert!(dup_pos < lend_first);
     assert!(lend_first < lend_second);
     assert!(lend_second < take_first);
+    assert!(
+        rendered.contains("__fol_any_poisoned")
+            && rendered.contains(&format!("return {};", super::status::PANIC)),
+        "multi-handle consumes must reclaim poisoned handles and return PANIC:\n{rendered}"
+    );
+    let drop_first = rendered
+        .find("drop(__fol_valid_first);")
+        .expect("drop first guard right before take");
+    let drop_second = rendered
+        .find("drop(__fol_valid_second);")
+        .expect("drop second guard right before take");
+    assert!(drop_first < drop_second);
+}
+
+#[test]
+fn callback_param_outbound_handles_nested_strings_and_opaque_handles() {
+    let mut table = AbiTypeTable::new();
+    let str_id = table.intern(AbiType::BorrowedString);
+    let bool_id = table.intern(AbiType::Scalar(AbiScalar::Bool));
+    let i32_id = table.intern(AbiType::Scalar(AbiScalar::Int(fol_types::IntWidth::I32)));
+    let handle_id = table.intern(AbiType::OpaqueHandle {
+        name: "Session".to_string(),
+    });
+    let record_id = table.intern(AbiType::Record {
+        name: "Msg".to_string(),
+        fields: vec![
+            AbiField {
+                name: "text".to_string(),
+                type_id: str_id,
+            },
+            AbiField {
+                name: "ok".to_string(),
+                type_id: bool_id,
+            },
+        ],
+        align: None,
+    });
+    let entry_id = table.intern(AbiType::Entry {
+        name: "Event".to_string(),
+        tag: fol_types::IntWidth::I32,
+        variants: vec![
+            AbiVariant {
+                name: "Text".to_string(),
+                discriminant: 0,
+                payload: Some(str_id),
+            },
+            AbiVariant {
+                name: "Code".to_string(),
+                discriminant: 1,
+                payload: Some(i32_id),
+            },
+            AbiVariant {
+                name: "Done".to_string(),
+                discriminant: 2,
+                payload: None,
+            },
+        ],
+    });
+    let void_id = table.intern(AbiType::Void);
+    let cb_id = table.intern(AbiType::Callback {
+        parameters: vec![record_id, entry_id, handle_id],
+        result: bool_id,
+        context: CallbackContextSlot::First,
+        keeper_record: None,
+    });
+    let routine = ForeignRoutine {
+        handle: None,
+        fol_path: "api::notify".to_string(),
+        symbol: "fol_demo_notify".to_string(),
+        facing: AbiFacing::Export,
+        convention: AbiCallingConvention::C,
+        parameters: vec![AbiParameter {
+            name: "cb".to_string(),
+            type_id: cb_id,
+            direction: AbiDirection::In,
+        }],
+        result: void_id,
+        error: AbiErrorContract::Infallible,
+        selection: ExportSelection {
+            package_visible: true,
+            abi_selected: true,
+        },
+        effects: AbiEffects::default(),
+        origin: AbiSourceOrigin::default(),
+    };
+    let mut records = std::collections::BTreeMap::new();
+    records.insert("Msg".to_string(), "crate::Msg".to_string());
+    records.insert("Event".to_string(), "crate::Event".to_string());
+    records.insert("Session".to_string(), "crate::Session".to_string());
+
+    let rendered = wrapper::render_wrapper(&table, &routine, "internal", &records);
+    assert!(
+        rendered.contains("let __fol_record = &__fol_a0;")
+            && rendered.contains(
+                "FolAbiStrView { ptr: __fol_record.text.as_str().as_ptr(), len: __fol_record.text.as_str().len() }"
+            ),
+        "record callback param must borrow and convert nested BorrowedString:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("match &__fol_a1")
+            && rendered.contains(
+                "FolAbiStrView { ptr: __fol_payload.as_str().as_ptr(), len: __fol_payload.as_str().len() }"
+            )
+            && rendered.contains("Code: *__fol_payload"),
+        "entry callback param must borrow and convert nested BorrowedString:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("None => panic!(\"failed to adopt opaque handle 'Session'\")")
+            && !rendered.contains(&format!("return {};", super::status::INTERNAL)),
+        "opaque handle adopt failure inside callback must panic, not return INTERNAL:\n{rendered}"
+    );
 }
 
 #[test]

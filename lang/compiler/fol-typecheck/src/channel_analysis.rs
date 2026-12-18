@@ -483,7 +483,7 @@ fn collect_safe_uses_and_calls(
             dependencies,
             safe,
         ),
-        AstNode::QualifiedFunctionCall { path, args } => analyze_call(
+        AstNode::QualifiedFunctionCall { path, args, .. } => analyze_call(
             typed,
             resolved,
             info,
@@ -1003,7 +1003,7 @@ fn validate_endpoint_node(
             aliases,
             consumed,
         )?,
-        AstNode::QualifiedFunctionCall { path, args } => validate_sender_call(
+        AstNode::QualifiedFunctionCall { path, args, .. } => validate_sender_call(
             typed,
             resolved,
             info,

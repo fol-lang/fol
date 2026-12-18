@@ -59,6 +59,7 @@ fn thread_denial_is_recoverable() {
     }
     if !was_denied {
         assert_eq!(unsafe { setrlimit(NPROC, &original) }, 0);
+        fol_testkit::skip("RLIMIT_NPROC=0 did not prevent thread spawn in this environment");
         return;
     }
     let result = capture("printf must-not-run", String::new());

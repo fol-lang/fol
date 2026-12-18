@@ -1108,7 +1108,7 @@ fn fin_branch_move_still_finalizes_unmoved_sibling_arm() {
 }
 
 #[test]
-fn fin_map_and_set_containers_finalize_keys_values_and_all_members() {
+fn fin_map_and_set_containers_finalize_in_single_pass() {
     let lowered = lower_fixture_workspace(
         "typ FinKey()(fin): rec = { id: int };\n\
          pro (FinKey)finalize(): non = { return; };\n\
@@ -1116,7 +1116,7 @@ fn fin_map_and_set_containers_finalize_keys_values_and_all_members() {
          pro (FinVal)finalize(): non = { return; };\n\
          pro[] main(): int = {\n\
              var pairs: map[FinKey, FinVal] = {{ { id = 1 }, { id = 2 } }};\n\
-             var items: set[FinKey, FinVal] = { { id = 3 }, { id = 4 } };\n\
+             var items: set[FinKey] = { { id = 3 } };\n\
              return 0;\n\
          };\n",
     );
@@ -1126,29 +1126,81 @@ fn fin_map_and_set_containers_finalize_keys_values_and_all_members() {
         .values()
         .find(|routine| routine.name == "main")
         .expect("main routine should exist");
-    let forms: Vec<crate::FinalizeEachForm> = main
+    let finalize_each: Vec<_> = main
         .instructions
         .iter()
         .filter_map(|instr| match instr.kind {
-            LoweredInstrKind::FinalizeEach { form, .. } => Some(form),
+            LoweredInstrKind::FinalizeEach {
+                callee,
+                secondary_callee,
+                form,
+                ..
+            } => Some((form, callee, secondary_callee)),
             _ => None,
         })
         .collect();
-    assert!(
-        forms.contains(&crate::FinalizeEachForm::MapKey),
-        "map[FinKey, FinVal] must finalize MapKey"
+    let map_passes: Vec<_> = finalize_each
+        .iter()
+        .filter(|(form, _, _)| *form == crate::FinalizeEachForm::MapKeyValue)
+        .collect();
+    assert_eq!(
+        map_passes.len(),
+        1,
+        "map[FinKey, FinVal] must emit a single MapKeyValue FinalizeEach pass"
     );
     assert!(
-        forms.contains(&crate::FinalizeEachForm::MapValue),
-        "map[FinKey, FinVal] must finalize MapValue"
+        map_passes[0].2.is_some(),
+        "MapKeyValue FinalizeEach must retain secondary value finalizer"
+    );
+    assert_ne!(
+        map_passes[0].1,
+        map_passes[0].2.unwrap(),
+        "key and value finalizers should be distinct routines"
     );
     assert_eq!(
-        forms
+        finalize_each
             .iter()
-            .filter(|form| **form == crate::FinalizeEachForm::Set)
+            .filter(|(form, _, _)| *form == crate::FinalizeEachForm::Set)
             .count(),
-        2,
-        "set[FinKey, FinVal] must emit FinalizeEach for every fin member type"
+        1,
+        "set[FinKey] must emit a single Set FinalizeEach pass"
+    );
+}
+
+#[test]
+fn heterogeneous_fin_set_is_rejected_instead_of_double_consuming() {
+    let fixture = fol_testkit::TempFixture::new("fol_lower_het_fin_set")
+        .with_file("fol_lower_het_fin_set.fol");
+    std::fs::write(
+        &fixture,
+        "typ FinKey()(fin): rec = { id: int };\n\
+         pro (FinKey)finalize(): non = { return; };\n\
+         typ FinVal()(fin): rec = { id: int };\n\
+         pro (FinVal)finalize(): non = { return; };\n\
+         pro[] main(): int = {\n\
+             var items: set[FinKey, FinVal] = { { id = 3 }, { id = 4 } };\n\
+             return 0;\n\
+         };\n",
+    )
+    .expect("write fixture");
+    let mut stream =
+        fol_stream::FileStream::from_file(fixture.to_str().expect("utf8")).expect("read fixture");
+    let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+    let parsed = fol_parser::ast::AstParser::new()
+        .parse_package(&mut lexer)
+        .expect("parse fixture");
+    let resolved = fol_resolver::resolve_package_workspace(parsed).expect("resolve fixture");
+    let typed = fol_typecheck::Typechecker::new()
+        .check_resolved_workspace(resolved)
+        .expect("typecheck fixture");
+    let errors = crate::Lowerer::new()
+        .lower_typed_workspace(typed)
+        .expect_err("heterogeneous fin set must fail lowering");
+    assert!(
+        errors.iter().any(|err| err
+            .message()
+            .contains("heterogeneous sets with 'fin' members")),
+        "unexpected errors: {errors:?}"
     );
 }
 
@@ -1418,5 +1470,118 @@ fn diverging_dfr_body_does_not_double_terminate_enclosing_return() {
             LoweredInstrKind::DropLocal { local } if local == outer_local
         )),
         "outer scope lexical drop must still run when inner dfr returns"
+    );
+}
+
+#[test]
+fn at_03_conditional_fin_consumption_guards_finalizer_with_drop_flag() {
+    let lowered = lower_fixture_workspace(
+        "typ Handle()(fin): rec = { id: int };\n\
+         pro (Handle)finalize(): non = { return; };\n\
+         pro[] take(h: Handle): int = { return h.id; };\n\
+         pro[] take_bool(h: Handle): bol = { return h.id > 0; };\n\
+         fun[] fallible(fail: bol): int / int = {\n\
+             if (fail) { report 1; }\n\
+             return 7;\n\
+         };\n\
+         pro[] cond_when_move(flag: bol): int = {\n\
+             var h: Handle = { id = 1 };\n\
+             when(flag) {\n\
+                 case(true) { var _x: int = take([mov]h); }\n\
+                 * { }\n\
+             }\n\
+             return 0;\n\
+         };\n\
+         pro[] cond_when_fin(flag: bol): int = {\n\
+             var h: Handle = { id = 2 };\n\
+             when(flag) {\n\
+                 case(true) { [fin]h; }\n\
+                 * { }\n\
+             }\n\
+             return 0;\n\
+         };\n\
+         pro[] cond_pipe_or(fail: bol): int = {\n\
+             var h: Handle = { id = 3 };\n\
+             var v: int = fallible(fail) || take([mov]h);\n\
+             return v;\n\
+         };\n\
+         pro[] cond_short_circuit_and(flag: bol): bol = {\n\
+             var h: Handle = { id = 4 };\n\
+             return flag and take_bool([mov]h);\n\
+         };\n\
+         pro[] both_arms_consumed(flag: bol): int = {\n\
+             var h: Handle = { id = 5 };\n\
+             when(flag) {\n\
+                 case(true) { var _x: int = take([mov]h); }\n\
+                 * { [fin]h; }\n\
+             }\n\
+             return 0;\n\
+         };\n\
+         pro[] main(): int = { return 0; };\n",
+    );
+    let package = lowered.entry_package();
+    let finalize_id = package
+        .routine_decls
+        .values()
+        .find(|routine| routine.name == "finalize")
+        .expect("finalize routine should exist")
+        .id;
+
+    let assert_guarded_exit_finalize = |name: &str| {
+        let routine = package
+            .routine_decls
+            .values()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("{name} should exist"));
+        let fin_blocks: Vec<_> = routine
+            .blocks
+            .iter_with_ids()
+            .filter(|(_, block)| {
+                block.instructions.iter().any(|id| {
+                    matches!(
+                        routine.instructions.get(*id).map(|i| &i.kind),
+                        Some(LoweredInstrKind::Call { callee, .. }) if *callee == finalize_id
+                    )
+                })
+            })
+            .map(|(id, _)| id)
+            .collect();
+        assert!(
+            !fin_blocks.is_empty(),
+            "{name} must retain an exit finalize call"
+        );
+        let exit_fin_block = *fin_blocks.last().unwrap();
+        let guarded_by_branch = routine.blocks.iter().any(|block| {
+            matches!(
+                block.terminator,
+                Some(LoweredTerminator::Branch { then_block, .. }) if then_block == exit_fin_block
+            )
+        });
+        assert!(
+            guarded_by_branch,
+            "{name} exit finalizer block {exit_fin_block:?} must be guarded by a runtime drop-flag Branch"
+        );
+    };
+
+    assert_guarded_exit_finalize("cond_when_move");
+    assert_guarded_exit_finalize("cond_when_fin");
+    assert_guarded_exit_finalize("cond_pipe_or");
+    assert_guarded_exit_finalize("cond_short_circuit_and");
+
+    let both = package
+        .routine_decls
+        .values()
+        .find(|r| r.name == "both_arms_consumed")
+        .expect("both_arms_consumed should exist");
+    let both_fin_calls = both
+        .instructions
+        .iter()
+        .filter(
+            |i| matches!(i.kind, LoweredInstrKind::Call { callee, .. } if callee == finalize_id),
+        )
+        .count();
+    assert_eq!(
+        both_fin_calls, 1,
+        "when one arm moves and the other [fin]s, only the explicit [fin] call should exist (no scope-exit finalize)"
     );
 }

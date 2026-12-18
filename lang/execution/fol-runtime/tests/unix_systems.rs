@@ -30,16 +30,9 @@ use fol_runtime::std::{
     unix_socketpair,
 };
 
-fn temp_dir(label: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "fol_unix_test_{label}_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    fs::create_dir_all(&dir).unwrap();
+fn temp_dir(label: &str) -> fol_testkit::TempFixture {
+    let dir = fol_testkit::TempFixture::new(&format!("unix_{label}"));
+    fs::create_dir_all(dir.path()).unwrap();
     dir
 }
 
@@ -57,9 +50,9 @@ fn m0_temp_file_in_and_signal_trap_sigaction() {
     );
     assert!(!created.as_str().is_empty());
     let created_path = PathBuf::from(created.as_str());
-    assert_eq!(created_path.parent(), Some(dir.as_path()));
+    assert_eq!(created_path.parent(), Some(dir.path()));
     assert!(created_path.is_file());
-    fs::remove_dir_all(&dir).ok();
+    drop(dir);
 
     assert_eq!(signal_trap(10), 0);
     let me = process_id();
@@ -290,8 +283,6 @@ fn m2_m3_unix_sockets_scm_rights_memfd_and_mmap() {
     assert!(shm >= 100);
     assert_eq!(fd_close(shm), 0);
     assert_eq!(shm_unlink(FolStr::new(shm_name)), 0);
-
-    fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -447,8 +438,6 @@ fn m5_posix_fs_pread_pwrite_and_inotify() {
     assert!(evs.as_slice().iter().any(|s| s.as_str() == "note.txt"));
     assert_eq!(inotify_unwatch(ino, wd), 0);
     assert_eq!(fd_close(ino), 0);
-
-    fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -539,8 +528,6 @@ fn m6_m7_process_job_control_sockopt_and_sysinfo() {
     let ps = sys_conf(1);
     assert!(ps >= 4096 && (ps & (ps - 1)) == 0);
     assert!(sys_conf(4) >= 1);
-
-    fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

@@ -14,8 +14,7 @@ use fol_parser::ast::{AstNode, CallSurface, ParsedTopLevel};
 
 use super::references::{
     is_builtin_diagnostic_call, record_function_call_reference, record_identifier_reference,
-    record_qualified_call_as_function_reference, record_qualified_function_call_reference,
-    record_qualified_identifier_reference,
+    record_qualified_function_call_reference, record_qualified_identifier_reference,
 };
 use super::scope::{
     insert_generic_symbols, insert_local_named_symbol, insert_local_symbol,
@@ -416,28 +415,14 @@ fn traverse_node_inner(
                     .filter(|_| session.ghost_depth == 0)
                     .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
                     .cloned();
-                let found = if name.contains("::") {
-                    let path = fol_parser::ast::QualifiedPath::with_syntax_id(
-                        name.split("::").map(str::to_string).collect(),
-                        *syntax_id,
-                    );
-                    record_qualified_call_as_function_reference(
-                        program,
-                        source_unit_id,
-                        scope_id,
-                        &path,
-                        session.ghost_depth == 0,
-                    )
-                } else {
-                    record_function_call_reference(
-                        program,
-                        source_unit_id,
-                        scope_id,
-                        name,
-                        *syntax_id,
-                        origin,
-                    )
-                };
+                let found = record_function_call_reference(
+                    program,
+                    source_unit_id,
+                    scope_id,
+                    name,
+                    *syntax_id,
+                    origin,
+                );
                 ghost_lenient(session, found)?;
             }
             for type_arg in type_args {
@@ -461,7 +446,11 @@ fn traverse_node_inner(
                 )?;
             }
         }
-        AstNode::QualifiedFunctionCall { path, args } => {
+        AstNode::QualifiedFunctionCall {
+            path,
+            type_args,
+            args,
+        } => {
             let found = record_qualified_function_call_reference(
                 program,
                 source_unit_id,
@@ -470,6 +459,15 @@ fn traverse_node_inner(
                 session.ghost_depth == 0,
             );
             ghost_lenient(session, found)?;
+            for type_arg in type_args {
+                types::resolve_type_reference(
+                    session,
+                    program,
+                    source_unit_id,
+                    scope_id,
+                    type_arg,
+                )?;
+            }
             for arg in args {
                 traverse_node(
                     session,
@@ -1338,4 +1336,68 @@ pub fn traverse_block_body(
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{resolve_package, ReferenceKind, ResolverErrorKind};
+    use fol_lexer::lexer::stage3::Elements;
+    use fol_parser::ast::AstParser;
+    use fol_stream::FileStream;
+
+    fn parse_inline(name: &str, src: &str) -> fol_parser::ast::ParsedPackage {
+        let mut stream = FileStream::from_preloaded(vec![fol_stream::Source {
+            call: "main.fol".to_string(),
+            path: "main.fol".to_string(),
+            data: src.to_string(),
+            namespace: name.to_string(),
+            package: name.to_string(),
+        }])
+        .expect("stream");
+        let mut lexer = Elements::init(&mut stream);
+        AstParser::new()
+            .parse_package(&mut lexer)
+            .expect("parse inline")
+    }
+
+    #[test]
+    fn qualified_generic_call_preserves_anchor_and_resolves_type_args() {
+        let ok = parse_inline(
+            "demo",
+            "fun[exp] id(T)(x: T): T = { return x; };\nfun[] main(): int = { return demo::id::[int](1); };\n",
+        );
+        let resolved = resolve_package(ok).expect("qualified generic call should resolve");
+        let call_ref = resolved
+            .all_references()
+            .find(|r| r.kind == ReferenceKind::QualifiedFunctionCall && r.name == "demo::id")
+            .expect("qualified function call reference");
+        assert!(call_ref.syntax_id.is_some());
+        assert!(call_ref.anchor_syntax_id.is_some());
+        assert_ne!(call_ref.syntax_id, call_ref.anchor_syntax_id);
+
+        let missing = parse_inline(
+            "demo",
+            "fun[exp] id(T)(x: T): T = { return x; };\nfun[] main(): int = { return demo::id::[Missing](1); };\n",
+        );
+        let errors =
+            resolve_package(missing).expect_err("unresolved qualified call type arg must fail");
+        assert!(errors
+            .iter()
+            .any(|e| e.kind() == ResolverErrorKind::UnresolvedName));
+    }
+
+    #[test]
+    fn quoted_callable_with_colons_resolves_as_plain_function_call() {
+        let parsed = parse_inline(
+            "demo",
+            "fun[] \"a::b\"(x: int): int = { return x; };\nfun[] main(): int = { return \"a::b\"(1); };\n",
+        );
+        let resolved =
+            resolve_package(parsed).expect("quoted callable containing :: should resolve");
+        let call_ref = resolved
+            .all_references()
+            .find(|r| r.kind == ReferenceKind::FunctionCall && r.name == "a::b")
+            .expect("plain function call reference for quoted name");
+        assert!(call_ref.resolved.is_some());
+    }
 }

@@ -50,8 +50,23 @@ pub(crate) struct LoadedPackage {
 
 #[derive(Debug, Clone)]
 struct ActivePackageDeps {
+    package_name: Option<String>,
     canonical_root: PathBuf,
     dependencies: Vec<PackageDependencyDecl>,
+}
+
+pub(crate) fn scoped_store_slot_name(parent_id: &str, alias: &str) -> String {
+    let sanitized_parent: String = parent_id
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("{sanitized_parent}__{alias}")
 }
 
 #[derive(Debug)]
@@ -150,6 +165,7 @@ impl ResolverSession {
         let root = PathBuf::from(&prepared.identity.canonical_root);
         if let Some(meta) = &prepared.metadata {
             return ActivePackageDeps {
+                package_name: Some(meta.name.clone()),
                 canonical_root: root,
                 dependencies: meta.dependencies.clone(),
             };
@@ -160,6 +176,7 @@ impl ResolverSession {
             if build_path.is_file() {
                 if let Ok(meta) = fol_package::parse_package_metadata_from_build(&build_path) {
                     return ActivePackageDeps {
+                        package_name: Some(meta.name),
                         canonical_root: cursor.to_path_buf(),
                         dependencies: meta.dependencies,
                     };
@@ -172,6 +189,7 @@ impl ResolverSession {
             cursor = parent;
         }
         ActivePackageDeps {
+            package_name: None,
             canonical_root: root,
             dependencies: Vec::new(),
         }
@@ -268,6 +286,32 @@ impl ResolverSession {
             .is_some_and(|active| active.dependencies.iter().any(|dep| dep.alias == alias))
     }
 
+    pub(crate) fn scoped_store_target_for_active_package(
+        &self,
+        store_root: &Path,
+        import_target: &str,
+    ) -> Option<String> {
+        let parent_name = self.package_deps_stack.last()?.package_name.as_deref()?;
+        let segments: Vec<&str> = import_target
+            .split('/')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let &alias = segments.first()?;
+        if fol_package::is_unsafe_path_segment(alias) {
+            return None;
+        }
+        let scoped_slot = scoped_store_slot_name(parent_name, alias);
+        if !store_root.join(&scoped_slot).join("build.fol").is_file() {
+            return None;
+        }
+        if segments.len() > 1 {
+            Some(format!("{scoped_slot}/{}", segments[1..].join("/")))
+        } else {
+            Some(scoped_slot)
+        }
+    }
+
     pub(crate) fn resolve_declared_dependency_target(
         &mut self,
         import_target: &str,
@@ -301,11 +345,36 @@ impl ResolverSession {
                     .map(|loaded| (loaded, subpath));
                 Some(result)
             }
+            PackageDependencySourceKind::Git => {
+                let store_root = store_root.as_deref()?;
+                if fol_package::is_unsafe_path_segment(alias) {
+                    return None;
+                }
+                let dep_root = active
+                    .package_name
+                    .as_deref()
+                    .map(|parent_name| store_root.join(scoped_store_slot_name(parent_name, alias)))
+                    .filter(|scoped| scoped.join("build.fol").is_file())
+                    .or_else(|| {
+                        let unscoped = store_root.join(alias);
+                        unscoped.join("build.fol").is_file().then_some(unscoped)
+                    })?;
+                let result = self
+                    .package_session
+                    .load_formal_package_directory(&dep_root, Some(store_root))
+                    .map_err(ResolverError::from)
+                    .and_then(|prepared| self.load_prepared_package(prepared))
+                    .map(|loaded| (loaded, subpath));
+                Some(result)
+            }
             PackageDependencySourceKind::Internal if dep.target == "standard" => {
-                if store_root
-                    .as_ref()
-                    .is_some_and(|root| root.join(alias).join("build.fol").is_file())
-                {
+                if store_root.as_deref().is_some_and(|root| {
+                    active.package_name.as_deref().is_some_and(|parent_name| {
+                        root.join(scoped_store_slot_name(parent_name, alias))
+                            .join("build.fol")
+                            .is_file()
+                    }) || root.join(alias).join("build.fol").is_file()
+                }) {
                     return None;
                 }
                 let std_root = PathBuf::from(self.config.std_root.as_deref()?);

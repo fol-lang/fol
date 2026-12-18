@@ -74,8 +74,18 @@ fun[exp] lcm(left: int, right: int): int = {
         return 0;
     } else {
     };
-    var q: int = .abs(left / gcd(left, right));
-    return q * .abs(right);
+    var low: int = 0 - INT_MAX - 1;
+    if (left == low or right == low) {
+        return INT_MAX;
+    } else {
+    };
+    var q: int = .abs(left) / gcd(left, right);
+    var r: int = .abs(right);
+    if (q > INT_MAX / r) {
+        return INT_MAX;
+    } else {
+    };
+    return q * r;
 };
 
 fun[exp] pow_int(base: int, exponent: int): int = {
