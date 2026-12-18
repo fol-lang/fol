@@ -409,3 +409,217 @@ fn lsp_server_resolves_keyword_completion_items_with_a_category() {
     let item: EditorCompletionItem = fol_json::from_value(value).unwrap();
     assert_eq!(item.detail.as_deref(), Some("declaration keyword"));
 }
+
+#[test]
+fn selection_ranges_orders_same_line_nested_blocks_and_preserves_trailing_newline() {
+    let source = "fun[] main(): int = { { foo } };\n";
+    let (root, uri, mut server) = open("selection_same_line", source);
+    let value = server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(1),
+            method: "textDocument/selectionRange".to_string(),
+            params: Some(
+                fol_json::to_value(LspSelectionRangeParams {
+                    text_document: LspTextDocumentIdentifier { uri: uri.clone() },
+                    positions: vec![LspPosition {
+                        line: 0,
+                        character: 25,
+                    }],
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap()
+        .unwrap()
+        .result
+        .unwrap();
+    let ranges: Vec<LspSelectionRange> = fol_json::from_value(value).unwrap();
+    let mut chain = Vec::new();
+    let mut current = ranges.first();
+    while let Some(range) = current {
+        chain.push(range.range);
+        current = range.parent.as_deref();
+    }
+    assert_eq!(chain.len(), 4, "word -> inner -> outer -> file: {chain:?}");
+    assert_eq!(chain[1].start.character, 22);
+    assert_eq!(chain[1].end.character, 28);
+    assert_eq!(chain[2].start.character, 20);
+    assert_eq!(chain[2].end.character, 30);
+    assert_eq!(chain[3].end.line, 1);
+    assert_eq!(chain[3].end.character, 0);
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn workspace_edit_to_utf16_converts_each_target_file_independently() {
+    let (root, _main_uri) = super::helpers::sample_package_root("multi_file_utf16");
+    let target_file = root.join("src/other.fol");
+    fs::write(&target_file, "// 😀\n// line 2\n// line 3\n// 😀 foo\n").unwrap();
+    let target_uri = format!("file://{}", target_file.display());
+
+    let server = EditorLspServer::new(EditorConfig::default());
+    let mut edit = crate::LspWorkspaceEdit {
+        changes: std::collections::BTreeMap::from([(
+            target_uri.clone(),
+            vec![crate::LspTextEdit {
+                range: LspRange {
+                    start: LspPosition {
+                        line: 3,
+                        character: 5,
+                    },
+                    end: LspPosition {
+                        line: 3,
+                        character: 8,
+                    },
+                },
+                new_text: "bar".to_string(),
+            }],
+        )]),
+    };
+    super::super::workspace_edit_to_utf16(&server.session, &mut edit);
+    let converted = &edit.changes[&target_uri][0];
+    assert_eq!(converted.range.start.line, 3);
+    assert_eq!(converted.range.start.character, 6);
+    assert_eq!(converted.range.end.character, 9);
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn format_document_is_noop_for_asm_files() {
+    let (root, _main_uri) = super::helpers::sample_package_root("asm_no_format");
+    let asm_path = root.join("src/kernel.asm");
+    let asm_source = "fn add [x86_64/sysv] (a: i64, b: i64) -> i64 {\n    mov $ret, $a\n    add $ret, $b\n    ret\n}\n";
+    fs::write(&asm_path, asm_source).unwrap();
+    let asm_uri = format!("file://{}", asm_path.display());
+
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, asm_uri.clone(), asm_source);
+    let uri = crate::EditorDocumentUri::parse(&asm_uri).unwrap();
+    let edits = server.format_document(&uri).unwrap();
+    assert!(
+        edits.is_empty(),
+        "formatting .asm must be a no-op: {edits:?}"
+    );
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn build_fol_completions_handle_utf8_comments_and_canonical_handles() {
+    let (root, _main_uri) = super::helpers::sample_package_root("build_utf8_handles");
+    let build_path = root.join("build.fol");
+    let build_source = concat!(
+        "pro[] build(): non = {\n",
+        "    var graph = .build().graph();\n",
+        "    var dep = graph.dependency(\"core\", \"pkg\");\n",
+        "    /* café résumé */ dep.\n",
+        "    return;\n",
+        "};\n",
+    );
+    fs::write(&build_path, build_source).unwrap();
+    let build_uri = format!("file://{}", build_path.display());
+
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, build_uri.clone(), build_source);
+    let uri = crate::EditorDocumentUri::parse(&build_uri).unwrap();
+    let line = "    /* café résumé */ dep.";
+    let col = line.encode_utf16().count() as u32;
+    let list = server
+        .completion(
+            &uri,
+            LspPosition {
+                line: 3,
+                character: col,
+            },
+            None,
+        )
+        .unwrap();
+    let labels: Vec<&str> = list.items.iter().map(|i| i.label.as_str()).collect();
+    assert!(
+        labels.contains(&"module") && labels.contains(&"artifact"),
+        "expected DependencyHandle completions after UTF-8 comment: {labels:?}"
+    );
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn fallback_completions_scan_pro_log_and_all_binding_forms() {
+    let source = concat!(
+        "pro[] compute(param_x: int): non = {\n",
+        "    @var heap_v: int = 1;\n",
+        "    var[bor] bor_v: int = param_x;\n",
+        "    lab lbl_v: int = 2;\n",
+        "    con cst_v: int = 3;\n",
+        "    var broken = \n",
+        "};\n",
+    );
+    let (root, uri, mut server) = open("fallback_pro_bindings", source);
+    let doc_uri = crate::EditorDocumentUri::parse(&uri).unwrap();
+    let list = server
+        .completion(
+            &doc_uri,
+            LspPosition {
+                line: 5,
+                character: 17,
+            },
+            None,
+        )
+        .unwrap();
+    let labels: Vec<&str> = list.items.iter().map(|i| i.label.as_str()).collect();
+    for expected in ["param_x", "heap_v", "bor_v", "lbl_v", "cst_v"] {
+        assert!(
+            labels.contains(&expected),
+            "missing fallback completion '{expected}' in {labels:?}"
+        );
+    }
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn fallback_imported_completions_prefer_open_session_buffers() {
+    let (root, main_uri) = super::helpers::sample_package_root("fallback_open_import");
+    fs::create_dir_all(root.join("shared")).unwrap();
+    let shared_path = root.join("shared/lib.fol");
+    fs::write(
+        &shared_path,
+        "fun[exp] disk_only(): int = {\n    return 1;\n};\n",
+    )
+    .unwrap();
+    let shared_uri = format!("file://{}", shared_path.display());
+
+    let main_broken = concat!(
+        "use shared: loc = {\"../shared\"};\n",
+        "fun[] main(): int = {\n",
+        "    return shared::\n",
+        "};\n",
+    );
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(
+        &mut server,
+        shared_uri,
+        "fun[exp] unsaved_buffer_fn(): int = {\n    return 2;\n};\n",
+    );
+    open_document(&mut server, main_uri.clone(), main_broken);
+
+    let doc_uri = crate::EditorDocumentUri::parse(&main_uri).unwrap();
+    let list = server
+        .completion(
+            &doc_uri,
+            LspPosition {
+                line: 2,
+                character: 19,
+            },
+            None,
+        )
+        .unwrap();
+    let labels: Vec<&str> = list.items.iter().map(|i| i.label.as_str()).collect();
+    assert!(
+        labels.contains(&"unsaved_buffer_fn"),
+        "fallback imported completions should read open buffer: {labels:?}"
+    );
+    assert!(
+        !labels.contains(&"disk_only"),
+        "fallback imported completions should not read stale disk over open buffer: {labels:?}"
+    );
+    fs::remove_dir_all(root).ok();
+}

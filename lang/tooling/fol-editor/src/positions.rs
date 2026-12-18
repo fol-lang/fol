@@ -121,7 +121,9 @@ pub(crate) fn scalar_semantic_tokens_to_utf16(text: &str, data: &[u32]) -> Optio
 }
 
 fn source_line(text: &str, line: u32) -> Option<&str> {
-    text.split('\n').nth(line as usize)
+    text.split('\n')
+        .nth(line as usize)
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
 }
 
 fn line_start_offset(text: &str, line: u32) -> Option<usize> {

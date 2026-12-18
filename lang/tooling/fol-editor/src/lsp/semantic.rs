@@ -20,9 +20,10 @@ use super::completion_helpers::{
     completion_namespace_item, completion_symbol_is_plain_top_level_candidate,
     completion_symbol_is_root_visible, current_routine_name, dedupe_completion_items,
     fallback_decl_name, fallback_items_from_package_dir, fallback_theorem_items,
-    mark_fallback_completion_items, position_to_offset, render_checked_type, render_symbol_kind,
-    symbol_kind_code, symbol_visibility_matches_namespace_root, tactic_name_completion_items,
-    CompletionContext, FALLBACK_ALIAS_PREFIXES, FALLBACK_ROUTINE_PREFIXES, FALLBACK_TYPE_PREFIXES,
+    last_routine_header, mark_fallback_completion_items, position_to_offset, render_checked_type,
+    render_symbol_kind, strip_routine_head_prefix, symbol_kind_code,
+    symbol_visibility_matches_namespace_root, tactic_name_completion_items, CompletionContext,
+    FALLBACK_ALIAS_PREFIXES, FALLBACK_ROUTINE_PREFIXES, FALLBACK_TYPE_PREFIXES,
 };
 use super::types::{
     EditorCompletionItem, LspDocumentHighlight, LspDocumentSymbol, LspFoldingRange, LspHover,
@@ -492,12 +493,13 @@ impl SemanticSnapshot {
         document: &EditorDocument,
         position: LspPosition,
         context: CompletionContext,
+        open_documents: Option<&crate::EditorDocumentStore>,
     ) -> Vec<EditorCompletionItem> {
         if let Some(items) = self.build_document_completion_items(document, position) {
             return items;
         }
         if self.current_program().is_none() {
-            return self.fallback_completion_items(document, position, context);
+            return self.fallback_completion_items(document, position, context, open_documents);
         }
         let pipe_stage = context == CompletionContext::PipeStage;
         match context {
@@ -559,7 +561,11 @@ impl SemanticSnapshot {
             CompletionContext::QualifiedPath { qualifier } => {
                 let items = self.qualified_completion_items(&qualifier);
                 if items.is_empty() {
-                    return self.fallback_qualified_completion_items(&qualifier);
+                    return self.fallback_qualified_completion_items(
+                        &qualifier,
+                        Some(document),
+                        open_documents,
+                    );
                 }
                 return items;
             }
@@ -620,8 +626,16 @@ impl SemanticSnapshot {
         {
             return None;
         }
-        let line = document.text.lines().nth(position.line as usize)?;
-        let cursor = (position.character as usize).min(line.len());
+        let line = document
+            .text
+            .split('\n')
+            .nth(position.line as usize)
+            .map(|line| line.strip_suffix('\r').unwrap_or(line))?;
+        let cursor = line
+            .char_indices()
+            .nth(position.character as usize)
+            .map(|(offset, _)| offset)
+            .unwrap_or(line.len());
         let prefix = &line[..cursor];
 
         // Field completions inside a `method({ ... })` config record.
@@ -670,6 +684,7 @@ impl SemanticSnapshot {
         document: &EditorDocument,
         position: LspPosition,
         context: CompletionContext,
+        open_documents: Option<&crate::EditorDocumentStore>,
     ) -> Vec<EditorCompletionItem> {
         let pipe_stage = context == CompletionContext::PipeStage;
         let bracket_receiver = match &context {
@@ -684,12 +699,12 @@ impl SemanticSnapshot {
                 })
                 .unwrap_or_else(|| self.dot_intrinsic_fallback_completion_items()),
             CompletionContext::QualifiedPath { qualifier } => {
-                self.fallback_qualified_completion_items(&qualifier)
+                self.fallback_qualified_completion_items(&qualifier, Some(document), open_documents)
             }
             CompletionContext::TypePosition => {
                 let mut items = self.type_surface_completion_items();
                 items.extend(self.fallback_local_named_type_items(document));
-                items.extend(self.fallback_imported_named_type_items(document));
+                items.extend(self.fallback_imported_named_type_items(document, open_documents));
                 dedupe_completion_items(items)
             }
             CompletionContext::ParameterOption {
@@ -699,7 +714,7 @@ impl SemanticSnapshot {
             CompletionContext::PointerTypePosition { allow_shared } => {
                 let mut items = self.type_surface_completion_items_for_target(true);
                 items.extend(self.fallback_local_named_type_items(document));
-                items.extend(self.fallback_imported_named_type_items(document));
+                items.extend(self.fallback_imported_named_type_items(document, open_documents));
                 if allow_shared {
                     items.push(completion_keyword_item("shared"));
                 }
@@ -711,13 +726,13 @@ impl SemanticSnapshot {
                 }
                 let mut items = self.type_surface_completion_items_for_target(true);
                 items.extend(self.fallback_local_named_type_items(document));
-                items.extend(self.fallback_imported_named_type_items(document));
+                items.extend(self.fallback_imported_named_type_items(document, open_documents));
                 dedupe_completion_items(items)
             }
             CompletionContext::NestedTypePosition { forbid_channel } => {
                 let mut items = self.type_surface_completion_items_for_target(forbid_channel);
                 items.extend(self.fallback_local_named_type_items(document));
-                items.extend(self.fallback_imported_named_type_items(document));
+                items.extend(self.fallback_imported_named_type_items(document, open_documents));
                 dedupe_completion_items(items)
             }
             CompletionContext::OwnedTypePosition { forbid_channel } => {
@@ -726,7 +741,7 @@ impl SemanticSnapshot {
                 }
                 let mut items = self.type_surface_completion_items_for_target(forbid_channel);
                 items.extend(self.fallback_local_named_type_items(document));
-                items.extend(self.fallback_imported_named_type_items(document));
+                items.extend(self.fallback_imported_named_type_items(document, open_documents));
                 dedupe_completion_items(items)
             }
             CompletionContext::HeapBinding => self.heap_binding_completion_items(),
@@ -753,11 +768,20 @@ impl SemanticSnapshot {
                     }
                 }
                 if position_to_offset(&document.text, position).is_none() {
-                    if let Some(line) = document.text.lines().nth(position.line as usize) {
+                    if let Some(line) = document
+                        .text
+                        .split('\n')
+                        .nth(position.line as usize)
+                        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+                    {
                         if line.contains("::") {
                             let aliases = self.fallback_import_alias_items(document);
                             if aliases.len() == 1 {
-                                let items = self.fallback_imported_package_items(&aliases[0].label);
+                                let items = self.fallback_imported_package_items(
+                                    &aliases[0].label,
+                                    Some(document),
+                                    open_documents,
+                                );
                                 if !items.is_empty() {
                                     return dedupe_completion_items(items);
                                 }
@@ -1241,18 +1265,22 @@ impl SemanticSnapshot {
         let mut items = self.fallback_import_alias_items(document);
         items.extend(self.fallback_current_package_top_level_items(document, position));
 
-        if let Some(header) = before_cursor
-            .rmatch_indices("fun")
-            .next()
-            .map(|(index, _)| &before_cursor[index..])
-        {
-            if let Some(open) = header.find('(') {
-                if let Some(close) = header[open + 1..].find(')') {
-                    for param in header[open + 1..open + 1 + close].split(',') {
-                        let name = param.split(':').next().unwrap_or("").trim();
-                        if !name.is_empty() {
+        if let Some((keyword, header)) = last_routine_header(before_cursor) {
+            let after_head = strip_routine_head_prefix(header, keyword);
+            if let Some(open) = after_head.find('(') {
+                if let Some(close) = after_head[open + 1..].find(')') {
+                    for param in after_head[open + 1..open + 1 + close].split(',') {
+                        let mut lhs = param.split(':').next().unwrap_or("").trim();
+                        if let Some(after_opt) = lhs.strip_prefix('[') {
+                            if let Some(end_opt) = after_opt.find(']') {
+                                lhs = after_opt[end_opt + 1..].trim();
+                            }
+                        }
+                        if !lhs.is_empty()
+                            && lhs.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+                        {
                             items.push(EditorCompletionItem {
-                                label: name.to_string(),
+                                label: lhs.to_string(),
                                 kind: 6,
                                 detail: Some("parameter".to_string()),
                                 insert_text: None,
@@ -1264,21 +1292,13 @@ impl SemanticSnapshot {
         }
 
         for line in before_cursor.lines() {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("var ") {
-                let name = rest
-                    .split(|ch: char| ch == ':' || ch == '=' || ch.is_whitespace())
-                    .next()
-                    .unwrap_or("")
-                    .trim();
-                if !name.is_empty() {
-                    items.push(EditorCompletionItem {
-                        label: name.to_string(),
-                        kind: 6,
-                        detail: Some("binding".to_string()),
-                        insert_text: None,
-                    });
-                }
+            if let Some(name) = extract_fallback_binding_name(line.trim()) {
+                items.push(EditorCompletionItem {
+                    label: name.to_string(),
+                    kind: 6,
+                    detail: Some("binding".to_string()),
+                    insert_text: None,
+                });
             }
         }
 
@@ -1366,16 +1386,17 @@ impl SemanticSnapshot {
             .collect()
     }
 
-    // FALLBACK: reads imported package files from disk + text-scans
+    // FALLBACK: reads imported package files from open buffers or disk + text-scans
     fn fallback_imported_named_type_items(
         &self,
         document: &EditorDocument,
+        open_documents: Option<&crate::EditorDocumentStore>,
     ) -> Vec<EditorCompletionItem> {
         let aliases = self.fallback_import_alias_items(document);
         let mut items = Vec::new();
         for alias in aliases {
             items.extend(
-                self.fallback_imported_package_items(&alias.label)
+                self.fallback_imported_package_items(&alias.label, Some(document), open_documents)
                     .into_iter()
                     .filter(|item| {
                         item.detail.as_deref() == Some("type")
@@ -1387,18 +1408,49 @@ impl SemanticSnapshot {
     }
 
     // FALLBACK: combines local namespace + imported package fallbacks
-    fn fallback_qualified_completion_items(&self, qualifier: &str) -> Vec<EditorCompletionItem> {
-        let mut items = self.fallback_local_namespace_items(qualifier);
-        items.extend(self.fallback_imported_package_items(qualifier));
+    fn fallback_qualified_completion_items(
+        &self,
+        qualifier: &str,
+        document: Option<&EditorDocument>,
+        open_documents: Option<&crate::EditorDocumentStore>,
+    ) -> Vec<EditorCompletionItem> {
+        let mut items = self.fallback_local_namespace_items(qualifier, open_documents);
+        items.extend(self.fallback_imported_package_items(qualifier, document, open_documents));
         mark_fallback_completion_items(dedupe_completion_items(items))
     }
 
-    // FALLBACK: reads imported package files from disk + text-scans declarations
-    fn fallback_imported_package_items(&self, qualifier: &str) -> Vec<EditorCompletionItem> {
+    // FALLBACK: reads imported package files from open buffers or disk + text-scans declarations
+    fn fallback_imported_package_items(
+        &self,
+        qualifier: &str,
+        document: Option<&EditorDocument>,
+        open_documents: Option<&crate::EditorDocumentStore>,
+    ) -> Vec<EditorCompletionItem> {
         let Some(package_root) = &self.source_package_root else {
             return Vec::new();
         };
-        let text = std::fs::read_to_string(&self.source_document_path).unwrap_or_default();
+        let text = document
+            .map(|doc| doc.text.clone())
+            .or_else(|| {
+                let target_canon = self.source_document_path.canonicalize().ok();
+                open_documents.and_then(|store| {
+                    store.iter().find_map(|(_, doc)| {
+                        let path = doc.path.as_path();
+                        if path == self.source_document_path
+                            || target_canon.as_deref().is_some_and(|canon| {
+                                path == canon || path.canonicalize().ok().as_deref() == Some(canon)
+                            })
+                        {
+                            Some(doc.text.clone())
+                        } else {
+                            None
+                        }
+                    })
+                })
+            })
+            .unwrap_or_else(|| {
+                std::fs::read_to_string(&self.source_document_path).unwrap_or_default()
+            });
         let mut parts = qualifier.split("::");
         let root_alias = parts.next().unwrap_or(qualifier);
         let namespace_suffix = parts.collect::<Vec<_>>().join("/");
@@ -1435,8 +1487,6 @@ impl SemanticSnapshot {
                 declared_bundled_standard_root(package_root, import_target).unwrap_or(materialized)
             }
         } else {
-            // `loc` targets resolve relative to the importing source file,
-            // mirroring the compiler's package loader.
             self.source_document_path
                 .parent()
                 .unwrap_or(package_root)
@@ -1445,7 +1495,7 @@ impl SemanticSnapshot {
         if !namespace_suffix.is_empty() {
             target = target.join(namespace_suffix);
         }
-        let mut items = fallback_items_from_package_dir(&target);
+        let mut items = fallback_items_from_package_dir(&target, open_documents);
         if let Ok(entries) = std::fs::read_dir(&target) {
             for entry in entries.filter_map(Result::ok) {
                 let path = entry.path();
@@ -1464,13 +1514,17 @@ impl SemanticSnapshot {
         items
     }
 
-    // FALLBACK: reads filesystem directories for namespace items
-    fn fallback_local_namespace_items(&self, qualifier: &str) -> Vec<EditorCompletionItem> {
+    // FALLBACK: reads filesystem directories and open buffers for namespace items
+    fn fallback_local_namespace_items(
+        &self,
+        qualifier: &str,
+        open_documents: Option<&crate::EditorDocumentStore>,
+    ) -> Vec<EditorCompletionItem> {
         let Some(package_root) = &self.source_package_root else {
             return Vec::new();
         };
         let namespace_dir = package_root.join("src").join(qualifier.replace("::", "/"));
-        let mut items = fallback_items_from_package_dir(&namespace_dir);
+        let mut items = fallback_items_from_package_dir(&namespace_dir, open_documents);
         if let Ok(entries) = std::fs::read_dir(&namespace_dir) {
             for entry in entries.filter_map(Result::ok) {
                 let path = entry.path();
@@ -2569,7 +2623,12 @@ impl SemanticSnapshot {
                     })
                     .filter(|range| range_contains_position(range, *position))
                     .collect::<Vec<_>>();
-                enclosing.sort_by_key(|range| range.end.line.saturating_sub(range.start.line));
+                enclosing.sort_by_key(|range| {
+                    (
+                        range.end.line.saturating_sub(range.start.line),
+                        range.end.character as i64 - range.start.character as i64,
+                    )
+                });
                 ranges.extend(enclosing);
                 ranges.push(doc_range);
                 ranges.dedup();
@@ -2903,7 +2962,7 @@ mod tests {
         fs::write(&source_path, text).unwrap();
         let snapshot = fallback_snapshot(root.to_path_buf(), source_path);
 
-        let items = snapshot.fallback_qualified_completion_items("shared");
+        let items = snapshot.fallback_qualified_completion_items("shared", None, None);
         assert_eq!(
             items
                 .iter()
@@ -3429,7 +3488,11 @@ fn signature_call_site(
         return None;
     }
     let callee_start = offset_for_origin(text, origin)?;
-    let callee_end = callee_start + origin.length;
+    let callee_end = text[callee_start..]
+        .char_indices()
+        .nth(origin.length)
+        .map(|(offset, _)| callee_start + offset)
+        .unwrap_or(text.len());
     let open_paren = find_call_open_paren(text, callee_end)?;
     let close_paren = find_matching_paren(text, open_paren)?;
     if cursor_offset < callee_start || cursor_offset > close_paren + 1 {
@@ -3677,19 +3740,88 @@ fn ensure_renameable_identifier(new_name: &str) -> EditorResult<()> {
     Ok(())
 }
 
-/// Classify a build.fol receiver variable by scanning its binding site.
+fn extract_fallback_binding_name(trimmed: &str) -> Option<&str> {
+    let rest = strip_fallback_binding_prefix(trimmed)?;
+    let name = rest
+        .split(|ch: char| ch == ':' || ch == '=' || ch == ',' || ch.is_whitespace())
+        .next()
+        .unwrap_or("")
+        .trim();
+    (!name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')).then_some(name)
+}
+
+fn strip_fallback_binding_prefix(trimmed: &str) -> Option<&str> {
+    for prefix in ["@var", "~var", "var", "lab", "con"] {
+        let Some(after) = trimmed.strip_prefix(prefix) else {
+            continue;
+        };
+        if let Some(after_bracket) = after.strip_prefix('[') {
+            let close = after_bracket.find(']')?;
+            return Some(after_bracket[close + 1..].trim_start());
+        }
+        if after.starts_with(char::is_whitespace) {
+            return Some(after.trim_start());
+        }
+    }
+    None
+}
+
+fn extract_top_level_call_methods(expr: &str) -> Vec<&str> {
+    let mut methods = Vec::new();
+    let bytes = expr.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' | b'{' | b'[' => depth += 1,
+            b')' | b'}' | b']' => depth = depth.saturating_sub(1),
+            b'.' if depth == 0 => {
+                let start = i + 1;
+                let mut end = start;
+                while end < bytes.len()
+                    && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+                {
+                    end += 1;
+                }
+                if end > start && bytes.get(end) == Some(&b'(') {
+                    methods.push(&expr[start..end]);
+                    i = end;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    methods
+}
+
 fn classify_build_receiver(
     text: &str,
     receiver: &str,
 ) -> Option<fol_package::BuildSemanticTypeFamily> {
+    classify_build_receiver_depth(text, receiver, 0)
+}
+
+fn classify_build_receiver_depth(
+    text: &str,
+    receiver: &str,
+    depth: usize,
+) -> Option<fol_package::BuildSemanticTypeFamily> {
     use fol_package::BuildSemanticTypeFamily as Family;
 
-    for line in text.lines() {
-        let trimmed = line.trim();
-        let Some(rest) = trimmed
-            .strip_prefix("var ")
-            .or_else(|| trimmed.strip_prefix("con "))
-        else {
+    if depth > 4 {
+        return None;
+    }
+    let signatures: Vec<_> = fol_package::canonical_build_context_method_signatures()
+        .into_iter()
+        .chain(fol_package::canonical_graph_method_signatures())
+        .chain(fol_package::canonical_handle_method_signatures())
+        .collect();
+
+    for line in text.split('\n') {
+        let trimmed = line.strip_suffix('\r').unwrap_or(line).trim();
+        let Some(rest) = strip_fallback_binding_prefix(trimmed) else {
             continue;
         };
         let Some((name, value)) = rest.split_once('=') else {
@@ -3700,37 +3832,43 @@ fn classify_build_receiver(
             continue;
         }
         let value = value.trim();
-        if value.starts_with(".build()") {
-            return Some(if value.contains(".graph()") {
-                Family::Graph
+        let methods = extract_top_level_call_methods(value);
+        let mut current = if value.starts_with(".build()") {
+            Some(Family::BuildContext)
+        } else {
+            let base = value
+                .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                .next()
+                .unwrap_or("");
+            if !base.is_empty() && base != receiver {
+                classify_build_receiver_depth(text, base, depth + 1)
             } else {
-                Family::BuildContext
-            });
+                None
+            }
+        };
+
+        let mut iter = methods.into_iter();
+        if value.starts_with(".build()") {
+            let _ = iter.next();
         }
-        if value.contains(".graph()") {
-            return Some(Family::Graph);
+        for method in iter {
+            let next_family = current
+                .and_then(|recv| {
+                    signatures
+                        .iter()
+                        .find(|sig| sig.receiver == recv && sig.name == method)
+                        .and_then(|sig| sig.returns)
+                })
+                .or_else(|| {
+                    signatures
+                        .iter()
+                        .find(|sig| sig.name == method && sig.returns.is_some())
+                        .and_then(|sig| sig.returns)
+                });
+            current = next_family;
         }
-        if value.contains(".add_dep(") {
-            return Some(Family::DependencyHandle);
-        }
-        if value.contains(".add_exe(")
-            || value.contains(".add_static_lib(")
-            || value.contains(".add_shared_lib(")
-            || value.contains(".add_test(")
-        {
-            return Some(Family::ArtifactHandle);
-        }
-        if value.contains(".step(") {
-            return Some(Family::StepHandle);
-        }
-        if value.contains(".add_run(") {
-            return Some(Family::RunHandle);
-        }
-        if value.contains(".install(")
-            || value.contains(".install_file(")
-            || value.contains(".install_dir(")
-        {
-            return Some(Family::InstallHandle);
+        if current.is_some() {
+            return current;
         }
     }
     None
@@ -3754,7 +3892,11 @@ fn span_contains(
 /// Heuristic: does the binding whose name ends at `origin` carry an explicit
 /// `: type` annotation? Used to suppress redundant inlay type hints.
 fn binding_has_explicit_annotation(text: &str, origin: &fol_parser::ast::SyntaxOrigin) -> bool {
-    let Some(line) = text.lines().nth(origin.line.saturating_sub(1)) else {
+    let Some(line) = text
+        .split('\n')
+        .nth(origin.line.saturating_sub(1))
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+    else {
         return false;
     };
     let after = origin.column.saturating_sub(1) + origin.length;
@@ -3909,20 +4051,20 @@ fn scan_brace_blocks(text: &str) -> Vec<(LspPosition, LspPosition)> {
 }
 
 fn document_full_range(text: &str) -> LspRange {
-    let last_line = text.lines().count().saturating_sub(1) as u32;
-    let last_len = text
-        .lines()
-        .last()
-        .map(|line| line.chars().count())
-        .unwrap_or(0) as u32;
+    let mut line_count = 0u32;
+    let mut last_line = "";
+    for line in text.split('\n') {
+        line_count += 1;
+        last_line = line.strip_suffix('\r').unwrap_or(line);
+    }
     LspRange {
         start: LspPosition {
             line: 0,
             character: 0,
         },
         end: LspPosition {
-            line: last_line,
-            character: last_len,
+            line: line_count.saturating_sub(1),
+            character: last_line.chars().count() as u32,
         },
     }
 }
@@ -3936,7 +4078,10 @@ fn range_contains_position(range: &LspRange, position: LspPosition) -> bool {
 
 /// The identifier word range surrounding `position`, if the cursor is on one.
 fn word_range_at(text: &str, position: LspPosition) -> Option<LspRange> {
-    let line = text.lines().nth(position.line as usize)?;
+    let line = text
+        .split('\n')
+        .nth(position.line as usize)
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))?;
     let chars: Vec<char> = line.chars().collect();
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
     let cursor = (position.character as usize).min(chars.len());

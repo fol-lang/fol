@@ -497,32 +497,102 @@ pub(super) fn fallback_theorem_items(text: &str) -> Vec<EditorCompletionItem> {
         .collect()
 }
 
+pub(super) fn last_routine_header(before_cursor: &str) -> Option<(&'static str, &str)> {
+    let bytes = before_cursor.as_bytes();
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut best: Option<(usize, &'static str)> = None;
+    for keyword in ["fun", "pro", "log"] {
+        for (index, _) in before_cursor.rmatch_indices(keyword) {
+            let before_ok = index == 0 || !is_word(bytes[index - 1]);
+            let after_idx = index + keyword.len();
+            let after_ok = after_idx == bytes.len() || !is_word(bytes[after_idx]);
+            if before_ok && after_ok {
+                if best.is_none_or(|(best_idx, _)| index > best_idx) {
+                    best = Some((index, keyword));
+                }
+                break;
+            }
+        }
+    }
+    best.map(|(index, keyword)| (keyword, &before_cursor[index..]))
+}
+
+pub(super) fn strip_routine_head_prefix<'a>(header: &'a str, keyword: &str) -> &'a str {
+    let mut rest = header.strip_prefix(keyword).unwrap_or(header).trim_start();
+    if let Some(after_bracket) = rest.strip_prefix('[') {
+        if let Some(close) = after_bracket.find(']') {
+            rest = after_bracket[close + 1..].trim_start();
+        }
+    }
+    if let Some(after_paren) = rest.strip_prefix('(') {
+        let mut depth = 1usize;
+        let mut close_idx = None;
+        for (idx, ch) in after_paren.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close_idx = Some(idx);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(close) = close_idx {
+            rest = after_paren[close + 1..].trim_start();
+        }
+    }
+    rest
+}
+
 pub(super) fn current_routine_name(text: &str, position: LspPosition) -> Option<String> {
     let offset = position_to_offset(text, position).unwrap_or(text.len());
     let masked = crate::source_scan::mask_non_code(&text[..offset]);
-    let before_cursor = masked.as_str();
-    let header = before_cursor
-        .rmatch_indices("fun")
-        .next()
-        .map(|(index, _)| &before_cursor[index..])?;
-    let rest = header.strip_prefix("fun").unwrap_or(header);
-    let rest =
-        rest.trim_start_matches(|ch: char| ch == '[' || ch == ']' || !ch.is_ascii_alphanumeric());
-    let open = rest.find('(')?;
-    let name = rest[..open]
-        .trim()
-        .trim_matches(|ch: char| ch == '[' || ch == ']');
+    let (keyword, header) = last_routine_header(masked.as_str())?;
+    let rest = strip_routine_head_prefix(header, keyword);
+    let end = rest
+        .find(|ch: char| ch == '(' || ch == ':' || ch == '=' || ch.is_whitespace())
+        .unwrap_or(rest.len());
+    let name = rest[..end].trim();
     (!name.is_empty()).then(|| name.to_string())
 }
 
-pub(super) fn fallback_items_from_package_dir(root: &std::path::Path) -> Vec<EditorCompletionItem> {
+pub(super) fn fallback_items_from_package_dir(
+    root: &std::path::Path,
+    open_documents: Option<&crate::EditorDocumentStore>,
+) -> Vec<EditorCompletionItem> {
     let mut items = Vec::new();
-    collect_fallback_items_from_dir(root, &mut items);
+    let mut visited = std::collections::BTreeSet::new();
+    collect_fallback_items_from_dir(root, open_documents, &mut visited, &mut items);
+    if let Some(store) = open_documents {
+        let canonical_root = root.canonicalize().ok();
+        for (_, doc) in store.iter() {
+            let path = doc.path.as_path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("fol") {
+                continue;
+            }
+            let in_root = path.starts_with(root)
+                || canonical_root.as_deref().is_some_and(|canon| {
+                    crate::workspace::overlay_source_path(path, canon).is_some()
+                });
+            if !in_root {
+                continue;
+            }
+            let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+            if visited.insert(key) {
+                collect_fallback_items_from_source(&doc.text, &mut items);
+            }
+        }
+    }
     items
 }
 
 pub(super) fn collect_fallback_items_from_dir(
     root: &std::path::Path,
+    open_documents: Option<&crate::EditorDocumentStore>,
+    visited: &mut std::collections::BTreeSet<std::path::PathBuf>,
     items: &mut Vec<EditorCompletionItem>,
 ) {
     let Ok(entries) = std::fs::read_dir(root) else {
@@ -534,50 +604,67 @@ pub(super) fn collect_fallback_items_from_dir(
             continue;
         };
         if file_type.is_dir() {
-            collect_fallback_items_from_dir(&path, items);
+            collect_fallback_items_from_dir(&path, open_documents, visited, items);
             continue;
         }
         if !file_type.is_file() || path.extension().and_then(|ext| ext.to_str()) != Some("fol") {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let masked = crate::source_scan::mask_non_code(&text);
-        for line in masked.lines() {
-            let trimmed = line.trim();
-            if let Some(name) = fallback_decl_name(
-                trimmed,
-                &[
-                    "fun[exp] ",
-                    "fun[",
-                    "log[exp] ",
-                    "log[",
-                    "pro[exp] ",
-                    "pro[",
-                ],
-            ) {
-                items.push(EditorCompletionItem {
-                    label: name,
-                    kind: 3,
-                    detail: Some("routine".to_string()),
-                    insert_text: None,
-                });
-            } else if let Some(name) = fallback_decl_name(trimmed, &["typ[exp] ", "typ["]) {
-                items.push(EditorCompletionItem {
-                    label: name,
-                    kind: 22,
-                    detail: Some("type".to_string()),
-                    insert_text: None,
-                });
-            } else if let Some(name) = fallback_decl_name(trimmed, &["ali[exp] ", "ali["]) {
-                items.push(EditorCompletionItem {
-                    label: name,
-                    kind: 22,
-                    detail: Some("type alias".to_string()),
-                    insert_text: None,
-                });
-            }
+        let key = path.canonicalize().unwrap_or_else(|_| path.clone());
+        visited.insert(key.clone());
+        let open_text = open_documents.and_then(|store| {
+            store.iter().find_map(|(_, doc)| {
+                let doc_key = doc
+                    .path
+                    .as_path()
+                    .canonicalize()
+                    .unwrap_or_else(|_| doc.path.as_path().to_path_buf());
+                (doc_key == key || doc.path.as_path() == path).then_some(doc.text.as_str())
+            })
+        });
+        if let Some(text) = open_text {
+            collect_fallback_items_from_source(text, items);
+        } else if let Ok(text) = std::fs::read_to_string(&path) {
+            collect_fallback_items_from_source(&text, items);
+        }
+    }
+}
+
+fn collect_fallback_items_from_source(text: &str, items: &mut Vec<EditorCompletionItem>) {
+    let masked = crate::source_scan::mask_non_code(text);
+    for line in masked.lines() {
+        let trimmed = line.trim();
+        if let Some(name) = fallback_decl_name(
+            trimmed,
+            &[
+                "fun[exp] ",
+                "fun[",
+                "log[exp] ",
+                "log[",
+                "pro[exp] ",
+                "pro[",
+            ],
+        ) {
+            items.push(EditorCompletionItem {
+                label: name,
+                kind: 3,
+                detail: Some("routine".to_string()),
+                insert_text: None,
+            });
+        } else if let Some(name) = fallback_decl_name(trimmed, &["typ[exp] ", "typ["]) {
+            items.push(EditorCompletionItem {
+                label: name,
+                kind: 22,
+                detail: Some("type".to_string()),
+                insert_text: None,
+            });
+        } else if let Some(name) = fallback_decl_name(trimmed, &["ali[exp] ", "ali["]) {
+            items.push(EditorCompletionItem {
+                label: name,
+                kind: 22,
+                detail: Some("type alias".to_string()),
+                insert_text: None,
+            });
         }
     }
 }

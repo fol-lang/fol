@@ -719,8 +719,9 @@ impl EditorLspServer {
                     .mappings
                     .insert(uri.as_str().to_string(), mapping);
                 self.session.documents.open(document);
-                let changed = (!same_text).then_some(path);
-                self.refresh_analysis(Some(&uri), true, changed.as_slice(), false)
+                let changed = (!same_text).then_some(path.clone());
+                let remap = !same_text && is_workspace_configuration(&path);
+                self.refresh_analysis(Some(&uri), true, changed.as_slice(), remap)
             }
             "textDocument/didChange" => {
                 let params: LspDidChangeTextDocumentParams = from_params(notification.params)?;
@@ -755,8 +756,9 @@ impl EditorLspServer {
                     .expect("staged document should still exist");
                 let changed =
                     (document.text != original.text).then(|| document.path.as_path().to_owned());
+                let remap = is_workspace_configuration(document.path.as_path());
                 self.session.documents.open(document);
-                self.refresh_analysis(Some(&uri), true, changed.as_slice(), false)
+                self.refresh_analysis(Some(&uri), true, changed.as_slice(), remap)
             }
             "textDocument/didClose" => {
                 let params: LspDidCloseTextDocumentParams = from_params(notification.params)?;
@@ -774,7 +776,8 @@ impl EditorLspServer {
                     .then(|| path.to_owned())
                 });
                 self.session.mappings.remove(uri.as_str());
-                self.refresh_analysis(Some(&uri), false, changed.as_slice(), false)
+                let remap = changed.as_deref().is_some_and(is_workspace_configuration);
+                self.refresh_analysis(Some(&uri), false, changed.as_slice(), remap)
             }
             "textDocument/didSave" => {
                 let params: LspDidCloseTextDocumentParams = from_params(notification.params)?;
@@ -971,7 +974,11 @@ impl EditorLspServer {
                     .method_target_symbol_at(position)
                     .and_then(|symbol_id| snapshot.hover_for_symbol(symbol_id, position, None))
             });
-        let current_line = document.text.lines().nth(position.line as usize);
+        let current_line = document
+            .text
+            .split('\n')
+            .nth(position.line as usize)
+            .map(|line| line.strip_suffix('\r').unwrap_or(line));
         let raw_fallback_allowed =
             !crate::source_scan::position_is_protected(&document.text, position);
         let word_span =
@@ -1046,17 +1053,13 @@ impl EditorLspServer {
                     })
                 });
         }
-        let spawn_marker_at_position = document
-            .text
-            .lines()
-            .nth(position.line as usize)
-            .is_some_and(|line| {
-                line.match_indices("[>]").any(|(byte_offset, marker)| {
-                    let start = line[..byte_offset].chars().count() as u32;
-                    let end = start + marker.chars().count() as u32;
-                    position.character >= start && position.character <= end
-                })
-            });
+        let spawn_marker_at_position = current_line.is_some_and(|line| {
+            line.match_indices("[>]").any(|(byte_offset, marker)| {
+                let start = line[..byte_offset].chars().count() as u32;
+                let end = start + marker.chars().count() as u32;
+                position.character >= start && position.character <= end
+            })
+        });
         if hit.is_none() && raw_fallback_allowed && spawn_marker_at_position {
             hit = Some(LspHover {
                 contents: "[>]: spawns a task (joined at process exit)".to_string(),
@@ -1103,10 +1106,7 @@ impl EditorLspServer {
                     });
             }
         }
-        let owned_type_site = document
-            .text
-            .lines()
-            .nth(position.line as usize)
+        let owned_type_site = current_line
             .map(|line| {
                 let prefix = line
                     .chars()
@@ -1210,6 +1210,9 @@ impl EditorLspServer {
         uri: &EditorDocumentUri,
     ) -> EditorResult<Vec<crate::LspTextEdit>> {
         let document = self.open_document(uri)?.clone();
+        if asm::is_asm_path(document.path.as_path()) {
+            return Ok(Vec::new());
+        }
         Ok(formatting_edit(&document.text).into_iter().collect())
     }
 
@@ -1273,12 +1276,7 @@ impl EditorLspServer {
         })?;
         let (mut edit, old_key) = snapshot.rename_for_reference(&reference, new_name)?;
         rename::validate(self, &document, &snapshot, &edit, &old_key)?;
-        for edit in edit.changes.values_mut().flatten() {
-            edit.range = crate::positions::scalar_range_to_utf16(&document.text, edit.range)
-                .ok_or_else(|| {
-                    EditorError::new(EditorErrorKind::Internal, "invalid rename range")
-                })?;
-        }
+        workspace_edit_to_utf16(&self.session, &mut edit);
         Ok(edit)
     }
 
@@ -1386,7 +1384,12 @@ impl EditorLspServer {
         Ok(LspCompletionList {
             is_incomplete: false,
             items: snapshot
-                .completion_items(&document, position, completion_context)
+                .completion_items(
+                    &document,
+                    position,
+                    completion_context,
+                    Some(&self.session.documents),
+                )
                 .into_iter()
                 .map(|item| LspCompletionItem {
                     label: item.label,
@@ -1564,8 +1567,28 @@ impl EditorLspServer {
                 format!("document '{}' has no parent directory", absolute.display()),
             )
         })?;
-        let _ = self.cached_workspace_roots(directory);
-        crate::map_document_workspace(&absolute, &self.session.config)
+        let roots = self.cached_workspace_roots(directory);
+        let build_override = roots.package_root.as_deref().and_then(|package_root| {
+            let build_path = package_root.join("build.fol");
+            let canonical_build = build_path.canonicalize().ok();
+            self.session.documents.iter().find_map(|(_, doc)| {
+                let doc_path = doc.path.as_path();
+                if doc_path == build_path
+                    || canonical_build.as_deref().is_some_and(|canon| {
+                        doc_path == canon || doc_path.canonicalize().ok().as_deref() == Some(canon)
+                    })
+                {
+                    Some(doc.text.clone())
+                } else {
+                    None
+                }
+            })
+        });
+        crate::workspace::map_document_workspace_with_build_source(
+            &absolute,
+            &self.session.config,
+            build_override.as_deref(),
+        )
     }
 
     fn cached_workspace_roots(&mut self, directory: &std::path::Path) -> EditorWorkspaceRoots {

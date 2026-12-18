@@ -97,15 +97,26 @@ fn convert_goals(goals: &[fol_proof::tactic::GoalView]) -> Vec<LspProofGoal> {
         .collect()
 }
 
+pub(super) fn lsp_proof_cache_path(package_root: &std::path::Path) -> std::path::PathBuf {
+    let canonical = package_root
+        .canonicalize()
+        .unwrap_or_else(|_| package_root.to_path_buf());
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in canonical.to_string_lossy().as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|value| !value.is_empty())
+        .map(|xdg| std::path::PathBuf::from(xdg).join("fol").join("proof"))
+        .unwrap_or_else(|| std::env::temp_dir().join("fol-editor-proof-cache"));
+    base.join(format!("{hash:016x}")).join("lsp.verdicts")
+}
+
 impl SemanticSnapshot {
     fn proof_cache_path(&self) -> Option<std::path::PathBuf> {
         let root = self.source_package_root.as_ref()?;
-        Some(
-            root.join(".fol")
-                .join("build")
-                .join("proof")
-                .join("lsp.verdicts"),
-        )
+        Some(lsp_proof_cache_path(root))
     }
 
     /// Checks every erased declaration once per snapshot, reusing the persistent

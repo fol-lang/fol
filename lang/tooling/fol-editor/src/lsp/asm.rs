@@ -62,7 +62,11 @@ pub(super) fn hover_asm_document(
 ) -> Option<LspHover> {
     let module = asma::syntax::parse_module(&document.text).ok()?;
     let report = asma::analyze::analyze_module(&module);
-    let line_text = document.text.lines().nth(position.line as usize)?;
+    let line_text = document
+        .text
+        .split('\n')
+        .nth(position.line as usize)
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))?;
     let (tok_start, tok_end, token) = asm_token_at_position(line_text, position.character)?;
     let hover_range = Some(LspRange {
         start: LspPosition {
@@ -196,7 +200,7 @@ pub(super) fn document_symbols_asm_document(document: &EditorDocument) -> Vec<Ls
                 },
                 end: LspPosition {
                     line,
-                    character: col + func.name.len() as u32,
+                    character: col + func.name.chars().count() as u32,
                 },
             };
             LspDocumentSymbol {
