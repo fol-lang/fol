@@ -114,6 +114,7 @@
           pkg-config
           git
           curl
+          jq
           treeSitterCli
           mdbook
         ];
@@ -184,41 +185,30 @@
             };
           };
 
-          # Only the two user-facing binaries. Building the whole workspace
-          # would also build every test-only target for no benefit here.
-          cargoBuildFlags = [ "--bin" "folc" "--bin" "fol" ];
+          cargoBuildFlags = [ "--bin" "folc" "--bin" "fol" "--features" "tree-sitter" ];
 
-          # The suite drives rustc, a C toolchain, tree-sitter, and real
-          # filesystem fixtures. `make verify` is that gate; a package build is
-          # not the place for it.
           doCheck = false;
 
-          nativeBuildInputs = [ pkgs.makeWrapper ];
+          nativeBuildInputs = [ pkgs.makeWrapper treeSitterCli ];
 
           postInstall = ''
-            # The standard library, as the compiler's bundled-std lookup wants
-            # it: the `std` package itself, not the store root above it.
             mkdir -p "$out/bin/std"
             cp -r lang/library/std/. "$out/bin/std/"
 
-            # The runtime crate source. The backend compiles this with rustc on
-            # every FOL build, so it ships as source rather than as an rlib.
             mkdir -p "$out/bin/runtime"
-            cp -r lang/execution/fol-runtime/. "$out/bin/runtime/"
+            cp lang/execution/fol-runtime/Cargo.toml "$out/bin/runtime/Cargo.toml"
+            cp -r lang/execution/fol-runtime/src "$out/bin/runtime/src"
 
-            # Expose the built toolchain under lib/fol/toolchains/v<version>.
             mkdir -p "$out/lib/fol/toolchains/v${folVersion}"
             ln -s "$out/bin/folc" "$out/lib/fol/toolchains/v${folVersion}/folc"
             ln -s "$out/bin/std" "$out/lib/fol/toolchains/v${folVersion}/std"
             ln -s "$out/bin/runtime" "$out/lib/fol/toolchains/v${folVersion}/runtime"
 
-            # A FOL build shells out to rustc and a linker. Wrapping them in
-            # means `nix run` works without the caller assembling a toolchain.
             wrapProgram "$out/bin/folc" \
-              --prefix PATH : "${pkgs.lib.makeBinPath [ folRust pkgs.gcc ]}"
+              --prefix PATH : "${pkgs.lib.makeBinPath [ folRust pkgs.gcc pkgs.clang pkgs.binutils pkgs.pkg-config treeSitterCli ]}"
             wrapProgram "$out/bin/fol" \
               --set-default FOL_SYSTEM_TOOLCHAINS "$out/lib/fol/toolchains" \
-              --prefix PATH : "${pkgs.lib.makeBinPath [ folRust pkgs.gcc ]}"
+              --prefix PATH : "${pkgs.lib.makeBinPath [ folRust pkgs.gcc pkgs.clang pkgs.binutils pkgs.pkg-config treeSitterCli ]}"
           '';
 
           doInstallCheck = true;
@@ -231,6 +221,12 @@
             "$out/bin/fol" self --help >/dev/null
             test -d "$out/bin/std"
             test -d "$out/bin/runtime"
+            test ! -e "$out/bin/runtime/tests"
+            tree_dir="$(mktemp -d)"
+            "$out/bin/folc" tool tree generate "$tree_dir" >/dev/null
+            test -f "$tree_dir/tree-sitter.json"
+            test -f "$tree_dir/src/grammar.json"
+            rm -rf "$tree_dir"
             runHook postInstallCheck
           '';
 
@@ -274,13 +270,11 @@
           shellHook = ''
             export PATH="$PATH:$PWD:$PWD/target/debug:$PWD/target/release"
             export PKG_CONFIG_PATH="${pkgs.zeromq}/lib/pkgconfig''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-            # The H7 interop smoke hands this compiler to LINC's ABI probe, and
-            # it must be the real binary rather than the nix wrapper script.
             export FOL_H7_GCC="${pkgs.gcc.cc}/bin/gcc"
-            # musl is a separately promoted interop platform, so the smoke
-            # needs a real musl compiler as well as the glibc one.
+            export FOL_INTEROP_GCC="${pkgs.gcc.cc}/bin/gcc"
             export FOL_H7_MUSL_CC="${muslCc}"
             export FOL_H7_CLANG="${pkgs.clang}/bin/clang"
+            export FOL_FREESTANDING_RUSTC="${rustToolchain}/bin/rustc"
           '';
         };
 
