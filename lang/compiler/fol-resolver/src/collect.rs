@@ -111,7 +111,11 @@ fn collect_symbols_from_top_level(
             )?;
         }
         AstNode::DestructureDecl { pattern, .. } => {
-            for name in binding_names(pattern) {
+            for (name, name_syntax_id) in binding_names(pattern) {
+                let binding_origin = name_syntax_id
+                    .and_then(|id| program.syntax_index().origin(id))
+                    .cloned()
+                    .or_else(|| origin.clone());
                 insert_symbol(
                     program,
                     source_unit_id,
@@ -119,7 +123,7 @@ fn collect_symbols_from_top_level(
                     &name,
                     SymbolKind::DestructureBinding,
                     item,
-                    origin.clone(),
+                    binding_origin,
                 )?;
             }
         }
@@ -370,15 +374,21 @@ pub(crate) fn binding_options(node: &AstNode) -> Option<&[fol_parser::ast::VarOp
     }
 }
 
-pub(crate) fn binding_names(pattern: &BindingPattern) -> Vec<String> {
+pub(crate) fn binding_names(
+    pattern: &BindingPattern,
+) -> Vec<(String, Option<fol_parser::ast::SyntaxNodeId>)> {
     let mut names = Vec::new();
     collect_binding_names(pattern, &mut names);
     names
 }
 
-fn collect_binding_names(pattern: &BindingPattern, output: &mut Vec<String>) {
+fn collect_binding_names(
+    pattern: &BindingPattern,
+    output: &mut Vec<(String, Option<fol_parser::ast::SyntaxNodeId>)>,
+) {
     match pattern {
-        BindingPattern::Name(name, _) | BindingPattern::Rest(name) => output.push(name.clone()),
+        BindingPattern::Name(name, syntax_id) => output.push((name.clone(), *syntax_id)),
+        BindingPattern::Rest(name) => output.push((name.clone(), None)),
         BindingPattern::Sequence(parts) => {
             for part in parts {
                 collect_binding_names(part, output);

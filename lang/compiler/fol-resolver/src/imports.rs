@@ -157,15 +157,35 @@ fn intra_package_namespace_scope(
     let canonical_target = target_path.canonicalize().ok()?;
     let importing_package = program.source_unit(import.source_unit)?.package.clone();
 
-    let namespace = program
+    let direct = program
         .ordinary_source_units()
-        .filter(|unit| unit.id != import.source_unit && unit.package == importing_package)
+        .filter(|unit| unit.package == importing_package)
         .find_map(|unit| {
             let unit_dir = Path::new(&unit.path).parent()?.canonicalize().ok()?;
             (unit_dir == canonical_target).then(|| unit.namespace.clone())
-        })?;
+        });
 
-    if namespace == program.package_name() {
+    let namespace = match direct {
+        Some(ns) => ns,
+        None => program
+            .ordinary_source_units()
+            .filter(|unit| unit.package == importing_package)
+            .find_map(|unit| {
+                let unit_dir = Path::new(&unit.path).parent()?.canonicalize().ok()?;
+                let rel = unit_dir.strip_prefix(&canonical_target).ok()?;
+                let depth = rel.components().count();
+                let segments: Vec<&str> = unit.namespace.split("::").collect();
+                if depth == 0 || depth >= segments.len() {
+                    return None;
+                }
+                let ancestor = segments[..segments.len() - depth].join("::");
+                program.namespace_scope(&ancestor).map(|_| ancestor)
+            })?,
+    };
+
+    if fol_types::canonical_identifier_key(&namespace)
+        == fol_types::canonical_identifier_key(program.package_name())
+    {
         Some(program.program_scope)
     } else {
         program.namespace_scope(&namespace)

@@ -705,3 +705,75 @@ fn session_reuses_cached_shared_pkg_dependencies_across_multiple_dependents() {
     fs::remove_dir_all(&temp_root)
         .expect("Temporary shared package graph fixture should be removable after the test");
 }
+
+#[test]
+fn three_package_cycle_and_c_import_isolation_preserve_loading_stack() {
+    let temp_root = unique_temp_root("three_pkg_cycle_and_c_import");
+    let pkg_a = temp_root.join("pkg_a");
+    let pkg_b = temp_root.join("pkg_b");
+    let pkg_c = temp_root.join("pkg_c");
+    fs::create_dir_all(&pkg_a).expect("create pkg_a");
+    fs::create_dir_all(&pkg_b).expect("create pkg_b");
+    fs::create_dir_all(&pkg_c).expect("create pkg_c");
+
+    // First verify 3-level A -> B -> C -> A cycle is detected (not lost to double-pop).
+    fs::write(
+        pkg_a.join("main.fol"),
+        "use b: loc = {\"../pkg_b\"};\nvar[exp] a_val: int = b::b_val;\n",
+    )
+    .expect("write pkg_a");
+    fs::write(
+        pkg_b.join("lib.fol"),
+        "use c: loc = {\"../pkg_c\"};\nvar[exp] b_val: int = c::c_val;\n",
+    )
+    .expect("write pkg_b");
+    fs::write(
+        pkg_c.join("lib.fol"),
+        "use a: loc = {\"../pkg_a\"};\nvar[exp] c_val: int = a::a_val;\n",
+    )
+    .expect("write pkg_c");
+
+    let parsed_cycle = parse_package(pkg_a.to_str().expect("utf8 path"));
+    let mut cycle_session = ResolverSession::new();
+    let cycle_errors = cycle_session
+        .resolve_package(parsed_cycle)
+        .expect_err("3-package A -> B -> C -> A cycle must fail");
+    assert!(
+        cycle_errors
+            .iter()
+            .any(|e| e.kind() == crate::ResolverErrorKind::ImportCycle),
+        "expected ImportCycle, got {:?}",
+        cycle_errors
+    );
+    assert_eq!(cycle_session.loading_depth(), 0);
+
+    // Next verify A -> B -> C without cycle does not leak A's C-import namespace into B or C.
+    fs::write(pkg_c.join("lib.fol"), "var[exp] c_val: int = 42;\n").expect("rewrite pkg_c");
+    let parsed_ok = parse_package(pkg_a.to_str().expect("utf8 path"));
+    let fake_c_import = fol_abi::ImportedInterface {
+        alias: "c_only_in_a".to_string(),
+        type_aliases: Default::default(),
+        constants: Default::default(),
+        target: fol_types::ResolvedTarget::resolve("x86_64-unknown-linux-gnu")
+            .expect("certified target"),
+        types: fol_abi::AbiTypeTable::new(),
+        routines: Vec::new(),
+    };
+    let mut session = ResolverSession::with_config(ResolverConfig {
+        c_imports: vec![fake_c_import],
+        ..ResolverConfig::default()
+    });
+    let resolved_a = session
+        .resolve_package(parsed_ok)
+        .expect("acyclic A -> B -> C should resolve");
+    assert!(resolved_a.c_import_scope("c_only_in_a").is_some());
+    for loaded in session.loaded_packages.values() {
+        assert!(
+            loaded.program.c_import_scope("c_only_in_a").is_none(),
+            "dependency '{}' must not receive entry package C-import namespace",
+            loaded.identity.display_name
+        );
+    }
+    assert_eq!(session.loading_depth(), 0);
+    fs::remove_dir_all(&temp_root).ok();
+}

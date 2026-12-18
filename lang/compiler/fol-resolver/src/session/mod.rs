@@ -182,44 +182,41 @@ impl ResolverSession {
         syntax: ParsedPackage,
         current_identity: Option<PackageIdentity>,
     ) -> ResolverResult<ResolvedProgram> {
-        if let Some(identity) = current_identity {
+        let pushed_identity = if let Some(identity) = current_identity {
             if self.loading_stack.contains(&identity) {
                 return Err(vec![self.import_cycle_error(&identity)]);
             }
             self.loading_stack.push(identity);
-        }
+            true
+        } else {
+            false
+        };
 
-        let mut program = ResolvedProgram::new(syntax);
-        let has_build_units = program.build_source_units().next().is_some();
-        let stdlib_scope = program.init_build_stdlib_scope();
-        if has_build_units && stdlib_scope.is_none() {
-            return Err(vec![ResolverError::new(
-                ResolverErrorKind::Internal,
-                "build stdlib scope could not be initialized for a package with build units",
-            )]);
-        }
-        crate::inject::inject_build_stdlib_types(&mut program);
-        // Foreign namespaces must exist before imports resolve, or a `pkg`
-        // import naming one would be searched for in the package store.
-        // A package is named after its directory, so a directory named like an
-        // import's alias would collide with it. The import wins that name --
-        // the collision is an accident of where the source lives, and the
-        // author who wrote `use alias: pkg = {"alias"}` meant the import.
-        // Only into the package that declares them: a dependency resolved
-        // with them would gain a namespace it never imported, and std's own
-        // `path` module collided with a C import aliased `path`.
-        if self.loading_stack.len() <= 1 {
-            crate::c_import::inject_c_import_namespaces(&mut program, &self.config.c_imports);
-        }
-        let collected = collect::collect_top_level_symbols(&mut program)
-            .and_then(|_| imports::resolve_import_targets(self, &mut program))
-            .and_then(|_| traverse::collect_routine_scopes(self, &mut program));
+        let result = (|| {
+            let mut program = ResolvedProgram::new(syntax);
+            let has_build_units = program.build_source_units().next().is_some();
+            let stdlib_scope = program.init_build_stdlib_scope();
+            if has_build_units && stdlib_scope.is_none() {
+                return Err(vec![ResolverError::new(
+                    ResolverErrorKind::Internal,
+                    "build stdlib scope could not be initialized for a package with build units",
+                )]);
+            }
+            crate::inject::inject_build_stdlib_types(&mut program);
+            if self.loading_stack.len() <= 1 {
+                crate::c_import::inject_c_import_namespaces(&mut program, &self.config.c_imports);
+            }
+            collect::collect_top_level_symbols(&mut program)
+                .and_then(|_| imports::resolve_import_targets(self, &mut program))
+                .and_then(|_| traverse::collect_routine_scopes(self, &mut program))
+                .map(|_| program)
+        })();
 
-        if !self.loading_stack.is_empty() {
+        if pushed_identity {
             self.loading_stack.pop();
         }
 
-        collected.map(|_| program)
+        result
     }
 
     pub(crate) fn cached_package(&self, identity: &PackageIdentity) -> Option<&LoadedPackage> {

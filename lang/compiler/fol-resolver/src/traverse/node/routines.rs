@@ -272,6 +272,7 @@ pub fn traverse_named_routine(
     params: &[Parameter],
     return_type: &Option<FolType>,
     error_type: &Option<FolType>,
+    contracts: &[&AstNode],
     body: &[AstNode],
     inquiries: &[AstNode],
 ) -> Result<(), ResolverError> {
@@ -374,6 +375,13 @@ pub fn traverse_named_routine(
             ),
             param_origin,
         )?;
+    }
+
+    for expr in contracts {
+        super::with_ghost_depth(session, true, |session| {
+            super::proofs::best_effort(session, program, source_unit_id, routine_scope, expr);
+            Ok::<(), ResolverError>(())
+        })?;
     }
 
     for statement in body {

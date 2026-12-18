@@ -404,7 +404,7 @@ impl ResolvedProgram {
         }
 
         let mut namespace_scopes = BTreeMap::new();
-        namespace_scopes.insert(syntax.package.clone(), program_scope);
+        namespace_scopes.insert(canonical_namespace_key(&syntax.package), program_scope);
         let mut source_units = IdTable::new();
 
         for source_unit in &syntax.source_units {
@@ -447,7 +447,7 @@ impl ResolvedProgram {
                 },
                 parent: Some(
                     *namespace_scopes
-                        .get(&source_unit.namespace)
+                        .get(&canonical_namespace_key(&source_unit.namespace))
                         .expect("source unit namespace scope should exist"),
                 ),
                 source_unit: Some(source_unit_id),
@@ -555,19 +555,15 @@ impl ResolvedProgram {
     }
 
     pub fn namespace_scope(&self, namespace: &str) -> Option<ScopeId> {
-        self.namespace_scopes.get(namespace).copied()
+        self.namespace_scopes
+            .get(&canonical_namespace_key(namespace))
+            .copied()
     }
 
     /// Register a namespace built without parsing FOL source.
-    ///
-    /// The only caller is the C-import synthesizer: section 4.13 mounts a
-    /// foreign surface as an ordinary namespace, and it has no source units to
-    /// derive one from.
     pub(crate) fn register_namespace_scope(&mut self, namespace: String, scope_id: ScopeId) {
-        // The package keeps any name it already owns; the import is reachable
-        // through `c_import_scope`, which `use ...: pkg` consults first.
         self.namespace_scopes
-            .entry(namespace.clone())
+            .entry(canonical_namespace_key(&namespace))
             .or_insert(scope_id);
         self.c_import_scopes.insert(namespace, scope_id);
     }
@@ -815,7 +811,10 @@ impl ResolvedProgram {
         }
 
         let name = &loaded.identity.display_name;
-        let root_name = if self.namespace_scopes.contains_key(name) {
+        let root_name = if self
+            .namespace_scopes
+            .contains_key(&canonical_namespace_key(name))
+        {
             format!("$mount{}:{name}", self.scopes.len())
         } else {
             name.clone()
@@ -850,7 +849,8 @@ impl ResolvedProgram {
         if let Some(unit) = self.source_units.get_mut(source_unit_id) {
             unit.scope_id = root_scope;
         }
-        self.namespace_scopes.insert(root_name.clone(), root_scope);
+        self.namespace_scopes
+            .insert(canonical_namespace_key(&root_name), root_scope);
 
         if loaded.identity.source_kind == crate::PackageSourceKind::Package
             && !loaded.prepared.exports.is_empty()
@@ -883,10 +883,10 @@ impl ResolvedProgram {
             }
         };
         let target_ns = format!("{root_name}::{subpath}");
-        if let Some(scope_id) = self.namespace_scopes.get(&target_ns).copied() {
+        if let Some(scope_id) = self.namespace_scope(&target_ns) {
             return Ok(scope_id);
         }
-        let prefix = format!("{root_name}::");
+        let prefix = format!("{}::", canonical_namespace_key(root_name));
         let available: Vec<&str> = self
             .namespace_scopes
             .keys()
@@ -1136,6 +1136,14 @@ fn namespace_for_export_scope(kind: &ScopeKind) -> Option<String> {
     }
 }
 
+pub(crate) fn canonical_namespace_key(namespace: &str) -> String {
+    namespace
+        .split("::")
+        .map(fol_types::canonical_identifier_key)
+        .collect::<Vec<_>>()
+        .join("::")
+}
+
 fn ensure_namespace_scope(
     scopes: &mut IdTable<ScopeId, ResolvedScope>,
     namespace_scopes: &mut BTreeMap<String, ScopeId>,
@@ -1143,7 +1151,8 @@ fn ensure_namespace_scope(
     package: &str,
     namespace: &str,
 ) -> ScopeId {
-    if let Some(scope_id) = namespace_scopes.get(namespace) {
+    let target_key = canonical_namespace_key(namespace);
+    if let Some(scope_id) = namespace_scopes.get(&target_key) {
         return *scope_id;
     }
 
@@ -1153,8 +1162,9 @@ fn ensure_namespace_scope(
     for segment in namespace.split("::").skip(1) {
         current_namespace.push_str("::");
         current_namespace.push_str(segment);
+        let current_key = canonical_namespace_key(&current_namespace);
 
-        if let Some(scope_id) = namespace_scopes.get(&current_namespace) {
+        if let Some(scope_id) = namespace_scopes.get(&current_key) {
             parent_scope = *scope_id;
             continue;
         }
@@ -1172,7 +1182,7 @@ fn ensure_namespace_scope(
         if let Some(scope) = scopes.get_mut(scope_id) {
             scope.id = scope_id;
         }
-        namespace_scopes.insert(current_namespace.clone(), scope_id);
+        namespace_scopes.insert(current_key, scope_id);
         parent_scope = scope_id;
     }
 

@@ -86,6 +86,24 @@ pub fn insert_local_symbol_with_origin(
             .as_ref()
             .map(format_origin_brief)
             .unwrap_or_else(|| "an unknown location".to_string());
+        let primary_origin =
+            origin
+                .or_else(|| existing.origin.clone())
+                .unwrap_or(fol_parser::ast::SyntaxOrigin {
+                    file: None,
+                    line: 1,
+                    column: 1,
+                    length: name.len(),
+                });
+        let related_origin = existing
+            .origin
+            .clone()
+            .unwrap_or(fol_parser::ast::SyntaxOrigin {
+                file: None,
+                line: 1,
+                column: 1,
+                length: name.len(),
+            });
         return Err(ResolverError::with_origin(
             ResolverErrorKind::DuplicateSymbol,
             format!(
@@ -94,26 +112,10 @@ pub fn insert_local_symbol_with_origin(
                 symbol_kind_label(existing.kind),
                 existing_site
             ),
-            existing
-                .origin
-                .clone()
-                .unwrap_or(fol_parser::ast::SyntaxOrigin {
-                    file: None,
-                    line: 1,
-                    column: 1,
-                    length: name.len(),
-                }),
+            primary_origin,
         )
         .with_related_origin(
-            existing
-                .origin
-                .clone()
-                .unwrap_or(fol_parser::ast::SyntaxOrigin {
-                    file: None,
-                    line: 1,
-                    column: 1,
-                    length: name.len(),
-                }),
+            related_origin,
             format!("first {} declaration", symbol_kind_label(existing.kind)),
         ));
     }
