@@ -1035,6 +1035,68 @@ fn fuel_bounds_elaboration_time_evaluation() {
 }
 
 #[test]
+fn fuel_persists_join_steps_and_novel_tuples_across_clauses() {
+    let mut b = ProgramBuilder::new();
+    let num = b.facts("num", &[("x", INT)], (0..200).map(|n| vec![i(n)]));
+    let empty = b.rules("empty", &[("x", INT)]);
+    for _ in 0..4 {
+        let mut c = b.clause(empty);
+        let [x] = c.heads();
+        let y = c.exi("y", INT);
+        c.goal(num, [x]);
+        c.goal(num, [y]);
+        c.compare(
+            CmpOp::Lt,
+            Expr::arith(ArithOp::Add, IntType::I64, Expr::var(x), Expr::var(y)),
+            Expr::int(-1),
+        );
+        b.add(c);
+    }
+    let checked = check(&b.finish()).unwrap();
+    let inputs = Inputs::new();
+    let functions = Functions::new();
+    let result = evaluate(
+        &checked,
+        &inputs,
+        &functions,
+        &[Target::rel(empty)],
+        EvalOptions {
+            provenance: false,
+            fuel: Some(1),
+        },
+    );
+    assert!(matches!(result, Err(EvalError::FuelExhausted { fuel: 1 })));
+
+    let mut b = ProgramBuilder::new();
+    let num = b.facts("num", &[("x", INT)], (0..4).map(|n| vec![i(n)]));
+    let out = b.rules("out", &[("x", INT)]);
+    for offset in [0, 10] {
+        let mut c = b.clause(out);
+        let [x] = c.heads();
+        let y = c.exi("y", INT);
+        c.goal(num, [y]);
+        c.compare(
+            CmpOp::Eq,
+            Expr::var(x),
+            Expr::arith(ArithOp::Add, IntType::I64, Expr::var(y), Expr::int(offset)),
+        );
+        b.add(c);
+    }
+    let checked = check(&b.finish()).unwrap();
+    let result = evaluate(
+        &checked,
+        &inputs,
+        &functions,
+        &[Target::rel(out)],
+        EvalOptions {
+            provenance: false,
+            fuel: Some(5),
+        },
+    );
+    assert!(matches!(result, Err(EvalError::FuelExhausted { fuel: 5 })));
+}
+
+#[test]
 fn bad_queries_and_targets_are_reported() {
     let program = reach_program();
     let checked = check(&program.program).unwrap();
