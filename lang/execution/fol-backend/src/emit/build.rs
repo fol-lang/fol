@@ -35,7 +35,21 @@ pub(super) fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> std::io::Resu
 
 fn copy_file_atomically(src: &Path, dst: &Path) -> std::io::Result<()> {
     let bytes = fs::read(src)?;
-    write_bytes_atomically(dst, &bytes)
+    let permissions = fs::metadata(src)?.permissions();
+    let tmp = unique_temp_path(dst);
+    if let Err(error) = fs::write(&tmp, &bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    if let Err(error) = fs::set_permissions(&tmp, permissions) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&tmp, dst) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn unique_temp_path(target: &Path) -> PathBuf {
@@ -2219,5 +2233,34 @@ mod sanitizer_link_tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(entries, vec!["cached.o".to_string()]);
+    }
+
+    #[test]
+    fn copy_file_atomically_preserves_executable_permissions() {
+        let fixture = fol_testkit::TempFixture::new("fol_atomic_copy_perms_test");
+        fs::create_dir_all(fixture.path()).unwrap();
+        let src = fixture.path().join("src_bin");
+        let dst = fixture.path().join("dst_bin");
+        fs::write(&src, b"#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&src, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        copy_file_atomically(&src, &dst).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"#!/bin/sh\nexit 0\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&dst).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755);
+        }
+        let mut entries: Vec<_> = fs::read_dir(fixture.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        entries.sort();
+        assert_eq!(entries, vec!["dst_bin".to_string(), "src_bin".to_string()]);
     }
 }
