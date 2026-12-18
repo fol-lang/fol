@@ -180,3 +180,91 @@
   (cas (bol::cases (ltb a b))
     (is (inl t) lft (qed (lt_asym a b t)))
     (is (inr f) rgt (qed f))))
+
+(fun nat_to_u8 () ((n nat)) u8
+  (when (u8::fit (big::ofNat n))
+    (is non (u8::mk 0 (big::NonNeg::mk 0) (big::NonNeg::mk 255)))
+    (is (som b) b)))
+
+(fun u8_to_nat () ((b u8)) nat
+  (big::nat_abs (. b val)))
+
+(fun to_bytes () ((s str)) (lst u8)
+  (lst::map nat_to_u8 (bytes s)))
+
+(fun from_bytes () ((bs (lst u8))) str
+  (of_bytes (lst::map u8_to_nat bs)))
+
+(fun nat_is_ascii () ((n nat)) prp
+  (<= n 127))
+
+(fun u8_is_ascii () ((b u8)) prp
+  (<= (. b val) 127))
+
+(thm decode_utf8_go_ascii () ((bs (lst nat)))
+  (-> (rel::Forall nat_is_ascii bs)
+      (== (decode_utf8_go bs 0 0 0) (opt::som (lst::map chr::mk bs))))
+  (ind bs
+    (is nil (fix _) rfl)
+    (is (cons b t ih)
+      (fix h)
+      (cas h
+        (is (intro hb ht)
+          (unf decode_utf8_go)
+          (rew (nat::ble_true b 127 hb))
+          (shw (== (opt_cons (chr::mk b) (decode_utf8_go t 0 0 0))
+                   (opt::som (lst::cons (chr::mk b) (lst::map chr::mk t)))))
+          (rew (ih ht)))))))
+
+(thm utf8_len_chars_map_ascii () ((bs (lst nat)))
+  (-> (rel::Forall nat_is_ascii bs)
+      (== (utf8_len_chars (lst::map chr::mk bs)) (lst::len bs)))
+  (ind bs
+    (is nil (fix _) rfl)
+    (is (cons b t ih)
+      (fix h)
+      (cas h
+        (is (intro hb ht)
+          (hav (:= hn (not (<= 128 b))))
+          (fix k)
+          (rvt hb)
+          (unf nat_is_ascii)
+          (fix hb)
+          lia
+          (unf utf8_len_chars chr::utf8_len)
+          (rew (nat::ble_false 128 b hn))
+          (shw (== (+ 1 (utf8_len_chars (lst::map chr::mk t))) (+ (lst::len t) 1)))
+          (rew (ih ht))
+          lia)))))
+
+(thm utf8_len_of_bytes_ascii () ((bs (lst nat)))
+  (-> (rel::Forall nat_is_ascii bs)
+      (== (utf8_len (of_bytes bs)) (lst::len bs)))
+  (fix h)
+  (unf of_bytes)
+  (rew (decode_utf8_go_ascii bs h))
+  (qed (utf8_len_chars_map_ascii bs h)))
+
+(thm forall_map_u8_ascii () ((bs (lst u8)))
+  (-> (rel::Forall u8_is_ascii bs)
+      (rel::Forall nat_is_ascii (lst::map u8_to_nat bs)))
+  (ind bs
+    (is nil (fix _) ctr)
+    (is (cons b t ih)
+      (fix h)
+      (cas h
+        (is (intro hb ht)
+          ctr
+          (rvt hb)
+          (unf nat_is_ascii u8_to_nat u8_is_ascii)
+          (fix hb)
+          lia
+          (qed (ih ht)))))))
+
+(thm utf8_len_from_bytes_ascii () ((bs (lst u8)))
+  (-> (rel::Forall u8_is_ascii bs)
+      (== (utf8_len (from_bytes bs)) (lst::len bs)))
+  (fix h)
+  (unf from_bytes)
+  (rew (utf8_len_of_bytes_ascii (lst::map u8_to_nat bs) (forall_map_u8_ascii bs h)))
+  (rew lst::len_map))

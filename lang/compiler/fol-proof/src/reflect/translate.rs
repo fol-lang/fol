@@ -1472,6 +1472,8 @@ impl Tx<'_> {
                             let rw = self.result_width(result)?;
                             return self.chk(&rw, v, result, b, i, env, depth);
                         }
+                        ("str_from_bytes", [bs], _) => Some(self.capp("String.from_bytes", &[*bs])),
+                        ("str_bytes", [s], _) => Some(self.capp("String.to_bytes", &[*s])),
                         ("assert", [c, ..], _) => {
                             let c = *c;
                             return self.assert(c, b, i, env, depth);
@@ -1857,8 +1859,7 @@ impl Tx<'_> {
     }
 
     /// `.narrow(a)` from width `from` to the result's width: `res.ok` of the
-    /// value when it fits, through `K.fit`, and otherwise `res.err` of the
-    /// value as an `int`, which holds every source `int` holds.
+    /// value when it fits, through `K.fit`, and otherwise `res.err` of `a`.
     fn narrow(
         &mut self,
         from: &Width,
@@ -1866,15 +1867,10 @@ impl Tx<'_> {
         result: Option<LoweredLocalId>,
         error_type: LoweredTypeId,
     ) -> R<ExprId> {
-        let int = crate::widths::width_for(fol_types::IntWidth::I64, self.e.pointer_width);
-        if self.width_of(error_type) != Some(int)
-            || !int
-                .int
-                .contains_range_of_for(from.int, self.e.pointer_width)
-        {
+        if self.width_of(error_type) != Some(*from) {
             return Err(self.err(
                 format!("`.narrow` from `{}`", from.fol),
-                "it reports the value wrapped to `int`, which is not reflectable",
+                "its error type does not match the source width",
             ));
         }
         let to = self.result_width(result)?;
@@ -1888,19 +1884,7 @@ impl Tx<'_> {
             let w = self.e.mk_local("_", ot, BinderInfo::Default);
             self.e.k.store.mk_lambda_fvars(&[w], res)
         };
-        let reported = {
-            let (lo, hi) = self.e.width_bounds(&int);
-            let (flo, fhi) = self.e.width_bounds(from);
-            let k = self.e.k.store.name(from.kernel);
-            let below = self.e.k.store.mk_proj(k, 1, a);
-            let above = self.e.k.store.mk_proj(k, 2, a);
-            let l1 = self.e.decide_le(lo, flo);
-            let h1 = self.capp("Int.le_trans", &[lo, flo, v, l1, below]);
-            let l2 = self.e.decide_le(fhi, hi);
-            let h2 = self.capp("Int.le_trans", &[v, fhi, hi, above, l2]);
-            self.capp(&int.name("mk"), &[v, h1, h2])
-        };
-        let on_non = self.capp("res.err", &[t, et, reported]);
+        let on_non = self.capp("res.err", &[t, et, a]);
         let on_som = {
             let x = self.e.mk_local("x", t, BinderInfo::Default);
             let ok = self.capp("res.ok", &[t, et, x]);

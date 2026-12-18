@@ -2412,14 +2412,11 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                     let value = transfer(*value)?;
                     format!("({value} as {})", width.rust_primitive())
                 }
-                // `try_from` is the checked conversion. The reported error
-                // carries the value that did not fit, so a caller can say which
-                // one it was rather than only that something failed.
                 ("narrow", [value]) => {
                     let width = result_int_width(type_table, routine, instruction)?;
                     let value = transfer(*value)?;
                     format!(
-                        "{{ let __fol_narrowed = {value}; match <{target}>::try_from(__fol_narrowed) {{ Ok(fitted) => rt::FolRecover::Ok(fitted), Err(_) => rt::FolRecover::Err(__fol_narrowed as rt::FolInt) }} }}",
+                        "{{ let __fol_narrowed = {value}; match <{target}>::try_from(__fol_narrowed) {{ Ok(fitted) => rt::FolRecover::Ok(fitted), Err(_) => rt::FolRecover::Err(__fol_narrowed) }} }}",
                         target = width.rust_primitive()
                     )
                 }
@@ -4242,4 +4239,78 @@ fn render_callback_trampoline(
          \x20       }}\n\
          \x20   }}\n"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::emit::{
+        build_generated_crate_with_rustc, emit_generated_crate_skeleton,
+        prepare_backend_build_paths, write_generated_crate,
+    };
+    use crate::testing::lowered_workspace_from_entry_path;
+    use crate::{BackendBuildProfile, BackendSession, ResolvedTarget};
+    use std::fs;
+    use std::path::Path;
+    use std::process::Command;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn narrow_u64_max_preserves_u64_error_value() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("fol_narrow_u64_max_{unique}"));
+        fs::create_dir_all(&root).expect("fixture dir");
+        let entry = root.join("main.fol");
+        let source = r#"
+pro[] main(): int = {
+    var big: u64 = 18446744073709551615;
+    var[mut] caught_u64: u64 = 0;
+    var _s: i64 = .narrow(big) || on(err) {
+        caught_u64 = err;
+        0
+    };
+    var wide: int = 500;
+    var[mut] caught_int: int = 0;
+    var zero: u8 = 0;
+    var _b: u8 = .narrow(wide) || on(err) {
+        caught_int = err;
+        zero
+    };
+    if (caught_u64 == 18446744073709551615 and caught_int == 500) {
+        .echo("ok");
+        return 0;
+    } else {
+        .echo("fail");
+        return 1;
+    };
+};
+"#;
+        fs::write(&entry, source).expect("write fixture");
+        let lowered = lowered_workspace_from_entry_path(&entry);
+        let session = BackendSession::new(lowered);
+        let artifact = emit_generated_crate_skeleton(&session).expect("generated crate");
+        let paths = prepare_backend_build_paths(&root).expect("build paths");
+        let crate_root =
+            write_generated_crate(Path::new(&paths.build_root), &artifact).expect("write crate");
+        let binary = build_generated_crate_with_rustc(
+            &crate_root,
+            &paths,
+            &ResolvedTarget::host().expect("host target"),
+            BackendBuildProfile::Release,
+            crate::model::BackendProductKind::Executable,
+            &[],
+        )
+        .expect("rustc build");
+        let output = Command::new(&binary).output().expect("run binary");
+        let _ = fs::remove_dir_all(&root);
+        assert!(
+            output.status.success(),
+            "binary failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
+    }
 }

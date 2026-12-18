@@ -248,8 +248,10 @@ thm use_codec_theorems(text: str):
          and ((str::utf8_len(text) <= 1000000 and str::utf8_len(text) % 2 != 0 ->
                std::codec::hex_decode(text) == "")
               and (std::codec::hex_decode("4869") == "Hi"
-                   and (std::codec::crc32("") == 0
-                        and std::codec::crc32_hex("") == "00000000")))) = prf {
+                   and (std::codec::hex_encode("café") == "636166c3a9"
+                        and (std::codec::hex_decode("636166c3a9") == "café"
+                             and (std::codec::crc32("") == 0
+                                  and std::codec::crc32_hex("") == "00000000")))))) = prf {
     ctr;
     qed std::codec::hex_encode_empty;
     ctr;
@@ -258,6 +260,10 @@ thm use_codec_theorems(text: str):
     qed std::codec::hex_decode_odd_empty(text);
     ctr;
     qed std::codec::hex_decode_hi;
+    ctr;
+    qed std::codec::hex_encode_utf8;
+    ctr;
+    qed std::codec::hex_decode_utf8;
     ctr;
     qed std::codec::crc32_empty_zero;
     qed std::codec::crc32_hex_empty;

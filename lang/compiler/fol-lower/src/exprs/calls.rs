@@ -323,13 +323,16 @@ pub(crate) fn lower_dot_intrinsic_call(
                 format!("dot intrinsic '.{name}(...)' selected unregistered intrinsic id {intrinsic_id:?}"),
             )
         })?;
-    // `.narrow(...)` reports the values that do not fit, so its result local
-    // carries a recoverable error exactly as a fallible call's does. Every
-    // other hook always produces a value.
     let hook_error_type = if canonical_name == "narrow" {
-        checked_type_map
-            .get(&typed_package.program.builtin_types().int)
-            .copied()
+        typed_node
+            .intrinsic_param_types
+            .first()
+            .and_then(|checked| checked_type_map.get(checked).copied())
+            .or_else(|| {
+                checked_type_map
+                    .get(&typed_package.program.builtin_types().int)
+                    .copied()
+            })
     } else {
         None
     };

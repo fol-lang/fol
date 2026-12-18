@@ -13,15 +13,24 @@ con HEX: str = "0123456789abcdef";
 con B64: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 con PAD: str = "=";
 
+fun hex_digit_byte(n: int): u8 = {
+    if (n < 10) {
+        return .narrow(48 + n) || 48;
+    } else {
+        return .narrow(87 + n) || 97;
+    };
+};
+
 fun hex_encode_inner(text: str, total: int): str = {
-    var[mut] out: str = "";
+    var[mut] out: vec[u8] = {};
     var[mut] i: int = 0;
     loop[dec = big::nat_abs(total - i)](i < total) {
         var byte: int = .str_byte(text, i);
-        out = out + .str_sub(HEX, .shr(byte, 4), 1) + .str_sub(HEX, .bit_and(byte, 15), 1);
+        out.push(hex_digit_byte(.shr(byte, 4)));
+        out.push(hex_digit_byte(.bit_and(byte, 15)));
         i = i + 1;
     };
-    return out;
+    return .str_from_bytes(out);
 };
 
 fun[exp] hex_encode(text: str): str = {
@@ -51,7 +60,7 @@ fun[exp] hex_decode(text: str): str = {
         return "";
     } else {
     };
-    var[mut] out: str = "";
+    var[mut] out: vec[u8] = {};
     var[mut] i: int = 0;
     loop[dec = big::nat_abs(total + 1 - i)](i < total) {
         var high: int = hex_nibble(.str_byte(text, i));
@@ -60,10 +69,11 @@ fun[exp] hex_decode(text: str): str = {
             return "";
         } else {
         };
-        out = out + .byte_to_str(.shl(high, 4) + low);
+        var b: u8 = .narrow(.shl(high, 4) + low) || 0;
+        out.push(b);
         i = i + 2;
     };
-    return out;
+    return .str_from_bytes(out);
 };
 
 fun b64_value(b: int): int = {
@@ -263,6 +273,14 @@ thm[exp] hex_decode_hi: hex_decode("4869") == "Hi" = prf {
     evl;
 };
 
+thm[exp] hex_encode_utf8: hex_encode("café") == "636166c3a9" = prf {
+    evl;
+};
+
+thm[exp] hex_decode_utf8: hex_decode("636166c3a9") == "café" = prf {
+    evl;
+};
+
 thm[exp] crc32_empty_zero: crc32("") == 0 = prf {
     evl;
 };
@@ -354,23 +372,61 @@ thm hex_sub_len(k: big):
     };
 };
 
+thm hex_digit_byte_ascii(n: int):
+    0 <= n and n <= 15 ->
+    out::holds(hex_digit_byte(n), str::u8_is_ascii) = prf {
+    fix h;
+    unf hex_digit_byte, str::u8_is_ascii;
+    lia;
+};
+
+thm forall_push_u8_ascii(xs: lst[u8], x: u8):
+    rel::Forall(str::u8_is_ascii, xs) ->
+    str::u8_is_ascii(x) ->
+    rel::Forall(str::u8_is_ascii, lst::push(xs, x)) = prf {
+    ind xs {
+        is nil -> { fix _, hx; ctr; qed hx; ctr; };
+        is cons(h, t, ih) -> {
+            fix hxs, hx;
+            cas hxs {
+                is intro(hh, ht) -> {
+                    ctr;
+                    qed hh;
+                    qed ih(ht, hx);
+                };
+            };
+        };
+    };
+};
+
+thm len_push_u8(xs: lst[u8], x: u8):
+    lst::len(lst::push(xs, x)) == lst::len(xs) + 1 = prf {
+    ind xs {
+        is nil -> rfl;
+        is cons(h, t, ih) -> {
+            shw lst::len(lst::push(t, x)) + 1 == (lst::len(t) + 1) + 1;
+            rew ih;
+        };
+    };
+};
+
 thm hex_encode_loop_len(k: nat):
-    all text: str, all total: int, all out: str, all i: int,
+    all text: str, all total: int, all out: lst[u8], all i: int,
         big::nat_abs(total - i) < k ->
         0 <= i -> i <= total ->
         total == big::ofNat(str::utf8_len(text)) ->
         str::utf8_len(text) <= 1000000 ->
-        str::utf8_len(hex_encode_inner::loop0(text, total, out, i)) == str::utf8_len(out) + 2 * big::nat_abs(total - i) = prf {
+        rel::Forall(str::u8_is_ascii, out) ->
+        str::utf8_len(hex_encode_inner::loop0(text, total, out, i)) == lst::len(out) + 2 * big::nat_abs(total - i) = prf {
     ind k {
-        is zero -> { fix text, total, out, i, hk, hi0, hile, htot, hmax; exf; lia; };
+        is zero -> { fix text, total, out, i, hk, hi0, hile, htot, hmax, hascii; exf; lia; };
         is succ(m, ih) -> {
-            fix text, total, out, i, hk, hi0, hile, htot, hmax;
+            fix text, total, out, i, hk, hi0, hile, htot, hmax, hascii;
             unf hex_encode_inner::loop0;
             cas big::decLt(i, total) {
                 is isFalse(hdone) -> {
-                    hav hz: big::nat_abs(total - i) == 0;
-                    lia;
-                    rew hz;
+                    shw str::utf8_len(str::from_bytes(out)) == lst::len(out) + 2 * big::nat_abs(total - i);
+                    rew str::utf8_len_from_bytes_ascii(out, hascii);
                     lia;
                 };
                 is isTrue(hlt) -> {
@@ -402,6 +458,10 @@ thm hex_encode_loop_len(k: nat):
                                                             cas big::decLe(int::shr_int(int::mk(str::byte_at(text, i), hblo, hbhi), big::nat_abs(4)), 9223372036854775807) {
                                                                 is isFalse(hbad) -> { exf; lia; };
                                                                 is isTrue(hshi) -> {
+                                                                    app out::holds_then;
+                                                                    app hex_digit_byte_ascii;
+                                                                    lia;
+                                                                    fix d1, hd1;
                                                                     hav h15: 0 <= big::ofNat(15);
                                                                     lia;
                                                                     hav hand = proof::int_bit_and_bounds(int::mk(str::byte_at(text, i), hblo, hbhi), 15, h15);
@@ -412,6 +472,10 @@ thm hex_encode_loop_len(k: nat):
                                                                             cas big::decLe(int::bit_and_int(int::mk(str::byte_at(text, i), hblo, hbhi), 15), 9223372036854775807) {
                                                                                 is isFalse(hbad) -> { exf; lia; };
                                                                                 is isTrue(hahi) -> {
+                                                                                    app out::holds_then;
+                                                                                    app hex_digit_byte_ascii;
+                                                                                    lia;
+                                                                                    fix d2, hd2;
                                                                                     unf int::chk;
                                                                                     cas big::decLe(-9223372036854775808, i + 1) {
                                                                                         is isFalse(hbad) -> { exf; lia; };
@@ -419,6 +483,8 @@ thm hex_encode_loop_len(k: nat):
                                                                                             cas big::decLe(i + 1, 9223372036854775807) {
                                                                                                 is isFalse(hbad) -> { exf; lia; };
                                                                                                 is isTrue(hihi) -> {
+                                                                                                    hav ha1 = forall_push_u8_ascii(out, d1, hascii, hd1);
+                                                                                                    hav ha2 = forall_push_u8_ascii(lst::push(out, d1), d2, ha1, hd2);
                                                                                                     app out::holds_mono;
                                                                                                     app ih;
                                                                                                     lia;
@@ -426,19 +492,11 @@ thm hex_encode_loop_len(k: nat):
                                                                                                     lia;
                                                                                                     qed htot;
                                                                                                     qed hmax;
+                                                                                                    qed ha2;
                                                                                                     fix res, hres;
                                                                                                     rew hres;
-                                                                                                    rew proof::utf8_len_append;
-                                                                                                    rew proof::utf8_len_append;
-                                                                                                    hav hlen1: str::utf8_len(str::sub("0123456789abcdef", int::shr_int(int::mk(str::byte_at(text, i), hblo, hbhi), big::nat_abs(4)), 1)) == 1;
-                                                                                                    app hex_sub_len;
-                                                                                                    lia;
-                                                                                                    lia;
-                                                                                                    hav hlen2: str::utf8_len(str::sub("0123456789abcdef", int::bit_and_int(int::mk(str::byte_at(text, i), hblo, hbhi), 15), 1)) == 1;
-                                                                                                    app hex_sub_len;
-                                                                                                    lia;
-                                                                                                    lia;
-                                                                                                    rew hlen1, hlen2;
+                                                                                                    rew len_push_u8;
+                                                                                                    rew len_push_u8;
                                                                                                     lia;
                                                                                                 };
                                                                                             };
@@ -484,12 +542,11 @@ thm[exp] hex_encode_len(text: str):
                     lia;
                     rfl;
                     qed hmax;
+                    ctr;
                     fix res, hres;
                     unf out::holds;
                     rew hres;
-                    hav hempty: str::utf8_len("") == 0;
-                    evl;
-                    rew hempty;
+                    rew lst::len_nil;
                     lia;
                 };
             };

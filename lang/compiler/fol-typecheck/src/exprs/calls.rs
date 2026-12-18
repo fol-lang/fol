@@ -997,10 +997,8 @@ fn type_width_conversion(
     typed.record_node_intrinsic_params(syntax_id, context.source_unit_id, vec![apparent]);
     typed.record_node_type(syntax_id, context.source_unit_id, result)?;
 
-    // Narrowing can lose the value, so it reports through the ordinary error
-    // channel; widening cannot fail and carries only the operand's own effect.
-    let conversion_effect = (entry.name == "narrow").then(|| RecoverableCallEffect {
-        error_type: typed.builtin_types().int,
+    let conversion_effect = (entry.name == "narrow").then_some(RecoverableCallEffect {
+        error_type: apparent,
     });
     let effect = super::helpers::merge_recoverable_effects(
         typed,
