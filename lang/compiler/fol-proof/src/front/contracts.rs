@@ -82,11 +82,19 @@ fn declare_one_type_inv(session: &mut Session, ti: &TypeInvariant) -> Result<(),
     Ok(())
 }
 
+struct MappedLoopInv {
+    package: String,
+    file: String,
+    namespace: Vec<String>,
+    span: Span,
+    terms: Vec<Term>,
+}
+
 /// Contracts and standalone loop invariants waiting for user-written
 /// `thm (f)spec` or `thm (f::loop<k>)inv` declarations to be checked first.
 #[derive(Default)]
 pub(super) struct PendingContracts {
-    loop_invs: BTreeMap<String, BTreeMap<usize, Vec<Term>>>,
+    loop_invs: BTreeMap<String, BTreeMap<usize, MappedLoopInv>>,
     contracts: Vec<(usize, Vec<String>)>,
     standalone_loops: Vec<(String, usize, Vec<String>)>,
 }
@@ -107,7 +115,7 @@ fn user_proof_paths(input: &ProofInput) -> BTreeSet<String> {
 
 fn awaited_proofs_for_contract(
     routine: &str,
-    loop_invs: &BTreeMap<String, BTreeMap<usize, Vec<Term>>>,
+    loop_invs: &BTreeMap<String, BTreeMap<usize, MappedLoopInv>>,
     user_thms: &BTreeSet<String>,
 ) -> Vec<String> {
     let mut awaited = Vec::new();
@@ -237,21 +245,14 @@ fn check_standalone_loop_inv(
     input: &ProofInput,
     routine: &str,
     ord: usize,
-    inv_terms: &[Term],
+    mapped: &MappedLoopInv,
     out: &mut ProofOutcome,
 ) {
-    let Some(first) = input
-        .loop_invariants
-        .iter()
-        .find(|li| li.routine == routine)
-    else {
-        return;
-    };
     if let Err(e) = r.reflect(session, routine) {
         let mut err = e.to_proof_error();
         err.decl = routine.to_string();
-        err.span = first.span;
-        out.diagnostics.push(locate(input, &first.file, err));
+        err.span = mapped.span;
+        out.diagnostics.push(locate(input, &mapped.file, err));
         return;
     }
     let Some(rfn) = r.reflected(routine).cloned() else {
@@ -273,10 +274,10 @@ fn check_standalone_loop_inv(
     else {
         out.diagnostics.push(locate(
             input,
-            &first.file,
+            &mapped.file,
             ProofError {
                 decl: format!("{routine}::loop{ord}::inv"),
-                span: first.span,
+                span: mapped.span,
                 kind: ProofErrorKind::NotReflectable {
                     construct: format!("loop {ord}"),
                     message: "a `loop[inv = ...]` requires a `[dec = m]` termination measure"
@@ -295,17 +296,17 @@ fn check_standalone_loop_inv(
         &rfn,
         &lp,
         &measure,
-        inv_terms,
+        &mapped.terms,
         &[],
         true_post,
-        &first.namespace,
-        first.span,
+        &mapped.namespace,
+        mapped.span,
     ) {
         Ok(_) => {
             if !out.verdicts.iter().any(|v| v.path == inv_path) {
                 out.verdicts.push(Verdict {
                     path: inv_path,
-                    package: first.package.clone(),
+                    package: mapped.package.clone(),
                     theorem: true,
                     accepted: true,
                     cached: false,
@@ -315,7 +316,7 @@ fn check_standalone_loop_inv(
             }
         }
         Err(err) => {
-            out.diagnostics.push(locate(input, &first.file, err));
+            out.diagnostics.push(locate(input, &mapped.file, err));
         }
     }
 }
@@ -323,9 +324,9 @@ fn check_standalone_loop_inv(
 fn map_loop_invariants(
     input: &ProofInput,
     ws: &LoweredWorkspace,
-) -> BTreeMap<String, BTreeMap<usize, Vec<Term>>> {
+) -> BTreeMap<String, BTreeMap<usize, MappedLoopInv>> {
     let r = Reflector::new(ws, crate::reflect::ReflectOptions::default());
-    let mut out: BTreeMap<String, BTreeMap<usize, Vec<Term>>> = BTreeMap::new();
+    let mut out: BTreeMap<String, BTreeMap<usize, MappedLoopInv>> = BTreeMap::new();
     for li in &input.loop_invariants {
         let Some((_, routine)) = r.find(&li.routine) else {
             continue;
@@ -342,7 +343,14 @@ fn map_loop_invariants(
             out.entry(li.routine.clone())
                 .or_default()
                 .entry(lp.ordinal)
-                .or_default()
+                .or_insert_with(|| MappedLoopInv {
+                    package: li.package.clone(),
+                    file: li.file.clone(),
+                    namespace: li.namespace.clone(),
+                    span: li.span,
+                    terms: Vec::new(),
+                })
+                .terms
                 .push(li.term.clone());
         }
     }
@@ -368,7 +376,7 @@ fn check_one_contract(
     r: &mut Reflector<'_>,
     input: &ProofInput,
     c: &FunContract,
-    loop_invs: &BTreeMap<String, BTreeMap<usize, Vec<Term>>>,
+    loop_invs: &BTreeMap<String, BTreeMap<usize, MappedLoopInv>>,
     out: &mut ProofOutcome,
 ) {
     let spec_path = format!("{}::spec", c.routine);
@@ -419,6 +427,62 @@ fn check_one_contract(
         };
     let spec_kname = session.engine.k.store.name_append(rfn.kernel, "spec");
 
+    // Prove any inline `loop[inv = ...]` lemmas inside `f` against `post_lam`.
+    let mut loop_lemmas: Vec<NameId> = Vec::new();
+    if let Some(by_ord) = loop_invs.get(&c.routine) {
+        for (ord, mapped) in by_ord {
+            let Some(measure) = r
+                .opts
+                .measures
+                .get(&c.routine)
+                .and_then(|m| m.get(ord))
+                .cloned()
+            else {
+                out.diagnostics.push(locate(
+                    input,
+                    &mapped.file,
+                    ProofError {
+                        decl: format!("{}::loop{ord}::inv", c.routine),
+                        span: mapped.span,
+                        kind: ProofErrorKind::NotReflectable {
+                            construct: format!("loop {ord}"),
+                            message:
+                                "a `loop[inv = ...]` requires a `[dec = m]` termination measure"
+                                    .to_string(),
+                        },
+                    },
+                ));
+                if !out.verdicts.iter().any(|v| v.path == spec_path) {
+                    out.verdicts.push(verdict);
+                }
+                return;
+            };
+            let Some(lp) = rfn.loops.iter().find(|l| l.ordinal == *ord).cloned() else {
+                continue;
+            };
+            match prove_loop_invariant(
+                session,
+                &rfn,
+                &lp,
+                &measure,
+                &mapped.terms,
+                &param_fvars,
+                post_lam,
+                &c.namespace,
+                mapped.span,
+            ) {
+                Ok(lemma_name) => loop_lemmas.push(lemma_name),
+                Err(err) => {
+                    out.diagnostics.push(locate(input, &mapped.file, err));
+                    if !out.verdicts.iter().any(|v| v.path == spec_path) {
+                        out.verdicts.push(verdict);
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
     // If the user already proved an explicit `thm f::spec`, verify it agrees.
     if let Some(existing_ty) = session.engine.find(spec_kname).map(|i| i.ty) {
         let ok = session
@@ -456,64 +520,6 @@ fn check_one_contract(
             out.verdicts.push(verdict);
         }
         return;
-    }
-
-    // Prove any inline `loop[inv = ...]` lemmas inside `f` against `post_lam`.
-    let mut loop_lemmas: Vec<NameId> = Vec::new();
-    if let Some(by_ord) = loop_invs.get(&c.routine) {
-        for (ord, inv_terms) in by_ord {
-            let Some(measure) = r
-                .opts
-                .measures
-                .get(&c.routine)
-                .and_then(|m| m.get(ord))
-                .cloned()
-            else {
-                let lspan = input
-                    .loop_invariants
-                    .iter()
-                    .find(|li| li.routine == c.routine)
-                    .map(|li| li.span)
-                    .unwrap_or(c.span);
-                out.diagnostics.push(locate(
-                    input,
-                    &c.file,
-                    ProofError {
-                        decl: format!("{}::loop{ord}::inv", c.routine),
-                        span: lspan,
-                        kind: ProofErrorKind::NotReflectable {
-                            construct: format!("loop {ord}"),
-                            message:
-                                "a `loop[inv = ...]` requires a `[dec = m]` termination measure"
-                                    .to_string(),
-                        },
-                    },
-                ));
-                out.verdicts.push(verdict);
-                return;
-            };
-            let Some(lp) = rfn.loops.iter().find(|l| l.ordinal == *ord).cloned() else {
-                continue;
-            };
-            match prove_loop_invariant(
-                session,
-                &rfn,
-                &lp,
-                &measure,
-                inv_terms,
-                &param_fvars,
-                post_lam,
-                &c.namespace,
-                c.span,
-            ) {
-                Ok(lemma_name) => loop_lemmas.push(lemma_name),
-                Err(err) => {
-                    out.diagnostics.push(locate(input, &c.file, err));
-                    out.verdicts.push(verdict);
-                    return;
-                }
-            }
-        }
     }
 
     // Auto-prove `f::spec`.

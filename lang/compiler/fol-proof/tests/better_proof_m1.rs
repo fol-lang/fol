@@ -296,3 +296,65 @@ thm run_bump_n_eval: run_bump_n(10, 3) == 13 = prf { evl; };
     assert_eq!(out.theorems().count(), 3);
     assert!(out.theorems().all(|v| v.accepted));
 }
+
+#[test]
+fn at_01_mut_borrow_writebacks_preserved_on_report() {
+    assert_all_proved(
+        "at_01_mut_borrow_report_ok",
+        r#"
+typ Pair: rec = {
+    var left: int;
+    var right: int;
+};
+
+pro[exp] bump_before_report(p[mut, bor]: Pair, ok: bol): int / int = {
+    p.left = p.left + 1;
+    if (ok) {
+        return p.left;
+    } else {
+        report -1;
+    };
+};
+
+pro[exp] try_bump_before_report(x: int, y: int, ok: bol): int = {
+    var[mut] p: Pair = { left = x, right = y };
+    var v: int = bump_before_report([mut, bor]p, ok) || 0;
+    return p.left + v;
+};
+
+thm try_bump_ok: try_bump_before_report(3, 4, true) == 8 = prf { evl; };
+thm try_bump_err: try_bump_before_report(3, 4, false) == 4 = prf { evl; };
+"#,
+    );
+
+    let bad = check_source(
+        "at_01_mut_borrow_report_unsound",
+        r#"
+typ Pair: rec = {
+    var left: int;
+    var right: int;
+};
+
+pro[exp] bump_before_report(p[mut, bor]: Pair, ok: bol): int / int = {
+    p.left = p.left + 1;
+    if (ok) {
+        return p.left;
+    } else {
+        report -1;
+    };
+};
+
+pro[exp] try_bump_before_report(x: int, y: int, ok: bol): int = {
+    var[mut] p: Pair = { left = x, right = y };
+    var v: int = bump_before_report([mut, bor]p, ok) || 0;
+    return p.left + v;
+};
+
+thm false_pre_call_val: try_bump_before_report(3, 4, false) == 3 = prf { evl; };
+"#,
+    );
+    assert!(
+        !bad.is_ok(),
+        "stale pre-call value after report must not be provable"
+    );
+}

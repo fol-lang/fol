@@ -407,12 +407,13 @@ fn translate_over(
         Some(t) => kernel_type(e, ws, st, path, t)?,
         None => named(e, "unt"),
     };
-    let e_ty = match sig.error_type {
+    let base_e_ty = match sig.error_type {
         Some(t) => kernel_type(e, ws, st, path, t)?,
         None => named(e, "nvr"),
     };
     let mut mut_borrow_params = Vec::new();
     let mut r_ty = base_r_ty;
+    let mut e_ty = base_e_ty;
     for (idx, &p) in routine.params.iter().enumerate() {
         let lt = routine
             .locals
@@ -430,6 +431,9 @@ fn translate_over(
                 e.k.store.mk_const(n, &[z, z])
             };
             r_ty = e.app(prod, &[r_ty, pty]);
+            if sig.error_type.is_some() {
+                e_ty = e.app(prod, &[e_ty, pty]);
+            }
             mut_borrow_params.push((idx, p, pty));
         }
     }
@@ -2707,12 +2711,19 @@ impl Tx<'_> {
         let prod_name = self.e.k.store.name("Prod");
         if recoverable {
             let mut base_t = t;
+            let mut base_fe = fe;
             for _ in 0..mut_borrow_params.len() {
                 let (_, pargs) = self.e.k.store.app_args(base_t);
                 if pargs.len() == 2 {
                     base_t = pargs[0];
                 } else {
                     return Err(self.err("call", "packed mutable borrow return is not a Prod"));
+                }
+                let (_, eargs) = self.e.k.store.app_args(base_fe);
+                if eargs.len() == 2 {
+                    base_fe = eargs[0];
+                } else {
+                    return Err(self.err("call", "packed mutable borrow error is not a Prod"));
                 }
             }
             let res_packed = self.capp("res", &[t, fe]);
@@ -2736,7 +2747,7 @@ impl Tx<'_> {
             }
             let mut env_ok = env.clone();
             if let Some(r) = result {
-                let ok_val = self.capp("res.ok", &[base_t, fe, cur]);
+                let ok_val = self.capp("res.ok", &[base_t, base_fe, cur]);
                 env_ok.insert(r, ok_val);
             }
             let mut borrow_writebacks = Vec::new();
@@ -2750,17 +2761,33 @@ impl Tx<'_> {
             self.ctx.truncate(mark_ok);
             let on_ok = self.e.k.store.mk_lambda_fvars(&[packed], rest_ok?);
 
-            let err_v = self.e.mk_local("res_err", fe, BinderInfo::Default);
+            let err_packed = self.e.mk_local("res_err_pack", fe, BinderInfo::Default);
             let mark_err = self.ctx.len();
-            self.push(err_v, "res_err", LocalKind::Param);
+            self.push(err_packed, "res_err_pack", LocalKind::Param);
+            let mut cur_err = err_packed;
+            let mut err_updates = Vec::with_capacity(mut_borrow_params.len());
+            for &pidx in mut_borrow_params.iter().rev() {
+                let updated_val = self.e.k.store.mk_proj(prod_name, 1, cur_err);
+                cur_err = self.e.k.store.mk_proj(prod_name, 0, cur_err);
+                if let Some(&arg_loc) = arg_locals.get(pidx) {
+                    err_updates.push((arg_loc, updated_val));
+                }
+            }
             let mut env_err = env.clone();
             if let Some(r) = result {
-                let err_val = self.capp("res.err", &[base_t, fe, err_v]);
+                let err_val = self.capp("res.err", &[base_t, base_fe, cur_err]);
                 env_err.insert(r, err_val);
             }
-            let rest_err = self.run(b, i + 1, &mut env_err, depth);
+            let mut err_borrow_writebacks = Vec::new();
+            for (arg_loc, val) in err_updates {
+                env_err.insert(arg_loc, val);
+                if let Some((owner, path, true)) = self.borrows.get(&arg_loc).cloned() {
+                    err_borrow_writebacks.push((owner, path, val));
+                }
+            }
+            let rest_err = self.apply_writebacks(&err_borrow_writebacks, b, i, &mut env_err, depth);
             self.ctx.truncate(mark_err);
-            let on_err = self.e.k.store.mk_lambda_fvars(&[err_v], rest_err?);
+            let on_err = self.e.k.store.mk_lambda_fvars(&[err_packed], rest_err?);
 
             let w = self.e.mk_local("_", res_packed, BinderInfo::Default);
             let out_ty = self.out_ty();
@@ -3015,7 +3042,7 @@ impl Tx<'_> {
                 Ok(self.capp("out.ret", &[r, e, v]))
             }
             LoweredTerminator::Report { value } => {
-                let v = match value {
+                let mut v = match value {
                     Some(v) => self.get(env, v)?,
                     None => {
                         return Err(
@@ -3023,6 +3050,17 @@ impl Tx<'_> {
                         )
                     }
                 };
+                if !self.mut_borrow_params.is_empty() {
+                    let mut acc_ty = self.infer(v)?;
+                    let mparams = self.mut_borrow_params.clone();
+                    for (_, ploc, pty) in mparams {
+                        let pv = self.get(env, ploc)?;
+                        let mk = self.cl("Prod.mk", &[0, 0]);
+                        v = self.app(mk, &[acc_ty, pty, v, pv]);
+                        let prod = self.cl("Prod", &[0, 0]);
+                        acc_ty = self.app(prod, &[acc_ty, pty]);
+                    }
+                }
                 Ok(self.capp("out.rpt", &[r, e, v]))
             }
             LoweredTerminator::Panic { .. } | LoweredTerminator::Unreachable => Ok(self.brk()),
