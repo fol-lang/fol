@@ -1864,6 +1864,7 @@ pub(crate) fn type_method_call(
         ],
     )?;
     if let Some(syntax_id) = node.syntax_id() {
+        typed.record_call_signature(syntax_id, signature.clone());
         if let Some(return_type) = signature.return_type {
             typed.record_node_type(syntax_id, context.source_unit_id, return_type)?;
         }
@@ -2172,9 +2173,7 @@ fn routine_signature_for_method(
                         return_type,
                         error_type,
                         env_lifetime: false,
-                        procedure: typed
-                            .typed_symbol(requirement.symbol_id)
-                            .is_some_and(|symbol| symbol.is_procedure),
+                        procedure: requirement.procedure,
                     };
                     if let Some(syntax_id) = call_syntax_id {
                         typed.record_constraint_call_site(syntax_id);
@@ -2220,9 +2219,7 @@ fn routine_signature_for_method(
                             return_type: requirement.return_type,
                             error_type: requirement.error_type,
                             env_lifetime: false,
-                            procedure: typed
-                                .typed_symbol(requirement.symbol_id)
-                                .is_some_and(|symbol| symbol.is_procedure),
+                            procedure: requirement.procedure,
                         };
                         matches.push((requirement.symbol_id, signature));
                     }
@@ -2318,6 +2315,8 @@ pub(crate) fn check_call_arguments(
 
     let mut generic_bindings = BTreeMap::new();
     let mut arg_effects = Vec::new();
+    let mut deferred_generic_checks: Vec<(usize, bool, CheckedTypeId, Option<SyntaxOrigin>)> =
+        Vec::new();
     for (param_index, (expected, arg)) in
         signature.params.iter().zip(ordered_args.iter()).enumerate()
     {
@@ -2380,14 +2379,16 @@ pub(crate) fn check_call_arguments(
                     origin.clone(),
                 )?;
                 if contains_generics {
+                    let arg_origin = origin.clone().or_else(|| node_origin(resolved, arg));
                     infer_generic_bindings_from_argument(
                         typed,
                         *expected,
                         actual,
                         &mut generic_bindings,
                         format!("call to '{callee}'"),
-                        origin.clone().or_else(|| node_origin(resolved, arg)),
+                        arg_origin.clone(),
                     )?;
+                    deferred_generic_checks.push((param_index, false, actual, arg_origin));
                 } else {
                     ensure_assignable(
                         typed,
@@ -2511,14 +2512,16 @@ pub(crate) fn check_call_arguments(
                         origin.clone(),
                     )?;
                     if contains_generics {
+                        let arg_origin = origin.clone().or_else(|| node_origin(resolved, arg));
                         infer_generic_bindings_from_argument(
                             typed,
                             element_type,
                             actual,
                             &mut generic_bindings,
                             format!("call to '{callee}'"),
-                            origin.clone().or_else(|| node_origin(resolved, arg)),
+                            arg_origin.clone(),
                         )?;
+                        deferred_generic_checks.push((param_index, true, actual, arg_origin));
                     } else {
                         ensure_assignable(
                             typed,
@@ -2528,13 +2531,50 @@ pub(crate) fn check_call_arguments(
                             origin.clone(),
                         )?;
                     }
-                    super::bindings::track_value_transfer(
-                        typed,
-                        resolved,
-                        context,
-                        Some(arg),
-                        actual,
-                    )?;
+                    let extracts_sender = matches!(
+                        (
+                            typed.type_table().get(element_type),
+                            typed.type_table().get(actual),
+                        ),
+                        (
+                            Some(CheckedType::ChannelSender {
+                                element_type: expected,
+                            }),
+                            Some(CheckedType::Channel {
+                                element_type: actual,
+                            }),
+                        ) if expected == actual
+                    );
+                    let preserves_borrow = matches!(
+                        (
+                            typed.type_table().get(element_type),
+                            typed.type_table().get(actual),
+                        ),
+                        (
+                            Some(CheckedType::Borrowed { .. }),
+                            Some(CheckedType::Borrowed { .. }),
+                        )
+                    );
+                    let env_lifetime_param = matches!(
+                        typed.type_table().get(element_type),
+                        Some(CheckedType::Routine(signature)) if signature.env_lifetime
+                    );
+                    if !extracts_sender && !preserves_borrow && !env_lifetime_param {
+                        super::bindings::reject_untagged_owned_transfer(
+                            typed,
+                            resolved,
+                            arg,
+                            actual,
+                            &format!("passed to '{callee}'"),
+                        )?;
+                        super::bindings::track_value_transfer(
+                            typed,
+                            resolved,
+                            context,
+                            Some(arg),
+                            actual,
+                        )?;
+                    }
                 }
             }
             BoundCallArg::Default => {}
@@ -2543,6 +2583,25 @@ pub(crate) fn check_call_arguments(
 
     let instantiated =
         instantiate_generic_signature(typed, signature, &generic_bindings, callee, origin.clone())?;
+    for (param_index, is_variadic_element, actual, arg_origin) in deferred_generic_checks {
+        if let Some(&instantiated_param) = instantiated.params.get(param_index) {
+            let expected = if is_variadic_element {
+                match typed.type_table().get(instantiated_param) {
+                    Some(CheckedType::Sequence { element_type }) => *element_type,
+                    _ => instantiated_param,
+                }
+            } else {
+                instantiated_param
+            };
+            ensure_assignable(
+                typed,
+                expected,
+                actual,
+                format!("call to '{callee}'"),
+                arg_origin,
+            )?;
+        }
+    }
     Ok((
         instantiated,
         merge_recoverable_effects(typed, origin, "call arguments", arg_effects)?,
@@ -2592,13 +2651,29 @@ fn validate_call_site_borrows(
     callee: &str,
     call_origin: Option<SyntaxOrigin>,
 ) -> Result<(), TypecheckError> {
-    let mut transient_sources = vec![None; args.len()];
+    let mut flat_args: Vec<(CheckedTypeId, &AstNode)> = Vec::new();
+    for (expected, bound) in signature.params.iter().zip(args.iter()) {
+        match bound {
+            BoundCallArg::Explicit(arg) | BoundCallArg::VariadicUnpack(arg) => {
+                flat_args.push((*expected, *arg));
+            }
+            BoundCallArg::VariadicPack(pack) => {
+                let elem_ty = match typed.type_table().get(*expected) {
+                    Some(CheckedType::Sequence { element_type }) => *element_type,
+                    _ => *expected,
+                };
+                for arg in pack {
+                    flat_args.push((elem_ty, *arg));
+                }
+            }
+            BoundCallArg::Default => {}
+        }
+    }
 
-    for (index, (expected, bound)) in signature.params.iter().zip(args.iter()).enumerate() {
+    let mut transient_sources = vec![None; flat_args.len()];
+
+    for (index, (expected, arg)) in flat_args.iter().enumerate() {
         let Some(CheckedType::Borrowed { mutable, .. }) = typed.type_table().get(*expected) else {
-            continue;
-        };
-        let Some(arg) = explicit_bound_arg(bound) else {
             continue;
         };
         if let Some(owner) = borrow_from_owner(resolved, arg) {
@@ -2640,7 +2715,6 @@ fn validate_call_site_borrows(
             }
             continue;
         }
-        // A borrow of a temporary is valid for the duration of this call.
         if is_borrow_of_temporary(arg) {
             continue;
         }
@@ -2672,7 +2746,7 @@ fn validate_call_site_borrows(
         let Some((owner, borrow_origin, mutable)) = source else {
             continue;
         };
-        for (arg_index, bound) in args.iter().enumerate() {
+        for (arg_index, (_, arg)) in flat_args.iter().enumerate() {
             if arg_index == borrow_index {
                 continue;
             }
@@ -2695,13 +2769,13 @@ fn validate_call_site_borrows(
                     continue;
                 }
             }
-            if bound_arg_references_symbol(resolved, bound, *owner) {
+            if bound_arg_references_symbol(resolved, &BoundCallArg::Explicit(arg), *owner) {
                 return Err(TypecheckError::with_origin(
                     TypecheckErrorKind::BorrowConflict,
                     format!(
                         "call to '{callee}' accesses an owner in another argument while it is borrowed for a [bor] parameter"
                     ),
-                    node_origin_for_bound_arg(resolved, bound)
+                    node_origin(resolved, arg)
                         .or_else(|| call_origin.clone())
                         .unwrap_or_else(|| borrow_origin.clone()),
                 )
@@ -2965,19 +3039,6 @@ fn node_references_symbol(resolved: &ResolvedProgram, node: &AstNode, symbol: Sy
             .references_at(*syntax_id)
             .any(|reference| reference.resolved == Some(symbol))
     })
-}
-
-fn node_origin_for_bound_arg(
-    resolved: &ResolvedProgram,
-    arg: &BoundCallArg<'_>,
-) -> Option<SyntaxOrigin> {
-    match arg {
-        BoundCallArg::Explicit(arg) | BoundCallArg::VariadicUnpack(arg) => {
-            node_origin(resolved, arg)
-        }
-        BoundCallArg::VariadicPack(args) => args.iter().find_map(|arg| node_origin(resolved, arg)),
-        BoundCallArg::Default => None,
-    }
 }
 
 fn infer_generic_bindings_from_argument(
@@ -3325,7 +3386,8 @@ fn infer_generic_bindings_from_argument(
                     surface,
                     origin,
                 ),
-                _ => Ok(()),
+                (None, None) => Ok(()),
+                _ => ensure_assignable(typed, formal_type, actual, surface, origin),
             }
         }
         (
@@ -3401,7 +3463,13 @@ fn infer_generic_bindings_from_argument(
         (
             Some(CheckedType::Routine(expected_signature)),
             Some(CheckedType::Routine(actual_signature)),
-        ) if expected_signature.params.len() == actual_signature.params.len() => {
+        ) if expected_signature.params.len() == actual_signature.params.len()
+            && (expected_signature.procedure || !actual_signature.procedure)
+            && (expected_signature.env_lifetime || !actual_signature.env_lifetime)
+            && expected_signature.return_type.is_some()
+                == actual_signature.return_type.is_some()
+            && expected_signature.error_type.is_some() == actual_signature.error_type.is_some() =>
+        {
             let expected_signature = expected_signature.clone();
             let actual_signature = actual_signature.clone();
             for (expected_param, actual_param) in expected_signature
@@ -3457,7 +3525,14 @@ fn bind_generic_parameter(
     origin: Option<SyntaxOrigin>,
 ) -> Result<(), TypecheckError> {
     if let Some(bound) = bindings.get(&symbol).copied() {
-        ensure_assignable(typed, bound, actual, surface, origin)
+        if ensure_assignable(typed, bound, actual, surface.clone(), origin.clone()).is_ok() {
+            Ok(())
+        } else if ensure_assignable(typed, actual, bound, surface.clone(), origin.clone()).is_ok() {
+            bindings.insert(symbol, actual);
+            Ok(())
+        } else {
+            ensure_assignable(typed, bound, actual, surface, origin)
+        }
     } else {
         bindings.insert(symbol, actual);
         Ok(())

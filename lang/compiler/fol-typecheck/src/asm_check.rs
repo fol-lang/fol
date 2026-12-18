@@ -76,7 +76,12 @@ fn checked_record_is_abi_safe(
             let Some(target) = typed.typed_symbol(*symbol).and_then(|s| s.declared_type) else {
                 return false;
             };
-            target != id && checked_record_is_abi_safe(typed, target, visiting)
+            if !visiting.insert(target) {
+                return false;
+            }
+            let res = checked_record_is_abi_safe(typed, target, visiting);
+            visiting.remove(&target);
+            res
         }
         _ => false,
     }
@@ -84,19 +89,30 @@ fn checked_record_is_abi_safe(
 
 /// Maps a FOL checked type to an `asma` ABI scalar/pointer type.
 pub fn checked_type_to_asma_abi(typed: &TypedProgram, id: CheckedTypeId) -> Option<AbiType> {
-    match typed.type_table().get(id)? {
+    checked_type_to_asma_abi_inner(typed, id, &mut HashSet::new())
+}
+
+fn checked_type_to_asma_abi_inner(
+    typed: &TypedProgram,
+    id: CheckedTypeId,
+    visiting: &mut HashSet<CheckedTypeId>,
+) -> Option<AbiType> {
+    if !visiting.insert(id) {
+        return None;
+    }
+    let result = match typed.type_table().get(id)? {
         CheckedType::Builtin(BuiltinType::Bool) => Some(AbiType::Bool),
-        CheckedType::Builtin(BuiltinType::Int(w)) => Some(match w {
-            IntWidth::I8 => AbiType::I8,
-            IntWidth::I16 => AbiType::I16,
-            IntWidth::I32 => AbiType::I32,
-            IntWidth::I64 | IntWidth::Arch => AbiType::I64,
-            IntWidth::U8 => AbiType::U8,
-            IntWidth::U16 => AbiType::U16,
-            IntWidth::U32 => AbiType::U32,
-            IntWidth::U64 | IntWidth::UArch => AbiType::U64,
-            IntWidth::I128 | IntWidth::U128 => return None,
-        }),
+        CheckedType::Builtin(BuiltinType::Int(w)) => match w {
+            IntWidth::I8 => Some(AbiType::I8),
+            IntWidth::I16 => Some(AbiType::I16),
+            IntWidth::I32 => Some(AbiType::I32),
+            IntWidth::I64 | IntWidth::Arch => Some(AbiType::I64),
+            IntWidth::U8 => Some(AbiType::U8),
+            IntWidth::U16 => Some(AbiType::U16),
+            IntWidth::U32 => Some(AbiType::U32),
+            IntWidth::U64 | IntWidth::UArch => Some(AbiType::U64),
+            IntWidth::I128 | IntWidth::U128 => None,
+        },
         CheckedType::Builtin(BuiltinType::Float(w)) => Some(match w {
             FloatWidth::F32 => AbiType::F32,
             FloatWidth::F64 | FloatWidth::Arch => AbiType::F64,
@@ -105,13 +121,12 @@ pub fn checked_type_to_asma_abi(typed: &TypedProgram, id: CheckedTypeId) -> Opti
         CheckedType::Declared { symbol, .. } => {
             let sym = typed.typed_symbol(*symbol)?;
             let target = sym.declared_type?;
-            if target == id {
-                return None;
-            }
-            checked_type_to_asma_abi(typed, target)
+            checked_type_to_asma_abi_inner(typed, target, visiting)
         }
         _ => None,
-    }
+    };
+    visiting.remove(&id);
+    result
 }
 
 /// Computes C-ABI aligned `.sizeof(T)`, `.alignof(T)`, and `.offsetof(T, field)` constants
@@ -120,7 +135,57 @@ pub fn collect_layout_constants(
     typed: &TypedProgram,
     resolved: &fol_resolver::ResolvedProgram,
 ) -> BTreeMap<String, i64> {
+    collect_layout_constants_in_scope(typed, resolved, None)
+}
+
+fn symbol_namespace_prefix(
+    resolved: &fol_resolver::ResolvedProgram,
+    mut scope_id: fol_resolver::ScopeId,
+) -> Option<String> {
+    loop {
+        let scope = resolved.scope(scope_id)?;
+        if let fol_resolver::ScopeKind::NamespaceRoot { namespace } = &scope.kind {
+            if !namespace.is_empty() && namespace != resolved.package_name() {
+                return Some(namespace.clone());
+            }
+        }
+        scope_id = scope.parent?;
+    }
+}
+
+fn scope_distance(
+    resolved: &fol_resolver::ResolvedProgram,
+    from: fol_resolver::ScopeId,
+    target: fol_resolver::ScopeId,
+) -> Option<usize> {
+    let mut current = Some(from);
+    let mut depth = 0usize;
+    while let Some(scope_id) = current {
+        if scope_id == target {
+            return Some(depth);
+        }
+        depth += 1;
+        current = resolved.scope(scope_id).and_then(|scope| scope.parent);
+    }
+    None
+}
+
+struct RecordLayoutEntry {
+    scope: fol_resolver::ScopeId,
+    size: i64,
+    align: i64,
+    field_offsets: Vec<(String, i64)>,
+}
+
+/// Computes layout constants with scope-qualified lookup for `.sizeof`/`.alignof`/`.offsetof`.
+pub fn collect_layout_constants_in_scope(
+    typed: &TypedProgram,
+    resolved: &fol_resolver::ResolvedProgram,
+    scope_id: Option<fol_resolver::ScopeId>,
+) -> BTreeMap<String, i64> {
     let mut consts = BTreeMap::new();
+    let mut records_by_name: BTreeMap<String, Vec<RecordLayoutEntry>> = BTreeMap::new();
+
     for sym in typed.all_typed_symbols() {
         let Some(decl_ty) = sym.declared_type else {
             continue;
@@ -152,25 +217,78 @@ pub fn collect_layout_constants(
             max_align = max_align.max(falign);
             let rem = offset % falign;
             if rem != 0 {
-                offset += falign - rem;
+                let Some(next) = offset.checked_add(falign - rem) else {
+                    valid = false;
+                    break;
+                };
+                offset = next;
             }
-            field_offsets.push((fname.clone(), offset));
-            offset += fsize;
+            let Ok(foff_i64) = i64::try_from(offset) else {
+                valid = false;
+                break;
+            };
+            field_offsets.push((fname.clone(), foff_i64));
+            let Some(next) = offset.checked_add(fsize) else {
+                valid = false;
+                break;
+            };
+            offset = next;
         }
         if !valid {
             continue;
         }
         let rem = offset % max_align;
         if rem != 0 {
-            offset += max_align - rem;
+            let Some(next) = offset.checked_add(max_align - rem) else {
+                continue;
+            };
+            offset = next;
         }
-        consts.insert(format!(".sizeof({})", res_sym.name), offset as i64);
-        consts.insert(format!(".alignof({})", res_sym.name), max_align as i64);
-        for (fname, foff) in field_offsets {
-            consts.insert(
-                format!(".offsetof({},{})", res_sym.name, fname),
-                foff as i64,
-            );
+        let (Ok(size_i64), Ok(align_i64)) = (i64::try_from(offset), i64::try_from(max_align))
+        else {
+            continue;
+        };
+        if let Some(ns) = symbol_namespace_prefix(resolved, res_sym.scope) {
+            let qualified = format!("{ns}::{}", res_sym.name);
+            consts.insert(format!(".sizeof({qualified})"), size_i64);
+            consts.insert(format!(".alignof({qualified})"), align_i64);
+            for (fname, foff) in &field_offsets {
+                consts.insert(format!(".offsetof({qualified},{fname})"), *foff);
+            }
+        }
+        records_by_name
+            .entry(res_sym.name.clone())
+            .or_default()
+            .push(RecordLayoutEntry {
+                scope: res_sym.scope,
+                size: size_i64,
+                align: align_i64,
+                field_offsets,
+            });
+    }
+
+    for (name, candidates) in records_by_name {
+        let selected = if let Some(current_scope) = scope_id {
+            candidates
+                .iter()
+                .filter_map(|candidate| {
+                    scope_distance(resolved, current_scope, candidate.scope)
+                        .map(|dist| (dist, candidate))
+                })
+                .min_by_key(|(dist, _)| *dist)
+                .map(|(_, candidate)| candidate)
+                .or_else(|| (candidates.len() == 1).then_some(&candidates[0]))
+        } else if candidates.len() == 1 {
+            Some(&candidates[0])
+        } else {
+            None
+        };
+        if let Some(entry) = selected {
+            consts.insert(format!(".sizeof({name})"), entry.size);
+            consts.insert(format!(".alignof({name})"), entry.align);
+            for (fname, foff) in &entry.field_offsets {
+                consts.insert(format!(".offsetof({name},{fname})"), *foff);
+            }
         }
     }
     consts
@@ -210,13 +328,13 @@ fn type_size_align(
                 max_align = max_align.max(al);
                 let rem = offset % al;
                 if rem != 0 {
-                    offset += al - rem;
+                    offset = offset.checked_add(al - rem)?;
                 }
-                offset += sz;
+                offset = offset.checked_add(sz)?;
             }
             let rem = offset % max_align;
             if rem != 0 {
-                offset += max_align - rem;
+                offset = offset.checked_add(max_align - rem)?;
             }
             Some((offset, max_align))
         }
@@ -289,6 +407,35 @@ pub fn verify_asm_decl(
     has_fallback: bool,
     origin: Option<SyntaxOrigin>,
 ) -> Result<(), TypecheckError> {
+    verify_asm_decl_in_scope(
+        typed,
+        resolved,
+        name,
+        options,
+        param_names,
+        param_types,
+        return_type,
+        arms,
+        has_fallback,
+        origin,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn verify_asm_decl_in_scope(
+    typed: &TypedProgram,
+    resolved: &fol_resolver::ResolvedProgram,
+    name: &str,
+    options: &[AsmOption],
+    param_names: &[String],
+    param_types: &[CheckedTypeId],
+    return_type: Option<CheckedTypeId>,
+    arms: &[AsmTargetArm],
+    has_fallback: bool,
+    origin: Option<SyntaxOrigin>,
+    scope_id: Option<fol_resolver::ScopeId>,
+) -> Result<(), TypecheckError> {
     if arms.is_empty() && !has_fallback {
         return Err(make_err(
             "M3001",
@@ -327,7 +474,7 @@ pub fn verify_asm_decl(
         })?,
     };
 
-    let layout_consts = collect_layout_constants(typed, resolved);
+    let layout_consts = collect_layout_constants_in_scope(typed, resolved, scope_id);
     let parse_ctx = BodyParseContext {
         consts: layout_consts,
     };
@@ -544,4 +691,49 @@ fn make_err(code: &str, message: String, origin: Option<SyntaxOrigin>) -> Typech
         None => TypecheckError::new(TypecheckErrorKind::AsmDiagnostic, message),
     };
     err.with_code(canonical_asma_code(code))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{checked_borrowed_pointee_is_abi_safe, checked_type_to_asma_abi};
+    use crate::{CheckedType, DeclaredTypeKind, TypedProgram};
+    use fol_resolver::SymbolId;
+
+    #[test]
+    fn multi_step_declared_alias_cycle_terminates_without_overflow() {
+        let fixture = fol_testkit::TempFixture::new("asm_cycle");
+        std::fs::create_dir_all(&fixture).unwrap();
+        let path = fixture.join("main.fol");
+        std::fs::write(
+            &path,
+            "typ A: rec = { x: int };\ntyp B: rec = { y: int };\n",
+        )
+        .unwrap();
+        let mut stream = fol_stream::FileStream::from_file(path.to_str().unwrap()).unwrap();
+        let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+        let parsed = fol_parser::ast::AstParser::new()
+            .parse_package(&mut lexer)
+            .unwrap();
+        let resolved = fol_resolver::resolve_package(parsed).unwrap();
+        let mut typed = TypedProgram::from_resolved(resolved);
+        let a_sym = SymbolId(0);
+        let b_sym = SymbolId(1);
+        let a_ty = typed.type_table_mut().intern(CheckedType::Declared {
+            symbol: a_sym,
+            name: "A".to_string(),
+            kind: DeclaredTypeKind::Alias,
+            args: Vec::new(),
+        });
+        let b_ty = typed.type_table_mut().intern(CheckedType::Declared {
+            symbol: b_sym,
+            name: "B".to_string(),
+            kind: DeclaredTypeKind::Alias,
+            args: Vec::new(),
+        });
+        typed.typed_symbol_mut(a_sym).unwrap().declared_type = Some(b_ty);
+        typed.typed_symbol_mut(b_sym).unwrap().declared_type = Some(a_ty);
+
+        assert_eq!(checked_type_to_asma_abi(&typed, a_ty), None);
+        assert!(!checked_borrowed_pointee_is_abi_safe(&typed, a_ty));
+    }
 }

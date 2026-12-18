@@ -164,38 +164,25 @@ pub fn editor_intrinsic_available_in_model(
     model: TypecheckCapabilityModel,
     intrinsic: EditorIntrinsicInfo,
 ) -> bool {
-    // `echo` and the terminal/OS hooks need the hosted std runtime.
-    if matches!(
-        intrinsic.name,
-        "echo"
-            | "write"
-            | "read_key"
-            | "raw_mode"
-            | "sleep_ms"
-            | "now_ms"
-            | "term_cols"
-            | "term_rows"
-            | "int_to_str"
-            | "str_sub"
-            | "str_byte"
-            | "byte_to_str"
-            | "read_key_ms"
-            | "env_var"
-            | "shell"
-            | "dir_list"
-            | "read_file"
-            | "arg_count"
-            | "arg_at"
-            | "write_err"
-            | "write_file"
-            | "str_find"
-            | "str_replace"
-            | "parse_int"
-            | "float_to_str"
-    ) {
-        return editor_model_capability(model).hosted_runtime;
+    let Ok(entry) = fol_intrinsics::select_intrinsic(intrinsic.surface, intrinsic.name) else {
+        return false;
+    };
+    if entry.surface != IntrinsicSurface::DotRootCall {
+        return true;
     }
-    true
+    if fol_intrinsics::comparison_operand_contract(entry).is_some()
+        || fol_intrinsics::boolean_operand_contract(entry).is_some()
+        || fol_intrinsics::query_operand_contract(entry).is_some()
+        || matches!(entry.name, "widen" | "narrow")
+    {
+        return true;
+    }
+    match entry.category {
+        fol_intrinsics::IntrinsicCategory::Bitwise | fol_intrinsics::IntrinsicCategory::Device => {
+            true
+        }
+        _ => editor_model_capability(model).hosted_runtime,
+    }
 }
 
 #[cfg(test)]
@@ -340,6 +327,56 @@ mod tests {
             TypecheckCapabilityModel::Core,
             len
         ));
+    }
+
+    #[test]
+    fn editor_intrinsic_lookup_agrees_with_fol_intrinsics_registry() {
+        for model in [
+            TypecheckCapabilityModel::Core,
+            TypecheckCapabilityModel::Memo,
+            TypecheckCapabilityModel::Std,
+        ] {
+            let unknown = EditorIntrinsicInfo {
+                name: "not_a_real_intrinsic",
+                surface: IntrinsicSurface::DotRootCall,
+            };
+            assert!(!editor_intrinsic_available_in_model(model, unknown));
+
+            let wrong_surface = EditorIntrinsicInfo {
+                name: "panic",
+                surface: IntrinsicSurface::DotRootCall,
+            };
+            assert!(!editor_intrinsic_available_in_model(model, wrong_surface));
+
+            for entry in intrinsic_registry() {
+                let info = EditorIntrinsicInfo {
+                    name: entry.name,
+                    surface: entry.surface,
+                };
+                let expected = if entry.surface != IntrinsicSurface::DotRootCall
+                    || fol_intrinsics::comparison_operand_contract(entry).is_some()
+                    || fol_intrinsics::boolean_operand_contract(entry).is_some()
+                    || fol_intrinsics::query_operand_contract(entry).is_some()
+                    || matches!(entry.name, "widen" | "narrow")
+                    || matches!(
+                        entry.category,
+                        fol_intrinsics::IntrinsicCategory::Bitwise
+                            | fol_intrinsics::IntrinsicCategory::Device
+                    ) {
+                    true
+                } else {
+                    editor_model_capability(model).hosted_runtime
+                };
+                assert_eq!(
+                    editor_intrinsic_available_in_model(model, info),
+                    expected,
+                    "availability mismatch for '{}' ({:?}) in {:?}",
+                    entry.name,
+                    entry.category,
+                    model
+                );
+            }
+        }
     }
 
     #[test]

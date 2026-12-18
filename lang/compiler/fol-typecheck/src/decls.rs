@@ -1956,6 +1956,7 @@ fn lower_protocol_standard_member(
                 return_type: signature.return_type,
                 error_type: signature.error_type,
                 has_default_body,
+                procedure: matches!(member, AstNode::ProDecl { .. }),
             })
         }
         _ => Err(unsupported(
@@ -2151,6 +2152,7 @@ fn check_standard_conformance(
     syntax: &fol_parser::ast::ParsedPackage,
 ) -> TypecheckResult<()> {
     let mut errors = Vec::new();
+    let receiver_routines_by_name = index_receiver_routines_by_name(typed, resolved);
     for (source_unit_index, source_unit) in syntax.source_units.iter().enumerate() {
         if source_unit.kind == ParsedSourceUnitKind::Build {
             continue;
@@ -2439,10 +2441,7 @@ fn check_standard_conformance(
                         .collect()
                 };
 
-                // Substituted requirements: each routine/field has its
-                // declared types rewritten through `bindings`. For a
-                // non-generic standard this is a cheap clone.
-                let substituted_routines: Vec<TypedStandardRoutine> = standard
+                let substituted_routines: Vec<TypedStandardRoutine> = match standard
                     .required_routines
                     .iter()
                     .map(|req| {
@@ -2472,11 +2471,18 @@ fn check_standard_conformance(
                             return_type,
                             error_type,
                             has_default_body: req.has_default_body,
+                            procedure: req.procedure,
                         })
                     })
                     .collect::<Result<Vec<_>, _>>()
-                    .unwrap_or_default();
-                let substituted_fields: Vec<TypedStandardField> = standard
+                {
+                    Ok(routines) => routines,
+                    Err(error) => {
+                        errors.push(error);
+                        continue;
+                    }
+                };
+                let substituted_fields: Vec<TypedStandardField> = match standard
                     .required_fields
                     .iter()
                     .map(|req| {
@@ -2493,7 +2499,13 @@ fn check_standard_conformance(
                         })
                     })
                     .collect::<Result<Vec<_>, _>>()
-                    .unwrap_or_default();
+                {
+                    Ok(fields) => fields,
+                    Err(error) => {
+                        errors.push(error);
+                        continue;
+                    }
+                };
 
                 let generic_self = match generic_self_type(typed, resolved, type_symbol_id) {
                     Ok(generic_self) => generic_self,
@@ -2505,7 +2517,7 @@ fn check_standard_conformance(
                 for requirement in &substituted_routines {
                     let candidates = match conforming_candidates(
                         typed,
-                        resolved,
+                        &receiver_routines_by_name,
                         receiver_type,
                         generic_self,
                         &requirement.name,
@@ -2519,7 +2531,8 @@ fn check_standard_conformance(
                     let exact_matches = candidates
                         .iter()
                         .filter(|(_, signature)| {
-                            signature.params == requirement.params
+                            (requirement.procedure || !signature.procedure)
+                                && signature.params == requirement.params
                                 && signature.return_type == requirement.return_type
                                 && signature.error_type == requirement.error_type
                         })
@@ -2830,63 +2843,65 @@ pub(crate) fn validate_generic_bindings_against_constraints(
 /// Whether `type_id` has the compiler-owned `capability` (V3_MEM §4.1). Uses the
 /// same conservative predicates as operand/claim conformance: only a type that
 /// definitively lacks the capability fails.
-fn type_satisfies_capability(
+pub(crate) fn type_satisfies_capability(
     typed: &TypedProgram,
     type_id: CheckedTypeId,
     capability: &str,
 ) -> Result<bool, TypecheckError> {
-    // Generic capability bounds are verified at call sites, after every type is
-    // lowered, so the `clone`/`send`/`share` checks recurse transitively through
-    // nested aggregate fields (V3_MEM §4.1) — mirroring the recursive claim
-    // verification. `copy` additionally requires the DECLARED claim, exactly as
-    // the `[cpy]` operand check does: without that, routing a value through a
-    // `T: copy` bound copied a type that `[cpy]` refuses directly.
-    // A `fin` value owns a finalizable resource and is affine by construction:
-    // duplicating it would run the finalizer twice or not at all, so it can
-    // never satisfy `copy` or `clone` however copy-safe its fields look
-    // structurally (V3_MEM §4.1: `copy` and `fin` cannot coexist). The
-    // structural checks below do not see the claim, so it is tested first.
-    let claims_fin = {
-        let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
-        typed.type_resolves_to_fin(apparent)
-    };
-    // A linear resource is under the same duplication ban, for the stronger
-    // reason: a copy would carry a release obligation the analysis never sees.
-    let claims_lin = {
-        let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
-        typed.type_resolves_to_lin(apparent)
-    };
+    let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
+    if let Some(CheckedType::Declared {
+        symbol,
+        kind: DeclaredTypeKind::GenericParameter,
+        ..
+    }) = typed.type_table().get(apparent)
+    {
+        let caps = typed.generic_capability_constraints(*symbol);
+        let has = |cap: &str| caps.is_some_and(|set| set.contains(cap));
+        return Ok(match capability {
+            "clone" => has("clone") || has("copy"),
+            "copy" => has("copy"),
+            "send" => has("send"),
+            "share" => has("share"),
+            "fin" => has("fin"),
+            "lin" => has("lin"),
+            "ord" => has("ord"),
+            _ => true,
+        });
+    }
+    let claims_fin = typed.type_resolves_to_fin(apparent);
+    let claims_lin = typed.type_resolves_to_lin(apparent);
     Ok(match capability {
         "copy" => {
             !claims_lin
                 && !claims_fin
                 && !type_lacks_copy(typed, type_id)?
                 && !type_is_nominal_aggregate_lacking_copy(typed, type_id)?
+                && first_field_lacking_declared_copy(typed, type_id)?.is_none()
         }
         "clone" => {
             !claims_lin
                 && !claims_fin
-                && !type_is_known_non_clone(typed, type_id)?
-                && first_field_transitively_non_clone(typed, type_id)?.is_none()
+                && !type_transitively_non_clone(
+                    typed,
+                    type_id,
+                    &mut std::collections::BTreeSet::new(),
+                )?
         }
-        // `send` is *owned/exclusive* access crossing a task boundary (§4.1),
-        // and a detached task "accepts only owned `send` inputs, cannot borrow"
-        // (§8.1). A borrowed value is tied to its owner's scope, so it can never
-        // satisfy `send` however thread-safe the pointee is. `share` is the
-        // shared-access counterpart and stays borrow-agnostic.
         "send" => {
             !crate::exprs::helpers::type_contains_borrowed(typed, type_id)
-                && !type_is_known_non_thread_safe(typed, type_id)?
-                && first_field_transitively_non_thread_safe(typed, type_id)?.is_none()
+                && !type_transitively_non_thread_safe(
+                    typed,
+                    type_id,
+                    &mut std::collections::BTreeSet::new(),
+                )?
         }
-        "share" => {
-            !type_is_known_non_thread_safe(typed, type_id)?
-                && first_field_transitively_non_thread_safe(typed, type_id)?.is_none()
-        }
+        "share" => !type_transitively_non_thread_safe(
+            typed,
+            type_id,
+            &mut std::collections::BTreeSet::new(),
+        )?,
         "fin" => claims_fin,
         "lin" => claims_lin,
-        // Orderable when nothing blocks a total order — the same predicate that
-        // gates `set[T]` members and `map[K,_]` keys.
         "ord" => {
             !checked_type_blocks_ordering(typed, type_id, &mut std::collections::BTreeSet::new())
         }
@@ -2994,38 +3009,53 @@ fn generic_self_type(
 /// borrowed, with their signatures. For a generic type, a generic receiver
 /// routine `fun (Box[U])m(U)` counts when its receiver binds its generics to
 /// the type's own, one to one; its signature is read with that binding.
+fn index_receiver_routines_by_name(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+) -> BTreeMap<String, Vec<(SymbolId, CheckedTypeId, RoutineType)>> {
+    let mut index: BTreeMap<String, Vec<(SymbolId, CheckedTypeId, RoutineType)>> = BTreeMap::new();
+    for symbol in typed.all_typed_symbols() {
+        if symbol.kind != SymbolKind::Routine {
+            continue;
+        }
+        let Some(resolved_symbol) = resolved.symbol(symbol.symbol_id) else {
+            continue;
+        };
+        let Some(receiver) = symbol.receiver_type else {
+            continue;
+        };
+        let Some(CheckedType::Routine(signature)) = symbol
+            .declared_type
+            .and_then(|type_id| typed.type_table().get(type_id))
+        else {
+            continue;
+        };
+        let inner = match typed.type_table().get(receiver) {
+            Some(CheckedType::Borrowed { inner, .. }) => *inner,
+            _ => receiver,
+        };
+        index
+            .entry(resolved_symbol.name.clone())
+            .or_default()
+            .push((symbol.symbol_id, inner, signature.clone()));
+    }
+    index
+}
+
 fn conforming_candidates(
     typed: &mut TypedProgram,
-    resolved: &ResolvedProgram,
+    receiver_routines_by_name: &BTreeMap<String, Vec<(SymbolId, CheckedTypeId, RoutineType)>>,
     receiver_type: CheckedTypeId,
     generic_self: Option<CheckedTypeId>,
     method: &str,
 ) -> Result<Vec<(SymbolId, RoutineType)>, TypecheckError> {
-    let named = typed
-        .all_typed_symbols()
-        .filter(|symbol| {
-            symbol.kind == SymbolKind::Routine
-                && resolved
-                    .symbol(symbol.symbol_id)
-                    .is_some_and(|resolved_symbol| resolved_symbol.name == method)
-        })
-        .filter_map(|symbol| {
-            let receiver = symbol.receiver_type?;
-            let signature = match typed.type_table().get(symbol.declared_type?)? {
-                CheckedType::Routine(signature) => signature.clone(),
-                _ => return None,
-            };
-            let inner = match typed.type_table().get(receiver) {
-                Some(CheckedType::Borrowed { inner, .. }) => *inner,
-                _ => receiver,
-            };
-            Some((symbol.symbol_id, inner, signature))
-        })
-        .collect::<Vec<_>>();
+    let Some(named) = receiver_routines_by_name.get(method) else {
+        return Ok(Vec::new());
+    };
     let mut out = Vec::new();
     for (symbol_id, inner, signature) in named {
-        if inner == receiver_type {
-            out.push((symbol_id, signature));
+        if *inner == receiver_type {
+            out.push((*symbol_id, signature.clone()));
             continue;
         }
         let Some(generic_self) = generic_self else {
@@ -3035,7 +3065,7 @@ fn conforming_candidates(
             continue;
         }
         let Some(bindings) =
-            unify_receiver_with_object(typed, inner, generic_self, &signature.generic_params)
+            unify_receiver_with_object(typed, *inner, generic_self, &signature.generic_params)
         else {
             continue;
         };
@@ -3061,12 +3091,12 @@ fn conforming_candidates(
             .map(|t| substitute_generic_checked_type(typed, t, &bindings, None))
             .transpose()?;
         out.push((
-            symbol_id,
+            *symbol_id,
             RoutineType {
                 params,
                 return_type,
                 error_type,
-                ..signature
+                ..signature.clone()
             },
         ));
     }
@@ -3700,6 +3730,9 @@ fn lower_type_inner(
                 });
             }
             let raw = matches!(qualifier, PointerQualifier::Raw | PointerQualifier::RawMut);
+            if !raw {
+                reject_heap_backed_type_in_core(typed, resolved, typ, "ptr[...]", None)?;
+            }
             let mutable = matches!(qualifier, PointerQualifier::RawMut);
             let weak = matches!(qualifier, PointerQualifier::Weak);
             let sync = matches!(qualifier, PointerQualifier::SharedSync);
@@ -4924,7 +4957,7 @@ fn unify_checked_type(
         Some(checked) => checked,
         None => return false,
     };
-    match (template_checked.clone(), object_checked.clone()) {
+    let unified_direct = match (template_checked.clone(), object_checked.clone()) {
         (CheckedType::Builtin(a), CheckedType::Builtin(b)) => a == b,
         (
             CheckedType::Declared {
@@ -4954,8 +4987,6 @@ fn unify_checked_type(
                 ..
             },
         ) => {
-            // Nominal unification: same base declaration, and the type
-            // arguments unify pairwise (binds `T` from `Box[T]` vs `Box[int]`).
             a == b
                 && template_args.len() == object_args.len()
                 && template_args
@@ -4975,8 +5006,70 @@ fn unify_checked_type(
         ) => ts == os && unify_checked_type(typed, t, o, generic_params, bindings),
         (CheckedType::Vector { element_type: t }, CheckedType::Vector { element_type: o })
         | (CheckedType::Sequence { element_type: t }, CheckedType::Sequence { element_type: o })
-        | (CheckedType::Optional { inner: t }, CheckedType::Optional { inner: o }) => {
-            unify_checked_type(typed, t, o, generic_params, bindings)
+        | (CheckedType::Optional { inner: t }, CheckedType::Optional { inner: o })
+        | (CheckedType::Owned { inner: t }, CheckedType::Owned { inner: o })
+        | (CheckedType::Channel { element_type: t }, CheckedType::Channel { element_type: o })
+        | (
+            CheckedType::ChannelSender { element_type: t },
+            CheckedType::ChannelSender { element_type: o },
+        )
+        | (
+            CheckedType::ChannelReceiver { element_type: t },
+            CheckedType::ChannelReceiver { element_type: o },
+        ) => unify_checked_type(typed, t, o, generic_params, bindings),
+        (
+            CheckedType::Borrowed {
+                inner: t,
+                mutable: tm,
+            },
+            CheckedType::Borrowed {
+                inner: o,
+                mutable: om,
+            },
+        ) => tm == om && unify_checked_type(typed, t, o, generic_params, bindings),
+        (
+            CheckedType::Pointer {
+                target: t,
+                weak: tw,
+                shared: ts,
+                sync: tsy,
+                raw: tr,
+                mutable: tmu,
+            },
+            CheckedType::Pointer {
+                target: o,
+                weak: ow,
+                shared: os,
+                sync: osy,
+                raw: or_,
+                mutable: omu,
+            },
+        ) => {
+            tw == ow
+                && ts == os
+                && tsy == osy
+                && tr == or_
+                && tmu == omu
+                && unify_checked_type(typed, t, o, generic_params, bindings)
+        }
+        (
+            CheckedType::Eventual {
+                value_type: tv,
+                error_type: te,
+                ..
+            },
+            CheckedType::Eventual {
+                value_type: ov,
+                error_type: oe,
+                ..
+            },
+        ) => {
+            unify_checked_type(typed, tv, ov, generic_params, bindings)
+                && match (te, oe) {
+                    (Some(a), Some(b)) => unify_checked_type(typed, a, b, generic_params, bindings),
+                    (None, None) => true,
+                    _ => false,
+                }
         }
         (CheckedType::Error { inner: t }, CheckedType::Error { inner: o }) => match (t, o) {
             (Some(t), Some(o)) => unify_checked_type(typed, t, o, generic_params, bindings),
@@ -4996,7 +5089,8 @@ fn unify_checked_type(
             unify_checked_type(typed, tk, ok, generic_params, bindings)
                 && unify_checked_type(typed, tv, ov, generic_params, bindings)
         }
-        (CheckedType::Set { member_types: t }, CheckedType::Set { member_types: o }) => {
+        (CheckedType::Set { member_types: t }, CheckedType::Set { member_types: o })
+        | (CheckedType::Relation { columns: t }, CheckedType::Relation { columns: o }) => {
             t.len() == o.len()
                 && t.iter()
                     .zip(o.iter())
@@ -5022,8 +5116,54 @@ fn unify_checked_type(
                     None => false,
                 })
         }
+        (CheckedType::Routine(t), CheckedType::Routine(o)) => {
+            t.procedure == o.procedure
+                && t.env_lifetime == o.env_lifetime
+                && t.params.len() == o.params.len()
+                && t.params
+                    .iter()
+                    .zip(o.params.iter())
+                    .all(|(a, b)| unify_checked_type(typed, *a, *b, generic_params, bindings))
+                && match (t.return_type, o.return_type) {
+                    (Some(a), Some(b)) => unify_checked_type(typed, a, b, generic_params, bindings),
+                    (None, None) => true,
+                    _ => false,
+                }
+                && match (t.error_type, o.error_type) {
+                    (Some(a), Some(b)) => unify_checked_type(typed, a, b, generic_params, bindings),
+                    (None, None) => true,
+                    _ => false,
+                }
+        }
         _ => false,
+    };
+    if unified_direct {
+        return true;
     }
+    let unwrapped_template = match template_checked {
+        CheckedType::Declared {
+            kind: DeclaredTypeKind::Alias,
+            ..
+        } => crate::exprs::helpers::apparent_type_id(typed, template).unwrap_or(template),
+        _ => template,
+    };
+    let unwrapped_object = match object_checked {
+        CheckedType::Declared {
+            kind: DeclaredTypeKind::Alias,
+            ..
+        } => crate::exprs::helpers::apparent_type_id(typed, object).unwrap_or(object),
+        _ => object,
+    };
+    if unwrapped_template != template || unwrapped_object != object {
+        return unify_checked_type(
+            typed,
+            unwrapped_template,
+            unwrapped_object,
+            generic_params,
+            bindings,
+        );
+    }
+    false
 }
 
 fn reject_heap_backed_type_in_core(
@@ -5481,54 +5621,102 @@ fn first_known_non_copy_field(
     type_id: CheckedTypeId,
 ) -> Result<Option<String>, TypecheckError> {
     let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
-    if let Some(CheckedType::Record { fields }) = typed.type_table().get(apparent) {
-        let fields = fields.clone();
-        for (name, field_type) in &fields {
-            if type_is_known_non_copy(typed, *field_type)? {
-                return Ok(Some(name.clone()));
+    match typed.type_table().get(apparent).cloned() {
+        Some(CheckedType::Record { fields }) => {
+            for (name, field_type) in &fields {
+                if type_is_known_non_copy(typed, *field_type)? {
+                    return Ok(Some(name.clone()));
+                }
             }
         }
+        Some(CheckedType::Entry { variants }) => {
+            for (name, payload) in &variants {
+                if let Some(payload_type) = payload {
+                    if type_is_known_non_copy(typed, *payload_type)? {
+                        return Ok(Some(name.clone()));
+                    }
+                }
+            }
+        }
+        _ => {}
     }
     Ok(None)
 }
 
-/// The first record field that is a nominal user aggregate NOT itself claiming
-/// `copy` (V3_MEM §4.1: "the compiler verifies each claim recursively"). Unlike
-/// `clone`, `copy` has no structural default, so a `copy` type's user-declared
-/// aggregate fields must each declare `copy` too. Primitives and non-nominal
-/// fields are structurally copy-safe and handled by `first_known_non_copy_field`.
-/// Decl-order-safe: run only after every type's capability claims are recorded.
+fn type_contains_aggregate_lacking_declared_copy(
+    typed: &TypedProgram,
+    type_id: CheckedTypeId,
+    visiting: &mut std::collections::BTreeSet<CheckedTypeId>,
+) -> Result<bool, TypecheckError> {
+    if !visiting.insert(type_id) {
+        return Ok(false);
+    }
+    let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
+    if let Some(CheckedType::Declared { symbol, .. }) = typed.type_table().get(type_id) {
+        let is_aggregate = matches!(
+            typed.type_table().get(apparent),
+            Some(CheckedType::Record { .. }) | Some(CheckedType::Entry { .. })
+        );
+        if is_aggregate
+            && !typed
+                .capability_claims(*symbol)
+                .is_some_and(|caps| caps.contains("copy"))
+        {
+            return Ok(true);
+        }
+    }
+    let mut nested = Vec::new();
+    match typed.type_table().get(apparent) {
+        Some(CheckedType::Record { fields }) => nested.extend(fields.values().copied()),
+        Some(CheckedType::Entry { variants }) => {
+            nested.extend(variants.values().flatten().copied())
+        }
+        Some(CheckedType::Array { element_type, .. })
+        | Some(CheckedType::Optional {
+            inner: element_type,
+        }) => nested.push(*element_type),
+        Some(CheckedType::Error { inner: Some(inner) }) => nested.push(*inner),
+        Some(CheckedType::Relation { columns }) => nested.extend(columns.iter().copied()),
+        _ => {}
+    }
+    for inner in nested {
+        if type_contains_aggregate_lacking_declared_copy(typed, inner, visiting)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn first_field_lacking_declared_copy(
     typed: &TypedProgram,
     type_id: CheckedTypeId,
 ) -> Result<Option<String>, TypecheckError> {
     let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
-    let Some(CheckedType::Record { fields }) = typed.type_table().get(apparent) else {
-        return Ok(None);
-    };
-    let fields = fields.clone();
-    for (name, field_type) in &fields {
-        // Resolve the field's nominal declaring symbol, if any.
-        let Some(CheckedType::Declared { symbol, .. }) = typed.type_table().get(*field_type) else {
-            continue;
-        };
-        let symbol = *symbol;
-        // Only nominal aggregates (records/entries) need an explicit `copy`
-        // claim; a `Declared` alias of a primitive is structurally copy-safe.
-        let field_apparent = crate::exprs::helpers::apparent_type_id(typed, *field_type)?;
-        let is_aggregate = matches!(
-            typed.type_table().get(field_apparent),
-            Some(CheckedType::Record { .. }) | Some(CheckedType::Entry { .. })
-        );
-        if !is_aggregate {
-            continue;
+    match typed.type_table().get(apparent).cloned() {
+        Some(CheckedType::Record { fields }) => {
+            for (name, field_type) in &fields {
+                let mut visiting = std::collections::BTreeSet::new();
+                if type_contains_aggregate_lacking_declared_copy(typed, *field_type, &mut visiting)?
+                {
+                    return Ok(Some(name.clone()));
+                }
+            }
         }
-        let claims_copy = typed
-            .capability_claims(symbol)
-            .is_some_and(|caps| caps.contains("copy"));
-        if !claims_copy {
-            return Ok(Some(name.clone()));
+        Some(CheckedType::Entry { variants }) => {
+            for (name, payload) in &variants {
+                if let Some(payload_type) = payload {
+                    let mut visiting = std::collections::BTreeSet::new();
+                    if type_contains_aggregate_lacking_declared_copy(
+                        typed,
+                        *payload_type,
+                        &mut visiting,
+                    )? {
+                        return Ok(Some(name.clone()));
+                    }
+                }
+            }
         }
+        _ => {}
     }
     Ok(None)
 }
@@ -5561,33 +5749,69 @@ pub(crate) fn type_is_nominal_aggregate_lacking_copy(
         .is_some_and(|caps| caps.contains("copy")))
 }
 
-/// Whether a type is a known move-only / heap-backed type that cannot be `copy`.
-/// Conservative: aggregates whose copy-ness depends on other declarations return
-/// `false` so a copy claim is never rejected by declaration order.
 pub(crate) fn type_is_known_non_copy(
     typed: &TypedProgram,
     type_id: CheckedTypeId,
 ) -> Result<bool, TypecheckError> {
+    type_is_known_non_copy_inner(typed, type_id, &mut std::collections::BTreeSet::new())
+}
+
+fn type_is_known_non_copy_inner(
+    typed: &TypedProgram,
+    type_id: CheckedTypeId,
+    visiting: &mut std::collections::BTreeSet<CheckedTypeId>,
+) -> Result<bool, TypecheckError> {
     let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
-    Ok(match typed.type_table().get(apparent) {
-        Some(CheckedType::Builtin(crate::BuiltinType::Str)) => true,
-        Some(CheckedType::Owned { .. })
+    if typed.type_resolves_to_fin(apparent) || typed.type_resolves_to_lin(apparent) {
+        return Ok(true);
+    }
+    if !visiting.insert(apparent) {
+        return Ok(false);
+    }
+    Ok(match typed.type_table().get(apparent).cloned() {
+        Some(CheckedType::Builtin(crate::BuiltinType::Str))
+        | Some(CheckedType::Owned { .. })
         | Some(CheckedType::Pointer { .. })
+        | Some(CheckedType::Vector { .. })
+        | Some(CheckedType::Sequence { .. })
+        | Some(CheckedType::Set { .. })
+        | Some(CheckedType::Map { .. })
         | Some(CheckedType::Channel { .. })
         | Some(CheckedType::ChannelSender { .. })
         | Some(CheckedType::ChannelReceiver { .. })
         | Some(CheckedType::Eventual { .. })
         | Some(CheckedType::Borrowed { .. }) => true,
-        Some(CheckedType::Optional { inner }) => {
-            let inner = *inner;
-            type_is_known_non_copy(typed, inner)?
+        Some(CheckedType::Array { element_type, .. })
+        | Some(CheckedType::Optional {
+            inner: element_type,
+        }) => type_is_known_non_copy_inner(typed, element_type, visiting)?,
+        Some(CheckedType::Error { inner: Some(inner) }) => {
+            type_is_known_non_copy_inner(typed, inner, visiting)?
         }
-        // A relation copies exactly when every column does.
         Some(CheckedType::Relation { columns }) => {
-            let columns = columns.clone();
             let mut any = false;
             for column in columns {
-                any |= type_is_known_non_copy(typed, column)?;
+                any |= type_is_known_non_copy_inner(typed, column, visiting)?;
+            }
+            any
+        }
+        Some(CheckedType::Record { fields }) => {
+            let mut any = false;
+            for field_type in fields.values() {
+                if type_is_known_non_copy_inner(typed, *field_type, visiting)? {
+                    any = true;
+                    break;
+                }
+            }
+            any
+        }
+        Some(CheckedType::Entry { variants }) => {
+            let mut any = false;
+            for payload in variants.values().flatten() {
+                if type_is_known_non_copy_inner(typed, *payload, visiting)? {
+                    any = true;
+                    break;
+                }
             }
             any
         }
@@ -5595,36 +5819,33 @@ pub(crate) fn type_is_known_non_copy(
     })
 }
 
-/// The first field of a record `type_id` that is not thread-safe, if any. A
-/// field is not thread-safe when it owns a `fin` foreign resource or an
-/// `Rc`-based shared/weak pointer, or is a borrow — none are proven `send` or
-/// `share` (V3_MEM §4.1). Record/entry fields are allowed here; their own
-/// capability claim is verified on their own declaration, avoiding
-/// declaration-order false rejects. Used for both `send` and `share` claims:
-/// FOL's non-safe types (`fin`, `Rc` pointers) are neither `Send` nor `Sync`.
 fn first_known_non_thread_safe_field(
     typed: &TypedProgram,
     type_id: CheckedTypeId,
 ) -> Result<Option<String>, TypecheckError> {
     let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
-    if let Some(CheckedType::Record { fields }) = typed.type_table().get(apparent) {
-        let fields = fields.clone();
-        for (name, field_type) in &fields {
-            if type_is_known_non_thread_safe(typed, *field_type)? {
-                return Ok(Some(name.clone()));
+    match typed.type_table().get(apparent).cloned() {
+        Some(CheckedType::Record { fields }) => {
+            for (name, field_type) in &fields {
+                if type_is_known_non_thread_safe(typed, *field_type)? {
+                    return Ok(Some(name.clone()));
+                }
             }
         }
+        Some(CheckedType::Entry { variants }) => {
+            for (name, payload) in &variants {
+                if let Some(payload_type) = payload {
+                    if type_is_known_non_thread_safe(typed, *payload_type)? {
+                        return Ok(Some(name.clone()));
+                    }
+                }
+            }
+        }
+        _ => {}
     }
     Ok(None)
 }
 
-/// Whether `type_id` transitively contains a non-thread-safe leaf, recursing
-/// through record/entry/container fields (V3_MEM §4.1: "verifies each claim
-/// recursively"). A `send`/`share` claim on an aggregate is unsound if any
-/// nested field is a `fin` value, `Rc` shared/weak pointer, or borrow — the
-/// emitted Rust would fail its own `Send`/`Sync` bound. Cycle-guarded for
-/// recursive types. Decl-order-safe only after all types are lowered, so this
-/// is used from `check_standard_conformance`, not the main type pass.
 fn type_transitively_non_thread_safe(
     typed: &TypedProgram,
     type_id: CheckedTypeId,
@@ -5648,7 +5869,19 @@ fn type_transitively_non_thread_safe(
         | Some(CheckedType::Sequence { element_type })
         | Some(CheckedType::Optional {
             inner: element_type,
+        })
+        | Some(CheckedType::Owned {
+            inner: element_type,
+        })
+        | Some(CheckedType::Borrowed {
+            inner: element_type,
+            ..
+        })
+        | Some(CheckedType::Pointer {
+            target: element_type,
+            ..
         }) => nested.push(*element_type),
+        Some(CheckedType::Error { inner: Some(inner) }) => nested.push(*inner),
         Some(CheckedType::Set { member_types })
         | Some(CheckedType::Relation {
             columns: member_types,
@@ -5667,23 +5900,31 @@ fn type_transitively_non_thread_safe(
     Ok(false)
 }
 
-/// The first direct record field of `type_id` that transitively contains a
-/// non-thread-safe leaf. Reports the direct field name for the `send`/`share`
-/// claim error.
 fn first_field_transitively_non_thread_safe(
     typed: &TypedProgram,
     type_id: CheckedTypeId,
 ) -> Result<Option<String>, TypecheckError> {
     let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
-    let Some(CheckedType::Record { fields }) = typed.type_table().get(apparent) else {
-        return Ok(None);
-    };
-    let fields = fields.clone();
-    for (name, field_type) in &fields {
-        let mut visiting = std::collections::BTreeSet::new();
-        if type_transitively_non_thread_safe(typed, *field_type, &mut visiting)? {
-            return Ok(Some(name.clone()));
+    match typed.type_table().get(apparent).cloned() {
+        Some(CheckedType::Record { fields }) => {
+            for (name, field_type) in &fields {
+                let mut visiting = std::collections::BTreeSet::new();
+                if type_transitively_non_thread_safe(typed, *field_type, &mut visiting)? {
+                    return Ok(Some(name.clone()));
+                }
+            }
         }
+        Some(CheckedType::Entry { variants }) => {
+            for (name, payload) in &variants {
+                if let Some(payload_type) = payload {
+                    let mut visiting = std::collections::BTreeSet::new();
+                    if type_transitively_non_thread_safe(typed, *payload_type, &mut visiting)? {
+                        return Ok(Some(name.clone()));
+                    }
+                }
+            }
+        }
+        _ => {}
     }
     Ok(None)
 }
@@ -5736,21 +5977,12 @@ pub(crate) fn type_lacks_copy(
     Ok(first_known_non_copy_field(typed, type_id)?.is_some())
 }
 
-/// Whether a type is a known unique/one-shot handle that cannot be `clone`d.
-/// These are the runtime handles with no `Clone` impl: a full channel, a unique
-/// `chn[rx, T]` receiver, and a one-shot eventual. A `chn[tx, T]` sender is
-/// deliberately excluded — senders are clone-capable (V3_MEM §8.2). Conservative:
-/// everything whose clone-ability is structural or capability-declared returns
-/// `false` so a `[cln]` is never rejected by declaration order.
 pub(crate) fn type_is_known_non_clone(
     typed: &TypedProgram,
     type_id: CheckedTypeId,
 ) -> Result<bool, TypecheckError> {
     let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
-    // A `fin` value has no structural `clone`: `copy` and `fin` cannot coexist,
-    // and `fin + clone` requires a custom clone (not the structural default), so
-    // `[cln]` on it is rejected until such a custom clone exists (V3_MEM §4.1).
-    if typed.type_resolves_to_fin(apparent) {
+    if typed.type_resolves_to_fin(apparent) || typed.type_resolves_to_lin(apparent) {
         return Ok(true);
     }
     Ok(matches!(
@@ -5758,40 +5990,17 @@ pub(crate) fn type_is_known_non_clone(
         Some(CheckedType::Channel { .. })
             | Some(CheckedType::ChannelReceiver { .. })
             | Some(CheckedType::Eventual { .. })
+            | Some(CheckedType::Borrowed { mutable: true, .. })
     ))
 }
 
-/// Whether a value of `type_id` definitively lacks the `clone` capability: it is
-/// a known non-clone leaf (a unique channel/eventual handle or a `fin` value),
-/// or a record with at least one field that is not clonable. Used to reject
-/// `[cln]` operands (V3_MEM §4.1). Conservative — an all-clonable record is
-/// allowed even without an explicit `clone` claim (structural default).
 pub(crate) fn type_lacks_clone(
     typed: &TypedProgram,
     type_id: CheckedTypeId,
 ) -> Result<bool, TypecheckError> {
-    if type_is_known_non_clone(typed, type_id)? {
-        return Ok(true);
-    }
-    let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
-    if let Some(CheckedType::Record { fields }) = typed.type_table().get(apparent) {
-        let fields = fields.clone();
-        for field_type in fields.values() {
-            if type_is_known_non_clone(typed, *field_type)? {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
+    type_transitively_non_clone(typed, type_id, &mut std::collections::BTreeSet::new())
 }
 
-/// Whether `type_id` transitively contains a non-clonable leaf (a unique
-/// channel/eventual handle or a `fin` value), recursing through record/entry/
-/// container fields. A `clone` claim on an aggregate is unsound if any nested
-/// field cannot be cloned — the emitted Rust `#[derive(Clone)]` / `.clone()`
-/// would fail to compile (V3_MEM §4.1: "clone receives a structural default
-/// when every field supports it"; `fin + clone` needs an unimplemented custom
-/// clone). Cycle-guarded; decl-order-safe only after all types are lowered.
 fn type_transitively_non_clone(
     typed: &TypedProgram,
     type_id: CheckedTypeId,
@@ -5815,7 +6024,18 @@ fn type_transitively_non_clone(
         | Some(CheckedType::Sequence { element_type })
         | Some(CheckedType::Optional {
             inner: element_type,
+        })
+        | Some(CheckedType::Owned {
+            inner: element_type,
+        })
+        | Some(CheckedType::Pointer {
+            target: element_type,
+            shared: false,
+            weak: false,
+            raw: false,
+            ..
         }) => nested.push(*element_type),
+        Some(CheckedType::Error { inner: Some(inner) }) => nested.push(*inner),
         Some(CheckedType::Set { member_types })
         | Some(CheckedType::Relation {
             columns: member_types,
@@ -5834,22 +6054,31 @@ fn type_transitively_non_clone(
     Ok(false)
 }
 
-/// The first direct record field of `type_id` that transitively contains a
-/// non-clonable leaf. Reports the direct field name for the `clone` claim error.
 fn first_field_transitively_non_clone(
     typed: &TypedProgram,
     type_id: CheckedTypeId,
 ) -> Result<Option<String>, TypecheckError> {
     let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
-    let Some(CheckedType::Record { fields }) = typed.type_table().get(apparent) else {
-        return Ok(None);
-    };
-    let fields = fields.clone();
-    for (name, field_type) in &fields {
-        let mut visiting = std::collections::BTreeSet::new();
-        if type_transitively_non_clone(typed, *field_type, &mut visiting)? {
-            return Ok(Some(name.clone()));
+    match typed.type_table().get(apparent).cloned() {
+        Some(CheckedType::Record { fields }) => {
+            for (name, field_type) in &fields {
+                let mut visiting = std::collections::BTreeSet::new();
+                if type_transitively_non_clone(typed, *field_type, &mut visiting)? {
+                    return Ok(Some(name.clone()));
+                }
+            }
         }
+        Some(CheckedType::Entry { variants }) => {
+            for (name, payload) in &variants {
+                if let Some(payload_type) = payload {
+                    let mut visiting = std::collections::BTreeSet::new();
+                    if type_transitively_non_clone(typed, *payload_type, &mut visiting)? {
+                        return Ok(Some(name.clone()));
+                    }
+                }
+            }
+        }
+        _ => {}
     }
     Ok(None)
 }

@@ -191,34 +191,34 @@ pub(crate) fn type_container_literal(
     match container_kind {
         ContainerType::Array | ContainerType::Vector | ContainerType::Sequence => {
             reject_heap_backed_container_kind_in_core(typed, resolved, elements, &container_kind)?;
-            Ok(TypedExpr::maybe_value(type_linear_container_literal(
+            type_linear_container_literal(
                 typed,
                 resolved,
                 context,
                 container_kind,
                 elements,
                 expected_container.as_ref(),
-            )?))
+            )
         }
         ContainerType::Set => {
             reject_heap_backed_container_kind_in_core(typed, resolved, elements, &container_kind)?;
-            Ok(TypedExpr::maybe_value(type_set_literal(
+            type_set_literal(
                 typed,
                 resolved,
                 context,
                 elements,
                 expected_container.as_ref(),
-            )?))
+            )
         }
         ContainerType::Map => {
             reject_heap_backed_container_kind_in_core(typed, resolved, elements, &container_kind)?;
-            Ok(TypedExpr::maybe_value(type_map_literal(
+            type_map_literal(
                 typed,
                 resolved,
                 context,
                 elements,
                 expected_container.as_ref(),
-            )?))
+            )
         }
     }
 }
@@ -233,6 +233,7 @@ fn type_relation_literal(
     relation_type: CheckedTypeId,
     columns: &[CheckedTypeId],
 ) -> Result<TypedExpr, TypecheckError> {
+    let mut effect = None;
     for element in container_elements(elements) {
         let values: Vec<&AstNode> = if columns.len() == 1 {
             vec![element]
@@ -274,9 +275,15 @@ fn type_relation_literal(
             let origin = node_origin(resolved, value);
             let actual =
                 type_node_with_expectation(typed, resolved, context, value, Some(*column))?;
-            let actual =
-                plain_value_expr(typed, context, actual, origin.clone(), "relation tuple")?
-                    .required_value("relation tuple value does not have a type")?;
+            let actual_expr =
+                plain_value_expr(typed, context, actual, origin.clone(), "relation tuple")?;
+            effect = super::helpers::merge_recoverable_effects(
+                typed,
+                origin.clone(),
+                "relation literal",
+                [effect, actual_expr.recoverable_effect],
+            )?;
+            let actual = actual_expr.required_value("relation tuple value does not have a type")?;
             ensure_assignable(
                 typed,
                 *column,
@@ -286,7 +293,7 @@ fn type_relation_literal(
             )?;
         }
     }
-    Ok(TypedExpr::value(relation_type))
+    Ok(TypedExpr::value(relation_type).with_optional_effect(effect))
 }
 
 /// Positional (ordered) record initialization: `{ v0, v1, ... }` where the
@@ -485,7 +492,7 @@ pub(crate) fn type_linear_container_literal(
     kind: ContainerType,
     elements: &[AstNode],
     expected_container: Option<&ExpectedContainerShape>,
-) -> Result<Option<CheckedTypeId>, TypecheckError> {
+) -> Result<TypedExpr, TypecheckError> {
     let mut inferred_element = expected_container.and_then(|shape| match shape {
         ExpectedContainerShape::Array { element_type, .. }
         | ExpectedContainerShape::Vector { element_type }
@@ -518,7 +525,7 @@ pub(crate) fn type_linear_container_literal(
                 "empty container literals require an expected container type",
             ));
         };
-        return Ok(Some(intern_linear_container_shape(
+        return Ok(TypedExpr::value(intern_linear_container_shape(
             typed,
             kind,
             inferred_element.expect("linear expected containers should carry an element type"),
@@ -530,23 +537,31 @@ pub(crate) fn type_linear_container_literal(
     }
 
     let element_count = element_nodes.len();
+    let mut effect = None;
     for element in element_nodes {
         let actual_raw =
             type_node_with_expectation(typed, resolved, context, element, inferred_element)?;
-        let actual = plain_value_expr(
+        let actual_expr = plain_value_expr(
             typed,
             context,
             actual_raw,
             node_origin(resolved, element),
             "container element",
-        )?
-        .required_value("container element does not have a type")
-        .map_err(|_| {
-            TypecheckError::new(
-                TypecheckErrorKind::InvalidInput,
-                "container element does not have a type",
-            )
-        })?;
+        )?;
+        effect = super::helpers::merge_recoverable_effects(
+            typed,
+            node_origin(resolved, element),
+            "container literal",
+            [effect, actual_expr.recoverable_effect],
+        )?;
+        let actual = actual_expr
+            .required_value("container element does not have a type")
+            .map_err(|_| {
+                TypecheckError::new(
+                    TypecheckErrorKind::InvalidInput,
+                    "container element does not have a type",
+                )
+            })?;
         if let Some(expected) = inferred_element {
             ensure_assignable(
                 typed,
@@ -581,12 +596,13 @@ pub(crate) fn type_linear_container_literal(
         _ if kind == ContainerType::Array => Some(element_count),
         _ => None,
     };
-    Ok(Some(intern_linear_container_shape(
+    Ok(TypedExpr::value(intern_linear_container_shape(
         typed,
         kind,
         element_type,
         array_size,
-    )))
+    ))
+    .with_optional_effect(effect))
 }
 
 pub(crate) fn type_set_literal(
@@ -595,7 +611,7 @@ pub(crate) fn type_set_literal(
     context: TypeContext,
     elements: &[AstNode],
     expected_container: Option<&ExpectedContainerShape>,
-) -> Result<Option<CheckedTypeId>, TypecheckError> {
+) -> Result<TypedExpr, TypecheckError> {
     let element_nodes = container_elements(elements);
     let mut member_types = Vec::new();
 
@@ -606,9 +622,11 @@ pub(crate) fn type_set_literal(
                 "empty container literals require an expected container type",
             ));
         };
-        return Ok(Some(typed.type_table_mut().intern(CheckedType::Set {
-            member_types: member_types.clone(),
-        })));
+        return Ok(TypedExpr::value(typed.type_table_mut().intern(
+            CheckedType::Set {
+                member_types: member_types.clone(),
+            },
+        )));
     }
 
     let expected_members = match expected_container {
@@ -633,25 +651,33 @@ pub(crate) fn type_set_literal(
         }
     }
 
+    let mut effect = None;
     for (index, element) in element_nodes.iter().enumerate() {
         let expected = expected_members
             .and_then(|members| members.get(index))
             .copied();
         let actual_raw = type_node_with_expectation(typed, resolved, context, element, expected)?;
-        let actual = plain_value_expr(
+        let actual_expr = plain_value_expr(
             typed,
             context,
             actual_raw,
             node_origin(resolved, element),
             format!("set member {}", index),
-        )?
-        .required_value("set member does not have a type")
-        .map_err(|_| {
-            TypecheckError::new(
-                TypecheckErrorKind::InvalidInput,
-                "set member does not have a type",
-            )
-        })?;
+        )?;
+        effect = super::helpers::merge_recoverable_effects(
+            typed,
+            node_origin(resolved, element),
+            "set literal",
+            [effect, actual_expr.recoverable_effect],
+        )?;
+        let actual = actual_expr
+            .required_value("set member does not have a type")
+            .map_err(|_| {
+                TypecheckError::new(
+                    TypecheckErrorKind::InvalidInput,
+                    "set member does not have a type",
+                )
+            })?;
         if let Some(expected) = expected {
             ensure_assignable(
                 typed,
@@ -674,11 +700,12 @@ pub(crate) fn type_set_literal(
         super::bindings::track_value_transfer(typed, resolved, context, Some(element), actual)?;
     }
 
-    Ok(Some(
+    Ok(TypedExpr::value(
         typed
             .type_table_mut()
             .intern(CheckedType::Set { member_types }),
-    ))
+    )
+    .with_optional_effect(effect))
 }
 
 pub(crate) fn type_map_literal(
@@ -687,7 +714,7 @@ pub(crate) fn type_map_literal(
     context: TypeContext,
     elements: &[AstNode],
     expected_container: Option<&ExpectedContainerShape>,
-) -> Result<Option<CheckedTypeId>, TypecheckError> {
+) -> Result<TypedExpr, TypecheckError> {
     let element_nodes = container_elements(elements);
     let mut inferred_key_type = match expected_container {
         Some(ExpectedContainerShape::Map { key_type, .. }) => Some(*key_type),
@@ -709,46 +736,63 @@ pub(crate) fn type_map_literal(
                 "empty container literals require an expected container type",
             ));
         };
-        return Ok(Some(typed.type_table_mut().intern(CheckedType::Map {
-            key_type: *key_type,
-            value_type: *value_type,
-        })));
+        return Ok(TypedExpr::value(typed.type_table_mut().intern(
+            CheckedType::Map {
+                key_type: *key_type,
+                value_type: *value_type,
+            },
+        )));
     }
 
+    let mut effect = None;
     for pair in element_nodes {
         let (key, value) = map_literal_pair(pair)?;
         let actual_key_raw =
             type_node_with_expectation(typed, resolved, context, key, inferred_key_type)?;
-        let actual_key = plain_value_expr(
+        let actual_key_expr = plain_value_expr(
             typed,
             context,
             actual_key_raw,
             node_origin(resolved, key),
             "map key",
-        )?
-        .required_value("map key does not have a type")
-        .map_err(|_| {
-            TypecheckError::new(
-                TypecheckErrorKind::InvalidInput,
-                "map key does not have a type",
-            )
-        })?;
+        )?;
+        effect = super::helpers::merge_recoverable_effects(
+            typed,
+            node_origin(resolved, key),
+            "map literal",
+            [effect, actual_key_expr.recoverable_effect],
+        )?;
+        let actual_key = actual_key_expr
+            .required_value("map key does not have a type")
+            .map_err(|_| {
+                TypecheckError::new(
+                    TypecheckErrorKind::InvalidInput,
+                    "map key does not have a type",
+                )
+            })?;
         let actual_value_raw =
             type_node_with_expectation(typed, resolved, context, value, inferred_value_type)?;
-        let actual_value = plain_value_expr(
+        let actual_value_expr = plain_value_expr(
             typed,
             context,
             actual_value_raw,
             node_origin(resolved, value),
             "map value",
-        )?
-        .required_value("map value does not have a type")
-        .map_err(|_| {
-            TypecheckError::new(
-                TypecheckErrorKind::InvalidInput,
-                "map value does not have a type",
-            )
-        })?;
+        )?;
+        effect = super::helpers::merge_recoverable_effects(
+            typed,
+            node_origin(resolved, value),
+            "map literal",
+            [effect, actual_value_expr.recoverable_effect],
+        )?;
+        let actual_value = actual_value_expr
+            .required_value("map value does not have a type")
+            .map_err(|_| {
+                TypecheckError::new(
+                    TypecheckErrorKind::InvalidInput,
+                    "map value does not have a type",
+                )
+            })?;
         if let Some(expected_key) = inferred_key_type {
             ensure_assignable(typed, expected_key, actual_key, "map key".to_string(), None)?;
         } else {
@@ -783,20 +827,23 @@ pub(crate) fn type_map_literal(
         super::bindings::track_value_transfer(typed, resolved, context, Some(value), actual_value)?;
     }
 
-    Ok(Some(typed.type_table_mut().intern(CheckedType::Map {
-        key_type: inferred_key_type.ok_or_else(|| {
-            TypecheckError::new(
-                TypecheckErrorKind::InvalidInput,
-                "map literal could not infer a key type",
-            )
-        })?,
-        value_type: inferred_value_type.ok_or_else(|| {
-            TypecheckError::new(
-                TypecheckErrorKind::InvalidInput,
-                "map literal could not infer a value type",
-            )
-        })?,
-    })))
+    Ok(
+        TypedExpr::value(typed.type_table_mut().intern(CheckedType::Map {
+            key_type: inferred_key_type.ok_or_else(|| {
+                TypecheckError::new(
+                    TypecheckErrorKind::InvalidInput,
+                    "map literal could not infer a key type",
+                )
+            })?,
+            value_type: inferred_value_type.ok_or_else(|| {
+                TypecheckError::new(
+                    TypecheckErrorKind::InvalidInput,
+                    "map literal could not infer a value type",
+                )
+            })?,
+        }))
+        .with_optional_effect(effect),
+    )
 }
 
 pub(crate) fn intern_linear_container_shape(

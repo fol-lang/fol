@@ -1175,4 +1175,315 @@ mod tests {
             started.elapsed()
         );
     }
+
+    #[test]
+    fn anonymous_routines_reject_nested_fin_parameter_and_return_types() {
+        let base = "typ Res()(fin): rec = { id: int };\n\
+                    pro[] (Res)finalize(): non = {};\n\
+                    typ Nested: rec = { items: vec[opt[Res]] };\n";
+        let bad_return = format!(
+            "{base}fun[] main(): int = {{\n\
+                 var f = fun (): Nested = {{\n\
+                     return {{ items = {{}} }};\n\
+                 }};\n\
+                 return 0;\n\
+             }};\n"
+        );
+        let errors = typecheck_fixture_errors(&bad_return);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message().contains("fin") && e.message().contains("return type")),
+            "expected nested fin rejection on anonymous return type, got: {errors:?}"
+        );
+
+        let bad_param = format!(
+            "{base}fun[] main(): int = {{\n\
+                 var f = fun (xs: Nested): int = {{\n\
+                     return 0;\n\
+                 }};\n\
+                 return 0;\n\
+             }};\n"
+        );
+        let errors = typecheck_fixture_errors(&bad_param);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message().contains("fin") && e.message().contains("parameter 'xs'")),
+            "expected nested fin rejection on anonymous param type, got: {errors:?}"
+        );
+    }
+
+    #[test]
+    fn core_model_rejects_non_raw_pointer_types() {
+        let fixture = fol_testkit::TempFixture::new("core_ptr");
+        std::fs::create_dir_all(&fixture).unwrap();
+        let path = fixture.join("main.fol");
+        std::fs::write(&path, "fun[] take(p: ptr[int]): int = { return 0; };\n").unwrap();
+        let mut stream = fol_stream::FileStream::from_file(path.to_str().unwrap()).unwrap();
+        let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+        let parsed = fol_parser::ast::AstParser::new()
+            .parse_package(&mut lexer)
+            .unwrap();
+        let resolved = fol_resolver::resolve_package(parsed).unwrap();
+        let errors = Typechecker::with_config(TypecheckConfig {
+            capability_model: TypecheckCapabilityModel::Core,
+        })
+        .check_resolved_program(resolved)
+        .unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.kind() == TypecheckErrorKind::Unsupported
+                    && e.message().contains("ptr[...]")),
+            "expected ptr[...] rejection in core model, got: {errors:?}"
+        );
+    }
+
+    #[test]
+    fn inner_parameter_shadows_outer_mutable_var() {
+        let src = "typ Box: rec = { x: int };\n\
+                   var[mut] item: Box = { x = 1 };\n\
+                   pro[] bad(item: Box): non = {\n\
+                       item.x = 2;\n\
+                   };\n";
+        let errors = typecheck_fixture_errors(src);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message().contains("immutable binding 'item'")),
+            "expected immutable parameter error, got: {errors:?}"
+        );
+    }
+
+    #[test]
+    fn capability_checks_enforce_generic_bounds_entries_containers_and_sort() {
+        let unbounded_generic = "fun[] need_send(T: send)(x: T): int = { return 0; };\n\
+                                 fun[] outer(U)(val: U): int = { return need_send(val); };\n";
+        let errors = typecheck_fixture_errors(unbounded_generic);
+        assert!(
+            errors.iter().any(|e| e.message().contains("'send'")),
+            "expected unbounded generic U to fail T: send, got: {errors:?}"
+        );
+
+        let copy_vec = "typ Bad()(copy): rec = { xs: vec[int] };\n";
+        let errors = typecheck_fixture_errors(copy_vec);
+        assert!(
+            errors.iter().any(|e| e.message().contains("copy")),
+            "expected vec[int] field to fail copy claim, got: {errors:?}"
+        );
+
+        let entry_non_send = "typ Bad()(send): ent = {\n\
+                                  con Shared: ptr[shared, int];\n\
+                                  con Empty;\n\
+                              };\n";
+        let errors = typecheck_fixture_errors(entry_non_send);
+        assert!(
+            errors.iter().any(|e| e.message().contains("send")),
+            "expected Entry with ptr[shared, int] to fail send, got: {errors:?}"
+        );
+
+        let owned_rc_send = "fun[] need_send(T: send)(x: T): int = { return 0; };\n\
+                             pro[] bad(p: @ptr[shared, int]): non = {\n\
+                                 var r: int = need_send([mov]p);\n\
+                             };\n";
+        let errors = typecheck_fixture_errors(owned_rc_send);
+        assert!(
+            errors.iter().any(|e| e.message().contains("'send'")),
+            "expected @ptr[shared, int] to fail T: send, got: {errors:?}"
+        );
+
+        let sort_flt = "pro[] bad(): non = {\n\
+                            var[mut] xs: vec[flt] = { 1.0, 2.0 };\n\
+                            xs.sort();\n\
+                        };\n";
+        let errors = typecheck_fixture_errors(sort_flt);
+        assert!(
+            errors.iter().any(|e| e.message().contains("ord")),
+            "expected vec[flt].sort() to require ord, got: {errors:?}"
+        );
+    }
+
+    #[test]
+    fn deferred_block_requires_capture_for_called_local_routine_var() {
+        let src = "pro[] main(): non = {\n\
+                       var cb: {fun (): int} = fun[] (): int = { return 1; };\n\
+                       dfr[] {\n\
+                           var x: int = cb();\n\
+                       };\n\
+                   };\n";
+        let errors = typecheck_fixture_errors(src);
+        assert!(
+            errors.iter().any(|e| e
+                .message()
+                .contains("'cb' is used inside this dfr/edf block")),
+            "expected missing capture error for cb(), got: {errors:?}"
+        );
+    }
+
+    #[test]
+    fn container_literal_propagates_recoverable_effect() {
+        let src = "fun[] risky(): int / str = { return 1; report \"e\"; };\n\
+                   fun[] ok(): vec[int] = {\n\
+                       var fallback: vec[int] = {};\n\
+                       var xs: vec[int] = { risky(), 2 } || fallback;\n\
+                       return xs;\n\
+                   };\n";
+        typecheck_fixture_ok(src);
+    }
+
+    #[test]
+    fn generic_routine_inference_variadic_owned_and_symmetric_widening() {
+        let bad_pro_cb = "fun[] apply(T)(x: T, f: {fun (v: T): int}): int = { return f(x); };\n\
+                          pro[] effectful(n: int): int / str = { return n; report \"e\"; };\n\
+                          pro[] bad(): non = {\n\
+                              var r: int = apply(1, effectful);\n\
+                          };\n";
+        let errors = typecheck_fixture_errors(bad_pro_cb);
+        assert!(
+            !errors.is_empty(),
+            "expected pro/fallible callback to fail fun(T): int generic param"
+        );
+
+        let bad_variadic_owned = "fun[] take(xs: ... @int): int = { return 0; };\n\
+                                  pro[] bad(a: @int): non = {\n\
+                                      var r: int = take(a);\n\
+                                  };\n";
+        let errors = typecheck_fixture_errors(bad_variadic_owned);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.kind() == TypecheckErrorKind::Ownership),
+            "expected variadic owned arg to require explicit transfer tag, got: {errors:?}"
+        );
+
+        let symmetric = "fun[] pair(T)(a: T, b: T): T = { return a; };\n\
+                         fun[] ok(o: opt[int]): opt[int] = {\n\
+                             var x: opt[int] = pair(o, 42);\n\
+                             var y: opt[int] = pair(42, o);\n\
+                             return y;\n\
+                         };\n";
+        typecheck_fixture_ok(symmetric);
+    }
+
+    #[test]
+    fn standard_fun_pro_conformance_channel_std_and_effect_analysis() {
+        let pro_for_fun_std = "std Pure: pro = {\n\
+                                   fun[] work(): int;\n\
+                               };\n\
+                               typ Bad()(Pure): rec = { x: int };\n\
+                               pro[] (Bad)work(): int = { return 1; };\n";
+        let errors = typecheck_fixture_errors(pro_for_fun_std);
+        assert!(
+            !errors.is_empty(),
+            "expected pro implementation to fail pure fun standard requirement"
+        );
+
+        let std_channel = "std Sink: pro = {\n\
+                               pro[] take(c: chn[int]): non;\n\
+                           };\n\
+                           typ Recv()(Sink): rec = { id: int };\n\
+                           pro[] (Recv)take(c: chn[int]): non = {\n\
+                               var v: opt[int] = c[rx];\n\
+                           };\n";
+        typecheck_fixture_ok(std_channel);
+
+        let constrained_pro_in_fun = "std Mutator: pro = {\n\
+                                          pro[] mutate(): non;\n\
+                                      };\n\
+                                      fun[] bad(T: Mutator)(x: T): int = {\n\
+                                          x.mutate();\n\
+                                          return 0;\n\
+                                      };\n";
+        let errors = typecheck_fixture_errors(constrained_pro_in_fun);
+        assert!(
+            errors.iter().any(|e| e.message().contains("pro")),
+            "expected T: Mutator pro method call to fail inside fun, got: {errors:?}"
+        );
+
+        let field_sender_in_fun = "typ Holder: rec = { tx: chn[tx, int] };\n\
+                                   fun[] bad(h: Holder): err[int] = {\n\
+                                       return 1 | h.tx;\n\
+                                   };\n";
+        let errors = typecheck_fixture_errors(field_sender_in_fun);
+        assert!(
+            errors.iter().any(|e| e.message().contains("channel")),
+            "expected field channel send 1 | h.tx to fail inside fun, got: {errors:?}"
+        );
+    }
+
+    #[test]
+    fn cross_package_hydration_preserves_lin_layout_mutex_and_avoids_symbol_id_collision() {
+        let root = fol_testkit::TempFixture::new("p1_04_hydration");
+        let dep_dir = root.join("dep");
+        let app_dir = root.join("app");
+        std::fs::create_dir_all(&dep_dir).unwrap();
+        std::fs::create_dir_all(&app_dir).unwrap();
+
+        std::fs::write(
+            dep_dir.join("lib.fol"),
+            "std[exp] Boxed(E): pro = {\n\
+                 fun[] peek(): E;\n\
+             };\n\
+             typ[exp] Helper: rec = { v: int };\n\
+             typ[exp] Cfg: rec = { port: int = 8080, host: str = \"localhost\" };\n\
+             typ[exp] Tok()(lin): rec = { id: int };\n\
+             fun[exp] mk_tok(): Tok = { return { id = 1 }; };\n\
+             fun[exp] need_ord(T: ord)(x: T): int = { return 0; };\n\
+             fun[exp] use_boxed(T: Boxed[Helper])(x: T): Helper = { return x.peek(); };\n",
+        )
+        .unwrap();
+
+        std::fs::write(
+            app_dir.join("main.fol"),
+            "use dep: loc = { \"../dep\" };\n\
+             fun[] local_id(U)(x: U): U = { return x; };\n\
+             fun[] main(): int = {\n\
+                 var c: dep::Cfg = {};\n\
+                 var n: flt = local_id(1.5);\n\
+                 var k: int = dep::need_ord(7);\n\
+                 return c.port + k;\n\
+             };\n",
+        )
+        .unwrap();
+
+        let mut stream =
+            fol_stream::FileStream::from_file(app_dir.join("main.fol").to_str().unwrap()).unwrap();
+        let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+        let parsed = fol_parser::ast::AstParser::new()
+            .parse_package(&mut lexer)
+            .unwrap();
+        let resolved = fol_resolver::resolve_package_workspace(parsed).unwrap();
+        Typechecker::new()
+            .check_resolved_workspace(resolved)
+            .expect(
+                "imported defaults, non-colliding generic bounds, and dep::need_ord should pass",
+            );
+
+        std::fs::write(
+            app_dir.join("leak.fol"),
+            "use dep: loc = { \"../dep\" };\n\
+             fun[] bad(): int = {\n\
+                 var t: dep::Tok = dep::mk_tok();\n\
+                 return 0;\n\
+             };\n",
+        )
+        .unwrap();
+        let mut stream =
+            fol_stream::FileStream::from_file(app_dir.join("leak.fol").to_str().unwrap()).unwrap();
+        let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+        let parsed = fol_parser::ast::AstParser::new()
+            .parse_package(&mut lexer)
+            .unwrap();
+        let resolved = fol_resolver::resolve_package_workspace(parsed).unwrap();
+        let errors = Typechecker::new()
+            .check_resolved_workspace(resolved)
+            .unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message().contains("linear resource")),
+            "expected imported lin record leak error, got: {errors:?}"
+        );
+    }
 }

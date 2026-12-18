@@ -121,10 +121,27 @@ impl Walker<'_> {
                 self.scan_children(node, frame);
             }
             AstNode::QualifiedFunctionCall { path, .. } => {
-                let target = path
-                    .syntax_id()
-                    .and_then(|id| self.target(id, ReferenceKind::QualifiedFunctionCall));
-                self.routine_call(frame, node, target, &path.joined());
+                let syntax_id = path.syntax_id();
+                let target =
+                    syntax_id.and_then(|id| self.target(id, ReferenceKind::QualifiedFunctionCall));
+                let routine = target.is_some_and(|target| {
+                    self.resolved
+                        .symbol(target)
+                        .is_some_and(|symbol| symbol.kind == SymbolKind::Routine)
+                });
+                if routine {
+                    self.routine_call(frame, node, target, &path.joined());
+                } else if syntax_id.is_some_and(|id| {
+                    self.typed
+                        .call_signature(id)
+                        .is_some_and(|signature| signature.procedure)
+                }) {
+                    self.note(
+                        frame,
+                        node,
+                        format!("calls the '{{pro ...}}' routine value '{}'", path.joined()),
+                    );
+                }
                 self.scan_children(node, frame);
             }
             AstNode::Invoke { callee, .. } => {
@@ -139,23 +156,27 @@ impl Walker<'_> {
                 method,
                 ..
             } => {
-                match syntax_id.and_then(|id| self.typed.method_call_target(id)) {
-                    Some(target) if self.is_procedure(target) => {
-                        self.note(frame, node, format!("calls the 'pro' method '{method}'"));
+                let target = syntax_id.and_then(|id| self.typed.method_call_target(id));
+                let is_proc_call = target.is_some_and(|target| self.is_procedure(target))
+                    || syntax_id.is_some_and(|id| {
+                        (self.typed.is_constraint_call_site(id) || target.is_some())
+                            && self
+                                .typed
+                                .call_signature(id)
+                                .is_some_and(|signature| signature.procedure)
+                    });
+                if is_proc_call {
+                    self.note(frame, node, format!("calls the 'pro' method '{method}'"));
+                } else if target.is_none() && (method == "lock" || method == "unlock") {
+                    self.note(frame, node, format!("calls '.{method}()' on a mutex"));
+                } else if target.is_none() && MUTATING_METHODS.contains(&method.as_str()) {
+                    if let Some(name) = self.global_root(object) {
+                        self.note(
+                            frame,
+                            node,
+                            format!("changes the global '{name}' with '.{method}()'"),
+                        );
                     }
-                    None if method == "lock" || method == "unlock" => {
-                        self.note(frame, node, format!("calls '.{method}()' on a mutex"));
-                    }
-                    None if MUTATING_METHODS.contains(&method.as_str()) => {
-                        if let Some(name) = self.global_root(object) {
-                            self.note(
-                                frame,
-                                node,
-                                format!("changes the global '{name}' with '.{method}()'"),
-                            );
-                        }
-                    }
-                    _ => {}
                 }
                 self.scan_children(node, frame);
             }
@@ -423,30 +444,90 @@ impl Walker<'_> {
         })
     }
 
-    /// A channel sender on the right of `|`: `c[tx]` or a sender value.
-    fn is_sender(&self, node: &AstNode) -> bool {
-        let syntax_id = match node {
-            AstNode::ChannelAccess {
-                endpoint: ChannelEndpoint::Tx,
-                ..
-            } => return true,
+    fn expr_type_id(&self, node: &AstNode) -> Option<crate::CheckedTypeId> {
+        let node = strip(node);
+        if let Some(id) = own_syntax_id(node) {
+            if let Some(ty) = self.typed.typed_node(id).and_then(|n| n.inferred_type) {
+                return Some(ty);
+            }
+        }
+        match node {
             AstNode::Identifier {
                 syntax_id: Some(syntax_id),
                 ..
-            } => *syntax_id,
-            _ => return false,
-        };
-        self.target(syntax_id, ReferenceKind::Identifier)
-            .and_then(|symbol| self.typed.typed_symbol(symbol))
-            .and_then(|symbol| symbol.declared_type)
-            .and_then(|type_id| self.typed.type_table().get(type_id))
-            .is_some_and(|checked| {
-                let checked = match checked {
-                    CheckedType::Borrowed { inner, .. } => self.typed.type_table().get(*inner),
-                    other => Some(other),
+            } => self
+                .target(*syntax_id, ReferenceKind::Identifier)
+                .and_then(|symbol| self.typed.typed_symbol(symbol))
+                .and_then(|symbol| symbol.declared_type),
+            AstNode::QualifiedIdentifier { path } => path
+                .syntax_id()
+                .and_then(|id| self.target(id, ReferenceKind::QualifiedIdentifier))
+                .and_then(|symbol| self.typed.typed_symbol(symbol))
+                .and_then(|symbol| symbol.declared_type),
+            AstNode::FieldAccess { object, field } => {
+                let obj_ty = self.expr_type_id(object)?;
+                let apparent = crate::exprs::helpers::apparent_type_id(self.typed, obj_ty).ok()?;
+                let inner = match self.typed.type_table().get(apparent)? {
+                    CheckedType::Borrowed { inner, .. }
+                    | CheckedType::Owned { inner }
+                    | CheckedType::Pointer { target: inner, .. } => {
+                        crate::exprs::helpers::apparent_type_id(self.typed, *inner).ok()?
+                    }
+                    _ => apparent,
                 };
-                matches!(checked, Some(CheckedType::ChannelSender { .. }))
-            })
+                match self.typed.type_table().get(inner)? {
+                    CheckedType::Record { fields } => fields.get(field).copied(),
+                    _ => None,
+                }
+            }
+            AstNode::IndexAccess { container, .. } => {
+                let cont_ty = self.expr_type_id(container)?;
+                let apparent = crate::exprs::helpers::apparent_type_id(self.typed, cont_ty).ok()?;
+                let inner = match self.typed.type_table().get(apparent)? {
+                    CheckedType::Borrowed { inner, .. }
+                    | CheckedType::Owned { inner }
+                    | CheckedType::Pointer { target: inner, .. } => {
+                        crate::exprs::helpers::apparent_type_id(self.typed, *inner).ok()?
+                    }
+                    _ => apparent,
+                };
+                match self.typed.type_table().get(inner)? {
+                    CheckedType::Array { element_type, .. }
+                    | CheckedType::Vector { element_type }
+                    | CheckedType::Sequence { element_type } => Some(*element_type),
+                    CheckedType::Map { value_type, .. } => Some(*value_type),
+                    _ => None,
+                }
+            }
+            AstNode::OwnershipOp { operand, .. } => self.expr_type_id(operand),
+            _ => None,
+        }
+    }
+
+    fn is_sender(&self, node: &AstNode) -> bool {
+        if matches!(
+            strip(node),
+            AstNode::ChannelAccess {
+                endpoint: ChannelEndpoint::Tx,
+                ..
+            }
+        ) {
+            return true;
+        }
+        let Some(type_id) = self.expr_type_id(node) else {
+            return false;
+        };
+        let apparent =
+            crate::exprs::helpers::apparent_type_id(self.typed, type_id).unwrap_or(type_id);
+        let checked = match self.typed.type_table().get(apparent) {
+            Some(CheckedType::Borrowed { inner, .. }) => {
+                let inner_app =
+                    crate::exprs::helpers::apparent_type_id(self.typed, *inner).unwrap_or(*inner);
+                self.typed.type_table().get(inner_app)
+            }
+            other => other,
+        };
+        matches!(checked, Some(CheckedType::ChannelSender { .. }))
     }
 }
 

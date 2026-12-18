@@ -39,7 +39,14 @@ pub(crate) fn refine_channel_parameters(typed: &mut TypedProgram) -> Result<(), 
             .iter()
             .filter(|item| !item.node.is_erased_declaration())
         {
-            collect_routines(typed, &resolved, source_unit, &item.node, &mut routines)?;
+            collect_routines(
+                typed,
+                &resolved,
+                source_unit,
+                &item.node,
+                true,
+                &mut routines,
+            )?;
         }
     }
 
@@ -146,7 +153,14 @@ pub(crate) fn validate_endpoint_lifecycles(typed: &TypedProgram) -> Result<(), T
             .iter()
             .filter(|item| !item.node.is_erased_declaration())
         {
-            collect_routines(typed, resolved, source_unit, &item.node, &mut routines)?;
+            collect_routines(
+                typed,
+                resolved,
+                source_unit,
+                &item.node,
+                false,
+                &mut routines,
+            )?;
         }
     }
     for info in &routines {
@@ -160,9 +174,11 @@ fn collect_routines<'a>(
     resolved: &ResolvedProgram,
     source_unit: SourceUnitId,
     node: &'a AstNode,
+    skip_std_decls: bool,
     routines: &mut Vec<RoutineInfo<'a>>,
 ) -> Result<(), TypecheckError> {
     match strip_comments(node) {
+        AstNode::StdDecl { .. } if skip_std_decls => {}
         AstNode::FunDecl {
             syntax_id,
             name,
@@ -212,6 +228,9 @@ fn collect_routines<'a>(
                 if let Some(CheckedType::Channel { element_type }) = typed
                     .typed_symbol(param_symbol)
                     .and_then(|symbol| symbol.declared_type)
+                    .map(|type_id| {
+                        crate::exprs::helpers::apparent_type_id(typed, type_id).unwrap_or(type_id)
+                    })
                     .and_then(|type_id| typed.type_table().get(type_id))
                 {
                     channel_params.insert(index, *element_type);
@@ -229,13 +248,35 @@ fn collect_routines<'a>(
                 inquiries,
             });
             for child in body.iter().chain(inquiries) {
-                collect_nested_routines(typed, resolved, source_unit, child, routines)?;
+                collect_nested_routines(
+                    typed,
+                    resolved,
+                    source_unit,
+                    child,
+                    skip_std_decls,
+                    routines,
+                )?;
             }
         }
         other => {
+            let mut child_error = None;
             other.for_each_child(&mut |child| {
-                let _ = collect_routines(typed, resolved, source_unit, child, routines);
+                if child_error.is_none() {
+                    if let Err(error) = collect_routines(
+                        typed,
+                        resolved,
+                        source_unit,
+                        child,
+                        skip_std_decls,
+                        routines,
+                    ) {
+                        child_error = Some(error);
+                    }
+                }
             });
+            if let Some(error) = child_error {
+                return Err(error);
+            }
         }
     }
     Ok(())
@@ -246,11 +287,15 @@ fn collect_nested_routines<'a>(
     resolved: &ResolvedProgram,
     source_unit: SourceUnitId,
     node: &'a AstNode,
+    skip_std_decls: bool,
     routines: &mut Vec<RoutineInfo<'a>>,
 ) -> Result<(), TypecheckError> {
     let node = strip_comments(node);
     if matches!(node, AstNode::FunDecl { .. } | AstNode::ProDecl { .. }) {
-        return collect_routines(typed, resolved, source_unit, node, routines);
+        return collect_routines(typed, resolved, source_unit, node, skip_std_decls, routines);
+    }
+    if matches!(node, AstNode::StdDecl { .. }) && skip_std_decls {
+        return Ok(());
     }
     if matches!(
         node,
@@ -261,7 +306,14 @@ fn collect_nested_routines<'a>(
     let mut err = None;
     node.for_each_child(&mut |child| {
         if err.is_none() {
-            if let Err(e) = collect_nested_routines(typed, resolved, source_unit, child, routines) {
+            if let Err(e) = collect_nested_routines(
+                typed,
+                resolved,
+                source_unit,
+                child,
+                skip_std_decls,
+                routines,
+            ) {
                 err = Some(e);
             }
         }
@@ -1129,8 +1181,10 @@ fn validate_sender_call_target(
     for (arg, param_index) in bind_argument_positions(args, &signature.param_names) {
         let expected = signature.params.get(param_index).copied();
         if !expected.is_some_and(|expected| {
+            let apparent =
+                crate::exprs::helpers::apparent_type_id(typed, expected).unwrap_or(expected);
             matches!(
-                typed.type_table().get(expected),
+                typed.type_table().get(apparent),
                 Some(CheckedType::ChannelSender { .. })
             )
         }) {

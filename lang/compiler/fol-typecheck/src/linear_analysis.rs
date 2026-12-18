@@ -62,10 +62,111 @@ struct Context {
     in_deferred: bool,
 }
 
+struct IndexedBinding {
+    id: SymbolId,
+    scope: ScopeId,
+    origin: Option<SyntaxOrigin>,
+    kind: SymbolKind,
+}
+
+/// Index of parameter and local binding symbols built once per program.
+struct SymbolIndex {
+    params_by_scope: BTreeMap<(SourceUnitId, ScopeId, String), SymbolId>,
+    bindings_by_unit_name: BTreeMap<(SourceUnitId, String), Vec<IndexedBinding>>,
+}
+
+impl SymbolIndex {
+    fn build(resolved: &ResolvedProgram) -> Self {
+        let mut params_by_scope = BTreeMap::new();
+        let mut bindings_by_unit_name: BTreeMap<(SourceUnitId, String), Vec<IndexedBinding>> =
+            BTreeMap::new();
+        for (id, symbol) in resolved.symbols.iter_with_ids() {
+            match symbol.kind {
+                SymbolKind::Parameter => {
+                    params_by_scope
+                        .entry((symbol.source_unit, symbol.scope, symbol.name.clone()))
+                        .or_insert(id);
+                }
+                SymbolKind::ValueBinding
+                | SymbolKind::LabelBinding
+                | SymbolKind::DestructureBinding => {
+                    bindings_by_unit_name
+                        .entry((symbol.source_unit, symbol.name.clone()))
+                        .or_default()
+                        .push(IndexedBinding {
+                            id,
+                            scope: symbol.scope,
+                            origin: symbol.origin.clone(),
+                            kind: symbol.kind,
+                        });
+                }
+                _ => {}
+            }
+        }
+        Self {
+            params_by_scope,
+            bindings_by_unit_name,
+        }
+    }
+
+    fn parameter_symbol(
+        &self,
+        source_unit: SourceUnitId,
+        scope: ScopeId,
+        name: &str,
+    ) -> Option<SymbolId> {
+        self.params_by_scope
+            .get(&(source_unit, scope, name.to_string()))
+            .copied()
+    }
+
+    fn binding_symbol(
+        &self,
+        resolved: &ResolvedProgram,
+        routine: &RoutineScope,
+        name: &str,
+        syntax_id: Option<SyntaxNodeId>,
+        destructure_only: bool,
+    ) -> Option<SymbolId> {
+        let origin = syntax_id.and_then(|id| resolved.syntax_index().origin(id));
+        let entries = self
+            .bindings_by_unit_name
+            .get(&(routine.source_unit, name.to_string()))?;
+        let candidates: Vec<_> = entries
+            .iter()
+            .filter(|entry| {
+                let kind_ok = if destructure_only {
+                    entry.kind == SymbolKind::DestructureBinding
+                } else {
+                    matches!(
+                        entry.kind,
+                        SymbolKind::ValueBinding | SymbolKind::LabelBinding
+                    )
+                };
+                kind_ok && scope_descends_from(resolved, entry.scope, routine.scope)
+            })
+            .collect();
+        if let Some(origin) = origin {
+            if let Some(entry) = candidates
+                .iter()
+                .find(|entry| entry.origin.as_ref() == Some(origin))
+            {
+                return Some(entry.id);
+            }
+        }
+        if candidates.len() == 1 {
+            Some(candidates[0].id)
+        } else {
+            None
+        }
+    }
+}
+
 /// Check every routine in the program for linear-resource discipline.
 pub(crate) fn validate_linear_resources(typed: &TypedProgram) -> Result<(), TypecheckError> {
     let resolved = typed.resolved();
     let syntax = resolved.syntax();
+    let index = SymbolIndex::build(resolved);
 
     for (source_index, unit) in syntax.source_units.iter().enumerate() {
         if unit.kind == ParsedSourceUnitKind::Build {
@@ -78,10 +179,10 @@ pub(crate) fn validate_linear_resources(typed: &TypedProgram) -> Result<(), Type
             .iter()
             .filter(|item| !item.node.is_erased_declaration())
         {
-            collect_routines(resolved, source_unit, &item.node, &mut routines);
+            collect_routines(resolved, &index, source_unit, &item.node, &mut routines);
         }
         for routine in &routines {
-            analyze_routine(typed, resolved, routine)?;
+            analyze_routine(typed, resolved, &index, routine)?;
         }
     }
     Ok(())
@@ -89,6 +190,7 @@ pub(crate) fn validate_linear_resources(typed: &TypedProgram) -> Result<(), Type
 
 fn collect_routines(
     resolved: &ResolvedProgram,
+    index: &SymbolIndex,
     source_unit: SourceUnitId,
     node: &AstNode,
     routines: &mut Vec<RoutineScope>,
@@ -109,14 +211,12 @@ fn collect_routines(
             body,
             ..
         } => {
-            // A routine whose signature scope cannot be recovered is skipped
-            // rather than guessed at: without the scope, parameter symbols
-            // cannot be told apart from same-named bindings elsewhere.
             if let Some(scope) = syntax_id.and_then(|id| resolved.scope_for_syntax(id)) {
                 let params = params
                     .iter()
                     .filter_map(|param| {
-                        parameter_symbol(resolved, source_unit, scope, &param.name)
+                        index
+                            .parameter_symbol(source_unit, scope, &param.name)
                             .map(|symbol| (symbol, param.name.clone(), None))
                     })
                     .collect();
@@ -128,45 +228,57 @@ fn collect_routines(
                     params,
                 });
             }
-            for child in body {
-                collect_routines(resolved, source_unit, child, routines);
+            for child in node.children() {
+                collect_routines(resolved, index, source_unit, child, routines);
+            }
+        }
+        AstNode::AnonymousFun {
+            syntax_id,
+            params,
+            body,
+            ..
+        }
+        | AstNode::AnonymousPro {
+            syntax_id,
+            params,
+            body,
+            ..
+        } => {
+            if let Some(scope) = syntax_id.and_then(|id| resolved.scope_for_syntax(id)) {
+                let params = params
+                    .iter()
+                    .filter_map(|param| {
+                        index
+                            .parameter_symbol(source_unit, scope, &param.name)
+                            .map(|symbol| (symbol, param.name.clone(), None))
+                    })
+                    .collect();
+                routines.push(RoutineScope {
+                    name: "<anonymous>".to_string(),
+                    source_unit,
+                    scope,
+                    body: body.clone(),
+                    params,
+                });
+            }
+            for child in node.children() {
+                collect_routines(resolved, index, source_unit, child, routines);
             }
         }
         other => {
             for child in other.children() {
-                collect_routines(resolved, source_unit, child, routines);
+                collect_routines(resolved, index, source_unit, child, routines);
             }
         }
     }
 }
 
-fn parameter_symbol(
-    resolved: &ResolvedProgram,
-    source_unit: SourceUnitId,
-    scope: ScopeId,
-    name: &str,
-) -> Option<SymbolId> {
-    resolved
-        .symbols
-        .iter_with_ids()
-        .find(|(_, symbol)| {
-            symbol.source_unit == source_unit
-                && symbol.scope == scope
-                && symbol.kind == SymbolKind::Parameter
-                && symbol.name == name
-        })
-        .map(|(id, _)| id)
-}
-
 fn analyze_routine(
     typed: &TypedProgram,
     resolved: &ResolvedProgram,
+    index: &SymbolIndex,
     routine: &RoutineScope,
 ) -> Result<(), TypecheckError> {
-    // An owned linear parameter arrives with its obligation attached: the
-    // caller transferred it, so this routine now owes the release. A borrowed
-    // one does not, which is why `type_resolves_to_lin` refuses to peel a
-    // borrow.
     let mut state = State::new();
     for (symbol, name, origin) in &routine.params {
         if symbol_is_linear(typed, *symbol) {
@@ -183,9 +295,17 @@ fn analyze_routine(
 
     let entry: BTreeSet<SymbolId> = state.keys().copied().collect();
     let context = Context::default();
-    if let Some(state) = walk_block(typed, resolved, routine, &context, &routine.body, state)? {
-        // Falling off the end of a routine still holding one is the plain leak
-        // case, and the one a reader is most likely to write by accident.
+    if let Some(state) = walk_block(
+        typed,
+        resolved,
+        index,
+        routine,
+        &context,
+        &routine.body,
+        state,
+        false,
+        None,
+    )? {
         reject_first_held(&state, &entry, |slot| {
             (
                 format!(
@@ -199,29 +319,57 @@ fn analyze_routine(
     Ok(())
 }
 
-/// Walk a statement list.
-///
-/// Returns the state on the fall-through path, or `None` when every path out
-/// of the block diverges (returns, reports, breaks, or panics).
+/// Walk a statement list, returning the fall-through state or `None` on divergence.
+#[allow(clippy::too_many_arguments)]
 fn walk_block(
     typed: &TypedProgram,
     resolved: &ResolvedProgram,
+    index: &SymbolIndex,
     routine: &RoutineScope,
     context: &Context,
     statements: &[AstNode],
     mut state: State,
+    value_producing: bool,
+    mut break_exits: Option<&mut Vec<State>>,
 ) -> Result<Option<State>, TypecheckError> {
     let declared_before: BTreeSet<SymbolId> = state.keys().copied().collect();
+    let last_index = statements.len().saturating_sub(1);
 
-    for statement in statements {
-        match walk_statement(typed, resolved, routine, context, statement, state)? {
+    for (idx, statement) in statements.iter().enumerate() {
+        let is_tail_value = value_producing && idx == last_index;
+        let next = if is_tail_value && !is_statement_only(statement) {
+            if walk_expr(
+                typed,
+                resolved,
+                index,
+                routine,
+                context,
+                statement,
+                &mut state,
+                break_exits.as_deref_mut(),
+            )? {
+                Some(state)
+            } else {
+                None
+            }
+        } else {
+            walk_statement(
+                typed,
+                resolved,
+                index,
+                routine,
+                context,
+                statement,
+                state,
+                break_exits.as_deref_mut(),
+            )?
+        };
+        match next {
             Some(next) => state = next,
             None => return Ok(None),
         }
     }
 
-    // Anything acquired inside this block must be gone by its end. Bindings
-    // from an enclosing scope are the caller's problem, not this block's.
     reject_first_held_in(&state, &declared_before, |slot| {
         (
             format!(
@@ -240,13 +388,60 @@ fn walk_block(
     Ok(Some(state))
 }
 
+fn is_statement_only(node: &AstNode) -> bool {
+    match strip_comments(node) {
+        AstNode::VarDecl { .. }
+        | AstNode::LabDecl { .. }
+        | AstNode::DestructureDecl { .. }
+        | AstNode::Assignment { .. }
+        | AstNode::Return { .. }
+        | AstNode::Break
+        | AstNode::Loop { .. }
+        | AstNode::Dfr { .. }
+        | AstNode::Edf { .. } => true,
+        AstNode::FunctionCall { name, .. } if matches!(name.as_str(), "report" | "panic") => true,
+        _ => false,
+    }
+}
+
+fn collect_pattern_bindings<'a>(
+    pattern: &'a fol_parser::ast::BindingPattern,
+    out: &mut Vec<(&'a str, Option<SyntaxNodeId>)>,
+) {
+    match pattern {
+        fol_parser::ast::BindingPattern::Name(name, syntax_id) => {
+            out.push((name.as_str(), *syntax_id));
+        }
+        fol_parser::ast::BindingPattern::Sequence(parts) => {
+            for part in parts {
+                collect_pattern_bindings(part, out);
+            }
+        }
+        fol_parser::ast::BindingPattern::Rest(_) => {}
+    }
+}
+
+fn is_unconditional_loop(condition: &fol_parser::ast::LoopCondition) -> bool {
+    matches!(
+        condition,
+        fol_parser::ast::LoopCondition::Condition(expr)
+            if matches!(
+                strip_comments(expr),
+                AstNode::Literal(fol_parser::ast::Literal::Boolean(true))
+            )
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn walk_statement(
     typed: &TypedProgram,
     resolved: &ResolvedProgram,
+    index: &SymbolIndex,
     routine: &RoutineScope,
     context: &Context,
     node: &AstNode,
     mut state: State,
+    mut break_exits: Option<&mut Vec<State>>,
 ) -> Result<Option<State>, TypecheckError> {
     let node = strip_comments(node);
     match node {
@@ -263,9 +458,20 @@ fn walk_statement(
             ..
         } => {
             if let Some(value) = value {
-                walk_expr(resolved, context, value, &mut state)?;
+                if !walk_expr(
+                    typed,
+                    resolved,
+                    index,
+                    routine,
+                    context,
+                    value,
+                    &mut state,
+                    break_exits.as_deref_mut(),
+                )? {
+                    return Ok(None);
+                }
             }
-            if let Some(symbol) = binding_symbol(resolved, routine, name, *syntax_id) {
+            if let Some(symbol) = index.binding_symbol(resolved, routine, name, *syntax_id, false) {
                 if symbol_is_linear(typed, symbol) {
                     state.insert(
                         symbol,
@@ -281,8 +487,54 @@ fn walk_statement(
             Ok(Some(state))
         }
 
+        AstNode::DestructureDecl { pattern, value, .. } => {
+            if !walk_expr(
+                typed,
+                resolved,
+                index,
+                routine,
+                context,
+                value,
+                &mut state,
+                break_exits.as_deref_mut(),
+            )? {
+                return Ok(None);
+            }
+            let mut bindings = Vec::new();
+            collect_pattern_bindings(pattern, &mut bindings);
+            for (name, syntax_id) in bindings {
+                if let Some(symbol) = index.binding_symbol(resolved, routine, name, syntax_id, true)
+                {
+                    if symbol_is_linear(typed, symbol) {
+                        state.insert(
+                            symbol,
+                            Slot {
+                                name: name.to_string(),
+                                acquired: syntax_id
+                                    .and_then(|id| resolved.syntax_index().origin(id).cloned())
+                                    .or_else(|| symbol_origin(resolved, symbol)),
+                                held: true,
+                            },
+                        );
+                    }
+                }
+            }
+            Ok(Some(state))
+        }
+
         AstNode::Assignment { target, value } => {
-            walk_expr(resolved, context, value, &mut state)?;
+            if !walk_expr(
+                typed,
+                resolved,
+                index,
+                routine,
+                context,
+                value,
+                &mut state,
+                break_exits.as_deref_mut(),
+            )? {
+                return Ok(None);
+            }
             if let Some(symbol) = identifier_symbol(resolved, target) {
                 if let Some(slot) = state.get_mut(&symbol) {
                     if slot.held {
@@ -294,8 +546,6 @@ fn walk_statement(
                             slot.acquired.clone(),
                         ));
                     }
-                    // Re-acquisition after a release is fine: the obligation
-                    // simply starts again from here.
                     slot.held = true;
                 }
             }
@@ -304,7 +554,18 @@ fn walk_statement(
 
         AstNode::Return { value, syntax_id } => {
             if let Some(value) = value {
-                walk_expr(resolved, context, value, &mut state)?;
+                if !walk_expr(
+                    typed,
+                    resolved,
+                    index,
+                    routine,
+                    context,
+                    value,
+                    &mut state,
+                    break_exits.as_deref_mut(),
+                )? {
+                    return Ok(None);
+                }
             }
             let origin = syntax_id.and_then(|id| resolved.syntax_index().origin(id).cloned());
             reject_any_held(&state, |slot| {
@@ -330,6 +591,13 @@ fn walk_statement(
                     slot.acquired.clone(),
                 )
             })?;
+            if let Some(exits) = break_exits.as_deref_mut() {
+                let outer_state: State = state
+                    .into_iter()
+                    .filter(|(symbol, _)| inside_loop.contains(symbol))
+                    .collect();
+                exits.push(outer_state);
+            }
             Ok(None)
         }
 
@@ -338,7 +606,18 @@ fn walk_statement(
             cases,
             default,
         } => {
-            walk_expr(resolved, context, expr, &mut state)?;
+            if !walk_expr(
+                typed,
+                resolved,
+                index,
+                routine,
+                context,
+                expr,
+                &mut state,
+                break_exits.as_deref_mut(),
+            )? {
+                return Ok(None);
+            }
             let has_on = cases
                 .iter()
                 .any(|case| matches!(case, fol_parser::ast::WhenCase::On { .. }));
@@ -351,20 +630,51 @@ fn walk_statement(
                     }
                 }
             }
-            walk_when(typed, resolved, routine, context, cases, default, state)
+            walk_when(
+                typed,
+                resolved,
+                index,
+                routine,
+                context,
+                cases,
+                default,
+                state,
+                false,
+                break_exits,
+            )
         }
 
         AstNode::Select { arms, default, .. } => {
             for arm in arms {
-                walk_expr(resolved, context, &arm.channel, &mut state)?;
+                if !walk_expr(
+                    typed,
+                    resolved,
+                    index,
+                    routine,
+                    context,
+                    &arm.channel,
+                    &mut state,
+                    break_exits.as_deref_mut(),
+                )? {
+                    return Ok(None);
+                }
             }
-            // Exactly one arm runs. Without a `*` arm the select blocks until
-            // one fires, so unlike `when` there is no fall-through path.
             let mut bodies: Vec<&[AstNode]> = arms.iter().map(|arm| arm.body.as_slice()).collect();
             if let Some(body) = default {
                 bodies.push(body);
             }
-            join_branches(typed, resolved, routine, context, bodies, "select", state)
+            join_branches(
+                typed,
+                resolved,
+                index,
+                routine,
+                context,
+                bodies,
+                "select",
+                state,
+                false,
+                break_exits,
+            )
         }
 
         AstNode::Loop {
@@ -372,16 +682,49 @@ fn walk_statement(
         } => {
             match condition.as_ref() {
                 fol_parser::ast::LoopCondition::Condition(expr) => {
-                    walk_expr(resolved, context, expr, &mut state)?;
+                    if !walk_expr(
+                        typed,
+                        resolved,
+                        index,
+                        routine,
+                        context,
+                        expr,
+                        &mut state,
+                        break_exits.as_deref_mut(),
+                    )? {
+                        return Ok(None);
+                    }
                 }
                 fol_parser::ast::LoopCondition::Iteration {
                     iterable,
                     condition,
                     ..
                 } => {
-                    walk_expr(resolved, context, iterable, &mut state)?;
+                    if !walk_expr(
+                        typed,
+                        resolved,
+                        index,
+                        routine,
+                        context,
+                        iterable,
+                        &mut state,
+                        break_exits.as_deref_mut(),
+                    )? {
+                        return Ok(None);
+                    }
                     if let Some(condition) = condition {
-                        walk_expr(resolved, context, condition, &mut state)?;
+                        if !walk_expr(
+                            typed,
+                            resolved,
+                            index,
+                            routine,
+                            context,
+                            condition,
+                            &mut state,
+                            break_exits.as_deref_mut(),
+                        )? {
+                            return Ok(None);
+                        }
                     }
                 }
             }
@@ -395,8 +738,18 @@ fn walk_statement(
                 loop_entry: Some(state.keys().copied().collect()),
                 in_deferred: context.in_deferred,
             };
-            if let Some(after) = walk_block(typed, resolved, routine, &inner, body, state.clone())?
-            {
+            let mut loop_breaks = Vec::new();
+            if let Some(after) = walk_block(
+                typed,
+                resolved,
+                index,
+                routine,
+                &inner,
+                body,
+                state.clone(),
+                false,
+                Some(&mut loop_breaks),
+            )? {
                 for symbol in &entry {
                     if after.get(symbol).is_some_and(|slot| !slot.held) {
                         let slot = &state[symbol];
@@ -410,36 +763,60 @@ fn walk_statement(
                     }
                 }
             }
-            // The loop body may not run at all, so the state after the loop is
-            // the state before it.
-            Ok(Some(state))
+            let mut exits = Vec::new();
+            if !is_unconditional_loop(condition) {
+                exits.push(state);
+            }
+            exits.extend(loop_breaks);
+            agree_on_release(exits, "loop")
         }
 
-        AstNode::Block { statements, .. } => {
-            walk_block(typed, resolved, routine, context, statements, state)
-        }
+        AstNode::Block { statements, .. } => walk_block(
+            typed,
+            resolved,
+            index,
+            routine,
+            context,
+            statements,
+            state,
+            false,
+            break_exits,
+        ),
 
         AstNode::Dfr { body, .. } | AstNode::Edf { body, .. } => {
             let inner = Context {
                 loop_entry: context.loop_entry.clone(),
                 in_deferred: true,
             };
-            walk_block(typed, resolved, routine, &inner, body, state.clone())?;
+            walk_block(
+                typed,
+                resolved,
+                index,
+                routine,
+                &inner,
+                body,
+                state.clone(),
+                false,
+                None,
+            )?;
             Ok(Some(state))
         }
 
         AstNode::FunctionCall { name, args, .. } if name == "report" => {
             for arg in args {
-                walk_expr(resolved, context, arg, &mut state)?;
+                if !walk_expr(
+                    typed,
+                    resolved,
+                    index,
+                    routine,
+                    context,
+                    arg,
+                    &mut state,
+                    break_exits.as_deref_mut(),
+                )? {
+                    return Ok(None);
+                }
             }
-            // Resolution 4 of the decision record: the language refuses the
-            // case it cannot represent honestly. Reporting here would leave
-            // two errors -- the body's and the release's -- competing for one
-            // result channel, and whichever won, the other would vanish.
-            //
-            // The caret goes on the `report` and the acquisition is a secondary
-            // label, because a reader who wrote the report needs to see both
-            // ends before the rule stops looking arbitrary.
             if let Some(slot) = state.values().find(|slot| slot.held) {
                 let mut error = error_at(
                     format!(
@@ -461,17 +838,23 @@ fn walk_statement(
 
         AstNode::FunctionCall { name, args, .. } if name == "panic" => {
             for arg in args {
-                walk_expr(resolved, context, arg, &mut state)?;
+                if !walk_expr(
+                    typed,
+                    resolved,
+                    index,
+                    routine,
+                    context,
+                    arg,
+                    &mut state,
+                    break_exits.as_deref_mut(),
+                )? {
+                    return Ok(None);
+                }
             }
-            // A panic abandons the frame entirely; there is no path on which
-            // the release could have been written.
             Ok(None)
         }
 
         other => {
-            // A call whose result is linear and whose result nobody binds
-            // leaks it at the call site, before the flow walk has anything to
-            // track. FOL has no must-use rule to lean on, so the check is here.
             if let Some(name) = discarded_linear_call(typed, resolved, other) {
                 return Err(error_at(
                     format!(
@@ -480,19 +863,32 @@ fn walk_statement(
                     node_origin(resolved, other),
                 ));
             }
-            walk_expr(resolved, context, other, &mut state)?;
-            Ok(Some(state))
+            if walk_expr(
+                typed,
+                resolved,
+                index,
+                routine,
+                context,
+                other,
+                &mut state,
+                break_exits,
+            )? {
+                Ok(Some(state))
+            } else {
+                Ok(None)
+            }
         }
     }
 }
 
-/// Whether the routine behind `symbol` returns a linear resource.
 fn routine_returns_linear(typed: &TypedProgram, symbol: SymbolId) -> bool {
-    let Some(CheckedType::Routine(routine)) = typed
-        .typed_symbol(symbol)
-        .and_then(|symbol| symbol.declared_type)
-        .and_then(|type_id| typed.type_table().get(type_id))
-    else {
+    let Some(type_id) = typed.typed_symbol(symbol).and_then(|s| s.declared_type) else {
+        return false;
+    };
+    let Ok(apparent) = crate::exprs::helpers::apparent_type_id(typed, type_id) else {
+        return false;
+    };
+    let Some(CheckedType::Routine(routine)) = typed.type_table().get(apparent) else {
         return false;
     };
     routine
@@ -500,34 +896,92 @@ fn routine_returns_linear(typed: &TypedProgram, symbol: SymbolId) -> bool {
         .is_some_and(|type_id| typed.type_resolves_to_lin(type_id))
 }
 
-/// The name of a called routine whose linear result this statement throws away.
+fn expr_type_id(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    node: &AstNode,
+) -> Option<crate::CheckedTypeId> {
+    let node = strip_comments(node);
+    if let Some(id) = node.syntax_id() {
+        if let Some(ty) = typed.typed_node(id).and_then(|n| n.inferred_type) {
+            return Some(ty);
+        }
+    }
+    match node {
+        AstNode::Identifier { .. } => {
+            let sym = identifier_symbol(resolved, node)?;
+            typed.typed_symbol(sym).and_then(|s| s.declared_type)
+        }
+        AstNode::Invoke { callee, .. } => {
+            let callee_ty = expr_type_id(typed, resolved, callee)?;
+            let apparent = crate::exprs::helpers::apparent_type_id(typed, callee_ty).ok()?;
+            match typed.type_table().get(apparent) {
+                Some(CheckedType::Routine(sig)) => sig.return_type,
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 fn discarded_linear_call(
     typed: &TypedProgram,
     resolved: &ResolvedProgram,
     node: &AstNode,
 ) -> Option<String> {
-    let (symbol, name) = match strip_comments(node) {
+    let (syntax_id, symbol, name) = match strip_comments(node) {
         AstNode::FunctionCall {
             syntax_id: Some(syntax_id),
             name,
             ..
         } => (
+            Some(*syntax_id),
             call_target(resolved, *syntax_id, ReferenceKind::FunctionCall),
             name.clone(),
         ),
-        AstNode::QualifiedFunctionCall { path, .. } => (
-            path.final_syntax_id
-                .or(path.syntax_id)
-                .and_then(|id| call_target(resolved, id, ReferenceKind::QualifiedFunctionCall)),
-            path.segments.join("::"),
-        ),
+        AstNode::QualifiedFunctionCall { path, .. } => {
+            let id = path.final_syntax_id.or(path.syntax_id);
+            (
+                id,
+                id.and_then(|id| call_target(resolved, id, ReferenceKind::QualifiedFunctionCall)),
+                path.segments.join("::"),
+            )
+        }
         AstNode::MethodCall {
             syntax_id: Some(syntax_id),
             method,
             ..
-        } => (typed.method_call_target(*syntax_id), method.clone()),
+        } => (
+            Some(*syntax_id),
+            typed.method_call_target(*syntax_id),
+            method.clone(),
+        ),
+        AstNode::Invoke { callee, .. } => {
+            let callee_ty = expr_type_id(typed, resolved, callee)?;
+            let apparent = crate::exprs::helpers::apparent_type_id(typed, callee_ty).ok()?;
+            let Some(CheckedType::Routine(sig)) = typed.type_table().get(apparent) else {
+                return None;
+            };
+            let returns_lin = sig
+                .return_type
+                .is_some_and(|type_id| typed.type_resolves_to_lin(type_id));
+            return returns_lin.then(|| "<invoke>".to_string());
+        }
         _ => return None,
     };
+    if let Some(id) = syntax_id {
+        if typed
+            .call_signature(id)
+            .and_then(|sig| sig.return_type)
+            .is_some_and(|type_id| typed.type_resolves_to_lin(type_id))
+            || typed
+                .typed_node(id)
+                .and_then(|node| node.inferred_type)
+                .is_some_and(|type_id| typed.type_resolves_to_lin(type_id))
+        {
+            return Some(name);
+        }
+    }
     let symbol = symbol?;
     routine_returns_linear(typed, symbol).then_some(name)
 }
@@ -551,11 +1005,14 @@ fn node_origin(resolved: &ResolvedProgram, node: &AstNode) -> Option<SyntaxOrigi
 fn walk_when(
     typed: &TypedProgram,
     resolved: &ResolvedProgram,
+    index: &SymbolIndex,
     routine: &RoutineScope,
     context: &Context,
     cases: &[fol_parser::ast::WhenCase],
     default: &Option<Vec<AstNode>>,
     state: State,
+    value_producing: bool,
+    mut break_exits: Option<&mut Vec<State>>,
 ) -> Result<Option<State>, TypecheckError> {
     let mut survivors: Vec<State> = Vec::new();
     for case in cases {
@@ -579,10 +1036,13 @@ fn walk_when(
         if let Some(mut after) = walk_block(
             typed,
             resolved,
+            index,
             routine,
             context,
             case_body(case),
             branch_state,
+            value_producing,
+            break_exits.as_deref_mut(),
         )? {
             if let Some((sym, _, _)) = &on_binding {
                 if let Some(slot) = after.remove(sym) {
@@ -601,7 +1061,17 @@ fn walk_when(
         }
     }
     let default_body: &[AstNode] = default.as_deref().unwrap_or(&[]);
-    if let Some(after) = walk_block(typed, resolved, routine, context, default_body, state)? {
+    if let Some(after) = walk_block(
+        typed,
+        resolved,
+        index,
+        routine,
+        context,
+        default_body,
+        state,
+        value_producing,
+        break_exits,
+    )? {
         survivors.push(after);
     }
     agree_on_release(survivors, "when")
@@ -641,28 +1111,38 @@ fn on_binding_symbol(
     Some((symbol.id, name.clone(), origin))
 }
 
-/// Walk each branch from the same entry state and require that the branches
-/// which fall through agree on every resource's release state.
 #[allow(clippy::too_many_arguments)]
 fn join_branches(
     typed: &TypedProgram,
     resolved: &ResolvedProgram,
+    index: &SymbolIndex,
     routine: &RoutineScope,
     context: &Context,
     bodies: Vec<&[AstNode]>,
     construct: &str,
     state: State,
+    value_producing: bool,
+    mut break_exits: Option<&mut Vec<State>>,
 ) -> Result<Option<State>, TypecheckError> {
     let mut survivors: Vec<State> = Vec::new();
     for body in bodies {
-        if let Some(after) = walk_block(typed, resolved, routine, context, body, state.clone())? {
+        if let Some(after) = walk_block(
+            typed,
+            resolved,
+            index,
+            routine,
+            context,
+            body,
+            state.clone(),
+            value_producing,
+            break_exits.as_deref_mut(),
+        )? {
             survivors.push(after);
         }
     }
     agree_on_release(survivors, construct)
 }
 
-/// The common state of the surviving branches, or the first disagreement.
 fn agree_on_release(
     survivors: Vec<State>,
     construct: &str,
@@ -698,20 +1178,23 @@ fn case_body(case: &fol_parser::ast::WhenCase) -> &[AstNode] {
     }
 }
 
-/// Walk an expression, recording consumptions and refusing bad uses.
+/// Walk an expression, returning `true` if evaluation can fall through or `false` if it diverges.
+#[allow(clippy::too_many_arguments)]
 fn walk_expr(
+    typed: &TypedProgram,
     resolved: &ResolvedProgram,
+    index: &SymbolIndex,
+    routine: &RoutineScope,
     context: &Context,
     node: &AstNode,
     state: &mut State,
-) -> Result<(), TypecheckError> {
+    mut break_exits: Option<&mut Vec<State>>,
+) -> Result<bool, TypecheckError> {
     let node = strip_comments(node);
 
-    // A nested routine or closure has its own frame; a linear resource cannot
-    // travel into one, because the obligation would leave the scope that owes
-    // it with nothing left to prove.
     if is_capturing_node(node) {
-        return reject_linear_capture(resolved, node, state);
+        reject_linear_capture(resolved, node, state)?;
+        return Ok(true);
     }
 
     if let AstNode::OwnershipOp {
@@ -724,7 +1207,8 @@ fn walk_expr(
         if consuming {
             if let Some(symbol) = place_root_symbol(resolved, operand) {
                 if state.contains_key(&symbol) {
-                    return consume(context, state, symbol);
+                    consume(context, state, symbol)?;
+                    return Ok(true);
                 }
             }
         }
@@ -759,13 +1243,23 @@ fn walk_expr(
         }
     }
 
-    // Control flow nested inside an expression obeys the statement rules.
     match node {
         AstNode::FunctionCall { name, args, .. } if name == "report" => {
             for arg in args {
-                walk_expr(resolved, context, arg, state)?;
+                if !walk_expr(
+                    typed,
+                    resolved,
+                    index,
+                    routine,
+                    context,
+                    arg,
+                    state,
+                    break_exits.as_deref_mut(),
+                )? {
+                    return Ok(false);
+                }
             }
-            return reject_any_held(state, |slot| {
+            reject_any_held(state, |slot| {
                 (
                     format!(
                         "cannot report while holding the linear resource '{}': the release can fail too, and only one error can be returned; release '{}' before reporting",
@@ -773,13 +1267,42 @@ fn walk_expr(
                     ),
                     node_origin(resolved, node).or_else(|| slot.acquired.clone()),
                 )
-            });
+            })?;
+            return Ok(false);
+        }
+        AstNode::FunctionCall { name, args, .. } if name == "panic" => {
+            for arg in args {
+                if !walk_expr(
+                    typed,
+                    resolved,
+                    index,
+                    routine,
+                    context,
+                    arg,
+                    state,
+                    break_exits.as_deref_mut(),
+                )? {
+                    return Ok(false);
+                }
+            }
+            return Ok(false);
         }
         AstNode::Return { value, .. } => {
             if let Some(value) = value {
-                walk_expr(resolved, context, value, state)?;
+                if !walk_expr(
+                    typed,
+                    resolved,
+                    index,
+                    routine,
+                    context,
+                    value,
+                    state,
+                    break_exits.as_deref_mut(),
+                )? {
+                    return Ok(false);
+                }
             }
-            return reject_any_held(state, |slot| {
+            reject_any_held(state, |slot| {
                 (
                     format!(
                         "returning here would abandon the linear resource '{}'; release it before the return",
@@ -787,94 +1310,302 @@ fn walk_expr(
                     ),
                     node_origin(resolved, node).or_else(|| slot.acquired.clone()),
                 )
-            });
+            })?;
+            return Ok(false);
+        }
+        AstNode::Break => {
+            let inside_loop = context.loop_entry.clone().unwrap_or_default();
+            reject_first_held_in(state, &inside_loop, |slot| {
+                (
+                    format!(
+                        "breaking here would abandon the linear resource '{}'; release it before the break",
+                        slot.name
+                    ),
+                    slot.acquired.clone(),
+                )
+            })?;
+            if let Some(exits) = break_exits.as_deref_mut() {
+                let outer_state: State = state
+                    .iter()
+                    .filter(|(symbol, _)| inside_loop.contains(symbol))
+                    .map(|(symbol, slot)| (*symbol, slot.clone()))
+                    .collect();
+                exits.push(outer_state);
+            }
+            return Ok(false);
+        }
+        AstNode::Block { statements, .. } => {
+            return match walk_block(
+                typed,
+                resolved,
+                index,
+                routine,
+                context,
+                statements,
+                state.clone(),
+                true,
+                break_exits,
+            )? {
+                Some(after) => {
+                    *state = after;
+                    Ok(true)
+                }
+                None => Ok(false),
+            };
         }
         AstNode::BinaryOp {
             op: BinaryOperator::PipeOr,
             left,
             right,
         } => {
-            walk_expr(resolved, context, left, state)?;
+            if !walk_expr(
+                typed,
+                resolved,
+                index,
+                routine,
+                context,
+                left,
+                state,
+                break_exits.as_deref_mut(),
+            )? {
+                return Ok(false);
+            }
             if let Some(symbol) = identifier_symbol(resolved, left) {
                 if state.get(&symbol).is_some_and(|slot| slot.held) {
                     consume(context, state, symbol)?;
                 }
             }
-            return walk_expr(resolved, context, right, state);
+            let lhs_ok = state.clone();
+            let rhs_after = match strip_comments(right) {
+                AstNode::PipeOrHandler {
+                    syntax_id,
+                    binding,
+                    body,
+                    ..
+                } => {
+                    let mut rhs_state = state.clone();
+                    let handler_binding = syntax_id
+                        .and_then(|id| resolved.scope_for_syntax(id))
+                        .and_then(|scope| {
+                            resolved
+                                .symbols_in_scope(scope)
+                                .into_iter()
+                                .find(|s| s.kind == SymbolKind::ValueBinding && s.name == *binding)
+                        })
+                        .filter(|sym| symbol_is_linear(typed, sym.id))
+                        .map(|sym| (sym.id, binding.clone(), sym.origin.clone()));
+                    if let Some((sym, name, origin)) = &handler_binding {
+                        rhs_state.insert(
+                            *sym,
+                            Slot {
+                                name: name.clone(),
+                                acquired: origin.clone(),
+                                held: true,
+                            },
+                        );
+                    }
+                    let after = walk_block(
+                        typed,
+                        resolved,
+                        index,
+                        routine,
+                        context,
+                        body,
+                        rhs_state,
+                        true,
+                        break_exits,
+                    )?;
+                    if let Some(mut after) = after {
+                        if let Some((sym, _, _)) = &handler_binding {
+                            if let Some(slot) = after.remove(sym) {
+                                if slot.held {
+                                    return Err(error_at(
+                                        format!(
+                                            "the scope ends while still holding the linear resource '{}'; release it with a consuming call or discard the failure with '[fin]{}'",
+                                            slot.name, slot.name
+                                        ),
+                                        slot.acquired,
+                                    ));
+                                }
+                            }
+                        }
+                        Some(after)
+                    } else {
+                        None
+                    }
+                }
+                _ => walk_block(
+                    typed,
+                    resolved,
+                    index,
+                    routine,
+                    context,
+                    std::slice::from_ref(right),
+                    state.clone(),
+                    true,
+                    break_exits,
+                )?,
+            };
+            let mut survivors = vec![lhs_ok];
+            if let Some(rhs_after) = rhs_after {
+                survivors.push(rhs_after);
+            }
+            if let Some(joined) = agree_on_release(survivors, "||")? {
+                *state = joined;
+                return Ok(true);
+            }
+            return Ok(false);
         }
         AstNode::PatternAccess {
             container,
             patterns,
         } if patterns.is_empty() => {
-            walk_expr(resolved, context, container, state)?;
+            if !walk_expr(
+                typed,
+                resolved,
+                index,
+                routine,
+                context,
+                container,
+                state,
+                break_exits,
+            )? {
+                return Ok(false);
+            }
             if let Some(symbol) = identifier_symbol(resolved, container) {
                 if state.get(&symbol).is_some_and(|slot| slot.held) {
                     consume(context, state, symbol)?;
                 }
             }
-            return Ok(());
+            return Ok(true);
         }
         AstNode::UnaryOp {
             op: UnaryOperator::Unwrap,
             operand,
         } => {
-            walk_expr(resolved, context, operand, state)?;
+            if !walk_expr(
+                typed,
+                resolved,
+                index,
+                routine,
+                context,
+                operand,
+                state,
+                break_exits,
+            )? {
+                return Ok(false);
+            }
             if let Some(symbol) = identifier_symbol(resolved, operand) {
                 if state.get(&symbol).is_some_and(|slot| slot.held) {
                     consume(context, state, symbol)?;
                 }
             }
-            return Ok(());
+            return Ok(true);
         }
         AstNode::When {
             expr,
             cases,
             default,
         } => {
-            walk_expr(resolved, context, expr, state)?;
-            let mut bodies: Vec<&[AstNode]> = cases.iter().map(case_body).collect();
-            bodies.push(default.as_deref().unwrap_or(&[]));
-            return walk_expr_branches(resolved, context, bodies, "when", state);
+            if !walk_expr(
+                typed,
+                resolved,
+                index,
+                routine,
+                context,
+                expr,
+                state,
+                break_exits.as_deref_mut(),
+            )? {
+                return Ok(false);
+            }
+            let has_on = cases
+                .iter()
+                .any(|case| matches!(case, fol_parser::ast::WhenCase::On { .. }));
+            if has_on {
+                if let Some(symbol) = identifier_symbol(resolved, expr) {
+                    if symbol_is_linear_optional(typed, symbol)
+                        && state.get(&symbol).is_some_and(|slot| slot.held)
+                    {
+                        consume(context, state, symbol)?;
+                    }
+                }
+            }
+            return match walk_when(
+                typed,
+                resolved,
+                index,
+                routine,
+                context,
+                cases,
+                default,
+                state.clone(),
+                true,
+                break_exits,
+            )? {
+                Some(joined) => {
+                    *state = joined;
+                    Ok(true)
+                }
+                None => Ok(false),
+            };
         }
         AstNode::Select { arms, default, .. } => {
             for arm in arms {
-                walk_expr(resolved, context, &arm.channel, state)?;
+                if !walk_expr(
+                    typed,
+                    resolved,
+                    index,
+                    routine,
+                    context,
+                    &arm.channel,
+                    state,
+                    break_exits.as_deref_mut(),
+                )? {
+                    return Ok(false);
+                }
             }
             let mut bodies: Vec<&[AstNode]> = arms.iter().map(|arm| arm.body.as_slice()).collect();
             if let Some(body) = default {
                 bodies.push(body);
             }
-            return walk_expr_branches(resolved, context, bodies, "select", state);
+            return match join_branches(
+                typed,
+                resolved,
+                index,
+                routine,
+                context,
+                bodies,
+                "select",
+                state.clone(),
+                true,
+                break_exits,
+            )? {
+                Some(joined) => {
+                    *state = joined;
+                    Ok(true)
+                }
+                None => Ok(false),
+            };
         }
         _ => {}
     }
 
     for child in node.children() {
-        walk_expr(resolved, context, child, state)?;
-    }
-    Ok(())
-}
-
-/// The expression-position counterpart of `join_branches`.
-fn walk_expr_branches(
-    resolved: &ResolvedProgram,
-    context: &Context,
-    bodies: Vec<&[AstNode]>,
-    construct: &str,
-    state: &mut State,
-) -> Result<(), TypecheckError> {
-    let mut survivors = Vec::new();
-    for body in bodies {
-        let mut branch = state.clone();
-        for node in body {
-            walk_expr(resolved, context, node, &mut branch)?;
+        if !walk_expr(
+            typed,
+            resolved,
+            index,
+            routine,
+            context,
+            child,
+            state,
+            break_exits.as_deref_mut(),
+        )? {
+            return Ok(false);
         }
-        survivors.push(branch);
     }
-    if let Some(joined) = agree_on_release(survivors, construct)? {
-        *state = joined;
-    }
-    Ok(())
+    Ok(true)
 }
 
 fn consume(context: &Context, state: &mut State, symbol: SymbolId) -> Result<(), TypecheckError> {
@@ -1032,42 +1763,6 @@ fn place_root_symbol(resolved: &ResolvedProgram, node: &AstNode) -> Option<Symbo
     }
 }
 
-fn binding_symbol(
-    resolved: &ResolvedProgram,
-    routine: &RoutineScope,
-    name: &str,
-    syntax_id: Option<SyntaxNodeId>,
-) -> Option<SymbolId> {
-    let origin = syntax_id.and_then(|id| resolved.syntax_index().origin(id));
-    let candidates = resolved
-        .symbols
-        .iter_with_ids()
-        .filter(|(_, symbol)| {
-            symbol.source_unit == routine.source_unit
-                && symbol.name == name
-                && matches!(
-                    symbol.kind,
-                    SymbolKind::ValueBinding | SymbolKind::LabelBinding
-                )
-                && scope_descends_from(resolved, symbol.scope, routine.scope)
-        })
-        .collect::<Vec<_>>();
-    if let Some(origin) = origin {
-        if let Some((id, _)) = candidates
-            .iter()
-            .copied()
-            .find(|(_, symbol)| symbol.origin.as_ref() == Some(origin))
-        {
-            return Some(id);
-        }
-    }
-    if candidates.len() == 1 {
-        Some(candidates[0].0)
-    } else {
-        None
-    }
-}
-
 fn scope_descends_from(resolved: &ResolvedProgram, mut scope: ScopeId, ancestor: ScopeId) -> bool {
     loop {
         if scope == ancestor {
@@ -1102,4 +1797,178 @@ fn strip_comments(mut node: &AstNode) -> &AstNode {
         node = inner;
     }
     node
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{TypecheckError, Typechecker};
+
+    fn check(source: &str) -> Result<(), Vec<TypecheckError>> {
+        let fixture = fol_testkit::TempFixture::new("linear_analysis");
+        std::fs::create_dir_all(&fixture).unwrap();
+        let path = fixture.join("main.fol");
+        std::fs::write(&path, source).unwrap();
+        let mut stream = fol_stream::FileStream::from_file(path.to_str().unwrap()).unwrap();
+        let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+        let parsed = fol_parser::ast::AstParser::new()
+            .parse_package(&mut lexer)
+            .unwrap();
+        let resolved = fol_resolver::resolve_package(parsed).unwrap();
+        Typechecker::new()
+            .check_resolved_program(resolved)
+            .map(|_| ())
+    }
+
+    const LIN_HEADER: &str = r#"
+typ Handle()(lin, fin): rec = { id: int };
+pro[] (Handle)finalize(): non = {};
+fun[] make(): Handle = { return { id = 1 }; };
+pro[] close(h: Handle): non = { [fin]h; };
+"#;
+
+    #[test]
+    fn break_releasing_outer_lin_cannot_double_release_after_loop() {
+        let header = r#"
+typ Tok()(lin): rec = { id: int };
+fun[] make_tok(): Tok = { return { id = 1 }; };
+pro[] drop_tok(t: Tok): non = { [mov]t; };
+"#;
+        let double_release = format!(
+            "{header}
+pro[] bad(): non = {{
+    var t: Tok = make_tok();
+    loop (true) {{
+        drop_tok([mov]t);
+        break;
+    }}
+    drop_tok([mov]t);
+}};
+"
+        );
+        let err = check(&double_release).unwrap_err();
+        assert!(
+            err.iter()
+                .any(|e| e.message().contains("already been released")),
+            "{err:?}"
+        );
+
+        let conditional_break = format!(
+            "{header}
+pro[] bad_cond(flag: bol): non = {{
+    var t: Tok = make_tok();
+    loop (flag) {{
+        drop_tok([mov]t);
+        break;
+    }}
+    drop_tok([mov]t);
+}};
+"
+        );
+        let err = check(&conditional_break).unwrap_err();
+        assert!(
+            err.iter()
+                .any(|e| e.message().contains("released on some branches")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn pipe_or_forks_and_joins_linear_release_state() {
+        let source = format!(
+            "{LIN_HEADER}
+fun[] fallible(): int / str = {{ return 1; report \"e\"; }};
+pro[] bad(): non = {{
+    var h: Handle = make();
+    var x: int = fallible() || {{ close([mov]h); 0 }};
+}};
+"
+        );
+        let err = check(&source).unwrap_err();
+        assert!(
+            err.iter()
+                .any(|e| e.message().contains("released on some branches")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn anonymous_routines_enforce_linear_discipline() {
+        let source = format!(
+            "{LIN_HEADER}
+pro[] bad(): non = {{
+    var f: {{fun (): int}} = fun[] (): int = {{
+        var h: Handle = make();
+        return 1;
+    }};
+}};
+"
+        );
+        let err = check(&source).unwrap_err();
+        assert!(
+            err.iter().any(|e| e.message().contains("linear resource")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn expression_position_when_enforces_local_linear_bindings() {
+        let source = format!(
+            "{LIN_HEADER}
+fun[] bad(flag: bol): int = {{
+    var x: int = when (flag) {{
+        is (true) {{
+            var h: Handle = make();
+            1
+        }}
+        * {{ 2 }}
+    }};
+    return x;
+}};
+"
+        );
+        let err = check(&source).unwrap_err();
+        assert!(
+            err.iter()
+                .any(|e| e.message().contains("still holding the linear resource")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn destructure_decl_tracks_linear_bindings() {
+        let source = r#"
+typ Tok()(lin): rec = { id: int };
+fun[] pair(): set[Tok, int] = { return { { id = 1 }, 2 }; };
+fun[] bad(): int = {
+    var t, n = pair();
+    return n;
+};
+"#;
+        let err = check(source).unwrap_err();
+        assert!(
+            err.iter().any(|e| e.message().contains("linear resource")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn discarded_invoke_returning_linear_is_rejected() {
+        let source = format!(
+            "{LIN_HEADER}
+fun[] mk_fn(): {{fun (): Handle}} = {{
+    return fun[] (): Handle = {{ return make(); }};
+}};
+pro[] bad(): non = {{
+    mk_fn()();
+}};
+"
+        );
+        let err = check(&source).unwrap_err();
+        assert!(
+            err.iter().any(|e| e
+                .message()
+                .contains("returns a linear resource and its result is discarded")),
+            "{err:?}"
+        );
+    }
 }

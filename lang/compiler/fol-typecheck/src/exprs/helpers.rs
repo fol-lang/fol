@@ -1187,12 +1187,25 @@ pub(crate) fn find_symbol_in_scope_chain(
     name: &str,
     kind: SymbolKind,
 ) -> Option<SymbolId> {
+    find_symbol_in_nearest_scope(resolved, source_unit_id, scope_id, name, &[kind])
+}
+
+/// Walk scopes from innermost to outermost, matching any of `kinds` at each scope before ascending.
+pub(crate) fn find_symbol_in_nearest_scope(
+    resolved: &ResolvedProgram,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    name: &str,
+    kinds: &[SymbolKind],
+) -> Option<SymbolId> {
     let mut current_scope = Some(scope_id);
     while let Some(scope_id) = current_scope {
-        if let Some(symbol_id) =
-            find_symbol_in_scope(resolved, source_unit_id, scope_id, name, kind)
-        {
-            return Some(symbol_id);
+        for &kind in kinds {
+            if let Some(symbol_id) =
+                find_symbol_in_scope(resolved, source_unit_id, scope_id, name, kind)
+            {
+                return Some(symbol_id);
+            }
         }
         current_scope = resolved.scope(scope_id).and_then(|scope| scope.parent);
     }
@@ -1335,6 +1348,7 @@ pub(crate) fn is_v1_assignable(
             match typed.type_table().get(actual_apparent) {
                 Some(CheckedType::Routine(actual_routine)) => {
                     (expected_routine.procedure || !actual_routine.procedure)
+                        && (expected_routine.env_lifetime || !actual_routine.env_lifetime)
                         && expected_routine.params == actual_routine.params
                         && expected_routine.return_type == actual_routine.return_type
                         && expected_routine.error_type == actual_routine.error_type
@@ -1613,22 +1627,13 @@ pub(crate) fn ensure_assignable_target(
                     ),
                 ));
             };
-            let symbol = find_symbol_in_scope_chain(
+            let symbol = find_symbol_in_nearest_scope(
                 resolved,
                 source_unit_id,
                 scope_id,
                 &binding_name,
-                SymbolKind::ValueBinding,
-            )
-            .or_else(|| {
-                find_symbol_in_scope_chain(
-                    resolved,
-                    source_unit_id,
-                    scope_id,
-                    &binding_name,
-                    SymbolKind::Parameter,
-                )
-            });
+                &[SymbolKind::ValueBinding, SymbolKind::Parameter],
+            );
             let declared = symbol
                 .and_then(|symbol| typed.typed_symbol(symbol))
                 .and_then(|symbol| symbol.declared_type);
@@ -1685,22 +1690,13 @@ pub(crate) fn ensure_assignable_target(
                     "indexed assignment targets require a binding-rooted place path",
                 ));
             };
-            let symbol = find_symbol_in_scope_chain(
+            let symbol = find_symbol_in_nearest_scope(
                 resolved,
                 source_unit_id,
                 scope_id,
                 &binding_name,
-                SymbolKind::ValueBinding,
-            )
-            .or_else(|| {
-                find_symbol_in_scope_chain(
-                    resolved,
-                    source_unit_id,
-                    scope_id,
-                    &binding_name,
-                    SymbolKind::Parameter,
-                )
-            });
+                &[SymbolKind::ValueBinding, SymbolKind::Parameter],
+            );
             if symbol
                 .and_then(|symbol| typed.typed_symbol(symbol))
                 .is_some_and(|symbol| symbol.is_mutex)
@@ -1861,11 +1857,24 @@ fn ensure_binding_reassignable(
     scope_id: ScopeId,
     name: &str,
 ) -> Result<(), TypecheckError> {
-    let known_immutable = [SymbolKind::ValueBinding, SymbolKind::LabelBinding]
-        .into_iter()
-        .find_map(|kind| find_symbol_in_scope_chain(resolved, source_unit_id, scope_id, name, kind))
-        .and_then(|symbol_id| typed.typed_symbol(symbol_id))
-        .is_some_and(|symbol| !symbol.is_mutable);
+    let known_immutable = find_symbol_in_nearest_scope(
+        resolved,
+        source_unit_id,
+        scope_id,
+        name,
+        &[
+            SymbolKind::ValueBinding,
+            SymbolKind::LabelBinding,
+            SymbolKind::Parameter,
+        ],
+    )
+    .and_then(|symbol_id| typed.typed_symbol(symbol_id))
+    .is_some_and(|symbol| {
+        matches!(
+            symbol.kind,
+            SymbolKind::ValueBinding | SymbolKind::LabelBinding
+        ) && !symbol.is_mutable
+    });
     if known_immutable {
         return Err(TypecheckError::new(
             TypecheckErrorKind::InvalidInput,
@@ -1944,34 +1953,17 @@ pub(crate) fn resolve_container_method_receiver(
         Some(PlaceStep::Field(field)) => Some((*field).to_string()),
         _ => None,
     };
-    // A capture is looked for first: inside a routine value the body's `c` names
-    // the capture, not the outer binding it was taken from, and only the capture
-    // carries that body's ownership state.
-    let symbol = find_symbol_in_scope_chain(
+    let symbol = find_symbol_in_nearest_scope(
         resolved,
         source_unit_id,
         scope_id,
         &binding_name,
-        SymbolKind::Capture,
-    )
-    .or_else(|| {
-        find_symbol_in_scope_chain(
-            resolved,
-            source_unit_id,
-            scope_id,
-            &binding_name,
+        &[
+            SymbolKind::Capture,
             SymbolKind::ValueBinding,
-        )
-    })
-    .or_else(|| {
-        find_symbol_in_scope_chain(
-            resolved,
-            source_unit_id,
-            scope_id,
-            &binding_name,
             SymbolKind::Parameter,
-        )
-    });
+        ],
+    );
     // A container method reaches a place, so the receiver carries the same
     // ownership obligations the identifier path enforces: a moved binding, a
     // moved field, and a live borrow of the owner all rule it out. Without
@@ -2151,13 +2143,17 @@ fn binding_is_mutable_by_name(
     scope_id: ScopeId,
     name: &str,
 ) -> bool {
-    [
-        SymbolKind::ValueBinding,
-        SymbolKind::LabelBinding,
-        SymbolKind::Parameter,
-    ]
-    .into_iter()
-    .find_map(|kind| find_symbol_in_scope_chain(resolved, source_unit_id, scope_id, name, kind))
+    find_symbol_in_nearest_scope(
+        resolved,
+        source_unit_id,
+        scope_id,
+        name,
+        &[
+            SymbolKind::ValueBinding,
+            SymbolKind::LabelBinding,
+            SymbolKind::Parameter,
+        ],
+    )
     .and_then(|symbol_id| typed.typed_symbol(symbol_id))
     .map(|symbol| {
         // `var[mut]`/`lab[mut]`, a `mux[T]` owner, OR a mutable borrow — the

@@ -9,8 +9,7 @@ use fol_parser::ast::AstNode;
 use fol_resolver::ResolvedProgram;
 
 use super::helpers::{
-    apparent_type_id, find_symbol_in_scope_chain, node_origin, resolve_container_method_receiver,
-    ContainerFamily,
+    apparent_type_id, node_origin, resolve_container_method_receiver, ContainerFamily,
 };
 use super::{plain_value_expr, type_node_with_expectation, TypeContext, TypedExpr};
 use crate::errors::{TypecheckError, TypecheckErrorKind};
@@ -148,21 +147,17 @@ fn receiver_container_type(
     receiver: &AstNode,
 ) -> Option<crate::CheckedTypeId> {
     let (binding_name, steps) = super::helpers::unwind_place_path(receiver)?;
-    let declared = [
-        SymbolKind::Capture,
-        SymbolKind::ValueBinding,
-        SymbolKind::Parameter,
-    ]
-    .into_iter()
-    .find_map(|kind| {
-        find_symbol_in_scope_chain(
-            resolved,
-            context.source_unit_id,
-            context.scope_id,
-            &binding_name,
-            kind,
-        )
-    })
+    let declared = super::helpers::find_symbol_in_nearest_scope(
+        resolved,
+        context.source_unit_id,
+        context.scope_id,
+        &binding_name,
+        &[
+            SymbolKind::Capture,
+            SymbolKind::ValueBinding,
+            SymbolKind::Parameter,
+        ],
+    )
     .and_then(|symbol| typed.typed_symbol(symbol))
     .and_then(|symbol| symbol.declared_type)?;
     super::helpers::walk_place_path_type(typed, &binding_name, declared, &steps, "container method")
@@ -178,12 +173,16 @@ fn receiver_is_file_scope(
     let Some((name, _)) = super::helpers::unwind_place_path(receiver) else {
         return false;
     };
-    find_symbol_in_scope_chain(
+    super::helpers::find_symbol_in_nearest_scope(
         resolved,
         context.source_unit_id,
         context.scope_id,
         &name,
-        SymbolKind::ValueBinding,
+        &[
+            SymbolKind::Capture,
+            SymbolKind::ValueBinding,
+            SymbolKind::Parameter,
+        ],
     )
     .and_then(|symbol| resolved.symbol(symbol))
     .and_then(|symbol| resolved.scope(symbol.scope))
@@ -337,7 +336,7 @@ pub(crate) fn type_container_method_call(
     if !is_container_method(method) || !receiver_names_container(typed, resolved, context, object) {
         return Ok(None);
     }
-    if !typed.capability_model().supports_container_growth() {
+    if !reads_only(method) && !typed.capability_model().supports_container_growth() {
         return Err(TypecheckError::new(
             TypecheckErrorKind::Unsupported,
             format!(
@@ -417,6 +416,24 @@ pub(crate) fn type_container_method_call(
                 args.len()
             ),
         ));
+    }
+    if method == "sort" {
+        if let ContainerFamily::Vector { element } = receiver.family {
+            if !crate::decls::type_satisfies_capability(typed, element, "ord")? {
+                let message = format!(
+                    "'.sort()' requires an orderable element type ('ord'), but '{}' is not orderable",
+                    super::helpers::describe_type(typed, element)
+                );
+                return Err(match node_origin(resolved, node) {
+                    Some(origin) => TypecheckError::with_origin(
+                        TypecheckErrorKind::IncompatibleType,
+                        message,
+                        origin,
+                    ),
+                    None => TypecheckError::new(TypecheckErrorKind::IncompatibleType, message),
+                });
+            }
+        }
     }
     let int_type = typed.builtin_types().int;
     let (element_type, key_type, value_type) = match receiver.family {
