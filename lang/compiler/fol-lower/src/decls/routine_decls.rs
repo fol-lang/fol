@@ -261,10 +261,16 @@ pub fn lower_routine_declarations(
                                         pkg_sanitized, routine.name, routine.id.0
                                     )
                                 });
-                            let layout_consts = fol_typecheck::asm_check::collect_layout_constants(
-                                &typed_package.program,
-                                typed_package.program.resolved(),
-                            );
+                            let resolved = typed_package.program.resolved();
+                            let routine_scope = syntax_id
+                                .and_then(|id| resolved.scope_for_syntax(id))
+                                .or_else(|| resolved.symbol(symbol_id).map(|sym| sym.scope));
+                            let layout_consts =
+                                fol_typecheck::asm_check::collect_layout_constants_in_scope(
+                                    &typed_package.program,
+                                    resolved,
+                                    routine_scope,
+                                );
                             routine.asm_spec = Some(crate::LoweredAsmSpec {
                                 link_symbol,
                                 abi: fol_parser::ast::asm_options_abi(options).map(str::to_string),

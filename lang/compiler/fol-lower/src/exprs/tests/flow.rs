@@ -1420,3 +1420,116 @@ fn diverging_dfr_body_does_not_double_terminate_enclosing_return() {
         "outer scope lexical drop must still run when inner dfr returns"
     );
 }
+
+#[test]
+fn at_03_conditional_fin_consumption_guards_finalizer_with_drop_flag() {
+    let lowered = lower_fixture_workspace(
+        "typ Handle()(fin): rec = { id: int };\n\
+         pro (Handle)finalize(): non = { return; };\n\
+         pro[] take(h: Handle): int = { return h.id; };\n\
+         pro[] take_bool(h: Handle): bol = { return h.id > 0; };\n\
+         fun[] fallible(fail: bol): int / int = {\n\
+             if (fail) { report 1; }\n\
+             return 7;\n\
+         };\n\
+         pro[] cond_when_move(flag: bol): int = {\n\
+             var h: Handle = { id = 1 };\n\
+             when(flag) {\n\
+                 case(true) { var _x: int = take([mov]h); }\n\
+                 * { }\n\
+             }\n\
+             return 0;\n\
+         };\n\
+         pro[] cond_when_fin(flag: bol): int = {\n\
+             var h: Handle = { id = 2 };\n\
+             when(flag) {\n\
+                 case(true) { [fin]h; }\n\
+                 * { }\n\
+             }\n\
+             return 0;\n\
+         };\n\
+         pro[] cond_pipe_or(fail: bol): int = {\n\
+             var h: Handle = { id = 3 };\n\
+             var v: int = fallible(fail) || take([mov]h);\n\
+             return v;\n\
+         };\n\
+         pro[] cond_short_circuit_and(flag: bol): bol = {\n\
+             var h: Handle = { id = 4 };\n\
+             return flag and take_bool([mov]h);\n\
+         };\n\
+         pro[] both_arms_consumed(flag: bol): int = {\n\
+             var h: Handle = { id = 5 };\n\
+             when(flag) {\n\
+                 case(true) { var _x: int = take([mov]h); }\n\
+                 * { [fin]h; }\n\
+             }\n\
+             return 0;\n\
+         };\n\
+         pro[] main(): int = { return 0; };\n",
+    );
+    let package = lowered.entry_package();
+    let finalize_id = package
+        .routine_decls
+        .values()
+        .find(|routine| routine.name == "finalize")
+        .expect("finalize routine should exist")
+        .id;
+
+    let assert_guarded_exit_finalize = |name: &str| {
+        let routine = package
+            .routine_decls
+            .values()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("{name} should exist"));
+        let fin_blocks: Vec<_> = routine
+            .blocks
+            .iter_with_ids()
+            .filter(|(_, block)| {
+                block.instructions.iter().any(|id| {
+                    matches!(
+                        routine.instructions.get(*id).map(|i| &i.kind),
+                        Some(LoweredInstrKind::Call { callee, .. }) if *callee == finalize_id
+                    )
+                })
+            })
+            .map(|(id, _)| id)
+            .collect();
+        assert!(
+            !fin_blocks.is_empty(),
+            "{name} must retain an exit finalize call"
+        );
+        let exit_fin_block = *fin_blocks.last().unwrap();
+        let guarded_by_branch = routine.blocks.iter().any(|block| {
+            matches!(
+                block.terminator,
+                Some(LoweredTerminator::Branch { then_block, .. }) if then_block == exit_fin_block
+            )
+        });
+        assert!(
+            guarded_by_branch,
+            "{name} exit finalizer block {exit_fin_block:?} must be guarded by a runtime drop-flag Branch"
+        );
+    };
+
+    assert_guarded_exit_finalize("cond_when_move");
+    assert_guarded_exit_finalize("cond_when_fin");
+    assert_guarded_exit_finalize("cond_pipe_or");
+    assert_guarded_exit_finalize("cond_short_circuit_and");
+
+    let both = package
+        .routine_decls
+        .values()
+        .find(|r| r.name == "both_arms_consumed")
+        .expect("both_arms_consumed should exist");
+    let both_fin_calls = both
+        .instructions
+        .iter()
+        .filter(
+            |i| matches!(i.kind, LoweredInstrKind::Call { callee, .. } if callee == finalize_id),
+        )
+        .count();
+    assert_eq!(
+        both_fin_calls, 1,
+        "when one arm moves and the other [fin]s, only the explicit [fin] call should exist (no scope-exit finalize)"
+    );
+}

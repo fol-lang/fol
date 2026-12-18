@@ -489,6 +489,7 @@ pub(crate) struct RoutineCursor<'a> {
     next_instr_index: usize,
     next_block_index: usize,
     pub(crate) loop_exit_blocks: Vec<LoweredBlockId>,
+    loop_break_fin: Vec<Option<PathFinState>>,
     pub(crate) defer_scopes: Vec<ActiveDeferScope>,
     pub(crate) anonymous_routines: Vec<LoweredRoutine>,
     pub(crate) next_routine_index: usize,
@@ -496,25 +497,58 @@ pub(crate) struct RoutineCursor<'a> {
     pub(crate) early_finalized: std::collections::BTreeSet<SymbolId>,
     /// Bindings moved out of their local slot on the current path.
     pub(crate) moved_symbols: std::collections::BTreeSet<SymbolId>,
+    /// Bindings consumed on some merged predecessor paths but live on others.
+    pub(crate) maybe_consumed: std::collections::BTreeSet<SymbolId>,
+    /// Per-binding runtime `bol` drop-flag local (`true` while live).
+    pub(crate) fin_drop_flags: std::collections::BTreeMap<SymbolId, LoweredLocalId>,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct PathFinState {
     pub(crate) early_finalized: std::collections::BTreeSet<SymbolId>,
     pub(crate) moved_symbols: std::collections::BTreeSet<SymbolId>,
+    pub(crate) maybe_consumed: std::collections::BTreeSet<SymbolId>,
 }
 
 impl PathFinState {
+    pub(crate) fn is_definitely_consumed(&self, symbol: &SymbolId) -> bool {
+        !self.maybe_consumed.contains(symbol)
+            && (self.early_finalized.contains(symbol) || self.moved_symbols.contains(symbol))
+    }
+
     pub(crate) fn merge_fallthrough(acc: &mut Option<Self>, branch: &Self) {
         match acc {
             None => *acc = Some(branch.clone()),
             Some(existing) => {
-                existing
-                    .early_finalized
-                    .retain(|symbol| branch.early_finalized.contains(symbol));
-                existing
-                    .moved_symbols
-                    .retain(|symbol| branch.moved_symbols.contains(symbol));
+                let mut all_symbols = std::collections::BTreeSet::new();
+                all_symbols.extend(existing.early_finalized.iter().copied());
+                all_symbols.extend(existing.moved_symbols.iter().copied());
+                all_symbols.extend(existing.maybe_consumed.iter().copied());
+                all_symbols.extend(branch.early_finalized.iter().copied());
+                all_symbols.extend(branch.moved_symbols.iter().copied());
+                all_symbols.extend(branch.maybe_consumed.iter().copied());
+
+                let mut next_early = std::collections::BTreeSet::new();
+                let mut next_moved = std::collections::BTreeSet::new();
+                let mut next_maybe = std::collections::BTreeSet::new();
+                for symbol in all_symbols {
+                    if existing.is_definitely_consumed(&symbol)
+                        && branch.is_definitely_consumed(&symbol)
+                    {
+                        if existing.moved_symbols.contains(&symbol)
+                            && branch.moved_symbols.contains(&symbol)
+                        {
+                            next_moved.insert(symbol);
+                        } else {
+                            next_early.insert(symbol);
+                        }
+                    } else {
+                        next_maybe.insert(symbol);
+                    }
+                }
+                existing.early_finalized = next_early;
+                existing.moved_symbols = next_moved;
+                existing.maybe_consumed = next_maybe;
             }
         }
     }
@@ -529,9 +563,12 @@ impl<'a> RoutineCursor<'a> {
             routine,
             block_id,
             loop_exit_blocks: Vec::new(),
+            loop_break_fin: Vec::new(),
             defer_scopes: Vec::new(),
             early_finalized: std::collections::BTreeSet::new(),
             moved_symbols: std::collections::BTreeSet::new(),
+            maybe_consumed: std::collections::BTreeSet::new(),
+            fin_drop_flags: std::collections::BTreeMap::new(),
             anonymous_routines: Vec::new(),
             next_routine_index: 0,
         }
@@ -541,12 +578,71 @@ impl<'a> RoutineCursor<'a> {
         PathFinState {
             early_finalized: self.early_finalized.clone(),
             moved_symbols: self.moved_symbols.clone(),
+            maybe_consumed: self.maybe_consumed.clone(),
         }
     }
 
     pub(crate) fn restore_fin_state(&mut self, state: PathFinState) {
         self.early_finalized = state.early_finalized;
         self.moved_symbols = state.moved_symbols;
+        self.maybe_consumed = state.maybe_consumed;
+    }
+
+    pub(crate) fn is_definitely_consumed(&self, symbol: &SymbolId) -> bool {
+        !self.maybe_consumed.contains(symbol)
+            && (self.early_finalized.contains(symbol) || self.moved_symbols.contains(symbol))
+    }
+
+    fn set_fin_drop_flag(&mut self, symbol: SymbolId, live: bool) -> Result<(), LoweringError> {
+        let Some(flag_local) = self.fin_drop_flags.get(&symbol).copied() else {
+            return Ok(());
+        };
+        if self.current_block_terminated()? {
+            return Ok(());
+        }
+        let Some(bool_type) = self
+            .routine
+            .locals
+            .get(flag_local)
+            .and_then(|local| local.type_id)
+        else {
+            return Ok(());
+        };
+        let flag_val = self.allocate_local(bool_type, None);
+        self.push_instr(
+            Some(flag_val),
+            LoweredInstrKind::Const(crate::LoweredOperand::Bool(live)),
+        )?;
+        self.push_instr(
+            None,
+            LoweredInstrKind::StoreLocal {
+                local: flag_local,
+                value: flag_val,
+            },
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn mark_symbol_moved(&mut self, symbol: SymbolId) -> Result<(), LoweringError> {
+        self.moved_symbols.insert(symbol);
+        self.maybe_consumed.remove(&symbol);
+        self.set_fin_drop_flag(symbol, false)
+    }
+
+    pub(crate) fn mark_symbol_early_finalized(
+        &mut self,
+        symbol: SymbolId,
+    ) -> Result<(), LoweringError> {
+        self.early_finalized.insert(symbol);
+        self.maybe_consumed.remove(&symbol);
+        self.set_fin_drop_flag(symbol, false)
+    }
+
+    pub(crate) fn mark_symbol_reassigned(&mut self, symbol: SymbolId) -> Result<(), LoweringError> {
+        self.moved_symbols.remove(&symbol);
+        self.early_finalized.remove(&symbol);
+        self.maybe_consumed.remove(&symbol);
+        self.set_fin_drop_flag(symbol, true)
     }
 
     /// Where the current block ends right now, so instructions appended after
@@ -606,10 +702,19 @@ impl<'a> RoutineCursor<'a> {
 
     pub(crate) fn push_loop_exit(&mut self, block_id: LoweredBlockId) {
         self.loop_exit_blocks.push(block_id);
+        self.loop_break_fin.push(None);
     }
 
-    pub(crate) fn pop_loop_exit(&mut self) -> Option<LoweredBlockId> {
-        self.loop_exit_blocks.pop()
+    pub(crate) fn pop_loop_exit_with_fin(&mut self) -> Option<PathFinState> {
+        self.loop_exit_blocks.pop();
+        self.loop_break_fin.pop().flatten()
+    }
+
+    pub(crate) fn record_loop_break_fin(&mut self) {
+        let state = self.snapshot_fin_state();
+        if let Some(slot) = self.loop_break_fin.last_mut() {
+            PathFinState::merge_fallthrough(slot, &state);
+        }
     }
 
     pub(crate) fn current_loop_exit(&self) -> Option<LoweredBlockId> {
@@ -690,8 +795,14 @@ impl<'a> RoutineCursor<'a> {
 
     pub(crate) fn register_finalization(
         &mut self,
+        type_table: &crate::LoweredTypeTable,
         entry: FinalizeEntry,
     ) -> Result<(), LoweringError> {
+        let symbol = entry.symbol;
+        let already_in_scope = self
+            .defer_scopes
+            .last()
+            .is_some_and(|scope| scope.finalizations.iter().any(|e| e.symbol == symbol));
         let Some(scope) = self.defer_scopes.last_mut() else {
             return Err(LoweringError::with_kind(
                 LoweringErrorKind::InvalidInput,
@@ -699,6 +810,20 @@ impl<'a> RoutineCursor<'a> {
             ));
         };
         scope.finalizations.push(entry);
+        if !already_in_scope {
+            if !self.fin_drop_flags.contains_key(&symbol) {
+                if let Some(bool_type) = type_table.find(&crate::LoweredType::Builtin(
+                    crate::LoweredBuiltinType::Bool,
+                )) {
+                    let flag_local = self.allocate_local(bool_type, None);
+                    self.fin_drop_flags.insert(symbol, flag_local);
+                }
+            }
+            self.moved_symbols.remove(&symbol);
+            self.early_finalized.remove(&symbol);
+            self.maybe_consumed.remove(&symbol);
+            self.set_fin_drop_flag(symbol, true)?;
+        }
         Ok(())
     }
 

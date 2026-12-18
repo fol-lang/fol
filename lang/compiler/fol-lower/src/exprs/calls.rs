@@ -662,6 +662,11 @@ pub(crate) fn lower_pipe_or_expression(
         &observed_left,
         right,
     )?;
+    let fin_after_fallback = cursor.snapshot_fin_state();
+    let mut fin_at_join = Some(fin_before_pipe_or.clone());
+    if fallback_value.is_some() {
+        super::cursor::PathFinState::merge_fallthrough(&mut fin_at_join, &fin_after_fallback);
+    }
     cursor.restore_fin_state(fin_before_pipe_or);
 
     let arm_recover = fallback_value
@@ -723,6 +728,9 @@ pub(crate) fn lower_pipe_or_expression(
     cursor.terminate_current_block(crate::LoweredTerminator::Jump { target: join_block })?;
 
     cursor.switch_block(join_block)?;
+    if let Some(merged) = fin_at_join {
+        cursor.restore_fin_state(merged);
+    }
     Ok(LoweredValue {
         local_id: result_local,
         type_id: observed_left.type_id,
@@ -1530,7 +1538,7 @@ pub(crate) fn lower_spawn_call(
                     },
                 )?;
             if capture.operation == Some(fol_parser::ast::OwnershipOption::Move) {
-                cursor.moved_symbols.insert(outer_symbol);
+                cursor.mark_symbol_moved(outer_symbol)?;
             }
             let capture_type = cursor
                 .anonymous_routines

@@ -356,13 +356,16 @@ fn register_fin_params(
             type_id,
             None,
         )?;
-        cursor.register_finalization(super::cursor::FinalizeEntry {
-            local: param,
-            symbol,
-            callee,
-            path: Vec::new(),
-            form: None,
-        })?;
+        cursor.register_finalization(
+            type_table,
+            super::cursor::FinalizeEntry {
+                local: param,
+                symbol,
+                callee,
+                path: Vec::new(),
+                form: None,
+            },
+        )?;
     }
 
     // A parameter that merely *holds* `fin` values finalizes them through their
@@ -406,14 +409,73 @@ fn register_fin_params(
                 *lowered_field,
                 None,
             )?;
-            cursor.register_finalization(super::cursor::FinalizeEntry {
-                local: param,
-                symbol,
-                callee,
-                path: fin_path.path,
-                form: fin_path.form,
-            })?;
+            cursor.register_finalization(
+                type_table,
+                super::cursor::FinalizeEntry {
+                    local: param,
+                    symbol,
+                    callee,
+                    path: fin_path.path,
+                    form: fin_path.form,
+                },
+            )?;
         }
+    }
+    Ok(())
+}
+
+fn emit_single_finalization(
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    entry: &super::cursor::FinalizeEntry,
+) -> Result<(), LoweringError> {
+    let mut target = entry.local;
+    for field in &entry.path {
+        let base_type = cursor
+            .routine
+            .locals
+            .get(target)
+            .and_then(|local| local.type_id);
+        let field_type = base_type
+            .and_then(|base_type| {
+                super::containers::field_access_type(type_table, decl_index, base_type, field)
+            })
+            .ok_or_else(|| {
+                LoweringError::with_kind(
+                    LoweringErrorKind::InvalidInput,
+                    format!(
+                        "finalizer path field '.{field}' does not map to a lowered record field"
+                    ),
+                )
+            })?;
+        let step = cursor.allocate_local(field_type, None);
+        cursor.push_instr(
+            Some(step),
+            crate::LoweredInstrKind::FieldAccess {
+                base: target,
+                field: field.clone(),
+            },
+        )?;
+        target = step;
+    }
+    match entry.form {
+        Some(form) => drop(cursor.push_instr(
+            None,
+            crate::LoweredInstrKind::FinalizeEach {
+                container: target,
+                callee: entry.callee,
+                form,
+            },
+        )?),
+        None => drop(cursor.push_instr(
+            None,
+            crate::LoweredInstrKind::Call {
+                callee: entry.callee,
+                args: vec![target],
+                error_type: None,
+            },
+        )?),
     }
     Ok(())
 }
@@ -430,60 +492,46 @@ fn lower_finalizations(
         if cursor.current_block_terminated()? {
             break;
         }
-        if cursor.early_finalized.contains(&entry.symbol)
-            || cursor.moved_symbols.contains(&entry.symbol)
-        {
+        if cursor.is_definitely_consumed(&entry.symbol) {
             continue;
         }
-        // A field path walks from the holder down to the `fin` value, reading
-        // each step into a temp; the last one is what the finalizer consumes.
-        let mut target = entry.local;
-        for field in &entry.path {
-            let base_type = cursor
-                .routine
-                .locals
-                .get(target)
-                .and_then(|local| local.type_id);
-            let field_type = base_type
-                .and_then(|base_type| {
-                    super::containers::field_access_type(type_table, decl_index, base_type, field)
-                })
-                .ok_or_else(|| {
-                    LoweringError::with_kind(
-                        LoweringErrorKind::InvalidInput,
-                        format!("finalizer path field '.{field}' does not map to a lowered record field"),
-                    )
+        if cursor.maybe_consumed.contains(&entry.symbol) {
+            if let Some(flag_local) = cursor.fin_drop_flags.get(&entry.symbol).copied() {
+                let bool_type = cursor
+                    .routine
+                    .locals
+                    .get(flag_local)
+                    .and_then(|local| local.type_id)
+                    .ok_or_else(|| {
+                        LoweringError::with_kind(
+                            LoweringErrorKind::Internal,
+                            "fin drop-flag local lost its bool type",
+                        )
+                    })?;
+                let cond_local = cursor.allocate_local(bool_type, None);
+                cursor.push_instr(
+                    Some(cond_local),
+                    crate::LoweredInstrKind::LoadLocal { local: flag_local },
+                )?;
+                let fin_block = cursor.create_block();
+                let cont_block = cursor.create_block();
+                cursor.terminate_current_block(crate::LoweredTerminator::Branch {
+                    condition: cond_local,
+                    then_block: fin_block,
+                    else_block: cont_block,
                 })?;
-            let step = cursor.allocate_local(field_type, None);
-            cursor.push_instr(
-                Some(step),
-                crate::LoweredInstrKind::FieldAccess {
-                    base: target,
-                    field: field.clone(),
-                },
-            )?;
-            target = step;
+                cursor.switch_block(fin_block)?;
+                emit_single_finalization(type_table, decl_index, cursor, &entry)?;
+                if !cursor.current_block_terminated()? {
+                    cursor.terminate_current_block(crate::LoweredTerminator::Jump {
+                        target: cont_block,
+                    })?;
+                }
+                cursor.switch_block(cont_block)?;
+                continue;
+            }
         }
-        match entry.form {
-            // A container holds a runtime number of values, so its elements are
-            // released by iteration rather than one named call.
-            Some(form) => drop(cursor.push_instr(
-                None,
-                crate::LoweredInstrKind::FinalizeEach {
-                    container: target,
-                    callee: entry.callee,
-                    form,
-                },
-            )?),
-            None => drop(cursor.push_instr(
-                None,
-                crate::LoweredInstrKind::Call {
-                    callee: entry.callee,
-                    args: vec![target],
-                    error_type: None,
-                },
-            )?),
-        }
+        emit_single_finalization(type_table, decl_index, cursor, &entry)?;
     }
     Ok(())
 }
@@ -1203,6 +1251,7 @@ pub(crate) fn lower_body_node(
                 cursor,
             )?;
             if !cursor.current_block_terminated()? {
+                cursor.record_loop_break_fin();
                 cursor.terminate_current_block(crate::LoweredTerminator::Jump {
                     target: exit_block,
                 })?;

@@ -265,10 +265,11 @@ pub(crate) fn lower_when_statement(
             else_block: after_block,
         })?;
         cursor.switch_block(body_block)?;
+        let fin_before_branch = cursor.snapshot_fin_state();
+        let mut fallthrough_fin = Some(fin_before_branch.clone());
         if let Some(default) = default {
             let default_scope =
                 inline_body_scope(typed_package, scope_id, default).unwrap_or(scope_id);
-            let fin_before_branch = cursor.snapshot_fin_state();
             let _ = lower_body_sequence(
                 typed_package,
                 type_table,
@@ -281,13 +282,16 @@ pub(crate) fn lower_when_statement(
                 default,
                 DeferScopeKind::Ordinary,
             )?;
-            cursor.restore_fin_state(fin_before_branch);
+            if !cursor.current_block_terminated()? {
+                PathFinState::merge_fallthrough(&mut fallthrough_fin, &cursor.snapshot_fin_state());
+            }
         }
         if !cursor.current_block_terminated()? {
             cursor.terminate_current_block(crate::LoweredTerminator::Jump {
                 target: after_block,
             })?;
         }
+        cursor.restore_fin_state(fallthrough_fin.unwrap_or(fin_before_branch));
         cursor.switch_block(after_block)?;
         return Ok(());
     }
@@ -500,8 +504,11 @@ pub(crate) fn lower_loop_statement(
                 body,
                 DeferScopeKind::Loop,
             )?;
-            cursor.restore_fin_state(fin_before_loop);
-            cursor.pop_loop_exit();
+            let mut fin_at_exit = Some(fin_before_loop.clone());
+            if let Some(break_fin) = cursor.pop_loop_exit_with_fin() {
+                PathFinState::merge_fallthrough(&mut fin_at_exit, &break_fin);
+            }
+            cursor.restore_fin_state(fin_at_exit.unwrap_or(fin_before_loop));
             if !cursor.current_block_terminated()? {
                 cursor.terminate_current_block(crate::LoweredTerminator::Jump {
                     target: header_block,
@@ -866,8 +873,11 @@ pub(crate) fn lower_loop_statement(
                     })?;
                 }
             }
-            cursor.restore_fin_state(iter_fin_before);
-            cursor.pop_loop_exit();
+            let mut fin_at_exit = Some(iter_fin_before.clone());
+            if let Some(break_fin) = cursor.pop_loop_exit_with_fin() {
+                PathFinState::merge_fallthrough(&mut fin_at_exit, &break_fin);
+            }
+            cursor.restore_fin_state(fin_at_exit.unwrap_or(iter_fin_before));
 
             cursor.switch_block(exit_block)?;
             Ok(())
@@ -1098,8 +1108,11 @@ fn lower_channel_iteration(
             target: header_block,
         })?;
     }
-    cursor.restore_fin_state(iter_fin_before);
-    cursor.pop_loop_exit();
+    let mut fin_at_exit = Some(iter_fin_before.clone());
+    if let Some(break_fin) = cursor.pop_loop_exit_with_fin() {
+        PathFinState::merge_fallthrough(&mut fin_at_exit, &break_fin);
+    }
+    cursor.restore_fin_state(fin_at_exit.unwrap_or(iter_fin_before));
     cursor.switch_block(exit_block)?;
     Ok(())
 }

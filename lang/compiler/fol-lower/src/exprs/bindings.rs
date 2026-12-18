@@ -206,13 +206,16 @@ pub(crate) fn register_binding_cleanup(
             })?,
             None,
         )?;
-        cursor.register_finalization(super::cursor::FinalizeEntry {
-            local: local_id,
-            symbol: symbol_id,
-            callee,
-            path: fin_path.path.clone(),
-            form: fin_path.form,
-        })?;
+        cursor.register_finalization(
+            type_table,
+            super::cursor::FinalizeEntry {
+                local: local_id,
+                symbol: symbol_id,
+                callee,
+                path: fin_path.path.clone(),
+                form: fin_path.form,
+            },
+        )?;
     }
 
     if claims_fin {
@@ -225,13 +228,16 @@ pub(crate) fn register_binding_cleanup(
             type_id,
             None,
         )?;
-        cursor.register_finalization(super::cursor::FinalizeEntry {
-            local: local_id,
-            symbol: symbol_id,
-            callee,
-            path: Vec::new(),
-            form: None,
-        })?;
+        cursor.register_finalization(
+            type_table,
+            super::cursor::FinalizeEntry {
+                local: local_id,
+                symbol: symbol_id,
+                callee,
+                path: Vec::new(),
+                form: None,
+            },
+        )?;
     }
 
     Ok(())

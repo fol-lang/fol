@@ -1164,8 +1164,7 @@ fn lower_expression_observed_inner(
             )?;
             if let Some(symbol) = target_symbol {
                 if matches!(target.as_ref(), AstNode::Identifier { .. }) {
-                    cursor.moved_symbols.remove(&symbol.id);
-                    cursor.early_finalized.remove(&symbol.id);
+                    cursor.mark_symbol_reassigned(symbol.id)?;
                 }
             }
             Ok(assigned)
@@ -1794,7 +1793,7 @@ fn lower_expression_observed_inner(
                                     && moved.column == origin.column
                             })
                         {
-                            cursor.moved_symbols.insert(symbol_id);
+                            cursor.mark_symbol_moved(symbol_id)?;
                         }
                     }
                 }
@@ -1914,7 +1913,7 @@ fn lower_expression_observed_inner(
                                     && moved.column == origin.column
                             })
                         {
-                            cursor.moved_symbols.insert(symbol_id);
+                            cursor.mark_symbol_moved(symbol_id)?;
                         }
                     }
                 }
@@ -3050,7 +3049,7 @@ pub(crate) fn lower_anonymous_routine(
                 )
             })?;
             if capture.operation == Some(fol_parser::ast::OwnershipOption::Move) {
-                cursor.moved_symbols.insert(outer_symbol);
+                cursor.mark_symbol_moved(outer_symbol)?;
             }
             let env_local = cursor.allocate_local(*capture_type, None);
             cursor.push_instr(
@@ -3349,17 +3348,22 @@ fn lower_short_circuit_expression(
         None,
         right,
     )?;
-    cursor.restore_fin_state(fin_before_right);
-    cursor.push_instr(
-        None,
-        LoweredInstrKind::StoreLocal {
-            local: result_local,
-            value: right_value.local_id,
-        },
-    )?;
+    let mut fin_at_join = Some(fin_before_right.clone());
     if !cursor.current_block_terminated()? {
+        super::cursor::PathFinState::merge_fallthrough(
+            &mut fin_at_join,
+            &cursor.snapshot_fin_state(),
+        );
+        cursor.push_instr(
+            None,
+            LoweredInstrKind::StoreLocal {
+                local: result_local,
+                value: right_value.local_id,
+            },
+        )?;
         cursor.terminate_current_block(crate::LoweredTerminator::Jump { target: join_block })?;
     }
+    cursor.restore_fin_state(fin_at_join.unwrap_or(fin_before_right));
 
     cursor.switch_block(join_block)?;
     Ok(LoweredValue {
@@ -3928,7 +3932,7 @@ fn lower_finalize_op(
             ReferenceKind::Identifier,
             name.as_str(),
         )?;
-        cursor.early_finalized.insert(symbol.id);
+        cursor.mark_symbol_early_finalized(symbol.id)?;
     }
     // `[fin]value` yields nothing usable; the value is returned only so the
     // statement position has a well-formed (and immediately discarded) result.
