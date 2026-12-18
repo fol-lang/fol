@@ -239,6 +239,7 @@ name = "fol-runtime"
 version = "0.6.2"
 dependencies = [
  "fol-logic",
+ "fol-testkit",
 ]
 
 [[package]]

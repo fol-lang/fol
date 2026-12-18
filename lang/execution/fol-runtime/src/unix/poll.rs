@@ -17,7 +17,6 @@ use crate::value::{FolBool, FolInt};
 const F_GETFL: i32 = 3;
 const F_SETFL: i32 = 4;
 const O_NONBLOCK: i32 = 0o4000;
-const O_CLOEXEC: i32 = 0o2000000;
 
 const EPOLL_CLOEXEC: i32 = 0o2000000;
 const SFD_NONBLOCK: i32 = 0o4000;
@@ -109,7 +108,6 @@ mod raw_poll {
         pub(super) fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
         pub(super) fn write(fd: i32, buf: *const u8, count: usize) -> isize;
         pub(super) fn dup2(oldfd: i32, newfd: i32) -> i32;
-        pub(super) fn dup3(oldfd: i32, newfd: i32, flags: i32) -> i32;
         pub(super) fn epoll_create1(flags: i32) -> i32;
         pub(super) fn epoll_ctl(epfd: i32, op: i32, fd: i32, event: *mut EpollEvent) -> i32;
         pub(super) fn epoll_wait(
@@ -345,20 +343,19 @@ pub fn fd_dup2(from: FolInt, to_fd: FolInt) -> FolInt {
         let entry = fd_table().resolve(from)?;
         let dst = i32::try_from(to_fd)
             .ok()
-            .filter(|&d| d >= 0)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid target fd"))?;
+            .filter(|&d| (0..=2).contains(&d))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "fd_dup2 target must be stdio (0..=2)",
+                )
+            })?;
         let src = entry.raw_fd();
         if src == dst {
             return Ok(dst as FolInt);
         }
         let rc = fd_table().dup2_checked(dst, || {
-            let rc = eintr_retry(|| {
-                if dst <= 2 {
-                    unsafe { raw_poll::dup2(src, dst) as isize }
-                } else {
-                    unsafe { raw_poll::dup3(src, dst, O_CLOEXEC) as isize }
-                }
-            })?;
+            let rc = eintr_retry(|| unsafe { raw_poll::dup2(src, dst) as isize })?;
             Ok(rc as i32)
         })?;
         Ok(rc as FolInt)
@@ -864,13 +861,15 @@ mod tests {
     }
 
     #[test]
-    fn fd_dup2_refuses_to_clobber_fd_owned_by_runtime() {
+    fn fd_dup2_refuses_non_stdio_targets() {
         let pipe = pipe_open();
         let (pr, pw) = (pipe.as_slice()[0], pipe.as_slice()[1]);
         let raw_w = fd_raw(pw);
         assert!(raw_w >= 3);
-        assert_eq!(fd_dup2(pr, raw_w), -1);
-        assert_eq!(os_error_kind(), 13);
+        for target in [-1, 3, raw_w, 99] {
+            assert_eq!(fd_dup2(pr, target), -1);
+            assert_eq!(os_error_kind(), 13);
+        }
         assert_eq!(fd_close(pr), 0);
         assert_eq!(fd_close(pw), 0);
     }
