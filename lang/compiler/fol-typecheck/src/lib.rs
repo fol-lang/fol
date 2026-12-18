@@ -1309,6 +1309,23 @@ mod tests {
             errors.iter().any(|e| e.message().contains("ord")),
             "expected vec[Unord].sort() to require ord, got: {errors:?}"
         );
+
+        let clone_lin = "typ Tok()(lin): rec = { id: int };\n\
+                         fun[] mk(): Tok = { return { id = 1 }; };\n\
+                         pro[] consume(t: Tok): non = { [mov]t; };\n\
+                         pro[] bad(): non = {\n\
+                             var t: Tok = mk();\n\
+                             var dup: Tok = [cln]t;\n\
+                             consume([mov]t);\n\
+                             consume([mov]dup);\n\
+                         };\n";
+        let errors = typecheck_fixture_errors(clone_lin);
+        assert!(
+            errors.iter().any(|e| e
+                .message()
+                .contains("is a linear resource and cannot be duplicated")),
+            "expected linear duplication message for [cln] on lin type, got: {errors:?}"
+        );
     }
 
     #[test]
