@@ -55,9 +55,9 @@ pro[exp] add_saturating(slot: Counter, delta: int, ceiling: int): int = {
         return 0;
     } else {
     };
+    var[mut] seen: int = .atomic_load(slot.handle);
     var[mut] settled: int = 0;
     loop (settled == 0) {
-        var seen: int = .atomic_load(slot.handle);
         var[mut] wanted: int = ceiling;
         if (delta > 0 and seen > 9223372036854775807 - delta) {
             wanted = ceiling;
@@ -72,11 +72,17 @@ pro[exp] add_saturating(slot: Counter, delta: int, ceiling: int): int = {
             } else {
             };
         };
-        if (.atomic_cas(slot.handle, seen, wanted) == seen) {
+        var actual: int = .atomic_cas(slot.handle, seen, wanted);
+        if (actual == seen) {
             settled = wanted;
             return wanted;
         } else {
         };
+        if (actual == 0 - 1 and .atomic_load(slot.handle) == 0) {
+            return 0;
+        } else {
+        };
+        seen = actual;
     };
     return settled;
 };
