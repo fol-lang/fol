@@ -61,6 +61,8 @@ enum StrictInternal {
     Collide(InnerColliding),
     OptCollide(InnerOptColliding),
     Pair { a: i32, b: String },
+    StructCollide { kind: String, x: i32 },
+    StructOptCollide { kind: Option<String>, x: i32 },
 }
 
 json_enum! {
@@ -71,6 +73,11 @@ json_enum! {
         Collide: "collide" (_),
         OptCollide: "opt_collide" (_),
         Pair: "pair" { a: "a", b: "b" },
+        StructCollide: "struct_collide" { kind: "kind", x: "x" },
+        StructOptCollide: "struct_opt_collide" {
+            kind: "kind" [default, skip_if = Option::is_none],
+            x: "x",
+        },
     }
 }
 
@@ -570,6 +577,51 @@ fn internal_enum_deny_unknown_fields_and_tag_collisions() {
         .unwrap_err()
         .to_string()
         .contains("duplicate field `kind`"));
+
+    let struct_bad = StrictInternal::StructCollide {
+        kind: String::from("clash"),
+        x: 3,
+    };
+    assert!(to_string(&struct_bad)
+        .unwrap_err()
+        .to_string()
+        .contains("duplicate field `kind`"));
+    assert!(to_value(&struct_bad)
+        .unwrap_err()
+        .to_string()
+        .contains("duplicate field `kind`"));
+
+    let struct_opt_ok = StrictInternal::StructOptCollide { kind: None, x: 4 };
+    assert_eq!(
+        from_str::<StrictInternal>(&to_string(&struct_opt_ok).unwrap()).unwrap(),
+        struct_opt_ok
+    );
+    assert_eq!(
+        from_value::<StrictInternal>(to_value(&struct_opt_ok).unwrap()).unwrap(),
+        struct_opt_ok
+    );
+
+    let struct_opt_bad = StrictInternal::StructOptCollide {
+        kind: Some(String::from("clash")),
+        x: 4,
+    };
+    assert!(to_string(&struct_opt_bad)
+        .unwrap_err()
+        .to_string()
+        .contains("duplicate field `kind`"));
+    assert!(to_value(&struct_opt_bad)
+        .unwrap_err()
+        .to_string()
+        .contains("duplicate field `kind`"));
+
+    let dup_unit = from_str::<StrictInternal>(r#"{"kind":"dot","kind":"dot"}"#).unwrap_err();
+    assert!(dup_unit.to_string().contains("duplicate field `kind`"));
+    assert!(
+        dup_unit.line() >= 1 && dup_unit.column() > 0,
+        "tagged_unit error must retain fixed position, got line={} col={}",
+        dup_unit.line(),
+        dup_unit.column()
+    );
 }
 
 #[test]

@@ -876,6 +876,7 @@ macro_rules! __json_ser_variant {
     (@internal $out:ident, $tag:literal, $vname:literal, [$($t:ident)*] { $($field:ident : $json:literal $([$($fopt:tt)*])?),* $(,)? }) => {{
         #[allow(unused_mut)]
         let mut state = $crate::__json_ser_variant!(@tagged $out, $tag, $vname);
+        state.__reject_key($tag);
         $($crate::__json_write_field!($out, &mut state, $field, $json, [$($($fopt)*)?]);)*
         $out.end_object(state);
     }};
@@ -992,9 +993,13 @@ macro_rules! __json_direct_variant {
     };
     (@internal $tag:literal, $vname:literal, [$($t:ident)*] { $($field:ident : $json:literal $([$($fopt:tt)*])?),* $(,)? }) => {{
         let mut map = $crate::json::Map::new();
-        map.insert(::std::string::String::from($tag), $crate::json::Value::String(::std::string::String::from($vname)));
         $($crate::__json_direct_field!(map, $field, $json, [$($($fopt)*)?]);)*
-        ::core::option::Option::Some($crate::json::Value::Object(map))
+        if map.contains_key($tag) {
+            ::core::option::Option::None
+        } else {
+            map.insert(::std::string::String::from($tag), $crate::json::Value::String(::std::string::String::from($vname)));
+            ::core::option::Option::Some($crate::json::Value::Object(map))
+        }
     }};
 
     (@adjacent $tag:literal, $content:literal, $vname:literal, [$($t:ident)*]) => {
