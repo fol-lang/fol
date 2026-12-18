@@ -141,3 +141,183 @@ fn lsp_fol_inline_asm_publishes_feature_and_abi_diagnostics() {
         "expected M3001 diagnostic for unknown CPU feature in inline asm, got: {diags:?}"
     );
 }
+
+#[test]
+fn lsp_asm_supports_definition_references_completion_and_column_aware_hover() {
+    let (root, _main_uri) = sample_package_root("asm-lsp-nav");
+    let asm_path = root.join("src/nav.asm");
+    let asm_text = concat!(
+        ".arch x86_64\n",
+        ".abi sysv64\n",
+        "\n",
+        ".export fn loop_sum(count: i64) -> i64 {\n",
+        "    mov $ret, 0\n",
+        ".next:\n",
+        "    add $ret, $count\n",
+        "    sub $count, 1\n",
+        "    cmp $count, 0\n",
+        "    jne .next\n",
+        "    ret\n",
+        "}\n",
+        "\n",
+        ".export fn caller(n: i64) -> i64 {\n",
+        "    call loop_sum\n",
+        "    ret\n",
+        "}\n",
+    );
+    fs::write(&asm_path, asm_text).unwrap();
+    let asm_uri = EditorDocumentUri::from_file_path(asm_path).unwrap();
+
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, asm_uri.as_str().to_string(), asm_text);
+
+    // Definition on `loop_sum` in `call loop_sum` (line 14, col 10) -> fn header at line 3.
+    let fn_def = server
+        .definition(
+            &asm_uri,
+            LspPosition {
+                line: 14,
+                character: 10,
+            },
+        )
+        .unwrap()
+        .expect("definition for asm function call");
+    assert_eq!(fn_def.range.start.line, 3);
+
+    // Definition on `$count` (line 6, col 16) -> param `count` on line 3.
+    let param_def = server
+        .definition(
+            &asm_uri,
+            LspPosition {
+                line: 6,
+                character: 16,
+            },
+        )
+        .unwrap()
+        .expect("definition for asm $param");
+    assert_eq!(param_def.range.start.line, 3);
+
+    // Definition on `.next` in `jne .next` (line 9, col 10) -> `.next:` at line 5.
+    let label_def = server
+        .definition(
+            &asm_uri,
+            LspPosition {
+                line: 9,
+                character: 10,
+            },
+        )
+        .unwrap()
+        .expect("definition for asm label");
+    assert_eq!(label_def.range.start.line, 5);
+
+    // References for `loop_sum` with and without declaration.
+    let fn_refs_all = server
+        .references(
+            &asm_uri,
+            LspPosition {
+                line: 3,
+                character: 14,
+            },
+            true,
+        )
+        .unwrap();
+    assert_eq!(fn_refs_all.len(), 2, "{fn_refs_all:?}");
+    let fn_refs_uses = server
+        .references(
+            &asm_uri,
+            LspPosition {
+                line: 3,
+                character: 14,
+            },
+            false,
+        )
+        .unwrap();
+    assert_eq!(fn_refs_uses.len(), 1, "{fn_refs_uses:?}");
+    assert_eq!(fn_refs_uses[0].range.start.line, 14);
+
+    // References for `$count`: 1 decl + 3 uses inside `loop_sum`.
+    let param_refs = server
+        .references(
+            &asm_uri,
+            LspPosition {
+                line: 6,
+                character: 16,
+            },
+            true,
+        )
+        .unwrap();
+    assert_eq!(param_refs.len(), 4, "{param_refs:?}");
+
+    // References for `.next`: decl (line 5) + branch (line 9).
+    let label_refs = server
+        .references(
+            &asm_uri,
+            LspPosition {
+                line: 9,
+                character: 10,
+            },
+            true,
+        )
+        .unwrap();
+    assert_eq!(label_refs.len(), 2, "{label_refs:?}");
+
+    // Completion inside `loop_sum` offers `$count`, `$ret`, `.next`, `loop_sum`, and x86_64 mnemonics.
+    let comp = server
+        .completion(
+            &asm_uri,
+            LspPosition {
+                line: 6,
+                character: 4,
+            },
+            None,
+        )
+        .unwrap();
+    let labels: Vec<&str> = comp.items.iter().map(|i| i.label.as_str()).collect();
+    for expected in [
+        "$count", "$ret", ".next", "loop_sum", "caller", "mov", "add",
+    ] {
+        assert!(
+            labels.contains(&expected),
+            "missing asm completion '{expected}' in {labels:?}"
+        );
+    }
+
+    // Column-aware hover: hovering an operand named `jmp` does not trigger mnemonic hover.
+    let col_path = root.join("src/col.asm");
+    let col_text = concat!(
+        ".arch x86_64\n",
+        ".abi sysv64\n",
+        ".export fn f() -> i64 {\n",
+        "jmp:\n",
+        "    jmp jmp\n",
+        "    mov $ret, 0\n",
+        "    ret\n",
+        "}\n",
+    );
+    fs::write(&col_path, col_text).unwrap();
+    let col_uri = EditorDocumentUri::from_file_path(col_path).unwrap();
+    open_document(&mut server, col_uri.as_str().to_string(), col_text);
+    // Col 4 is the mnemonic `jmp`, col 8 is the target label `jmp`.
+    assert!(server
+        .hover(
+            &col_uri,
+            LspPosition {
+                line: 4,
+                character: 4
+            }
+        )
+        .unwrap()
+        .is_some());
+    assert!(server
+        .hover(
+            &col_uri,
+            LspPosition {
+                line: 4,
+                character: 9
+            }
+        )
+        .unwrap()
+        .is_none());
+
+    fs::remove_dir_all(root).ok();
+}

@@ -1540,6 +1540,8 @@ fn add_statement_rules(g: &mut GrammarSpec) {
             sym("seg_decl"),
             sym("def_decl"),
             sym("std_decl"),
+            sym("typ_decl"),
+            sym("ali_decl"),
             sym("use_decl"),
             alias(sym("nested_fun_decl"), "fun_decl"),
             alias(sym("nested_pro_decl"), "pro_decl"),
@@ -1817,7 +1819,10 @@ fn add_statement_rules(g: &mut GrammarSpec) {
     g.rule("flow_body", sym("_flow_body_inner"));
     g.rule(
         "decl_flow_body",
-        seq([s("=>"), choice([sym("ali_decl"), sym("typ_decl")])]),
+        prec(
+            1,
+            seq([s("=>"), choice([sym("ali_decl"), sym("typ_decl")])]),
+        ),
     );
     g.rule(
         "inquiry_block",

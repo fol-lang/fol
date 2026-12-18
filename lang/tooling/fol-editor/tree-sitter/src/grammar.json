@@ -5492,6 +5492,14 @@
         },
         {
           "type": "SYMBOL",
+          "name": "typ_decl"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "ali_decl"
+        },
+        {
+          "type": "SYMBOL",
           "name": "use_decl"
         },
         {
@@ -6699,26 +6707,30 @@
       "name": "_flow_body_inner"
     },
     "decl_flow_body": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "STRING",
-          "value": "=>"
-        },
-        {
-          "type": "CHOICE",
-          "members": [
-            {
-              "type": "SYMBOL",
-              "name": "ali_decl"
-            },
-            {
-              "type": "SYMBOL",
-              "name": "typ_decl"
-            }
-          ]
-        }
-      ]
+      "type": "PREC",
+      "value": 1,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "STRING",
+            "value": "=>"
+          },
+          {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "ali_decl"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "typ_decl"
+              }
+            ]
+          }
+        ]
+      }
     },
     "inquiry_block": {
       "type": "SEQ",

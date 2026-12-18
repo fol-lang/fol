@@ -1138,14 +1138,15 @@ mod tests {
     fn highlight_query_distinguishes_declaration_names_by_role() {
         let query = fol_tree_sitter_highlights_query();
         for needle in [
-            "(use_decl name: (identifier) @namespace)",
-            "(typ_decl name: (identifier) @type.definition)",
-            "(ali_decl name: (identifier) @type.definition)",
-            "(fun_decl declaration: (plain_fun_decl name: (identifier) @function))",
-            "(pro_decl declaration: (plain_pro_decl name: (identifier) @function))",
-            "(fun_decl declaration: (method_decl name: (identifier) @function.method))",
-            "(log_decl declaration: (plain_log_decl name: (identifier) @function))",
+            "(use_decl name: [(identifier) (string_literal) (raw_string_literal) (char_literal)] @namespace)",
+            "(typ_decl name: [(identifier) (string_literal) (raw_string_literal) (char_literal)] @type.definition)",
+            "(ali_decl name: [(identifier) (string_literal) (raw_string_literal) (char_literal)] @type.definition)",
+            "(fun_decl declaration: (plain_fun_decl name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @function))",
+            "(pro_decl declaration: (plain_pro_decl name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @function))",
+            "(fun_decl declaration: (method_decl name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @function.method))",
+            "(log_decl declaration: (plain_log_decl name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @function))",
             "(thm_decl name: (identifier) @function)",
+            "(thm_decl (receiver) name: (identifier) @function.method)",
             "(anonymous_fun_expr \"fun\" @keyword.function)",
             "(anonymous_pro_expr \"pro\" @keyword.function)",
             "(typed_binding \":\" @punctuation.delimiter)",
@@ -1171,11 +1172,11 @@ mod tests {
             "(type_expr (identifier) @type",
             "(type_expr (qualified_path) @type)",
             "(error_type \"/\" @operator)",
-            "(record_field (typed_binding name: (identifier) @property))",
+            "(record_field (typed_binding name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @property))",
             "(var_decl (typed_binding name: (identifier) @constant)",
             "(var_decl (typed_binding name: (identifier) @variable)",
-            "(con_decl (typed_binding name: (identifier) @constant))",
-            "(lab_decl (typed_binding name: (identifier) @variable))",
+            "(con_decl (typed_binding name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @constant))",
+            "(lab_decl (typed_binding name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @variable))",
             "(field_init name: (identifier) @property)",
             "(field_init \"=\" @operator)",
             "(field_access field: (identifier) @property)",
@@ -1223,9 +1224,9 @@ mod tests {
             "(log_decl \"log\" @keyword.function)",
             "(typ_decl \"typ\" @keyword.type)",
             "(ali_decl \"ali\" @keyword.type)",
-            "(use_decl name: (identifier) @namespace)",
-            "(typ_decl name: (identifier) @type.definition)",
-            "(ali_decl name: (identifier) @type.definition)",
+            "(use_decl name: [(identifier) (string_literal) (raw_string_literal) (char_literal)] @namespace)",
+            "(typ_decl name: [(identifier) (string_literal) (raw_string_literal) (char_literal)] @type.definition)",
+            "(ali_decl name: [(identifier) (string_literal) (raw_string_literal) (char_literal)] @type.definition)",
             "(fun_decl declaration: (plain_fun_decl",
             "(fun_decl declaration: (method_decl",
             "(log_decl declaration: (plain_log_decl",
@@ -1253,9 +1254,9 @@ mod tests {
             "@local.scope",
             "@local.definition",
             "@local.reference",
-            "(param name: (identifier) @local.definition)",
-            "(var_decl (typed_binding name: (identifier) @local.definition))",
-            "(fun_decl declaration: (plain_fun_decl name: (identifier) @local.definition.function))",
+            "(param name: [(identifier) (string_literal) (raw_string_literal) (char_literal)] @local.definition)",
+            "(var_decl (typed_binding name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @local.definition))",
+            "(fun_decl declaration: (plain_fun_decl name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @local.definition.function))",
         ] {
             assert!(
                 query.contains(needle),
@@ -1268,16 +1269,16 @@ mod tests {
     fn locals_query_covers_named_declaration_families_from_compiler_surface() {
         let query = fol_tree_sitter_locals_query();
         for needle in [
-            "(fun_decl declaration: (plain_fun_decl name: (identifier) @local.definition.function))",
-            "(fun_decl declaration: (method_decl name: (identifier) @local.definition.method))",
-            "(pro_decl declaration: (plain_pro_decl name: (identifier) @local.definition.function))",
-            "(pro_decl declaration: (method_decl name: (identifier) @local.definition.method))",
-            "(log_decl declaration: (plain_log_decl name: (identifier) @local.definition.function))",
+            "(fun_decl declaration: (plain_fun_decl name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @local.definition.function))",
+            "(fun_decl declaration: (method_decl name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @local.definition.method))",
+            "(pro_decl declaration: (plain_pro_decl name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @local.definition.function))",
+            "(pro_decl declaration: (method_decl name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @local.definition.method))",
+            "(log_decl declaration: (plain_log_decl name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @local.definition.function))",
             "(thm_decl name: (identifier) @local.definition.function)",
-            "(typ_decl name: (identifier) @local.definition.type)",
-            "(ali_decl name: (identifier) @local.definition.type)",
-            "(con_decl (typed_binding name: (identifier) @local.definition))",
-            "(lab_decl (typed_binding name: (identifier) @local.definition))",
+            "(typ_decl name: [(identifier) (string_literal) (raw_string_literal) (char_literal)] @local.definition.type)",
+            "(ali_decl name: [(identifier) (string_literal) (raw_string_literal) (char_literal)] @local.definition.type)",
+            "(con_decl (typed_binding name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @local.definition))",
+            "(lab_decl (typed_binding name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @local.definition))",
         ] {
             assert!(
                 query.contains(needle),
@@ -1313,20 +1314,20 @@ mod tests {
     fn symbols_query_covers_named_declaration_families_from_compiler_surface() {
         let query = fol_tree_sitter_symbols_query();
         for needle in [
-            "(fun_decl declaration: (plain_fun_decl name: (identifier) @symbol.function))",
-            "(fun_decl declaration: (method_decl name: (identifier) @symbol.method))",
-            "(pro_decl declaration: (plain_pro_decl name: (identifier) @symbol.function))",
-            "(pro_decl declaration: (method_decl name: (identifier) @symbol.method))",
-            "(log_decl declaration: (plain_log_decl name: (identifier) @symbol.function))",
+            "(fun_decl declaration: (plain_fun_decl name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @symbol.function))",
+            "(fun_decl declaration: (method_decl name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @symbol.method))",
+            "(pro_decl declaration: (plain_pro_decl name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @symbol.function))",
+            "(pro_decl declaration: (method_decl name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @symbol.method))",
+            "(log_decl declaration: (plain_log_decl name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @symbol.function))",
             "(thm_decl name: (identifier) @symbol.function)",
-            "(typ_decl name: (identifier) @symbol.type)",
-            "(ali_decl name: (identifier) @symbol.type)",
-            "(var_decl (typed_binding name: (identifier) @symbol.variable))",
-            "(con_decl (typed_binding name: (identifier) @symbol.variable))",
-            "(lab_decl (typed_binding name: (identifier) @symbol.variable))",
-            "(seg_decl name: (identifier) @symbol.namespace)",
-            "(std_decl name: (identifier) @symbol.type)",
-            "(use_decl name: (identifier) @symbol.namespace)",
+            "(typ_decl name: [(identifier) (string_literal) (raw_string_literal) (char_literal)] @symbol.type)",
+            "(ali_decl name: [(identifier) (string_literal) (raw_string_literal) (char_literal)] @symbol.type)",
+            "(var_decl (typed_binding name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @symbol.variable))",
+            "(con_decl (typed_binding name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @symbol.variable))",
+            "(lab_decl (typed_binding name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @symbol.variable))",
+            "(seg_decl name: [(identifier) (string_literal) (raw_string_literal) (char_literal)] @symbol.namespace)",
+            "(std_decl name: [(identifier) (string_literal) (raw_string_literal) (char_literal)] @symbol.type)",
+            "(use_decl name: [(identifier) (string_literal) (raw_string_literal) (char_literal)] @symbol.namespace)",
         ] {
             assert!(
                 query.contains(needle),
@@ -2996,6 +2997,83 @@ mod tests {
                     .any(|c| c.name == capture && c.text == text),
                 "missing @{capture} for '{text}': {:#?}",
                 result.captures
+            );
+        }
+    }
+
+    #[cfg(feature = "tree-sitter")]
+    #[test]
+    fn queries_capture_quoted_names_receiver_theorems_and_block_local_types() {
+        let source = concat!(
+            "asm[] \"fast_add\"(x: int[64]): int[64] = {\n",
+            "    x86_64 = {\n",
+            "        mov $ret, $x\n",
+            "        ret\n",
+            "    };\n",
+            "};\n",
+            "fun[] \"quoted_fn\"(): int = {\n",
+            "    typ \"LocalRec\": rec = { var v: int; };\n",
+            "    ali \"LocalNum\": int;\n",
+            "    return 0;\n",
+            "};\n",
+            "thm (Box)sized::floor: true = prf {\n",
+            "    trv;\n",
+            "};\n",
+        );
+
+        let highlights = execute_fol_tree_sitter_query(source, fol_tree_sitter_highlights_query())
+            .expect("highlights query should execute");
+        assert!(!highlights.parse.has_error(), "{:#?}", highlights.parse);
+        for (capture, text) in [
+            ("function", "\"fast_add\""),
+            ("function", "\"quoted_fn\""),
+            ("type.definition", "\"LocalRec\""),
+            ("type.definition", "\"LocalNum\""),
+            ("function.method", "floor"),
+        ] {
+            assert!(
+                highlights
+                    .captures
+                    .iter()
+                    .any(|c| c.name == capture && c.text == text),
+                "missing @{capture} for {text}: {:#?}",
+                highlights.captures
+            );
+        }
+
+        let symbols = execute_fol_tree_sitter_query(source, fol_tree_sitter_symbols_query())
+            .expect("symbols query should execute");
+        for (capture, text) in [
+            ("symbol.function", "\"fast_add\""),
+            ("symbol.function", "\"quoted_fn\""),
+            ("symbol.type", "\"LocalRec\""),
+            ("symbol.type", "\"LocalNum\""),
+        ] {
+            assert!(
+                symbols
+                    .captures
+                    .iter()
+                    .any(|c| c.name == capture && c.text == text),
+                "missing @{capture} for {text}: {:#?}",
+                symbols.captures
+            );
+        }
+
+        let locals = execute_fol_tree_sitter_query(source, fol_tree_sitter_locals_query())
+            .expect("locals query should execute");
+        for (capture, text) in [
+            ("local.definition.function", "\"fast_add\""),
+            ("local.definition.function", "\"quoted_fn\""),
+            ("local.definition.type", "\"LocalRec\""),
+            ("local.definition.type", "\"LocalNum\""),
+        ] {
+            assert!(
+                locals
+                    .captures
+                    .iter()
+                    .any(|c| c.name == capture && c.text == text),
+                "missing @{capture} for {text}: {:#?}",
+                locals.captures
             );
         }
     }

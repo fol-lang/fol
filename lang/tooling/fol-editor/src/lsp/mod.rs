@@ -1142,6 +1142,13 @@ impl EditorLspServer {
     ) -> EditorResult<Option<LspLocation>> {
         let document = self.open_document(uri)?.clone();
         let position = scalar_position_for_document(&document, position)?;
+        if asm::is_asm_path(document.path.as_path()) {
+            let mut location = asm::definition_asm_document(&document, position);
+            if let Some(location) = location.as_mut() {
+                location_to_utf16(&self.session, location);
+            }
+            return Ok(location);
+        }
         let snapshot = self.semantic_snapshot(uri, &document)?;
         let mut location = snapshot
             .reference_at(position)
@@ -1244,6 +1251,14 @@ impl EditorLspServer {
     ) -> EditorResult<Vec<LspLocation>> {
         let document = self.open_document(uri)?.clone();
         let position = scalar_position_for_document(&document, position)?;
+        if asm::is_asm_path(document.path.as_path()) {
+            let mut locations =
+                asm::references_asm_document(&document, position, include_declaration);
+            for location in &mut locations {
+                location_to_utf16(&self.session, location);
+            }
+            return Ok(locations);
+        }
         let snapshot = self.semantic_snapshot(uri, &document)?;
         let mut locations = snapshot
             .reference_at(position)
@@ -1282,18 +1297,48 @@ impl EditorLspServer {
 
     pub fn workspace_symbols(&mut self, query: &str) -> EditorResult<Vec<LspWorkspaceSymbol>> {
         let workspace_documents = self.workspace_symbol_documents()?;
-        let mut symbols = Vec::new();
-        let mut seen = std::collections::BTreeSet::new();
+        let discovered_files: Vec<PathBuf> = workspace_documents
+            .iter()
+            .filter(|(_, doc)| !is_workspace_configuration(doc.path.as_path()))
+            .map(|(_, doc)| {
+                doc.path
+                    .as_path()
+                    .canonicalize()
+                    .unwrap_or_else(|_| doc.path.as_path().to_path_buf())
+            })
+            .collect();
+
+        let mut representatives: Vec<(EditorDocumentUri, EditorDocument)> = Vec::new();
+        let mut seen_roots: BTreeSet<(PathBuf, Option<PathBuf>)> = BTreeSet::new();
 
         for (uri, document) in workspace_documents {
-            let snapshot = self.semantic_snapshot(&uri, &document)?;
+            if is_workspace_configuration(document.path.as_path()) {
+                continue;
+            }
+            let mapping = self.document_mapping(&document, &uri)?;
+            let Some(package_root) = mapping.package_root else {
+                continue;
+            };
+            let canonical_pkg = package_root.canonicalize().unwrap_or(package_root);
+            let canonical_scope = mapping
+                .artifact_source_scope
+                .map(|scope| scope.canonicalize().unwrap_or(scope));
+            if seen_roots.insert((canonical_pkg, canonical_scope)) {
+                representatives.push((uri, document));
+            }
+        }
+
+        let mut symbols = Vec::new();
+        let mut seen = BTreeSet::new();
+
+        for (uri, document) in representatives {
+            let mut snapshot = self.semantic_snapshot(&uri, &document)?;
+            if snapshot_misses_workspace_files(&snapshot, &discovered_files) {
+                self.session.semantic_snapshots.remove(uri.as_str());
+                snapshot = self.semantic_snapshot(&uri, &document)?;
+            }
             for mut symbol in snapshot.workspace_symbols(query) {
                 location_to_utf16(&self.session, &mut symbol.location);
-                // A workspace symbol is uniquely identified by its kind and
-                // source location. The container name is derived from the
-                // per-request analysis overlay root, so it varies between the
-                // separate document analyses that surface the same declaration;
-                // excluding it keeps the same symbol from appearing twice.
                 let key = (
                     symbol.kind,
                     symbol.location.uri.clone(),
@@ -1305,6 +1350,16 @@ impl EditorLspServer {
                 }
             }
         }
+
+        let open_uris: BTreeSet<String> = self
+            .session
+            .documents
+            .iter()
+            .map(|(uri, _)| uri.to_string())
+            .collect();
+        self.session
+            .semantic_snapshots
+            .retain(|uri, _| open_uris.contains(uri));
 
         symbols.sort_by(|left, right| {
             left.name
@@ -1373,6 +1428,20 @@ impl EditorLspServer {
     ) -> EditorResult<LspCompletionList> {
         let document = self.open_document(uri)?.clone();
         let position = scalar_position_for_document(&document, position)?;
+        if asm::is_asm_path(document.path.as_path()) {
+            return Ok(LspCompletionList {
+                is_incomplete: false,
+                items: asm::completion_asm_document(&document, position)
+                    .into_iter()
+                    .map(|item| LspCompletionItem {
+                        label: item.label,
+                        kind: item.kind,
+                        detail: item.detail,
+                        insert_text: item.insert_text,
+                    })
+                    .collect(),
+            });
+        }
         if completion_cursor_is_protected(&document, position) {
             return Ok(LspCompletionList {
                 is_incomplete: false,
@@ -1619,13 +1688,15 @@ impl EditorLspServer {
             &mapping,
             self.session.documents.iter().map(|(_, opened)| opened),
         )?);
-        self.session.semantic_snapshots.insert(
-            uri.as_str().to_string(),
-            analysis::CachedSemanticSnapshot {
-                document_version: document.version,
-                snapshot: Arc::clone(&snapshot),
-            },
-        );
+        if self.session.documents.get(uri).is_some() {
+            self.session.semantic_snapshots.insert(
+                uri.as_str().to_string(),
+                analysis::CachedSemanticSnapshot {
+                    document_version: document.version,
+                    snapshot: Arc::clone(&snapshot),
+                },
+            );
+        }
         Ok(snapshot)
     }
 
@@ -1658,6 +1729,57 @@ impl EditorLspServer {
         );
         Ok(diagnostics)
     }
+}
+
+fn snapshot_misses_workspace_files(
+    snapshot: &semantic::SemanticSnapshot,
+    discovered_files: &[PathBuf],
+) -> bool {
+    let Some(resolved) = snapshot.resolved_workspace.as_ref() else {
+        return false;
+    };
+    let analyzed_root = snapshot
+        .analyzed_analysis_root
+        .canonicalize()
+        .unwrap_or_else(|_| snapshot.analyzed_analysis_root.clone());
+    let source_root = snapshot
+        .source_analysis_root
+        .canonicalize()
+        .unwrap_or_else(|_| snapshot.source_analysis_root.clone());
+    for package in resolved.packages() {
+        if !matches!(
+            package.identity.source_kind,
+            fol_resolver::PackageSourceKind::Entry | fol_resolver::PackageSourceKind::Local
+        ) {
+            continue;
+        }
+        let pkg_analyzed_root = Path::new(&package.prepared.identity.canonical_root);
+        let pkg_source_root = pkg_analyzed_root
+            .strip_prefix(&analyzed_root)
+            .ok()
+            .map(|rel| source_root.join(rel))
+            .unwrap_or_else(|| pkg_analyzed_root.to_path_buf());
+        let known_files: BTreeSet<PathBuf> = package
+            .program
+            .source_units
+            .iter()
+            .map(|unit| {
+                let p = Path::new(&unit.path);
+                let canon = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+                canon
+                    .strip_prefix(&analyzed_root)
+                    .ok()
+                    .map(|rel| source_root.join(rel))
+                    .unwrap_or(canon)
+            })
+            .collect();
+        for file in discovered_files {
+            if file.starts_with(&pkg_source_root) && !known_files.contains(file) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn is_workspace_configuration(path: &Path) -> bool {

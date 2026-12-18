@@ -292,7 +292,7 @@ impl<'tree> Node<'tree> {
         unsafe { ts_node_end_point(self.0) }.into()
     }
 
-    pub(crate) fn utf8_text<'a>(self, source: &'a [u8]) -> Option<&'a str> {
+    pub(crate) fn utf8_text(self, source: &[u8]) -> Option<&str> {
         source
             .get(self.byte_range())
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
