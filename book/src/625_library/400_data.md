@@ -38,9 +38,10 @@ a flat map cannot carry mixed types, and converting is the caller's decision.
 
 ## `std::jsondoc` — the value tree
 
-A JSON value contains JSON values, and **FOL has no recursive type**. The tree
-is therefore an *arena*: every node lives in one flat `vec[Node]` and refers to
-its children by integer index.
+A JSON value contains JSON values, and **FOL value records cannot embed
+themselves directly by value** (recursive shapes either use pointer indirection
+or an index arena). The tree is therefore an *arena*: every node lives in one
+flat `vec[Node]` and refers to its children by integer index.
 
 ```fol
 typ[exp] Node: rec = {
@@ -93,10 +94,10 @@ check the shape you expect rather than assuming a document is well formed:
 
 - a container it cannot build yields an **empty arena**, so `kind_of(...)` on
   index 0 answers `-1`; that is the signal that nothing parsed
-- `NUM` is a **fallthrough**, not a claim. Anything that is not a quoted string,
+- `NUM` is a **fallthrough**, not a claim. Empty or whitespace-only input yields
+  the empty arena (`none()`); any non-empty scalar that is not a quoted string,
   `true`, `false` or `null` is classified `NUM` with the raw text kept verbatim,
-  so `hello` and the empty string both arrive as `NUM`. Parse the text before
-  trusting it as a number
+  so `hello` arrives as `NUM`. Parse the text before trusting it as a number
 - a trailing comma is accepted; `[1,2,]` reads as a two-element array
 - nesting deeper than `MAX_DEPTH` (512) is refused the same way, giving the empty
   arena. Building the tree recurses once per level, and a stack overflow **aborts
@@ -108,8 +109,9 @@ of service -- but it puts the validation burden on the caller.
 
 The document is passed as `Doc[bor]` — a read-only loan — so walking it never
 copies the arena. That means **every call takes `[bor]doc`, not `doc`**;
-ownership transfers are explicit in FOL, and passing the document bare is an
-`O2002` error.
+ownership transfers are explicit in FOL, and passing or reusing an owned
+document where a loan is expected triggers an ownership/borrow diagnostic
+(`O1001` for move/ownership violations, `O2xxx` for lexical borrow conflicts).
 
 An object **member** is its own node: it holds the key in `text` and its value
 as its only child, which is what lets objects and arrays share one walk. Use

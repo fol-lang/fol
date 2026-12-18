@@ -46,6 +46,7 @@ std    // standards: protocol, blueprint, extension
 
 FOL combines block-oriented control flow with expression forms:
 
+<!-- fol: fragment -->
 ```fol
 if (condition) { ... }
 when (value) { ... }

@@ -2,7 +2,7 @@
 
 Routines are callable declarations.
 
-FOL has three routine families:
+FOL has four routine families:
 - `pro`:
   procedures, the only routines that may perform effects
 - `fun`:
@@ -10,6 +10,9 @@ FOL has three routine families:
   [Functions](./200_functions.md#purity-is-checked))
 - `log`:
   logicals: relations, pure like `fun` (see [Logicals](./400_logicals.md))
+- `asm`:
+  assembly routines: target-specific native assembly blocks with optional
+  `fallback` arms or inline lowering
 
 Routine declarations support a shared structural pattern:
 
@@ -18,6 +21,7 @@ Routine declarations support a shared structural pattern:
 fun[options] name(params): return_type = { body }
 pro[options] name(params): return_type = { body }
 log[options] name(params): return_type = { body }
+asm[options] name(params): return_type = { ... }
 ```
 
 FOL also allows an alternate header style:
@@ -43,7 +47,7 @@ Current `V1` routine model:
 ## Types
 There are two main types of routines in fol:
 
-- Procedurues
+- Procedures
 
     A procedure is a piece of code that is called by name. It can be passed data to operate on (i.e. the parameters) and can optionally return data (the return value). All data that is passed to a procedure is explicitly passed.
 
@@ -56,7 +60,7 @@ There are two main types of routines in fol:
 
 Routines typically describe computations. There are two ways that a routine can gain access to the data that it is to process: through direct access to nonlocal variables (declared elsewhere but visible in the routine) or through parameter passing. Data passed through parameters are accessed using names that are local to the routine. Routine create their own unnamed namespace. Every routine has its own Workspace. This means that every variable inside the routine is only usable during the execution of the routine (and then the variables go away). 
 
-Parameter passing is more flexible than direct access to nonlocal variables. Prrameters are special variables that are part of a routine’s signature. When a routine has parameters, you can provide it with concrete values for those parameters. The parameters in the routine header are called formal parameters. They are sometimes thought of as dummy variables because they are not variables in the usual sense: In most cases, they are bound to storage only when the routine is called, and that binding is often through some other program variables.
+Parameter passing is more flexible than direct access to nonlocal variables. Parameters are special variables that are part of a routine’s signature. When a routine has parameters, you can provide it with concrete values for those parameters. The parameters in the routine header are called formal parameters. They are sometimes thought of as dummy variables because they are not variables in the usual sense: In most cases, they are bound to storage only when the routine is called, and that binding is often through some other program variables.
 
 Parameters are declared as a list of identifiers separated by semicolon (or by a colon, but for code cleanness, the semicolon is preferred). A parameter is given a type by : typename. If after the parameter the `:` is not declared, but `,` colon to identfy another paremeter, of which both parameters are of the same type if after the second one the `:` and the type is placed. Then the same type parameters continue to grow with `,` until `:` is reached.
 ```
@@ -89,7 +93,7 @@ The correspondence between actual and formal parameters, or the binding of actua
 ```
 fun[] calc(el1, el2, el3: int): int = { return el1 + el2 - el3; }
 
-pro main: int = {
+pro[] main(): int = {
     calc(3,4,5);                                            // calling routine with positional arguments
 }
 ```
@@ -101,7 +105,7 @@ When parameter lists are long, however, it is easy to make mistakes in the order
 ```
 fun[] calc(el1, el2, el3: int): int = { return el1 + el2 - el3; }
 
-pro main: int = {
+pro[] main(): int = {
     calc(el3 = 5, el2 = 4, el1 = 3);                        // calling routine with keywords arguments
 }
 ```
@@ -118,8 +122,8 @@ final variadic input.
 ```
 fun[] calc(el1, el2, el3: int, el4, el5: flt): int = { result[0] = ((el1 + el2) * el4 ) - (el3 ^ el5);  }
 
-pro main: int = {
-    calc(3, 4, el5 = 2, el4 = 5, el3 = 6);                  // element $el3 needs to be keyeorded at the end because 
+pro[] main(): int = {
+    calc(3, 4, el5 = 2, el4 = 5, el3 = 6);                  // element $el3 needs to be keyworded at the end because 
                                                             // its positional place is taken by keyword argument $el5
 }
 ```
@@ -157,7 +161,7 @@ In `V1`:
 ```
 fun[] calc(el1, el2, el3: int, rise: bol = true): int = { result[0] = el1 + el2 * el3 | this | el1 + el2;  }
 
-pro main: int = {
+pro[] main(): int = {
     calc(3,3,2);                                            // this returns 6, last positional parameter is not passed but 
                                                             // the default `true` is used from the routine declaration
     calc(3,3,2,false)                                       // this returns 12
@@ -176,7 +180,7 @@ trailing call arguments are collected into that sequence.
 ```
 fun[] calc(rise: bol; ints: ... int): int = { result[0] = ints[0] + ints[1] + ints[2] * ints[3] | this | ints[0] + ints[1];  }
 
-pro main: int = {
+pro[] main(): int = {
     calc(true,3,3,3,2);                                     // this returns 81, four parmeters are passed as variadic arguments
     calc(true,3,3,2)                                        // this returns 0, as the routine multiplies with the forth varadic parameter
                                                             // and we have given only three (thus the forth is initialized as zero)

@@ -167,8 +167,9 @@ guessing its identity, and accepts the GCC and clang families. The selected FOL
 target must equal every sibling target fingerprint before generated files or
 backend compilation are allowed.
 
-Other Linux architectures, Apple targets, Windows targets, frameworks, import
-libraries, and multiple imports per artifact remain uncertified.
+Other Linux architectures, Apple targets, Windows targets, frameworks, and
+import libraries remain uncertified. Multiple `add_c_import` attachments on one
+artifact are supported and verified by `test/v4_c_multi_import.rs`.
 
 ## What crosses
 
@@ -976,9 +977,9 @@ shared, and a text position one of them lacks is simply not that one's.
 
 A kept callback needs a real context: `callback_context = "none"` with
 `callback_kept_by` is refused, because without a context there is nothing the
-provider hands back to find the closure by. A provider that keeps its context
-somewhere other than the call that installs the callback — expat's
-`XML_SetUserData` — is not yet importable.
+provider hands back to find the closure by. Providers that store user data
+through a separate setter (such as expat's `XML_SetUserData`) use
+`context_setter`, described below.
 
 See `examples/v4_c_callback_kept`, and `examples/v4_c_sqlite`, whose progress
 handler is one: SQLite keeps it on the connection and fires it from inside
@@ -1131,8 +1132,8 @@ text through all three keys at once.
 
 ## Verification commands
 
-Run these on GNU/Linux from the FOL root with `parc`, `linc`, and `gerc` as
-sibling checkouts:
+Run these on GNU/Linux from the FOL root (Cargo fetches the pinned `parc`,
+`linc`, and `gerc` revisions automatically):
 
 ```sh
 make interop-check interop-locked test-interop

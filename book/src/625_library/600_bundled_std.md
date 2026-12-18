@@ -4,7 +4,7 @@ FOL ships its standard library source with the toolchain.
 
 Current phase:
 
-- bundled `std` is still intentionally small
+- bundled `std` ships 26 FOL modules under `lang/library/std/`
 - only actually shipped public names should be documented as available
 - internal runtime rename work is implementation cleanup, not a new public
   library tier
@@ -132,60 +132,45 @@ The `runtime/` crate sources the backend compiles emitted Rust against follow
 the same binary-relative rule as std. See the book's Toolchain Management
 chapter for the full `fol` / `folc` split and the release asset contract.
 
-## Bootstrap Surface
+## Shipped Modules
 
-The bundled shipped std is intentionally small right now.
+The bundled standard library ships 26 modules under `lang/library/std/`
+(`fmt` uses `fmt/root.fol` as its entry file; the remaining modules use `lib.fol`):
 
-Current public modules:
+- `std::chars` — ASCII and Unicode character classification and conversion
+- `std::codec` — hex and Base64 encoding and decoding
+- `std::csv` — RFC 4180 CSV parsing and encoding
+- `std::fmt` — number and text formatting (`fmt/root.fol`)
+- `std::fs` — files, paths, streaming handles, and directory listing
+- `std::grid` — 2D grid indexing and neighborhood helpers
+- `std::hash` — CRC-32 and SHA-256 hashing
+- `std::heap` — binary min/max heap helpers over vectors
+- `std::io` — standard output/error helpers and raw key input
+- `std::iter` — slice, filter, map, and fold helpers over vectors
+- `std::json` — flat JSON escaping, scanning, and key-value helpers
+- `std::jsondoc` — arena-backed nested JSON parser and path queries
+- `std::maps` — map construction and lookup utilities
+- `std::math` — integer/float math, bit operations, and rationals
+- `std::nums` — clamping, sign, gcd/lcm, and numeric parsing helpers
+- `std::os` — arguments, environment, child processes, and sockets
+- `std::path` — POSIX path joining, splitting, and normalization
+- `std::proof` — reusable proof lemmas for standard-library routines
+- `std::rand` — deterministic PRNG helpers
+- `std::sets` — sorted set operations over vectors
+- `std::strn` — string slicing, search, splitting, and replacement
+- `std::sync` — synchronization helpers over runtime concurrency primitives
+- `std::term` — terminal raw mode and dimensions
+- `std::time` — monotonic/wall clocks and sleep
+- `std::unix` — Linux/POSIX file descriptors, polling, PTYs, signals, and shm
+- `std::vecs` — sorting, searching, and transforming vectors
 
-- `std.os`
-- `std.fs`
-- `std.fmt`
-- `std.fmt.math`
-- `std.io`
-- `std.term`
-- `std.time`
-- `std.strn`
-
-Current shipped routines:
-
-- `os::env(str): str`
-- `os::shell(str): int`
-- `os::arg_count(): int`
-- `os::arg(int): str`
-- `fs::dir_list(str): str`
-- `fs::read_file(str): str`
-- `fs::write_file(str, str): int`
-- `fmt::int_to_str(int): str`
-- `fmt::float_to_str(flt, int): str`
-- `fmt::math::answer(): int`
-- `io::echo_int(int): int`
-- `io::echo_str(str): str`
-- `io::echo_bool(bol): bol`
-- `io::echo_chr(chr): chr`
-- `io::write(str): str`
-- `io::write_err(str): str`
-- `io::read_key(): int`
-- `io::read_key_ms(int): int`
-- `term::raw_mode(bol): bol`
-- `term::cols(): int`
-- `term::rows(): int`
-- `time::sleep_ms(int): int`
-- `time::now_ms(): int`
-- `strn::sub(str, int, int): str`
-- `strn::byte_at(str, int): int`
-- `strn::from_byte(int): str`
-- `strn::find(str, str): int`
-- `strn::replace(str, str, str): str`
-- `strn::to_int(str, int): int`
-
-`std.io` is intentionally narrow right now. It wraps the hosted `.echo(...)`
-primitive instead of replacing it.
+See the sibling chapters in this section (`100_text.md` through `500_system.md`)
+for the complete routine signatures of every exported `std` function.
 
 Current rule:
 
 - `.echo(...)` remains the low-level hosted substrate
-- `std.io` is the first bundled public wrapper over that substrate
+- `std::io` is the bundled public wrapper over that substrate
 - executable artifacts can be built, run, and tested without bundled std
 - the explicit bundled dependency is required when source code uses
   `std`-backed hosted APIs, not merely because the frontend executes a binary
@@ -194,13 +179,6 @@ Cross-target execution remains separate. The current frontend rejects
 `fol code run` and `fol code test` for a target that cannot execute on the
 host; use an appropriate external runner for that artifact. Adding bundled
 std does not change target compatibility.
-
-That keeps the first shipped std honest:
-
-- real FOL package
-- real import path
-- real hosted example coverage
-- no fake placeholder `std.os` module yet
 
 Canonical bootstrap example packages:
 

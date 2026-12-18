@@ -42,7 +42,7 @@ instructions.
 
 ```
 $FOL_HOME/
-├── toolchains/v0.2.1/{folc, std/, runtime/}   ← immutable, self-contained units
+├── toolchains/v0.6.1/{folc, std/, runtime/}   ← immutable, self-contained units
 ├── toolchains/dev.toml                        ← a linked source checkout
 ├── pkg/                                       ← shared package store (read-only to builds)
 └── config                                     ← default toolchain
@@ -106,8 +106,8 @@ fol.url = "git+file:///home/you/src/fol?ref=develop";
 
 ```text
 packages.default   the toolchain: folc, fol, std/, runtime/   (= packages.fol)
-apps.default       folc                                       (= apps.folc)
-apps.fol           the toolchain manager (needs FOL_HOME; see above)
+apps.default       fol                                        (= apps.fol)
+apps.folc          the compiler engine binary directly
 checks.fol         builds and verifies the toolchain
 devShells.default  the contributor shell: rustc, tree-sitter, gcc, clang, musl
 devShells.release  the musl static-release shell
@@ -118,7 +118,7 @@ Linux only (`x86_64-linux`, `aarch64-linux`).
 #### What the derivation contains
 
 ```text
-$out/bin/folc      the compiler, wrapped with rustc + gcc on PATH
+$out/bin/folc      the compiler, wrapped with rustc, gcc, clang, binutils, pkg-config, tree-sitter
 $out/bin/fol       the toolchain manager, wrapped the same way
 $out/bin/std/      the standard library, as FOL source
 $out/bin/runtime/  the fol-runtime crate source, compiled on every FOL build
@@ -133,8 +133,8 @@ One pin is deliberate and load-bearing. The package is built through
 `makeRustPlatform` with the same Rust the contributor shell uses, because the
 interop crates require 1.89 and nixpkgs' default is older — a package built by
 a different compiler than `make verify` proves would not be the same build.
-The package builds without the `tree-sitter` feature, so the `tree-sitter` CLI
-is not a build input.
+The package builds with `--features tree-sitter` and wraps the pinned
+`tree-sitter` CLI alongside the Rust and C toolchains.
 
 `doCheck` is off: the suite drives `rustc`, a C toolchain, `tree-sitter`, and
 real filesystem fixtures. `make verify` inside `nix develop` is that gate.
@@ -182,6 +182,7 @@ chapter.
 ## Architecture
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the compiler pipeline, crate map, and how data flows from source to binary.
+The workspace has **zero third-party external crates** — `Cargo.lock` locks only the 4 sibling FOL companion crates (`follang-asma`, `follang-gerc`, `follang-linc`, `follang-parc`).
 
 ## C interoperability
 

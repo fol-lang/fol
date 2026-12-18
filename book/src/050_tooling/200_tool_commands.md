@@ -168,6 +168,8 @@ Tooling commands:
 - `fol tool abi inspect <MANIFEST>`
 - `fol tool abi check --baseline <MANIFEST> --candidate <MANIFEST> [--allow-breaking]`
 - `fol tool bind c [--alias <NAME>] [--target <TRIPLE>]`
+- `fol tool proof <check|goals|cache> ...`
+- `fol tool asm <check|assemble|disasm|inspect> ...`
 
 Examples:
 
@@ -280,10 +282,11 @@ These three normal commands need no external `tree-sitter` executable. The
 external CLI is required only by `fol tool tree generate`, which regenerates an
 exportable parser bundle.
 
-The in-process parser is an opt-in build feature. A default `folc` build leaves
-it out and answers `parse`, `highlight`, and `symbols` with an error saying
-so; `cargo build --release --bin folc --features tree-sitter` builds a `folc`
-that includes it. Every other `fol tool` command works in both builds.
+The in-process parser is an opt-in Cargo feature enabled by the Nix flake
+package (`nix build`) and by `cargo build --release --bin folc --features tree-sitter`.
+A Cargo build without `--features tree-sitter` leaves it out and answers `parse`,
+`highlight`, and `symbols` with an error saying so; every other `fol tool`
+command works in both builds.
 
 The public editor surface stays under `fol tool ...`.
 There is no parallel `fol editor ...` command group.

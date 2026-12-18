@@ -275,8 +275,9 @@ unions (`ent` with `when`), `opt`, `err`, ownership and borrow parameters
 (including in-place `.push`, `.pop`, and index mutation on `vec`). A width's
 value is a `big` with the width's range as hypotheses, and its arithmetic breaks
 outside that range: `i8` from `-128` to `127`, `u64` from `0` to
-`18446744073709551615`, and `int[arch]` and `int[uarch]` at the 64 bits of every
-certified target. Bitwise intrinsics (`.bit_and`, `.bit_or`, `.bit_xor`,
+`18446744073709551615`, and `int[arch]` and `int[uarch]` at the selected
+target's pointer width (32 bits on 32-bit targets such as `thumbv7em-none-eabi`
+and `wasm32-unknown-unknown`, 64 bits on 64-bit targets). Bitwise intrinsics (`.bit_and`, `.bit_or`, `.bit_xor`,
 `.bit_not`, `.shl`, `.shr`), wrapping arithmetic (`.wrapping_add`,
 `.wrapping_sub`, `.wrapping_mul`), saturating arithmetic (`.saturating_add`,
 `.saturating_sub`), `.widen`, and `.narrow` all reflect. In a proposition,

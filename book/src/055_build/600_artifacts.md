@@ -7,16 +7,15 @@ artifacts, modules, and generated files.
 
 Artifacts are the primary compiled outputs of a package.
 
-| Kind           | Method              | Output                 | Status |
-|----------------|---------------------|------------------------|--------|
-| Executable     | `graph.add_exe`     | Binary                 | built |
-| Static library | `graph.add_static_lib` | `.a` / `.lib`       | declared only |
-| Shared library | `graph.add_shared_lib` | `.so` / `.dylib`    | declared only |
-| Test bundle    | `graph.add_test`    | Runnable test binary   | built |
+| Kind           | Method                 | Output                 | Status |
+|----------------|------------------------|------------------------|--------|
+| Executable     | `graph.add_exe`        | Binary                 | built  |
+| Static library | `graph.add_static_lib` | `.a` / `.lib`          | built  |
+| Shared library | `graph.add_shared_lib` | `.so` / `.dylib`       | built  |
+| Test bundle    | `graph.add_test`       | Runnable test binary   | built  |
 
-A **declared only** kind is accepted by the graph and produces no file. The
-output column names what it will produce once V4 milestone M3 lands, not what
-you will find in `.fol/build` today.
+Static and shared libraries are compiled and installed under `.fol/install/lib/`
+alongside any generated C headers and ABI manifests.
 
 All artifact constructors accept the same base config record:
 
@@ -245,11 +244,11 @@ artifact to hosted `std`. `fol code run` and `fol code test` accept std-free
 ### Selecting Steps at the Command Line
 
 ```text
-fol code build         # run the install steps
-fol code build docs    # run the "docs" step
-fol code run           # run the default run step
-fol code run --step serve  # run the "serve" step
-fol code test          # run test steps
+fol code build              # run the install steps
+fol code build --step docs  # run the "docs" step
+fol code run                # run the default run step
+fol code run --step serve   # run the "serve" step
+fol code test               # run test steps
 ```
 
 Cross-target artifacts can still be built. The current frontend has no runner
