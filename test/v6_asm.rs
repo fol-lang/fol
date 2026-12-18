@@ -164,7 +164,12 @@ fun[] main(): int = {
         "expected __fol_asm_ link symbol in emitted Rust:\n{emitted_rs}"
     );
 
-    // 3. Build and execute the native binary!
+    // 3. Build and execute the native binary when the host supports popcnt.
+    #[cfg(target_arch = "x86_64")]
+    if !std::arch::is_x86_feature_detected!("popcnt") {
+        fol_testkit::skip("host CPU lacks required x86_64 popcnt instruction");
+        return;
+    }
     let (ok, out, err) = run_folc(root, &["code", "run", "src/main.fol"]);
     assert!(ok, "folc run failed:\nstdout:\n{out}\nstderr:\n{err}");
 }

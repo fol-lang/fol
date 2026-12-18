@@ -60,12 +60,30 @@ pub fn strip_ansi(value: &str) -> String {
     out
 }
 
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 /// Locate an executable on `PATH`.
 pub fn which(program: &str) -> Option<String> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .map(|directory| directory.join(program))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| is_executable_file(candidate))
         .map(|candidate| candidate.to_string_lossy().into_owned())
 }
 
@@ -399,5 +417,20 @@ mod tests {
     fn which_finds_sh_and_misses_nonexistent_binary() {
         assert!(which("sh").is_some());
         assert!(which("fol_nonexistent_tool_123456").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn is_executable_file_requires_execute_bit() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempFixture::new("which_exec_bit");
+        std::fs::create_dir_all(dir.path()).expect("fixture dir");
+        let file = dir.join("fake_tool");
+        std::fs::write(&file, "#!/bin/sh\n").expect("write file");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("chmod 644");
+        assert!(!is_executable_file(&file));
+
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
+        assert!(is_executable_file(&file));
     }
 }
