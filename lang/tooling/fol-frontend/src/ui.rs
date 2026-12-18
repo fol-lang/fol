@@ -90,10 +90,17 @@ impl FrontendOutput {
         &self,
         result: &FrontendCommandResult,
     ) -> Result<String, fol_json::Error> {
+        let payload = match &result.payload {
+            Some(raw) => fol_json::from_str::<fol_json::Value>(raw)
+                .ok()
+                .filter(|value| value.is_object() || value.is_array())
+                .unwrap_or_else(|| fol_json::json!(raw)),
+            None => fol_json::Value::Null,
+        };
         fol_json::to_string_pretty(&fol_json::json!({
             "command": result.command,
             "summary": result.summary,
-            "payload": result.payload,
+            "payload": payload,
             "artifacts": result
                 .artifacts
                 .iter()
@@ -425,6 +432,13 @@ mod tests {
         assert!(rendered.contains("\"command\": \"completion\""));
         assert!(rendered.contains("\"payload\""));
         assert!(rendered.contains("_fol()"));
+
+        let json_payload = FrontendCommandResult::new("asm inspect", "inspected demo.o")
+            .with_payload("{\"abi_compliant\": true}");
+        let rendered_json = output.render_command_summary(&json_payload).unwrap();
+        assert!(rendered_json.contains("\"abi_compliant\": true"));
+        let parsed: fol_json::Value = fol_json::from_str(&rendered_json).unwrap();
+        assert_eq!(parsed["payload"]["abi_compliant"], fol_json::json!(true));
     }
 
     #[test]
