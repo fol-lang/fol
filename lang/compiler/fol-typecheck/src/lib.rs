@@ -338,6 +338,69 @@ mod tests {
     }
 
     #[test]
+    fn named_lifetime_return_and_selective_caller_loan_enforcement() {
+        // Positive: `pick` returns `[bor=L]`, so the caller locks `x` (`L`)
+        // and remains free to mutate `y` (`M`) while `r` is live.
+        typecheck_fixture_ok(
+            "fun pick(a: int[bor=L], b: int[bor=M]): int[bor=L] = {\n\
+             return a;\n\
+             };\n\
+             pro[] main(): int = {\n\
+             var[mut] x: int = 10;\n\
+             var[mut] y: int = 20;\n\
+             var[bor] r: int = pick([bor]x, [bor]y);\n\
+             y = 99;\n\
+             return r + y;\n\
+             };\n",
+        );
+
+        // Negative 1: returning `b` (`[bor=M]`) where `[bor=L]` is required fails.
+        let wrong_return = typecheck_fixture_errors(
+            "fun bad_pick(a: int[bor=L], b: int[bor=M]): int[bor=L] = {\n\
+             return b;\n\
+             };\n",
+        );
+        assert!(
+            !wrong_return.is_empty(),
+            "expected lifetime mismatch error when returning [bor=M] as [bor=L]"
+        );
+
+        // Negative 2: returning a reborrow of `b` (`[bor=M]`) as `[bor=L]` fails.
+        let wrong_reborrow = typecheck_fixture_errors(
+            "fun bad_reborrow(a: int[bor=L], b: int[bor=M]): int[bor=L] = {\n\
+             var[bor] tmp: int = b;\n\
+             return tmp;\n\
+             };\n",
+        );
+        assert!(
+            wrong_reborrow
+                .iter()
+                .any(|e| e.message().contains("lifetime 'M'") && e.message().contains("lifetime 'L'")),
+            "expected named lifetime error on reborrow return, got: {wrong_reborrow:?}"
+        );
+
+        // Negative 3: mutating `x` (`[bor=L]`) while `r` is live still conflicts.
+        let locked_l = typecheck_fixture_errors(
+            "fun pick(a: int[bor=L], b: int[bor=M]): int[bor=L] = {\n\
+             return a;\n\
+             };\n\
+             pro[] main(): int = {\n\
+             var[mut] x: int = 10;\n\
+             var[mut] y: int = 20;\n\
+             var[bor] r: int = pick([bor]x, [bor]y);\n\
+             x = 99;\n\
+             return r;\n\
+             };\n",
+        );
+        assert!(
+            locked_l
+                .iter()
+                .any(|e| e.kind() == TypecheckErrorKind::OwnerBorrowed),
+            "expected OwnerBorrowed when mutating locked owner `x`, got: {locked_l:?}"
+        );
+    }
+
+    #[test]
     fn observing_a_borrowed_parameter_typechecks() {
         typecheck_fixture_ok(
             "typ Job: rec = { input: int };\n\

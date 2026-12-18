@@ -2797,6 +2797,7 @@ fn resolve_fol_type_to_lowered(
                         Some(fol_typecheck::CheckedType::Borrowed {
                             inner: lent,
                             mutable: lent_mutably,
+                            ..
                         }) if checked_type_map.get(lent) == Some(&inner)
                             && *lent_mutably == *mutable
                     )

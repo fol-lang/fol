@@ -979,7 +979,11 @@ impl TypecheckSession {
                     .type_table_mut()
                     .intern(CheckedType::Owned { inner })
             }
-            CheckedType::Borrowed { inner, mutable } => {
+            CheckedType::Borrowed {
+                inner,
+                mutable,
+                lifetime,
+            } => {
                 let inner = self.import_type_id(
                     target_program,
                     source_identity,
@@ -990,7 +994,11 @@ impl TypecheckSession {
                 )?;
                 target_program
                     .type_table_mut()
-                    .intern(CheckedType::Borrowed { inner, mutable })
+                    .intern(CheckedType::Borrowed {
+                        inner,
+                        mutable,
+                        lifetime,
+                    })
             }
             CheckedType::Pointer {
                 target,

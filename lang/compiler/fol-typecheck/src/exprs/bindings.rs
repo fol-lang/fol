@@ -670,14 +670,16 @@ fn type_borrow_source(
     ))))
 }
 
-/// Collect the owner symbols of every explicit borrow argument (`#x` / `[bor]x`)
-/// reachable inside a borrow-returning call initializer. A routine that returns
-/// `T[bor=L]` may alias any of its `[bor=L]` inputs, so binding its result must
-/// lock every owner the caller lent it (Slice C multi-owner borrows). Gated on
-/// explicit borrow syntax so plain by-value/by-move arguments are not locked;
-/// recurses through nested calls so a borrow threaded through an inner call is
-/// still captured.
-fn collect_call_borrow_owners(resolved: &ResolvedProgram, node: &AstNode, out: &mut Vec<SymbolId>) {
+/// Collect the owner symbols of borrow arguments reachable inside a
+/// borrow-returning call initializer. When the callee returns a named lifetime
+/// `T[bor=L]`, only parameters annotated with the same lifetime `L` are locked;
+/// otherwise every explicit borrow argument is locked conservatively.
+fn collect_call_borrow_owners(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    node: &AstNode,
+    out: &mut Vec<SymbolId>,
+) {
     let node = super::helpers::strip_comments(node);
     let is_explicit_borrow = matches!(
         node,
@@ -693,19 +695,170 @@ fn collect_call_borrow_owners(resolved: &ResolvedProgram, node: &AstNode, out: &
         return;
     }
     match node {
-        AstNode::FunctionCall { args, .. } | AstNode::QualifiedFunctionCall { args, .. } => {
+        AstNode::FunctionCall {
+            syntax_id, args, ..
+        } => {
+            if let Some(callee_sym) = syntax_id
+                .and_then(|id| resolved.reference_at(id, fol_resolver::ReferenceKind::FunctionCall))
+                .and_then(|r| r.resolved)
+            {
+                if let Some(sig) = typed
+                    .typed_symbol(callee_sym)
+                    .and_then(|s| s.declared_type)
+                    .and_then(|t| typed.type_table().get(t))
+                    .and_then(|ct| match ct {
+                        CheckedType::Routine(r) => Some(r),
+                        _ => None,
+                    })
+                {
+                    if let Some(CheckedType::Borrowed {
+                        lifetime: Some(ret_lt),
+                        ..
+                    }) = sig.return_type.and_then(|rt| typed.type_table().get(rt))
+                    {
+                        for (idx, arg) in args.iter().enumerate() {
+                            let param_ty = match arg {
+                                AstNode::NamedArgument { name, .. } => sig
+                                    .param_names
+                                    .iter()
+                                    .position(|pn| pn == name)
+                                    .and_then(|pos| sig.params.get(pos))
+                                    .copied(),
+                                _ => sig.params.get(idx).copied(),
+                            };
+                            let matches_lt = param_ty
+                                .and_then(|pt| typed.type_table().get(pt))
+                                .is_some_and(|ct| match ct {
+                                    CheckedType::Borrowed {
+                                        lifetime: Some(param_lt),
+                                        ..
+                                    } => param_lt == ret_lt,
+                                    _ => false,
+                                });
+                            if matches_lt {
+                                collect_call_borrow_owners(typed, resolved, arg, out);
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
             for arg in args {
-                collect_call_borrow_owners(resolved, arg, out);
+                collect_call_borrow_owners(typed, resolved, arg, out);
             }
         }
-        AstNode::MethodCall { object, args, .. } => {
-            collect_call_borrow_owners(resolved, object, out);
+        AstNode::QualifiedFunctionCall { path, args, .. } => {
+            if let Some(callee_sym) = path
+                .syntax_id()
+                .and_then(|id| {
+                    resolved.reference_at(id, fol_resolver::ReferenceKind::QualifiedFunctionCall)
+                })
+                .and_then(|r| r.resolved)
+            {
+                if let Some(sig) = typed
+                    .typed_symbol(callee_sym)
+                    .and_then(|s| s.declared_type)
+                    .and_then(|t| typed.type_table().get(t))
+                    .and_then(|ct| match ct {
+                        CheckedType::Routine(r) => Some(r),
+                        _ => None,
+                    })
+                {
+                    if let Some(CheckedType::Borrowed {
+                        lifetime: Some(ret_lt),
+                        ..
+                    }) = sig.return_type.and_then(|rt| typed.type_table().get(rt))
+                    {
+                        for (idx, arg) in args.iter().enumerate() {
+                            let param_ty = match arg {
+                                AstNode::NamedArgument { name, .. } => sig
+                                    .param_names
+                                    .iter()
+                                    .position(|pn| pn == name)
+                                    .and_then(|pos| sig.params.get(pos))
+                                    .copied(),
+                                _ => sig.params.get(idx).copied(),
+                            };
+                            let matches_lt = param_ty
+                                .and_then(|pt| typed.type_table().get(pt))
+                                .is_some_and(|ct| match ct {
+                                    CheckedType::Borrowed {
+                                        lifetime: Some(param_lt),
+                                        ..
+                                    } => param_lt == ret_lt,
+                                    _ => false,
+                                });
+                            if matches_lt {
+                                collect_call_borrow_owners(typed, resolved, arg, out);
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
             for arg in args {
-                collect_call_borrow_owners(resolved, arg, out);
+                collect_call_borrow_owners(typed, resolved, arg, out);
+            }
+        }
+        AstNode::MethodCall {
+            syntax_id,
+            object,
+            args,
+            ..
+        } => {
+            if let Some(callee_sym) = syntax_id.and_then(|id| typed.method_call_target(id)) {
+                let receiver_ty = typed.typed_symbol(callee_sym).and_then(|s| s.receiver_type);
+                if let Some(sig) = typed
+                    .typed_symbol(callee_sym)
+                    .and_then(|s| s.declared_type)
+                    .and_then(|t| typed.type_table().get(t))
+                    .and_then(|ct| match ct {
+                        CheckedType::Routine(r) => Some(r),
+                        _ => None,
+                    })
+                {
+                    if let Some(CheckedType::Borrowed {
+                        lifetime: Some(ret_lt),
+                        ..
+                    }) = sig.return_type.and_then(|rt| typed.type_table().get(rt))
+                    {
+                        let receiver_matches = receiver_ty
+                            .and_then(|rt| typed.type_table().get(rt))
+                            .is_some_and(|ct| match ct {
+                                CheckedType::Borrowed {
+                                    lifetime: Some(lt), ..
+                                } => lt == ret_lt,
+                                _ => false,
+                            });
+                        if receiver_matches {
+                            collect_call_borrow_owners(typed, resolved, object, out);
+                        }
+                        for (idx, arg) in args.iter().enumerate() {
+                            let param_ty = sig.params.get(idx).copied();
+                            let matches_lt = param_ty
+                                .and_then(|pt| typed.type_table().get(pt))
+                                .is_some_and(|ct| match ct {
+                                    CheckedType::Borrowed {
+                                        lifetime: Some(param_lt),
+                                        ..
+                                    } => param_lt == ret_lt,
+                                    _ => false,
+                                });
+                            if matches_lt {
+                                collect_call_borrow_owners(typed, resolved, arg, out);
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
+            collect_call_borrow_owners(typed, resolved, object, out);
+            for arg in args {
+                collect_call_borrow_owners(typed, resolved, arg, out);
             }
         }
         AstNode::NamedArgument { value, .. } => {
-            collect_call_borrow_owners(resolved, value, out);
+            collect_call_borrow_owners(typed, resolved, value, out);
         }
         _ => {}
     }
@@ -740,7 +893,7 @@ fn register_borrow_binding(
         Some(owner) => vec![owner],
         None => {
             let mut owners = Vec::new();
-            collect_call_borrow_owners(resolved, value, &mut owners);
+            collect_call_borrow_owners(typed, resolved, value, &mut owners);
             if owners.is_empty() {
                 return Err(TypecheckError::with_origin(
                     TypecheckErrorKind::InvalidInput,
@@ -808,9 +961,11 @@ fn register_borrow_binding(
         }
     }
 
-    let borrowed = typed
-        .type_table_mut()
-        .intern(CheckedType::Borrowed { inner, mutable });
+    let borrowed = typed.type_table_mut().intern(CheckedType::Borrowed {
+        inner,
+        mutable,
+        lifetime: None,
+    });
     let symbol = typed
         .typed_symbol_mut(binding)
         .ok_or_else(|| internal_error("typed borrow binding disappeared", None))?;

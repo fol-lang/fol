@@ -1708,6 +1708,7 @@ fn lower_named_routine_signature(
             param_type = typed.type_table_mut().intern(CheckedType::Borrowed {
                 inner: param_type,
                 mutable: param.is_mutable_borrow,
+                lifetime: None,
             });
         }
         if !procedure
@@ -3696,14 +3697,16 @@ fn lower_type_inner(
             let inner = lower_type(typed, resolved, scope_id, inner)?;
             Ok(typed.type_table_mut().intern(CheckedType::Owned { inner }))
         }
-        FolType::Borrowed { inner, mutable, .. } => {
-            // A borrowed type annotation `T[bor]` / `T[mut, bor]` / `T[bor=L]`
-            // lowers to a borrow of the inner type. Named lifetimes are parsed
-            // but not yet region-checked (later Slice C work).
+        FolType::Borrowed {
+            inner,
+            mutable,
+            lifetime,
+        } => {
             let inner = lower_type(typed, resolved, scope_id, inner)?;
             Ok(typed.type_table_mut().intern(CheckedType::Borrowed {
                 inner,
                 mutable: *mutable,
+                lifetime: lifetime.clone(),
             }))
         }
         FolType::Pointer { qualifier, target } => {
@@ -4808,11 +4811,19 @@ pub(crate) fn substitute_generic_checked_type(
             let inner = substitute_generic_checked_type(typed, inner, bindings, origin)?;
             Ok(typed.type_table_mut().intern(CheckedType::Owned { inner }))
         }
-        CheckedType::Borrowed { inner, mutable } => {
+        CheckedType::Borrowed {
+            inner,
+            mutable,
+            lifetime,
+        } => {
             let inner = substitute_generic_checked_type(typed, inner, bindings, origin)?;
             Ok(typed
                 .type_table_mut()
-                .intern(CheckedType::Borrowed { inner, mutable }))
+                .intern(CheckedType::Borrowed {
+                    inner,
+                    mutable,
+                    lifetime,
+                }))
         }
         CheckedType::Pointer {
             target,
@@ -5031,10 +5042,12 @@ fn unify_checked_type(
             CheckedType::Borrowed {
                 inner: t,
                 mutable: tm,
+                ..
             },
             CheckedType::Borrowed {
                 inner: o,
                 mutable: om,
+                ..
             },
         ) => tm == om && unify_checked_type(typed, t, o, generic_params, bindings),
         (
