@@ -584,29 +584,47 @@ impl AstParser {
         &self,
         tokens: &mut fol_lexer::lexer::stage3::Elements,
     ) -> Result<AstNode, ParseError> {
-        let lhs = self.parse_primary_expression(tokens)?;
-        let leading_comments = self.collect_comments_before(tokens, |key| {
-            matches!(key, KEYWORD::Symbol(SYMBOL::Carret))
-        })?;
+        const MAX_POW_CHAIN: usize = 1024;
+        let mut current = self.parse_primary_expression(tokens)?;
+        let mut chain: Vec<(AstNode, Vec<AstNode>)> = Vec::new();
 
-        let op_token = match tokens.curr(false) {
-            Ok(token) => token,
-            Err(_) => return Ok(lhs),
-        };
+        loop {
+            let leading_comments = self.collect_comments_before(tokens, |key| {
+                matches!(key, KEYWORD::Symbol(SYMBOL::Carret))
+            })?;
 
-        if !matches!(op_token.key(), KEYWORD::Symbol(SYMBOL::Carret)) {
-            return Ok(lhs);
+            let op_token = match tokens.curr(false) {
+                Ok(token) => token,
+                Err(_) => break,
+            };
+
+            if !matches!(op_token.key(), KEYWORD::Symbol(SYMBOL::Carret)) {
+                break;
+            }
+
+            if chain.len() >= MAX_POW_CHAIN {
+                return Err(ParseError::from_token(
+                    &op_token,
+                    format!("Exponentiation chain exceeded {MAX_POW_CHAIN}-operator nesting limit"),
+                ));
+            }
+
+            let _ = tokens.bump();
+            chain.push((current, leading_comments));
+            current = self.parse_primary_expression(tokens)?;
         }
 
-        let _ = tokens.bump();
-        let rhs = self.parse_pow_expression(tokens)?;
-        Ok(self.attach_leading_comments(
-            AstNode::BinaryOp {
-                op: BinaryOperator::Pow,
-                left: Box::new(lhs),
-                right: Box::new(rhs),
-            },
-            leading_comments,
-        ))
+        let mut acc = current;
+        while let Some((lhs, leading_comments)) = chain.pop() {
+            acc = self.attach_leading_comments(
+                AstNode::BinaryOp {
+                    op: BinaryOperator::Pow,
+                    left: Box::new(lhs),
+                    right: Box::new(acc),
+                },
+                leading_comments,
+            );
+        }
+        Ok(acc)
     }
 }

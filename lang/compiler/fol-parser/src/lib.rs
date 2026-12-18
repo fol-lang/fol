@@ -368,3 +368,217 @@ mod empty_line_comment_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod hardening_tests {
+    use crate::ast::{AstNode, AstParser, FolType, FunOption, UnaryOperator};
+    use fol_stream::{FileStream, Source};
+
+    fn parse_pkg(
+        source: &str,
+    ) -> Result<crate::ast::ParsedPackage, Vec<fol_diagnostics::Diagnostic>> {
+        let mut stream = FileStream::from_preloaded(vec![Source {
+            call: "<test>".to_string(),
+            path: "<test>".to_string(),
+            data: source.to_string(),
+            namespace: "test".to_string(),
+            package: "test".to_string(),
+        }])
+        .expect("stream should build");
+        let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+        let mut parser = AstParser::new();
+        parser.parse_package(&mut lexer)
+    }
+
+    #[test]
+    fn pow_chain_is_iterative_and_bounded() {
+        let mut expr = String::from("fun[] f(): int = { return 2");
+        for _ in 0..2000 {
+            expr.push_str(" ^ 2");
+        }
+        expr.push_str("; };");
+        let errs = parse_pkg(&expr).expect_err("2000 chained ^ must fail cleanly");
+        assert!(errs
+            .iter()
+            .any(|e| e.message.contains("Exponentiation chain exceeded")));
+    }
+
+    #[test]
+    fn parse_literal_handles_single_quote_character_without_panic() {
+        let parser = AstParser::new();
+        assert!(parser.parse_literal("\"").is_err());
+        assert!(parser.parse_literal("'").is_err());
+        assert!(parser.parse_literal("\"\"").is_ok());
+        assert!(parser.parse_literal("''").is_ok());
+    }
+
+    #[test]
+    fn pipe_chain_exceeding_cap_returns_error() {
+        let mut src = String::from("fun[] f(x: int): int = { return x");
+        for _ in 0..35 {
+            src.push_str(" | g");
+        }
+        src.push_str("; };");
+        let errs = parse_pkg(&src).expect_err(">32 pipe stages must error");
+        assert!(errs
+            .iter()
+            .any(|e| e.message.contains("Pipe expression exceeded")));
+    }
+
+    #[test]
+    fn joined_bounds_accept_qualified_standards() {
+        let pkg = parse_pkg("fun[] f(T: a + mod::B)(x: T): T = { return x; };")
+            .expect("qualified bound after '+' should parse");
+        assert_eq!(pkg.source_units[0].items.len(), 1);
+    }
+
+    #[test]
+    fn skip_ignorable_handles_over_two_hundred_comment_lines() {
+        let mut src = String::from("fun[] f(): int = {\n");
+        for i in 0..205 {
+            src.push_str(&format!("    // comment {i}\n"));
+        }
+        src.push_str("    return 1;\n};\n");
+        let pkg = parse_pkg(&src).expect("205 consecutive comment lines should parse");
+        assert_eq!(pkg.source_units[0].items.len(), 1);
+    }
+
+    #[test]
+    fn pro_accepts_contract_options_req_and_ens() {
+        let pkg = parse_pkg("pro[req = x > 0, ens = true] p(x: int): non = {};")
+            .expect("pro[req/ens] should parse");
+        match &pkg.source_units[0].items[0].node {
+            AstNode::ProDecl { options, .. } => {
+                assert!(options.iter().any(|o| matches!(o, FunOption::Requires(_))));
+                assert!(options.iter().any(|o| matches!(o, FunOption::Ensures(_))));
+            }
+            other => panic!("expected ProDecl, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn deref_assignment_lookahead_supports_chains_and_compound_ops() {
+        let src = r#"
+pro[] p(): non = {
+    [drf]a.b = 1;
+    [drf]arr[0] = 2;
+    [drf]m::x = 3;
+    [drf]x += 4;
+};
+"#;
+        let pkg = parse_pkg(src).expect("deref chain and compound assignments should parse");
+        match &pkg.source_units[0].items[0].node {
+            AstNode::ProDecl { body, .. } => {
+                assert_eq!(body.len(), 4);
+                for stmt in body {
+                    match stmt {
+                        AstNode::Assignment { target, .. } => {
+                            assert!(matches!(
+                                target.as_ref(),
+                                AstNode::UnaryOp {
+                                    op: UnaryOperator::Deref,
+                                    ..
+                                }
+                            ));
+                        }
+                        other => panic!("expected Assignment, got {other:?}"),
+                    }
+                }
+            }
+            other => panic!("expected ProDecl, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn qualified_explicit_generic_call_parses() {
+        let pkg = parse_pkg("fun[] f(): int = { return m::id::[int](1); };")
+            .expect("qualified explicit generic call should parse");
+        match &pkg.source_units[0].items[0].node {
+            AstNode::FunDecl { body, .. } => match &body[0] {
+                AstNode::Return {
+                    value: Some(expr), ..
+                } => match expr.as_ref() {
+                    AstNode::FunctionCall {
+                        name,
+                        type_args,
+                        args,
+                        ..
+                    } => {
+                        assert_eq!(name, "m::id");
+                        assert_eq!(type_args.len(), 1);
+                        assert!(matches!(type_args[0], FolType::Int { .. }));
+                        assert_eq!(args.len(), 1);
+                    }
+                    other => panic!("expected FunctionCall, got {other:?}"),
+                },
+                other => panic!("expected Return, got {other:?}"),
+            },
+            other => panic!("expected FunDecl, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn when_rejects_unclosed_and_duplicate_default_arms() {
+        assert!(parse_pkg("fun[] f(x: int): non = { when (x) { case (1) { } };").is_err());
+        let dup = parse_pkg("fun[] f(x: int): non = { when (x) { * { } * { } }; };")
+            .expect_err("duplicate * default arm must fail");
+        assert!(dup
+            .iter()
+            .any(|e| e.message.contains("Duplicate default arm")));
+    }
+
+    #[test]
+    fn top_level_recovery_preserves_prior_errors_on_missing_semicolon() {
+        let errs = parse_pkg("var = 1;\nvar ok = 2\n")
+            .expect_err("both broken declaration and missing semicolon should report");
+        assert!(
+            errs.len() >= 2,
+            "expected at least 2 errors, got {:?}",
+            errs
+        );
+    }
+
+    #[test]
+    fn binding_list_over_256_returns_error() {
+        let mut src = String::from("var ");
+        for i in 0..260 {
+            if i > 0 {
+                src.push_str(", ");
+            }
+            src.push_str(&format!("x{i}"));
+        }
+        src.push_str(": int = 0;");
+        let errs = parse_pkg(&src).expect_err("260 bindings must return parser-limit error");
+        assert!(errs
+            .iter()
+            .any(|e| e.message.contains("256-pattern parser limit")));
+    }
+
+    #[test]
+    fn long_comment_gap_before_assignment_parses_beyond_thirty_two_tokens() {
+        let mut src = String::from("pro[] p(): non = {\n    x");
+        for i in 0..45 {
+            src.push_str(&format!("\n    // comment {i}"));
+        }
+        src.push_str("\n    = 1;\n};\n");
+        let pkg = parse_pkg(&src).expect("assignment past >40 comment tokens should parse");
+        match &pkg.source_units[0].items[0].node {
+            AstNode::ProDecl { body, .. } => {
+                assert!(body.iter().any(|n| matches!(n, AstNode::Assignment { .. })));
+            }
+            other => panic!("expected ProDecl, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn non_type_argument_error_names_non() {
+        let errs = parse_pkg("fun[] f(): non[int] = {};").expect_err("non[int] must fail");
+        assert!(
+            errs.iter().any(|e| e
+                .message
+                .contains("Expected zero type arguments for non[...]")),
+            "unexpected errors: {:?}",
+            errs
+        );
+    }
+}

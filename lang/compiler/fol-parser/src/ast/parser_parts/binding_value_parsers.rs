@@ -7,6 +7,7 @@ impl AstParser {
         allow_segment_break: bool,
     ) -> Result<Vec<AstNode>, ParseError> {
         let mut values = Vec::new();
+        let mut completed = false;
 
         for _ in 0..256 {
             values.push(self.parse_logical_expression(tokens)?);
@@ -14,14 +15,19 @@ impl AstParser {
 
             let next = match tokens.curr(false) {
                 Ok(token) => token,
-                Err(_) => break,
+                Err(_) => {
+                    completed = true;
+                    break;
+                }
             };
 
             if matches!(next.key(), KEYWORD::Symbol(SYMBOL::Comma)) {
                 if allow_segment_break && self.lookahead_closes_binding_values(tokens) {
+                    completed = true;
                     break;
                 }
                 if allow_segment_break && self.lookahead_starts_binding_segment(tokens) {
+                    completed = true;
                     break;
                 }
                 let _ = tokens.bump();
@@ -29,7 +35,16 @@ impl AstParser {
                 continue;
             }
 
+            completed = true;
             break;
+        }
+
+        if !completed {
+            let token = tokens.curr(false)?;
+            return Err(ParseError::from_token(
+                &token,
+                "Binding value list exceeded 256-value parser limit".to_string(),
+            ));
         }
 
         Ok(values)

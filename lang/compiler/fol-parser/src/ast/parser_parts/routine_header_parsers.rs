@@ -164,13 +164,16 @@ impl AstParser {
             }
             let _ = tokens.bump();
             self.skip_ignorable(tokens)?;
-            let FolType::Named { name: extra, .. } = self.parse_type_reference_tokens(tokens)?
-            else {
-                return Err(ParseError::from_token(
-                    &next,
-                    "Expected a capability or standard name after '+' in a generic bound"
-                        .to_string(),
-                ));
+            let extra = match self.parse_type_reference_tokens(tokens)? {
+                FolType::Named { name, .. } => name,
+                FolType::QualifiedNamed { path } => path.joined(),
+                _ => {
+                    return Err(ParseError::from_token(
+                        &next,
+                        "Expected a capability or standard name after '+' in a generic bound"
+                            .to_string(),
+                    ));
+                }
             };
             joined.push('+');
             joined.push_str(&extra);
@@ -621,7 +624,7 @@ impl AstParser {
                 "mut" if !logical => FunOption::Mutable,
                 "itr" if !logical => FunOption::Iterator,
                 "gho" if ghostable => FunOption::Ghost,
-                name @ ("dec" | "req" | "ens") if surface == RoutineOptionSurface::Function => {
+                name @ ("req" | "ens") if !logical => {
                     let name = name.to_string();
                     let _ = tokens.bump();
                     self.skip_ignorable(tokens)?;
@@ -634,16 +637,44 @@ impl AstParser {
                     }
                     let _ = tokens.bump();
                     self.skip_ignorable(tokens)?;
-                    let expr = if name == "dec" {
-                        self.parse_logical_expression(tokens)?
+                    let expr = self.parse_proposition(tokens)?;
+                    if name == "req" {
+                        options.push(FunOption::Requires(Box::new(expr)));
                     } else {
-                        self.parse_proposition(tokens)?
-                    };
-                    match name.as_str() {
-                        "dec" => options.push(FunOption::Decreases(Box::new(expr))),
-                        "req" => options.push(FunOption::Requires(Box::new(expr))),
-                        _ => options.push(FunOption::Ensures(Box::new(expr))),
+                        options.push(FunOption::Ensures(Box::new(expr)));
                     }
+                    self.skip_ignorable(tokens)?;
+                    let sep = tokens.curr(false)?;
+                    if matches!(
+                        sep.key(),
+                        KEYWORD::Symbol(SYMBOL::Comma) | KEYWORD::Symbol(SYMBOL::Semi)
+                    ) {
+                        let _ = tokens.bump();
+                        continue;
+                    }
+                    if matches!(sep.key(), KEYWORD::Symbol(SYMBOL::SquarC)) {
+                        let _ = tokens.bump();
+                        return Ok(options);
+                    }
+                    return Err(ParseError::from_token(
+                        &sep,
+                        "Expected ',', ';', or ']' in routine options".to_string(),
+                    ));
+                }
+                "dec" if surface == RoutineOptionSurface::Function => {
+                    let _ = tokens.bump();
+                    self.skip_ignorable(tokens)?;
+                    let equal = tokens.curr(false)?;
+                    if !matches!(equal.key(), KEYWORD::Symbol(SYMBOL::Equal)) {
+                        return Err(ParseError::from_token(
+                            &equal,
+                            "Expected '=' after routine option 'dec'".to_string(),
+                        ));
+                    }
+                    let _ = tokens.bump();
+                    self.skip_ignorable(tokens)?;
+                    let expr = self.parse_logical_expression(tokens)?;
+                    options.push(FunOption::Decreases(Box::new(expr)));
                     self.skip_ignorable(tokens)?;
                     let sep = tokens.curr(false)?;
                     if matches!(

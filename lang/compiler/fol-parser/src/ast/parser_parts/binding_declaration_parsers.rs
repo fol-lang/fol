@@ -115,6 +115,7 @@ impl AstParser {
         }
 
         let mut nodes = Vec::new();
+        let mut completed = false;
         for _ in 0..256 {
             let patterns = self.parse_binding_pattern_list(tokens, keyword)?;
             let is_destructuring = patterns.iter().any(BindingPattern::is_destructuring);
@@ -188,10 +189,14 @@ impl AstParser {
             self.skip_layout(tokens)?;
             let next = match tokens.curr(false) {
                 Ok(token) => token,
-                Err(_) => break,
+                Err(_) => {
+                    completed = true;
+                    break;
+                }
             };
 
             if matches!(next.key(), KEYWORD::Symbol(SYMBOL::Semi)) {
+                completed = true;
                 break;
             }
             if matches!(next.key(), KEYWORD::Symbol(SYMBOL::Comma))
@@ -202,7 +207,16 @@ impl AstParser {
                 continue;
             }
 
+            completed = true;
             break;
+        }
+
+        if !completed {
+            let token = tokens.curr(false)?;
+            return Err(ParseError::from_token(
+                &token,
+                "Binding declaration exceeded 256-segment parser limit".to_string(),
+            ));
         }
 
         Ok(nodes)
@@ -214,6 +228,7 @@ impl AstParser {
         keyword: &str,
     ) -> Result<Vec<BindingPattern>, ParseError> {
         let mut patterns = Vec::new();
+        let mut completed = false;
 
         for _ in 0..256 {
             patterns.push(self.parse_binding_pattern(tokens, keyword)?);
@@ -221,7 +236,10 @@ impl AstParser {
 
             let next = match tokens.curr(false) {
                 Ok(token) => token,
-                Err(_) => break,
+                Err(_) => {
+                    completed = true;
+                    break;
+                }
             };
 
             if matches!(next.key(), KEYWORD::Symbol(SYMBOL::Comma)) {
@@ -230,7 +248,16 @@ impl AstParser {
                 continue;
             }
 
+            completed = true;
             break;
+        }
+
+        if !completed {
+            let token = tokens.curr(false)?;
+            return Err(ParseError::from_token(
+                &token,
+                "Binding pattern list exceeded 256-pattern parser limit".to_string(),
+            ));
         }
 
         Ok(patterns)

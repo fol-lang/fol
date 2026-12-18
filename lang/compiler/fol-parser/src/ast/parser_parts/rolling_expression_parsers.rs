@@ -120,6 +120,7 @@ impl AstParser {
 
         let mut bindings = Vec::new();
         let mut seen_names = HashSet::new();
+        let mut completed = false;
         for _ in 0..64 {
             let binding_token = tokens.curr(false)?;
             let binding = self.parse_rolling_binding(tokens)?;
@@ -133,6 +134,7 @@ impl AstParser {
             self.skip_ignorable(tokens)?;
 
             let Ok(sep) = tokens.curr(false) else {
+                completed = true;
                 break;
             };
             if matches!(
@@ -143,7 +145,16 @@ impl AstParser {
                 self.skip_ignorable(tokens)?;
                 continue;
             }
+            completed = true;
             break;
+        }
+
+        if !completed {
+            let token = tokens.curr(false)?;
+            return Err(ParseError::from_token(
+                &token,
+                "Rolling expression exceeded 64-binding parser limit".to_string(),
+            ));
         }
 
         Ok(bindings)
