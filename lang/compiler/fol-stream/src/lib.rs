@@ -512,9 +512,8 @@ fn walk_dir(
                 }
             };
             let is_dir_target = canonical_target.is_dir();
-            let is_fol_target =
-                is_fol_entry || canonical_target.extension().and_then(OsStr::to_str) == Some("fol");
-            if is_dir_target || is_fol_target {
+            let is_fol_target = is_fol_entry && canonical_target.is_file();
+            if is_dir_target || is_fol_entry {
                 if !canonical_target.starts_with(canonical_root) {
                     return Err(StreamError::InvalidPath(format!(
                         "Symlink {} escapes source root {}",
@@ -531,8 +530,13 @@ fn walk_dir(
                         )));
                     }
                     walk_dir(&entry_path, canonical_root, visited, files)?;
-                } else {
+                } else if is_fol_target {
                     files.push(filepath);
+                } else {
+                    return Err(StreamError::InvalidPath(format!(
+                        "Symlink {} does not point to a regular file",
+                        entry_path.display()
+                    )));
                 }
             }
             continue;
@@ -979,5 +983,40 @@ mod unit_tests {
         let dangling_fol_err = from_dir(root.to_str().expect("UTF-8 path"))
             .expect_err("Dangling .fol symlink must still be rejected");
         assert!(matches!(dangling_fol_err, StreamError::InvalidPath(_)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn from_dir_ignores_non_fol_symlinks_to_fol_files_and_rejects_non_regular_fol_targets() {
+        use std::os::unix::fs::symlink;
+        use std::process::Command;
+
+        let root = fol_testkit::TempFixture::new("fol_stream_non_fol_symlink");
+        let outside = fol_testkit::TempFixture::new("fol_stream_non_fol_outside");
+        fs::create_dir_all(&root).expect("Should create root");
+        fs::create_dir_all(&outside).expect("Should create outside");
+        let main_fol = root.join("main.fol");
+        fs::write(&main_fol, "fun[] main(): int = { return 1; };\n").expect("write main.fol");
+        let ext_fol = outside.join("ext.fol");
+        fs::write(&ext_fol, "fun[] ext(): int = { return 2; };\n").expect("write ext.fol");
+
+        symlink(&main_fol, root.join("main.bak")).expect("symlink in-root .fol via non-.fol name");
+        symlink(&ext_fol, root.join("ext.bak")).expect("symlink external .fol via non-.fol name");
+
+        let discovered = from_dir(root.to_str().expect("UTF-8 path"))
+            .expect("non-.fol symlinks should not duplicate or error");
+        assert_eq!(discovered.len(), 1);
+        assert!(discovered[0].ends_with("main.fol"));
+
+        let fifo_path = root.join("non_regular.fifo");
+        let status = Command::new("mkfifo")
+            .arg(&fifo_path)
+            .status()
+            .expect("mkfifo should run");
+        assert!(status.success(), "mkfifo should succeed");
+        symlink(&fifo_path, root.join("fifo.fol")).expect("symlink .fol -> fifo");
+        let non_reg_err = from_dir(root.to_str().expect("UTF-8 path"))
+            .expect_err("non-regular .fol symlink target must be rejected");
+        assert!(matches!(non_reg_err, StreamError::InvalidPath(_)));
     }
 }
