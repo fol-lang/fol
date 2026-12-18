@@ -28,8 +28,23 @@ fun[exp] hex_encode(text: str): str = {
     return hex_encode_inner(text, .len(text));
 };
 
-// An odd-length or non-hex input yields the empty string rather than a partial
-// decode, so a caller cannot silently act on half a value.
+fun hex_nibble(b: int): int = {
+    if (b >= 48 and b <= 57) {
+        return b - 48;
+    } else {
+    };
+    if (b >= 97 and b <= 102) {
+        return b - 87;
+    } else {
+    };
+    if (b >= 65 and b <= 70) {
+        return b - 55;
+    } else {
+    };
+    return 0 - 1;
+};
+
+// Decodes a hex string (lowercase or uppercase); returns empty on odd length or invalid digits.
 fun[exp] hex_decode(text: str): str = {
     var total: int = .len(text);
     if (total % 2 != 0) {
@@ -39,8 +54,8 @@ fun[exp] hex_decode(text: str): str = {
     var[mut] out: str = "";
     var[mut] i: int = 0;
     loop[dec = big::nat_abs(total + 1 - i)](i < total) {
-        var high: int = .str_find(HEX, .str_sub(text, i, 1));
-        var low: int = .str_find(HEX, .str_sub(text, i + 1, 1));
+        var high: int = hex_nibble(.str_byte(text, i));
+        var low: int = hex_nibble(.str_byte(text, i + 1));
         if (high < 0 or low < 0) {
             return "";
         } else {
@@ -51,45 +66,91 @@ fun[exp] hex_decode(text: str): str = {
     return out;
 };
 
+fun b64_value(b: int): int = {
+    if (b >= 65 and b <= 90) {
+        return b - 65;
+    } else {
+    };
+    if (b >= 97 and b <= 122) {
+        return b - 71;
+    } else {
+    };
+    if (b >= 48 and b <= 57) {
+        return b + 4;
+    } else {
+    };
+    if (b == 43) {
+        return 62;
+    } else {
+    };
+    if (b == 47) {
+        return 63;
+    } else {
+    };
+    return 0 - 1;
+};
+
 fun[exp] base64_encode(text: str): str = {
-    var[mut] out: str = "";
-    var total: int = .len(text);
+    var b64_bytes: vec[u8] = .str_bytes(B64);
+    var src: vec[u8] = .str_bytes(text);
+    var[mut] out: vec[u8] = {};
+    var total: int = .len(src);
     var[mut] i: int = 0;
     loop (i < total) {
-        var first: int = .str_byte(text, i);
+        var first: int = .widen(src[i]);
         var[mut] packed: int = .shl(first, 16);
         var[mut] have: int = 1;
         if (i + 1 < total) {
-            packed = packed + .shl(.str_byte(text, i + 1), 8);
+            var second: int = .widen(src[i + 1]);
+            packed = packed + .shl(second, 8);
             have = 2;
         } else {
         };
         if (i + 2 < total) {
-            packed = packed + .str_byte(text, i + 2);
+            var third: int = .widen(src[i + 2]);
+            packed = packed + third;
             have = 3;
         } else {
         };
-        out = out + .str_sub(B64, .bit_and(.shr(packed, 18), 63), 1);
-        out = out + .str_sub(B64, .bit_and(.shr(packed, 12), 63), 1);
+        out.push(b64_bytes[.bit_and(.shr(packed, 18), 63)]);
+        out.push(b64_bytes[.bit_and(.shr(packed, 12), 63)]);
         if (have > 1) {
-            out = out + .str_sub(B64, .bit_and(.shr(packed, 6), 63), 1);
+            out.push(b64_bytes[.bit_and(.shr(packed, 6), 63)]);
         } else {
-            out = out + PAD;
+            out.push(61);
         };
         if (have > 2) {
-            out = out + .str_sub(B64, .bit_and(packed, 63), 1);
+            out.push(b64_bytes[.bit_and(packed, 63)]);
         } else {
-            out = out + PAD;
+            out.push(61);
         };
         i = i + 3;
     };
-    return out;
+    return .str_from_bytes(out);
 };
 
 fun[exp] base64_decode(text: str): str = {
-    var[mut] out: str = "";
-    var stripped: str = strn::strip_suffix(strn::strip_suffix(text, PAD), PAD);
-    var total: int = .len(stripped);
+    var src: vec[u8] = .str_bytes(text);
+    var total: int = .len(src);
+    if (total == 0) {
+        return "";
+    } else {
+    };
+    if (total % 4 != 0) {
+        return "";
+    } else {
+    };
+    var[mut] pad: int = 0;
+    if (src[total - 1] == 61) {
+        pad = 1;
+        if (src[total - 2] == 61) {
+            pad = 2;
+        } else {
+        };
+    } else {
+    };
+    var data_len: int = total - pad;
+    var[mut] out: vec[u8] = {};
     var[mut] i: int = 0;
     loop (i < total) {
         var[mut] packed: int = 0;
@@ -97,8 +158,9 @@ fun[exp] base64_decode(text: str): str = {
         var[mut] j: int = 0;
         loop (j < 4) {
             var[mut] value: int = 0;
-            if (i + j < total) {
-                value = .str_find(B64, .str_sub(stripped, i + j, 1));
+            if (i + j < data_len) {
+                var ch: int = .widen(src[i + j]);
+                value = b64_value(ch);
                 if (value < 0) {
                     return "";
                 } else {
@@ -109,18 +171,25 @@ fun[exp] base64_decode(text: str): str = {
             packed = .shl(packed, 6) + value;
             j = j + 1;
         };
-        out = out + .byte_to_str(.bit_and(.shr(packed, 16), 255));
+        if (have < 2) {
+            return "";
+        } else {
+        };
+        var b0: u8 = .narrow(.bit_and(.shr(packed, 16), 255)) || 0;
+        out.push(b0);
         if (have > 2) {
-            out = out + .byte_to_str(.bit_and(.shr(packed, 8), 255));
+            var b1: u8 = .narrow(.bit_and(.shr(packed, 8), 255)) || 0;
+            out.push(b1);
         } else {
         };
         if (have > 3) {
-            out = out + .byte_to_str(.bit_and(packed, 255));
+            var b2: u8 = .narrow(.bit_and(packed, 255)) || 0;
+            out.push(b2);
         } else {
         };
         i = i + 4;
     };
-    return out;
+    return .str_from_bytes(out);
 };
 
 fun crc32_byte(crc_in: int, byte: int): int = {
