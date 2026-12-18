@@ -189,41 +189,6 @@ pub fn record_qualified_function_call_reference(
     path: &QualifiedPath,
     diagnose_unresolved: bool,
 ) -> Result<ReferenceId, ResolverError> {
-    record_qualified_call_reference_with_kind(
-        program,
-        source_unit_id,
-        scope_id,
-        path,
-        diagnose_unresolved,
-        ReferenceKind::QualifiedFunctionCall,
-    )
-}
-
-pub fn record_qualified_call_as_function_reference(
-    program: &mut ResolvedProgram,
-    source_unit_id: SourceUnitId,
-    scope_id: ScopeId,
-    path: &QualifiedPath,
-    diagnose_unresolved: bool,
-) -> Result<ReferenceId, ResolverError> {
-    record_qualified_call_reference_with_kind(
-        program,
-        source_unit_id,
-        scope_id,
-        path,
-        diagnose_unresolved,
-        ReferenceKind::FunctionCall,
-    )
-}
-
-fn record_qualified_call_reference_with_kind(
-    program: &mut ResolvedProgram,
-    source_unit_id: SourceUnitId,
-    scope_id: ScopeId,
-    path: &QualifiedPath,
-    diagnose_unresolved: bool,
-    kind: ReferenceKind,
-) -> Result<ReferenceId, ResolverError> {
     let symbol_id = match resolve_qualified_symbol(
         program,
         scope_id,
@@ -265,7 +230,7 @@ fn record_qualified_call_reference_with_kind(
     };
     let reference_id = program.push_reference(ResolvedReference {
         id: ReferenceId(0),
-        kind,
+        kind: ReferenceKind::QualifiedFunctionCall,
         syntax_id: path.syntax_id(),
         anchor_syntax_id: path.final_syntax_id(),
         name: path.joined(),

@@ -2123,7 +2123,7 @@ fn plan_entry_switch_arms<'a>(
             _ => return Ok(None),
         };
         match strip_comments_ast(cond) {
-            AstNode::QualifiedFunctionCall { path, args } => {
+            AstNode::QualifiedFunctionCall { path, args, .. } => {
                 let Some(syntax_id) = path.syntax_id() else {
                     return Ok(None);
                 };

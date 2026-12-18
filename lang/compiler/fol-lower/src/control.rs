@@ -213,6 +213,8 @@ pub enum FinalizeEachForm {
     MapKey,
     /// `map`, finalizing the value side.
     MapValue,
+    /// `map`, finalizing both key and value in a single pass.
+    MapKeyValue,
     /// `opt`: the present payload.
     OptionalPayload,
     /// `err`: the error payload.
@@ -564,6 +566,7 @@ pub enum LoweredInstrKind {
     FinalizeEach {
         container: LoweredLocalId,
         callee: LoweredRoutineId,
+        secondary_callee: Option<LoweredRoutineId>,
         form: FinalizeEachForm,
     },
     IndexAccess {

@@ -177,20 +177,19 @@ pub(crate) fn register_binding_cleanup(
         .and_then(|symbol| symbol.declared_type);
     let claims_fin = type_id_checked
         .is_some_and(|checked_type| typed_package.program.type_resolves_to_fin(checked_type));
-    let holds_nested_fin = type_id_checked.is_some_and(|checked| {
-        !claims_fin && super::fin_paths::has_fin_field(typed_package, checked)
-    });
+    let nested_fin_paths = if claims_fin {
+        Vec::new()
+    } else {
+        match type_id_checked {
+            Some(checked) => super::fin_paths::fin_field_paths(typed_package, checked)?,
+            None => Vec::new(),
+        }
+    };
+    let holds_nested_fin = !claims_fin && !nested_fin_paths.is_empty();
     if type_table.moves_on_transfer(type_id) && !claims_fin && !holds_nested_fin {
         cursor.register_lexical_drop(local_id)?;
     }
 
-    let nested_fin_paths = if claims_fin {
-        Vec::new()
-    } else {
-        type_id_checked
-            .map(|checked| super::fin_paths::fin_field_paths(typed_package, checked))
-            .unwrap_or_default()
-    };
     for fin_path in &nested_fin_paths {
         let (_callee_identity, callee) = super::calls::resolve_method_target(
             typed_package,
@@ -206,12 +205,33 @@ pub(crate) fn register_binding_cleanup(
             })?,
             None,
         )?;
+        let secondary_callee = match fin_path.secondary_type_id {
+            Some(secondary_type) => {
+                let (_secondary_identity, secondary) = super::calls::resolve_method_target(
+                    typed_package,
+                    checked_type_map,
+                    current_identity,
+                    decl_index,
+                    "finalize",
+                    *checked_type_map.get(&secondary_type).ok_or_else(|| {
+                        crate::LoweringError::with_kind(
+                            crate::LoweringErrorKind::InvalidInput,
+                            "a 'fin' container element has no lowered type",
+                        )
+                    })?,
+                    None,
+                )?;
+                Some(secondary)
+            }
+            None => None,
+        };
         cursor.register_finalization(
             type_table,
             super::cursor::FinalizeEntry {
                 local: local_id,
                 symbol: symbol_id,
                 callee,
+                secondary_callee,
                 path: fin_path.path.clone(),
                 form: fin_path.form,
             },
@@ -234,6 +254,7 @@ pub(crate) fn register_binding_cleanup(
                 local: local_id,
                 symbol: symbol_id,
                 callee,
+                secondary_callee: None,
                 path: Vec::new(),
                 form: None,
             },

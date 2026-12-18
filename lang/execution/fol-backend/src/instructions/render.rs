@@ -2176,20 +2176,20 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
         LoweredInstrKind::FinalizeEach {
             container,
             callee,
+            secondary_callee,
             form,
         } => {
             use fol_lower::FinalizeEachForm;
             let (_callee_identity, callee_decl) = resolve_routine_decl(workspace, *callee)?;
             let callee_name = render_routine_path(workspace, _callee_identity, callee_decl)?;
             let source = render_local_name(package_identity, routine, *container)?;
-            // Consuming the container is what scope exit means here: nothing
-            // reads it afterwards, and each element has to be owned to be
-            // handed to a finalizer that consumes it.
             let each = match form {
                 FinalizeEachForm::Linear => format!("{source}.into_vec()"),
                 FinalizeEachForm::Array => format!("{source}.into_iter()"),
                 FinalizeEachForm::Set => format!("{source}.into_set()"),
-                FinalizeEachForm::MapKey | FinalizeEachForm::MapValue => {
+                FinalizeEachForm::MapKey
+                | FinalizeEachForm::MapValue
+                | FinalizeEachForm::MapKeyValue => {
                     format!("{source}.into_map()")
                 }
                 FinalizeEachForm::OptionalPayload | FinalizeEachForm::ErrorPayload => String::new(),
@@ -2201,6 +2201,21 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                 FinalizeEachForm::MapValue => format!(
                     "for (_, __fol_fin) in {each} {{ {callee_name}(__fol_fin); }}"
                 ),
+                FinalizeEachForm::MapKeyValue => {
+                    let secondary = secondary_callee.ok_or_else(|| {
+                        BackendError::new(
+                            BackendErrorKind::InvalidInput,
+                            "MapKeyValue FinalizeEach requires secondary_callee",
+                        )
+                    })?;
+                    let (secondary_identity, secondary_decl) =
+                        resolve_routine_decl(workspace, secondary)?;
+                    let secondary_name =
+                        render_routine_path(workspace, secondary_identity, secondary_decl)?;
+                    format!(
+                        "for (__fol_fin_key, __fol_fin_val) in {each} {{ {callee_name}(__fol_fin_key); {secondary_name}(__fol_fin_val); }}"
+                    )
+                }
                 FinalizeEachForm::OptionalPayload => format!(
                     "if let rt::FolOption::Some(__fol_fin) = {source} {{ {callee_name}(__fol_fin); }}"
                 ),

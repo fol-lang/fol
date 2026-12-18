@@ -38,7 +38,11 @@ impl AstParser {
                                 args,
                             },
                             AstNode::QualifiedIdentifier { path } => {
-                                AstNode::QualifiedFunctionCall { path, args }
+                                AstNode::QualifiedFunctionCall {
+                                    path,
+                                    type_args: Vec::new(),
+                                    args,
+                                }
                             }
                             callee => AstNode::Invoke {
                                 callee: Box::new(callee),
@@ -113,16 +117,8 @@ impl AstParser {
                             Some(KEYWORD::Symbol(SYMBOL::SquarO))
                         )
                     {
-                        let callee = match node {
-                            AstNode::Identifier { .. } => node,
-                            AstNode::QualifiedIdentifier { path } => AstNode::Identifier {
-                                syntax_id: path.syntax_id(),
-                                name: path.joined(),
-                            },
-                            other => other,
-                        };
                         node = self.attach_leading_comments(
-                            self.parse_explicit_generic_call(tokens, callee)?,
+                            self.parse_explicit_generic_call(tokens, node)?,
                             leading_comments,
                         );
                     } else {
@@ -161,14 +157,18 @@ impl AstParser {
         tokens: &mut fol_lexer::lexer::stage3::Elements,
         callee: AstNode,
     ) -> Result<AstNode, ParseError> {
-        let (name, syntax_id) = match callee {
-            AstNode::Identifier { name, syntax_id } => (name, syntax_id),
+        enum GenericCallee {
+            Plain(String, Option<SyntaxNodeId>),
+            Qualified(QualifiedPath),
+        }
+
+        let target = match callee {
+            AstNode::Identifier { name, syntax_id } => GenericCallee::Plain(name, syntax_id),
+            AstNode::QualifiedIdentifier { path } => GenericCallee::Qualified(path),
             other => {
                 return Err(ParseError::from_token(
                     &tokens.curr(false)?,
-                    format!(
-                        "Explicit generic calls require a plain identifier callee, got {other:?}"
-                    ),
+                    format!("Explicit generic calls require an identifier callee, got {other:?}"),
                 ));
             }
         };
@@ -241,12 +241,19 @@ impl AstParser {
         let _ = tokens.bump();
         let args = self.parse_call_args(tokens)?;
 
-        Ok(AstNode::FunctionCall {
-            syntax_id,
-            surface: crate::ast::CallSurface::Plain,
-            name,
-            type_args,
-            args,
+        Ok(match target {
+            GenericCallee::Plain(name, syntax_id) => AstNode::FunctionCall {
+                syntax_id,
+                surface: crate::ast::CallSurface::Plain,
+                name,
+                type_args,
+                args,
+            },
+            GenericCallee::Qualified(path) => AstNode::QualifiedFunctionCall {
+                path,
+                type_args,
+                args,
+            },
         })
     }
 }

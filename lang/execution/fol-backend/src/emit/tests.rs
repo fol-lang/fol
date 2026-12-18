@@ -2572,3 +2572,116 @@ fn perf2_mutating_local_vec_in_each_preserves_snapshot_semantics() {
     ));
     assert_eq!(output.status.code(), Some(12));
 }
+
+#[test]
+fn qualified_generic_entry_constructor_and_call_compile_and_run() {
+    let fixture_root = temp_root("qualified_generic_entry_ctor");
+    let sub_dir = fixture_root.join("sub");
+    fs::create_dir_all(&sub_dir).expect("create sub dir");
+    fs::write(
+        sub_dir.join("opt.fol"),
+        concat!(
+            "typ[exp] Opt(T): ent = {\n",
+            "    con Some: T;\n",
+            "    con None;\n",
+            "};\n",
+            "fun[exp] id(T)(x: T): T = {\n",
+            "    return x;\n",
+            "};\n",
+        ),
+    )
+    .expect("write sub/opt.fol");
+    fs::write(
+        fixture_root.join("main.fol"),
+        concat!(
+            "fun[] main(): int = {\n",
+            "    var wrapped: sub::Opt[int] = sub::Opt::Some::[int](41);\n",
+            "    when (wrapped) {\n",
+            "        is (sub::Opt::Some(v)) { return v + sub::id::[int](1); }\n",
+            "        * { return 0; }\n",
+            "    };\n",
+            "};\n",
+        ),
+    )
+    .expect("write main.fol");
+    let lowered = lowered_workspace_from_entry_path(&fixture_root);
+    let session = BackendSession::new(lowered);
+    let out_root = temp_root("qualified_generic_entry_ctor_out");
+    let emitted = emit_backend_artifact(
+        &session,
+        &BackendConfig {
+            mode: BackendMode::BuildArtifact,
+            ..BackendConfig::default()
+        },
+        &out_root,
+    )
+    .expect("build qualified generic entry constructor binary");
+    let BackendArtifact::CompiledBinary { binary_path, .. } = emitted else {
+        panic!("expected CompiledBinary");
+    };
+    let output = std::process::Command::new(&binary_path)
+        .output()
+        .expect("run compiled binary");
+    let _ = fs::remove_dir_all(&fixture_root);
+    let _ = fs::remove_dir_all(&out_root);
+    assert_eq!(output.status.code(), Some(42));
+}
+
+#[test]
+fn direct_fin_key_val_map_finalizes_both_keys_and_values() {
+    let output = build_and_run_fixture(concat!(
+        "typ FinKey()(fin): rec = { id: int };\n",
+        "pro (FinKey)finalize(): non = {\n",
+        "    .echo(self.id * 100);\n",
+        "    return;\n",
+        "};\n",
+        "typ FinVal()(fin): rec = { id: int };\n",
+        "pro (FinVal)finalize(): non = {\n",
+        "    .echo(self.id);\n",
+        "    return;\n",
+        "};\n",
+        "pro[] run_direct(): non = {\n",
+        "    var m: map[FinKey, FinVal] = {{ { id = 1 }, { id = 2 } }, { { id = 3 }, { id = 4 } }};\n",
+        "    return;\n",
+        "};\n",
+        "pro[] main(): int = {\n",
+        "    run_direct();\n",
+        "    return 0;\n",
+        "};\n",
+    ));
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines, vec!["100", "2", "300", "4"]);
+}
+
+#[test]
+fn record_field_fin_key_val_map_finalizes_both_keys_and_values() {
+    let output = build_and_run_fixture(concat!(
+        "typ FinKey()(fin): rec = { id: int };\n",
+        "pro (FinKey)finalize(): non = {\n",
+        "    .echo(self.id * 100);\n",
+        "    return;\n",
+        "};\n",
+        "typ FinVal()(fin): rec = { id: int };\n",
+        "pro (FinVal)finalize(): non = {\n",
+        "    .echo(self.id);\n",
+        "    return;\n",
+        "};\n",
+        "typ Holder: rec = {\n",
+        "    items: map[FinKey, FinVal];\n",
+        "};\n",
+        "pro[] run_holder(): non = {\n",
+        "    var h: Holder = { items = {{ { id = 2 }, { id = 5 } }, { { id = 4 }, { id = 7 } }} };\n",
+        "    return;\n",
+        "};\n",
+        "pro[] main(): int = {\n",
+        "    run_holder();\n",
+        "    return 0;\n",
+        "};\n",
+    ));
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines, vec!["200", "5", "400", "7"]);
+}

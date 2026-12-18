@@ -41,7 +41,7 @@ fn direct_processor_call<'a>(
             display_name: Cow::Borrowed(name),
             args,
         }),
-        AstNode::QualifiedFunctionCall { path, args } => Ok(DirectProcessorCall {
+        AstNode::QualifiedFunctionCall { path, args, .. } => Ok(DirectProcessorCall {
             syntax_id: path.syntax_id(),
             kind: ReferenceKind::QualifiedFunctionCall,
             display_name: Cow::Owned(path.joined()),

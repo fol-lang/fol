@@ -84,9 +84,23 @@ pub fn traverse_when_node(
                 }
             }
             WhenCase::Is {
-                value: AstNode::QualifiedFunctionCall { path, args },
+                value:
+                    AstNode::QualifiedFunctionCall {
+                        path,
+                        type_args,
+                        args,
+                    },
                 body,
             } => {
+                for type_arg in type_args {
+                    super::types::resolve_type_reference(
+                        session,
+                        program,
+                        source_unit_id,
+                        scope_id,
+                        type_arg,
+                    )?;
+                }
                 let reference_id =
                     super::super::references::record_qualified_function_call_reference(
                         program,

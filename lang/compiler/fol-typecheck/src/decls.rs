@@ -4214,7 +4214,7 @@ fn resolve_symbol_in_scope_by_text(
     }
 }
 
-fn instantiate_declared_generic_type(
+pub(crate) fn instantiate_declared_generic_type(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,
     symbol_id: SymbolId,

@@ -1108,7 +1108,7 @@ fn fin_branch_move_still_finalizes_unmoved_sibling_arm() {
 }
 
 #[test]
-fn fin_map_and_set_containers_finalize_keys_values_and_all_members() {
+fn fin_map_and_set_containers_finalize_in_single_pass() {
     let lowered = lower_fixture_workspace(
         "typ FinKey()(fin): rec = { id: int };\n\
          pro (FinKey)finalize(): non = { return; };\n\
@@ -1116,7 +1116,7 @@ fn fin_map_and_set_containers_finalize_keys_values_and_all_members() {
          pro (FinVal)finalize(): non = { return; };\n\
          pro[] main(): int = {\n\
              var pairs: map[FinKey, FinVal] = {{ { id = 1 }, { id = 2 } }};\n\
-             var items: set[FinKey, FinVal] = { { id = 3 }, { id = 4 } };\n\
+             var items: set[FinKey] = { { id = 3 } };\n\
              return 0;\n\
          };\n",
     );
@@ -1126,29 +1126,81 @@ fn fin_map_and_set_containers_finalize_keys_values_and_all_members() {
         .values()
         .find(|routine| routine.name == "main")
         .expect("main routine should exist");
-    let forms: Vec<crate::FinalizeEachForm> = main
+    let finalize_each: Vec<_> = main
         .instructions
         .iter()
         .filter_map(|instr| match instr.kind {
-            LoweredInstrKind::FinalizeEach { form, .. } => Some(form),
+            LoweredInstrKind::FinalizeEach {
+                callee,
+                secondary_callee,
+                form,
+                ..
+            } => Some((form, callee, secondary_callee)),
             _ => None,
         })
         .collect();
-    assert!(
-        forms.contains(&crate::FinalizeEachForm::MapKey),
-        "map[FinKey, FinVal] must finalize MapKey"
+    let map_passes: Vec<_> = finalize_each
+        .iter()
+        .filter(|(form, _, _)| *form == crate::FinalizeEachForm::MapKeyValue)
+        .collect();
+    assert_eq!(
+        map_passes.len(),
+        1,
+        "map[FinKey, FinVal] must emit a single MapKeyValue FinalizeEach pass"
     );
     assert!(
-        forms.contains(&crate::FinalizeEachForm::MapValue),
-        "map[FinKey, FinVal] must finalize MapValue"
+        map_passes[0].2.is_some(),
+        "MapKeyValue FinalizeEach must retain secondary value finalizer"
+    );
+    assert_ne!(
+        map_passes[0].1,
+        map_passes[0].2.unwrap(),
+        "key and value finalizers should be distinct routines"
     );
     assert_eq!(
-        forms
+        finalize_each
             .iter()
-            .filter(|form| **form == crate::FinalizeEachForm::Set)
+            .filter(|(form, _, _)| *form == crate::FinalizeEachForm::Set)
             .count(),
-        2,
-        "set[FinKey, FinVal] must emit FinalizeEach for every fin member type"
+        1,
+        "set[FinKey] must emit a single Set FinalizeEach pass"
+    );
+}
+
+#[test]
+fn heterogeneous_fin_set_is_rejected_instead_of_double_consuming() {
+    let fixture = fol_testkit::TempFixture::new("fol_lower_het_fin_set")
+        .with_file("fol_lower_het_fin_set.fol");
+    std::fs::write(
+        &fixture,
+        "typ FinKey()(fin): rec = { id: int };\n\
+         pro (FinKey)finalize(): non = { return; };\n\
+         typ FinVal()(fin): rec = { id: int };\n\
+         pro (FinVal)finalize(): non = { return; };\n\
+         pro[] main(): int = {\n\
+             var items: set[FinKey, FinVal] = { { id = 3 }, { id = 4 } };\n\
+             return 0;\n\
+         };\n",
+    )
+    .expect("write fixture");
+    let mut stream =
+        fol_stream::FileStream::from_file(fixture.to_str().expect("utf8")).expect("read fixture");
+    let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+    let parsed = fol_parser::ast::AstParser::new()
+        .parse_package(&mut lexer)
+        .expect("parse fixture");
+    let resolved = fol_resolver::resolve_package_workspace(parsed).expect("resolve fixture");
+    let typed = fol_typecheck::Typechecker::new()
+        .check_resolved_workspace(resolved)
+        .expect("typecheck fixture");
+    let errors = crate::Lowerer::new()
+        .lower_typed_workspace(typed)
+        .expect_err("heterogeneous fin set must fail lowering");
+    assert!(
+        errors.iter().any(|err| err
+            .message()
+            .contains("heterogeneous sets with 'fin' members")),
+        "unexpected errors: {errors:?}"
     );
 }
 

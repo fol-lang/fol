@@ -534,7 +534,14 @@ impl AstParser {
                 "Expected expression path root",
                 "Expected name after '::' in expression path",
             )?;
-            AstNode::QualifiedIdentifier { path }
+            if path.is_qualified() {
+                AstNode::QualifiedIdentifier { path }
+            } else {
+                AstNode::Identifier {
+                    syntax_id: path.syntax_id(),
+                    name: path.joined(),
+                }
+            }
         } else {
             let node = self.parse_primary(&token)?;
             let _ = tokens.bump();

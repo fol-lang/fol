@@ -107,7 +107,7 @@ pub fn best_effort(
                 best_effort(session, program, source_unit_id, scope_id, arg);
             }
         }
-        AstNode::QualifiedFunctionCall { path, args } => {
+        AstNode::QualifiedFunctionCall { path, args, .. } => {
             let _ = record_qualified_identifier_reference(
                 program,
                 source_unit_id,

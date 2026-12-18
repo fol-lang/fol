@@ -396,7 +396,11 @@ fn try_type_entry_is_case(
     branch_flows: &mut Vec<crate::model::OwnershipFlowState>,
 ) -> Result<Option<(String, TypedExpr)>, TypecheckError> {
     match super::helpers::strip_comments(value) {
-        AstNode::QualifiedFunctionCall { path, args } => {
+        AstNode::QualifiedFunctionCall {
+            path,
+            type_args,
+            args,
+        } => {
             let Some(syntax_id) = path.syntax_id() else {
                 return Ok(None);
             };
@@ -437,15 +441,53 @@ fn try_type_entry_is_case(
                     None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
                 });
             };
-            let entry_type = typed
+            let has_generic_params = typed
                 .typed_symbol(symbol_id)
-                .and_then(|symbol| symbol.declared_type)
-                .ok_or_else(|| {
-                    TypecheckError::new(
-                        TypecheckErrorKind::Internal,
-                        format!("entry pattern '{}' lost its checked type", path.joined()),
-                    )
-                })?;
+                .is_some_and(|symbol| !symbol.generic_params.is_empty());
+            let entry_type = if !type_args.is_empty() {
+                if !has_generic_params {
+                    let message = format!(
+                        "explicit generic type arguments supplied to '{}', which is not a generic entry type",
+                        path.joined()
+                    );
+                    return Err(match origin {
+                        Some(origin) => TypecheckError::with_origin(
+                            TypecheckErrorKind::InvalidInput,
+                            message,
+                            origin,
+                        ),
+                        None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
+                    });
+                }
+                let lowered_args = type_args
+                    .iter()
+                    .map(|arg| crate::decls::lower_type(typed, resolved, context.scope_id, arg))
+                    .collect::<Result<Vec<_>, _>>()?;
+                crate::decls::instantiate_declared_generic_type(
+                    typed,
+                    resolved,
+                    symbol_id,
+                    &lowered_args,
+                    origin.clone(),
+                )?
+            } else if has_generic_params
+                && matches!(
+                    typed.type_table().get(selector_type),
+                    Some(crate::CheckedType::Declared { symbol, .. }) if *symbol == symbol_id
+                )
+            {
+                selector_type
+            } else {
+                typed
+                    .typed_symbol(symbol_id)
+                    .and_then(|symbol| symbol.declared_type)
+                    .ok_or_else(|| {
+                        TypecheckError::new(
+                            TypecheckErrorKind::Internal,
+                            format!("entry pattern '{}' lost its checked type", path.joined()),
+                        )
+                    })?
+            };
             let entry_apparent = apparent_type_id(typed, entry_type)?;
             if entry_apparent != selector_apparent {
                 let message = format!(
@@ -594,15 +636,26 @@ fn try_type_entry_is_case(
             let Some(variants) = selector_entry_variants else {
                 return Ok(None);
             };
-            let entry_type = typed
+            let has_generic_params = typed
                 .typed_symbol(symbol_id)
-                .and_then(|symbol| symbol.declared_type)
-                .ok_or_else(|| {
-                    TypecheckError::new(
-                        TypecheckErrorKind::Internal,
-                        format!("entry pattern '{}' lost its checked type", path.joined()),
-                    )
-                })?;
+                .is_some_and(|symbol| !symbol.generic_params.is_empty());
+            let entry_type = if has_generic_params
+                && matches!(
+                    typed.type_table().get(selector_type),
+                    Some(crate::CheckedType::Declared { symbol, .. }) if *symbol == symbol_id
+                ) {
+                selector_type
+            } else {
+                typed
+                    .typed_symbol(symbol_id)
+                    .and_then(|symbol| symbol.declared_type)
+                    .ok_or_else(|| {
+                        TypecheckError::new(
+                            TypecheckErrorKind::Internal,
+                            format!("entry pattern '{}' lost its checked type", path.joined()),
+                        )
+                    })?
+            };
             let entry_apparent = apparent_type_id(typed, entry_type)?;
             if entry_apparent != selector_apparent {
                 let message = format!(

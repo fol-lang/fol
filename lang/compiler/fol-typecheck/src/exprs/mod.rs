@@ -445,7 +445,7 @@ pub(crate) fn apply_spawn_argument_boundary(
             args,
             ..
         } => Some((*syntax_id, Cow::Borrowed(name.as_str()), args.as_slice())),
-        AstNode::QualifiedFunctionCall { path, args } => path
+        AstNode::QualifiedFunctionCall { path, args, .. } => path
             .syntax_id()
             .map(|syntax_id| (syntax_id, Cow::Owned(path.joined()), args.as_slice())),
         _ => None,
@@ -1901,14 +1901,26 @@ fn type_node_with_expectation_inner(
                 )
             }
         }
-        AstNode::QualifiedFunctionCall { path, args } => {
-            match logic::relation_call(typed, resolved, node) {
-                Some((target, call_id, _)) => {
-                    logic::type_query(typed, resolved, context, target, args, call_id)
+        AstNode::QualifiedFunctionCall {
+            path,
+            type_args,
+            args,
+        } => match logic::relation_call(typed, resolved, node) {
+            Some((target, call_id, _)) => {
+                if !type_args.is_empty() {
+                    return Err(with_node_origin(
+                        resolved,
+                        node,
+                        TypecheckErrorKind::InvalidInput,
+                        format!("relation query '{}' takes no type arguments", path.joined()),
+                    ));
                 }
-                None => calls::type_qualified_function_call(typed, resolved, context, path, args),
+                logic::type_query(typed, resolved, context, target, args, call_id)
             }
-        }
+            None => calls::type_qualified_function_call(
+                typed, resolved, context, path, type_args, args,
+            ),
+        },
         AstNode::MethodCall {
             object,
             method,

@@ -56,6 +56,7 @@ pub(crate) struct FinalizeEntry {
     pub local: LoweredLocalId,
     pub symbol: SymbolId,
     pub callee: LoweredRoutineId,
+    pub secondary_callee: Option<LoweredRoutineId>,
     /// Field names from the local down to the `fin` value, empty when the local
     /// *is* the value. A record holding a `fin` field is finalized through this
     /// path at scope exit: the field is read out and consumed, which is why the

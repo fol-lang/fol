@@ -715,7 +715,12 @@ pub(super) fn verify_instruction(
         crate::LoweredInstrKind::FieldAccess { base, .. } => {
             verify_local_reference(routine, instr.id.0, "field base", *base, errors);
         }
-        crate::LoweredInstrKind::FinalizeEach { container, .. } => {
+        crate::LoweredInstrKind::FinalizeEach {
+            container,
+            callee,
+            secondary_callee,
+            form,
+        } => {
             verify_local_reference(
                 routine,
                 instr.id.0,
@@ -723,6 +728,34 @@ pub(super) fn verify_instruction(
                 *container,
                 errors,
             );
+            if !valid_routine_ids.contains(callee) {
+                errors.push(LoweringError::with_kind(
+                    LoweringErrorKind::InvalidInput,
+                    format!(
+                        "lowered routine '{}' finalizes container with missing routine {}",
+                        routine.name, callee.0
+                    ),
+                ));
+            }
+            if let Some(secondary) = secondary_callee {
+                if !valid_routine_ids.contains(secondary) {
+                    errors.push(LoweringError::with_kind(
+                        LoweringErrorKind::InvalidInput,
+                        format!(
+                            "lowered routine '{}' finalizes container with missing secondary routine {}",
+                            routine.name, secondary.0
+                        ),
+                    ));
+                }
+            } else if *form == crate::FinalizeEachForm::MapKeyValue {
+                errors.push(LoweringError::with_kind(
+                    LoweringErrorKind::InvalidInput,
+                    format!(
+                        "lowered routine '{}' MapKeyValue FinalizeEach is missing secondary_callee",
+                        routine.name
+                    ),
+                ));
+            }
         }
         crate::LoweredInstrKind::IndexAccess { container, index } => {
             verify_local_reference(routine, instr.id.0, "index container", *container, errors);

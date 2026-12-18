@@ -362,6 +362,7 @@ fn register_fin_params(
                 local: param,
                 symbol,
                 callee,
+                secondary_callee: None,
                 path: Vec::new(),
                 form: None,
             },
@@ -396,7 +397,7 @@ fn register_fin_params(
         if typed_package.program.type_resolves_to_fin(checked) {
             continue;
         }
-        for fin_path in super::fin_paths::fin_field_paths(typed_package, checked) {
+        for fin_path in super::fin_paths::fin_field_paths(typed_package, checked)? {
             let Some(lowered_field) = checked_type_map.get(&fin_path.type_id) else {
                 continue;
             };
@@ -409,12 +410,31 @@ fn register_fin_params(
                 *lowered_field,
                 None,
             )?;
+            let secondary_callee = match fin_path.secondary_type_id {
+                Some(secondary_type) => {
+                    let Some(lowered_secondary) = checked_type_map.get(&secondary_type) else {
+                        continue;
+                    };
+                    let (_secondary_identity, secondary) = super::calls::resolve_method_target(
+                        typed_package,
+                        checked_type_map,
+                        current_identity,
+                        decl_index,
+                        "finalize",
+                        *lowered_secondary,
+                        None,
+                    )?;
+                    Some(secondary)
+                }
+                None => None,
+            };
             cursor.register_finalization(
                 type_table,
                 super::cursor::FinalizeEntry {
                     local: param,
                     symbol,
                     callee,
+                    secondary_callee,
                     path: fin_path.path,
                     form: fin_path.form,
                 },
@@ -465,6 +485,7 @@ fn emit_single_finalization(
             crate::LoweredInstrKind::FinalizeEach {
                 container: target,
                 callee: entry.callee,
+                secondary_callee: entry.secondary_callee,
                 form,
             },
         )?),
@@ -1157,7 +1178,7 @@ pub(crate) fn lower_body_node(
                 )
             }
         }
-        AstNode::QualifiedFunctionCall { path, args } => {
+        AstNode::QualifiedFunctionCall { path, args, .. } => {
             if let Some(constructed) = super::expressions::try_lower_qualified_entry_constructor(
                 typed_package,
                 type_table,
