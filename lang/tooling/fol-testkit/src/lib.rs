@@ -85,9 +85,9 @@ fn runnable_tool(program: &str) -> Option<String> {
 /// Resolve the C compiler used for C-interop probing and object builds.
 pub fn interop_gcc() -> Option<String> {
     non_empty_env("FOL_INTEROP_GCC")
-        .or_else(|| non_empty_env("FOL_H7_GCC"))
         .or_else(|| runnable_tool("gcc"))
         .or_else(|| runnable_tool("cc"))
+        .or_else(|| non_empty_env("FOL_H7_GCC"))
 }
 
 /// Resolve a C compiler capable of compiling and linking host C targets.
