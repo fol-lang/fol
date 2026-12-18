@@ -97,7 +97,31 @@ fn convert_goals(goals: &[fol_proof::tactic::GoalView]) -> Vec<LspProofGoal> {
         .collect()
 }
 
-pub(super) fn lsp_proof_cache_path(package_root: &std::path::Path) -> std::path::PathBuf {
+#[cfg(unix)]
+fn current_effective_uid() -> u32 {
+    extern "C" {
+        fn geteuid() -> u32;
+    }
+    unsafe { geteuid() }
+}
+
+fn ensure_private_cache_dir(dir: &std::path::Path) {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    let _ = builder.create(dir);
+}
+
+fn lsp_proof_cache_path_with_env(
+    package_root: &std::path::Path,
+    xdg_cache_home: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+    temp_dir: &std::path::Path,
+) -> std::path::PathBuf {
     let canonical = package_root
         .canonicalize()
         .unwrap_or_else(|_| package_root.to_path_buf());
@@ -106,11 +130,38 @@ pub(super) fn lsp_proof_cache_path(package_root: &std::path::Path) -> std::path:
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    let base = std::env::var_os("XDG_CACHE_HOME")
+    let base = xdg_cache_home
         .filter(|value| !value.is_empty())
         .map(|xdg| std::path::PathBuf::from(xdg).join("fol").join("proof"))
-        .unwrap_or_else(|| std::env::temp_dir().join("fol-editor-proof-cache"));
+        .or_else(|| {
+            home.filter(|value| !value.is_empty()).map(|home_dir| {
+                std::path::PathBuf::from(home_dir)
+                    .join(".cache")
+                    .join("fol")
+                    .join("proof")
+            })
+        })
+        .unwrap_or_else(|| {
+            #[cfg(unix)]
+            let dir = temp_dir.join(format!(
+                "fol-editor-proof-cache-{}",
+                current_effective_uid()
+            ));
+            #[cfg(not(unix))]
+            let dir = temp_dir.join("fol-editor-proof-cache");
+            ensure_private_cache_dir(&dir);
+            dir
+        });
     base.join(format!("{hash:016x}")).join("lsp.verdicts")
+}
+
+pub(super) fn lsp_proof_cache_path(package_root: &std::path::Path) -> std::path::PathBuf {
+    lsp_proof_cache_path_with_env(
+        package_root,
+        std::env::var_os("XDG_CACHE_HOME"),
+        std::env::var_os("HOME"),
+        &std::env::temp_dir(),
+    )
 }
 
 impl SemanticSnapshot {
@@ -391,5 +442,43 @@ mod tests {
         let colon = top_level_colon(text).unwrap();
         let end = statement_end(text, colon + 1);
         assert_eq!(text[colon + 1..end].trim(), "std::nums::sign_int(v) == 1");
+    }
+
+    #[test]
+    fn proof_cache_path_prefers_xdg_then_home_then_private_temp() {
+        let pkg = std::path::Path::new("/tmp/sample-pkg");
+        let temp = fol_testkit::TempFixture::new("proof_cache_fallback");
+        std::fs::create_dir_all(temp.path()).unwrap();
+
+        let xdg_path = super::lsp_proof_cache_path_with_env(
+            pkg,
+            Some(std::ffi::OsString::from("/custom/xdg")),
+            Some(std::ffi::OsString::from("/custom/home")),
+            temp.path(),
+        );
+        assert!(xdg_path.starts_with("/custom/xdg/fol/proof"));
+
+        let home_path = super::lsp_proof_cache_path_with_env(
+            pkg,
+            None,
+            Some(std::ffi::OsString::from("/custom/home")),
+            temp.path(),
+        );
+        assert!(home_path.starts_with("/custom/home/.cache/fol/proof"));
+
+        let temp_path = super::lsp_proof_cache_path_with_env(pkg, None, None, temp.path());
+        assert!(temp_path.starts_with(temp.path()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let cache_dir = temp_path.parent().unwrap().parent().unwrap();
+            let uid_suffix = format!("fol-editor-proof-cache-{}", super::current_effective_uid());
+            assert_eq!(
+                cache_dir.file_name().and_then(|n| n.to_str()),
+                Some(uid_suffix.as_str())
+            );
+            let mode = std::fs::metadata(cache_dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+        }
     }
 }
