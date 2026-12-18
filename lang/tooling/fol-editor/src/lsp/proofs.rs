@@ -247,6 +247,116 @@ impl SemanticSnapshot {
         })
     }
 
+    /// Quick-fix code actions for proof failures (`V1002`, `V1004`, `V1005`) at `range`.
+    pub(super) fn proof_code_actions(
+        &self,
+        uri: &str,
+        range: crate::LspRange,
+        requested_diagnostics: &[crate::LspDiagnostic],
+    ) -> Vec<super::types::LspCodeAction> {
+        let mut actions = Vec::new();
+        for diag in &self.diagnostics {
+            if !matches!(diag.code.as_str(), "V1002" | "V1004" | "V1005") {
+                continue;
+            }
+            let overlaps = !(diag.range.end.line < range.start.line
+                || range.end.line < diag.range.start.line
+                || (diag.range.end.line == range.start.line
+                    && diag.range.end.character < range.start.character)
+                || (range.end.line == diag.range.start.line
+                    && range.end.character < diag.range.start.character));
+            if !overlaps {
+                continue;
+            }
+            if !requested_diagnostics.is_empty()
+                && !requested_diagnostics
+                    .iter()
+                    .any(|req| req.code == diag.code && req.range == diag.range)
+            {
+                continue;
+            }
+            let insert_pos = diag.range.start;
+            let insert_range = crate::LspRange {
+                start: insert_pos,
+                end: insert_pos,
+            };
+            let push_action = |out: &mut Vec<super::types::LspCodeAction>,
+                               title: String,
+                               new_text: String| {
+                let mut changes = std::collections::BTreeMap::new();
+                changes.insert(
+                    uri.to_string(),
+                    vec![crate::LspTextEdit {
+                        range: insert_range,
+                        new_text,
+                    }],
+                );
+                out.push(super::types::LspCodeAction {
+                    title,
+                    kind: "quickfix".to_string(),
+                    diagnostics: vec![diag.clone()],
+                    edit: super::types::LspWorkspaceEdit { changes },
+                });
+            };
+            push_action(
+                &mut actions,
+                "Insert `admit;` placeholder".to_string(),
+                "admit;\n".to_string(),
+            );
+            if let Some(goals) = self.proof_goals_at(insert_pos) {
+                if let Some(first) = goals.goals_before.first() {
+                    if first.target.contains("->") {
+                        push_action(
+                            &mut actions,
+                            "Introduce hypothesis with `fix h;`".to_string(),
+                            "fix h;\n".to_string(),
+                        );
+                    }
+                    for hyp in &first.hypotheses {
+                        let first_name = hyp
+                            .names
+                            .split(',')
+                            .next()
+                            .map(str::trim)
+                            .unwrap_or_default();
+                        if first_name.is_empty() || first_name == "_" {
+                            continue;
+                        }
+                        if hyp.ty == "bol" {
+                            push_action(
+                                &mut actions,
+                                format!("Split `{first_name}` with `cas {first_name}`"),
+                                format!(
+                                    "cas {first_name} {{\n    is true -> {{ admit; }};\n    is false -> {{ admit; }};\n}};\n"
+                                ),
+                            );
+                            break;
+                        } else if hyp.ty.starts_with("lst[") {
+                            push_action(
+                                &mut actions,
+                                format!("Induct on `{first_name}` with `ind {first_name}`"),
+                                format!(
+                                    "ind {first_name} {{\n    is nil -> {{ admit; }};\n    is cons(h, t, ih) -> {{ admit; }};\n}};\n"
+                                ),
+                            );
+                            break;
+                        } else if hyp.ty.starts_with("opt[") {
+                            push_action(
+                                &mut actions,
+                                format!("Split `{first_name}` with `cas {first_name}`"),
+                                format!(
+                                    "cas {first_name} {{\n    is non -> {{ admit; }};\n    is som(v) -> {{ admit; }};\n}};\n"
+                                ),
+                            );
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        actions
+    }
+
     /// In-scope proof hypotheses from the goal at `position`, for completions inside `prf { ... }`.
     pub(super) fn proof_hypothesis_completion_items(
         &self,

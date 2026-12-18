@@ -150,3 +150,70 @@ thm unit_false(u: unt): always_zero() == 1 = prf {
     );
     assert!(report.failures[0].decl.ends_with("unit_false"));
 }
+
+#[test]
+fn auto_counterexample_attaches_to_failing_theorems_and_contracts() {
+    use fol_diagnostics::ToDiagnostic;
+    let temp = fol_testkit::TempFixture::new("auto_counterexample");
+    std::fs::create_dir_all(temp.path()).expect("scratch");
+    let file = temp.join("main.fol");
+    std::fs::write(
+        &file,
+        r#"
+fun[req = lo <= hi, ens = lo <= res and res <= hi] broken_clamp(x: int, lo: int, hi: int): int = {
+    when(x < lo) { case(true) { return hi; } * { return x; } }
+};
+
+fun abs_broken(x: int): int = {
+    return x;
+};
+
+thm abs_nonneg(x: int): abs_broken(x) >= 0 = prf {
+    unf abs_broken;
+    lia;
+};
+"#,
+    )
+    .expect("write");
+    let (input, lowered) = rsupport::front_path(&file).expect("front");
+    let lowered = lowered.expect("lower");
+    let outcome = fol_proof::front::check(
+        &input,
+        Some(&lowered),
+        &fol_proof::front::ProofOptions::default(),
+    );
+    assert!(!outcome.is_ok());
+
+    let thm_diag = outcome
+        .diagnostics
+        .iter()
+        .find(|d| d.error.decl.ends_with("abs_nonneg"))
+        .expect("expected abs_nonneg diagnostic");
+    let thm_witness = thm_diag
+        .counterexample
+        .as_deref()
+        .expect("expected auto-counterexample on bad_inc");
+    assert!(thm_witness.contains("counterexample"), "{thm_witness}");
+    assert!(
+        thm_diag
+            .to_diagnostic()
+            .notes
+            .iter()
+            .any(|n| n.contains("counterexample")),
+        "ToDiagnostic must expose counterexample note"
+    );
+
+    let contract_diag = outcome
+        .diagnostics
+        .iter()
+        .find(|d| d.error.decl.ends_with("broken_clamp::spec"))
+        .expect("expected broken_clamp::spec diagnostic");
+    let contract_witness = contract_diag
+        .counterexample
+        .as_deref()
+        .expect("expected auto-counterexample on broken_clamp::spec");
+    assert!(
+        contract_witness.contains("counterexample"),
+        "{contract_witness}"
+    );
+}

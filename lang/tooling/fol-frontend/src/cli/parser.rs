@@ -1597,7 +1597,7 @@ fn parse_abi_command(
 
 fn parse_proof_command(
     cursor: &mut ArgCursor,
-    output: FrontendOutputArgs,
+    mut output: FrontendOutputArgs,
 ) -> Result<ProofCommand, ParseError> {
     let sub = cursor
         .advance()
@@ -1607,27 +1607,51 @@ fn parse_proof_command(
         return Err(ParseError::help(proof_usage()));
     }
     if sub == "fuzz" {
-        let samples = match cursor.peek() {
-            Some(tok) if tok.parse::<usize>().is_ok() => {
-                let raw = cursor.advance().unwrap();
-                raw.parse::<usize>().unwrap()
+        let mut samples = fol_proof::fuzz::DEFAULT_FUZZ_SAMPLES;
+        let mut saw_samples = false;
+        while let Some(tok) = cursor.advance().map(str::to_string) {
+            let (key, _) = split_eq(&tok);
+            match key {
+                "-h" | "--help" => return Err(ParseError::help(proof_usage())),
+                "--output" => {
+                    output.output = Some(parse_output_mode(&cursor.take_value(&tok, "output")?)?);
+                }
+                "--json" => output.output = Some(OutputMode::Json),
+                _ if !saw_samples && tok.parse::<usize>().is_ok() => {
+                    samples = tok.parse::<usize>().unwrap();
+                    saw_samples = true;
+                }
+                _ => {
+                    return Err(ParseError::invalid(format!(
+                        "invalid argument for `fol tool proof fuzz`: {tok}"
+                    )))
+                }
             }
-            Some(tok) => {
-                return Err(ParseError::invalid(format!(
-                    "invalid sample count for `fol tool proof fuzz`: {tok}"
-                )))
-            }
-            None => fol_proof::fuzz::DEFAULT_FUZZ_SAMPLES,
-        };
+        }
         return Ok(ProofCommand {
             output,
             command: ProofSubcommand::Fuzz { samples },
         });
     }
-    let arg = cursor
-        .advance()
-        .ok_or_else(|| ParseError::missing(format!("`fol tool proof {sub}` takes one argument")))?
-        .to_string();
+    let mut arg: Option<String> = None;
+    while let Some(tok) = cursor.advance().map(str::to_string) {
+        let (key, _) = split_eq(&tok);
+        match key {
+            "-h" | "--help" => return Err(ParseError::help(proof_usage())),
+            "--output" => {
+                output.output = Some(parse_output_mode(&cursor.take_value(&tok, "output")?)?);
+            }
+            "--json" => output.output = Some(OutputMode::Json),
+            _ if !tok.starts_with('-') && arg.is_none() => arg = Some(tok),
+            other => {
+                return Err(ParseError::invalid(format!(
+                    "unexpected argument '{other}' after `tool proof`"
+                )));
+            }
+        }
+    }
+    let arg = arg
+        .ok_or_else(|| ParseError::missing(format!("`fol tool proof {sub}` takes one argument")))?;
     let command = match sub.as_str() {
         "axioms" => ProofSubcommand::Axioms { path: arg },
         "show" => ProofSubcommand::Show { path: arg },

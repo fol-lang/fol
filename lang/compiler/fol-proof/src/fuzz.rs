@@ -22,6 +22,11 @@ use crate::session::Session;
 /// Default sample count per target when `--fuzz` is given without a number.
 pub const DEFAULT_FUZZ_SAMPLES: usize = 64;
 
+/// Bounded sample count used for automatic counterexample search on proof failure.
+pub const DEFAULT_AUTO_COUNTEREXAMPLE_SAMPLES: usize = 32;
+
+const AUTO_COUNTEREXAMPLE_BUDGET: std::time::Duration = std::time::Duration::from_millis(15);
+
 /// A concrete counterexample witnessing a violated contract or theorem.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FuzzFailure {
@@ -149,6 +154,7 @@ fn fuzz_workspace_inner(
             &mut reflector,
             c,
             samples,
+            None,
             &mut rng,
             &mut report,
         );
@@ -156,9 +162,10 @@ fn fuzz_workspace_inner(
     for decl in &input.decls {
         fuzz_theorem(
             &mut session,
-            &mut reflector,
+            Some(&mut reflector),
             decl,
             samples,
+            None,
             &mut rng,
             &mut report,
         );
@@ -166,11 +173,46 @@ fn fuzz_workspace_inner(
     report
 }
 
+/// Attempts bounded counterexample search for a single failing theorem declaration.
+pub fn falsify_theorem(
+    session: &mut Session,
+    r: Option<&mut Reflector<'_>>,
+    decl: &ProofDecl,
+    samples: usize,
+) -> Option<FuzzFailure> {
+    if samples == 0 {
+        return None;
+    }
+    let deadline = Some(std::time::Instant::now() + AUTO_COUNTEREXAMPLE_BUDGET);
+    let mut rng = Rng::new(0xF01_F022_C0DE_1234);
+    let mut report = FuzzReport::default();
+    fuzz_theorem(session, r, decl, samples, deadline, &mut rng, &mut report);
+    report.failures.into_iter().next()
+}
+
+/// Attempts bounded counterexample search for a single failing `fun[req, ens]` contract.
+pub fn falsify_contract(
+    session: &mut Session,
+    r: &mut Reflector<'_>,
+    c: &FunContract,
+    samples: usize,
+) -> Option<FuzzFailure> {
+    if samples == 0 {
+        return None;
+    }
+    let deadline = Some(std::time::Instant::now() + AUTO_COUNTEREXAMPLE_BUDGET);
+    let mut rng = Rng::new(0xF01_F022_C0DE_1234);
+    let mut report = FuzzReport::default();
+    fuzz_contract(session, r, c, samples, deadline, &mut rng, &mut report);
+    report.failures.into_iter().next()
+}
+
 fn fuzz_contract(
     session: &mut Session,
     r: &mut Reflector<'_>,
     c: &FunContract,
     samples: usize,
+    deadline: Option<std::time::Instant>,
     rng: &mut Rng,
     report: &mut FuzzReport,
 ) {
@@ -208,7 +250,9 @@ fn fuzz_contract(
     let mut valid_tested = 0usize;
 
     for attempt in 0..max_attempts {
-        if valid_tested >= samples {
+        if valid_tested >= samples
+            || deadline.is_some_and(|limit| std::time::Instant::now() >= limit)
+        {
             break;
         }
         let Some((values, terms)) = sample_tuple(&mut session.engine, &param_info, attempt, rng)
@@ -284,9 +328,10 @@ fn fuzz_contract(
 
 fn fuzz_theorem(
     session: &mut Session,
-    r: &mut Reflector<'_>,
+    r: Option<&mut Reflector<'_>>,
     decl: &ProofDecl,
     samples: usize,
+    deadline: Option<std::time::Instant>,
     rng: &mut Rng,
     report: &mut FuzzReport,
 ) {
@@ -300,7 +345,7 @@ fn fuzz_theorem(
         return;
     }
     let mut reflected = Vec::new();
-    if reflect_mentions(session, Some(r), decl, &mut reflected).is_some() {
+    if reflect_mentions(session, r, decl, &mut reflected).is_some() {
         return;
     }
     let Ok(stmt) = session
@@ -339,7 +384,9 @@ fn fuzz_theorem(
     let mut valid_tested = 0usize;
 
     for attempt in 0..max_attempts {
-        if valid_tested >= samples {
+        if valid_tested >= samples
+            || deadline.is_some_and(|limit| std::time::Instant::now() >= limit)
+        {
             break;
         }
         let Some((values, terms)) = sample_tuple(&mut session.engine, &param_info, attempt, rng)

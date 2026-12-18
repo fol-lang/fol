@@ -36,6 +36,7 @@ pub struct ProofDiagnostic {
     pub line: usize,
     pub column: usize,
     pub length: usize,
+    pub counterexample: Option<String>,
 }
 
 /// The verdict of one declaration.
@@ -148,6 +149,7 @@ pub fn check(
                 line: 1,
                 column: 1,
                 length: 1,
+                counterexample: None,
             });
             return out;
         }
@@ -228,8 +230,33 @@ pub fn check(
                 .axioms_of_memoized(&d.path, &mut axiom_memo)
                 .unwrap_or_default();
         }
+        let mut witness = None;
+        if theorem
+            && !verdict.accepted
+            && std::env::var_os("FOL_NO_COUNTEREXAMPLE").is_none()
+            && report.errors.iter().any(|e| {
+                matches!(
+                    e.kind,
+                    ProofErrorKind::UnsolvedGoals { .. }
+                        | ProofErrorKind::TacticFailed { .. }
+                        | ProofErrorKind::FuelExhausted { .. }
+                )
+            })
+        {
+            witness = crate::fuzz::falsify_theorem(
+                &mut session,
+                reflector.as_mut(),
+                d,
+                crate::fuzz::DEFAULT_AUTO_COUNTEREXAMPLE_SAMPLES,
+            )
+            .map(|f| f.render_witness());
+        }
         for e in report.errors {
-            out.diagnostics.push(locate(input, &d.module.file, e));
+            let mut diag = locate(input, &d.module.file, e);
+            if witness.is_some() {
+                diag.counterexample = witness.take();
+            }
+            out.diagnostics.push(diag);
         }
         out.verdicts.push(verdict);
         super::contracts::flush_contracts(
@@ -251,6 +278,30 @@ pub fn check(
         true,
     );
     flush(&mut session, reflector.as_mut(), &mut out, true);
+    if std::env::var_os("FOL_NO_COUNTEREXAMPLE").is_none() {
+        if let Some(r) = reflector.as_mut() {
+            for diag in &mut out.diagnostics {
+                if diag.counterexample.is_some() {
+                    continue;
+                }
+                if let ProofErrorKind::LawUnproven(u) = &diag.error.kind {
+                    if u.standard == "contract" && u.law == "spec" {
+                        if let Some(contract) =
+                            input.contracts.iter().find(|c| c.routine == u.ty)
+                        {
+                            diag.counterexample = crate::fuzz::falsify_contract(
+                                &mut session,
+                                r,
+                                contract,
+                                crate::fuzz::DEFAULT_AUTO_COUNTEREXAMPLE_SAMPLES,
+                            )
+                            .map(|f| f.render_witness());
+                        }
+                    }
+                }
+            }
+        }
+    }
     if opts.deny_admit {
         for v in out.verdicts.iter().filter(|v| v.theorem && v.accepted) {
             if v.axioms
@@ -576,6 +627,7 @@ pub(crate) fn locate(input: &ProofInput, file: &str, error: ProofError) -> Proof
         line,
         column,
         length,
+        counterexample: None,
     }
 }
 

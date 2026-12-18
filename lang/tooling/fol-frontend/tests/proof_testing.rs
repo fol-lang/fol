@@ -240,3 +240,43 @@ fn empty_test_without_main_or_proofs_still_errors() {
         "unexpected error: {err}"
     );
 }
+
+#[test]
+fn proof_tool_goals_and_axioms_emit_structured_json() {
+    let pkg = make_pkg(
+        "proof_json",
+        SINGLE_TEST_BUILD,
+        &[(
+            "test/spec.fol",
+            "thm ok(p: prp): p -> p = prf {\n    fix h;\n    qed h;\n};\n",
+        )],
+    );
+    let goals_res = run_args(
+        pkg.path(),
+        &["fol", "tool", "proof", "goals", "test/spec.fol:3:5", "--output", "json"],
+    )
+    .expect("proof goals --output json should succeed");
+    let goals_json: fol_json::Value =
+        fol_json::from_str(goals_res.payload.as_deref().expect("json payload"))
+            .expect("goals payload must be valid JSON");
+    assert_eq!(goals_json["line"].as_u64(), Some(3));
+    assert_eq!(goals_json["column"].as_u64(), Some(5));
+    assert!(
+        goals_json["goals"]
+            .as_array()
+            .is_some_and(|g| !g.is_empty()),
+        "expected non-empty JSON goals: {goals_json}"
+    );
+
+    let axioms_res = run_args(
+        pkg.path(),
+        &["fol", "tool", "proof", "axioms", "ok", "--output", "json"],
+    )
+    .expect("proof axioms --output json should succeed");
+    let axioms_json: fol_json::Value =
+        fol_json::from_str(axioms_res.payload.as_deref().expect("json payload"))
+            .expect("axioms payload must be valid JSON");
+    let arr = axioms_json.as_array().expect("axioms JSON must be array");
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["status"].as_str(), Some("proved"));
+}
