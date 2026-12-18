@@ -126,6 +126,9 @@ pub struct RunCommand {
     pub step: BuildStepArgs,
     pub locked: bool,
     pub keep_build_dir: bool,
+    pub recheck: bool,
+    pub deny_admit: bool,
+    pub proof_opt: bool,
     pub frozen_abi: bool,
     pub args: Vec<String>,
 }
@@ -134,6 +137,7 @@ pub struct RunCommand {
 pub struct TestCommand {
     pub output: FrontendOutputArgs,
     pub profile: FrontendProfileArgs,
+    pub roots: CompileRootArgs,
     pub options: BuildOptionArgs,
     pub step: BuildStepArgs,
     pub path: Option<String>,
@@ -142,6 +146,8 @@ pub struct TestCommand {
     pub recheck: bool,
     /// `--deny-admit`: fail if any accepted theorem depends on `Proof.admit`.
     pub deny_admit: bool,
+    /// `--proof-opt`: elide checked arithmetic overflow guards in axiom-free proven-total routines.
+    pub proof_opt: bool,
     /// `--proof-only`: verify proofs across test targets without running binaries.
     pub proof_only: bool,
     /// `--fuzz [N]`: fuzz contracts and executable theorems with `N` samples.

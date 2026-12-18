@@ -1,5 +1,5 @@
 use super::FrontendArtifactExecutionSelection;
-use crate::{FrontendConfig, FrontendError, FrontendErrorKind, FrontendResult};
+use crate::{FrontendConfig, FrontendError, FrontendErrorKind, FrontendResult, FrontendWorkspace};
 use std::{
     collections::BTreeSet,
     fs, io,
@@ -11,8 +11,9 @@ const STATE: &str = ".fol-source-installs";
 pub(super) struct SourceInstall {
     pub name: String,
     pub destination: PathBuf,
-    package: PathBuf,
-    relative: PathBuf,
+    source_package: PathBuf,
+    source_relative: PathBuf,
+    dest_relative: PathBuf,
     prefix: PathBuf,
 }
 
@@ -65,7 +66,38 @@ fn overlap(left: &Path, right: &Path) -> bool {
     left.starts_with(right) || right.starts_with(left)
 }
 
+fn resolve_dependency_directory(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    package_root: &Path,
+    raw: &str,
+) -> FrontendResult<(PathBuf, PathBuf)> {
+    let rest = raw
+        .strip_prefix("$dep/")
+        .ok_or_else(|| invalid(format!("expected $dep/ path, got '{raw}'")))?;
+    let Some((alias, export_name)) = rest.split_once('/') else {
+        return Err(invalid(format!(
+            "invalid dependency directory path '{raw}'"
+        )));
+    };
+    let (dep_root, exported_path) = super::resolve_dependency_exported_path(
+        workspace,
+        config,
+        package_root,
+        alias,
+        export_name,
+        fol_build::BuildRuntimeDependencyExportKind::Dir,
+    )?;
+    let dep_package = dep_root
+        .canonicalize()
+        .map_err(|error| fs_error(&dep_root, error))?;
+    let normalized = fol_build::action_graph::canonical_relative_path(&exported_path)
+        .map_err(|reason| invalid(format!("dependency directory '{raw}': {reason}")))?;
+    Ok((dep_package, PathBuf::from(normalized)))
+}
+
 pub(super) fn plan(
+    workspace: &FrontendWorkspace,
     selections: &[FrontendArtifactExecutionSelection],
     config: &FrontendConfig,
 ) -> FrontendResult<Vec<SourceInstall>> {
@@ -105,24 +137,27 @@ pub(super) fn plan(
             let destination =
                 std::path::absolute(projected).map_err(|error| fs_error(projected, error))?;
             match target {
-                fol_package::BuildInstallTarget::DirectoryPath(raw)
-                    if !raw.starts_with("$dep/") =>
-                {
+                fol_package::BuildInstallTarget::DirectoryPath(raw) => {
                     let normalized = fol_build::action_graph::canonical_relative_path(raw)
                         .map_err(|reason| {
                             invalid(format!("install step '{}': {reason}", install.name))
                         })?;
-                    let relative = PathBuf::from(&normalized);
+                    let dest_relative = PathBuf::from(&normalized);
                     if *raw != normalized
-                        || relative.starts_with(STATE)
-                        || destination != prefix.join(&relative)
+                        || dest_relative.starts_with(STATE)
+                        || destination != prefix.join(&dest_relative)
                     {
                         return Err(invalid(format!(
                             "install step '{}' has a non-canonical or reserved directory path",
                             install.name
                         )));
                     }
-                    let source = descend(&package, &relative, false)?;
+                    let (source_package, source_relative) = if raw.starts_with("$dep/") {
+                        resolve_dependency_directory(workspace, config, &package, raw)?
+                    } else {
+                        (package.clone(), dest_relative.clone())
+                    };
+                    let source = descend(&source_package, &source_relative, false)?;
                     if overlap(&source, &destination) || prefix.starts_with(&source) {
                         return Err(invalid(format!(
                             "install step '{}' overlaps its source directory",
@@ -141,8 +176,9 @@ pub(super) fn plan(
                     tasks.push(SourceInstall {
                         name: install.name.clone(),
                         destination,
-                        package: package.clone(),
-                        relative,
+                        source_package,
+                        source_relative,
+                        dest_relative,
                         prefix: prefix.clone(),
                     });
                 }
@@ -205,8 +241,8 @@ impl SourceInstall {
             .prefix
             .canonicalize()
             .map_err(|error| fs_error(&self.prefix, error))?;
-        let source = descend(&self.package, &self.relative, false)?;
-        let destination = prefix.join(&self.relative);
+        let source = descend(&self.source_package, &self.source_relative, false)?;
+        let destination = prefix.join(&self.dest_relative);
         if overlap(&source, &destination) || prefix.starts_with(&source) {
             return Err(invalid("destination and source directory are not disjoint"));
         }
@@ -221,10 +257,10 @@ impl SourceInstall {
         )?;
         descend(
             &prefix,
-            self.relative.parent().unwrap_or(Path::new("")),
+            self.dest_relative.parent().unwrap_or(Path::new("")),
             true,
         )?;
-        let key = fol_abi::sha256_hex(self.relative.as_os_str().as_encoded_bytes());
+        let key = fol_abi::sha256_hex(self.dest_relative.as_os_str().as_encoded_bytes());
         let journal = descend(&state, Path::new(&key), true)?;
         let claim = journal.join("owner");
         let owner = source.as_os_str().as_encoded_bytes();

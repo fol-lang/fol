@@ -1333,3 +1333,158 @@ fn check_workspace_ignores_build_subdir_modules_as_user_sources() {
 
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn build_workspace_materializes_installed_generated_files_under_install_prefix() {
+    let root = fol_testkit::TempFixture::new("fol_frontend_install_file");
+    let app = root.join("app");
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::create_dir_all(app.join("config")).unwrap();
+    fs::write(app.join("config/defaults.toml"), "mode = \"ok\"\n").unwrap();
+    fs::write(
+        app.join("build.fol"),
+        concat!(
+            "pro[] build(): non = {\n",
+            "    var build = .build();\n",
+            "    build.meta({ name = \"app\", version = \"0.1.0\" });\n",
+            "    var graph = build.graph();\n",
+            "    var exe = graph.add_exe({ name = \"app\", root = \"src/main.fol\", fol_model = \"memo\" });\n",
+            "    var cfg = graph.write_file({ name = \"cfg\", path = \"share/generated.txt\", contents = \"hello\" });\n",
+            "    var defaults = graph.file_from_root(\"config/defaults.toml\");\n",
+            "    graph.install(exe);\n",
+            "    graph.install_file({ name = \"install-cfg\", source = cfg });\n",
+            "    graph.install_file({ name = \"install-defaults\", source = defaults });\n",
+            "    return;\n",
+            "};\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app.join("src/main.fol"),
+        "fun[] main(): int = { return 0; };\n",
+    )
+    .unwrap();
+
+    let custom_prefix = root.join("custom-prefix");
+    let workspace = FrontendWorkspace {
+        root: WorkspaceRoot::new(root.to_path_buf()),
+        members: vec![PackageRoot::new(app)],
+        std_root_override: None,
+        package_store_root_override: None,
+        build_root: root.join(".fol/build"),
+        cache_root: root.join(".fol/cache"),
+        git_cache_root: root.join(".fol/cache/git"),
+        install_prefix: root.join(".fol/install"),
+    };
+    let config = FrontendConfig {
+        install_prefix_override: Some(custom_prefix.clone()),
+        ..FrontendConfig::default()
+    };
+
+    let result = crate::execute_workspace_build_route(
+        &workspace,
+        &config,
+        &crate::FrontendWorkspaceBuildRequest {
+            requested_step: "install".to_string(),
+            profile: crate::FrontendProfile::Debug,
+            run_args: Vec::new(),
+        },
+    )
+    .expect("install step should materialize binary and generated files");
+
+    assert_eq!(
+        fs::read_to_string(custom_prefix.join("share/generated.txt")).unwrap(),
+        "hello"
+    );
+    assert_eq!(
+        fs::read_to_string(custom_prefix.join("config/defaults.toml")).unwrap(),
+        "mode = \"ok\"\n"
+    );
+    assert!(result
+        .summary
+        .contains(&format!("install_prefix={}", custom_prefix.display())));
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn build_workspace_materializes_installed_dependency_directory() {
+    let root = fol_testkit::TempFixture::new("fol_frontend_install_dep_dir");
+    let dep = root.join("assets_pkg");
+    let app = root.join("app");
+    fs::create_dir_all(dep.join("data/assets")).unwrap();
+    fs::write(dep.join("data/assets/banner.txt"), "from-dep\n").unwrap();
+    fs::write(
+        dep.join("build.fol"),
+        concat!(
+            "pro[] build(): non = {\n",
+            "    var build = .build();\n",
+            "    build.meta({ name = \"assets_pkg\", version = \"0.1.0\" });\n",
+            "    var graph = build.graph();\n",
+            "    var dir = graph.dir_from_root(\"data/assets\");\n",
+            "    build.export_dir({ name = \"assets\", dir = dir });\n",
+            "    return;\n",
+            "};\n",
+        ),
+    )
+    .unwrap();
+
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::write(
+        app.join("build.fol"),
+        concat!(
+            "pro[] build(): non = {\n",
+            "    var build = .build();\n",
+            "    build.meta({ name = \"app\", version = \"0.1.0\" });\n",
+            "    build.add_dep({ alias = \"assets_pkg\", source = \"loc\", target = \"../assets_pkg\" });\n",
+            "    var graph = build.graph();\n",
+            "    var dep = graph.dependency({ alias = \"assets_pkg\", package = \"assets_pkg\" });\n",
+            "    var exe = graph.add_exe({ name = \"app\", root = \"src/main.fol\", fol_model = \"memo\" });\n",
+            "    var dep_dir = dep.dir(\"assets\");\n",
+            "    graph.install(exe);\n",
+            "    graph.install_dir({ name = \"install-dep-assets\", source = dep_dir });\n",
+            "    return;\n",
+            "};\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app.join("src/main.fol"),
+        "fun[] main(): int = { return 0; };\n",
+    )
+    .unwrap();
+
+    let custom_prefix = root.join("custom-prefix");
+    let workspace = FrontendWorkspace {
+        root: WorkspaceRoot::new(root.to_path_buf()),
+        members: vec![PackageRoot::new(app)],
+        std_root_override: None,
+        package_store_root_override: None,
+        build_root: root.join(".fol/build"),
+        cache_root: root.join(".fol/cache"),
+        git_cache_root: root.join(".fol/cache/git"),
+        install_prefix: root.join(".fol/install"),
+    };
+    let config = FrontendConfig {
+        install_prefix_override: Some(custom_prefix.clone()),
+        ..FrontendConfig::default()
+    };
+
+    crate::execute_workspace_build_route(
+        &workspace,
+        &config,
+        &crate::FrontendWorkspaceBuildRequest {
+            requested_step: "install".to_string(),
+            profile: crate::FrontendProfile::Debug,
+            run_args: Vec::new(),
+        },
+    )
+    .expect("install step should materialize $dep directory exports");
+
+    assert_eq!(
+        fs::read_to_string(custom_prefix.join("$dep/assets_pkg/assets/banner.txt")).unwrap(),
+        "from-dep\n"
+    );
+
+    fs::remove_dir_all(root).ok();
+}

@@ -903,7 +903,7 @@ fn build_selected_artifacts_inner(
     }
     crate::fetch::sync_local_dependencies_with_config(workspace, config)?;
     let source_installs = if install_source_directories {
-        source_install::plan(selections, config)?
+        source_install::plan(workspace, selections, config)?
     } else {
         Vec::new()
     };
@@ -930,6 +930,7 @@ fn build_selected_artifacts_inner(
         crate::progress::BuildProgress::start(config.output.mode, total_steps, initial_subject);
 
     crate::progress::with_active_progress(progress.handle(), || -> FrontendResult<()> {
+        let mut materialized_generated_installs = std::collections::BTreeSet::new();
         for selection in selections {
             let (lowered, summary) = compile_member_workspace_targeted_with_proofs(
                 workspace,
@@ -1179,13 +1180,28 @@ fn build_selected_artifacts_inner(
                 .map_err(|error| {
                     FrontendError::new(FrontendErrorKind::CommandFailed, error.to_string())
                 })?;
+                let mut native_inputs = Vec::new();
+                if let Some(link_plan) = &selected_backend_config.native_link_plan {
+                    for atom in &link_plan.atoms {
+                        native_inputs.push(atom.path.clone().unwrap_or_else(|| atom.name.clone()));
+                    }
+                }
+                if let Some(binding) = &selection.graph_binding {
+                    if let Some(artifact) = binding.graph.artifact(binding.artifact_id) {
+                        for asm_source in &artifact.asm_sources {
+                            if !native_inputs.contains(asm_source) {
+                                native_inputs.push(asm_source.clone());
+                            }
+                        }
+                    }
+                }
                 let outputs = fol_backend::abi::render_surface_outputs(
                     &surface,
                     fol_abi::BuildProvenance {
                         compiler: env!("CARGO_PKG_VERSION").to_string(),
                         runtime: "fol-runtime".to_string(),
                         profile: format!("{:?}", selection.optimize),
-                        native_inputs: Vec::new(),
+                        native_inputs,
                     },
                 );
 
@@ -1242,54 +1258,81 @@ fn build_selected_artifacts_inner(
                 }
             }
 
-            // Materialize `graph.install(...)` for this artifact: copy the built
-            // binary to its projected destination (`<install_prefix>/bin/<name>`).
-            // Before this, the install step was projection-only — the summary
-            // advertised an install prefix nothing was ever copied into.
             if let Some(binding) = &selection.graph_binding {
+                let install_prefix = config
+                    .install_prefix_override
+                    .clone()
+                    .unwrap_or_else(|| selection.package_root.join(".fol/install"));
                 for install in binding.graph.installs() {
-                    let Some(fol_package::BuildInstallTarget::Artifact(artifact_id)) =
-                        &install.target
-                    else {
-                        continue;
-                    };
-                    if *artifact_id != binding.artifact_id {
-                        continue;
+                    match &install.target {
+                        Some(fol_package::BuildInstallTarget::Artifact(artifact_id))
+                            if *artifact_id == binding.artifact_id =>
+                        {
+                            crate::progress::report_stage(
+                                crate::progress::StageKind::Install,
+                                install.name.clone(),
+                                None,
+                                false,
+                            );
+                            let destination =
+                                std::path::PathBuf::from(&install.projected_destination);
+                            if let Some(parent) = destination.parent() {
+                                std::fs::create_dir_all(parent).map_err(|error| {
+                                    FrontendError::new(
+                                        FrontendErrorKind::CommandFailed,
+                                        format!(
+                                            "install step '{}' could not create '{}': {error}",
+                                            install.name,
+                                            parent.display()
+                                        ),
+                                    )
+                                })?;
+                            }
+                            std::fs::copy(&binary_path, &destination).map_err(|error| {
+                                FrontendError::new(
+                                    FrontendErrorKind::CommandFailed,
+                                    format!(
+                                        "install step '{}' could not copy the binary to '{}': {error}",
+                                        install.name,
+                                        destination.display()
+                                    ),
+                                )
+                            })?;
+                            result.artifacts.push(FrontendArtifactSummary::new(
+                                FrontendArtifactKind::Installed,
+                                install.name.clone(),
+                                Some(destination),
+                            ));
+                        }
+                        Some(fol_package::BuildInstallTarget::GeneratedFile(generated_id)) => {
+                            let dedup_key = (
+                                selection.package_root.clone(),
+                                install.projected_destination.clone(),
+                            );
+                            if !materialized_generated_installs.insert(dedup_key) {
+                                continue;
+                            }
+                            let Some(generated) =
+                                binding.graph.generated_files().get(generated_id.index())
+                            else {
+                                continue;
+                            };
+                            let destination = materialize_generated_file_install(
+                                workspace,
+                                config,
+                                &selection.package_root,
+                                &install_prefix,
+                                install,
+                                generated,
+                            )?;
+                            result.artifacts.push(FrontendArtifactSummary::new(
+                                FrontendArtifactKind::Installed,
+                                install.name.clone(),
+                                Some(destination),
+                            ));
+                        }
+                        _ => {}
                     }
-                    crate::progress::report_stage(
-                        crate::progress::StageKind::Install,
-                        install.name.clone(),
-                        None,
-                        false,
-                    );
-                    let destination = std::path::PathBuf::from(&install.projected_destination);
-                    if let Some(parent) = destination.parent() {
-                        std::fs::create_dir_all(parent).map_err(|error| {
-                            FrontendError::new(
-                                FrontendErrorKind::CommandFailed,
-                                format!(
-                                    "install step '{}' could not create '{}': {error}",
-                                    install.name,
-                                    parent.display()
-                                ),
-                            )
-                        })?;
-                    }
-                    std::fs::copy(&binary_path, &destination).map_err(|error| {
-                        FrontendError::new(
-                            FrontendErrorKind::CommandFailed,
-                            format!(
-                                "install step '{}' could not copy the binary to '{}': {error}",
-                                install.name,
-                                destination.display()
-                            ),
-                        )
-                    })?;
-                    result.artifacts.push(FrontendArtifactSummary::new(
-                        FrontendArtifactKind::Installed,
-                        install.name.clone(),
-                        Some(destination),
-                    ));
                 }
             }
             for report in interop_reports {
@@ -1341,12 +1384,16 @@ fn build_selected_artifacts_inner(
         })
         .count();
     let output_count = produced_artifact_count(&result);
+    let summary_install_prefix = config
+        .install_prefix_override
+        .as_ref()
+        .unwrap_or(&workspace.install_prefix);
     result.summary = format!(
         "built {binary_count} workspace package(s) into {} ({}, {}, install_prefix={}, outputs={output_count})",
         output_root.display(),
         summarize_capability_modes(selections.iter().map(|selection| selection.capability_model)),
         summarize_bundled_std_presence(selections),
-        workspace.install_prefix.display()
+        summary_install_prefix.display()
     );
     Ok((result, proofs, proof_only_count))
 }
@@ -2596,7 +2643,7 @@ fn resolve_artifact_dependency_c_imports_inner(
             .evaluated
             .artifacts
             .iter_mut()
-            .find(|artifact| artifact.name == req.artifact)
+            .find(|artifact| artifact.artifact_id == artifact_id)
         {
             runtime_artifact.c_imports.push(attachment);
         }
@@ -2737,7 +2784,7 @@ fn resolve_artifact_dependency_c_imports_inner(
                 .evaluated
                 .artifacts
                 .iter_mut()
-                .find(|artifact| artifact.name == artifact_name)
+                .find(|artifact| artifact.artifact_id == artifact_id)
             {
                 runtime_artifact.c_imports.push(attachment);
             }
@@ -2995,7 +3042,7 @@ fn backend_config(
 }
 
 /// The `--sanitize` / `FOL_SANITIZE` list, refused by name when it is not one.
-fn requested_sanitizers(
+pub(crate) fn requested_sanitizers(
     config: &FrontendConfig,
 ) -> FrontendResult<Vec<fol_backend::BackendSanitizer>> {
     match config.sanitize_override.as_deref() {
@@ -3238,21 +3285,70 @@ fn run_compile_action(
         fn codegen(
             &mut self,
             generator: &str,
-            _args: &[String],
-            _staging: &std::path::Path,
+            args: &[String],
+            staging: &std::path::Path,
         ) -> Result<(), String> {
-            Err(format!(
-                "code generator '{generator}' is declared and not yet executed"
-            ))
+            fol_build::action_trust::check_tool_is_runnable(
+                generator,
+                fol_build::action_trust::ToolProvenance::System,
+            )
+            .map_err(|error| error.to_string())?;
+            let output = std::process::Command::new(generator)
+                .args(args)
+                .current_dir(staging)
+                .output()
+                .map_err(|error| format!("code generator '{generator}' could not run: {error}"))?;
+            if output.status.success() {
+                Ok(())
+            } else {
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                Err(format!(
+                    "code generator '{generator}' failed ({}): {stderr}",
+                    output.status
+                ))
+            }
         }
 
         fn run(
             &mut self,
             artifact: &str,
-            _args: &[String],
-            _staging: &std::path::Path,
+            args: &[String],
+            staging: &std::path::Path,
         ) -> Result<(), String> {
-            Err(format!("run action for '{artifact}' is not executed here"))
+            let executable = match &self.produced {
+                Some(fol_backend::BackendArtifact::CompiledBinary { binary_path, .. }) => {
+                    std::path::PathBuf::from(binary_path)
+                }
+                _ => {
+                    let candidate = staging.join(artifact);
+                    if candidate.is_file() {
+                        candidate
+                    } else {
+                        return Err(format!(
+                            "run action for '{artifact}' has no compiled executable"
+                        ));
+                    }
+                }
+            };
+            let output = std::process::Command::new(&executable)
+                .args(args)
+                .current_dir(staging)
+                .output()
+                .map_err(|error| {
+                    format!(
+                        "run action for '{artifact}' ({}) could not start: {error}",
+                        executable.display()
+                    )
+                })?;
+            if output.status.success() {
+                Ok(())
+            } else {
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                Err(format!(
+                    "run action for '{artifact}' failed ({}): {stderr}",
+                    output.status
+                ))
+            }
         }
     }
 
@@ -3294,4 +3390,293 @@ fn run_compile_action(
             "the compile action reported success without producing an artifact",
         )
     })
+}
+
+pub(super) fn resolve_dependency_exported_path(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    package_root: &Path,
+    alias: &str,
+    export_name: &str,
+    expected_kind: fol_build::BuildRuntimeDependencyExportKind,
+) -> FrontendResult<(std::path::PathBuf, String)> {
+    let build_path = package_root.join("build.fol");
+    let metadata_deps = fol_package::parse_package_metadata_from_build(&build_path)
+        .map(|metadata| metadata.dependencies)
+        .unwrap_or_default();
+    let package_store_root = crate::fetch::select_package_store_root(config, workspace);
+    let std_root = crate::roots::std_root(config, workspace);
+    let metadata_dep = metadata_deps.iter().find(|dep| dep.alias == alias);
+    let dep_root = resolve_dependency_query_root(
+        package_root,
+        &package_store_root,
+        std_root.as_deref(),
+        metadata_dep,
+        None,
+    )?;
+    let dep_build_path = dep_root.join("build.fol");
+    if dep_build_path.is_file() {
+        let dep_source = std::fs::read_to_string(&dep_build_path).map_err(|error| {
+            FrontendError::new(
+                FrontendErrorKind::CommandFailed,
+                format!("could not read '{}': {error}", dep_build_path.display()),
+            )
+        })?;
+        let dep_inputs = build_evaluation_inputs(&dep_root, config)?;
+        let dep_request = fol_package::BuildEvaluationRequest {
+            package_root: dep_root.display().to_string(),
+            inputs: dep_inputs,
+            operations: Vec::new(),
+        };
+        if let Ok(Some(dep_evaluated)) =
+            fol_build::evaluate_build_source(&dep_request, &dep_build_path, &dep_source)
+        {
+            if let Some(export) = dep_evaluated
+                .evaluated
+                .dependency_exports
+                .iter()
+                .find(|export| export.name == export_name && export.kind == expected_kind)
+            {
+                return Ok((dep_root, export.target_name.clone()));
+            }
+        }
+    }
+    Ok((dep_root, export_name.to_string()))
+}
+
+fn materialize_generated_file_install(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    package_root: &Path,
+    install_prefix: &Path,
+    install: &fol_package::BuildInstall,
+    generated: &fol_package::BuildGeneratedFile,
+) -> FrontendResult<std::path::PathBuf> {
+    crate::progress::report_stage(
+        crate::progress::StageKind::Install,
+        install.name.clone(),
+        None,
+        false,
+    );
+    let abs_prefix = std::path::absolute(install_prefix).map_err(|error| {
+        FrontendError::new(
+            FrontendErrorKind::CommandFailed,
+            format!("install step '{}': {error}", install.name),
+        )
+    })?;
+    let destination =
+        std::path::absolute(Path::new(&install.projected_destination)).map_err(|error| {
+            FrontendError::new(
+                FrontendErrorKind::CommandFailed,
+                format!("install step '{}': {error}", install.name),
+            )
+        })?;
+    if !destination.starts_with(&abs_prefix) {
+        return Err(FrontendError::new(
+            FrontendErrorKind::InvalidInput,
+            format!(
+                "install step '{}' destination '{}' escapes install prefix '{}'",
+                install.name,
+                destination.display(),
+                abs_prefix.display()
+            ),
+        ));
+    }
+
+    let bytes = match generated.kind {
+        fol_package::BuildGeneratedFileKind::Write => generated
+            .contents
+            .as_ref()
+            .map(|text| text.as_bytes().to_vec())
+            .ok_or_else(|| {
+                FrontendError::new(
+                    FrontendErrorKind::InvalidInput,
+                    format!(
+                        "install step '{}' generated file '{}' has no written contents",
+                        install.name, generated.name
+                    ),
+                )
+            })?,
+        fol_package::BuildGeneratedFileKind::Copy => {
+            let source_spec = generated.source_path.as_deref().unwrap_or(&generated.name);
+            let (source_root, source_rel) = if let Some(rest) = source_spec.strip_prefix("$dep/") {
+                let Some((alias, export_name)) = rest.split_once('/') else {
+                    return Err(FrontendError::new(
+                        FrontendErrorKind::InvalidInput,
+                        format!(
+                            "install step '{}' has invalid dependency file path '{source_spec}'",
+                            install.name
+                        ),
+                    ));
+                };
+                resolve_dependency_exported_path(
+                    workspace,
+                    config,
+                    package_root,
+                    alias,
+                    export_name,
+                    fol_build::BuildRuntimeDependencyExportKind::File,
+                )?
+            } else {
+                (package_root.to_path_buf(), source_spec.to_string())
+            };
+            let normalized = fol_build::action_graph::canonical_relative_path(&source_rel)
+                .map_err(|reason| {
+                    FrontendError::new(
+                        FrontendErrorKind::InvalidInput,
+                        format!(
+                            "install step '{}' source '{source_rel}': {reason}",
+                            install.name
+                        ),
+                    )
+                })?;
+            let canonical_root = source_root.canonicalize().map_err(|error| {
+                FrontendError::new(
+                    FrontendErrorKind::CommandFailed,
+                    format!("install step '{}': {error}", install.name),
+                )
+            })?;
+            let candidate = canonical_root.join(&normalized);
+            let canonical_source = candidate.canonicalize().map_err(|error| {
+                FrontendError::new(
+                    FrontendErrorKind::CommandFailed,
+                    format!(
+                        "install step '{}' could not resolve source '{}': {error}",
+                        install.name,
+                        candidate.display()
+                    ),
+                )
+            })?;
+            if !canonical_source.starts_with(&canonical_root) || !canonical_source.is_file() {
+                return Err(FrontendError::new(
+                    FrontendErrorKind::InvalidInput,
+                    format!(
+                        "install step '{}' source '{}' escapes package root",
+                        install.name, source_spec
+                    ),
+                ));
+            }
+            std::fs::read(&canonical_source).map_err(|error| {
+                FrontendError::new(
+                    FrontendErrorKind::CommandFailed,
+                    format!(
+                        "install step '{}' could not read '{}': {error}",
+                        install.name,
+                        canonical_source.display()
+                    ),
+                )
+            })?
+        }
+        fol_package::BuildGeneratedFileKind::CaptureOutput
+        | fol_package::BuildGeneratedFileKind::GeneratedDir => {
+            return Err(FrontendError::new(
+                FrontendErrorKind::InvalidInput,
+                format!(
+                    "install step '{}' cannot materialize unsupported generated kind for '{}'",
+                    install.name, generated.name
+                ),
+            ));
+        }
+    };
+
+    std::fs::create_dir_all(&abs_prefix).map_err(|error| {
+        FrontendError::new(
+            FrontendErrorKind::CommandFailed,
+            format!(
+                "install step '{}' could not create '{}': {error}",
+                install.name,
+                abs_prefix.display()
+            ),
+        )
+    })?;
+    let canonical_prefix = abs_prefix.canonicalize().map_err(|error| {
+        FrontendError::new(
+            FrontendErrorKind::CommandFailed,
+            format!("install step '{}': {error}", install.name),
+        )
+    })?;
+    let relative_dest = destination.strip_prefix(&abs_prefix).map_err(|_| {
+        FrontendError::new(
+            FrontendErrorKind::InvalidInput,
+            format!(
+                "install step '{}' destination escapes install prefix",
+                install.name
+            ),
+        )
+    })?;
+    let mut current = canonical_prefix.clone();
+    if let Some(parent) = relative_dest.parent() {
+        for component in parent.components() {
+            let std::path::Component::Normal(part) = component else {
+                return Err(FrontendError::new(
+                    FrontendErrorKind::InvalidInput,
+                    format!(
+                        "install step '{}' has unsafe destination '{}'",
+                        install.name,
+                        destination.display()
+                    ),
+                ));
+            };
+            current.push(part);
+            match std::fs::symlink_metadata(&current) {
+                Ok(meta) if meta.file_type().is_dir() => {}
+                Ok(_) => {
+                    return Err(FrontendError::new(
+                        FrontendErrorKind::InvalidInput,
+                        format!(
+                            "install step '{}' destination crosses symlink or file at '{}'",
+                            install.name,
+                            current.display()
+                        ),
+                    ));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    std::fs::create_dir(&current).map_err(|err| {
+                        FrontendError::new(
+                            FrontendErrorKind::CommandFailed,
+                            format!(
+                                "install step '{}' could not create '{}': {err}",
+                                install.name,
+                                current.display()
+                            ),
+                        )
+                    })?;
+                }
+                Err(error) => {
+                    return Err(FrontendError::new(
+                        FrontendErrorKind::CommandFailed,
+                        format!(
+                            "install step '{}' could not inspect '{}': {error}",
+                            install.name,
+                            current.display()
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    let final_destination = canonical_prefix.join(relative_dest);
+    if let Ok(meta) = std::fs::symlink_metadata(&final_destination) {
+        if meta.file_type().is_symlink() || meta.is_dir() {
+            return Err(FrontendError::new(
+                FrontendErrorKind::InvalidInput,
+                format!(
+                    "install step '{}' refuses to overwrite symlink or directory at '{}'",
+                    install.name,
+                    final_destination.display()
+                ),
+            ));
+        }
+    }
+    std::fs::write(&final_destination, bytes).map_err(|error| {
+        FrontendError::new(
+            FrontendErrorKind::CommandFailed,
+            format!(
+                "install step '{}' could not write '{}': {error}",
+                install.name,
+                final_destination.display()
+            ),
+        )
+    })?;
+    Ok(final_destination)
 }
