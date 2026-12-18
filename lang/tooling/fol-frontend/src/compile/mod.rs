@@ -3045,6 +3045,7 @@ fn compute_needed_std_submodules(
     use fol_package::PackageDependencySourceKind;
     use fol_parser::ast::{AstNode, QualifiedPath};
     use std::collections::{BTreeSet, VecDeque};
+    use std::path::PathBuf;
 
     let build_path = package_root.join("build.fol");
     if build_path.is_file() {
@@ -3083,6 +3084,29 @@ fn compute_needed_std_submodules(
     }
 
     let canonical_pkg_root = std::fs::canonicalize(package_root).ok()?;
+    let mut pkg_fol_files: Vec<PathBuf> = Vec::new();
+    let mut dir_queue: VecDeque<PathBuf> = VecDeque::new();
+    dir_queue.push_back(canonical_pkg_root.clone());
+    while let Some(dir) = dir_queue.pop_front() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if path.is_dir() {
+                if !matches!(name_str.as_ref(), ".fol" | "target" | ".git") {
+                    dir_queue.push_back(path);
+                }
+            } else if path.extension().and_then(|e| e.to_str()) == Some("fol")
+                && name_str != "build.fol"
+            {
+                pkg_fol_files.push(path);
+            }
+        }
+    }
+
     let mut std_aliases = BTreeSet::new();
     let mut needed = BTreeSet::new();
     for unit in &prepared.syntax.source_units {
@@ -3131,12 +3155,58 @@ fn compute_needed_std_submodules(
     }
     let _ = std::marker::PhantomData::<QualifiedPath>;
 
+    let mut file_texts: Vec<(PathBuf, String)> = Vec::with_capacity(pkg_fol_files.len());
+    for file_path in pkg_fol_files {
+        let text = std::fs::read_to_string(&file_path).ok()?;
+        let file_dir = file_path.parent().unwrap_or(&canonical_pkg_root);
+        for raw_line in text.lines() {
+            let line = raw_line.trim();
+            if let Some(rest) = line.strip_prefix("use ") {
+                if let Some(colon) = rest.find(':') {
+                    let alias = rest[..colon].trim();
+                    let rhs = rest[colon + 1..].trim();
+                    if rhs.starts_with("loc") {
+                        if let Some(q1) = rhs.find('"') {
+                            if let Some(q2) = rhs[q1 + 1..].find('"') {
+                                let target_str = &rhs[q1 + 1..q1 + 1 + q2];
+                                let target =
+                                    fol_package::resolve_directory_target(file_dir, target_str);
+                                let Ok(canon) = std::fs::canonicalize(&target) else {
+                                    return None;
+                                };
+                                if !canon.starts_with(&canonical_pkg_root) {
+                                    return None;
+                                }
+                            }
+                        }
+                    } else if rhs.starts_with("pkg") {
+                        if let Some(q1) = rhs.find('"') {
+                            if let Some(q2) = rhs[q1 + 1..].find('"') {
+                                let target_str = &rhs[q1 + 1..q1 + 1 + q2];
+                                let mut parts = target_str.split('/');
+                                if matches!(parts.next(), Some("std" | "standard")) {
+                                    if let Some(sub) = parts.next() {
+                                        if known_mods.contains(sub) {
+                                            needed.insert(sub.to_string());
+                                        }
+                                    } else if !alias.is_empty() {
+                                        std_aliases.insert(alias.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        file_texts.push((file_path, text));
+    }
+
     if std_aliases.is_empty() && needed.is_empty() {
         return None;
     }
 
-    for unit in &prepared.syntax.source_units {
-        let text = std::fs::read_to_string(&unit.path).ok()?;
+    for (_path, text) in &file_texts {
         let bytes = text.as_bytes();
         for alias in &std_aliases {
             let needle = format!("{alias}::");
