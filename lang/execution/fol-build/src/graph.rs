@@ -108,6 +108,7 @@ pub fn dependency_file_reference(path: &str) -> Option<(&str, &str)> {
 
 fn valid_pkg_config_name(value: &str) -> bool {
     !value.is_empty()
+        && !value.starts_with('-')
         && value != "."
         && value != ".."
         && !value.contains('/')

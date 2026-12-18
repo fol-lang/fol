@@ -1529,6 +1529,9 @@ impl BuildBodyExecutor {
                             )
                         })?;
                         if name.trim().is_empty()
+                            || name.starts_with('-')
+                            || name == "."
+                            || name == ".."
                             || name.contains('/')
                             || name.contains('\\')
                             || name.chars().any(char::is_whitespace)
@@ -1638,11 +1641,74 @@ impl BuildBodyExecutor {
                 let relative_path = self.resolve_string(arg).ok_or_else(|| {
                     self.invalid_config(method, "artifact.add_asm expects a string path")
                 })?;
+                if relative_path.split(['/', '\\']).any(|part| part == "..") {
+                    return Err(self.invalid_config(
+                        method,
+                        format!("artifact.add_asm path '{relative_path}' escapes the package root"),
+                    ));
+                }
+                let normalized = crate::action_graph::canonical_relative_path(&relative_path)
+                    .map_err(|reason| {
+                        self.invalid_config(
+                            method,
+                            format!("invalid artifact.add_asm path '{relative_path}': {reason}"),
+                        )
+                    })?;
+                let package_root = std::path::Path::new(&self.package_root_str);
+                if let Ok(canonical_root) = package_root.canonicalize() {
+                    let candidate = package_root.join(&normalized);
+                    if let Ok(meta) = std::fs::symlink_metadata(&candidate) {
+                        let resolved = candidate.canonicalize().map_err(|_| {
+                            self.invalid_config(
+                                method,
+                                format!(
+                                    "artifact.add_asm path '{relative_path}' is a broken symlink"
+                                ),
+                            )
+                        })?;
+                        if !resolved.starts_with(&canonical_root)
+                            || (meta.file_type().is_symlink() && !resolved.is_file())
+                        {
+                            return Err(self.invalid_config(
+                                method,
+                                format!(
+                                    "artifact.add_asm path '{relative_path}' escapes the package root"
+                                ),
+                            ));
+                        }
+                    } else if let Some(parent) = candidate.parent() {
+                        let mut existing = parent.to_path_buf();
+                        while !existing.exists() {
+                            if std::fs::symlink_metadata(&existing).is_ok() {
+                                return Err(self.invalid_config(
+                                    method,
+                                    format!(
+                                        "artifact.add_asm path '{relative_path}' crosses a broken symlink"
+                                    ),
+                                ));
+                            }
+                            match existing.parent() {
+                                Some(next) => existing = next.to_path_buf(),
+                                None => break,
+                            }
+                        }
+                        if let Ok(resolved_parent) = existing.canonicalize() {
+                            if !resolved_parent.starts_with(&canonical_root) {
+                                return Err(self.invalid_config(
+                                    method,
+                                    format!(
+                                        "artifact.add_asm path '{relative_path}' escapes the package root"
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                }
                 self.output.operations.push(BuildEvaluationOperation {
                     origin: None,
                     kind: BuildEvaluationOperationKind::ArtifactAddAsm {
                         artifact: artifact_name,
-                        relative_path,
+                        relative_path: normalized,
                     },
                 });
                 Ok(Some(receiver))

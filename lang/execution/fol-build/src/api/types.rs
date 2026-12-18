@@ -628,6 +628,9 @@ pub fn validate_build_name(name: &str) -> Result<(), BuildApiNameError> {
     if name.is_empty() {
         return Err(BuildApiNameError::Empty);
     }
+    if matches!(name, "." | "..") {
+        return Err(BuildApiNameError::InvalidCharacter('.'));
+    }
 
     for ch in name.chars() {
         if ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '-' | '_' | '.') {

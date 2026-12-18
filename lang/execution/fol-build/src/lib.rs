@@ -41,11 +41,11 @@ pub use artifact::{
     BuildArtifactTargetConfig, BuildArtifactTargetConfigError,
 };
 pub use codegen::{
-    materialize_generated_action_plan, CodegenKind, CodegenRequest, CodegenResult,
-    GeneratedFileAction, GeneratedFileDefinition, GeneratedFileInstallProjection,
-    GeneratedFileMaterialization, GeneratedFileMaterializationError,
-    GeneratedFileMaterializationPlan, GeneratedFileSet, GeneratedOutputDependencySet,
-    SystemToolRequest, SystemToolResult,
+    materialize_generated_action_plan, materialize_generated_action_plan_with_source_root,
+    CodegenKind, CodegenRequest, CodegenResult, GeneratedFileAction, GeneratedFileDefinition,
+    GeneratedFileInstallProjection, GeneratedFileMaterialization,
+    GeneratedFileMaterializationError, GeneratedFileMaterializationPlan, GeneratedFileSet,
+    GeneratedOutputDependencySet, SystemToolRequest, SystemToolResult,
 };
 pub use dependency::{
     DependencyArtifactSurface, DependencyArtifactSurfaceSet, DependencyBuildEvaluationMode,

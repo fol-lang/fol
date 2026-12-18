@@ -2,9 +2,7 @@ use crate::eval::{BuildEvaluationError, BuildEvaluationErrorKind};
 use fol_parser::ast::{AstNode, BinaryOperator, CallSurface, Literal};
 use std::collections::BTreeMap;
 
-use super::core::{
-    qualify_build_symbol, validate_helper_arg_type, BuildBodyExecutor, MAX_EVAL_DEPTH,
-};
+use super::core::{qualify_build_symbol, validate_helper_arg_type, BuildBodyExecutor};
 use super::types::ExecValue;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,20 +47,57 @@ impl BuildBodyExecutor {
                             result.push(ExecValue::Bool(*b));
                         }
                         AstNode::Identifier { name, .. } => {
-                            if let Some(v) = self.scope.get(name.as_str()) {
-                                result.push(v.clone());
-                            }
+                            let Some(v) = self.lookup_binding(name.as_str()) else {
+                                return Err(BuildEvaluationError::new(
+                                    BuildEvaluationErrorKind::InvalidInput,
+                                    format!("unknown build list item identifier '{name}'"),
+                                ));
+                            };
+                            result.push(v.clone());
                         }
-                        _ => {}
+                        AstNode::QualifiedIdentifier { path } => {
+                            let Some(v) = self.lookup_qualified_binding(&path.segments) else {
+                                return Err(BuildEvaluationError::new(
+                                    BuildEvaluationErrorKind::InvalidInput,
+                                    format!(
+                                        "unknown build list item identifier '{}'",
+                                        path.joined()
+                                    ),
+                                ));
+                            };
+                            result.push(v.clone());
+                        }
+                        other => {
+                            return Err(BuildEvaluationError::new(
+                                BuildEvaluationErrorKind::InvalidInput,
+                                format!(
+                                    "build evaluation does not support list element '{}'",
+                                    Self::build_node_label(other)
+                                ),
+                            ));
+                        }
                     }
                 }
                 Ok(result)
             }
-            AstNode::Identifier { name, .. } => match self.scope.get(name.as_str()) {
+            AstNode::Identifier { name, .. } => match self.lookup_binding(name.as_str()) {
                 Some(ExecValue::List(items)) => Ok(items.clone()),
-                _ => Ok(Vec::new()),
+                Some(_) => Err(BuildEvaluationError::new(
+                    BuildEvaluationErrorKind::InvalidInput,
+                    format!("build identifier '{name}' is not a list"),
+                )),
+                None => Err(BuildEvaluationError::new(
+                    BuildEvaluationErrorKind::InvalidInput,
+                    format!("unknown build list identifier '{name}'"),
+                )),
             },
-            _ => Ok(Vec::new()),
+            other => Err(BuildEvaluationError::new(
+                BuildEvaluationErrorKind::InvalidInput,
+                format!(
+                    "build evaluation does not support iterable expression '{}'",
+                    Self::build_node_label(other)
+                ),
+            )),
         }
     }
 
@@ -258,17 +293,7 @@ impl BuildBodyExecutor {
         &mut self,
         expr: &AstNode,
     ) -> Result<Option<ExecValue>, BuildEvaluationError> {
-        self.recursion_depth += 1;
-        if self.recursion_depth > MAX_EVAL_DEPTH {
-            self.recursion_depth -= 1;
-            return Err(BuildEvaluationError::new(
-                BuildEvaluationErrorKind::InvalidInput,
-                format!("build script exceeded maximum recursion depth ({MAX_EVAL_DEPTH})"),
-            ));
-        }
-        let result = self.eval_expr_inner(expr);
-        self.recursion_depth -= 1;
-        result
+        self.with_recursion_guard(|this| this.eval_expr_inner(expr))
     }
 
     pub(super) fn lookup_binding(&self, name: &str) -> Option<&ExecValue> {

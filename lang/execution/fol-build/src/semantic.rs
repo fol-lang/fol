@@ -63,6 +63,9 @@ pub enum BuildSemanticTypeFamily {
     GeneratedFileHandle,
     SourceFileHandle,
     SourceDirHandle,
+    TargetOptionHandle,
+    OptimizeOptionHandle,
+    OptionHandle,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,6 +157,21 @@ impl BuildSemanticType {
 
     pub fn module_handle() -> Self {
         Self::types_named("Module", BuildSemanticTypeFamily::ModuleHandle)
+    }
+
+    pub fn target_option_handle() -> Self {
+        Self::types_named("TargetOption", BuildSemanticTypeFamily::TargetOptionHandle)
+    }
+
+    pub fn optimize_option_handle() -> Self {
+        Self::types_named(
+            "OptimizeOption",
+            BuildSemanticTypeFamily::OptimizeOptionHandle,
+        )
+    }
+
+    pub fn option_handle() -> Self {
+        Self::types_named("Option", BuildSemanticTypeFamily::OptionHandle)
     }
 
     fn types_named(name: &str, family: BuildSemanticTypeFamily) -> Self {
@@ -262,11 +280,14 @@ impl BuildSemanticMethodSignature {
 pub fn canonical_graph_method_signatures() -> Vec<BuildSemanticMethodSignature> {
     vec![
         BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::Graph, "standard_target")
-            .with_param(BuildSemanticMethodParameter::record("config").optional()),
+            .with_param(BuildSemanticMethodParameter::record("config").optional())
+            .returning(BuildSemanticTypeFamily::TargetOptionHandle),
         BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::Graph, "standard_optimize")
-            .with_param(BuildSemanticMethodParameter::record("config").optional()),
+            .with_param(BuildSemanticMethodParameter::record("config").optional())
+            .returning(BuildSemanticTypeFamily::OptimizeOptionHandle),
         BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::Graph, "option")
-            .with_param(BuildSemanticMethodParameter::record("config")),
+            .with_param(BuildSemanticMethodParameter::record("config"))
+            .returning(BuildSemanticTypeFamily::OptionHandle),
         BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::Graph, "add_exe")
             .with_param(BuildSemanticMethodParameter::record("config"))
             .returning(BuildSemanticTypeFamily::ArtifactHandle),
@@ -329,6 +350,9 @@ pub fn canonical_graph_method_signatures() -> Vec<BuildSemanticMethodSignature> 
         BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::Graph, "add_codegen_dir")
             .with_param(BuildSemanticMethodParameter::record("config"))
             .returning(BuildSemanticTypeFamily::GeneratedFileHandle),
+        BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::Graph, "dependency")
+            .with_param(BuildSemanticMethodParameter::record("config"))
+            .returning(BuildSemanticTypeFamily::DependencyHandle),
         BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::Graph, "dependency")
             .with_param(BuildSemanticMethodParameter::scalar("alias"))
             .with_param(BuildSemanticMethodParameter::scalar("package"))
@@ -467,6 +491,20 @@ pub fn canonical_handle_method_signatures() -> Vec<BuildSemanticMethodSignature>
             .with_param(BuildSemanticMethodParameter::record("config")),
         BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::ArtifactHandle, "use_c_import")
             .with_param(BuildSemanticMethodParameter::record("config")),
+        BuildSemanticMethodSignature::new(
+            BuildSemanticTypeFamily::ArtifactHandle,
+            "set_abi_version",
+        )
+        .with_param(BuildSemanticMethodParameter::record("config"))
+        .returning(BuildSemanticTypeFamily::ArtifactHandle)
+        .chainable(),
+        BuildSemanticMethodSignature::new(
+            BuildSemanticTypeFamily::ArtifactHandle,
+            "add_abi_export",
+        )
+        .with_param(BuildSemanticMethodParameter::record("config"))
+        .returning(BuildSemanticTypeFamily::ArtifactHandle)
+        .chainable(),
         // Run handle methods
         BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::RunHandle, "add_arg")
             .with_param(BuildSemanticMethodParameter::scalar("value"))
@@ -1495,5 +1533,52 @@ mod config_shape_tests {
                 "system_headers".to_string(),
             ])
         );
+    }
+
+    #[test]
+    fn canonical_signatures_cover_options_dependency_record_and_abi_methods() {
+        let graph = super::canonical_graph_method_signatures();
+        let target = graph
+            .iter()
+            .find(|sig| sig.name == "standard_target")
+            .unwrap();
+        let optimize = graph
+            .iter()
+            .find(|sig| sig.name == "standard_optimize")
+            .unwrap();
+        let option = graph.iter().find(|sig| sig.name == "option").unwrap();
+        assert_eq!(
+            target.returns,
+            Some(super::BuildSemanticTypeFamily::TargetOptionHandle)
+        );
+        assert_eq!(
+            optimize.returns,
+            Some(super::BuildSemanticTypeFamily::OptimizeOptionHandle)
+        );
+        assert_eq!(
+            option.returns,
+            Some(super::BuildSemanticTypeFamily::OptionHandle)
+        );
+        assert!(graph.iter().any(|sig| {
+            sig.name == "dependency"
+                && sig.params.len() == 1
+                && sig.params[0].shape == super::BuildSemanticParameterShape::Record
+        }));
+
+        let handles = super::canonical_handle_method_signatures();
+        for name in ["set_abi_version", "add_abi_export"] {
+            let sig = handles
+                .iter()
+                .find(|sig| {
+                    sig.receiver == super::BuildSemanticTypeFamily::ArtifactHandle
+                        && sig.name == name
+                })
+                .expect("artifact ABI signature should exist");
+            assert_eq!(
+                sig.returns,
+                Some(super::BuildSemanticTypeFamily::ArtifactHandle)
+            );
+            assert!(sig.chainable);
+        }
     }
 }

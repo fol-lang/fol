@@ -246,21 +246,30 @@ pub fn materialize_with(
                 error: cycle,
             })?
     } else {
-        graph.closure_for(requested)
+        graph
+            .closure_for(requested)
+            .map_err(|cycle| MaterializeError::Io {
+                context: "ordering actions".to_string(),
+                error: cycle,
+            })?
     };
 
     let plan_identity = graph_identity(graph, &order);
+    let published_lock_key = published_root_lock_key(published_root)?;
     let lock_root = workspace.join(".fol/locks");
+    let _published_lock = MaterializeLock::acquire(&lock_root, &published_lock_key)?;
     let _lock = MaterializeLock::acquire(&lock_root, &plan_identity)?;
 
-    // A staging directory named for this plan, so two plans building at once
-    // cannot write into each other's tree.
     let staging = workspace.join(".fol/staging").join(&plan_identity);
-    if staging.exists() {
-        io(
-            "clearing a stale staging tree",
-            fs::remove_dir_all(&staging),
-        )?;
+    if let Ok(meta) = fs::symlink_metadata(&staging) {
+        if meta.file_type().is_dir() {
+            io(
+                "clearing a stale staging tree",
+                fs::remove_dir_all(&staging),
+            )?;
+        } else {
+            io("clearing a stale staging entry", fs::remove_file(&staging))?;
+        }
     }
     io("creating the staging tree", fs::create_dir_all(&staging))?;
 
@@ -311,13 +320,20 @@ fn publish(staging: &Path, published_root: &Path) -> Result<(), MaterializeError
         )?;
     }
     let previous = previous_tree_path(published_root);
-    if previous.exists() {
-        io(
-            "clearing a stale previous tree",
-            fs::remove_dir_all(&previous),
-        )?;
+    if let Ok(meta) = fs::symlink_metadata(&previous) {
+        if meta.file_type().is_dir() {
+            io(
+                "clearing a stale previous tree",
+                fs::remove_dir_all(&previous),
+            )?;
+        } else {
+            io(
+                "clearing a stale previous entry",
+                fs::remove_file(&previous),
+            )?;
+        }
     }
-    let had_previous = published_root.exists();
+    let had_previous = fs::symlink_metadata(published_root).is_ok();
     if had_previous {
         io(
             "moving the previous tree aside",
@@ -327,7 +343,14 @@ fn publish(staging: &Path, published_root: &Path) -> Result<(), MaterializeError
     match fs::rename(staging, published_root) {
         Ok(()) => {
             if had_previous {
-                let _ = fs::remove_dir_all(&previous);
+                if fs::symlink_metadata(&previous)
+                    .map(|meta| meta.file_type().is_dir())
+                    .unwrap_or(false)
+                {
+                    let _ = fs::remove_dir_all(&previous);
+                } else {
+                    let _ = fs::remove_file(&previous);
+                }
             }
             Ok(())
         }
@@ -377,18 +400,26 @@ fn run_action(
                     context: format!("action '{}' source '{source}'", action.name),
                     error: reason,
                 })?;
-            // A copy source is either a workspace file that existed before the
-            // build or a file an earlier action produced, which lives in the
-            // staging tree. The staged one wins when both exist: if an action
-            // produced it this run, that is the current version, and reading
-            // the workspace copy would silently use a stale one.
             let staged = staging.join(&relative);
-            let from = if staged.exists() {
-                staged
+            let (source_root, from) = if fs::symlink_metadata(&staged).is_ok() {
+                (staging, staged)
             } else {
-                workspace.join(&relative)
+                (workspace, workspace.join(&relative))
             };
-            let contents = io("reading a copy source", fs::read(&from))?;
+            let canonical_source_root =
+                io("resolving copy source root", fs::canonicalize(source_root))?;
+            let canonical_from = io("resolving copy source", fs::canonicalize(&from))?;
+            if !canonical_from.starts_with(&canonical_source_root) {
+                return Err(MaterializeError::Io {
+                    context: format!("copy source {}", from.display()),
+                    error: format!(
+                        "resolves to {}, which is outside {}",
+                        canonical_from.display(),
+                        canonical_source_root.display()
+                    ),
+                });
+            }
+            let contents = io("reading a copy source", fs::read(&canonical_from))?;
             let target = staged_output(action, staging)?;
             write_file_checked(staging, &target, &contents)
         }
@@ -517,30 +548,79 @@ fn write_file(path: &Path, contents: &[u8]) -> Result<(), MaterializeError> {
 /// points at on disk. Writing through such a link would put build output
 /// anywhere the link aims, so the check happens against the real filesystem,
 /// just before the write.
+fn published_root_lock_key(published_root: &Path) -> Result<String, MaterializeError> {
+    let absolute = io(
+        "normalizing the publication root",
+        std::path::absolute(published_root),
+    )?;
+    let mut existing = absolute.clone();
+    let mut tail = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name() else {
+            break;
+        };
+        tail.push(name.to_os_string());
+        match existing.parent() {
+            Some(parent) => existing = parent.to_path_buf(),
+            None => break,
+        }
+    }
+    let mut canonical = existing.canonicalize().unwrap_or(existing);
+    for component in tail.into_iter().rev() {
+        canonical.push(component);
+    }
+    Ok(format!(
+        "publish-{}",
+        digest(canonical.to_string_lossy().as_bytes())
+    ))
+}
+
 fn ensure_no_symlink_escape(root: &Path, path: &Path) -> Result<(), MaterializeError> {
     let canonical_root = io("resolving the staging root", fs::canonicalize(root))?;
 
-    // Walk down from the root: the deepest existing ancestor is what a write
-    // would follow, and a path that does not exist yet cannot be a link.
     let mut existing = path.to_path_buf();
-    while !existing.exists() {
-        match existing.parent() {
-            Some(parent) => existing = parent.to_path_buf(),
-            None => return Ok(()),
+    loop {
+        match fs::symlink_metadata(&existing) {
+            Ok(meta) => {
+                let resolved = fs::canonicalize(&existing).map_err(|error| {
+                    if meta.file_type().is_symlink() {
+                        MaterializeError::Io {
+                            context: format!("output path {}", path.display()),
+                            error: format!(
+                                "crosses a broken symlink at {}: {error}",
+                                existing.display()
+                            ),
+                        }
+                    } else {
+                        MaterializeError::Io {
+                            context: "resolving an output path".to_string(),
+                            error: error.to_string(),
+                        }
+                    }
+                })?;
+                if resolved.starts_with(&canonical_root) {
+                    return Ok(());
+                }
+                return Err(MaterializeError::Io {
+                    context: format!("output path {}", path.display()),
+                    error: format!(
+                        "resolves to {}, which is outside the staging root {}",
+                        resolved.display(),
+                        canonical_root.display()
+                    ),
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => match existing.parent() {
+                Some(parent) => existing = parent.to_path_buf(),
+                None => return Ok(()),
+            },
+            Err(error) => {
+                return Err(MaterializeError::Io {
+                    context: "inspecting an output path".to_string(),
+                    error: error.to_string(),
+                });
+            }
         }
-    }
-    let resolved = io("resolving an output path", fs::canonicalize(&existing))?;
-    if resolved.starts_with(&canonical_root) {
-        Ok(())
-    } else {
-        Err(MaterializeError::Io {
-            context: format!("output path {}", path.display()),
-            error: format!(
-                "resolves to {}, which is outside the staging root {}",
-                resolved.display(),
-                canonical_root.display()
-            ),
-        })
     }
 }
 
@@ -1324,6 +1404,101 @@ mod escape_and_concurrency_tests {
         );
         assert!(error.to_string().contains("rustc said no"));
         assert!(!published.exists(), "nothing may be published");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn copy_source_escaping_workspace_through_symlink_is_refused() {
+        let root = fixture("copy_symlink_escape");
+        fs::create_dir_all(root.path()).unwrap();
+        let outside = root.path().join("outside.txt");
+        fs::write(&outside, b"secret").unwrap();
+        let workspace = root.path().join("ws");
+        fs::create_dir_all(workspace.join("src")).unwrap();
+        std::os::unix::fs::symlink(&outside, workspace.join("src/link.txt")).unwrap();
+
+        let mut graph = BuildActionGraph::new();
+        graph.declare_source("src/link.txt");
+        let copy = graph.add_action(
+            "copy-link",
+            BuildActionPayload::Copy {
+                source: "src/link.txt".to_string(),
+            },
+        );
+        graph
+            .action_mut(copy)
+            .unwrap()
+            .outputs
+            .push(BuildActionOutput {
+                path: "out/copied.txt".to_string(),
+                role: OutputRole::Object,
+            });
+
+        let published = workspace.join("published");
+        let error = materialize(&graph, &["out"], &[], &workspace, &published)
+            .expect_err("escaping symlink copy source should fail");
+        assert!(error.to_string().contains("outside"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn publishing_over_a_dangling_symlink_succeeds() {
+        let root = fixture("dangling_publish");
+        fs::create_dir_all(root.path()).unwrap();
+        let published = root.path().join("published");
+        std::os::unix::fs::symlink(root.path().join("does-not-exist"), &published).unwrap();
+
+        let mut graph = BuildActionGraph::new();
+        let id = graph.add_action(
+            "gen",
+            BuildActionPayload::Write {
+                contents: "fresh".to_string(),
+            },
+        );
+        graph
+            .action_mut(id)
+            .unwrap()
+            .outputs
+            .push(BuildActionOutput {
+                path: "out/file.txt".to_string(),
+                role: OutputRole::Object,
+            });
+
+        materialize(&graph, &["out"], &[], root.path(), &published)
+            .expect("dangling published symlink should be replaced cleanly");
+        assert_eq!(
+            fs::read_to_string(published.join("out/file.txt")).unwrap(),
+            "fresh"
+        );
+    }
+
+    #[test]
+    fn distinct_plans_targeting_same_published_root_lock_each_other() {
+        let root = fixture("same_publish_lock");
+        let workspace = root.path().to_path_buf();
+        let published = workspace.join("shared-published");
+        let lock_key = super::published_root_lock_key(&published).unwrap();
+        let _held = MaterializeLock::acquire(&workspace.join(".fol/locks"), &lock_key).unwrap();
+
+        let mut graph = BuildActionGraph::new();
+        let id = graph.add_action(
+            "gen",
+            BuildActionPayload::Write {
+                contents: "second".to_string(),
+            },
+        );
+        graph
+            .action_mut(id)
+            .unwrap()
+            .outputs
+            .push(BuildActionOutput {
+                path: "out/file.txt".to_string(),
+                role: OutputRole::Object,
+            });
+
+        let error = materialize(&graph, &["out"], &[], &workspace, &published)
+            .expect_err("second materialization sharing published_root must be locked out");
+        assert!(matches!(error, MaterializeError::Locked { .. }));
     }
 }
 

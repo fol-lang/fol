@@ -118,6 +118,17 @@ impl BuildActionGraph {
 
         let mut errors = Vec::new();
         for action in &self.actions {
+            if let crate::action::BuildActionPayload::Copy { source } = &action.payload {
+                if !self.known_sources.contains(source) && !produced.contains(source.as_str()) {
+                    errors.push(ActionValidationError::new(
+                        ActionValidationErrorKind::MissingProducer,
+                        format!(
+                            "action '{}' copies '{}', which no action produces and which is not a declared source",
+                            action.name, source
+                        ),
+                    ));
+                }
+            }
             for input in &action.inputs {
                 match input.produced_by {
                     Some(producer) if self.action(producer).is_none() => {
@@ -274,7 +285,7 @@ impl BuildActionGraph {
     /// Executing the whole graph for a step that needs three actions is both
     /// slow and wrong: it runs work the user did not ask for and can fail on an
     /// unrelated action.
-    pub fn closure_for(&self, requested: &[BuildActionId]) -> Vec<BuildActionId> {
+    pub fn closure_for(&self, requested: &[BuildActionId]) -> Result<Vec<BuildActionId>, String> {
         let mut needed: BTreeSet<usize> = BTreeSet::new();
         let mut pending: Vec<BuildActionId> = requested.to_vec();
         while let Some(id) = pending.pop() {
@@ -285,11 +296,36 @@ impl BuildActionGraph {
                 pending.extend(action.prerequisites());
             }
         }
-        self.execution_order()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|id| needed.contains(&id.0))
-            .collect()
+        let mut remaining: BTreeMap<usize, Vec<BuildActionId>> = needed
+            .iter()
+            .filter_map(|index| self.actions.get(*index))
+            .map(|action| (action.id.0, action.prerequisites()))
+            .collect();
+        let mut done: BTreeSet<usize> = BTreeSet::new();
+        let mut order = Vec::with_capacity(remaining.len());
+
+        while !remaining.is_empty() {
+            let ready: Vec<usize> = remaining
+                .iter()
+                .filter(|(_, prerequisites)| prerequisites.iter().all(|id| done.contains(&id.0)))
+                .map(|(index, _)| *index)
+                .collect();
+
+            if ready.is_empty() {
+                let stuck: Vec<&str> = remaining
+                    .keys()
+                    .filter_map(|index| self.actions.get(*index))
+                    .map(|action| action.name.as_str())
+                    .collect();
+                return Err(stuck.join(" -> "));
+            }
+            for index in ready {
+                remaining.remove(&index);
+                done.insert(index);
+                order.push(BuildActionId(index));
+            }
+        }
+        Ok(order)
     }
 }
 
@@ -535,7 +571,7 @@ mod tests {
         reads(&mut graph, middle, "build/base.fol", Some(base));
         let unrelated = write_action(&mut graph, "gen-unrelated", "build/unrelated.fol");
 
-        let closure = graph.closure_for(&[middle]);
+        let closure = graph.closure_for(&[middle]).expect("acyclic closure");
         assert_eq!(closure, vec![base, middle]);
         assert!(!closure.contains(&unrelated));
     }
@@ -601,5 +637,44 @@ mod tests {
             capture_stdout: None,
         };
         assert_ne!(graph.action(action).unwrap().cache_identity(), identity);
+    }
+
+    #[test]
+    fn closure_for_returns_error_on_cycle() {
+        let mut graph = BuildActionGraph::new();
+        let a = write_action(&mut graph, "a", "out/a.txt");
+        let b = write_action(&mut graph, "b", "out/b.txt");
+        graph.action_mut(a).unwrap().depends_on.push(b);
+        graph.action_mut(b).unwrap().depends_on.push(a);
+
+        let err = graph
+            .closure_for(&[a])
+            .expect_err("cyclic closure must return an error");
+        assert!(err.contains("a"));
+        assert!(err.contains("b"));
+    }
+
+    #[test]
+    fn validate_producers_rejects_undeclared_copy_source() {
+        let mut graph = BuildActionGraph::new();
+        let copy = graph.add_action(
+            "copy-missing",
+            BuildActionPayload::Copy {
+                source: "src/missing.txt".to_string(),
+            },
+        );
+        graph
+            .action_mut(copy)
+            .unwrap()
+            .outputs
+            .push(BuildActionOutput {
+                path: "out/copied.txt".to_string(),
+                role: OutputRole::Object,
+            });
+
+        let errors = graph.validate(&["out"]);
+        assert!(errors
+            .iter()
+            .any(|err| err.kind == ActionValidationErrorKind::MissingProducer));
     }
 }

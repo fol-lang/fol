@@ -282,6 +282,22 @@ pub fn materialize_generated_action_plan(
     output_root: &Path,
     plan: &GeneratedFileMaterializationPlan,
 ) -> Result<Vec<PathBuf>, GeneratedFileMaterializationError> {
+    materialize_generated_action_plan_with_source_root(
+        graph,
+        artifact,
+        output_root,
+        output_root,
+        plan,
+    )
+}
+
+pub fn materialize_generated_action_plan_with_source_root(
+    graph: &BuildGraph,
+    artifact: BuildArtifactId,
+    source_root: &Path,
+    output_root: &Path,
+    plan: &GeneratedFileMaterializationPlan,
+) -> Result<Vec<PathBuf>, GeneratedFileMaterializationError> {
     let graph_errors = graph.validate();
     if !graph_errors.is_empty() {
         return Err(GeneratedFileMaterializationError::InvalidGraph {
@@ -348,8 +364,13 @@ pub fn materialize_generated_action_plan(
     }
 
     reject_symlink_or_non_directory(output_root)?;
+    let mut resolved_copy_sources = BTreeMap::new();
     for entry in plan.entries() {
         preflight_destination(output_root, Path::new(&entry.relative_path))?;
+        if let GeneratedFileAction::Copy { source_path } = &entry.action {
+            let resolved = validate_copy_source(source_root, source_path)?;
+            resolved_copy_sources.insert(entry.generated_file, resolved);
+        }
     }
     for entry in plan.entries() {
         prepare_destination(output_root, Path::new(&entry.relative_path))?;
@@ -367,7 +388,8 @@ pub fn materialize_generated_action_plan(
                     }
                 })?;
             }
-            GeneratedFileAction::Copy { source_path } => {
+            GeneratedFileAction::Copy { .. } => {
+                let source_path = &resolved_copy_sources[&entry.generated_file];
                 std::fs::copy(source_path, &destination).map_err(|source| {
                     GeneratedFileMaterializationError::Io {
                         path: destination.clone(),
@@ -390,6 +412,39 @@ fn action_graph_kind(action: &GeneratedFileAction) -> BuildGeneratedFileKind {
         GeneratedFileAction::Copy { .. } => BuildGeneratedFileKind::Copy,
         GeneratedFileAction::CaptureToolOutput { .. } => BuildGeneratedFileKind::CaptureOutput,
     }
+}
+
+fn validate_copy_source(
+    source_root: &Path,
+    source_path: &str,
+) -> Result<PathBuf, GeneratedFileMaterializationError> {
+    if source_path.is_empty() {
+        return Err(GeneratedFileMaterializationError::UnsafePath {
+            path: source_path.to_owned(),
+        });
+    }
+    let canonical_root = std::fs::canonicalize(source_root).map_err(|source| {
+        GeneratedFileMaterializationError::Io {
+            path: source_root.to_owned(),
+            source,
+        }
+    })?;
+    let raw = Path::new(source_path);
+    let candidate = if raw.is_relative() {
+        canonical_root.join(raw)
+    } else {
+        raw.to_path_buf()
+    };
+    let canonical_source = std::fs::canonicalize(&candidate).map_err(|source| {
+        GeneratedFileMaterializationError::Io {
+            path: candidate.clone(),
+            source,
+        }
+    })?;
+    if !canonical_source.starts_with(&canonical_root) || !canonical_source.is_file() {
+        return Err(GeneratedFileMaterializationError::UnsafeFilesystemEntry { path: candidate });
+    }
+    Ok(canonical_source)
 }
 
 fn validate_relative_path(path: &str) -> Result<(), GeneratedFileMaterializationError> {
@@ -531,11 +586,11 @@ impl GeneratedOutputDependencySet {
 #[cfg(test)]
 mod tests {
     use super::{
-        materialize_generated_action_plan, CodegenKind, CodegenRequest, CodegenResult,
-        GeneratedFileAction, GeneratedFileDefinition, GeneratedFileInstallProjection,
-        GeneratedFileMaterialization, GeneratedFileMaterializationError,
-        GeneratedFileMaterializationPlan, GeneratedFileSet, GeneratedOutputDependencySet,
-        SystemToolRequest, SystemToolResult,
+        materialize_generated_action_plan, materialize_generated_action_plan_with_source_root,
+        CodegenKind, CodegenRequest, CodegenResult, GeneratedFileAction, GeneratedFileDefinition,
+        GeneratedFileInstallProjection, GeneratedFileMaterialization,
+        GeneratedFileMaterializationError, GeneratedFileMaterializationPlan, GeneratedFileSet,
+        GeneratedOutputDependencySet, SystemToolRequest, SystemToolResult,
     };
     use crate::graph::{
         BuildArtifactId, BuildArtifactKind, BuildGeneratedFileId, BuildGeneratedFileKind,
@@ -638,8 +693,14 @@ mod tests {
 
         let output = root.path().join("out");
         std::fs::create_dir(&output).expect("create trusted output root");
-        let written = materialize_generated_action_plan(&graph, artifact, &output, &plan)
-            .expect("materialize files");
+        let written = materialize_generated_action_plan_with_source_root(
+            &graph,
+            artifact,
+            root.path(),
+            &output,
+            &plan,
+        )
+        .expect("materialize files");
         assert_eq!(written.len(), 3);
         assert_eq!(
             std::fs::read_to_string(output.join("generated/src/lib.rs")).unwrap(),
@@ -1039,5 +1100,52 @@ mod tests {
             Some("gen/bindings.fol")
         );
         assert!(outputs.get("missing").is_none());
+    }
+
+    #[test]
+    fn generated_file_materializer_rejects_copy_source_escaping_root() {
+        let root = TempRoot::new("copy_escape");
+        let outside = root.path().join("outside.txt");
+        std::fs::write(&outside, "secret").expect("write outside file");
+        let output = root.path().join("out");
+        std::fs::create_dir(&output).expect("create output root");
+
+        let mut graph = BuildGraph::new();
+        let artifact = graph.add_artifact(BuildArtifactKind::Executable, "app");
+        let copied = graph.add_generated_file(BuildGeneratedFileKind::Copy, "gen/copied.txt");
+        graph.add_artifact_generated_file_input(artifact, copied);
+
+        let mut abs_plan = GeneratedFileMaterializationPlan::new();
+        abs_plan.add(GeneratedFileMaterialization {
+            generated_file: copied,
+            relative_path: "gen/copied.txt".to_string(),
+            action: GeneratedFileAction::Copy {
+                source_path: outside.display().to_string(),
+            },
+        });
+        assert!(matches!(
+            materialize_generated_action_plan(&graph, artifact, &output, &abs_plan),
+            Err(GeneratedFileMaterializationError::UnsafeFilesystemEntry { .. })
+        ));
+        assert!(!output.join("gen/copied.txt").exists());
+
+        #[cfg(unix)]
+        {
+            let link = output.join("link.txt");
+            std::os::unix::fs::symlink(&outside, &link).expect("create symlink");
+            let mut link_plan = GeneratedFileMaterializationPlan::new();
+            link_plan.add(GeneratedFileMaterialization {
+                generated_file: copied,
+                relative_path: "gen/copied.txt".to_string(),
+                action: GeneratedFileAction::Copy {
+                    source_path: "link.txt".to_string(),
+                },
+            });
+            assert!(matches!(
+                materialize_generated_action_plan(&graph, artifact, &output, &link_plan),
+                Err(GeneratedFileMaterializationError::UnsafeFilesystemEntry { .. })
+            ));
+            assert!(!output.join("gen/copied.txt").exists());
+        }
     }
 }

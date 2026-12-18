@@ -403,25 +403,32 @@ impl NativeLinkPlan {
     /// Two inputs providing the same library name is ambiguous: which one wins
     /// depends on link order, and the answer is not what the author wrote down.
     fn validate_unique_providers(&self) -> Vec<LinkPlanError> {
-        let mut providers: BTreeMap<&str, &LinkAtomOrigin> = BTreeMap::new();
+        let mut providers: BTreeMap<
+            &str,
+            (
+                &LinkAtomOrigin,
+                Option<&str>,
+                NativeLinkMode,
+                NativeArtifactKind,
+            ),
+        > = BTreeMap::new();
         let mut errors = Vec::new();
         for atom in &self.atoms {
-            // A repeated *identical* atom is meaningful in a static link and is
-            // not a duplicate provider; two different origins for one name are.
+            let descriptor = (&atom.origin, atom.path.as_deref(), atom.mode, atom.kind);
             if let Some(first) = providers.get(atom.name.as_str()) {
-                if *first != &atom.origin {
+                if *first != descriptor {
                     errors.push(LinkPlanError::new(
                         LinkPlanErrorKind::DuplicateProvider,
                         format!(
                             "'{}' is provided by two different sources ({:?} and {:?}); \
                              which one wins would depend on link order",
-                            atom.name, first, atom.origin
+                            atom.name, first, descriptor
                         ),
                     ));
                 }
                 continue;
             }
-            providers.insert(atom.name.as_str(), &atom.origin);
+            providers.insert(atom.name.as_str(), descriptor);
         }
         errors
     }
@@ -517,6 +524,54 @@ impl NativeLinkPlan {
 /// A static link resolves left to right, so an archive must appear after
 /// whatever needs its symbols. Declaration order is preserved among artifacts
 /// that do not depend on one another, so the plan is reproducible.
+pub fn order_artifact_ids_before_providers(
+    root: crate::graph::BuildArtifactId,
+    links: &BTreeMap<crate::graph::BuildArtifactId, Vec<crate::graph::BuildArtifactId>>,
+    labels: &BTreeMap<crate::graph::BuildArtifactId, String>,
+) -> Result<Vec<crate::graph::BuildArtifactId>, LinkPlanError> {
+    let mut ordered: Vec<crate::graph::BuildArtifactId> = Vec::new();
+    let mut visiting: Vec<crate::graph::BuildArtifactId> = Vec::new();
+
+    fn visit(
+        id: crate::graph::BuildArtifactId,
+        links: &BTreeMap<crate::graph::BuildArtifactId, Vec<crate::graph::BuildArtifactId>>,
+        labels: &BTreeMap<crate::graph::BuildArtifactId, String>,
+        ordered: &mut Vec<crate::graph::BuildArtifactId>,
+        visiting: &mut Vec<crate::graph::BuildArtifactId>,
+    ) -> Result<(), LinkPlanError> {
+        if visiting.contains(&id) {
+            let chain = visiting
+                .iter()
+                .map(|seen| {
+                    labels
+                        .get(seen)
+                        .cloned()
+                        .unwrap_or_else(|| seen.to_string())
+                })
+                .collect::<Vec<_>>()
+                .join(" -> ");
+            let label = labels.get(&id).cloned().unwrap_or_else(|| id.to_string());
+            return Err(LinkPlanError::new(
+                LinkPlanErrorKind::LinkCycle,
+                format!("artifacts link in a cycle: {chain} -> {label}"),
+            ));
+        }
+        if ordered.contains(&id) {
+            return Ok(());
+        }
+        visiting.push(id);
+        ordered.push(id);
+        for provider in links.get(&id).map(Vec::as_slice).unwrap_or_default() {
+            visit(*provider, links, labels, ordered, visiting)?;
+        }
+        visiting.pop();
+        Ok(())
+    }
+
+    visit(root, links, labels, &mut ordered, &mut visiting)?;
+    Ok(ordered)
+}
+
 pub fn order_dependents_before_providers(
     root: &str,
     links: &BTreeMap<String, Vec<String>>,
@@ -1592,29 +1647,26 @@ pub fn resolve_link_plan(
         plan.set_soname(artifact.target.shared_library_file_name(&artifact.name));
     }
 
-    // Local providers, dependents before providers.
-    let mut links: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut links: BTreeMap<crate::graph::BuildArtifactId, Vec<crate::graph::BuildArtifactId>> =
+        BTreeMap::new();
+    let mut labels: BTreeMap<crate::graph::BuildArtifactId, String> = BTreeMap::new();
     for candidate in graph.artifacts() {
-        let providers: Vec<String> = graph
-            .artifact_links_for(candidate.id)
-            .filter_map(|id| graph.artifacts().get(id.index()).map(|a| a.name.clone()))
-            .collect();
-        links.insert(candidate.name.clone(), providers);
+        labels.insert(candidate.id, candidate.name.clone());
+        let providers: Vec<crate::graph::BuildArtifactId> =
+            graph.artifact_links_for(candidate.id).collect();
+        links.insert(candidate.id, providers);
     }
-    for name in order_dependents_before_providers(&artifact.name, &links)? {
-        if name == artifact.name {
+    for provider_id in order_artifact_ids_before_providers(artifact.id, &links, &labels)? {
+        if provider_id == artifact.id {
             continue;
         }
-        let Some(provider) = graph.artifacts().iter().find(|a| a.name == name) else {
+        let Some(provider) = graph.artifacts().get(provider_id.index()) else {
             continue;
         };
         let kind = match provider.kind {
             crate::graph::BuildArtifactKind::StaticLibrary => NativeArtifactKind::StaticLibrary,
             crate::graph::BuildArtifactKind::SharedLibrary => NativeArtifactKind::SharedLibrary,
             crate::graph::BuildArtifactKind::Object => NativeArtifactKind::Object,
-            // An executable or a test bundle is not linkable. Recorded as a
-            // header so `validate_kinds` reports it by name rather than the
-            // plan silently dropping it.
             _ => NativeArtifactKind::Header,
         };
         let file_name = match kind {
@@ -1622,6 +1674,10 @@ pub fn resolve_link_plan(
             NativeArtifactKind::SharedLibrary => {
                 provider.target.shared_library_file_name(&provider.name)
             }
+            NativeArtifactKind::Object => match provider.target.object_format() {
+                fol_types::ObjectFormat::Pe => format!("{}.obj", provider.name),
+                _ => format!("{}.o", provider.name),
+            },
             _ => provider.name.clone(),
         };
         plan.push(NativeLinkAtom::local_artifact(
@@ -1652,6 +1708,25 @@ pub fn resolve_link_plan(
                 plan.push(NativeLinkAtom::system_library(name.clone(), directive.mode));
             }
             crate::native::NativeLinkInput::Artifact(definition) => {
+                let candidate = std::path::Path::new(&definition.relative_path);
+                if definition.relative_path.trim().is_empty()
+                    || candidate.is_absolute()
+                    || definition.relative_path.starts_with('/')
+                    || definition.relative_path.starts_with('\\')
+                    || (definition.relative_path.len() >= 2
+                        && definition.relative_path.as_bytes()[1] == b':')
+                    || candidate
+                        .components()
+                        .any(|component| matches!(component, std::path::Component::ParentDir))
+                {
+                    return Err(LinkPlanError::new(
+                        LinkPlanErrorKind::MissingRole,
+                        format!(
+                            "artifact '{}' declares the exact file '{}', which leaves the package",
+                            artifact.name, definition.relative_path
+                        ),
+                    ));
+                }
                 plan.push(NativeLinkAtom {
                     origin: LinkAtomOrigin::ExactFile,
                     name: definition.name.clone(),
@@ -1905,5 +1980,82 @@ mod resolve_tests {
                 kind.code()
             );
         }
+    }
+
+    #[test]
+    fn resolve_link_plan_disambiguates_duplicate_names_and_emits_object_extension() {
+        let mut graph = BuildGraph::new();
+        let app = configured(&mut graph, BuildArtifactKind::Executable, "app");
+        let obj_core = configured(&mut graph, BuildArtifactKind::Object, "core");
+        let lib_core = configured(&mut graph, BuildArtifactKind::StaticLibrary, "core");
+        graph.add_artifact_link(app, lib_core);
+
+        let plan = resolve_link_plan(&graph, app, &[]).expect("link plan should resolve");
+        assert_eq!(plan.atoms.len(), 1);
+        assert_eq!(plan.atoms[0].kind, NativeArtifactKind::StaticLibrary);
+        assert_eq!(plan.atoms[0].path.as_deref(), Some("libcore.a"));
+
+        let mut obj_graph = BuildGraph::new();
+        let obj_app = configured(&mut obj_graph, BuildArtifactKind::Executable, "app");
+        let obj = configured(&mut obj_graph, BuildArtifactKind::Object, "part");
+        obj_graph.add_artifact_link(obj_app, obj);
+        let obj_plan = resolve_link_plan(&obj_graph, obj_app, &[]).expect("object link plan");
+        assert_eq!(obj_plan.atoms[0].path.as_deref(), Some("part.o"));
+        let _ = obj_core;
+    }
+
+    #[test]
+    fn resolve_link_plan_rejects_escaping_exact_file_and_conflicting_providers() {
+        let mut graph = BuildGraph::new();
+        let app = configured(&mut graph, BuildArtifactKind::Executable, "app");
+        graph
+            .artifact_mut(app)
+            .unwrap()
+            .link_inputs
+            .push(crate::native::NativeLinkDirective {
+                input: crate::native::NativeLinkInput::Artifact(
+                    crate::native::NativeArtifactDefinition {
+                        name: "evil".to_string(),
+                        relative_path: "../outside/libevil.a".to_string(),
+                        kind: NativeArtifactKind::StaticLibrary,
+                    },
+                ),
+                mode: NativeLinkMode::Static,
+            });
+        let err = resolve_link_plan(&graph, app, &[])
+            .expect_err("escaping exact file path must be rejected");
+        assert_eq!(err.kind, LinkPlanErrorKind::MissingRole);
+
+        let mut dup_plan = NativeLinkPlan::new("app", target());
+        dup_plan.push(NativeLinkAtom {
+            origin: LinkAtomOrigin::ExactFile,
+            name: "dup".to_string(),
+            path: Some("a/libdup.a".to_string()),
+            kind: NativeArtifactKind::StaticLibrary,
+            mode: NativeLinkMode::Static,
+            target: Some(target()),
+            digest: None,
+        });
+        dup_plan.push(NativeLinkAtom {
+            origin: LinkAtomOrigin::ExactFile,
+            name: "dup".to_string(),
+            path: Some("b/libdup.a".to_string()),
+            kind: NativeArtifactKind::StaticLibrary,
+            mode: NativeLinkMode::Static,
+            target: Some(target()),
+            digest: None,
+        });
+        assert!(dup_plan
+            .validate()
+            .iter()
+            .any(|error| error.kind == LinkPlanErrorKind::DuplicateProvider));
+
+        let mut mode_plan = NativeLinkPlan::new("app", target());
+        mode_plan.push(NativeLinkAtom::system_library("z", NativeLinkMode::Static));
+        mode_plan.push(NativeLinkAtom::system_library("z", NativeLinkMode::Dynamic));
+        assert!(mode_plan
+            .validate()
+            .iter()
+            .any(|error| error.kind == LinkPlanErrorKind::DuplicateProvider));
     }
 }

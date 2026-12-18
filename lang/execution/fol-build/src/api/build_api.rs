@@ -347,6 +347,8 @@ impl<'a> BuildApi<'a> {
     ) -> Result<InstallHandle, BuildApiError> {
         self.reject_board_artifact_action(request.artifact.artifact_id, "install")?;
         validate_build_name(&request.name).map_err(super::types::BuildApiError::InvalidName)?;
+        let destination =
+            self.project_artifact_install_destination(request.artifact.artifact_id)?;
         let step_id = self.graph.add_step(
             crate::graph::BuildStepKind::Install,
             request.name.clone(),
@@ -361,7 +363,7 @@ impl<'a> BuildApi<'a> {
             Some(crate::graph::BuildInstallTarget::Artifact(
                 request.artifact.artifact_id,
             )),
-            self.project_artifact_install_destination(request.artifact.artifact_id),
+            destination,
         );
         Ok(InstallHandle {
             install_id,
@@ -394,7 +396,7 @@ impl<'a> BuildApi<'a> {
         request: InstallFileRequest,
     ) -> Result<InstallHandle, BuildApiError> {
         validate_build_name(&request.name).map_err(super::types::BuildApiError::InvalidName)?;
-        let install_path = request.path.clone();
+        let destination = self.project_prefixed_path(&request.path)?;
         let step_id = self.graph.add_step(
             crate::graph::BuildStepKind::Install,
             request.name.clone(),
@@ -410,7 +412,7 @@ impl<'a> BuildApi<'a> {
             crate::graph::BuildInstallKind::File,
             request.name.clone(),
             Some(crate::graph::BuildInstallTarget::GeneratedFile(generated)),
-            self.project_prefixed_path(&install_path),
+            destination,
         );
         Ok(InstallHandle {
             install_id,
@@ -426,6 +428,7 @@ impl<'a> BuildApi<'a> {
     ) -> Result<InstallHandle, BuildApiError> {
         let name = name.into();
         validate_build_name(&name).map_err(super::types::BuildApiError::InvalidName)?;
+        let destination = self.project_generated_install_destination(generated_file_id)?;
         let step_id = self
             .graph
             .add_step(crate::graph::BuildStepKind::Install, name.clone(), None);
@@ -435,7 +438,7 @@ impl<'a> BuildApi<'a> {
             Some(crate::graph::BuildInstallTarget::GeneratedFile(
                 generated_file_id,
             )),
-            self.project_generated_install_destination(generated_file_id),
+            destination,
         );
         Ok(InstallHandle {
             install_id,
@@ -451,6 +454,7 @@ impl<'a> BuildApi<'a> {
     ) -> Result<InstallHandle, BuildApiError> {
         let name = name.into();
         validate_build_name(&name).map_err(super::types::BuildApiError::InvalidName)?;
+        let destination = self.project_generated_install_destination(generated_file_id)?;
         let step_id = self
             .graph
             .add_step(crate::graph::BuildStepKind::Install, name.clone(), None);
@@ -460,7 +464,7 @@ impl<'a> BuildApi<'a> {
             Some(crate::graph::BuildInstallTarget::GeneratedFile(
                 generated_file_id,
             )),
-            self.project_generated_install_destination(generated_file_id),
+            destination,
         );
         Ok(InstallHandle {
             install_id,
@@ -565,6 +569,7 @@ impl<'a> BuildApi<'a> {
         request: InstallDirRequest,
     ) -> Result<InstallHandle, BuildApiError> {
         validate_build_name(&request.name).map_err(super::types::BuildApiError::InvalidName)?;
+        let destination = self.project_prefixed_path(&request.path)?;
         let step_id = self.graph.add_step(
             crate::graph::BuildStepKind::Install,
             request.name.clone(),
@@ -579,7 +584,7 @@ impl<'a> BuildApi<'a> {
             Some(crate::graph::BuildInstallTarget::DirectoryPath(
                 request.path.clone(),
             )),
-            self.project_prefixed_path(&request.path),
+            destination,
         );
         Ok(InstallHandle {
             install_id,
@@ -588,19 +593,32 @@ impl<'a> BuildApi<'a> {
         })
     }
 
-    fn project_prefixed_path(&self, relative_path: &str) -> String {
-        let trimmed = relative_path.trim_start_matches('/');
-        if trimmed.is_empty() {
-            self.install_prefix.clone()
-        } else {
-            format!("{}/{}", self.install_prefix.trim_end_matches('/'), trimmed)
+    fn project_prefixed_path(&self, relative_path: &str) -> Result<String, BuildApiError> {
+        if relative_path.is_empty() {
+            return Ok(self.install_prefix.clone());
         }
+        if relative_path.split(['/', '\\']).any(|part| part == "..") {
+            return Err(BuildApiError::InvalidArtifactConfig(format!(
+                "install path '{relative_path}' escapes the install prefix"
+            )));
+        }
+        let normalized =
+            crate::action_graph::canonical_relative_path(relative_path).map_err(|reason| {
+                BuildApiError::InvalidArtifactConfig(format!(
+                    "invalid install path '{relative_path}': {reason}"
+                ))
+            })?;
+        Ok(format!(
+            "{}/{}",
+            self.install_prefix.trim_end_matches('/'),
+            normalized
+        ))
     }
 
     fn project_generated_install_destination(
         &self,
         generated_file_id: crate::graph::BuildGeneratedFileId,
-    ) -> String {
+    ) -> Result<String, BuildApiError> {
         let relative_path = self
             .graph
             .generated_files()
@@ -613,14 +631,10 @@ impl<'a> BuildApi<'a> {
     fn project_artifact_install_destination(
         &self,
         artifact_id: crate::graph::BuildArtifactId,
-    ) -> String {
+    ) -> Result<String, BuildApiError> {
         let Some(artifact) = self.graph.artifacts().get(artifact_id.index()) else {
-            return self.install_prefix.clone();
+            return Ok(self.install_prefix.clone());
         };
-        // The destination is the role's frozen layout from section 4.16, and
-        // the file name is a target convention: `lib/libcore.a` on ELF,
-        // `lib/core.lib` on MSVC. Using the bare artifact name here dropped the
-        // extension entirely, so an installed library was not a library file.
         let role = match artifact.kind {
             crate::graph::BuildArtifactKind::Executable => crate::plan::OutputRole::Executable,
             crate::graph::BuildArtifactKind::Test => crate::plan::OutputRole::TestExecutable,
@@ -634,8 +648,6 @@ impl<'a> BuildApi<'a> {
         };
         let destination =
             crate::plan::install_destination_for_role(role, &artifact.name, &artifact.target)
-                // An object is a build input rather than a consumable artifact
-                // and has no install role, so it keeps its plain path.
                 .unwrap_or_else(|| format!("lib/{}", artifact.name));
         self.project_prefixed_path(&destination)
     }

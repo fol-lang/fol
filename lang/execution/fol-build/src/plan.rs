@@ -389,6 +389,20 @@ pub mod identity {
         ));
         rendered.push_str(&format!("exports={}\n", render_exports(&plan.abi.exports)));
         rendered.push_str(&format!("link={}\n", render_link_plan(plan)));
+        let asm_sources: Vec<&str> = plan
+            .native_attachments
+            .asm_sources
+            .iter()
+            .map(String::as_str)
+            .collect();
+        rendered.push_str(&format!("asm={}\n", asm_sources.join(",")));
+        let library_paths: Vec<&str> = plan
+            .native_attachments
+            .library_paths
+            .iter()
+            .map(|path| path.relative_path.as_str())
+            .collect();
+        rendered.push_str(&format!("lib_paths={}\n", library_paths.join(",")));
         rendered.push_str(&format!("outputs={}\n", render_output_roles(plan)));
         for (name, value) in environment {
             rendered.push_str(&format!("env:{name}={}\n", value.rendered()));
@@ -940,5 +954,44 @@ mod install_role_tests {
                 "{role:?} must not install"
             );
         }
+    }
+
+    #[test]
+    fn plan_identity_changes_on_asm_sources_and_library_paths() {
+        let linux = fol_types::ResolvedTarget::resolve("x86_64-unknown-linux-gnu").unwrap();
+        let prov = super::ResolvedProvenance {
+            package_name: "demo".to_string(),
+            package_version: "0.1.0".to_string(),
+            build_source: "/demo/build.fol".to_string(),
+        };
+        let mut graph = crate::graph::BuildGraph::new();
+        let app = graph.add_configured_artifact(
+            crate::graph::BuildArtifactKind::Executable,
+            "app",
+            "src/main.fol",
+            crate::artifact::BuildArtifactFolModel::Memo,
+            linux.clone(),
+            crate::option::BuildOptimizeMode::Debug,
+        );
+        let env = std::collections::BTreeMap::new();
+        let base_plan = super::resolve_graph_artifacts(&graph, &prov).pop().unwrap();
+        let base_id = super::identity::plan_identity(&base_plan, &env);
+
+        graph.add_artifact_asm_source(app, "src/fast.asm".to_string());
+        let asm_plan = super::resolve_graph_artifacts(&graph, &prov).pop().unwrap();
+        let asm_id = super::identity::plan_identity(&asm_plan, &env);
+        assert_ne!(base_id, asm_id);
+
+        graph
+            .artifact_mut(app)
+            .unwrap()
+            .library_paths
+            .push(crate::native::NativeLibraryPath {
+                relative_path: "native/lib".to_string(),
+                origin: crate::native::NativeSearchPathOrigin::PackageRoot,
+            });
+        let lib_plan = super::resolve_graph_artifacts(&graph, &prov).pop().unwrap();
+        let lib_id = super::identity::plan_identity(&lib_plan, &env);
+        assert_ne!(asm_id, lib_id);
     }
 }
