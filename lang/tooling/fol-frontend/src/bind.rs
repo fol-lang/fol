@@ -200,21 +200,33 @@ pub fn load_c_import_interfaces(
                             includes.insert(include.path.clone(), digest);
                         }
                     }
-                    match manifest.stale_input(
-                        &header_digest,
-                        contract_digest.as_deref(),
-                        &provider_digest,
-                        &includes,
-                        &provider_deps,
-                        compiler_digest.as_deref(),
-                        Some(effective_target.as_str()),
-                    ) {
+                    let expected_config_digest =
+                        compute_bind_config_digest(attachment, &resolved_inputs, model)?;
+                    let config_stale = check_bind_config_staleness(
+                        &manifest,
+                        attachment,
+                        &resolved_inputs,
+                        &expected_config_digest,
+                    );
+                    let stale_reason = manifest
+                        .stale_input(
+                            &header_digest,
+                            contract_digest.as_deref(),
+                            &provider_digest,
+                            &includes,
+                            &provider_deps,
+                            compiler_digest.as_deref(),
+                            Some(effective_target.as_str()),
+                        )
+                        .map(|stale| stale.to_string())
+                        .or(config_stale);
+                    match stale_reason {
                         None => {
                             interfaces.push(manifest.interface);
                             continue;
                         }
                         Some(stale) if config.frozen_abi => {
-                            return Err(invalid(format!("{stale}")).with_note(format!(
+                            return Err(invalid(stale).with_note(format!(
                                 "run `fol tool bind c --alias {}` or drop `--frozen-abi` to refresh '{}'",
                                 attachment.alias,
                                 path.display()
@@ -333,7 +345,7 @@ fn bind_one_attachment(
         }
     }
 
-    fol_interop::bind_c(fol_interop::BindCRequest {
+    let mut manifest = fol_interop::bind_c(fol_interop::BindCRequest {
         alias: &attachment.alias,
         target: target.clone(),
         package_root: import_root,
@@ -349,7 +361,157 @@ fn bind_one_attachment(
         provider_dependencies: &attachment.provider_dependencies,
         search,
     })
-    .map_err(|error| FrontendError::new(FrontendErrorKind::CommandFailed, format!("{error}")))
+    .map_err(|error| FrontendError::new(FrontendErrorKind::CommandFailed, format!("{error}")))?;
+    let config_digest = compute_bind_config_digest(attachment, &resolved, model)?;
+    manifest
+        .provenance
+        .components
+        .retain(|component| !component.starts_with("bind_config="));
+    manifest
+        .provenance
+        .components
+        .push(format!("bind_config={config_digest}"));
+    Ok(manifest)
+}
+
+fn capability_model_label(model: fol_abi::CapabilityModel) -> &'static str {
+    match model {
+        fol_abi::CapabilityModel::Core => "core",
+        fol_abi::CapabilityModel::Memo => "memo",
+        fol_abi::CapabilityModel::Std => "std",
+    }
+}
+
+fn compute_bind_config_digest(
+    attachment: &fol_package::BuildCImportAttachment,
+    resolved: &ResolvedAttachmentInputs,
+    model: fol_abi::CapabilityModel,
+) -> FrontendResult<String> {
+    let mut rendered = String::new();
+    rendered.push_str("dialect=");
+    rendered.push_str(attachment.dialect.as_deref().unwrap_or("c17"));
+    rendered.push('\n');
+    rendered.push_str("model=");
+    rendered.push_str(capability_model_label(model));
+    rendered.push('\n');
+    rendered.push_str("sysroot=");
+    if let Some(sysroot) = &attachment.sysroot {
+        rendered.push_str(sysroot);
+    }
+    rendered.push('\n');
+    rendered.push_str("system_headers=");
+    if let Some(system_headers) = &attachment.system_headers {
+        rendered.push_str(system_headers);
+    }
+    rendered.push('\n');
+    for root in &attachment.include_roots {
+        rendered.push_str("include_root=");
+        rendered.push_str(root);
+        rendered.push('\n');
+    }
+    for root in attachment
+        .system_include_roots
+        .iter()
+        .chain(resolved.extra_system_include_roots.iter())
+    {
+        rendered.push_str("system_include_root=");
+        rendered.push_str(root);
+        rendered.push('\n');
+    }
+    for define in attachment
+        .defines
+        .iter()
+        .chain(resolved.extra_defines.iter())
+    {
+        rendered.push_str("define=");
+        rendered.push_str(define);
+        rendered.push('\n');
+    }
+    for (raw, path) in attachment
+        .extra_headers
+        .iter()
+        .zip(resolved.extra_headers.iter())
+    {
+        let digest = file_digest(path)?;
+        rendered.push_str("extra_header=");
+        rendered.push_str(raw);
+        rendered.push(':');
+        rendered.push_str(&digest);
+        rendered.push('\n');
+    }
+    Ok(fol_abi::sha256_hex(rendered.as_bytes()))
+}
+
+fn check_bind_config_staleness(
+    manifest: &fol_abi::ImportManifest,
+    attachment: &fol_package::BuildCImportAttachment,
+    resolved: &ResolvedAttachmentInputs,
+    expected_config_digest: &str,
+) -> Option<String> {
+    let expected_dialect = attachment.dialect.as_deref().unwrap_or("c17");
+    if manifest.provenance.dialect != expected_dialect {
+        return Some(format!(
+            "the C dialect for import '{}' changed from '{}' to '{}'",
+            attachment.alias, manifest.provenance.dialect, expected_dialect
+        ));
+    }
+    if manifest.provenance.include_roots != attachment.include_roots {
+        return Some(format!(
+            "the include roots for C import '{}' changed since it was bound",
+            attachment.alias
+        ));
+    }
+    if manifest.provenance.sysroot != attachment.sysroot {
+        return Some(format!(
+            "the sysroot for C import '{}' changed since it was bound",
+            attachment.alias
+        ));
+    }
+    if attachment.system_headers.is_none() {
+        let mut expected_defines = attachment.defines.clone();
+        for def in &resolved.extra_defines {
+            if !expected_defines.contains(def) {
+                expected_defines.push(def.clone());
+            }
+        }
+        if manifest.provenance.defines != expected_defines {
+            return Some(format!(
+                "the preprocessor defines for C import '{}' changed since it was bound",
+                attachment.alias
+            ));
+        }
+        let mut expected_sys_roots = attachment.system_include_roots.clone();
+        for root in &resolved.extra_system_include_roots {
+            if !expected_sys_roots.contains(root) {
+                expected_sys_roots.push(root.clone());
+            }
+        }
+        if manifest.provenance.system_include_roots != expected_sys_roots {
+            return Some(format!(
+                "the system include roots for C import '{}' changed since it was bound",
+                attachment.alias
+            ));
+        }
+    }
+    if let Some(recorded) = manifest
+        .provenance
+        .components
+        .iter()
+        .find_map(|entry| entry.strip_prefix("bind_config="))
+    {
+        if recorded != expected_config_digest {
+            return Some(format!(
+                "the bind configuration for C import '{}' changed since it was bound",
+                attachment.alias
+            ));
+        }
+    } else if attachment.system_headers.is_some() || !attachment.extra_headers.is_empty() {
+        return Some(format!(
+            "the bind configuration for C import '{}' is missing a config digest",
+            attachment.alias
+        ));
+    }
+    None
 }
 
 pub(crate) struct ResolvedAttachmentInputs {
@@ -629,4 +791,125 @@ fn file_digest(path: &Path) -> FrontendResult<String> {
 
 fn invalid(message: impl Into<String>) -> FrontendError {
     FrontendError::new(FrontendErrorKind::InvalidInput, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        check_bind_config_staleness, compute_bind_config_digest, ResolvedAttachmentInputs,
+    };
+
+    fn sample_manifest_and_attachment(
+        extra_path: std::path::PathBuf,
+    ) -> (
+        fol_abi::ImportManifest,
+        fol_package::BuildCImportAttachment,
+        ResolvedAttachmentInputs,
+    ) {
+        let target = fol_types::ResolvedTarget::resolve("x86_64-unknown-linux-gnu").unwrap();
+        let attachment = fol_package::BuildCImportAttachment {
+            artifact_id: fol_package::BuildArtifactId(0),
+            alias: "demo".to_string(),
+            header: "native/demo.h".to_string(),
+            extra_headers: vec!["native/extra.h".to_string()],
+            provider: "native/libdemo.a".to_string(),
+            provider_kind: fol_package::BuildCImportProviderKind::Static,
+            overlay: None,
+            target: None,
+            dialect: Some("c17".to_string()),
+            compiler: None,
+            sysroot: Some("/sdk".to_string()),
+            include_roots: vec!["native".to_string()],
+            system_include_roots: vec!["/sysinc".to_string()],
+            library_paths: Vec::new(),
+            provider_dependencies: Vec::new(),
+            defines: vec!["FEATURE=1".to_string()],
+            system_headers: None,
+            source_package_root: None,
+        };
+        let resolved = ResolvedAttachmentInputs {
+            header_path: extra_path.with_file_name("demo.h"),
+            extra_headers: vec![extra_path],
+            provider_path: std::path::PathBuf::from("native/libdemo.a"),
+            extra_system_include_roots: Vec::new(),
+            extra_defines: Vec::new(),
+        };
+        let digest =
+            compute_bind_config_digest(&attachment, &resolved, fol_abi::CapabilityModel::Memo)
+                .unwrap();
+        let manifest = fol_abi::ImportManifest {
+            interface: fol_abi::ImportedInterface {
+                alias: "demo".to_string(),
+                target,
+                types: fol_abi::AbiTypeTable::new(),
+                routines: Vec::new(),
+                type_aliases: std::collections::BTreeMap::new(),
+                constants: std::collections::BTreeMap::new(),
+            },
+            provenance: fol_abi::ImportProvenance {
+                dialect: "c17".to_string(),
+                include_roots: vec!["native".to_string()],
+                system_include_roots: vec!["/sysinc".to_string()],
+                defines: vec!["FEATURE=1".to_string()],
+                sysroot: Some("/sdk".to_string()),
+                components: vec![format!("bind_config={digest}")],
+                ..fol_abi::ImportProvenance::default()
+            },
+        };
+        (manifest, attachment, resolved)
+    }
+
+    #[test]
+    fn bind_config_staleness_detects_defines_dialect_model_and_extra_header_changes() {
+        let fixture = fol_testkit::TempFixture::new("fol_bind_stale_config");
+        std::fs::create_dir_all(fixture.path()).unwrap();
+        let extra = fixture.path().join("extra.h");
+        std::fs::write(&extra, "int a;\n").unwrap();
+
+        let (manifest, mut attachment, resolved) = sample_manifest_and_attachment(extra.clone());
+        let same_digest =
+            compute_bind_config_digest(&attachment, &resolved, fol_abi::CapabilityModel::Memo)
+                .unwrap();
+        assert!(
+            check_bind_config_staleness(&manifest, &attachment, &resolved, &same_digest).is_none()
+        );
+
+        let core_digest =
+            compute_bind_config_digest(&attachment, &resolved, fol_abi::CapabilityModel::Core)
+                .unwrap();
+        assert!(
+            check_bind_config_staleness(&manifest, &attachment, &resolved, &core_digest).is_some()
+        );
+
+        attachment.defines = vec!["FEATURE=2".to_string()];
+        let def_digest =
+            compute_bind_config_digest(&attachment, &resolved, fol_abi::CapabilityModel::Memo)
+                .unwrap();
+        assert!(
+            check_bind_config_staleness(&manifest, &attachment, &resolved, &def_digest).is_some()
+        );
+
+        attachment.defines = vec!["FEATURE=1".to_string()];
+        attachment.dialect = Some("c11".to_string());
+        let dialect_digest =
+            compute_bind_config_digest(&attachment, &resolved, fol_abi::CapabilityModel::Memo)
+                .unwrap();
+        assert!(
+            check_bind_config_staleness(&manifest, &attachment, &resolved, &dialect_digest)
+                .is_some()
+        );
+
+        attachment.dialect = Some("c17".to_string());
+        std::fs::write(&extra, "int a; int b;\n").unwrap();
+        let edited_extra_digest =
+            compute_bind_config_digest(&attachment, &resolved, fol_abi::CapabilityModel::Memo)
+                .unwrap();
+        assert!(check_bind_config_staleness(
+            &manifest,
+            &attachment,
+            &resolved,
+            &edited_extra_digest
+        )
+        .is_some());
+    }
 }
