@@ -201,7 +201,7 @@ impl AstParser {
                 self.skip_ignorable(tokens)?;
                 let _ = tokens.bump();
                 self.skip_layout(tokens)?;
-                let operand = self.parse_primary_expression(tokens)?;
+                let operand = self.parse_nested_primary_expression(tokens)?;
                 return Ok(Self::rebase_unary_over_method_receiver(unary_op, operand));
             }
         }
@@ -238,7 +238,7 @@ impl AstParser {
             if matches!(separator.key(), KEYWORD::Symbol(SYMBOL::SquarC)) {
                 let _ = tokens.bump();
                 self.skip_layout(tokens)?;
-                let operand = self.parse_primary_expression(tokens)?;
+                let operand = self.parse_nested_primary_expression(tokens)?;
                 return Ok(Self::rebase_ownership_over_method_receiver(
                     options, operand,
                 ));
@@ -344,6 +344,16 @@ impl AstParser {
         }
     }
 
+    fn parse_nested_primary_expression(
+        &self,
+        tokens: &mut fol_lexer::lexer::stage3::Elements,
+    ) -> Result<AstNode, ParseError> {
+        let _nesting = self.enter_nesting(tokens)?;
+        fol_stack::maybe_grow(256 * 1024, 4 * 1024 * 1024, || {
+            self.parse_primary_expression(tokens)
+        })
+    }
+
     pub(super) fn parse_primary_expression(
         &self,
         tokens: &mut fol_lexer::lexer::stage3::Elements,
@@ -413,7 +423,7 @@ impl AstParser {
             self.consume_significant_token(tokens);
             self.skip_layout(tokens)?;
 
-            let task = self.parse_primary_expression(tokens)?;
+            let task = self.parse_nested_primary_expression(tokens)?;
             return Ok(self.attach_leading_comments(
                 AstNode::Spawn {
                     task: Box::new(task),
@@ -433,7 +443,7 @@ impl AstParser {
             let _ = tokens.bump();
             self.ensure_unary_operand(tokens, &operator_token, message)?;
 
-            let operand = self.parse_primary_expression(tokens)?;
+            let operand = self.parse_nested_primary_expression(tokens)?;
             if let Some(op) = unary_op {
                 return Ok(self.attach_leading_comments(
                     AstNode::UnaryOp {
