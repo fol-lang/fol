@@ -419,7 +419,12 @@ pub(crate) fn type_container_method_call(
     }
     if method == "sort" {
         if let ContainerFamily::Vector { element } = receiver.family {
-            if !crate::decls::type_satisfies_capability(typed, element, "ord")? {
+            let apparent = apparent_type_id(typed, element)?;
+            let is_float = matches!(
+                typed.type_table().get(apparent),
+                Some(CheckedType::Builtin(crate::BuiltinType::Float(_)))
+            );
+            if !is_float && !crate::decls::type_satisfies_capability(typed, element, "ord")? {
                 let message = format!(
                     "'.sort()' requires an orderable element type ('ord'), but '{}' is not orderable",
                     super::helpers::describe_type(typed, element)

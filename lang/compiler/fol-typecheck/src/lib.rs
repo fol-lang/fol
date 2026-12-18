@@ -1293,14 +1293,21 @@ mod tests {
             "expected @ptr[shared, int] to fail T: send, got: {errors:?}"
         );
 
-        let sort_flt = "pro[] bad(): non = {\n\
+        let sort_flt = "pro[] ok(): non = {\n\
                             var[mut] xs: vec[flt] = { 1.0, 2.0 };\n\
                             xs.sort();\n\
                         };\n";
-        let errors = typecheck_fixture_errors(sort_flt);
+        typecheck_fixture_ok(sort_flt);
+
+        let sort_unorderable = "typ Unord: rec = { w: ptr[weak, int] };\n\
+                                pro[] bad(): non = {\n\
+                                    var[mut] xs: vec[Unord] = {};\n\
+                                    xs.sort();\n\
+                                };\n";
+        let errors = typecheck_fixture_errors(sort_unorderable);
         assert!(
             errors.iter().any(|e| e.message().contains("ord")),
-            "expected vec[flt].sort() to require ord, got: {errors:?}"
+            "expected vec[Unord].sort() to require ord, got: {errors:?}"
         );
     }
 
