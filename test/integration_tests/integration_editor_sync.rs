@@ -221,7 +221,7 @@ fn test_editor_sync_suite_lsp_completion_respects_model_examples() {
 
 #[test]
 fn test_editor_sync_suite_lsp_handles_bundled_std_definition_requests_without_override() {
-    let source = "use std: pkg = {\"std\"};\nfun[] main(): int = {\n    return std::fmt::math::answer();\n};\n";
+    let source = "use std: pkg = {\"std\"};\nfun[] main(): int = {\n    return std::fmt::digit_count(1234567);\n};\n";
     let root = copied_example_root("examples/std_bundled_fmt");
     let source_path = root.join("src/main.fol");
     std::fs::write(&source_path, source).expect("should write example source");
@@ -249,7 +249,15 @@ fn test_editor_sync_suite_lsp_handles_bundled_std_definition_requests_without_ov
         })
         .unwrap()
         .unwrap();
-    let _definition: Option<LspLocation> = fol_json::from_value(response.result.unwrap()).unwrap();
+    let definition: LspLocation =
+        fol_json::from_value::<Option<LspLocation>>(response.result.unwrap())
+            .unwrap()
+            .expect("bundled std::fmt::digit_count should resolve a definition");
+    assert!(
+        definition.uri.contains("fmt"),
+        "expected fmt definition uri, got {}",
+        definition.uri
+    );
 
     std::fs::remove_dir_all(root).ok();
 }
@@ -278,7 +286,7 @@ fn test_editor_sync_suite_lsp_handles_bundled_std_io_hover_and_definition_withou
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
-                        character: 16,
+                        character: 21,
                     },
                 })
                 .unwrap(),
@@ -286,7 +294,13 @@ fn test_editor_sync_suite_lsp_handles_bundled_std_io_hover_and_definition_withou
         })
         .unwrap()
         .unwrap();
-    let _hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
+    let hover: LspHover = fol_json::from_value::<Option<LspHover>>(hover.result.unwrap())
+        .unwrap()
+        .expect("bundled std::io::echo_int should return hover info");
+    assert!(
+        !hover.contents.is_empty(),
+        "hover contents should not be empty"
+    );
 
     let definition = server
         .handle_request(JsonRpcRequest {
@@ -298,7 +312,7 @@ fn test_editor_sync_suite_lsp_handles_bundled_std_io_hover_and_definition_withou
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
-                        character: 16,
+                        character: 21,
                     },
                 })
                 .unwrap(),
@@ -306,8 +320,15 @@ fn test_editor_sync_suite_lsp_handles_bundled_std_io_hover_and_definition_withou
         })
         .unwrap()
         .unwrap();
-    let _definition: Option<LspLocation> =
-        fol_json::from_value(definition.result.unwrap()).unwrap();
+    let definition: LspLocation =
+        fol_json::from_value::<Option<LspLocation>>(definition.result.unwrap())
+            .unwrap()
+            .expect("bundled std::io::echo_int should resolve a definition");
+    assert!(
+        definition.uri.contains("io"),
+        "expected io definition uri, got {}",
+        definition.uri
+    );
 
     std::fs::remove_dir_all(root).ok();
 }

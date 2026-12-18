@@ -209,6 +209,7 @@ Importing, C to FOL — FOL calls a C provider through a checked manifest:
 | a list of handles with its count (`const git_commit *parents[]`) | a `buffer` whose elements are a domain's handles: a borrowed `vec[D[bor]]` of loans, crossing as an array of their addresses |
 | an output buffer whose written count comes back through a pointer (`EVP_DigestFinal_ex`), or whose count carries the room in and back under a status (zlib's `compress`) | `written_buffer` / `written_length` / `written_capacity` (and `written_length_in = "capacity"`): a mutable loan of a FOL vector with at least the declared room, shortened to what the provider wrote |
 | a provider-allocated buffer | a FOL vector, copied and released in the call |
+| a NUL-terminated C string parameter (`const char *`) | `string`: a FOL `str` passed as a NUL-terminated C string |
 | status codes | FOL's ordinary or recoverable channel, per the overlay |
 | opaque handles | a `lin` linear resource with a paired destroy routine |
 | a handle's public fields (`face->num_glyphs`, `face->glyph->outline`) | `fields` on the domain: one getter per field through a borrowed handle -- a scalar copied out, a pointer or embedded record handed back as a borrow-only domain's handle |

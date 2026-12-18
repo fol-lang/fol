@@ -88,8 +88,28 @@ fn file_poll_separates_ready_pipes_and_reports_eof() {
 #[test]
 fn file_sync_reports_errors_and_synchronizes_files_and_directories() {
     use fol_runtime::std::file_sync;
-    let path = std::env::temp_dir().join(format!("fol-file-sync-{}", std::process::id()));
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TempDirGuard(std::path::PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_nanos();
+    let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "fol-file-sync-{}-{stamp}-{seq}",
+        std::process::id()
+    ));
     std::fs::create_dir(&path).unwrap();
+    let _guard = TempDirGuard(path.clone());
     let child = path.join("data");
     let file = file_open(FolStr::from(child.to_str().unwrap()), 1);
     let directory = file_open(FolStr::from(path.to_str().unwrap()), 0);
@@ -103,5 +123,4 @@ fn file_sync_reports_errors_and_synchronizes_files_and_directories() {
     assert_eq!(file_sync(directory), 0);
     assert_eq!(file_close(directory), 0);
     assert_eq!(std::fs::read(child).unwrap(), [0, 100, 255]);
-    std::fs::remove_dir_all(path).unwrap();
 }
