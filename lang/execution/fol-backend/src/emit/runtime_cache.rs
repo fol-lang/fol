@@ -213,6 +213,171 @@ fn compile_entry(
     }
 }
 
+pub(crate) fn auxiliary_crate_cache_key(
+    auxiliary_crate: &crate::BackendAuxiliaryRustCrate,
+    machine_target: &ResolvedTarget,
+    profile: BackendBuildProfile,
+    panic_strategy: crate::config::BackendPanicStrategy,
+    dependency_keys: &std::collections::BTreeMap<String, String>,
+) -> BackendResult<String> {
+    use std::io::Read as _;
+    let mut hash: u64 = 0xcbf29ce484222325;
+    hash = fnv_update(hash, b"aux_rlib_v1\0");
+    hash = fnv_update(hash, crate::identity::rustc_identity().as_bytes());
+    hash = fnv_update(hash, &[0]);
+    if machine_target.supports_freestanding_c_archive() {
+        hash = fnv_update(
+            hash,
+            crate::preflight::freestanding_rustc()
+                .as_os_str()
+                .as_encoded_bytes(),
+        );
+        hash = fnv_update(hash, &[0]);
+    }
+    hash = fnv_update(hash, machine_target.rust_target_triple().as_bytes());
+    hash = fnv_update(hash, &[0]);
+    hash = fnv_update(hash, profile.as_str().as_bytes());
+    hash = fnv_update(hash, &[0]);
+    hash = fnv_update(hash, format!("{panic_strategy:?}").as_bytes());
+    hash = fnv_update(hash, &[0]);
+    hash = fnv_update(hash, auxiliary_crate.crate_name().as_bytes());
+    hash = fnv_update(hash, &[0]);
+    if let Ok(cpu) = std::env::var("FOL_CPU") {
+        hash = fnv_update(hash, cpu.as_bytes());
+    }
+    hash = fnv_update(hash, &[0]);
+    for dep in auxiliary_crate.dependencies() {
+        hash = fnv_update(hash, dep.as_bytes());
+        hash = fnv_update(hash, &[0]);
+        if let Some(dep_key) = dependency_keys.get(dep) {
+            hash = fnv_update(hash, dep_key.as_bytes());
+        }
+        hash = fnv_update(hash, &[0]);
+    }
+    let source_root = auxiliary_crate.source_root();
+    let source_dir = source_root.parent().unwrap_or(source_root);
+    let mut files = Vec::new();
+    collect_files(source_dir, &mut files)?;
+    files.sort();
+    let mut buf = [0u8; 16384];
+    for file in files {
+        let relative = file.strip_prefix(source_dir).unwrap_or(&file);
+        hash = fnv_update(hash, relative.as_os_str().as_encoded_bytes());
+        hash = fnv_update(hash, &[0]);
+        let mut reader = fs::File::open(&file).map_err(|error| {
+            build_failure(format!(
+                "failed to read auxiliary source '{}': {error}",
+                file.display()
+            ))
+        })?;
+        let file_len = reader.metadata().map(|m| m.len()).unwrap_or(0);
+        hash = fnv_update(hash, &file_len.to_le_bytes());
+        loop {
+            let n = reader.read(&mut buf).map_err(|error| {
+                build_failure(format!(
+                    "failed to read auxiliary source '{}': {error}",
+                    file.display()
+                ))
+            })?;
+            if n == 0 {
+                break;
+            }
+            hash = fnv_update(hash, &buf[..n]);
+        }
+    }
+    Ok(format!("{hash:016x}"))
+}
+
+fn global_aux_domain(
+    machine_target: &ResolvedTarget,
+    profile: BackendBuildProfile,
+) -> Option<PathBuf> {
+    if std::env::var_os("FOL_LOCAL_RUNTIME_CACHE").is_some() {
+        return None;
+    }
+    let base = std::env::var_os("FOL_CACHE_DIR")
+        .filter(|v| !v.is_empty())
+        .map(|d| PathBuf::from(d).join("aux"))
+        .or_else(|| {
+            std::env::var_os("XDG_CACHE_HOME")
+                .filter(|v| !v.is_empty())
+                .map(|d| PathBuf::from(d).join("fol").join("aux"))
+        })
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".cache").join("fol").join("aux"))
+        })?;
+    let domain = base
+        .join(machine_target.rust_target_directory_name())
+        .join(profile.as_str());
+    fs::create_dir_all(&domain).ok()?;
+    Some(domain)
+}
+
+pub(crate) fn try_restore_cached_auxiliary_rlib(
+    key: &str,
+    crate_name: &str,
+    dest_rlib: &Path,
+    machine_target: &ResolvedTarget,
+    profile: BackendBuildProfile,
+) -> bool {
+    let Some(domain) = global_aux_domain(machine_target, profile) else {
+        return false;
+    };
+    let entry = domain.join(key);
+    let cached = entry.join(format!("lib{crate_name}.rlib"));
+    if !cached.is_file() {
+        return false;
+    }
+    let _ = fs::remove_file(dest_rlib);
+    let restored = fs::hard_link(&cached, dest_rlib)
+        .or_else(|_| fs::copy(&cached, dest_rlib).map(|_| ()))
+        .is_ok();
+    if restored {
+        let _ = fs::write(entry.join(LAST_USED), b"");
+    }
+    restored
+}
+
+pub(crate) fn publish_cached_auxiliary_rlib(
+    key: &str,
+    crate_name: &str,
+    built_rlib: &Path,
+    machine_target: &ResolvedTarget,
+    profile: BackendBuildProfile,
+) {
+    let Some(domain) = global_aux_domain(machine_target, profile) else {
+        return;
+    };
+    let entry = domain.join(key);
+    let file_name = format!("lib{crate_name}.rlib");
+    if entry.join(&file_name).is_file() {
+        let _ = fs::write(entry.join(LAST_USED), b"");
+        return;
+    }
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    let staging = domain.join(format!(".{key}.{}.{nanos}", std::process::id()));
+    if fs::create_dir_all(&staging).is_err() {
+        return;
+    }
+    let staged_rlib = staging.join(&file_name);
+    if fs::copy(built_rlib, &staged_rlib).is_err() {
+        let _ = fs::remove_dir_all(&staging);
+        return;
+    }
+    let _ = fs::write(staging.join(LAST_USED), b"");
+    if fs::rename(&staging, &entry).is_err() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    if should_sweep(&domain) {
+        sweep(&domain, key, |name| name != key);
+    }
+}
+
 fn fnv_update(mut hash: u64, bytes: &[u8]) -> u64 {
     for &byte in bytes {
         hash ^= u64::from(byte);

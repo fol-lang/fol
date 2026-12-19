@@ -657,6 +657,14 @@ impl HeaderSearch {
                     return Ok(());
                 }
             }
+            if let Some((roots, defines)) = load_compiler_defaults_disk_cache(key) {
+                if let Ok(mut guard) = compiler_defaults_cache().lock() {
+                    guard.insert(key.clone(), (roots.clone(), defines.clone()));
+                }
+                self.system_include_roots.extend(roots);
+                self.defines.extend(defines);
+                return Ok(());
+            }
         }
         // `-E -Wp,-v` prints the angled search list between two banners.
         let listing = ask_compiler(compiler, &["-E", "-Wp,-v", "-"])?;
@@ -702,6 +710,7 @@ impl HeaderSearch {
             });
         }
         if let Some(key) = cache_key {
+            store_compiler_defaults_disk_cache(&key, &roots, &defines);
             if let Ok(mut guard) = compiler_defaults_cache().lock() {
                 guard.insert(key, (roots.clone(), defines.clone()));
             }
@@ -719,6 +728,71 @@ fn compiler_defaults_cache() -> &'static std::sync::Mutex<CompilerDefaultsMap> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<CompilerDefaultsMap>> =
         std::sync::OnceLock::new();
     CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn compiler_defaults_disk_cache_path(key: &CompilerProbeKey) -> Option<PathBuf> {
+    let dir = crate::pkg_config::probe_cache_dir()?;
+    let mtime_ns = key
+        .2
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let mut material = Vec::new();
+    material.extend_from_slice(b"compiler_defaults_v1\0");
+    material.extend_from_slice(key.0.as_os_str().as_encoded_bytes());
+    material.push(0);
+    material.extend_from_slice(&key.1.to_le_bytes());
+    material.extend_from_slice(&mtime_ns.to_le_bytes());
+    let hex = fol_abi::format_sha256_hex(&fol_abi::sha256(&material));
+    Some(dir.join(format!("cdef_{}.txt", &hex[..32])))
+}
+
+fn load_compiler_defaults_disk_cache(key: &CompilerProbeKey) -> Option<(Vec<String>, Vec<String>)> {
+    let path = compiler_defaults_disk_cache_path(key)?;
+    let text = std::fs::read_to_string(&path).ok()?;
+    let mut lines = text.lines();
+    let root_count: usize = lines.next()?.parse().ok()?;
+    let mut roots = Vec::with_capacity(root_count);
+    for _ in 0..root_count {
+        let root = lines.next()?;
+        if !Path::new(root).is_dir() {
+            return None;
+        }
+        roots.push(root.to_string());
+    }
+    let defines: Vec<String> = lines.map(ToString::to_string).collect();
+    if roots.is_empty() {
+        return None;
+    }
+    Some((roots, defines))
+}
+
+fn store_compiler_defaults_disk_cache(
+    key: &CompilerProbeKey,
+    roots: &[String],
+    defines: &[String],
+) {
+    let Some(path) = compiler_defaults_disk_cache_path(key) else {
+        return;
+    };
+    let mut out = String::new();
+    out.push_str(&roots.len().to_string());
+    out.push('\n');
+    for r in roots {
+        if r.contains('\n') {
+            return;
+        }
+        out.push_str(r);
+        out.push('\n');
+    }
+    for d in defines {
+        if d.contains('\n') {
+            return;
+        }
+        out.push_str(d);
+        out.push('\n');
+    }
+    crate::pkg_config::write_probe_cache_atomic(&path, out.as_bytes());
 }
 
 fn compiler_probe_cache_key(compiler: &Path) -> Option<CompilerProbeKey> {

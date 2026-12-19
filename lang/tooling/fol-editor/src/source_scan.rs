@@ -242,34 +242,86 @@ pub(crate) fn mask_comments(text: &str) -> String {
 /// byte offsets, while the position conversion follows the editor's existing
 /// character-based convention.
 pub(crate) fn position_is_protected(text: &str, position: LspPosition) -> bool {
-    let scan = scan_source(text);
-    let mut line_start = 0_usize;
-    for (line_index, line) in text.split_inclusive('\n').enumerate() {
-        if line_index == position.line as usize {
-            let content = line.strip_suffix('\n').unwrap_or(line);
-            if let Some((byte_in_line, _)) = content.char_indices().nth(position.character as usize)
-            {
-                return scan
-                    .protected_bytes
-                    .get(line_start + byte_in_line)
-                    .copied()
-                    .unwrap_or(false);
-            }
-            if position.character as usize == content.chars().count() {
-                return if line.ends_with('\n') {
-                    scan.protected_bytes
-                        .get(line_start + content.len())
-                        .copied()
-                        .unwrap_or(false)
-                } else {
-                    scan.terminal_protected
-                };
-            }
+    let mut state = ScanState::Code;
+    let mut escaped = false;
+    let mut line = 0u32;
+    let mut character = 0u32;
+    let mut chars = text.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        let next = chars.peek().copied();
+        let character_is_protected = state.protects_cursor()
+            || matches!(
+                (state, ch, next),
+                (ScanState::Code, '"' | '\'' | '`', _) | (ScanState::Code, '/', Some('/' | '*'))
+            );
+        if line == position.line && character == position.character {
+            return character_is_protected;
+        }
+        if line > position.line {
             return false;
         }
-        line_start += line.len();
+
+        match state {
+            ScanState::Code => match (ch, next) {
+                ('"', _) => {
+                    state = ScanState::CookedQuote;
+                    escaped = false;
+                }
+                ('\'', _) => state = ScanState::RawQuote,
+                ('`', _) => state = ScanState::BacktickComment,
+                ('/', Some('/')) => state = ScanState::SlashLineComment,
+                ('/', Some('*')) => state = ScanState::SlashBlockComment,
+                _ => {}
+            },
+            ScanState::CookedQuote => {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    state = ScanState::Code;
+                }
+            }
+            ScanState::RawQuote => {
+                if ch == '\'' {
+                    state = ScanState::Code;
+                }
+            }
+            ScanState::BacktickComment => {
+                if ch == '`' {
+                    state = ScanState::Code;
+                }
+            }
+            ScanState::SlashLineComment => {
+                if ch == '\n' {
+                    state = ScanState::Code;
+                }
+            }
+            ScanState::SlashBlockComment => {
+                if ch == '*' && next == Some('/') {
+                    let _ = chars.next();
+                    character += 1;
+                    if line == position.line && character == position.character {
+                        return true;
+                    }
+                    state = ScanState::Code;
+                }
+            }
+        }
+
+        if ch == '\n' {
+            if state == ScanState::SlashLineComment {
+                state = ScanState::Code;
+            }
+            line += 1;
+            character = 0;
+        } else {
+            character += 1;
+        }
     }
-    false
+
+    line == position.line && character == position.character && state.protects_cursor()
 }
 
 #[cfg(test)]

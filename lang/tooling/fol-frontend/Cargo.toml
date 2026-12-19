@@ -13,7 +13,7 @@ path = "src/lib.rs"
 tree-sitter = ["fol-editor/tree-sitter"]
 
 [dependencies]
-asma = { package = "follang-asma", version = "=0.1.0", git = "https://github.com/fol-lang/asma", rev = "08c293272049a7d0834b9d1b8691c431a1958615" }
+asma = { package = "follang-asma", version = "=0.1.0", git = "https://github.com/fol-lang/asma", rev = "b72ddc47816c8bd4e7566e0211dd611393456f67" }
 fol-package = { path = "../../compiler/fol-package" }
 fol-stream = { path = "../../compiler/fol-stream" }
 fol-lexer = { path = "../../compiler/fol-lexer" }

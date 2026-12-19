@@ -133,6 +133,7 @@ pub(super) fn analyze_document_semantics<'a>(
             c_imports: Vec::new(),
             proof_input: None,
             proof_outcome: super::proofs::ProofOutcomeCache::new(),
+            span_index: std::sync::OnceLock::new(),
         });
     }
 
@@ -148,9 +149,11 @@ pub(super) fn analyze_document_semantics<'a>(
                 .and_then(|name| name.to_str())
                 == Some("build.fol")
         });
-    let all_open_docs_exist_on_disk = open_docs.iter().all(|doc| {
+    let doc_parent_exists =
+        |path: &Path| path.exists() || path.parent().is_some_and(|parent| parent.is_dir());
+    let all_open_docs_overlayable = open_docs.iter().all(|doc| {
         crate::workspace::overlay_source_path(doc.path.as_path(), &mapping.analysis_root).is_none()
-            || doc.path.as_path().exists()
+            || doc_parent_exists(doc.path.as_path())
     });
     let can_use_virtual_overlay = mapping.package_root.as_deref().is_some_and(|pkg_root| {
         !has_unsaved_build_fol
@@ -158,8 +161,8 @@ pub(super) fn analyze_document_semantics<'a>(
                 .active_internal_standard_aliases
                 .iter()
                 .all(|alias| pkg_root.join(".fol/pkg").join(alias).exists())
-            && mapping.document_path.exists()
-            && all_open_docs_exist_on_disk
+            && doc_parent_exists(&mapping.document_path)
+            && all_open_docs_overlayable
     });
 
     if can_use_virtual_overlay {
@@ -261,6 +264,7 @@ fn analyze_document_in_roots(
                 c_imports: Vec::new(),
                 proof_input: None,
                 proof_outcome: super::proofs::ProofOutcomeCache::new(),
+                span_index: std::sync::OnceLock::new(),
             });
         }
         if !parser_diags.is_empty() {
@@ -290,6 +294,7 @@ fn analyze_document_in_roots(
                     c_imports: Vec::new(),
                     proof_input: None,
                     proof_outcome: super::proofs::ProofOutcomeCache::new(),
+                    span_index: std::sync::OnceLock::new(),
                 });
             }
         }
@@ -335,6 +340,7 @@ fn analyze_document_in_roots(
                         c_imports: Vec::new(),
                         proof_input: None,
                         proof_outcome: super::proofs::ProofOutcomeCache::new(),
+                        span_index: std::sync::OnceLock::new(),
                     });
                 }
             },
@@ -390,6 +396,7 @@ fn analyze_document_in_roots(
                     c_imports: Vec::new(),
                     proof_input: None,
                     proof_outcome: super::proofs::ProofOutcomeCache::new(),
+                    span_index: std::sync::OnceLock::new(),
                 });
             }
         };
@@ -426,6 +433,7 @@ fn analyze_document_in_roots(
                     c_imports,
                     proof_input,
                     proof_outcome: super::proofs::ProofOutcomeCache::new(),
+                    span_index: std::sync::OnceLock::new(),
                 };
                 snapshot.collect_proof_diagnostics();
                 Ok(snapshot)
@@ -460,6 +468,7 @@ fn analyze_document_in_roots(
                     c_imports,
                     proof_input,
                     proof_outcome: super::proofs::ProofOutcomeCache::new(),
+                    span_index: std::sync::OnceLock::new(),
                 })
             }
         }
@@ -511,6 +520,7 @@ fn analyze_document_in_roots(
             c_imports: Vec::new(),
             proof_input: None,
             proof_outcome: super::proofs::ProofOutcomeCache::new(),
+            span_index: std::sync::OnceLock::new(),
         })
     }
 }
@@ -725,6 +735,121 @@ pub(super) fn parse_directory_diagnostics(root: &Path) -> EditorResult<Vec<Diagn
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct SpanEntry {
+    line: u32,
+    start_character: u32,
+    end_character: u32,
+    length: usize,
+    syntax_id: fol_parser::ast::SyntaxNodeId,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ScopeEntry {
+    line: u32,
+    col: u32,
+    scope_id: fol_resolver::ScopeId,
+}
+
+/// Sorted per-file span and scope index for O(log N) LSP position queries.
+#[derive(Debug, Default)]
+pub(crate) struct SyntaxSpanIndex {
+    spans_by_file: std::collections::HashMap<String, Vec<SpanEntry>>,
+    scopes_by_file: std::collections::HashMap<String, Vec<ScopeEntry>>,
+}
+
+impl SyntaxSpanIndex {
+    pub(crate) fn build(program: &fol_resolver::ResolvedProgram) -> Self {
+        let mut spans_by_file: std::collections::HashMap<String, Vec<SpanEntry>> =
+            std::collections::HashMap::new();
+        let mut scopes_by_file: std::collections::HashMap<String, Vec<ScopeEntry>> =
+            std::collections::HashMap::new();
+        let syntax_index = program.syntax_index();
+        for index in 0..syntax_index.len() {
+            let syntax_id = fol_parser::ast::SyntaxNodeId(index);
+            let Some(origin) = syntax_index.origin(syntax_id) else {
+                continue;
+            };
+            let Some(file) = origin.file.as_deref() else {
+                continue;
+            };
+            let line = origin.line.saturating_sub(1) as u32;
+            let start_character = origin.column.saturating_sub(1) as u32;
+            let end_character = start_character + origin.length.max(1) as u32;
+            spans_by_file
+                .entry(file.to_string())
+                .or_default()
+                .push(SpanEntry {
+                    line,
+                    start_character,
+                    end_character,
+                    length: origin.length,
+                    syntax_id,
+                });
+            if let Some(scope_id) = program.scope_for_syntax(syntax_id) {
+                scopes_by_file
+                    .entry(file.to_string())
+                    .or_default()
+                    .push(ScopeEntry {
+                        line,
+                        col: start_character,
+                        scope_id,
+                    });
+            }
+        }
+        for spans in spans_by_file.values_mut() {
+            spans.sort_by_key(|e| (e.line, e.start_character));
+        }
+        for scopes in scopes_by_file.values_mut() {
+            scopes.sort_by_key(|e| (e.line, e.col));
+        }
+        Self {
+            spans_by_file,
+            scopes_by_file,
+        }
+    }
+
+    pub(crate) fn syntax_at_position(
+        &self,
+        path: &Path,
+        position: crate::LspPosition,
+    ) -> Option<fol_parser::ast::SyntaxNodeId> {
+        let path_text = path.to_string_lossy();
+        let spans = self.spans_by_file.get(path_text.as_ref())?;
+        let start_idx = spans.partition_point(|e| e.line < position.line);
+        let mut best: Option<(fol_parser::ast::SyntaxNodeId, usize)> = None;
+        for entry in &spans[start_idx..] {
+            if entry.line != position.line || entry.start_character > position.character {
+                break;
+            }
+            if position.character <= entry.end_character {
+                match best {
+                    Some((_, current_len)) if current_len <= entry.length => {}
+                    _ => best = Some((entry.syntax_id, entry.length)),
+                }
+            }
+        }
+        best.map(|(id, _)| id)
+    }
+
+    pub(crate) fn nearest_scope_before_position(
+        &self,
+        path: &Path,
+        position: crate::LspPosition,
+    ) -> Option<fol_resolver::ScopeId> {
+        let path_text = path.to_string_lossy();
+        let scopes = self.scopes_by_file.get(path_text.as_ref())?;
+        let target = (position.line, position.character);
+        let idx = scopes.partition_point(|e| (e.line, e.col) <= target);
+        let mut i = idx.checked_sub(1)?;
+        let max_pos = (scopes[i].line, scopes[i].col);
+        while i > 0 && (scopes[i - 1].line, scopes[i - 1].col) == max_pos {
+            i -= 1;
+        }
+        Some(scopes[i].scope_id)
+    }
+}
+
 pub(super) fn syntax_at_position(
     program: &fol_resolver::ResolvedProgram,
     path: &Path,
@@ -757,41 +882,4 @@ pub(super) fn syntax_at_position(
         }
     }
     best.map(|(syntax_id, _)| syntax_id)
-}
-
-pub(super) fn nearest_scope_before_position(
-    program: &fol_resolver::ResolvedProgram,
-    path: &Path,
-    position: crate::LspPosition,
-) -> Option<fol_resolver::ScopeId> {
-    let path_text = path.to_string_lossy();
-    let mut best: Option<((u32, u32), fol_resolver::ScopeId)> = None;
-    for index in 0..program.syntax_index().len() {
-        let syntax_id = fol_parser::ast::SyntaxNodeId(index);
-        let Some(scope_id) = program.scope_for_syntax(syntax_id) else {
-            continue;
-        };
-        let Some(origin) = program.syntax_index().origin(syntax_id) else {
-            continue;
-        };
-        let Some(file) = origin.file.as_deref() else {
-            continue;
-        };
-        if file != path_text.as_ref() {
-            continue;
-        }
-        let start = (
-            origin.line.saturating_sub(1) as u32,
-            origin.column.saturating_sub(1) as u32,
-        );
-        let cursor = (position.line, position.character);
-        if start > cursor {
-            continue;
-        }
-        match best {
-            Some((best_start, _)) if best_start >= start => {}
-            _ => best = Some((start, scope_id)),
-        }
-    }
-    best.map(|(_, scope_id)| scope_id)
 }

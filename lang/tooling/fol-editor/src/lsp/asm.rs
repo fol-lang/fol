@@ -56,6 +56,7 @@ pub(super) fn analyze_asm_document(
         c_imports: Vec::new(),
         proof_input: None,
         proof_outcome: super::proofs::ProofOutcomeCache::new(),
+        span_index: std::sync::OnceLock::new(),
     }
 }
 
