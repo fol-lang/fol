@@ -58,6 +58,7 @@ pub(crate) struct SemanticSnapshot {
     /// declarations; collected during analysis.
     pub(super) proof_input: Option<fol_proof::front::ProofInput>,
     pub(super) proof_outcome: super::proofs::ProofOutcomeCache,
+    pub(super) span_index: std::sync::OnceLock<super::analysis::SyntaxSpanIndex>,
 }
 
 impl SemanticSnapshot {
@@ -1558,20 +1559,28 @@ impl SemanticSnapshot {
         })
     }
 
+    fn span_index(
+        &self,
+        program: &fol_resolver::ResolvedProgram,
+    ) -> &super::analysis::SyntaxSpanIndex {
+        self.span_index
+            .get_or_init(|| super::analysis::SyntaxSpanIndex::build(program))
+    }
+
     fn scope_at_position(
         &self,
         position: LspPosition,
     ) -> Option<(&fol_resolver::ResolvedProgram, fol_resolver::ScopeId)> {
-        use super::analysis::{nearest_scope_before_position, syntax_at_position};
         let program = self.current_program()?;
         let analyzed_path = self.analyzed_path.as_ref()?;
-        if let Some(syntax_id) = syntax_at_position(program, analyzed_path.as_path(), position) {
+        let index = self.span_index(program);
+        if let Some(syntax_id) = index.syntax_at_position(analyzed_path.as_path(), position) {
             if let Some(scope_id) = program.scope_for_syntax(syntax_id) {
                 return Some((program, scope_id));
             }
         }
         if let Some(scope_id) =
-            nearest_scope_before_position(program, analyzed_path.as_path(), position)
+            index.nearest_scope_before_position(analyzed_path.as_path(), position)
         {
             return Some((program, scope_id));
         }
@@ -1640,7 +1649,12 @@ impl SemanticSnapshot {
     ) -> Option<fol_resolver::ResolvedReference> {
         let program = self.current_program()?;
         let analyzed_path = self.analyzed_path.as_ref()?;
-        reference_at_position_in_program(program, analyzed_path.as_path(), position)
+        reference_at_position_in_program(
+            program,
+            analyzed_path.as_path(),
+            position,
+            Some(self.span_index(program)),
+        )
     }
 
     // COMPILER-BACKED: typecheck-recorded method-call target (no text fallback)
@@ -2897,6 +2911,7 @@ mod tests {
             c_imports: Vec::new(),
             proof_input: None,
             proof_outcome: super::super::proofs::ProofOutcomeCache::new(),
+            span_index: std::sync::OnceLock::new(),
         }
     }
 
@@ -3627,10 +3642,15 @@ fn reference_at_position_in_program(
     program: &fol_resolver::ResolvedProgram,
     path: &Path,
     position: LspPosition,
+    span_index: Option<&super::analysis::SyntaxSpanIndex>,
 ) -> Option<fol_resolver::ResolvedReference> {
     use super::analysis::syntax_at_position;
 
-    if let Some(syntax_id) = syntax_at_position(program, path, position) {
+    let hit = match span_index {
+        Some(index) => index.syntax_at_position(path, position),
+        None => syntax_at_position(program, path, position),
+    };
+    if let Some(syntax_id) = hit {
         if let Some(reference) = reference_for_syntax_id(program, syntax_id) {
             return Some(reference);
         }
