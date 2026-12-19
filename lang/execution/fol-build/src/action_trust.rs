@@ -110,7 +110,7 @@ pub struct ToolFingerprint {
 /// must affect identity; this record exists to be read by a human.
 pub fn fingerprint_tool(tool: &Path, environment: &[(String, String)]) -> ToolFingerprint {
     let metadata = std::fs::metadata(tool).ok();
-    let content_digest = std::fs::read(tool).ok().map(|bytes| digest(&bytes));
+    let content_digest = digest_file(tool).ok();
     let mut environment_names: Vec<String> =
         environment.iter().map(|(name, _)| name.clone()).collect();
     environment_names.sort();
@@ -122,13 +122,22 @@ pub fn fingerprint_tool(tool: &Path, environment: &[(String, String)]) -> ToolFi
     }
 }
 
-fn digest(bytes: &[u8]) -> String {
+fn digest_file(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        for &byte in &buf[..n] {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
     }
-    format!("{hash:016x}")
+    Ok(format!("{hash:016x}"))
 }
 
 #[cfg(test)]

@@ -19,16 +19,16 @@ pub fn evaluate_build_source(
     let Some((template_executor, body)) = BuildBodyExecutor::from_file(build_path)? else {
         return Ok(None);
     };
-    let mut resolved_inputs = request.inputs.options.clone();
+    let mut initial_inputs = request.inputs.options.clone();
     if let Some(target) = &request.inputs.target {
-        resolved_inputs.insert("target".to_string(), target.render());
+        initial_inputs.insert("target".to_string(), target.render());
     }
     if let Some(optimize) = request.inputs.optimize {
-        resolved_inputs.insert("optimize".to_string(), optimize.as_str().to_string());
+        initial_inputs.insert("optimize".to_string(), optimize.as_str().to_string());
     }
     let first_output = template_executor
         .clone()
-        .with_resolved_inputs(resolved_inputs)
+        .with_resolved_inputs(initial_inputs.clone())
         .with_install_prefix(request.inputs.install_prefix.clone())
         .execute(&body)?;
     if first_output.operations.is_empty()
@@ -40,14 +40,21 @@ pub fn evaluate_build_source(
     let first_result = evaluate_build_plan(&BuildEvaluationRequest {
         package_root: request.package_root.clone(),
         inputs: request.inputs.clone(),
-        operations: first_output.operations,
+        operations: first_output.operations.clone(),
     })?;
 
-    let resolved_inputs = first_result
+    let resolved_inputs: std::collections::BTreeMap<String, String> = first_result
         .resolved_options
         .iter()
         .map(|(name, value)| (name.to_string(), value.to_string()))
         .collect();
+    if resolved_inputs == initial_inputs {
+        let evaluated = build_evaluated_program(&first_output, &first_result)?;
+        return Ok(Some(EvaluatedBuildSource {
+            evaluated,
+            result: first_result,
+        }));
+    }
     let exec_output = template_executor
         .with_resolved_inputs(resolved_inputs)
         .with_install_prefix(request.inputs.install_prefix.clone())

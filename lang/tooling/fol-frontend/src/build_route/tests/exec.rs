@@ -514,7 +514,7 @@ fn explicit_optimize_precedes_requested_profile_consistently() {
         },
         FrontendProfile::Debug,
         fol_package::BuildOptimizeMode::ReleaseFast,
-        fol_backend::BackendBuildProfile::Release,
+        fol_backend::BackendBuildProfile::ReleaseFast,
         "release",
     );
     assert_routed_profile_case(

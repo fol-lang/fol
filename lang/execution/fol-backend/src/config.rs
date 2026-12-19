@@ -76,6 +76,8 @@ pub use fol_types::ResolvedTarget;
 pub enum BackendBuildProfile {
     Debug,
     Release,
+    ReleaseFast,
+    ReleaseSmall,
 }
 
 impl BackendBuildProfile {
@@ -83,7 +85,13 @@ impl BackendBuildProfile {
         match self {
             Self::Debug => "debug",
             Self::Release => "release",
+            Self::ReleaseFast => "release-fast",
+            Self::ReleaseSmall => "release-small",
         }
+    }
+
+    pub fn is_release(self) -> bool {
+        !matches!(self, Self::Debug)
     }
 }
 
