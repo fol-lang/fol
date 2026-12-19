@@ -239,6 +239,7 @@ mod portable_index;
 mod portable_int;
 pub mod process;
 pub mod shell;
+pub(crate) mod simd;
 pub mod std;
 pub(crate) mod unicode_tables;
 pub(crate) mod unix;
