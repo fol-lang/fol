@@ -1,7 +1,7 @@
 use crate::ids::LoweredTypeId;
 use fol_resolver::{PackageIdentity, SymbolId};
 use fol_types::{FloatWidth, IntWidth};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LoweredBuiltinType {
@@ -22,7 +22,7 @@ pub struct LoweredRoutineType {
     pub error_type: Option<LoweredTypeId>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LoweredType {
     Builtin(LoweredBuiltinType),
     GenericParameter {
@@ -139,7 +139,7 @@ pub enum LoweredType {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LoweredTypeTable {
     types: Vec<LoweredType>,
-    canonical_ids: BTreeMap<LoweredType, LoweredTypeId>,
+    canonical_ids: HashMap<LoweredType, LoweredTypeId>,
     /// Declared names for `ent` types, purely so `.type_name(x)` can answer
     /// `Shade` instead of `ent { DARK: int, LIGHT: int }`.
     ///

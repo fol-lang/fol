@@ -948,16 +948,17 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                 None => Ok(format!("{callee_name}({rendered_args});")),
             }
         }
-        LoweredInstrKind::ForeignCall {
-            alias,
-            adapter,
-            symbol,
-            args,
-            error_type,
-            callbacks,
-            buffer_args,
-            string_args,
-        } => {
+        LoweredInstrKind::ForeignCall(fc) => {
+            let fol_lower::LoweredForeignCall {
+                alias,
+                adapter,
+                symbol,
+                args,
+                error_type,
+                callbacks,
+                buffer_args,
+                string_args,
+            } = fc.as_ref();
             let fol_lower::ForeignCallbacks {
                 callback_args,
                 callback_context,
@@ -3299,12 +3300,13 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                 }
             }
         }
-        LoweredInstrKind::Query {
-            relation,
-            rel_args,
-            args,
-            free_mask,
-        } => {
+        LoweredInstrKind::Query(q) => {
+            let fol_lower::LoweredQuery {
+                relation,
+                rel_args,
+                args,
+                free_mask,
+            } = q.as_ref();
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let bound = args
                 .iter()

@@ -269,6 +269,26 @@ pub struct ForeignCallbacks {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoweredForeignCall {
+    pub alias: String,
+    pub adapter: String,
+    pub symbol: String,
+    pub args: Vec<LoweredLocalId>,
+    pub error_type: Option<LoweredTypeId>,
+    pub callbacks: Box<ForeignCallbacks>,
+    pub buffer_args: Vec<usize>,
+    pub string_args: Vec<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoweredQuery {
+    pub relation: LoweredQueryRelation,
+    pub rel_args: Vec<LoweredLocalId>,
+    pub args: Vec<LoweredLocalId>,
+    pub free_mask: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoweredInstrKind {
     Const(LoweredOperand),
     LoadGlobal {
@@ -347,32 +367,7 @@ pub enum LoweredInstrKind {
     /// rather than an internal path. Section 4.13 keeps the C error convention
     /// inside that adapter, so this instruction carries only which adapter to
     /// call and whether the result is recoverable.
-    ForeignCall {
-        /// The import's namespace alias, which names the adapter module.
-        alias: String,
-        /// The safe adapter function inside that module.
-        adapter: String,
-        /// The exact provider symbol, kept for diagnostics and traceability.
-        symbol: String,
-        args: Vec<LoweredLocalId>,
-        error_type: Option<LoweredTypeId>,
-        /// Which arguments are callbacks and how their closures are found,
-        /// kept, and released. Boxed: most foreign calls take none.
-        callbacks: Box<ForeignCallbacks>,
-        /// The positions in `args` holding buffers whose lengths the provider
-        /// takes as separate parameters.
-        ///
-        /// Carried for the same reason the callback position is: the pairing
-        /// exists only in the import manifest. The backend expands each such
-        /// argument into the provider's two.
-        buffer_args: Vec<usize>,
-        /// Positions in `args` holding text a C routine reads as a
-        /// NUL-terminated string.
-        ///
-        /// FOL's strings do not carry a NUL, so the call site builds one and
-        /// keeps it alive for exactly the duration of the call.
-        string_args: Vec<usize>,
-    },
+    ForeignCall(Box<LoweredForeignCall>),
     SpawnCall {
         callee: LoweredRoutineId,
         args: Vec<LoweredLocalId>,
@@ -495,12 +490,7 @@ pub enum LoweredInstrKind {
     /// A relation query, `r(args)`. `args` holds the bound column values in
     /// column order; bit `c` of `free_mask` marks column `c` as `_`. Fully
     /// bound it yields `bol`, one free column `set[T]`, several `rel[...]`.
-    Query {
-        relation: LoweredQueryRelation,
-        rel_args: Vec<LoweredLocalId>,
-        args: Vec<LoweredLocalId>,
-        free_mask: u64,
-    },
+    Query(Box<LoweredQuery>),
     ConstructOptional {
         type_id: LoweredTypeId,
         value: Option<LoweredLocalId>,
@@ -793,10 +783,14 @@ impl LoweredRoutine {
             match &instr.kind {
                 LoweredInstrKind::Call { error_type, .. }
                 | LoweredInstrKind::CallIndirect { error_type, .. }
-                | LoweredInstrKind::ForeignCall { error_type, .. }
                 | LoweredInstrKind::AwaitEventual { error_type, .. }
                 | LoweredInstrKind::RuntimeHook { error_type, .. } => {
                     if let (Some(result), Some(error_type)) = (instr.result, *error_type) {
+                        found.entry(result).or_insert(error_type);
+                    }
+                }
+                LoweredInstrKind::ForeignCall(fc) => {
+                    if let (Some(result), Some(error_type)) = (instr.result, fc.error_type) {
                         found.entry(result).or_insert(error_type);
                     }
                 }

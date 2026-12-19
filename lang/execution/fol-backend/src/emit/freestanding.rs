@@ -379,12 +379,13 @@ fn portable_operation(kind: &LoweredInstrKind, environment: PortableEnvironment)
         ConstructBorrow { .. } | GiveBackBorrow { .. } | DropLocal { .. } => {
             managed_archive(environment)
         }
-        ForeignCall {
-            callbacks,
-            buffer_args,
-            string_args,
-            ..
-        } => {
+        ForeignCall(fc) => {
+            let fol_lower::LoweredForeignCall {
+                callbacks,
+                buffer_args,
+                string_args,
+                ..
+            } = fc.as_ref();
             managed_archive(environment)
                 && (callbacks.as_ref() == &Default::default()
                     || portable_callback::scoped_context(callbacks)

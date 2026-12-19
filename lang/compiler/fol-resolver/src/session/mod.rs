@@ -29,7 +29,7 @@ pub struct ResolverConfig {
     pub allowed_std_submodules: Option<std::collections::BTreeSet<String>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PackageSourceKind {
     Entry,
     Local,
@@ -37,7 +37,7 @@ pub enum PackageSourceKind {
     Package,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PackageIdentity {
     pub source_kind: PackageSourceKind,
     pub canonical_root: String,

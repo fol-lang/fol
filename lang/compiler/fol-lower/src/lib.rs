@@ -10,6 +10,7 @@ pub mod exprs;
 pub mod ids;
 pub mod model;
 mod mono;
+pub mod opt;
 pub mod render;
 pub mod session;
 pub mod types;
@@ -18,9 +19,10 @@ mod verify;
 pub use boundaries::{v1_lowering_boundaries, UnsupportedLoweringSurface};
 pub use control::{
     ContainerMutateOp, FinalizeEachForm, ForeignCallbacks, LoweredAsmArm, LoweredAsmSpec,
-    LoweredBinaryOp, LoweredBlock, LoweredInstr, LoweredInstrKind, LoweredLinearKind, LoweredLocal,
-    LoweredOperand, LoweredPlaceProj, LoweredQueryRelation, LoweredRoutine, LoweredSwitchCase,
-    LoweredTerminator, LoweredUnaryOp, RelationOp,
+    LoweredBinaryOp, LoweredBlock, LoweredForeignCall, LoweredInstr, LoweredInstrKind,
+    LoweredLinearKind, LoweredLocal, LoweredOperand, LoweredPlaceProj, LoweredQuery,
+    LoweredQueryRelation, LoweredRoutine, LoweredSwitchCase, LoweredTerminator, LoweredUnaryOp,
+    RelationOp,
 };
 pub use errors::{LoweringError, LoweringErrorKind};
 pub use ids::{

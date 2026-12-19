@@ -106,16 +106,17 @@ pub(super) fn verify_instruction(
                 );
             }
         }
-        crate::LoweredInstrKind::ForeignCall {
-            alias,
-            adapter,
-            symbol,
-            args,
-            error_type,
-            callbacks: _,
-            buffer_args: _,
-            string_args: _,
-        } => {
+        crate::LoweredInstrKind::ForeignCall(fc) => {
+            let crate::LoweredForeignCall {
+                alias,
+                adapter,
+                symbol,
+                args,
+                error_type,
+                callbacks: _,
+                buffer_args: _,
+                string_args: _,
+            } = fc.as_ref();
             // There is no routine id to validate: the callee is a generated
             // adapter, not a FOL routine. What must hold is that the three
             // names are present, since an empty one would render as a
@@ -499,12 +500,13 @@ pub(super) fn verify_instruction(
                 );
             }
         }
-        crate::LoweredInstrKind::Query {
-            relation,
-            rel_args,
-            args,
-            ..
-        } => {
+        crate::LoweredInstrKind::Query(q) => {
+            let crate::LoweredQuery {
+                relation,
+                rel_args,
+                args,
+                ..
+            } = q.as_ref();
             if let crate::LoweredQueryRelation::Value(local) = relation {
                 verify_local_reference(routine, instr.id.0, "queried relation", *local, errors);
             }

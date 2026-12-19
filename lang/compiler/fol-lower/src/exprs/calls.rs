@@ -2288,7 +2288,7 @@ fn lower_foreign_call(
     if signature.return_type.is_none() {
         cursor.push_instr(
             None,
-            LoweredInstrKind::ForeignCall {
+            LoweredInstrKind::ForeignCall(Box::new(crate::LoweredForeignCall {
                 alias: binding.alias.clone(),
                 adapter: binding.fol_name.clone(),
                 symbol: binding.symbol.clone(),
@@ -2297,7 +2297,7 @@ fn lower_foreign_call(
                 callbacks,
                 buffer_args: buffer_args.clone(),
                 string_args: string_args.clone(),
-            },
+            })),
         )?;
         return Ok(None);
     }
@@ -2313,7 +2313,7 @@ fn lower_foreign_call(
     let result_local = cursor.allocate_local(result_type, None);
     cursor.push_instr(
         Some(result_local),
-        LoweredInstrKind::ForeignCall {
+        LoweredInstrKind::ForeignCall(Box::new(crate::LoweredForeignCall {
             alias: binding.alias.clone(),
             adapter: binding.fol_name.clone(),
             symbol: binding.symbol.clone(),
@@ -2322,7 +2322,7 @@ fn lower_foreign_call(
             callbacks,
             buffer_args,
             string_args,
-        },
+        })),
     )?;
     Ok(Some(LoweredValue {
         local_id: result_local,
@@ -2732,12 +2732,12 @@ fn lower_query(
     let result_local = cursor.allocate_local(result_type, None);
     cursor.push_instr(
         Some(result_local),
-        LoweredInstrKind::Query {
+        LoweredInstrKind::Query(Box::new(crate::LoweredQuery {
             relation,
             rel_args,
             args: bound,
             free_mask: query.free_mask(),
-        },
+        })),
     )?;
     Ok(LoweredValue {
         local_id: result_local,
