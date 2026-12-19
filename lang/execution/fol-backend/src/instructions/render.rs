@@ -2553,19 +2553,12 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                 | ("tcp_read", [value])
                 | ("tcp_close", [value])
                 | ("tcp_local_addr", [value])
-                | ("str_char_len", [value])
-                | ("str_byte_len", [value])
-                | ("str_valid_utf8", [value])
-                | ("str_chars", [value])
                 | ("str_from_chars", [value])
                 | ("chr_upper", [value])
                 | ("chr_lower", [value])
-                | ("str_upper", [value])
-                | ("str_lower", [value])
                 | ("chr_is_alpha", [value])
                 | ("chr_is_digit", [value])
                 | ("chr_is_space", [value])
-                | ("str_trim", [value])
                 | ("random_bytes", [value])
                 | ("sleep_ns", [value])
                 | ("time_parts", [value])
@@ -2586,7 +2579,6 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                 | ("dns_resolve", [value])
                 | ("atomic_new", [value])
                 | ("atomic_load", [value])
-                | ("hash_bytes", [value])
                 | ("tz_offset_sec", [value])
                 | ("realpath", [value])
                 | ("temp_file", [value])
@@ -2596,17 +2588,12 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                 | ("child_try_wait", [value])
                 | ("child_wait", [value])
                 | ("str_from_bytes", [value])
-                | ("str_bytes", [value])
-                | ("bytes_valid_utf8", [value])
-                | ("utf8_prefix_len", [value])
-                | ("str_width", [value])
                 | ("chr_width", [value])
                 | ("file_flush", [value])
                 | ("file_sync", [value])
                 | ("file_close", [value])
                 | ("signal_trap", [value])
                 | ("flt_to_str_exact", [value])
-                | ("parse_flt_strict", [value])
                 | ("set_current_dir", [value])
                 | ("raw_mode", [value])
                 | ("sleep_ms", [value])
@@ -2619,6 +2606,22 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                 | ("arg_at", [value])
                 | ("write_err", [value]) => {
                     let value = transfer(*value)?;
+                    format!("rt::{}({value})", entry.name)
+                }
+                ("str_char_len", [value])
+                | ("str_byte_len", [value])
+                | ("str_valid_utf8", [value])
+                | ("str_chars", [value])
+                | ("str_upper", [value])
+                | ("str_lower", [value])
+                | ("str_trim", [value])
+                | ("hash_bytes", [value])
+                | ("str_bytes", [value])
+                | ("bytes_valid_utf8", [value])
+                | ("utf8_prefix_len", [value])
+                | ("str_width", [value])
+                | ("parse_flt_strict", [value]) => {
+                    let value = observed_local(type_table, package_identity, routine, *value)?;
                     format!("rt::{}({value})", entry.name)
                 }
                 ("arg_count", []) => "rt::arg_count()".to_string(),
@@ -2656,9 +2659,6 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                 ("pipe_open", []) => "rt::pipe_open()".to_string(),
                 ("write_file", [path, contents])
                 | ("create_file_new", [path, contents])
-                | ("str_find", [path, contents])
-                | ("parse_int", [path, contents])
-                | ("parse_flt", [path, contents])
                 | ("atan2", [path, contents])
                 | ("hypot", [path, contents])
                 | ("bit_and", [path, contents])
@@ -2686,8 +2686,6 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                 | ("tcp_try_read_bytes", [path, contents])
                 | ("tcp_write_bytes", [path, contents])
                 | ("udp_recv_bytes", [path, contents])
-                | ("str_char", [path, contents])
-                | ("str_char_index", [path, contents])
                 | ("random_int", [path, contents])
                 | ("write_bytes", [path, contents])
                 | ("set_permissions", [path, contents])
@@ -2707,14 +2705,11 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                 | ("tcp_shutdown", [path, contents])
                 | ("atomic_store", [path, contents])
                 | ("atomic_add", [path, contents])
-                | ("bytes_equal_ct", [path, contents])
                 | ("make_symlink", [path, contents])
                 | ("child_kill", [path, contents])
                 | ("child_spawn", [path, contents])
                 | ("poll_read", [path, contents])
                 | ("file_poll_read", [path, contents])
-                | ("str_normalize", [path, contents])
-                | ("str_is_normalized", [path, contents])
                 | ("file_open", [path, contents])
                 | ("file_read", [path, contents])
                 | ("file_write", [path, contents])
@@ -2723,8 +2718,28 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                     let second = transfer(*contents)?;
                     format!("rt::{}({first}, {second})", entry.name)
                 }
-                ("str_replace", [text, from, to])
-                | ("flt_mul_add", [text, from, to])
+                ("str_find", [left, right]) | ("bytes_equal_ct", [left, right]) => {
+                    let first = observed_local(type_table, package_identity, routine, *left)?;
+                    let second = observed_local(type_table, package_identity, routine, *right)?;
+                    format!("rt::{}({first}, {second})", entry.name)
+                }
+                ("parse_int", [text, arg])
+                | ("parse_flt", [text, arg])
+                | ("str_char", [text, arg])
+                | ("str_char_index", [text, arg])
+                | ("str_normalize", [text, arg])
+                | ("str_is_normalized", [text, arg]) => {
+                    let first = observed_local(type_table, package_identity, routine, *text)?;
+                    let second = transfer(*arg)?;
+                    format!("rt::{}({first}, {second})", entry.name)
+                }
+                ("str_replace", [text, from, to]) => {
+                    let text = observed_local(type_table, package_identity, routine, *text)?;
+                    let from = observed_local(type_table, package_identity, routine, *from)?;
+                    let to = observed_local(type_table, package_identity, routine, *to)?;
+                    format!("rt::str_replace({text}, {from}, {to})")
+                }
+                ("flt_mul_add", [text, from, to])
                 | ("udp_send_to", [text, from, to])
                 | ("udp_send_bytes", [text, from, to])
                 | ("tcp_try_write_bytes", [text, from, to])

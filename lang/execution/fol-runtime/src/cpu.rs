@@ -111,12 +111,13 @@ fn probe_riscv_linux_mask() -> u64 {
             options(nostack),
         );
     }
-    let mut mask = if ret == 0 && pair.key == RISCV_HWPROBE_KEY_IMA_EXT_0 {
+    let hwprobe_ok = ret == 0 && pair.key == RISCV_HWPROBE_KEY_IMA_EXT_0;
+    let mut mask = if hwprobe_ok {
         decode_hwprobe_ima_ext_0(pair.value)
     } else {
         0
     };
-    if (mask & BIT_V) == 0 {
+    if !hwprobe_ok && (mask & BIT_V) == 0 {
         if let Ok(auxv) = std::fs::read("/proc/self/auxv") {
             if let Some(hwcap) = parse_auxv_hwcap(&auxv) {
                 if (hwcap & HWCAP_ISA_V) != 0 {

@@ -134,15 +134,37 @@ pub fn chr_to_int(value: crate::value::FolChar) -> FolInt {
     value as u32 as FolInt
 }
 
-/// Not every integer is a code point, and there is no `opt[chr]` on the
-/// intrinsic surface, so an invalid value faults the way a bad index does.
+#[cold]
+#[inline(never)]
+fn invalid_code_point(value: FolInt) -> ! {
+    panic!("fol runtime fault: {value} is not a Unicode code point")
+}
+
+#[cold]
+#[inline(never)]
+fn abs_overflow_fault() -> ! {
+    panic!("fol runtime fault: absolute value overflowed")
+}
+
+#[cold]
+#[inline(never)]
+fn add_overflow_fault() -> ! {
+    panic!("fol runtime fault: integer addition overflowed")
+}
+
+#[cold]
+#[inline(never)]
+fn sub_overflow_fault() -> ! {
+    panic!("fol runtime fault: integer subtraction overflowed")
+}
+
+/// Converts an integer Unicode scalar value to a `chr`, faulting if invalid.
+#[inline]
 pub fn int_to_chr(value: FolInt) -> crate::value::FolChar {
     u32::try_from(value)
         .ok()
         .and_then(char::from_u32)
-        .unwrap_or_else(|| {
-            panic!("fol runtime fault: {value} is not a Unicode code point");
-        })
+        .unwrap_or_else(|| invalid_code_point(value))
 }
 
 const ASCII_BYTES: &str = "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\
@@ -159,24 +181,30 @@ pub(crate) fn ascii_byte_str(byte: u8) -> FolStr {
     FolStr::from_static(&ASCII_BYTES[idx..idx + 1])
 }
 
+#[inline]
 pub fn chr_to_str(value: crate::value::FolChar) -> FolStr {
     let code = value as u32;
     if code < 128 {
         return ascii_byte_str(code as u8);
     }
     let mut buf = [0u8; 4];
-    FolStr::new(value.encode_utf8(&mut buf))
+    FolStr::from_slice(value.encode_utf8(&mut buf))
 }
 
-pub fn parse_flt(text: FolStr, fallback: crate::value::FolFloat) -> crate::value::FolFloat {
-    text.as_str()
+#[inline]
+pub fn parse_flt(
+    text: impl AsRef<str>,
+    fallback: crate::value::FolFloat,
+) -> crate::value::FolFloat {
+    text.as_ref()
         .trim()
         .parse::<crate::value::FolFloat>()
         .unwrap_or(fallback)
 }
 
-pub fn parse_flt_strict(text: FolStr) -> crate::value::FolFloat {
-    let raw = text.as_str();
+#[inline]
+pub fn parse_flt_strict(text: impl AsRef<str>) -> crate::value::FolFloat {
+    let raw = text.as_ref();
     if raw.is_empty() || raw.trim() != raw {
         return crate::value::FolFloat::NAN;
     }
@@ -186,10 +214,7 @@ pub fn parse_flt_strict(text: FolStr) -> crate::value::FolFloat {
     }
 }
 
-/// Integer helpers. `checked_*` faults on overflow in EVERY build profile,
-/// which is the point: plain `+` traps in debug and wraps in release, so a
-/// program that must not wrap needs a spelling that behaves the same either way.
-/// `wrapping_*` and `saturating_*` are the two explicit alternatives.
+/// Signed integer helpers with explicit checked, wrapping, and saturating semantics.
 #[inline]
 pub fn min(left: FolInt, right: FolInt) -> FolInt {
     if left < right {
@@ -212,7 +237,7 @@ pub fn max(left: FolInt, right: FolInt) -> FolInt {
 pub fn abs(value: FolInt) -> FolInt {
     match value.checked_abs() {
         Some(value) => value,
-        None => panic!("fol runtime fault: absolute value overflowed"),
+        None => abs_overflow_fault(),
     }
 }
 
@@ -220,7 +245,7 @@ pub fn abs(value: FolInt) -> FolInt {
 pub fn checked_add(left: FolInt, right: FolInt) -> FolInt {
     match left.checked_add(right) {
         Some(value) => value,
-        None => panic!("fol runtime fault: integer addition overflowed"),
+        None => add_overflow_fault(),
     }
 }
 
@@ -228,7 +253,7 @@ pub fn checked_add(left: FolInt, right: FolInt) -> FolInt {
 pub fn checked_sub(left: FolInt, right: FolInt) -> FolInt {
     match left.checked_sub(right) {
         Some(value) => value,
-        None => panic!("fol runtime fault: integer subtraction overflowed"),
+        None => sub_overflow_fault(),
     }
 }
 

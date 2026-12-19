@@ -1,9 +1,33 @@
+#[cold]
+#[inline(never)]
+fn div_zero_fault() -> ! {
+    panic!("fol runtime fault: division by zero")
+}
+
+#[cold]
+#[inline(never)]
+fn div_overflow_fault() -> ! {
+    panic!("fol runtime fault: integer division overflowed")
+}
+
+#[cold]
+#[inline(never)]
+fn mod_zero_fault() -> ! {
+    panic!("fol runtime fault: modulo by zero")
+}
+
+#[cold]
+#[inline(never)]
+fn mod_overflow_fault() -> ! {
+    panic!("fol runtime fault: integer remainder overflowed")
+}
+
 #[inline]
 pub fn div_int<T: FolDivide>(left: T, right: T) -> T {
     match left.checked_quotient(right) {
         Some(value) => value,
-        None if right.is_zero() => panic!("fol runtime fault: division by zero"),
-        None => panic!("fol runtime fault: integer division overflowed"),
+        None if right.is_zero() => div_zero_fault(),
+        None => div_overflow_fault(),
     }
 }
 
@@ -11,8 +35,8 @@ pub fn div_int<T: FolDivide>(left: T, right: T) -> T {
 pub fn mod_int<T: FolDivide>(left: T, right: T) -> T {
     match left.checked_remainder(right) {
         Some(value) => value,
-        None if right.is_zero() => panic!("fol runtime fault: modulo by zero"),
-        None => panic!("fol runtime fault: integer remainder overflowed"),
+        None if right.is_zero() => mod_zero_fault(),
+        None => mod_overflow_fault(),
     }
 }
 

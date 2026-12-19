@@ -45,7 +45,7 @@ pub use crate::{crate_name, CRATE_NAME};
 
 use crate::core::{self, RuntimeTier};
 use std::{
-    borrow::{Borrow, Cow},
+    borrow::Borrow,
     collections::{BTreeMap, BTreeSet},
     fmt,
     ops::{Add, Deref},
@@ -71,8 +71,19 @@ pub fn capabilities() -> RuntimeTier {
     TIER
 }
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct FolStr(Cow<'static, str>);
+const SSO_MAX: usize = 23;
+
+#[derive(Clone)]
+enum FolStrRepr {
+    Static(&'static str),
+    Inline { len: u8, buf: [u8; SSO_MAX] },
+    Owned(String),
+}
+
+#[derive(Clone)]
+pub struct FolStr(FolStrRepr);
+
+const _: () = assert!(std::mem::size_of::<FolStr>() == 32);
 
 impl Default for FolStr {
     #[inline]
@@ -84,53 +95,118 @@ impl Default for FolStr {
 impl FolStr {
     #[inline]
     pub const fn from_static(value: &'static str) -> Self {
-        Self(Cow::Borrowed(value))
+        Self(FolStrRepr::Static(value))
+    }
+
+    #[inline]
+    pub fn from_slice(value: &str) -> Self {
+        let bytes = value.as_bytes();
+        if bytes.len() <= SSO_MAX {
+            let mut buf = [0u8; SSO_MAX];
+            buf[..bytes.len()].copy_from_slice(bytes);
+            return Self(FolStrRepr::Inline {
+                len: bytes.len() as u8,
+                buf,
+            });
+        }
+        Self(FolStrRepr::Owned(value.to_string()))
     }
 
     #[inline]
     pub fn new(value: impl Into<String>) -> Self {
-        Self(Cow::Owned(value.into()))
+        let s = value.into();
+        if s.len() <= SSO_MAX && s.capacity() == 0 {
+            return Self::from_static("");
+        }
+        Self(FolStrRepr::Owned(s))
     }
 
     #[inline]
     pub fn as_str(&self) -> &str {
-        self.0.as_ref()
+        match &self.0 {
+            FolStrRepr::Static(s) => s,
+            FolStrRepr::Inline { len, buf } => {
+                // `Inline` is only constructed from valid UTF-8 `&str` or ASCII bytes.
+                std::str::from_utf8(&buf[..*len as usize]).unwrap_or("")
+            }
+            FolStrRepr::Owned(s) => s.as_str(),
+        }
     }
 
     #[inline]
     pub fn into_inner(self) -> String {
-        self.0.into_owned()
+        match self.0 {
+            FolStrRepr::Static(s) => s.to_string(),
+            FolStrRepr::Inline { len, buf } => std::str::from_utf8(&buf[..len as usize])
+                .unwrap_or("")
+                .to_string(),
+            FolStrRepr::Owned(s) => s,
+        }
     }
 
     #[inline(always)]
     pub fn len(&self) -> usize {
-        self.0.len()
+        match &self.0 {
+            FolStrRepr::Static(s) => s.len(),
+            FolStrRepr::Inline { len, .. } => *len as usize,
+            FolStrRepr::Owned(s) => s.len(),
+        }
     }
 
     #[inline(always)]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.len() == 0
+    }
+}
+
+impl PartialEq for FolStr {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for FolStr {}
+
+impl PartialOrd for FolStr {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for FolStr {
+    #[inline]
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
+
+impl std::hash::Hash for FolStr {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
     }
 }
 
 impl From<&str> for FolStr {
     #[inline]
     fn from(value: &str) -> Self {
-        Self(Cow::Owned(value.to_string()))
+        Self::from_slice(value)
     }
 }
 
 impl From<String> for FolStr {
     #[inline]
     fn from(value: String) -> Self {
-        Self(Cow::Owned(value))
+        Self(FolStrRepr::Owned(value))
     }
 }
 
 impl From<FolStr> for String {
     #[inline]
     fn from(value: FolStr) -> Self {
-        value.0.into_owned()
+        value.into_inner()
     }
 }
 
@@ -157,6 +233,24 @@ impl Deref for FolStr {
     }
 }
 
+#[inline]
+fn concat_str_slices(a: &str, b: &str) -> FolStr {
+    let total = a.len() + b.len();
+    if total <= SSO_MAX {
+        let mut buf = [0u8; SSO_MAX];
+        buf[..a.len()].copy_from_slice(a.as_bytes());
+        buf[a.len()..total].copy_from_slice(b.as_bytes());
+        return FolStr(FolStrRepr::Inline {
+            len: total as u8,
+            buf,
+        });
+    }
+    let mut s = String::with_capacity(total);
+    s.push_str(a);
+    s.push_str(b);
+    FolStr(FolStrRepr::Owned(s))
+}
+
 impl Add for FolStr {
     type Output = FolStr;
 
@@ -169,16 +263,20 @@ impl Add for FolStr {
             return rhs;
         }
         match self.0 {
-            Cow::Owned(mut s) => {
+            FolStrRepr::Owned(mut s) => {
                 s.push_str(rhs.as_str());
-                FolStr(Cow::Owned(s))
+                FolStr(FolStrRepr::Owned(s))
             }
-            Cow::Borrowed(a) => {
-                let mut s = String::with_capacity(a.len() + rhs.len());
-                s.push_str(a);
-                s.push_str(rhs.as_str());
-                FolStr(Cow::Owned(s))
+            FolStrRepr::Inline { len, mut buf } if (len as usize) + rhs.len() <= SSO_MAX => {
+                let n = len as usize;
+                let r = rhs.as_str().as_bytes();
+                buf[n..n + r.len()].copy_from_slice(r);
+                FolStr(FolStrRepr::Inline {
+                    len: (n + r.len()) as u8,
+                    buf,
+                })
             }
+            _ => concat_str_slices(self.as_str(), rhs.as_str()),
         }
     }
 }
@@ -195,16 +293,20 @@ impl Add<&FolStr> for FolStr {
             return rhs.clone();
         }
         match self.0 {
-            Cow::Owned(mut s) => {
+            FolStrRepr::Owned(mut s) => {
                 s.push_str(rhs.as_str());
-                FolStr(Cow::Owned(s))
+                FolStr(FolStrRepr::Owned(s))
             }
-            Cow::Borrowed(a) => {
-                let mut s = String::with_capacity(a.len() + rhs.len());
-                s.push_str(a);
-                s.push_str(rhs.as_str());
-                FolStr(Cow::Owned(s))
+            FolStrRepr::Inline { len, mut buf } if (len as usize) + rhs.len() <= SSO_MAX => {
+                let n = len as usize;
+                let r = rhs.as_str().as_bytes();
+                buf[n..n + r.len()].copy_from_slice(r);
+                FolStr(FolStrRepr::Inline {
+                    len: (n + r.len()) as u8,
+                    buf,
+                })
             }
+            _ => concat_str_slices(self.as_str(), rhs.as_str()),
         }
     }
 }
@@ -214,9 +316,23 @@ impl Add<char> for FolStr {
 
     #[inline]
     fn add(self, rhs: char) -> FolStr {
-        let mut s = self.0.into_owned();
-        s.push(rhs);
-        FolStr(Cow::Owned(s))
+        let mut enc = [0u8; 4];
+        let r = rhs.encode_utf8(&mut enc);
+        match self.0 {
+            FolStrRepr::Owned(mut s) => {
+                s.push_str(r);
+                FolStr(FolStrRepr::Owned(s))
+            }
+            FolStrRepr::Inline { len, mut buf } if (len as usize) + r.len() <= SSO_MAX => {
+                let n = len as usize;
+                buf[n..n + r.len()].copy_from_slice(r.as_bytes());
+                FolStr(FolStrRepr::Inline {
+                    len: (n + r.len()) as u8,
+                    buf,
+                })
+            }
+            _ => concat_str_slices(self.as_str(), r),
+        }
     }
 }
 
@@ -225,10 +341,9 @@ impl Add<FolStr> for char {
 
     #[inline]
     fn add(self, rhs: FolStr) -> FolStr {
-        let mut built = String::with_capacity(rhs.len() + self.len_utf8());
-        built.push(self);
-        built.push_str(rhs.as_str());
-        FolStr(Cow::Owned(built))
+        let mut enc = [0u8; 4];
+        let l = self.encode_utf8(&mut enc);
+        concat_str_slices(l, rhs.as_str())
     }
 }
 
@@ -237,10 +352,9 @@ impl Add<&FolStr> for char {
 
     #[inline]
     fn add(self, rhs: &FolStr) -> FolStr {
-        let mut built = String::with_capacity(rhs.len() + self.len_utf8());
-        built.push(self);
-        built.push_str(rhs.as_str());
-        FolStr(Cow::Owned(built))
+        let mut enc = [0u8; 4];
+        let l = self.encode_utf8(&mut enc);
+        concat_str_slices(l, rhs.as_str())
     }
 }
 
@@ -337,6 +451,13 @@ impl<T> FolVec<T> {
     #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+}
+
+impl<T> AsRef<[T]> for FolVec<T> {
+    #[inline(always)]
+    fn as_ref(&self) -> &[T] {
+        self.as_slice()
     }
 }
 
