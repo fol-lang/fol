@@ -257,15 +257,24 @@ fn backend_config_threads_frontend_machine_target_selection() {
         .build_profile,
         fol_backend::BackendBuildProfile::Debug
     );
-    for optimize in [
-        fol_package::BuildOptimizeMode::ReleaseSafe,
-        fol_package::BuildOptimizeMode::ReleaseFast,
-        fol_package::BuildOptimizeMode::ReleaseSmall,
+    for (optimize, expected) in [
+        (
+            fol_package::BuildOptimizeMode::ReleaseSafe,
+            fol_backend::BackendBuildProfile::Release,
+        ),
+        (
+            fol_package::BuildOptimizeMode::ReleaseFast,
+            fol_backend::BackendBuildProfile::ReleaseFast,
+        ),
+        (
+            fol_package::BuildOptimizeMode::ReleaseSmall,
+            fol_backend::BackendBuildProfile::ReleaseSmall,
+        ),
     ] {
         assert_eq!(
             backend_build_profile_for_optimize(optimize),
-            fol_backend::BackendBuildProfile::Release,
-            "{optimize:?} must select rustc's release profile"
+            expected,
+            "{optimize:?} must select its matching rustc release profile"
         );
     }
 }

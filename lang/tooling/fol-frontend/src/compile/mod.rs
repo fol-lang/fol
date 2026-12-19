@@ -61,7 +61,9 @@ impl FrontendArtifactExecutionSelection {
     fn output_profile(&self) -> FrontendProfile {
         match self.backend_build_profile() {
             fol_backend::BackendBuildProfile::Debug => FrontendProfile::Debug,
-            fol_backend::BackendBuildProfile::Release => FrontendProfile::Release,
+            fol_backend::BackendBuildProfile::Release
+            | fol_backend::BackendBuildProfile::ReleaseFast
+            | fol_backend::BackendBuildProfile::ReleaseSmall => FrontendProfile::Release,
         }
     }
 }
@@ -3356,9 +3358,13 @@ pub(crate) fn backend_build_profile_for_optimize(
 ) -> fol_backend::BackendBuildProfile {
     match optimize {
         fol_package::BuildOptimizeMode::Debug => fol_backend::BackendBuildProfile::Debug,
-        fol_package::BuildOptimizeMode::ReleaseSafe
-        | fol_package::BuildOptimizeMode::ReleaseFast
-        | fol_package::BuildOptimizeMode::ReleaseSmall => fol_backend::BackendBuildProfile::Release,
+        fol_package::BuildOptimizeMode::ReleaseSafe => fol_backend::BackendBuildProfile::Release,
+        fol_package::BuildOptimizeMode::ReleaseFast => {
+            fol_backend::BackendBuildProfile::ReleaseFast
+        }
+        fol_package::BuildOptimizeMode::ReleaseSmall => {
+            fol_backend::BackendBuildProfile::ReleaseSmall
+        }
     }
 }
 

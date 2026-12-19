@@ -154,6 +154,9 @@ fn prune_stale_generated_files(dir: &Path, expected: &std::collections::HashSet<
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
+            if path.file_name().is_some_and(|name| name == "incremental") {
+                continue;
+            }
             prune_stale_generated_files(&path, expected);
             let _ = fs::remove_dir(&path);
         } else if !expected.contains(&path) {
@@ -168,6 +171,19 @@ pub fn prepare_generated_build_dir(output_root: &Path) -> BackendResult<PathBuf>
     ))
 }
 
+fn active_target_cpu() -> Option<String> {
+    std::env::var("FOL_CPU")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn apply_target_cpu_arg(command: &mut Command) {
+    if let Some(cpu) = active_target_cpu() {
+        command.arg("-C").arg(format!("target-cpu={cpu}"));
+    }
+}
+
 fn apply_rustc_profile_args(
     command: &mut Command,
     profile: BackendBuildProfile,
@@ -180,10 +196,21 @@ fn apply_rustc_profile_args(
             command.arg("-C").arg("overflow-checks=yes");
             command.arg("-C").arg("debuginfo=0");
         }
+        BackendBuildProfile::ReleaseFast => {
+            command.arg("-C").arg("opt-level=3");
+            command.arg("-C").arg("overflow-checks=no");
+            command.arg("-C").arg("debuginfo=0");
+        }
+        BackendBuildProfile::ReleaseSmall => {
+            command.arg("-C").arg("opt-level=z");
+            command.arg("-C").arg("overflow-checks=yes");
+            command.arg("-C").arg("debuginfo=0");
+        }
     }
     if panic_strategy == crate::config::BackendPanicStrategy::Abort {
         command.arg("-C").arg("panic=abort");
     }
+    apply_target_cpu_arg(command);
 }
 
 fn apply_final_release_args(
@@ -192,7 +219,7 @@ fn apply_final_release_args(
     product_kind: crate::model::BackendProductKind,
     strip_symbols: bool,
 ) {
-    if profile != BackendBuildProfile::Release {
+    if !profile.is_release() {
         return;
     }
     if matches!(
@@ -212,7 +239,7 @@ fn select_panic_strategy(
     session: &BackendSession,
     config: &BackendConfig,
 ) -> crate::config::BackendPanicStrategy {
-    if config.build_profile != BackendBuildProfile::Release
+    if !config.build_profile.is_release()
         || config.product_kind() != crate::model::BackendProductKind::Executable
         || config.abi_exports.is_some()
         || !config.sanitizers.is_empty()
@@ -367,14 +394,19 @@ fn apply_runtime_profile_args(
 ) {
     match profile {
         BackendBuildProfile::Debug => {}
-        BackendBuildProfile::Release => {
+        BackendBuildProfile::Release | BackendBuildProfile::ReleaseFast => {
             command.arg("-C").arg("opt-level=3");
+            command.arg("-C").arg("debuginfo=0");
+        }
+        BackendBuildProfile::ReleaseSmall => {
+            command.arg("-C").arg("opt-level=z");
             command.arg("-C").arg("debuginfo=0");
         }
     }
     if panic_strategy == crate::config::BackendPanicStrategy::Abort {
         command.arg("-C").arg("panic=abort");
     }
+    apply_target_cpu_arg(command);
 }
 
 pub(crate) fn configure_runtime_rustc_command_with_panic(
@@ -570,6 +602,14 @@ fn configure_generated_crate_rustc_command_impl(
         .arg("-o")
         .arg(binary_path);
     apply_rustc_profile_args(&mut command, profile, panic_strategy);
+    if profile == BackendBuildProfile::Debug {
+        let incr_dir = crate_root.join("incremental");
+        if fs::create_dir_all(&incr_dir).is_ok() {
+            command
+                .arg("-C")
+                .arg(format!("incremental={}", incr_dir.display()));
+        }
+    }
     apply_final_release_args(&mut command, profile, product_kind, strip_symbols);
     if let Some((entry_crate_name, entry_rlib, auxiliary_build_dir)) = auxiliary_entry {
         // Keep `--extern` and its assignment as two exact argv items. The
@@ -1624,8 +1664,11 @@ fn try_fast_asm_relink_or_cache(
             if panic_strategy == crate::config::BackendPanicStrategy::Abort {
                 link_cmd.arg("-C").arg("panic=abort");
             }
+            apply_target_cpu_arg(&mut link_cmd);
         }
-        BackendBuildProfile::Release => {
+        BackendBuildProfile::Release
+        | BackendBuildProfile::ReleaseFast
+        | BackendBuildProfile::ReleaseSmall => {
             apply_rustc_profile_args(&mut link_cmd, profile, panic_strategy);
             apply_final_release_args(
                 &mut link_cmd,
