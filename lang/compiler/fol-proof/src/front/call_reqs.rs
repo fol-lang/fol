@@ -152,30 +152,10 @@ pub(super) fn verify_call_site_reqs(
             continue;
         }
 
-        // Fast Path B: try proving the whole caller total via callee specs.
-        let caller_ns: Vec<String> = caller_path
-            .rsplit_once("::")
-            .map(|(head, _)| head.split("::").map(str::to_string).collect())
-            .unwrap_or_default();
-        if !contract_by_path.contains_key(caller_path.as_str())
-            && r.reflect(session, &caller_path).is_ok()
-        {
-            if let Some(rfn) = r.reflected(&caller_path).cloned() {
-                if prove_caller_unconditionally_total(session, &rfn, &caller_ns) {
-                    for &(_, instr_id, callee_id, _) in &call_sites {
-                        if req_callees[&callee_id].is_verified_guarded {
-                            out.verified_call_sites
-                                .entry(caller_path.clone())
-                                .or_default()
-                                .insert(instr_id);
-                        }
-                    }
-                    continue;
-                }
-            }
-        }
-
-        // Path C: per-call-site dominating-guard verification on the lowered CFG.
+        // Path B (fast per-call-site dominating-guard verification on the lowered CFG).
+        // Runs before whole-routine reflection so callers with many calls or `.echo`
+        // discharge constant/guarded `req`s in < 1ms each; any remaining unproved
+        // call sites fall back to whole-routine reflection below.
         let cfg = CallerCfgInfo::build(caller);
         let caller_file = caller
             .source_unit_id
@@ -188,6 +168,7 @@ pub(super) fn verify_call_site_reqs(
             .map(|u| u.path.clone())
             .unwrap_or_default();
 
+        let mut remaining_unproved: Vec<(LoweredInstrId, LoweredRoutineId, String)> = Vec::new();
         for (block_id, instr_id, callee_id, args) in call_sites {
             let callee_info = &req_callees[&callee_id];
             match prove_call_site_with_guards(
@@ -208,42 +189,74 @@ pub(super) fn verify_call_site_reqs(
                             .insert(instr_id);
                     }
                 }
-                Err(unproved_goal) if opts.check_call_reqs => {
-                    let diag_file =
-                        if !caller_file.is_empty() && input.sources.contains_key(&caller_file) {
-                            caller_file.clone()
-                        } else {
-                            callee_info.file.clone()
-                        };
-                    let span = if diag_file == callee_info.file {
-                        callee_info.span
-                    } else {
-                        Span::default()
-                    };
-                    out.diagnostics.push(locate(
-                        input,
-                        &diag_file,
-                        ProofError {
-                            decl: format!("{caller_path} -> {}", callee_info.path),
-                            span,
-                            kind: ProofErrorKind::LawUnproven(Box::new(LawUnproven {
-                                standard: "contract".to_string(),
-                                law: "req".to_string(),
-                                ty: callee_info.path.clone(),
-                                generics: Vec::new(),
-                                fault: LawFault::Missing {
-                                    law_text: format!(
-                                        "call to `{}` from `{caller_path}` does not prove precondition:\n{unproved_goal}",
-                                        callee_info.path
-                                    ),
-                                    generics: Vec::new(),
-                                    tried: vec!["call-site guard + lia".to_string()],
-                                },
-                            })),
-                        },
-                    ));
+                Err(unproved_goal) => {
+                    remaining_unproved.push((instr_id, callee_id, unproved_goal));
                 }
-                Err(_) => {}
+            }
+        }
+        if remaining_unproved.is_empty() {
+            continue;
+        }
+
+        // Fallback: try proving the whole caller unconditionally total via callee specs.
+        let caller_ns: Vec<String> = caller_path
+            .rsplit_once("::")
+            .map(|(head, _)| head.split("::").map(str::to_string).collect())
+            .unwrap_or_default();
+        if !contract_by_path.contains_key(caller_path.as_str())
+            && r.reflect(session, &caller_path).is_ok()
+        {
+            if let Some(rfn) = r.reflected(&caller_path).cloned() {
+                if prove_caller_unconditionally_total(session, &rfn, &caller_ns) {
+                    for &(instr_id, callee_id, _) in &remaining_unproved {
+                        if req_callees[&callee_id].is_verified_guarded {
+                            out.verified_call_sites
+                                .entry(caller_path.clone())
+                                .or_default()
+                                .insert(instr_id);
+                        }
+                    }
+                    continue;
+                }
+            }
+        }
+
+        if opts.check_call_reqs {
+            for (_, callee_id, unproved_goal) in remaining_unproved {
+                let callee_info = &req_callees[&callee_id];
+                let diag_file =
+                    if !caller_file.is_empty() && input.sources.contains_key(&caller_file) {
+                        caller_file.clone()
+                    } else {
+                        callee_info.file.clone()
+                    };
+                let span = if diag_file == callee_info.file {
+                    callee_info.span
+                } else {
+                    Span::default()
+                };
+                out.diagnostics.push(locate(
+                    input,
+                    &diag_file,
+                    ProofError {
+                        decl: format!("{caller_path} -> {}", callee_info.path),
+                        span,
+                        kind: ProofErrorKind::LawUnproven(Box::new(LawUnproven {
+                            standard: "contract".to_string(),
+                            law: "req".to_string(),
+                            ty: callee_info.path.clone(),
+                            generics: Vec::new(),
+                            fault: LawFault::Missing {
+                                law_text: format!(
+                                    "call to `{}` from `{caller_path}` does not prove precondition:\n{unproved_goal}",
+                                    callee_info.path
+                                ),
+                                generics: Vec::new(),
+                                tried: vec!["call-site guard + lia".to_string()],
+                            },
+                        })),
+                    },
+                ));
             }
         }
     }
