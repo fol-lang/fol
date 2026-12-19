@@ -18,7 +18,7 @@ pub(crate) struct ParallelThmResult {
     pub name: String,
     pub fingerprint: u64,
     pub accepted: bool,
-    pub export_text: Option<String>,
+    pub export_bytes: Option<Vec<u8>>,
     pub trace: Vec<TraceEntry>,
     pub tactic_count: usize,
     pub errors: Vec<ProofError>,
@@ -185,8 +185,11 @@ impl Session {
         let res = match self.check_decl(&m.namespace, d, &mut record) {
             Ok(()) => {
                 let emitted = &self.engine.emitted[snapshot..];
-                let export_text = if emitted.len() == 1 {
-                    Some(fol_kernel::write_export(&self.engine.k.store, emitted))
+                let export_bytes = if emitted.len() == 1 {
+                    Some(fol_kernel::write_binary_export(
+                        &self.engine.k.store,
+                        emitted,
+                    ))
                 } else {
                     None
                 };
@@ -194,7 +197,7 @@ impl Session {
                     name,
                     fingerprint: fp,
                     accepted: true,
-                    export_text,
+                    export_bytes,
                     trace: record.trace,
                     tactic_count: record.tactic_count,
                     errors: Vec::new(),
@@ -204,7 +207,7 @@ impl Session {
                 name,
                 fingerprint: fp,
                 accepted: false,
-                export_text: None,
+                export_bytes: None,
                 trace: record.trace,
                 tactic_count: record.tactic_count,
                 errors: vec![e],
@@ -242,9 +245,11 @@ impl Session {
             report.errors = res.errors;
             return Ok(report);
         }
-        let text = res.export_text.ok_or(())?;
-        with_big_stack(|| self.replay_cached(&m.namespace, t, &text)).map_err(|_| ())?;
+        let bytes = res.export_bytes.ok_or(())?;
+        let decl = with_big_stack(|| self.replay_cached_binary(&m.namespace, t, &bytes))
+            .map_err(|_| ())?;
         if let Some(c) = cache {
+            let text = fol_kernel::write_export(&self.engine.k.store, &[decl]);
             c.store(&res.name, res.fingerprint, text);
         }
         let record = DeclRecord {
@@ -369,18 +374,48 @@ impl Session {
 
     /// Binds a cached declaration to the source statement and kernel-checks its proof.
     fn replay_cached(&mut self, ns: &[String], t: &ThmDecl, text: &str) -> Result<(), String> {
+        self.replay_cached_with(ns, t, |store| {
+            let mut reader = fol_kernel::ExportReader::new(text);
+            let mut decls = Vec::new();
+            while let Some(item) = reader.next_declaration(store) {
+                let (_, decl) = item.map_err(|e| e.to_string())?;
+                decls.push(decl);
+            }
+            Ok(decls)
+        })
+        .map(|_| ())
+    }
+
+    fn replay_cached_binary(
+        &mut self,
+        ns: &[String],
+        t: &ThmDecl,
+        bytes: &[u8],
+    ) -> Result<Declaration, String> {
+        self.replay_cached_with(ns, t, |store| {
+            fol_kernel::read_binary_export(store, bytes)
+                .ok_or_else(|| "corrupt binary proof export".to_string())
+        })
+    }
+
+    fn replay_cached_with(
+        &mut self,
+        ns: &[String],
+        t: &ThmDecl,
+        decode: impl FnOnce(&mut fol_kernel::Store) -> Result<Vec<Declaration>, String>,
+    ) -> Result<Declaration, String> {
         let mark = self.engine.statement_checkpoint();
         let limits = kernel_limits(t.opts.lim.unwrap_or(DEFAULT_FUEL));
         let checked = self
-            .prepare_cached(ns, t, text, limits)
+            .prepare_cached_with(ns, t, decode, limits)
             .and_then(|(name, decl)| {
                 self.engine
-                    .add_decl(decl, limits)
+                    .add_decl(decl.clone(), limits)
                     .map_err(|e| e.to_string())?;
-                Ok(name)
+                Ok((name, decl))
             });
-        let expected = match checked {
-            Ok(name) => name,
+        let (expected, decl) = match checked {
+            Ok(pair) => pair,
             Err(error) => {
                 self.engine.discard_statement(mark);
                 return Err(error);
@@ -396,14 +431,14 @@ impl Session {
         if t.opts.smp {
             self.engine.globals.smp.push(expected);
         }
-        Ok(())
+        Ok(decl)
     }
 
-    fn prepare_cached(
+    fn prepare_cached_with(
         &mut self,
         ns: &[String],
         t: &ThmDecl,
-        text: &str,
+        decode: impl FnOnce(&mut fol_kernel::Store) -> Result<Vec<Declaration>, String>,
         limits: fol_kernel::Limits,
     ) -> Result<(NameId, Declaration), String> {
         if t.opts.axm != t.proof.is_none() {
@@ -413,12 +448,7 @@ impl Session {
             .engine
             .elab_thm_statement(ns, t)
             .map_err(|e| e.to_string())?;
-        let mut reader = fol_kernel::ExportReader::new(text);
-        let mut decls = Vec::new();
-        while let Some(item) = reader.next_declaration(&mut self.engine.k.store) {
-            let (_, decl) = item.map_err(|e| e.to_string())?;
-            decls.push(decl);
-        }
+        let decls = decode(&mut self.engine.k.store)?;
         let expected = self.engine.decl_name(ns, &t.name.text);
         let [decl] = decls.as_slice() else {
             return Err("cache entry contains auxiliary or missing declarations".to_string());
@@ -440,8 +470,8 @@ impl Session {
         if *name != expected || *level_params != statement.level_params {
             return Err("cached name or universe parameters differ from source".to_string());
         }
-        let same_type =
-            fol_kernel::TypeChecker::new(&mut self.engine.k.store, &self.engine.k.env, limits)
+        let same_type = statement.ty == *ty
+            || fol_kernel::TypeChecker::new(&mut self.engine.k.store, &self.engine.k.env, limits)
                 .is_def_eq(statement.ty, *ty)
                 .map_err(|e| e.to_string())?;
         if !same_type {

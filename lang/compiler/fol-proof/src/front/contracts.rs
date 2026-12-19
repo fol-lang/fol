@@ -433,14 +433,44 @@ fn replay_cached_contract(
     spec_ty: ExprId,
     text: &str,
 ) -> Result<(), String> {
+    replay_cached_contract_with(session, spec_kname, spec_ty, |store| {
+        let mut reader = fol_kernel::ExportReader::new(text);
+        let mut decls = Vec::new();
+        while let Some(item) = reader.next_declaration(store) {
+            let (_, decl) = item.map_err(|e| e.to_string())?;
+            decls.push(decl);
+        }
+        Ok(decls)
+    })
+}
+
+fn replay_cached_contract_binary(
+    session: &mut Session,
+    spec_kname: NameId,
+    spec_ty: ExprId,
+    bytes: &[u8],
+) -> Result<(), String> {
+    replay_cached_contract_with(session, spec_kname, spec_ty, |store| {
+        fol_kernel::read_binary_export(store, bytes)
+            .ok_or_else(|| "invalid binary contract export".to_string())
+    })
+}
+
+fn replay_cached_contract_with(
+    session: &mut Session,
+    spec_kname: NameId,
+    spec_ty: ExprId,
+    decode: impl FnOnce(&mut fol_kernel::Store) -> Result<Vec<Declaration>, String>,
+) -> Result<(), String> {
     let mark = session.engine.statement_checkpoint();
     let limits = kernel_limits(DEFAULT_FUEL);
-    let mut reader = fol_kernel::ExportReader::new(text);
-    let mut decls = Vec::new();
-    while let Some(item) = reader.next_declaration(&mut session.engine.k.store) {
-        let (_, decl) = item.map_err(|e| e.to_string())?;
-        decls.push(decl);
-    }
+    let decls = match decode(&mut session.engine.k.store) {
+        Ok(d) => d,
+        Err(e) => {
+            session.engine.discard_statement(mark);
+            return Err(e);
+        }
+    };
     let [decl] = decls.as_slice() else {
         session.engine.discard_statement(mark);
         return Err("cached contract export is not a single theorem".to_string());
@@ -450,10 +480,11 @@ fn replay_cached_contract(
         return Err("cached contract export is not a theorem".to_string());
     };
     let same = *name == spec_kname
-        && session
-            .engine
-            .with_tc(|tc| tc.is_def_eq(*ty, spec_ty))
-            .unwrap_or(false);
+        && (*ty == spec_ty
+            || session
+                .engine
+                .with_tc(|tc| tc.is_def_eq(*ty, spec_ty))
+                .unwrap_or(false));
     if !same {
         session.engine.discard_statement(mark);
         return Err("cached contract type mismatch".to_string());
@@ -656,11 +687,11 @@ fn check_contract_batch(
             continue;
         }
 
-        let mut worker_out: Vec<Option<Result<String, String>>> =
+        let mut worker_out: Vec<Option<Result<Vec<u8>, String>>> =
             (0..wave.len()).map(|_| None).collect();
         let worker_count = super::run::wave_worker_count(jobs, pending_jobs.len());
         let next_job = AtomicUsize::new(0);
-        let results_mutex: Mutex<&mut Vec<Option<Result<String, String>>>> =
+        let results_mutex: Mutex<&mut Vec<Option<Result<Vec<u8>, String>>>> =
             Mutex::new(&mut worker_out);
         let base_session = &*session;
         let jobs_ref = &pending_jobs;
@@ -704,7 +735,7 @@ fn check_contract_batch(
                                                     ty: spec_ty,
                                                     value: proof,
                                                 };
-                                                let export = fol_kernel::write_export(
+                                                let export = fol_kernel::write_binary_export(
                                                     &local.engine.k.store,
                                                     std::slice::from_ref(&decl),
                                                 );
@@ -739,12 +770,12 @@ fn check_contract_batch(
             };
             let c = &input.contracts[job.contract_idx];
             match worker_out[slot].take() {
-                Some(Ok(export_text))
-                    if replay_cached_contract(
+                Some(Ok(export_bytes))
+                    if replay_cached_contract_binary(
                         session,
                         job.spec_kname,
                         job.spec_ty,
-                        &export_text,
+                        &export_bytes,
                     )
                     .is_ok() =>
                 {
@@ -755,7 +786,13 @@ fn check_contract_batch(
                         .insert(job.rfn.kernel, job.spec_kname);
                     record_contract_spec_fingerprint(session, r, c, &job.rfn, &job.spec_path);
                     if let Some(vc) = cache.as_deref_mut() {
-                        vc.store(&job.spec_path, job.contract_cache_fp, export_text);
+                        if let Some(last) = session.engine.emitted.last() {
+                            let export_text = fol_kernel::write_export(
+                                &session.engine.k.store,
+                                std::slice::from_ref(last),
+                            );
+                            vc.store(&job.spec_path, job.contract_cache_fp, export_text);
+                        }
                     }
                     let axioms = session.axioms_of(&job.spec_path).unwrap_or_default();
                     out.verdicts.push(Verdict {
