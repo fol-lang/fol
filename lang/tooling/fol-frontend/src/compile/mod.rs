@@ -3037,6 +3037,92 @@ fn resolver_config(
     crate::roots::workspace_resolver_config(config, workspace)
 }
 
+type StdModuleGraph = (
+    std::collections::BTreeSet<String>,
+    std::collections::BTreeMap<String, Vec<String>>,
+);
+
+fn cached_std_module_graph(std_root: &Path) -> Option<StdModuleGraph> {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::PathBuf;
+    type CacheMap = std::sync::Mutex<std::collections::HashMap<PathBuf, Option<StdModuleGraph>>>;
+    static CACHE: std::sync::OnceLock<CacheMap> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Some(hit) = cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(std_root)
+        .cloned()
+    {
+        return hit;
+    }
+    let computed = (|| -> Option<StdModuleGraph> {
+        let std_lib_path = std_root.join("lib.fol");
+        let std_lib_text = std::fs::read_to_string(&std_lib_path).ok()?;
+        let mut known_mods = BTreeSet::new();
+        for raw_line in std_lib_text.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with("//") {
+                continue;
+            }
+            let rest = line.strip_prefix("use ")?.trim();
+            let colon = rest.find(':')?;
+            let name = rest[..colon].trim();
+            let after_colon = rest[colon + 1..].trim();
+            if !after_colon.starts_with("loc") || !after_colon.contains(&format!("\"{name}\"")) {
+                return None;
+            }
+            if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                known_mods.insert(name.to_string());
+            } else {
+                return None;
+            }
+        }
+        if known_mods.is_empty() {
+            return None;
+        }
+        let mut deps: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for module in &known_mods {
+            let mut mod_deps = BTreeSet::new();
+            let dir = std_root.join(module);
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) != Some("fol") {
+                        continue;
+                    }
+                    let Ok(text) = std::fs::read_to_string(&path) else {
+                        continue;
+                    };
+                    let bytes = text.as_bytes();
+                    let mut search_from = 0usize;
+                    while let Some(pos) = text[search_from..].find("\"../") {
+                        let start = search_from + pos + 4;
+                        let mut end = start;
+                        while end < bytes.len()
+                            && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+                        {
+                            end += 1;
+                        }
+                        let dep = &text[start..end];
+                        if known_mods.contains(dep) {
+                            mod_deps.insert(dep.to_string());
+                        }
+                        search_from = end.max(start);
+                    }
+                }
+            }
+            deps.insert(module.clone(), mod_deps.into_iter().collect());
+        }
+        Some((known_mods, deps))
+    })();
+    cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(std_root.to_path_buf(), computed.clone());
+    computed
+}
+
 /// Computes the exact transitive set of bundled `std` submodules referenced by
 /// `prepared`, or returns `None` to fall back to loading all of `std`.
 fn compute_needed_std_submodules(
@@ -3045,7 +3131,7 @@ fn compute_needed_std_submodules(
     std_root: &Path,
 ) -> Option<std::collections::BTreeSet<String>> {
     use fol_package::PackageDependencySourceKind;
-    use fol_parser::ast::{AstNode, QualifiedPath};
+    use fol_parser::ast::AstNode;
     use std::collections::{BTreeSet, VecDeque};
     use std::path::PathBuf;
 
@@ -3060,57 +3146,12 @@ fn compute_needed_std_submodules(
         }
     }
 
-    let std_lib_path = std_root.join("lib.fol");
-    let std_lib_text = std::fs::read_to_string(&std_lib_path).ok()?;
-    let mut known_mods = BTreeSet::new();
-    for raw_line in std_lib_text.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with("//") {
-            continue;
-        }
-        let rest = line.strip_prefix("use ")?.trim();
-        let colon = rest.find(':')?;
-        let name = rest[..colon].trim();
-        let after_colon = rest[colon + 1..].trim();
-        if !after_colon.starts_with("loc") || !after_colon.contains(&format!("\"{name}\"")) {
-            return None;
-        }
-        if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-            known_mods.insert(name.to_string());
-        } else {
-            return None;
-        }
-    }
-    if known_mods.is_empty() {
-        return None;
-    }
-
+    let (known_mods, std_deps) = cached_std_module_graph(std_root)?;
     let canonical_pkg_root = std::fs::canonicalize(package_root).ok()?;
-    let mut pkg_fol_files: Vec<PathBuf> = Vec::new();
-    let mut dir_queue: VecDeque<PathBuf> = VecDeque::new();
-    dir_queue.push_back(canonical_pkg_root.clone());
-    while let Some(dir) = dir_queue.pop_front() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name();
-            let name_str = name.to_string_lossy();
-            if path.is_dir() {
-                if !matches!(name_str.as_ref(), ".fol" | "target" | ".git") {
-                    dir_queue.push_back(path);
-                }
-            } else if path.extension().and_then(|e| e.to_str()) == Some("fol")
-                && name_str != "build.fol"
-            {
-                pkg_fol_files.push(path);
-            }
-        }
-    }
 
     let mut std_aliases = BTreeSet::new();
     let mut needed = BTreeSet::new();
+    let mut has_loc_import = false;
     for unit in &prepared.syntax.source_units {
         let unit_dir = Path::new(&unit.path).parent().unwrap_or(package_root);
         for item in &unit.items {
@@ -3133,6 +3174,7 @@ fn compute_needed_std_submodules(
                 let is_loc = matches!(path_type, fol_parser::ast::FolType::Location { .. });
                 let is_pkg = matches!(path_type, fol_parser::ast::FolType::Package { .. });
                 if is_loc {
+                    has_loc_import = true;
                     let target = fol_package::resolve_directory_target(unit_dir, import_target);
                     let canon = std::fs::canonicalize(&target).ok()?;
                     if !canon.starts_with(&canonical_pkg_root) {
@@ -3155,44 +3197,67 @@ fn compute_needed_std_submodules(
             }
         }
     }
-    let _ = std::marker::PhantomData::<QualifiedPath>;
 
-    let mut file_texts: Vec<(PathBuf, String)> = Vec::with_capacity(pkg_fol_files.len());
-    for file_path in pkg_fol_files {
-        let text = std::fs::read_to_string(&file_path).ok()?;
-        let file_dir = file_path.parent().unwrap_or(&canonical_pkg_root);
-        for raw_line in text.lines() {
-            let line = raw_line.trim();
-            if let Some(rest) = line.strip_prefix("use ") {
-                if let Some(colon) = rest.find(':') {
-                    let alias = rest[..colon].trim();
-                    let rhs = rest[colon + 1..].trim();
-                    if rhs.starts_with("loc") {
-                        if let Some(q1) = rhs.find('"') {
-                            if let Some(q2) = rhs[q1 + 1..].find('"') {
-                                let target_str = &rhs[q1 + 1..q1 + 1 + q2];
-                                let target =
-                                    fol_package::resolve_directory_target(file_dir, target_str);
-                                let Ok(canon) = std::fs::canonicalize(&target) else {
-                                    return None;
-                                };
-                                if !canon.starts_with(&canonical_pkg_root) {
-                                    return None;
+    if has_loc_import || !std_aliases.is_empty() {
+        let mut pkg_fol_files: Vec<PathBuf> = Vec::new();
+        let mut dir_queue: VecDeque<PathBuf> = VecDeque::new();
+        dir_queue.push_back(canonical_pkg_root.clone());
+        while let Some(dir) = dir_queue.pop_front() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if path.is_dir() {
+                    if !matches!(name_str.as_ref(), ".fol" | "target" | ".git") {
+                        dir_queue.push_back(path);
+                    }
+                } else if path.extension().and_then(|e| e.to_str()) == Some("fol")
+                    && name_str != "build.fol"
+                {
+                    pkg_fol_files.push(path);
+                }
+            }
+        }
+        let mut file_texts: Vec<(PathBuf, String)> = Vec::with_capacity(pkg_fol_files.len());
+        for file_path in pkg_fol_files {
+            let text = std::fs::read_to_string(&file_path).ok()?;
+            let file_dir = file_path.parent().unwrap_or(&canonical_pkg_root);
+            for raw_line in text.lines() {
+                let line = raw_line.trim();
+                if let Some(rest) = line.strip_prefix("use ") {
+                    if let Some(colon) = rest.find(':') {
+                        let alias = rest[..colon].trim();
+                        let rhs = rest[colon + 1..].trim();
+                        if rhs.starts_with("loc") {
+                            if let Some(q1) = rhs.find('"') {
+                                if let Some(q2) = rhs[q1 + 1..].find('"') {
+                                    let target_str = &rhs[q1 + 1..q1 + 1 + q2];
+                                    let target =
+                                        fol_package::resolve_directory_target(file_dir, target_str);
+                                    let Ok(canon) = std::fs::canonicalize(&target) else {
+                                        return None;
+                                    };
+                                    if !canon.starts_with(&canonical_pkg_root) {
+                                        return None;
+                                    }
                                 }
                             }
-                        }
-                    } else if rhs.starts_with("pkg") {
-                        if let Some(q1) = rhs.find('"') {
-                            if let Some(q2) = rhs[q1 + 1..].find('"') {
-                                let target_str = &rhs[q1 + 1..q1 + 1 + q2];
-                                let mut parts = target_str.split('/');
-                                if matches!(parts.next(), Some("std" | "standard")) {
-                                    if let Some(sub) = parts.next() {
-                                        if known_mods.contains(sub) {
-                                            needed.insert(sub.to_string());
+                        } else if rhs.starts_with("pkg") {
+                            if let Some(q1) = rhs.find('"') {
+                                if let Some(q2) = rhs[q1 + 1..].find('"') {
+                                    let target_str = &rhs[q1 + 1..q1 + 1 + q2];
+                                    let mut parts = target_str.split('/');
+                                    if matches!(parts.next(), Some("std" | "standard")) {
+                                        if let Some(sub) = parts.next() {
+                                            if known_mods.contains(sub) {
+                                                needed.insert(sub.to_string());
+                                            }
+                                        } else if !alias.is_empty() {
+                                            std_aliases.insert(alias.to_string());
                                         }
-                                    } else if !alias.is_empty() {
-                                        std_aliases.insert(alias.to_string());
                                     }
                                 }
                             }
@@ -3200,65 +3265,43 @@ fn compute_needed_std_submodules(
                     }
                 }
             }
+            file_texts.push((file_path, text));
         }
-        file_texts.push((file_path, text));
+
+        for (_path, text) in &file_texts {
+            let bytes = text.as_bytes();
+            for alias in &std_aliases {
+                let needle = format!("{alias}::");
+                let mut search_from = 0usize;
+                while let Some(pos) = text[search_from..].find(&needle) {
+                    let start = search_from + pos + needle.len();
+                    let mut end = start;
+                    while end < bytes.len()
+                        && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+                    {
+                        end += 1;
+                    }
+                    let ident = &text[start..end];
+                    if known_mods.contains(ident) {
+                        needed.insert(ident.to_string());
+                    }
+                    search_from = end.max(start);
+                }
+            }
+        }
     }
 
     if std_aliases.is_empty() && needed.is_empty() {
         return None;
     }
 
-    for (_path, text) in &file_texts {
-        let bytes = text.as_bytes();
-        for alias in &std_aliases {
-            let needle = format!("{alias}::");
-            let mut search_from = 0usize;
-            while let Some(pos) = text[search_from..].find(&needle) {
-                let start = search_from + pos + needle.len();
-                let mut end = start;
-                while end < bytes.len()
-                    && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
-                {
-                    end += 1;
-                }
-                let ident = &text[start..end];
-                if known_mods.contains(ident) {
-                    needed.insert(ident.to_string());
-                }
-                search_from = end.max(start);
-            }
-        }
-    }
-
     let mut queue: VecDeque<String> = needed.iter().cloned().collect();
     while let Some(module) = queue.pop_front() {
-        let dir = std_root.join(&module);
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("fol") {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let bytes = text.as_bytes();
-            let mut search_from = 0usize;
-            while let Some(pos) = text[search_from..].find("\"../") {
-                let start = search_from + pos + 4;
-                let mut end = start;
-                while end < bytes.len()
-                    && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
-                {
-                    end += 1;
+        if let Some(deps) = std_deps.get(&module) {
+            for dep in deps {
+                if needed.insert(dep.clone()) {
+                    queue.push_back(dep.clone());
                 }
-                let dep = &text[start..end];
-                if known_mods.contains(dep) && needed.insert(dep.to_string()) {
-                    queue.push_back(dep.to_string());
-                }
-                search_from = end.max(start);
             }
         }
     }
