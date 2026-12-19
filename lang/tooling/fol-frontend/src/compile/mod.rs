@@ -992,6 +992,7 @@ fn build_selected_artifacts_inner(
             selected_backend_config.auxiliary_rust_plan =
                 prepared_interop.map(|prepared| prepared.backend_plan);
             selected_backend_config.sanitizers = requested_sanitizers(config)?;
+            selected_backend_config.panic_strategy = requested_panic_strategy(config)?;
             // The plan reaches the backend whole, rather than as the three fields
             // `backend_config` copies out of it.
             let resolved_plan = selection.resolved_plan();
@@ -3347,6 +3348,18 @@ pub(crate) fn requested_sanitizers(
     match config.sanitize_override.as_deref() {
         None => Ok(Vec::new()),
         Some(raw) => fol_backend::BackendSanitizer::parse_list(raw)
+            .map_err(|error| FrontendError::new(FrontendErrorKind::InvalidInput, error)),
+    }
+}
+
+/// The `--panic` / `--trap` / `FOL_PANIC` override, validated eagerly.
+pub(crate) fn requested_panic_strategy(
+    config: &FrontendConfig,
+) -> FrontendResult<Option<fol_backend::BackendPanicStrategy>> {
+    match config.panic_override.as_deref() {
+        None => Ok(None),
+        Some(raw) => fol_backend::BackendPanicStrategy::parse(raw)
+            .map(Some)
             .map_err(|error| FrontendError::new(FrontendErrorKind::InvalidInput, error)),
     }
 }

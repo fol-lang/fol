@@ -299,6 +299,9 @@ fn apply_build_option_args(config: &mut FrontendConfig, options: &cli::BuildOpti
     if let Some(sanitize) = &options.sanitize {
         config.sanitize_override = Some(sanitize.clone());
     }
+    if let Some(panic_strategy) = &options.panic_strategy {
+        config.panic_override = Some(panic_strategy.clone());
+    }
     let mut overrides = options.build_options.clone();
     // Merge -D shorthand into overrides; -Dtarget=X and -Doptimize=X take precedence
     for define in &options.define {
@@ -577,6 +580,18 @@ mod tests {
             Some("release-fast")
         );
         assert_eq!(config.build_option_overrides, vec!["jobs=16".to_string()]);
+    }
+
+    #[test]
+    fn frontend_config_from_cli_keeps_panic_and_trap_flags() {
+        let cli_trap = FrontendCli::parse_from(["fol", "code", "build", "--trap"]);
+        let config_trap = frontend_config_from_cli(&cli_trap, None);
+        assert_eq!(config_trap.panic_override.as_deref(), Some("abort"));
+
+        let cli_unwind =
+            FrontendCli::parse_from(["fol", "code", "build", "--release", "--panic", "unwind"]);
+        let config_unwind = frontend_config_from_cli(&cli_unwind, None);
+        assert_eq!(config_unwind.panic_override.as_deref(), Some("unwind"));
     }
 
     #[test]

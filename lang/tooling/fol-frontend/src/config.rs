@@ -24,6 +24,8 @@ pub struct FrontendConfig {
     pub interop_temporary_parent_override: Option<PathBuf>,
     /// Comma-separated C sanitizer runtimes to link, parsed at build time.
     pub sanitize_override: Option<String>,
+    /// Explicit panic strategy (`abort`, `trap`, or `unwind`) overriding auto-selection.
+    pub panic_override: Option<String>,
     pub keep_build_dir: bool,
     pub locked_fetch: bool,
     pub offline_fetch: bool,
@@ -61,6 +63,7 @@ impl Default for FrontendConfig {
             interop_compiler_override: None,
             interop_temporary_parent_override: None,
             sanitize_override: None,
+            panic_override: None,
             keep_build_dir: false,
             locked_fetch: false,
             offline_fetch: false,
@@ -117,6 +120,7 @@ impl FrontendConfig {
         config.interop_temporary_parent_override =
             std::env::var_os("FOL_INTEROP_TEMP").map(PathBuf::from);
         config.sanitize_override = std::env::var("FOL_SANITIZE").ok();
+        config.panic_override = std::env::var("FOL_PANIC").ok();
         config.build_option_overrides = std::env::var("FOL_BUILD_OPTIONS")
             .ok()
             .map(|value| {

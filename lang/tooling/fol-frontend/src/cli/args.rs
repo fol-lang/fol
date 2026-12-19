@@ -74,6 +74,7 @@ pub struct BuildOptionArgs {
     pub build_options: Vec<String>,
     pub define: Vec<String>,
     pub sanitize: Option<String>,
+    pub panic_strategy: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

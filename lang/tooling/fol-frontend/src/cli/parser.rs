@@ -1199,6 +1199,10 @@ fn parse_test_command(
                     cmd.options.build_optimize = Some(cursor.take_value(&token, "optimize")?)
                 }
                 "--sanitize" => cmd.options.sanitize = Some(cursor.take_value(&token, "sanitize")?),
+                "--panic" => {
+                    cmd.options.panic_strategy = Some(cursor.take_value(&token, "panic")?)
+                }
+                "--trap" => cmd.options.panic_strategy = Some("abort".to_string()),
                 "--build-option" => cmd
                     .options
                     .build_options
@@ -2081,6 +2085,8 @@ fn parse_build_flag(
         "--target" => options.build_target = Some(cursor.take_value(token, "target")?),
         "--optimize" => options.build_optimize = Some(cursor.take_value(token, "optimize")?),
         "--sanitize" => options.sanitize = Some(cursor.take_value(token, "sanitize")?),
+        "--panic" => options.panic_strategy = Some(cursor.take_value(token, "panic")?),
+        "--trap" => options.panic_strategy = Some("abort".to_string()),
         "--build-option" => options
             .build_options
             .push(cursor.take_value(token, "build-option")?),
