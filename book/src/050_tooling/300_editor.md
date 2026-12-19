@@ -50,9 +50,11 @@ It is responsible for:
 - go-to-definition, go-to-type-definition, and go-to-implementation
 - current-document symbol highlights
 - whole-document formatting
-- code actions for exact compiler suggestions
-  The current shipped inventory is intentionally one diagnostic family:
-  unresolved-name replacements where the compiler attached an exact replacement.
+- code actions for exact compiler suggestions and proof failures
+  The current shipped inventory is intentionally narrow: unresolved-name
+  replacements where the compiler attached an exact replacement, and proof
+  quick-fix skeletons (`admit;`, `fix h;`, `cas`/`ind`) on
+  `V1002`/`V1004`/`V1005` diagnostics.
 - signature help for plain and qualified routine calls
 - references
 - prepare-rename and rename for same-file local bindings, routine parameters,

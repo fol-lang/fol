@@ -17,7 +17,7 @@ Current editor non-goals:
 - no `textDocument/rangeFormatting` until structure-safe partial formatting
   exists
 - no claims that code actions cover more than the currently shipped exact
-  replacement inventory
+  replacement and proof-skeleton (`V1002`/`V1004`/`V1005`) inventory
 
 The intended split is:
 

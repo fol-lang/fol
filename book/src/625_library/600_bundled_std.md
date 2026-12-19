@@ -5,6 +5,10 @@ FOL ships its standard library source with the toolchain.
 Current phase:
 
 - bundled `std` ships 26 FOL modules under `lang/library/std/`
+- during `fol code check` and `fol code build`, the frontend loads only the
+  `std::*` submodules referenced by the package (and its `loc` siblings and
+  transitive `std` dependencies); set `FOL_FULL_STD=1` to force loading all 26
+  modules (the LSP always loads all 26 for completions)
 - only actually shipped public names should be documented as available
 - internal runtime rename work is implementation cleanup, not a new public
   library tier
