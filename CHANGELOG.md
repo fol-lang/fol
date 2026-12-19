@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.8] - 2026-12-19
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Update asma hash in flake outputHashes
+
 ## [0.7.7] - 2026-12-19
 
 ### <!-- 3 -->📚 Documentation
