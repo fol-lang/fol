@@ -722,7 +722,7 @@ pub struct LoweredRoutine {
     /// equivalent become emitted trait bounds; the rest stay FOL-side
     /// obligations checked at the call site.
     pub generic_bounds: BTreeMap<String, BTreeSet<String>>,
-    /// Arithmetic instructions proved non-overflowing by an axiom-free kernel proof (`--proof-opt`).
+    /// Instructions proved fault-free by an axiom-free kernel proof (`--proof-opt`).
     pub proven_safe_instrs: BTreeSet<LoweredInstrId>,
     /// Native assembly specification when this routine is declared with `asm`; bypasses Rust codegen.
     pub asm_spec: Option<LoweredAsmSpec>,

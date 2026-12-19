@@ -594,9 +594,10 @@ Entries with auxiliary declarations also re-run the proof instead of importing
 names that are not bound to a source declaration.
 `--recheck` ignores the cache. `--deny-admit` rejects any theorem that relies on
 `Proof::admit` (also enforced automatically on `fol code build --release`).
-`--proof-opt` on `fol code build` elides redundant integer overflow checks in
-routines backed by an accepted, strictly axiom-free and admit-free proof of
-totality.
+`--proof-opt` on `fol code build` elides redundant integer overflow,
+division/modulo, and container bounds checks in non-`asm` routines backed by an
+unconditional, strictly axiom-free and admit-free proof of totality (routines
+with preconditions, `admit`, or `thm[axm]` dependencies remain checked).
 
 Standard library modules (`std::nums`, `std::chars`, `std::grid`, `std::strn`,
 `std::fmt`, `std::heap`, `std::jsondoc`) ship kernel-checked exported theorems
@@ -618,12 +619,15 @@ imported standard library proofs with zero compile-time overhead.
 Each has a `fol code explain` entry with a failing and a fixed example. Limits
 are step counts, never time, so the verdict is the same on every machine.
 
-`fol tool proof axioms <theorem>` lists every axiom a theorem rests on,
+`fol tool proof axioms <theorem> [--json]` lists every axiom a theorem rests on,
 `fol tool proof show <routine>` prints a routine's reflected definition, and
-`fol tool proof goals <file>:<line>:<col>` prints the goals in front of the
-tactic at a position. The language server publishes live `V100x` proof
-diagnostics, offers tactic and hypothesis completions inside `prf { ... }`, and
-answers `fol/goals` with both `goalsBefore` and `goalsAfter` the cursor.
+`fol tool proof goals <file>:<line>:<col> [--json]` prints the goals in front of
+the tactic at a position (passing `--json` or `--output json` emits structured
+JSON for scripts and tools). The language server publishes live `V100x` proof
+diagnostics, offers tactic and hypothesis completions inside `prf { ... }`,
+provides quick-fix code actions on `V1002`/`V1004`/`V1005` failures (`admit;`,
+`fix h;`, and `cas`/`ind` skeletons), and answers `fol/goals` with both
+`goalsBefore` and `goalsAfter` the cursor.
 
 ## Logicals in proofs
 
@@ -876,11 +880,14 @@ and axiom summary for every target.
 - **Strict verification:** `--deny-admit` rejects any `admit` hole (enabled
   automatically on `--release`), `--recheck` bypasses the proof cache, and
   `--proof-only` skips compiling and running test binaries.
-- **Spec falsification (`--fuzz`):** `fol code test --fuzz=256` (or
-  `fol tool proof fuzz 256`) deterministically samples boundary and random
-  inputs against reflected `fun[req, ens]` contracts and universally quantified
-  theorems, reporting a concrete counterexample if a spec is false before you
-  spend time trying to prove it.
+- **Automatic counterexamples & `--fuzz`:** Failing theorems
+  (`V1002`/`V1004`/`V1005`) and failing `fun[req, ens]` contracts (`V1008`)
+  automatically run a bounded falsifier (capped at 32 samples / 15 ms, zero
+  overhead on passing proofs; disable with `FOL_NO_COUNTEREXAMPLE=1`) and attach
+  a concrete `counterexample (...)` note directly to the diagnostic. For deeper
+  sampling, `fol code test --fuzz=256` (or `fol tool proof fuzz 256`)
+  deterministically samples boundary and random inputs across every reflected
+  contract and universally quantified theorem.
 
 ```fol
 fun[req = 0 <= x and x <= 1000, ens = res >= 0 and res <= 100] clamp_pct(x: int): int = {

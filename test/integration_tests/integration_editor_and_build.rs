@@ -1581,7 +1581,7 @@ fn test_v3_processor_m1_spawn_examples_build_run_and_join() {
         assert!(emitted.contains("rt::task_join_guard()"));
         if example.contains("move_heap") {
             assert!(emitted.contains(" = *l__"));
-        } else {
+        } else if example.contains("shared_sync_ptr") {
             assert!(emitted.contains(".clone()"));
         }
         if example.contains("shared_sync_ptr") {

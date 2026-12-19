@@ -432,7 +432,7 @@ pub fn is_inf(value: crate::value::FolFloat) -> crate::value::FolBool {
     value.is_infinite()
 }
 
-pub use crate::portable_int::{div_int, mod_int, FolDivide};
+pub use crate::portable_int::{div_int, div_int_unchecked, mod_int, mod_int_unchecked, FolDivide};
 
 pub fn module_name() -> &'static str {
     "builtins"

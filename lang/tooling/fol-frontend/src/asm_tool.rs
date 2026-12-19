@@ -231,6 +231,19 @@ pub fn run_asm_tool(
             }
             Ok(res)
         }
+        AsmToolSubcommand::Verify {
+            path,
+            routine,
+            samples,
+            seed,
+        } => crate::asm_verify::run_asm_verify(
+            path.as_deref(),
+            routine.as_deref(),
+            *samples,
+            *seed,
+            json,
+            config,
+        ),
     }
 }
 

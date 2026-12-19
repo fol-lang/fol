@@ -221,6 +221,7 @@ fn routine_type_for(
             checked = typed.type_table_mut().intern(CheckedType::Borrowed {
                 inner: checked,
                 mutable: false,
+                lifetime: None,
             });
         }
         params.push(checked);
@@ -374,6 +375,7 @@ fn checked_type_for(
                 checked = typed.type_table_mut().intern(CheckedType::Borrowed {
                     inner: checked,
                     mutable: false,
+                    lifetime: None,
                 });
             }
             params.push(checked);
@@ -439,6 +441,7 @@ fn checked_type_for(
             typed.type_table_mut().intern(CheckedType::Borrowed {
                 inner: element,
                 mutable: false,
+                lifetime: None,
             })
         } else {
             element
@@ -449,6 +452,7 @@ fn checked_type_for(
         return Ok(typed.type_table_mut().intern(CheckedType::Borrowed {
             inner,
             mutable: matches!(mutability, fol_abi::AbiMutability::Mutable),
+            lifetime: None,
         }));
     }
     // A copied C string reaches FOL as ordinary text it owns. Owned rather
@@ -517,6 +521,7 @@ fn checked_type_for(
         return Ok(typed.type_table_mut().intern(CheckedType::Borrowed {
             inner,
             mutable: false,
+            lifetime: None,
         }));
     }
     if let AbiType::CStringList { .. } = abi_type {
@@ -529,6 +534,7 @@ fn checked_type_for(
         return Ok(typed.type_table_mut().intern(CheckedType::Borrowed {
             inner,
             mutable: false,
+            lifetime: None,
         }));
     }
     if let AbiType::RawBytes { mutability } = abi_type {
@@ -541,9 +547,11 @@ fn checked_type_for(
         let inner = typed.type_table_mut().intern(CheckedType::Vector {
             element_type: u8_ty,
         });
-        return Ok(typed
-            .type_table_mut()
-            .intern(CheckedType::Borrowed { inner, mutable }));
+        return Ok(typed.type_table_mut().intern(CheckedType::Borrowed {
+            inner,
+            mutable,
+            lifetime: None,
+        }));
     }
     if let AbiType::RawSlice {
         element,
@@ -558,9 +566,11 @@ fn checked_type_for(
         let inner = typed
             .type_table_mut()
             .intern(CheckedType::Vector { element_type });
-        return Ok(typed
-            .type_table_mut()
-            .intern(CheckedType::Borrowed { inner, mutable }));
+        return Ok(typed.type_table_mut().intern(CheckedType::Borrowed {
+            inner,
+            mutable,
+            lifetime: None,
+        }));
     }
     if let AbiType::OffsetPointer = abi_type {
         return Ok(typed
@@ -597,6 +607,7 @@ fn checked_type_for(
                     typed.type_table_mut().intern(CheckedType::Borrowed {
                         inner: record,
                         mutable: true,
+                        lifetime: None,
                     })
                 }
             });

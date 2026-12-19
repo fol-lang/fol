@@ -190,11 +190,13 @@ pub fn proof_tool_command(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
 ) -> FrontendResult<FrontendCommandResult> {
+    let json = matches!(command.output.output, Some(crate::OutputMode::Json))
+        || matches!(config.output.mode, crate::OutputMode::Json);
     match &command.command {
-        ProofSubcommand::Axioms { path } => axioms(workspace, config, path),
+        ProofSubcommand::Axioms { path } => axioms(workspace, config, path, json),
         ProofSubcommand::Show { path } => show(workspace, config, path),
         ProofSubcommand::Goals { file, line, column } => {
-            goals(workspace, config, file, *line, *column)
+            goals(workspace, config, file, *line, *column, json)
         }
         ProofSubcommand::Fuzz { samples } => fuzz(workspace, config, *samples),
     }
@@ -246,8 +248,10 @@ fn axioms(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
     query: &str,
+    json: bool,
 ) -> FrontendResult<FrontendCommandResult> {
     let mut lines = Vec::new();
+    let mut json_entries: Vec<fol_json::Value> = Vec::new();
     let mut found = 0;
     for (_, outcome) in outcomes(workspace, config, false)? {
         for c in &outcome.trusted_asm_contracts {
@@ -259,6 +263,14 @@ fn axioms(
                     c.requires.len(),
                     c.ensures.len()
                 ));
+                if json {
+                    json_entries.push(fol_json::json!({
+                        "path": c.routine.clone(),
+                        "status": "trusted_asm_contract",
+                        "requires": c.requires.len(),
+                        "ensures": c.ensures.len(),
+                    }));
+                }
             }
         }
         let Some(session) = &outcome.session else {
@@ -268,6 +280,13 @@ fn axioms(
             found += 1;
             if !v.accepted {
                 lines.push(format!("{}: not proved", v.path));
+                if json {
+                    json_entries.push(fol_json::json!({
+                        "path": v.path.clone(),
+                        "status": "not_proved",
+                        "axioms": [],
+                    }));
+                }
                 continue;
             }
             let axioms = session
@@ -275,10 +294,31 @@ fn axioms(
                 .unwrap_or_else(|| v.axioms.clone());
             if v.assumed {
                 lines.push(format!("{}: assumed (`thm[axm]`)", v.path));
+                if json {
+                    json_entries.push(fol_json::json!({
+                        "path": v.path.clone(),
+                        "status": "assumed",
+                        "axioms": axioms,
+                    }));
+                }
             } else if axioms.is_empty() {
                 lines.push(format!("{}: no axioms", v.path));
+                if json {
+                    json_entries.push(fol_json::json!({
+                        "path": v.path.clone(),
+                        "status": "proved",
+                        "axioms": [],
+                    }));
+                }
             } else {
                 lines.push(format!("{}: {}", v.path, axioms.join(", ")));
+                if json {
+                    json_entries.push(fol_json::json!({
+                        "path": v.path.clone(),
+                        "status": "proved",
+                        "axioms": axioms,
+                    }));
+                }
             }
         }
     }
@@ -289,7 +329,13 @@ fn axioms(
         "proof axioms",
         format!("{found} theorem(s) named `{query}`"),
     );
-    result.payload = Some(lines.join("\n") + "\n");
+    if json {
+        let rendered = fol_json::to_string_pretty(&fol_json::Value::Array(json_entries))
+            .map_err(|e| FrontendError::new(FrontendErrorKind::Internal, e.to_string()))?;
+        result.payload = Some(rendered + "\n");
+    } else {
+        result.payload = Some(lines.join("\n") + "\n");
+    }
     Ok(result)
 }
 
@@ -351,6 +397,7 @@ fn goals(
     file: &str,
     line: usize,
     column: usize,
+    json: bool,
 ) -> FrontendResult<FrontendCommandResult> {
     let wanted = config.working_directory.join(file);
     for (input, outcome) in outcomes(workspace, config, true)? {
@@ -363,7 +410,39 @@ fn goals(
             "proof goals",
             format!("goals of `{decl}` at {file}:{line}:{column}"),
         );
-        result.payload = Some(fol_proof::tactic::render_goals(&goals) + "\n");
+        if json {
+            let goals_json: Vec<fol_json::Value> = goals
+                .iter()
+                .map(|g| {
+                    let hyps: Vec<fol_json::Value> = g
+                        .hyps
+                        .iter()
+                        .map(|(names, ty)| {
+                            fol_json::json!({
+                                "names": names.clone(),
+                                "type": ty.clone(),
+                            })
+                        })
+                        .collect();
+                    fol_json::json!({
+                        "hypotheses": hyps,
+                        "target": g.target.clone(),
+                    })
+                })
+                .collect();
+            let payload = fol_json::json!({
+                "decl": decl,
+                "file": file,
+                "line": line,
+                "column": column,
+                "goals": goals_json,
+            });
+            let rendered = fol_json::to_string_pretty(&payload)
+                .map_err(|e| FrontendError::new(FrontendErrorKind::Internal, e.to_string()))?;
+            result.payload = Some(rendered + "\n");
+        } else {
+            result.payload = Some(fol_proof::tactic::render_goals(&goals) + "\n");
+        }
         return Ok(result);
     }
     Err(FrontendError::new(

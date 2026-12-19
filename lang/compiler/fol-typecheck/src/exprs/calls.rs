@@ -1797,6 +1797,7 @@ pub(crate) fn type_method_call(
                 let guard = typed.type_table_mut().intern(CheckedType::Borrowed {
                     inner,
                     mutable: true,
+                    lifetime: None,
                 });
                 return Ok(TypedExpr::value(guard));
             }
@@ -2079,13 +2080,14 @@ fn routine_signature_for_method(
         if let Some(crate::CheckedType::Borrowed {
             inner,
             mutable: receiver_mutable,
+            ..
         }) = typed.type_table().get(receiver_type).cloned()
         {
             // The object may itself be a loan -- `self` inside a
             // `pro (T[mut, bor])` method is one. A mutable loan reborrows as a
             // shared one, so it can call a `[bor]` method; the reverse cannot.
             let (object_inner, object_mutable) = match typed.type_table().get(object_type) {
-                Some(crate::CheckedType::Borrowed { inner, mutable }) => (*inner, *mutable),
+                Some(crate::CheckedType::Borrowed { inner, mutable, .. }) => (*inner, *mutable),
                 _ => (object_type, true),
             };
             if inner == object_inner && (!receiver_mutable || object_mutable) {
@@ -3897,11 +3899,17 @@ fn substitute_generic_type(
             let inner = substitute_generic_type(typed, inner, bindings, callee, origin.clone())?;
             Ok(typed.type_table_mut().intern(CheckedType::Owned { inner }))
         }
-        CheckedType::Borrowed { inner, mutable } => {
+        CheckedType::Borrowed {
+            inner,
+            mutable,
+            lifetime,
+        } => {
             let inner = substitute_generic_type(typed, inner, bindings, callee, origin.clone())?;
-            Ok(typed
-                .type_table_mut()
-                .intern(CheckedType::Borrowed { inner, mutable }))
+            Ok(typed.type_table_mut().intern(CheckedType::Borrowed {
+                inner,
+                mutable,
+                lifetime,
+            }))
         }
         CheckedType::Channel { element_type } => {
             let element_type =

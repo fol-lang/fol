@@ -1162,12 +1162,15 @@ pub(crate) fn type_return(
                 }
                 root = borrow.owner;
             }
-            let root_is_borrowed_input = typed
+            let root_borrow_info = typed
                 .typed_symbol(root)
                 .and_then(|symbol| symbol.declared_type)
                 .and_then(|type_id| typed.type_table().get(type_id))
-                .is_some_and(|typ| matches!(typ, crate::CheckedType::Borrowed { .. }));
-            if !root_is_borrowed_input {
+                .and_then(|typ| match typ {
+                    crate::CheckedType::Borrowed { lifetime, .. } => Some(lifetime.clone()),
+                    _ => None,
+                });
+            let Some(root_lifetime) = root_borrow_info else {
                 let name = resolved
                     .symbol(root)
                     .map(|symbol| symbol.name.clone())
@@ -1181,6 +1184,30 @@ pub(crate) fn type_return(
                     }
                     None => TypecheckError::new(TypecheckErrorKind::Ownership, message),
                 });
+            };
+            if let Some(crate::CheckedType::Borrowed {
+                lifetime: Some(expected_lt),
+                ..
+            }) = typed.type_table().get(expected)
+            {
+                if root_lifetime.as_deref() != Some(expected_lt.as_str()) {
+                    let name = resolved
+                        .symbol(root)
+                        .map(|symbol| symbol.name.clone())
+                        .unwrap_or_else(|| "value".to_string());
+                    let actual_label = root_lifetime.as_deref().unwrap_or("anonymous");
+                    let message = format!(
+                        "cannot return a borrow from '{name}' (lifetime '{actual_label}') as lifetime '{expected_lt}'"
+                    );
+                    return Err(match node_origin(resolved, value) {
+                        Some(origin) => TypecheckError::with_origin(
+                            TypecheckErrorKind::Ownership,
+                            message,
+                            origin,
+                        ),
+                        None => TypecheckError::new(TypecheckErrorKind::Ownership, message),
+                    });
+                }
             }
         }
     }

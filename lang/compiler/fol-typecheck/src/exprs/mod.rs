@@ -990,6 +990,7 @@ fn type_node_with_expectation_inner(
                     ty = typed.type_table_mut().intern(CheckedType::Borrowed {
                         inner: ty,
                         mutable: param.is_mutable_borrow,
+                        lifetime: None,
                     });
                 }
                 param_types.push(ty);
@@ -1479,6 +1480,7 @@ fn type_node_with_expectation_inner(
                     param_type = typed.type_table_mut().intern(CheckedType::Borrowed {
                         inner: param_type,
                         mutable: param.is_mutable_borrow,
+                        lifetime: None,
                     });
                 }
                 if !is_procedure

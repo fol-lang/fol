@@ -256,7 +256,15 @@ folc tool asm check    path/to/kernel.asm
 folc tool asm assemble path/to/kernel.asm -o kernel.o
 folc tool asm disasm   kernel.o
 folc tool asm inspect  kernel.o
+folc tool asm verify   [path] [--routine <name>] [--samples <N>] [--seed <u64>] [--json]
 ```
+
+`fol tool asm verify` differentially tests every `asm` routine that has both a
+host-architecture arm and a `fallback = { ... }` body by compiling the pure-FOL
+fallback alongside the native `asm` implementation and running boundary values,
+SIMD tail lengths (`0..=65`), and deterministic random inputs through both,
+reporting the exact failing sample on any return-value or mutated-buffer
+mismatch.
 
 Opening a `.asm` file in an editor connected to `fol-editor` LSP provides live
 `M1001`–`M3001` diagnostics, document symbols for assembly functions, and hover

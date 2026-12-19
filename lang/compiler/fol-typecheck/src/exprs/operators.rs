@@ -983,9 +983,11 @@ pub(crate) fn type_ownership_op(
             let operand_type =
                 operand_expr.required_value("borrow operation operand does not have a type")?;
             let inner = super::bindings::owned_or_borrowed_inner(typed, operand_type);
-            let borrowed = typed
-                .type_table_mut()
-                .intern(CheckedType::Borrowed { inner, mutable });
+            let borrowed = typed.type_table_mut().intern(CheckedType::Borrowed {
+                inner,
+                mutable,
+                lifetime: None,
+            });
             return Ok(TypedExpr::value(borrowed));
         };
         let origin = node_origin(resolved, node)
@@ -1059,9 +1061,11 @@ pub(crate) fn type_ownership_op(
             )?;
             accessed.required_value("borrow operation operand does not have a type")?
         };
-        let borrowed = typed
-            .type_table_mut()
-            .intern(CheckedType::Borrowed { inner, mutable });
+        let borrowed = typed.type_table_mut().intern(CheckedType::Borrowed {
+            inner,
+            mutable,
+            lifetime: None,
+        });
         return Ok(TypedExpr::value(borrowed));
     }
 

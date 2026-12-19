@@ -450,3 +450,44 @@ fn lsp_publishes_live_proof_diagnostics_goals_after_and_tactic_completions() {
 
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn lsp_proof_code_actions_offer_admit_and_tactic_skeletons_for_v100x() {
+    let (root, uri) = sample_package_root("proof_code_actions");
+    let src = "thm need_case(b: bol): b == b -> b == b = prf {\n    rfl;\n};\n\nfun[] main(): int = { return 0; };\n";
+    fs::write(root.join("src/main.fol"), src).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    let published = open_document(&mut server, uri.clone(), src);
+    let proof_diag = published
+        .iter()
+        .flat_map(|p| p.diagnostics.iter())
+        .find(|d| matches!(d.code.as_str(), "V1002" | "V1004" | "V1005"))
+        .expect("expected proof diagnostic on `rfl;`");
+
+    let params = fol_json::json!({
+        "textDocument": { "uri": uri.clone() },
+        "range": {
+            "start": { "line": proof_diag.range.start.line, "character": proof_diag.range.start.character },
+            "end": { "line": proof_diag.range.end.line, "character": proof_diag.range.end.character }
+        },
+        "context": { "diagnostics": [] }
+    });
+    let actions: Vec<crate::LspCodeAction> =
+        fol_json::from_value(request(&mut server, "textDocument/codeAction", params)).unwrap();
+    assert!(
+        actions.iter().any(|a| a.title.contains("admit;")),
+        "expected admit quickfix, got: {actions:?}"
+    );
+    assert!(
+        actions.iter().any(|a| a.title.contains("fix h;")),
+        "expected fix h quickfix for implication goal, got: {actions:?}"
+    );
+    assert!(
+        actions.iter().any(|a| a.title.contains("cas b")),
+        "expected cas b quickfix for bool hypothesis, got: {actions:?}"
+    );
+
+    let cache_file = super::super::proofs::lsp_proof_cache_path(&root);
+    let _ = fs::remove_file(&cache_file);
+    fs::remove_dir_all(root).ok();
+}

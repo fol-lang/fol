@@ -788,7 +788,7 @@ fn translate_checked_type(
             };
             lowered_types.intern(LoweredType::Owned { inner })
         }
-        CheckedType::Borrowed { inner, mutable } => {
+        CheckedType::Borrowed { inner, mutable, .. } => {
             let inner =
                 translate_checked_type(lowered_types, cache, package_identity, program, inner)?;
             lowered_types.intern(LoweredType::Borrowed { inner, mutable })

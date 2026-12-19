@@ -16,6 +16,40 @@ pub fn mod_int<T: FolDivide>(left: T, right: T) -> T {
     }
 }
 
+/// Unchecked integer quotient for proof-verified non-zero, non-overflowing divisors.
+///
+/// # Safety
+/// Caller must guarantee `right != 0` and `(left, right)` does not overflow signed division.
+#[inline(always)]
+pub unsafe fn div_int_unchecked<T: FolDivide>(left: T, right: T) -> T {
+    debug_assert!(!right.is_zero(), "div_int_unchecked: zero divisor");
+    debug_assert!(
+        left.checked_quotient(right).is_some(),
+        "div_int_unchecked: division overflow"
+    );
+    match left.checked_quotient(right) {
+        Some(value) => value,
+        None => ::core::hint::unreachable_unchecked(),
+    }
+}
+
+/// Unchecked integer remainder for proof-verified non-zero, non-overflowing divisors.
+///
+/// # Safety
+/// Caller must guarantee `right != 0` and `(left, right)` does not overflow signed remainder.
+#[inline(always)]
+pub unsafe fn mod_int_unchecked<T: FolDivide>(left: T, right: T) -> T {
+    debug_assert!(!right.is_zero(), "mod_int_unchecked: zero divisor");
+    debug_assert!(
+        left.checked_remainder(right).is_some(),
+        "mod_int_unchecked: remainder overflow"
+    );
+    match left.checked_remainder(right) {
+        Some(value) => value,
+        None => ::core::hint::unreachable_unchecked(),
+    }
+}
+
 /// Checked quotient and remainder at every integer width FOL can spell.
 pub trait FolDivide: Copy {
     fn checked_quotient(self, right: Self) -> Option<Self>;

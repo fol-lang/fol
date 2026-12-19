@@ -62,6 +62,9 @@ impl ToDiagnostic for ProofDiagnostic {
             }
             _ => {}
         }
+        if let Some(witness) = &self.counterexample {
+            d = d.with_note(witness.clone());
+        }
         d
     }
 }

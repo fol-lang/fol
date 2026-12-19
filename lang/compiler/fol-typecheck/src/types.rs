@@ -227,6 +227,7 @@ pub enum CheckedType {
     Borrowed {
         inner: CheckedTypeId,
         mutable: bool,
+        lifetime: Option<String>,
     },
     Pointer {
         target: CheckedTypeId,
@@ -379,13 +380,16 @@ impl TypeTable {
             Some(CheckedType::Owned { inner }) => {
                 format!("@{}", self.render_type(*inner))
             }
-            Some(CheckedType::Borrowed { inner, mutable }) => {
-                if *mutable {
-                    format!("bor[mut, {}]", self.render_type(*inner))
-                } else {
-                    format!("bor[{}]", self.render_type(*inner))
-                }
-            }
+            Some(CheckedType::Borrowed {
+                inner,
+                mutable,
+                lifetime,
+            }) => match (*mutable, lifetime.as_deref()) {
+                (true, Some(l)) => format!("bor[mut, {}, {l}]", self.render_type(*inner)),
+                (true, None) => format!("bor[mut, {}]", self.render_type(*inner)),
+                (false, Some(l)) => format!("bor[{}, {l}]", self.render_type(*inner)),
+                (false, None) => format!("bor[{}]", self.render_type(*inner)),
+            },
             Some(CheckedType::Pointer {
                 target,
                 shared,

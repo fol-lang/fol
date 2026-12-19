@@ -260,6 +260,7 @@ impl SemanticSnapshot {
                 })
             })
             .collect::<Vec<_>>();
+        actions.extend(self.proof_code_actions(uri, range, requested_diagnostics));
         actions.sort_by(|left, right| left.title.cmp(&right.title));
         actions
     }

@@ -1326,13 +1326,17 @@ pub(crate) fn is_v1_assignable(
         }
         Some(CheckedType::Borrowed {
             inner: expected_inner,
-            mutable: false,
+            mutable: expected_mut,
+            lifetime: expected_lt,
         }) => matches!(
             typed.type_table().get(actual_apparent),
             Some(CheckedType::Borrowed {
                 inner: actual_inner,
-                mutable: true,
+                mutable: actual_mut,
+                lifetime: actual_lt,
             }) if actual_inner == expected_inner
+                && (!expected_mut || *actual_mut)
+                && (expected_lt == actual_lt || expected_lt.is_none() || actual_lt.is_none())
         ),
         Some(CheckedType::Optional { inner }) => same_assignment_type(typed, *inner, actual)?,
         Some(CheckedType::Error { inner: Some(inner) }) => {

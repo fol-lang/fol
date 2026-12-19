@@ -289,16 +289,23 @@ may alias. A lifetime parameter `L: lif` names a single region and ties the
 borrowed inputs and the borrowed result together:
 
 ```fol
-fun pick(L: lif)(left: Item[bor=L], right: Item[bor=L]): Item[bor=L] = {
+fun pick(L: lif, M: lif)(left: Item[bor=L], right: Item[bor=M]): Item[bor=L] = {
     return left;
 };
 ```
 
-`Item[bor=L]` is a borrow bound to region `L`. The returned borrow is valid for
-as long as every input it may alias, so the caller's owners must outlive the
-result. A routine that borrows a single input and returns a borrow may leave the
-region implicit; naming it is required only when several borrows share one
-result region.
+`Item[bor=L]` is a borrow bound to region `L`. The typechecker tracks named
+lifetime labels across returns and reborrows:
+
+- Returning a borrow rooted in a different lifetime (`right: Item[bor=M]`) from
+  a routine promising `Item[bor=L]` is rejected at compile time (`O1001`).
+- At the call site `var[bor] r: Item = pick([bor]a, [bor]b)`, the active loan on
+  `r` tracks only the parameter(s) matching the returned lifetime `L` (`a`),
+  leaving unrelated borrowed arguments (`b`, bound to `M`) free to mutate while
+  `r` is live.
+- A routine that borrows a single input and returns a borrow may leave the
+  region implicit; naming it is required when several borrows need distinct or
+  shared result regions.
 
 ## Receiver ownership
 
