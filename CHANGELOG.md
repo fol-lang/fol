@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.5] - 2026-12-19
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.7.5
+
+### <!-- 4 -->⚡ Performance
+
+- Index instances, reflector, and store
+- Binary worker replay and fast lia
+- Monotonic tc cache and fast meta
+
 ## [0.7.4] - 2026-12-19
 
 ### <!-- 3 -->📚 Documentation

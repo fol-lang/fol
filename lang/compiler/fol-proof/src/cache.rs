@@ -55,22 +55,88 @@ pub fn prelude_fingerprint() -> u64 {
     prelude_fingerprint_for(fol_types::IntWidth::DEFAULT_POINTER_WIDTH)
 }
 
-/// `Debug` text with every `Span { start: .., end: .. }` removed.
-fn without_spans(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let pat = "Span { start: ";
-    let mut rest = text;
-    while let Some(i) = rest.find(pat) {
-        out.push_str(&rest[..i]);
-        match rest[i..].find('}') {
-            Some(j) => rest = &rest[i + j + 1..],
-            None => {
-                rest = "";
-            }
+struct SpanFilterFnv {
+    hash: u64,
+    skipping: bool,
+    pending: [u8; 14],
+    pending_len: usize,
+}
+
+impl SpanFilterFnv {
+    const PAT: &'static [u8; 14] = b"Span { start: ";
+
+    fn new(seed: u64) -> Self {
+        Self {
+            hash: seed,
+            skipping: false,
+            pending: [0; 14],
+            pending_len: 0,
         }
     }
-    out.push_str(rest);
-    out
+
+    #[inline]
+    fn push_hash(&mut self, b: u8) {
+        self.hash ^= b as u64;
+        self.hash = self.hash.wrapping_mul(FNV_PRIME);
+    }
+
+    fn finish(mut self) -> u64 {
+        for i in 0..self.pending_len {
+            let b = self.pending[i];
+            self.push_hash(b);
+        }
+        self.hash
+    }
+}
+
+impl std::fmt::Write for SpanFilterFnv {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        for &b in s.as_bytes() {
+            if self.skipping {
+                if b == b'}' {
+                    self.skipping = false;
+                }
+                continue;
+            }
+            if self.pending_len == 0 {
+                if b == b'S' {
+                    self.pending[0] = b;
+                    self.pending_len = 1;
+                } else {
+                    self.push_hash(b);
+                }
+                continue;
+            }
+            if b == Self::PAT[self.pending_len] {
+                self.pending[self.pending_len] = b;
+                self.pending_len += 1;
+                if self.pending_len == Self::PAT.len() {
+                    self.pending_len = 0;
+                    self.skipping = true;
+                }
+            } else {
+                for i in 0..self.pending_len {
+                    let p = self.pending[i];
+                    self.push_hash(p);
+                }
+                self.pending_len = 0;
+                if b == b'S' {
+                    self.pending[0] = b;
+                    self.pending_len = 1;
+                } else {
+                    self.push_hash(b);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn fnv1a_debug_without_spans(value: &impl std::fmt::Debug, seed: u64) -> u64 {
+    use std::fmt::Write;
+    let mut hasher = SpanFilterFnv::new(seed);
+    let _ = write!(&mut hasher, "{value:?}");
+    hasher.finish()
 }
 
 pub(crate) fn collect_paths(t: &Term, out: &mut Vec<String>) {
@@ -234,10 +300,8 @@ pub fn fingerprint_contract_spec(
         let sig = e.show(ty);
         h = fnv1a(sig.as_bytes(), h);
     }
-    let req_text = without_spans(&format!("{reqs:?}"));
-    let ens_text = without_spans(&format!("{ens:?}"));
-    h = fnv1a(req_text.as_bytes(), h);
-    h = fnv1a(ens_text.as_bytes(), h);
+    h = fnv1a_debug_without_spans(&reqs, h);
+    h = fnv1a_debug_without_spans(&ens, h);
     h = fnv1a(&e.pointer_width.to_le_bytes(), h);
     h = fnv1a(&prelude_fingerprint_for(e.pointer_width).to_le_bytes(), h);
     h
@@ -245,8 +309,7 @@ pub fn fingerprint_contract_spec(
 
 /// The fingerprint of `d` in namespace `ns`, given what the engine has declared.
 pub fn fingerprint_decl(e: &Engine, ns: &[String], d: &Decl) -> u64 {
-    let text = without_spans(&format!("{:?}", d.kind));
-    let mut h = fnv(text.as_bytes());
+    let mut h = fnv1a_debug_without_spans(&d.kind, FNV_OFFSET);
     h = fnv1a(ns.join("::").as_bytes(), h);
     h = fnv1a(&e.pointer_width.to_le_bytes(), h);
     h = fnv1a(&prelude_fingerprint_for(e.pointer_width).to_le_bytes(), h);

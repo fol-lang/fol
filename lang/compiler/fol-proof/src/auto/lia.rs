@@ -114,8 +114,8 @@ fn combine(p: &Row, n: &Row, j: usize) -> Option<Row> {
     let a = n.c[j].checked_neg()?;
     let b = p.c[j];
     let mut c = Vec::with_capacity(p.c.len());
-    if let (Ok(a64), Ok(b64)) = (i64::try_from(a), i64::try_from(b)) {
-        if a64 == 1 && b64 == 1 {
+    if let (Ok(a32), Ok(b32)) = (i32::try_from(a), i32::try_from(b)) {
+        if a32 == 1 && b32 == 1 {
             for (&x, &y) in p.c.iter().zip(n.c.iter()) {
                 c.push(x.checked_add(y)?);
             }
@@ -129,6 +129,35 @@ fn combine(p: &Row, n: &Row, j: usize) -> Option<Row> {
             normalize(&mut r);
             return Some(r);
         }
+        let a64 = a32 as i64;
+        let b64 = b32 as i64;
+        let mut fast_ok = true;
+        for (&x, &y) in p.c.iter().zip(n.c.iter()) {
+            if let (Ok(x32), Ok(y32)) = (i32::try_from(x), i32::try_from(y)) {
+                c.push(((x32 as i64) * a64 + (y32 as i64) * b64) as i128);
+            } else {
+                fast_ok = false;
+                break;
+            }
+        }
+        if fast_ok {
+            let len = p.m.len().max(n.m.len());
+            let mut m = Vec::with_capacity(len);
+            for i in 0..len {
+                let px = at(&p.m, i);
+                let ny = at(&n.m, i);
+                if let (Ok(x32), Ok(y32)) = (i32::try_from(px), i32::try_from(ny)) {
+                    m.push(((x32 as i64) * a64 + (y32 as i64) * b64) as i128);
+                } else {
+                    m.push(px.checked_mul(a)?.checked_add(ny.checked_mul(b)?)?);
+                }
+            }
+            let k = p.k.checked_mul(a)?.checked_add(n.k.checked_mul(b)?)?;
+            let mut r = Row { c, k, m };
+            normalize(&mut r);
+            return Some(r);
+        }
+        c.clear();
     }
     for (&x, &y) in p.c.iter().zip(n.c.iter()) {
         c.push(x.checked_mul(a)?.checked_add(y.checked_mul(b)?)?);

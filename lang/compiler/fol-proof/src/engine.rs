@@ -90,6 +90,9 @@ pub struct Globals {
     pub smp: Vec<NameId>,
     /// Standard instances (`ord` for `nat`, ...), in declaration order.
     pub instances: Vec<NameId>,
+    pub(crate) instances_by_class: FxMap<NameId, Vec<NameId>>,
+    pub(crate) instances_wildcard: Vec<NameId>,
+    pub(crate) instances_indexed: usize,
     /// The structure of each lawful user standard.
     pub classes: FxMap<NameId, ClassInfo>,
     /// `Decidable` instances by the head constant of the proposition they decide.
@@ -308,6 +311,55 @@ impl Engine {
         self.with_tc(|tc| tc.whnf(e))
     }
 
+    /// Returns candidate global instances for `target_ty` in declaration order.
+    pub(crate) fn instance_candidates(&mut self, target_ty: ExprId) -> Vec<NameId> {
+        if self.globals.instances_indexed > self.globals.instances.len() {
+            self.globals.instances_by_class.clear();
+            self.globals.instances_wildcard.clear();
+            self.globals.instances_indexed = 0;
+        }
+        while self.globals.instances_indexed < self.globals.instances.len() {
+            let inst = self.globals.instances[self.globals.instances_indexed];
+            self.globals.instances_indexed += 1;
+            let head_class = self.k.env.find(inst).and_then(|info| {
+                let mut t = info.ty;
+                while let ExprKind::Pi(_, _, _, body) = self.k.store.kind(t) {
+                    t = body;
+                }
+                match self.k.store.kind(self.k.store.app_fn(t)) {
+                    ExprKind::Const(c, _)
+                        if self.k.env.find(c).is_some_and(|ci| ci.value().is_none()) =>
+                    {
+                        Some(c)
+                    }
+                    _ => None,
+                }
+            });
+            match head_class {
+                Some(cls) => self
+                    .globals
+                    .instances_by_class
+                    .entry(cls)
+                    .or_default()
+                    .push(inst),
+                None => self.globals.instances_wildcard.push(inst),
+            }
+        }
+        if let ExprKind::Const(cls, _) = self.k.store.kind(self.k.store.app_fn(target_ty)) {
+            if self.k.env.find(cls).is_some_and(|ci| ci.value().is_none()) {
+                let mut out = self
+                    .globals
+                    .instances_by_class
+                    .get(&cls)
+                    .cloned()
+                    .unwrap_or_default();
+                out.extend_from_slice(&self.globals.instances_wildcard);
+                return out;
+            }
+        }
+        self.globals.instances.clone()
+    }
+
     pub fn whnf_core(&mut self, e: ExprId) -> FR<ExprId> {
         let e = self.instantiate(e);
         self.with_tc(|tc| tc.whnf_core(e))
@@ -390,7 +442,8 @@ impl Engine {
 
     /// Adds `decl` through the kernel; it is recorded only when accepted.
     pub fn add_decl(&mut self, decl: Declaration, limits: Limits) -> Result<(), KernelError> {
-        self.k.add_with_limits(&decl, limits)?;
+        self.k
+            .add_with_limits_and_cache(&decl, limits, &mut self.tc_cache)?;
         if let Declaration::Definition {
             name,
             hints: Hints::Regular(h),

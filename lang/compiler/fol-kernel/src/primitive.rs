@@ -46,6 +46,7 @@ pub(crate) fn apply_flag(env: &mut Environment, flag: PrimFlag) {
         PrimFlag::StringOfList => env.prims.string_of_list = true,
         PrimFlag::NatBitwise => env.prims.nat_bitwise = true,
     }
+    env.bump_prims_epoch();
 }
 
 struct Shapes {
@@ -224,6 +225,7 @@ pub(crate) fn mark_inductive(store: &Store, env: &mut Environment, decl: &Induct
             env.prims.string = true;
         }
     }
+    env.bump_prims_epoch();
 }
 
 fn nat_op_names(store: &Store) -> [NameId; 16] {
