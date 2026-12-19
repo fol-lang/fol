@@ -477,6 +477,12 @@ pub(crate) fn find_byte(haystack: &[u8], byte: u8) -> Option<usize> {
 
 #[inline]
 fn find_subslice_scalar(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    if needle.len() > haystack.len() {
+        return None;
+    }
     let first = needle[0];
     let last = needle[needle.len() - 1];
     let last_off = needle.len() - 1;
@@ -999,6 +1005,19 @@ mod tests {
         }
         assert_eq!(find_subslice(bytes, b"xyz ABC"), sample.find("xyz ABC"));
         assert_eq!(find_subslice(bytes, b"missing"), None);
+        for hlen in 0..=80 {
+            let hay = vec![b'a'; hlen];
+            for nlen in 1..=10 {
+                let miss = vec![b'b'; nlen];
+                assert_eq!(find_subslice(&hay, &miss), None, "hlen={hlen} nlen={nlen}");
+                if hlen >= nlen {
+                    let mut hit = hay.clone();
+                    let pos = hlen - nlen;
+                    hit[pos..].copy_from_slice(&miss);
+                    assert_eq!(find_subslice(&hit, &miss), Some(pos), "hlen={hlen} nlen={nlen}");
+                }
+            }
+        }
         assert!(bytes_equal_ct(bytes, bytes));
         let mut diff = bytes.to_vec();
         diff[bytes.len() - 1] ^= 1;
