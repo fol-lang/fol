@@ -28,6 +28,8 @@ pub struct ProofOptions {
     pub pointer_width: Option<u16>,
     /// Reject any theorem depending on `Proof.admit` (`--deny-admit`).
     pub deny_admit: bool,
+    /// Record per-tactic goal views for interactive `goals_at` queries.
+    pub record_trace: bool,
 }
 
 /// A V-family error with the file position it points at.
@@ -293,6 +295,7 @@ pub fn check(
             return out;
         }
     };
+    session.engine.record_trace = opts.record_trace;
     let mut cache = match (&opts.cache_path, opts.recheck) {
         (Some(p), false) => read_cache(p),
         _ => VerdictCache::new(),

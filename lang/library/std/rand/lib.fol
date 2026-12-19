@@ -58,9 +58,9 @@ pro[exp] from_os(): Rng = {
 
 fun[exp] next(rng: Rng): Draw = {
     var[mut] x: int = rng.state;
-    x = .bit_xor(x, .bit_and(.shr(x, 12), MASK_SHR12));
+    x = .bit_xor(x, .ushr(x, 12));
     x = .bit_xor(x, .shl(x, 25));
-    x = .bit_xor(x, .bit_and(.shr(x, 27), MASK_SHR27));
+    x = .bit_xor(x, .ushr(x, 27));
     if (x == 0) {
         x = SEED_FALLBACK;
     } else {

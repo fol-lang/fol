@@ -16,36 +16,25 @@ pub fn collect_routine_scopes(
 ) -> Result<(), Vec<ResolverError>> {
     let mut errors = Vec::new();
     let skip_build_units = session.loading_stack.len() > 1;
-    let work_items = program
-        .syntax()
-        .source_units
-        .iter()
-        .enumerate()
-        .filter(|(_, syntax_unit)| {
-            !skip_build_units || syntax_unit.kind != fol_parser::ast::ParsedSourceUnitKind::Build
-        })
-        .flat_map(|(source_unit_id, syntax_unit)| {
-            syntax_unit
-                .items
-                .iter()
-                .cloned()
-                .map(move |item| (SourceUnitId(source_unit_id), item))
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-
-    for (source_unit_id, item) in work_items {
-        let scope_id = match top_level_scope_id(program, source_unit_id, &item) {
-            Ok(id) => id,
-            Err(error) => {
+    let syntax = program.syntax_arc();
+    for (source_unit_idx, syntax_unit) in syntax.source_units.iter().enumerate() {
+        if skip_build_units && syntax_unit.kind == fol_parser::ast::ParsedSourceUnitKind::Build {
+            continue;
+        }
+        let source_unit_id = SourceUnitId(source_unit_idx);
+        for item in &syntax_unit.items {
+            let scope_id = match top_level_scope_id(program, source_unit_id, item) {
+                Ok(id) => id,
+                Err(error) => {
+                    errors.push(error);
+                    continue;
+                }
+            };
+            if let Err(error) =
+                traverse_top_level_item(session, program, source_unit_id, scope_id, item)
+            {
                 errors.push(error);
-                continue;
             }
-        };
-        if let Err(error) =
-            traverse_top_level_item(session, program, source_unit_id, scope_id, &item)
-        {
-            errors.push(error);
         }
     }
 

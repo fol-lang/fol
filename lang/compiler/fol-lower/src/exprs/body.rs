@@ -118,12 +118,7 @@ pub(crate) fn lower_routine_bodies(
                     continue;
                 };
                 let Some(routine_id) =
-                    lowered_package
-                        .routine_decls
-                        .iter()
-                        .find_map(|(routine_id, routine)| {
-                            (routine.symbol_id == Some(symbol_id)).then_some(*routine_id)
-                        })
+                    decl_index.routine_id_for_symbol(&lowered_package.identity, symbol_id)
                 else {
                     errors.push(LoweringError::with_kind(
                         LoweringErrorKind::InvalidInput,

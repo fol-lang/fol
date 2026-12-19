@@ -18,7 +18,7 @@ struct Rule {
     term: RuleTerm,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 enum RuleTerm {
     Const(NameId),
     Local(ExprId, ExprId),
@@ -27,7 +27,10 @@ enum RuleTerm {
 struct Simp<'g> {
     goal: &'g Goal,
     rules: Vec<Rule>,
+    by_head: FxMap<NameId, Vec<usize>>,
+    wildcard: Vec<usize>,
     cache: FxMap<ExprId, (ExprId, Option<ExprId>)>,
+    rewritable_cache: FxMap<(ExprId, usize), Vec<bool>>,
 }
 
 impl Engine {
@@ -122,10 +125,21 @@ impl Engine {
                 }
             }
         }
+        let mut by_head: FxMap<NameId, Vec<usize>> = FxMap::default();
+        let mut wildcard = Vec::new();
+        for (idx, r) in rules.iter().enumerate() {
+            match r.head {
+                Some(h) => by_head.entry(h).or_default().push(idx),
+                None => wildcard.push(idx),
+            }
+        }
         let mut s = Simp {
             goal: &g,
             rules,
+            by_head,
+            wildcard,
             cache: FxMap::default(),
+            rewritable_cache: FxMap::default(),
         };
         let target = self.instantiate(g.target);
         let (t2, proof) = self.simp(&mut s, target, 0).at_t(t.span)?;
@@ -242,7 +256,13 @@ impl Engine {
         match self.k.store.kind(e) {
             ExprKind::App(..) => {
                 let (f, args) = self.k.store.app_args(e);
-                let mask = self.rewritable_args(f, args.len())?;
+                let mask = if let Some(cached) = s.rewritable_cache.get(&(f, args.len())) {
+                    cached.clone()
+                } else {
+                    let computed = self.rewritable_args(f, args.len())?;
+                    s.rewritable_cache.insert((f, args.len()), computed.clone());
+                    computed
+                };
                 let mut new_args = args.clone();
                 for i in 0..args.len() {
                     if !mask[i] {
@@ -344,33 +364,71 @@ impl Engine {
                 }
             }
         }
-        let rules = s.rules.clone();
-        for r in rules {
-            if r.head.is_some() && r.head != head {
-                continue;
-            }
-            let snap = self.meta.snapshot();
-            let (c, cty) = match &r.term {
-                RuleTerm::Const(n) => self.const_with_fresh_levels(*n)?,
-                RuleTerm::Local(x, t) => (*x, *t),
+        let try_rule = |this: &mut Engine, term: RuleTerm| -> FR<Option<(ExprId, ExprId)>> {
+            let snap = this.meta.snapshot();
+            let (c, cty) = match term {
+                RuleTerm::Const(n) => this.const_with_fresh_levels(n)?,
+                RuleTerm::Local(x, t) => (x, t),
             };
-            let opened = self.open_equation(s.goal, c, cty)?;
+            let opened = this.open_equation(s.goal, c, cty)?;
             let (proof, l, rhs, _, holes) = match opened {
                 Some(x) => x,
                 None => {
-                    self.meta.rollback(snap);
-                    continue;
+                    this.meta.rollback(snap);
+                    return Ok(None);
                 }
             };
-            if self.unify_tr(l, e, Transparency::Reducible)? {
-                let all_set = holes.iter().all(|&m| self.meta.is_assigned(m));
-                let rhs = self.instantiate(rhs);
+            if this.unify_tr(l, e, Transparency::Reducible)? {
+                let all_set = holes.iter().all(|&m| this.meta.is_assigned(m));
+                let rhs = this.instantiate(rhs);
                 if all_set && rhs != e {
-                    let proof = self.instantiate(proof);
+                    let proof = this.instantiate(proof);
                     return Ok(Some((rhs, proof)));
                 }
             }
-            self.meta.rollback(snap);
+            this.meta.rollback(snap);
+            Ok(None)
+        };
+        let head_len = head
+            .and_then(|h| s.by_head.get(&h))
+            .map_or(0, |indices| indices.len());
+        let wild_len = s.wildcard.len();
+        let mut hi = 0usize;
+        let mut wi = 0usize;
+        while hi < head_len || wi < wild_len {
+            let h_idx = if hi < head_len {
+                head.and_then(|h| s.by_head.get(&h)).map(|v| v[hi])
+            } else {
+                None
+            };
+            let w_idx = if wi < wild_len {
+                Some(s.wildcard[wi])
+            } else {
+                None
+            };
+            let idx = match (h_idx, w_idx) {
+                (Some(a), Some(b)) if a < b => {
+                    hi += 1;
+                    a
+                }
+                (Some(_), Some(b)) => {
+                    wi += 1;
+                    b
+                }
+                (Some(a), None) => {
+                    hi += 1;
+                    a
+                }
+                (None, Some(b)) => {
+                    wi += 1;
+                    b
+                }
+                (None, None) => break,
+            };
+            let term = s.rules[idx].term;
+            if let Some(res) = try_rule(self, term)? {
+                return Ok(Some(res));
+            }
         }
         Ok(None)
     }

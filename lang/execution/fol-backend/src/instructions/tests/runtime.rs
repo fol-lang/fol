@@ -189,7 +189,7 @@ fn borrowed_value_reads_clone_through_the_reference() {
 
     assert_eq!(
         rendered,
-        "l__pkg__entry__app__r8__l1__value = (*l__pkg__entry__app__r8__l0__borrow).clone();"
+        "l__pkg__entry__app__r8__l1__value = *l__pkg__entry__app__r8__l0__borrow;"
     );
 }
 

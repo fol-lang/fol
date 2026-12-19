@@ -10,20 +10,19 @@ pub(crate) fn find_symbol_for_declaration(
     name: &str,
     syntax_id: Option<fol_parser::ast::SyntaxNodeId>,
 ) -> Option<SymbolId> {
-    let target_origin = syntax_id
-        .and_then(|syntax_id| typed_program.resolved().syntax_index().origin(syntax_id))?;
-    typed_program
-        .resolved()
-        .symbols
-        .iter_with_ids()
-        .find(|(_, symbol)| {
-            symbol.source_unit == source_unit_id
-                && symbol.kind == kind
-                && symbol.name == name
-                && symbol.mounted_from.is_none()
-                && symbol.origin.as_ref() == Some(target_origin)
+    let resolved = typed_program.resolved();
+    let target_origin =
+        syntax_id.and_then(|syntax_id| resolved.syntax_index().origin(syntax_id))?;
+    resolved
+        .unmounted_symbols_for(source_unit_id, kind, name)
+        .iter()
+        .copied()
+        .find(|&symbol_id| {
+            resolved
+                .symbols
+                .get(symbol_id)
+                .is_some_and(|symbol| symbol.origin.as_ref() == Some(target_origin))
         })
-        .map(|(symbol_id, _)| symbol_id)
 }
 
 /// Resolve the exact routine symbol for a parsed top-level item. Same-named
@@ -36,26 +35,22 @@ pub(crate) fn find_routine_symbol_for_item(
     name: &str,
     syntax_id: Option<fol_parser::ast::SyntaxNodeId>,
 ) -> Option<SymbolId> {
+    let resolved = typed_program.resolved();
+    let candidates = resolved.unmounted_symbols_for(source_unit_id, SymbolKind::Routine, name);
     if let Some(target_origin) =
-        syntax_id.and_then(|syntax_id| typed_program.resolved().syntax_index().origin(syntax_id))
+        syntax_id.and_then(|syntax_id| resolved.syntax_index().origin(syntax_id))
     {
-        let by_origin = typed_program
-            .resolved()
-            .symbols
-            .iter_with_ids()
-            .find(|(_, symbol)| {
-                symbol.source_unit == source_unit_id
-                    && symbol.kind == SymbolKind::Routine
-                    && symbol.name == name
-                    && symbol.mounted_from.is_none()
-                    && symbol.origin.as_ref() == Some(target_origin)
-            })
-            .map(|(symbol_id, _)| symbol_id);
+        let by_origin = candidates.iter().copied().find(|&symbol_id| {
+            resolved
+                .symbols
+                .get(symbol_id)
+                .is_some_and(|symbol| symbol.origin.as_ref() == Some(target_origin))
+        });
         if by_origin.is_some() {
             return by_origin;
         }
     }
-    find_local_symbol_id(typed_program, source_unit_id, SymbolKind::Routine, name)
+    candidates.first().copied()
 }
 
 pub(crate) fn find_local_symbol_id(
@@ -66,36 +61,9 @@ pub(crate) fn find_local_symbol_id(
 ) -> Option<SymbolId> {
     typed_program
         .resolved()
-        .symbols
-        .iter_with_ids()
-        .find(|(_, symbol)| {
-            symbol.source_unit == source_unit_id
-                && symbol.kind == kind
-                && symbol.name == name
-                && symbol.mounted_from.is_none()
-        })
-        .map(|(symbol_id, _)| symbol_id)
-}
-
-pub(crate) fn find_symbol_in_exact_scope(
-    typed_program: &fol_typecheck::TypedProgram,
-    source_unit_id: SourceUnitId,
-    scope_id: fol_resolver::ScopeId,
-    kind: SymbolKind,
-    name: &str,
-) -> Option<SymbolId> {
-    typed_program
-        .resolved()
-        .symbols
-        .iter_with_ids()
-        .find(|(_, symbol)| {
-            symbol.source_unit == source_unit_id
-                && symbol.scope == scope_id
-                && symbol.kind == kind
-                && symbol.name == name
-                && symbol.mounted_from.is_none()
-        })
-        .map(|(symbol_id, _)| symbol_id)
+        .unmounted_symbols_for(source_unit_id, kind, name)
+        .first()
+        .copied()
 }
 
 pub(crate) fn find_symbol_in_scope_or_descendants(
@@ -105,24 +73,23 @@ pub(crate) fn find_symbol_in_scope_or_descendants(
     kind: SymbolKind,
     name: &str,
 ) -> Option<SymbolId> {
-    let exact = find_symbol_in_exact_scope(typed_program, source_unit_id, scope_id, kind, name);
-    if exact.is_some() {
-        return exact;
+    let resolved = typed_program.resolved();
+    let matching = resolved.unmounted_symbols_for(source_unit_id, kind, name);
+    if let Some(exact) = matching.iter().copied().find(|&symbol_id| {
+        resolved
+            .symbols
+            .get(symbol_id)
+            .is_some_and(|symbol| symbol.scope == scope_id)
+    }) {
+        return Some(exact);
     }
 
-    let mut candidates = typed_program
-        .resolved()
-        .symbols
-        .iter_with_ids()
-        .filter_map(|(symbol_id, symbol)| {
-            (symbol.source_unit == source_unit_id
-                && symbol.kind == kind
-                && symbol.name == name
-                && symbol.mounted_from.is_none())
-            .then_some((symbol_id, symbol.scope))
-        })
-        .filter_map(|(symbol_id, candidate_scope)| {
-            scope_distance_from(typed_program.resolved(), candidate_scope, scope_id)
+    let mut candidates = matching
+        .iter()
+        .copied()
+        .filter_map(|symbol_id| {
+            let symbol = resolved.symbols.get(symbol_id)?;
+            scope_distance_from(resolved, symbol.scope, scope_id)
                 .map(|distance| (distance, symbol_id))
         })
         .collect::<Vec<_>>();

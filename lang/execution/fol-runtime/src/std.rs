@@ -484,9 +484,8 @@ fn handle_stdout_error(error: std::io::Error) {
 
 pub fn echo_ref<T: FolEchoFormat>(value: &T) {
     use std::io::Write as _;
-    let rendered = value.fol_echo_format();
     let mut out = std::io::stdout().lock();
-    if let Err(error) = writeln!(out, "{rendered}") {
+    if let Err(error) = writeln!(out, "{}", crate::aggregate::FolEchoDisplay(value)) {
         handle_stdout_error(error);
     }
 }
@@ -718,18 +717,19 @@ pub fn str_sub(
 /// BYTE world; these are the char world. `str_char_index` is the only sanctioned
 /// bridge between them. Mixing the two silently mangles multi-byte text — the
 /// bug that made `to_upper("héllo")` return `"HLLO"`.
-pub fn str_char_len(text: FolStr) -> crate::value::FolInt {
-    text.as_str().chars().count() as crate::value::FolInt
+#[inline]
+pub fn str_char_len(text: impl AsRef<str>) -> crate::value::FolInt {
+    text.as_ref().chars().count() as crate::value::FolInt
 }
 
-pub fn str_byte_len(text: FolStr) -> crate::value::FolInt {
-    text.as_str().len() as crate::value::FolInt
+#[inline]
+pub fn str_byte_len(text: impl AsRef<str>) -> crate::value::FolInt {
+    text.as_ref().len() as crate::value::FolInt
 }
 
-/// The character at a char index. Out of range faults, matching an indexed read
-/// rather than `str_byte`'s -1: there is no `chr` sentinel to return.
-pub fn str_char(text: FolStr, index: crate::value::FolInt) -> crate::value::FolChar {
-    let source = text.as_str();
+#[inline]
+pub fn str_char(text: impl AsRef<str>, index: crate::value::FolInt) -> crate::value::FolChar {
+    let source = text.as_ref();
     usize::try_from(index)
         .ok()
         .and_then(|index| source.chars().nth(index))
@@ -741,11 +741,9 @@ pub fn str_char(text: FolStr, index: crate::value::FolInt) -> crate::value::FolC
         })
 }
 
-/// The BYTE offset where char `index` begins, so a char position can be handed
-/// to `str_sub`. `index == char_len` yields the byte length, which makes it
-/// usable as an exclusive end bound.
-pub fn str_char_index(text: FolStr, index: crate::value::FolInt) -> crate::value::FolInt {
-    let source = text.as_str();
+#[inline]
+pub fn str_char_index(text: impl AsRef<str>, index: crate::value::FolInt) -> crate::value::FolInt {
+    let source = text.as_ref();
     let Ok(index) = usize::try_from(index) else {
         return -1;
     };
@@ -757,18 +755,17 @@ pub fn str_char_index(text: FolStr, index: crate::value::FolInt) -> crate::value
         .map_or(-1, |offset| offset as crate::value::FolInt)
 }
 
-pub fn str_chars(text: FolStr) -> FolVec<crate::value::FolChar> {
-    FolVec::from_items(text.as_str().chars().collect())
+pub fn str_chars(text: impl AsRef<str>) -> FolVec<crate::value::FolChar> {
+    FolVec::from_items(text.as_ref().chars().collect())
 }
 
 pub fn str_from_chars(chars: FolVec<crate::value::FolChar>) -> FolStr {
     FolStr::new(chars.as_slice().iter().collect::<String>())
 }
 
-/// Whether the bytes are well-formed UTF-8. A `FolStr` built inside FOL always
-/// is; one read from a socket or a file may not be.
-pub fn str_valid_utf8(text: FolStr) -> crate::value::FolBool {
-    std::str::from_utf8(text.as_str().as_bytes()).is_ok()
+#[inline(always)]
+pub fn str_valid_utf8(_text: impl AsRef<str>) -> crate::value::FolBool {
+    true
 }
 
 /// How many threads can actually run at once. Spawning more workers than this
@@ -972,9 +969,10 @@ pub fn atomic_cas(
 /// Length is treated as public, as it is in every constant-time comparison:
 /// unequal lengths return immediately. Use this for tokens, MACs, and password
 /// hashes; use `==` for everything else, since this is slower by design.
-pub fn bytes_equal_ct(left: FolStr, right: FolStr) -> crate::value::FolBool {
-    let left = left.as_str().as_bytes();
-    let right = right.as_str().as_bytes();
+#[inline]
+pub fn bytes_equal_ct(left: impl AsRef<str>, right: impl AsRef<str>) -> crate::value::FolBool {
+    let left = left.as_ref().as_bytes();
+    let right = right.as_ref().as_bytes();
     if left.len() != right.len() {
         return false;
     }
@@ -982,14 +980,13 @@ pub fn bytes_equal_ct(left: FolStr, right: FolStr) -> crate::value::FolBool {
     for (l, r) in left.iter().zip(right.iter()) {
         difference |= l ^ r;
     }
-    // Keeps the optimizer from proving the accumulator can be tested early and
-    // reintroducing the branch this whole routine exists to avoid.
     std::hint::black_box(difference) == 0
 }
 
 const SIPHASH_KEY_LOW: u64 = 0;
 const SIPHASH_KEY_HIGH: u64 = 0;
 
+#[inline(always)]
 fn siphash_round(v: &mut [u64; 4]) {
     v[0] = v[0].wrapping_add(v[1]);
     v[1] = v[1].rotate_left(13);
@@ -1045,8 +1042,9 @@ fn siphash24(key_low: u64, key_high: u64, data: &[u8]) -> u64 {
 }
 
 /// Stable 64-bit SipHash-2-4 over raw bytes.
-pub fn hash_bytes(bytes: FolVec<u8>) -> crate::value::FolInt {
-    siphash24(SIPHASH_KEY_LOW, SIPHASH_KEY_HIGH, bytes.as_slice()) as crate::value::FolInt
+#[inline]
+pub fn hash_bytes(bytes: impl AsRef<[u8]>) -> crate::value::FolInt {
+    siphash24(SIPHASH_KEY_LOW, SIPHASH_KEY_HIGH, bytes.as_ref()) as crate::value::FolInt
 }
 
 /// The call stack at this point, captured regardless of `RUST_BACKTRACE`.
@@ -2326,7 +2324,9 @@ pub fn run_input(program: FolStr, args: FolVec<FolStr>, input: FolStr) -> FolVec
 /// Unicode tables beyond what Rust's `std` exposes, and `std` exposes no
 /// general category.
 fn char_columns(value: u32) -> crate::value::FolInt {
-    // C0/C1 controls occupy no column and must not be counted as one.
+    if (0x20..=0x7e).contains(&value) {
+        return 1;
+    }
     if value == 0 || (0x1..=0x1f).contains(&value) || (0x7f..=0x9f).contains(&value) {
         return 0;
     }
@@ -2385,93 +2385,63 @@ pub fn chr_width(value: crate::value::FolChar) -> crate::value::FolInt {
     char_columns(value as u32)
 }
 
-/// The columns a whole string occupies, which is what a padded column width
-/// has to be computed from.
-pub fn str_width(text: FolStr) -> crate::value::FolInt {
-    text.as_str()
-        .chars()
+#[inline]
+pub fn str_width(text: impl AsRef<str>) -> crate::value::FolInt {
+    let s = text.as_ref();
+    let bytes = s.as_bytes();
+    if bytes.is_ascii() {
+        let mut cols: crate::value::FolInt = 0;
+        for &b in bytes {
+            cols += ((0x20..=0x7e).contains(&b)) as crate::value::FolInt;
+        }
+        return cols;
+    }
+    s.chars()
         .map(|character| char_columns(character as u32))
         .sum()
 }
 
-/// Whether a byte vector decodes as UTF-8. Worth asking before
-/// `str_from_bytes`, which cannot distinguish "invalid" from "empty" in its
-/// return value alone.
-pub fn bytes_valid_utf8(bytes: FolVec<u8>) -> crate::value::FolBool {
-    std::str::from_utf8(bytes.as_slice()).is_ok()
+#[inline]
+pub fn bytes_valid_utf8(bytes: impl AsRef<[u8]>) -> crate::value::FolBool {
+    std::str::from_utf8(bytes.as_ref()).is_ok()
 }
 
-/// Unicode normalization forms, for `str_normalize`.
-///
-/// `é` typed as `e` plus a combining accent and `é` typed precomposed look
-/// identical, compare unequal, and report different lengths. Normalizing both
-/// sides before comparing is the only way user-entered text behaves the way a
-/// reader expects.
-///
-/// - 0 **NFC** — compose. The web's default and the right choice for storing
-///   and comparing text.
-/// - 1 **NFD** — decompose. Useful when stripping accents, since it separates
-///   the base letter from its marks.
-/// - 2 **NFKC** — compose, and fold compatibility variants first: `ﬁ` becomes
-///   `fi`, fullwidth `Ａ` becomes `A`. Lossy by design; good for search keys,
-///   wrong for text you intend to give back to the user.
-/// - 3 **NFKD** — decompose with the same compatibility folding.
-///
-/// An unknown form returns the input unchanged rather than faulting, matching
-/// how the other selector arguments on this surface behave.
-pub fn str_normalize(text: FolStr, form: crate::value::FolInt) -> FolStr {
-    match crate::normalize::Form::from_selector(form) {
-        Some(form) => FolStr::new(crate::normalize::normalize(text.as_str(), form)),
-        None => text,
+#[inline]
+pub fn str_normalize(text: impl AsRef<str>, form: crate::value::FolInt) -> FolStr {
+    let raw = text.as_ref();
+    let Some(form) = crate::normalize::Form::from_selector(form) else {
+        return FolStr::from_slice(raw);
+    };
+    if raw.is_ascii() {
+        return FolStr::from_slice(raw);
     }
+    FolStr::new(crate::normalize::normalize(raw, form))
 }
 
-/// Whether text is already in a normalization form. Cheaper than normalizing
-/// and comparing when the answer is usually yes, which for stored text it is.
-pub fn str_is_normalized(text: FolStr, form: crate::value::FolInt) -> crate::value::FolBool {
+#[inline]
+pub fn str_is_normalized(
+    text: impl AsRef<str>,
+    form: crate::value::FolInt,
+) -> crate::value::FolBool {
     if !(0..=3).contains(&form) {
         return false;
     }
-    if text.as_str().is_ascii() {
+    let raw = text.as_ref();
+    if raw.is_ascii() {
         return true;
     }
-    str_normalize(text.clone(), form).as_str() == text.as_str()
+    str_normalize(raw, form).as_str() == raw
 }
 
-/// How many leading bytes form complete, valid UTF-8.
-///
-/// Required by any chunked reader. A fixed-size `file_read` splits multi-byte
-/// characters across chunk boundaries, and feeding such a chunk to
-/// `str_from_bytes` yields the empty string — so a naive loop silently drops
-/// exactly the characters this group set out to preserve. Reading `héllo` two
-/// bytes at a time produced `lo`.
-///
-/// The fix is to decode the valid prefix and carry the remainder into the next
-/// chunk. Deciding where that prefix ends means knowing UTF-8 sequence
-/// structure, which is the part FOL should not be re-deriving.
-/// `std::strn::decoder` wraps the whole pattern.
-///
-/// Returns 0 when the vector starts with a byte that can never begin a valid
-/// sequence, which is genuinely invalid rather than merely incomplete.
-pub fn utf8_prefix_len(bytes: FolVec<u8>) -> crate::value::FolInt {
-    match std::str::from_utf8(bytes.as_slice()) {
-        Ok(_) => bytes.as_slice().len() as crate::value::FolInt,
+#[inline]
+pub fn utf8_prefix_len(bytes: impl AsRef<[u8]>) -> crate::value::FolInt {
+    let slice = bytes.as_ref();
+    match std::str::from_utf8(slice) {
+        Ok(_) => slice.len() as crate::value::FolInt,
         Err(error) => error.valid_up_to() as crate::value::FolInt,
     }
 }
 
-/// Bytes back into text.
-///
-/// This is the only way to reconstruct a string from `read_bytes`,
-/// `random_bytes`, or any other byte source: `byte_to_str` handles one byte and
-/// so cannot express a multi-byte sequence at all, and `int_to_chr` takes a
-/// codepoint rather than a byte. Without this, reading `héllo` as bytes and
-/// rebuilding it produced `hllo` — silent data loss.
-///
-/// Invalid UTF-8, or a value outside `0..=255`, yields the empty string rather
-/// than substituting replacement characters, so a caller never acts on
-/// half-decoded text by accident. Pair it with `bytes_valid_utf8` when empty
-/// input and invalid input have to be told apart.
 #[inline]
 pub fn str_from_bytes(bytes: FolVec<u8>) -> FolStr {
     match String::from_utf8(bytes.into_vec()) {
@@ -2480,10 +2450,9 @@ pub fn str_from_bytes(bytes: FolVec<u8>) -> FolStr {
     }
 }
 
-/// Text as its UTF-8 bytes.
 #[inline]
-pub fn str_bytes(text: FolStr) -> FolVec<u8> {
-    FolVec::from_items(text.as_str().as_bytes().to_vec())
+pub fn str_bytes(text: impl AsRef<str>) -> FolVec<u8> {
+    FolVec::from_items(text.as_ref().as_bytes().to_vec())
 }
 
 pub fn read_bytes(path: FolStr) -> FolVec<u8> {
@@ -2860,9 +2829,34 @@ pub fn random_bytes(count: crate::value::FolInt) -> FolVec<u8> {
     FolVec::from_items(buffer)
 }
 
-/// Uniform in `[low, high)`. Rejection sampling, not modulo: `x % range` is
-/// biased toward the low end whenever the range does not divide the word evenly,
-/// and that bias is exactly what breaks shuffles and samplers.
+fn fill_entropy_buffered(out: &mut [u8]) -> bool {
+    use std::cell::RefCell;
+    struct EntropyBuf {
+        buf: [u8; 1024],
+        pos: usize,
+    }
+    thread_local! {
+        static ENTROPY: RefCell<EntropyBuf> = const {
+            RefCell::new(EntropyBuf { buf: [0u8; 1024], pos: 1024 })
+        };
+    }
+    if out.len() > 256 {
+        return fill_entropy(out);
+    }
+    ENTROPY.with(|cell| {
+        let mut state = cell.borrow_mut();
+        if state.pos + out.len() > state.buf.len() {
+            if !fill_entropy(&mut state.buf) {
+                return false;
+            }
+            state.pos = 0;
+        }
+        out.copy_from_slice(&state.buf[state.pos..state.pos + out.len()]);
+        state.pos += out.len();
+        true
+    })
+}
+
 pub fn random_int(low: crate::value::FolInt, high: crate::value::FolInt) -> crate::value::FolInt {
     if high <= low {
         return low;
@@ -2871,7 +2865,7 @@ pub fn random_int(low: crate::value::FolInt, high: crate::value::FolInt) -> crat
     let limit = u128::MAX - (u128::MAX % span);
     let mut buffer = [0u8; 16];
     loop {
-        if !fill_entropy(&mut buffer) {
+        if !fill_entropy_buffered(&mut buffer) {
             panic!("fol runtime fault: no entropy source available");
         }
         let draw = u128::from_le_bytes(buffer);
@@ -2881,12 +2875,9 @@ pub fn random_int(low: crate::value::FolInt, high: crate::value::FolInt) -> crat
     }
 }
 
-/// Uniform in `[0.0, 1.0)`, built from 53 random bits — the number a `f64`
-/// mantissa can hold exactly, so every representable value in the range is
-/// reachable and none is favoured.
 pub fn random_flt() -> crate::value::FolFloat {
     let mut buffer = [0u8; 8];
-    if !fill_entropy(&mut buffer) {
+    if !fill_entropy_buffered(&mut buffer) {
         panic!("fol runtime fault: no entropy source available");
     }
     let draw = u64::from_le_bytes(buffer) >> 11;
@@ -2915,37 +2906,62 @@ pub fn chr_lower(value: crate::value::FolChar) -> crate::value::FolChar {
     }
 }
 
-pub fn str_upper(text: FolStr) -> FolStr {
-    FolStr::new(text.as_str().to_uppercase())
+#[inline]
+pub fn str_upper(text: impl AsRef<str>) -> FolStr {
+    let raw = text.as_ref();
+    if raw.is_ascii() {
+        let bytes = raw.as_bytes();
+        if bytes.len() <= 23 {
+            let mut buf = [0u8; 23];
+            for (dst, &b) in buf.iter_mut().zip(bytes.iter()) {
+                *dst = b.to_ascii_uppercase();
+            }
+            return FolStr::from_slice(std::str::from_utf8(&buf[..bytes.len()]).unwrap_or(""));
+        }
+        return FolStr::from(raw.to_ascii_uppercase());
+    }
+    FolStr::new(raw.to_uppercase())
 }
 
-pub fn str_lower(text: FolStr) -> FolStr {
-    FolStr::new(text.as_str().to_lowercase())
+#[inline]
+pub fn str_lower(text: impl AsRef<str>) -> FolStr {
+    let raw = text.as_ref();
+    if raw.is_ascii() {
+        let bytes = raw.as_bytes();
+        if bytes.len() <= 23 {
+            let mut buf = [0u8; 23];
+            for (dst, &b) in buf.iter_mut().zip(bytes.iter()) {
+                *dst = b.to_ascii_lowercase();
+            }
+            return FolStr::from_slice(std::str::from_utf8(&buf[..bytes.len()]).unwrap_or(""));
+        }
+        return FolStr::from(raw.to_ascii_lowercase());
+    }
+    FolStr::new(raw.to_lowercase())
 }
 
+#[inline]
 pub fn chr_is_alpha(value: crate::value::FolChar) -> crate::value::FolBool {
     value.is_alphabetic()
 }
 
+#[inline]
 pub fn chr_is_digit(value: crate::value::FolChar) -> crate::value::FolBool {
     value.is_numeric()
 }
 
+#[inline]
 pub fn chr_is_space(value: crate::value::FolChar) -> crate::value::FolBool {
     value.is_whitespace()
 }
 
-/// Trims the Unicode whitespace set, not just ASCII 32/9/10/13.
-pub fn str_trim(text: FolStr) -> FolStr {
-    FolStr::new(text.as_str().trim())
+#[inline]
+pub fn str_trim(text: impl AsRef<str>) -> FolStr {
+    FolStr::from_slice(text.as_ref().trim())
 }
 
-/// The byte value at an index, or -1 outside the string.
 #[inline]
 pub fn str_byte(text: impl AsRef<str>, index: crate::value::FolInt) -> crate::value::FolInt {
-    if index < 0 {
-        return -1;
-    }
     text.as_ref()
         .as_bytes()
         .get(index as usize)
@@ -3223,9 +3239,41 @@ pub fn term_rows() -> crate::value::FolInt {
     term_size().0
 }
 
-/// Render an integer as its decimal string.
+const DEC_LUT: &[u8; 200] = b"\
+0001020304050607080910111213141516171819\
+2021222324252627282930313233343536373839\
+4041424344454647484950515253545556575859\
+6061626364656667686970717273747576777879\
+8081828384858687888990919293949596979899";
+
+#[inline]
 pub fn int_to_str(value: crate::value::FolInt) -> FolStr {
-    FolStr::new(value.to_string())
+    let mut buf = [0u8; 20];
+    let mut pos = buf.len();
+    let neg = value < 0;
+    let mut n = value.unsigned_abs();
+    while n >= 100 {
+        let idx = ((n % 100) as usize) * 2;
+        n /= 100;
+        pos -= 2;
+        buf[pos] = DEC_LUT[idx];
+        buf[pos + 1] = DEC_LUT[idx + 1];
+    }
+    if n >= 10 {
+        let idx = (n as usize) * 2;
+        pos -= 2;
+        buf[pos] = DEC_LUT[idx];
+        buf[pos + 1] = DEC_LUT[idx + 1];
+    } else {
+        pos -= 1;
+        buf[pos] = b'0' + (n as u8);
+    }
+    if neg {
+        pos -= 1;
+        buf[pos] = b'-';
+    }
+    let s = std::str::from_utf8(&buf[pos..]).unwrap_or("0");
+    FolStr::from_slice(s)
 }
 
 pub fn module_name() -> &'static str {
@@ -3384,16 +3432,15 @@ pub fn write_err_ref(value: &FolStr) {
     let _ = stream.flush();
 }
 
-/// The byte index where a needle first occurs, or -1 when it does not. An empty
-/// needle matches at the start, which is what `find` means everywhere else.
-pub fn str_find(haystack: FolStr, needle: FolStr) -> crate::value::FolInt {
-    match haystack.as_str().find(needle.as_str()) {
+#[inline]
+pub fn str_find(haystack: impl AsRef<str>, needle: impl AsRef<str>) -> crate::value::FolInt {
+    match haystack.as_ref().find(needle.as_ref()) {
         Some(index) => index as crate::value::FolInt,
         None => -1,
     }
 }
 
-/// Finds a needle at or after a byte boundary; invalid starts return -1.
+#[inline]
 pub fn str_find_from(haystack: impl AsRef<str>, needle: impl AsRef<str>, start: FolInt) -> FolInt {
     let Ok(start) = usize::try_from(start) else {
         return -1;
@@ -3405,13 +3452,14 @@ pub fn str_find_from(haystack: impl AsRef<str>, needle: impl AsRef<str>, start: 
         .map_or(-1, |hit| (start + hit) as FolInt)
 }
 
-/// Every occurrence of one substring replaced by another. An empty needle is
-/// returned unchanged rather than splicing the replacement between every byte.
-pub fn str_replace(text: FolStr, from: FolStr, to: FolStr) -> FolStr {
-    if from.as_str().is_empty() {
-        return text;
+#[inline]
+pub fn str_replace(text: impl AsRef<str>, from: impl AsRef<str>, to: impl AsRef<str>) -> FolStr {
+    let text = text.as_ref();
+    let from = from.as_ref();
+    if from.is_empty() {
+        return FolStr::from_slice(text);
     }
-    FolStr::new(text.as_str().replace(from.as_str(), to.as_str()))
+    FolStr::new(text.replace(from, to.as_ref()))
 }
 
 /// A string parsed as an integer, or the caller's fallback.
@@ -4091,8 +4139,9 @@ pub fn shell_out(command: FolStr) -> FolStr {
         )
 }
 
-pub fn parse_int(text: FolStr, fallback: crate::value::FolInt) -> crate::value::FolInt {
-    text.as_str()
+#[inline]
+pub fn parse_int(text: impl AsRef<str>, fallback: crate::value::FolInt) -> crate::value::FolInt {
+    text.as_ref()
         .trim()
         .parse::<crate::value::FolInt>()
         .unwrap_or(fallback)

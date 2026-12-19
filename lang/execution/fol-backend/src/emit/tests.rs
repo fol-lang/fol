@@ -1578,7 +1578,7 @@ fn rustc_runtime_builder_produces_release_runtime_rlib() {
     assert!(rlib.ends_with("libfol_runtime.rlib"));
     assert!(rlib
         .to_string_lossy()
-        .contains(&format!("/fol-backend/runtime/{}/release/", host.as_str())));
+        .contains(&format!("/runtime/{}/release/", host.as_str())));
 
     let _ = fs::remove_dir_all(&temp_root);
 }

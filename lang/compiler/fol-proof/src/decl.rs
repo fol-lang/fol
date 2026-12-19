@@ -1322,22 +1322,26 @@ impl Engine {
         }
         if !st.goals.is_empty() {
             let goals = self.view_goals(&st.goals);
-            outcome.trace.push(TraceEntry {
-                span: Span::new(proof.span.end.saturating_sub(1), proof.span.end),
-                tactic: String::new(),
-                goals: goals.clone(),
-            });
+            if self.record_trace {
+                outcome.trace.push(TraceEntry {
+                    span: Span::new(proof.span.end.saturating_sub(1), proof.span.end),
+                    tactic: String::new(),
+                    goals: goals.clone(),
+                });
+            }
             return Err(ProofError {
                 decl: dname,
                 span: proof.span,
                 kind: ProofErrorKind::UnsolvedGoals { goals },
             });
         }
-        outcome.trace.push(TraceEntry {
-            span: Span::new(proof.span.end.saturating_sub(1), proof.span.end),
-            tactic: String::new(),
-            goals: Vec::new(),
-        });
+        if self.record_trace {
+            outcome.trace.push(TraceEntry {
+                span: Span::new(proof.span.end.saturating_sub(1), proof.span.end),
+                tactic: String::new(),
+                goals: Vec::new(),
+            });
+        }
         let body = self.instantiate(root_term);
         if !self.meta.unassigned_mvars(&self.k.store, body).is_empty() {
             return Err(ProofError {

@@ -80,12 +80,47 @@ fun[exp] to_radix(value: int, radix: int): str = {
     };
     var digit_bytes: vec[u8] = .str_bytes(DIGITS);
     var[mut] rev: vec[u8] = {};
+    rev.reserve(64);
     loop (left < 0) {
         var digit: int = 0 - (left % radix);
         rev.push(digit_bytes[digit]);
         left = left / radix;
     };
     var[mut] out: vec[u8] = {};
+    out.reserve(.len(rev) + 1);
+    if (negative) {
+        out.push(45);
+    } else {
+    };
+    var[mut] i: int = .len(rev) - 1;
+    loop (i >= 0) {
+        out.push(rev[i]);
+        i = i - 1;
+    };
+    return .str_from_bytes(out);
+};
+
+fun to_pow2_radix(value: int, shift: int, mask: int, radix: int): str = {
+    if (value == 0) {
+        return "0";
+    } else {
+    };
+    if (value == 0 - 9223372036854775807 - 1) {
+        return to_radix(value, radix);
+    } else {
+    };
+    var negative: bol = value < 0;
+    var[mut] mag: int = .abs(value);
+    var digit_bytes: vec[u8] = .str_bytes(DIGITS);
+    var[mut] rev: vec[u8] = {};
+    rev.reserve(64);
+    loop (mag > 0) {
+        var digit: int = .bit_and(mag, mask);
+        rev.push(digit_bytes[digit]);
+        mag = .ushr(mag, shift);
+    };
+    var[mut] out: vec[u8] = {};
+    out.reserve(.len(rev) + 1);
     if (negative) {
         out.push(45);
     } else {
@@ -99,15 +134,15 @@ fun[exp] to_radix(value: int, radix: int): str = {
 };
 
 fun[exp] to_hex(value: int): str = {
-    return to_radix(value, 16);
+    return to_pow2_radix(value, 4, 15, 16);
 };
 
 fun[exp] to_bin(value: int): str = {
-    return to_radix(value, 2);
+    return to_pow2_radix(value, 1, 1, 2);
 };
 
 fun[exp] to_oct(value: int): str = {
-    return to_radix(value, 8);
+    return to_pow2_radix(value, 3, 7, 8);
 };
 
 // Zero-pads the digits of `value` to `width`, keeping any leading sign outside.
@@ -122,6 +157,7 @@ fun[exp] pad_int(value: int, width: int): str = {
     var digit_len: int = .len(raw) - start;
     var missing: int = width - digit_len;
     var[mut] out: vec[u8] = {};
+    out.reserve(width + 1);
     if (negative) {
         out.push(45);
     } else {

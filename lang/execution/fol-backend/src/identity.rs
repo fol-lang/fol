@@ -126,15 +126,20 @@ pub fn build_fingerprint(
     format!("{:016x}", fnv1a64(rendered.as_bytes()))
 }
 
-/// The compiler's own version string, or a marker when it cannot be read.
+/// The compiler's own version string, cached once per process.
 pub(crate) fn rustc_identity() -> String {
-    std::process::Command::new("rustc")
-        .arg("--version")
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-        .unwrap_or_else(|| "rustc-unavailable".to_string())
+    static IDENTITY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    IDENTITY
+        .get_or_init(|| {
+            std::process::Command::new("rustc")
+                .arg("--version")
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+                .unwrap_or_else(|| "rustc-unavailable".to_string())
+        })
+        .clone()
 }
 
 /// The cache directory segment for one product.

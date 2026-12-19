@@ -709,6 +709,7 @@ fn compile_file_with_axioms(
                                         recheck: frontend_config.proof_recheck,
                                         pointer_width: Some(pointer_width),
                                         deny_admit: frontend_config.proof_deny_admit,
+                                        record_trace: false,
                                     };
                                     let outcome = fol_proof::front::check(
                                         &proofs,

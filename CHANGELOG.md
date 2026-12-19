@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.1] - 2026-12-19
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.7.1
+
+### <!-- 4 -->⚡ Performance
+
+- Speed up proof, lower, and std
+- Global runtime cache and asm fixes
+- Add FolStr SSO and borrowed str ops
+
 ## [0.7.0] - 2026-12-19
 
 ### <!-- 1 -->🐛 Bug Fixes

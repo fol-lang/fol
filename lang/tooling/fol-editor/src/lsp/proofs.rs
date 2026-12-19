@@ -180,6 +180,7 @@ impl SemanticSnapshot {
                 .and_then(|typed| fol_lower::Lowerer::new().lower_typed_workspace(typed).ok());
             let opts = ProofOptions {
                 cache_path: self.proof_cache_path(),
+                record_trace: true,
                 ..ProofOptions::default()
             };
             fol_proof::front::check(input, lowered.as_ref(), &opts)

@@ -32,25 +32,28 @@ fn shift_out_of_range(shift: FolInt) -> ! {
 
 #[inline]
 pub fn shl(value: FolInt, shift: FolInt) -> FolInt {
-    match u32::try_from(shift).ok().filter(|shift| *shift < 64) {
-        Some(shift) => value.wrapping_shl(shift),
-        None => shift_out_of_range(shift),
+    if (shift as u64) < 64 {
+        value.wrapping_shl(shift as u32)
+    } else {
+        shift_out_of_range(shift)
     }
 }
 
 #[inline]
 pub fn shr(value: FolInt, shift: FolInt) -> FolInt {
-    match u32::try_from(shift).ok().filter(|shift| *shift < 64) {
-        Some(shift) => value.wrapping_shr(shift),
-        None => shift_out_of_range(shift),
+    if (shift as u64) < 64 {
+        value.wrapping_shr(shift as u32)
+    } else {
+        shift_out_of_range(shift)
     }
 }
 
 #[inline]
 pub fn ushr(value: FolInt, shift: FolInt) -> FolInt {
-    match u32::try_from(shift).ok().filter(|shift| *shift < 64) {
-        Some(shift) => ((value as u64).wrapping_shr(shift)) as FolInt,
-        None => shift_out_of_range(shift),
+    if (shift as u64) < 64 {
+        ((value as u64).wrapping_shr(shift as u32)) as FolInt
+    } else {
+        shift_out_of_range(shift)
     }
 }
 
@@ -59,14 +62,14 @@ pub fn ult(left: FolInt, right: FolInt) -> FolBool {
     (left as u64) < (right as u64)
 }
 
-#[inline]
+#[inline(always)]
 pub fn rotl(value: FolInt, shift: FolInt) -> FolInt {
-    value.rotate_left((shift.rem_euclid(64)) as u32)
+    value.rotate_left((shift as u32) & 63)
 }
 
-#[inline]
+#[inline(always)]
 pub fn rotr(value: FolInt, shift: FolInt) -> FolInt {
-    value.rotate_right((shift.rem_euclid(64)) as u32)
+    value.rotate_right((shift as u32) & 63)
 }
 
 #[inline]

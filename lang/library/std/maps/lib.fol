@@ -25,6 +25,7 @@ typ[exp] Pair(K, V): rec = {
 fun[exp] pairs(K: ord + clone, V: clone)(source: map[K, V]): vec[Pair[K, V]] = {
     var[mut] out: vec[Pair[K, V]] = {};
     var names: vec[K] = source.keys();
+    out.reserve(.len(names));
     var[mut] i: int = 0;
     loop (i < .len(names)) {
         when(source.get([cln]names[i])) {
@@ -44,10 +45,7 @@ fun[exp] get_or(K: ord + clone, V: clone)(source: map[K, V], key: K, fallback: V
 };
 
 fun[exp] has_key(K: ord + clone, V: clone)(source: map[K, V], key: K): bol = {
-    when(source.get([cln]key)) {
-        on(value) { return true; }
-        * { return false; }
-    }
+    return source.contains([cln]key);
 };
 
 // Later entries win, matching how `insert` behaves on a duplicate key.
@@ -101,17 +99,7 @@ fun[exp] keys_where(K: ord + clone, V: ord + clone)(source: map[K, V], least: V)
 };
 
 fun[exp] values_of(K: ord + clone, V: clone)(source: map[K, V]): vec[V] = {
-    var[mut] out: vec[V] = {};
-    var names: vec[K] = source.keys();
-    var[mut] i: int = 0;
-    loop (i < .len(names)) {
-        when(source.get([cln]names[i])) {
-            on(value) { out.push(value); }
-            * { }
-        }
-        i = i + 1;
-    };
-    return out;
+    return source.values();
 };
 
 // Add `amount` to the value at `key`, starting from zero when it is absent.

@@ -2640,11 +2640,7 @@ fn type_body_inner(
     // again. Uses nested in branches/loops attribute to their enclosing
     // top-level statement, which keeps the release conservative (a statement is
     // never split), so this is sound without a full CFG.
-    let last_use = if owns_scope && nodes.len() > 1 {
-        compute_last_statement_use(resolved, nodes)
-    } else {
-        BTreeMap::new()
-    };
+    let mut last_use: Option<BTreeMap<SymbolId, usize>> = None;
     let result = (|| {
         let mut final_expr = TypedExpr::none();
         let mut pending_value = None;
@@ -2691,8 +2687,15 @@ fn type_body_inner(
                     "statement-position expression",
                 )?;
             }
-            if owns_scope {
-                typed.release_scope_borrows_dead_after(context.scope_id, stmt_index, &last_use);
+            if owns_scope && typed.has_borrows_in_scope(context.scope_id) {
+                let table = last_use.get_or_insert_with(|| {
+                    if nodes.len() > 1 {
+                        compute_last_statement_use(resolved, nodes)
+                    } else {
+                        BTreeMap::new()
+                    }
+                });
+                typed.release_scope_borrows_dead_after(context.scope_id, stmt_index, table);
             }
         }
         if !transfer_final_value {

@@ -1132,6 +1132,14 @@ impl TypedProgram {
     /// binding with no recorded later use (absent from `last_use`) is released
     /// as soon as it is active. This only ends loans; it does not mark them as
     /// explicitly given back, so it never interferes with give-back diagnostics.
+    pub(crate) fn has_borrows_in_scope(&self, scope: ScopeId) -> bool {
+        !self.borrow_bindings.is_empty()
+            && self
+                .borrow_bindings
+                .values()
+                .any(|borrow| borrow.scope == scope)
+    }
+
     pub(crate) fn release_scope_borrows_dead_after(
         &mut self,
         scope: ScopeId,

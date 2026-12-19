@@ -467,12 +467,25 @@ fn assert_routed_profile_case(
         .and_then(|artifact| artifact.path.as_ref())
         .expect("build result should report the compiled binary");
     assert!(binary.starts_with(build_root.join("bin").join(&target_directory)));
+    let local_runtime = build_root
+        .join("fol-backend/runtime")
+        .join(&target_directory)
+        .join(expected_backend_profile.as_str());
+    let shared_runtime = std::env::var_os("FOL_CACHE_DIR")
+        .map(|v| std::path::PathBuf::from(v).join("runtime"))
+        .or_else(|| {
+            std::env::var_os("XDG_CACHE_HOME")
+                .map(|v| std::path::PathBuf::from(v).join("fol/runtime"))
+        })
+        .or_else(|| {
+            std::env::var_os("HOME").map(|v| std::path::PathBuf::from(v).join(".cache/fol/runtime"))
+        })
+        .map(|root| {
+            root.join(&target_directory)
+                .join(expected_backend_profile.as_str())
+        });
     assert!(
-        build_root
-            .join("fol-backend/runtime")
-            .join(target_directory)
-            .join(expected_backend_profile.as_str())
-            .is_dir(),
+        local_runtime.is_dir() || shared_runtime.as_ref().is_some_and(|p| p.is_dir()),
         "rustc runtime output identity must match the effective backend profile"
     );
 

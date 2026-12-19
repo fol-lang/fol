@@ -43,7 +43,8 @@ fun[exp] parse_u64(text: str): u64 / str = {
     if (total == 0) {
         report "empty unsigned integer";
     };
-    var max_u64: u64 = 18446744073709551615;
+    var max_div_10: u64 = 1844674407370955161;
+    var max_mod_10: u64 = 5;
     var[mut] acc: u64 = 0;
     var[mut] i: int = 0;
     loop (i < total) {
@@ -52,7 +53,7 @@ fun[exp] parse_u64(text: str): u64 / str = {
             report "invalid unsigned integer";
         };
         var digit: u64 = .narrow(b - 48) || report "invalid digit";
-        if (acc > (max_u64 - digit) / 10) {
+        if (acc > max_div_10 or (acc == max_div_10 and digit > max_mod_10)) {
             report "unsigned integer overflow";
         };
         acc = acc * 10 + digit;
