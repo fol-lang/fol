@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.2] - 2026-12-19
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.7.2
+
+### <!-- 4 -->⚡ Performance
+
+- Add SIMD for json, editor, lia
+- Accelerate sha256, crc32, base64, hex
+- Add SIMD str, UTF-8, and blit ops
+
 ## [0.7.1] - 2026-12-19
 
 ### <!-- 3 -->📚 Documentation
