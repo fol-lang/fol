@@ -104,6 +104,9 @@ pub struct Globals {
     pub order: Vec<NameId>,
     /// Fingerprints of declared names.
     pub fingerprints: BTreeMap<String, u64>,
+    /// Body-independent contract fingerprints (`routine` and `routine::spec`)
+    /// derived strictly from routine signature + `req`/`ens` propositions.
+    pub spec_fingerprints: BTreeMap<String, u64>,
 }
 
 #[derive(Copy, Clone, Debug)]

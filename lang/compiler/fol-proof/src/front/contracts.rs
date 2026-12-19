@@ -10,6 +10,7 @@ use fol_lower::LoweredWorkspace;
 
 use super::collect::{FunContract, ProofInput, TypeInvariant};
 use super::run::{locate, ProofOutcome, Verdict};
+use crate::cache::VerdictCache;
 use crate::engine::{kernel_limits, Engine, DEFAULT_FUEL};
 use crate::error::{LawFault, LawUnproven, ProofError, ProofErrorKind};
 use crate::pre::{Ident, Span, Tactic, Term};
@@ -154,6 +155,7 @@ pub(super) fn check_contracts(
     reflector: Option<&mut Reflector<'_>>,
     ws: Option<&LoweredWorkspace>,
     input: &ProofInput,
+    mut cache: Option<&mut VerdictCache>,
     out: &mut ProofOutcome,
 ) -> PendingContracts {
     let mut pending = PendingContracts::default();
@@ -176,7 +178,15 @@ pub(super) fn check_contracts(
             pending.contracts.push((idx, Vec::new()));
             continue;
         }
-        check_one_contract(session, r, input, c, &loop_invs_by_routine, out);
+        check_one_contract(
+            session,
+            r,
+            input,
+            c,
+            &loop_invs_by_routine,
+            cache.as_deref_mut(),
+            out,
+        );
     }
     for (routine, by_ord) in &loop_invs_by_routine {
         if contracted_routines.contains(routine) {
@@ -205,6 +215,7 @@ pub(super) fn flush_contracts(
     session: &mut Session,
     reflector: Option<&mut Reflector<'_>>,
     input: &ProofInput,
+    mut cache: Option<&mut VerdictCache>,
     out: &mut ProofOutcome,
     force: bool,
 ) {
@@ -222,7 +233,15 @@ pub(super) fn flush_contracts(
             continue;
         }
         let c = &input.contracts[idx];
-        check_one_contract(session, r, input, c, &pending.loop_invs, out);
+        check_one_contract(
+            session,
+            r,
+            input,
+            c,
+            &pending.loop_invs,
+            cache.as_deref_mut(),
+            out,
+        );
     }
     pending.contracts = remaining_contracts;
 
@@ -371,12 +390,84 @@ pub(crate) fn kernel_return_ty(e: &mut Engine, rfn: &ReflectedFn) -> ExprId {
     e.cnst(unt, &[])
 }
 
+fn record_contract_spec_fingerprint(
+    session: &mut Session,
+    r: &mut Reflector<'_>,
+    c: &FunContract,
+    rfn: &ReflectedFn,
+    spec_path: &str,
+) -> u64 {
+    let spec_fp = crate::cache::fingerprint_contract_spec(
+        &mut session.engine,
+        &c.routine,
+        rfn.kernel,
+        &c.requires,
+        &c.ensures,
+    );
+    session
+        .engine
+        .globals
+        .spec_fingerprints
+        .insert(c.routine.clone(), spec_fp);
+    session
+        .engine
+        .globals
+        .spec_fingerprints
+        .insert(spec_path.to_string(), spec_fp);
+    session
+        .engine
+        .globals
+        .fingerprints
+        .insert(spec_path.to_string(), spec_fp);
+    r.clear_fingerprint_cache();
+    spec_fp
+}
+
+fn replay_cached_contract(
+    session: &mut Session,
+    spec_kname: NameId,
+    spec_ty: ExprId,
+    text: &str,
+) -> Result<(), String> {
+    let mark = session.engine.statement_checkpoint();
+    let limits = kernel_limits(DEFAULT_FUEL);
+    let mut reader = fol_kernel::ExportReader::new(text);
+    let mut decls = Vec::new();
+    while let Some(item) = reader.next_declaration(&mut session.engine.k.store) {
+        let (_, decl) = item.map_err(|e| e.to_string())?;
+        decls.push(decl);
+    }
+    let [decl] = decls.as_slice() else {
+        session.engine.discard_statement(mark);
+        return Err("cached contract export is not a single theorem".to_string());
+    };
+    let Declaration::Theorem { name, ty, .. } = decl else {
+        session.engine.discard_statement(mark);
+        return Err("cached contract export is not a theorem".to_string());
+    };
+    let same = *name == spec_kname
+        && session
+            .engine
+            .with_tc(|tc| tc.is_def_eq(*ty, spec_ty))
+            .unwrap_or(false);
+    if !same {
+        session.engine.discard_statement(mark);
+        return Err("cached contract type mismatch".to_string());
+    }
+    if let Err(err) = session.engine.add_decl(decl.clone(), limits) {
+        session.engine.discard_statement(mark);
+        return Err(err.to_string());
+    }
+    Ok(())
+}
+
 fn check_one_contract(
     session: &mut Session,
     r: &mut Reflector<'_>,
     input: &ProofInput,
     c: &FunContract,
     loop_invs: &BTreeMap<String, BTreeMap<usize, MappedLoopInv>>,
+    mut cache: Option<&mut VerdictCache>,
     out: &mut ProofOutcome,
 ) {
     let spec_path = format!("{}::spec", c.routine);
@@ -491,6 +582,7 @@ fn check_one_contract(
             .unwrap_or(false);
         if ok {
             session.engine.globals.specs.insert(rfn.kernel, spec_kname);
+            record_contract_spec_fingerprint(session, r, c, &rfn, &spec_path);
             verdict.accepted = true;
             verdict.axioms = session.axioms_of(&spec_path).unwrap_or_default();
         } else {
@@ -522,6 +614,32 @@ fn check_one_contract(
         return;
     }
 
+    let spec_fp = crate::cache::fingerprint_contract_spec(
+        &mut session.engine,
+        &c.routine,
+        rfn.kernel,
+        &c.requires,
+        &c.ensures,
+    );
+    let body_fp = r.fingerprint(session, &c.routine).unwrap_or(0);
+    let contract_cache_fp = crate::cache::fnv1a(&spec_fp.to_le_bytes(), body_fp);
+    if loop_lemmas.is_empty() {
+        if let Some(text) = cache
+            .as_deref()
+            .and_then(|vc| vc.lookup(&spec_path, contract_cache_fp))
+        {
+            if replay_cached_contract(session, spec_kname, spec_ty, &text).is_ok() {
+                session.engine.globals.specs.insert(rfn.kernel, spec_kname);
+                record_contract_spec_fingerprint(session, r, c, &rfn, &spec_path);
+                verdict.accepted = true;
+                verdict.cached = true;
+                verdict.axioms = session.axioms_of(&spec_path).unwrap_or_default();
+                out.verdicts.push(verdict);
+                return;
+            }
+        }
+    }
+
     // Auto-prove `f::spec`.
     match auto_prove_spec(
         &mut session.engine,
@@ -540,9 +658,20 @@ fn check_one_contract(
                 ty: spec_ty,
                 value: proof,
             };
+            let export_decl = decl.clone();
             match session.engine.add_decl(decl, kernel_limits(DEFAULT_FUEL)) {
                 Ok(()) => {
                     session.engine.globals.specs.insert(rfn.kernel, spec_kname);
+                    record_contract_spec_fingerprint(session, r, c, &rfn, &spec_path);
+                    if loop_lemmas.is_empty() {
+                        if let Some(vc) = cache.as_deref_mut() {
+                            let text = fol_kernel::write_export(
+                                &session.engine.k.store,
+                                std::slice::from_ref(&export_decl),
+                            );
+                            vc.store(&spec_path, contract_cache_fp, text);
+                        }
+                    }
                     verdict.accepted = true;
                     verdict.axioms = session.axioms_of(&spec_path).unwrap_or_default();
                 }

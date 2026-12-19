@@ -1,0 +1,151 @@
+mod rsupport;
+
+use std::path::Path;
+
+use fol_proof::front::{check, ProofOptions};
+
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("fol_rattle_v2_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+fn check_src_with_cache(dir: &Path, src: &str, cache_path: &Path) -> fol_proof::front::ProofOutcome {
+    let file = dir.join("main.fol");
+    std::fs::write(&file, src).expect("write fol source");
+    let (input, lowered) = rsupport::front_path(&file).expect("front_path");
+    let lowered = lowered.expect("lower");
+    let opts = ProofOptions {
+        cache_path: Some(cache_path.to_path_buf()),
+        ..ProofOptions::default()
+    };
+    check(&input, Some(&lowered), &opts)
+}
+
+#[test]
+fn spec_only_cache_hits_on_callee_body_refactor_and_invalidates_on_unfold_or_spec_change() {
+    let dir = temp_dir("spec_cache");
+    let cache = dir.join("verdicts.cache");
+
+    let v1 = r#"
+fun[exp, req = 0 <= x and x <= 1000, ens = res >= x] helper(x: int): int = {
+    return x + 1;
+};
+
+fun[exp, req = 0 <= x and x <= 1000, ens = res >= x] caller(x: int): int = {
+    return helper(x);
+};
+
+thm downstream_opaque(x: int): 0 <= x and x <= 1000 -> helper(x) >= x = prf {
+    fix h;
+    lia;
+};
+
+thm downstream_unfolded(x: int): 0 <= x and x <= 1000 -> helper(x) == x + 1 = prf {
+    fix h;
+    unf helper;
+    lia;
+};
+"#;
+
+    let out1 = check_src_with_cache(&dir, v1, &cache);
+    assert!(out1.is_ok(), "v1 failed: {:?}", out1.diagnostics);
+    assert!(out1.verdicts.iter().all(|v| v.accepted && !v.cached));
+
+    // Refactor `helper` body (`x + 1` -> `x + 2`) while keeping `req`/`ens` identical.
+    // `helper::spec` re-proves; `caller::spec` and `downstream_opaque` stay cache hits;
+    // `downstream_unfolded` explicitly unfolds `helper` so it must miss cache and fail.
+    let v2 = r#"
+fun[exp, req = 0 <= x and x <= 1000, ens = res >= x] helper(x: int): int = {
+    return x + 2;
+};
+
+fun[exp, req = 0 <= x and x <= 1000, ens = res >= x] caller(x: int): int = {
+    return helper(x);
+};
+
+thm downstream_opaque(x: int): 0 <= x and x <= 1000 -> helper(x) >= x = prf {
+    fix h;
+    lia;
+};
+
+thm downstream_unfolded(x: int): 0 <= x and x <= 1000 -> helper(x) == x + 1 = prf {
+    fix h;
+    unf helper;
+    lia;
+};
+"#;
+
+    let out2 = check_src_with_cache(&dir, v2, &cache);
+    let v_helper = out2
+        .verdicts
+        .iter()
+        .find(|v| v.path.ends_with("helper::spec"))
+        .expect("helper::spec verdict");
+    let v_caller = out2
+        .verdicts
+        .iter()
+        .find(|v| v.path.ends_with("caller::spec"))
+        .expect("caller::spec verdict");
+    let v_opaque = out2
+        .verdicts
+        .iter()
+        .find(|v| v.path.ends_with("downstream_opaque"))
+        .expect("downstream_opaque verdict");
+    let v_unfolded = out2
+        .verdicts
+        .iter()
+        .find(|v| v.path.ends_with("downstream_unfolded"))
+        .expect("downstream_unfolded verdict");
+
+    assert!(v_helper.accepted && !v_helper.cached, "helper::spec must re-prove: {v_helper:?}");
+    assert!(v_caller.accepted && v_caller.cached, "caller::spec must stay cached: {v_caller:?}");
+    assert!(
+        v_opaque.accepted && v_opaque.cached,
+        "downstream_opaque must stay cached across callee body refactor: {v_opaque:?}"
+    );
+    assert!(
+        !v_unfolded.accepted && !v_unfolded.cached,
+        "downstream_unfolded must invalidate and fail: {v_unfolded:?}"
+    );
+
+    // Weaken `helper`'s `ens` contract (`res >= x` -> `res >= 0`): now `caller::spec`
+    // and `downstream_opaque` must invalidate their cache and re-check (failing).
+    let v3 = r#"
+fun[exp, req = 0 <= x and x <= 1000, ens = res >= 0] helper(x: int): int = {
+    return x + 2;
+};
+
+fun[exp, req = 0 <= x and x <= 1000, ens = res >= x] caller(x: int): int = {
+    return helper(x);
+};
+
+thm downstream_opaque(x: int): 0 <= x and x <= 1000 -> helper(x) >= x = prf {
+    fix h;
+    lia;
+};
+"#;
+
+    let out3 = check_src_with_cache(&dir, v3, &cache);
+    let v3_caller = out3
+        .verdicts
+        .iter()
+        .find(|v| v.path.ends_with("caller::spec"))
+        .expect("v3 caller::spec");
+    let v3_opaque = out3
+        .verdicts
+        .iter()
+        .find(|v| v.path.ends_with("downstream_opaque"))
+        .expect("v3 downstream_opaque");
+    assert!(
+        !v3_caller.accepted && !v3_caller.cached,
+        "changing helper's ens must invalidate caller::spec: {v3_caller:?}"
+    );
+    assert!(
+        !v3_opaque.accepted && !v3_opaque.cached,
+        "changing helper's ens must invalidate downstream_opaque: {v3_opaque:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

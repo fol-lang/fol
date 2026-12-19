@@ -179,6 +179,7 @@ pub fn check(
         reflector.as_mut(),
         lowered,
         input,
+        Some(&mut cache),
         &mut out,
     );
     let mut pending: Vec<usize> = (0..input.conformances.len()).collect();
@@ -264,6 +265,7 @@ pub fn check(
             &mut session,
             reflector.as_mut(),
             input,
+            Some(&mut cache),
             &mut out,
             false,
         );
@@ -274,6 +276,7 @@ pub fn check(
         &mut session,
         reflector.as_mut(),
         input,
+        Some(&mut cache),
         &mut out,
         true,
     );
