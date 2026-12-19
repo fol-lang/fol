@@ -96,6 +96,11 @@ impl Stack {
         self.mapping as usize + self.guard
     }
 
+    /// Usable byte capacity excluding the guard page.
+    pub fn usable_size(&self) -> usize {
+        self.length - self.guard
+    }
+
     /// One past the highest usable address, where the first frame starts.
     pub fn top(&self) -> usize {
         self.mapping as usize + self.length

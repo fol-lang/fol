@@ -40,21 +40,13 @@ impl AstParser {
         &self,
         tokens: &mut fol_lexer::lexer::stage3::Elements,
     ) -> Result<(), ParseError> {
-        while let Ok(token) = tokens.curr(false) {
+        while let Some(token) = tokens.curr_ref(false) {
             if Self::key_is_layout_ignorable(&token.key()) {
-                let before = tokens.token_position();
-                if tokens.bump().is_none() {
+                if !tokens.advance() {
                     break;
-                }
-                if tokens.token_position() == before {
-                    return Err(ParseError::from_token(
-                        &token,
-                        "skip_layout failed to advance token position".to_string(),
-                    ));
                 }
                 continue;
             }
-
             break;
         }
         Ok(())
@@ -98,21 +90,13 @@ impl AstParser {
         &self,
         tokens: &mut fol_lexer::lexer::stage3::Elements,
     ) -> Result<(), ParseError> {
-        while let Ok(token) = tokens.curr(false) {
+        while let Some(token) = tokens.curr_ref(false) {
             if Self::key_is_soft_ignorable(&token.key()) {
-                let before = tokens.token_position();
-                if tokens.bump().is_none() {
+                if !tokens.advance() {
                     break;
-                }
-                if tokens.token_position() == before {
-                    return Err(ParseError::from_token(
-                        &token,
-                        "skip_ignorable failed to advance token position".to_string(),
-                    ));
                 }
                 continue;
             }
-
             break;
         }
         Ok(())
@@ -435,23 +419,24 @@ impl AstParser {
         tokens: &mut fol_lexer::lexer::stage3::Elements,
     ) -> Result<(), ParseError> {
         self.skip_layout(tokens)?;
-        let token = tokens.curr(false).map_err(|_| ParseError {
-            kind: ParseErrorKind::Syntax,
-            message: "Expected ';' to terminate statement but reached end of input".to_string(),
-            file: None,
-            line: 0,
-            column: 0,
-            length: 0,
-        })?;
+        let Some(token) = tokens.curr_ref(false) else {
+            return Err(ParseError {
+                kind: ParseErrorKind::Syntax,
+                message: "Expected ';' to terminate statement but reached end of input".to_string(),
+                file: None,
+                line: 0,
+                column: 0,
+                length: 0,
+            });
+        };
         if matches!(token.key(), KEYWORD::Symbol(SYMBOL::Semi)) {
-            let _ = tokens.bump();
+            tokens.advance();
             Ok(())
         } else if matches!(token.key(), KEYWORD::Symbol(SYMBOL::CurlyC)) {
-            // Allow omitting semicolon before closing brace (last statement in block)
             Ok(())
         } else {
             Err(ParseError::from_token(
-                &token,
+                token,
                 "Expected ';' to terminate statement".to_string(),
             ))
         }

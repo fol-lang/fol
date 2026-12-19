@@ -1,5 +1,5 @@
 use std::any::Any;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::panic::{self, AssertUnwindSafe};
 
 mod os;
@@ -7,9 +7,36 @@ mod switch;
 
 const UNSET: usize = 0;
 const UNKNOWN: usize = usize::MAX;
+const MAX_POOLED_STACKS: usize = 2;
+const MAX_POOLED_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 thread_local! {
     static STACK_LIMIT: Cell<usize> = const { Cell::new(UNSET) };
+    static STACK_POOL: RefCell<Vec<os::Stack>> = const { RefCell::new(Vec::new()) };
+}
+
+fn acquire_stack(stack_size: usize) -> os::Stack {
+    let reused = STACK_POOL.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        pool.iter()
+            .position(|s| {
+                s.usable_size() >= stack_size && s.usable_size() <= stack_size.saturating_mul(2)
+            })
+            .map(|idx| pool.swap_remove(idx))
+    });
+    reused.unwrap_or_else(|| os::Stack::map(stack_size))
+}
+
+fn release_stack(stack: os::Stack) {
+    if stack.usable_size() > MAX_POOLED_STACK_BYTES {
+        return;
+    }
+    let _ = STACK_POOL.try_with(|pool| {
+        let mut pool = pool.borrow_mut();
+        if pool.len() < MAX_POOLED_STACKS {
+            pool.push(stack);
+        }
+    });
 }
 
 #[inline(always)]
@@ -40,7 +67,7 @@ struct Frame<'a> {
 }
 
 pub fn grow(stack_size: usize, callback: &mut dyn FnMut()) {
-    let stack = os::Stack::map(stack_size);
+    let stack = acquire_stack(stack_size);
     let previous = STACK_LIMIT.with(|cell| cell.replace(stack.base()));
     let mut frame = Frame {
         callback,
@@ -54,7 +81,7 @@ pub fn grow(stack_size: usize, callback: &mut dyn FnMut()) {
         )
     };
     STACK_LIMIT.with(|cell| cell.set(previous));
-    drop(stack);
+    release_stack(stack);
     if let Some(payload) = frame.panic {
         panic::resume_unwind(payload);
     }
