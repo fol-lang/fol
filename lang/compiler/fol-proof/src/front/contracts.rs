@@ -157,7 +157,7 @@ pub(super) fn check_contracts(
     reflector: Option<&mut Reflector<'_>>,
     ws: Option<&LoweredWorkspace>,
     input: &ProofInput,
-    mut cache: Option<&mut VerdictCache>,
+    cache: Option<&mut VerdictCache>,
     out: &mut ProofOutcome,
 ) -> PendingContracts {
     let mut pending = PendingContracts::default();
@@ -189,7 +189,7 @@ pub(super) fn check_contracts(
         input,
         &immediate,
         &loop_invs_by_routine,
-        cache.as_deref_mut(),
+        cache,
         out,
     );
     for (routine, by_ord) in &loop_invs_by_routine {
@@ -683,40 +683,37 @@ fn check_contract_batch(
                             let job = &jobs_ref[j];
                             let c = &input.contracts[job.contract_idx];
                             let mut local = base_session.clone();
-                            let outcome = match build_contract_statement(
-                                &mut local.engine,
-                                &job.rfn,
-                                c,
-                            ) {
-                                Ok((param_fvars, req_exprs, _, holds_expr, spec_ty)) => {
-                                    match auto_prove_spec(
-                                        &mut local.engine,
-                                        job.rfn.kernel,
-                                        &param_fvars,
-                                        &req_exprs,
-                                        holds_expr,
-                                        &[],
-                                        &c.namespace,
-                                        c.span,
-                                    ) {
-                                        Ok(proof) => {
-                                            let decl = Declaration::Theorem {
-                                                name: job.spec_kname,
-                                                level_params: Vec::new(),
-                                                ty: spec_ty,
-                                                value: proof,
-                                            };
-                                            let export = fol_kernel::write_export(
-                                                &local.engine.k.store,
-                                                std::slice::from_ref(&decl),
-                                            );
-                                            Ok(export)
+                            let outcome =
+                                match build_contract_statement(&mut local.engine, &job.rfn, c) {
+                                    Ok((param_fvars, req_exprs, _, holds_expr, spec_ty)) => {
+                                        match auto_prove_spec(
+                                            &mut local.engine,
+                                            job.rfn.kernel,
+                                            &param_fvars,
+                                            &req_exprs,
+                                            holds_expr,
+                                            &[],
+                                            &c.namespace,
+                                            c.span,
+                                        ) {
+                                            Ok(proof) => {
+                                                let decl = Declaration::Theorem {
+                                                    name: job.spec_kname,
+                                                    level_params: Vec::new(),
+                                                    ty: spec_ty,
+                                                    value: proof,
+                                                };
+                                                let export = fol_kernel::write_export(
+                                                    &local.engine.k.store,
+                                                    std::slice::from_ref(&decl),
+                                                );
+                                                Ok(export)
+                                            }
+                                            Err(goal_text) => Err(goal_text),
                                         }
-                                        Err(goal_text) => Err(goal_text),
                                     }
-                                }
-                                Err(msg) => Err(msg),
-                            };
+                                    Err(msg) => Err(msg),
+                                };
                             results_mutex.lock().unwrap()[job.slot] = Some(outcome);
                         }
                     })
@@ -741,8 +738,13 @@ fn check_contract_batch(
             let c = &input.contracts[job.contract_idx];
             match worker_out[slot].take() {
                 Some(Ok(export_text))
-                    if replay_cached_contract(session, job.spec_kname, job.spec_ty, &export_text)
-                        .is_ok() =>
+                    if replay_cached_contract(
+                        session,
+                        job.spec_kname,
+                        job.spec_ty,
+                        &export_text,
+                    )
+                    .is_ok() =>
                 {
                     session
                         .engine
@@ -808,7 +810,7 @@ fn check_one_contract(
     input: &ProofInput,
     c: &FunContract,
     loop_invs: &BTreeMap<String, BTreeMap<usize, MappedLoopInv>>,
-    mut cache: Option<&mut VerdictCache>,
+    cache: Option<&mut VerdictCache>,
     out: &mut ProofOutcome,
 ) {
     let spec_path = format!("{}::spec", c.routine);
@@ -1005,7 +1007,7 @@ fn check_one_contract(
                     session.engine.globals.specs.insert(rfn.kernel, spec_kname);
                     record_contract_spec_fingerprint(session, r, c, &rfn, &spec_path);
                     if loop_lemmas.is_empty() {
-                        if let Some(vc) = cache.as_deref_mut() {
+                        if let Some(vc) = cache {
                             let text = fol_kernel::write_export(
                                 &session.engine.k.store,
                                 std::slice::from_ref(&export_decl),

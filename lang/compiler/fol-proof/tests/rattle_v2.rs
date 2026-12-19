@@ -11,7 +11,11 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
     dir
 }
 
-fn check_src_with_cache(dir: &Path, src: &str, cache_path: &Path) -> fol_proof::front::ProofOutcome {
+fn check_src_with_cache(
+    dir: &Path,
+    src: &str,
+    cache_path: &Path,
+) -> fol_proof::front::ProofOutcome {
     let file = dir.join("main.fol");
     std::fs::write(&file, src).expect("write fol source");
     let (input, lowered) = rsupport::front_path(&file).expect("front_path");
@@ -99,8 +103,14 @@ thm downstream_unfolded(x: int): 0 <= x and x <= 1000 -> helper(x) == x + 1 = pr
         .find(|v| v.path.ends_with("downstream_unfolded"))
         .expect("downstream_unfolded verdict");
 
-    assert!(v_helper.accepted && !v_helper.cached, "helper::spec must re-prove: {v_helper:?}");
-    assert!(v_caller.accepted && v_caller.cached, "caller::spec must stay cached: {v_caller:?}");
+    assert!(
+        v_helper.accepted && !v_helper.cached,
+        "helper::spec must re-prove: {v_helper:?}"
+    );
+    assert!(
+        v_caller.accepted && v_caller.cached,
+        "caller::spec must stay cached: {v_caller:?}"
+    );
     assert!(
         v_opaque.accepted && v_opaque.cached,
         "downstream_opaque must stay cached across callee body refactor: {v_opaque:?}"
@@ -191,7 +201,10 @@ thm t8(a: int): a > 0 and a < 1000 -> inc4(a) == a + 4 = prf { fix h; lia; };
         .iter()
         .map(|v| (v.path.clone(), v.accepted, v.cached))
         .collect();
-    assert_eq!(seq_summary, par_summary, "parallel verdict order/status must match sequential");
+    assert_eq!(
+        seq_summary, par_summary,
+        "parallel verdict order/status must match sequential"
+    );
     assert_eq!(seq.diagnostics.len(), par.diagnostics.len());
     assert_eq!(seq.diagnostics.len(), 1);
     assert!(par.diagnostics[0].error.decl.ends_with("t7_bad"));
@@ -254,32 +267,44 @@ pro[] main(): int = {
     let out = check(&input, Some(&lowered), &ProofOptions::default());
     assert!(out.is_ok(), "default check failed: {:?}", out.diagnostics);
     assert!(
-        out.verified_guarded_routines.iter().any(|p| p.ends_with("get4")),
+        out.verified_guarded_routines
+            .iter()
+            .any(|p| p.ends_with("get4")),
         "expected get4 in verified_guarded_routines: {:?}",
         out.verified_guarded_routines
     );
     assert!(
-        out.verified_guarded_routines.iter().any(|p| p.ends_with("safe_div")),
+        out.verified_guarded_routines
+            .iter()
+            .any(|p| p.ends_with("safe_div")),
         "expected safe_div in verified_guarded_routines: {:?}",
         out.verified_guarded_routines
     );
     assert!(
-        out.verified_call_sites.keys().any(|k| k.ends_with("verified_caller")),
+        out.verified_call_sites
+            .keys()
+            .any(|k| k.ends_with("verified_caller")),
         "expected verified_caller in verified_call_sites: {:?}",
         out.verified_call_sites
     );
     assert!(
-        out.verified_call_sites.keys().any(|k| k.ends_with("const_caller")),
+        out.verified_call_sites
+            .keys()
+            .any(|k| k.ends_with("const_caller")),
         "expected const_caller in verified_call_sites: {:?}",
         out.verified_call_sites
     );
     assert!(
-        out.verified_call_sites.keys().any(|k| k.ends_with("guarded_in_pro")),
+        out.verified_call_sites
+            .keys()
+            .any(|k| k.ends_with("guarded_in_pro")),
         "expected guarded_in_pro in verified_call_sites: {:?}",
         out.verified_call_sites
     );
     assert!(
-        !out.verified_call_sites.keys().any(|k| k.ends_with("unverified_caller")),
+        !out.verified_call_sites
+            .keys()
+            .any(|k| k.ends_with("unverified_caller")),
         "unverified_caller MUST NOT enter verified_call_sites: {:?}",
         out.verified_call_sites
     );
@@ -339,8 +364,10 @@ pro[] main(): int = {
         "strict --check-reqs must reject unverified_caller -> get4"
     );
     assert!(
-        strict.diagnostics.iter().any(|d| d.error.decl.contains("unverified_caller")
-            && d.error.decl.contains("get4")),
+        strict
+            .diagnostics
+            .iter()
+            .any(|d| d.error.decl.contains("unverified_caller") && d.error.decl.contains("get4")),
         "expected V1008 citing unverified_caller -> get4, got: {:?}",
         strict.diagnostics
     );
@@ -368,7 +395,10 @@ pro[exp] mutated_after_guard(a0: int): int = {
     let low2 = low2.expect("lower mutated");
     let out2 = check(&in2, Some(&low2), &strict_opts);
     assert!(
-        !out2.verified_call_sites.keys().any(|k| k.ends_with("mutated_after_guard")),
+        !out2
+            .verified_call_sites
+            .keys()
+            .any(|k| k.ends_with("mutated_after_guard")),
         "mutating idx after guard must NEVER enter verified_call_sites!"
     );
     assert!(
@@ -378,5 +408,3 @@ pro[exp] mutated_after_guard(a0: int): int = {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
-
-

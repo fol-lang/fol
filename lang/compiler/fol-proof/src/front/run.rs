@@ -177,6 +177,7 @@ fn partition_decl_waves(
     waves
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_decl_report(
     session: &mut Session,
     reflector: Option<&mut Reflector<'_>>,
@@ -470,14 +471,15 @@ pub fn check(
                     }
                     WaveSlot::Pending => {
                         let report = match parallel_results[slot_idx].take() {
-                            Some(res) => match session.commit_parallel_thm(
-                                &d.module,
-                                res,
-                                Some(&mut cache),
-                            ) {
-                                Ok(report) => report,
-                                Err(()) => session.check_module_cached(&d.module, Some(&mut cache)),
-                            },
+                            Some(res) => {
+                                match session.commit_parallel_thm(&d.module, res, Some(&mut cache))
+                                {
+                                    Ok(report) => report,
+                                    Err(()) => {
+                                        session.check_module_cached(&d.module, Some(&mut cache))
+                                    }
+                                }
+                            }
                             None => session.check_module_cached(&d.module, Some(&mut cache)),
                         };
                         finish_decl_report(

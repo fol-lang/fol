@@ -1396,7 +1396,10 @@ fn deny_admit_and_proof_opt_flags_parse_on_code_commands() {
     let check_reqs = matches!(
         cli_reqs.command,
         Some(FrontendCommand::Code(CodeCommand {
-            command: CodeSubcommand::Check(CheckCommand { check_reqs: true, .. }),
+            command: CodeSubcommand::Check(CheckCommand {
+                check_reqs: true,
+                ..
+            }),
             ..
         }))
     );

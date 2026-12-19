@@ -69,7 +69,7 @@ pub(super) fn verify_call_site_reqs(
             };
             let is_verified_guarded = out.verified_guarded_routines.contains(&path);
             let contract = contract_by_path.get(path.as_str()).copied();
-            if !is_verified_guarded && !(opts.check_call_reqs && contract.is_some()) {
+            if !(is_verified_guarded || opts.check_call_reqs && contract.is_some()) {
                 continue;
             }
             let segs: Vec<String> = path.split("::").map(str::to_string).collect();
@@ -115,8 +115,12 @@ pub(super) fn verify_call_site_reqs(
             continue;
         };
 
-        let mut call_sites: Vec<(LoweredBlockId, LoweredInstrId, LoweredRoutineId, Vec<LoweredLocalId>)> =
-            Vec::new();
+        let mut call_sites: Vec<(
+            LoweredBlockId,
+            LoweredInstrId,
+            LoweredRoutineId,
+            Vec<LoweredLocalId>,
+        )> = Vec::new();
         for block in caller.blocks.iter() {
             for &instr_id in &block.instructions {
                 let Some(instr) = caller.instructions.get(instr_id) else {
@@ -205,11 +209,12 @@ pub(super) fn verify_call_site_reqs(
                     }
                 }
                 Err(unproved_goal) if opts.check_call_reqs => {
-                    let diag_file = if !caller_file.is_empty() && input.sources.contains_key(&caller_file) {
-                        caller_file.clone()
-                    } else {
-                        callee_info.file.clone()
-                    };
+                    let diag_file =
+                        if !caller_file.is_empty() && input.sources.contains_key(&caller_file) {
+                            caller_file.clone()
+                        } else {
+                            callee_info.file.clone()
+                        };
                     let span = if diag_file == callee_info.file {
                         callee_info.span
                     } else {
@@ -323,7 +328,8 @@ struct CallerCfgInfo {
     preds: BTreeMap<LoweredBlockId, Vec<LoweredBlockId>>,
     idom: BTreeMap<LoweredBlockId, LoweredBlockId>,
     defining_instr: BTreeMap<LoweredLocalId, (LoweredBlockId, LoweredInstrId)>,
-    stores_by_local: BTreeMap<LoweredLocalId, Vec<(LoweredBlockId, LoweredInstrId, LoweredLocalId)>>,
+    stores_by_local:
+        BTreeMap<LoweredLocalId, Vec<(LoweredBlockId, LoweredInstrId, LoweredLocalId)>>,
     short_circuits: BTreeMap<LoweredLocalId, ShortCircuitDef>,
     block_writes: BTreeMap<LoweredBlockId, BTreeSet<LoweredLocalId>>,
 }
@@ -770,16 +776,7 @@ fn prove_call_site_with_guards(
 ) -> Result<(), String> {
     let mark = e.statement_checkpoint();
     e.fuel = crate::engine::Fuel::new(DEFAULT_FUEL);
-    let result = prove_call_site_inner(
-        e,
-        ws,
-        caller,
-        call_block,
-        call_instr_id,
-        args,
-        callee,
-        cfg,
-    );
+    let result = prove_call_site_inner(e, ws, caller, call_block, call_instr_id, args, callee, cfg);
     e.discard_statement(mark);
     result
 }
@@ -823,10 +820,7 @@ fn prove_call_site_inner(
         call_block,
         free_locals: BTreeSet::new(),
     };
-    let arg_terms: Vec<Term> = args
-        .iter()
-        .map(|&a| tb.term_for_local(a, 0))
-        .collect();
+    let arg_terms: Vec<Term> = args.iter().map(|&a| tb.term_for_local(a, 0)).collect();
 
     let mut guard_terms: Vec<(Term, bool)> = Vec::new();
     let mut cur = call_block;
@@ -884,9 +878,7 @@ fn prove_call_site_inner(
                     .strip_prefix("__l")
                     .and_then(|s| s.parse::<usize>().ok())
                 {
-                    local_type_hints
-                        .entry(LoweredLocalId(id))
-                        .or_insert(pty);
+                    local_type_hints.entry(LoweredLocalId(id)).or_insert(pty);
                 }
             }
         }
