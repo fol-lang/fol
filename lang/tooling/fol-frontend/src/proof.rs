@@ -88,7 +88,6 @@ fn options(
         recheck: config.proof_recheck,
         pointer_width: Some(pointer_width),
         deny_admit: config.proof_deny_admit,
-        check_call_reqs: config.proof_check_reqs,
     }
 }
 

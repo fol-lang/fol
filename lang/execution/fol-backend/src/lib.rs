@@ -51,7 +51,7 @@ pub use auxiliary::{
 };
 pub use config::{
     AbiExportRequestSet, BackendBuildProfile, BackendConfig, BackendFolModel, BackendMode,
-    BackendPanicStrategy, BackendRuntimeTier, BackendSanitizer, BackendTarget, ResolvedTarget,
+    BackendRuntimeTier, BackendSanitizer, BackendTarget, ResolvedTarget,
 };
 pub use control::{render_terminator, render_terminator_in_workspace};
 pub use emit::{

@@ -28,8 +28,6 @@ pub struct ProofOptions {
     pub pointer_width: Option<u16>,
     /// Reject any theorem depending on `Proof.admit` (`--deny-admit`).
     pub deny_admit: bool,
-    /// Require every call site to a `fun[req = ...]` routine to prove its precondition (`--check-reqs`).
-    pub check_call_reqs: bool,
 }
 
 /// A V-family error with the file position it points at.
@@ -586,7 +584,6 @@ pub fn check(
         reflector.as_mut(),
         lowered,
         input,
-        opts,
         &mut out,
     );
     out.session = Some(session);

@@ -234,26 +234,14 @@ pub(crate) fn frontend_config_from_cli(
                 config.frozen_abi |= command.frozen_abi;
                 apply_build_step_args(&mut config, &command.step);
                 apply_build_option_args(&mut config, &command.options);
-                apply_proof_args(
-                    &mut config,
-                    command.recheck,
-                    command.deny_admit,
-                    command.check_reqs,
-                    true,
-                );
+                apply_proof_args(&mut config, command.recheck, command.deny_admit, true);
             }
             CodeSubcommand::Run(command) => {
                 config.locked_fetch = command.locked;
                 config.frozen_abi |= command.frozen_abi;
                 apply_build_step_args(&mut config, &command.step);
                 apply_build_option_args(&mut config, &command.options);
-                apply_proof_args(
-                    &mut config,
-                    command.recheck,
-                    command.deny_admit,
-                    command.check_reqs,
-                    true,
-                );
+                apply_proof_args(&mut config, command.recheck, command.deny_admit, true);
             }
             CodeSubcommand::Test(command) => {
                 config.locked_fetch = command.locked;
@@ -262,26 +250,14 @@ pub(crate) fn frontend_config_from_cli(
                 config.frozen_abi |= command.frozen_abi;
                 apply_build_step_args(&mut config, &command.step);
                 apply_build_option_args(&mut config, &command.options);
-                apply_proof_args(
-                    &mut config,
-                    command.recheck,
-                    command.deny_admit,
-                    command.check_reqs,
-                    true,
-                );
+                apply_proof_args(&mut config, command.recheck, command.deny_admit, true);
             }
             CodeSubcommand::Check(command) => {
                 config.locked_fetch = command.locked;
                 config.frozen_abi |= command.frozen_abi;
                 apply_build_step_args(&mut config, &command.step);
                 apply_build_option_args(&mut config, &command.options);
-                apply_proof_args(
-                    &mut config,
-                    command.recheck,
-                    command.deny_admit,
-                    command.check_reqs,
-                    false,
-                );
+                apply_proof_args(&mut config, command.recheck, command.deny_admit, false);
             }
             CodeSubcommand::Emit(_) => {}
             CodeSubcommand::Explain(_) => {}
@@ -295,7 +271,6 @@ fn apply_proof_args(
     config: &mut FrontendConfig,
     recheck: bool,
     deny_admit: bool,
-    check_reqs: bool,
     allow_proof_opt: bool,
 ) {
     let is_release = matches!(config.profile_override, Some(FrontendProfile::Release))
@@ -306,7 +281,6 @@ fn apply_proof_args(
     config.proof_recheck = recheck;
     config.proof_deny_admit = deny_admit || is_release;
     config.proof_opt = allow_proof_opt && is_release;
-    config.proof_check_reqs = check_reqs;
 }
 
 fn apply_build_option_args(config: &mut FrontendConfig, options: &cli::BuildOptionArgs) {
@@ -318,9 +292,6 @@ fn apply_build_option_args(config: &mut FrontendConfig, options: &cli::BuildOpti
     }
     if let Some(sanitize) = &options.sanitize {
         config.sanitize_override = Some(sanitize.clone());
-    }
-    if let Some(panic_strategy) = &options.panic_strategy {
-        config.panic_override = Some(panic_strategy.clone());
     }
     let mut overrides = options.build_options.clone();
     // Merge -D shorthand into overrides; -Dtarget=X and -Doptimize=X take precedence
@@ -600,18 +571,6 @@ mod tests {
             Some("release-fast")
         );
         assert_eq!(config.build_option_overrides, vec!["jobs=16".to_string()]);
-    }
-
-    #[test]
-    fn frontend_config_from_cli_keeps_panic_and_trap_flags() {
-        let cli_trap = FrontendCli::parse_from(["fol", "code", "build", "--trap"]);
-        let config_trap = frontend_config_from_cli(&cli_trap, None);
-        assert_eq!(config_trap.panic_override.as_deref(), Some("abort"));
-
-        let cli_unwind =
-            FrontendCli::parse_from(["fol", "code", "build", "--release", "--panic", "unwind"]);
-        let config_unwind = frontend_config_from_cli(&cli_unwind, None);
-        assert_eq!(config_unwind.panic_override.as_deref(), Some("unwind"));
     }
 
     #[test]

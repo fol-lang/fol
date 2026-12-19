@@ -94,25 +94,6 @@ pub enum BackendPanicStrategy {
     Abort,
 }
 
-impl BackendPanicStrategy {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Unwind => "unwind",
-            Self::Abort => "abort",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Result<Self, String> {
-        match raw.trim() {
-            "unwind" => Ok(Self::Unwind),
-            "abort" | "trap" => Ok(Self::Abort),
-            other => Err(format!(
-                "unknown panic strategy '{other}'; expected 'abort', 'trap', or 'unwind'"
-            )),
-        }
-    }
-}
-
 /// A C sanitizer runtime the final link carries.
 ///
 /// The pinned stable rustc has no sanitizer instrumentation (`-Zsanitizer` is
@@ -222,9 +203,6 @@ pub struct BackendConfig {
     /// C sanitizer runtimes linked into an executable or shared library.
     /// Sorted and without repeats; empty links none.
     pub sanitizers: Vec<BackendSanitizer>,
-    /// Explicit panic strategy override (`--panic <abort|unwind>` / `--trap`).
-    /// `None` preserves automatic selection (abort on release executables without unwind users).
-    pub panic_strategy: Option<BackendPanicStrategy>,
 }
 
 impl Default for BackendConfig {
@@ -242,7 +220,6 @@ impl Default for BackendConfig {
             native_link_plan: None,
             abi_exports: None,
             sanitizers: Vec::new(),
-            panic_strategy: None,
         }
     }
 }
@@ -301,23 +278,6 @@ mod tests {
             BackendConfig::default().runtime_tier(),
             BackendRuntimeTier::Std
         );
-    }
-
-    #[test]
-    fn panic_strategy_parses_abort_trap_unwind_and_rejects_unknown() {
-        assert_eq!(
-            super::BackendPanicStrategy::parse("abort").unwrap(),
-            super::BackendPanicStrategy::Abort
-        );
-        assert_eq!(
-            super::BackendPanicStrategy::parse("trap").unwrap(),
-            super::BackendPanicStrategy::Abort
-        );
-        assert_eq!(
-            super::BackendPanicStrategy::parse("unwind").unwrap(),
-            super::BackendPanicStrategy::Unwind
-        );
-        assert!(super::BackendPanicStrategy::parse("bogus").is_err());
     }
 
     #[test]
