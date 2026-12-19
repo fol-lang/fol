@@ -88,6 +88,7 @@ fn options(
         recheck: config.proof_recheck,
         pointer_width: Some(pointer_width),
         deny_admit: config.proof_deny_admit,
+        record_trace: false,
     }
 }
 
@@ -177,6 +178,7 @@ fn outcomes(
             )?;
             let mut opts = options(workspace, config, &member.root, lowered.pointer_width());
             opts.recheck |= recheck;
+            opts.record_trace |= recheck;
             let outcome = fol_proof::front::check(&input, Some(&lowered), &opts);
             out.push((input, outcome));
         }

@@ -192,6 +192,7 @@ pub fn build_for(pointer_width: u16) -> Result<Session, String> {
 
 pub fn build_for_fresh(pointer_width: u16) -> Result<Session, String> {
     let mut s = Session::empty_for(pointer_width);
+    s.engine.record_trace = false;
     for src in sources_for(pointer_width) {
         let (file, text) = (src.file.as_str(), src.text.as_str());
         match stage_of(src.stage_file) {
@@ -209,6 +210,7 @@ pub fn build_for_fresh(pointer_width: u16) -> Result<Session, String> {
             s.engine.globals.instances.push(n);
         }
     }
+    s.engine.record_trace = true;
     s.prelude_len = s.engine.emitted.len();
     s.records.clear();
     Ok(s)

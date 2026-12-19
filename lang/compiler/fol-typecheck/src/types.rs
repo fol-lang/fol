@@ -81,29 +81,18 @@ pub struct RoutineType {
     pub procedure: bool,
 }
 
-impl RoutineType {
-    /// Which parameters carry a default. Part of the routine's callable
-    /// identity together with `param_names`, so routines that differ only in
-    /// parameter names or defaultedness must not collapse to one interned
-    /// type. Concrete default ASTs are declaration-owned on `TypedSymbol` and
-    /// are overlaid before named-call binding/lowering; equal callable shapes
-    /// may legitimately carry different expressions. The default expressions
-    /// are also not hashable (`AstNode` is `PartialEq`-only).
-    fn default_flags(&self) -> Vec<bool> {
-        self.param_defaults
-            .iter()
-            .map(|default| default.is_some())
-            .collect()
-    }
-}
-
 impl PartialEq for RoutineType {
     fn eq(&self, other: &Self) -> bool {
         self.generic_params == other.generic_params
             && self.generic_constraints == other.generic_constraints
             && self.variadic_index == other.variadic_index
             && self.mutex_params == other.mutex_params
-            && self.default_flags() == other.default_flags()
+            && self.param_defaults.len() == other.param_defaults.len()
+            && self
+                .param_defaults
+                .iter()
+                .zip(other.param_defaults.iter())
+                .all(|(a, b)| a.is_some() == b.is_some())
             && self.param_names == other.param_names
             && self.params == other.params
             && self.return_type == other.return_type
@@ -123,32 +112,23 @@ impl PartialOrd for RoutineType {
 
 impl Ord for RoutineType {
     fn cmp(&self, other: &Self) -> Ordering {
-        (
-            &self.generic_params,
-            &self.generic_constraints,
-            self.variadic_index,
-            &self.mutex_params,
-            self.default_flags(),
-            &self.param_names,
-            &self.params,
-            self.return_type,
-            self.error_type,
-            self.env_lifetime,
-            self.procedure,
-        )
-            .cmp(&(
-                &other.generic_params,
-                &other.generic_constraints,
-                other.variadic_index,
-                &other.mutex_params,
-                other.default_flags(),
-                &other.param_names,
-                &other.params,
-                other.return_type,
-                other.error_type,
-                other.env_lifetime,
-                other.procedure,
-            ))
+        self.generic_params
+            .cmp(&other.generic_params)
+            .then_with(|| self.generic_constraints.cmp(&other.generic_constraints))
+            .then_with(|| self.variadic_index.cmp(&other.variadic_index))
+            .then_with(|| self.mutex_params.cmp(&other.mutex_params))
+            .then_with(|| {
+                self.param_defaults
+                    .iter()
+                    .map(Option::is_some)
+                    .cmp(other.param_defaults.iter().map(Option::is_some))
+            })
+            .then_with(|| self.param_names.cmp(&other.param_names))
+            .then_with(|| self.params.cmp(&other.params))
+            .then_with(|| self.return_type.cmp(&other.return_type))
+            .then_with(|| self.error_type.cmp(&other.error_type))
+            .then_with(|| self.env_lifetime.cmp(&other.env_lifetime))
+            .then_with(|| self.procedure.cmp(&other.procedure))
     }
 }
 
@@ -158,7 +138,10 @@ impl Hash for RoutineType {
         self.generic_constraints.hash(state);
         self.variadic_index.hash(state);
         self.mutex_params.hash(state);
-        self.default_flags().hash(state);
+        self.param_defaults.len().hash(state);
+        for default in &self.param_defaults {
+            default.is_some().hash(state);
+        }
         self.param_names.hash(state);
         self.params.hash(state);
         self.return_type.hash(state);

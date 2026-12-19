@@ -2796,7 +2796,7 @@ pub const fn all_intrinsics() -> &'static [IntrinsicEntry] {
 struct IntrinsicLookupIndex {
     by_name: std::collections::HashMap<&'static str, &'static IntrinsicEntry>,
     by_alias: std::collections::HashMap<&'static str, &'static IntrinsicEntry>,
-    by_id: std::collections::HashMap<IntrinsicId, &'static IntrinsicEntry>,
+    by_id: Box<[Option<&'static IntrinsicEntry>]>,
     by_surface_name:
         std::collections::HashMap<(IntrinsicSurface, &'static str), &'static IntrinsicEntry>,
 }
@@ -2806,11 +2806,19 @@ fn lookup_index() -> &'static IntrinsicLookupIndex {
     INDEX.get_or_init(|| {
         let mut by_name = std::collections::HashMap::with_capacity(INTRINSICS.len());
         let mut by_alias = std::collections::HashMap::new();
-        let mut by_id = std::collections::HashMap::with_capacity(INTRINSICS.len());
+        let max_id = INTRINSICS
+            .iter()
+            .map(|entry| entry.id.index())
+            .max()
+            .unwrap_or(0);
+        let mut by_id = vec![None; max_id + 1];
         let mut by_surface_name = std::collections::HashMap::with_capacity(INTRINSICS.len() * 2);
         for entry in INTRINSICS {
             by_name.entry(entry.name).or_insert(entry);
-            by_id.entry(entry.id).or_insert(entry);
+            let slot = &mut by_id[entry.id.index()];
+            if slot.is_none() {
+                *slot = Some(entry);
+            }
             by_surface_name
                 .entry((entry.surface, entry.name))
                 .or_insert(entry);
@@ -2824,7 +2832,7 @@ fn lookup_index() -> &'static IntrinsicLookupIndex {
         IntrinsicLookupIndex {
             by_name,
             by_alias,
-            by_id,
+            by_id: by_id.into_boxed_slice(),
             by_surface_name,
         }
     })
@@ -2846,7 +2854,7 @@ pub fn intrinsics_for_surface(surface: IntrinsicSurface) -> Vec<&'static Intrins
 }
 
 pub fn intrinsic_by_id(id: IntrinsicId) -> Option<&'static IntrinsicEntry> {
-    lookup_index().by_id.get(&id).copied()
+    lookup_index().by_id.get(id.index()).copied().flatten()
 }
 
 pub fn reserved_intrinsic_for_surface(

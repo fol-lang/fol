@@ -9,35 +9,24 @@ use fol_parser::ast::{
 
 pub fn collect_top_level_symbols(program: &mut ResolvedProgram) -> Result<(), Vec<ResolverError>> {
     let mut errors = Vec::new();
-    let work_items = program
-        .syntax()
-        .source_units
-        .iter()
-        .enumerate()
-        .flat_map(|(source_unit_id, syntax_unit)| {
-            syntax_unit
-                .items
-                .iter()
-                .cloned()
-                .map(move |item| (SourceUnitId(source_unit_id), item))
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
+    let syntax = program.syntax_arc();
+    for (source_unit_idx, syntax_unit) in syntax.source_units.iter().enumerate() {
+        let source_unit_id = SourceUnitId(source_unit_idx);
+        for item in &syntax_unit.items {
+            let scope_id = match top_level_scope_id(program, source_unit_id, item) {
+                Ok(id) => id,
+                Err(error) => {
+                    errors.push(error);
+                    continue;
+                }
+            };
+            let origin = syntax.syntax_index.origin(item.node_id).cloned();
 
-    for (source_unit_id, item) in work_items {
-        let scope_id = match top_level_scope_id(program, source_unit_id, &item) {
-            Ok(id) => id,
-            Err(error) => {
+            if let Err(error) =
+                collect_symbols_from_top_level(program, source_unit_id, scope_id, item, origin)
+            {
                 errors.push(error);
-                continue;
             }
-        };
-        let origin = program.syntax_index().origin(item.node_id).cloned();
-
-        if let Err(error) =
-            collect_symbols_from_top_level(program, source_unit_id, scope_id, &item, origin)
-        {
-            errors.push(error);
         }
     }
 

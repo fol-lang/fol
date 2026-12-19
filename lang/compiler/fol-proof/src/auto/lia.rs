@@ -14,6 +14,7 @@
 //! `lin::run_sound env st cs ls z rfl holds`, and the kernel checks it with
 //! `lin::cut_ok` before the final combination.
 
+use fol_kernel::hash::FxSet;
 use fol_kernel::{BinderInfo, ExprId, ExprKind, Nat};
 
 use crate::engine::{Engine, FR};
@@ -66,12 +67,24 @@ const MAX_SPLITS: usize = 4;
 const MAX_CUTS: usize = 64;
 
 fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
-    while b != 0 {
-        let t = a % b;
-        a = b;
-        b = t;
+    if a == 0 {
+        return b;
     }
-    a
+    if b == 0 {
+        return a;
+    }
+    let shift = (a | b).trailing_zeros();
+    a >>= a.trailing_zeros();
+    loop {
+        b >>= b.trailing_zeros();
+        if a > b {
+            core::mem::swap(&mut a, &mut b);
+        }
+        b -= a;
+        if b == 0 {
+            return a << shift;
+        }
+    }
 }
 
 fn normalize(r: &mut Row) {
@@ -298,13 +311,14 @@ fn fourier_motzkin(sides: &[Linear], natoms: usize, fuel: &mut u64, cut: bool) -
             return None;
         }
         *fuel -= 1;
-        let mut live: Vec<Row> = Vec::new();
+        let mut live: Vec<Row> = Vec::with_capacity(rows.len());
+        let mut seen: FxSet<(Vec<i128>, i128)> = FxSet::default();
         for r in rows {
             if r.c.iter().all(|&x| x == 0) {
                 if r.k > 0 && r.m.iter().any(|&x| x != 0) {
                     return Some(Cert { cuts, m: r.m });
                 }
-            } else if !live.contains(&r) {
+            } else if seen.insert((r.c.clone(), r.k)) {
                 live.push(r);
             }
         }
@@ -314,12 +328,28 @@ fn fourier_motzkin(sides: &[Linear], natoms: usize, fuel: &mut u64, cut: bool) -
         }
         let mut best: Option<(usize, (bool, usize))> = None;
         for j in 0..natoms {
-            let pos = rows.iter().filter(|r| r.c[j] > 0).count();
-            let neg = rows.iter().filter(|r| r.c[j] < 0).count();
+            let mut pos = 0usize;
+            let mut neg = 0usize;
+            let mut all_le_one = true;
+            let mut all_ge_neg_one = true;
+            for r in &rows {
+                let v = r.c[j];
+                if v > 0 {
+                    pos += 1;
+                    if v > 1 {
+                        all_le_one = false;
+                    }
+                } else if v < 0 {
+                    neg += 1;
+                    if v < -1 {
+                        all_ge_neg_one = false;
+                    }
+                }
+            }
             if pos + neg == 0 {
                 continue;
             }
-            let exact = rows.iter().all(|r| r.c[j] <= 1) || rows.iter().all(|r| r.c[j] >= -1);
+            let exact = all_le_one || all_ge_neg_one;
             let cost = (cut && !exact, pos * neg);
             if best.is_none_or(|(_, bc)| cost < bc) {
                 best = Some((j, cost));

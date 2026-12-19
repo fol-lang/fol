@@ -52,7 +52,7 @@ pub struct ResolvedScope {
     pub symbol_keys: BTreeMap<String, Vec<SymbolId>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SymbolKind {
     ValueBinding,
     LabelBinding,
@@ -342,9 +342,40 @@ impl ResolvedWorkspace {
     }
 }
 
+type UnmountedSymbolMap = std::collections::HashMap<
+    (SourceUnitId, SymbolKind),
+    std::collections::HashMap<String, Vec<SymbolId>>,
+>;
+
+#[derive(Debug, Default)]
+struct UnmountedSymbolIndex {
+    cache: std::sync::OnceLock<std::sync::Arc<UnmountedSymbolMap>>,
+}
+
+impl Clone for UnmountedSymbolIndex {
+    fn clone(&self) -> Self {
+        Self {
+            cache: match self.cache.get() {
+                Some(arc) => {
+                    let lock = std::sync::OnceLock::new();
+                    let _ = lock.set(std::sync::Arc::clone(arc));
+                    lock
+                }
+                None => std::sync::OnceLock::new(),
+            },
+        }
+    }
+}
+
+impl PartialEq for UnmountedSymbolIndex {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedProgram {
-    syntax: ParsedPackage,
+    syntax: std::sync::Arc<ParsedPackage>,
     pub program_scope: ScopeId,
     /// The virtual scope that is the parent of every `build.fol` source-unit scope,
     /// providing file-bound isolation. `None` for packages that have no Build source units.
@@ -384,6 +415,7 @@ pub struct ResolvedProgram {
     references_by_syntax: BTreeMap<SyntaxNodeId, Vec<ReferenceId>>,
     pub imports: IdTable<ImportId, ResolvedImport>,
     imports_by_scope: BTreeMap<ScopeId, Vec<ImportId>>,
+    unmounted_symbol_index: UnmountedSymbolIndex,
 }
 
 impl ResolvedProgram {
@@ -463,7 +495,7 @@ impl ResolvedProgram {
         }
 
         Self {
-            syntax,
+            syntax: std::sync::Arc::new(syntax),
             program_scope,
             build_stdlib_scope: None,
             c_import_scopes: BTreeMap::new(),
@@ -481,6 +513,7 @@ impl ResolvedProgram {
             references_by_syntax: BTreeMap::new(),
             imports: IdTable::new(),
             imports_by_scope: BTreeMap::new(),
+            unmounted_symbol_index: UnmountedSymbolIndex::default(),
         }
     }
 
@@ -524,6 +557,36 @@ impl ResolvedProgram {
 
     pub fn syntax(&self) -> &ParsedPackage {
         &self.syntax
+    }
+
+    pub(crate) fn syntax_arc(&self) -> std::sync::Arc<ParsedPackage> {
+        std::sync::Arc::clone(&self.syntax)
+    }
+
+    pub fn unmounted_symbols_for(
+        &self,
+        source_unit: SourceUnitId,
+        kind: SymbolKind,
+        name: &str,
+    ) -> &[SymbolId] {
+        let index = self.unmounted_symbol_index.cache.get_or_init(|| {
+            let mut map: UnmountedSymbolMap = std::collections::HashMap::new();
+            for (symbol_id, symbol) in self.symbols.iter_with_ids() {
+                if symbol.mounted_from.is_none() {
+                    map.entry((symbol.source_unit, symbol.kind))
+                        .or_default()
+                        .entry(symbol.name.clone())
+                        .or_default()
+                        .push(symbol_id);
+                }
+            }
+            std::sync::Arc::new(map)
+        });
+        index
+            .get(&(source_unit, kind))
+            .and_then(|by_name| by_name.get(name))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     pub fn syntax_index(&self) -> &SyntaxIndex {

@@ -50,12 +50,19 @@ fun[exp] insert(T: ord + clone)(members: vec[T], value: T): vec[T] = {
 };
 
 fun[exp] remove(T: ord + clone)(members: vec[T], value: T): vec[T] = {
+    var pos: int = vecs::binary_search(members, [cln]value);
+    if (pos < 0) {
+        return members;
+    } else {
+    };
+    var total: int = .len(members);
     var[mut] out: vec[T] = {};
+    out.reserve(total - 1);
     var[mut] i: int = 0;
-    loop (i < .len(members)) {
-        if (members[i] == value) {
-        } else {
+    loop (i < total) {
+        if (i != pos) {
             out.push([cln]members[i]);
+        } else {
         };
         i = i + 1;
     };
@@ -63,11 +70,12 @@ fun[exp] remove(T: ord + clone)(members: vec[T], value: T): vec[T] = {
 };
 
 fun[exp] union(T: ord + clone)(left: vec[T], right: vec[T]): vec[T] = {
-    var[mut] out: vec[T] = {};
-    var[mut] i: int = 0;
-    var[mut] j: int = 0;
     var n: int = .len(left);
     var m: int = .len(right);
+    var[mut] out: vec[T] = {};
+    out.reserve(n + m);
+    var[mut] i: int = 0;
+    var[mut] j: int = 0;
     loop (i < n and j < m) {
         if (left[i] < right[j]) {
             out.push([cln]left[i]);

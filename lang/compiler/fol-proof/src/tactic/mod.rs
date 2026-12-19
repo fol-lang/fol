@@ -191,29 +191,39 @@ impl Engine {
     ) -> Result<(), TacError> {
         for t in tactics {
             self.prune_goals(st);
-            let before = self.view_goals(&st.goals);
-            trace.push(TraceEntry {
-                span: t.span,
-                tactic: t.name.text.clone(),
-                goals: before.clone(),
-            });
+            let before = if self.record_trace {
+                let views = self.view_goals(&st.goals);
+                trace.push(TraceEntry {
+                    span: t.span,
+                    tactic: t.name.text.clone(),
+                    goals: views.clone(),
+                });
+                Some(views)
+            } else {
+                None
+            };
             if st.goals.is_empty() {
+                let goals = before.unwrap_or_else(|| self.view_goals(&st.goals));
                 return Err(TacError::Failed {
                     span: t.span,
                     tactic: t.name.text.clone(),
                     message: "no goals left".to_string(),
-                    goals: before,
+                    goals,
                 });
             }
+            let saved_goals = before.is_none().then(|| st.goals.clone());
             match self.run_tactic(st, t, trace) {
                 Ok(()) => {}
                 Err(TacFlow::Error(e)) => return Err(e),
                 Err(TacFlow::Fail(loc)) => {
+                    let goals = before.unwrap_or_else(|| {
+                        self.view_goals(saved_goals.as_deref().unwrap_or(&st.goals))
+                    });
                     return Err(match loc.fail {
                         Fail::Fuel(_) => TacError::Fuel {
                             span: t.span,
                             tactic: t.name.text.clone(),
-                            goals: before,
+                            goals,
                         },
                         other => TacError::Failed {
                             span: if loc.span.is_empty() {
@@ -223,9 +233,9 @@ impl Engine {
                             },
                             tactic: t.name.text.clone(),
                             message: other.text(),
-                            goals: before,
+                            goals,
                         },
-                    })
+                    });
                 }
             }
         }

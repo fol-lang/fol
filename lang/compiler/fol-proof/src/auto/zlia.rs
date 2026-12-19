@@ -64,9 +64,7 @@ impl Engine {
     }
 
     fn has_fvar(&self, e: ExprId) -> bool {
-        self.k
-            .store
-            .find_expr(e, &mut |s, x| matches!(s.kind(x), ExprKind::FVar(_)))
+        self.k.store.has_fvar(e)
     }
 
     fn is_ctor_app(&self, e: ExprId) -> bool {

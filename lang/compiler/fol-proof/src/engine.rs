@@ -145,6 +145,7 @@ pub struct Engine {
     pub wf_obligations: Vec<crate::tactic::Goal>,
     /// Counterexample witness captured when `lia` fails on a feasible negation.
     pub last_lia_cex: Option<String>,
+    pub record_trace: bool,
     tc_cache: TypeCheckerCache,
 }
 
@@ -180,6 +181,7 @@ impl Engine {
             pending_calls: Vec::new(),
             wf_obligations: Vec::new(),
             last_lia_cex: None,
+            record_trace: true,
             tc_cache: TypeCheckerCache::default(),
         }
     }
@@ -200,6 +202,7 @@ impl Engine {
             pending_calls: Vec::new(),
             wf_obligations: Vec::new(),
             last_lia_cex: None,
+            record_trace: self.record_trace,
             tc_cache: TypeCheckerCache::default(),
         }
     }
