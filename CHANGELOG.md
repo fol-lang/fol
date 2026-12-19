@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.6.5] - 2026-12-19
+
+### <!-- 0 -->⛰️  Features
+
+- Auto-enable proof opt on release
+- Verify call reqs and fast paths
+- Add --panic and --trap flags
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Keep int locals typed in call guards
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.6.5
+- Document req checks, parallel, trap
+
+### <!-- 4 -->⚡ Performance
+
+- Check local call guards first
+- Parallelize theorem and spec waves
+- Cache opaque contract specs
+
+### <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Format and satisfy clippy
+
 ## [0.6.4] - 2026-12-19
 
 ### <!-- 0 -->⛰️  Features
