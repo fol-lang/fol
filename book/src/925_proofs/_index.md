@@ -585,19 +585,31 @@ share one reflected instance.
 
 `fol code check` and `fol code build` run the prover after lowering. Verdicts
 are cached per declaration in `.fol/build/proof/`, keyed by a fingerprint of the
-declaration and everything it mentions, including the reflected routines and,
-transitively, the routines they call, so a changed callee proves its callers'
-theorems again. Cache replay elaborates the source statement, matches its
-declaration kind, universe parameters and kernel type, then kernel-checks the
-cached proof. Malformed or mismatched entries fall back to the source proof.
-Entries with auxiliary declarations also re-run the proof instead of importing
-names that are not bound to a source declaration.
+declaration and everything it mentions. Routines with an accepted
+`fun[req, ens]` contract expose a body-independent spec fingerprint so
+refactoring a callee's body (without changing its signature or `req`/`ens`)
+re-proves only the callee's own spec while keeping downstream callers and
+non-unfolding theorems cached (explicit `unf` still keys on the callee body, and
+every cached replay is kernel-checked). Cache replay elaborates the source
+statement, matches its declaration kind, universe parameters and kernel type,
+then kernel-checks the cached proof. Malformed or mismatched entries fall back
+to the source proof. Entries with auxiliary declarations also re-run the proof
+instead of importing names that are not bound to a source declaration.
+Independent theorem and contract waves run in parallel across CPU cores while
+committing verdicts in deterministic source order (`FOL_PROOF_JOBS=1` forces
+single-threaded checking).
 `--recheck` ignores the cache. `--deny-admit` rejects any theorem that relies on
 `Proof::admit` (also enforced automatically on `fol code build --release`).
+`--check-reqs` requires every call site to a `fun[req = ...]` routine to prove
+its precondition under the caller's path conditions, emitting `V1008` for
+unverified calls.
 `--proof-opt` on `fol code build` elides redundant integer overflow,
 division/modulo, and container bounds checks in non-`asm` routines backed by an
-unconditional, strictly axiom-free and admit-free proof of totality (routines
-with preconditions, `admit`, or `thm[axm]` dependencies remain checked).
+unconditional, strictly axiom-free and admit-free proof of totality, AND clones
+preconditioned (`fun[req = ...]`) verified routines into unchecked
+`_fol_verified` fast paths invoked strictly from kernel-verified call sites
+(unverified callers continue invoking the checked entry point; routines using
+`admit` or `thm[axm]` remain checked).
 
 Standard library modules (`std::nums`, `std::chars`, `std::grid`, `std::strn`,
 `std::fmt`, `std::heap`, `std::jsondoc`) ship kernel-checked exported theorems
