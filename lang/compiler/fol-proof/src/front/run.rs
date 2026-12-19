@@ -5,6 +5,8 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path as FsPath, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use fol_lower::LoweredWorkspace;
 
@@ -96,6 +98,124 @@ impl ProofOutcome {
         }
         out
     }
+}
+
+/// Worker thread count for parallel proof waves (`FOL_PROOF_JOBS` overrides).
+pub(super) fn proof_jobs() -> usize {
+    if let Ok(raw) = std::env::var("FOL_PROOF_JOBS") {
+        if let Ok(n) = raw.trim().parse::<usize>() {
+            return n.max(1);
+        }
+    }
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+}
+
+/// Partitions declarations into dependency-safe waves preserving source order.
+/// Independent non-axiom, non-`[smp]` theorems share a wave; definitions,
+/// `[smp]` lemmas, contract specs, and dependent theorems act as wave barriers.
+fn partition_decl_waves(
+    decls: &[ProofDecl],
+    conformances: &[super::laws::Conformance],
+) -> Vec<Vec<usize>> {
+    let mut waves: Vec<Vec<usize>> = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+    let mut wave_names: BTreeSet<String> = BTreeSet::new();
+    let conformance_prefixes: Vec<String> = conformances
+        .iter()
+        .map(|c| format!("{}::", crate::session::qualified(&c.namespace, &c.ty)))
+        .collect();
+
+    for (idx, d) in decls.iter().enumerate() {
+        let decl = &d.module.decls[0];
+        let is_conformance_law = conformance_prefixes
+            .iter()
+            .any(|prefix| d.path.starts_with(prefix));
+        let parallel_ok = matches!(
+            &decl.kind,
+            DeclKind::Thm(t)
+                if !t.opts.axm
+                    && !t.opts.smp
+                    && !is_conformance_law
+                    && !d.path.ends_with("::spec")
+                    && !d.path.ends_with("::inv")
+        );
+        if !parallel_ok {
+            if !current.is_empty() {
+                waves.push(std::mem::take(&mut current));
+                wave_names.clear();
+            }
+            waves.push(vec![idx]);
+            continue;
+        }
+        let mentions_wave = crate::cache::mentioned_paths(decl).iter().any(|p| {
+            wave_names.contains(p)
+                || candidates(&d.module.namespace, p)
+                    .iter()
+                    .any(|c| wave_names.contains(c))
+        });
+        if mentions_wave && !current.is_empty() {
+            waves.push(std::mem::take(&mut current));
+            wave_names.clear();
+        }
+        wave_names.insert(d.path.clone());
+        wave_names.insert(decl.name().text.clone());
+        current.push(idx);
+    }
+    if !current.is_empty() {
+        waves.push(current);
+    }
+    waves
+}
+
+fn finish_decl_report(
+    session: &mut Session,
+    reflector: Option<&mut Reflector<'_>>,
+    input: &ProofInput,
+    d: &ProofDecl,
+    theorem: bool,
+    mut verdict: Verdict,
+    report: crate::session::ModuleReport,
+    axiom_memo: &mut fol_kernel::hash::FxMap<fol_kernel::NameId, Vec<fol_kernel::NameId>>,
+    out: &mut ProofOutcome,
+) {
+    verdict.accepted = report.is_ok() && report.accepted.contains(&d.path);
+    verdict.cached = report.cached.contains(&d.path);
+    if verdict.accepted && theorem {
+        verdict.axioms = session
+            .axioms_of_memoized(&d.path, axiom_memo)
+            .unwrap_or_default();
+    }
+    let mut witness = None;
+    if theorem
+        && !verdict.accepted
+        && std::env::var_os("FOL_NO_COUNTEREXAMPLE").is_none()
+        && report.errors.iter().any(|e| {
+            matches!(
+                e.kind,
+                ProofErrorKind::UnsolvedGoals { .. }
+                    | ProofErrorKind::TacticFailed { .. }
+                    | ProofErrorKind::FuelExhausted { .. }
+            )
+        })
+    {
+        witness = crate::fuzz::falsify_theorem(
+            session,
+            reflector,
+            d,
+            crate::fuzz::DEFAULT_AUTO_COUNTEREXAMPLE_SAMPLES,
+        )
+        .map(|f| f.render_witness());
+    }
+    for e in report.errors {
+        let mut diag = locate(input, &d.module.file, e);
+        if witness.is_some() {
+            diag.counterexample = witness.take();
+        }
+        out.diagnostics.push(diag);
+    }
+    out.verdicts.push(verdict);
 }
 
 /// Runs the proof pass over `input`. `lowered` supplies the exec routines
@@ -199,67 +319,172 @@ pub fn check(
     };
     flush(&mut session, reflector.as_mut(), &mut out, false);
     let mut axiom_memo = fol_kernel::hash::FxMap::default();
-    for d in &input.decls {
-        let decl = &d.module.decls[0];
-        let theorem = matches!(decl.kind, DeclKind::Thm(_));
-        let assumed = matches!(&decl.kind, DeclKind::Thm(t) if t.opts.axm);
-        let mut verdict = Verdict {
-            path: d.path.clone(),
-            package: d.package.clone(),
-            theorem,
-            accepted: false,
-            cached: false,
-            assumed,
-            axioms: Vec::new(),
-        };
-        if let Some(err) = logic_refusal(input, &logic, lowered.is_some(), d) {
-            out.diagnostics.push(locate(input, &d.module.file, err));
-            out.verdicts.push(verdict);
-            continue;
-        }
-        if let Some(err) = reflect_mentions(&mut session, reflector.as_mut(), d, &mut out.reflected)
-        {
-            out.diagnostics.push(locate(input, &d.module.file, err));
-            out.verdicts.push(verdict);
-            continue;
-        }
-        let report = session.check_module_cached(&d.module, Some(&mut cache));
-        verdict.accepted = report.is_ok() && report.accepted.contains(&d.path);
-        verdict.cached = report.cached.contains(&d.path);
-        if verdict.accepted && theorem {
-            verdict.axioms = session
-                .axioms_of_memoized(&d.path, &mut axiom_memo)
-                .unwrap_or_default();
-        }
-        let mut witness = None;
-        if theorem
-            && !verdict.accepted
-            && std::env::var_os("FOL_NO_COUNTEREXAMPLE").is_none()
-            && report.errors.iter().any(|e| {
-                matches!(
-                    e.kind,
-                    ProofErrorKind::UnsolvedGoals { .. }
-                        | ProofErrorKind::TacticFailed { .. }
-                        | ProofErrorKind::FuelExhausted { .. }
-                )
-            })
-        {
-            witness = crate::fuzz::falsify_theorem(
-                &mut session,
-                reflector.as_mut(),
-                d,
-                crate::fuzz::DEFAULT_AUTO_COUNTEREXAMPLE_SAMPLES,
-            )
-            .map(|f| f.render_witness());
-        }
-        for e in report.errors {
-            let mut diag = locate(input, &d.module.file, e);
-            if witness.is_some() {
-                diag.counterexample = witness.take();
+    let jobs = proof_jobs();
+    for wave in partition_decl_waves(&input.decls, &input.conformances) {
+        if wave.len() <= 1 || jobs <= 1 {
+            for idx in wave {
+                let d = &input.decls[idx];
+                let decl = &d.module.decls[0];
+                let theorem = matches!(decl.kind, DeclKind::Thm(_));
+                let assumed = matches!(&decl.kind, DeclKind::Thm(t) if t.opts.axm);
+                let verdict = Verdict {
+                    path: d.path.clone(),
+                    package: d.package.clone(),
+                    theorem,
+                    accepted: false,
+                    cached: false,
+                    assumed,
+                    axioms: Vec::new(),
+                };
+                if let Some(err) = logic_refusal(input, &logic, lowered.is_some(), d) {
+                    out.diagnostics.push(locate(input, &d.module.file, err));
+                    out.verdicts.push(verdict);
+                    continue;
+                }
+                if let Some(err) =
+                    reflect_mentions(&mut session, reflector.as_mut(), d, &mut out.reflected)
+                {
+                    out.diagnostics.push(locate(input, &d.module.file, err));
+                    out.verdicts.push(verdict);
+                    continue;
+                }
+                let report = session.check_module_cached(&d.module, Some(&mut cache));
+                finish_decl_report(
+                    &mut session,
+                    reflector.as_mut(),
+                    input,
+                    d,
+                    theorem,
+                    verdict,
+                    report,
+                    &mut axiom_memo,
+                    &mut out,
+                );
             }
-            out.diagnostics.push(diag);
+        } else {
+            enum WaveSlot {
+                PreflightErr(ProofError),
+                Cached(crate::session::ModuleReport),
+                Pending,
+            }
+            let mut slots: Vec<WaveSlot> = Vec::with_capacity(wave.len());
+            let mut pending_slots: Vec<(usize, usize)> = Vec::new();
+            for (slot_idx, &decl_idx) in wave.iter().enumerate() {
+                let d = &input.decls[decl_idx];
+                if let Some(err) = logic_refusal(input, &logic, lowered.is_some(), d) {
+                    slots.push(WaveSlot::PreflightErr(err));
+                    continue;
+                }
+                if let Some(err) =
+                    reflect_mentions(&mut session, reflector.as_mut(), d, &mut out.reflected)
+                {
+                    slots.push(WaveSlot::PreflightErr(err));
+                    continue;
+                }
+                if let Some(report) = session.try_replay_module_cached(&d.module, &cache) {
+                    slots.push(WaveSlot::Cached(report));
+                } else {
+                    slots.push(WaveSlot::Pending);
+                    pending_slots.push((slot_idx, decl_idx));
+                }
+            }
+
+            let mut parallel_results: Vec<Option<crate::session::ParallelThmResult>> =
+                (0..wave.len()).map(|_| None).collect();
+            if pending_slots.len() >= 2 {
+                let worker_count = jobs.min(pending_slots.len());
+                let next_job = AtomicUsize::new(0);
+                let out_results: Mutex<&mut Vec<Option<crate::session::ParallelThmResult>>> =
+                    Mutex::new(&mut parallel_results);
+                let base_session = &session;
+                std::thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(worker_count);
+                    for worker_id in 0..worker_count {
+                        let next_job = &next_job;
+                        let out_results = &out_results;
+                        let pending_ref = &pending_slots;
+                        let handle = std::thread::Builder::new()
+                            .name(format!("fol-proof-wave-{worker_id}"))
+                            .stack_size(crate::engine::STACK_SIZE)
+                            .spawn_scoped(scope, move || {
+                                crate::engine::mark_big_stack();
+                                loop {
+                                    let job_idx = next_job.fetch_add(1, Ordering::Relaxed);
+                                    if job_idx >= pending_ref.len() {
+                                        break;
+                                    }
+                                    let (slot_idx, decl_idx) = pending_ref[job_idx];
+                                    let res = base_session
+                                        .check_thm_isolated(&input.decls[decl_idx].module);
+                                    out_results.lock().unwrap()[slot_idx] = Some(res);
+                                }
+                            })
+                            .expect("spawn parallel proof wave worker");
+                        handles.push(handle);
+                    }
+                    for h in handles {
+                        h.join()
+                            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+                    }
+                });
+            }
+
+            for (slot_idx, (slot, &decl_idx)) in slots.into_iter().zip(wave.iter()).enumerate() {
+                let d = &input.decls[decl_idx];
+                let verdict = Verdict {
+                    path: d.path.clone(),
+                    package: d.package.clone(),
+                    theorem: true,
+                    accepted: false,
+                    cached: false,
+                    assumed: false,
+                    axioms: Vec::new(),
+                };
+                match slot {
+                    WaveSlot::PreflightErr(err) => {
+                        out.diagnostics.push(locate(input, &d.module.file, err));
+                        out.verdicts.push(verdict);
+                    }
+                    WaveSlot::Cached(report) => {
+                        finish_decl_report(
+                            &mut session,
+                            reflector.as_mut(),
+                            input,
+                            d,
+                            true,
+                            verdict,
+                            report,
+                            &mut axiom_memo,
+                            &mut out,
+                        );
+                    }
+                    WaveSlot::Pending => {
+                        let report = match parallel_results[slot_idx].take() {
+                            Some(res) => match session.commit_parallel_thm(
+                                &d.module,
+                                res,
+                                Some(&mut cache),
+                            ) {
+                                Ok(report) => report,
+                                Err(()) => session.check_module_cached(&d.module, Some(&mut cache)),
+                            },
+                            None => session.check_module_cached(&d.module, Some(&mut cache)),
+                        };
+                        finish_decl_report(
+                            &mut session,
+                            reflector.as_mut(),
+                            input,
+                            d,
+                            true,
+                            verdict,
+                            report,
+                            &mut axiom_memo,
+                            &mut out,
+                        );
+                    }
+                }
+            }
         }
-        out.verdicts.push(verdict);
         super::contracts::flush_contracts(
             &mut pending_contracts,
             &mut session,

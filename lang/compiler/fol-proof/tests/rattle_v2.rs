@@ -149,3 +149,54 @@ thm downstream_opaque(x: int): 0 <= x and x <= 1000 -> helper(x) >= x = prf {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn parallel_waves_match_sequential_verdicts_and_diagnostics_deterministically() {
+    let dir = temp_dir("parallel_waves");
+    let src = r#"
+fun[exp, req = 0 <= x and x <= 1000, ens = res == x + 1] inc1(x: int): int = { return x + 1; };
+fun[exp, req = 0 <= x and x <= 1000, ens = res == x + 2] inc2(x: int): int = { return x + 2; };
+fun[exp, req = 0 <= x and x <= 1000, ens = res == x + 3] inc3(x: int): int = { return x + 3; };
+fun[exp, req = 0 <= x and x <= 1000, ens = res == x + 4] inc4(x: int): int = { return x + 4; };
+fun[exp, req = 0 <= x and x <= 500, ens = res == x + 5] chain(x: int): int = { return inc2(inc3(x)); };
+
+thm t1(a: int, b: int): a > -1000 and a < 1000 and b > -1000 and b < 1000 -> a + b == b + a = prf { fix h; lia; };
+thm t2(a: int): a > 0 and a < 1000 -> inc1(a) > a = prf { fix h; lia; };
+thm t3(a: int): a > 0 and a < 1000 -> inc2(a) > inc1(a) = prf { fix h; lia; };
+thm t4(a: int): a > 0 and a < 1000 -> inc3(a) > inc2(a) = prf { fix h; lia; };
+thm t5(a: int): a > 0 and a < 1000 -> inc4(a) > inc3(a) = prf { fix h; lia; };
+thm t6(a: int): a > 0 and a < 500 -> chain(a) == a + 5 = prf { fix h; lia; };
+thm t7_bad(a: int): a > 0 and a < 1000 -> a + 1 < a = prf { fix h; lia; };
+thm t8(a: int): a > 0 and a < 1000 -> inc4(a) == a + 4 = prf { fix h; lia; };
+"#;
+    let file = dir.join("main.fol");
+    std::fs::write(&file, src).expect("write fol source");
+    let (input, lowered) = rsupport::front_path(&file).expect("front_path");
+    let lowered = lowered.expect("lower");
+
+    std::env::set_var("FOL_PROOF_JOBS", "1");
+    let seq = check(&input, Some(&lowered), &ProofOptions::default());
+
+    std::env::set_var("FOL_PROOF_JOBS", "4");
+    let par = check(&input, Some(&lowered), &ProofOptions::default());
+    std::env::remove_var("FOL_PROOF_JOBS");
+
+    let seq_summary: Vec<(String, bool, bool)> = seq
+        .verdicts
+        .iter()
+        .map(|v| (v.path.clone(), v.accepted, v.cached))
+        .collect();
+    let par_summary: Vec<(String, bool, bool)> = par
+        .verdicts
+        .iter()
+        .map(|v| (v.path.clone(), v.accepted, v.cached))
+        .collect();
+    assert_eq!(seq_summary, par_summary, "parallel verdict order/status must match sequential");
+    assert_eq!(seq.diagnostics.len(), par.diagnostics.len());
+    assert_eq!(seq.diagnostics.len(), 1);
+    assert!(par.diagnostics[0].error.decl.ends_with("t7_bad"));
+    assert!(par.diagnostics[0].counterexample.is_some());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+

@@ -4,6 +4,8 @@
 //! in `Globals::specs` for modular call-site verification without unfolding.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use fol_kernel::{BinderInfo, Declaration, ExprId, ExprKind, Hints, NameId};
 use fol_lower::LoweredWorkspace;
@@ -165,6 +167,7 @@ pub(super) fn check_contracts(
     let loop_invs_by_routine = map_loop_invariants(input, ws);
     let user_thms = user_proof_paths(input);
     let mut contracted_routines = BTreeSet::new();
+    let mut immediate: Vec<usize> = Vec::new();
     for (idx, c) in input.contracts.iter().enumerate() {
         contracted_routines.insert(c.routine.clone());
         let awaited = awaited_proofs_for_contract(&c.routine, &loop_invs_by_routine, &user_thms);
@@ -178,16 +181,17 @@ pub(super) fn check_contracts(
             pending.contracts.push((idx, Vec::new()));
             continue;
         }
-        check_one_contract(
-            session,
-            r,
-            input,
-            c,
-            &loop_invs_by_routine,
-            cache.as_deref_mut(),
-            out,
-        );
+        immediate.push(idx);
     }
+    check_contract_batch(
+        session,
+        r,
+        input,
+        &immediate,
+        &loop_invs_by_routine,
+        cache.as_deref_mut(),
+        out,
+    );
     for (routine, by_ord) in &loop_invs_by_routine {
         if contracted_routines.contains(routine) {
             continue;
@@ -459,6 +463,343 @@ fn replay_cached_contract(
         return Err(err.to_string());
     }
     Ok(())
+}
+
+fn check_contract_batch(
+    session: &mut Session,
+    r: &mut Reflector<'_>,
+    input: &ProofInput,
+    indices: &[usize],
+    loop_invs: &BTreeMap<String, BTreeMap<usize, MappedLoopInv>>,
+    mut cache: Option<&mut VerdictCache>,
+    out: &mut ProofOutcome,
+) {
+    let jobs = super::run::proof_jobs();
+    if indices.len() <= 1 || jobs <= 1 {
+        for &idx in indices {
+            check_one_contract(
+                session,
+                r,
+                input,
+                &input.contracts[idx],
+                loop_invs,
+                cache.as_deref_mut(),
+                out,
+            );
+        }
+        return;
+    }
+
+    // Reflect routines up front so `r.callees` is populated before wave partitioning.
+    for &idx in indices {
+        let c = &input.contracts[idx];
+        if r.reflect(session, &c.routine).is_ok() && !out.reflected.contains(&c.routine) {
+            out.reflected.push(c.routine.clone());
+        }
+    }
+
+    // Partition contracts into dependency-safe waves: any routine with loop
+    // invariants or that transitively calls a routine in the current wave starts a new wave.
+    let mut waves: Vec<Vec<usize>> = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+    let mut wave_routines: BTreeSet<String> = BTreeSet::new();
+    for &idx in indices {
+        let c = &input.contracts[idx];
+        if loop_invs.contains_key(&c.routine) {
+            if !current.is_empty() {
+                waves.push(std::mem::take(&mut current));
+                wave_routines.clear();
+            }
+            waves.push(vec![idx]);
+            continue;
+        }
+        let mut stack: Vec<String> = r.callees(&c.routine).to_vec();
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        let mut calls_wave = false;
+        while let Some(cal) = stack.pop() {
+            if !visited.insert(cal.clone()) {
+                continue;
+            }
+            if wave_routines.contains(&cal) {
+                calls_wave = true;
+                break;
+            }
+            stack.extend(r.callees(&cal).iter().cloned());
+        }
+        if calls_wave && !current.is_empty() {
+            waves.push(std::mem::take(&mut current));
+            wave_routines.clear();
+        }
+        wave_routines.insert(c.routine.clone());
+        current.push(idx);
+    }
+    if !current.is_empty() {
+        waves.push(current);
+    }
+
+    for wave in waves {
+        if wave.len() <= 1 {
+            for idx in wave {
+                check_one_contract(
+                    session,
+                    r,
+                    input,
+                    &input.contracts[idx],
+                    loop_invs,
+                    cache.as_deref_mut(),
+                    out,
+                );
+            }
+            continue;
+        }
+
+        // Preflight reflection + cache check sequentially; only uncached contracts
+        // without existing specs enter the parallel prover pool.
+        struct ContractJob {
+            slot: usize,
+            contract_idx: usize,
+            rfn: ReflectedFn,
+            spec_kname: NameId,
+            spec_ty: ExprId,
+            spec_path: String,
+            contract_cache_fp: u64,
+        }
+        enum ContractSlot {
+            Done,
+            Pending,
+        }
+        let mut slots: Vec<ContractSlot> = Vec::with_capacity(wave.len());
+        let mut pending_jobs: Vec<ContractJob> = Vec::new();
+
+        for (slot, &idx) in wave.iter().enumerate() {
+            let c = &input.contracts[idx];
+            let spec_path = format!("{}::spec", c.routine);
+            if r.reflect(session, &c.routine).is_err() {
+                check_one_contract(session, r, input, c, loop_invs, cache.as_deref_mut(), out);
+                slots.push(ContractSlot::Done);
+                continue;
+            }
+            if !out.reflected.contains(&c.routine) {
+                out.reflected.push(c.routine.clone());
+            }
+            let Some(rfn) = r.reflected(&c.routine).cloned() else {
+                check_one_contract(session, r, input, c, loop_invs, cache.as_deref_mut(), out);
+                slots.push(ContractSlot::Done);
+                continue;
+            };
+            let spec_kname = session.engine.k.store.name_append(rfn.kernel, "spec");
+            if session.engine.find(spec_kname).is_some() {
+                check_one_contract(session, r, input, c, loop_invs, cache.as_deref_mut(), out);
+                slots.push(ContractSlot::Done);
+                continue;
+            }
+            let Ok((_, _, _, _, spec_ty)) = build_contract_statement(&mut session.engine, &rfn, c)
+            else {
+                check_one_contract(session, r, input, c, loop_invs, cache.as_deref_mut(), out);
+                slots.push(ContractSlot::Done);
+                continue;
+            };
+            let spec_fp = crate::cache::fingerprint_contract_spec(
+                &mut session.engine,
+                &c.routine,
+                rfn.kernel,
+                &c.requires,
+                &c.ensures,
+            );
+            let body_fp = r.fingerprint(session, &c.routine).unwrap_or(0);
+            let contract_cache_fp = crate::cache::fnv1a(&spec_fp.to_le_bytes(), body_fp);
+            if let Some(text) = cache
+                .as_deref()
+                .and_then(|vc| vc.lookup(&spec_path, contract_cache_fp))
+            {
+                if replay_cached_contract(session, spec_kname, spec_ty, &text).is_ok() {
+                    session.engine.globals.specs.insert(rfn.kernel, spec_kname);
+                    record_contract_spec_fingerprint(session, r, c, &rfn, &spec_path);
+                    let axioms = session.axioms_of(&spec_path).unwrap_or_default();
+                    out.verdicts.push(Verdict {
+                        path: spec_path,
+                        package: c.package.clone(),
+                        theorem: true,
+                        accepted: true,
+                        cached: true,
+                        assumed: false,
+                        axioms,
+                    });
+                    slots.push(ContractSlot::Done);
+                    continue;
+                }
+            }
+            slots.push(ContractSlot::Pending);
+            pending_jobs.push(ContractJob {
+                slot,
+                contract_idx: idx,
+                rfn,
+                spec_kname,
+                spec_ty,
+                spec_path,
+                contract_cache_fp,
+            });
+        }
+
+        if pending_jobs.len() <= 1 {
+            for job in pending_jobs {
+                check_one_contract(
+                    session,
+                    r,
+                    input,
+                    &input.contracts[job.contract_idx],
+                    loop_invs,
+                    cache.as_deref_mut(),
+                    out,
+                );
+            }
+            continue;
+        }
+
+        let mut worker_out: Vec<Option<Result<String, String>>> =
+            (0..wave.len()).map(|_| None).collect();
+        let worker_count = jobs.min(pending_jobs.len());
+        let next_job = AtomicUsize::new(0);
+        let results_mutex: Mutex<&mut Vec<Option<Result<String, String>>>> =
+            Mutex::new(&mut worker_out);
+        let base_session = &*session;
+        let jobs_ref = &pending_jobs;
+
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(worker_count);
+            for worker_id in 0..worker_count {
+                let next_job = &next_job;
+                let results_mutex = &results_mutex;
+                let handle = std::thread::Builder::new()
+                    .name(format!("fol-contract-wave-{worker_id}"))
+                    .stack_size(crate::engine::STACK_SIZE)
+                    .spawn_scoped(scope, move || {
+                        crate::engine::mark_big_stack();
+                        loop {
+                            let j = next_job.fetch_add(1, Ordering::Relaxed);
+                            if j >= jobs_ref.len() {
+                                break;
+                            }
+                            let job = &jobs_ref[j];
+                            let c = &input.contracts[job.contract_idx];
+                            let mut local = base_session.clone();
+                            let outcome = match build_contract_statement(
+                                &mut local.engine,
+                                &job.rfn,
+                                c,
+                            ) {
+                                Ok((param_fvars, req_exprs, _, holds_expr, spec_ty)) => {
+                                    match auto_prove_spec(
+                                        &mut local.engine,
+                                        job.rfn.kernel,
+                                        &param_fvars,
+                                        &req_exprs,
+                                        holds_expr,
+                                        &[],
+                                        &c.namespace,
+                                        c.span,
+                                    ) {
+                                        Ok(proof) => {
+                                            let decl = Declaration::Theorem {
+                                                name: job.spec_kname,
+                                                level_params: Vec::new(),
+                                                ty: spec_ty,
+                                                value: proof,
+                                            };
+                                            let export = fol_kernel::write_export(
+                                                &local.engine.k.store,
+                                                std::slice::from_ref(&decl),
+                                            );
+                                            Ok(export)
+                                        }
+                                        Err(goal_text) => Err(goal_text),
+                                    }
+                                }
+                                Err(msg) => Err(msg),
+                            };
+                            results_mutex.lock().unwrap()[job.slot] = Some(outcome);
+                        }
+                    })
+                    .expect("spawn parallel contract wave worker");
+                handles.push(handle);
+            }
+            for h in handles {
+                h.join()
+                    .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+            }
+        });
+
+        let mut job_by_slot: BTreeMap<usize, ContractJob> =
+            pending_jobs.into_iter().map(|j| (j.slot, j)).collect();
+        for (slot, state) in slots.into_iter().enumerate() {
+            if !matches!(state, ContractSlot::Pending) {
+                continue;
+            }
+            let Some(job) = job_by_slot.remove(&slot) else {
+                continue;
+            };
+            let c = &input.contracts[job.contract_idx];
+            match worker_out[slot].take() {
+                Some(Ok(export_text))
+                    if replay_cached_contract(session, job.spec_kname, job.spec_ty, &export_text)
+                        .is_ok() =>
+                {
+                    session
+                        .engine
+                        .globals
+                        .specs
+                        .insert(job.rfn.kernel, job.spec_kname);
+                    record_contract_spec_fingerprint(session, r, c, &job.rfn, &job.spec_path);
+                    if let Some(vc) = cache.as_deref_mut() {
+                        vc.store(&job.spec_path, job.contract_cache_fp, export_text);
+                    }
+                    let axioms = session.axioms_of(&job.spec_path).unwrap_or_default();
+                    out.verdicts.push(Verdict {
+                        path: job.spec_path,
+                        package: c.package.clone(),
+                        theorem: true,
+                        accepted: true,
+                        cached: false,
+                        assumed: false,
+                        axioms,
+                    });
+                }
+                Some(Err(goal_text)) => {
+                    out.diagnostics.push(locate(
+                        input,
+                        &c.file,
+                        ProofError {
+                            decl: job.spec_path.clone(),
+                            span: c.span,
+                            kind: ProofErrorKind::LawUnproven(Box::new(LawUnproven {
+                                standard: "contract".to_string(),
+                                law: "spec".to_string(),
+                                ty: c.routine.clone(),
+                                generics: Vec::new(),
+                                fault: LawFault::Missing {
+                                    law_text: goal_text,
+                                    generics: Vec::new(),
+                                    tried: vec!["unf + lia".to_string(), "unf + smp".to_string()],
+                                },
+                            })),
+                        },
+                    ));
+                    out.verdicts.push(Verdict {
+                        path: job.spec_path,
+                        package: c.package.clone(),
+                        theorem: true,
+                        accepted: false,
+                        cached: false,
+                        assumed: false,
+                        axioms: Vec::new(),
+                    });
+                }
+                _ => {
+                    check_one_contract(session, r, input, c, loop_invs, cache.as_deref_mut(), out);
+                }
+            }
+        }
+    }
 }
 
 fn check_one_contract(

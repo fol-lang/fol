@@ -475,6 +475,11 @@ thread_local! {
     static ON_BIG_STACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Marks the current thread as already running with a `STACK_SIZE` stack.
+pub(crate) fn mark_big_stack() {
+    ON_BIG_STACK.with(|flag| flag.set(true));
+}
+
 /// Runs `f` on a thread with a stack large enough for raised depth limits.
 pub fn with_big_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     if ON_BIG_STACK.with(std::cell::Cell::get) {
