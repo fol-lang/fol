@@ -603,13 +603,14 @@ single-threaded checking).
 `--check-reqs` requires every call site to a `fun[req = ...]` routine to prove
 its precondition under the caller's path conditions, emitting `V1008` for
 unverified calls.
-`--proof-opt` on `fol code build` elides redundant integer overflow,
-division/modulo, and container bounds checks in non-`asm` routines backed by an
-unconditional, strictly axiom-free and admit-free proof of totality, AND clones
-preconditioned (`fun[req = ...]`) verified routines into unchecked
-`_fol_verified` fast paths invoked strictly from kernel-verified call sites
-(unverified callers continue invoking the checked entry point; routines using
-`admit` or `thm[axm]` remain checked).
+On release builds (`--release` or `--optimize release-*`), `fol code build`
+automatically elides redundant integer overflow, division/modulo, and container
+bounds checks in non-`asm` routines backed by an unconditional, strictly
+axiom-free and admit-free proof of totality, AND clones preconditioned
+(`fun[req = ...]`) verified routines into unchecked `_fol_verified` fast paths
+invoked strictly from kernel-verified call sites (unverified callers continue
+invoking the checked entry point; debug builds keep all runtime checks enabled,
+and routines using `admit` or `thm[axm]` remain checked).
 
 Standard library modules (`std::nums`, `std::chars`, `std::grid`, `std::strn`,
 `std::fmt`, `std::heap`, `std::jsondoc`) ship kernel-checked exported theorems

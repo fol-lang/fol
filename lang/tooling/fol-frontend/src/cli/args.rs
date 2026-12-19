@@ -111,8 +111,6 @@ pub struct BuildCommand {
     pub recheck: bool,
     /// `--deny-admit`: fail if any accepted theorem depends on `Proof.admit`.
     pub deny_admit: bool,
-    /// `--proof-opt`: elide checked arithmetic overflow guards in axiom-free proven-total routines.
-    pub proof_opt: bool,
     /// `--check-reqs`: require every call site to a `fun[req = ...]` routine to prove its precondition.
     pub check_reqs: bool,
     /// `--frozen-abi`: fail if `.fol/abi/` is missing or stale.
@@ -131,7 +129,6 @@ pub struct RunCommand {
     pub keep_build_dir: bool,
     pub recheck: bool,
     pub deny_admit: bool,
-    pub proof_opt: bool,
     pub check_reqs: bool,
     pub frozen_abi: bool,
     pub args: Vec<String>,
@@ -150,8 +147,6 @@ pub struct TestCommand {
     pub recheck: bool,
     /// `--deny-admit`: fail if any accepted theorem depends on `Proof.admit`.
     pub deny_admit: bool,
-    /// `--proof-opt`: elide checked arithmetic overflow guards in axiom-free proven-total routines.
-    pub proof_opt: bool,
     /// `--check-reqs`: require every call site to a `fun[req = ...]` routine to prove its precondition.
     pub check_reqs: bool,
     /// `--proof-only`: verify proofs across test targets without running binaries.

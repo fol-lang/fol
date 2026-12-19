@@ -34,7 +34,7 @@ pub struct FrontendConfig {
     pub proof_recheck: bool,
     /// Fail when any theorem depends on `Proof.admit` (`--deny-admit`).
     pub proof_deny_admit: bool,
-    /// Elide overflow checks in axiom-free proven-total routines (`--proof-opt`).
+    /// Elide proven-safe overflow, div/mod, and bounds checks (enabled automatically on release builds).
     pub proof_opt: bool,
     /// Enforce call-site precondition proofs for `fun[req = ...]` routines (`--check-reqs`).
     pub proof_check_reqs: bool,

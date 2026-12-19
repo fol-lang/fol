@@ -231,57 +231,57 @@ pub(crate) fn frontend_config_from_cli(
         Some(FrontendCommand::Code(command)) => match &command.command {
             CodeSubcommand::Build(command) => {
                 config.locked_fetch = command.locked;
+                config.frozen_abi |= command.frozen_abi;
+                apply_build_step_args(&mut config, &command.step);
+                apply_build_option_args(&mut config, &command.options);
                 apply_proof_args(
                     &mut config,
                     command.recheck,
                     command.deny_admit,
-                    command.proof_opt,
                     command.check_reqs,
+                    true,
                 );
-                config.frozen_abi |= command.frozen_abi;
-                apply_build_step_args(&mut config, &command.step);
-                apply_build_option_args(&mut config, &command.options);
             }
             CodeSubcommand::Run(command) => {
                 config.locked_fetch = command.locked;
-                apply_proof_args(
-                    &mut config,
-                    command.recheck,
-                    command.deny_admit,
-                    command.proof_opt,
-                    command.check_reqs,
-                );
                 config.frozen_abi |= command.frozen_abi;
                 apply_build_step_args(&mut config, &command.step);
                 apply_build_option_args(&mut config, &command.options);
-            }
-            CodeSubcommand::Test(command) => {
-                config.locked_fetch = command.locked;
                 apply_proof_args(
                     &mut config,
                     command.recheck,
                     command.deny_admit,
-                    command.proof_opt,
                     command.check_reqs,
+                    true,
                 );
+            }
+            CodeSubcommand::Test(command) => {
+                config.locked_fetch = command.locked;
                 config.proof_only = command.proof_only;
                 config.proof_fuzz_samples = command.fuzz;
                 config.frozen_abi |= command.frozen_abi;
                 apply_build_step_args(&mut config, &command.step);
                 apply_build_option_args(&mut config, &command.options);
-            }
-            CodeSubcommand::Check(command) => {
-                config.locked_fetch = command.locked;
                 apply_proof_args(
                     &mut config,
                     command.recheck,
                     command.deny_admit,
-                    false,
                     command.check_reqs,
+                    true,
                 );
+            }
+            CodeSubcommand::Check(command) => {
+                config.locked_fetch = command.locked;
                 config.frozen_abi |= command.frozen_abi;
                 apply_build_step_args(&mut config, &command.step);
                 apply_build_option_args(&mut config, &command.options);
+                apply_proof_args(
+                    &mut config,
+                    command.recheck,
+                    command.deny_admit,
+                    command.check_reqs,
+                    false,
+                );
             }
             CodeSubcommand::Emit(_) => {}
             CodeSubcommand::Explain(_) => {}
@@ -295,13 +295,17 @@ fn apply_proof_args(
     config: &mut FrontendConfig,
     recheck: bool,
     deny_admit: bool,
-    proof_opt: bool,
     check_reqs: bool,
+    allow_proof_opt: bool,
 ) {
+    let is_release = matches!(config.profile_override, Some(FrontendProfile::Release))
+        || config
+            .build_optimize_override
+            .as_deref()
+            .is_some_and(|mode| !mode.eq_ignore_ascii_case("debug"));
     config.proof_recheck = recheck;
-    config.proof_deny_admit =
-        deny_admit || matches!(config.profile_override, Some(FrontendProfile::Release));
-    config.proof_opt = proof_opt;
+    config.proof_deny_admit = deny_admit || is_release;
+    config.proof_opt = allow_proof_opt && is_release;
     config.proof_check_reqs = check_reqs;
 }
 
@@ -961,15 +965,19 @@ mod tests {
         assert!(merged.keep_build_dir);
 
         for args in [
-            vec!["fol", "--release", "code", "build", "--proof-opt"],
-            vec!["fol", "--release", "code", "run", "--proof-opt"],
-            vec!["fol", "--release", "code", "test", "--proof-opt"],
+            vec!["fol", "--release", "code", "build"],
+            vec!["fol", "--release", "code", "run"],
+            vec!["fol", "--release", "code", "test"],
         ] {
             let cli = FrontendCli::parse_from(args);
             let cfg = frontend_config_from_cli(&cli, None);
             assert!(cfg.proof_deny_admit, "release must enable proof_deny_admit");
-            assert!(cfg.proof_opt, "--proof-opt must be forwarded");
+            assert!(cfg.proof_opt, "release must automatically enable proof_opt");
         }
+
+        let dbg_cli = FrontendCli::parse_from(["fol", "code", "build"]);
+        let dbg_cfg = frontend_config_from_cli(&dbg_cli, None);
+        assert!(!dbg_cfg.proof_opt, "debug build must keep proof_opt off");
 
         let check_cli = FrontendCli::parse_from(["fol", "--release", "code", "check"]);
         let check_cfg = frontend_config_from_cli(&check_cli, None);

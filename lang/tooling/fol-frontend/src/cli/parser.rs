@@ -1043,9 +1043,6 @@ fn parse_build_command(
         } else if token == "--deny-admit" {
             cursor.advance();
             cmd.deny_admit = true;
-        } else if token == "--proof-opt" {
-            cursor.advance();
-            cmd.proof_opt = true;
         } else if token == "--check-reqs" {
             cursor.advance();
             cmd.check_reqs = true;
@@ -1101,9 +1098,6 @@ fn parse_run_command(
         } else if token == "--deny-admit" {
             cursor.advance();
             cmd.deny_admit = true;
-        } else if token == "--proof-opt" {
-            cursor.advance();
-            cmd.proof_opt = true;
         } else if token == "--check-reqs" {
             cursor.advance();
             cmd.check_reqs = true;
@@ -1178,7 +1172,6 @@ fn parse_test_command(
                 "--locked" => cmd.locked = true,
                 "--recheck" => cmd.recheck = true,
                 "--deny-admit" => cmd.deny_admit = true,
-                "--proof-opt" => cmd.proof_opt = true,
                 "--check-reqs" => cmd.check_reqs = true,
                 "--proof-only" => cmd.proof_only = true,
                 "--fuzz" => {
