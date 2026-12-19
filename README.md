@@ -28,7 +28,7 @@ always type `fol`; it forwards `code`/`work`/`pack`/`tool` commands to the
 right engine and handles `fol self …` itself.
 
 ```console
-$ VERSION=0.7.2   # newest tag at https://github.com/fol-lang/fol/releases
+$ VERSION=0.7.3   # newest tag at https://github.com/fol-lang/fol/releases
 $ curl -fL -o ~/.local/bin/fol \
     "https://github.com/fol-lang/fol/releases/download/v$VERSION/fol-v$VERSION-x86_64-linux"
 $ chmod +x ~/.local/bin/fol
@@ -42,7 +42,7 @@ instructions.
 
 ```
 $FOL_HOME/
-├── toolchains/v0.7.2/{folc, std/, runtime/}   ← immutable, self-contained units
+├── toolchains/v0.7.3/{folc, std/, runtime/}   ← immutable, self-contained units
 ├── toolchains/dev.toml                        ← a linked source checkout
 ├── pkg/                                       ← shared package store (read-only to builds)
 └── config                                     ← default toolchain
