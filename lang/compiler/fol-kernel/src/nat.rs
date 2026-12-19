@@ -236,8 +236,8 @@ impl Nat {
             other.with_limbs(|b| {
                 let mut out = Vec::with_capacity(a.len());
                 let mut borrow = 0i64;
-                for i in 0..a.len() {
-                    let mut d = a[i] as i64 - *b.get(i).unwrap_or(&0) as i64 - borrow;
+                for (i, &limb) in a.iter().enumerate() {
+                    let mut d = limb as i64 - *b.get(i).unwrap_or(&0) as i64 - borrow;
                     if d < 0 {
                         d += 1 << 32;
                         borrow = 1;
