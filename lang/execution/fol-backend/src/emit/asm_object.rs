@@ -125,6 +125,53 @@ pub(super) fn matching_asm_arms(
     (feature_arms, baseline_arm)
 }
 
+fn rust_target_feature_name(arch: Arch, feat: &str) -> Option<&'static str> {
+    match arch {
+        Arch::X86_64 => match feat {
+            "avx512f" => Some("avx512f"),
+            "avx512bw" => Some("avx512bw"),
+            "avx512vl" => Some("avx512vl"),
+            "avx512dq" => Some("avx512dq"),
+            "avx512cd" => Some("avx512cd"),
+            "avx2" => Some("avx2"),
+            "avx" => Some("avx"),
+            "fma" => Some("fma"),
+            "bmi1" => Some("bmi1"),
+            "bmi2" => Some("bmi2"),
+            "popcnt" => Some("popcnt"),
+            "sse4.1" => Some("sse4.1"),
+            "sse4.2" => Some("sse4.2"),
+            "ssse3" => Some("ssse3"),
+            "sse3" => Some("sse3"),
+            "aes" => Some("aes"),
+            "pclmulqdq" => Some("pclmulqdq"),
+            "sha" => Some("sha"),
+            "adx" => Some("adx"),
+            "f16c" => Some("f16c"),
+            "lzcnt" => Some("abm"),
+            _ => None,
+        },
+        Arch::Aarch64 => match feat {
+            "aes" => Some("aes"),
+            "sha2" => Some("sha2"),
+            "sha3" => Some("sha3"),
+            "crc" => Some("crc"),
+            "lse" => Some("lse"),
+            "dotprod" => Some("dotprod"),
+            "i8mm" => Some("i8mm"),
+            _ => None,
+        },
+        Arch::Riscv64 => None,
+    }
+}
+
+fn feature_arm_target_features(arch: Arch, arm: &LoweredAsmArm) -> Option<Vec<&'static str>> {
+    arm.features
+        .iter()
+        .map(|f| rust_target_feature_name(arch, f))
+        .collect()
+}
+
 fn feature_check_expr(arch: Arch, features: &[String], execution: TargetExecution) -> String {
     let checks: Vec<String> = features
         .iter()
@@ -366,59 +413,129 @@ pub(crate) fn render_asm_routine_if_active(
         };
 
         let mut extern_decls = Vec::new();
+        let mut inline_helpers = Vec::new();
         let mut init_branches = Vec::new();
         let mut match_arms = Vec::new();
         let mut ptr_branches = Vec::new();
+        let mut any_inlined = false;
+        let fol_args = fn_param_names.join(", ");
         for (idx, arm) in feature_arms.iter().enumerate() {
             let sym = format!("{}__f{idx}", spec.link_symbol);
             let sel_id = idx + 1;
-            extern_decls.push(format!("    fn {sym}({ext_sig}) -> {ret_c_ty};"));
             let cond = feature_check_expr(arch, &arm.features, execution);
             let prefix = if idx == 0 { "if" } else { "else if" };
             init_branches.push(format!("        {prefix} {cond} {{ {sel_id}u8 }}"));
-            ptr_branches.push(format!(
-                "            {prefix} {cond} {{ {sym} as *mut () }}"
-            ));
-            match_arms.push(format!("        {sel_id} => {},", wrap_call(&sym)));
+
+            let inlined_helper = if spec.inline_hint {
+                feature_arm_target_features(arch, arm).and_then(|rust_feats| {
+                    let helper_name = format!("{rust_fn_name}__f{idx}");
+                    let tf_list = rust_feats
+                        .iter()
+                        .map(|f| format!("enable = \"{f}\""))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let header = format!("#[target_feature({tf_list})]\n#[inline]\nunsafe fn");
+                    try_render_inline_core_asm_with_header(
+                        spec,
+                        arm,
+                        &header,
+                        &helper_name,
+                        &fn_params,
+                        &call_args,
+                        &full_param_types,
+                        sig.return_type,
+                        &ret_fol_ty,
+                        ret_is_bool,
+                        type_table,
+                        target_arch,
+                    )
+                    .map(|code| (helper_name, code))
+                })
+            } else {
+                None
+            };
+
+            if let Some((helper_name, code)) = inlined_helper {
+                any_inlined = true;
+                inline_helpers.push(code);
+                match_arms.push(format!(
+                    "        {sel_id} => unsafe {{ {helper_name}({fol_args}) }},"
+                ));
+            } else {
+                extern_decls.push(format!("    fn {sym}({ext_sig}) -> {ret_c_ty};"));
+                ptr_branches.push(format!(
+                    "            {prefix} {cond} {{ {sym} as *mut () }}"
+                ));
+                match_arms.push(format!("        {sel_id} => {},", wrap_call(&sym)));
+            }
         }
 
-        let (default_arm, needs_fol_fallback) = if baseline_arm.is_some() {
-            let base_sym = format!("{}__base", spec.link_symbol);
-            extern_decls.push(format!("    fn {base_sym}({ext_sig}) -> {ret_c_ty};"));
-            ptr_branches.push(format!("            else {{ {base_sym} as *mut () }}"));
-            let fn_ptr_ty = format!("unsafe extern \"C\" fn({ext_sig}) -> {ret_c_ty}");
-            let raw_call = format!("unsafe {{ __fn({c_args}) }}");
-            let ret_expr = if ret_is_bool {
-                format!("({raw_call}) != 0")
+        let (default_arm, needs_fol_fallback) = if let Some(base_arm) = baseline_arm {
+            let base_inlined = if spec.inline_hint {
+                let helper_name = format!("{rust_fn_name}__base");
+                try_render_inline_core_asm_with_header(
+                    spec,
+                    base_arm,
+                    "#[inline(always)]\nfn",
+                    &helper_name,
+                    &fn_params,
+                    &call_args,
+                    &full_param_types,
+                    sig.return_type,
+                    &ret_fol_ty,
+                    ret_is_bool,
+                    type_table,
+                    target_arch,
+                )
+                .map(|code| (helper_name, code))
             } else {
-                raw_call
+                None
             };
-            let dispatch = format!(
-                "extern \"C\" {{\n{}\n}}\n\
-                 #[inline(always)]\n\
-                 pub fn {rust_fn_name}({}) -> {ret_fol_ty} {{\n\
-                     static __FOL_ASM_FN: core::sync::atomic::AtomicPtr<()> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());\n\
-                     #[cold]\n\
-                     fn __resolve() -> *mut () {{\n\
-                         let __p: *mut () =\n{}\n        ;\n\
-                         __FOL_ASM_FN.store(__p, core::sync::atomic::Ordering::Relaxed);\n\
-                         __p\n\
-                     }}\n\
-                     let mut __p = __FOL_ASM_FN.load(core::sync::atomic::Ordering::Relaxed);\n\
-                     if __p.is_null() {{\n\
-                         __p = __resolve();\n\
-                     }}\n\
-                     let __fn: {fn_ptr_ty} = unsafe {{ core::mem::transmute(__p) }};\n\
-                     {ret_expr}\n\
-                 }}\n",
-                extern_decls.join("\n"),
-                fn_params.join(", "),
-                ptr_branches.join("\n"),
-            );
-            return Ok(AsmRenderOutcome::EmitOnly(dispatch));
+            if let Some((helper_name, code)) = base_inlined {
+                inline_helpers.push(code);
+                (format!("{helper_name}({fol_args})"), None)
+            } else if !any_inlined {
+                let base_sym = format!("{}__base", spec.link_symbol);
+                extern_decls.push(format!("    fn {base_sym}({ext_sig}) -> {ret_c_ty};"));
+                ptr_branches.push(format!("            else {{ {base_sym} as *mut () }}"));
+                let fn_ptr_ty = format!("unsafe extern \"C\" fn({ext_sig}) -> {ret_c_ty}");
+                let raw_call = format!("unsafe {{ __fn({c_args}) }}");
+                let ret_expr = if ret_is_bool {
+                    format!("({raw_call}) != 0")
+                } else {
+                    raw_call
+                };
+                let dispatch = format!(
+                    "extern \"C\" {{\n{}\n}}\n\
+                     #[inline(always)]\n\
+                     pub fn {rust_fn_name}({}) -> {ret_fol_ty} {{\n\
+                         static __FOL_ASM_FN: core::sync::atomic::AtomicPtr<()> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());\n\
+                         #[cold]\n\
+                         fn __resolve() -> *mut () {{\n\
+                             let __p: *mut () =\n{}\n        ;\n\
+                             __FOL_ASM_FN.store(__p, core::sync::atomic::Ordering::Relaxed);\n\
+                             __p\n\
+                         }}\n\
+                         let mut __p = __FOL_ASM_FN.load(core::sync::atomic::Ordering::Relaxed);\n\
+                         if __p.is_null() {{\n\
+                             __p = __resolve();\n\
+                         }}\n\
+                         let __fn: {fn_ptr_ty} = unsafe {{ core::mem::transmute(__p) }};\n\
+                         {ret_expr}\n\
+                     }}\n",
+                    extern_decls.join("\n"),
+                    fn_params.join(", "),
+                    ptr_branches.join("\n"),
+                );
+                return Ok(AsmRenderOutcome::EmitOnly(dispatch));
+            } else {
+                let base_sym = format!("{}__base", spec.link_symbol);
+                extern_decls.push(format!("    fn {base_sym}({ext_sig}) -> {ret_c_ty};"));
+                (wrap_call(&base_sym), None)
+            }
         } else if spec.has_fallback {
             let fb_name = format!("{rust_fn_name}__fallback");
-            let call = format!("{fb_name}({})", fn_param_names.join(", "));
+            let call = format!("{fb_name}({fol_args})");
             (call, Some(fb_name))
         } else {
             return Err(BackendError::new(
@@ -432,8 +549,15 @@ pub(crate) fn render_asm_routine_if_active(
         init_branches.push("        else { 255u8 }".to_string());
         match_arms.push(format!("        _ => {default_arm},"));
 
+        let extern_block = if extern_decls.is_empty() {
+            String::new()
+        } else {
+            format!("extern \"C\" {{\n{}\n}}\n", extern_decls.join("\n"))
+        };
+        let helpers_block = inline_helpers.join("");
+
         let dispatch = format!(
-            "extern \"C\" {{\n{}\n}}\n\
+            "{extern_block}{helpers_block}\
              #[inline(always)]\n\
              pub fn {rust_fn_name}({}) -> {ret_fol_ty} {{\n\
                  static __FOL_ASM_SEL: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);\n\
@@ -449,7 +573,6 @@ pub(crate) fn render_asm_routine_if_active(
                  }}\n\
                  match __sel {{\n{}\n    }}\n\
              }}\n",
-            extern_decls.join("\n"),
             fn_params.join(", "),
             init_branches.join("\n"),
             match_arms.join("\n"),
@@ -1085,6 +1208,37 @@ fn try_render_inline_core_asm(
     type_table: &LoweredTypeTable,
     target_arch: TargetArch,
 ) -> Option<String> {
+    try_render_inline_core_asm_with_header(
+        spec,
+        arm,
+        "#[inline(always)]\npub fn",
+        rust_fn_name,
+        fn_params,
+        call_args,
+        sig_params,
+        sig_ret,
+        ret_fol_ty,
+        ret_is_bool,
+        type_table,
+        target_arch,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_render_inline_core_asm_with_header(
+    spec: &LoweredAsmSpec,
+    arm: &LoweredAsmArm,
+    fn_header: &str,
+    rust_fn_name: &str,
+    fn_params: &[String],
+    call_args: &[String],
+    sig_params: &[LoweredTypeId],
+    sig_ret: Option<LoweredTypeId>,
+    ret_fol_ty: &str,
+    ret_is_bool: bool,
+    type_table: &LoweredTypeTable,
+    target_arch: TargetArch,
+) -> Option<String> {
     let arch = fol_arch_to_asma(target_arch)?;
     let (asma_sig, _stripped, bytes, written_regs, touches_mem, clobbers_flags, has_side_effect) =
         can_inline_asm_body(spec, arm, sig_params, sig_ret, type_table, target_arch)?;
@@ -1195,8 +1349,7 @@ fn try_render_inline_core_asm(
     };
 
     Some(format!(
-        "#[inline(always)]\n\
-         pub fn {rust_fn_name}({}) -> {ret_fol_ty} {{\n\
+        "{fn_header} {rust_fn_name}({}) -> {ret_fol_ty} {{\n\
          {ret_decl}\
              unsafe {{\n\
                  core::arch::asm!(\n\
@@ -1247,47 +1400,62 @@ pub fn emit_workspace_asm_objects(
                 continue;
             }
             let (feature_arms, baseline_arm) = matching_asm_arms(spec, target_arch);
+            let inline_sig = if spec.inline_hint {
+                routine.signature.and_then(|sig_id| {
+                    let LoweredType::Routine(sig) = type_table.get(sig_id)? else {
+                        return None;
+                    };
+                    if sig.error_type.is_some() {
+                        return None;
+                    }
+                    let full_params: Vec<LoweredTypeId> = routine
+                        .receiver_type
+                        .into_iter()
+                        .chain(sig.params.iter().copied())
+                        .collect();
+                    Some((full_params, sig.return_type))
+                })
+            } else {
+                None
+            };
             if !feature_arms.is_empty() {
+                let arch = fol_arch_to_asma(target_arch);
                 for (idx, arm) in feature_arms.into_iter().enumerate() {
-                    active_routines.push((
-                        routine,
-                        spec,
-                        arm,
-                        format!("{}__f{idx}", spec.link_symbol),
-                    ));
+                    let inlined = inline_sig.as_ref().is_some_and(|(params, ret)| {
+                        arch.and_then(|a| feature_arm_target_features(a, arm))
+                            .is_some()
+                            && can_inline_asm_body(spec, arm, params, *ret, type_table, target_arch)
+                                .is_some()
+                    });
+                    if !inlined {
+                        active_routines.push((
+                            routine,
+                            spec,
+                            arm,
+                            format!("{}__f{idx}", spec.link_symbol),
+                        ));
+                    }
                 }
                 if let Some(base) = baseline_arm {
-                    active_routines.push((
-                        routine,
-                        spec,
-                        base,
-                        format!("{}__base", spec.link_symbol),
-                    ));
+                    let inlined = inline_sig.as_ref().is_some_and(|(params, ret)| {
+                        can_inline_asm_body(spec, base, params, *ret, type_table, target_arch)
+                            .is_some()
+                    });
+                    if !inlined {
+                        active_routines.push((
+                            routine,
+                            spec,
+                            base,
+                            format!("{}__base", spec.link_symbol),
+                        ));
+                    }
                 }
             } else if let Some(arm) = baseline_arm {
-                if spec.inline_hint {
-                    if let Some(sig_id) = routine.signature {
-                        if let Some(LoweredType::Routine(sig)) = type_table.get(sig_id) {
-                            let full_params: Vec<LoweredTypeId> = routine
-                                .receiver_type
-                                .into_iter()
-                                .chain(sig.params.iter().copied())
-                                .collect();
-                            if sig.error_type.is_none()
-                                && can_inline_asm_body(
-                                    spec,
-                                    arm,
-                                    &full_params,
-                                    sig.return_type,
-                                    type_table,
-                                    target_arch,
-                                )
-                                .is_some()
-                            {
-                                continue;
-                            }
-                        }
-                    }
+                let inlined = inline_sig.as_ref().is_some_and(|(params, ret)| {
+                    can_inline_asm_body(spec, arm, params, *ret, type_table, target_arch).is_some()
+                });
+                if inlined {
+                    continue;
                 }
                 active_routines.push((routine, spec, arm, spec.link_symbol.clone()));
             } else if !spec.has_fallback {
@@ -1930,5 +2098,48 @@ mod tests {
                 &["sse4.2".to_string(), "popcnt".to_string()][..],
             ]
         );
+    }
+
+    #[test]
+    fn inline_feature_arm_emits_target_feature_helper_without_extern_c() {
+        let mut table = LoweredTypeTable::new();
+        let i64_ty = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+        let mut spec = make_spec("mov rax, $x\nret", "x86_64", &["x"], None);
+        spec.inline_hint = true;
+        spec.arms = vec![
+            fol_lower::LoweredAsmArm {
+                arch: "x86_64".to_string(),
+                features: vec!["popcnt".to_string()],
+                body: "popcnt rax, $x\nret".to_string(),
+                body_line: 1,
+                body_col: 1,
+            },
+            fol_lower::LoweredAsmArm {
+                arch: "x86_64".to_string(),
+                features: Vec::new(),
+                body: "mov rax, $x\nret".to_string(),
+                body_line: 1,
+                body_col: 1,
+            },
+        ];
+        let feats = feature_arm_target_features(Arch::X86_64, &spec.arms[0]).unwrap();
+        assert_eq!(feats, vec!["popcnt"]);
+        let rendered = try_render_inline_core_asm_with_header(
+            &spec,
+            &spec.arms[0],
+            "#[target_feature(enable = \"popcnt\")]\n#[inline]\nunsafe fn",
+            "pop_fast__f0",
+            &["x: i64".to_string()],
+            &["x".to_string()],
+            &[i64_ty],
+            Some(i64_ty),
+            "i64",
+            false,
+            &table,
+            TargetArch::X86_64,
+        )
+        .expect("popcnt feature arm should inline with target_feature");
+        assert!(rendered.contains("#[target_feature(enable = \"popcnt\")]"));
+        assert!(rendered.contains("core::arch::asm!"));
     }
 }

@@ -235,9 +235,9 @@ fn analyze_document_in_roots(
 ) -> EditorResult<SemanticSnapshot> {
     if let Some(package_root) = analyzed_package_root {
         let source_scope = analyzed_source_scope.unwrap_or(package_root);
-        let parser_diags = parse_directory_diagnostics(source_scope)?
-            .into_iter()
-            .collect::<Vec<_>>();
+        let formal_package_root = mapping.package_root.as_deref().unwrap_or(package_root);
+        let (parser_diags, pre_prepared) =
+            parse_directory_with_prepared_entry(source_scope, formal_package_root)?;
         let parser_lsp_diags = parser_diags
             .iter()
             .filter(|diagnostic| diagnostic_targets_path(diagnostic, analyzed_document_path))
@@ -296,45 +296,48 @@ fn analyze_document_in_roots(
 
         #[cfg(test)]
         LOAD_DIRECTORY_PACKAGE_CALLS.with(|cell| cell.set(cell.get() + 1));
-        let prepared = match prepare_analysis_entry_package(
-            source_scope,
-            mapping.package_root.as_deref().unwrap_or(package_root),
-        ) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                let diagnostic = error.to_diagnostic();
-                let lsp_diags = parser_diags
-                    .iter()
-                    .filter(|diagnostic| {
-                        diagnostic_targets_path(diagnostic, analyzed_document_path)
-                    })
-                    .map(diagnostic_to_lsp)
-                    .chain(
-                        diagnostic_targets_path(&diagnostic, analyzed_document_path)
-                            .then(|| diagnostic_to_lsp(&diagnostic)),
-                    )
-                    .collect();
-                return Ok(SemanticSnapshot {
-                    source_analysis_root: mapping.analysis_root.clone(),
-                    analyzed_analysis_root: analyzed_analysis_root.to_path_buf(),
-                    analyzed_path: Some(analyzed_document_path.to_path_buf()),
-                    analyzed_package_root: analyzed_package_root.map(Path::to_path_buf),
-                    source_document_path: mapping.document_path.clone(),
-                    source_package_root: mapping.package_root.clone(),
-                    active_fol_model: mapping.active_fol_model,
-                    active_internal_standard_aliases: mapping
-                        .active_internal_standard_aliases
-                        .clone(),
-                    fol_model_scope_unresolved: mapping.fol_model_scope_unresolved,
-                    compiler_diagnostics: parser_diags.into_iter().chain([diagnostic]).collect(),
-                    diagnostics: lsp_diags,
-                    resolved_workspace: None,
-                    typed_workspace: None,
-                    c_imports: Vec::new(),
-                    proof_input: None,
-                    proof_outcome: super::proofs::ProofOutcomeCache::new(),
-                });
-            }
+        let prepared = match pre_prepared {
+            Some(prepared) => prepared,
+            None => match prepare_analysis_entry_package(source_scope, formal_package_root) {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    let diagnostic = error.to_diagnostic();
+                    let lsp_diags = parser_diags
+                        .iter()
+                        .filter(|diagnostic| {
+                            diagnostic_targets_path(diagnostic, analyzed_document_path)
+                        })
+                        .map(diagnostic_to_lsp)
+                        .chain(
+                            diagnostic_targets_path(&diagnostic, analyzed_document_path)
+                                .then(|| diagnostic_to_lsp(&diagnostic)),
+                        )
+                        .collect();
+                    return Ok(SemanticSnapshot {
+                        source_analysis_root: mapping.analysis_root.clone(),
+                        analyzed_analysis_root: analyzed_analysis_root.to_path_buf(),
+                        analyzed_path: Some(analyzed_document_path.to_path_buf()),
+                        analyzed_package_root: analyzed_package_root.map(Path::to_path_buf),
+                        source_document_path: mapping.document_path.clone(),
+                        source_package_root: mapping.package_root.clone(),
+                        active_fol_model: mapping.active_fol_model,
+                        active_internal_standard_aliases: mapping
+                            .active_internal_standard_aliases
+                            .clone(),
+                        fol_model_scope_unresolved: mapping.fol_model_scope_unresolved,
+                        compiler_diagnostics: parser_diags
+                            .into_iter()
+                            .chain([diagnostic])
+                            .collect(),
+                        diagnostics: lsp_diags,
+                        resolved_workspace: None,
+                        typed_workspace: None,
+                        c_imports: Vec::new(),
+                        proof_input: None,
+                        proof_outcome: super::proofs::ProofOutcomeCache::new(),
+                    });
+                }
+            },
         };
 
         let package_store_root = package_root.join(".fol/pkg");
@@ -612,6 +615,70 @@ pub(super) fn parse_single_file_diagnostics(
     match parse_single_file_package(path, text)? {
         Ok(_) => Ok(Vec::new()),
         Err(diagnostics) => Ok(diagnostics),
+    }
+}
+
+fn parse_directory_with_prepared_entry(
+    source_scope: &Path,
+    formal_package_root: &Path,
+) -> EditorResult<(Vec<Diagnostic>, Option<PreparedPackage>)> {
+    let Ok(canonical_root) =
+        canonical_directory_root(formal_package_root, PackageSourceKind::Entry)
+    else {
+        return Ok((parse_directory_diagnostics(source_scope)?, None));
+    };
+    #[cfg(test)]
+    PARSE_DIRECTORY_DIAGNOSTICS_CALLS.with(|cell| cell.set(cell.get() + 1));
+    let root_str = source_scope.to_str().ok_or_else(|| {
+        EditorError::new(
+            EditorErrorKind::InvalidDocumentPath,
+            format!(
+                "analysis root '{}' is not valid UTF-8",
+                source_scope.display()
+            ),
+        )
+    })?;
+    let display_name = canonical_root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(fol_stream::sanitize_package_name)
+        .unwrap_or_else(|| "root".to_string());
+    let sources = Source::init_with_package(root_str, SourceType::Folder, &display_name).map_err(
+        |error| {
+            EditorError::new(
+                EditorErrorKind::Internal,
+                format!(
+                    "failed to initialize analysis sources from '{}': {error}",
+                    source_scope.display()
+                ),
+            )
+        },
+    )?;
+    let mut stream = FileStream::from_sources(sources).map_err(|error| {
+        EditorError::new(
+            EditorErrorKind::Internal,
+            format!(
+                "failed to read analysis sources from '{}': {error}",
+                source_scope.display()
+            ),
+        )
+    })?;
+    let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+    let mut parser = AstParser::new();
+
+    match parser.parse_package(&mut lexer) {
+        Ok(syntax) => Ok((
+            Vec::new(),
+            Some(PreparedPackage::new(
+                PackageIdentity {
+                    source_kind: PackageSourceKind::Entry,
+                    canonical_root: canonical_root.to_string_lossy().to_string(),
+                    display_name,
+                },
+                syntax,
+            )),
+        )),
+        Err(diagnostics) => Ok((diagnostics, None)),
     }
 }
 
