@@ -84,6 +84,7 @@ pub(crate) struct SemanticSnapshot {
     pub(super) proof_input: Option<fol_proof::front::ProofInput>,
     pub(super) proof_outcome: super::proofs::ProofOutcomeCache,
     pub(super) span_index: std::sync::OnceLock<super::analysis::SyntaxSpanIndex>,
+    pub(super) asm_snapshot: Option<super::asm::AsmSnapshot>,
 }
 
 impl SemanticSnapshot {
@@ -2178,6 +2179,16 @@ impl SemanticSnapshot {
         })
     }
 
+    pub(super) fn hover_inline_asm(
+        &self,
+        document: &EditorDocument,
+        position: LspPosition,
+    ) -> Option<LspHover> {
+        let (_, program) = self.current_resolved_package()?;
+        let analyzed_path = self.analyzed_path.as_ref()?;
+        super::asm::hover_inline_asm_in_fol(document, program, analyzed_path.as_path(), position)
+    }
+
     // COMPILER-BACKED: expression-level hover fallback via TypedNode when no
     // symbol/reference sits directly under the cursor.
     pub(super) fn hover_for_expression_at(&self, position: LspPosition) -> Option<LspHover> {
@@ -2915,6 +2926,12 @@ impl SemanticSnapshot {
         }
 
         hints.extend(self.proof_goal_inlay_hints(document, range));
+        hints.extend(super::asm::inlay_hints_inline_asm_in_fol(
+            document,
+            program,
+            analyzed_path.as_path(),
+            range,
+        ));
 
         hints.sort_by(|left, right| {
             left.position
@@ -3106,6 +3123,7 @@ mod tests {
             proof_input: None,
             proof_outcome: super::super::proofs::ProofOutcomeCache::new(),
             span_index: std::sync::OnceLock::new(),
+            asm_snapshot: None,
         }
     }
 

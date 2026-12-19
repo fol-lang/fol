@@ -1,14 +1,27 @@
 use crate::{
     diagnostic_to_lsp, EditorDocument, EditorWorkspaceMapping, LspLocation, LspPosition, LspRange,
 };
+use asma::analyze::{AnalysisReport, FunctionAnalysis};
 use asma::diag::{AsmaDiag, AsmaError, DiagSeverity};
-use asma::ir::{AbiLocation, Function, FunctionItem, Module};
-use asma::target::Arch;
+use asma::ir::{
+    AbiLocation, AbiParam, AbiSignature, AbiType, Function, FunctionItem, Instruction, Module,
+};
+use asma::syntax::BodyParseContext;
+use asma::target::{Arch, CallingConv};
 use fol_diagnostics::{Diagnostic, DiagnosticLocation};
+use fol_parser::ast::{AsmOption, AstNode, FolType};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::semantic::SemanticSnapshot;
-use super::types::{EditorCompletionItem, LspDocumentSymbol, LspHover};
+use super::types::{EditorCompletionItem, LspDocumentSymbol, LspHover, LspInlayHint};
+
+#[derive(Debug)]
+pub(super) struct AsmSnapshot {
+    pub(super) module: Module,
+    pub(super) report: AnalysisReport,
+    pub(super) assembled_sizes: BTreeMap<String, usize>,
+}
 
 pub(super) fn is_asm_path(path: &Path) -> bool {
     path.extension().and_then(|ext| ext.to_str()) == Some("asm")
@@ -20,6 +33,7 @@ pub(super) fn analyze_asm_document(
 ) -> SemanticSnapshot {
     let file_str = mapping.document_path.to_string_lossy().to_string();
     let mut compiler_diagnostics = Vec::new();
+    let mut asm_snapshot = None;
 
     match asma::syntax::parse_module(&document.text) {
         Ok(module) => {
@@ -27,11 +41,22 @@ pub(super) fn analyze_asm_document(
             for diag in &report.diagnostics {
                 compiler_diagnostics.push(asma_diag_to_fol(diag, &file_str));
             }
+            let mut assembled_sizes = BTreeMap::new();
+            for func in module.functions() {
+                if let Ok(assembled) = asma::arch::assemble_function(func) {
+                    assembled_sizes.insert(func.name.clone(), assembled.bytes.len());
+                }
+            }
             if !report.has_errors() {
                 if let Err(err) = asma::assemble_module(&module) {
                     push_asma_error(&err, &file_str, &mut compiler_diagnostics);
                 }
             }
+            asm_snapshot = Some(AsmSnapshot {
+                module,
+                report,
+                assembled_sizes,
+            });
         }
         Err(err) => {
             push_asma_error(&err, &file_str, &mut compiler_diagnostics);
@@ -57,15 +82,25 @@ pub(super) fn analyze_asm_document(
         proof_input: None,
         proof_outcome: super::proofs::ProofOutcomeCache::new(),
         span_index: std::sync::OnceLock::new(),
+        asm_snapshot,
     }
 }
 
 pub(super) fn hover_asm_document(
     document: &EditorDocument,
+    cached: Option<&AsmSnapshot>,
     position: LspPosition,
 ) -> Option<LspHover> {
-    let module = asma::syntax::parse_module(&document.text).ok()?;
-    let report = asma::analyze::analyze_module(&module);
+    let owned_module;
+    let owned_report;
+    let (module, report, assembled_sizes) = match cached {
+        Some(snap) => (&snap.module, &snap.report, Some(&snap.assembled_sizes)),
+        None => {
+            owned_module = asma::syntax::parse_module(&document.text).ok()?;
+            owned_report = asma::analyze::analyze_module(&owned_module);
+            (&owned_module, &owned_report, None)
+        }
+    };
     let line_text = asm_line(&document.text, position.line)?;
     let code_line = strip_asm_comment(line_text);
     let (tok_start, tok_end, token) = asm_token_at_position(code_line, position.character)?;
@@ -93,6 +128,15 @@ pub(super) fn hover_asm_document(
                 Some(loc) => format!("`{}` -> `{}`", func.sig.ret, format_abi_loc(&loc)),
                 None => format!("`{}`", func.sig.ret),
             };
+            let size_note = assembled_sizes
+                .and_then(|map| map.get(&func.name).copied())
+                .or_else(|| {
+                    asma::arch::assemble_function(func)
+                        .ok()
+                        .map(|a| a.bytes.len())
+                })
+                .map(|b| format!(", {b}B"))
+                .unwrap_or_default();
             let mut md = format!(
                 "```asm\nfn {} [{} / {}]\n```\n",
                 func.name, func.arch, func.sig.calling_conv
@@ -102,8 +146,9 @@ pub(super) fn hover_asm_document(
             }
             md.push_str(&format!("- **Return:** {ret_str}\n"));
             md.push_str(&format!(
-                "- **Analysis:** {} insts, {} blocks, calls={}, stack_delta={}, abi_ok={}",
+                "- **Analysis:** {} insts{}, {} blocks, calls={}, stack_delta={}, abi_ok={}",
                 analysis.instruction_count,
+                size_note,
                 analysis.basic_block_count,
                 analysis.has_calls,
                 analysis.net_stack_delta,
@@ -116,84 +161,619 @@ pub(super) fn hover_asm_document(
         }
     }
 
-    let enclosing = enclosing_function(&module, target_line);
+    let (func, analysis) = enclosing_function_with_analysis(module, report, target_line)?;
+    hover_in_function_line(
+        func,
+        analysis,
+        code_line,
+        tok_start,
+        &token,
+        target_line,
+        hover_range,
+    )
+}
 
-    if let Some(func) = enclosing {
-        if let Some(param_name) = token.strip_prefix('$') {
-            if param_name == "ret" {
-                let loc = func
-                    .sig
-                    .return_location(func.arch)
-                    .map(|l| format_abi_loc(&l))
-                    .unwrap_or_else(|| "void".to_string());
+fn hover_in_function_line(
+    func: &Function,
+    analysis: Option<&FunctionAnalysis>,
+    code_line: &str,
+    tok_start: usize,
+    token: &str,
+    target_line: u32,
+    hover_range: Option<LspRange>,
+) -> Option<LspHover> {
+    if let Some(param_name) = token.strip_prefix('$') {
+        if param_name == "ret" {
+            let loc = func
+                .sig
+                .return_location(func.arch)
+                .map(|l| format_abi_loc(&l))
+                .unwrap_or_else(|| "void".to_string());
+            return Some(LspHover {
+                contents: format!(
+                    "`$ret` (`{}`) -> `{loc}` [{} / {}]",
+                    func.sig.ret, func.arch, func.sig.calling_conv
+                ),
+                range: hover_range,
+            });
+        }
+        for (name, ty, loc) in func.sig.param_locations(func.arch) {
+            if name == param_name {
                 return Some(LspHover {
                     contents: format!(
-                        "`$ret` (`{}`) -> `{loc}` [{} / {}]",
-                        func.sig.ret, func.arch, func.sig.calling_conv
+                        "`${name}` (`{ty}`) -> `{}` [{} / {}]",
+                        format_abi_loc(&loc),
+                        func.arch,
+                        func.sig.calling_conv
                     ),
                     range: hover_range,
                 });
             }
-            for (name, ty, loc) in func.sig.param_locations(func.arch) {
-                if name == param_name {
+        }
+    }
+
+    if is_mnemonic_column(code_line, tok_start) {
+        for item in &func.items {
+            if let FunctionItem::Inst(inst) = item {
+                let span_matches = inst.span.is_some_and(|s| {
+                    let start_col = s.column.saturating_sub(1);
+                    let end_col = start_col + s.len.max(inst.mnemonic.chars().count()) as u32;
+                    s.line == target_line
+                        && (tok_start as u32) >= start_col
+                        && (tok_start as u32) < end_col
+                });
+                if span_matches && inst.mnemonic == token {
+                    let fx = asma::arch::inst_effects(inst);
+                    let reads = join_regs(&fx.reads);
+                    let writes = join_regs(&fx.writes);
+                    let mut parts = vec![format!("`{}` [{}]", inst.mnemonic, func.arch)];
+                    if let Some(bytes) = encode_single_instruction(func.arch, inst) {
+                        parts.push(format!(
+                            "`{}` ({}B)",
+                            format_hex_bytes(&bytes, 8),
+                            bytes.len()
+                        ));
+                    }
+                    if !reads.is_empty() {
+                        parts.push(format!("reads: `{reads}`"));
+                    }
+                    if !writes.is_empty() {
+                        parts.push(format!("writes: `{writes}`"));
+                    }
+                    if fx.clobbers_flags {
+                        parts.push("clobbers flags".to_string());
+                    }
+                    if let Some(delta) = fx.stack_delta {
+                        parts.push(format!("stack_delta: `{delta:+}`"));
+                    }
                     return Some(LspHover {
-                        contents: format!(
-                            "`${name}` (`{ty}`) -> `{}` [{} / {}]",
-                            format_abi_loc(&loc),
-                            func.arch,
-                            func.sig.calling_conv
-                        ),
+                        contents: parts.join(" · "),
                         range: hover_range,
                     });
                 }
             }
         }
+    }
 
-        if is_mnemonic_column(code_line, tok_start) {
-            for item in &func.items {
-                if let FunctionItem::Inst(inst) = item {
-                    let span_matches = inst.span.is_some_and(|s| {
-                        let start_col = s.column.saturating_sub(1);
-                        let end_col = start_col + s.len.max(inst.mnemonic.chars().count()) as u32;
-                        s.line == target_line
-                            && (tok_start as u32) >= start_col
-                            && (tok_start as u32) < end_col
-                    });
-                    if span_matches && inst.mnemonic == token {
-                        let fx = asma::arch::inst_effects(inst);
-                        let reads = join_regs(&fx.reads);
-                        let writes = join_regs(&fx.writes);
-                        let mut parts = vec![format!("`{}` [{}]", inst.mnemonic, func.arch)];
-                        if !reads.is_empty() {
-                            parts.push(format!("reads: `{reads}`"));
-                        }
-                        if !writes.is_empty() {
-                            parts.push(format!("writes: `{writes}`"));
-                        }
-                        if fx.clobbers_flags {
-                            parts.push("clobbers flags".to_string());
-                        }
-                        if let Some(delta) = fx.stack_delta {
-                            parts.push(format!("stack_delta: `{delta:+}`"));
-                        }
-                        return Some(LspHover {
-                            contents: parts.join(" · "),
-                            range: hover_range,
-                        });
-                    }
+    if let Some(reg) = asma::arch::parse_register(func.arch, token) {
+        let role = register_abi_role(func.arch, func.sig.calling_conv, &reg.name);
+        let mut parts = vec![
+            format!("`{}` [{} / {}]", reg.name, func.arch, func.sig.calling_conv),
+            role.to_string(),
+        ];
+        if let Some(analysis) = analysis {
+            let lower = reg.name.to_ascii_lowercase();
+            let clobbered = analysis
+                .callee_saved_clobbered
+                .iter()
+                .any(|r| r.eq_ignore_ascii_case(&lower));
+            if clobbered {
+                parts.push("⚠ clobbered (unsaved callee-saved)".to_string());
+            } else {
+                let is_read = analysis
+                    .registers_read
+                    .iter()
+                    .any(|r| r.eq_ignore_ascii_case(&lower));
+                let is_written = analysis
+                    .registers_written
+                    .iter()
+                    .any(|r| r.eq_ignore_ascii_case(&lower));
+                match (is_read, is_written) {
+                    (true, true) => parts.push("read & written in fn".to_string()),
+                    (true, false) => parts.push("read in fn".to_string()),
+                    (false, true) => parts.push("written in fn".to_string()),
+                    (false, false) => {}
                 }
             }
         }
+        return Some(LspHover {
+            contents: parts.join(" · "),
+            range: hover_range,
+        });
     }
 
     None
 }
 
+pub(super) fn inlay_hints_asm_document(
+    document: &EditorDocument,
+    cached: Option<&AsmSnapshot>,
+    range: LspRange,
+) -> Vec<LspInlayHint> {
+    let owned_module;
+    let owned_report;
+    let (module, report, assembled_sizes) = match cached {
+        Some(snap) => (&snap.module, &snap.report, Some(&snap.assembled_sizes)),
+        None => {
+            let Ok(m) = asma::syntax::parse_module(&document.text) else {
+                return Vec::new();
+            };
+            owned_module = m;
+            owned_report = asma::analyze::analyze_module(&owned_module);
+            (&owned_module, &owned_report, None)
+        }
+    };
+    let lines: Vec<&str> = document.text.split('\n').collect();
+    let mut hints = Vec::new();
+
+    for (func, analysis) in module.functions().zip(report.functions.iter()) {
+        if let Some(span) = func.span {
+            let header_line = span.line.saturating_sub(1);
+            if header_line >= range.start.line && header_line <= range.end.line {
+                let total_bytes = assembled_sizes
+                    .and_then(|map| map.get(&func.name).copied())
+                    .or_else(|| {
+                        asma::arch::assemble_function(func)
+                            .ok()
+                            .map(|a| a.bytes.len())
+                    });
+                let summary = format_function_summary_inlay(total_bytes, analysis);
+                let line_len = lines
+                    .get(header_line as usize)
+                    .map(|l| l.strip_suffix('\r').unwrap_or(l).chars().count() as u32)
+                    .unwrap_or(0);
+                hints.push(LspInlayHint {
+                    position: LspPosition {
+                        line: header_line,
+                        character: line_len,
+                    },
+                    label: summary,
+                    kind: None,
+                    tooltip: Some(format!(
+                        "{} instructions, {} basic blocks, stack_delta={:+}",
+                        analysis.instruction_count,
+                        analysis.basic_block_count,
+                        analysis.net_stack_delta
+                    )),
+                    text_edits: Vec::new(),
+                    padding_left: true,
+                    padding_right: false,
+                });
+            }
+        }
+        collect_function_inst_inlay_hints(func, analysis, &lines, 0, range, &mut hints);
+    }
+
+    hints.sort_by(|a, b| {
+        a.position
+            .line
+            .cmp(&b.position.line)
+            .then(a.position.character.cmp(&b.position.character))
+    });
+    hints
+}
+
+fn collect_function_inst_inlay_hints(
+    func: &Function,
+    analysis: &FunctionAnalysis,
+    doc_lines: &[&str],
+    line_offset: u32,
+    range: LspRange,
+    out: &mut Vec<LspInlayHint>,
+) {
+    for item in &func.items {
+        let FunctionItem::Inst(inst) = item else {
+            continue;
+        };
+        let Some(span) = inst.span else {
+            continue;
+        };
+        let doc_line = line_offset + span.line.saturating_sub(1);
+        if doc_line < range.start.line || doc_line > range.end.line {
+            continue;
+        }
+        let fx = asma::arch::inst_effects(inst);
+        let clobbered: Vec<String> = fx
+            .writes
+            .iter()
+            .filter(|r| {
+                analysis
+                    .callee_saved_clobbered
+                    .iter()
+                    .any(|c| c.eq_ignore_ascii_case(&r.name))
+            })
+            .map(|r| r.name.clone())
+            .collect();
+
+        let mut parts = Vec::new();
+        if let Some(bytes) = encode_single_instruction(func.arch, inst) {
+            parts.push(format!(
+                "{} · {}B",
+                format_hex_bytes(&bytes, 6),
+                bytes.len()
+            ));
+        } else if matches!(func.arch, Arch::Aarch64 | Arch::Riscv64) {
+            parts.push("4B".to_string());
+        }
+        if !clobbered.is_empty() {
+            parts.push(format!("⚠ clobbers {}", clobbered.join(", ")));
+        }
+        if parts.is_empty() {
+            continue;
+        }
+        let line_len = doc_lines
+            .get(doc_line as usize)
+            .map(|l| l.strip_suffix('\r').unwrap_or(l).chars().count() as u32)
+            .unwrap_or(0);
+        out.push(LspInlayHint {
+            position: LspPosition {
+                line: doc_line,
+                character: line_len,
+            },
+            label: parts.join(" · "),
+            kind: None,
+            tooltip: None,
+            text_edits: Vec::new(),
+            padding_left: true,
+            padding_right: false,
+        });
+    }
+}
+
+pub(super) fn hover_inline_asm_in_fol(
+    document: &EditorDocument,
+    program: &fol_resolver::ResolvedProgram,
+    analyzed_path: &Path,
+    position: LspPosition,
+) -> Option<LspHover> {
+    let path_str = analyzed_path.to_string_lossy();
+    let line_text = asm_line(&document.text, position.line)?;
+    let code_line = strip_asm_comment(line_text);
+    let (tok_start, tok_end, token) = asm_token_at_position(code_line, position.character)?;
+    let hover_range = Some(LspRange {
+        start: LspPosition {
+            line: position.line,
+            character: tok_start as u32,
+        },
+        end: LspPosition {
+            line: position.line,
+            character: tok_end as u32,
+        },
+    });
+    let doc_line_1 = position.line as usize + 1;
+
+    for unit in &program.syntax().source_units {
+        if unit.path != path_str {
+            continue;
+        }
+        for item in &unit.items {
+            let Some((name, options, params, return_type, arms)) = extract_asm_decl(&item.node)
+            else {
+                continue;
+            };
+            for arm in arms {
+                let arm_lines = arm.body.split('\n').count().max(1);
+                let arm_start = arm.body_line;
+                let arm_end = arm_start + arm_lines;
+                if doc_line_1 < arm_start || doc_line_1 > arm_end {
+                    continue;
+                }
+                let Some(func) = parse_inline_asm_arm(name, options, params, return_type, arm)
+                else {
+                    continue;
+                };
+                let analysis = asma::analyze::analyze_function(&func);
+                let rel_line = (doc_line_1 - arm_start + 1) as u32;
+                let trimmed_col = if doc_line_1 == arm_start {
+                    tok_start.saturating_sub(arm.body_col.saturating_sub(1))
+                } else {
+                    tok_start
+                };
+                if let Some(hit) = hover_in_function_line(
+                    &func,
+                    Some(&analysis),
+                    code_line,
+                    trimmed_col,
+                    &token,
+                    rel_line,
+                    hover_range,
+                ) {
+                    return Some(hit);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn inlay_hints_inline_asm_in_fol(
+    document: &EditorDocument,
+    program: &fol_resolver::ResolvedProgram,
+    analyzed_path: &Path,
+    range: LspRange,
+) -> Vec<LspInlayHint> {
+    let path_str = analyzed_path.to_string_lossy();
+    let doc_lines: Vec<&str> = document.text.split('\n').collect();
+    let mut hints = Vec::new();
+
+    for unit in &program.syntax().source_units {
+        if unit.path != path_str {
+            continue;
+        }
+        for item in &unit.items {
+            let Some((name, options, params, return_type, arms)) = extract_asm_decl(&item.node)
+            else {
+                continue;
+            };
+            for arm in arms {
+                let arm_start_0 = arm.body_line.saturating_sub(1) as u32;
+                let arm_lines = arm.body.split('\n').count().max(1) as u32;
+                if arm_start_0 + arm_lines < range.start.line || arm_start_0 > range.end.line {
+                    continue;
+                }
+                let Some(func) = parse_inline_asm_arm(name, options, params, return_type, arm)
+                else {
+                    continue;
+                };
+                let analysis = asma::analyze::analyze_function(&func);
+                collect_function_inst_inlay_hints(
+                    &func,
+                    &analysis,
+                    &doc_lines,
+                    arm_start_0,
+                    range,
+                    &mut hints,
+                );
+            }
+        }
+    }
+    hints
+}
+
+fn extract_asm_decl(
+    node: &AstNode,
+) -> Option<(
+    &str,
+    &[AsmOption],
+    &[fol_parser::ast::Parameter],
+    Option<&FolType>,
+    &[fol_parser::ast::AsmTargetArm],
+)> {
+    match node {
+        AstNode::Commented { node, .. } => extract_asm_decl(node),
+        AstNode::AsmDecl {
+            name,
+            options,
+            params,
+            return_type,
+            arms,
+            ..
+        } => Some((
+            name.as_str(),
+            options.as_slice(),
+            params.as_slice(),
+            return_type.as_ref(),
+            arms.as_slice(),
+        )),
+        _ => None,
+    }
+}
+
+fn parse_inline_asm_arm(
+    name: &str,
+    options: &[AsmOption],
+    params: &[fol_parser::ast::Parameter],
+    return_type: Option<&FolType>,
+    arm: &fol_parser::ast::AsmTargetArm,
+) -> Option<Function> {
+    let arch = Arch::parse(&arm.arch)?;
+    let explicit_abi = options.iter().find_map(|o| match o {
+        AsmOption::Abi(abi) => Some(abi.as_str()),
+        _ => None,
+    });
+    let cc = match explicit_abi {
+        Some(raw) => CallingConv::parse_for_arch(raw, arch)
+            .filter(|cc| cc.is_compatible_with(arch))
+            .unwrap_or_else(|| arch.default_calling_conv()),
+        None => arch.default_calling_conv(),
+    };
+    let abi_params: Vec<AbiParam> = params
+        .iter()
+        .map(|p| AbiParam {
+            name: p.name.clone(),
+            ty: fol_type_to_approx_abi(&p.param_type),
+        })
+        .collect();
+    let abi_ret = return_type
+        .map(fol_type_to_approx_abi)
+        .unwrap_or(AbiType::Void);
+    let sig = AbiSignature::new(abi_params, abi_ret, cc);
+    let mut func =
+        asma::syntax::parse_function_body(name, arch, sig, &arm.body, &BodyParseContext::default())
+            .ok()?;
+    func.allow_unsaved = options.iter().any(|o| matches!(o, AsmOption::AllowUnsaved));
+    Some(func)
+}
+
+fn fol_type_to_approx_abi(ty: &FolType) -> AbiType {
+    match ty {
+        FolType::None => AbiType::Void,
+        FolType::Bool => AbiType::Bool,
+        FolType::Int { size, signed } => match (size, signed) {
+            (Some(fol_parser::ast::IntSize::I8), true) => AbiType::I8,
+            (Some(fol_parser::ast::IntSize::I8), false) => AbiType::U8,
+            (Some(fol_parser::ast::IntSize::I16), true) => AbiType::I16,
+            (Some(fol_parser::ast::IntSize::I16), false) => AbiType::U16,
+            (Some(fol_parser::ast::IntSize::I32), true) => AbiType::I32,
+            (Some(fol_parser::ast::IntSize::I32), false) => AbiType::U32,
+            (_, false) => AbiType::U64,
+            (_, true) => AbiType::I64,
+        },
+        FolType::Float { size } => match size {
+            Some(fol_parser::ast::FloatSize::F32) => AbiType::F32,
+            _ => AbiType::F64,
+        },
+        FolType::Pointer { .. }
+        | FolType::Vector { .. }
+        | FolType::Sequence { .. }
+        | FolType::Array { .. }
+        | FolType::Named { .. } => AbiType::Ptr,
+        _ => AbiType::I64,
+    }
+}
+
+fn encode_single_instruction(arch: Arch, inst: &Instruction) -> Option<Vec<u8>> {
+    let mut func = Function::new(
+        "__single",
+        arch,
+        AbiSignature::new(Vec::new(), AbiType::Void, arch.default_calling_conv()),
+    );
+    func.items.push(FunctionItem::Inst(inst.clone()));
+    asma::arch::assemble_function(&func).ok().map(|a| a.bytes)
+}
+
+fn format_hex_bytes(bytes: &[u8], max_shown: usize) -> String {
+    let shown: Vec<String> = bytes
+        .iter()
+        .take(max_shown)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if bytes.len() > max_shown {
+        format!("{} …", shown.join(" "))
+    } else {
+        shown.join(" ")
+    }
+}
+
+fn format_function_summary_inlay(
+    total_bytes: Option<usize>,
+    analysis: &FunctionAnalysis,
+) -> String {
+    let mut parts = Vec::new();
+    if let Some(bytes) = total_bytes {
+        parts.push(format!("{bytes}B"));
+    }
+    if !analysis.callee_saved_clobbered.is_empty() {
+        parts.push(format!(
+            "⚠ clobbers {}",
+            analysis.callee_saved_clobbered.join(", ")
+        ));
+    } else if analysis.net_stack_delta != 0 {
+        parts.push(format!("⚠ stack {:+}", analysis.net_stack_delta));
+    } else if analysis.abi_compliant {
+        parts.push("ABI OK".to_string());
+    } else {
+        parts.push("⚠ ABI".to_string());
+    }
+    parts.join(" · ")
+}
+
+fn enclosing_function_with_analysis<'a>(
+    module: &'a Module,
+    report: &'a AnalysisReport,
+    target_line: u32,
+) -> Option<(&'a Function, Option<&'a FunctionAnalysis>)> {
+    module
+        .functions()
+        .enumerate()
+        .filter(|(_, f)| f.span.is_some_and(|s| s.line <= target_line))
+        .max_by_key(|(_, f)| f.span.map(|s| s.line).unwrap_or(0))
+        .map(|(idx, f)| (f, report.functions.get(idx)))
+}
+
+fn register_abi_role(arch: Arch, cc: CallingConv, name: &str) -> &'static str {
+    let lower = name.to_ascii_lowercase();
+    match arch {
+        Arch::X86_64 => match lower.as_str() {
+            "rsp" | "esp" | "sp" | "spl" => "stack pointer (callee-saved)",
+            "rbp" | "ebp" | "bp" | "bpl" => "frame pointer (callee-saved)",
+            "rax" | "eax" | "ax" | "al" | "ah" => "return / scratch (caller-saved)",
+            "rbx" | "ebx" | "bx" | "bl" | "bh" | "r12" | "r12d" | "r12w" | "r12b" | "r13"
+            | "r13d" | "r13w" | "r13b" | "r14" | "r14d" | "r14w" | "r14b" | "r15" | "r15d"
+            | "r15w" | "r15b" => "callee-saved GPR",
+            "rdi" | "edi" | "di" | "dil" => match cc {
+                CallingConv::Win64 => "callee-saved GPR (win64)",
+                _ => "arg 1 (caller-saved)",
+            },
+            "rsi" | "esi" | "si" | "sil" => match cc {
+                CallingConv::Win64 => "callee-saved GPR (win64)",
+                _ => "arg 2 (caller-saved)",
+            },
+            "rdx" | "edx" | "dx" | "dl" | "dh" => "arg / return hi (caller-saved)",
+            "rcx" | "ecx" | "cx" | "cl" | "ch" => "arg / shift count (caller-saved)",
+            "r8" | "r8d" | "r8w" | "r8b" | "r9" | "r9d" | "r9w" | "r9b" => "arg (caller-saved)",
+            "r10" | "r10d" | "r10w" | "r10b" | "r11" | "r11d" | "r11w" | "r11b" => {
+                "scratch (caller-saved)"
+            }
+            s if s.starts_with("xmm") || s.starts_with("ymm") => "SIMD vector register",
+            _ => "x86_64 register",
+        },
+        Arch::Aarch64 => match lower.as_str() {
+            "sp" => "stack pointer (callee-saved)",
+            "x29" | "fp" => "frame pointer (callee-saved)",
+            "x30" | "lr" => "link register",
+            "x0" | "w0" => "arg 1 / return (caller-saved)",
+            "x1" | "w1" | "x2" | "w2" | "x3" | "w3" | "x4" | "w4" | "x5" | "w5" | "x6" | "w6"
+            | "x7" | "w7" => "arg (caller-saved)",
+            "x19" | "w19" | "x20" | "w20" | "x21" | "w21" | "x22" | "w22" | "x23" | "w23"
+            | "x24" | "w24" | "x25" | "w25" | "x26" | "w26" | "x27" | "w27" | "x28" | "w28" => {
+                "callee-saved GPR"
+            }
+            "xzr" | "wzr" => "zero register (read-only)",
+            s if s.starts_with('v')
+                || s.starts_with('q')
+                || s.starts_with('d')
+                || s.starts_with('s') =>
+            {
+                "NEON / FP register"
+            }
+            _ => "scratch (caller-saved)",
+        },
+        Arch::Riscv64 => match lower.as_str() {
+            "zero" | "x0" => "hardwired zero",
+            "ra" | "x1" => "return address (caller-saved)",
+            "sp" | "x2" => "stack pointer (callee-saved)",
+            "gp" | "x3" => "global pointer",
+            "tp" | "x4" => "thread pointer",
+            "a0" | "x10" | "a1" | "x11" => "arg / return (caller-saved)",
+            "a2" | "x12" | "a3" | "x13" | "a4" | "x14" | "a5" | "x15" | "a6" | "x16" | "a7"
+            | "x17" => "arg (caller-saved)",
+            "s0" | "fp" | "x8" => "frame pointer (callee-saved)",
+            "s1" | "x9" | "s2" | "x18" | "s3" | "x19" | "s4" | "x20" | "s5" | "x21" | "s6"
+            | "x22" | "s7" | "x23" | "s8" | "x24" | "s9" | "x25" | "s10" | "x26" | "s11"
+            | "x27" => "callee-saved GPR",
+            s if s.starts_with("ft") || s.starts_with("fa") || s.starts_with("fs") => {
+                "floating-point register"
+            }
+            s if s.starts_with('v') => "RVV vector register",
+            _ => "temporary (caller-saved)",
+        },
+    }
+}
+
 pub(super) fn definition_asm_document(
     document: &EditorDocument,
+    cached: Option<&AsmSnapshot>,
     position: LspPosition,
 ) -> Option<LspLocation> {
-    let module = asma::syntax::parse_module(&document.text).ok()?;
+    let owned_module;
+    let module = match cached {
+        Some(snap) => &snap.module,
+        None => {
+            owned_module = asma::syntax::parse_module(&document.text).ok()?;
+            &owned_module
+        }
+    };
     let line_text = asm_line(&document.text, position.line)?;
     let code_line = strip_asm_comment(line_text);
     let (_, _, token) = asm_token_at_position(code_line, position.character)?;
@@ -224,11 +804,20 @@ pub(super) fn definition_asm_document(
 
 pub(super) fn references_asm_document(
     document: &EditorDocument,
+    cached: Option<&AsmSnapshot>,
     position: LspPosition,
     include_declaration: bool,
 ) -> Vec<LspLocation> {
-    let Ok(module) = asma::syntax::parse_module(&document.text) else {
-        return Vec::new();
+    let owned_module;
+    let module = match cached {
+        Some(snap) => &snap.module,
+        None => {
+            let Ok(m) = asma::syntax::parse_module(&document.text) else {
+                return Vec::new();
+            };
+            owned_module = m;
+            &owned_module
+        }
     };
     let Some(line_text) = asm_line(&document.text, position.line) else {
         return Vec::new();
@@ -306,6 +895,7 @@ pub(super) fn references_asm_document(
 
 pub(super) fn completion_asm_document(
     document: &EditorDocument,
+    cached: Option<&AsmSnapshot>,
     position: LspPosition,
 ) -> Vec<EditorCompletionItem> {
     let mut items = Vec::new();
@@ -321,7 +911,11 @@ pub(super) fn completion_asm_document(
         }
     };
 
-    if let Ok(module) = asma::syntax::parse_module(&document.text) {
+    let owned_module = cached
+        .is_none()
+        .then(|| asma::syntax::parse_module(&document.text).ok())
+        .flatten();
+    if let Some(module) = cached.map(|s| &s.module).or(owned_module.as_ref()) {
         for func in module.functions() {
             push(
                 func.name.clone(),
@@ -367,9 +961,20 @@ pub(super) fn completion_asm_document(
     items
 }
 
-pub(super) fn document_symbols_asm_document(document: &EditorDocument) -> Vec<LspDocumentSymbol> {
-    let Ok(module) = asma::syntax::parse_module(&document.text) else {
-        return Vec::new();
+pub(super) fn document_symbols_asm_document(
+    document: &EditorDocument,
+    cached: Option<&AsmSnapshot>,
+) -> Vec<LspDocumentSymbol> {
+    let owned_module;
+    let module = match cached {
+        Some(snap) => &snap.module,
+        None => {
+            let Ok(m) = asma::syntax::parse_module(&document.text) else {
+                return Vec::new();
+            };
+            owned_module = m;
+            &owned_module
+        }
     };
     module
         .functions()

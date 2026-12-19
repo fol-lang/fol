@@ -134,6 +134,7 @@ pub(super) fn analyze_document_semantics<'a>(
             proof_input: None,
             proof_outcome: super::proofs::ProofOutcomeCache::new(),
             span_index: std::sync::OnceLock::new(),
+            asm_snapshot: None,
         });
     }
 
@@ -265,6 +266,7 @@ fn analyze_document_in_roots(
                 proof_input: None,
                 proof_outcome: super::proofs::ProofOutcomeCache::new(),
                 span_index: std::sync::OnceLock::new(),
+                asm_snapshot: None,
             });
         }
         if !parser_diags.is_empty() {
@@ -295,6 +297,7 @@ fn analyze_document_in_roots(
                     proof_input: None,
                     proof_outcome: super::proofs::ProofOutcomeCache::new(),
                     span_index: std::sync::OnceLock::new(),
+                    asm_snapshot: None,
                 });
             }
         }
@@ -341,6 +344,7 @@ fn analyze_document_in_roots(
                         proof_input: None,
                         proof_outcome: super::proofs::ProofOutcomeCache::new(),
                         span_index: std::sync::OnceLock::new(),
+                        asm_snapshot: None,
                     });
                 }
             },
@@ -397,6 +401,7 @@ fn analyze_document_in_roots(
                     proof_input: None,
                     proof_outcome: super::proofs::ProofOutcomeCache::new(),
                     span_index: std::sync::OnceLock::new(),
+                    asm_snapshot: None,
                 });
             }
         };
@@ -434,6 +439,7 @@ fn analyze_document_in_roots(
                     proof_input,
                     proof_outcome: super::proofs::ProofOutcomeCache::new(),
                     span_index: std::sync::OnceLock::new(),
+                    asm_snapshot: None,
                 };
                 snapshot.collect_proof_diagnostics();
                 Ok(snapshot)
@@ -469,6 +475,7 @@ fn analyze_document_in_roots(
                     proof_input,
                     proof_outcome: super::proofs::ProofOutcomeCache::new(),
                     span_index: std::sync::OnceLock::new(),
+                    asm_snapshot: None,
                 })
             }
         }
@@ -521,6 +528,7 @@ fn analyze_document_in_roots(
             proof_input: None,
             proof_outcome: super::proofs::ProofOutcomeCache::new(),
             span_index: std::sync::OnceLock::new(),
+            asm_snapshot: None,
         })
     }
 }

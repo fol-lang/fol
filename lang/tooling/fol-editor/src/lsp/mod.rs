@@ -997,7 +997,9 @@ impl EditorLspServer {
         let document = self.open_document(uri)?.clone();
         let position = scalar_position_for_document(&document, position)?;
         if asm::is_asm_path(document.path.as_path()) {
-            let mut hit = asm::hover_asm_document(&document, position);
+            let snapshot = self.semantic_snapshot(uri, &document)?;
+            let mut hit =
+                asm::hover_asm_document(&document, snapshot.asm_snapshot.as_ref(), position);
             if let Some(range) = hit.as_mut().and_then(|hover| hover.range.as_mut()) {
                 if let Some(converted) =
                     crate::positions::scalar_range_to_utf16(&document.text, *range)
@@ -1149,6 +1151,9 @@ impl EditorLspServer {
                     });
             }
         }
+        if hit.is_none() {
+            hit = snapshot.hover_inline_asm(&document, position);
+        }
         if hit.is_none() && raw_fallback_allowed {
             hit = snapshot.hover_for_expression_at(position);
         }
@@ -1189,7 +1194,9 @@ impl EditorLspServer {
         let document = self.open_document(uri)?.clone();
         let position = scalar_position_for_document(&document, position)?;
         if asm::is_asm_path(document.path.as_path()) {
-            let mut location = asm::definition_asm_document(&document, position);
+            let snapshot = self.semantic_snapshot(uri, &document)?;
+            let mut location =
+                asm::definition_asm_document(&document, snapshot.asm_snapshot.as_ref(), position);
             if let Some(location) = location.as_mut() {
                 location_to_utf16(&self.session, location);
             }
@@ -1275,7 +1282,9 @@ impl EditorLspServer {
     ) -> EditorResult<Vec<LspDocumentSymbol>> {
         let document = self.open_document(uri)?.clone();
         if asm::is_asm_path(document.path.as_path()) {
-            let mut symbols = asm::document_symbols_asm_document(&document);
+            let snapshot = self.semantic_snapshot(uri, &document)?;
+            let mut symbols =
+                asm::document_symbols_asm_document(&document, snapshot.asm_snapshot.as_ref());
             for symbol in &mut symbols {
                 document_symbol_to_utf16(&document.text, symbol);
             }
@@ -1298,8 +1307,13 @@ impl EditorLspServer {
         let document = self.open_document(uri)?.clone();
         let position = scalar_position_for_document(&document, position)?;
         if asm::is_asm_path(document.path.as_path()) {
-            let mut locations =
-                asm::references_asm_document(&document, position, include_declaration);
+            let snapshot = self.semantic_snapshot(uri, &document)?;
+            let mut locations = asm::references_asm_document(
+                &document,
+                snapshot.asm_snapshot.as_ref(),
+                position,
+                include_declaration,
+            );
             for location in &mut locations {
                 location_to_utf16(&self.session, location);
             }
@@ -1508,17 +1522,22 @@ impl EditorLspServer {
         let document = self.open_document(uri)?.clone();
         let position = scalar_position_for_document(&document, position)?;
         if asm::is_asm_path(document.path.as_path()) {
+            let snapshot = self.semantic_snapshot(uri, &document)?;
             return Ok(LspCompletionList {
                 is_incomplete: false,
-                items: asm::completion_asm_document(&document, position)
-                    .into_iter()
-                    .map(|item| LspCompletionItem {
-                        label: item.label,
-                        kind: item.kind,
-                        detail: item.detail,
-                        insert_text: item.insert_text,
-                    })
-                    .collect(),
+                items: asm::completion_asm_document(
+                    &document,
+                    snapshot.asm_snapshot.as_ref(),
+                    position,
+                )
+                .into_iter()
+                .map(|item| LspCompletionItem {
+                    label: item.label,
+                    kind: item.kind,
+                    detail: item.detail,
+                    insert_text: item.insert_text,
+                })
+                .collect(),
             });
         }
         if completion_cursor_is_protected(&document, position) {
@@ -1657,7 +1676,11 @@ impl EditorLspServer {
         let document = self.open_document(uri)?.clone();
         let range = scalar_range_for_document(&document, range)?;
         let snapshot = self.semantic_snapshot(uri, &document)?;
-        let mut hints = snapshot.inlay_hints(&document, range);
+        let mut hints = if asm::is_asm_path(document.path.as_path()) {
+            asm::inlay_hints_asm_document(&document, snapshot.asm_snapshot.as_ref(), range)
+        } else {
+            snapshot.inlay_hints(&document, range)
+        };
         for hint in &mut hints {
             if let Some(position) =
                 crate::positions::scalar_position_to_utf16(&document.text, hint.position)
