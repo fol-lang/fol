@@ -118,6 +118,60 @@ macro_rules! overflow {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+#[target_feature(enable = "avx2")]
+unsafe fn skip_to_escape_avx2(bytes: &[u8]) -> usize {
+    use core::arch::x86_64::*;
+    let zero = _mm256_setzero_si256();
+    let ctrl_max = _mm256_set1_epi8(0x1f);
+    let quote = _mm256_set1_epi8(b'"' as i8);
+    let slash = _mm256_set1_epi8(b'\\' as i8);
+    let mut i = 0usize;
+    let ptr = bytes.as_ptr();
+    while i + 32 <= bytes.len() {
+        let v = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+        let is_ctrl = _mm256_cmpeq_epi8(_mm256_subs_epu8(v, ctrl_max), zero);
+        let is_quote = _mm256_cmpeq_epi8(v, quote);
+        let is_slash = _mm256_cmpeq_epi8(v, slash);
+        let mask = _mm256_movemask_epi8(_mm256_or_si256(
+            is_ctrl,
+            _mm256_or_si256(is_quote, is_slash),
+        )) as u32;
+        if mask != 0 {
+            return i + mask.trailing_zeros() as usize;
+        }
+        i += 32;
+    }
+    i
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+#[target_feature(enable = "sse2")]
+unsafe fn skip_to_escape_sse2(bytes: &[u8]) -> usize {
+    use core::arch::x86_64::*;
+    let zero = _mm_setzero_si128();
+    let ctrl_max = _mm_set1_epi8(0x1f);
+    let quote = _mm_set1_epi8(b'"' as i8);
+    let slash = _mm_set1_epi8(b'\\' as i8);
+    let mut i = 0usize;
+    let ptr = bytes.as_ptr();
+    while i + 16 <= bytes.len() {
+        let v = _mm_loadu_si128(ptr.add(i) as *const __m128i);
+        let is_ctrl = _mm_cmpeq_epi8(_mm_subs_epu8(v, ctrl_max), zero);
+        let is_quote = _mm_cmpeq_epi8(v, quote);
+        let is_slash = _mm_cmpeq_epi8(v, slash);
+        let mask =
+            _mm_movemask_epi8(_mm_or_si128(is_ctrl, _mm_or_si128(is_quote, is_slash))) as u32;
+        if mask != 0 {
+            return i + mask.trailing_zeros() as usize;
+        }
+        i += 16;
+    }
+    i
+}
+
 pub(super) const RAW_TOKEN: &str = "$serde_json::private::RawValue";
 
 impl<'de> Reader<'de> {
@@ -611,6 +665,25 @@ impl<'de> Reader<'de> {
             return;
         }
         self.index += 1;
+        #[cfg(target_arch = "x86_64")]
+        {
+            let rest = &slice[self.index..];
+            if rest.len() >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+                #[allow(unsafe_code)]
+                let advance = unsafe { skip_to_escape_avx2(rest) };
+                self.index += advance;
+                if self.index < slice.len() && is_escape(slice[self.index]) {
+                    return;
+                }
+            } else if rest.len() >= 16 {
+                #[allow(unsafe_code)]
+                let advance = unsafe { skip_to_escape_sse2(rest) };
+                self.index += advance;
+                if self.index < slice.len() && is_escape(slice[self.index]) {
+                    return;
+                }
+            }
+        }
         let rest = &slice[self.index..];
         const ONE_BYTES: u64 = 0x0101_0101_0101_0101;
         let mut offset = 0;

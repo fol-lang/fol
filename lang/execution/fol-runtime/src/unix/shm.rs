@@ -376,10 +376,7 @@ pub fn mmap_fill_u32(map: FolInt, byte_offset: FolInt, count: FolInt, value: Fol
         let pixel = (value as u32).to_le();
         let _guard = entry.lock.write().unwrap_or_else(|e| e.into_inner());
         unsafe {
-            let base = entry.ptr.add(off);
-            for i in 0..n {
-                std::ptr::write_unaligned(base.add(i * 4) as *mut u32, pixel);
-            }
+            crate::simd::fill_u32(entry.ptr.add(off), n, pixel);
         }
         Ok(n as FolInt)
     })())
@@ -441,15 +438,12 @@ pub fn mmap_fill_rect_u32(
         }
         let pixel = (value as u32).to_le();
         let _guard = entry.lock.write().unwrap_or_else(|e| e.into_inner());
+        let cols = x1 - x0;
         let mut written = 0usize;
         for row in y0..y1 {
             let row_off = row * stride_bytes + x0 * 4;
-            let cols = x1 - x0;
             unsafe {
-                let base = entry.ptr.add(row_off);
-                for c in 0..cols {
-                    std::ptr::write_unaligned(base.add(c * 4) as *mut u32, pixel);
-                }
+                crate::simd::fill_u32(entry.ptr.add(row_off), cols, pixel);
             }
             written += cols;
         }
@@ -502,6 +496,20 @@ pub fn mmap_blit_alpha(
             ));
         }
         let max_rows = entry.len / stride_bytes;
+        let gx_start = usize::try_from((-x).max(0)).unwrap_or(gw).min(gw);
+        let gy_start = usize::try_from((-y).max(0)).unwrap_or(gh).min(gh);
+        let x_end_dst = x.saturating_add(w).min(stride as i64).max(0) as usize;
+        let y_end_dst = y.saturating_add(h).min(max_rows as i64).max(0) as usize;
+        let x_start_dst = x.max(0) as usize;
+        let y_start_dst = y.max(0) as usize;
+        if x_start_dst >= x_end_dst || y_start_dst >= y_end_dst {
+            return Ok(0);
+        }
+        let cols = (x_end_dst - x_start_dst).min(gw - gx_start);
+        let rows = (y_end_dst - y_start_dst).min(gh - gy_start);
+        if cols == 0 || rows == 0 {
+            return Ok(0);
+        }
         let fr = ((fg_rgb >> 16) & 0xff) as u32;
         let fg = ((fg_rgb >> 8) & 0xff) as u32;
         let fb = (fg_rgb & 0xff) as u32;
@@ -509,44 +517,26 @@ pub fn mmap_blit_alpha(
         let bg = ((bg_rgb >> 8) & 0xff) as u32;
         let bb = (bg_rgb & 0xff) as u32;
         let _guard = entry.lock.write().unwrap_or_else(|e| e.into_inner());
-        let mut written = 0usize;
-        for gy in 0..gh {
-            let dy = y.saturating_add(gy as i64);
-            if dy < 0 {
-                continue;
-            }
-            let Ok(dy_u) = usize::try_from(dy) else {
-                continue;
-            };
-            if dy_u >= max_rows {
-                continue;
-            }
-            let row_off = dy_u * stride_bytes;
-            for gx in 0..gw {
-                let dx = x.saturating_add(gx as i64);
-                if dx < 0 {
-                    continue;
-                }
-                let Ok(dx_u) = usize::try_from(dx) else {
-                    continue;
-                };
-                if dx_u >= stride {
-                    continue;
-                }
-                let a = alphas[gy * gw + gx] as u32;
-                let inv = 255 - a;
-                let r = (fr * a + br * inv + 127) / 255;
-                let g = (fg * a + bg * inv + 127) / 255;
-                let b = (fb * a + bb * inv + 127) / 255;
-                let pixel = (0xff00_0000u32 | (r << 16) | (g << 8) | b).to_le();
-                let off = row_off + dx_u * 4;
-                unsafe {
-                    std::ptr::write_unaligned(entry.ptr.add(off) as *mut u32, pixel);
-                }
-                written += 1;
+        for r_idx in 0..rows {
+            let dy_u = y_start_dst + r_idx;
+            let gy = gy_start + r_idx;
+            let row_off = dy_u * stride_bytes + x_start_dst * 4;
+            let src_start = gy * gw + gx_start;
+            let row_alphas = &alphas[src_start..src_start + cols];
+            unsafe {
+                crate::simd::blit_alpha_row(
+                    entry.ptr.add(row_off),
+                    row_alphas,
+                    fr,
+                    fg,
+                    fb,
+                    br,
+                    bg,
+                    bb,
+                );
             }
         }
-        Ok(written as FolInt)
+        Ok((rows * cols) as FolInt)
     })())
 }
 

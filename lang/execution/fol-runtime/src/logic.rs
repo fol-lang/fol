@@ -156,27 +156,32 @@ impl<T: Ord + Clone> Walk<T> {
     /// The tuple at position `index` of `relation`.
     pub fn at(&mut self, relation: &Relation<T>, index: FolInt) -> Result<T, RuntimeError> {
         if index != self.next || self.ahead.is_empty() {
-            let batch: Vec<T> = match &self.resume {
-                Some(last) if index == self.next => relation
-                    .tuples
-                    .range((Excluded(last), Unbounded))
-                    .take(WALK_AHEAD)
-                    .cloned()
-                    .collect(),
+            let resume_taken = self.resume.take();
+            self.ahead.clear();
+            match &resume_taken {
+                Some(last) if index == self.next => {
+                    self.ahead.extend(
+                        relation
+                            .tuples
+                            .range((Excluded(last), Unbounded))
+                            .take(WALK_AHEAD)
+                            .cloned(),
+                    );
+                }
                 _ => {
                     let position =
                         usize::try_from(index).map_err(|_| relation.out_of_bounds(index))?;
-                    relation
-                        .tuples
-                        .iter()
-                        .skip(position)
-                        .take(WALK_AHEAD)
-                        .cloned()
-                        .collect()
+                    self.ahead.extend(
+                        relation
+                            .tuples
+                            .iter()
+                            .skip(position)
+                            .take(WALK_AHEAD)
+                            .cloned(),
+                    );
                 }
-            };
-            self.resume = batch.last().cloned();
-            self.ahead = batch;
+            }
+            self.resume = self.ahead.last().cloned();
             self.ahead.reverse();
             self.next = index;
         }

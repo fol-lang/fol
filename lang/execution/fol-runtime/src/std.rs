@@ -719,7 +719,7 @@ pub fn str_sub(
 /// bug that made `to_upper("héllo")` return `"HLLO"`.
 #[inline]
 pub fn str_char_len(text: impl AsRef<str>) -> crate::value::FolInt {
-    text.as_ref().chars().count() as crate::value::FolInt
+    crate::simd::count_utf8_chars(text.as_ref().as_bytes()) as crate::value::FolInt
 }
 
 #[inline]
@@ -747,11 +747,7 @@ pub fn str_char_index(text: impl AsRef<str>, index: crate::value::FolInt) -> cra
     let Ok(index) = usize::try_from(index) else {
         return -1;
     };
-    source
-        .char_indices()
-        .map(|(offset, _)| offset)
-        .chain(std::iter::once(source.len()))
-        .nth(index)
+    crate::simd::utf8_char_byte_offset(source.as_bytes(), index)
         .map_or(-1, |offset| offset as crate::value::FolInt)
 }
 
@@ -971,16 +967,7 @@ pub fn atomic_cas(
 /// hashes; use `==` for everything else, since this is slower by design.
 #[inline]
 pub fn bytes_equal_ct(left: impl AsRef<str>, right: impl AsRef<str>) -> crate::value::FolBool {
-    let left = left.as_ref().as_bytes();
-    let right = right.as_ref().as_bytes();
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut difference = 0u8;
-    for (l, r) in left.iter().zip(right.iter()) {
-        difference |= l ^ r;
-    }
-    std::hint::black_box(difference) == 0
+    crate::simd::bytes_equal_ct(left.as_ref().as_bytes(), right.as_ref().as_bytes())
 }
 
 const SIPHASH_KEY_LOW: u64 = 0;
@@ -2389,12 +2376,8 @@ pub fn chr_width(value: crate::value::FolChar) -> crate::value::FolInt {
 pub fn str_width(text: impl AsRef<str>) -> crate::value::FolInt {
     let s = text.as_ref();
     let bytes = s.as_bytes();
-    if bytes.is_ascii() {
-        let mut cols: crate::value::FolInt = 0;
-        for &b in bytes {
-            cols += ((0x20..=0x7e).contains(&b)) as crate::value::FolInt;
-        }
-        return cols;
+    if crate::simd::is_ascii_simd(bytes) {
+        return crate::simd::ascii_printable_count(bytes) as crate::value::FolInt;
     }
     s.chars()
         .map(|character| char_columns(character as u32))
@@ -2403,7 +2386,8 @@ pub fn str_width(text: impl AsRef<str>) -> crate::value::FolInt {
 
 #[inline]
 pub fn bytes_valid_utf8(bytes: impl AsRef<[u8]>) -> crate::value::FolBool {
-    std::str::from_utf8(bytes.as_ref()).is_ok()
+    let slice = bytes.as_ref();
+    crate::simd::utf8_valid_prefix_len(slice) == slice.len()
 }
 
 #[inline]
@@ -2412,7 +2396,7 @@ pub fn str_normalize(text: impl AsRef<str>, form: crate::value::FolInt) -> FolSt
     let Some(form) = crate::normalize::Form::from_selector(form) else {
         return FolStr::from_slice(raw);
     };
-    if raw.is_ascii() {
+    if crate::simd::is_ascii_simd(raw.as_bytes()) {
         return FolStr::from_slice(raw);
     }
     FolStr::new(crate::normalize::normalize(raw, form))
@@ -2427,7 +2411,7 @@ pub fn str_is_normalized(
         return false;
     }
     let raw = text.as_ref();
-    if raw.is_ascii() {
+    if crate::simd::is_ascii_simd(raw.as_bytes()) {
         return true;
     }
     str_normalize(raw, form).as_str() == raw
@@ -2435,11 +2419,7 @@ pub fn str_is_normalized(
 
 #[inline]
 pub fn utf8_prefix_len(bytes: impl AsRef<[u8]>) -> crate::value::FolInt {
-    let slice = bytes.as_ref();
-    match std::str::from_utf8(slice) {
-        Ok(_) => slice.len() as crate::value::FolInt,
-        Err(error) => error.valid_up_to() as crate::value::FolInt,
-    }
+    crate::simd::utf8_valid_prefix_len(bytes.as_ref()) as crate::value::FolInt
 }
 
 #[inline]
@@ -2909,16 +2889,18 @@ pub fn chr_lower(value: crate::value::FolChar) -> crate::value::FolChar {
 #[inline]
 pub fn str_upper(text: impl AsRef<str>) -> FolStr {
     let raw = text.as_ref();
-    if raw.is_ascii() {
-        let bytes = raw.as_bytes();
+    let bytes = raw.as_bytes();
+    if crate::simd::is_ascii_simd(bytes) {
         if bytes.len() <= 23 {
             let mut buf = [0u8; 23];
-            for (dst, &b) in buf.iter_mut().zip(bytes.iter()) {
-                *dst = b.to_ascii_uppercase();
-            }
-            return FolStr::from_slice(std::str::from_utf8(&buf[..bytes.len()]).unwrap_or(""));
+            crate::simd::ascii_change_case(bytes, &mut buf[..bytes.len()], true);
+            return FolStr::from_slice(unsafe {
+                std::str::from_utf8_unchecked(&buf[..bytes.len()])
+            });
         }
-        return FolStr::from(raw.to_ascii_uppercase());
+        let mut out = vec![0u8; bytes.len()];
+        crate::simd::ascii_change_case(bytes, &mut out, true);
+        return FolStr::new(unsafe { String::from_utf8_unchecked(out) });
     }
     FolStr::new(raw.to_uppercase())
 }
@@ -2926,16 +2908,18 @@ pub fn str_upper(text: impl AsRef<str>) -> FolStr {
 #[inline]
 pub fn str_lower(text: impl AsRef<str>) -> FolStr {
     let raw = text.as_ref();
-    if raw.is_ascii() {
-        let bytes = raw.as_bytes();
+    let bytes = raw.as_bytes();
+    if crate::simd::is_ascii_simd(bytes) {
         if bytes.len() <= 23 {
             let mut buf = [0u8; 23];
-            for (dst, &b) in buf.iter_mut().zip(bytes.iter()) {
-                *dst = b.to_ascii_lowercase();
-            }
-            return FolStr::from_slice(std::str::from_utf8(&buf[..bytes.len()]).unwrap_or(""));
+            crate::simd::ascii_change_case(bytes, &mut buf[..bytes.len()], false);
+            return FolStr::from_slice(unsafe {
+                std::str::from_utf8_unchecked(&buf[..bytes.len()])
+            });
         }
-        return FolStr::from(raw.to_ascii_lowercase());
+        let mut out = vec![0u8; bytes.len()];
+        crate::simd::ascii_change_case(bytes, &mut out, false);
+        return FolStr::new(unsafe { String::from_utf8_unchecked(out) });
     }
     FolStr::new(raw.to_lowercase())
 }
@@ -3434,7 +3418,7 @@ pub fn write_err_ref(value: &FolStr) {
 
 #[inline]
 pub fn str_find(haystack: impl AsRef<str>, needle: impl AsRef<str>) -> crate::value::FolInt {
-    match haystack.as_ref().find(needle.as_ref()) {
+    match crate::simd::find_subslice(haystack.as_ref().as_bytes(), needle.as_ref().as_bytes()) {
         Some(index) => index as crate::value::FolInt,
         None => -1,
     }
@@ -3448,7 +3432,7 @@ pub fn str_find_from(haystack: impl AsRef<str>, needle: impl AsRef<str>, start: 
     haystack
         .as_ref()
         .get(start..)
-        .and_then(|tail| tail.find(needle.as_ref()))
+        .and_then(|tail| crate::simd::find_subslice(tail.as_bytes(), needle.as_ref().as_bytes()))
         .map_or(-1, |hit| (start + hit) as FolInt)
 }
 

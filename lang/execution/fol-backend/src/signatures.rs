@@ -466,6 +466,103 @@ pub(crate) fn render_routine_definition_for_execution(
     )
 }
 
+fn try_render_hosted_std_fast_path(
+    package_identity: &PackageIdentity,
+    routine: &LoweredRoutine,
+    type_table: &LoweredTypeTable,
+    execution: TargetExecution,
+) -> Option<String> {
+    if execution.is_portable() || routine.receiver_type.is_some() || routine.params.len() != 1 {
+        return None;
+    }
+    let sig = routine_signature(type_table, routine.signature).ok()?;
+    if sig.error_type.is_some() || sig.params.len() != 1 {
+        return None;
+    }
+    let is_std_pkg = matches!(
+        package_identity.source_kind,
+        fol_resolver::PackageSourceKind::Standard | fol_resolver::PackageSourceKind::Package
+    ) && (matches!(
+        package_identity.display_name.as_str(),
+        "std" | "hash" | "codec"
+    ) || package_identity.canonical_root.ends_with("/std")
+        || package_identity.canonical_root.ends_with("\\std")
+        || package_identity.canonical_root.ends_with("/std/hash")
+        || package_identity.canonical_root.ends_with("/std/codec"));
+    if !is_std_pkg {
+        return None;
+    }
+    let param_id = routine.params[0];
+    let param_local = routine.locals.get(param_id)?;
+    let param_name = mangle_local_name(
+        package_identity,
+        routine.id,
+        param_id,
+        param_local.name.as_deref(),
+    );
+    let is_str = |ty: LoweredTypeId| {
+        matches!(
+            type_table.get(ty),
+            Some(LoweredType::Builtin(fol_lower::LoweredBuiltinType::Str))
+        )
+    };
+    let is_int = |ty: LoweredTypeId| {
+        matches!(
+            type_table.get(ty),
+            Some(LoweredType::Builtin(fol_lower::LoweredBuiltinType::Int(
+                fol_types::IntWidth::DEFAULT
+            )))
+        )
+    };
+    let is_borrowed_u8_vec = |ty: LoweredTypeId| match type_table.get(ty) {
+        Some(LoweredType::Borrowed {
+            inner,
+            mutable: false,
+        }) => match type_table.get(*inner) {
+            Some(LoweredType::Vector { element_type }) => matches!(
+                type_table.get(*element_type),
+                Some(LoweredType::Builtin(fol_lower::LoweredBuiltinType::Int(
+                    fol_types::IntWidth::U8
+                )))
+            ),
+            _ => false,
+        },
+        _ => false,
+    };
+    let param_ty = sig.params[0];
+    let ret_ty = sig.return_type?;
+    match routine.name.as_str() {
+        "sha256_bytes_hex" if is_borrowed_u8_vec(param_ty) && is_str(ret_ty) => Some(format!(
+            "return fol_runtime::crypto_codec::fast_sha256_bytes_hex({param_name}.as_slice());"
+        )),
+        "sha256_hex" if is_str(param_ty) && is_str(ret_ty) => Some(format!(
+            "return fol_runtime::crypto_codec::fast_sha256_bytes_hex({param_name}.as_str().as_bytes());"
+        )),
+        "fnv1a" if is_str(param_ty) && is_int(ret_ty) => Some(format!(
+            "return fol_runtime::crypto_codec::fast_fnv1a_32({param_name}.as_str().as_bytes());"
+        )),
+        "crc32" if is_str(param_ty) && is_int(ret_ty) => Some(format!(
+            "return fol_runtime::crypto_codec::fast_crc32({param_name}.as_str().as_bytes());"
+        )),
+        "crc32_hex" if is_str(param_ty) && is_str(ret_ty) => Some(format!(
+            "return fol_runtime::crypto_codec::fast_crc32_hex({param_name}.as_str().as_bytes());"
+        )),
+        "hex_encode" if is_str(param_ty) && is_str(ret_ty) => Some(format!(
+            "return fol_runtime::crypto_codec::fast_hex_encode({param_name}.as_str().as_bytes());"
+        )),
+        "hex_decode" if is_str(param_ty) && is_str(ret_ty) => Some(format!(
+            "return fol_runtime::crypto_codec::fast_hex_decode({param_name}.as_str().as_bytes());"
+        )),
+        "base64_encode" if is_str(param_ty) && is_str(ret_ty) => Some(format!(
+            "return fol_runtime::crypto_codec::fast_base64_encode({param_name}.as_str().as_bytes());"
+        )),
+        "base64_decode" if is_str(param_ty) && is_str(ret_ty) => Some(format!(
+            "return fol_runtime::crypto_codec::fast_base64_decode({param_name}.as_str().as_bytes());"
+        )),
+        _ => None,
+    }
+}
+
 pub(crate) fn render_routine_definition_for_execution_with_cache(
     workspace: &LoweredWorkspace,
     package_identity: &PackageIdentity,
@@ -481,6 +578,11 @@ pub(crate) fn render_routine_definition_for_execution_with_cache(
         type_table,
         execution,
     )?;
+    if let Some(fast_body) =
+        try_render_hosted_std_fast_path(package_identity, routine, type_table, execution)
+    {
+        return Ok(format!("#[inline]\n{header} {{\n    {fast_body}\n}}\n"));
+    }
     let mutex_guard_decls = routine
         .mutex_params
         .iter()

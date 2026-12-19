@@ -1,8 +1,7 @@
-use std::collections::HashMap;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::value::FolInt;
 
@@ -143,17 +142,26 @@ impl ResolvedFd {
     }
 }
 
+const FD_HANDLE_BASE: FolInt = 100;
+
 pub(crate) struct FdTable {
-    entries: Mutex<HashMap<FolInt, Arc<FdEntry>>>,
+    entries: RwLock<Vec<Option<Arc<FdEntry>>>>,
     next: AtomicI64,
 }
 
 impl FdTable {
     fn new() -> Self {
         Self {
-            entries: Mutex::new(HashMap::new()),
-            next: AtomicI64::new(100),
+            entries: RwLock::new(Vec::with_capacity(64)),
+            next: AtomicI64::new(FD_HANDLE_BASE),
         }
+    }
+
+    #[inline]
+    fn slot_index(handle: FolInt) -> Option<usize> {
+        handle
+            .checked_sub(FD_HANDLE_BASE)
+            .and_then(|d| usize::try_from(d).ok())
     }
 
     pub(crate) fn reserve(&self, count: i64) -> io::Result<FolInt> {
@@ -166,10 +174,14 @@ impl FdTable {
 
     pub(crate) fn insert_at(&self, handle: FolInt, resource: FdResource) {
         let _ = set_cloexec(resource.as_raw_fd());
-        self.entries
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(handle, Arc::new(FdEntry { resource }));
+        let Some(idx) = Self::slot_index(handle) else {
+            return;
+        };
+        let mut table = self.entries.write().unwrap_or_else(|e| e.into_inner());
+        if idx >= table.len() {
+            table.resize_with(idx + 1, || None);
+        }
+        table[idx] = Some(Arc::new(FdEntry { resource }));
     }
 
     pub(crate) fn insert(&self, resource: FdResource) -> io::Result<FolInt> {
@@ -179,10 +191,12 @@ impl FdTable {
     }
 
     pub(crate) fn get(&self, handle: FolInt) -> Option<Arc<FdEntry>> {
+        let idx = Self::slot_index(handle)?;
         self.entries
-            .lock()
+            .read()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&handle)
+            .get(idx)
+            .and_then(|slot| slot.as_ref())
             .cloned()
     }
 
@@ -202,27 +216,37 @@ impl FdTable {
         if matches!(handle, STDIN_HANDLE | STDOUT_HANDLE | STDERR_HANDLE) {
             return true;
         }
+        let Some(idx) = Self::slot_index(handle) else {
+            return false;
+        };
         self.entries
-            .lock()
+            .read()
             .unwrap_or_else(|e| e.into_inner())
-            .contains_key(&handle)
+            .get(idx)
+            .is_some_and(Option::is_some)
     }
 
     pub(crate) fn remove(&self, handle: FolInt) -> Option<Arc<FdEntry>> {
+        let idx = Self::slot_index(handle)?;
         self.entries
-            .lock()
+            .write()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&handle)
+            .get_mut(idx)
+            .and_then(Option::take)
     }
 
     pub(crate) fn remove_matching<F>(&self, handle: FolInt, predicate: F) -> Option<Arc<FdEntry>>
     where
         F: FnOnce(FdKind) -> bool,
     {
-        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        let matches = map.get(&handle).is_some_and(|e| predicate(e.kind()));
+        let idx = Self::slot_index(handle)?;
+        let mut table = self.entries.write().unwrap_or_else(|e| e.into_inner());
+        let matches = table
+            .get(idx)
+            .and_then(|slot| slot.as_ref())
+            .is_some_and(|e| predicate(e.kind()));
         if matches {
-            map.remove(&handle)
+            table.get_mut(idx).and_then(Option::take)
         } else {
             None
         }
@@ -232,8 +256,8 @@ impl FdTable {
     where
         F: FnOnce() -> io::Result<RawFd>,
     {
-        let map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        if map.values().any(|entry| entry.raw_fd() == dst) {
+        let table = self.entries.read().unwrap_or_else(|e| e.into_inner());
+        if table.iter().flatten().any(|entry| entry.raw_fd() == dst) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "target fd is owned by runtime",
