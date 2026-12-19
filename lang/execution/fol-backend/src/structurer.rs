@@ -867,7 +867,6 @@ fn collect_instr_operands(
             record_place_locals(path, reads);
         }
         LoweredInstrKind::Call { args, .. }
-        | LoweredInstrKind::ForeignCall { args, .. }
         | LoweredInstrKind::SpawnCall { args, .. }
         | LoweredInstrKind::AsyncCall { args, .. }
         | LoweredInstrKind::IntrinsicCall { args, .. }
@@ -877,6 +876,9 @@ fn collect_instr_operands(
         | LoweredInstrKind::ClosureRef { env: args, .. }
         | LoweredInstrKind::ConstraintCall { args, .. } => {
             reads.extend(args.iter().copied());
+        }
+        LoweredInstrKind::ForeignCall(fc) => {
+            reads.extend(fc.args.iter().copied());
         }
         LoweredInstrKind::ChannelSend { channel, value }
         | LoweredInstrKind::StoreMutexValue {
@@ -925,17 +927,12 @@ fn collect_instr_operands(
             writes.push(*base);
             reads.extend(values.iter().copied());
         }
-        LoweredInstrKind::Query {
-            relation,
-            rel_args,
-            args,
-            ..
-        } => {
-            if let LoweredQueryRelation::Value(local) = relation {
+        LoweredInstrKind::Query(q) => {
+            if let LoweredQueryRelation::Value(local) = &q.relation {
                 reads.push(*local);
             }
-            reads.extend(rel_args.iter().copied());
-            reads.extend(args.iter().copied());
+            reads.extend(q.rel_args.iter().copied());
+            reads.extend(q.args.iter().copied());
         }
         LoweredInstrKind::ConstructBorrow { owner, path, .. } => {
             reads.push(*owner);
@@ -1038,7 +1035,7 @@ fn collect_terminator_locals(
 fn instr_supports_inline_let(instr: &LoweredInstr) -> bool {
     !matches!(
         instr.kind,
-        LoweredInstrKind::ForeignCall { .. } | LoweredInstrKind::Query { .. }
+        LoweredInstrKind::ForeignCall(_) | LoweredInstrKind::Query(_)
     )
 }
 
@@ -1485,7 +1482,7 @@ fn compute_last_use_moves(
             collect_instr_operands(instr, &mut reads, &mut writes);
             let skip_moves = matches!(
                 instr.kind,
-                LoweredInstrKind::ForeignCall { .. }
+                LoweredInstrKind::ForeignCall(_)
                     | LoweredInstrKind::DropLocal { .. }
                     | LoweredInstrKind::FinalizeEach { .. }
                     | LoweredInstrKind::GiveBackBorrow { .. }

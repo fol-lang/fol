@@ -19,7 +19,8 @@ pub struct BackendSession {
 }
 
 impl BackendSession {
-    pub fn new(workspace: LoweredWorkspace) -> Self {
+    pub fn new(mut workspace: LoweredWorkspace) -> Self {
+        fol_lower::opt::optimize_workspace(&mut workspace);
         let entry_identity = workspace.entry_identity().clone();
         let package_graph = workspace
             .packages()

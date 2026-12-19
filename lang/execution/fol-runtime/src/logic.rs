@@ -25,6 +25,7 @@
 //! yields the finished [`Relation`].
 
 use std::cell::RefCell;
+use std::collections::btree_map::Entry;
 use std::collections::{btree_set, BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Unbounded};
 
@@ -53,15 +54,18 @@ impl<T: Ord + Clone> Relation<T> {
     }
 
     /// Adds a tuple; `false` when it was already present.
+    #[inline]
     pub fn add(&mut self, tuple: T) -> bool {
         self.tuples.insert(tuple)
     }
 
     /// Removes a tuple; `false` when it was absent.
+    #[inline]
     pub fn remove(&mut self, tuple: &T) -> bool {
         self.tuples.remove(tuple)
     }
 
+    #[inline]
     pub fn has(&self, tuple: &T) -> bool {
         self.tuples.contains(tuple)
     }
@@ -327,10 +331,12 @@ impl<K: Ord, T: Ord + Clone> Index<K, T> {
     }
 
     /// The tuples whose bound columns equal `key`.
+    #[inline]
     pub fn get(&self, key: &K) -> &[T] {
         self.groups.get(key).map_or(&[], Vec::as_slice)
     }
 
+    #[inline]
     pub fn contains_key(&self, key: &K) -> bool {
         self.groups.contains_key(key)
     }
@@ -461,7 +467,12 @@ impl<K: Ord, T: Ord + Clone> RecursiveIndex<K, T> {
         }
         if relation.generation == self.generation + 1 {
             for (key, mut tuples) in std::mem::take(&mut self.recent) {
-                self.stable.entry(key).or_default().append(&mut tuples);
+                match self.stable.entry(key) {
+                    Entry::Vacant(slot) => {
+                        slot.insert(tuples);
+                    }
+                    Entry::Occupied(mut slot) => slot.get_mut().append(&mut tuples),
+                }
             }
         } else {
             self.stable.clear();
@@ -477,20 +488,24 @@ impl<K: Ord, T: Ord + Clone> RecursiveIndex<K, T> {
     }
 
     /// Old tuples whose bound columns equal `key`.
+    #[inline]
     pub fn old(&self, key: &K) -> &[T] {
         self.stable.get(key).map_or(&[], Vec::as_slice)
     }
 
     /// Delta tuples whose bound columns equal `key`.
+    #[inline]
     pub fn delta(&self, key: &K) -> &[T] {
         self.recent.get(key).map_or(&[], Vec::as_slice)
     }
 
     /// Old then delta tuples whose bound columns equal `key`.
+    #[inline]
     pub fn full(&self, key: &K) -> impl Iterator<Item = &T> {
         self.old(key).iter().chain(self.delta(key))
     }
 
+    #[inline]
     pub fn contains_key(&self, key: &K) -> bool {
         self.stable.contains_key(key) || self.recent.contains_key(key)
     }

@@ -1663,7 +1663,7 @@ fn fallible_record_vec_and_freestanding_callback_handle_foreign_calls_render_cle
     let rec_vec_call = LoweredInstr {
         id: LoweredInstrId(0),
         result: Some(out_vec),
-        kind: LoweredInstrKind::ForeignCall {
+        kind: LoweredInstrKind::ForeignCall(Box::new(fol_lower::LoweredForeignCall {
             alias: "c".to_string(),
             adapter: "get_items".to_string(),
             symbol: "c_get_items".to_string(),
@@ -1672,7 +1672,7 @@ fn fallible_record_vec_and_freestanding_callback_handle_foreign_calls_render_cle
             callbacks: Box::default(),
             buffer_args: vec![],
             string_args: vec![],
-        },
+        })),
     };
     let rec_vec_rs = render_core_instruction_in_workspace(
         Some(&workspace),
@@ -1696,7 +1696,7 @@ fn fallible_record_vec_and_freestanding_callback_handle_foreign_calls_render_cle
     let freestanding_call = LoweredInstr {
         id: LoweredInstrId(1),
         result: Some(out_handle),
-        kind: LoweredInstrKind::ForeignCall {
+        kind: LoweredInstrKind::ForeignCall(Box::new(fol_lower::LoweredForeignCall {
             alias: "c".to_string(),
             adapter: "transform".to_string(),
             symbol: "c_transform".to_string(),
@@ -1705,7 +1705,7 @@ fn fallible_record_vec_and_freestanding_callback_handle_foreign_calls_render_cle
             callbacks: Box::new(cbs),
             buffer_args: vec![],
             string_args: vec![],
-        },
+        })),
     };
     let freestanding_rs = crate::instructions::render_core_instruction_for_execution(
         Some(&workspace),
@@ -1817,7 +1817,7 @@ fn multi_block_borrow_slots_unwrap_in_keeper_intrinsic_and_call_indirect() {
     let keeper_call = LoweredInstr {
         id: LoweredInstrId(0),
         result: None,
-        kind: LoweredInstrKind::ForeignCall {
+        kind: LoweredInstrKind::ForeignCall(Box::new(fol_lower::LoweredForeignCall {
             alias: "c".to_string(),
             adapter: "install".to_string(),
             symbol: "c_install".to_string(),
@@ -1826,7 +1826,7 @@ fn multi_block_borrow_slots_unwrap_in_keeper_intrinsic_and_call_indirect() {
             callbacks: Box::new(cbs),
             buffer_args: vec![],
             string_args: vec![],
-        },
+        })),
     };
     let keeper_rs = crate::instructions::render_core_instruction_for_execution(
         None,

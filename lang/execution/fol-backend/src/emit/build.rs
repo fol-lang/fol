@@ -255,7 +255,7 @@ fn select_panic_strategy(
                     fol_lower::LoweredInstrKind::SpawnCall { .. }
                         | fol_lower::LoweredInstrKind::ConstructRelation { .. }
                         | fol_lower::LoweredInstrKind::RelationOp { .. }
-                        | fol_lower::LoweredInstrKind::Query { .. }
+                        | fol_lower::LoweredInstrKind::Query(_)
                 )
             })
         })

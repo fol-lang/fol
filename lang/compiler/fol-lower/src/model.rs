@@ -478,6 +478,10 @@ impl LoweredWorkspace {
         self.packages.values()
     }
 
+    pub fn packages_mut(&mut self) -> impl Iterator<Item = &mut LoweredPackage> {
+        self.packages.values_mut()
+    }
+
     pub fn package_count(&self) -> usize {
         self.packages.len()
     }

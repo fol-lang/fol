@@ -225,13 +225,17 @@ fn prune_unused_synthetic_type_decls(
                 use crate::LoweredInstrKind as K;
                 match &instr.kind {
                     K::Call { error_type, .. }
-                    | K::ForeignCall { error_type, .. }
                     | K::AsyncCall { error_type, .. }
                     | K::AwaitEventual { error_type, .. }
                     | K::RuntimeHook { error_type, .. }
                     | K::CallIndirect { error_type, .. }
                     | K::ConstraintCall { error_type, .. } => {
                         if let Some(error_type) = *error_type {
+                            enqueue(error_type);
+                        }
+                    }
+                    K::ForeignCall(fc) => {
+                        if let Some(error_type) = fc.error_type {
                             enqueue(error_type);
                         }
                     }

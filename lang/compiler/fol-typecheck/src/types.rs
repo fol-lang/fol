@@ -2,7 +2,7 @@ use fol_parser::ast::AstNode;
 use fol_types::{FloatWidth, IntWidth};
 use std::{
     cmp::Ordering,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     hash::{Hash, Hasher},
 };
 
@@ -260,7 +260,7 @@ pub enum CheckedType {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TypeTable {
     types: Vec<CheckedType>,
-    canonical_ids: BTreeMap<CheckedType, CheckedTypeId>,
+    canonical_ids: HashMap<CheckedType, CheckedTypeId>,
     has_channel_or_eventual: bool,
 }
 

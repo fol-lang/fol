@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.6] - 2026-12-19
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.7.6
+
+### <!-- 4 -->⚡ Performance
+
+- Single-pass parse and inline asm
+- Hash-indexed joins and fast dedup
+- Shrink IR enums and add lower opt pass
+
 ## [0.7.5] - 2026-12-19
 
 ### <!-- 3 -->📚 Documentation
