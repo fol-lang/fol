@@ -446,33 +446,38 @@ impl<T: Ord + Clone> FolSetWalk<T> {
         let len = values.len();
         let same_set = ptr == self.last_ptr && len == self.last_len;
         if index == 0 || !same_set || index != self.next || self.ahead.is_empty() {
-            let mut batch: Vec<T> = match &self.resume {
-                Some(last) if same_set && index == self.next && index > 0 => values
-                    .as_set()
-                    .range((Bound::Excluded(last), Bound::Unbounded))
-                    .take(SET_WALK_BATCH)
-                    .cloned()
-                    .collect(),
+            let resume_taken = self.resume.take();
+            self.ahead.clear();
+            match &resume_taken {
+                Some(last) if same_set && index == self.next && index > 0 => {
+                    self.ahead.extend(
+                        values
+                            .as_set()
+                            .range((Bound::Excluded(last), Bound::Unbounded))
+                            .take(SET_WALK_BATCH)
+                            .cloned(),
+                    );
+                }
                 _ => {
                     let position = normalize_index(index, len)?;
-                    values
-                        .as_set()
-                        .iter()
-                        .skip(position)
-                        .take(SET_WALK_BATCH)
-                        .cloned()
-                        .collect()
+                    self.ahead.extend(
+                        values
+                            .as_set()
+                            .iter()
+                            .skip(position)
+                            .take(SET_WALK_BATCH)
+                            .cloned(),
+                    );
                 }
-            };
-            if batch.is_empty() {
+            }
+            if self.ahead.is_empty() {
                 return Err(RuntimeError::new(
                     RuntimeErrorKind::InvalidInput,
                     format!("index out of bounds: the len is {len} but the index is {index}"),
                 ));
             }
-            self.resume = batch.last().cloned();
-            batch.reverse();
-            self.ahead = batch;
+            self.resume = self.ahead.last().cloned();
+            self.ahead.reverse();
             self.next = index;
             self.last_ptr = ptr;
             self.last_len = len;

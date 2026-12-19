@@ -139,6 +139,103 @@ pub fn sha256_file_hex(path: &std::path::Path) -> std::io::Result<String> {
 }
 
 fn compress(state: &mut [u32; 8], block: &[u8]) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("sha")
+            && std::arch::is_x86_feature_detected!("sse4.1")
+        {
+            unsafe { compress_x86_shani(state, block) };
+            return;
+        }
+    }
+    compress_scalar(state, block);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sha", enable = "sse4.1")]
+unsafe fn compress_x86_shani(state: &mut [u32; 8], block: &[u8]) {
+    use core::arch::x86_64::*;
+
+    let shuf_mask = _mm_set_epi64x(0x0c0d_0e0f_0809_0a0b, 0x0405_0607_0001_0203);
+    let tmp0 = _mm_loadu_si128(state.as_ptr() as *const __m128i);
+    let tmp1 = _mm_loadu_si128(state.as_ptr().add(4) as *const __m128i);
+    let mut state0 = _mm_shuffle_epi32::<0xB1>(tmp0);
+    let mut state1 = _mm_shuffle_epi32::<0x1B>(tmp1);
+    let mut abef = _mm_alignr_epi8::<8>(state0, state1);
+    let mut cdgh = _mm_blend_epi16::<0xF0>(state1, state0);
+    let abef_save = abef;
+    let cdgh_save = cdgh;
+
+    macro_rules! load_msg {
+        ($ptr:expr, $off:expr) => {
+            _mm_shuffle_epi8(_mm_loadu_si128($ptr.add($off) as *const __m128i), shuf_mask)
+        };
+    }
+    macro_rules! round4 {
+        ($k:expr, $m:expr) => {{
+            let msg = _mm_add_epi32(
+                $m,
+                _mm_loadu_si128(ROUND_CONSTANTS.as_ptr().add($k) as *const __m128i),
+            );
+            cdgh = _mm_sha256rnds2_epu32(cdgh, abef, msg);
+            let msg = _mm_shuffle_epi32::<0x0E>(msg);
+            abef = _mm_sha256rnds2_epu32(abef, cdgh, msg);
+        }};
+    }
+    macro_rules! schedule {
+        ($m0:expr, $m1:expr, $m2:expr, $m3:expr) => {{
+            let t = _mm_alignr_epi8::<4>($m3, $m2);
+            $m0 = _mm_add_epi32(_mm_sha256msg1_epu32($m0, $m1), t);
+            $m0 = _mm_sha256msg2_epu32($m0, $m3);
+        }};
+    }
+
+    let ptr = block.as_ptr();
+    let mut msg0 = load_msg!(ptr, 0);
+    let mut msg1 = load_msg!(ptr, 16);
+    let mut msg2 = load_msg!(ptr, 32);
+    let mut msg3 = load_msg!(ptr, 48);
+
+    round4!(0, msg0);
+    round4!(4, msg1);
+    schedule!(msg0, msg1, msg2, msg3);
+    round4!(8, msg2);
+    schedule!(msg1, msg2, msg3, msg0);
+    round4!(12, msg3);
+    schedule!(msg2, msg3, msg0, msg1);
+    round4!(16, msg0);
+    schedule!(msg3, msg0, msg1, msg2);
+    round4!(20, msg1);
+    schedule!(msg0, msg1, msg2, msg3);
+    round4!(24, msg2);
+    schedule!(msg1, msg2, msg3, msg0);
+    round4!(28, msg3);
+    schedule!(msg2, msg3, msg0, msg1);
+    round4!(32, msg0);
+    schedule!(msg3, msg0, msg1, msg2);
+    round4!(36, msg1);
+    schedule!(msg0, msg1, msg2, msg3);
+    round4!(40, msg2);
+    schedule!(msg1, msg2, msg3, msg0);
+    round4!(44, msg3);
+    schedule!(msg2, msg3, msg0, msg1);
+    round4!(48, msg0);
+    schedule!(msg3, msg0, msg1, msg2);
+    round4!(52, msg1);
+    round4!(56, msg2);
+    round4!(60, msg3);
+
+    abef = _mm_add_epi32(abef, abef_save);
+    cdgh = _mm_add_epi32(cdgh, cdgh_save);
+    state0 = _mm_shuffle_epi32::<0x1B>(abef);
+    state1 = _mm_shuffle_epi32::<0xB1>(cdgh);
+    let out0 = _mm_blend_epi16::<0xF0>(state0, state1);
+    let out1 = _mm_alignr_epi8::<8>(state1, state0);
+    _mm_storeu_si128(state.as_mut_ptr() as *mut __m128i, out0);
+    _mm_storeu_si128(state.as_mut_ptr().add(4) as *mut __m128i, out1);
+}
+
+fn compress_scalar(state: &mut [u32; 8], block: &[u8]) {
     let mut schedule = [0u32; 64];
     for (index, word) in block.chunks_exact(4).enumerate() {
         schedule[index] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
