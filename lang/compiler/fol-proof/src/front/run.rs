@@ -118,6 +118,16 @@ pub(super) fn proof_jobs() -> usize {
         .unwrap_or(1)
 }
 
+pub(super) fn wave_worker_count(jobs: usize, pending: usize) -> usize {
+    if pending <= 1 || jobs <= 1 {
+        return 1;
+    }
+    if std::env::var_os("FOL_PROOF_JOBS").is_some() {
+        return jobs.min(pending).max(1);
+    }
+    (pending / 4).max(2).min(jobs).min(12)
+}
+
 /// Partitions declarations into dependency-safe waves preserving source order.
 /// Independent non-axiom, non-`[smp]` theorems share a wave; definitions,
 /// `[smp]` lemmas, contract specs, and dependent theorems act as wave barriers.
@@ -401,7 +411,7 @@ pub fn check(
             let mut parallel_results: Vec<Option<crate::session::ParallelThmResult>> =
                 (0..wave.len()).map(|_| None).collect();
             if pending_slots.len() >= 2 {
-                let worker_count = jobs.min(pending_slots.len());
+                let worker_count = wave_worker_count(jobs, pending_slots.len());
                 let next_job = AtomicUsize::new(0);
                 let out_results: Mutex<&mut Vec<Option<crate::session::ParallelThmResult>>> =
                     Mutex::new(&mut parallel_results);
@@ -417,14 +427,15 @@ pub fn check(
                             .stack_size(crate::engine::STACK_SIZE)
                             .spawn_scoped(scope, move || {
                                 crate::engine::mark_big_stack();
+                                let mut local = base_session.clone_for_worker();
                                 loop {
                                     let job_idx = next_job.fetch_add(1, Ordering::Relaxed);
                                     if job_idx >= pending_ref.len() {
                                         break;
                                     }
                                     let (slot_idx, decl_idx) = pending_ref[job_idx];
-                                    let res = base_session
-                                        .check_thm_isolated(&input.decls[decl_idx].module);
+                                    let res =
+                                        local.check_thm_on_worker(&input.decls[decl_idx].module);
                                     out_results.lock().unwrap()[slot_idx] = Some(res);
                                 }
                             })

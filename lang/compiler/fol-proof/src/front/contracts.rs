@@ -658,7 +658,7 @@ fn check_contract_batch(
 
         let mut worker_out: Vec<Option<Result<String, String>>> =
             (0..wave.len()).map(|_| None).collect();
-        let worker_count = jobs.min(pending_jobs.len());
+        let worker_count = super::run::wave_worker_count(jobs, pending_jobs.len());
         let next_job = AtomicUsize::new(0);
         let results_mutex: Mutex<&mut Vec<Option<Result<String, String>>>> =
             Mutex::new(&mut worker_out);
@@ -675,6 +675,7 @@ fn check_contract_batch(
                     .stack_size(crate::engine::STACK_SIZE)
                     .spawn_scoped(scope, move || {
                         crate::engine::mark_big_stack();
+                        let mut local = base_session.clone_for_worker();
                         loop {
                             let j = next_job.fetch_add(1, Ordering::Relaxed);
                             if j >= jobs_ref.len() {
@@ -682,7 +683,7 @@ fn check_contract_batch(
                             }
                             let job = &jobs_ref[j];
                             let c = &input.contracts[job.contract_idx];
-                            let mut local = base_session.clone();
+                            let mark = local.engine.statement_checkpoint();
                             let outcome =
                                 match build_contract_statement(&mut local.engine, &job.rfn, c) {
                                     Ok((param_fvars, req_exprs, _, holds_expr, spec_ty)) => {
@@ -714,6 +715,7 @@ fn check_contract_batch(
                                     }
                                     Err(msg) => Err(msg),
                                 };
+                            local.engine.discard_statement(mark);
                             results_mutex.lock().unwrap()[job.slot] = Some(outcome);
                         }
                     })

@@ -5,7 +5,7 @@ use std::path::Path;
 use fol_proof::front::{check, ProofOptions};
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("fol_rattle_v2_{name}_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fol_proof_cw_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
     dir
@@ -403,5 +403,62 @@ pro[exp] mutated_after_guard(a0: int): int = {
         "default check must reject mutated_after_guard"
     );
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn prelude_cache_roundtrip_matches_fresh_build_and_recovers_from_corruption() {
+    let dir = temp_dir("prelude_cache");
+    std::env::set_var("FOL_PRELUDE_CACHE_DIR", &dir);
+    std::env::remove_var("FOL_NO_PRELUDE_CACHE");
+
+    let fresh = fol_proof::prelude::build_for_fresh(64).expect("fresh prelude");
+    let first = fol_proof::prelude::build_for(64).expect("populate cache");
+    let cached = fol_proof::prelude::build_for(64).expect("load from cache");
+
+    assert_eq!(fresh.prelude_len, first.prelude_len);
+    assert_eq!(fresh.prelude_len, cached.prelude_len);
+    assert_eq!(fresh.engine.emitted.len(), cached.engine.emitted.len());
+    assert_eq!(fresh.engine.heights.len(), cached.engine.heights.len());
+    assert_eq!(
+        fresh.engine.globals.info.len(),
+        cached.engine.globals.info.len()
+    );
+    assert_eq!(
+        fresh.engine.globals.fingerprints,
+        cached.engine.globals.fingerprints
+    );
+    let render_vec =
+        |s: &fol_proof::session::Session, names: &[fol_kernel::NameId]| -> Vec<String> {
+            names
+                .iter()
+                .map(|&n| s.engine.k.store.render_name(n))
+                .collect()
+        };
+    assert_eq!(
+        render_vec(&fresh, &fresh.engine.globals.order),
+        render_vec(&cached, &cached.engine.globals.order)
+    );
+    assert_eq!(
+        render_vec(&fresh, &fresh.engine.globals.smp),
+        render_vec(&cached, &cached.engine.globals.smp)
+    );
+    assert_eq!(
+        render_vec(&fresh, &fresh.engine.globals.instances),
+        render_vec(&cached, &cached.engine.globals.instances)
+    );
+
+    let cache_files: Vec<_> = std::fs::read_dir(&dir)
+        .expect("read cache dir")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .collect();
+    assert_eq!(cache_files.len(), 1, "expected 1 prelude cache file");
+
+    std::fs::write(&cache_files[0], "FOL_PRELUDE_CACHE_V1\nCORRUPTED\n").expect("corrupt cache");
+    let recovered = fol_proof::prelude::build_for(64).expect("recover from corrupt cache");
+    assert_eq!(recovered.prelude_len, fresh.prelude_len);
+
+    std::env::remove_var("FOL_PRELUDE_CACHE_DIR");
     let _ = std::fs::remove_dir_all(&dir);
 }

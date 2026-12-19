@@ -9,6 +9,8 @@
 //! proposition `True`/`False`. The `std::logic` axioms are
 //! `std.logic.propext`, `std.logic.quot_sound`, and `std.logic.choice`.
 
+use std::path::PathBuf;
+
 use fol_kernel::{Declaration, NameId};
 
 use crate::engine::{kernel_limits, Engine, GlobalKind, DEFAULT_FUEL};
@@ -120,7 +122,7 @@ fn add_raw(e: &mut Engine, file: &str, text: &str) -> Result<(), String> {
     let forms = crate::text::parse_sexps(text).map_err(|x| format!("{file}: {x}"))?;
     for f in &forms {
         let decl = {
-            let heights = e.heights.clone();
+            let heights = &e.heights;
             let h = move |n: NameId| heights.get(&n).copied().unwrap_or(0);
             let mut r = crate::raw::RawReader::new(&mut e.k.store, &h);
             r.decl(f).map_err(|x| format!("{file}: {x}"))?
@@ -180,6 +182,15 @@ fn register_type(e: &mut Engine, n: NameId) {
 }
 
 pub fn build_for(pointer_width: u16) -> Result<Session, String> {
+    if let Some(session) = try_load_cached(pointer_width) {
+        return Ok(session);
+    }
+    let session = build_for_fresh(pointer_width)?;
+    save_cached(pointer_width, &session);
+    Ok(session)
+}
+
+pub fn build_for_fresh(pointer_width: u16) -> Result<Session, String> {
     let mut s = Session::empty_for(pointer_width);
     for src in sources_for(pointer_width) {
         let (file, text) = (src.file.as_str(), src.text.as_str());
@@ -205,4 +216,281 @@ pub fn build_for(pointer_width: u16) -> Result<Session, String> {
 
 pub fn build() -> Result<Session, String> {
     build_for(fol_types::IntWidth::DEFAULT_POINTER_WIDTH)
+}
+
+const CACHE_MAGIC: &str = "FOL_PRELUDE_CACHE_V1";
+
+fn prelude_cache_path(pointer_width: u16, fp: u64) -> Option<PathBuf> {
+    if std::env::var_os("FOL_NO_PRELUDE_CACHE").is_some() {
+        return None;
+    }
+    let dir = std::env::var_os("FOL_PRELUDE_CACHE_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("XDG_CACHE_HOME")
+                .filter(|v| !v.is_empty())
+                .map(|d| PathBuf::from(d).join("fol"))
+        })
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".cache").join("fol"))
+        })
+        .unwrap_or_else(|| std::env::temp_dir().join("fol-cache"));
+    Some(dir.join(format!("prelude-v1-p{pointer_width}-{fp:016x}.cache")))
+}
+
+fn serialize_prelude_cache(pointer_width: u16, fp: u64, session: &Session) -> String {
+    let e = &session.engine;
+    let mut out = String::new();
+    out.push_str(CACHE_MAGIC);
+    out.push('\n');
+    out.push_str(&format!("WIDTH {pointer_width}\n"));
+    out.push_str(&format!("FP {fp:016x}\n"));
+    out.push_str(&format!("DECLS {}\n", e.emitted.len()));
+    out.push_str("META_BEGIN\n");
+
+    let mut info_rows: Vec<(String, &GlobalKind)> = e
+        .globals
+        .info
+        .iter()
+        .map(|(&n, k)| (e.k.store.render_name(n), k))
+        .collect();
+    info_rows.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, kind) in info_rows {
+        match kind {
+            GlobalKind::Type {
+                ctors,
+                fields,
+                structure,
+            } => {
+                out.push_str("K_TYPE\t");
+                out.push_str(&name);
+                out.push('\t');
+                out.push(if *structure { '1' } else { '0' });
+                for (c, fs) in ctors.iter().zip(fields.iter()) {
+                    out.push('\t');
+                    out.push_str(&e.k.store.render_name(*c));
+                    out.push('=');
+                    out.push_str(&fs.join(","));
+                }
+                out.push('\n');
+            }
+            GlobalKind::Fun { eqns, recursive } => {
+                out.push_str("K_FUN\t");
+                out.push_str(&name);
+                out.push('\t');
+                out.push(if *recursive { '1' } else { '0' });
+                for eq in eqns {
+                    out.push('\t');
+                    out.push_str(&e.k.store.render_name(*eq));
+                }
+                out.push('\n');
+            }
+            GlobalKind::Log { ctors } => {
+                out.push_str("K_LOG\t");
+                out.push_str(&name);
+                for c in ctors {
+                    out.push('\t');
+                    out.push_str(&e.k.store.render_name(*c));
+                }
+                out.push('\n');
+            }
+            GlobalKind::Thm { axm } => {
+                out.push_str("K_THM\t");
+                out.push_str(&name);
+                out.push('\t');
+                out.push(if *axm { '1' } else { '0' });
+                out.push('\n');
+            }
+        }
+    }
+    for &n in &e.globals.smp {
+        out.push_str("S\t");
+        out.push_str(&e.k.store.render_name(n));
+        out.push('\n');
+    }
+    for &n in &e.globals.instances {
+        out.push_str("I\t");
+        out.push_str(&e.k.store.render_name(n));
+        out.push('\n');
+    }
+    let mut axioms: Vec<String> = e
+        .globals
+        .user_axioms
+        .iter()
+        .map(|&n| e.k.store.render_name(n))
+        .collect();
+    axioms.sort();
+    for a in axioms {
+        out.push_str("A\t");
+        out.push_str(&a);
+        out.push('\n');
+    }
+    for &(pred, dec) in &e.globals.decidable {
+        out.push_str("D\t");
+        out.push_str(&e.k.store.render_name(pred));
+        out.push('\t');
+        out.push_str(&e.k.store.render_name(dec));
+        out.push('\n');
+    }
+    for (fol_name, &hash) in &e.globals.fingerprints {
+        out.push_str(&format!("F\t{fol_name}\t{hash:016x}\n"));
+    }
+    out.push_str("META_END\n");
+    out.push_str(&fol_kernel::write_export(&e.k.store, &e.emitted));
+    out
+}
+
+fn deserialize_prelude_cache(pointer_width: u16, expected_fp: u64, text: &str) -> Option<Session> {
+    fn next_line<'a>(s: &mut &'a str) -> Option<&'a str> {
+        let (line, tail) = s.split_once('\n')?;
+        *s = tail;
+        Some(line.strip_suffix('\r').unwrap_or(line))
+    }
+    let mut rest = text;
+    if next_line(&mut rest)? != CACHE_MAGIC {
+        return None;
+    }
+    let width: u16 = next_line(&mut rest)?.strip_prefix("WIDTH ")?.parse().ok()?;
+    if width != pointer_width {
+        return None;
+    }
+    let fp = u64::from_str_radix(next_line(&mut rest)?.strip_prefix("FP ")?, 16).ok()?;
+    if fp != expected_fp {
+        return None;
+    }
+    let expected_decls: usize = next_line(&mut rest)?.strip_prefix("DECLS ")?.parse().ok()?;
+    if next_line(&mut rest)? != "META_BEGIN" {
+        return None;
+    }
+    let mut meta_lines = Vec::new();
+    loop {
+        let line = next_line(&mut rest)?;
+        if line == "META_END" {
+            break;
+        }
+        meta_lines.push(line);
+    }
+
+    let mut s = Session::empty_for(pointer_width);
+    let limits = kernel_limits(DEFAULT_FUEL);
+    let mut reader = fol_kernel::ExportReader::new(rest);
+    while let Some(item) = reader.next_declaration(&mut s.engine.k.store) {
+        let (_, decl) = item.ok()?;
+        s.engine.add_decl(decl, limits).ok()?;
+    }
+    if s.engine.emitted.len() != expected_decls {
+        return None;
+    }
+
+    let existing_name = |e: &mut Engine, raw: &str| -> Option<NameId> {
+        let n = e.k.store.name(raw);
+        e.k.env.contains(n).then_some(n)
+    };
+    for line in meta_lines {
+        let mut parts = line.split('\t');
+        match parts.next()? {
+            "K_TYPE" => {
+                let n = existing_name(&mut s.engine, parts.next()?)?;
+                let structure = parts.next()? == "1";
+                let mut ctors = Vec::new();
+                let mut fields = Vec::new();
+                for item in parts {
+                    let (cname, fstr) = item.split_once('=')?;
+                    ctors.push(existing_name(&mut s.engine, cname)?);
+                    let fvec = if fstr.is_empty() {
+                        Vec::new()
+                    } else {
+                        fstr.split(',').map(str::to_string).collect()
+                    };
+                    fields.push(fvec);
+                }
+                s.engine.globals.info.insert(
+                    n,
+                    GlobalKind::Type {
+                        ctors,
+                        fields,
+                        structure,
+                    },
+                );
+            }
+            "K_FUN" => {
+                let n = existing_name(&mut s.engine, parts.next()?)?;
+                let recursive = parts.next()? == "1";
+                let mut eqns = Vec::new();
+                for eq in parts {
+                    eqns.push(existing_name(&mut s.engine, eq)?);
+                }
+                s.engine
+                    .globals
+                    .info
+                    .insert(n, GlobalKind::Fun { eqns, recursive });
+            }
+            "K_LOG" => {
+                let n = existing_name(&mut s.engine, parts.next()?)?;
+                let mut ctors = Vec::new();
+                for c in parts {
+                    ctors.push(existing_name(&mut s.engine, c)?);
+                }
+                s.engine.globals.info.insert(n, GlobalKind::Log { ctors });
+            }
+            "K_THM" => {
+                let n = existing_name(&mut s.engine, parts.next()?)?;
+                let axm = parts.next()? == "1";
+                s.engine.globals.info.insert(n, GlobalKind::Thm { axm });
+            }
+            "S" => {
+                let n = existing_name(&mut s.engine, parts.next()?)?;
+                s.engine.globals.smp.push(n);
+            }
+            "I" => {
+                let n = existing_name(&mut s.engine, parts.next()?)?;
+                s.engine.globals.instances.push(n);
+            }
+            "A" => {
+                let n = existing_name(&mut s.engine, parts.next()?)?;
+                s.engine.globals.user_axioms.insert(n);
+            }
+            "D" => {
+                let pred = existing_name(&mut s.engine, parts.next()?)?;
+                let dec = existing_name(&mut s.engine, parts.next()?)?;
+                s.engine.globals.decidable.push((pred, dec));
+            }
+            "F" => {
+                let fol_name = parts.next()?.to_string();
+                let hash = u64::from_str_radix(parts.next()?, 16).ok()?;
+                s.engine.globals.fingerprints.insert(fol_name, hash);
+            }
+            _ => return None,
+        }
+    }
+    s.prelude_len = s.engine.emitted.len();
+    s.records.clear();
+    Some(s)
+}
+
+fn try_load_cached(pointer_width: u16) -> Option<Session> {
+    let fp = crate::cache::prelude_fingerprint_for(pointer_width);
+    let path = prelude_cache_path(pointer_width, fp)?;
+    let text = std::fs::read_to_string(path).ok()?;
+    deserialize_prelude_cache(pointer_width, fp, &text)
+}
+
+fn save_cached(pointer_width: u16, session: &Session) {
+    let fp = crate::cache::prelude_fingerprint_for(pointer_width);
+    let Some(path) = prelude_cache_path(pointer_width, fp) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        if std::fs::create_dir_all(parent).is_err() {
+            return;
+        }
+    }
+    let content = serialize_prelude_cache(pointer_width, fp, session);
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    if std::fs::write(&tmp, content).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
 }
