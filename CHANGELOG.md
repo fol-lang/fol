@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.7.10] - 2026-12-19
+
+### <!-- 0 -->⛰️  Features
+
+- Expand semantic tokens with FOL modifiers
+- Rich hover, c-header def, and logic info
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Fix protocol keys, hover range, and proof trace
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.7.10
+
 ## [0.7.9] - 2026-12-19
 
 ### <!-- 1 -->🐛 Bug Fixes

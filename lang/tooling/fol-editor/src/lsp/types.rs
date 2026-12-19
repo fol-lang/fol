@@ -105,7 +105,7 @@ pub struct LspServerCapabilities {
     pub definition_provider: bool,
     pub document_symbol_provider: bool,
     pub workspace_symbol_provider: Option<bool>,
-    pub formatting_provider: Option<bool>,
+    pub document_formatting_provider: Option<bool>,
     pub code_action_provider: Option<bool>,
     pub signature_help_provider: Option<LspSignatureHelpOptions>,
     pub references_provider: Option<bool>,
@@ -128,7 +128,7 @@ fol_json::json_struct! {
         definition_provider: "definitionProvider",
         document_symbol_provider: "documentSymbolProvider",
         workspace_symbol_provider: "workspaceSymbolProvider" [default, skip_if = Option::is_none],
-        formatting_provider: "formattingProvider" [default, skip_if = Option::is_none],
+        document_formatting_provider: "documentFormattingProvider" [default, skip_if = Option::is_none],
         code_action_provider: "codeActionProvider" [default, skip_if = Option::is_none],
         signature_help_provider: "signatureHelpProvider" [default, skip_if = Option::is_none],
         references_provider: "referencesProvider" [default, skip_if = Option::is_none],
@@ -249,7 +249,7 @@ pub struct LspSemanticTokensLegend {
 fol_json::json_struct! {
     LspSemanticTokensLegend {
         token_types: "tokenTypes",
-        token_modifiers: "tokenModifiers" [default, skip_if = Vec::is_empty],
+        token_modifiers: "tokenModifiers" [default],
     }
 }
 
@@ -266,14 +266,28 @@ fol_json::json_struct! {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspWorkspaceFolder {
+    pub uri: String,
+    pub name: String,
+}
+fol_json::json_struct! {
+    LspWorkspaceFolder {
+        uri: "uri",
+        name: "name" [default],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspInitializeParams {
     pub root_uri: Option<String>,
     pub root_path: Option<String>,
+    pub workspace_folders: Vec<LspWorkspaceFolder>,
 }
 fol_json::json_struct! {
     LspInitializeParams {
         root_uri: "rootUri" [default, skip_if = Option::is_none],
         root_path: "rootPath" [default, skip_if = Option::is_none],
+        workspace_folders: "workspaceFolders" [default, skip_if = Vec::is_empty],
     }
 }
 
@@ -652,14 +666,68 @@ fol_json::json_struct! {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspMarkupContent {
+    pub kind: String,
+    pub value: String,
+}
+fol_json::json_struct! {
+    LspMarkupContent {
+        kind: "kind",
+        value: "value",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspHover {
     pub contents: String,
     pub range: Option<LspRange>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LspHoverWire {
+    contents: LspMarkupContent,
+    range: Option<LspRange>,
+}
 fol_json::json_struct! {
-    LspHover {
+    LspHoverWire {
         contents: "contents",
         range: "range" [default, skip_if = Option::is_none],
+    }
+}
+
+impl fol_json::ToJson for LspHover {
+    fn to_json(&self, out: &mut fol_json::Writer) {
+        let wire = LspHoverWire {
+            contents: LspMarkupContent {
+                kind: "markdown".to_string(),
+                value: self.contents.clone(),
+            },
+            range: self.range,
+        };
+        wire.to_json(out);
+    }
+}
+
+impl fol_json::FromJson for LspHover {
+    fn from_json(input: &mut fol_json::Reader<'_>) -> fol_json::Result<Self> {
+        let value = fol_json::Value::from_json(input)?;
+        let Some(map) = value.as_object() else {
+            return Err(fol_json::Error::custom("expected hover object"));
+        };
+        let contents = match map.get("contents") {
+            Some(fol_json::Value::String(text)) => text.clone(),
+            Some(fol_json::Value::Object(markup)) => markup
+                .get("value")
+                .and_then(fol_json::Value::as_str)
+                .ok_or_else(|| fol_json::Error::missing_field("value"))?
+                .to_string(),
+            _ => return Err(fol_json::Error::missing_field("contents")),
+        };
+        let range = match map.get("range") {
+            Some(fol_json::Value::Null) | None => None,
+            Some(other) => Some(fol_json::from_value(other.clone())?),
+        };
+        Ok(Self { contents, range })
     }
 }
 

@@ -1014,7 +1014,11 @@ mod tests {
                     let mut hit = hay.clone();
                     let pos = hlen - nlen;
                     hit[pos..].copy_from_slice(&miss);
-                    assert_eq!(find_subslice(&hit, &miss), Some(pos), "hlen={hlen} nlen={nlen}");
+                    assert_eq!(
+                        find_subslice(&hit, &miss),
+                        Some(pos),
+                        "hlen={hlen} nlen={nlen}"
+                    );
                 }
             }
         }

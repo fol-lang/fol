@@ -31,10 +31,35 @@ use super::types::{
     LspSignatureHelp, LspSignatureInformation, LspWorkspaceSymbol,
 };
 
-const SEMANTIC_TOKEN_TYPES: &[&str] = &["namespace", "type", "function", "parameter", "variable"];
+const SEMANTIC_TOKEN_TYPES: &[&str] = &[
+    "namespace",
+    "type",
+    "function",
+    "parameter",
+    "variable",
+    "method",
+    "interface",
+    "typeParameter",
+    "label",
+    "property",
+    "enumMember",
+    "macro",
+];
+const SEMANTIC_TOKEN_MODIFIERS: &[&str] =
+    &["mutable", "async", "moved", "borrowed", "foreign", "erased"];
+
+const MOD_MUTABLE: u32 = 1 << 0;
+const MOD_ASYNC: u32 = 1 << 1;
+const MOD_BORROWED: u32 = 1 << 3;
+const MOD_FOREIGN: u32 = 1 << 4;
+const MOD_ERASED: u32 = 1 << 5;
 
 pub(super) fn semantic_token_types() -> &'static [&'static str] {
     SEMANTIC_TOKEN_TYPES
+}
+
+pub(super) fn semantic_token_modifiers() -> &'static [&'static str] {
+    SEMANTIC_TOKEN_MODIFIERS
 }
 
 #[derive(Debug)]
@@ -154,8 +179,13 @@ impl SemanticSnapshot {
         let typed_package = typed.package(&package.identity)?;
         let cursor_offset = offset_for_position(&document.text, position)?;
         let call_site = self.call_site_at_position(program, document, cursor_offset)?;
-        let reference = reference_for_syntax_id(program, call_site.callee_syntax_id)?;
-        let symbol_id = reference.resolved?;
+        let symbol_id = reference_for_syntax_id(program, call_site.callee_syntax_id)
+            .and_then(|reference| reference.resolved)
+            .or_else(|| {
+                typed_package
+                    .program
+                    .method_call_target(call_site.callee_syntax_id)
+            })?;
         let declared_type = typed_package
             .program
             .typed_symbol(symbol_id)?
@@ -267,14 +297,20 @@ impl SemanticSnapshot {
     }
 
     pub(super) fn semantic_tokens_for_current_path(&self) -> Vec<u32> {
-        let Some(program) = self.current_program() else {
+        let Some((package, program)) = self.current_resolved_package() else {
             return Vec::new();
         };
         let Some(analyzed_path) = self.analyzed_path.as_ref() else {
             return Vec::new();
         };
+        let typed_program = self
+            .typed_workspace
+            .as_ref()
+            .and_then(|typed| typed.package(&package.identity))
+            .map(|pkg| &pkg.program);
         let path_text = analyzed_path.to_string_lossy();
-        let mut entries = std::collections::BTreeSet::new();
+        let mut entries: std::collections::BTreeMap<(u32, u32), (u32, u32, u32)> =
+            std::collections::BTreeMap::new();
 
         for symbol in program.all_symbols() {
             let Some(origin) = symbol.origin.as_ref() else {
@@ -286,11 +322,6 @@ impl SemanticSnapshot {
             if file != path_text.as_ref() {
                 continue;
             }
-            // Explicit parameters carry their own source-name origin and must
-            // be tokenized at the declaration site. Only a receiver routine's
-            // synthesized `self` still borrows the routine header origin; it
-            // has no source token and would otherwise repaint the routine
-            // name as a parameter.
             if matches!(symbol.kind, fol_resolver::SymbolKind::Parameter) && symbol.name == "self" {
                 continue;
             }
@@ -303,7 +334,10 @@ impl SemanticSnapshot {
             if length == 0 {
                 continue;
             }
-            entries.insert((line, start, length, token_type, 0_u32));
+            let modifiers = semantic_token_modifiers_for_symbol(program, typed_program, symbol);
+            entries
+                .entry((line, start))
+                .or_insert((length, token_type, modifiers));
         }
 
         for reference in program.all_references() {
@@ -334,13 +368,46 @@ impl SemanticSnapshot {
             if length == 0 {
                 continue;
             }
-            entries.insert((line, start, length, token_type, 0_u32));
+            let modifiers = semantic_token_modifiers_for_symbol(program, typed_program, symbol);
+            entries
+                .entry((line, start))
+                .or_insert((length, token_type, modifiers));
+        }
+
+        if let Some(typed_program) = typed_program {
+            for (syntax_id, symbol_id) in typed_program.method_call_targets() {
+                let Some(origin) = program.syntax_index().origin(syntax_id) else {
+                    continue;
+                };
+                let Some(file) = origin.file.as_deref() else {
+                    continue;
+                };
+                if file != path_text.as_ref() {
+                    continue;
+                }
+                let line = origin.line.saturating_sub(1) as u32;
+                let start = origin.column.saturating_sub(1) as u32;
+                let length = origin.length as u32;
+                if length == 0 {
+                    continue;
+                }
+                let modifiers = program
+                    .symbol(symbol_id)
+                    .map(|sym| {
+                        semantic_token_modifiers_for_symbol(program, Some(typed_program), sym)
+                    })
+                    .unwrap_or(0);
+                entries
+                    .entry((line, start))
+                    .or_insert((length, 5_u32, modifiers));
+            }
         }
 
         let mut data = Vec::with_capacity(entries.len() * 5);
         let mut previous_line = 0_u32;
         let mut previous_start = 0_u32;
-        for (index, (line, start, length, token_type, modifiers)) in entries.into_iter().enumerate()
+        for (index, ((line, start), (length, token_type, modifiers))) in
+            entries.into_iter().enumerate()
         {
             let delta_line = if index == 0 {
                 line
@@ -1881,10 +1948,14 @@ impl SemanticSnapshot {
         let theorem = (symbol.kind == fol_resolver::SymbolKind::Theorem)
             .then(|| self.hover_for_theorem(symbol))
             .flatten();
+        let proof_suffix = (symbol.kind == fol_resolver::SymbolKind::Routine)
+            .then(|| self.routine_proof_hover_suffix(symbol))
+            .flatten()
+            .unwrap_or_default();
         Some(LspHover {
             contents: theorem.unwrap_or_else(|| {
                 format!(
-                    "{} {}: {}{}{}{}{}{}",
+                    "{} {}: {}{}{}{}{}{}{}",
                     kind_label,
                     symbol.name,
                     type_summary,
@@ -1892,7 +1963,8 @@ impl SemanticSnapshot {
                     borrow_summary,
                     pointer_summary,
                     foreign_summary,
-                    logic_summary
+                    logic_summary,
+                    proof_suffix
                 )
             }),
             range: origin.map(|origin| {
@@ -1914,7 +1986,24 @@ impl SemanticSnapshot {
         reference: &fol_resolver::ResolvedReference,
         position: LspPosition,
     ) -> Option<LspHover> {
-        self.hover_for_symbol(reference.resolved?, position, Some(reference.scope))
+        let mut hover =
+            self.hover_for_symbol(reference.resolved?, position, Some(reference.scope))?;
+        if let (Some((_, program)), Some(syntax_id)) =
+            (self.current_resolved_package(), reference.anchor())
+        {
+            if let Some(origin) = program.syntax_index().origin(syntax_id) {
+                hover.range = Some(location_to_range(&fol_diagnostics::DiagnosticLocation {
+                    file: origin
+                        .file
+                        .as_deref()
+                        .map(|file| self.map_analyzed_file_to_source(file)),
+                    line: origin.line,
+                    column: origin.column,
+                    length: Some(origin.length),
+                }));
+            }
+        }
+        Some(hover)
     }
 
     // COMPILER-BACKED: the textual layer only locates the operand adjacent to
@@ -2089,24 +2178,60 @@ impl SemanticSnapshot {
         })
     }
 
-    // COMPILER-BACKED: resolved symbol origin (no text fallback)
+    // COMPILER-BACKED: expression-level hover fallback via TypedNode when no
+    // symbol/reference sits directly under the cursor.
+    pub(super) fn hover_for_expression_at(&self, position: LspPosition) -> Option<LspHover> {
+        let (package, program) = self.current_resolved_package()?;
+        let analyzed_path = self.analyzed_path.as_ref()?;
+        let typed_package = self.typed_workspace.as_ref()?.package(&package.identity)?;
+        let syntax_id = self
+            .span_index(program)
+            .syntax_at_position(analyzed_path.as_path(), position)?;
+        let node = typed_package.program.typed_node(syntax_id)?;
+        let type_id = node.inferred_type?;
+        let table = typed_package.program.type_table();
+        let rendered = render_checked_type(table, type_id);
+        let contents = match node.recoverable_effect {
+            Some(effect) => {
+                let err = render_checked_type(table, effect.error_type);
+                format!("```fol\n{rendered} / {err}\n```")
+            }
+            None => format!("```fol\n{rendered}\n```"),
+        };
+        let range = program.syntax_index().origin(syntax_id).map(|origin| {
+            location_to_range(&fol_diagnostics::DiagnosticLocation {
+                file: origin
+                    .file
+                    .as_deref()
+                    .map(|file| self.map_analyzed_file_to_source(file)),
+                line: origin.line,
+                column: origin.column,
+                length: Some(origin.length),
+            })
+        });
+        Some(LspHover { contents, range })
+    }
+
+    // COMPILER-BACKED: resolved symbol origin (or C header origin for foreign routines)
     pub(super) fn definition_for_symbol(
         &self,
         symbol_id: fol_resolver::SymbolId,
     ) -> Option<LspLocation> {
         let (_, program) = self.current_resolved_package()?;
         let symbol = program.symbol(symbol_id)?;
-        let origin = symbol.origin.as_ref()?;
-        let file = self.map_analyzed_file_to_source(origin.file.as_ref()?);
-        Some(LspLocation {
-            uri: format!("file://{file}"),
-            range: location_to_range(&fol_diagnostics::DiagnosticLocation {
-                file: Some(file),
-                line: origin.line,
-                column: origin.column,
-                length: Some(origin.length),
-            }),
-        })
+        if let Some(origin) = symbol.origin.as_ref() {
+            let file = self.map_analyzed_file_to_source(origin.file.as_ref()?);
+            return Some(LspLocation {
+                uri: format!("file://{file}"),
+                range: location_to_range(&fol_diagnostics::DiagnosticLocation {
+                    file: Some(file),
+                    line: origin.line,
+                    column: origin.column,
+                    length: Some(origin.length),
+                }),
+            });
+        }
+        self.foreign_definition(program, symbol_id)
     }
 
     pub(super) fn definition_for_reference(
@@ -2121,10 +2246,18 @@ impl SemanticSnapshot {
         reference: &fol_resolver::ResolvedReference,
         include_declaration: bool,
     ) -> Vec<LspLocation> {
-        let Some((_, program)) = self.current_resolved_package() else {
+        let Some(symbol_id) = reference.resolved else {
             return Vec::new();
         };
-        let Some(symbol_id) = reference.resolved else {
+        self.references_for_symbol(symbol_id, include_declaration)
+    }
+
+    pub(super) fn references_for_symbol(
+        &self,
+        symbol_id: fol_resolver::SymbolId,
+        include_declaration: bool,
+    ) -> Vec<LspLocation> {
+        let Some((package, program)) = self.current_resolved_package() else {
             return Vec::new();
         };
         let symbol_ids = capture_linked_symbol_ids(program, symbol_id);
@@ -2177,6 +2310,34 @@ impl SemanticSnapshot {
                     length: Some(origin.length),
                 }),
             });
+        }
+
+        if let Some(typed_package) = self
+            .typed_workspace
+            .as_ref()
+            .and_then(|typed| typed.package(&package.identity))
+        {
+            for (syntax_id, target_id) in typed_package.program.method_call_targets() {
+                if !symbol_ids.contains(&target_id) {
+                    continue;
+                }
+                let Some(origin) = program.syntax_index().origin(syntax_id) else {
+                    continue;
+                };
+                let Some(file) = origin.file.as_ref() else {
+                    continue;
+                };
+                let source_file = self.map_analyzed_file_to_source(file);
+                locations.push(LspLocation {
+                    uri: format!("file://{source_file}"),
+                    range: location_to_range(&fol_diagnostics::DiagnosticLocation {
+                        file: Some(source_file),
+                        line: origin.line,
+                        column: origin.column,
+                        length: Some(origin.length),
+                    }),
+                });
+            }
         }
 
         locations.sort_by(|left, right| {
@@ -2551,14 +2712,17 @@ impl SemanticSnapshot {
         &self,
         position: LspPosition,
     ) -> Vec<LspDocumentHighlight> {
-        let Some(reference) = self.reference_at(position) else {
-            return Vec::new();
-        };
         let Some(current_uri) = self.current_document_uri() else {
             return Vec::new();
         };
-        let mut highlights = self
-            .references_for_reference(&reference, true)
+        let locations = if let Some(reference) = self.reference_at(position) {
+            self.references_for_reference(&reference, true)
+        } else if let Some(symbol_id) = self.method_target_symbol_at(position) {
+            self.references_for_symbol(symbol_id, true)
+        } else {
+            return Vec::new();
+        };
+        let mut highlights = locations
             .into_iter()
             .filter(|location| location.uri == current_uri)
             .map(|location| LspDocumentHighlight {
@@ -2584,8 +2748,10 @@ impl SemanticSnapshot {
     ) -> Option<LspPrepareRenameResult> {
         let reference = self.reference_at(position)?;
         let (program, symbol) = self.validated_rename_target(&reference).ok()?;
-        let syntax_id = reference.anchor()?;
-        let origin = program.syntax_index().origin(syntax_id)?;
+        let origin = reference
+            .anchor()
+            .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
+            .or(symbol.origin.as_ref())?;
         let file = origin.file.as_ref()?;
         let range = location_to_range(&fol_diagnostics::DiagnosticLocation {
             file: Some(self.map_analyzed_file_to_source(file)),
@@ -3477,6 +3643,17 @@ fn visit_call_sites(
                 }
             }
         }
+        AstNode::MethodCall {
+            syntax_id: Some(syntax_id),
+            method,
+            ..
+        } => {
+            if let Some(candidate) =
+                signature_call_site(program, path, text, cursor_offset, *syntax_id, method)
+            {
+                choose_better_call_site(best, candidate);
+            }
+        }
         _ => {}
     }
     for child in node.children() {
@@ -3509,15 +3686,16 @@ fn signature_call_site(
         .nth(origin.length)
         .map(|(offset, _)| callee_start + offset)
         .unwrap_or(text.len());
-    let open_paren = find_call_open_paren(text, callee_end)?;
-    let close_paren = find_matching_paren(text, open_paren)?;
+    let masked = crate::source_scan::mask_non_code(text);
+    let open_paren = find_call_open_paren(&masked, callee_end)?;
+    let close_paren = find_matching_paren(&masked, open_paren).unwrap_or(masked.len());
     if cursor_offset < callee_start || cursor_offset > close_paren + 1 {
         return None;
     }
     Some(SignatureCallSite {
         callee_syntax_id,
         display_name: display_name.to_string(),
-        active_parameter: active_parameter_index(text, open_paren, cursor_offset),
+        active_parameter: active_parameter_index(&masked, open_paren, cursor_offset),
         span_len: close_paren.saturating_sub(callee_start),
     })
 }
@@ -3990,13 +4168,27 @@ fn relation_hover_summary(
             summary.push_str(&format!(", relation parameters {}", params.join(", ")));
         }
     }
-    let stratum = program
-        .logic()
-        .and_then(|logic| logic.relation_of(symbol_id))
-        .zip(program.logic())
-        .map(|(relation, logic)| logic.checked().stratum(relation));
-    if let Some(stratum) = stratum {
-        summary.push_str(&format!(", stratum {stratum}"));
+    if let Some(logic) = program.logic() {
+        if let Some(relation) = logic.relation_of(symbol_id) {
+            let checked = logic.checked();
+            let stratum = checked.stratum(relation);
+            summary.push_str(&format!(", stratum {stratum}"));
+            if let Some(component) = checked.component(relation) {
+                if component.recursive {
+                    if component.relations.len() > 1 {
+                        summary.push_str(&format!(
+                            ", mutually recursive ({} relations)",
+                            component.relations.len()
+                        ));
+                    } else {
+                        summary.push_str(", recursive");
+                    }
+                }
+            }
+            if let Some(rules) = checked.program().relation(relation).rules() {
+                summary.push_str(&format!(", {} clause(s)", rules.clauses.len()));
+            }
+        }
     }
     summary.push(')');
     Some(summary)
@@ -4286,10 +4478,44 @@ fn semantic_token_type_for_symbol_kind(kind: fol_resolver::SymbolKind) -> Option
         | fol_resolver::SymbolKind::LoopBinder
         | fol_resolver::SymbolKind::RollingBinder
         | fol_resolver::SymbolKind::Definition => Some(4),
-        fol_resolver::SymbolKind::Segment
-        | fol_resolver::SymbolKind::Standard
-        | fol_resolver::SymbolKind::ClauseLabel => None,
+        fol_resolver::SymbolKind::Standard => Some(6),
+        fol_resolver::SymbolKind::ClauseLabel => Some(8),
+        fol_resolver::SymbolKind::Segment => None,
     }
+}
+
+fn semantic_token_modifiers_for_symbol(
+    program: &fol_resolver::ResolvedProgram,
+    typed: Option<&fol_typecheck::TypedProgram>,
+    symbol: &fol_resolver::ResolvedSymbol,
+) -> u32 {
+    let mut bits = 0_u32;
+    if symbol.kind == fol_resolver::SymbolKind::Theorem {
+        bits |= MOD_ERASED;
+    }
+    if program.foreign_routine(symbol.id).is_some()
+        || program.foreign_handle(symbol.id).is_some()
+        || program.foreign_record(symbol.id).is_some()
+    {
+        bits |= MOD_FOREIGN;
+    }
+    if let Some(typed) = typed {
+        if let Some(tsym) = typed.typed_symbol(symbol.id) {
+            if tsym.is_mutable {
+                bits |= MOD_MUTABLE;
+            }
+            if let Some(ty_id) = tsym.declared_type {
+                match typed.type_table().get(ty_id) {
+                    Some(fol_typecheck::CheckedType::Borrowed { .. }) => bits |= MOD_BORROWED,
+                    Some(fol_typecheck::CheckedType::Routine(sig)) if sig.procedure => {
+                        bits |= MOD_ASYNC;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    bits
 }
 
 fn document_symbol_key(symbol: &LspDocumentSymbol) -> (String, u8, u32, u32) {

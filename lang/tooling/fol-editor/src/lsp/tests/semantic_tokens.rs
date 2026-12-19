@@ -150,8 +150,8 @@ fn lsp_server_tokens_explicit_v3_parameter_declarations_in_real_examples() {
         (
             "examples/mem_borrow_param_m2",
             vec![
-                (4, 14, 4, 3, 0), // item[bor] declaration
-                (5, 11, 4, 3, 0), // item use
+                (4, 14, 4, 3, 8), // item[bor] declaration (borrowed modifier)
+                (5, 11, 4, 3, 8), // item use (borrowed modifier)
             ],
         ),
         (
@@ -261,9 +261,9 @@ fn lsp_server_returns_semantic_tokens_for_build_files() {
     let decoded = decode_semantic_tokens(&tokens.data);
 
     // The `build` routine anchors at its name; the untyped `build`/`graph`
-    // locals tokenize at their resolved reference sites.
+    // locals tokenize at their resolved reference sites (with mutable modifier).
     assert!(decoded.contains(&(0, 6, 5, 2, 0)));
-    assert!(decoded.contains(&(2, 4, 5, 4, 0)));
+    assert!(decoded.contains(&(2, 4, 5, 4, 1)));
     assert!(decoded.iter().any(|token| token.3 == 4));
 }
 
