@@ -31,8 +31,28 @@ use super::types::{
     LspSignatureHelp, LspSignatureInformation, LspWorkspaceSymbol,
 };
 
-const SEMANTIC_TOKEN_TYPES: &[&str] = &["namespace", "type", "function", "parameter", "variable"];
-const SEMANTIC_TOKEN_MODIFIERS: &[&str] = &[];
+const SEMANTIC_TOKEN_TYPES: &[&str] = &[
+    "namespace",
+    "type",
+    "function",
+    "parameter",
+    "variable",
+    "method",
+    "interface",
+    "typeParameter",
+    "label",
+    "property",
+    "enumMember",
+    "macro",
+];
+const SEMANTIC_TOKEN_MODIFIERS: &[&str] =
+    &["mutable", "async", "moved", "borrowed", "foreign", "erased"];
+
+const MOD_MUTABLE: u32 = 1 << 0;
+const MOD_ASYNC: u32 = 1 << 1;
+const MOD_BORROWED: u32 = 1 << 3;
+const MOD_FOREIGN: u32 = 1 << 4;
+const MOD_ERASED: u32 = 1 << 5;
 
 pub(super) fn semantic_token_types() -> &'static [&'static str] {
     SEMANTIC_TOKEN_TYPES
@@ -277,14 +297,20 @@ impl SemanticSnapshot {
     }
 
     pub(super) fn semantic_tokens_for_current_path(&self) -> Vec<u32> {
-        let Some(program) = self.current_program() else {
+        let Some((package, program)) = self.current_resolved_package() else {
             return Vec::new();
         };
         let Some(analyzed_path) = self.analyzed_path.as_ref() else {
             return Vec::new();
         };
+        let typed_program = self
+            .typed_workspace
+            .as_ref()
+            .and_then(|typed| typed.package(&package.identity))
+            .map(|pkg| &pkg.program);
         let path_text = analyzed_path.to_string_lossy();
-        let mut entries = std::collections::BTreeSet::new();
+        let mut entries: std::collections::BTreeMap<(u32, u32), (u32, u32, u32)> =
+            std::collections::BTreeMap::new();
 
         for symbol in program.all_symbols() {
             let Some(origin) = symbol.origin.as_ref() else {
@@ -296,11 +322,6 @@ impl SemanticSnapshot {
             if file != path_text.as_ref() {
                 continue;
             }
-            // Explicit parameters carry their own source-name origin and must
-            // be tokenized at the declaration site. Only a receiver routine's
-            // synthesized `self` still borrows the routine header origin; it
-            // has no source token and would otherwise repaint the routine
-            // name as a parameter.
             if matches!(symbol.kind, fol_resolver::SymbolKind::Parameter) && symbol.name == "self" {
                 continue;
             }
@@ -313,7 +334,10 @@ impl SemanticSnapshot {
             if length == 0 {
                 continue;
             }
-            entries.insert((line, start, length, token_type, 0_u32));
+            let modifiers = semantic_token_modifiers_for_symbol(program, typed_program, symbol);
+            entries
+                .entry((line, start))
+                .or_insert((length, token_type, modifiers));
         }
 
         for reference in program.all_references() {
@@ -344,13 +368,46 @@ impl SemanticSnapshot {
             if length == 0 {
                 continue;
             }
-            entries.insert((line, start, length, token_type, 0_u32));
+            let modifiers = semantic_token_modifiers_for_symbol(program, typed_program, symbol);
+            entries
+                .entry((line, start))
+                .or_insert((length, token_type, modifiers));
+        }
+
+        if let Some(typed_program) = typed_program {
+            for (syntax_id, symbol_id) in typed_program.method_call_targets() {
+                let Some(origin) = program.syntax_index().origin(syntax_id) else {
+                    continue;
+                };
+                let Some(file) = origin.file.as_deref() else {
+                    continue;
+                };
+                if file != path_text.as_ref() {
+                    continue;
+                }
+                let line = origin.line.saturating_sub(1) as u32;
+                let start = origin.column.saturating_sub(1) as u32;
+                let length = origin.length as u32;
+                if length == 0 {
+                    continue;
+                }
+                let modifiers = program
+                    .symbol(symbol_id)
+                    .map(|sym| {
+                        semantic_token_modifiers_for_symbol(program, Some(typed_program), sym)
+                    })
+                    .unwrap_or(0);
+                entries
+                    .entry((line, start))
+                    .or_insert((length, 5_u32, modifiers));
+            }
         }
 
         let mut data = Vec::with_capacity(entries.len() * 5);
         let mut previous_line = 0_u32;
         let mut previous_start = 0_u32;
-        for (index, (line, start, length, token_type, modifiers)) in entries.into_iter().enumerate()
+        for (index, ((line, start), (length, token_type, modifiers))) in
+            entries.into_iter().enumerate()
         {
             let delta_line = if index == 0 {
                 line
@@ -4421,10 +4478,44 @@ fn semantic_token_type_for_symbol_kind(kind: fol_resolver::SymbolKind) -> Option
         | fol_resolver::SymbolKind::LoopBinder
         | fol_resolver::SymbolKind::RollingBinder
         | fol_resolver::SymbolKind::Definition => Some(4),
-        fol_resolver::SymbolKind::Segment
-        | fol_resolver::SymbolKind::Standard
-        | fol_resolver::SymbolKind::ClauseLabel => None,
+        fol_resolver::SymbolKind::Standard => Some(6),
+        fol_resolver::SymbolKind::ClauseLabel => Some(8),
+        fol_resolver::SymbolKind::Segment => None,
     }
+}
+
+fn semantic_token_modifiers_for_symbol(
+    program: &fol_resolver::ResolvedProgram,
+    typed: Option<&fol_typecheck::TypedProgram>,
+    symbol: &fol_resolver::ResolvedSymbol,
+) -> u32 {
+    let mut bits = 0_u32;
+    if symbol.kind == fol_resolver::SymbolKind::Theorem {
+        bits |= MOD_ERASED;
+    }
+    if program.foreign_routine(symbol.id).is_some()
+        || program.foreign_handle(symbol.id).is_some()
+        || program.foreign_record(symbol.id).is_some()
+    {
+        bits |= MOD_FOREIGN;
+    }
+    if let Some(typed) = typed {
+        if let Some(tsym) = typed.typed_symbol(symbol.id) {
+            if tsym.is_mutable {
+                bits |= MOD_MUTABLE;
+            }
+            if let Some(ty_id) = tsym.declared_type {
+                match typed.type_table().get(ty_id) {
+                    Some(fol_typecheck::CheckedType::Borrowed { .. }) => bits |= MOD_BORROWED,
+                    Some(fol_typecheck::CheckedType::Routine(sig)) if sig.procedure => {
+                        bits |= MOD_ASYNC;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    bits
 }
 
 fn document_symbol_key(symbol: &LspDocumentSymbol) -> (String, u8, u32, u32) {

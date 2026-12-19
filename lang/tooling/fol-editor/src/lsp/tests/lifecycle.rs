@@ -72,9 +72,25 @@ fn lsp_server_handles_initialize_shutdown_and_exit() {
         .expect("semantic tokens should be advertised");
     assert_eq!(
         semantic_tokens_provider.legend.token_types,
-        vec!["namespace", "type", "function", "parameter", "variable"]
+        vec![
+            "namespace",
+            "type",
+            "function",
+            "parameter",
+            "variable",
+            "method",
+            "interface",
+            "typeParameter",
+            "label",
+            "property",
+            "enumMember",
+            "macro"
+        ]
     );
-    assert!(semantic_tokens_provider.legend.token_modifiers.is_empty());
+    assert_eq!(
+        semantic_tokens_provider.legend.token_modifiers,
+        vec!["mutable", "async", "moved", "borrowed", "foreign", "erased"]
+    );
     assert!(semantic_tokens_provider.full);
     let completion_provider = result
         .capabilities
