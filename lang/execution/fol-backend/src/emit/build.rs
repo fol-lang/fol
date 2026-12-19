@@ -728,53 +728,77 @@ pub(super) fn build_auxiliary_rust_plan_with_panic(
     })?;
 
     let mut compiled_rlibs = BTreeMap::new();
+    let mut compiled_keys = BTreeMap::new();
     for auxiliary_crate in plan.crates() {
-        crate::progress::notify(crate::BackendProgressEvent::AuxCrateCompiling {
-            name: auxiliary_crate.crate_name().to_string(),
-        });
-        let mut command = configure_auxiliary_crate_rustc_command_with_panic(
+        let rlib = auxiliary_rlib_path(&build_dir, auxiliary_crate.crate_name());
+        let cache_key = super::runtime_cache::auxiliary_crate_cache_key(
             auxiliary_crate,
-            &build_dir,
             machine_target,
             profile,
             panic_strategy,
-            &compiled_rlibs,
+            &compiled_keys,
         )?;
-        let output = command.output().map_err(|error| {
-            BackendError::new(
-                BackendErrorKind::BuildFailure,
-                format!(
-                    "failed to launch rustc for auxiliary crate '{}' from '{}': {error}",
-                    auxiliary_crate.crate_name(),
-                    auxiliary_crate.source_root().display()
-                ),
-            )
-        })?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            return Err(BackendError::new(
-                BackendErrorKind::BuildFailure,
-                format!(
-                    "rustc failed for auxiliary crate '{}' from '{}'\nstdout:\n{}\nstderr:\n{}",
-                    auxiliary_crate.crate_name(),
-                    auxiliary_crate.source_root().display(),
-                    stdout.trim(),
-                    stderr.trim()
-                ),
-            ));
+        if !super::runtime_cache::try_restore_cached_auxiliary_rlib(
+            &cache_key,
+            auxiliary_crate.crate_name(),
+            &rlib,
+            machine_target,
+            profile,
+        ) {
+            crate::progress::notify(crate::BackendProgressEvent::AuxCrateCompiling {
+                name: auxiliary_crate.crate_name().to_string(),
+            });
+            let mut command = configure_auxiliary_crate_rustc_command_with_panic(
+                auxiliary_crate,
+                &build_dir,
+                machine_target,
+                profile,
+                panic_strategy,
+                &compiled_rlibs,
+            )?;
+            let output = command.output().map_err(|error| {
+                BackendError::new(
+                    BackendErrorKind::BuildFailure,
+                    format!(
+                        "failed to launch rustc for auxiliary crate '{}' from '{}': {error}",
+                        auxiliary_crate.crate_name(),
+                        auxiliary_crate.source_root().display()
+                    ),
+                )
+            })?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                return Err(BackendError::new(
+                    BackendErrorKind::BuildFailure,
+                    format!(
+                        "rustc failed for auxiliary crate '{}' from '{}'\nstdout:\n{}\nstderr:\n{}",
+                        auxiliary_crate.crate_name(),
+                        auxiliary_crate.source_root().display(),
+                        stdout.trim(),
+                        stderr.trim()
+                    ),
+                ));
+            }
+            if !rlib.is_file() {
+                return Err(BackendError::new(
+                    BackendErrorKind::BuildFailure,
+                    format!(
+                        "rustc succeeded but auxiliary crate '{}' artifact '{}' is missing",
+                        auxiliary_crate.crate_name(),
+                        rlib.display()
+                    ),
+                ));
+            }
+            super::runtime_cache::publish_cached_auxiliary_rlib(
+                &cache_key,
+                auxiliary_crate.crate_name(),
+                &rlib,
+                machine_target,
+                profile,
+            );
         }
-        let rlib = auxiliary_rlib_path(&build_dir, auxiliary_crate.crate_name());
-        if !rlib.is_file() {
-            return Err(BackendError::new(
-                BackendErrorKind::BuildFailure,
-                format!(
-                    "rustc succeeded but auxiliary crate '{}' artifact '{}' is missing",
-                    auxiliary_crate.crate_name(),
-                    rlib.display()
-                ),
-            ));
-        }
+        compiled_keys.insert(auxiliary_crate.crate_name().to_string(), cache_key);
         compiled_rlibs.insert(auxiliary_crate.crate_name().to_string(), rlib);
     }
 
