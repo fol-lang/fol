@@ -479,15 +479,17 @@ fn try_render_hosted_std_fast_path(
     if sig.error_type.is_some() || sig.params.len() != 1 {
         return None;
     }
-    let is_hash = (package_identity.source_kind == fol_resolver::PackageSourceKind::Standard
-        && package_identity.display_name == "hash")
+    let is_std_pkg = matches!(
+        package_identity.source_kind,
+        fol_resolver::PackageSourceKind::Standard | fol_resolver::PackageSourceKind::Package
+    ) && (matches!(
+        package_identity.display_name.as_str(),
+        "std" | "hash" | "codec"
+    ) || package_identity.canonical_root.ends_with("/std")
+        || package_identity.canonical_root.ends_with("\\std")
         || package_identity.canonical_root.ends_with("/std/hash")
-        || package_identity.canonical_root.ends_with("\\std\\hash");
-    let is_codec = (package_identity.source_kind == fol_resolver::PackageSourceKind::Standard
-        && package_identity.display_name == "codec")
-        || package_identity.canonical_root.ends_with("/std/codec")
-        || package_identity.canonical_root.ends_with("\\std\\codec");
-    if !is_hash && !is_codec {
+        || package_identity.canonical_root.ends_with("/std/codec"));
+    if !is_std_pkg {
         return None;
     }
     let param_id = routine.params[0];
@@ -529,44 +531,36 @@ fn try_render_hosted_std_fast_path(
     };
     let param_ty = sig.params[0];
     let ret_ty = sig.return_type?;
-    if is_hash {
-        return match routine.name.as_str() {
-            "sha256_bytes_hex" if is_borrowed_u8_vec(param_ty) && is_str(ret_ty) => Some(format!(
-                "return fol_runtime::crypto_codec::fast_sha256_bytes_hex({param_name}.as_slice());"
-            )),
-            "sha256_hex" if is_str(param_ty) && is_str(ret_ty) => Some(format!(
-                "return fol_runtime::crypto_codec::fast_sha256_bytes_hex({param_name}.as_str().as_bytes());"
-            )),
-            "fnv1a" if is_str(param_ty) && is_int(ret_ty) => Some(format!(
-                "return fol_runtime::crypto_codec::fast_fnv1a_32({param_name}.as_str().as_bytes());"
-            )),
-            _ => None,
-        };
+    match routine.name.as_str() {
+        "sha256_bytes_hex" if is_borrowed_u8_vec(param_ty) && is_str(ret_ty) => Some(format!(
+            "return fol_runtime::crypto_codec::fast_sha256_bytes_hex({param_name}.as_slice());"
+        )),
+        "sha256_hex" if is_str(param_ty) && is_str(ret_ty) => Some(format!(
+            "return fol_runtime::crypto_codec::fast_sha256_bytes_hex({param_name}.as_str().as_bytes());"
+        )),
+        "fnv1a" if is_str(param_ty) && is_int(ret_ty) => Some(format!(
+            "return fol_runtime::crypto_codec::fast_fnv1a_32({param_name}.as_str().as_bytes());"
+        )),
+        "crc32" if is_str(param_ty) && is_int(ret_ty) => Some(format!(
+            "return fol_runtime::crypto_codec::fast_crc32({param_name}.as_str().as_bytes());"
+        )),
+        "crc32_hex" if is_str(param_ty) && is_str(ret_ty) => Some(format!(
+            "return fol_runtime::crypto_codec::fast_crc32_hex({param_name}.as_str().as_bytes());"
+        )),
+        "hex_encode" if is_str(param_ty) && is_str(ret_ty) => Some(format!(
+            "return fol_runtime::crypto_codec::fast_hex_encode({param_name}.as_str().as_bytes());"
+        )),
+        "hex_decode" if is_str(param_ty) && is_str(ret_ty) => Some(format!(
+            "return fol_runtime::crypto_codec::fast_hex_decode({param_name}.as_str().as_bytes());"
+        )),
+        "base64_encode" if is_str(param_ty) && is_str(ret_ty) => Some(format!(
+            "return fol_runtime::crypto_codec::fast_base64_encode({param_name}.as_str().as_bytes());"
+        )),
+        "base64_decode" if is_str(param_ty) && is_str(ret_ty) => Some(format!(
+            "return fol_runtime::crypto_codec::fast_base64_decode({param_name}.as_str().as_bytes());"
+        )),
+        _ => None,
     }
-    if is_codec {
-        return match routine.name.as_str() {
-            "crc32" if is_str(param_ty) && is_int(ret_ty) => Some(format!(
-                "return fol_runtime::crypto_codec::fast_crc32({param_name}.as_str().as_bytes());"
-            )),
-            "crc32_hex" if is_str(param_ty) && is_str(ret_ty) => Some(format!(
-                "return fol_runtime::crypto_codec::fast_crc32_hex({param_name}.as_str().as_bytes());"
-            )),
-            "hex_encode" if is_str(param_ty) && is_str(ret_ty) => Some(format!(
-                "return fol_runtime::crypto_codec::fast_hex_encode({param_name}.as_str().as_bytes());"
-            )),
-            "hex_decode" if is_str(param_ty) && is_str(ret_ty) => Some(format!(
-                "return fol_runtime::crypto_codec::fast_hex_decode({param_name}.as_str().as_bytes());"
-            )),
-            "base64_encode" if is_str(param_ty) && is_str(ret_ty) => Some(format!(
-                "return fol_runtime::crypto_codec::fast_base64_encode({param_name}.as_str().as_bytes());"
-            )),
-            "base64_decode" if is_str(param_ty) && is_str(ret_ty) => Some(format!(
-                "return fol_runtime::crypto_codec::fast_base64_decode({param_name}.as_str().as_bytes());"
-            )),
-            _ => None,
-        };
-    }
-    None
 }
 
 pub(crate) fn render_routine_definition_for_execution_with_cache(

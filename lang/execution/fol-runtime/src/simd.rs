@@ -551,7 +551,7 @@ unsafe fn find_subslice_avx2(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         while mask != 0 {
             let bit = mask.trailing_zeros() as usize;
             let pos = i + bit;
-            if &haystack[pos + 1..pos + last_off] == &needle[1..last_off] {
+            if haystack[pos + 1..pos + last_off] == needle[1..last_off] {
                 return Some(pos);
             }
             mask &= mask - 1;
@@ -579,7 +579,7 @@ unsafe fn find_subslice_sse2(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         while mask != 0 {
             let bit = mask.trailing_zeros() as usize;
             let pos = i + bit;
-            if &haystack[pos + 1..pos + last_off] == &needle[1..last_off] {
+            if haystack[pos + 1..pos + last_off] == needle[1..last_off] {
                 return Some(pos);
             }
             mask &= mask - 1;

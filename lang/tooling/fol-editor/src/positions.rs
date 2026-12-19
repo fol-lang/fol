@@ -69,12 +69,98 @@ pub(crate) fn utf16_position_to_offset(text: &str, position: LspPosition) -> Opt
     scalar_position_to_offset(text, utf16_position_to_scalar(text, position)?)
 }
 
+/// Precomputed byte offsets of each line start, built with SIMD newline scanning.
+struct LineIndex {
+    starts: Vec<usize>,
+}
+
+impl LineIndex {
+    fn build(text: &str) -> Self {
+        let bytes = text.as_bytes();
+        let mut starts = Vec::with_capacity((bytes.len() / 32).max(8));
+        starts.push(0);
+        collect_newline_starts(bytes, &mut starts);
+        Self { starts }
+    }
+
+    #[inline]
+    fn line<'a>(&self, text: &'a str, line: u32) -> Option<&'a str> {
+        let idx = line as usize;
+        let start = *self.starts.get(idx)?;
+        let end = self
+            .starts
+            .get(idx + 1)
+            .map_or(text.len(), |next| next.saturating_sub(1));
+        let raw = text.get(start..end)?;
+        Some(raw.strip_suffix('\r').unwrap_or(raw))
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn collect_newline_starts_avx2(bytes: &[u8], starts: &mut Vec<usize>) -> usize {
+    use core::arch::x86_64::*;
+    let nl = _mm256_set1_epi8(b'\n' as i8);
+    let ptr = bytes.as_ptr();
+    let mut i = 0usize;
+    while i + 32 <= bytes.len() {
+        let chunk = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+        let mut mask = _mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, nl)) as u32;
+        while mask != 0 {
+            let bit = mask.trailing_zeros() as usize;
+            starts.push(i + bit + 1);
+            mask &= mask - 1;
+        }
+        i += 32;
+    }
+    i
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn collect_newline_starts_sse2(bytes: &[u8], starts: &mut Vec<usize>) -> usize {
+    use core::arch::x86_64::*;
+    let nl = _mm_set1_epi8(b'\n' as i8);
+    let ptr = bytes.as_ptr();
+    let mut i = 0usize;
+    while i + 16 <= bytes.len() {
+        let chunk = _mm_loadu_si128(ptr.add(i) as *const __m128i);
+        let mut mask = _mm_movemask_epi8(_mm_cmpeq_epi8(chunk, nl)) as u32;
+        while mask != 0 {
+            let bit = mask.trailing_zeros() as usize;
+            starts.push(i + bit + 1);
+            mask &= mask - 1;
+        }
+        i += 16;
+    }
+    i
+}
+
+fn collect_newline_starts(bytes: &[u8], starts: &mut Vec<usize>) {
+    let mut i = 0usize;
+    #[cfg(target_arch = "x86_64")]
+    {
+        if bytes.len() >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+            i = unsafe { collect_newline_starts_avx2(bytes, starts) };
+        } else if bytes.len() >= 16 {
+            i = unsafe { collect_newline_starts_sse2(bytes, starts) };
+        }
+    }
+    while i < bytes.len() {
+        if bytes[i] == b'\n' {
+            starts.push(i + 1);
+        }
+        i += 1;
+    }
+}
+
 /// Convert delta-encoded semantic tokens whose starts and lengths use compiler
 /// scalar columns into the UTF-16 columns required on the LSP wire.
 pub(crate) fn scalar_semantic_tokens_to_utf16(text: &str, data: &[u32]) -> Option<Vec<u32>> {
     if !data.len().is_multiple_of(5) {
         return None;
     }
+    let index = LineIndex::build(text);
 
     let mut absolute = Vec::with_capacity(data.len() / 5);
     let mut line = 0_u32;
@@ -86,7 +172,7 @@ pub(crate) fn scalar_semantic_tokens_to_utf16(text: &str, data: &[u32]) -> Optio
             line = line.checked_add(chunk[0])?;
             start = chunk[1];
         }
-        let line_text = source_line(text, line)?;
+        let line_text = index.line(text, line)?;
         let utf16_start = scalar_character_to_utf16(line_text, start)?;
         let scalar_end = start.checked_add(chunk[2])?;
         let utf16_end = scalar_character_to_utf16(line_text, scalar_end)?;
@@ -139,6 +225,9 @@ fn utf16_character_to_scalar(line: &str, character: u32) -> Option<u32> {
     if character == 0 {
         return Some(0);
     }
+    if line.is_ascii() {
+        return ((character as usize) <= line.len()).then_some(character);
+    }
     let mut utf16 = 0_u32;
     for (scalar, ch) in line.chars().enumerate() {
         utf16 = utf16.checked_add(ch.len_utf16() as u32)?;
@@ -153,6 +242,9 @@ fn utf16_character_to_scalar(line: &str, character: u32) -> Option<u32> {
 }
 
 fn scalar_character_to_utf16(line: &str, character: u32) -> Option<u32> {
+    if line.is_ascii() {
+        return ((character as usize) <= line.len()).then_some(character);
+    }
     let mut scalars = 0_u32;
     let mut utf16 = 0_u32;
     for ch in line.chars().take(character as usize) {
@@ -165,6 +257,10 @@ fn scalar_character_to_utf16(line: &str, character: u32) -> Option<u32> {
 fn scalar_character_to_byte(line: &str, character: u32) -> Option<usize> {
     if character == 0 {
         return Some(0);
+    }
+    if line.is_ascii() {
+        let idx = character as usize;
+        return (idx <= line.len()).then_some(idx);
     }
     line.char_indices()
         .nth(character as usize)

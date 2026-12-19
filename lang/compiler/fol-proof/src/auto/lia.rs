@@ -114,7 +114,23 @@ fn combine(p: &Row, n: &Row, j: usize) -> Option<Row> {
     let a = n.c[j].checked_neg()?;
     let b = p.c[j];
     let mut c = Vec::with_capacity(p.c.len());
-    for (x, y) in p.c.iter().zip(n.c.iter()) {
+    if let (Ok(a64), Ok(b64)) = (i64::try_from(a), i64::try_from(b)) {
+        if a64 == 1 && b64 == 1 {
+            for (&x, &y) in p.c.iter().zip(n.c.iter()) {
+                c.push(x.checked_add(y)?);
+            }
+            let len = p.m.len().max(n.m.len());
+            let mut m = Vec::with_capacity(len);
+            for i in 0..len {
+                m.push(at(&p.m, i).checked_add(at(&n.m, i))?);
+            }
+            let k = p.k.checked_add(n.k)?;
+            let mut r = Row { c, k, m };
+            normalize(&mut r);
+            return Some(r);
+        }
+    }
+    for (&x, &y) in p.c.iter().zip(n.c.iter()) {
         c.push(x.checked_mul(a)?.checked_add(y.checked_mul(b)?)?);
     }
     let len = p.m.len().max(n.m.len());

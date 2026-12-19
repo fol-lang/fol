@@ -478,10 +478,102 @@ fn write_quoted(out: &mut Vec<u8>, bytes: &[u8]) {
     out.push(b'"');
 }
 
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+#[target_feature(enable = "avx2")]
+unsafe fn find_escape_avx2(bytes: &[u8]) -> Option<usize> {
+    use core::arch::x86_64::*;
+    let zero = _mm256_setzero_si256();
+    let ctrl_max = _mm256_set1_epi8(0x1f);
+    let quote = _mm256_set1_epi8(b'"' as i8);
+    let slash = _mm256_set1_epi8(b'\\' as i8);
+    let mut i = 0usize;
+    let ptr = bytes.as_ptr();
+    while i + 32 <= bytes.len() {
+        let v = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+        let is_ctrl = _mm256_cmpeq_epi8(_mm256_subs_epu8(v, ctrl_max), zero);
+        let is_quote = _mm256_cmpeq_epi8(v, quote);
+        let is_slash = _mm256_cmpeq_epi8(v, slash);
+        let mask = _mm256_movemask_epi8(_mm256_or_si256(
+            is_ctrl,
+            _mm256_or_si256(is_quote, is_slash),
+        )) as u32;
+        if mask != 0 {
+            return Some(i + mask.trailing_zeros() as usize);
+        }
+        i += 32;
+    }
+    None
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+#[target_feature(enable = "sse2")]
+unsafe fn find_escape_sse2(bytes: &[u8]) -> Option<usize> {
+    use core::arch::x86_64::*;
+    let zero = _mm_setzero_si128();
+    let ctrl_max = _mm_set1_epi8(0x1f);
+    let quote = _mm_set1_epi8(b'"' as i8);
+    let slash = _mm_set1_epi8(b'\\' as i8);
+    let mut i = 0usize;
+    let ptr = bytes.as_ptr();
+    while i + 16 <= bytes.len() {
+        let v = _mm_loadu_si128(ptr.add(i) as *const __m128i);
+        let is_ctrl = _mm_cmpeq_epi8(_mm_subs_epu8(v, ctrl_max), zero);
+        let is_quote = _mm_cmpeq_epi8(v, quote);
+        let is_slash = _mm_cmpeq_epi8(v, slash);
+        let mask =
+            _mm_movemask_epi8(_mm_or_si128(is_ctrl, _mm_or_si128(is_quote, is_slash))) as u32;
+        if mask != 0 {
+            return Some(i + mask.trailing_zeros() as usize);
+        }
+        i += 16;
+    }
+    None
+}
+
 /// Appends the escaped contents of a string (without quotes).
 pub(super) fn write_escaped(out: &mut Vec<u8>, bytes: &[u8]) {
     let mut start = 0;
     let mut i = 0;
+    #[cfg(target_arch = "x86_64")]
+    {
+        if bytes.len() >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+            while i + 32 <= bytes.len() {
+                #[allow(unsafe_code)]
+                let hit = unsafe { find_escape_avx2(&bytes[i..]) };
+                match hit {
+                    Some(off) => {
+                        i += off;
+                        write_escape(out, &bytes[start..i], bytes[i]);
+                        i += 1;
+                        start = i;
+                    }
+                    None => {
+                        i += (bytes.len() - i) & !31;
+                        break;
+                    }
+                }
+            }
+        } else if bytes.len() >= 16 {
+            while i + 16 <= bytes.len() {
+                #[allow(unsafe_code)]
+                let hit = unsafe { find_escape_sse2(&bytes[i..]) };
+                match hit {
+                    Some(off) => {
+                        i += off;
+                        write_escape(out, &bytes[start..i], bytes[i]);
+                        i += 1;
+                        start = i;
+                    }
+                    None => {
+                        i += (bytes.len() - i) & !15;
+                        break;
+                    }
+                }
+            }
+        }
+    }
     while let Some(chunk) = bytes.get(i..i + 8) {
         let mut word = [0u8; 8];
         word.copy_from_slice(chunk);
