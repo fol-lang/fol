@@ -60,7 +60,45 @@ pub(crate) enum AsmRenderOutcome {
     },
 }
 
-pub(crate) fn matching_asm_arms(
+pub(crate) fn feature_tier_weight(arch: Arch, feat: &str) -> u32 {
+    match arch {
+        Arch::X86_64 => match feat {
+            f if f.starts_with("avx512") => 500,
+            "vaes" | "vpclmulqdq" => 350,
+            "avx2" => 300,
+            "fma" => 250,
+            "avx" => 200,
+            "bmi2" | "bmi1" | "aes" | "pclmulqdq" | "sha" | "adx" | "f16c" => 120,
+            "sse4.2" | "sse4.1" | "popcnt" | "lzcnt" => 50,
+            "ssse3" | "sse3" => 20,
+            _ => 10,
+        },
+        Arch::Aarch64 => match feat {
+            "sve2" => 500,
+            "sve" => 400,
+            "i8mm" | "dotprod" => 250,
+            "sha3" | "sha2" | "aes" | "pmull" => 150,
+            "crc" | "lse" => 50,
+            _ => 10,
+        },
+        Arch::Riscv64 => match feat {
+            "v" => 400,
+            f if f.starts_with("zkn") => 200,
+            "zbc" => 100,
+            "zbb" | "zba" | "zbs" => 50,
+            _ => 10,
+        },
+    }
+}
+
+fn arm_priority_score(arch: Arch, arm: &LoweredAsmArm) -> u32 {
+    arm.features
+        .iter()
+        .map(|f| feature_tier_weight(arch, f))
+        .sum()
+}
+
+pub(super) fn matching_asm_arms(
     spec: &LoweredAsmSpec,
     target_arch: TargetArch,
 ) -> (Vec<&LoweredAsmArm>, Option<&LoweredAsmArm>) {
@@ -79,9 +117,9 @@ pub(crate) fn matching_asm_arms(
         }
     }
     feature_arms.sort_by(|a, b| {
-        b.features
-            .len()
-            .cmp(&a.features.len())
+        arm_priority_score(want, b)
+            .cmp(&arm_priority_score(want, a))
+            .then_with(|| b.features.len().cmp(&a.features.len()))
             .then_with(|| a.features.cmp(&b.features))
     });
     (feature_arms, baseline_arm)
@@ -1806,6 +1844,52 @@ mod tests {
         assert!(
             carch_err.is_err(),
             "asm without fallback must be rejected on CArchive"
+        );
+    }
+
+    #[test]
+    fn feature_arm_sorting_prefers_wider_isa_over_feature_count() {
+        let mut spec = make_spec("mov rax, $x\nret", "x86_64", &["x"], None);
+        spec.arms = vec![
+            fol_lower::LoweredAsmArm {
+                arch: "x86_64".to_string(),
+                features: vec!["sse4.2".to_string(), "popcnt".to_string()],
+                body: "mov rax, $x\nret".to_string(),
+                body_line: 1,
+                body_col: 1,
+            },
+            fol_lower::LoweredAsmArm {
+                arch: "x86_64".to_string(),
+                features: vec!["avx2".to_string()],
+                body: "mov rax, $x\nret".to_string(),
+                body_line: 1,
+                body_col: 1,
+            },
+            fol_lower::LoweredAsmArm {
+                arch: "x86_64".to_string(),
+                features: vec!["avx512f".to_string()],
+                body: "mov rax, $x\nret".to_string(),
+                body_line: 1,
+                body_col: 1,
+            },
+            fol_lower::LoweredAsmArm {
+                arch: "x86_64".to_string(),
+                features: Vec::new(),
+                body: "mov rax, $x\nret".to_string(),
+                body_line: 1,
+                body_col: 1,
+            },
+        ];
+        let (feature_arms, baseline) = matching_asm_arms(&spec, TargetArch::X86_64);
+        assert!(baseline.is_some());
+        let ordered: Vec<&[String]> = feature_arms.iter().map(|a| a.features.as_slice()).collect();
+        assert_eq!(
+            ordered,
+            vec![
+                &["avx512f".to_string()][..],
+                &["avx2".to_string()][..],
+                &["sse4.2".to_string(), "popcnt".to_string()][..],
+            ]
         );
     }
 }

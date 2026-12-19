@@ -2062,6 +2062,7 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
             args,
         } => {
             use fol_lower::ContainerMutateOp;
+            let proven_safe = routine.proven_safe_instrs.contains(&instruction.id);
             let (_container_type, container_ref) = render_place_reference(
                 workspace,
                 type_table,
@@ -2070,7 +2071,7 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                 *base,
                 path,
                 !op.is_read_only(),
-                false,
+                proven_safe,
                 if op.is_read_only() {
                     "container read"
                 } else {
@@ -2858,6 +2859,7 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                 .iter()
                 .any(|step| matches!(step, fol_lower::LoweredPlaceProj::Index(_)))
             {
+                let proven_safe = routine.proven_safe_instrs.contains(&instruction.id);
                 let (_, place_ref) = render_place_reference(
                     workspace,
                     type_table,
@@ -2866,7 +2868,7 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                     *owner_id,
                     path,
                     *mutable,
-                    false,
+                    proven_safe,
                     "borrow construction",
                 )?;
                 let result_id = instruction.result.ok_or_else(|| {
@@ -2939,7 +2941,16 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let borrow =
                 render_borrow_or_local_name(type_table, package_identity, routine, *borrow)?;
-            Ok(format!("{result} = (*{borrow}).clone();"))
+            let result_is_copy = instruction
+                .result
+                .and_then(|id| routine.locals.get(id))
+                .and_then(|local| local.type_id)
+                .is_some_and(|ty| crate::types::type_is_copy(workspace, type_table, ty));
+            if result_is_copy {
+                Ok(format!("{result} = *{borrow};"))
+            } else {
+                Ok(format!("{result} = (*{borrow}).clone();"))
+            }
         }
         LoweredInstrKind::ConstructPointer {
             value,
@@ -3040,7 +3051,16 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
                     "{result} = *{mem}::take(&mut {outer_deref}{pointer});"
                 ))
             } else {
-                Ok(format!("{result} = ({dereferences}{pointer}).clone();"))
+                let result_is_copy = instruction
+                    .result
+                    .and_then(|id| routine.locals.get(id))
+                    .and_then(|local| local.type_id)
+                    .is_some_and(|ty| crate::types::type_is_copy(workspace, type_table, ty));
+                if result_is_copy {
+                    Ok(format!("{result} = {dereferences}{pointer};"))
+                } else {
+                    Ok(format!("{result} = ({dereferences}{pointer}).clone();"))
+                }
             }
         }
         LoweredInstrKind::StoreDeref { pointer, value } => {

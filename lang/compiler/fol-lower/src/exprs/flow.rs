@@ -689,13 +689,25 @@ pub(crate) fn lower_loop_statement(
 
             // element = container[index]
             let element_local = cursor.allocate_local(binder_type_id, None);
-            cursor.push_instr(
+            let elem_instr_id = cursor.push_instr(
                 Some(element_local),
                 LoweredInstrKind::IndexAccess {
                     container: lowered_iterable.local_id,
                     index: index_local,
                 },
             )?;
+            let unwrapped_iterable_ty =
+                strip_borrow_and_owned_type(type_table, decl_index, lowered_iterable.type_id);
+            if matches!(
+                type_table.get(unwrapped_iterable_ty),
+                Some(
+                    crate::LoweredType::Array { .. }
+                        | crate::LoweredType::Vector { .. }
+                        | crate::LoweredType::Sequence { .. }
+                )
+            ) {
+                cursor.routine.proven_safe_instrs.insert(elem_instr_id);
+            }
             // binder = element
             cursor.push_instr(
                 None,
@@ -800,7 +812,7 @@ pub(crate) fn lower_loop_statement(
                     LoweredInstrKind::Const(LoweredOperand::Int(1)),
                 )?;
                 let next_index = cursor.allocate_local(int_type, None);
-                cursor.push_instr(
+                let inc_instr_id = cursor.push_instr(
                     Some(next_index),
                     LoweredInstrKind::BinaryOp {
                         op: LoweredBinaryOp::Add,
@@ -808,6 +820,7 @@ pub(crate) fn lower_loop_statement(
                         right: one_local,
                     },
                 )?;
+                cursor.routine.proven_safe_instrs.insert(inc_instr_id);
                 cursor.push_instr(
                     None,
                     LoweredInstrKind::StoreLocal {
@@ -853,7 +866,7 @@ pub(crate) fn lower_loop_statement(
                         LoweredInstrKind::Const(LoweredOperand::Int(1)),
                     )?;
                     let next_index = cursor.allocate_local(int_type, None);
-                    cursor.push_instr(
+                    let inc_instr_id = cursor.push_instr(
                         Some(next_index),
                         LoweredInstrKind::BinaryOp {
                             op: LoweredBinaryOp::Add,
@@ -861,6 +874,7 @@ pub(crate) fn lower_loop_statement(
                             right: one_local,
                         },
                     )?;
+                    cursor.routine.proven_safe_instrs.insert(inc_instr_id);
                     cursor.push_instr(
                         None,
                         LoweredInstrKind::StoreLocal {

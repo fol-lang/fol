@@ -220,7 +220,7 @@ fn borrowed_pointer_deref_reads_through_both_indirections() {
         .expect("borrowed pointer dereference");
     assert_eq!(
         rendered,
-        "l__pkg__entry__app__r0__l1__tmp = (**l__pkg__entry__app__r0__l0__pointer).clone();"
+        "l__pkg__entry__app__r0__l1__tmp = **l__pkg__entry__app__r0__l0__pointer;"
     );
 }
 

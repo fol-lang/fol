@@ -348,6 +348,23 @@ pub(crate) fn configure_runtime_rustc_command(
     )
 }
 
+fn apply_runtime_profile_args(
+    command: &mut Command,
+    profile: BackendBuildProfile,
+    panic_strategy: crate::config::BackendPanicStrategy,
+) {
+    match profile {
+        BackendBuildProfile::Debug => {}
+        BackendBuildProfile::Release => {
+            command.arg("-C").arg("opt-level=3");
+            command.arg("-C").arg("debuginfo=0");
+        }
+    }
+    if panic_strategy == crate::config::BackendPanicStrategy::Abort {
+        command.arg("-C").arg("panic=abort");
+    }
+}
+
 pub(crate) fn configure_runtime_rustc_command_with_panic(
     runtime_source: &Path,
     runtime_build_dir: &Path,
@@ -355,9 +372,6 @@ pub(crate) fn configure_runtime_rustc_command_with_panic(
     profile: BackendBuildProfile,
     panic_strategy: crate::config::BackendPanicStrategy,
 ) -> BackendResult<Command> {
-    // The runtime calls POSIX directly (`tzset`, `flock`, `kill`, Unix
-    // symlinks and permissions), so on Windows it fails deep inside rustc or
-    // the linker. Refusing here names the real reason instead.
     if machine_target.os() == fol_types::TargetOs::Windows {
         return Err(BackendError::new(
             BackendErrorKind::InvalidInput,
@@ -381,7 +395,7 @@ pub(crate) fn configure_runtime_rustc_command_with_panic(
         .arg(runtime_source)
         .arg("--out-dir")
         .arg(runtime_build_dir);
-    apply_rustc_profile_args(&mut command, profile, panic_strategy);
+    apply_runtime_profile_args(&mut command, profile, panic_strategy);
     Ok(command)
 }
 
@@ -1274,16 +1288,20 @@ fn preferred_fast_linker_args(
             OsString::from(format!("link-arg=-fuse-ld={trimmed}")),
         ];
     }
-    if program_on_path("mold") {
+    static DETECTED: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    let detected = *DETECTED.get_or_init(|| {
+        if program_on_path("mold") {
+            Some("mold")
+        } else if program_on_path("ld.lld") {
+            Some("lld")
+        } else {
+            None
+        }
+    });
+    if let Some(linker) = detected {
         return vec![
             OsString::from("-C"),
-            OsString::from("link-arg=-fuse-ld=mold"),
-        ];
-    }
-    if program_on_path("ld.lld") {
-        return vec![
-            OsString::from("-C"),
-            OsString::from("link-arg=-fuse-ld=lld"),
+            OsString::from(format!("link-arg=-fuse-ld={linker}")),
         ];
     }
     Vec::new()

@@ -37,6 +37,57 @@ pub(crate) fn cached_runtime_rlib(
     )
 }
 
+const LAST_SWEEP: &str = ".last-sweep";
+const SWEEP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn global_runtime_domain(
+    paths: &BackendBuildPaths,
+    machine_target: &ResolvedTarget,
+    profile: BackendBuildProfile,
+) -> BackendResult<PathBuf> {
+    if std::env::var_os("FOL_LOCAL_RUNTIME_CACHE").is_none() {
+        let base = std::env::var_os("FOL_CACHE_DIR")
+            .filter(|v| !v.is_empty())
+            .map(|d| PathBuf::from(d).join("runtime"))
+            .or_else(|| {
+                std::env::var_os("XDG_CACHE_HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|d| PathBuf::from(d).join("fol").join("runtime"))
+            })
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|h| PathBuf::from(h).join(".cache").join("fol").join("runtime"))
+            });
+        if let Some(root) = base {
+            let domain = root
+                .join(machine_target.rust_target_directory_name())
+                .join(profile.as_str());
+            if fs::create_dir_all(&domain).is_ok() {
+                return Ok(domain);
+            }
+        }
+    }
+    super::runtime::prepare_backend_runtime_build_dir(paths, machine_target, profile)
+}
+
+fn should_sweep(directory: &Path) -> bool {
+    let stamp = directory.join(LAST_SWEEP);
+    let now = SystemTime::now();
+    if let Ok(meta) = fs::metadata(&stamp) {
+        if let Ok(modified) = meta.modified() {
+            if now
+                .duration_since(modified)
+                .is_ok_and(|age| age < SWEEP_INTERVAL)
+            {
+                return false;
+            }
+        }
+    }
+    let _ = fs::write(&stamp, b"");
+    true
+}
+
 pub(crate) fn cached_runtime_rlib_with_panic(
     paths: &BackendBuildPaths,
     machine_target: &ResolvedTarget,
@@ -61,7 +112,7 @@ pub(crate) fn cached_runtime_rlib_with_panic(
         panic_strategy,
     )?;
     let key = runtime_cache_key(&source_root, &probe)?;
-    let domain = super::runtime::backend_runtime_build_dir(paths, machine_target, profile)?;
+    let domain = global_runtime_domain(paths, machine_target, profile)?;
     let entry = domain.join(&key);
     let rlib = entry.join(RUNTIME_RLIB);
     if !rlib.is_file() {
@@ -81,12 +132,16 @@ pub(crate) fn cached_runtime_rlib_with_panic(
             target: machine_target.rust_target_triple().to_string(),
         });
     }
-    // Marks the entry as in use, so the sweep keeps it.
     let _ = fs::write(entry.join(LAST_USED), b"");
-    sweep(&domain, &key, |name| name != key);
-    sweep(Path::new(&paths.build_root), &key, |name| {
-        name.starts_with(GENERATED_CRATE_PREFIX)
-    });
+    if should_sweep(&domain) {
+        sweep(&domain, &key, |name| name != key);
+    }
+    let build_root = Path::new(&paths.build_root);
+    if should_sweep(build_root) {
+        sweep(build_root, &key, |name| {
+            name.starts_with(GENERATED_CRATE_PREFIX)
+        });
+    }
     Ok(rlib)
 }
 
@@ -158,33 +213,53 @@ fn compile_entry(
     }
 }
 
-/// The cache key: a hash of the rustc version, the runtime rustc arguments, and
-/// every runtime source file with its path.
+fn fnv_update(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
 fn runtime_cache_key(source_root: &Path, probe: &std::process::Command) -> BackendResult<String> {
-    let mut rendered = Vec::new();
-    rendered.extend_from_slice(crate::identity::rustc_identity().as_bytes());
-    rendered.push(0);
+    use std::io::Read as _;
+    let mut hash: u64 = 0xcbf29ce484222325;
+    hash = fnv_update(hash, crate::identity::rustc_identity().as_bytes());
+    hash = fnv_update(hash, &[0]);
     for argument in probe.get_args() {
-        rendered.extend_from_slice(argument.as_encoded_bytes());
-        rendered.push(0);
+        hash = fnv_update(hash, argument.as_encoded_bytes());
+        hash = fnv_update(hash, &[0]);
     }
     let mut files = Vec::new();
     collect_files(source_root, &mut files)?;
     files.sort();
+    let mut buf = [0u8; 16384];
     for file in files {
         let relative = file.strip_prefix(source_root).unwrap_or(&file);
-        rendered.extend_from_slice(relative.as_os_str().as_encoded_bytes());
-        rendered.push(0);
-        let bytes = fs::read(&file).map_err(|error| {
+        hash = fnv_update(hash, relative.as_os_str().as_encoded_bytes());
+        hash = fnv_update(hash, &[0]);
+        let mut reader = fs::File::open(&file).map_err(|error| {
             build_failure(format!(
                 "failed to read runtime source '{}': {error}",
                 file.display()
             ))
         })?;
-        rendered.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-        rendered.extend_from_slice(&bytes);
+        let file_len = reader.metadata().map(|m| m.len()).unwrap_or(0);
+        hash = fnv_update(hash, &file_len.to_le_bytes());
+        loop {
+            let n = reader.read(&mut buf).map_err(|error| {
+                build_failure(format!(
+                    "failed to read runtime source '{}': {error}",
+                    file.display()
+                ))
+            })?;
+            if n == 0 {
+                break;
+            }
+            hash = fnv_update(hash, &buf[..n]);
+        }
     }
-    Ok(format!("{:016x}", crate::identity::fnv1a64(&rendered)))
+    Ok(format!("{hash:016x}"))
 }
 
 fn collect_files(directory: &Path, files: &mut Vec<PathBuf>) -> BackendResult<()> {
