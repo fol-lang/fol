@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.7] - 2026-12-19
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.7.7
+
+### <!-- 4 -->⚡ Performance
+
+- Cache compiled auxiliary C rlibs
+- Parallel C imports and probe caches
+- Virtual overlay and sorted span index
+
 ## [0.7.6] - 2026-12-19
 
 ### <!-- 3 -->📚 Documentation
