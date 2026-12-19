@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.4] - 2026-12-19
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.7.4
+
+### <!-- 4 -->⚡ Performance
+
+- Skip duplicate build.fol eval and io
+- Preserve all optimize modes and cpu
+
 ## [0.7.3] - 2026-12-19
 
 ### <!-- 3 -->📚 Documentation
