@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.9] - 2026-12-19
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Guard simd find_subslice tail len
+
 ## [0.7.8] - 2026-12-19
 
 ### <!-- 1 -->🐛 Bug Fixes
