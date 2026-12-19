@@ -5,12 +5,14 @@
 //! manifest the snapshot was analyzed with supplies the destroy pairing and
 //! the C layout.
 
-use fol_abi::{AbiType, HandleRole, ImportedInterface};
+use fol_abi::{AbiType, HandleRole, ImportErrorConvention, ImportedInterface};
 use fol_resolver::{ResolvedProgram, SymbolId};
 use fol_typecheck::{CheckedType, CheckedTypeId, TypedProgram};
+use std::path::Path;
 
 use super::completion_helpers::render_checked_type;
 use super::semantic::SemanticSnapshot;
+use crate::{location_to_range, LspLocation};
 
 /// The routine that consumes a handle of `domain`, which is its destroy.
 fn destroy_of<'a>(interface: &'a ImportedInterface, domain: &str) -> Option<&'a str> {
@@ -49,6 +51,40 @@ impl SemanticSnapshot {
     ) -> Option<String> {
         let binding = program.foreign_handle(symbol_id)?;
         Some(format!("{}::{}", binding.alias, binding.domain))
+    }
+
+    /// Resolves a foreign routine symbol to its C header declaration location.
+    pub(super) fn foreign_definition(
+        &self,
+        program: &ResolvedProgram,
+        symbol_id: SymbolId,
+    ) -> Option<LspLocation> {
+        let binding = program.foreign_routine(symbol_id)?;
+        let interface = self.c_import(&binding.alias)?;
+        let routine = interface.routine(&binding.fol_name)?;
+        if routine.origin.file.is_empty() {
+            return None;
+        }
+        let raw_path = Path::new(&routine.origin.file);
+        let resolved_path = if raw_path.is_absolute() {
+            raw_path.to_path_buf()
+        } else {
+            self.source_package_root.as_ref()?.join(raw_path)
+        };
+        let canonical = resolved_path.canonicalize().unwrap_or(resolved_path);
+        if !canonical.is_file() {
+            return None;
+        }
+        let file = canonical.to_string_lossy().to_string();
+        Some(LspLocation {
+            uri: format!("file://{file}"),
+            range: location_to_range(&fol_diagnostics::DiagnosticLocation {
+                file: Some(file),
+                line: routine.origin.line.max(1) as usize,
+                column: routine.origin.column.max(1) as usize,
+                length: Some(routine.symbol.len().max(1)),
+            }),
+        })
     }
 
     /// What a C import says about `symbol_id`, as a hover suffix.
@@ -110,6 +146,25 @@ impl SemanticSnapshot {
                 HandleRole::Borrows => format!("; borrows a {domain} for the call"),
             });
         }
+        if !matches!(routine.error, ImportErrorConvention::Infallible) {
+            summary.push_str(&format!("; error: {:?}", routine.error));
+        }
+        if !routine.buffers.is_empty() {
+            summary.push_str(&format!("; {} buffer pair(s)", routine.buffers.len()));
+        }
+        if !routine.strings.is_empty() {
+            summary.push_str(&format!("; {} C string(s)", routine.strings.len()));
+        }
+        if routine.callback.is_some() || routine.callback_table.is_some() {
+            summary.push_str("; takes callback");
+        }
+        if !routine.origin.file.is_empty() {
+            let file_name = Path::new(&routine.origin.file)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&routine.origin.file);
+            summary.push_str(&format!("; header {file_name}:{}", routine.origin.line));
+        }
         summary.push(')');
         Some(summary)
     }
@@ -154,7 +209,18 @@ impl SemanticSnapshot {
             .collect::<Vec<_>>()
             .join(", ");
         let shape = layout
-            .map(|layout| format!("repr(C), size {}, align {}", layout.size, layout.align))
+            .map(|layout| {
+                let payload_bytes: u64 = layout.fields.iter().map(|f| f.size).sum();
+                let padding = layout.size.saturating_sub(payload_bytes);
+                if padding > 0 {
+                    format!(
+                        "repr(C), size {}, align {}, padding {}B",
+                        layout.size, layout.align, padding
+                    )
+                } else {
+                    format!("repr(C), size {}, align {}", layout.size, layout.align)
+                }
+            })
             .unwrap_or_else(|| "repr(C)".to_string());
         Some(format!(
             " (C record {alias}::{} from import '{alias}', {shape}: {fields})",

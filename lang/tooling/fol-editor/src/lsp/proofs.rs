@@ -439,6 +439,39 @@ impl SemanticSnapshot {
         items
     }
 
+    /// Contract and proof-optimization status suffix for an exec routine hover.
+    pub(super) fn routine_proof_hover_suffix(
+        &self,
+        symbol: &fol_resolver::ResolvedSymbol,
+    ) -> Option<String> {
+        let input = self.proof_input.as_ref()?;
+        let outcome = self.proof_outcome(input);
+        let name = symbol.name.as_str();
+        let matches_path = |path: &str| path == name || path.rsplit("::").next() == Some(name);
+        if outcome
+            .verified_total_routines
+            .iter()
+            .any(|p| matches_path(p))
+        {
+            return Some(" — verified total (proof-opt eligible)".to_string());
+        }
+        if outcome
+            .verified_guarded_routines
+            .iter()
+            .any(|p| matches_path(p))
+        {
+            return Some(" — verified guarded contract".to_string());
+        }
+        if input
+            .trusted_asm_contracts
+            .iter()
+            .any(|c| matches_path(&c.routine))
+        {
+            return Some(" — trusted asm contract".to_string());
+        }
+        None
+    }
+
     /// The hover of a theorem: its header and statement as written, then
     /// whether it is proved and which axioms it rests on.
     pub(super) fn hover_for_theorem(

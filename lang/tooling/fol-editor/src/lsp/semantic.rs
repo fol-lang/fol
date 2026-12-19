@@ -1891,10 +1891,14 @@ impl SemanticSnapshot {
         let theorem = (symbol.kind == fol_resolver::SymbolKind::Theorem)
             .then(|| self.hover_for_theorem(symbol))
             .flatten();
+        let proof_suffix = (symbol.kind == fol_resolver::SymbolKind::Routine)
+            .then(|| self.routine_proof_hover_suffix(symbol))
+            .flatten()
+            .unwrap_or_default();
         Some(LspHover {
             contents: theorem.unwrap_or_else(|| {
                 format!(
-                    "{} {}: {}{}{}{}{}{}",
+                    "{} {}: {}{}{}{}{}{}{}",
                     kind_label,
                     symbol.name,
                     type_summary,
@@ -1902,7 +1906,8 @@ impl SemanticSnapshot {
                     borrow_summary,
                     pointer_summary,
                     foreign_summary,
-                    logic_summary
+                    logic_summary,
+                    proof_suffix
                 )
             }),
             range: origin.map(|origin| {
@@ -2116,24 +2121,60 @@ impl SemanticSnapshot {
         })
     }
 
-    // COMPILER-BACKED: resolved symbol origin (no text fallback)
+    // COMPILER-BACKED: expression-level hover fallback via TypedNode when no
+    // symbol/reference sits directly under the cursor.
+    pub(super) fn hover_for_expression_at(&self, position: LspPosition) -> Option<LspHover> {
+        let (package, program) = self.current_resolved_package()?;
+        let analyzed_path = self.analyzed_path.as_ref()?;
+        let typed_package = self.typed_workspace.as_ref()?.package(&package.identity)?;
+        let syntax_id = self
+            .span_index(program)
+            .syntax_at_position(analyzed_path.as_path(), position)?;
+        let node = typed_package.program.typed_node(syntax_id)?;
+        let type_id = node.inferred_type?;
+        let table = typed_package.program.type_table();
+        let rendered = render_checked_type(table, type_id);
+        let contents = match node.recoverable_effect {
+            Some(effect) => {
+                let err = render_checked_type(table, effect.error_type);
+                format!("```fol\n{rendered} / {err}\n```")
+            }
+            None => format!("```fol\n{rendered}\n```"),
+        };
+        let range = program.syntax_index().origin(syntax_id).map(|origin| {
+            location_to_range(&fol_diagnostics::DiagnosticLocation {
+                file: origin
+                    .file
+                    .as_deref()
+                    .map(|file| self.map_analyzed_file_to_source(file)),
+                line: origin.line,
+                column: origin.column,
+                length: Some(origin.length),
+            })
+        });
+        Some(LspHover { contents, range })
+    }
+
+    // COMPILER-BACKED: resolved symbol origin (or C header origin for foreign routines)
     pub(super) fn definition_for_symbol(
         &self,
         symbol_id: fol_resolver::SymbolId,
     ) -> Option<LspLocation> {
         let (_, program) = self.current_resolved_package()?;
         let symbol = program.symbol(symbol_id)?;
-        let origin = symbol.origin.as_ref()?;
-        let file = self.map_analyzed_file_to_source(origin.file.as_ref()?);
-        Some(LspLocation {
-            uri: format!("file://{file}"),
-            range: location_to_range(&fol_diagnostics::DiagnosticLocation {
-                file: Some(file),
-                line: origin.line,
-                column: origin.column,
-                length: Some(origin.length),
-            }),
-        })
+        if let Some(origin) = symbol.origin.as_ref() {
+            let file = self.map_analyzed_file_to_source(origin.file.as_ref()?);
+            return Some(LspLocation {
+                uri: format!("file://{file}"),
+                range: location_to_range(&fol_diagnostics::DiagnosticLocation {
+                    file: Some(file),
+                    line: origin.line,
+                    column: origin.column,
+                    length: Some(origin.length),
+                }),
+            });
+        }
+        self.foreign_definition(program, symbol_id)
     }
 
     pub(super) fn definition_for_reference(
@@ -4070,13 +4111,27 @@ fn relation_hover_summary(
             summary.push_str(&format!(", relation parameters {}", params.join(", ")));
         }
     }
-    let stratum = program
-        .logic()
-        .and_then(|logic| logic.relation_of(symbol_id))
-        .zip(program.logic())
-        .map(|(relation, logic)| logic.checked().stratum(relation));
-    if let Some(stratum) = stratum {
-        summary.push_str(&format!(", stratum {stratum}"));
+    if let Some(logic) = program.logic() {
+        if let Some(relation) = logic.relation_of(symbol_id) {
+            let checked = logic.checked();
+            let stratum = checked.stratum(relation);
+            summary.push_str(&format!(", stratum {stratum}"));
+            if let Some(component) = checked.component(relation) {
+                if component.recursive {
+                    if component.relations.len() > 1 {
+                        summary.push_str(&format!(
+                            ", mutually recursive ({} relations)",
+                            component.relations.len()
+                        ));
+                    } else {
+                        summary.push_str(", recursive");
+                    }
+                }
+            }
+            if let Some(rules) = checked.program().relation(relation).rules() {
+                summary.push_str(&format!(", {} clause(s)", rules.clauses.len()));
+            }
+        }
     }
     summary.push(')');
     Some(summary)

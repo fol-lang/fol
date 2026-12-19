@@ -1149,6 +1149,9 @@ impl EditorLspServer {
                     });
             }
         }
+        if hit.is_none() && raw_fallback_allowed {
+            hit = snapshot.hover_for_expression_at(position);
+        }
         let owned_type_site = current_line
             .map(|line| {
                 let prefix = line
