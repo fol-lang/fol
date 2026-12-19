@@ -342,6 +342,7 @@ pub struct EditorLspServer {
     /// groups for stale dependency diagnostics without clearing a URI that is
     /// still diagnosed by another open document.
     published_diagnostics_by_document: std::collections::BTreeMap<String, DiagnosticGroups>,
+    workspace_roots: Vec<PathBuf>,
 }
 
 impl EditorLspServer {
@@ -349,6 +350,7 @@ impl EditorLspServer {
         Self {
             session: EditorSession::new(config),
             published_diagnostics_by_document: std::collections::BTreeMap::new(),
+            workspace_roots: Vec::new(),
         }
     }
 
@@ -357,68 +359,109 @@ impl EditorLspServer {
         request: JsonRpcRequest,
     ) -> EditorResult<Option<JsonRpcResponse>> {
         match request.method.as_str() {
-            "initialize" => Ok(Some(JsonRpcResponse {
-                jsonrpc: "2.0".to_string(),
-                id: request.id,
-                result: Some(
-                    fol_json::to_value(LspInitializeResult {
-                        capabilities: LspServerCapabilities {
-                            position_encoding: "utf-16".to_string(),
-                            text_document_sync: LspTextDocumentSyncOptions {
-                                open_close: true,
-                                save: Some(true),
-                                change: if self.session.config.full_document_sync {
-                                    1
-                                } else {
-                                    2
+            "initialize" => {
+                if let Some(params) = request
+                    .params
+                    .and_then(|v| fol_json::from_value::<LspInitializeParams>(v).ok())
+                {
+                    self.workspace_roots.clear();
+                    for folder in params.workspace_folders {
+                        if let Ok(uri) = EditorDocumentUri::parse(&folder.uri) {
+                            if let Ok(path) = uri.to_file_path() {
+                                if !self.workspace_roots.contains(&path) {
+                                    self.workspace_roots.push(path);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(root_uri) = params.root_uri {
+                        if let Ok(uri) = EditorDocumentUri::parse(&root_uri) {
+                            if let Ok(path) = uri.to_file_path() {
+                                if !self.workspace_roots.contains(&path) {
+                                    self.workspace_roots.push(path);
+                                }
+                            }
+                        }
+                    } else if let Some(root_path) = params.root_path {
+                        let path = PathBuf::from(root_path);
+                        if !self.workspace_roots.contains(&path) {
+                            self.workspace_roots.push(path);
+                        }
+                    }
+                }
+                Ok(Some(JsonRpcResponse {
+                    jsonrpc: "2.0".to_string(),
+                    id: request.id,
+                    result: Some(
+                        fol_json::to_value(LspInitializeResult {
+                            capabilities: LspServerCapabilities {
+                                position_encoding: "utf-16".to_string(),
+                                text_document_sync: LspTextDocumentSyncOptions {
+                                    open_close: true,
+                                    save: Some(true),
+                                    change: if self.session.config.full_document_sync {
+                                        1
+                                    } else {
+                                        2
+                                    },
                                 },
+                                hover_provider: true,
+                                definition_provider: true,
+                                document_symbol_provider: true,
+                                workspace_symbol_provider: Some(true),
+                                document_formatting_provider: Some(true),
+                                code_action_provider: Some(true),
+                                signature_help_provider: Some(LspSignatureHelpOptions {
+                                    trigger_characters: vec!["(".to_string(), ",".to_string()],
+                                }),
+                                references_provider: Some(true),
+                                rename_provider: Some(LspRenameOptions {
+                                    prepare_provider: true,
+                                }),
+                                semantic_tokens_provider: Some(LspSemanticTokensOptions {
+                                    legend: LspSemanticTokensLegend {
+                                        token_types: semantic::semantic_token_types()
+                                            .iter()
+                                            .map(|kind| kind.to_string())
+                                            .collect(),
+                                        token_modifiers: semantic::semantic_token_modifiers()
+                                            .iter()
+                                            .map(|kind| kind.to_string())
+                                            .collect(),
+                                    },
+                                    full: true,
+                                }),
+                                completion_provider: Some(LspCompletionOptions {
+                                    trigger_characters: vec![
+                                        ".".to_string(),
+                                        ":".to_string(),
+                                        "[".to_string(),
+                                    ],
+                                    resolve_provider: true,
+                                }),
+                                type_definition_provider: Some(true),
+                                implementation_provider: Some(true),
+                                document_highlight_provider: Some(true),
+                                folding_range_provider: Some(true),
+                                selection_range_provider: Some(true),
+                                inlay_hint_provider: Some(true),
+                                experimental: Some(LspExperimentalCapabilities { fol_goals: true }),
                             },
-                            hover_provider: true,
-                            definition_provider: true,
-                            document_symbol_provider: true,
-                            workspace_symbol_provider: Some(true),
-                            formatting_provider: Some(true),
-                            code_action_provider: Some(true),
-                            signature_help_provider: Some(LspSignatureHelpOptions {
-                                trigger_characters: vec!["(".to_string(), ",".to_string()],
-                            }),
-                            references_provider: Some(true),
-                            rename_provider: Some(LspRenameOptions {
-                                prepare_provider: true,
-                            }),
-                            semantic_tokens_provider: Some(LspSemanticTokensOptions {
-                                legend: LspSemanticTokensLegend {
-                                    token_types: semantic::semantic_token_types()
-                                        .iter()
-                                        .map(|kind| kind.to_string())
-                                        .collect(),
-                                    token_modifiers: Vec::new(),
-                                },
-                                full: true,
-                            }),
-                            completion_provider: Some(LspCompletionOptions {
-                                trigger_characters: vec![".".to_string()],
-                                resolve_provider: true,
-                            }),
-                            type_definition_provider: Some(true),
-                            implementation_provider: Some(true),
-                            document_highlight_provider: Some(true),
-                            folding_range_provider: Some(true),
-                            selection_range_provider: Some(true),
-                            inlay_hint_provider: Some(true),
-                            experimental: Some(LspExperimentalCapabilities { fol_goals: true }),
-                        },
-                        server_info: LspServerInfo {
-                            name: "fol-editor".to_string(),
-                            version: env!("CARGO_PKG_VERSION").to_string(),
-                        },
-                    })
-                    .map_err(|e| {
-                        EditorError::new(EditorErrorKind::Internal, format!("LSP serialize: {e}"))
-                    })?,
-                ),
-                error: None,
-            })),
+                            server_info: LspServerInfo {
+                                name: "fol-editor".to_string(),
+                                version: env!("CARGO_PKG_VERSION").to_string(),
+                            },
+                        })
+                        .map_err(|e| {
+                            EditorError::new(
+                                EditorErrorKind::Internal,
+                                format!("LSP serialize: {e}"),
+                            )
+                        })?,
+                    ),
+                    error: None,
+                }))
+            }
             "shutdown" => {
                 self.session.shutdown_requested = true;
                 Ok(Some(JsonRpcResponse {
@@ -1260,11 +1303,13 @@ impl EditorLspServer {
             return Ok(locations);
         }
         let snapshot = self.semantic_snapshot(uri, &document)?;
-        let mut locations = snapshot
-            .reference_at(position)
-            .as_ref()
-            .map(|reference| snapshot.references_for_reference(reference, include_declaration))
-            .unwrap_or_default();
+        let mut locations = if let Some(reference) = snapshot.reference_at(position) {
+            snapshot.references_for_reference(&reference, include_declaration)
+        } else if let Some(symbol_id) = snapshot.method_target_symbol_at(position) {
+            snapshot.references_for_symbol(symbol_id, include_declaration)
+        } else {
+            Vec::new()
+        };
         for location in &mut locations {
             location_to_utf16(&self.session, location);
         }
@@ -1424,6 +1469,27 @@ impl EditorLspServer {
                 let document = EditorDocument::new(uri.clone(), 0, text)?;
                 seen.insert(uri.clone());
                 documents.push((uri, document));
+            }
+        }
+
+        if open_documents.is_empty() {
+            for root in &self.workspace_roots {
+                for path in collect_fol_files(root) {
+                    let Ok(uri) = EditorDocumentUri::from_file_path(path.clone()) else {
+                        continue;
+                    };
+                    if seen.contains(&uri) {
+                        continue;
+                    }
+                    let Ok(text) = fs::read_to_string(&path) else {
+                        continue;
+                    };
+                    let Ok(document) = EditorDocument::new(uri.clone(), 0, text) else {
+                        continue;
+                    };
+                    seen.insert(uri.clone());
+                    documents.push((uri, document));
+                }
             }
         }
 
@@ -1813,7 +1879,15 @@ fn same_diagnostic_context(a: &EditorWorkspaceMapping, b: &EditorWorkspaceMappin
 }
 
 fn collect_fol_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
-    fn visit(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    fn visit(
+        dir: &std::path::Path,
+        visited: &mut std::collections::HashSet<std::path::PathBuf>,
+        out: &mut Vec<std::path::PathBuf>,
+    ) {
+        let canon = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        if !visited.insert(canon) {
+            return;
+        }
         let entries = match std::fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(_) => return,
@@ -1825,15 +1899,24 @@ fn collect_fol_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
                 Err(_) => continue,
             };
             if file_type.is_dir() {
-                visit(&path, out);
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if matches!(
+                        name,
+                        ".fol" | ".git" | ".direnv" | "target" | "result" | "node_modules" | ".tmp"
+                    ) {
+                        continue;
+                    }
+                }
+                visit(&path, visited, out);
             } else if path.extension().is_some_and(|ext| ext == "fol") {
                 out.push(path);
             }
         }
     }
 
+    let mut visited = std::collections::HashSet::new();
     let mut files = Vec::new();
-    visit(root, &mut files);
+    visit(root, &mut visited, &mut files);
     files.sort();
     files
 }

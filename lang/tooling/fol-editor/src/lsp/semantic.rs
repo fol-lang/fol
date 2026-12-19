@@ -32,9 +32,14 @@ use super::types::{
 };
 
 const SEMANTIC_TOKEN_TYPES: &[&str] = &["namespace", "type", "function", "parameter", "variable"];
+const SEMANTIC_TOKEN_MODIFIERS: &[&str] = &[];
 
 pub(super) fn semantic_token_types() -> &'static [&'static str] {
     SEMANTIC_TOKEN_TYPES
+}
+
+pub(super) fn semantic_token_modifiers() -> &'static [&'static str] {
+    SEMANTIC_TOKEN_MODIFIERS
 }
 
 #[derive(Debug)]
@@ -154,8 +159,13 @@ impl SemanticSnapshot {
         let typed_package = typed.package(&package.identity)?;
         let cursor_offset = offset_for_position(&document.text, position)?;
         let call_site = self.call_site_at_position(program, document, cursor_offset)?;
-        let reference = reference_for_syntax_id(program, call_site.callee_syntax_id)?;
-        let symbol_id = reference.resolved?;
+        let symbol_id = reference_for_syntax_id(program, call_site.callee_syntax_id)
+            .and_then(|reference| reference.resolved)
+            .or_else(|| {
+                typed_package
+                    .program
+                    .method_call_target(call_site.callee_syntax_id)
+            })?;
         let declared_type = typed_package
             .program
             .typed_symbol(symbol_id)?
@@ -1914,7 +1924,24 @@ impl SemanticSnapshot {
         reference: &fol_resolver::ResolvedReference,
         position: LspPosition,
     ) -> Option<LspHover> {
-        self.hover_for_symbol(reference.resolved?, position, Some(reference.scope))
+        let mut hover =
+            self.hover_for_symbol(reference.resolved?, position, Some(reference.scope))?;
+        if let (Some((_, program)), Some(syntax_id)) =
+            (self.current_resolved_package(), reference.anchor())
+        {
+            if let Some(origin) = program.syntax_index().origin(syntax_id) {
+                hover.range = Some(location_to_range(&fol_diagnostics::DiagnosticLocation {
+                    file: origin
+                        .file
+                        .as_deref()
+                        .map(|file| self.map_analyzed_file_to_source(file)),
+                    line: origin.line,
+                    column: origin.column,
+                    length: Some(origin.length),
+                }));
+            }
+        }
+        Some(hover)
     }
 
     // COMPILER-BACKED: the textual layer only locates the operand adjacent to
@@ -2121,10 +2148,18 @@ impl SemanticSnapshot {
         reference: &fol_resolver::ResolvedReference,
         include_declaration: bool,
     ) -> Vec<LspLocation> {
-        let Some((_, program)) = self.current_resolved_package() else {
+        let Some(symbol_id) = reference.resolved else {
             return Vec::new();
         };
-        let Some(symbol_id) = reference.resolved else {
+        self.references_for_symbol(symbol_id, include_declaration)
+    }
+
+    pub(super) fn references_for_symbol(
+        &self,
+        symbol_id: fol_resolver::SymbolId,
+        include_declaration: bool,
+    ) -> Vec<LspLocation> {
+        let Some((package, program)) = self.current_resolved_package() else {
             return Vec::new();
         };
         let symbol_ids = capture_linked_symbol_ids(program, symbol_id);
@@ -2177,6 +2212,34 @@ impl SemanticSnapshot {
                     length: Some(origin.length),
                 }),
             });
+        }
+
+        if let Some(typed_package) = self
+            .typed_workspace
+            .as_ref()
+            .and_then(|typed| typed.package(&package.identity))
+        {
+            for (syntax_id, target_id) in typed_package.program.method_call_targets() {
+                if !symbol_ids.contains(&target_id) {
+                    continue;
+                }
+                let Some(origin) = program.syntax_index().origin(syntax_id) else {
+                    continue;
+                };
+                let Some(file) = origin.file.as_ref() else {
+                    continue;
+                };
+                let source_file = self.map_analyzed_file_to_source(file);
+                locations.push(LspLocation {
+                    uri: format!("file://{source_file}"),
+                    range: location_to_range(&fol_diagnostics::DiagnosticLocation {
+                        file: Some(source_file),
+                        line: origin.line,
+                        column: origin.column,
+                        length: Some(origin.length),
+                    }),
+                });
+            }
         }
 
         locations.sort_by(|left, right| {
@@ -2551,14 +2614,17 @@ impl SemanticSnapshot {
         &self,
         position: LspPosition,
     ) -> Vec<LspDocumentHighlight> {
-        let Some(reference) = self.reference_at(position) else {
-            return Vec::new();
-        };
         let Some(current_uri) = self.current_document_uri() else {
             return Vec::new();
         };
-        let mut highlights = self
-            .references_for_reference(&reference, true)
+        let locations = if let Some(reference) = self.reference_at(position) {
+            self.references_for_reference(&reference, true)
+        } else if let Some(symbol_id) = self.method_target_symbol_at(position) {
+            self.references_for_symbol(symbol_id, true)
+        } else {
+            return Vec::new();
+        };
+        let mut highlights = locations
             .into_iter()
             .filter(|location| location.uri == current_uri)
             .map(|location| LspDocumentHighlight {
@@ -2584,8 +2650,10 @@ impl SemanticSnapshot {
     ) -> Option<LspPrepareRenameResult> {
         let reference = self.reference_at(position)?;
         let (program, symbol) = self.validated_rename_target(&reference).ok()?;
-        let syntax_id = reference.anchor()?;
-        let origin = program.syntax_index().origin(syntax_id)?;
+        let origin = reference
+            .anchor()
+            .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
+            .or(symbol.origin.as_ref())?;
         let file = origin.file.as_ref()?;
         let range = location_to_range(&fol_diagnostics::DiagnosticLocation {
             file: Some(self.map_analyzed_file_to_source(file)),
@@ -3477,6 +3545,17 @@ fn visit_call_sites(
                 }
             }
         }
+        AstNode::MethodCall {
+            syntax_id: Some(syntax_id),
+            method,
+            ..
+        } => {
+            if let Some(candidate) =
+                signature_call_site(program, path, text, cursor_offset, *syntax_id, method)
+            {
+                choose_better_call_site(best, candidate);
+            }
+        }
         _ => {}
     }
     for child in node.children() {
@@ -3509,15 +3588,16 @@ fn signature_call_site(
         .nth(origin.length)
         .map(|(offset, _)| callee_start + offset)
         .unwrap_or(text.len());
-    let open_paren = find_call_open_paren(text, callee_end)?;
-    let close_paren = find_matching_paren(text, open_paren)?;
+    let masked = crate::source_scan::mask_non_code(text);
+    let open_paren = find_call_open_paren(&masked, callee_end)?;
+    let close_paren = find_matching_paren(&masked, open_paren).unwrap_or(masked.len());
     if cursor_offset < callee_start || cursor_offset > close_paren + 1 {
         return None;
     }
     Some(SignatureCallSite {
         callee_syntax_id,
         display_name: display_name.to_string(),
-        active_parameter: active_parameter_index(text, open_paren, cursor_offset),
+        active_parameter: active_parameter_index(&masked, open_paren, cursor_offset),
         span_len: close_paren.saturating_sub(callee_start),
     })
 }

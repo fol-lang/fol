@@ -41,7 +41,7 @@ fn lsp_server_handles_initialize_shutdown_and_exit() {
     assert_eq!(result.capabilities.position_encoding, "utf-16");
     assert!(result.capabilities.document_symbol_provider);
     assert_eq!(result.capabilities.workspace_symbol_provider, Some(true));
-    assert_eq!(result.capabilities.formatting_provider, Some(true));
+    assert_eq!(result.capabilities.document_formatting_provider, Some(true));
     assert_eq!(result.capabilities.code_action_provider, Some(true));
     let signature_help_provider = result
         .capabilities
@@ -82,7 +82,7 @@ fn lsp_server_handles_initialize_shutdown_and_exit() {
         .expect("completion provider should be advertised");
     assert_eq!(
         completion_provider.trigger_characters,
-        vec![".".to_string()]
+        vec![".".to_string(), ":".to_string(), "[".to_string()]
     );
     assert_eq!(result.server_info.name, "fol-editor");
     assert_eq!(result.server_info.version, env!("CARGO_PKG_VERSION"));
@@ -155,7 +155,8 @@ fn lsp_server_initialize_surface_stays_aligned_with_shipped_capabilities() {
     assert!(rendered.contains("\"definitionProvider\":true"));
     assert!(rendered.contains("\"documentSymbolProvider\":true"));
     assert!(rendered.contains("\"workspaceSymbolProvider\":true"));
-    assert!(rendered.contains("\"formattingProvider\":true"));
+    assert!(rendered.contains("\"documentFormattingProvider\":true"));
+    assert!(rendered.contains("\"tokenModifiers\":"));
     assert!(rendered.contains("\"codeActionProvider\":true"));
     assert!(rendered.contains("\"signatureHelpProvider\""));
     assert!(rendered.contains("\"referencesProvider\":true"));

@@ -10,23 +10,49 @@ use super::types::{LspProofGoal, LspProofGoals, LspProofHypothesis};
 use crate::{diagnostic_to_lsp, EditorCompletionItem, LspPosition};
 
 #[derive(Default)]
-pub(super) struct ProofOutcomeCache(std::sync::OnceLock<ProofOutcome>);
+pub(super) struct ProofOutcomeCache {
+    cached: std::sync::OnceLock<ProofOutcome>,
+    traced: std::sync::OnceLock<ProofOutcome>,
+}
 
 impl std::fmt::Debug for ProofOutcomeCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("ProofOutcomeCache")
-            .field(&self.0.get().is_some())
+            .field(&self.cached.get().is_some())
             .finish()
     }
 }
 
 impl ProofOutcomeCache {
     pub(super) fn new() -> Self {
-        Self(std::sync::OnceLock::new())
+        Self {
+            cached: std::sync::OnceLock::new(),
+            traced: std::sync::OnceLock::new(),
+        }
     }
 
     fn get_or_init(&self, init: impl FnOnce() -> ProofOutcome) -> &ProofOutcome {
-        self.0.get_or_init(init)
+        self.cached.get_or_init(init)
+    }
+
+    fn get_or_init_traced(&self, init: impl FnOnce() -> ProofOutcome) -> &ProofOutcome {
+        self.traced.get_or_init(init)
+    }
+}
+
+fn node_has_loop_proof_clause(node: &AstNode) -> bool {
+    match node {
+        AstNode::Loop {
+            decreases,
+            invariants,
+            body,
+            ..
+        } => {
+            decreases.is_some()
+                || !invariants.is_empty()
+                || body.iter().any(node_has_loop_proof_clause)
+        }
+        _ => node.children().into_iter().any(node_has_loop_proof_clause),
     }
 }
 
@@ -42,7 +68,7 @@ fn item_triggers_proof_collection(node: &AstNode) -> bool {
                     .iter()
                     .any(|o| matches!(o, fol_parser::ast::TypeOption::Invariant(_)))
         }
-        AstNode::FunDecl { options, .. } => {
+        AstNode::FunDecl { options, body, .. } | AstNode::ProDecl { options, body, .. } => {
             node.is_erased_declaration()
                 || options.iter().any(|o| {
                     matches!(
@@ -51,7 +77,14 @@ fn item_triggers_proof_collection(node: &AstNode) -> bool {
                             | fol_parser::ast::FunOption::Ensures(_)
                     )
                 })
+                || body.iter().any(node_has_loop_proof_clause)
         }
+        AstNode::AsmDecl { options, .. } => options.iter().any(|o| {
+            matches!(
+                o,
+                fol_parser::ast::AsmOption::Requires(_) | fol_parser::ast::AsmOption::Ensures(_)
+            )
+        }),
         _ => node.is_erased_declaration(),
     }
 }
@@ -225,7 +258,28 @@ impl SemanticSnapshot {
                     })
             })?;
         let outcome = self.proof_outcome(input);
-        let (before, after) = outcome
+        let session_has_empty_cached_trace = outcome
+            .session
+            .as_ref()
+            .and_then(|s| s.record(&decl.path))
+            .is_some_and(|r| r.cached && r.trace.is_empty());
+        let active_outcome = if session_has_empty_cached_trace {
+            self.proof_outcome.get_or_init_traced(|| {
+                let lowered = self
+                    .typed_workspace
+                    .clone()
+                    .and_then(|typed| fol_lower::Lowerer::new().lower_typed_workspace(typed).ok());
+                let opts = ProofOptions {
+                    cache_path: None,
+                    record_trace: true,
+                    ..ProofOptions::default()
+                };
+                fol_proof::front::check(input, lowered.as_ref(), &opts)
+            })
+        } else {
+            outcome
+        };
+        let (before, after) = active_outcome
             .session
             .as_ref()?
             .goals_before_and_after(&decl.path, offset)
