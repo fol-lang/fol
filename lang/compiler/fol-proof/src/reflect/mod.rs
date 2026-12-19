@@ -31,6 +31,7 @@ mod types;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use fol_kernel::hash::FxMap;
 use fol_kernel::NameId;
 use fol_lower::{
     LoweredInstrKind, LoweredRoutine, LoweredRoutineId, LoweredTypeId, LoweredWorkspace,
@@ -222,19 +223,63 @@ impl ReflectState {
     }
 }
 
+type RoutineRef<'w> = (&'w fol_lower::LoweredPackage, &'w LoweredRoutine);
+type TypeDeclRef<'w> = (
+    &'w fol_lower::LoweredPackage,
+    &'w fol_lower::LoweredTypeDecl,
+);
+type GenericTypeRef<'w> = (
+    &'w fol_lower::LoweredPackage,
+    &'w fol_lower::LoweredGenericType,
+);
+
 /// Reflects routines of one lowered workspace into a session.
 pub struct Reflector<'w> {
     pub ws: &'w LoweredWorkspace,
     pub opts: ReflectOptions,
     pub(crate) st: ReflectState,
+    routine_by_path: FxMap<String, RoutineRef<'w>>,
+    routine_by_id: FxMap<LoweredRoutineId, RoutineRef<'w>>,
+    type_by_path: FxMap<String, Vec<TypeDeclRef<'w>>>,
+    generic_type_by_path: FxMap<String, GenericTypeRef<'w>>,
 }
 
 impl<'w> Reflector<'w> {
     pub fn new(ws: &'w LoweredWorkspace, opts: ReflectOptions) -> Reflector<'w> {
+        let mut routine_by_path = FxMap::default();
+        let mut routine_by_id = FxMap::default();
+        let mut type_by_path: FxMap<String, Vec<TypeDeclRef<'w>>> = FxMap::default();
+        let mut generic_type_by_path = FxMap::default();
+        for p in ws.packages() {
+            for (&id, r) in p.generic_routines.iter().chain(p.routine_decls.iter()) {
+                routine_by_id.entry(id).or_insert((p, r));
+                if let Some(path) = full_routine_path(ws, p, r) {
+                    routine_by_path.entry(path).or_insert((p, r));
+                }
+            }
+            for d in p.type_decls.values() {
+                if let Some(path) = decl_path(p, d) {
+                    type_by_path.entry(path).or_default().push((p, d));
+                }
+            }
+            for g in p.generic_types.values() {
+                if let Some(path) = decl_path(p, &g.decl) {
+                    type_by_path
+                        .entry(path.clone())
+                        .or_default()
+                        .push((p, &g.decl));
+                    generic_type_by_path.entry(path).or_insert((p, g));
+                }
+            }
+        }
         Reflector {
             ws,
             opts,
             st: ReflectState::default(),
+            routine_by_path,
+            routine_by_id,
+            type_by_path,
+            generic_type_by_path,
         }
     }
 
@@ -254,14 +299,7 @@ impl<'w> Reflector<'w> {
     /// The routine at `path`: an ordinary routine, a monomorphized instance
     /// `Box[int]::m`, or a generic routine `Box::m`.
     pub fn find(&self, path: &str) -> Option<(&'w fol_lower::LoweredPackage, &'w LoweredRoutine)> {
-        for p in self.ws.packages() {
-            for r in p.generic_routines.values().chain(p.routine_decls.values()) {
-                if full_routine_path(self.ws, p, r).as_deref() == Some(path) {
-                    return Some((p, r));
-                }
-            }
-        }
-        None
+        self.routine_by_path.get(path).copied()
     }
 
     /// True when `path` names a routine, or a required routine a type takes
@@ -281,31 +319,29 @@ impl<'w> Reflector<'w> {
         &'w LoweredRoutine,
     )> {
         let (ty_path, name) = path.rsplit_once("::")?;
-        for p in self.ws.packages() {
-            let generic = p.generic_types.iter().map(|(sym, g)| (sym, &g.decl));
-            for (sym, d) in p.type_decls.iter().chain(generic) {
-                if decl_path(p, d).as_deref() != Some(ty_path) {
-                    continue;
-                }
-                let claims = p.conformances.get(sym)?;
-                for std_sym in &claims.standard_symbol_ids {
-                    let local = p.standards.get(std_sym).map(|s| (p, s));
-                    let standards = local.into_iter().chain(
-                        self.ws
-                            .packages()
-                            .filter(|q| q.identity != p.identity)
-                            .filter_map(|q| Some((q, q.standards.get(std_sym)?))),
-                    );
-                    for (q, s) in standards {
-                        let Some(req) = s.required_routines.iter().find(|r| r.name == name) else {
-                            continue;
-                        };
-                        let body = q.routine_decls.values().find(|r| {
-                            r.receiver_type.is_none() && r.symbol_id == Some(req.symbol_id)
-                        });
-                        if let Some(body) = body {
-                            return Some((d.runtime_type, q, body));
-                        }
+        let decls = self.type_by_path.get(ty_path)?;
+        for &(p, d) in decls {
+            let Some(claims) = p.conformances.get(&d.symbol_id) else {
+                continue;
+            };
+            for std_sym in &claims.standard_symbol_ids {
+                let local = p.standards.get(std_sym).map(|s| (p, s));
+                let standards = local.into_iter().chain(
+                    self.ws
+                        .packages()
+                        .filter(|q| q.identity != p.identity)
+                        .filter_map(|q| Some((q, q.standards.get(std_sym)?))),
+                );
+                for (q, s) in standards {
+                    let Some(req) = s.required_routines.iter().find(|r| r.name == name) else {
+                        continue;
+                    };
+                    let body = q
+                        .routine_decls
+                        .values()
+                        .find(|r| r.receiver_type.is_none() && r.symbol_id == Some(req.symbol_id));
+                    if let Some(body) = body {
+                        return Some((d.runtime_type, q, body));
                     }
                 }
             }
@@ -315,15 +351,10 @@ impl<'w> Reflector<'w> {
 
     /// The declared type at FOL path `path`, a generic record's included.
     pub fn find_type(&self, path: &str) -> Option<LoweredTypeId> {
-        for p in self.ws.packages() {
-            let generic = p.generic_types.values().map(|g| &g.decl);
-            for d in p.type_decls.values().chain(generic) {
-                if decl_path(p, d).as_deref() == Some(path) {
-                    return Some(d.runtime_type);
-                }
-            }
-        }
-        None
+        self.type_by_path
+            .get(path)
+            .and_then(|v| v.first())
+            .map(|(_, d)| d.runtime_type)
     }
 
     /// Declares the kernel model of the type at `path`: a record structure,
@@ -418,19 +449,14 @@ impl<'w> Reflector<'w> {
         &'w fol_lower::LoweredPackage,
         &'w fol_lower::LoweredGenericType,
     )> {
-        self.ws.packages().find_map(|p| {
-            p.generic_types
-                .values()
-                .find(|g| decl_path(p, &g.decl).as_deref() == Some(path))
-                .map(|g| (p, g))
-        })
+        self.generic_type_by_path.get(path).copied()
     }
 
     pub fn find_id(
         &self,
         id: LoweredRoutineId,
     ) -> Option<(&'w fol_lower::LoweredPackage, &'w LoweredRoutine)> {
-        find_routine(self.ws, id)
+        self.routine_by_id.get(&id).copied()
     }
 
     pub fn reflected(&self, path: &str) -> Option<&ReflectedFn> {

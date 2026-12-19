@@ -292,7 +292,7 @@ impl Engine {
             .filter(|&a| matches!(self.k.store.kind(a), ExprKind::FVar(_)))
             .collect();
         let xty = self.infer(x)?;
-        for inst in self.globals.instances.clone() {
+        for inst in self.instance_candidates(xty) {
             let snap = self.meta.snapshot();
             let (c, cty, sub_insts) = self.instantiate_instance_candidate(inst, &ctx)?;
             if self.defeq(xty, cty, Transparency::Default)?
@@ -384,7 +384,7 @@ impl Engine {
             }
             self.meta.rollback(snap);
         }
-        for inst in self.globals.instances.clone() {
+        for inst in self.instance_candidates(target_ty) {
             let snap = self.meta.snapshot();
             let (c, cty, sub_insts) = self.instantiate_instance_candidate(inst, ctx)?;
             if self.defeq(target_ty, cty, Transparency::Default)?

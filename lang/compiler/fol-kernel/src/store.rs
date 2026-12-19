@@ -3,6 +3,8 @@
 //! Every node is hash-consed: structurally equal nodes share one id, so id
 //! equality is structural equality (binder names and binder info included).
 
+use std::sync::Arc;
+
 use crate::expr::{BinderInfo, ExprKind, ExprNode, LocalDecl};
 use crate::hash::FxMap;
 use crate::level::{LevelKind, LevelNode};
@@ -107,14 +109,14 @@ pub struct WellKnown {
 
 #[derive(Clone)]
 pub struct Store {
-    pub(crate) strings: Vec<Box<str>>,
-    pub(crate) string_map: FxMap<Box<str>, StrId>,
+    pub(crate) strings: Vec<Arc<str>>,
+    pub(crate) string_map: FxMap<Arc<str>, StrId>,
     pub(crate) names: Vec<NameKind>,
     pub(crate) name_map: FxMap<NameKind, NameId>,
     pub(crate) levels: Vec<LevelNode>,
     pub(crate) level_map: FxMap<LevelKind, LevelId>,
-    pub(crate) level_lists: Vec<Box<[LevelId]>>,
-    pub(crate) level_list_map: FxMap<Box<[LevelId]>, LevelsId>,
+    pub(crate) level_lists: Vec<Arc<[LevelId]>>,
+    pub(crate) level_list_map: FxMap<Arc<[LevelId]>, LevelsId>,
     pub(crate) nats: Vec<Nat>,
     pub(crate) nat_map: FxMap<Nat, NatId>,
     pub(crate) exprs: Vec<ExprNode>,
@@ -267,8 +269,9 @@ impl Store {
             return id;
         }
         let id = StrId(self.strings.len() as u32);
-        self.strings.push(text.into());
-        self.string_map.insert(text.into(), id);
+        let shared: Arc<str> = Arc::from(text);
+        self.strings.push(Arc::clone(&shared));
+        self.string_map.insert(shared, id);
         id
     }
 
@@ -295,8 +298,9 @@ impl Store {
             return id;
         }
         let id = LevelsId(self.level_lists.len() as u32);
-        self.level_lists.push(levels.into());
-        self.level_list_map.insert(levels.into(), id);
+        let shared: Arc<[LevelId]> = Arc::from(levels);
+        self.level_lists.push(Arc::clone(&shared));
+        self.level_list_map.insert(shared, id);
         id
     }
 

@@ -510,7 +510,7 @@ impl Engine {
                 return Ok(Some(l.fvar));
             }
         }
-        let insts = self.globals.instances.clone();
+        let insts = self.instance_candidates(ty);
         let mut generic = Vec::new();
         for i in insts {
             let (c, cty) = self.const_with_fresh_levels(i)?;

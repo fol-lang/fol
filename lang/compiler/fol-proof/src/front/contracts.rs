@@ -691,8 +691,7 @@ fn check_contract_batch(
             (0..wave.len()).map(|_| None).collect();
         let worker_count = super::run::wave_worker_count(jobs, pending_jobs.len());
         let next_job = AtomicUsize::new(0);
-        let results_mutex: Mutex<&mut Vec<Option<Result<Vec<u8>, String>>>> =
-            Mutex::new(&mut worker_out);
+        let results_mutex = Mutex::new(&mut worker_out);
         let base_session = &*session;
         let jobs_ref = &pending_jobs;
 
