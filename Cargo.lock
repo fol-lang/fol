@@ -289,7 +289,7 @@ version = "0.7.6"
 [[package]]
 name = "follang-asma"
 version = "0.1.0"
-source = "git+https://github.com/fol-lang/asma?rev=08c293272049a7d0834b9d1b8691c431a1958615#08c293272049a7d0834b9d1b8691c431a1958615"
+source = "git+https://github.com/fol-lang/asma?rev=b72ddc47816c8bd4e7566e0211dd611393456f67#b72ddc47816c8bd4e7566e0211dd611393456f67"
 
 [[package]]
 name = "follang-gerc"
