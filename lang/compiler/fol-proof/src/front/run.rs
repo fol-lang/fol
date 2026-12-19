@@ -3,12 +3,12 @@
 //! declaration in dependency order, and report verdicts, axioms, and V-family
 //! errors with positions.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use fol_lower::LoweredWorkspace;
+use fol_lower::{LoweredInstrId, LoweredWorkspace};
 
 use super::collect::{ProofDecl, ProofInput};
 use crate::cache::VerdictCache;
@@ -28,6 +28,8 @@ pub struct ProofOptions {
     pub pointer_width: Option<u16>,
     /// Reject any theorem depending on `Proof.admit` (`--deny-admit`).
     pub deny_admit: bool,
+    /// Require every call site to a `fun[req = ...]` routine to prove its precondition (`--check-reqs`).
+    pub check_call_reqs: bool,
 }
 
 /// A V-family error with the file position it points at.
@@ -65,6 +67,12 @@ pub struct ProofOutcome {
     /// Reflected routines proved unconditionally total (no `out.brk` on any input)
     /// by an accepted, axiom-free, admit-free theorem (eligible for `--proof-opt`).
     pub verified_total_routines: BTreeSet<String>,
+    /// Reflected routines proved total under their `req` preconditions (axiom-free,
+    /// admit-free) — eligible for unchecked `__fol_verified` dispatch from verified call sites.
+    pub verified_guarded_routines: BTreeSet<String>,
+    /// Kernel-verified call sites (`caller_path -> call instr ids`) whose arguments
+    /// satisfy the callee's `req` precondition under the caller's path condition.
+    pub verified_call_sites: BTreeMap<String, BTreeSet<LoweredInstrId>>,
     /// Explicitly trusted `asm[req = ..., ens = ...]` contracts surfaced during proof audit.
     pub trusted_asm_contracts: Vec<super::TrustedAsmContract>,
 }
@@ -231,6 +239,8 @@ pub fn check(
         diagnostics: Vec::new(),
         reflected: Vec::new(),
         verified_total_routines: BTreeSet::new(),
+        verified_guarded_routines: BTreeSet::new(),
+        verified_call_sites: BTreeMap::new(),
         trusted_asm_contracts: input.trusted_asm_contracts.clone(),
     };
     for (_, file, e) in &input.errors {
@@ -562,23 +572,33 @@ pub fn check(
     if let Some(p) = &opts.cache_path {
         write_cache(p, &cache);
     }
-    collect_verified_total_routines(
+    collect_verified_routines(
         &mut session,
         reflector.as_ref(),
         &out.verdicts,
         &mut out.verified_total_routines,
+        &mut out.verified_guarded_routines,
+    );
+    super::call_reqs::verify_call_site_reqs(
+        &mut session,
+        reflector.as_mut(),
+        lowered,
+        input,
+        opts,
+        &mut out,
     );
     out.session = Some(session);
     out
 }
 
-/// Identifies reflected routines proved unconditionally total (zero preconditions,
-/// zero axioms, zero `Proof.admit`) so `--proof-opt` may elide overflow checks.
-fn collect_verified_total_routines(
+/// Identifies reflected routines proved total (unconditionally or under `req`
+/// preconditions) by accepted, axiom-free, admit-free proofs for `--proof-opt`.
+fn collect_verified_routines(
     session: &mut Session,
     reflector: Option<&Reflector<'_>>,
     verdicts: &[Verdict],
-    out: &mut BTreeSet<String>,
+    total_out: &mut BTreeSet<String>,
+    guarded_out: &mut BTreeSet<String>,
 ) {
     let e = &mut session.engine;
     let holds_name = e.k.store.name("out.holds");
@@ -597,14 +617,13 @@ fn collect_verified_total_routines(
         while let fol_kernel::ExprKind::Pi(_, bi, d, b) = e.k.store.kind(ty) {
             if e.is_prop(d).unwrap_or(false) {
                 has_precond = true;
-                break;
+                let h = e.mk_local("_h", d, bi);
+                ty = e.k.store.instantiate1(b, h);
+                continue;
             }
             let x = e.mk_local("_p", d, bi);
             binders.push(x);
             ty = e.k.store.instantiate1(b, x);
-        }
-        if has_precond {
-            continue;
         }
         let subject = if let Some(args) = e.match_app(ty, holds_name, 4) {
             Some(args[2])
@@ -636,7 +655,14 @@ fn collect_verified_total_routines(
                         .is_some_and(|(_, _, routine)| routine.asm_spec.is_some())
             });
             if !is_asm {
-                out.insert(fol_path);
+                if has_precond {
+                    if !total_out.contains(&fol_path) {
+                        guarded_out.insert(fol_path);
+                    }
+                } else {
+                    guarded_out.remove(&fol_path);
+                    total_out.insert(fol_path);
+                }
             }
         }
     }

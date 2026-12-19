@@ -713,6 +713,7 @@ fn compile_file_with_axioms(
                                         recheck: frontend_config.proof_recheck,
                                         pointer_width: Some(pointer_width),
                                         deny_admit: frontend_config.proof_deny_admit,
+                                        check_call_reqs: frontend_config.proof_check_reqs,
                                     };
                                     let outcome = fol_proof::front::check(
                                         &proofs,
@@ -721,8 +722,10 @@ fn compile_file_with_axioms(
                                     );
                                     if outcome.is_ok() {
                                         if frontend_config.proof_opt {
-                                            lowered.mark_proven_safe_routines(
+                                            lowered.mark_proven_safe_workspace(
                                                 &outcome.verified_total_routines,
+                                                &outcome.verified_guarded_routines,
+                                                &outcome.verified_call_sites,
                                             );
                                         }
                                         axiom_lines.extend(outcome.axiom_lines());

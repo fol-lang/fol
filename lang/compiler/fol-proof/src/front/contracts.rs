@@ -1465,7 +1465,7 @@ fn prove_loop_step(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn auto_prove_spec(
+pub(super) fn auto_prove_spec(
     e: &mut Engine,
     fn_kname: NameId,
     param_fvars: &[ExprId],

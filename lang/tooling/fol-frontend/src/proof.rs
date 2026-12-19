@@ -88,6 +88,7 @@ fn options(
         recheck: config.proof_recheck,
         pointer_width: Some(pointer_width),
         deny_admit: config.proof_deny_admit,
+        check_call_reqs: config.proof_check_reqs,
     }
 }
 
@@ -124,7 +125,11 @@ pub fn run_proof_pass(
         return Err(FrontendError::from_errors(outcome.diagnostics));
     }
     if config.proof_opt {
-        lowered.mark_proven_safe_routines(&outcome.verified_total_routines);
+        lowered.mark_proven_safe_workspace(
+            &outcome.verified_total_routines,
+            &outcome.verified_guarded_routines,
+            &outcome.verified_call_sites,
+        );
     }
     let mut summary = summary_of(&outcome);
     summary.has_proofs = true;

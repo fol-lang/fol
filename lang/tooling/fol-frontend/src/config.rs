@@ -36,6 +36,8 @@ pub struct FrontendConfig {
     pub proof_deny_admit: bool,
     /// Elide overflow checks in axiom-free proven-total routines (`--proof-opt`).
     pub proof_opt: bool,
+    /// Enforce call-site precondition proofs for `fun[req = ...]` routines (`--check-reqs`).
+    pub proof_check_reqs: bool,
     /// Verify proofs in `fol test` without compiling or running binaries (`--proof-only`).
     pub proof_only: bool,
     /// Fuzz contracts and executable theorems with `N` samples before proving (`--fuzz`).
@@ -71,6 +73,7 @@ impl Default for FrontendConfig {
             proof_recheck: false,
             proof_deny_admit: false,
             proof_opt: false,
+            proof_check_reqs: false,
             proof_only: false,
             proof_fuzz_samples: None,
             frozen_abi: false,

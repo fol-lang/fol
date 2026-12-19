@@ -83,6 +83,7 @@ fn run_command_preserves_passthrough_args() {
                 recheck: false,
                 deny_admit: false,
                 proof_opt: false,
+                check_reqs: false,
                 frozen_abi: false,
                 args: vec!["--flag".to_string(), "value".to_string()],
             }),
@@ -735,6 +736,7 @@ fn build_commands_parse_build_option_overrides() {
                 recheck: false,
                 deny_admit: false,
                 proof_opt: false,
+                check_reqs: false,
                 frozen_abi: false,
             }),
         }))
@@ -1007,6 +1009,7 @@ fn build_command_owns_direct_compile_flags() {
                 recheck: false,
                 deny_admit: false,
                 proof_opt: false,
+                check_reqs: false,
                 frozen_abi: false,
             }),
         }))
@@ -1051,6 +1054,7 @@ fn fetch_and_locked_workflow_flags_parse_on_commands() {
                 recheck: false,
                 deny_admit: false,
                 proof_opt: false,
+                check_reqs: false,
                 frozen_abi: false,
             }),
         }))
@@ -1072,6 +1076,7 @@ fn fetch_and_locked_workflow_flags_parse_on_commands() {
                 recheck: false,
                 deny_admit: false,
                 proof_opt: false,
+                check_reqs: false,
                 frozen_abi: false,
                 args: Vec::new(),
             }),
@@ -1093,6 +1098,7 @@ fn fetch_and_locked_workflow_flags_parse_on_commands() {
                 recheck: false,
                 deny_admit: false,
                 proof_opt: false,
+                check_reqs: false,
                 proof_only: false,
                 fuzz: None,
                 frozen_abi: false,
@@ -1114,6 +1120,7 @@ fn fetch_and_locked_workflow_flags_parse_on_commands() {
                 locked: true,
                 recheck: false,
                 deny_admit: false,
+                check_reqs: false,
                 frozen_abi: false,
             }),
         }))
@@ -1384,6 +1391,16 @@ fn deny_admit_and_proof_opt_flags_parse_on_code_commands() {
         other => panic!("unexpected parse: {other:?}"),
     };
     assert!(proof_opt, "`code build --proof-opt` sets proof_opt");
+
+    let cli_reqs = parse_clean(&["fol", "code", "check", "--check-reqs"]);
+    let check_reqs = matches!(
+        cli_reqs.command,
+        Some(FrontendCommand::Code(CodeCommand {
+            command: CodeSubcommand::Check(CheckCommand { check_reqs: true, .. }),
+            ..
+        }))
+    );
+    assert!(check_reqs, "`code check --check-reqs` sets check_reqs");
 }
 
 #[test]

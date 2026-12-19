@@ -200,3 +200,183 @@ thm t8(a: int): a > 0 and a < 1000 -> inc4(a) == a + 4 = prf { fix h; lia; };
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn call_site_req_enforcement_and_preconditioned_proof_opt_clone_dispatch() {
+    let dir = temp_dir("call_reqs");
+    let src = r#"
+fun[exp, req = a > -1000 and a < 1000 and b > -1000 and b < 1000, ens = true] get4(a: int, b: int): int = {
+    var xs: arr[int, 4] = { a, b, 30, 40 };
+    return xs[0] + xs[1];
+};
+
+fun[exp, req = a > -1000 and a < 1000, ens = true] safe_div(a: int): int = {
+    return a / 3;
+};
+
+fun[exp] verified_caller(a: int, b: int): int = {
+    if (a > -1000 and a < 1000 and b > -1000 and b < 1000) {
+        return get4(a, b);
+    } else {
+        return 0;
+    };
+};
+
+fun[exp] const_caller(): int = {
+    return get4(10, 20) + safe_div(42);
+};
+
+pro[exp] unverified_caller(a: int, b: int): int = {
+    .echo(a);
+    return get4(a, b);
+};
+
+pro[exp] guarded_in_pro(a: int, b: int): int = {
+    .echo(a);
+    if (a > -1000 and a < 1000 and b > -1000 and b < 1000) {
+        return get4(a, b);
+    } else {
+        return 0;
+    };
+};
+
+pro[] main(): int = {
+    return verified_caller(10, 20) + const_caller() + guarded_in_pro(10, 20);
+};
+"#;
+    let file = dir.join("main.fol");
+    std::fs::write(&file, src).expect("write fol source");
+    let (input, lowered) = rsupport::front_path(&file).expect("front_path");
+    let mut lowered = lowered.expect("lower");
+
+    // 1. Default mode (`check_call_reqs = false`): compiles cleanly, records guarded
+    //    routines and verified call sites for `verified_caller`, `const_caller`, `guarded_in_pro`
+    //    (and NOT `unverified_caller`).
+    let out = check(&input, Some(&lowered), &ProofOptions::default());
+    assert!(out.is_ok(), "default check failed: {:?}", out.diagnostics);
+    assert!(
+        out.verified_guarded_routines.iter().any(|p| p.ends_with("get4")),
+        "expected get4 in verified_guarded_routines: {:?}",
+        out.verified_guarded_routines
+    );
+    assert!(
+        out.verified_guarded_routines.iter().any(|p| p.ends_with("safe_div")),
+        "expected safe_div in verified_guarded_routines: {:?}",
+        out.verified_guarded_routines
+    );
+    assert!(
+        out.verified_call_sites.keys().any(|k| k.ends_with("verified_caller")),
+        "expected verified_caller in verified_call_sites: {:?}",
+        out.verified_call_sites
+    );
+    assert!(
+        out.verified_call_sites.keys().any(|k| k.ends_with("const_caller")),
+        "expected const_caller in verified_call_sites: {:?}",
+        out.verified_call_sites
+    );
+    assert!(
+        out.verified_call_sites.keys().any(|k| k.ends_with("guarded_in_pro")),
+        "expected guarded_in_pro in verified_call_sites: {:?}",
+        out.verified_call_sites
+    );
+    assert!(
+        !out.verified_call_sites.keys().any(|k| k.ends_with("unverified_caller")),
+        "unverified_caller MUST NOT enter verified_call_sites: {:?}",
+        out.verified_call_sites
+    );
+
+    // 2. Apply `--proof-opt` workspace marking and emit Rust:
+    //    - `__fol_verified` clones must exist and use `arr_get_ref_unchecked` / `div_int_unchecked`.
+    //    - Checked `get4` must remain checked for `unverified_caller`.
+    lowered.mark_proven_safe_workspace(
+        &out.verified_total_routines,
+        &out.verified_guarded_routines,
+        &out.verified_call_sites,
+    );
+    let session = fol_backend::BackendSession::new(lowered.clone());
+    let artifact = fol_backend::emit_backend_artifact(
+        &session,
+        &fol_backend::BackendConfig {
+            mode: fol_backend::BackendMode::EmitSource,
+            keep_build_dir: true,
+            ..fol_backend::BackendConfig::default()
+        },
+        &dir.join("out"),
+    )
+    .expect("emit rust");
+    let rust = match artifact {
+        fol_backend::BackendArtifact::RustSourceCrate { files, .. } => files
+            .into_iter()
+            .map(|f| f.contents)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        other => panic!("expected RustSourceCrate, got {other:?}"),
+    };
+    assert!(
+        rust.contains("_fol_verified"),
+        "expected _fol_verified fast-path clone in emitted Rust:\n{rust}"
+    );
+    assert!(
+        rust.contains("rt::arr_get_ref_unchecked("),
+        "expected unchecked arr read inside get4__fol_verified:\n{rust}"
+    );
+    assert!(
+        rust.contains("rt::div_int_unchecked("),
+        "expected unchecked div inside safe_div__fol_verified:\n{rust}"
+    );
+    assert!(
+        rust.contains("rt::arr_get_ref("),
+        "checked get4 must stay intact for unverified_caller:\n{rust}"
+    );
+
+    // 3. Strict mode (`check_call_reqs = true`): rejects `unverified_caller -> get4` with V1008.
+    let strict_opts = ProofOptions {
+        check_call_reqs: true,
+        ..ProofOptions::default()
+    };
+    let strict = check(&input, Some(&lowered), &strict_opts);
+    assert!(
+        !strict.is_ok(),
+        "strict --check-reqs must reject unverified_caller -> get4"
+    );
+    assert!(
+        strict.diagnostics.iter().any(|d| d.error.decl.contains("unverified_caller")
+            && d.error.decl.contains("get4")),
+        "expected V1008 citing unverified_caller -> get4, got: {:?}",
+        strict.diagnostics
+    );
+
+    // 4. Negative soundness test: mutating `idx` AFTER the `if` branch must NOT be verified!
+    let mutated_src = r#"
+fun[exp, req = a > -1000 and a < 1000, ens = true] safe_div(a: int): int = {
+    return a / 3;
+};
+
+pro[exp] mutated_after_guard(a0: int): int = {
+    var[mut] a: int = a0;
+    .echo(a);
+    if (a > -1000 and a < 1000) {
+        a = a + 5000;
+        return safe_div(a);
+    } else {
+        return 0;
+    };
+};
+"#;
+    let file2 = dir.join("mutated.fol");
+    std::fs::write(&file2, mutated_src).expect("write mutated");
+    let (in2, low2) = rsupport::front_path(&file2).expect("front mutated");
+    let low2 = low2.expect("lower mutated");
+    let out2 = check(&in2, Some(&low2), &strict_opts);
+    assert!(
+        !out2.verified_call_sites.keys().any(|k| k.ends_with("mutated_after_guard")),
+        "mutating idx after guard must NEVER enter verified_call_sites!"
+    );
+    assert!(
+        !out2.is_ok(),
+        "strict --check-reqs must reject mutated_after_guard"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+

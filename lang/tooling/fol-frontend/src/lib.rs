@@ -236,6 +236,7 @@ pub(crate) fn frontend_config_from_cli(
                     command.recheck,
                     command.deny_admit,
                     command.proof_opt,
+                    command.check_reqs,
                 );
                 config.frozen_abi |= command.frozen_abi;
                 apply_build_step_args(&mut config, &command.step);
@@ -248,6 +249,7 @@ pub(crate) fn frontend_config_from_cli(
                     command.recheck,
                     command.deny_admit,
                     command.proof_opt,
+                    command.check_reqs,
                 );
                 config.frozen_abi |= command.frozen_abi;
                 apply_build_step_args(&mut config, &command.step);
@@ -260,6 +262,7 @@ pub(crate) fn frontend_config_from_cli(
                     command.recheck,
                     command.deny_admit,
                     command.proof_opt,
+                    command.check_reqs,
                 );
                 config.proof_only = command.proof_only;
                 config.proof_fuzz_samples = command.fuzz;
@@ -269,7 +272,13 @@ pub(crate) fn frontend_config_from_cli(
             }
             CodeSubcommand::Check(command) => {
                 config.locked_fetch = command.locked;
-                apply_proof_args(&mut config, command.recheck, command.deny_admit, false);
+                apply_proof_args(
+                    &mut config,
+                    command.recheck,
+                    command.deny_admit,
+                    false,
+                    command.check_reqs,
+                );
                 config.frozen_abi |= command.frozen_abi;
                 apply_build_step_args(&mut config, &command.step);
                 apply_build_option_args(&mut config, &command.options);
@@ -282,11 +291,18 @@ pub(crate) fn frontend_config_from_cli(
     config
 }
 
-fn apply_proof_args(config: &mut FrontendConfig, recheck: bool, deny_admit: bool, proof_opt: bool) {
+fn apply_proof_args(
+    config: &mut FrontendConfig,
+    recheck: bool,
+    deny_admit: bool,
+    proof_opt: bool,
+    check_reqs: bool,
+) {
     config.proof_recheck = recheck;
     config.proof_deny_admit =
         deny_admit || matches!(config.profile_override, Some(FrontendProfile::Release));
     config.proof_opt = proof_opt;
+    config.proof_check_reqs = check_reqs;
 }
 
 fn apply_build_option_args(config: &mut FrontendConfig, options: &cli::BuildOptionArgs) {
