@@ -2,7 +2,7 @@
 //! iterated with old/delta/full versions, indexed joins keyed by bound-column
 //! masks, and antijoins for `not`.
 
-use std::collections::{btree_set, BTreeMap, BTreeSet};
+use std::collections::{btree_set, BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::instances::{rules_of, InstanceGraph};
 use super::{
@@ -35,7 +35,7 @@ fn project(mask: Mask, tuple: &[Value]) -> Tuple {
 pub(crate) struct Store {
     pub tuples: BTreeSet<Tuple>,
     items: Vec<Tuple>,
-    indexes: BTreeMap<Mask, BTreeMap<Tuple, Vec<usize>>>,
+    indexes: HashMap<Mask, HashMap<Tuple, Vec<usize>>>,
 }
 
 pub(crate) enum Matches<'s> {
@@ -64,7 +64,7 @@ impl Store {
         Self {
             tuples,
             items: Vec::new(),
-            indexes: BTreeMap::new(),
+            indexes: HashMap::new(),
         }
     }
 
@@ -89,7 +89,7 @@ impl Store {
         if self.items.is_empty() && !self.tuples.is_empty() {
             self.items.extend(self.tuples.iter().cloned());
         }
-        let mut index: BTreeMap<Tuple, Vec<usize>> = BTreeMap::new();
+        let mut index: HashMap<Tuple, Vec<usize>> = HashMap::with_capacity(self.items.len());
         for (idx, tuple) in self.items.iter().enumerate() {
             index.entry(project(mask, tuple)).or_default().push(idx);
         }
@@ -140,7 +140,8 @@ struct Exec<'e> {
     fuel: Option<u64>,
     spent: u64,
     join_steps: &'e mut u64,
-    novel: &'e mut BTreeSet<(usize, Tuple)>,
+    novel: &'e mut HashSet<(usize, Tuple)>,
+    key_pool: Vec<Tuple>,
     out: Vec<Derived>,
 }
 
@@ -155,20 +156,21 @@ impl<'e> Exec<'e> {
         }
     }
 
-    fn key(&self, literal: usize, mask: Mask, bindings: &[Option<Value>]) -> Tuple {
+    fn fill_key(&self, literal: usize, mask: Mask, bindings: &[Option<Value>], out: &mut Tuple) {
+        out.clear();
         let goal = self.clause.body[literal].goal().expect("goal literal");
-        goal.args
-            .iter()
-            .enumerate()
-            .filter(|(column, _)| mask & bit(*column) != 0)
-            .map(|(_, arg)| match arg {
-                Term::Const(value) => value.clone(),
-                Term::Var(var) => bindings[var.index()]
-                    .clone()
-                    .expect("masked variables are bound"),
-                Term::Wildcard => unreachable!("wildcards are never masked"),
-            })
-            .collect()
+        for (column, arg) in goal.args.iter().enumerate() {
+            if mask & bit(column) != 0 {
+                let value = match arg {
+                    Term::Const(value) => value.clone(),
+                    Term::Var(var) => bindings[var.index()]
+                        .clone()
+                        .expect("masked variables are bound"),
+                    Term::Wildcard => unreachable!("wildcards are never masked"),
+                };
+                out.push(value);
+            }
+        }
     }
 
     fn run(&mut self, step: usize, bindings: &mut [Option<Value>]) -> Result<(), EvalError> {
@@ -218,14 +220,17 @@ impl<'e> Exec<'e> {
                 let goal = clause.body[literal].goal().expect("joins read goals");
                 let node = self.goal_nodes[literal].expect("goals resolve to nodes");
                 let arity = goal.args.len();
-                let key = self.key(literal, bound, bindings);
+                let mut key = std::mem::take(&mut self.key_pool[step]);
+                self.fill_key(literal, bound, bindings, &mut key);
                 let mut newly = Vec::new();
-                for store in self.sources(node, version).into_iter().flatten() {
+                let mut err = None;
+                'outer: for store in self.sources(node, version).into_iter().flatten() {
                     for tuple in store.matching(bound, arity, &key) {
                         if let Some(fuel) = self.fuel {
                             *self.join_steps = self.join_steps.saturating_add(1);
                             if *self.join_steps > fuel.saturating_mul(4096).max(65_536) {
-                                return Err(EvalError::FuelExhausted { fuel });
+                                err = Some(EvalError::FuelExhausted { fuel });
+                                break 'outer;
                             }
                         }
                         let mut fits = true;
@@ -248,12 +253,22 @@ impl<'e> Exec<'e> {
                             }
                         }
                         if fits {
-                            self.run(step + 1, bindings)?;
+                            if let Err(e) = self.run(step + 1, bindings) {
+                                for var in newly.drain(..) {
+                                    bindings[var] = None;
+                                }
+                                err = Some(e);
+                                break 'outer;
+                            }
                         }
                         for var in newly.drain(..) {
                             bindings[var] = None;
                         }
                     }
+                }
+                self.key_pool[step] = key;
+                if let Some(e) = err {
+                    return Err(e);
                 }
                 Ok(())
             }
@@ -280,11 +295,13 @@ impl<'e> Exec<'e> {
             Op::Anti { literal, bound } => {
                 let goal = clause.body[literal].goal().expect("antijoins read goals");
                 let node = self.goal_nodes[literal].expect("goals resolve to nodes");
-                let key = self.key(literal, bound, bindings);
+                let mut key = std::mem::take(&mut self.key_pool[step]);
+                self.fill_key(literal, bound, bindings, &mut key);
                 let present = self.stores[node]
                     .matching(bound, goal.args.len(), &key)
                     .next()
                     .is_some();
+                self.key_pool[step] = key;
                 if !present {
                     self.run(step + 1, bindings)?;
                 }
@@ -347,7 +364,7 @@ impl Engine<'_, '_> {
         delta: Option<usize>,
         stores: &mut [Store],
         deltas: &mut BTreeMap<usize, Store>,
-        pending_novel: &mut BTreeSet<(usize, Tuple)>,
+        pending_novel: &mut HashSet<(usize, Tuple)>,
     ) -> Result<Vec<Derived>, EvalError> {
         let program = self.env.program;
         let plan = self
@@ -399,6 +416,7 @@ impl Engine<'_, '_> {
             spent: self.spent,
             join_steps: &mut self.join_steps,
             novel: pending_novel,
+            key_pool: vec![Vec::new(); plan.ops.len()],
             out: Vec::new(),
         };
         let mut bindings = vec![None; clause.vars.len()];
@@ -421,7 +439,7 @@ impl Engine<'_, '_> {
                 .any(|dep| dep.node == members[0]);
         let mut deltas: BTreeMap<usize, Store> = BTreeMap::new();
         let mut next: BTreeMap<usize, Vec<Derived>> = BTreeMap::new();
-        let mut pending_novel: BTreeSet<(usize, Tuple)> = BTreeSet::new();
+        let mut pending_novel: HashSet<(usize, Tuple)> = HashSet::new();
 
         for &node in members {
             let (relation, rules, _) =
