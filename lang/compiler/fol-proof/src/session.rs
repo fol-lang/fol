@@ -156,15 +156,23 @@ impl Session {
         Some(report)
     }
 
-    /// Elaborates one theorem on a cloned snapshot of `self` (for parallel waves).
-    pub(crate) fn check_thm_isolated(&self, m: &Module) -> ParallelThmResult {
+    /// Clones `self` for a parallel wave worker without prelude `emitted` or `records`.
+    pub(crate) fn clone_for_worker(&self) -> Session {
+        Session {
+            engine: self.engine.clone_for_worker(),
+            records: BTreeMap::new(),
+            prelude_len: 0,
+        }
+    }
+
+    /// Elaborates one theorem on a reusable worker session (for parallel waves).
+    pub(crate) fn check_thm_on_worker(&mut self, m: &Module) -> ParallelThmResult {
         let d = &m.decls[0];
         let name = qualified(&m.namespace, &d.name().text);
         let fp = fingerprint_decl(&self.engine, &m.namespace, d);
-        let mut local = self.clone();
         let mut record = DeclRecord {
             fol_name: name.clone(),
-            kernel: local.engine.decl_name(&m.namespace, &d.name().text),
+            kernel: self.engine.decl_name(&m.namespace, &d.name().text),
             file: m.file.clone(),
             span: d.span,
             trace: Vec::new(),
@@ -173,12 +181,12 @@ impl Session {
             accepted: false,
             cached: false,
         };
-        let snapshot = local.engine.emitted.len();
-        match local.check_decl(&m.namespace, d, &mut record) {
+        let snapshot = self.engine.emitted.len();
+        let res = match self.check_decl(&m.namespace, d, &mut record) {
             Ok(()) => {
-                let emitted = &local.engine.emitted[snapshot..];
+                let emitted = &self.engine.emitted[snapshot..];
                 let export_text = if emitted.len() == 1 {
-                    Some(fol_kernel::write_export(&local.engine.k.store, emitted))
+                    Some(fol_kernel::write_export(&self.engine.k.store, emitted))
                 } else {
                     None
                 };
@@ -201,7 +209,9 @@ impl Session {
                 tactic_count: record.tactic_count,
                 errors: vec![e],
             },
-        }
+        };
+        self.engine.emitted.truncate(snapshot);
+        res
     }
 
     /// Commits a worker-proved single-declaration theorem into `self` via kernel replay.

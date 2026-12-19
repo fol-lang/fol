@@ -184,6 +184,26 @@ impl Engine {
         }
     }
 
+    pub(crate) fn clone_for_worker(&self) -> Engine {
+        Engine {
+            k: self.k.clone(),
+            meta: self.meta.clone(),
+            globals: self.globals.clone(),
+            heights: self.heights.clone(),
+            fuel: self.fuel,
+            klimits: self.klimits,
+            emitted: Vec::new(),
+            n: self.n.clone(),
+            pointer_width: self.pointer_width,
+            fresh_counter: self.fresh_counter,
+            logic: self.logic.clone(),
+            pending_calls: Vec::new(),
+            wf_obligations: Vec::new(),
+            last_lia_cex: None,
+            tc_cache: TypeCheckerCache::default(),
+        }
+    }
+
     pub fn store(&mut self) -> &mut Store {
         &mut self.k.store
     }

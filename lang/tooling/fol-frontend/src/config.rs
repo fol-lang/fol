@@ -24,8 +24,6 @@ pub struct FrontendConfig {
     pub interop_temporary_parent_override: Option<PathBuf>,
     /// Comma-separated C sanitizer runtimes to link, parsed at build time.
     pub sanitize_override: Option<String>,
-    /// Explicit panic strategy (`abort`, `trap`, or `unwind`) overriding auto-selection.
-    pub panic_override: Option<String>,
     pub keep_build_dir: bool,
     pub locked_fetch: bool,
     pub offline_fetch: bool,
@@ -36,8 +34,6 @@ pub struct FrontendConfig {
     pub proof_deny_admit: bool,
     /// Elide proven-safe overflow, div/mod, and bounds checks (enabled automatically on release builds).
     pub proof_opt: bool,
-    /// Enforce call-site precondition proofs for `fun[req = ...]` routines (`--check-reqs`).
-    pub proof_check_reqs: bool,
     /// Verify proofs in `fol test` without compiling or running binaries (`--proof-only`).
     pub proof_only: bool,
     /// Fuzz contracts and executable theorems with `N` samples before proving (`--fuzz`).
@@ -65,7 +61,6 @@ impl Default for FrontendConfig {
             interop_compiler_override: None,
             interop_temporary_parent_override: None,
             sanitize_override: None,
-            panic_override: None,
             keep_build_dir: false,
             locked_fetch: false,
             offline_fetch: false,
@@ -73,7 +68,6 @@ impl Default for FrontendConfig {
             proof_recheck: false,
             proof_deny_admit: false,
             proof_opt: false,
-            proof_check_reqs: false,
             proof_only: false,
             proof_fuzz_samples: None,
             frozen_abi: false,
@@ -123,7 +117,6 @@ impl FrontendConfig {
         config.interop_temporary_parent_override =
             std::env::var_os("FOL_INTEROP_TEMP").map(PathBuf::from);
         config.sanitize_override = std::env::var("FOL_SANITIZE").ok();
-        config.panic_override = std::env::var("FOL_PANIC").ok();
         config.build_option_overrides = std::env::var("FOL_BUILD_OPTIONS")
             .ok()
             .map(|value| {

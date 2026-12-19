@@ -80,25 +80,18 @@ Examples:
 
 ```text
 fol code check
-fol code check --check-reqs
-fol code build --release --trap
-fol code build --panic unwind
+fol code build --release
 fol code run -- --flag value
 fol code emit rust
 fol code emit lowered
 fol code explain T1003
 ```
 
-Key code flags:
-
-- `--release` automatically enables proof-driven overflow, division/modulo, and
-  bounds check elision (including `_fol_verified` fast-path clones for verified
-  `fun[req = ...]` call sites); debug builds keep all runtime checks enabled
-- `--check-reqs`: enforces static precondition proofs at call sites of
-  `fun[req = ...]` routines
-- `--panic <abort|trap|unwind>` / `--trap` (or `FOL_PANIC`): overrides the
-  automatic panic strategy (`--trap` forces `-C panic=abort` even on debug or
-  library builds; `--panic unwind` keeps unwinding on release executables)
+Release builds (`--release` or `--optimize release-*`) automatically enable
+proof-driven check elision (overflow, division/modulo, bounds, and `_fol_verified`
+fast paths for `fun[req = ...]` call sites) and `-C panic=abort` for executables,
+while debug builds keep all runtime checks and unwinding enabled. Call sites to
+`fun[req = ...]` routines are statically verified by default.
 
 Use `code` for:
 

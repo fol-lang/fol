@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.7.0] - 2026-12-19
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Enable proof opt on release emit
+
+### <!-- 2 -->🚜 Refactor
+
+- Enforce reqs and drop extra flags
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.7.0
+
+### <!-- 4 -->⚡ Performance
+
+- Cache prelude and reuse wave workers
+
 ## [0.6.5] - 2026-12-19
 
 ### <!-- 0 -->⛰️  Features

@@ -12,7 +12,7 @@ use fol_lower::{
 
 use super::collect::ProofInput;
 use super::contracts::{auto_prove_spec, kernel_return_ty};
-use super::run::{locate, ProofOptions, ProofOutcome};
+use super::run::{locate, ProofOutcome};
 use crate::engine::{kernel_limits, Engine, DEFAULT_FUEL};
 use crate::error::{LawFault, LawUnproven, ProofError, ProofErrorKind};
 use crate::pre::{BinOp, Path, Span, Term, TermKind, UnOp};
@@ -31,23 +31,22 @@ struct CalleeReqInfo {
 
 /// Checks call sites to `req`-preconditioned routines.
 ///
-/// Always collects kernel-verified call sites into `out.verified_call_sites` so
-/// `--proof-opt` can dispatch guarded routines to unchecked `__fol_verified`
-/// clones without UB. When `opts.check_call_reqs` is set, any unverified call
-/// site to a `req`-bearing routine also emits a `V1008` diagnostic.
+/// Every call site to a `fun[req = ...]` routine must prove its precondition
+/// under the caller's path conditions (emitting `V1008` on unverified calls),
+/// and verified call sites are recorded in `out.verified_call_sites` so release
+/// builds dispatch guarded routines to unchecked `_fol_verified` clones.
 pub(super) fn verify_call_site_reqs(
     session: &mut Session,
     reflector: Option<&mut Reflector<'_>>,
     ws: Option<&LoweredWorkspace>,
     input: &ProofInput,
-    opts: &ProofOptions,
     out: &mut ProofOutcome,
 ) {
     let (Some(r), Some(ws)) = (reflector, ws) else {
         return;
     };
     let has_any_req_contract = input.contracts.iter().any(|c| !c.requires.is_empty());
-    if out.verified_guarded_routines.is_empty() && !(opts.check_call_reqs && has_any_req_contract) {
+    if out.verified_guarded_routines.is_empty() && !has_any_req_contract {
         return;
     }
 
@@ -69,7 +68,7 @@ pub(super) fn verify_call_site_reqs(
             };
             let is_verified_guarded = out.verified_guarded_routines.contains(&path);
             let contract = contract_by_path.get(path.as_str()).copied();
-            if !(is_verified_guarded || opts.check_call_reqs && contract.is_some()) {
+            if !(is_verified_guarded || contract.is_some()) {
                 continue;
             }
             let segs: Vec<String> = path.split("::").map(str::to_string).collect();
@@ -221,43 +220,40 @@ pub(super) fn verify_call_site_reqs(
             }
         }
 
-        if opts.check_call_reqs {
-            for (_, callee_id, unproved_goal) in remaining_unproved {
-                let callee_info = &req_callees[&callee_id];
-                let diag_file =
-                    if !caller_file.is_empty() && input.sources.contains_key(&caller_file) {
-                        caller_file.clone()
-                    } else {
-                        callee_info.file.clone()
-                    };
-                let span = if diag_file == callee_info.file {
-                    callee_info.span
-                } else {
-                    Span::default()
-                };
-                out.diagnostics.push(locate(
-                    input,
-                    &diag_file,
-                    ProofError {
-                        decl: format!("{caller_path} -> {}", callee_info.path),
-                        span,
-                        kind: ProofErrorKind::LawUnproven(Box::new(LawUnproven {
-                            standard: "contract".to_string(),
-                            law: "req".to_string(),
-                            ty: callee_info.path.clone(),
+        for (_, callee_id, unproved_goal) in remaining_unproved {
+            let callee_info = &req_callees[&callee_id];
+            let diag_file = if !caller_file.is_empty() && input.sources.contains_key(&caller_file) {
+                caller_file.clone()
+            } else {
+                callee_info.file.clone()
+            };
+            let span = if diag_file == callee_info.file {
+                callee_info.span
+            } else {
+                Span::default()
+            };
+            out.diagnostics.push(locate(
+                input,
+                &diag_file,
+                ProofError {
+                    decl: format!("{caller_path} -> {}", callee_info.path),
+                    span,
+                    kind: ProofErrorKind::LawUnproven(Box::new(LawUnproven {
+                        standard: "contract".to_string(),
+                        law: "req".to_string(),
+                        ty: callee_info.path.clone(),
+                        generics: Vec::new(),
+                        fault: LawFault::Missing {
+                            law_text: format!(
+                                "call to `{}` from `{caller_path}` does not prove precondition:\n{unproved_goal}",
+                                callee_info.path
+                            ),
                             generics: Vec::new(),
-                            fault: LawFault::Missing {
-                                law_text: format!(
-                                    "call to `{}` from `{caller_path}` does not prove precondition:\n{unproved_goal}",
-                                    callee_info.path
-                                ),
-                                generics: Vec::new(),
-                                tried: vec!["call-site guard + lia".to_string()],
-                            },
-                        })),
-                    },
-                ));
-            }
+                            tried: vec!["call-site guard + lia".to_string()],
+                        },
+                    })),
+                },
+            ));
         }
     }
 }

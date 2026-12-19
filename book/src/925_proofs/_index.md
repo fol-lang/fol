@@ -600,8 +600,8 @@ committing verdicts in deterministic source order (`FOL_PROOF_JOBS=1` forces
 single-threaded checking).
 `--recheck` ignores the cache. `--deny-admit` rejects any theorem that relies on
 `Proof::admit` (also enforced automatically on `fol code build --release`).
-`--check-reqs` requires every call site to a `fun[req = ...]` routine to prove
-its precondition under the caller's path conditions, emitting `V1008` for
+Every call site to a `fun[req = ...]` routine is checked automatically to prove
+its precondition under the caller's path conditions, emitting `V1008` on
 unverified calls.
 On release builds (`--release` or `--optimize release-*`), `fol code build`
 automatically elides redundant integer overflow, division/modulo, and container

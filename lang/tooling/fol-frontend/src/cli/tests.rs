@@ -82,7 +82,6 @@ fn run_command_preserves_passthrough_args() {
                 keep_build_dir: false,
                 recheck: false,
                 deny_admit: false,
-                check_reqs: false,
                 frozen_abi: false,
                 args: vec!["--flag".to_string(), "value".to_string()],
             }),
@@ -727,14 +726,12 @@ fn build_commands_parse_build_option_overrides() {
                     build_options: vec!["jobs=16".to_string(), "strip=true".to_string()],
                     define: Vec::new(),
                     sanitize: None,
-                    panic_strategy: None,
                 },
                 step: BuildStepArgs::default(),
                 locked: false,
                 keep_build_dir: false,
                 recheck: false,
                 deny_admit: false,
-                check_reqs: false,
                 frozen_abi: false,
             }),
         }))
@@ -1006,7 +1003,6 @@ fn build_command_owns_direct_compile_flags() {
                 keep_build_dir: true,
                 recheck: false,
                 deny_admit: false,
-                check_reqs: false,
                 frozen_abi: false,
             }),
         }))
@@ -1050,7 +1046,6 @@ fn fetch_and_locked_workflow_flags_parse_on_commands() {
                 keep_build_dir: false,
                 recheck: false,
                 deny_admit: false,
-                check_reqs: false,
                 frozen_abi: false,
             }),
         }))
@@ -1071,7 +1066,6 @@ fn fetch_and_locked_workflow_flags_parse_on_commands() {
                 keep_build_dir: false,
                 recheck: false,
                 deny_admit: false,
-                check_reqs: false,
                 frozen_abi: false,
                 args: Vec::new(),
             }),
@@ -1092,7 +1086,6 @@ fn fetch_and_locked_workflow_flags_parse_on_commands() {
                 locked: true,
                 recheck: false,
                 deny_admit: false,
-                check_reqs: false,
                 proof_only: false,
                 fuzz: None,
                 frozen_abi: false,
@@ -1114,7 +1107,6 @@ fn fetch_and_locked_workflow_flags_parse_on_commands() {
                 locked: true,
                 recheck: false,
                 deny_admit: false,
-                check_reqs: false,
                 frozen_abi: false,
             }),
         }))
@@ -1376,23 +1368,12 @@ fn deny_admit_and_proof_opt_flags_parse_on_code_commands() {
         assert!(deny_admit, "`code {command} --deny-admit` sets deny_admit");
     }
 
-    assert!(
-        FrontendCli::try_parse_from(["fol", "code", "build", "--proof-opt"]).is_err(),
-        "--proof-opt flag is removed; release enables proof elision automatically"
-    );
-
-    let cli_reqs = parse_clean(&["fol", "code", "check", "--check-reqs"]);
-    let check_reqs = matches!(
-        cli_reqs.command,
-        Some(FrontendCommand::Code(CodeCommand {
-            command: CodeSubcommand::Check(CheckCommand {
-                check_reqs: true,
-                ..
-            }),
-            ..
-        }))
-    );
-    assert!(check_reqs, "`code check --check-reqs` sets check_reqs");
+    for removed in ["--proof-opt", "--check-reqs", "--trap"] {
+        assert!(
+            FrontendCli::try_parse_from(["fol", "code", "build", removed]).is_err(),
+            "{removed} flag must stay removed"
+        );
+    }
 }
 
 #[test]
@@ -1468,7 +1449,6 @@ fn cli_supports_test_roots_abi_extra_args_asm_help_and_tool_help() {
         "/tmp/std",
         "--package-store-root",
         "/tmp/pkg",
-        "--check-reqs",
     ]);
     match test_cli.command {
         Some(FrontendCommand::Code(CodeCommand {
@@ -1477,7 +1457,6 @@ fn cli_supports_test_roots_abi_extra_args_asm_help_and_tool_help() {
         })) => {
             assert_eq!(t.roots.std_root.as_deref(), Some("/tmp/std"));
             assert_eq!(t.roots.package_store_root.as_deref(), Some("/tmp/pkg"));
-            assert!(t.check_reqs);
         }
         other => panic!("unexpected test parse: {other:?}"),
     }

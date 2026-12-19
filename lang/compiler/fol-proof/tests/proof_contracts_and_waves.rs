@@ -5,7 +5,7 @@ use std::path::Path;
 use fol_proof::front::{check, ProofOptions};
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("fol_rattle_v2_{name}_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fol_proof_cw_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
     dir
@@ -238,11 +238,6 @@ fun[exp] const_caller(): int = {
     return get4(10, 20) + safe_div(42);
 };
 
-pro[exp] unverified_caller(a: int, b: int): int = {
-    .echo(a);
-    return get4(a, b);
-};
-
 pro[exp] guarded_in_pro(a: int, b: int): int = {
     .echo(a);
     if (a > -1000 and a < 1000 and b > -1000 and b < 1000) {
@@ -261,9 +256,7 @@ pro[] main(): int = {
     let (input, lowered) = rsupport::front_path(&file).expect("front_path");
     let mut lowered = lowered.expect("lower");
 
-    // 1. Default mode (`check_call_reqs = false`): compiles cleanly, records guarded
-    //    routines and verified call sites for `verified_caller`, `const_caller`, `guarded_in_pro`
-    //    (and NOT `unverified_caller`).
+    // 1. Default check (no flags): all guarded/constant callers pass and enter verified_call_sites.
     let out = check(&input, Some(&lowered), &ProofOptions::default());
     assert!(out.is_ok(), "default check failed: {:?}", out.diagnostics);
     assert!(
@@ -301,17 +294,10 @@ pro[] main(): int = {
         "expected guarded_in_pro in verified_call_sites: {:?}",
         out.verified_call_sites
     );
-    assert!(
-        !out.verified_call_sites
-            .keys()
-            .any(|k| k.ends_with("unverified_caller")),
-        "unverified_caller MUST NOT enter verified_call_sites: {:?}",
-        out.verified_call_sites
-    );
 
-    // 2. Apply `--proof-opt` workspace marking and emit Rust:
-    //    - `__fol_verified` clones must exist and use `arr_get_ref_unchecked` / `div_int_unchecked`.
-    //    - Checked `get4` must remain checked for `unverified_caller`.
+    // 2. Apply release proof optimization and emit Rust:
+    //    `_fol_verified` clones must exist and use `arr_get_ref_unchecked` / `div_int_unchecked`,
+    //    while the exported `get4` entry point stays checked.
     lowered.mark_proven_safe_workspace(
         &out.verified_total_routines,
         &out.verified_guarded_routines,
@@ -342,37 +328,48 @@ pro[] main(): int = {
     );
     assert!(
         rust.contains("rt::arr_get_ref_unchecked("),
-        "expected unchecked arr read inside get4__fol_verified:\n{rust}"
+        "expected unchecked arr read inside get4_fol_verified:\n{rust}"
     );
     assert!(
         rust.contains("rt::div_int_unchecked("),
-        "expected unchecked div inside safe_div__fol_verified:\n{rust}"
+        "expected unchecked div inside safe_div_fol_verified:\n{rust}"
     );
     assert!(
         rust.contains("rt::arr_get_ref("),
-        "checked get4 must stay intact for unverified_caller:\n{rust}"
+        "checked get4 must stay intact for external callers:\n{rust}"
     );
 
-    // 3. Strict mode (`check_call_reqs = true`): rejects `unverified_caller -> get4` with V1008.
-    let strict_opts = ProofOptions {
-        check_call_reqs: true,
-        ..ProofOptions::default()
-    };
-    let strict = check(&input, Some(&lowered), &strict_opts);
+    // 3. Default check (no flags) rejects unverified call sites with V1008.
+    let unverified_src = r#"
+fun[exp, req = a > -1000 and a < 1000 and b > -1000 and b < 1000, ens = true] get4(a: int, b: int): int = {
+    var xs: arr[int, 4] = { a, b, 30, 40 };
+    return xs[0] + xs[1];
+};
+
+pro[exp] unverified_caller(a: int, b: int): int = {
+    .echo(a);
+    return get4(a, b);
+};
+"#;
+    let file_unv = dir.join("unverified.fol");
+    std::fs::write(&file_unv, unverified_src).expect("write unverified");
+    let (in_unv, low_unv) = rsupport::front_path(&file_unv).expect("front unverified");
+    let low_unv = low_unv.expect("lower unverified");
+    let out_unv = check(&in_unv, Some(&low_unv), &ProofOptions::default());
     assert!(
-        !strict.is_ok(),
-        "strict --check-reqs must reject unverified_caller -> get4"
+        !out_unv.is_ok(),
+        "default check must reject unverified_caller -> get4"
     );
     assert!(
-        strict
+        out_unv
             .diagnostics
             .iter()
             .any(|d| d.error.decl.contains("unverified_caller") && d.error.decl.contains("get4")),
         "expected V1008 citing unverified_caller -> get4, got: {:?}",
-        strict.diagnostics
+        out_unv.diagnostics
     );
 
-    // 4. Negative soundness test: mutating `idx` AFTER the `if` branch must NOT be verified!
+    // 4. Negative soundness test: mutating `a` AFTER the `if` branch must fail by default!
     let mutated_src = r#"
 fun[exp, req = a > -1000 and a < 1000, ens = true] safe_div(a: int): int = {
     return a / 3;
@@ -393,18 +390,75 @@ pro[exp] mutated_after_guard(a0: int): int = {
     std::fs::write(&file2, mutated_src).expect("write mutated");
     let (in2, low2) = rsupport::front_path(&file2).expect("front mutated");
     let low2 = low2.expect("lower mutated");
-    let out2 = check(&in2, Some(&low2), &strict_opts);
+    let out2 = check(&in2, Some(&low2), &ProofOptions::default());
     assert!(
         !out2
             .verified_call_sites
             .keys()
             .any(|k| k.ends_with("mutated_after_guard")),
-        "mutating idx after guard must NEVER enter verified_call_sites!"
+        "mutating a after guard must NEVER enter verified_call_sites!"
     );
     assert!(
         !out2.is_ok(),
-        "strict --check-reqs must reject mutated_after_guard"
+        "default check must reject mutated_after_guard"
     );
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn prelude_cache_roundtrip_matches_fresh_build_and_recovers_from_corruption() {
+    let dir = temp_dir("prelude_cache");
+    std::env::set_var("FOL_PRELUDE_CACHE_DIR", &dir);
+    std::env::remove_var("FOL_NO_PRELUDE_CACHE");
+
+    let fresh = fol_proof::prelude::build_for_fresh(64).expect("fresh prelude");
+    let first = fol_proof::prelude::build_for(64).expect("populate cache");
+    let cached = fol_proof::prelude::build_for(64).expect("load from cache");
+
+    assert_eq!(fresh.prelude_len, first.prelude_len);
+    assert_eq!(fresh.prelude_len, cached.prelude_len);
+    assert_eq!(fresh.engine.emitted.len(), cached.engine.emitted.len());
+    assert_eq!(fresh.engine.heights.len(), cached.engine.heights.len());
+    assert_eq!(
+        fresh.engine.globals.info.len(),
+        cached.engine.globals.info.len()
+    );
+    assert_eq!(
+        fresh.engine.globals.fingerprints,
+        cached.engine.globals.fingerprints
+    );
+    let render_vec =
+        |s: &fol_proof::session::Session, names: &[fol_kernel::NameId]| -> Vec<String> {
+            names
+                .iter()
+                .map(|&n| s.engine.k.store.render_name(n))
+                .collect()
+        };
+    assert_eq!(
+        render_vec(&fresh, &fresh.engine.globals.order),
+        render_vec(&cached, &cached.engine.globals.order)
+    );
+    assert_eq!(
+        render_vec(&fresh, &fresh.engine.globals.smp),
+        render_vec(&cached, &cached.engine.globals.smp)
+    );
+    assert_eq!(
+        render_vec(&fresh, &fresh.engine.globals.instances),
+        render_vec(&cached, &cached.engine.globals.instances)
+    );
+
+    let cache_files: Vec<_> = std::fs::read_dir(&dir)
+        .expect("read cache dir")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .collect();
+    assert_eq!(cache_files.len(), 1, "expected 1 prelude cache file");
+
+    std::fs::write(&cache_files[0], "FOL_PRELUDE_CACHE_V1\nCORRUPTED\n").expect("corrupt cache");
+    let recovered = fol_proof::prelude::build_for(64).expect("recover from corrupt cache");
+    assert_eq!(recovered.prelude_len, fresh.prelude_len);
+
+    std::env::remove_var("FOL_PRELUDE_CACHE_DIR");
     let _ = std::fs::remove_dir_all(&dir);
 }

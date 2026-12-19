@@ -209,7 +209,6 @@ fn finalize_direct_compile(
                 Ok(result)
             } else {
                 let sanitizers = crate::compile::requested_sanitizers(frontend_config)?;
-                let panic_strategy = crate::compile::requested_panic_strategy(frontend_config)?;
                 let backend_session = BackendSession::new(lowered);
                 let output_root = frontend_config.working_directory.join("target");
                 let artifact = crate::progress::with_active_progress(progress.handle(), || {
@@ -227,7 +226,6 @@ fn finalize_direct_compile(
                                 fol_model,
                                 keep_build_dir: *keep_build_dir || frontend_config.keep_build_dir,
                                 sanitizers,
-                                panic_strategy,
                                 ..BackendConfig::default()
                             },
                             &output_root,
@@ -341,7 +339,6 @@ fn finalize_direct_compile(
             }
 
             let sanitizers = crate::compile::requested_sanitizers(frontend_config)?;
-            let panic_strategy = crate::compile::requested_panic_strategy(frontend_config)?;
             let backend_session = BackendSession::new(lowered);
             let output_root = frontend_config.working_directory.join("target");
             let backend_mode = match config.mode {
@@ -359,7 +356,6 @@ fn finalize_direct_compile(
                             fol_model,
                             keep_build_dir: *keep_build_dir || frontend_config.keep_build_dir,
                             sanitizers,
-                            panic_strategy,
                             ..BackendConfig::default()
                         },
                         &output_root,
@@ -713,7 +709,6 @@ fn compile_file_with_axioms(
                                         recheck: frontend_config.proof_recheck,
                                         pointer_width: Some(pointer_width),
                                         deny_admit: frontend_config.proof_deny_admit,
-                                        check_call_reqs: frontend_config.proof_check_reqs,
                                     };
                                     let outcome = fol_proof::front::check(
                                         &proofs,

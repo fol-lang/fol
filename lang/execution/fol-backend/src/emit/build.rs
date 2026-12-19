@@ -200,9 +200,6 @@ fn select_panic_strategy(
     session: &BackendSession,
     config: &BackendConfig,
 ) -> crate::config::BackendPanicStrategy {
-    if let Some(explicit) = config.panic_strategy {
-        return explicit;
-    }
     if config.build_profile != BackendBuildProfile::Release
         || config.product_kind() != crate::model::BackendProductKind::Executable
         || config.abi_exports.is_some()
