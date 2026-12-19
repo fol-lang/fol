@@ -2,6 +2,7 @@
 //! resolved workspace, checked after lowering with exec routines reflected
 //! from the lowered IR and exec logicals mounted from its relation tables.
 
+mod call_reqs;
 pub mod classes;
 pub mod collect;
 pub mod contracts;

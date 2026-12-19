@@ -536,36 +536,172 @@ impl LoweredWorkspace {
             }
         }
         for (pkg_id, routine_id) in matched {
-            let Some(routine) = self
+            if let Some(routine) = self
                 .packages
                 .get_mut(&pkg_id)
                 .and_then(|pkg| pkg.routine_decls.get_mut(&routine_id))
+            {
+                Self::populate_proven_safe_instrs(routine);
+            }
+        }
+    }
+
+    /// Marks unconditionally total routines as proven safe AND clones guarded
+    /// (`req`-preconditioned) verified routines into unchecked `__fol_verified`
+    /// entry points invoked strictly from kernel-verified call sites.
+    pub fn mark_proven_safe_workspace(
+        &mut self,
+        verified_total: &std::collections::BTreeSet<String>,
+        verified_guarded: &std::collections::BTreeSet<String>,
+        verified_call_sites: &std::collections::BTreeMap<
+            String,
+            std::collections::BTreeSet<crate::LoweredInstrId>,
+        >,
+    ) {
+        self.mark_proven_safe_routines(verified_total);
+        if verified_guarded.is_empty() || verified_call_sites.is_empty() {
+            return;
+        }
+
+        let mut path_to_loc: std::collections::BTreeMap<
+            String,
+            (PackageIdentity, LoweredRoutineId),
+        > = std::collections::BTreeMap::new();
+        let mut guarded_ids: std::collections::BTreeMap<
+            LoweredRoutineId,
+            (PackageIdentity, String),
+        > = std::collections::BTreeMap::new();
+        let mut next_id = 0usize;
+        for (pkg_id, pkg) in &self.packages {
+            for (&rid, routine) in &pkg.routine_decls {
+                next_id = next_id.max(rid.0 + 1);
+                if routine.asm_spec.is_some() {
+                    continue;
+                }
+                if let Some(path) = self.routine_fol_path(pkg, routine) {
+                    if verified_guarded.contains(&path) {
+                        guarded_ids.insert(rid, (pkg_id.clone(), path.clone()));
+                    }
+                    path_to_loc.insert(path, (pkg_id.clone(), rid));
+                }
+            }
+        }
+
+        // Only clone guarded routines actually reached by at least one verified call site.
+        let mut needed_callees: std::collections::BTreeSet<LoweredRoutineId> =
+            std::collections::BTreeSet::new();
+        for (caller_path, instr_ids) in verified_call_sites {
+            let Some((pkg_id, caller_id)) = path_to_loc.get(caller_path) else {
+                continue;
+            };
+            let Some(caller) = self
+                .packages
+                .get(pkg_id)
+                .and_then(|p| p.routine_decls.get(caller_id))
             else {
                 continue;
             };
-            for instr in routine.instructions.iter() {
-                let is_safe_target = match &instr.kind {
-                    crate::control::LoweredInstrKind::BinaryOp {
-                        op:
-                            crate::control::LoweredBinaryOp::Add
-                            | crate::control::LoweredBinaryOp::Sub
-                            | crate::control::LoweredBinaryOp::Mul
-                            | crate::control::LoweredBinaryOp::Div
-                            | crate::control::LoweredBinaryOp::Mod,
-                        ..
-                    }
-                    | crate::control::LoweredInstrKind::IndexAccess { .. }
-                    | crate::control::LoweredInstrKind::StoreIndex { .. } => true,
-                    crate::control::LoweredInstrKind::ReadPlace { path, .. }
-                    | crate::control::LoweredInstrKind::StoreField { path, .. }
-                    | crate::control::LoweredInstrKind::LengthOfPlace { path, .. } => path
-                        .iter()
-                        .any(|step| matches!(step, crate::control::LoweredPlaceProj::Index(_))),
-                    _ => false,
-                };
-                if is_safe_target {
-                    routine.proven_safe_instrs.insert(instr.id);
+            for instr in caller.instructions.iter() {
+                if !instr_ids.contains(&instr.id) {
+                    continue;
                 }
+                if let crate::control::LoweredInstrKind::Call { callee, .. } = &instr.kind {
+                    if guarded_ids.contains_key(callee) {
+                        needed_callees.insert(*callee);
+                    }
+                }
+            }
+        }
+        if needed_callees.is_empty() {
+            return;
+        }
+
+        let mut verified_clones: std::collections::BTreeMap<
+            LoweredRoutineId,
+            (PackageIdentity, LoweredRoutineId),
+        > = std::collections::BTreeMap::new();
+        for orig_id in needed_callees {
+            let Some((pkg_id, _)) = guarded_ids.get(&orig_id) else {
+                continue;
+            };
+            let Some(mut clone) = self
+                .packages
+                .get(pkg_id)
+                .and_then(|p| p.routine_decls.get(&orig_id))
+                .cloned()
+            else {
+                continue;
+            };
+            let clone_id = LoweredRoutineId(next_id);
+            next_id += 1;
+            clone.id = clone_id;
+            clone.name = format!("{}__fol_verified", clone.name);
+            clone.symbol_id = None;
+            Self::populate_proven_safe_instrs(&mut clone);
+            if let Some(pkg) = self.packages.get_mut(pkg_id) {
+                pkg.routine_decls.insert(clone_id, clone);
+                verified_clones.insert(orig_id, (pkg_id.clone(), clone_id));
+            }
+        }
+
+        for (caller_path, instr_ids) in verified_call_sites {
+            let Some((caller_pkg_id, orig_caller_id)) = path_to_loc.get(caller_path).cloned()
+            else {
+                continue;
+            };
+            // Guarded callers only dispatch to unchecked callees inside their own
+            // `__fol_verified` clone so unverified callers remain fully checked.
+            let target_caller_id = if verified_guarded.contains(caller_path) {
+                match verified_clones.get(&orig_caller_id) {
+                    Some((_, clone_id)) => *clone_id,
+                    None => continue,
+                }
+            } else {
+                orig_caller_id
+            };
+            let Some(routine) = self
+                .packages
+                .get_mut(&caller_pkg_id)
+                .and_then(|p| p.routine_decls.get_mut(&target_caller_id))
+            else {
+                continue;
+            };
+            for instr in routine.instructions.iter_mut() {
+                if !instr_ids.contains(&instr.id) {
+                    continue;
+                }
+                if let crate::control::LoweredInstrKind::Call { callee, .. } = &mut instr.kind {
+                    if let Some((_, clone_id)) = verified_clones.get(callee) {
+                        *callee = *clone_id;
+                    }
+                }
+            }
+        }
+    }
+
+    fn populate_proven_safe_instrs(routine: &mut crate::LoweredRoutine) {
+        for instr in routine.instructions.iter() {
+            let is_safe_target = match &instr.kind {
+                crate::control::LoweredInstrKind::BinaryOp {
+                    op:
+                        crate::control::LoweredBinaryOp::Add
+                        | crate::control::LoweredBinaryOp::Sub
+                        | crate::control::LoweredBinaryOp::Mul
+                        | crate::control::LoweredBinaryOp::Div
+                        | crate::control::LoweredBinaryOp::Mod,
+                    ..
+                }
+                | crate::control::LoweredInstrKind::IndexAccess { .. }
+                | crate::control::LoweredInstrKind::StoreIndex { .. } => true,
+                crate::control::LoweredInstrKind::ReadPlace { path, .. }
+                | crate::control::LoweredInstrKind::StoreField { path, .. }
+                | crate::control::LoweredInstrKind::LengthOfPlace { path, .. } => path
+                    .iter()
+                    .any(|step| matches!(step, crate::control::LoweredPlaceProj::Index(_))),
+                _ => false,
+            };
+            if is_safe_target {
+                routine.proven_safe_instrs.insert(instr.id);
             }
         }
     }
@@ -604,7 +740,7 @@ impl LoweredWorkspace {
         pairs
     }
 
-    fn routine_fol_path(
+    pub fn routine_fol_path(
         &self,
         pkg: &LoweredPackage,
         routine: &crate::LoweredRoutine,

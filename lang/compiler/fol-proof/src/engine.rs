@@ -104,6 +104,9 @@ pub struct Globals {
     pub order: Vec<NameId>,
     /// Fingerprints of declared names.
     pub fingerprints: BTreeMap<String, u64>,
+    /// Body-independent contract fingerprints (`routine` and `routine::spec`)
+    /// derived strictly from routine signature + `req`/`ens` propositions.
+    pub spec_fingerprints: BTreeMap<String, u64>,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -470,6 +473,11 @@ pub const STACK_SIZE: usize = 128 << 20;
 
 thread_local! {
     static ON_BIG_STACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Marks the current thread as already running with a `STACK_SIZE` stack.
+pub(crate) fn mark_big_stack() {
+    ON_BIG_STACK.with(|flag| flag.set(true));
 }
 
 /// Runs `f` on a thread with a stack large enough for raised depth limits.

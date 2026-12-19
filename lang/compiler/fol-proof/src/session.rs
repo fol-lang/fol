@@ -13,6 +13,17 @@ use crate::error::{ProofError, ProofErrorKind};
 use crate::pre::*;
 use crate::tactic::{GoalView, TraceEntry};
 
+/// Outcome of proving one independent theorem in an isolated cloned `Session`.
+pub(crate) struct ParallelThmResult {
+    pub name: String,
+    pub fingerprint: u64,
+    pub accepted: bool,
+    pub export_text: Option<String>,
+    pub trace: Vec<TraceEntry>,
+    pub tactic_count: usize,
+    pub errors: Vec<ProofError>,
+}
+
 /// What the session remembers about one checked declaration.
 #[derive(Clone, Debug)]
 pub struct DeclRecord {
@@ -102,6 +113,149 @@ impl Session {
         cache: Option<&mut VerdictCache>,
     ) -> ModuleReport {
         with_big_stack(|| self.check_inner(m, cache))
+    }
+
+    /// Probes `cache` for a single-theorem module without running tactics.
+    pub(crate) fn try_replay_module_cached(
+        &mut self,
+        m: &Module,
+        cache: &VerdictCache,
+    ) -> Option<ModuleReport> {
+        let [d] = m.decls.as_slice() else {
+            return None;
+        };
+        let DeclKind::Thm(t) = &d.kind else {
+            return None;
+        };
+        let name = qualified(&m.namespace, &d.name().text);
+        let fp = fingerprint_decl(&self.engine, &m.namespace, d);
+        let text = cache.lookup(&name, fp)?;
+        with_big_stack(|| self.replay_cached(&m.namespace, t, &text)).ok()?;
+        let tactic_count = t
+            .proof
+            .as_ref()
+            .map(|p| count_tactics(&p.tactics))
+            .unwrap_or(0);
+        let record = DeclRecord {
+            fol_name: name.clone(),
+            kernel: self.engine.decl_name(&m.namespace, &d.name().text),
+            file: m.file.clone(),
+            span: d.span,
+            trace: Vec::new(),
+            tactic_count,
+            fingerprint: fp,
+            accepted: true,
+            cached: true,
+        };
+        self.engine.globals.fingerprints.insert(name.clone(), fp);
+        self.records.insert(name.clone(), record);
+        let mut report = ModuleReport::default();
+        report.cached.push(name.clone());
+        report.accepted.push(name.clone());
+        report.tactic_counts.insert(name, tactic_count);
+        Some(report)
+    }
+
+    /// Elaborates one theorem on a cloned snapshot of `self` (for parallel waves).
+    pub(crate) fn check_thm_isolated(&self, m: &Module) -> ParallelThmResult {
+        let d = &m.decls[0];
+        let name = qualified(&m.namespace, &d.name().text);
+        let fp = fingerprint_decl(&self.engine, &m.namespace, d);
+        let mut local = self.clone();
+        let mut record = DeclRecord {
+            fol_name: name.clone(),
+            kernel: local.engine.decl_name(&m.namespace, &d.name().text),
+            file: m.file.clone(),
+            span: d.span,
+            trace: Vec::new(),
+            tactic_count: 0,
+            fingerprint: fp,
+            accepted: false,
+            cached: false,
+        };
+        let snapshot = local.engine.emitted.len();
+        match local.check_decl(&m.namespace, d, &mut record) {
+            Ok(()) => {
+                let emitted = &local.engine.emitted[snapshot..];
+                let export_text = if emitted.len() == 1 {
+                    Some(fol_kernel::write_export(&local.engine.k.store, emitted))
+                } else {
+                    None
+                };
+                ParallelThmResult {
+                    name,
+                    fingerprint: fp,
+                    accepted: true,
+                    export_text,
+                    trace: record.trace,
+                    tactic_count: record.tactic_count,
+                    errors: Vec::new(),
+                }
+            }
+            Err(e) => ParallelThmResult {
+                name,
+                fingerprint: fp,
+                accepted: false,
+                export_text: None,
+                trace: record.trace,
+                tactic_count: record.tactic_count,
+                errors: vec![e],
+            },
+        }
+    }
+
+    /// Commits a worker-proved single-declaration theorem into `self` via kernel replay.
+    pub(crate) fn commit_parallel_thm(
+        &mut self,
+        m: &Module,
+        res: ParallelThmResult,
+        cache: Option<&mut VerdictCache>,
+    ) -> Result<ModuleReport, ()> {
+        let d = &m.decls[0];
+        let DeclKind::Thm(t) = &d.kind else {
+            return Err(());
+        };
+        let mut report = ModuleReport::default();
+        if !res.accepted {
+            let record = DeclRecord {
+                fol_name: res.name.clone(),
+                kernel: self.engine.decl_name(&m.namespace, &d.name().text),
+                file: m.file.clone(),
+                span: d.span,
+                trace: res.trace,
+                tactic_count: res.tactic_count,
+                fingerprint: res.fingerprint,
+                accepted: false,
+                cached: false,
+            };
+            self.records.insert(res.name, record);
+            report.errors = res.errors;
+            return Ok(report);
+        }
+        let text = res.export_text.ok_or(())?;
+        with_big_stack(|| self.replay_cached(&m.namespace, t, &text)).map_err(|_| ())?;
+        if let Some(c) = cache {
+            c.store(&res.name, res.fingerprint, text);
+        }
+        let record = DeclRecord {
+            fol_name: res.name.clone(),
+            kernel: self.engine.decl_name(&m.namespace, &d.name().text),
+            file: m.file.clone(),
+            span: d.span,
+            trace: res.trace,
+            tactic_count: res.tactic_count,
+            fingerprint: res.fingerprint,
+            accepted: true,
+            cached: false,
+        };
+        self.engine
+            .globals
+            .fingerprints
+            .insert(res.name.clone(), res.fingerprint);
+        self.records.insert(res.name.clone(), record);
+        report.accepted.push(res.name.clone());
+        report.tactic_counts.insert(res.name, res.tactic_count);
+        Ok(report)
     }
 
     /// [`Session::check_module`] on the current thread (already on a big stack).

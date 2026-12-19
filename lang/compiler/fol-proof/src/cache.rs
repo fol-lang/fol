@@ -7,7 +7,9 @@
 //! source statement, skips tactics, and kernel-checks the term. Entries with
 //! auxiliary declarations fall back to ordinary proof elaboration.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use fol_kernel::NameId;
 
 use crate::engine::Engine;
 use crate::pre::*;
@@ -186,6 +188,61 @@ pub fn mentioned_paths(d: &Decl) -> Vec<String> {
     out
 }
 
+fn collect_unfolded_tactics(ts: &[Tactic], out: &mut BTreeSet<String>) {
+    for t in ts {
+        if t.name.text == "unf" {
+            for a in &t.args {
+                if let TacArgKind::Term(x) = &a.kind {
+                    let mut paths = Vec::new();
+                    collect_paths(x, &mut paths);
+                    out.extend(paths);
+                }
+            }
+        }
+        for a in &t.args {
+            if let TacArgKind::Step { proof, .. } = &a.kind {
+                collect_unfolded_tactics(proof, out);
+            }
+        }
+        for arm in &t.arms {
+            collect_unfolded_tactics(&arm.body, out);
+        }
+    }
+}
+
+fn unfolded_paths(d: &Decl) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    if let DeclKind::Thm(t) = &d.kind {
+        if let Some(p) = &t.proof {
+            collect_unfolded_tactics(&p.tactics, &mut out);
+        }
+    }
+    out
+}
+
+/// Body-independent fingerprint of a routine's verified contract (`sig + req + ens`).
+pub fn fingerprint_contract_spec(
+    e: &mut Engine,
+    routine: &str,
+    routine_kname: NameId,
+    reqs: &[Term],
+    ens: &[Term],
+) -> u64 {
+    let mut h = fnv(b"#contract_spec");
+    h = fnv1a(routine.as_bytes(), h);
+    if let Some(ty) = e.find(routine_kname).map(|i| i.ty) {
+        let sig = e.show(ty);
+        h = fnv1a(sig.as_bytes(), h);
+    }
+    let req_text = without_spans(&format!("{reqs:?}"));
+    let ens_text = without_spans(&format!("{ens:?}"));
+    h = fnv1a(req_text.as_bytes(), h);
+    h = fnv1a(ens_text.as_bytes(), h);
+    h = fnv1a(&e.pointer_width.to_le_bytes(), h);
+    h = fnv1a(&prelude_fingerprint_for(e.pointer_width).to_le_bytes(), h);
+    h
+}
+
 /// The fingerprint of `d` in namespace `ns`, given what the engine has declared.
 pub fn fingerprint_decl(e: &Engine, ns: &[String], d: &Decl) -> u64 {
     let text = without_spans(&format!("{:?}", d.kind));
@@ -193,15 +250,27 @@ pub fn fingerprint_decl(e: &Engine, ns: &[String], d: &Decl) -> u64 {
     h = fnv1a(ns.join("::").as_bytes(), h);
     h = fnv1a(&e.pointer_width.to_le_bytes(), h);
     h = fnv1a(&prelude_fingerprint_for(e.pointer_width).to_le_bytes(), h);
+    let unfolded = unfolded_paths(d);
     for p in mentioned_paths(d) {
         let qualified = crate::session::qualified(ns, &p);
-        let dep = e
-            .globals
-            .fingerprints
-            .get(&qualified)
-            .or_else(|| e.globals.fingerprints.get(&p))
-            .copied()
-            .unwrap_or(0);
+        let explicitly_unfolded = unfolded.contains(&p) || unfolded.contains(&qualified);
+        let dep = if !explicitly_unfolded {
+            e.globals
+                .spec_fingerprints
+                .get(&qualified)
+                .or_else(|| e.globals.spec_fingerprints.get(&p))
+                .or_else(|| e.globals.fingerprints.get(&qualified))
+                .or_else(|| e.globals.fingerprints.get(&p))
+                .copied()
+                .unwrap_or(0)
+        } else {
+            e.globals
+                .fingerprints
+                .get(&qualified)
+                .or_else(|| e.globals.fingerprints.get(&p))
+                .copied()
+                .unwrap_or(0)
+        };
         h = fnv1a(p.as_bytes(), h);
         h = fnv1a(&dep.to_le_bytes(), h);
     }
