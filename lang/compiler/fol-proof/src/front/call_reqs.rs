@@ -627,6 +627,7 @@ struct TermBuilder<'a> {
     cfg: &'a CallerCfgInfo,
     call_block: LoweredBlockId,
     free_locals: BTreeSet<LoweredLocalId>,
+    expand_arith: bool,
 }
 
 impl<'a> TermBuilder<'a> {
@@ -652,12 +653,26 @@ impl<'a> TermBuilder<'a> {
                 );
             }
         }
-        // Single-store immutable local whose store dominates the call site.
+        // Single-store immutable local whose store dominates the call site:
+        // only inline constants / boolean short-circuits (or pure arithmetic when
+        // expanding inside a guard) so `var x: int = expr` stays a typed `int` var
+        // shared identically between `if (x > ...)` and `callee(x)`.
         if let Some(stores) = self.cfg.stores_by_local.get(&local) {
             if stores.len() == 1 {
                 let (sb, _, val) = stores[0];
                 if self.cfg.dominates(sb, self.call_block) {
-                    return self.term_for_local(val, depth + 1);
+                    if let Some(&(_, def_i)) = self.cfg.defining_instr.get(&val) {
+                        if let Some(instr) = self.routine.instructions.get(def_i) {
+                            if matches!(
+                                instr.kind,
+                                LoweredInstrKind::Const(
+                                    LoweredOperand::Int(_) | LoweredOperand::Bool(_)
+                                )
+                            ) {
+                                return self.term_for_local(val, depth + 1);
+                            }
+                        }
+                    }
                 }
             }
             return self.sym_var(local);
@@ -696,6 +711,13 @@ impl<'a> TermBuilder<'a> {
                 self.term_for_local(*owner, depth + 1)
             }
             LoweredInstrKind::BinaryOp { op, left, right } => {
+                let is_arith = matches!(
+                    op,
+                    LoweredBinaryOp::Add | LoweredBinaryOp::Sub | LoweredBinaryOp::Mul
+                );
+                if is_arith && !self.expand_arith {
+                    return self.sym_var(local);
+                }
                 let Some(pop) = map_bin_op(*op) else {
                     return self.sym_var(local);
                 };
@@ -832,6 +854,7 @@ fn prove_call_site_inner(
         cfg,
         call_block,
         free_locals: BTreeSet::new(),
+        expand_arith: false,
     };
     let arg_terms: Vec<Term> = args.iter().map(|&a| tb.term_for_local(a, 0)).collect();
 
@@ -860,6 +883,7 @@ fn prove_call_site_inner(
                             cfg,
                             call_block,
                             free_locals: BTreeSet::new(),
+                            expand_arith: true,
                         };
                         let gterm = guard_tb.term_for_local(condition, 0);
                         if !cfg.has_intervening_write(
