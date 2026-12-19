@@ -1664,6 +1664,13 @@ impl EditorLspServer {
             {
                 hint.position = position;
             }
+            for edit in &mut hint.text_edits {
+                if let Some(edit_range) =
+                    crate::positions::scalar_range_to_utf16(&document.text, edit.range)
+                {
+                    edit.range = edit_range;
+                }
+            }
         }
         Ok(hints)
     }

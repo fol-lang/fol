@@ -238,6 +238,71 @@ fn lsp_server_offers_type_inlay_hints_only_for_unannotated_bindings() {
     assert_eq!(hints[0].position.line, 2);
     assert_eq!(hints[0].label, ": int");
     assert_eq!(hints[0].kind, Some(1));
+    assert_eq!(hints[0].text_edits.len(), 1);
+    assert_eq!(hints[0].text_edits[0].new_text, ": int");
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn lsp_server_offers_parameter_name_and_proof_goal_inlay_hints() {
+    let source = concat!(
+        "fun[] add(left: int, right: int): int = {\n",
+        "    return left + right;\n",
+        "};\n",
+        "thm[] id_add(n: int): n + 0 == n = prf {\n",
+        "    lia;\n",
+        "};\n",
+        "fun[] main(): int = {\n",
+        "    var right: int = 2;\n",
+        "    return add(1, right);\n",
+        "};\n",
+    );
+    let (root, uri, mut server) = open("inlay_hints_param_and_proof", source);
+    let value = server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(2),
+            method: "textDocument/inlayHint".to_string(),
+            params: Some(
+                fol_json::to_value(LspInlayHintParams {
+                    text_document: LspTextDocumentIdentifier { uri: uri.clone() },
+                    range: LspRange {
+                        start: LspPosition {
+                            line: 0,
+                            character: 0,
+                        },
+                        end: LspPosition {
+                            line: 20,
+                            character: 0,
+                        },
+                    },
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap()
+        .unwrap()
+        .result
+        .unwrap();
+    let hints: Vec<LspInlayHint> = fol_json::from_value(value).unwrap();
+    assert!(
+        hints
+            .iter()
+            .any(|h| h.position.line == 8 && h.kind == Some(2) && h.label == "left:"),
+        "literal argument should receive parameter hint `left:`, got {hints:?}"
+    );
+    assert!(
+        !hints
+            .iter()
+            .any(|h| h.position.line == 8 && h.kind == Some(2) && h.label == "right:"),
+        "identifier matching parameter name should be skipped, got {hints:?}"
+    );
+    assert!(
+        hints
+            .iter()
+            .any(|h| h.position.line == 4 && h.label.contains("QED")),
+        "tactic line inside prf should receive live QED goal inlay hint, got {hints:?}"
+    );
     fs::remove_dir_all(root).ok();
 }
 

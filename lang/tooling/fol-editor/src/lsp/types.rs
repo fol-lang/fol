@@ -901,6 +901,8 @@ pub struct LspInlayHint {
     pub position: LspPosition,
     pub label: String,
     pub kind: Option<u8>,
+    pub tooltip: Option<String>,
+    pub text_edits: Vec<LspTextEdit>,
     pub padding_left: bool,
     pub padding_right: bool,
 }
@@ -909,6 +911,8 @@ fol_json::json_struct! {
         position: "position",
         label: "label",
         kind: "kind" [default, skip_if = Option::is_none],
+        tooltip: "tooltip" [default, skip_if = Option::is_none],
+        text_edits: "textEdits" [default, skip_if = Vec::is_empty],
         padding_left: "paddingLeft" [default, skip_if = std::ops::Not::not],
         padding_right: "paddingRight" [default, skip_if = std::ops::Not::not],
     }

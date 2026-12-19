@@ -6,8 +6,8 @@ use fol_proof::front::{ProofDecl, ProofInput, ProofOptions, ProofOutcome, Source
 use fol_proof::pre::DeclKind;
 
 use super::semantic::SemanticSnapshot;
-use super::types::{LspProofGoal, LspProofGoals, LspProofHypothesis};
-use crate::{diagnostic_to_lsp, EditorCompletionItem, LspPosition};
+use super::types::{LspInlayHint, LspProofGoal, LspProofGoals, LspProofHypothesis};
+use crate::{diagnostic_to_lsp, EditorCompletionItem, EditorDocument, LspPosition, LspRange};
 
 #[derive(Default)]
 pub(super) struct ProofOutcomeCache {
@@ -258,27 +258,7 @@ impl SemanticSnapshot {
                     })
             })?;
         let outcome = self.proof_outcome(input);
-        let session_has_empty_cached_trace = outcome
-            .session
-            .as_ref()
-            .and_then(|s| s.record(&decl.path))
-            .is_some_and(|r| r.cached && r.trace.is_empty());
-        let active_outcome = if session_has_empty_cached_trace {
-            self.proof_outcome.get_or_init_traced(|| {
-                let lowered = self
-                    .typed_workspace
-                    .clone()
-                    .and_then(|typed| fol_lower::Lowerer::new().lower_typed_workspace(typed).ok());
-                let opts = ProofOptions {
-                    cache_path: None,
-                    record_trace: true,
-                    ..ProofOptions::default()
-                };
-                fol_proof::front::check(input, lowered.as_ref(), &opts)
-            })
-        } else {
-            outcome
-        };
+        let active_outcome = self.traced_proof_outcome(input, outcome, &decl.path);
         let (before, after) = active_outcome
             .session
             .as_ref()?
@@ -300,6 +280,131 @@ impl SemanticSnapshot {
             goals_after,
             status,
         })
+    }
+
+    fn traced_proof_outcome<'a>(
+        &'a self,
+        input: &ProofInput,
+        outcome: &'a ProofOutcome,
+        decl_path: &str,
+    ) -> &'a ProofOutcome {
+        let needs_trace = outcome
+            .session
+            .as_ref()
+            .and_then(|s| s.record(decl_path))
+            .is_some_and(|r| r.cached && r.trace.is_empty());
+        if needs_trace {
+            self.proof_outcome.get_or_init_traced(|| {
+                let lowered = self
+                    .typed_workspace
+                    .clone()
+                    .and_then(|typed| fol_lower::Lowerer::new().lower_typed_workspace(typed).ok());
+                let opts = ProofOptions {
+                    cache_path: None,
+                    record_trace: true,
+                    ..ProofOptions::default()
+                };
+                fol_proof::front::check(input, lowered.as_ref(), &opts)
+            })
+        } else {
+            outcome
+        }
+    }
+
+    /// Live end-of-line proof goal inlay hints on tactic lines inside `prf { ... }`.
+    pub(super) fn proof_goal_inlay_hints(
+        &self,
+        document: &EditorDocument,
+        range: LspRange,
+    ) -> Vec<LspInlayHint> {
+        let Some(input) = self.proof_input.as_ref() else {
+            return Vec::new();
+        };
+        let Some(analyzed_path) = self.analyzed_path.as_ref() else {
+            return Vec::new();
+        };
+        let path = analyzed_path.to_string_lossy().to_string();
+        let Some(source) = input.sources.get(&path) else {
+            return Vec::new();
+        };
+        let outcome = self.proof_outcome(input);
+        let lines: Vec<&str> = document.text.split('\n').collect();
+        let mut hints = Vec::new();
+
+        for decl in &input.decls {
+            if decl.module.file != path {
+                continue;
+            }
+            let Some(first_decl) = decl.module.decls.first() else {
+                continue;
+            };
+            if !matches!(first_decl.kind, DeclKind::Thm(_)) {
+                continue;
+            }
+            let start_line = byte_offset_to_line(&source.text, first_decl.span.start as usize);
+            let end_line = byte_offset_to_line(&source.text, first_decl.span.end as usize);
+            if end_line < range.start.line || start_line > range.end.line {
+                continue;
+            }
+            let active = self.traced_proof_outcome(input, outcome, &decl.path);
+            let Some(record) = active.session.as_ref().and_then(|s| s.record(&decl.path)) else {
+                continue;
+            };
+            if record.trace.is_empty() {
+                continue;
+            }
+            let mut per_line: std::collections::BTreeMap<u32, usize> =
+                std::collections::BTreeMap::new();
+            for (idx, entry) in record.trace.iter().enumerate() {
+                if entry.goals.is_empty() {
+                    continue;
+                }
+                let line = byte_offset_to_line(&source.text, entry.span.start as usize);
+                if line >= range.start.line && line <= range.end.line {
+                    per_line.insert(line, idx);
+                }
+            }
+            for (line, idx) in per_line {
+                let line_len = lines
+                    .get(line as usize)
+                    .map(|l| l.strip_suffix('\r').unwrap_or(l).chars().count() as u32)
+                    .unwrap_or(0);
+                let after = record
+                    .trace
+                    .get(idx + 1)
+                    .map(|next| next.goals.as_slice())
+                    .unwrap_or(&[]);
+                let (label, tooltip) = if after.is_empty() && record.accepted {
+                    (
+                        "✓ QED".to_string(),
+                        Some("All proof goals discharged".to_string()),
+                    )
+                } else if after.is_empty() {
+                    let before = &record.trace[idx].goals;
+                    if before.is_empty() {
+                        continue;
+                    }
+                    let rendered = fol_proof::tactic::render_goals(before);
+                    (format_goal_summary(before), Some(rendered))
+                } else {
+                    let rendered = fol_proof::tactic::render_goals(after);
+                    (format_goal_summary(after), Some(rendered))
+                };
+                hints.push(LspInlayHint {
+                    position: LspPosition {
+                        line,
+                        character: line_len,
+                    },
+                    label,
+                    kind: None,
+                    tooltip,
+                    text_edits: Vec::new(),
+                    padding_left: true,
+                    padding_right: false,
+                });
+            }
+        }
+        hints
     }
 
     /// Quick-fix code actions for proof failures (`V1002`, `V1004`, `V1005`) at `range`.
@@ -610,6 +715,38 @@ fn statement_end(text: &str, from: usize) -> usize {
 
 fn collapse_layout(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn byte_offset_to_line(text: &str, offset: usize) -> u32 {
+    let clamped = offset.min(text.len());
+    text.as_bytes()[..clamped]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count() as u32
+}
+
+fn truncate_goal_text(text: &str, max_chars: usize) -> String {
+    let collapsed = collapse_layout(text);
+    if collapsed.chars().count() <= max_chars {
+        return collapsed;
+    }
+    let prefix: String = collapsed
+        .chars()
+        .take(max_chars.saturating_sub(1))
+        .collect();
+    format!("{prefix}…")
+}
+
+fn format_goal_summary(goals: &[fol_proof::tactic::GoalView]) -> String {
+    let Some(first) = goals.first() else {
+        return "✓ QED".to_string();
+    };
+    let target = truncate_goal_text(&first.target, 64);
+    if goals.len() == 1 {
+        format!("⊢ {target}")
+    } else {
+        format!("{} goals: ⊢ {target}", goals.len())
+    }
 }
 
 #[cfg(test)]
