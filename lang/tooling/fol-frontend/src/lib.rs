@@ -259,7 +259,9 @@ pub(crate) fn frontend_config_from_cli(
                 apply_build_option_args(&mut config, &command.options);
                 apply_proof_args(&mut config, command.recheck, command.deny_admit, false);
             }
-            CodeSubcommand::Emit(_) => {}
+            CodeSubcommand::Emit(_) => {
+                apply_proof_args(&mut config, false, false, true);
+            }
             CodeSubcommand::Explain(_) => {}
         },
         _ => {}
