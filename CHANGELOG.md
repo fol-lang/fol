@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.3] - 2026-12-19
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.7.3
+
+### <!-- 4 -->⚡ Performance
+
+- Fast asm dispatch and diff writes
+- Fast lexer, stack pool, loop opt
+- Small Nat, binary export, fast store
+
 ## [0.7.2] - 2026-12-19
 
 ### <!-- 3 -->📚 Documentation
