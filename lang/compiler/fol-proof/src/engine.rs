@@ -390,7 +390,8 @@ impl Engine {
 
     /// Adds `decl` through the kernel; it is recorded only when accepted.
     pub fn add_decl(&mut self, decl: Declaration, limits: Limits) -> Result<(), KernelError> {
-        self.k.add_with_limits(&decl, limits)?;
+        self.k
+            .add_with_limits_and_cache(&decl, limits, &mut self.tc_cache)?;
         if let Declaration::Definition {
             name,
             hints: Hints::Regular(h),

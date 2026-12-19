@@ -9,7 +9,7 @@ use crate::inductive::{add_inductive, check_fresh, check_level_params, check_no_
 use crate::primitive;
 use crate::quot::add_quot;
 use crate::store::{ExprId, LevelId, NameId, Store};
-use crate::tc::{Limits, Result, TypeChecker};
+use crate::tc::{Limits, Result, TypeChecker, TypeCheckerCache};
 
 #[derive(Clone, Default)]
 pub struct Kernel {
@@ -42,6 +42,16 @@ impl Kernel {
     }
 
     pub fn add_with_limits(&mut self, decl: &Declaration, limits: Limits) -> Result<()> {
+        let mut cache = TypeCheckerCache::default();
+        self.add_with_limits_and_cache(decl, limits, &mut cache)
+    }
+
+    pub fn add_with_limits_and_cache(
+        &mut self,
+        decl: &Declaration,
+        limits: Limits,
+        cache: &mut TypeCheckerCache,
+    ) -> Result<()> {
         match decl {
             Declaration::Quot => add_quot(&mut self.store, &mut self.env, limits),
             Declaration::Inductive(ind) => self.add_inductive_checked(ind, limits),
@@ -50,10 +60,16 @@ impl Kernel {
                 level_params,
                 ty,
             } => {
-                let flag = {
-                    let mut tc = self.header(*name, level_params, *ty, limits)?;
-                    primitive::check_constant(&mut tc, decl)?
+                let taken = std::mem::take(cache);
+                let (res, returned) = {
+                    let mut tc = self.header_with_cache(*name, level_params, *ty, limits, taken)?;
+                    let r = primitive::check_constant(&mut tc, decl);
+                    (r, tc.into_cache())
                 };
+                if res.is_ok() {
+                    *cache = returned;
+                }
+                let flag = res?;
                 self.insert(*name, level_params, *ty, ConstantKind::Axiom, flag);
                 Ok(())
             }
@@ -64,11 +80,17 @@ impl Kernel {
                 value,
                 hints,
             } => {
-                let flag = {
-                    let mut tc = self.header(*name, level_params, *ty, limits)?;
-                    check_value(&mut tc, *name, *ty, *value)?;
-                    primitive::check_constant(&mut tc, decl)?
+                let taken = std::mem::take(cache);
+                let (res, returned) = {
+                    let mut tc = self.header_with_cache(*name, level_params, *ty, limits, taken)?;
+                    let r = check_value(&mut tc, *name, *ty, *value)
+                        .and_then(|()| primitive::check_constant(&mut tc, decl));
+                    (r, tc.into_cache())
                 };
+                if res.is_ok() {
+                    *cache = returned;
+                }
+                let flag = res?;
                 let kind = ConstantKind::Definition {
                     value: *value,
                     hints: *hints,
@@ -82,16 +104,25 @@ impl Kernel {
                 ty,
                 value,
             } => {
-                {
-                    let mut tc = self.header(*name, level_params, *ty, limits)?;
-                    if !tc.is_prop(*ty)? {
-                        return Err(KernelError::TheoremNotProp {
-                            decl: tc.store.render_name(*name),
-                        });
-                    }
-                    check_value(&mut tc, *name, *ty, *value)?;
-                    primitive::check_constant(&mut tc, decl)?;
+                let taken = std::mem::take(cache);
+                let (res, returned) = {
+                    let mut tc = self.header_with_cache(*name, level_params, *ty, limits, taken)?;
+                    let r = (|| {
+                        if !tc.is_prop(*ty)? {
+                            return Err(KernelError::TheoremNotProp {
+                                decl: tc.store.render_name(*name),
+                            });
+                        }
+                        check_value(&mut tc, *name, *ty, *value)?;
+                        primitive::check_constant(&mut tc, decl)?;
+                        Ok(())
+                    })();
+                    (r, tc.into_cache())
+                };
+                if res.is_ok() {
+                    *cache = returned;
                 }
+                res?;
                 self.insert(
                     *name,
                     level_params,
@@ -107,11 +138,17 @@ impl Kernel {
                 ty,
                 value,
             } => {
-                let flag = {
-                    let mut tc = self.header(*name, level_params, *ty, limits)?;
-                    check_value(&mut tc, *name, *ty, *value)?;
-                    primitive::check_constant(&mut tc, decl)?
+                let taken = std::mem::take(cache);
+                let (res, returned) = {
+                    let mut tc = self.header_with_cache(*name, level_params, *ty, limits, taken)?;
+                    let r = check_value(&mut tc, *name, *ty, *value)
+                        .and_then(|()| primitive::check_constant(&mut tc, decl));
+                    (r, tc.into_cache())
                 };
+                if res.is_ok() {
+                    *cache = returned;
+                }
+                let flag = res?;
                 self.insert(
                     *name,
                     level_params,
@@ -289,18 +326,19 @@ impl Kernel {
     }
 
     /// Lean's `check_constant_val`: fresh name, distinct universe parameters, well-typed type.
-    fn header(
+    fn header_with_cache(
         &mut self,
         name: NameId,
         level_params: &[NameId],
         ty: ExprId,
         limits: Limits,
+        cache: TypeCheckerCache,
     ) -> Result<TypeChecker<'_>> {
         check_fresh(&self.store, &self.env, name)?;
         check_level_params(&self.store, name, level_params)?;
         check_no_free(&self.store, name, ty)?;
-        let mut tc =
-            TypeChecker::new(&mut self.store, &self.env, limits).with_level_params(level_params);
+        let mut tc = TypeChecker::with_cache(&mut self.store, &self.env, limits, cache)
+            .with_level_params(level_params);
         let sort = tc.check(ty)?;
         tc.ensure_sort(sort)?;
         Ok(tc)

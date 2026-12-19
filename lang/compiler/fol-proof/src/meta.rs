@@ -225,7 +225,9 @@ impl MetaCtx {
     }
 
     fn inst_rec(&self, store: &mut Store, e: ExprId, cache: &mut FxMap<ExprId, ExprId>) -> ExprId {
-        if !store.has_fvar(e) && !store.has_level_param(e) {
+        let has_fv = !self.trail.is_empty() && store.has_fvar(e);
+        let has_lp = !self.ltrail.is_empty() && store.has_level_param(e);
+        if !has_fv && !has_lp {
             return e;
         }
         if let Some(&r) = cache.get(&e) {
@@ -242,10 +244,15 @@ impl MetaCtx {
                     ExprKind::FVar(id) => self.mvar_of_fvar(id).and_then(|m| self.assign[m]),
                     _ => None,
                 };
-                let args2: Vec<ExprId> = args
-                    .iter()
-                    .map(|&a| self.inst_rec(store, a, cache))
-                    .collect();
+                let mut changed = false;
+                let mut args2 = Vec::with_capacity(args.len());
+                for &a in &args {
+                    let a2 = self.inst_rec(store, a, cache);
+                    if a2 != a {
+                        changed = true;
+                    }
+                    args2.push(a2);
+                }
                 match assigned {
                     Some(v) => {
                         let v2 = self.inst_rec(store, v, cache);
@@ -258,41 +265,82 @@ impl MetaCtx {
                     }
                     None => {
                         let f2 = self.inst_rec(store, f, cache);
-                        store.mk_apps(f2, &args2)
+                        if f2 == f && !changed {
+                            e
+                        } else {
+                            store.mk_apps(f2, &args2)
+                        }
                     }
                 }
             }
             ExprKind::Lam(n, bi, d, b) => {
                 let d2 = self.inst_rec(store, d, cache);
                 let b2 = self.inst_rec(store, b, cache);
-                store.mk_lambda(n, bi, d2, b2)
+                if d2 == d && b2 == b {
+                    e
+                } else {
+                    store.mk_lambda(n, bi, d2, b2)
+                }
             }
             ExprKind::Pi(n, bi, d, b) => {
                 let d2 = self.inst_rec(store, d, cache);
                 let b2 = self.inst_rec(store, b, cache);
-                store.mk_pi(n, bi, d2, b2)
+                if d2 == d && b2 == b {
+                    e
+                } else {
+                    store.mk_pi(n, bi, d2, b2)
+                }
             }
             ExprKind::Let(n, t, v, b) => {
                 let t2 = self.inst_rec(store, t, cache);
                 let v2 = self.inst_rec(store, v, cache);
                 let b2 = self.inst_rec(store, b, cache);
-                store.mk_let(n, t2, v2, b2)
+                if t2 == t && v2 == v && b2 == b {
+                    e
+                } else {
+                    store.mk_let(n, t2, v2, b2)
+                }
             }
             ExprKind::Proj(s, i, x) => {
                 let x2 = self.inst_rec(store, x, cache);
-                store.mk_proj(s, i, x2)
+                if x2 == x {
+                    e
+                } else {
+                    store.mk_proj(s, i, x2)
+                }
             }
             ExprKind::Sort(l) => {
-                let l2 = self.instantiate_level(store, l);
-                store.mk_sort(l2)
+                if self.ltrail.is_empty() {
+                    e
+                } else {
+                    let l2 = self.instantiate_level(store, l);
+                    if l2 == l {
+                        e
+                    } else {
+                        store.mk_sort(l2)
+                    }
+                }
             }
             ExprKind::Const(n, ls) => {
-                let levels: Vec<LevelId> = store.levels(ls).to_vec();
-                let l2: Vec<LevelId> = levels
-                    .iter()
-                    .map(|&l| self.instantiate_level(store, l))
-                    .collect();
-                store.mk_const(n, &l2)
+                if self.ltrail.is_empty() {
+                    e
+                } else {
+                    let levels: Vec<LevelId> = store.levels(ls).to_vec();
+                    let mut changed = false;
+                    let mut l2 = Vec::with_capacity(levels.len());
+                    for l in levels {
+                        let nl = self.instantiate_level(store, l);
+                        if nl != l {
+                            changed = true;
+                        }
+                        l2.push(nl);
+                    }
+                    if !changed {
+                        e
+                    } else {
+                        store.mk_const(n, &l2)
+                    }
+                }
             }
             _ => e,
         };
@@ -303,28 +351,36 @@ impl MetaCtx {
     /// True when `e` mentions an unassigned metavariable (expression or level).
     /// Call on an instantiated term.
     pub fn has_unassigned(&self, store: &Store, e: ExprId) -> bool {
-        if !store.has_fvar(e) && !store.has_level_param(e) {
+        let check_fv = !self.decls.is_empty() && store.has_fvar(e);
+        let check_lp = !self.lnames.is_empty() && store.has_level_param(e);
+        if !check_fv && !check_lp {
             return false;
         }
         store.find_expr(e, &mut |s, x| match s.kind(x) {
-            ExprKind::FVar(id) => self
+            ExprKind::FVar(id) if check_fv => self
                 .mvar_of_fvar(id)
                 .is_some_and(|m| self.assign[m].is_none()),
-            ExprKind::Sort(l) => !self.level_is_mvar_free(s, l),
-            ExprKind::Const(_, ls) => s.levels(ls).iter().any(|&l| !self.level_is_mvar_free(s, l)),
+            ExprKind::Sort(l) if check_lp => !self.level_is_mvar_free(s, l),
+            ExprKind::Const(_, ls) if check_lp => {
+                s.levels(ls).iter().any(|&l| !self.level_is_mvar_free(s, l))
+            }
             _ => false,
         })
     }
 
     /// True when `e` mentions any metavariable at all.
     pub fn has_mvar(&self, store: &Store, e: ExprId) -> bool {
-        if !store.has_fvar(e) && !store.has_level_param(e) {
+        let check_fv = !self.decls.is_empty() && store.has_fvar(e);
+        let check_lp = !self.lnames.is_empty() && store.has_level_param(e);
+        if !check_fv && !check_lp {
             return false;
         }
         store.find_expr(e, &mut |s, x| match s.kind(x) {
-            ExprKind::FVar(id) => self.mvar_of_fvar(id).is_some(),
-            ExprKind::Sort(l) => !self.level_is_mvar_free(s, l),
-            ExprKind::Const(_, ls) => s.levels(ls).iter().any(|&l| !self.level_is_mvar_free(s, l)),
+            ExprKind::FVar(id) if check_fv => self.mvar_of_fvar(id).is_some(),
+            ExprKind::Sort(l) if check_lp => !self.level_is_mvar_free(s, l),
+            ExprKind::Const(_, ls) if check_lp => {
+                s.levels(ls).iter().any(|&l| !self.level_is_mvar_free(s, l))
+            }
             _ => false,
         })
     }

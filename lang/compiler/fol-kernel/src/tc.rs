@@ -57,6 +57,7 @@ pub struct TypeCheckerCache {
     eqv: FxMap<ExprId, ExprId>,
     failure: FxSet<(ExprId, ExprId)>,
     env_len: usize,
+    prims_epoch: u64,
     lparams: Option<Vec<NameId>>,
 }
 
@@ -75,6 +76,7 @@ impl TypeCheckerCache {
         self.eqv.clear();
         self.failure.clear();
         self.env_len = 0;
+        self.prims_epoch = 0;
         self.lparams = None;
     }
 }
@@ -107,8 +109,10 @@ impl<'a> TypeChecker<'a> {
         limits: Limits,
         mut cache: TypeCheckerCache,
     ) -> TypeChecker<'a> {
-        if cache.env_len != env.len() {
+        if cache.prims_epoch != env.prims_epoch() || cache.env_len > env.len() {
             cache.clear();
+        } else if cache.env_len != env.len() {
+            cache.failure.clear();
         }
         TypeChecker {
             store,
@@ -137,7 +141,8 @@ impl<'a> TypeChecker<'a> {
             eqv: self.eqv,
             failure: self.failure,
             env_len: self.env.len(),
-            lparams: self.lparams,
+            prims_epoch: self.env.prims_epoch(),
+            lparams: self.cache_lparams,
         }
     }
 

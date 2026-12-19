@@ -221,6 +221,7 @@ pub struct Environment {
     constants: FxMap<NameId, ConstantInfo>,
     order: Vec<NameId>,
     quot: bool,
+    prims_epoch: u64,
     pub(crate) prims: Primitives,
 }
 
@@ -258,8 +259,17 @@ impl Environment {
         &self.prims
     }
 
+    pub fn prims_epoch(&self) -> u64 {
+        self.prims_epoch
+    }
+
+    pub(crate) fn bump_prims_epoch(&mut self) {
+        self.prims_epoch = self.prims_epoch.wrapping_add(1);
+    }
+
     pub(crate) fn set_quot_initialized(&mut self) {
         self.quot = true;
+        self.bump_prims_epoch();
     }
 
     pub(crate) fn insert(&mut self, info: ConstantInfo) {
@@ -274,6 +284,9 @@ impl Environment {
 
     /// Removes every constant added after `checkpoint`.
     pub(crate) fn rollback(&mut self, checkpoint: usize) {
+        if self.order.len() > checkpoint {
+            self.bump_prims_epoch();
+        }
         while self.order.len() > checkpoint {
             if let Some(name) = self.order.pop() {
                 self.constants.remove(&name);
