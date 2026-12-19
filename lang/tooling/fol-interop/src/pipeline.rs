@@ -322,6 +322,17 @@ impl H7InteropBuild {
     }
 }
 
+struct AnalyzedCImport {
+    raw_crate_name: String,
+    bundle: gerc::GenerationBundle,
+    adapter_section: Option<String>,
+    anchor_smoke: Option<Vec<u8>>,
+    link_args: Vec<OsString>,
+    late_native_objects: bool,
+    bundled_archive: Option<(PathBuf, [u8; 32])>,
+    report: H7InteropReport,
+}
+
 /// Run the sole FOL production path from concrete build-graph inputs through
 /// PARC, LINC, and GERC, then attach and materialize exact generated actions.
 ///
@@ -406,416 +417,472 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
     let mut adapter_sections = Vec::with_capacity(c_imports.len());
     let mut anchor_smoke_source: Option<Vec<u8>> = None;
 
-    for c_import in &c_imports {
-        let provider_kind = c_import.provider_kind;
-        if cortex_m
-            && (provider_kind != BuildCImportProviderKind::Static
-                || !c_import.provider_dependencies.is_empty()
-                || !c_import.library_paths.is_empty()
-                || c_import.sysroot.is_some()
-                || c_import.system_headers.is_some()
-                || c_import.overlay.is_none())
-        {
-            return Err(H7InteropError::CortexMProviderPolicy);
-        }
-        if provider_kind == BuildCImportProviderKind::Dynamic
-            && (artifact.fol_model == fol_build::BuildArtifactFolModel::Core
-                || certified_triple.contains("musl"))
-        {
-            return Err(H7InteropError::UnsupportedTarget(format!(
+    let analyze_one =
+        |c_import: &fol_build::BuildCImportAttachment| -> Result<AnalyzedCImport, H7InteropError> {
+            let provider_kind = c_import.provider_kind;
+            if cortex_m
+                && (provider_kind != BuildCImportProviderKind::Static
+                    || !c_import.provider_dependencies.is_empty()
+                    || !c_import.library_paths.is_empty()
+                    || c_import.sysroot.is_some()
+                    || c_import.system_headers.is_some()
+                    || c_import.overlay.is_none())
+            {
+                return Err(H7InteropError::CortexMProviderPolicy);
+            }
+            if provider_kind == BuildCImportProviderKind::Dynamic
+                && (artifact.fol_model == fol_build::BuildArtifactFolModel::Core
+                    || certified_triple.contains("musl"))
+            {
+                return Err(H7InteropError::UnsupportedTarget(format!(
                 "provider_kind = \"dynamic\" requires a hosted dynamically-linked target, not '{certified_triple}'"
             )));
-        }
-        let overlay = c_import.overlay.clone();
-        let bound_manifest = if cortex_m {
-            let path = fol_abi::import_manifest_path(&package_root, &c_import.alias);
-            let text = std::fs::read_to_string(&path).map_err(|source| H7InteropError::Io {
-                role: "bound import manifest",
-                path: path.clone(),
-                source,
-            })?;
-            Some(fol_abi::ImportManifest::parse(&text).map_err(|error| {
-                H7InteropError::InvalidBoundManifest {
-                    path,
-                    detail: error.to_string(),
-                }
-            })?)
-        } else {
-            None
-        };
-        let import_package_root = match c_import.source_package_root.as_deref() {
-            Some(root) => canonical_directory(Path::new(root), "dependency package root")?,
-            None => package_root.clone(),
-        };
-        let resolved_override = request.resolved_imports.get(&c_import.alias);
-        let header = match (
-            c_import.header_pkg_config(),
-            resolved_override.and_then(|o| o.header.as_deref()),
-        ) {
-            (Some(_), Some(resolved)) | (None, Some(resolved)) => {
-                canonical_regular_file(resolved, "header")?
             }
-            (None, None) => canonical_package_file(
-                &import_package_root,
-                &import_package_root.join(&c_import.header),
-                "header",
-            )?,
-            (Some(_), None) => {
-                return Err(H7InteropError::InvalidPath {
-                    role: "header",
-                    path: PathBuf::from(&c_import.header),
-                })
-            }
-        };
-        let resolved_for_alias = resolved_override
-            .and_then(|o| o.provider.as_deref())
-            .or_else(|| request.resolved_providers.get(&c_import.alias).copied())
-            .or_else(|| (!is_multi).then_some(request.resolved_provider).flatten());
-        let provider = match (
-            c_import.provider_dependency_file().is_some()
-                || c_import.provider_pkg_config().is_some(),
-            resolved_for_alias,
-        ) {
-            (true, Some(resolved)) | (false, Some(resolved)) => {
-                canonical_regular_file(resolved, "provider")?
-            }
-            (false, None) => canonical_package_file(
-                &import_package_root,
-                &import_package_root.join(&c_import.provider),
-                "provider",
-            )?,
-            (true, None) => {
-                return Err(H7InteropError::InvalidPath {
-                    role: "provider",
-                    path: PathBuf::from(&c_import.provider),
-                })
-            }
-        };
-        let compiler = match request.compilers.get(&c_import.alias) {
-            Some(path) => canonical_regular_file(path, "compiler")?,
-            None => default_compiler.clone(),
-        };
-        let toolchain = CertifiedCToolchain::observe(
-            &artifact.target,
-            compiler.clone(),
-            c_import.dialect.as_deref(),
-        )?;
-        let resolved_extra_headers =
-            if let Some(resolved) = resolved_override.filter(|o| !o.extra_headers.is_empty()) {
-                resolved
-                    .extra_headers
-                    .iter()
-                    .map(|path| canonical_regular_file(path, "extra header"))
-                    .collect::<Result<Vec<_>, _>>()?
+            let overlay = c_import.overlay.clone();
+            let bound_manifest = if cortex_m {
+                let path = fol_abi::import_manifest_path(&package_root, &c_import.alias);
+                let text = std::fs::read_to_string(&path).map_err(|source| H7InteropError::Io {
+                    role: "bound import manifest",
+                    path: path.clone(),
+                    source,
+                })?;
+                Some(fol_abi::ImportManifest::parse(&text).map_err(|error| {
+                    H7InteropError::InvalidBoundManifest {
+                        path,
+                        detail: error.to_string(),
+                    }
+                })?)
             } else {
+                None
+            };
+            let import_package_root = match c_import.source_package_root.as_deref() {
+                Some(root) => canonical_directory(Path::new(root), "dependency package root")?,
+                None => package_root.clone(),
+            };
+            let resolved_override = request.resolved_imports.get(&c_import.alias);
+            let header = match (
+                c_import.header_pkg_config(),
+                resolved_override.and_then(|o| o.header.as_deref()),
+            ) {
+                (Some(_), Some(resolved)) | (None, Some(resolved)) => {
+                    canonical_regular_file(resolved, "header")?
+                }
+                (None, None) => canonical_package_file(
+                    &import_package_root,
+                    &import_package_root.join(&c_import.header),
+                    "header",
+                )?,
+                (Some(_), None) => {
+                    return Err(H7InteropError::InvalidPath {
+                        role: "header",
+                        path: PathBuf::from(&c_import.header),
+                    })
+                }
+            };
+            let resolved_for_alias = resolved_override
+                .and_then(|o| o.provider.as_deref())
+                .or_else(|| request.resolved_providers.get(&c_import.alias).copied())
+                .or_else(|| (!is_multi).then_some(request.resolved_provider).flatten());
+            let provider = match (
+                c_import.provider_dependency_file().is_some()
+                    || c_import.provider_pkg_config().is_some(),
+                resolved_for_alias,
+            ) {
+                (true, Some(resolved)) | (false, Some(resolved)) => {
+                    canonical_regular_file(resolved, "provider")?
+                }
+                (false, None) => canonical_package_file(
+                    &import_package_root,
+                    &import_package_root.join(&c_import.provider),
+                    "provider",
+                )?,
+                (true, None) => {
+                    return Err(H7InteropError::InvalidPath {
+                        role: "provider",
+                        path: PathBuf::from(&c_import.provider),
+                    })
+                }
+            };
+            let compiler = match request.compilers.get(&c_import.alias) {
+                Some(path) => canonical_regular_file(path, "compiler")?,
+                None => default_compiler.clone(),
+            };
+            let toolchain = CertifiedCToolchain::observe(
+                &artifact.target,
+                compiler.clone(),
+                c_import.dialect.as_deref(),
+            )?;
+            let resolved_extra_headers =
+                if let Some(resolved) = resolved_override.filter(|o| !o.extra_headers.is_empty()) {
+                    resolved
+                        .extra_headers
+                        .iter()
+                        .map(|path| canonical_regular_file(path, "extra header"))
+                        .collect::<Result<Vec<_>, _>>()?
+                } else {
+                    c_import
+                        .extra_headers
+                        .iter()
+                        .map(|path| {
+                            if fol_build::pkg_config_header_reference(path).is_some() {
+                                Err(H7InteropError::InvalidPath {
+                                    role: "extra header",
+                                    path: PathBuf::from(path),
+                                })
+                            } else {
+                                canonical_package_file(
+                                    &import_package_root,
+                                    &import_package_root.join(path),
+                                    "extra header",
+                                )
+                            }
+                        })
+                        .collect::<Result<Vec<_>, _>>()?
+                };
+            let mut search = crate::source::HeaderSearch {
+                include_roots: c_import.include_roots.clone(),
+                system_include_roots: c_import.system_include_roots.clone(),
+                defines: c_import.defines.clone(),
+                sysroot: c_import.sysroot.clone(),
+                extra_headers: resolved_extra_headers,
+            };
+            if let Some(resolved_override) = resolved_override {
+                for root_dir in &resolved_override.extra_system_include_roots {
+                    if !search.system_include_roots.contains(root_dir) {
+                        search.system_include_roots.push(root_dir.clone());
+                    }
+                }
+                for def in &resolved_override.extra_defines {
+                    if !search.defines.contains(def) {
+                        search.defines.push(def.clone());
+                    }
+                }
+            }
+            match c_import.system_headers.as_deref() {
+                None => {}
+                Some("host") => search
+                    .extend_from_compiler(&compiler)
+                    .map_err(H7InteropError::Source)?,
+                Some(other) => {
+                    return Err(H7InteropError::UnknownSystemHeaders {
+                        value: other.to_string(),
+                    })
+                }
+            }
+            let wanted: Option<BTreeSet<String>> = overlay
+                .as_ref()
+                .map(|overlay| overlay.routines().map(|r| r.symbol.clone()).collect());
+            let loader_symbols: BTreeSet<String> = overlay
+                .as_ref()
+                .map(|overlay| {
+                    overlay
+                        .routines()
+                        .filter(|r| r.loader.is_some())
+                        .map(|r| r.symbol.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(first) = c_import.library_paths.first() {
+                return Err(H7InteropError::LibrarySearchPathsUnsupported {
+                    first: first.clone(),
+                });
+            }
+            let opaque_handles: BTreeSet<String> = overlay
+                .as_ref()
+                .map(|overlay| {
+                    overlay
+                        .handles()
+                        .filter(|domain| !domain.has_any_fields())
+                        .map(|domain| domain.name.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let readable_records: BTreeSet<String> = overlay
+                .as_ref()
+                .map(|overlay| {
+                    overlay
+                        .handles()
+                        .filter(|domain| domain.has_any_fields())
+                        .filter_map(|domain| domain.record.clone())
+                        .chain(overlay.routines().flat_map(|routine| {
+                            routine.upcasts.iter().map(|upcast| upcast.derived.clone())
+                        }))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let (source, loader_decls, loader_ctx) = scan_complete_header_with_loaders(
+                &import_package_root,
+                &header,
+                toolchain.target(),
+                wanted.as_ref(),
+                &loader_symbols,
+                &opaque_handles,
+                &readable_records,
+                &search,
+            )?;
+            let resolved_dep_paths: Vec<PathBuf> = if !c_import.provider_dependencies.is_empty() {
                 c_import
-                    .extra_headers
+                    .provider_dependencies
                     .iter()
                     .map(|path| {
-                        if fol_build::pkg_config_header_reference(path).is_some() {
-                            Err(H7InteropError::InvalidPath {
-                                role: "extra header",
-                                path: PathBuf::from(path),
-                            })
-                        } else {
-                            canonical_package_file(
-                                &import_package_root,
-                                &import_package_root.join(path),
-                                "extra header",
-                            )
-                        }
+                        crate::source::named_file(&crate::source::resolve_against(
+                            &import_package_root,
+                            path,
+                        ))
+                        .map_err(H7InteropError::Source)
                     })
                     .collect::<Result<Vec<_>, _>>()?
+            } else if let Some(override_deps) =
+                resolved_override.and_then(|o| o.provider_dependencies.as_ref())
+            {
+                override_deps
+                    .iter()
+                    .map(|path| {
+                        crate::source::named_file(&crate::source::resolve_against(
+                            &import_package_root,
+                            path,
+                        ))
+                        .map_err(H7InteropError::Source)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+            } else if matches!(
+                provider_kind,
+                BuildCImportProviderKind::Shared | BuildCImportProviderKind::Dynamic
+            ) {
+                crate::pkg_config::resolve_shared_dependencies(&provider, &compiler)
+                    .map_err(H7InteropError::PkgConfig)?
+            } else {
+                Vec::new()
             };
-        let mut search = crate::source::HeaderSearch {
-            include_roots: c_import.include_roots.clone(),
-            system_include_roots: c_import.system_include_roots.clone(),
-            defines: c_import.defines.clone(),
-            sysroot: c_import.sysroot.clone(),
-            extra_headers: resolved_extra_headers,
-        };
-        if let Some(resolved_override) = resolved_override {
-            for root_dir in &resolved_override.extra_system_include_roots {
-                if !search.system_include_roots.contains(root_dir) {
-                    search.system_include_roots.push(root_dir.clone());
-                }
+            let mut native_inputs = vec![native_input_for(provider_kind, provider.clone())];
+            for path in &resolved_dep_paths {
+                native_inputs.push(NativeInput::DynamicLibraryPath(path.clone()));
             }
-            for def in &resolved_override.extra_defines {
-                if !search.defines.contains(def) {
-                    search.defines.push(def.clone());
-                }
-            }
-        }
-        match c_import.system_headers.as_deref() {
-            None => {}
-            Some("host") => search
-                .extend_from_compiler(&compiler)
-                .map_err(H7InteropError::Source)?,
-            Some(other) => {
-                return Err(H7InteropError::UnknownSystemHeaders {
-                    value: other.to_string(),
-                })
-            }
-        }
-        let wanted: Option<BTreeSet<String>> = overlay
-            .as_ref()
-            .map(|overlay| overlay.routines().map(|r| r.symbol.clone()).collect());
-        let loader_symbols: BTreeSet<String> = overlay
-            .as_ref()
-            .map(|overlay| {
-                overlay
-                    .routines()
-                    .filter(|r| r.loader.is_some())
-                    .map(|r| r.symbol.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        if let Some(first) = c_import.library_paths.first() {
-            return Err(H7InteropError::LibrarySearchPathsUnsupported {
-                first: first.clone(),
-            });
-        }
-        let opaque_handles: BTreeSet<String> = overlay
-            .as_ref()
-            .map(|overlay| {
-                overlay
-                    .handles()
-                    .filter(|domain| !domain.has_any_fields())
-                    .map(|domain| domain.name.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let readable_records: BTreeSet<String> = overlay
-            .as_ref()
-            .map(|overlay| {
-                overlay
-                    .handles()
-                    .filter(|domain| domain.has_any_fields())
-                    .filter_map(|domain| domain.record.clone())
-                    .chain(overlay.routines().flat_map(|routine| {
-                        routine.upcasts.iter().map(|upcast| upcast.derived.clone())
-                    }))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let (source, loader_decls, loader_ctx) = scan_complete_header_with_loaders(
-            &import_package_root,
-            &header,
-            toolchain.target(),
-            wanted.as_ref(),
-            &loader_symbols,
-            &opaque_handles,
-            &readable_records,
-            &search,
-        )?;
-        let resolved_dep_paths: Vec<PathBuf> = if !c_import.provider_dependencies.is_empty() {
-            c_import
-                .provider_dependencies
-                .iter()
-                .map(|path| {
-                    crate::source::named_file(&crate::source::resolve_against(
-                        &import_package_root,
-                        path,
-                    ))
-                    .map_err(H7InteropError::Source)
-                })
-                .collect::<Result<Vec<_>, _>>()?
-        } else if let Some(override_deps) =
-            resolved_override.and_then(|o| o.provider_dependencies.as_ref())
-        {
-            override_deps
-                .iter()
-                .map(|path| {
-                    crate::source::named_file(&crate::source::resolve_against(
-                        &import_package_root,
-                        path,
-                    ))
-                    .map_err(H7InteropError::Source)
-                })
-                .collect::<Result<Vec<_>, _>>()?
-        } else if matches!(
-            provider_kind,
-            BuildCImportProviderKind::Shared | BuildCImportProviderKind::Dynamic
-        ) {
-            crate::pkg_config::resolve_shared_dependencies(&provider, &compiler)
-                .map_err(H7InteropError::PkgConfig)?
-        } else {
-            Vec::new()
-        };
-        let mut native_inputs = vec![native_input_for(provider_kind, provider.clone())];
-        for path in &resolved_dep_paths {
-            native_inputs.push(NativeInput::DynamicLibraryPath(path.clone()));
-        }
-        let analysis_request = AnalysisRequest::try_new(&source, &native_inputs, policy.clone())?;
-        let resolver = NativeResolver::new(
-            NativeInspector::default(),
-            ResolverConfiguration::new(
-                Vec::new(),
-                library_preference(provider_kind),
-                MAX_TRANSITIVE_NATIVE_DEPENDENCIES,
-            )?,
-        )?;
-        let evidence =
-            NativeAnalyzer::new(resolver).certify(&analysis_request, toolchain.certification())?;
-        let bundle = generate_raw_bindings(&source, &evidence)?;
+            let analysis_request =
+                AnalysisRequest::try_new(&source, &native_inputs, policy.clone())?;
+            let resolver = NativeResolver::new(
+                NativeInspector::default(),
+                ResolverConfiguration::new(
+                    Vec::new(),
+                    library_preference(provider_kind),
+                    MAX_TRANSITIVE_NATIVE_DEPENDENCIES,
+                )?,
+            )?;
+            let evidence = NativeAnalyzer::new(resolver)
+                .certify(&analysis_request, toolchain.certification())?;
+            let bundle = generate_raw_bindings(&source, &evidence)?;
 
-        let raw_crate_name = if is_multi {
-            raw_crate_name_for_alias(&c_import.alias)
-        } else {
-            H7_RAW_CRATE_NAME.to_owned()
-        };
+            let raw_crate_name = if is_multi {
+                raw_crate_name_for_alias(&c_import.alias)
+            } else {
+                H7_RAW_CRATE_NAME.to_owned()
+            };
 
-        match overlay.as_ref() {
-            Some(overlay) => {
-                let (mut interface, pointees) =
-                    crate::interface::project_imported_interface_with_loaders(
-                        &c_import.alias,
-                        artifact.target.clone(),
-                        &source,
-                        &bundle,
-                        overlay,
-                        capability_model(artifact.fol_model),
-                        &loader_decls,
-                        &loader_ctx,
-                    )
-                    .map_err(H7InteropError::ImportRejected)?;
-                let dispatch = if provider_kind == BuildCImportProviderKind::Dynamic {
-                    crate::interface::attach_dynamic_loader_routines(&mut interface);
-                    let default_soname = crate::pkg_config::read_elf_soname(&provider)
-                        .or_else(|| {
-                            provider
-                                .file_name()
-                                .map(|n| n.to_string_lossy().into_owned())
-                        })
-                        .unwrap_or_default();
-                    crate::adapter::AdapterDispatch::Dynamic { default_soname }
-                } else {
-                    crate::adapter::AdapterDispatch::Linked
-                };
-                if bound_manifest
-                    .as_ref()
-                    .is_some_and(|manifest| manifest.interface != interface)
-                {
-                    return Err(H7InteropError::FingerprintMismatch(
-                        "bound and measured interfaces",
-                    ));
-                }
-                let raw_sigs = if provider_kind == BuildCImportProviderKind::Dynamic
-                    || interface.routines.iter().any(|r| r.loader.is_some())
-                {
-                    crate::interface::collect_raw_fn_signatures_with_loaders(
-                        &bundle,
-                        overlay,
-                        &raw_crate_name,
-                        &loader_decls,
-                        &loader_ctx,
-                    )
-                    .map_err(H7InteropError::ImportRejected)?
-                } else {
-                    crate::interface::RawFnSignatures::new()
-                };
-                let rendered = crate::adapter::render_adapter_module_with_dispatch(
-                    &interface,
-                    &raw_crate_name,
-                    &pointees,
-                    &raw_sigs,
-                    &dispatch,
-                )
-                .map_err(H7InteropError::Adapter)?;
-                adapter_sections.push(rendered);
-            }
-            None => {
-                anchor_smoke_source = Some(h7_c_int_function_anchor(&bundle)?.source().to_vec());
-            }
-        }
-
-        let source_fingerprint = source.source().fingerprint();
-        let target_fingerprint = source.source().target_fingerprint();
-        let evidence_fingerprint = evidence.package().fingerprint();
-        let manifest = bundle.manifest();
-        if evidence.package().source_fingerprint() != source_fingerprint
-            || manifest.source_fingerprint() != source_fingerprint
-        {
-            return Err(H7InteropError::FingerprintMismatch("source"));
-        }
-        if evidence.package().target_fingerprint() != target_fingerprint
-            || manifest.target_fingerprint() != target_fingerprint
-            || bundle.projection().target_fingerprint() != target_fingerprint
-            || bundle.link_plan().target_fingerprint() != target_fingerprint
-        {
-            return Err(H7InteropError::FingerprintMismatch("target"));
-        }
-        if manifest.evidence_fingerprint() != evidence_fingerprint {
-            return Err(H7InteropError::FingerprintMismatch("evidence"));
-        }
-        let atoms = bundle.link_plan().atoms();
-        let Some(RustLinkAtom::Artifact(linked_provider)) = atoms.first() else {
-            return Err(H7InteropError::UnexpectedLinkPlan);
-        };
-        if atoms.len() != 1 + resolved_dep_paths.len()
-            || !atoms
-                .iter()
-                .all(|atom| matches!(atom, RustLinkAtom::Artifact(_)))
-            || linked_provider.kind() != expected_link_kind(provider_kind)
-            || linked_provider.canonical_path() != provider
-        {
-            return Err(H7InteropError::UnexpectedLinkPlan);
-        }
-        if !cortex_m
-            && atoms.iter().any(|atom| {
-                matches!(
-                    atom,
-                    RustLinkAtom::Artifact(artifact)
-                        if matches!(
-                            artifact.kind(),
-                            RustLinkArtifactKind::Object | RustLinkArtifactKind::StaticLibrary
+            let mut adapter_section = None;
+            let mut anchor_smoke = None;
+            match overlay.as_ref() {
+                Some(overlay) => {
+                    let (mut interface, pointees) =
+                        crate::interface::project_imported_interface_with_loaders(
+                            &c_import.alias,
+                            artifact.target.clone(),
+                            &source,
+                            &bundle,
+                            overlay,
+                            capability_model(artifact.fol_model),
+                            &loader_decls,
+                            &loader_ctx,
                         )
-                )
+                        .map_err(H7InteropError::ImportRejected)?;
+                    let dispatch = if provider_kind == BuildCImportProviderKind::Dynamic {
+                        crate::interface::attach_dynamic_loader_routines(&mut interface);
+                        let default_soname = crate::pkg_config::read_elf_soname(&provider)
+                            .or_else(|| {
+                                provider
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                            })
+                            .unwrap_or_default();
+                        crate::adapter::AdapterDispatch::Dynamic { default_soname }
+                    } else {
+                        crate::adapter::AdapterDispatch::Linked
+                    };
+                    if bound_manifest
+                        .as_ref()
+                        .is_some_and(|manifest| manifest.interface != interface)
+                    {
+                        return Err(H7InteropError::FingerprintMismatch(
+                            "bound and measured interfaces",
+                        ));
+                    }
+                    let raw_sigs = if provider_kind == BuildCImportProviderKind::Dynamic
+                        || interface.routines.iter().any(|r| r.loader.is_some())
+                    {
+                        crate::interface::collect_raw_fn_signatures_with_loaders(
+                            &bundle,
+                            overlay,
+                            &raw_crate_name,
+                            &loader_decls,
+                            &loader_ctx,
+                        )
+                        .map_err(H7InteropError::ImportRejected)?
+                    } else {
+                        crate::interface::RawFnSignatures::new()
+                    };
+                    let rendered = crate::adapter::render_adapter_module_with_dispatch(
+                        &interface,
+                        &raw_crate_name,
+                        &pointees,
+                        &raw_sigs,
+                        &dispatch,
+                    )
+                    .map_err(H7InteropError::Adapter)?;
+                    adapter_section = Some(rendered);
+                }
+                None => {
+                    anchor_smoke = Some(h7_c_int_function_anchor(&bundle)?.source().to_vec());
+                }
+            }
+
+            let source_fingerprint = source.source().fingerprint();
+            let target_fingerprint = source.source().target_fingerprint();
+            let evidence_fingerprint = evidence.package().fingerprint();
+            let manifest = bundle.manifest();
+            if evidence.package().source_fingerprint() != source_fingerprint
+                || manifest.source_fingerprint() != source_fingerprint
+            {
+                return Err(H7InteropError::FingerprintMismatch("source"));
+            }
+            if evidence.package().target_fingerprint() != target_fingerprint
+                || manifest.target_fingerprint() != target_fingerprint
+                || bundle.projection().target_fingerprint() != target_fingerprint
+                || bundle.link_plan().target_fingerprint() != target_fingerprint
+            {
+                return Err(H7InteropError::FingerprintMismatch("target"));
+            }
+            if manifest.evidence_fingerprint() != evidence_fingerprint {
+                return Err(H7InteropError::FingerprintMismatch("evidence"));
+            }
+            let atoms = bundle.link_plan().atoms();
+            let Some(RustLinkAtom::Artifact(linked_provider)) = atoms.first() else {
+                return Err(H7InteropError::UnexpectedLinkPlan);
+            };
+            if atoms.len() != 1 + resolved_dep_paths.len()
+                || !atoms
+                    .iter()
+                    .all(|atom| matches!(atom, RustLinkAtom::Artifact(_)))
+                || linked_provider.kind() != expected_link_kind(provider_kind)
+                || linked_provider.canonical_path() != provider
+            {
+                return Err(H7InteropError::UnexpectedLinkPlan);
+            }
+            let late_native_objects = !cortex_m
+                && atoms.iter().any(|atom| {
+                    matches!(
+                        atom,
+                        RustLinkAtom::Artifact(artifact)
+                            if matches!(
+                                artifact.kind(),
+                                RustLinkArtifactKind::Object | RustLinkArtifactKind::StaticLibrary
+                            )
+                    )
+                });
+            let mut link_args = Vec::new();
+            let mut import_bundled_archive = None;
+            if cortex_m {
+                let bytes = std::fs::read(&provider).map_err(|source| H7InteropError::Io {
+                    role: "provider",
+                    path: provider.clone(),
+                    source,
+                })?;
+                let digest = fol_abi::sha256(&bytes);
+                if ArtifactFingerprint::from_content(&bytes)
+                    != linked_provider.artifact_fingerprint()
+                    || bound_manifest.as_ref().is_none_or(|manifest| {
+                        manifest.provenance.provider_digest != fol_abi::format_sha256_hex(&digest)
+                    })
+                {
+                    return Err(H7InteropError::FingerprintMismatch("provider bytes"));
+                }
+                import_bundled_archive = Some((provider, digest));
+            } else if provider_kind != BuildCImportProviderKind::Dynamic {
+                link_args.extend(bundle.link_plan().rustc_arguments()?.into_arguments());
+            }
+
+            let report = H7InteropReport {
+                triple: certified_triple,
+                parc_revision: revisions.parc,
+                linc_revision: revisions.linc,
+                gerc_revision: revisions.gerc,
+                source: source_fingerprint,
+                target: target_fingerprint,
+                evidence: evidence_fingerprint,
+                generation: manifest.generation_fingerprint(),
+                provider: linked_provider.artifact_fingerprint(),
+            };
+            Ok(AnalyzedCImport {
+                raw_crate_name,
+                bundle,
+                adapter_section,
+                anchor_smoke,
+                link_args,
+                late_native_objects,
+                bundled_archive: import_bundled_archive,
+                report,
             })
-        {
+        };
+
+    let analyzed: Vec<AnalyzedCImport> = if is_multi {
+        let mut slots: Vec<Option<Result<AnalyzedCImport, H7InteropError>>> =
+            (0..c_imports.len()).map(|_| None).collect();
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(c_imports.len());
+            for c_import in &c_imports {
+                let analyze_ref = &analyze_one;
+                handles.push(scope.spawn(move || analyze_ref(c_import)));
+            }
+            for (slot, handle) in slots.iter_mut().zip(handles) {
+                *slot = Some(
+                    handle
+                        .join()
+                        .unwrap_or_else(|payload| std::panic::resume_unwind(payload)),
+                );
+            }
+        });
+        slots
+            .into_iter()
+            .map(|slot| slot.expect("every import slot populated"))
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        vec![analyze_one(c_imports[0])?]
+    };
+
+    for item in analyzed {
+        if let Some(section) = item.adapter_section {
+            adapter_sections.push(section);
+        }
+        if let Some(smoke) = item.anchor_smoke {
+            anchor_smoke_source = Some(smoke);
+        }
+        if item.late_native_objects {
             has_late_native_objects = true;
         }
-        if cortex_m {
-            let bytes = std::fs::read(&provider).map_err(|source| H7InteropError::Io {
-                role: "provider",
-                path: provider.clone(),
-                source,
-            })?;
-            let digest = fol_abi::sha256(&bytes);
-            if ArtifactFingerprint::from_content(&bytes) != linked_provider.artifact_fingerprint()
-                || bound_manifest.as_ref().is_none_or(|manifest| {
-                    manifest.provenance.provider_digest != fol_abi::format_sha256_hex(&digest)
-                })
-            {
-                return Err(H7InteropError::FingerprintMismatch("provider bytes"));
-            }
-            bundled_archive = Some((provider, digest));
-        } else if provider_kind != BuildCImportProviderKind::Dynamic {
-            rustc_link_arguments.extend(bundle.link_plan().rustc_arguments()?.into_arguments());
+        if let Some(archive) = item.bundled_archive {
+            bundled_archive = Some(archive);
         }
-
+        rustc_link_arguments.extend(item.link_args);
         let rel_root = attach_generated_bindings_into(
             &mut graph,
             request.artifact,
             &mut generated,
-            is_multi.then_some(raw_crate_name.as_str()),
-            &bundle,
+            is_multi.then_some(item.raw_crate_name.as_str()),
+            &item.bundle,
         )?;
         raw_crates.push(H7RawCrate {
-            name: raw_crate_name,
+            name: item.raw_crate_name,
             root: generated_output_root.join(rel_root),
         });
-        reports.push(H7InteropReport {
-            triple: certified_triple,
-            parc_revision: revisions.parc,
-            linc_revision: revisions.linc,
-            gerc_revision: revisions.gerc,
-            source: source_fingerprint,
-            target: target_fingerprint,
-            evidence: evidence_fingerprint,
-            generation: manifest.generation_fingerprint(),
-            provider: linked_provider.artifact_fingerprint(),
-        });
+        reports.push(item.report);
     }
 
     let (safe_source, is_anchor_smoke) = if let Some(smoke) = anchor_smoke_source {

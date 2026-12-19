@@ -427,6 +427,64 @@ fn unwrap_linker_script(path: &Path) -> Option<PathBuf> {
 }
 
 /// Discover and topologically sort all transitive shared-library dependencies
+pub(crate) fn probe_cache_dir() -> Option<PathBuf> {
+    if std::env::var_os("FOL_NO_INTEROP_CACHE").is_some() {
+        return None;
+    }
+    let dir = std::env::var_os("FOL_CACHE_DIR")
+        .filter(|v| !v.is_empty())
+        .map(|d| PathBuf::from(d).join("interop").join("probes"))
+        .or_else(|| {
+            std::env::var_os("XDG_CACHE_HOME")
+                .filter(|v| !v.is_empty())
+                .map(|d| PathBuf::from(d).join("fol").join("interop").join("probes"))
+        })
+        .or_else(|| {
+            std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|h| {
+                PathBuf::from(h)
+                    .join(".cache")
+                    .join("fol")
+                    .join("interop")
+                    .join("probes")
+            })
+        })?;
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+pub(crate) fn write_probe_cache_atomic(path: &Path, contents: &[u8]) {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let tmp = path.with_extension(format!("tmp.{}.{nanos}", std::process::id()));
+    if std::fs::write(&tmp, contents).is_ok() && std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+fn shared_dep_disk_cache_path(key: &SharedDepCacheKey) -> Option<PathBuf> {
+    let dir = probe_cache_dir()?;
+    let mtime_ns = key
+        .2
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let mut material = Vec::new();
+    material.extend_from_slice(b"shared_deps_v1\0");
+    material.extend_from_slice(key.0.as_os_str().as_encoded_bytes());
+    material.push(0);
+    material.extend_from_slice(&key.1.to_le_bytes());
+    material.extend_from_slice(&mtime_ns.to_le_bytes());
+    material.extend_from_slice(key.3.as_os_str().as_encoded_bytes());
+    material.push(0);
+    if let Some(ld) = &key.4 {
+        material.extend_from_slice(ld.as_encoded_bytes());
+    }
+    let hex = fol_abi::format_sha256_hex(&fol_abi::sha256(&material));
+    Some(dir.join(format!("sdep_{}.txt", &hex[..32])))
+}
+
 /// of `provider` so every dependency follows every parent that needs it.
 pub fn resolve_shared_dependencies(
     provider: &Path,
@@ -443,6 +501,21 @@ pub fn resolve_shared_dependencies(
         if let Ok(guard) = shared_dep_cache().lock() {
             if let Some(cached) = guard.get(key) {
                 return Ok(cached.clone());
+            }
+        }
+        if let Some(disk_path) = shared_dep_disk_cache_path(key) {
+            if let Ok(text) = std::fs::read_to_string(&disk_path) {
+                let paths: Vec<PathBuf> = text
+                    .lines()
+                    .filter(|line| !line.is_empty())
+                    .map(PathBuf::from)
+                    .collect();
+                if paths.iter().all(|p| p.is_file()) {
+                    if let Ok(mut guard) = shared_dep_cache().lock() {
+                        guard.insert(key.clone(), paths.clone());
+                    }
+                    return Ok(paths);
+                }
             }
         }
     }
@@ -496,6 +569,18 @@ pub fn resolve_shared_dependencies(
 
     let sorted = topo_sort_shared_libraries(&ordered_paths, &soname_to_path);
     if let Some(key) = cache_key {
+        if let Some(disk_path) = shared_dep_disk_cache_path(&key) {
+            let mut body = String::new();
+            for p in &sorted {
+                if let Some(s) = p.to_str() {
+                    body.push_str(s);
+                    body.push('\n');
+                }
+            }
+            if sorted.iter().all(|p| p.to_str().is_some()) {
+                write_probe_cache_atomic(&disk_path, body.as_bytes());
+            }
+        }
         if let Ok(mut guard) = shared_dep_cache().lock() {
             guard.insert(key, sorted.clone());
         }
@@ -672,16 +757,40 @@ fn discover_dynamic_linker(compiler: &Path) -> Option<PathBuf> {
 }
 
 fn compiler_print_file_name(compiler: &Path, filename: &str) -> Option<PathBuf> {
+    type Key = (PathBuf, String);
+    type Map = std::collections::HashMap<Key, Option<PathBuf>>;
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Map>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let key = (
+        compiler
+            .canonicalize()
+            .unwrap_or_else(|_| compiler.to_path_buf()),
+        filename.to_string(),
+    );
+    if let Some(hit) = cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .cloned()
+    {
+        return hit;
+    }
     let output = Command::new(compiler)
         .arg(format!("-print-file-name={filename}"))
         .output()
         .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let path = PathBuf::from(&trimmed);
-    path.is_file().then_some(path)
+    let resolved = if output.status.success() {
+        let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let path = PathBuf::from(&trimmed);
+        path.is_file().then_some(path)
+    } else {
+        None
+    };
+    cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, resolved.clone());
+    resolved
 }
 
 fn probe_host_includes(compiler: &Path) -> Result<Vec<PathBuf>, PkgConfigError> {
