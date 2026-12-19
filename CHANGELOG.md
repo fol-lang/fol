@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.6.4] - 2026-12-19
+
+### <!-- 0 -->⛰️  Features
+
+- Enforce named [bor=L] lifetimes
+- Add differential asm verify tool
+- Auto-counterexamples, json goals, lsp
+- Elide proven bounds and div/mod
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Scan sibling fol files for std use
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.6.4
+- Document proof, asm, std, lifetime
+
+### <!-- 4 -->⚡ Performance
+
+- Zero-clone lexer and selective std
+
+### <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Format and add safety docs for runtime
+
 ## [0.6.3] - 2026-12-18
 
 ### <!-- 1 -->🐛 Bug Fixes
