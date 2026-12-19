@@ -66,15 +66,59 @@ impl Elements {
     }
 
     pub fn set_key(&mut self, key: KEYWORD) -> Vod {
-        if self.tokens[self.cursor].clone()?.key().is_space()
+        if self.tokens[self.cursor]
+            .as_ref()
+            .map_err(Clone::clone)?
+            .key()
+            .is_space()
             || self.tokens[self.cursor + 1].is_ok()
         {
-            self.bump();
+            self.advance();
         }
         if let Ok(a) = &mut self.tokens[self.cursor] {
             a.set_key(key);
         }
         Ok(())
+    }
+
+    #[inline]
+    pub fn curr_ref(&self, ignore: bool) -> Option<&Element> {
+        let token = self.tokens[self.cursor].as_ref().ok()?;
+        if ignore && token.key().is_space() {
+            self.peek_ref(0, true)
+        } else {
+            Some(token)
+        }
+    }
+
+    #[inline]
+    pub fn peek_ref(&self, index: usize, ignore: bool) -> Option<&Element> {
+        let target = (self.cursor + 1 + index).min(self.tokens.len() - 1);
+        let token = &self.tokens[target];
+        if ignore && token.as_ref().is_ok_and(|token| token.key().is_space()) {
+            let mut next = target + 1;
+            while next < self.tokens.len()
+                && self.tokens[next]
+                    .as_ref()
+                    .is_ok_and(|token| token.key().is_space())
+            {
+                next += 1;
+            }
+            self.tokens[next.min(self.tokens.len() - 1)].as_ref().ok()
+        } else {
+            token.as_ref().ok()
+        }
+    }
+
+    #[inline]
+    pub fn advance(&mut self) -> bool {
+        if self.cursor < self.end_cursor {
+            self.cursor += 1;
+            self.position += 1;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn curr(&self, ignore: bool) -> Con<Element> {

@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bin_export;
 pub mod builder;
 pub mod check;
 pub mod env;
@@ -29,6 +30,7 @@ pub mod quot;
 pub mod store;
 pub mod tc;
 
+pub use bin_export::{read_binary_export, write_binary_export};
 pub use builder::Builder;
 pub use check::{check_export, check_export_into, CheckReport, Rejection};
 pub use env::{

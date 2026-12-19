@@ -395,15 +395,27 @@ impl Store {
             let r = match self.kind(e) {
                 ExprKind::App(f, a) => {
                     let (f2, a2) = (get(&cache, f, off), get(&cache, a, off));
-                    self.mk_app(f2, a2)
+                    if f2 == f && a2 == a {
+                        e
+                    } else {
+                        self.mk_app(f2, a2)
+                    }
                 }
                 ExprKind::Lam(n, bi, d, b) => {
                     let (d2, b2) = (get(&cache, d, off), get(&cache, b, off + bump));
-                    self.mk_lambda(n, bi, d2, b2)
+                    if d2 == d && b2 == b {
+                        e
+                    } else {
+                        self.mk_lambda(n, bi, d2, b2)
+                    }
                 }
                 ExprKind::Pi(n, bi, d, b) => {
                     let (d2, b2) = (get(&cache, d, off), get(&cache, b, off + bump));
-                    self.mk_pi(n, bi, d2, b2)
+                    if d2 == d && b2 == b {
+                        e
+                    } else {
+                        self.mk_pi(n, bi, d2, b2)
+                    }
                 }
                 ExprKind::Let(n, t, v, b) => {
                     let (t2, v2, b2) = (
@@ -411,11 +423,19 @@ impl Store {
                         get(&cache, v, off),
                         get(&cache, b, off + bump),
                     );
-                    self.mk_let(n, t2, v2, b2)
+                    if t2 == t && v2 == v && b2 == b {
+                        e
+                    } else {
+                        self.mk_let(n, t2, v2, b2)
+                    }
                 }
                 ExprKind::Proj(s, i, x) => {
                     let x2 = get(&cache, x, off);
-                    self.mk_proj(s, i, x2)
+                    if x2 == x {
+                        e
+                    } else {
+                        self.mk_proj(s, i, x2)
+                    }
                 }
                 _ => e,
             };

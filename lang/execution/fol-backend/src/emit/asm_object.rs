@@ -368,6 +368,7 @@ pub(crate) fn render_asm_routine_if_active(
         let mut extern_decls = Vec::new();
         let mut init_branches = Vec::new();
         let mut match_arms = Vec::new();
+        let mut ptr_branches = Vec::new();
         for (idx, arm) in feature_arms.iter().enumerate() {
             let sym = format!("{}__f{idx}", spec.link_symbol);
             let sel_id = idx + 1;
@@ -375,13 +376,46 @@ pub(crate) fn render_asm_routine_if_active(
             let cond = feature_check_expr(arch, &arm.features, execution);
             let prefix = if idx == 0 { "if" } else { "else if" };
             init_branches.push(format!("        {prefix} {cond} {{ {sel_id}u8 }}"));
+            ptr_branches.push(format!(
+                "            {prefix} {cond} {{ {sym} as *mut () }}"
+            ));
             match_arms.push(format!("        {sel_id} => {},", wrap_call(&sym)));
         }
 
         let (default_arm, needs_fol_fallback) = if baseline_arm.is_some() {
             let base_sym = format!("{}__base", spec.link_symbol);
             extern_decls.push(format!("    fn {base_sym}({ext_sig}) -> {ret_c_ty};"));
-            (wrap_call(&base_sym), None)
+            ptr_branches.push(format!("            else {{ {base_sym} as *mut () }}"));
+            let fn_ptr_ty = format!("unsafe extern \"C\" fn({ext_sig}) -> {ret_c_ty}");
+            let raw_call = format!("unsafe {{ __fn({c_args}) }}");
+            let ret_expr = if ret_is_bool {
+                format!("({raw_call}) != 0")
+            } else {
+                raw_call
+            };
+            let dispatch = format!(
+                "extern \"C\" {{\n{}\n}}\n\
+                 #[inline(always)]\n\
+                 pub fn {rust_fn_name}({}) -> {ret_fol_ty} {{\n\
+                     static __FOL_ASM_FN: core::sync::atomic::AtomicPtr<()> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());\n\
+                     #[cold]\n\
+                     fn __resolve() -> *mut () {{\n\
+                         let __p: *mut () =\n{}\n        ;\n\
+                         __FOL_ASM_FN.store(__p, core::sync::atomic::Ordering::Relaxed);\n\
+                         __p\n\
+                     }}\n\
+                     let mut __p = __FOL_ASM_FN.load(core::sync::atomic::Ordering::Relaxed);\n\
+                     if __p.is_null() {{\n\
+                         __p = __resolve();\n\
+                     }}\n\
+                     let __fn: {fn_ptr_ty} = unsafe {{ core::mem::transmute(__p) }};\n\
+                     {ret_expr}\n\
+                 }}\n",
+                extern_decls.join("\n"),
+                fn_params.join(", "),
+                ptr_branches.join("\n"),
+            );
+            return Ok(AsmRenderOutcome::EmitOnly(dispatch));
         } else if spec.has_fallback {
             let fb_name = format!("{rust_fn_name}__fallback");
             let call = format!("{fb_name}({})", fn_param_names.join(", "));
@@ -403,10 +437,15 @@ pub(crate) fn render_asm_routine_if_active(
              #[inline(always)]\n\
              pub fn {rust_fn_name}({}) -> {ret_fol_ty} {{\n\
                  static __FOL_ASM_SEL: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);\n\
+                 #[cold]\n\
+                 fn __resolve() -> u8 {{\n\
+                     let __s =\n{}\n        ;\n\
+                     __FOL_ASM_SEL.store(__s, core::sync::atomic::Ordering::Relaxed);\n\
+                     __s\n\
+                 }}\n\
                  let mut __sel = __FOL_ASM_SEL.load(core::sync::atomic::Ordering::Relaxed);\n\
                  if __sel == 0 {{\n\
-                     __sel =\n{}\n        ;\n\
-                     __FOL_ASM_SEL.store(__sel, core::sync::atomic::Ordering::Relaxed);\n\
+                     __sel = __resolve();\n\
                  }}\n\
                  match __sel {{\n{}\n    }}\n\
              }}\n",

@@ -1238,20 +1238,29 @@ impl<'a> TypeChecker<'a> {
     /// Tests structural equality modulo binder names and annotations, with a bounded DAG walk.
     fn alpha_congruent(&mut self, t: ExprId, s: ExprId) -> Result<bool> {
         const MAX_PAIRS: usize = 256;
-        let mut todo = Vec::new();
+        let mut todo = Vec::with_capacity(16);
         if !self.alpha_children(t, s, &mut todo) {
             return Ok(false);
         }
-        let mut visited = FxSet::default();
+        let mut visited: Option<FxSet<(ExprId, ExprId)>> = None;
+        let mut steps = 0usize;
         while let Some((t, s)) = todo.pop() {
-            if t == s || visited.contains(&(t, s)) {
+            if t == s {
                 continue;
             }
-            if visited.len() == MAX_PAIRS || !self.alpha_children(t, s, &mut todo) {
+            if let Some(ref set) = visited {
+                if set.contains(&(t, s)) {
+                    continue;
+                }
+            }
+            if steps >= MAX_PAIRS || !self.alpha_children(t, s, &mut todo) {
                 return Ok(false);
             }
             self.tick()?;
-            visited.insert((t, s));
+            steps += 1;
+            if steps > 12 {
+                visited.get_or_insert_with(FxSet::default).insert((t, s));
+            }
         }
         Ok(true)
     }

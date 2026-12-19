@@ -102,17 +102,6 @@ pub fn write_generated_crate(
     };
 
     let crate_root = output_root.join(root);
-    if crate_root.exists() {
-        fs::remove_dir_all(&crate_root).map_err(|error| {
-            BackendError::new(
-                BackendErrorKind::EmissionFailure,
-                format!(
-                    "failed to clean generated crate root '{}': {error}",
-                    crate_root.display()
-                ),
-            )
-        })?;
-    }
     fs::create_dir_all(&crate_root).map_err(|error| {
         BackendError::new(
             BackendErrorKind::EmissionFailure,
@@ -123,8 +112,10 @@ pub fn write_generated_crate(
         )
     })?;
 
+    let mut expected_files = std::collections::HashSet::with_capacity(files.len());
     for file in files {
         let path = crate_root.join(&file.path);
+        expected_files.insert(path.clone());
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|error| {
                 BackendError::new(
@@ -136,18 +127,39 @@ pub fn write_generated_crate(
                 )
             })?;
         }
-        fs::write(&path, &file.contents).map_err(|error| {
-            BackendError::new(
-                BackendErrorKind::EmissionFailure,
-                format!(
-                    "failed to write generated file '{}': {error}",
-                    path.display()
-                ),
-            )
-        })?;
+        let unchanged = fs::read(&path)
+            .map(|existing| existing == file.contents.as_bytes())
+            .unwrap_or(false);
+        if !unchanged {
+            fs::write(&path, &file.contents).map_err(|error| {
+                BackendError::new(
+                    BackendErrorKind::EmissionFailure,
+                    format!(
+                        "failed to write generated file '{}': {error}",
+                        path.display()
+                    ),
+                )
+            })?;
+        }
     }
+    prune_stale_generated_files(&crate_root, &expected_files);
 
     Ok(crate_root)
+}
+
+fn prune_stale_generated_files(dir: &Path, expected: &std::collections::HashSet<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            prune_stale_generated_files(&path, expected);
+            let _ = fs::remove_dir(&path);
+        } else if !expected.contains(&path) {
+            let _ = fs::remove_file(&path);
+        }
+    }
 }
 
 pub fn prepare_generated_build_dir(output_root: &Path) -> BackendResult<PathBuf> {

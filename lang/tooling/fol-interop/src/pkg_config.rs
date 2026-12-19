@@ -109,6 +109,30 @@ pub fn resolve_pkg_config(package: &str) -> Result<ResolvedPkgConfig, PkgConfigE
     let tool = std::env::var_os("PKG_CONFIG")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("pkg-config"));
+    let cache_key = (
+        tool.clone(),
+        std::env::var_os("PKG_CONFIG_PATH"),
+        std::env::var_os("PKG_CONFIG_LIBDIR"),
+        package.to_string(),
+    );
+    type PkgConfigCacheKey = (
+        PathBuf,
+        Option<std::ffi::OsString>,
+        Option<std::ffi::OsString>,
+        String,
+    );
+    type PkgConfigCache =
+        std::sync::Mutex<std::collections::HashMap<PkgConfigCacheKey, ResolvedPkgConfig>>;
+    static CACHE: std::sync::OnceLock<PkgConfigCache> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Some(hit) = cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&cache_key)
+        .cloned()
+    {
+        return Ok(hit);
+    }
     let output = Command::new(&tool)
         .args(["--cflags", "--libs", "--", package])
         .output()
@@ -126,7 +150,12 @@ pub fn resolve_pkg_config(package: &str) -> Result<ResolvedPkgConfig, PkgConfigE
         });
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    Ok(parse_pkg_config_flags(package, &stdout))
+    let resolved = parse_pkg_config_flags(package, &stdout);
+    cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(cache_key, resolved.clone());
+    Ok(resolved)
 }
 
 /// Resolves a pkg-config package, falling back to host compiler library lookup

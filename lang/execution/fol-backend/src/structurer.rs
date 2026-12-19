@@ -2852,16 +2852,20 @@ impl<'a> EmitCtx<'a> {
                     ty_id,
                 );
             let can_hoist_mut = match self.type_table.get(ty_id) {
-                Some(LoweredType::Vector { .. }) => Some(param_is_mutable),
+                Some(LoweredType::Vector { .. } | LoweredType::Array { .. }) => {
+                    Some(param_is_mutable)
+                }
                 Some(LoweredType::Sequence { .. }) => Some(false),
                 Some(LoweredType::Borrowed { inner, mutable }) => match self.type_table.get(*inner)
                 {
-                    Some(LoweredType::Vector { .. }) => Some(*mutable),
+                    Some(LoweredType::Vector { .. } | LoweredType::Array { .. }) => Some(*mutable),
                     Some(LoweredType::Sequence { .. }) => Some(false),
                     _ => None,
                 },
                 Some(LoweredType::Owned { inner }) => match self.type_table.get(*inner) {
-                    Some(LoweredType::Vector { .. }) => Some(param_is_mutable),
+                    Some(LoweredType::Vector { .. } | LoweredType::Array { .. }) => {
+                        Some(param_is_mutable)
+                    }
                     _ => None,
                 },
                 _ => None,

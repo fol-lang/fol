@@ -220,7 +220,7 @@ pub fn build() -> Result<Session, String> {
     build_for(fol_types::IntWidth::DEFAULT_POINTER_WIDTH)
 }
 
-const CACHE_MAGIC: &str = "FOL_PRELUDE_CACHE_V1";
+const CACHE_MAGIC: &str = "FOL_PRELUDE_CACHE_V2";
 
 fn prelude_cache_path(pointer_width: u16, fp: u64) -> Option<PathBuf> {
     if std::env::var_os("FOL_NO_PRELUDE_CACHE").is_some() {
@@ -240,10 +240,10 @@ fn prelude_cache_path(pointer_width: u16, fp: u64) -> Option<PathBuf> {
                 .map(|h| PathBuf::from(h).join(".cache").join("fol"))
         })
         .unwrap_or_else(|| std::env::temp_dir().join("fol-cache"));
-    Some(dir.join(format!("prelude-v1-p{pointer_width}-{fp:016x}.cache")))
+    Some(dir.join(format!("prelude-v2-p{pointer_width}-{fp:016x}.bin")))
 }
 
-fn serialize_prelude_cache(pointer_width: u16, fp: u64, session: &Session) -> String {
+fn serialize_prelude_cache(pointer_width: u16, fp: u64, session: &Session) -> Vec<u8> {
     let e = &session.engine;
     let mut out = String::new();
     out.push_str(CACHE_MAGIC);
@@ -341,17 +341,22 @@ fn serialize_prelude_cache(pointer_width: u16, fp: u64, session: &Session) -> St
         out.push_str(&format!("F\t{fol_name}\t{hash:016x}\n"));
     }
     out.push_str("META_END\n");
-    out.push_str(&fol_kernel::write_export(&e.k.store, &e.emitted));
-    out
+    let mut bytes = out.into_bytes();
+    bytes.extend_from_slice(&fol_kernel::write_binary_export(&e.k.store, &e.emitted));
+    bytes
 }
 
-fn deserialize_prelude_cache(pointer_width: u16, expected_fp: u64, text: &str) -> Option<Session> {
+fn deserialize_prelude_cache(pointer_width: u16, expected_fp: u64, raw: &[u8]) -> Option<Session> {
+    const MARKER: &[u8] = b"META_END\n";
+    let marker_pos = raw.windows(MARKER.len()).position(|w| w == MARKER)?;
+    let header_text = std::str::from_utf8(&raw[..marker_pos + MARKER.len()]).ok()?;
+    let bin_tail = &raw[marker_pos + MARKER.len()..];
     fn next_line<'a>(s: &mut &'a str) -> Option<&'a str> {
         let (line, tail) = s.split_once('\n')?;
         *s = tail;
         Some(line.strip_suffix('\r').unwrap_or(line))
     }
-    let mut rest = text;
+    let mut rest = header_text;
     if next_line(&mut rest)? != CACHE_MAGIC {
         return None;
     }
@@ -378,9 +383,8 @@ fn deserialize_prelude_cache(pointer_width: u16, expected_fp: u64, text: &str) -
 
     let mut s = Session::empty_for(pointer_width);
     let limits = kernel_limits(DEFAULT_FUEL);
-    let mut reader = fol_kernel::ExportReader::new(rest);
-    while let Some(item) = reader.next_declaration(&mut s.engine.k.store) {
-        let (_, decl) = item.ok()?;
+    let decls = fol_kernel::read_binary_export(&mut s.engine.k.store, bin_tail)?;
+    for decl in decls {
         s.engine.add_decl(decl, limits).ok()?;
     }
     if s.engine.emitted.len() != expected_decls {
@@ -476,8 +480,8 @@ fn deserialize_prelude_cache(pointer_width: u16, expected_fp: u64, text: &str) -
 fn try_load_cached(pointer_width: u16) -> Option<Session> {
     let fp = crate::cache::prelude_fingerprint_for(pointer_width);
     let path = prelude_cache_path(pointer_width, fp)?;
-    let text = std::fs::read_to_string(path).ok()?;
-    deserialize_prelude_cache(pointer_width, fp, &text)
+    let bytes = std::fs::read(path).ok()?;
+    deserialize_prelude_cache(pointer_width, fp, &bytes)
 }
 
 fn save_cached(pointer_width: u16, session: &Session) {
