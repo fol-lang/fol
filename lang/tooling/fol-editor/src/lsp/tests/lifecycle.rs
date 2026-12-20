@@ -186,7 +186,7 @@ fn lsp_server_initialize_surface_stays_aligned_with_shipped_capabilities() {
     assert!(rendered.contains("\"foldingRangeProvider\":true"));
     assert!(rendered.contains("\"selectionRangeProvider\":true"));
     assert!(rendered.contains("\"inlayHintProvider\":true"));
-    assert!(!rendered.contains("\"codeLensProvider\""));
+    assert!(rendered.contains("\"codeLensProvider\""));
     assert!(rendered.contains("\"resolveProvider\":true"));
     assert!(!rendered.contains("\"rangeFormattingProvider\":true"));
     assert!(!rendered.contains("\"executeCommandProvider\""));

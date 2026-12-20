@@ -14,7 +14,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::semantic::SemanticSnapshot;
-use super::types::{EditorCompletionItem, LspDocumentSymbol, LspHover, LspInlayHint};
+use super::types::{
+    EditorCompletionItem, LspCodeLens, LspCommand, LspDocumentSymbol, LspHover, LspInlayHint,
+};
 
 #[derive(Debug)]
 pub(super) struct AsmSnapshot {
@@ -457,19 +459,23 @@ pub(super) fn hover_inline_asm_in_fol(
             continue;
         }
         for item in &unit.items {
-            let Some((name, options, params, return_type, arms)) = extract_asm_decl(&item.node)
-            else {
+            let Some(decl) = extract_asm_decl(&item.node) else {
                 continue;
             };
-            for arm in arms {
+            for arm in decl.arms {
                 let arm_lines = arm.body.split('\n').count().max(1);
                 let arm_start = arm.body_line;
                 let arm_end = arm_start + arm_lines;
                 if doc_line_1 < arm_start || doc_line_1 > arm_end {
                     continue;
                 }
-                let Some(func) = parse_inline_asm_arm(name, options, params, return_type, arm)
-                else {
+                let Some(func) = parse_inline_asm_arm(
+                    decl.name,
+                    decl.options,
+                    decl.params,
+                    decl.return_type,
+                    arm,
+                ) else {
                     continue;
                 };
                 let analysis = asma::analyze::analyze_function(&func);
@@ -511,18 +517,22 @@ pub(super) fn inlay_hints_inline_asm_in_fol(
             continue;
         }
         for item in &unit.items {
-            let Some((name, options, params, return_type, arms)) = extract_asm_decl(&item.node)
-            else {
+            let Some(decl) = extract_asm_decl(&item.node) else {
                 continue;
             };
-            for arm in arms {
+            for arm in decl.arms {
                 let arm_start_0 = arm.body_line.saturating_sub(1) as u32;
                 let arm_lines = arm.body.split('\n').count().max(1) as u32;
                 if arm_start_0 + arm_lines < range.start.line || arm_start_0 > range.end.line {
                     continue;
                 }
-                let Some(func) = parse_inline_asm_arm(name, options, params, return_type, arm)
-                else {
+                let Some(func) = parse_inline_asm_arm(
+                    decl.name,
+                    decl.options,
+                    decl.params,
+                    decl.return_type,
+                    arm,
+                ) else {
                     continue;
                 };
                 let analysis = asma::analyze::analyze_function(&func);
@@ -540,15 +550,94 @@ pub(super) fn inlay_hints_inline_asm_in_fol(
     hints
 }
 
-fn extract_asm_decl(
-    node: &AstNode,
-) -> Option<(
-    &str,
-    &[AsmOption],
-    &[fol_parser::ast::Parameter],
-    Option<&FolType>,
-    &[fol_parser::ast::AsmTargetArm],
-)> {
+pub(super) fn code_lenses_asm_document(
+    document: &EditorDocument,
+    cached: Option<&AsmSnapshot>,
+) -> Vec<LspCodeLens> {
+    let owned_module;
+    let owned_report;
+    let (module, report, assembled_sizes) = match cached {
+        Some(snap) => (&snap.module, &snap.report, Some(&snap.assembled_sizes)),
+        None => {
+            let Ok(m) = asma::syntax::parse_module(&document.text) else {
+                return Vec::new();
+            };
+            owned_module = m;
+            owned_report = asma::analyze::analyze_module(&owned_module);
+            (&owned_module, &owned_report, None)
+        }
+    };
+    let mut lenses = Vec::new();
+    for (func, analysis) in module.functions().zip(report.functions.iter()) {
+        let Some(range) = function_name_range(&document.text, func) else {
+            continue;
+        };
+        let total_bytes = assembled_sizes
+            .and_then(|map| map.get(&func.name).copied())
+            .or_else(|| {
+                asma::arch::assemble_function(func)
+                    .ok()
+                    .map(|a| a.bytes.len())
+            });
+        let summary = format_function_summary_inlay(total_bytes, analysis);
+        lenses.push(LspCodeLens {
+            range,
+            command: Some(LspCommand {
+                title: format!("⚙ {}: {summary}", func.arch),
+                command: "fol.asm.inspect".to_string(),
+                arguments: vec![fol_json::Value::String(func.name.clone())],
+            }),
+        });
+    }
+    lenses
+}
+
+pub(super) fn asm_decl_summary_for_lens(node: &AstNode) -> Option<String> {
+    let decl = extract_asm_decl(node)?;
+    if decl.arms.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for arm in decl.arms {
+        let label = if arm.features.is_empty() {
+            arm.arch.clone()
+        } else {
+            format!("{}+{}", arm.arch, arm.features.join("+"))
+        };
+        if let Some(func) =
+            parse_inline_asm_arm(decl.name, decl.options, decl.params, decl.return_type, arm)
+        {
+            let analysis = asma::analyze::analyze_function(&func);
+            let bytes = asma::arch::assemble_function(&func)
+                .ok()
+                .map(|a| a.bytes.len());
+            let status = if !analysis.callee_saved_clobbered.is_empty() {
+                format!("⚠ clobbers {}", analysis.callee_saved_clobbered.join(","))
+            } else if analysis.abi_compliant {
+                "ABI OK".to_string()
+            } else {
+                "⚠ ABI".to_string()
+            };
+            match bytes {
+                Some(b) => parts.push(format!("{label}: {b}B · {status}")),
+                None => parts.push(format!("{label}: {status}")),
+            }
+        } else {
+            parts.push(label);
+        }
+    }
+    Some(format!("⚙ {}", parts.join(" | ")))
+}
+
+struct AsmDeclParts<'a> {
+    name: &'a str,
+    options: &'a [AsmOption],
+    params: &'a [fol_parser::ast::Parameter],
+    return_type: Option<&'a FolType>,
+    arms: &'a [fol_parser::ast::AsmTargetArm],
+}
+
+fn extract_asm_decl(node: &AstNode) -> Option<AsmDeclParts<'_>> {
     match node {
         AstNode::Commented { node, .. } => extract_asm_decl(node),
         AstNode::AsmDecl {
@@ -558,13 +647,13 @@ fn extract_asm_decl(
             return_type,
             arms,
             ..
-        } => Some((
-            name.as_str(),
-            options.as_slice(),
-            params.as_slice(),
-            return_type.as_ref(),
-            arms.as_slice(),
-        )),
+        } => Some(AsmDeclParts {
+            name: name.as_str(),
+            options: options.as_slice(),
+            params: params.as_slice(),
+            return_type: return_type.as_ref(),
+            arms: arms.as_slice(),
+        }),
         _ => None,
     }
 }
@@ -785,7 +874,7 @@ pub(super) fn definition_asm_document(
     }
 
     let target_line = position.line + 1;
-    let func = enclosing_function(&module, target_line)?;
+    let func = enclosing_function(module, target_line)?;
 
     if let Some(param_name) = token.strip_prefix('$') {
         if param_name != "ret" {
@@ -794,7 +883,7 @@ pub(super) fn definition_asm_document(
         }
     }
 
-    let (start_line, end_line) = function_line_bounds(&document.text, &module, func);
+    let (start_line, end_line) = function_line_bounds(&document.text, module, func);
     if let Some(range) = find_label_decl_range(&document.text, start_line, end_line, &token) {
         return Some(LspLocation { uri, range });
     }
@@ -842,10 +931,10 @@ pub(super) fn references_asm_document(
     }
 
     let target_line = position.line + 1;
-    let Some(func) = enclosing_function(&module, target_line) else {
+    let Some(func) = enclosing_function(module, target_line) else {
         return Vec::new();
     };
-    let (start_line, end_line) = function_line_bounds(&document.text, &module, func);
+    let (start_line, end_line) = function_line_bounds(&document.text, module, func);
 
     let param_name = token.strip_prefix('$').or_else(|| {
         let is_param = func
@@ -925,7 +1014,7 @@ pub(super) fn completion_asm_document(
         }
 
         let target_line = position.line + 1;
-        if let Some(func) = enclosing_function(&module, target_line) {
+        if let Some(func) = enclosing_function(module, target_line) {
             if let Some(ret_loc) = func.sig.return_location(func.arch) {
                 push(
                     "$ret".to_string(),
@@ -940,7 +1029,7 @@ pub(super) fn completion_asm_document(
                     format!("{ty} -> {}", format_abi_loc(&loc)),
                 );
             }
-            let (start_line, end_line) = function_line_bounds(&document.text, &module, func);
+            let (start_line, end_line) = function_line_bounds(&document.text, module, func);
             for label in collect_label_names(&document.text, start_line, end_line) {
                 push(label, 20, "asm label".to_string());
             }

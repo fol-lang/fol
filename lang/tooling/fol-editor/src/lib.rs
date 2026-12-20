@@ -35,8 +35,9 @@ pub use format::{format_document, format_document_in_place};
 pub use lsp::{
     run_lsp_stdio, EditorCompletionItem, EditorLspServer, JsonRpcError, JsonRpcId,
     JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, LspCodeAction, LspCodeActionContext,
-    LspCodeActionParams, LspCompletionContext, LspCompletionItem, LspCompletionList,
-    LspCompletionOptions, LspCompletionParams, LspDefinitionParams, LspDidChangeTextDocumentParams,
+    LspCodeActionParams, LspCodeLens, LspCodeLensOptions, LspCodeLensParams, LspCommand,
+    LspCompletionContext, LspCompletionItem, LspCompletionList, LspCompletionOptions,
+    LspCompletionParams, LspDefinitionParams, LspDidChangeTextDocumentParams,
     LspDidCloseTextDocumentParams, LspDidOpenTextDocumentParams, LspDocumentFormattingParams,
     LspDocumentSymbol, LspDocumentSymbolParams, LspExperimentalCapabilities, LspHover,
     LspHoverParams, LspInitializeParams, LspInitializeResult, LspParameterInformation,

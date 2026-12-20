@@ -26,9 +26,9 @@ use super::completion_helpers::{
     FALLBACK_ALIAS_PREFIXES, FALLBACK_ROUTINE_PREFIXES, FALLBACK_TYPE_PREFIXES,
 };
 use super::types::{
-    EditorCompletionItem, LspDocumentHighlight, LspDocumentSymbol, LspFoldingRange, LspHover,
-    LspInlayHint, LspParameterInformation, LspPrepareRenameResult, LspSelectionRange,
-    LspSignatureHelp, LspSignatureInformation, LspWorkspaceSymbol,
+    EditorCompletionItem, LspCodeLens, LspCommand, LspDocumentHighlight, LspDocumentSymbol,
+    LspFoldingRange, LspHover, LspInlayHint, LspParameterInformation, LspPrepareRenameResult,
+    LspSelectionRange, LspSignatureHelp, LspSignatureInformation, LspWorkspaceSymbol,
 };
 
 const SEMANTIC_TOKEN_TYPES: &[&str] = &[
@@ -2940,6 +2940,138 @@ impl SemanticSnapshot {
                 .then(left.position.character.cmp(&right.position.character))
         });
         hints
+    }
+
+    pub(super) fn code_lenses(&self, uri: &str) -> Vec<LspCodeLens> {
+        let Some((package, program)) = self.current_resolved_package() else {
+            return Vec::new();
+        };
+        let Some(analyzed_path) = self.analyzed_path.as_ref() else {
+            return Vec::new();
+        };
+        let path_text = analyzed_path.to_string_lossy();
+        let typed_package = self
+            .typed_workspace
+            .as_ref()
+            .and_then(|typed| typed.package(&package.identity));
+
+        let mut lenses = Vec::new();
+
+        for symbol in program.all_symbols() {
+            let Some(origin) = symbol.origin.as_ref() else {
+                continue;
+            };
+            if origin.file.as_deref() != Some(path_text.as_ref()) {
+                continue;
+            }
+            let range = location_to_range(&fol_diagnostics::DiagnosticLocation {
+                file: Some(self.map_analyzed_file_to_source(path_text.as_ref())),
+                line: origin.line,
+                column: origin.column,
+                length: Some(origin.length),
+            });
+
+            match symbol.kind {
+                fol_resolver::SymbolKind::Theorem => {
+                    if let Some(title) = self.theorem_code_lens_title(symbol) {
+                        lenses.push(LspCodeLens {
+                            range,
+                            command: Some(LspCommand {
+                                title,
+                                command: "fol.proof.goals".to_string(),
+                                arguments: vec![
+                                    fol_json::Value::String(uri.to_string()),
+                                    fol_json::Value::String(symbol.name.clone()),
+                                ],
+                            }),
+                        });
+                    }
+                }
+                fol_resolver::SymbolKind::Routine => {
+                    if let Some(title) = self.routine_contract_code_lens_title(symbol) {
+                        lenses.push(LspCodeLens {
+                            range,
+                            command: Some(LspCommand {
+                                title,
+                                command: "fol.contract.info".to_string(),
+                                arguments: vec![fol_json::Value::String(symbol.name.clone())],
+                            }),
+                        });
+                    }
+                    if symbol.name == "main" {
+                        lenses.push(LspCodeLens {
+                            range,
+                            command: Some(LspCommand {
+                                title: "▶ Run".to_string(),
+                                command: "fol.code.run".to_string(),
+                                arguments: vec![fol_json::Value::String(uri.to_string())],
+                            }),
+                        });
+                    }
+                }
+                fol_resolver::SymbolKind::Standard => {
+                    if let Some(typed_pkg) = typed_package {
+                        let count = typed_pkg
+                            .program
+                            .all_typed_conformances()
+                            .filter(|c| c.standard_symbol_ids.contains(&symbol.id))
+                            .count();
+                        let noun = if count == 1 {
+                            "implementation"
+                        } else {
+                            "implementations"
+                        };
+                        lenses.push(LspCodeLens {
+                            range,
+                            command: Some(LspCommand {
+                                title: format!("{count} {noun}"),
+                                command: "fol.std.implementations".to_string(),
+                                arguments: vec![fol_json::Value::String(symbol.name.clone())],
+                            }),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if let Some(source_unit) = self.current_source_unit(program) {
+            if let Some(syntax_unit) = program.syntax().source_units.get(source_unit.id.0) {
+                for item in &syntax_unit.items {
+                    if let Some(title) = super::asm::asm_decl_summary_for_lens(&item.node) {
+                        if let Some(origin) = item
+                            .node
+                            .syntax_id()
+                            .and_then(|id| program.syntax_index().origin(id))
+                        {
+                            let range = location_to_range(&fol_diagnostics::DiagnosticLocation {
+                                file: Some(self.map_analyzed_file_to_source(path_text.as_ref())),
+                                line: origin.line,
+                                column: origin.column,
+                                length: Some(origin.length),
+                            });
+                            lenses.push(LspCodeLens {
+                                range,
+                                command: Some(LspCommand {
+                                    title,
+                                    command: "fol.asm.inspect".to_string(),
+                                    arguments: vec![fol_json::Value::String(uri.to_string())],
+                                }),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        lenses.sort_by(|left, right| {
+            left.range
+                .start
+                .line
+                .cmp(&right.range.start.line)
+                .then(left.range.start.character.cmp(&right.range.start.character))
+        });
+        lenses
     }
 
     fn current_source_unit<'a>(

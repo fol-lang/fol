@@ -13,22 +13,22 @@ pub use transport::run_lsp_stdio;
 pub(crate) use transport::run_lsp_stdio_with_io;
 pub use types::{
     EditorCompletionItem, JsonRpcError, JsonRpcId, JsonRpcNotification, JsonRpcRequest,
-    JsonRpcResponse, LspCodeAction, LspCodeActionContext, LspCodeActionParams,
-    LspCompletionContext, LspCompletionItem, LspCompletionList, LspCompletionOptions,
-    LspCompletionParams, LspDefinitionParams, LspDidChangeTextDocumentParams,
-    LspDidCloseTextDocumentParams, LspDidOpenTextDocumentParams, LspDocumentFormattingParams,
-    LspDocumentHighlight, LspDocumentSymbol, LspDocumentSymbolParams, LspExperimentalCapabilities,
-    LspFoldingRange, LspFoldingRangeParams, LspHover, LspHoverParams, LspInitializeParams,
-    LspInitializeResult, LspInlayHint, LspInlayHintParams, LspParameterInformation,
-    LspPrepareRenameResult, LspProofGoal, LspProofGoals, LspProofGoalsParams, LspProofHypothesis,
-    LspPublishDiagnosticsParams, LspReferenceContext, LspReferenceParams, LspRenameOptions,
-    LspRenameParams, LspSelectionRange, LspSelectionRangeParams, LspSemanticTokens,
-    LspSemanticTokensLegend, LspSemanticTokensOptions, LspSemanticTokensParams,
-    LspServerCapabilities, LspServerInfo, LspSignatureHelp, LspSignatureHelpOptions,
-    LspSignatureHelpParams, LspSignatureInformation, LspTextDocumentContentChangeEvent,
-    LspTextDocumentIdentifier, LspTextDocumentItem, LspTextDocumentSyncOptions, LspTextEdit,
-    LspVersionedTextDocumentIdentifier, LspWorkspaceEdit, LspWorkspaceSymbol,
-    LspWorkspaceSymbolParams,
+    JsonRpcResponse, LspCodeAction, LspCodeActionContext, LspCodeActionParams, LspCodeLens,
+    LspCodeLensOptions, LspCodeLensParams, LspCommand, LspCompletionContext, LspCompletionItem,
+    LspCompletionList, LspCompletionOptions, LspCompletionParams, LspDefinitionParams,
+    LspDidChangeTextDocumentParams, LspDidCloseTextDocumentParams, LspDidOpenTextDocumentParams,
+    LspDocumentFormattingParams, LspDocumentHighlight, LspDocumentSymbol, LspDocumentSymbolParams,
+    LspExperimentalCapabilities, LspFoldingRange, LspFoldingRangeParams, LspHover, LspHoverParams,
+    LspInitializeParams, LspInitializeResult, LspInlayHint, LspInlayHintParams,
+    LspParameterInformation, LspPrepareRenameResult, LspProofGoal, LspProofGoals,
+    LspProofGoalsParams, LspProofHypothesis, LspPublishDiagnosticsParams, LspReferenceContext,
+    LspReferenceParams, LspRenameOptions, LspRenameParams, LspSelectionRange,
+    LspSelectionRangeParams, LspSemanticTokens, LspSemanticTokensLegend, LspSemanticTokensOptions,
+    LspSemanticTokensParams, LspServerCapabilities, LspServerInfo, LspSignatureHelp,
+    LspSignatureHelpOptions, LspSignatureHelpParams, LspSignatureInformation,
+    LspTextDocumentContentChangeEvent, LspTextDocumentIdentifier, LspTextDocumentItem,
+    LspTextDocumentSyncOptions, LspTextEdit, LspVersionedTextDocumentIdentifier, LspWorkspaceEdit,
+    LspWorkspaceSymbol, LspWorkspaceSymbolParams,
 };
 
 use crate::{
@@ -445,6 +445,9 @@ impl EditorLspServer {
                                 folding_range_provider: Some(true),
                                 selection_range_provider: Some(true),
                                 inlay_hint_provider: Some(true),
+                                code_lens_provider: Some(LspCodeLensOptions {
+                                    resolve_provider: false,
+                                }),
                                 experimental: Some(LspExperimentalCapabilities { fol_goals: true }),
                             },
                             server_info: LspServerInfo {
@@ -714,6 +717,17 @@ impl EditorLspServer {
                     &EditorDocumentUri::parse(&params.text_document.uri)?,
                     params.range,
                 )?;
+                Ok(Some(JsonRpcResponse {
+                    jsonrpc: "2.0".to_string(),
+                    id: request.id,
+                    result: Some(serialize_result(&result)?),
+                    error: None,
+                }))
+            }
+            "textDocument/codeLens" => {
+                let params: LspCodeLensParams = from_params(request.params)?;
+                let result =
+                    self.code_lenses(&EditorDocumentUri::parse(&params.text_document.uri)?)?;
                 Ok(Some(JsonRpcResponse {
                     jsonrpc: "2.0".to_string(),
                     id: request.id,
@@ -1696,6 +1710,23 @@ impl EditorLspServer {
             }
         }
         Ok(hints)
+    }
+
+    pub fn code_lenses(&mut self, uri: &EditorDocumentUri) -> EditorResult<Vec<LspCodeLens>> {
+        let document = self.open_document(uri)?.clone();
+        let snapshot = self.semantic_snapshot(uri, &document)?;
+        let mut lenses = if asm::is_asm_path(document.path.as_path()) {
+            asm::code_lenses_asm_document(&document, snapshot.asm_snapshot.as_ref())
+        } else {
+            snapshot.code_lenses(uri.as_str())
+        };
+        for lens in &mut lenses {
+            if let Some(range) = crate::positions::scalar_range_to_utf16(&document.text, lens.range)
+            {
+                lens.range = range;
+            }
+        }
+        Ok(lenses)
     }
 
     pub fn semantic_tokens(&mut self, uri: &EditorDocumentUri) -> EditorResult<LspSemanticTokens> {

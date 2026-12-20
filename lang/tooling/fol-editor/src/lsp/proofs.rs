@@ -577,6 +577,68 @@ impl SemanticSnapshot {
         None
     }
 
+    pub(super) fn routine_contract_code_lens_title(
+        &self,
+        symbol: &fol_resolver::ResolvedSymbol,
+    ) -> Option<String> {
+        let input = self.proof_input.as_ref()?;
+        let outcome = self.proof_outcome(input);
+        let name = symbol.name.as_str();
+        let matches_path = |path: &str| path == name || path.rsplit("::").next() == Some(name);
+        if outcome
+            .verified_total_routines
+            .iter()
+            .any(|p| matches_path(p))
+        {
+            return Some("⚡ Verified Total (proof-opt)".to_string());
+        }
+        if outcome
+            .verified_guarded_routines
+            .iter()
+            .any(|p| matches_path(p))
+        {
+            return Some("🔒 Guarded Contract".to_string());
+        }
+        None
+    }
+
+    pub(super) fn theorem_code_lens_title(
+        &self,
+        symbol: &fol_resolver::ResolvedSymbol,
+    ) -> Option<String> {
+        let input = self.proof_input.as_ref()?;
+        let origin = symbol.origin.as_ref()?;
+        let file = origin.file.as_deref()?;
+        let source = input.sources.get(file)?;
+        let offset = source.offset(origin.line, origin.column);
+        let decl = input
+            .decls
+            .iter()
+            .find(|decl| {
+                decl.module.file == file
+                    && decl.module.decls.first().is_some_and(|d| {
+                        matches!(d.kind, DeclKind::Thm(_)) && d.span.contains(offset)
+                    })
+            })
+            .or_else(|| {
+                input.decls.iter().find(|decl| {
+                    decl.module.file == file
+                        && decl.module.decls.first().is_some_and(|d| {
+                            matches!(d.kind, DeclKind::Thm(_)) && d.name().text == symbol.name
+                        })
+                })
+            })?;
+        let outcome = self.proof_outcome(input);
+        let verdict = outcome.theorems().find(|v| v.path == decl.path);
+        let title = match verdict {
+            Some(v) if v.accepted && v.assumed => "⚠ Assumed (thm[axm])".to_string(),
+            Some(v) if v.accepted && v.axioms.is_empty() => "✓ Proved (0 axioms)".to_string(),
+            Some(v) if v.accepted => format!("✓ Proved (axioms: {})", v.axioms.join(", ")),
+            _ => "✗ Proof failed".to_string(),
+        };
+        Some(title)
+    }
+
     /// The hover of a theorem: its header and statement as written, then
     /// whether it is proved and which axioms it rests on.
     pub(super) fn hover_for_theorem(

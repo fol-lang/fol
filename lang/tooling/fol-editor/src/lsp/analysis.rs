@@ -351,7 +351,7 @@ fn analyze_document_in_roots(
         };
 
         let package_store_root = package_root.join(".fol/pkg");
-        let c_imports = checked_c_imports(
+        let (c_imports, stale_c_warnings) = checked_c_imports(
             mapping.package_root.as_deref().unwrap_or(package_root),
             &mapping.c_import_aliases,
         );
@@ -431,8 +431,14 @@ fn analyze_document_in_roots(
                         .active_internal_standard_aliases
                         .clone(),
                     fol_model_scope_unresolved: mapping.fol_model_scope_unresolved,
-                    compiler_diagnostics: Vec::new(),
-                    diagnostics: Vec::new(),
+                    compiler_diagnostics: stale_c_warnings.clone(),
+                    diagnostics: stale_c_warnings
+                        .iter()
+                        .filter(|diagnostic| {
+                            diagnostic_targets_path(diagnostic, &mapping.document_path)
+                        })
+                        .map(diagnostic_to_lsp)
+                        .collect(),
                     resolved_workspace: Some(resolved),
                     typed_workspace: Some(typed_workspace),
                     c_imports,
@@ -534,18 +540,59 @@ fn analyze_document_in_roots(
 }
 
 /// Reads each C import's cached manifest from `.fol/abi/<alias>.folabi.json`.
-/// Never spawns a C compiler during editing; missing caches are skipped until
-/// `fol code check` or `fol tool bind c` generates them.
-fn checked_c_imports(package_root: &Path, aliases: &[String]) -> Vec<fol_abi::ImportedInterface> {
-    aliases
-        .iter()
-        .filter_map(|alias| {
-            let path = fol_abi::import_manifest_path(package_root, alias);
-            let manifest =
-                fol_abi::ImportManifest::parse(&std::fs::read_to_string(path).ok()?).ok()?;
-            (manifest.interface.alias == *alias).then_some(manifest.interface)
-        })
-        .collect()
+/// Never spawns a C compiler during editing; emits a warning diagnostic if the
+/// recorded header file on disk drifted from the manifest digest.
+fn checked_c_imports(
+    package_root: &Path,
+    aliases: &[String],
+) -> (Vec<fol_abi::ImportedInterface>, Vec<Diagnostic>) {
+    let mut interfaces = Vec::new();
+    let mut warnings = Vec::new();
+    let build_fol = package_root.join("build.fol");
+    for alias in aliases {
+        let path = fol_abi::import_manifest_path(package_root, alias);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(manifest) = fol_abi::ImportManifest::parse(&text) else {
+            continue;
+        };
+        if manifest.interface.alias != *alias {
+            continue;
+        }
+        let header_path = {
+            let candidate = Path::new(&manifest.provenance.header);
+            if candidate.is_absolute() {
+                candidate.to_path_buf()
+            } else {
+                package_root.join(candidate)
+            }
+        };
+        if manifest.provenance.header_digest.len() == 64 {
+            if let Ok(bytes) = std::fs::read(&header_path) {
+                let current_digest = fol_abi::sha256_hex(&bytes);
+                if current_digest != manifest.provenance.header_digest {
+                    warnings.push(
+                        Diagnostic::warning(
+                            "C1090",
+                            format!(
+                                "C import '{alias}' manifest is stale (header '{}' changed); run `fol tool bind c` to refresh",
+                                manifest.provenance.header
+                            ),
+                        )
+                        .with_primary_label(fol_diagnostics::DiagnosticLocation {
+                            file: Some(build_fol.to_string_lossy().to_string()),
+                            line: 1,
+                            column: 1,
+                            length: Some(1),
+                        }),
+                    );
+                }
+            }
+        }
+        interfaces.push(manifest.interface);
+    }
+    (interfaces, warnings)
 }
 
 fn prepare_analysis_entry_package(

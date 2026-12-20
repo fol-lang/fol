@@ -1,8 +1,9 @@
 use super::super::{
-    EditorCompletionItem, EditorLspServer, JsonRpcId, JsonRpcRequest, LspDefinitionParams,
-    LspDocumentHighlight, LspFoldingRange, LspFoldingRangeParams, LspInlayHint, LspInlayHintParams,
-    LspLocation, LspPosition, LspPrepareRenameResult, LspRange, LspSelectionRange,
-    LspSelectionRangeParams, LspTextDocumentIdentifier,
+    EditorCompletionItem, EditorLspServer, JsonRpcId, JsonRpcRequest, LspCodeLens,
+    LspCodeLensParams, LspDefinitionParams, LspDocumentHighlight, LspFoldingRange,
+    LspFoldingRangeParams, LspInlayHint, LspInlayHintParams, LspLocation, LspPosition,
+    LspPrepareRenameResult, LspRange, LspSelectionRange, LspSelectionRangeParams,
+    LspTextDocumentIdentifier,
 };
 use super::helpers::{hosted_sample_package_root, open_document, sample_package_root};
 use crate::EditorConfig;
@@ -302,6 +303,72 @@ fn lsp_server_offers_parameter_name_and_proof_goal_inlay_hints() {
             .iter()
             .any(|h| h.position.line == 4 && h.label.contains("QED")),
         "tactic line inside prf should receive live QED goal inlay hint, got {hints:?}"
+    );
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn lsp_server_emits_code_lenses_for_theorems_asm_standards_and_main() {
+    let source = concat!(
+        "std Printable: pro = {\n",
+        "    fun print(): int;\n",
+        "};\n",
+        "typ Item()(Printable): rec = { x: int };\n",
+        "fun (Item)print(): int = {\n",
+        "    return 1;\n",
+        "};\n",
+        "thm[] id_law(n: int): n + 0 == n = prf {\n",
+        "    lia;\n",
+        "};\n",
+        "asm[] fast_id(x: int[64]): int[64] = {\n",
+        "    x86_64 = {\n",
+        "        mov $ret, $x\n",
+        "        ret\n",
+        "    };\n",
+        "};\n",
+        "fun[] main(): int = {\n",
+        "    return 0;\n",
+        "};\n",
+    );
+    let (root, uri, mut server) = open("code_lenses", source);
+    let value = server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(3),
+            method: "textDocument/codeLens".to_string(),
+            params: Some(
+                fol_json::to_value(LspCodeLensParams {
+                    text_document: LspTextDocumentIdentifier { uri: uri.clone() },
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap()
+        .unwrap()
+        .result
+        .unwrap();
+    let lenses: Vec<LspCodeLens> = fol_json::from_value(value).unwrap();
+    let titles: Vec<&str> = lenses
+        .iter()
+        .filter_map(|l| l.command.as_ref().map(|c| c.title.as_str()))
+        .collect();
+    assert!(
+        titles.iter().any(|t| t.contains("Proved")),
+        "expected proved theorem lens, got {titles:?}"
+    );
+    assert!(
+        titles
+            .iter()
+            .any(|t| t.contains("x86_64") && t.contains("ABI OK")),
+        "expected inline asm lens, got {titles:?}"
+    );
+    assert!(
+        titles.iter().any(|t| t.contains("1 implementation")),
+        "expected std implementation count lens, got {titles:?}"
+    );
+    assert!(
+        titles.contains(&"▶ Run"),
+        "expected Run lens on main, got {titles:?}"
     );
     fs::remove_dir_all(root).ok();
 }
