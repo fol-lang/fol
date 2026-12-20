@@ -37,6 +37,20 @@ use crate::{
     EditorWorkspaceRoots, LspLocation, LspPosition, LspRange,
 };
 
+fn editor_completion_to_lsp(item: EditorCompletionItem) -> LspCompletionItem {
+    let insert_text_format = (item.kind == 15 && item.insert_text.is_some()).then_some(2);
+    LspCompletionItem {
+        label: item.label,
+        kind: item.kind,
+        detail: item.detail,
+        documentation: None,
+        sort_text: None,
+        insert_text: item.insert_text,
+        insert_text_format,
+        additional_text_edits: Vec::new(),
+    }
+}
+
 fn serialize_result(value: &impl fol_json::ToJson) -> EditorResult<fol_json::Value> {
     fol_json::to_value(value).map_err(|e| {
         EditorError::new(
@@ -613,7 +627,7 @@ impl EditorLspServer {
                 }))
             }
             "completionItem/resolve" => {
-                let item: EditorCompletionItem = from_params(request.params)?;
+                let item: LspCompletionItem = from_params(request.params)?;
                 let result = self.resolve_completion_item(item);
                 Ok(Some(JsonRpcResponse {
                     jsonrpc: "2.0".to_string(),
@@ -1545,12 +1559,7 @@ impl EditorLspServer {
                     position,
                 )
                 .into_iter()
-                .map(|item| LspCompletionItem {
-                    label: item.label,
-                    kind: item.kind,
-                    detail: item.detail,
-                    insert_text: item.insert_text,
-                })
+                .map(editor_completion_to_lsp)
                 .collect(),
             });
         }
@@ -1572,17 +1581,12 @@ impl EditorLspServer {
                     Some(&self.session.documents),
                 )
                 .into_iter()
-                .map(|item| LspCompletionItem {
-                    label: item.label,
-                    kind: item.kind,
-                    detail: item.detail,
-                    insert_text: item.insert_text,
-                })
+                .map(editor_completion_to_lsp)
                 .collect(),
         })
     }
 
-    pub fn resolve_completion_item(&mut self, item: EditorCompletionItem) -> EditorCompletionItem {
+    pub fn resolve_completion_item(&mut self, item: LspCompletionItem) -> LspCompletionItem {
         semantic::resolve_completion_item(item)
     }
 

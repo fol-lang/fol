@@ -86,6 +86,12 @@ pub(crate) fn completion_context(
         };
     }
 
+    if let Some(receiver) = partial_dot_member_receiver(trimmed) {
+        return CompletionContext::DotTrigger {
+            receiver: Some(receiver),
+        };
+    }
+
     if let Some((qualifier, _)) = trimmed.rsplit_once("::") {
         let qualifier = qualifier
             .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
@@ -213,10 +219,34 @@ fn trailing_dot_receiver(line_prefix: &str) -> Option<String> {
     let receiver_start = before_dot
         .char_indices()
         .rev()
+        .find(|(_, ch)| !(ch.is_alphanumeric() || *ch == '_' || *ch == '.'))
+        .map_or(0, |(index, ch)| index + ch.len_utf8());
+    let receiver = before_dot[receiver_start..].trim_matches('.');
+    if receiver.is_empty()
+        || receiver
+            .split('.')
+            .any(|seg| seg.is_empty() || seg.chars().next().is_some_and(|c| c.is_ascii_digit()))
+    {
+        return None;
+    }
+    Some(receiver.to_string())
+}
+
+fn partial_dot_member_receiver(line_prefix: &str) -> Option<String> {
+    let last_char = line_prefix.chars().next_back()?;
+    if !(last_char.is_ascii_alphanumeric() || last_char == '_') {
+        return None;
+    }
+    let partial_start = line_prefix
+        .char_indices()
+        .rev()
         .find(|(_, ch)| !(ch.is_ascii_alphanumeric() || *ch == '_'))
         .map_or(0, |(index, ch)| index + ch.len_utf8());
-    let receiver = &before_dot[receiver_start..];
-    (!receiver.is_empty()).then(|| receiver.to_string())
+    let prefix_before_partial = &line_prefix[..partial_start];
+    if !prefix_before_partial.ends_with('.') {
+        return None;
+    }
+    trailing_dot_receiver(prefix_before_partial)
 }
 
 fn trailing_bracket_receiver(prefix: &str) -> Option<(String, usize, usize, bool)> {

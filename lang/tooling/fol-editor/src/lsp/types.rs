@@ -604,14 +604,22 @@ pub struct LspCompletionItem {
     pub label: String,
     pub kind: u8,
     pub detail: Option<String>,
+    pub documentation: Option<String>,
+    pub sort_text: Option<String>,
     pub insert_text: Option<String>,
+    pub insert_text_format: Option<u8>,
+    pub additional_text_edits: Vec<LspTextEdit>,
 }
 fol_json::json_struct! {
     LspCompletionItem {
         label: "label",
         kind: "kind",
         detail: "detail" [default, skip_if = Option::is_none],
+        documentation: "documentation" [default, skip_if = Option::is_none],
+        sort_text: "sortText" [default, skip_if = Option::is_none],
         insert_text: "insertText" [default, skip_if = Option::is_none],
+        insert_text_format: "insertTextFormat" [default, skip_if = Option::is_none],
+        additional_text_edits: "additionalTextEdits" [default, skip_if = Vec::is_empty],
     }
 }
 

@@ -650,6 +650,16 @@ impl SemanticSnapshot {
                     if let Some(items) = self.mutex_completion_items(document, receiver, position) {
                         return items;
                     }
+                    if let Some(items) =
+                        self.dot_member_completion_items(document, receiver, position)
+                    {
+                        return items;
+                    }
+                    if let Some(items) =
+                        self.fallback_dot_member_completion_items(document, receiver, position)
+                    {
+                        return items;
+                    }
                 }
                 return self.dot_intrinsic_fallback_completion_items();
             }
@@ -674,6 +684,7 @@ impl SemanticSnapshot {
             items.extend(self.processor_pipe_stage_completion_items());
         } else {
             items.extend(self.keyword_completion_items());
+            items.extend(fol_snippet_completion_items());
         }
         dedupe_completion_items(items)
     }
@@ -708,14 +719,12 @@ impl SemanticSnapshot {
             .unwrap_or(line.len());
         let prefix = &line[..cursor];
 
-        // Field completions inside a `method({ ... })` config record.
-        //
-        // The shape comes from the same registry the build executor validates
-        // against, so a field the executor would reject is never offered and a
-        // field it requires is never missing. Previously only git dependencies
-        // completed, through a hardcoded string test, and every other config
-        // record -- including `add_c_import` -- offered nothing.
-        if let Some(items) = config_field_completions(prefix) {
+        let doc_prefix = position_to_offset(&document.text, position)
+            .map(|offset| &document.text[..offset])
+            .unwrap_or(prefix);
+
+        // Field completions inside a `method({ ... })` config record (single or multi-line).
+        if let Some(items) = config_field_completions(doc_prefix) {
             return Some(items);
         }
 
@@ -766,6 +775,9 @@ impl SemanticSnapshot {
                 .as_deref()
                 .and_then(|receiver| {
                     self.fallback_mutex_completion_items(document, position, receiver)
+                        .or_else(|| {
+                            self.fallback_dot_member_completion_items(document, receiver, position)
+                        })
                 })
                 .unwrap_or_else(|| self.dot_intrinsic_fallback_completion_items()),
             CompletionContext::QualifiedPath { qualifier } => {
@@ -967,6 +979,177 @@ impl SemanticSnapshot {
                 .map(|endpoint| completion_keyword_item(endpoint))
                 .collect(),
         )
+    }
+
+    fn dot_member_completion_items(
+        &self,
+        _document: &EditorDocument,
+        receiver: &str,
+        position: LspPosition,
+    ) -> Option<Vec<EditorCompletionItem>> {
+        let (package, _) = self.current_resolved_package()?;
+        let (program, mut scope_id) = self.scope_at_position(position)?;
+        let typed_package = self.typed_workspace.as_ref()?.package(&package.identity)?;
+        let typed_program = &typed_package.program;
+        let table = typed_program.type_table();
+
+        let mut segments = receiver.split('.');
+        let root_name = segments.next()?;
+        let root_key = fol_types::canonical_identifier_key(root_name);
+        let root_symbol_id = loop {
+            let named = program.symbols_named_in_scope(scope_id, &root_key);
+            if let Some(symbol) = named.into_iter().find(|symbol| {
+                matches!(
+                    symbol.kind,
+                    fol_resolver::SymbolKind::ValueBinding
+                        | fol_resolver::SymbolKind::LabelBinding
+                        | fol_resolver::SymbolKind::DestructureBinding
+                        | fol_resolver::SymbolKind::Parameter
+                        | fol_resolver::SymbolKind::Capture
+                        | fol_resolver::SymbolKind::LoopBinder
+                        | fol_resolver::SymbolKind::RollingBinder
+                )
+            }) {
+                break symbol.id;
+            }
+            scope_id = program.scope(scope_id)?.parent?;
+        };
+
+        let mut current_type = typed_program.typed_symbol(root_symbol_id)?.declared_type?;
+        for field_name in segments {
+            let field_key = fol_types::canonical_identifier_key(field_name);
+            let resolved_ty = unwrap_record_type(typed_program, current_type)?;
+            let fol_typecheck::CheckedType::Record { fields } = table.get(resolved_ty)? else {
+                return None;
+            };
+            let (_, &next_ty) = fields
+                .iter()
+                .find(|(k, _)| fol_types::canonical_identifier_key(k) == field_key)?;
+            current_type = next_ty;
+        }
+
+        let mut items = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut push_item = |label: String, kind: u8, detail: String| {
+            if seen.insert(label.clone()) {
+                items.push(EditorCompletionItem {
+                    label,
+                    kind,
+                    detail: Some(detail),
+                    insert_text: None,
+                });
+            }
+        };
+
+        let target_symbol = declared_symbol_of_type(typed_program, current_type);
+        let unwrapped_ty = unwrap_record_type(typed_program, current_type).unwrap_or(current_type);
+
+        // 1. Record fields
+        if let Some(fol_typecheck::CheckedType::Record { fields }) = table.get(unwrapped_ty) {
+            for (field_name, &field_ty) in fields {
+                push_item(field_name.clone(), 5, render_checked_type(table, field_ty));
+            }
+        }
+
+        // 2. Receiver methods declared for this type
+        let matches_receiver = |recv_ty: fol_typecheck::CheckedTypeId| {
+            if recv_ty == current_type || recv_ty == unwrapped_ty {
+                return true;
+            }
+            if let Some(target_sym) = target_symbol {
+                if declared_symbol_of_type(typed_program, recv_ty) == Some(target_sym) {
+                    return true;
+                }
+            }
+            false
+        };
+
+        for typed_sym in typed_program.all_typed_symbols() {
+            let Some(recv_ty) = typed_sym.receiver_type else {
+                continue;
+            };
+            if !matches_receiver(recv_ty) {
+                continue;
+            }
+            let Some(sym) = program.symbol(typed_sym.symbol_id) else {
+                continue;
+            };
+            let detail = typed_sym
+                .declared_type
+                .map(|ty| render_checked_type(table, ty))
+                .unwrap_or_else(|| "method".to_string());
+            push_item(sym.name.clone(), 2, detail);
+        }
+
+        // 3. Conforming standard methods
+        if let Some(type_sym_id) = target_symbol {
+            for conformance in typed_program.all_typed_conformances() {
+                if conformance.type_symbol_id != type_sym_id {
+                    continue;
+                }
+                for &std_id in &conformance.standard_symbol_ids {
+                    let Some(standard) = typed_program.typed_standard(std_id) else {
+                        continue;
+                    };
+                    for req in &standard.required_routines {
+                        let params = req
+                            .params
+                            .iter()
+                            .map(|t| render_checked_type(table, *t))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let ret = req
+                            .return_type
+                            .map(|t| format!(": {}", render_checked_type(table, t)))
+                            .unwrap_or_default();
+                        push_item(req.name.clone(), 2, format!("({params}){ret}"));
+                    }
+                }
+            }
+        }
+
+        (!items.is_empty()).then_some(items)
+    }
+
+    fn fallback_dot_member_completion_items(
+        &self,
+        document: &EditorDocument,
+        receiver: &str,
+        position: LspPosition,
+    ) -> Option<Vec<EditorCompletionItem>> {
+        let offset = position_to_offset(&document.text, position)?;
+        let prefix = &document.text[..offset];
+        let mut segments = receiver.split('.');
+        let root_name = segments.next()?;
+        let mut type_name = fallback_binding_type_name(prefix, root_name)?;
+        for seg in segments {
+            let fields = fallback_record_fields_for_type(&document.text, &type_name);
+            let (_, next_ty) = fields.into_iter().find(|(name, _)| name == seg)?;
+            type_name = next_ty;
+        }
+        let mut items = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for (field_name, field_ty) in fallback_record_fields_for_type(&document.text, &type_name) {
+            if seen.insert(field_name.clone()) {
+                items.push(EditorCompletionItem {
+                    label: field_name,
+                    kind: 5,
+                    detail: Some(field_ty),
+                    insert_text: None,
+                });
+            }
+        }
+        for method_name in fallback_receiver_methods_for_type(&document.text, &type_name) {
+            if seen.insert(method_name.clone()) {
+                items.push(EditorCompletionItem {
+                    label: method_name,
+                    kind: 2,
+                    detail: Some(format!("({type_name}) method")),
+                    insert_text: None,
+                });
+            }
+        }
+        (!items.is_empty()).then_some(items)
     }
 
     fn fallback_channel_endpoint_completion_items(
@@ -4493,13 +4676,266 @@ fn binding_has_explicit_annotation(text: &str, origin: &fol_parser::ast::SyntaxO
         .unwrap_or(false)
 }
 
-/// Completion-item resolution: enrich a keyword item's detail with its lexer
-/// category. Symbol items already carry an authoritative detail and pass
-/// through unchanged.
-pub(super) fn resolve_completion_item(mut item: EditorCompletionItem) -> EditorCompletionItem {
+fn unwrap_record_type(
+    typed_program: &fol_typecheck::TypedProgram,
+    mut type_id: fol_typecheck::CheckedTypeId,
+) -> Option<fol_typecheck::CheckedTypeId> {
+    let table = typed_program.type_table();
+    let mut visited = std::collections::HashSet::new();
+    while visited.insert(type_id) {
+        match table.get(type_id)? {
+            fol_typecheck::CheckedType::Record { .. } => return Some(type_id),
+            fol_typecheck::CheckedType::Pointer { target, .. } => type_id = *target,
+            fol_typecheck::CheckedType::Declared { symbol, .. } => {
+                type_id = typed_program.typed_symbol(*symbol)?.declared_type?;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn declared_symbol_of_type(
+    typed_program: &fol_typecheck::TypedProgram,
+    mut type_id: fol_typecheck::CheckedTypeId,
+) -> Option<fol_resolver::SymbolId> {
+    let table = typed_program.type_table();
+    let mut visited = std::collections::HashSet::new();
+    while visited.insert(type_id) {
+        match table.get(type_id)? {
+            fol_typecheck::CheckedType::Declared { symbol, .. } => return Some(*symbol),
+            fol_typecheck::CheckedType::Pointer { target, .. } => type_id = *target,
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn fallback_binding_type_name(prefix: &str, name: &str) -> Option<String> {
+    if name == "self" {
+        for line in prefix.lines().rev() {
+            let trimmed = line.trim();
+            if let Some(after) = trimmed
+                .strip_prefix("fun")
+                .or_else(|| trimmed.strip_prefix("pro"))
+            {
+                if let Some(open) = after.find('(') {
+                    if let Some(close) = after[open + 1..].find(')') {
+                        let recv = after[open + 1..open + 1 + close].trim();
+                        if !recv.is_empty() && !recv.contains(':') && !recv.contains(',') {
+                            return Some(recv.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        return None;
+    }
+    let masked = crate::source_scan::mask_non_code(prefix);
+    let mut best: Option<String> = None;
+    for (idx, _) in masked.match_indices(name) {
+        let before_ok = idx == 0
+            || !masked[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let after = &masked[idx + name.len()..];
+        let after_ok = !after
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        if !before_ok || !after_ok {
+            continue;
+        }
+        let mut rest = after.trim_start();
+        if let Some(after_opt) = rest.strip_prefix('[') {
+            if let Some(close) = after_opt.find(']') {
+                rest = after_opt[close + 1..].trim_start();
+            }
+        }
+        let Some(after_colon) = rest.strip_prefix(':') else {
+            continue;
+        };
+        if after_colon.starts_with(':') {
+            continue;
+        }
+        let ty_raw = after_colon.trim_start();
+        let ty_raw = ty_raw.strip_prefix('@').unwrap_or(ty_raw).trim_start();
+        let ty_raw = if let Some(inner) = ty_raw.strip_prefix("ptr[") {
+            let inner = inner.split(']').next().unwrap_or(inner);
+            inner.rsplit(',').next().unwrap_or(inner).trim()
+        } else {
+            ty_raw
+        };
+        let ty_name: String = ty_raw
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if !ty_name.is_empty() {
+            best = Some(ty_name);
+        }
+    }
+    best
+}
+
+fn fallback_record_fields_for_type(source: &str, type_name: &str) -> Vec<(String, String)> {
+    let mut fields = Vec::new();
+    let masked = crate::source_scan::mask_non_code(source);
+    let mut search_from = 0usize;
+    while let Some(rel) = masked[search_from..].find("typ") {
+        let pos = search_from + rel;
+        search_from = pos + 3;
+        let before_ok = pos == 0
+            || !masked[..pos]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        if !before_ok {
+            continue;
+        }
+        let rest = &masked[pos + 3..];
+        let after_opts = if let Some(stripped) = rest.trim_start().strip_prefix('[') {
+            let Some(close) = stripped.find(']') else {
+                continue;
+            };
+            stripped[close + 1..].trim_start()
+        } else {
+            rest.trim_start()
+        };
+        let decl_name: String = after_opts
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if decl_name != type_name {
+            continue;
+        }
+        let after_name = &after_opts[decl_name.len()..];
+        let Some(open_brace) = after_name.find('{') else {
+            continue;
+        };
+        let header = &after_name[..open_brace];
+        if !header.contains("rec") {
+            continue;
+        }
+        let body_start = open_brace + 1;
+        let mut depth = 1usize;
+        let mut body_end = None;
+        for (i, ch) in after_name[body_start..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        body_end = Some(body_start + i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(body_end) = body_end else {
+            continue;
+        };
+        for entry in after_name[body_start..body_end].split([';', ',', '\n']) {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            if let Some((fname, fty)) = entry.split_once(':') {
+                let fname = fname.trim();
+                let fty = fty.split('=').next().unwrap_or(fty).trim();
+                if !fname.is_empty()
+                    && fname.chars().all(|c| c.is_alphanumeric() || c == '_')
+                    && !fty.is_empty()
+                {
+                    fields.push((fname.to_string(), fty.to_string()));
+                }
+            }
+        }
+        break;
+    }
+    fields
+}
+
+fn fallback_receiver_methods_for_type(source: &str, type_name: &str) -> Vec<String> {
+    let mut methods = Vec::new();
+    let needle = format!("({type_name})");
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if !(trimmed.starts_with("fun") || trimmed.starts_with("pro")) {
+            continue;
+        }
+        if let Some(idx) = trimmed.find(&needle) {
+            let after = trimmed[idx + needle.len()..].trim_start();
+            let method_name: String = after
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if !method_name.is_empty() {
+                methods.push(method_name);
+            }
+        }
+    }
+    methods
+}
+
+fn fol_snippet_completion_items() -> Vec<EditorCompletionItem> {
+    vec![
+        EditorCompletionItem {
+            label: "fun (snippet)".to_string(),
+            kind: 15,
+            detail: Some("function declaration snippet".to_string()),
+            insert_text: Some(
+                "fun[] ${1:name}(${2:params}): ${3:int} = {\n    $0\n};".to_string(),
+            ),
+        },
+        EditorCompletionItem {
+            label: "typ (rec)".to_string(),
+            kind: 15,
+            detail: Some("record type declaration snippet".to_string()),
+            insert_text: Some(
+                "typ ${1:Name}: rec = {\n    ${2:field}: ${3:int}\n};".to_string(),
+            ),
+        },
+        EditorCompletionItem {
+            label: "when (match)".to_string(),
+            kind: 15,
+            detail: Some("when match expression snippet".to_string()),
+            insert_text: Some(
+                "when(${1:value}) {\n    is(${2:pat}) { $0 };\n    * { };\n};".to_string(),
+            ),
+        },
+        EditorCompletionItem {
+            label: "thm (proof)".to_string(),
+            kind: 15,
+            detail: Some("theorem proof snippet".to_string()),
+            insert_text: Some(
+                "thm[] ${1:name}(${2:n: int}): ${3:n == n} = prf {\n    ${0:rfl;}\n};".to_string(),
+            ),
+        },
+        EditorCompletionItem {
+            label: "asm (block)".to_string(),
+            kind: 15,
+            detail: Some("inline assembly routine snippet".to_string()),
+            insert_text: Some(
+                "asm[] ${1:name}(${2:x: int[64]}): ${3:int[64]} = {\n    x86_64 = {\n        ${0:mov \\$ret, \\$x\n        ret}\n    };\n};".to_string(),
+            ),
+        },
+    ]
+}
+
+/// Completion-item resolution: enrich keyword, snippet, and symbol items with
+/// category detail and documentation.
+pub(super) fn resolve_completion_item(
+    mut item: super::types::LspCompletionItem,
+) -> super::types::LspCompletionItem {
     if item.kind == 14 {
         if let Some(category) = keyword_category(&item.label) {
             item.detail = Some(format!("{category} keyword"));
+        }
+    } else if item.kind == 15 && item.documentation.is_none() {
+        if let Some(snippet) = item.insert_text.as_deref() {
+            item.documentation = Some(format!("```fol\n{snippet}\n```"));
         }
     }
     item
