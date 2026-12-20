@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use fol_parser::ast::{SyntaxNodeId, SyntaxOrigin};
 use fol_resolver::{ResolvedProgram, SymbolId};
 
-use super::{analysis::analyze_document_semantics, semantic::SemanticSnapshot, EditorLspServer};
+use super::{
+    analysis::analyze_document_semantics_with_options, semantic::SemanticSnapshot, EditorLspServer,
+};
 use crate::{
     EditorDocument, EditorDocumentUri, EditorError, EditorErrorKind, EditorResult, LspWorkspaceEdit,
 };
@@ -323,7 +325,8 @@ pub(super) fn validate(
     overlay_docs.extend(rewrite.candidates.values().cloned());
 
     let mapping = server.document_mapping(document, &document.uri)?;
-    let checked = analyze_document_semantics(&candidate, &mapping, overlay_docs.iter())?;
+    let checked =
+        analyze_document_semantics_with_options(&candidate, &mapping, overlay_docs.iter(), true)?;
 
     let before = View {
         snapshot,

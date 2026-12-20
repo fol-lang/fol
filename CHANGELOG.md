@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.7.17] - 2026-12-20
+
+### <!-- 0 -->⛰️  Features
+
+- Grammar, textobjects, and setup
+- Auto-import, when arms, import sort
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.7.17
+
+### <!-- 4 -->⚡ Performance
+
+- LSP 3.17 features and O(N) hot paths
+
 ## [0.7.16] - 2026-12-20
 
 ### <!-- 0 -->⛰️  Features

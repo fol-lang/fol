@@ -93,14 +93,6 @@ pub(crate) fn analysis_stage_counts() -> AnalysisStageCounts {
     }
 }
 
-pub(super) fn analyze_document_semantics<'a>(
-    document: &EditorDocument,
-    mapping: &EditorWorkspaceMapping,
-    open_documents: impl IntoIterator<Item = &'a EditorDocument>,
-) -> EditorResult<SemanticSnapshot> {
-    analyze_document_semantics_with_options(document, mapping, open_documents, false)
-}
-
 pub(super) fn analyze_document_semantics_with_options<'a>(
     document: &EditorDocument,
     mapping: &EditorWorkspaceMapping,
@@ -845,6 +837,8 @@ struct ScopeEntry {
 pub(crate) struct SyntaxSpanIndex {
     spans_by_file: std::collections::HashMap<String, Vec<SpanEntry>>,
     scopes_by_file: std::collections::HashMap<String, Vec<ScopeEntry>>,
+    refs_by_syntax:
+        std::collections::HashMap<fol_parser::ast::SyntaxNodeId, fol_resolver::ReferenceId>,
 }
 
 impl SyntaxSpanIndex {
@@ -853,6 +847,15 @@ impl SyntaxSpanIndex {
             std::collections::HashMap::new();
         let mut scopes_by_file: std::collections::HashMap<String, Vec<ScopeEntry>> =
             std::collections::HashMap::new();
+        let mut refs_by_syntax: std::collections::HashMap<
+            fol_parser::ast::SyntaxNodeId,
+            fol_resolver::ReferenceId,
+        > = std::collections::HashMap::with_capacity(program.reference_count());
+        for (ref_id, reference) in program.references_with_ids() {
+            if let Some(syntax_id) = reference.syntax_id {
+                refs_by_syntax.entry(syntax_id).or_insert(ref_id);
+            }
+        }
         let syntax_index = program.syntax_index();
         for index in 0..syntax_index.len() {
             let syntax_id = fol_parser::ast::SyntaxNodeId(index);
@@ -895,7 +898,17 @@ impl SyntaxSpanIndex {
         Self {
             spans_by_file,
             scopes_by_file,
+            refs_by_syntax,
         }
+    }
+
+    pub(crate) fn reference_for_syntax<'a>(
+        &self,
+        program: &'a fol_resolver::ResolvedProgram,
+        syntax_id: fol_parser::ast::SyntaxNodeId,
+    ) -> Option<&'a fol_resolver::ResolvedReference> {
+        let ref_id = *self.refs_by_syntax.get(&syntax_id)?;
+        program.reference(ref_id)
     }
 
     pub(crate) fn syntax_at_position(

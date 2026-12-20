@@ -2468,7 +2468,7 @@ fn add_token_rules(g: &mut GrammarSpec) {
         "integer_literal",
         pat("0[xX][0-9a-fA-F][0-9a-fA-F_]*|0[bB][01][01_]*|0[oO][0-7][0-7_]*|[0-9][0-9_]*"),
     );
-    g.rule("char_literal", pat("'[^']'"));
+    g.rule("char_literal", pat("'([^'\\\\]|\\\\.)'"));
     g.rule(
         "raw_string_literal",
         tok(choice([pat("''"), pat("'[^'][^']+'")])),

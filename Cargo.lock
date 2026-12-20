@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "fol"
-version = "0.7.16"
+version = "0.7.17"
 dependencies = [
  "fol-diagnostics",
  "fol-editor",
@@ -25,14 +25,14 @@ dependencies = [
 
 [[package]]
 name = "fol-abi"
-version = "0.7.16"
+version = "0.7.17"
 dependencies = [
  "fol-types",
 ]
 
 [[package]]
 name = "fol-backend"
-version = "0.7.16"
+version = "0.7.17"
 dependencies = [
  "fol-abi",
  "fol-build",
@@ -53,7 +53,7 @@ dependencies = [
 
 [[package]]
 name = "fol-build"
-version = "0.7.16"
+version = "0.7.17"
 dependencies = [
  "fol-abi",
  "fol-diagnostics",
@@ -66,14 +66,14 @@ dependencies = [
 
 [[package]]
 name = "fol-diagnostics"
-version = "0.7.16"
+version = "0.7.17"
 dependencies = [
  "fol-json",
 ]
 
 [[package]]
 name = "fol-editor"
-version = "0.7.16"
+version = "0.7.17"
 dependencies = [
  "fol-abi",
  "fol-diagnostics",
@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "fol-frontend"
-version = "0.7.16"
+version = "0.7.17"
 dependencies = [
  "fol-abi",
  "fol-backend",
@@ -119,7 +119,7 @@ dependencies = [
 
 [[package]]
 name = "fol-interop"
-version = "0.7.16"
+version = "0.7.17"
 dependencies = [
  "fol-abi",
  "fol-build",
@@ -132,19 +132,19 @@ dependencies = [
 
 [[package]]
 name = "fol-intrinsics"
-version = "0.7.16"
+version = "0.7.17"
 
 [[package]]
 name = "fol-json"
-version = "0.7.16"
+version = "0.7.17"
 
 [[package]]
 name = "fol-kernel"
-version = "0.7.16"
+version = "0.7.17"
 
 [[package]]
 name = "fol-lexer"
-version = "0.7.16"
+version = "0.7.17"
 dependencies = [
  "fol-stream",
  "fol-types",
@@ -152,11 +152,11 @@ dependencies = [
 
 [[package]]
 name = "fol-logic"
-version = "0.7.16"
+version = "0.7.17"
 
 [[package]]
 name = "fol-lower"
-version = "0.7.16"
+version = "0.7.17"
 dependencies = [
  "fol-abi",
  "fol-diagnostics",
@@ -175,7 +175,7 @@ dependencies = [
 
 [[package]]
 name = "fol-package"
-version = "0.7.16"
+version = "0.7.17"
 dependencies = [
  "fol-build",
  "fol-diagnostics",
@@ -187,7 +187,7 @@ dependencies = [
 
 [[package]]
 name = "fol-parser"
-version = "0.7.16"
+version = "0.7.17"
 dependencies = [
  "fol-diagnostics",
  "fol-lexer",
@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "fol-proof"
-version = "0.7.16"
+version = "0.7.17"
 dependencies = [
  "fol-backend",
  "fol-diagnostics",
@@ -219,7 +219,7 @@ dependencies = [
 
 [[package]]
 name = "fol-resolver"
-version = "0.7.16"
+version = "0.7.17"
 dependencies = [
  "fol-abi",
  "fol-build",
@@ -236,7 +236,7 @@ dependencies = [
 
 [[package]]
 name = "fol-runtime"
-version = "0.7.16"
+version = "0.7.17"
 dependencies = [
  "fol-logic",
  "fol-testkit",
@@ -244,29 +244,29 @@ dependencies = [
 
 [[package]]
 name = "fol-self"
-version = "0.7.16"
+version = "0.7.17"
 dependencies = [
  "fol-testkit",
 ]
 
 [[package]]
 name = "fol-stack"
-version = "0.7.16"
+version = "0.7.17"
 
 [[package]]
 name = "fol-stream"
-version = "0.7.16"
+version = "0.7.17"
 dependencies = [
  "fol-testkit",
 ]
 
 [[package]]
 name = "fol-testkit"
-version = "0.7.16"
+version = "0.7.17"
 
 [[package]]
 name = "fol-typecheck"
-version = "0.7.16"
+version = "0.7.17"
 dependencies = [
  "fol-abi",
  "fol-diagnostics",
@@ -284,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "fol-types"
-version = "0.7.16"
+version = "0.7.17"
 
 [[package]]
 name = "follang-asma"
