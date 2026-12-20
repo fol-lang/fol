@@ -394,7 +394,7 @@ impl EditorLspServer {
         }
     }
 
-    pub(super) fn pending_proof_job(&self, uri: &str) -> Option<BackgroundProofJob> {
+    pub(in crate::lsp) fn pending_proof_job(&self, uri: &str) -> Option<BackgroundProofJob> {
         let cached = self.session.semantic_snapshots.get(uri)?;
         let snapshot = &cached.snapshot;
         let proof_input = snapshot.proof_input.clone()?;
@@ -1836,11 +1836,11 @@ impl EditorLspServer {
         let completion_context = completion_context_with_lsp(&document, position, context);
         let snapshot = self.semantic_snapshot(uri, &document)?;
         let raw_items = if snapshot.resolved_workspace.is_none() {
-            if let completion_helpers::CompletionContext::DotTrigger {
-                receiver: Some(ref receiver),
-            } = completion_context
-            {
-                self.session
+            match completion_context {
+                completion_helpers::CompletionContext::DotTrigger {
+                    receiver: Some(ref receiver),
+                } => self
+                    .session
                     .last_good_snapshots
                     .get(uri.as_str())
                     .and_then(|last_good| {
@@ -1853,14 +1853,29 @@ impl EditorLspServer {
                             completion_context,
                             Some(&self.session.documents),
                         )
+                    }),
+                completion_helpers::CompletionContext::QualifiedPath { ref qualifier } => {
+                    let cached_items = self
+                        .session
+                        .last_good_snapshots
+                        .get(uri.as_str())
+                        .map(|last_good| last_good.qualified_completion_items(qualifier))
+                        .filter(|items| !items.is_empty());
+                    cached_items.unwrap_or_else(|| {
+                        snapshot.completion_items(
+                            &document,
+                            position,
+                            completion_context,
+                            Some(&self.session.documents),
+                        )
                     })
-            } else {
-                snapshot.completion_items(
+                }
+                _ => snapshot.completion_items(
                     &document,
                     position,
                     completion_context,
                     Some(&self.session.documents),
-                )
+                ),
             }
         } else {
             snapshot.completion_items(

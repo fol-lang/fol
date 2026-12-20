@@ -2031,3 +2031,25 @@ fn lsp_server_completes_multiline_build_fol_config_fields() {
     );
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn lsp_server_completes_borrowed_and_generic_record_members() {
+    let (root, uri) = sample_package_root("completion_borrowed_generic");
+    let source = concat!(
+        "typ Box(T): rec = {\n",
+        "    value: T;\n",
+        "};\n",
+        "fun[] inspect(b[bor]: Box[int]): int = {\n",
+        "    return b.<|>\n",
+        "};\n",
+        "fun[] main(): int = {\n",
+        "    return 0;\n",
+        "};\n",
+    );
+    let labels = completion_labels_at_marker(&root, &uri, source);
+    assert!(
+        labels.iter().any(|l| l == "value"),
+        "borrowed generic record dot completion should include 'value', got: {labels:?}"
+    );
+    fs::remove_dir_all(root).ok();
+}

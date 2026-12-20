@@ -317,3 +317,71 @@ fn hover_on_an_imported_c_record_lists_its_fields_in_c_order() {
 
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn completion_after_c_import_qualifier_lists_routines_records_and_typedefs() {
+    let (root, mut server, uri, text) = open_example("examples/v4_c_out_record");
+    let edited = text.replacen("var p: gm::Point", "var p: gm::", 1);
+    let offset = edited.find("var p: gm::").expect("var p: gm:: marker") + "var p: gm::".len();
+    let line = edited[..offset].bytes().filter(|&b| b == b'\n').count() as u32;
+    let col = edited[..offset]
+        .rsplit('\n')
+        .next()
+        .map(|s| s.chars().count() as u32)
+        .unwrap_or(0);
+
+    let _ = server
+        .handle_notification(super::super::JsonRpcNotification {
+            jsonrpc: "2.0".to_string(),
+            method: "textDocument/didChange".to_string(),
+            params: Some(
+                fol_json::to_value(super::super::LspDidChangeTextDocumentParams {
+                    text_document: super::super::LspVersionedTextDocumentIdentifier {
+                        uri: uri.clone(),
+                        version: 2,
+                    },
+                    content_changes: vec![super::super::LspTextDocumentContentChangeEvent {
+                        range: None,
+                        range_length: None,
+                        text: edited,
+                    }],
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap();
+
+    let response = server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(77),
+            method: "textDocument/completion".to_string(),
+            params: Some(
+                fol_json::to_value(super::super::LspCompletionParams {
+                    text_document: LspTextDocumentIdentifier { uri: uri.clone() },
+                    position: LspPosition {
+                        line,
+                        character: col,
+                    },
+                    context: None,
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap()
+        .unwrap();
+    let list: super::super::LspCompletionList =
+        fol_json::from_value(response.result.unwrap()).unwrap();
+    let labels: Vec<&str> = list.items.iter().map(|i| i.label.as_str()).collect();
+    assert!(
+        labels.contains(&"Point") && labels.contains(&"geom_point"),
+        "geom:: completion should include C record & typedef, got: {labels:?}"
+    );
+    assert!(
+        list.items.iter().any(|i| i.kind == 3),
+        "geom:: completion should include C routines, got: {:?}",
+        list.items
+    );
+
+    fs::remove_dir_all(root).ok();
+}

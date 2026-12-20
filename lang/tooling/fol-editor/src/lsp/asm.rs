@@ -465,7 +465,7 @@ pub(super) fn hover_inline_asm_in_fol(
             for arm in decl.arms {
                 let arm_lines = arm.body.split('\n').count().max(1);
                 let arm_start = arm.body_line;
-                let arm_end = arm_start + arm_lines;
+                let arm_end = arm_start + arm_lines.saturating_sub(1);
                 if doc_line_1 < arm_start || doc_line_1 > arm_end {
                     continue;
                 }
@@ -480,15 +480,31 @@ pub(super) fn hover_inline_asm_in_fol(
                 };
                 let analysis = asma::analyze::analyze_function(&func);
                 let rel_line = (doc_line_1 - arm_start + 1) as u32;
-                let trimmed_col = if doc_line_1 == arm_start {
-                    tok_start.saturating_sub(arm.body_col.saturating_sub(1))
+                let (effective_line, trimmed_col) = if doc_line_1 == arm_start {
+                    if let Some(open_byte) = code_line.find('{') {
+                        let body_slice = &code_line[open_byte + 1..];
+                        let body_slice = body_slice.split('}').next().unwrap_or(body_slice);
+                        let prefix_chars = code_line[..open_byte + 1].chars().count();
+                        (body_slice, tok_start.saturating_sub(prefix_chars))
+                    } else {
+                        let prefix_chars = arm.body_col.saturating_sub(1);
+                        let byte_offset = code_line
+                            .char_indices()
+                            .nth(prefix_chars)
+                            .map(|(i, _)| i)
+                            .unwrap_or(code_line.len());
+                        (
+                            &code_line[byte_offset..],
+                            tok_start.saturating_sub(prefix_chars),
+                        )
+                    }
                 } else {
-                    tok_start
+                    (code_line, tok_start)
                 };
                 if let Some(hit) = hover_in_function_line(
                     &func,
                     Some(&analysis),
-                    code_line,
+                    effective_line,
                     trimmed_col,
                     &token,
                     rel_line,
@@ -715,11 +731,25 @@ fn fol_type_to_approx_abi(ty: &FolType) -> AbiType {
             Some(fol_parser::ast::FloatSize::F32) => AbiType::F32,
             _ => AbiType::F64,
         },
+        FolType::Named { name, .. } => match name.as_str() {
+            "non" => AbiType::Void,
+            "bol" => AbiType::Bool,
+            "i8" => AbiType::I8,
+            "u8" => AbiType::U8,
+            "i16" => AbiType::I16,
+            "u16" => AbiType::U16,
+            "i32" => AbiType::I32,
+            "u32" => AbiType::U32,
+            "int" | "i64" | "arch" => AbiType::I64,
+            "u64" | "uarch" => AbiType::U64,
+            "f32" => AbiType::F32,
+            "flt" | "f64" => AbiType::F64,
+            _ => AbiType::Ptr,
+        },
         FolType::Pointer { .. }
         | FolType::Vector { .. }
         | FolType::Sequence { .. }
-        | FolType::Array { .. }
-        | FolType::Named { .. } => AbiType::Ptr,
+        | FolType::Array { .. } => AbiType::Ptr,
         _ => AbiType::I64,
     }
 }
