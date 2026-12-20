@@ -84,7 +84,7 @@ pub(crate) struct SemanticSnapshot {
     /// The proof input of the analyzed package, when it declares erased
     /// declarations; collected during analysis.
     pub(super) proof_input: Option<fol_proof::front::ProofInput>,
-    pub(super) proof_outcome: super::proofs::ProofOutcomeCache,
+    pub(super) proof_outcome: std::sync::Arc<super::proofs::ProofOutcomeCache>,
     pub(super) span_index: std::sync::OnceLock<super::analysis::SyntaxSpanIndex>,
     pub(super) asm_snapshot: Option<super::asm::AsmSnapshot>,
 }
@@ -467,10 +467,15 @@ impl SemanticSnapshot {
                         type_sym.name, routine.name
                     ));
                 }
-                let end_line = document.text.split('\n').count() as u32;
+                let lines: Vec<&str> = document.text.split('\n').collect();
+                let last_line = lines.len().saturating_sub(1) as u32;
+                let last_col = lines
+                    .last()
+                    .map(|l| l.strip_suffix('\r').unwrap_or(l).chars().count() as u32)
+                    .unwrap_or(0);
                 let insert_pos = LspPosition {
-                    line: end_line,
-                    character: 0,
+                    line: last_line,
+                    character: last_col,
                 };
                 let mut changes = std::collections::BTreeMap::new();
                 changes.insert(
@@ -3081,10 +3086,12 @@ impl SemanticSnapshot {
 
     fn current_document_uri(&self) -> Option<String> {
         let path = self.analyzed_path.as_ref()?;
-        Some(format!(
-            "file://{}",
-            self.map_analyzed_file_to_source(&path.to_string_lossy())
-        ))
+        let source = self.map_analyzed_file_to_source(&path.to_string_lossy());
+        Some(
+            EditorDocumentUri::from_file_path(PathBuf::from(&source))
+                .map(|uri| uri.as_str().to_string())
+                .unwrap_or_else(|_| format!("file://{source}")),
+        )
     }
 
     // COMPILER-BACKED: symbol under the cursor -> its declared type -> that type's decl
@@ -3475,7 +3482,10 @@ impl SemanticSnapshot {
                             command: Some(LspCommand {
                                 title,
                                 command: "fol.contract.info".to_string(),
-                                arguments: vec![fol_json::Value::String(symbol.name.clone())],
+                                arguments: vec![
+                                    fol_json::Value::String(uri.to_string()),
+                                    fol_json::Value::String(symbol.name.clone()),
+                                ],
                             }),
                         });
                     }
@@ -3507,7 +3517,10 @@ impl SemanticSnapshot {
                             command: Some(LspCommand {
                                 title: format!("{count} {noun}"),
                                 command: "fol.std.implementations".to_string(),
-                                arguments: vec![fol_json::Value::String(symbol.name.clone())],
+                                arguments: vec![
+                                    fol_json::Value::String(uri.to_string()),
+                                    fol_json::Value::String(symbol.name.clone()),
+                                ],
                             }),
                         });
                     }
@@ -3531,12 +3544,23 @@ impl SemanticSnapshot {
                                 column: origin.column,
                                 length: Some(origin.length),
                             });
+                            let asm_name = match &item.node {
+                                AstNode::AsmDecl { name, .. } => name.clone(),
+                                AstNode::Commented { node, .. } => match node.as_ref() {
+                                    AstNode::AsmDecl { name, .. } => name.clone(),
+                                    _ => String::new(),
+                                },
+                                _ => String::new(),
+                            };
                             lenses.push(LspCodeLens {
                                 range,
                                 command: Some(LspCommand {
                                     title,
                                     command: "fol.asm.inspect".to_string(),
-                                    arguments: vec![fol_json::Value::String(uri.to_string())],
+                                    arguments: vec![
+                                        fol_json::Value::String(uri.to_string()),
+                                        fol_json::Value::String(asm_name),
+                                    ],
                                 }),
                             });
                         }
@@ -3652,10 +3676,13 @@ impl SemanticSnapshot {
         let Some((package, program)) = self.current_resolved_package() else {
             return Vec::new();
         };
-        let Some(target_symbol) = program
-            .all_symbols()
-            .find(|s| s.kind == fol_resolver::SymbolKind::Routine && s.name == item.name)
-        else {
+        let Some(target_symbol) = self.find_symbol_matching_hierarchy(
+            program,
+            fol_resolver::SymbolKind::Routine,
+            &item.name,
+            &item.uri,
+            item.selection_range.start.line,
+        ) else {
             return Vec::new();
         };
         let typed_program = self
@@ -3723,13 +3750,26 @@ impl SemanticSnapshot {
             (LspCallHierarchyItem, Vec<LspRange>),
         > = std::collections::BTreeMap::new();
 
+        let target_sym_id = self
+            .find_symbol_matching_hierarchy(
+                program,
+                fol_resolver::SymbolKind::Routine,
+                &item.name,
+                &item.uri,
+                item.selection_range.start.line,
+            )
+            .map(|s| s.id);
         for unit in &program.syntax().source_units {
             for top in &unit.items {
                 let Some((caller_sym, body_nodes)) = routine_symbol_and_body(program, &top.node)
                 else {
                     continue;
                 };
-                if caller_sym.name != item.name {
+                if let Some(target_id) = target_sym_id {
+                    if caller_sym.id != target_id {
+                        continue;
+                    }
+                } else if caller_sym.name != item.name {
                     continue;
                 }
                 let mut hits = Vec::new();
@@ -3790,10 +3830,13 @@ impl SemanticSnapshot {
         else {
             return Vec::new();
         };
-        let Some(type_sym) = program
-            .all_symbols()
-            .find(|s| s.kind == fol_resolver::SymbolKind::Type && s.name == item.name)
-        else {
+        let Some(type_sym) = self.find_symbol_matching_hierarchy(
+            program,
+            fol_resolver::SymbolKind::Type,
+            &item.name,
+            &item.uri,
+            item.selection_range.start.line,
+        ) else {
             return Vec::new();
         };
         let mut results = Vec::new();
@@ -3826,10 +3869,13 @@ impl SemanticSnapshot {
         else {
             return Vec::new();
         };
-        let Some(std_sym) = program
-            .all_symbols()
-            .find(|s| s.kind == fol_resolver::SymbolKind::Standard && s.name == item.name)
-        else {
+        let Some(std_sym) = self.find_symbol_matching_hierarchy(
+            program,
+            fol_resolver::SymbolKind::Standard,
+            &item.name,
+            &item.uri,
+            item.selection_range.start.line,
+        ) else {
             return Vec::new();
         };
         let mut results = Vec::new();
@@ -3844,6 +3890,37 @@ impl SemanticSnapshot {
             }
         }
         results
+    }
+
+    fn find_symbol_matching_hierarchy<'a>(
+        &self,
+        program: &'a fol_resolver::ResolvedProgram,
+        kind: fol_resolver::SymbolKind,
+        name: &str,
+        uri: &str,
+        selection_line: u32,
+    ) -> Option<&'a fol_resolver::ResolvedSymbol> {
+        let mut fallback = None;
+        for sym in program.all_symbols() {
+            if sym.kind != kind || sym.name != name {
+                continue;
+            }
+            if fallback.is_none() {
+                fallback = Some(sym);
+            }
+            if let Some(origin) = sym.origin.as_ref() {
+                if let Some(file) = origin.file.as_deref() {
+                    let source_file = self.map_analyzed_file_to_source(file);
+                    let sym_uri = EditorDocumentUri::from_file_path(PathBuf::from(&source_file))
+                        .map(|u| u.as_str().to_string())
+                        .unwrap_or_else(|_| format!("file://{source_file}"));
+                    if sym_uri == uri && origin.line.saturating_sub(1) as u32 == selection_line {
+                        return Some(sym);
+                    }
+                }
+            }
+        }
+        fallback
     }
 
     fn call_hierarchy_item_for_symbol(
@@ -4083,7 +4160,7 @@ mod tests {
             typed_workspace: None,
             c_imports: Vec::new(),
             proof_input: None,
-            proof_outcome: super::super::proofs::ProofOutcomeCache::new(),
+            proof_outcome: std::sync::Arc::new(super::super::proofs::ProofOutcomeCache::new()),
             span_index: std::sync::OnceLock::new(),
             asm_snapshot: None,
         }

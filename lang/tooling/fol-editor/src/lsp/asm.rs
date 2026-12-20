@@ -82,7 +82,7 @@ pub(super) fn analyze_asm_document(
         typed_workspace: None,
         c_imports: Vec::new(),
         proof_input: None,
-        proof_outcome: super::proofs::ProofOutcomeCache::new(),
+        proof_outcome: std::sync::Arc::new(super::proofs::ProofOutcomeCache::new()),
         span_index: std::sync::OnceLock::new(),
         asm_snapshot,
     }
@@ -585,7 +585,10 @@ pub(super) fn code_lenses_asm_document(
             command: Some(LspCommand {
                 title: format!("⚙ {}: {summary}", func.arch),
                 command: "fol.asm.inspect".to_string(),
-                arguments: vec![fol_json::Value::String(func.name.clone())],
+                arguments: vec![
+                    fol_json::Value::String(document.uri.as_str().to_string()),
+                    fol_json::Value::String(func.name.clone()),
+                ],
             }),
         });
     }

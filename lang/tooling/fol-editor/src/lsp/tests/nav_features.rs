@@ -1240,3 +1240,81 @@ fn lsp_stdio_async_proof_worker_emits_progress_and_deferred_diagnostics_and_hand
 
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn lsp_server_executes_codelens_commands_and_rejects_post_shutdown_requests() {
+    let source = concat!(
+        "std Geo: pro = { fun area(): int; };\n",
+        "typ Box()(Geo): rec = { w: int };\n",
+        "fun (Box)area(): int = { return self.w; };\n",
+        "thm[] ok_law(n: int): n + 0 == n = prf { lia; };\n",
+        "fun[] main(): int = { return 0; };\n",
+    );
+    let (root, uri, mut server) = open("execute_cmd", source);
+
+    let goals_resp = server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(30),
+            method: "workspace/executeCommand".to_string(),
+            params: Some(
+                fol_json::to_value(crate::LspExecuteCommandParams {
+                    command: "fol.proof.goals".to_string(),
+                    arguments: vec![
+                        fol_json::Value::String(uri.clone()),
+                        fol_json::Value::String("ok_law".to_string()),
+                    ],
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap()
+        .unwrap();
+    assert!(goals_resp.error.is_none());
+    assert!(fol_json::to_string(&goals_resp.result.unwrap())
+        .unwrap()
+        .contains("ok_law"));
+
+    let std_resp = server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(31),
+            method: "workspace/executeCommand".to_string(),
+            params: Some(
+                fol_json::to_value(crate::LspExecuteCommandParams {
+                    command: "fol.std.implementations".to_string(),
+                    arguments: vec![
+                        fol_json::Value::String(uri.clone()),
+                        fol_json::Value::String("Geo".to_string()),
+                    ],
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap()
+        .unwrap();
+    let impls: Vec<LspLocation> = fol_json::from_value(std_resp.result.unwrap()).unwrap();
+    assert_eq!(impls.len(), 1);
+
+    // Shutdown followed by another request returns -32600 InvalidRequest
+    server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(32),
+            method: "shutdown".to_string(),
+            params: None,
+        })
+        .unwrap();
+    let after_shutdown = server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(33),
+            method: "workspace/executeCommand".to_string(),
+            params: Some(fol_json::json!({ "command": "fol.code.run", "arguments": [uri] })),
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_shutdown.error.unwrap().code, -32600);
+
+    fs::remove_dir_all(root).ok();
+}

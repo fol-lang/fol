@@ -75,31 +75,67 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write + Send>(
     let async_proofs = config.async_proofs;
     let mut server = EditorLspServer::new(config);
     let shared_writer = Mutex::new(writer);
-    let latest_gen = AtomicU64::new(0);
+    let uri_gens: Mutex<std::collections::BTreeMap<String, u64>> =
+        Mutex::new(std::collections::BTreeMap::new());
+    let next_token_id = AtomicU64::new(0);
+    let mut client_supports_progress = true;
+
+    let bump_uri_gen = |gens: &Mutex<std::collections::BTreeMap<String, u64>>, uri: &str| -> u64 {
+        let mut map = gens.lock().expect("uri gen lock");
+        let entry = map.entry(uri.to_string()).or_insert(0);
+        *entry += 1;
+        *entry
+    };
+    let bump_all_gens = |gens: &Mutex<std::collections::BTreeMap<String, u64>>| {
+        let mut map = gens.lock().expect("uri gen lock");
+        for value in map.values_mut() {
+            *value += 1;
+        }
+    };
+    let is_current_gen =
+        |gens: &Mutex<std::collections::BTreeMap<String, u64>>, uri: &str, gen: u64| -> bool {
+            gens.lock()
+                .ok()
+                .and_then(|map| map.get(uri).copied())
+                .is_some_and(|current| current == gen)
+        };
 
     std::thread::scope(|scope| {
         let (proof_tx, worker_handle) = if async_proofs {
-            let (tx, rx) = mpsc::channel::<(u64, BackgroundProofJob)>();
+            let (tx, rx) = mpsc::channel::<(u64, Option<String>, BackgroundProofJob)>();
             let writer_ref = &shared_writer;
-            let gen_ref = &latest_gen;
+            let gens_ref = &uri_gens;
             let handle = scope.spawn(move || {
-                while let Ok((gen, job)) = rx.recv() {
-                    if gen_ref.load(Ordering::Acquire) != gen {
+                while let Ok((gen, progress_token, job)) = rx.recv() {
+                    if !is_current_gen(gens_ref, &job.uri, gen) {
+                        if let Some(token) = progress_token.as_deref() {
+                            let _ = emit_progress(
+                                writer_ref,
+                                token,
+                                fol_json::json!({
+                                    "kind": "end",
+                                    "message": "Superseded",
+                                }),
+                            );
+                        }
                         continue;
                     }
-                    let token = format!("fol-proof-{gen}");
-                    let lowered = job.typed_workspace.and_then(|typed| {
-                        fol_lower::Lowerer::new().lower_typed_workspace(typed).ok()
+                    let proof_input = job.proof_input;
+                    let typed_workspace = job.typed_workspace;
+                    let cache_path = job.cache_path;
+                    let outcome = job.proof_outcome.get_or_init(|| {
+                        let lowered = typed_workspace.and_then(|typed| {
+                            fol_lower::Lowerer::new().lower_typed_workspace(typed).ok()
+                        });
+                        let opts = fol_proof::front::ProofOptions {
+                            cache_path,
+                            record_trace: true,
+                            ..fol_proof::front::ProofOptions::default()
+                        };
+                        fol_proof::front::check(&proof_input, lowered.as_ref(), &opts)
                     });
-                    let opts = fol_proof::front::ProofOptions {
-                        cache_path: job.cache_path,
-                        record_trace: true,
-                        ..fol_proof::front::ProofOptions::default()
-                    };
-                    let outcome =
-                        fol_proof::front::check(&job.proof_input, lowered.as_ref(), &opts);
                     let theorem_count = outcome.theorems().count();
-                    if gen_ref.load(Ordering::Acquire) == gen {
+                    if is_current_gen(gens_ref, &job.uri, gen) {
                         let mut merged = job.base_diagnostics;
                         for pd in &outcome.diagnostics {
                             if pd.file == job.analyzed_path || pd.file == job.source_path {
@@ -128,14 +164,16 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write + Send>(
                             );
                         }
                     }
-                    let _ = emit_progress(
-                        writer_ref,
-                        &token,
-                        fol_json::json!({
-                            "kind": "end",
-                            "message": format!("Verified {theorem_count} theorem(s)"),
-                        }),
-                    );
+                    if let Some(token) = progress_token.as_deref() {
+                        let _ = emit_progress(
+                            writer_ref,
+                            token,
+                            fol_json::json!({
+                                "kind": "end",
+                                "message": format!("Verified {theorem_count} theorem(s)"),
+                            }),
+                        );
+                    }
                 }
             });
             (Some(tx), Some(handle))
@@ -190,6 +228,18 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write + Send>(
                             continue;
                         }
                     };
+                    if request.method == "initialize" {
+                        if let Some(wdp) = request
+                            .params
+                            .as_ref()
+                            .and_then(|p| p.get("capabilities"))
+                            .and_then(|c| c.get("window"))
+                            .and_then(|w| w.get("workDoneProgress"))
+                            .and_then(|v| v.as_bool())
+                        {
+                            client_supports_progress = wdp;
+                        }
+                    }
                     let id = request.id.clone();
                     match server.handle_request(request) {
                         Ok(Some(response)) => {
@@ -222,21 +272,23 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write + Send>(
                         Ok(notification) => notification,
                         Err(_) => continue,
                     };
-                    let should_exit = notification.method == "exit";
-                    let notif_uri = matches!(
-                        notification.method.as_str(),
-                        "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didSave"
-                    )
-                    .then(|| {
-                        notification
-                            .params
-                            .as_ref()
-                            .and_then(|p| p.get("textDocument"))
-                            .and_then(|td| td.get("uri"))
-                            .and_then(|u| u.as_str())
-                            .map(str::to_string)
-                    })
-                    .flatten();
+                    let method = notification.method.clone();
+                    let should_exit = method == "exit";
+                    let notif_uri = notification
+                        .params
+                        .as_ref()
+                        .and_then(|p| p.get("textDocument"))
+                        .and_then(|td| td.get("uri"))
+                        .and_then(|u| u.as_str())
+                        .map(str::to_string);
+
+                    if method == "textDocument/didClose" {
+                        if let Some(uri) = notif_uri.as_deref() {
+                            let _ = bump_uri_gen(&uri_gens, uri);
+                        }
+                    } else if method == "workspace/didChangeWatchedFiles" {
+                        bump_all_gens(&uri_gens);
+                    }
 
                     let Ok(diagnostics) = server.handle_notification(notification) else {
                         if should_exit {
@@ -257,19 +309,30 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write + Send>(
                             },
                         )?;
                     }
-                    if let (Some(tx), Some(uri)) = (proof_tx.as_ref(), notif_uri.as_deref()) {
-                        if let Some(job) = server.pending_proof_job(uri) {
-                            let gen = latest_gen.fetch_add(1, Ordering::AcqRel) + 1;
-                            let token = format!("fol-proof-{gen}");
-                            let _ = emit_progress(
-                                &shared_writer,
-                                &token,
-                                fol_json::json!({
-                                    "kind": "begin",
-                                    "title": "Verifying FOL proofs...",
-                                }),
-                            );
-                            let _ = tx.send((gen, job));
+                    if matches!(
+                        method.as_str(),
+                        "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didSave"
+                    ) {
+                        if let (Some(tx), Some(uri)) = (proof_tx.as_ref(), notif_uri.as_deref()) {
+                            let gen = bump_uri_gen(&uri_gens, uri);
+                            if let Some(job) = server.pending_proof_job(uri) {
+                                let token = if client_supports_progress {
+                                    let tok_id = next_token_id.fetch_add(1, Ordering::Relaxed) + 1;
+                                    let tok = format!("fol-proof-{tok_id}");
+                                    let _ = emit_progress(
+                                        &shared_writer,
+                                        &tok,
+                                        fol_json::json!({
+                                            "kind": "begin",
+                                            "title": "Verifying FOL proofs...",
+                                        }),
+                                    );
+                                    Some(tok)
+                                } else {
+                                    None
+                                };
+                                let _ = tx.send((gen, token, job));
+                            }
                         }
                     }
                     if should_exit {

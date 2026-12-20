@@ -21,11 +21,12 @@ pub use types::{
     LspDidCloseTextDocumentParams, LspDidOpenTextDocumentParams, LspDocumentFormattingParams,
     LspDocumentHighlight, LspDocumentLink, LspDocumentLinkOptions, LspDocumentLinkParams,
     LspDocumentRangeFormattingParams, LspDocumentSymbol, LspDocumentSymbolParams,
-    LspExperimentalCapabilities, LspFoldingRange, LspFoldingRangeParams, LspFormattingOptions,
-    LspHover, LspHoverParams, LspInitializeParams, LspInitializeResult, LspInlayHint,
-    LspInlayHintParams, LspParameterInformation, LspPrepareRenameResult, LspProofGoal,
-    LspProofGoals, LspProofGoalsParams, LspProofHypothesis, LspPublishDiagnosticsParams,
-    LspReferenceContext, LspReferenceParams, LspRenameOptions, LspRenameParams, LspSelectionRange,
+    LspExecuteCommandOptions, LspExecuteCommandParams, LspExperimentalCapabilities,
+    LspFoldingRange, LspFoldingRangeParams, LspFormattingOptions, LspHover, LspHoverParams,
+    LspInitializeParams, LspInitializeResult, LspInlayHint, LspInlayHintParams,
+    LspParameterInformation, LspPrepareRenameResult, LspProofGoal, LspProofGoals,
+    LspProofGoalsParams, LspProofHypothesis, LspPublishDiagnosticsParams, LspReferenceContext,
+    LspReferenceParams, LspRenameOptions, LspRenameParams, LspSelectionRange,
     LspSelectionRangeParams, LspSemanticTokens, LspSemanticTokensLegend, LspSemanticTokensOptions,
     LspSemanticTokensParams, LspServerCapabilities, LspServerInfo, LspSignatureHelp,
     LspSignatureHelpOptions, LspSignatureHelpParams, LspSignatureInformation,
@@ -360,15 +361,16 @@ pub(crate) fn semantic_token_type_names() -> &'static [&'static str] {
 
 type DiagnosticGroups = std::collections::BTreeMap<String, Vec<crate::LspDiagnostic>>;
 
-pub(super) struct BackgroundProofJob {
-    pub(super) uri: String,
-    pub(super) document_text: String,
-    pub(super) proof_input: fol_proof::front::ProofInput,
-    pub(super) typed_workspace: Option<fol_typecheck::TypedWorkspace>,
-    pub(super) cache_path: Option<PathBuf>,
-    pub(super) analyzed_path: String,
-    pub(super) source_path: String,
-    pub(super) base_diagnostics: Vec<crate::LspDiagnostic>,
+pub(in crate::lsp) struct BackgroundProofJob {
+    pub(in crate::lsp) uri: String,
+    pub(in crate::lsp) document_text: String,
+    pub(in crate::lsp) proof_input: fol_proof::front::ProofInput,
+    pub(in crate::lsp) proof_outcome: Arc<proofs::ProofOutcomeCache>,
+    pub(in crate::lsp) typed_workspace: Option<fol_typecheck::TypedWorkspace>,
+    pub(in crate::lsp) cache_path: Option<PathBuf>,
+    pub(in crate::lsp) analyzed_path: String,
+    pub(in crate::lsp) source_path: String,
+    pub(in crate::lsp) base_diagnostics: Vec<crate::LspDiagnostic>,
 }
 
 pub struct EditorLspServer {
@@ -419,6 +421,7 @@ impl EditorLspServer {
             uri: uri.to_string(),
             document_text: document.text.clone(),
             proof_input,
+            proof_outcome: Arc::clone(&snapshot.proof_outcome),
             typed_workspace: snapshot.typed_workspace.clone(),
             cache_path,
             analyzed_path,
@@ -440,6 +443,17 @@ impl EditorLspServer {
                 error: Some(JsonRpcError {
                     code: -32800,
                     message: "request cancelled".to_string(),
+                }),
+            }));
+        }
+        if self.session.shutdown_requested && request.method != "exit" {
+            return Ok(Some(JsonRpcResponse {
+                jsonrpc: "2.0".to_string(),
+                id: request.id,
+                result: None,
+                error: Some(JsonRpcError {
+                    code: -32600,
+                    message: "server is shutting down".to_string(),
                 }),
             }));
         }
@@ -539,6 +553,15 @@ impl EditorLspServer {
                                 }),
                                 call_hierarchy_provider: Some(true),
                                 type_hierarchy_provider: Some(true),
+                                execute_command_provider: Some(LspExecuteCommandOptions {
+                                    commands: vec![
+                                        "fol.proof.goals".to_string(),
+                                        "fol.contract.info".to_string(),
+                                        "fol.code.run".to_string(),
+                                        "fol.std.implementations".to_string(),
+                                        "fol.asm.inspect".to_string(),
+                                    ],
+                                }),
                                 experimental: Some(LspExperimentalCapabilities { fol_goals: true }),
                             },
                             server_info: LspServerInfo {
@@ -941,6 +964,16 @@ impl EditorLspServer {
                     jsonrpc: "2.0".to_string(),
                     id: request.id,
                     result: Some(serialize_result(&result)?),
+                    error: None,
+                }))
+            }
+            "workspace/executeCommand" => {
+                let params: LspExecuteCommandParams = from_params(request.params)?;
+                let result = self.execute_command(&params.command, &params.arguments)?;
+                Ok(Some(JsonRpcResponse {
+                    jsonrpc: "2.0".to_string(),
+                    id: request.id,
+                    result: Some(result),
                     error: None,
                 }))
             }
@@ -2027,6 +2060,177 @@ impl EditorLspServer {
         Ok(links)
     }
 
+    pub fn execute_command(
+        &mut self,
+        command: &str,
+        arguments: &[fol_json::Value],
+    ) -> EditorResult<fol_json::Value> {
+        let uri_arg = arguments.first().and_then(|v| v.as_str());
+        let name_arg = arguments.get(1).and_then(|v| v.as_str());
+        match command {
+            "fol.proof.goals" => {
+                let Some(uri_str) = uri_arg else {
+                    return Ok(fol_json::Value::Null);
+                };
+                let uri = EditorDocumentUri::parse(uri_str)?;
+                let snapshot = self.snapshot_for_uri(&uri)?;
+                let Some((_, program)) = snapshot.current_resolved_package() else {
+                    return Ok(fol_json::Value::Null);
+                };
+                let target_sym = program.all_symbols().find(|s| {
+                    s.kind == fol_resolver::SymbolKind::Theorem
+                        && name_arg.is_none_or(|n| s.name == n)
+                });
+                let Some(origin) = target_sym.and_then(|s| s.origin.as_ref()) else {
+                    return Ok(fol_json::Value::Null);
+                };
+                let pos = LspPosition {
+                    line: origin.line.saturating_sub(1) as u32,
+                    character: origin.column.saturating_sub(1) as u32,
+                };
+                serialize_result(&snapshot.proof_goals_at(pos))
+            }
+            "fol.std.implementations" => {
+                let Some(uri_str) = uri_arg else {
+                    return Ok(fol_json::json!([]));
+                };
+                let uri = EditorDocumentUri::parse(uri_str)?;
+                let snapshot = self.snapshot_for_uri(&uri)?;
+                let Some((_, program)) = snapshot.current_resolved_package() else {
+                    return Ok(fol_json::json!([]));
+                };
+                let target_sym = program.all_symbols().find(|s| {
+                    s.kind == fol_resolver::SymbolKind::Standard
+                        && name_arg.is_none_or(|n| s.name == n)
+                });
+                let Some(origin) = target_sym.and_then(|s| s.origin.as_ref()) else {
+                    return Ok(fol_json::json!([]));
+                };
+                let pos = LspPosition {
+                    line: origin.line.saturating_sub(1) as u32,
+                    character: origin.column.saturating_sub(1) as u32,
+                };
+                let mut locations = snapshot.implementations_at(pos);
+                for loc in &mut locations {
+                    location_to_utf16(&self.session, loc);
+                }
+                serialize_result(&locations)
+            }
+            "fol.contract.info" => {
+                let Some(uri_str) = uri_arg else {
+                    return Ok(fol_json::Value::Null);
+                };
+                let uri = EditorDocumentUri::parse(uri_str)?;
+                let snapshot = self.snapshot_for_uri(&uri)?;
+                let Some((_, program)) = snapshot.current_resolved_package() else {
+                    return Ok(fol_json::Value::Null);
+                };
+                let status = program
+                    .all_symbols()
+                    .find(|s| {
+                        s.kind == fol_resolver::SymbolKind::Routine
+                            && name_arg.is_none_or(|n| s.name == n)
+                    })
+                    .and_then(|s| snapshot.routine_contract_code_lens_title(s));
+                Ok(fol_json::json!({
+                    "routine": name_arg.unwrap_or_default(),
+                    "status": status.unwrap_or_default(),
+                }))
+            }
+            "fol.asm.inspect" => {
+                let Some(uri_str) = uri_arg else {
+                    return Ok(fol_json::Value::Null);
+                };
+                let uri = EditorDocumentUri::parse(uri_str)?;
+                let snapshot = self.snapshot_for_uri(&uri)?;
+                if let Some(asm_snap) = snapshot.asm_snapshot.as_ref() {
+                    let funcs: Vec<fol_json::Value> = asm_snap
+                        .module
+                        .functions()
+                        .zip(asm_snap.report.functions.iter())
+                        .filter(|(f, _)| name_arg.is_none_or(|n| n.is_empty() || f.name == n))
+                        .map(|(f, a)| {
+                            fol_json::json!({
+                                "name": f.name,
+                                "arch": f.arch.to_string(),
+                                "bytes": asm_snap.assembled_sizes.get(&f.name).copied().unwrap_or(0),
+                                "instructions": a.instruction_count,
+                                "abi_compliant": a.abi_compliant,
+                                "clobbered": a.callee_saved_clobbered,
+                                "stack_delta": a.net_stack_delta,
+                            })
+                        })
+                        .collect();
+                    return Ok(fol_json::json!({ "functions": funcs }));
+                }
+                let lenses = snapshot.code_lenses(uri.as_str());
+                let summaries: Vec<String> = lenses
+                    .into_iter()
+                    .filter_map(|l| l.command)
+                    .filter(|c| c.command == "fol.asm.inspect")
+                    .map(|c| c.title)
+                    .collect();
+                Ok(fol_json::json!({ "summaries": summaries }))
+            }
+            "fol.code.run" => {
+                let target_uri = uri_arg.unwrap_or_default();
+                let package_root = uri_arg
+                    .and_then(|u| EditorDocumentUri::parse(u).ok())
+                    .and_then(|uri| uri.to_file_path().ok())
+                    .and_then(|p| self.cached_document_mapping(&p).ok())
+                    .and_then(|m| m.package_root)
+                    .map(|p| p.display().to_string());
+                Ok(fol_json::json!({
+                    "command": "fol code run",
+                    "uri": target_uri,
+                    "packageRoot": package_root,
+                }))
+            }
+            other => Err(EditorError::new(
+                EditorErrorKind::InvalidInput,
+                format!("unknown executeCommand '{other}'"),
+            )),
+        }
+    }
+
+    fn snapshot_for_uri(
+        &mut self,
+        uri: &EditorDocumentUri,
+    ) -> EditorResult<Arc<semantic::SemanticSnapshot>> {
+        if let Some(document) = self.session.documents.get(uri).cloned() {
+            return self.semantic_snapshot(uri, &document);
+        }
+        let path = uri.to_file_path()?;
+        let text = fs::read_to_string(&path).map_err(|error| {
+            EditorError::new(
+                EditorErrorKind::InvalidDocumentPath,
+                format!("failed to read '{}': {error}", path.display()),
+            )
+        })?;
+        let document = EditorDocument::new(uri.clone(), 0, text)?;
+        self.semantic_snapshot(uri, &document)
+    }
+
+    fn convert_range_for_uri(&self, uri_str: &str, range: &mut LspRange) {
+        if let Some(uri) = canonical_file_uri(uri_str) {
+            if let Some(text) = source_text_for_uri(&self.session, &uri) {
+                if let Some(converted) = crate::positions::scalar_range_to_utf16(&text, *range) {
+                    *range = converted;
+                }
+            }
+        }
+    }
+
+    fn convert_call_hierarchy_item(&self, item: &mut LspCallHierarchyItem) {
+        self.convert_range_for_uri(&item.uri, &mut item.range);
+        self.convert_range_for_uri(&item.uri, &mut item.selection_range);
+    }
+
+    fn convert_type_hierarchy_item(&self, item: &mut LspTypeHierarchyItem) {
+        self.convert_range_for_uri(&item.uri, &mut item.range);
+        self.convert_range_for_uri(&item.uri, &mut item.selection_range);
+    }
+
     pub fn prepare_call_hierarchy(
         &mut self,
         uri: &EditorDocumentUri,
@@ -2035,7 +2239,13 @@ impl EditorLspServer {
         let document = self.open_document(uri)?.clone();
         let position = scalar_position_for_document(&document, position)?;
         let snapshot = self.semantic_snapshot(uri, &document)?;
-        Ok(snapshot.prepare_call_hierarchy(position))
+        let mut items = snapshot.prepare_call_hierarchy(position);
+        if let Some(list) = items.as_mut() {
+            for item in list {
+                self.convert_call_hierarchy_item(item);
+            }
+        }
+        Ok(items)
     }
 
     pub fn call_hierarchy_incoming(
@@ -2043,9 +2253,16 @@ impl EditorLspServer {
         item: &LspCallHierarchyItem,
     ) -> EditorResult<Vec<LspCallHierarchyIncomingCall>> {
         let uri = EditorDocumentUri::parse(&item.uri)?;
-        let document = self.open_document(&uri)?.clone();
-        let snapshot = self.semantic_snapshot(&uri, &document)?;
-        Ok(snapshot.call_hierarchy_incoming(item))
+        let snapshot = self.snapshot_for_uri(&uri)?;
+        let mut calls = snapshot.call_hierarchy_incoming(item);
+        for call in &mut calls {
+            self.convert_call_hierarchy_item(&mut call.from);
+            let from_uri = call.from.uri.clone();
+            for range in &mut call.from_ranges {
+                self.convert_range_for_uri(&from_uri, range);
+            }
+        }
+        Ok(calls)
     }
 
     pub fn call_hierarchy_outgoing(
@@ -2053,9 +2270,15 @@ impl EditorLspServer {
         item: &LspCallHierarchyItem,
     ) -> EditorResult<Vec<LspCallHierarchyOutgoingCall>> {
         let uri = EditorDocumentUri::parse(&item.uri)?;
-        let document = self.open_document(&uri)?.clone();
-        let snapshot = self.semantic_snapshot(&uri, &document)?;
-        Ok(snapshot.call_hierarchy_outgoing(item))
+        let snapshot = self.snapshot_for_uri(&uri)?;
+        let mut calls = snapshot.call_hierarchy_outgoing(item);
+        for call in &mut calls {
+            self.convert_call_hierarchy_item(&mut call.to);
+            for range in &mut call.from_ranges {
+                self.convert_range_for_uri(&item.uri, range);
+            }
+        }
+        Ok(calls)
     }
 
     pub fn prepare_type_hierarchy(
@@ -2066,7 +2289,13 @@ impl EditorLspServer {
         let document = self.open_document(uri)?.clone();
         let position = scalar_position_for_document(&document, position)?;
         let snapshot = self.semantic_snapshot(uri, &document)?;
-        Ok(snapshot.prepare_type_hierarchy(position))
+        let mut items = snapshot.prepare_type_hierarchy(position);
+        if let Some(list) = items.as_mut() {
+            for item in list {
+                self.convert_type_hierarchy_item(item);
+            }
+        }
+        Ok(items)
     }
 
     pub fn type_hierarchy_supertypes(
@@ -2074,9 +2303,12 @@ impl EditorLspServer {
         item: &LspTypeHierarchyItem,
     ) -> EditorResult<Vec<LspTypeHierarchyItem>> {
         let uri = EditorDocumentUri::parse(&item.uri)?;
-        let document = self.open_document(&uri)?.clone();
-        let snapshot = self.semantic_snapshot(&uri, &document)?;
-        Ok(snapshot.type_hierarchy_supertypes(item))
+        let snapshot = self.snapshot_for_uri(&uri)?;
+        let mut items = snapshot.type_hierarchy_supertypes(item);
+        for entry in &mut items {
+            self.convert_type_hierarchy_item(entry);
+        }
+        Ok(items)
     }
 
     pub fn type_hierarchy_subtypes(
@@ -2084,9 +2316,12 @@ impl EditorLspServer {
         item: &LspTypeHierarchyItem,
     ) -> EditorResult<Vec<LspTypeHierarchyItem>> {
         let uri = EditorDocumentUri::parse(&item.uri)?;
-        let document = self.open_document(&uri)?.clone();
-        let snapshot = self.semantic_snapshot(&uri, &document)?;
-        Ok(snapshot.type_hierarchy_subtypes(item))
+        let snapshot = self.snapshot_for_uri(&uri)?;
+        let mut items = snapshot.type_hierarchy_subtypes(item);
+        for entry in &mut items {
+            self.convert_type_hierarchy_item(entry);
+        }
+        Ok(items)
     }
 
     pub fn semantic_tokens(&mut self, uri: &EditorDocumentUri) -> EditorResult<LspSemanticTokens> {

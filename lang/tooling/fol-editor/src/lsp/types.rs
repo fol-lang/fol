@@ -123,6 +123,7 @@ pub struct LspServerCapabilities {
     pub document_link_provider: Option<LspDocumentLinkOptions>,
     pub call_hierarchy_provider: Option<bool>,
     pub type_hierarchy_provider: Option<bool>,
+    pub execute_command_provider: Option<LspExecuteCommandOptions>,
     pub experimental: Option<LspExperimentalCapabilities>,
 }
 fol_json::json_struct! {
@@ -151,6 +152,7 @@ fol_json::json_struct! {
         document_link_provider: "documentLinkProvider" [default, skip_if = Option::is_none],
         call_hierarchy_provider: "callHierarchyProvider" [default, skip_if = Option::is_none],
         type_hierarchy_provider: "typeHierarchyProvider" [default, skip_if = Option::is_none],
+        execute_command_provider: "executeCommandProvider" [default, skip_if = Option::is_none],
         experimental: "experimental" [default, skip_if = Option::is_none],
     }
 }
@@ -1147,6 +1149,28 @@ fol_json::json_struct! {
         text_document: "textDocument",
         range: "range",
         options: "options" [default, skip_if = Option::is_none],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspExecuteCommandOptions {
+    pub commands: Vec<String>,
+}
+fol_json::json_struct! {
+    LspExecuteCommandOptions {
+        commands: "commands" [default],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspExecuteCommandParams {
+    pub command: String,
+    pub arguments: Vec<fol_json::Value>,
+}
+fol_json::json_struct! {
+    LspExecuteCommandParams {
+        command: "command",
+        arguments: "arguments" [default, skip_if = Vec::is_empty],
     }
 }
 

@@ -141,7 +141,7 @@ pub(super) fn analyze_document_semantics_with_options<'a>(
             typed_workspace: None,
             c_imports: Vec::new(),
             proof_input: None,
-            proof_outcome: super::proofs::ProofOutcomeCache::new(),
+            proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
             span_index: std::sync::OnceLock::new(),
             asm_snapshot: None,
         });
@@ -279,7 +279,7 @@ fn analyze_document_in_roots(
                 typed_workspace: None,
                 c_imports: Vec::new(),
                 proof_input: None,
-                proof_outcome: super::proofs::ProofOutcomeCache::new(),
+                proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
                 span_index: std::sync::OnceLock::new(),
                 asm_snapshot: None,
             });
@@ -310,7 +310,7 @@ fn analyze_document_in_roots(
                     typed_workspace: None,
                     c_imports: Vec::new(),
                     proof_input: None,
-                    proof_outcome: super::proofs::ProofOutcomeCache::new(),
+                    proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
                     span_index: std::sync::OnceLock::new(),
                     asm_snapshot: None,
                 });
@@ -357,7 +357,7 @@ fn analyze_document_in_roots(
                         typed_workspace: None,
                         c_imports: Vec::new(),
                         proof_input: None,
-                        proof_outcome: super::proofs::ProofOutcomeCache::new(),
+                        proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
                         span_index: std::sync::OnceLock::new(),
                         asm_snapshot: None,
                     });
@@ -414,7 +414,7 @@ fn analyze_document_in_roots(
                     typed_workspace: None,
                     c_imports: Vec::new(),
                     proof_input: None,
-                    proof_outcome: super::proofs::ProofOutcomeCache::new(),
+                    proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
                     span_index: std::sync::OnceLock::new(),
                     asm_snapshot: None,
                 });
@@ -458,7 +458,7 @@ fn analyze_document_in_roots(
                     typed_workspace: Some(typed_workspace),
                     c_imports,
                     proof_input,
-                    proof_outcome: super::proofs::ProofOutcomeCache::new(),
+                    proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
                     span_index: std::sync::OnceLock::new(),
                     asm_snapshot: None,
                 };
@@ -496,7 +496,7 @@ fn analyze_document_in_roots(
                     typed_workspace: None,
                     c_imports,
                     proof_input,
-                    proof_outcome: super::proofs::ProofOutcomeCache::new(),
+                    proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
                     span_index: std::sync::OnceLock::new(),
                     asm_snapshot: None,
                 })
@@ -568,7 +568,7 @@ fn analyze_document_in_roots(
             typed_workspace,
             c_imports: Vec::new(),
             proof_input,
-            proof_outcome: super::proofs::ProofOutcomeCache::new(),
+            proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
             span_index: std::sync::OnceLock::new(),
             asm_snapshot: None,
         };
