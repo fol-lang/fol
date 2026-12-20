@@ -45,12 +45,20 @@ use crate::{
 
 fn editor_completion_to_lsp(item: EditorCompletionItem) -> LspCompletionItem {
     let insert_text_format = (item.kind == 15 && item.insert_text.is_some()).then_some(2);
+    let filter_text = (item.kind == 15 && item.label.contains(' ')).then(|| {
+        item.label
+            .split_whitespace()
+            .next()
+            .unwrap_or(&item.label)
+            .to_string()
+    });
     LspCompletionItem {
         label: item.label,
         kind: item.kind,
         detail: item.detail,
         documentation: None,
         sort_text: None,
+        filter_text,
         insert_text: item.insert_text,
         insert_text_format,
         additional_text_edits: Vec::new(),
@@ -1266,8 +1274,13 @@ impl EditorLspServer {
         let position = scalar_position_for_document(&document, position)?;
         if asm::is_asm_path(document.path.as_path()) {
             let snapshot = self.semantic_snapshot(uri, &document)?;
-            let mut hit =
-                asm::hover_asm_document(&document, snapshot.asm_snapshot.as_ref(), position);
+            let cached = snapshot.asm_snapshot.as_ref().or_else(|| {
+                self.session
+                    .last_good_snapshots
+                    .get(uri.as_str())
+                    .and_then(|s| s.asm_snapshot.as_ref())
+            });
+            let mut hit = asm::hover_asm_document(&document, cached, position);
             if let Some(range) = hit.as_mut().and_then(|hover| hover.range.as_mut()) {
                 if let Some(converted) =
                     crate::positions::scalar_range_to_utf16(&document.text, *range)
@@ -1423,6 +1436,9 @@ impl EditorLspServer {
             hit = snapshot.hover_inline_asm(&document, position);
         }
         if hit.is_none() && raw_fallback_allowed {
+            hit = snapshot.hover_proof_tactic_at(position);
+        }
+        if hit.is_none() && raw_fallback_allowed {
             hit = snapshot.hover_for_expression_at(position);
         }
         let owned_type_site = current_line
@@ -1479,6 +1495,11 @@ impl EditorLspServer {
                 snapshot
                     .method_target_symbol_at(position)
                     .and_then(|symbol_id| snapshot.definition_for_symbol(symbol_id))
+            })
+            .or_else(|| {
+                let program = snapshot.current_program()?;
+                let analyzed_path = snapshot.analyzed_path.as_deref()?;
+                asm::definition_inline_asm_in_fol(&document, program, analyzed_path, position)
             });
         if let Some(location) = location.as_mut() {
             location_to_utf16(&self.session, location);
@@ -1507,6 +1528,17 @@ impl EditorLspServer {
         let document = self.open_document(uri)?.clone();
         let position = scalar_position_for_document(&document, position)?;
         let snapshot = self.semantic_snapshot(uri, &document)?;
+        if asm::is_asm_path(document.path.as_path()) {
+            let cached = snapshot.asm_snapshot.as_ref().or_else(|| {
+                self.session
+                    .last_good_snapshots
+                    .get(uri.as_str())
+                    .and_then(|s| s.asm_snapshot.as_ref())
+            });
+            return Ok(asm::signature_help_asm_document(
+                &document, cached, position,
+            ));
+        }
         Ok(snapshot.signature_help(&document, position))
     }
 
@@ -1523,7 +1555,17 @@ impl EditorLspServer {
             diagnostic_to_scalar(&document, diagnostic);
         }
         let snapshot = self.semantic_snapshot(uri, &document)?;
-        let mut actions = snapshot.code_actions(&document, uri.as_str(), range, &diagnostics);
+        let mut actions = if asm::is_asm_path(document.path.as_path()) {
+            let cached = snapshot.asm_snapshot.as_ref().or_else(|| {
+                self.session
+                    .last_good_snapshots
+                    .get(uri.as_str())
+                    .and_then(|s| s.asm_snapshot.as_ref())
+            });
+            asm::code_actions_asm_document(&document, cached, uri.as_str(), range)
+        } else {
+            snapshot.code_actions(&document, uri.as_str(), range, &diagnostics)
+        };
         for action in &mut actions {
             for diagnostic in &mut action.diagnostics {
                 diagnostic_to_utf16(&self.session, &document, diagnostic);
@@ -1617,7 +1659,19 @@ impl EditorLspServer {
         } else if let Some(symbol_id) = snapshot.method_target_symbol_at(position) {
             snapshot.references_for_symbol(symbol_id, include_declaration)
         } else {
-            Vec::new()
+            snapshot
+                .current_program()
+                .zip(snapshot.analyzed_path.as_deref())
+                .and_then(|(program, path)| {
+                    asm::references_inline_asm_in_fol(
+                        &document,
+                        program,
+                        path,
+                        position,
+                        include_declaration,
+                    )
+                })
+                .unwrap_or_default()
         };
         for location in &mut locations {
             location_to_utf16(&self.session, location);
@@ -1634,6 +1688,17 @@ impl EditorLspServer {
         let document = self.open_document(uri)?.clone();
         let position = scalar_position_for_document(&document, position)?;
         let snapshot = self.semantic_snapshot(uri, &document)?;
+        if asm::is_asm_path(document.path.as_path()) {
+            let cached = snapshot.asm_snapshot.as_ref().or_else(|| {
+                self.session
+                    .last_good_snapshots
+                    .get(uri.as_str())
+                    .and_then(|s| s.asm_snapshot.as_ref())
+            });
+            let mut edit = asm::rename_asm_document(&document, cached, position, new_name)?;
+            workspace_edit_to_utf16(&self.session, &mut edit);
+            return Ok(edit);
+        }
         let reference = snapshot.reference_at(position).ok_or_else(|| {
             EditorError::new(
                 EditorErrorKind::InvalidInput,
@@ -1815,16 +1880,18 @@ impl EditorLspServer {
         let position = scalar_position_for_document(&document, position)?;
         if asm::is_asm_path(document.path.as_path()) {
             let snapshot = self.semantic_snapshot(uri, &document)?;
+            let cached = snapshot.asm_snapshot.as_ref().or_else(|| {
+                self.session
+                    .last_good_snapshots
+                    .get(uri.as_str())
+                    .and_then(|s| s.asm_snapshot.as_ref())
+            });
             return Ok(LspCompletionList {
                 is_incomplete: false,
-                items: asm::completion_asm_document(
-                    &document,
-                    snapshot.asm_snapshot.as_ref(),
-                    position,
-                )
-                .into_iter()
-                .map(editor_completion_to_lsp)
-                .collect(),
+                items: asm::completion_asm_document(&document, cached, position)
+                    .into_iter()
+                    .map(editor_completion_to_lsp)
+                    .collect(),
             });
         }
         if completion_cursor_is_protected(&document, position) {
@@ -1835,6 +1902,28 @@ impl EditorLspServer {
         }
         let completion_context = completion_context_with_lsp(&document, position, context);
         let snapshot = self.semantic_snapshot(uri, &document)?;
+        let inline_asm_items = snapshot
+            .current_program()
+            .zip(snapshot.analyzed_path.as_deref())
+            .and_then(|(program, path)| {
+                asm::completion_inline_asm_in_fol(&document, program, path, position)
+            })
+            .or_else(|| {
+                self.session
+                    .last_good_snapshots
+                    .get(uri.as_str())
+                    .and_then(|last| {
+                        let program = last.current_program()?;
+                        let path = last.analyzed_path.as_deref()?;
+                        asm::completion_inline_asm_in_fol(&document, program, path, position)
+                    })
+            });
+        if let Some(items) = inline_asm_items {
+            return Ok(LspCompletionList {
+                is_incomplete: false,
+                items: items.into_iter().map(editor_completion_to_lsp).collect(),
+            });
+        }
         let raw_items = if snapshot.resolved_workspace.is_none() {
             match completion_context {
                 completion_helpers::CompletionContext::DotTrigger {
@@ -1936,7 +2025,17 @@ impl EditorLspServer {
         let document = self.open_document(uri)?.clone();
         let position = scalar_position_for_document(&document, position)?;
         let snapshot = self.semantic_snapshot(uri, &document)?;
-        let mut highlights = snapshot.document_highlights_at(&document, position);
+        let mut highlights = if asm::is_asm_path(document.path.as_path()) {
+            let cached = snapshot.asm_snapshot.as_ref().or_else(|| {
+                self.session
+                    .last_good_snapshots
+                    .get(uri.as_str())
+                    .and_then(|s| s.asm_snapshot.as_ref())
+            });
+            asm::document_highlights_asm_document(&document, cached, position)
+        } else {
+            snapshot.document_highlights_at(&document, position)
+        };
         for highlight in &mut highlights {
             if let Some(range) =
                 crate::positions::scalar_range_to_utf16(&document.text, highlight.range)
@@ -1955,7 +2054,17 @@ impl EditorLspServer {
         let document = self.open_document(uri)?.clone();
         let position = scalar_position_for_document(&document, position)?;
         let snapshot = self.semantic_snapshot(uri, &document)?;
-        let mut result = snapshot.prepare_rename_at(position);
+        let mut result = if asm::is_asm_path(document.path.as_path()) {
+            let cached = snapshot.asm_snapshot.as_ref().or_else(|| {
+                self.session
+                    .last_good_snapshots
+                    .get(uri.as_str())
+                    .and_then(|s| s.asm_snapshot.as_ref())
+            });
+            asm::prepare_rename_asm_document(&document, cached, position)
+        } else {
+            snapshot.prepare_rename_at(position)
+        };
         if let Some(result) = result.as_mut() {
             if let Some(range) =
                 crate::positions::scalar_range_to_utf16(&document.text, result.range)
@@ -1972,6 +2081,15 @@ impl EditorLspServer {
     ) -> EditorResult<Vec<LspFoldingRange>> {
         let document = self.open_document(uri)?.clone();
         let snapshot = self.semantic_snapshot(uri, &document)?;
+        if asm::is_asm_path(document.path.as_path()) {
+            let cached = snapshot.asm_snapshot.as_ref().or_else(|| {
+                self.session
+                    .last_good_snapshots
+                    .get(uri.as_str())
+                    .and_then(|s| s.asm_snapshot.as_ref())
+            });
+            return Ok(asm::folding_ranges_asm_document(&document, cached));
+        }
         Ok(snapshot.folding_ranges(&document))
     }
 
@@ -2342,7 +2460,17 @@ impl EditorLspServer {
     pub fn semantic_tokens(&mut self, uri: &EditorDocumentUri) -> EditorResult<LspSemanticTokens> {
         let document = self.open_document(uri)?.clone();
         let snapshot = self.semantic_snapshot(uri, &document)?;
-        let data = snapshot.semantic_tokens_for_current_path();
+        let data = if asm::is_asm_path(document.path.as_path()) {
+            let cached = snapshot.asm_snapshot.as_ref().or_else(|| {
+                self.session
+                    .last_good_snapshots
+                    .get(uri.as_str())
+                    .and_then(|s| s.asm_snapshot.as_ref())
+            });
+            asm::semantic_tokens_asm_document(&document, cached)
+        } else {
+            snapshot.semantic_tokens_for_current_path()
+        };
         Ok(LspSemanticTokens {
             data: crate::positions::scalar_semantic_tokens_to_utf16(&document.text, &data)
                 .unwrap_or(data),
@@ -2440,7 +2568,9 @@ impl EditorLspServer {
             self.session.config.async_proofs,
         )?);
         if self.session.documents.get(uri).is_some() {
-            if snapshot.resolved_workspace.is_some() && snapshot.typed_workspace.is_some() {
+            if (snapshot.resolved_workspace.is_some() && snapshot.typed_workspace.is_some())
+                || snapshot.asm_snapshot.is_some()
+            {
                 self.session
                     .last_good_snapshots
                     .insert(uri.as_str().to_string(), Arc::clone(&snapshot));

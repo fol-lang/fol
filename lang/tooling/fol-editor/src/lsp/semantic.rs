@@ -189,32 +189,67 @@ impl SemanticSnapshot {
                     .program
                     .method_call_target(call_site.callee_syntax_id)
             })?;
-        let declared_type = typed_package
-            .program
-            .typed_symbol(symbol_id)?
-            .declared_type?;
-        let signature = match typed_package.program.type_table().get(declared_type) {
-            Some(fol_typecheck::CheckedType::Routine(signature)) => signature,
-            _ => return None,
+        let callee_name = program
+            .symbol(symbol_id)
+            .map(|symbol| symbol.name.as_str())
+            .unwrap_or(&call_site.display_name);
+        let table = typed_package.program.type_table();
+        let (parameters, return_type, error_type) = if let Some(log_sig) =
+            typed_package.program.log_signature(symbol_id)
+        {
+            let params = log_sig
+                .params
+                .iter()
+                .map(|p| format!("{}: {}", p.name(), render_checked_type(table, p.type_id())))
+                .collect::<Vec<_>>();
+            (
+                params,
+                Some(render_checked_type(table, log_sig.relation_type)),
+                None,
+            )
+        } else {
+            let declared_type = typed_package
+                .program
+                .typed_symbol(symbol_id)?
+                .declared_type?;
+            match table.get(declared_type) {
+                Some(fol_typecheck::CheckedType::Routine(signature)) => {
+                    let params = signature
+                        .params
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, type_id)| {
+                            let ty = render_checked_type(table, *type_id);
+                            match signature.param_names.get(idx).map(String::as_str) {
+                                Some(name) if !name.is_empty() && name != "_" => {
+                                    format!("{name}: {ty}")
+                                }
+                                _ => ty,
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    (
+                        params,
+                        signature
+                            .return_type
+                            .map(|type_id| render_checked_type(table, type_id)),
+                        signature
+                            .error_type
+                            .map(|type_id| render_checked_type(table, type_id)),
+                    )
+                }
+                Some(fol_typecheck::CheckedType::Relation { columns }) => {
+                    let params = columns
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, col)| format!("col{idx}: {}", render_checked_type(table, *col)))
+                        .collect::<Vec<_>>();
+                    (params, Some("bol | set | rel".to_string()), None)
+                }
+                _ => return None,
+            }
         };
-        let parameters = signature
-            .params
-            .iter()
-            .map(|type_id| render_checked_type(typed_package.program.type_table(), *type_id))
-            .collect::<Vec<_>>();
-        let label = render_signature_label(
-            program
-                .symbol(symbol_id)
-                .map(|symbol| symbol.name.as_str())
-                .unwrap_or(&call_site.display_name),
-            &parameters,
-            signature
-                .return_type
-                .map(|type_id| render_checked_type(typed_package.program.type_table(), type_id)),
-            signature
-                .error_type
-                .map(|type_id| render_checked_type(typed_package.program.type_table(), type_id)),
-        );
+        let label = render_signature_label(callee_name, &parameters, return_type, error_type);
         let active_parameter = if parameters.is_empty() {
             None
         } else {
@@ -884,7 +919,14 @@ impl SemanticSnapshot {
                 return dedupe_completion_items(items);
             }
         }
-        let mut items = self.local_completion_items(position);
+        let mut items = Vec::new();
+        if !pipe_stage {
+            if let Some(rec_fields) = self.record_literal_field_completion_items(document, position)
+            {
+                items.extend(rec_fields);
+            }
+        }
+        items.extend(self.local_completion_items(position));
         items.extend(self.current_package_top_level_completion_items());
         items.extend(self.import_alias_completion_items(position));
         if pipe_stage {
@@ -1056,6 +1098,15 @@ impl SemanticSnapshot {
                         return items;
                     }
                 }
+                if !pipe_stage {
+                    if let Some(rec_fields) =
+                        self.record_literal_field_completion_items(document, position)
+                    {
+                        let mut combined = rec_fields;
+                        combined.extend(self.fallback_local_scope_items(document, position));
+                        return dedupe_completion_items(combined);
+                    }
+                }
                 if position_to_offset(&document.text, position).is_none() {
                     if let Some(line) = document
                         .text
@@ -1200,39 +1251,87 @@ impl SemanticSnapshot {
         let typed_program = &typed_package.program;
         let table = typed_program.type_table();
 
-        let mut segments = receiver.split('.');
-        let root_name = segments.next()?;
-        let root_key = fol_types::canonical_identifier_key(root_name);
+        let segments = parse_receiver_segments(receiver);
+        let root_seg = segments.first()?;
+        let root_key = fol_types::canonical_identifier_key(&root_seg.name);
         let root_symbol_id = loop {
             let named = program.symbols_named_in_scope(scope_id, &root_key);
-            if let Some(symbol) = named.into_iter().find(|symbol| {
-                matches!(
-                    symbol.kind,
-                    fol_resolver::SymbolKind::ValueBinding
-                        | fol_resolver::SymbolKind::LabelBinding
-                        | fol_resolver::SymbolKind::DestructureBinding
-                        | fol_resolver::SymbolKind::Parameter
-                        | fol_resolver::SymbolKind::Capture
-                        | fol_resolver::SymbolKind::LoopBinder
-                        | fol_resolver::SymbolKind::RollingBinder
-                )
-            }) {
+            let matched = if root_seg.is_call {
+                named
+                    .into_iter()
+                    .find(|s| s.kind == fol_resolver::SymbolKind::Routine)
+            } else {
+                named.into_iter().find(|symbol| {
+                    matches!(
+                        symbol.kind,
+                        fol_resolver::SymbolKind::ValueBinding
+                            | fol_resolver::SymbolKind::LabelBinding
+                            | fol_resolver::SymbolKind::DestructureBinding
+                            | fol_resolver::SymbolKind::Parameter
+                            | fol_resolver::SymbolKind::Capture
+                            | fol_resolver::SymbolKind::LoopBinder
+                            | fol_resolver::SymbolKind::RollingBinder
+                            | fol_resolver::SymbolKind::Type
+                            | fol_resolver::SymbolKind::Alias
+                    )
+                })
+            };
+            if let Some(symbol) = matched {
                 break symbol.id;
             }
             scope_id = program.scope(scope_id)?.parent?;
         };
 
         let mut current_type = typed_program.typed_symbol(root_symbol_id)?.declared_type?;
-        for field_name in segments {
-            let field_key = fol_types::canonical_identifier_key(field_name);
-            let resolved_ty = unwrap_record_type(typed_program, current_type)?;
-            let fol_typecheck::CheckedType::Record { fields } = table.get(resolved_ty)? else {
+        if root_seg.is_call {
+            let fol_typecheck::CheckedType::Routine(sig) = table.get(current_type)? else {
                 return None;
             };
-            let (_, &next_ty) = fields
-                .iter()
-                .find(|(k, _)| fol_types::canonical_identifier_key(k) == field_key)?;
-            current_type = next_ty;
+            current_type = sig.return_type?;
+        }
+        for _ in 0..root_seg.index_count {
+            current_type = unwrap_indexed_element_type(typed_program, current_type)?;
+        }
+
+        for seg in &segments[1..] {
+            let seg_key = fol_types::canonical_identifier_key(&seg.name);
+            if seg.is_call {
+                let target_sym = declared_symbol_of_type(typed_program, current_type);
+                let unwrapped =
+                    unwrap_record_type(typed_program, current_type).unwrap_or(current_type);
+                let method_ret = typed_program.all_typed_symbols().find_map(|tsym| {
+                    let recv = tsym.receiver_type?;
+                    let matches = recv == current_type
+                        || recv == unwrapped
+                        || target_sym.is_some_and(|t| {
+                            declared_symbol_of_type(typed_program, recv) == Some(t)
+                        });
+                    if !matches {
+                        return None;
+                    }
+                    let sym = program.symbol(tsym.symbol_id)?;
+                    if fol_types::canonical_identifier_key(&sym.name) != seg_key {
+                        return None;
+                    }
+                    match table.get(tsym.declared_type?)? {
+                        fol_typecheck::CheckedType::Routine(sig) => sig.return_type,
+                        _ => None,
+                    }
+                })?;
+                current_type = method_ret;
+            } else {
+                let resolved_ty = unwrap_record_type(typed_program, current_type)?;
+                let fol_typecheck::CheckedType::Record { fields } = table.get(resolved_ty)? else {
+                    return None;
+                };
+                let (_, &next_ty) = fields
+                    .iter()
+                    .find(|(k, _)| fol_types::canonical_identifier_key(k) == seg_key)?;
+                current_type = next_ty;
+            }
+            for _ in 0..seg.index_count {
+                current_type = unwrap_indexed_element_type(typed_program, current_type)?;
+            }
         }
 
         let mut items = Vec::new();
@@ -1250,6 +1349,27 @@ impl SemanticSnapshot {
 
         let target_symbol = declared_symbol_of_type(typed_program, current_type);
         let unwrapped_ty = unwrap_record_type(typed_program, current_type).unwrap_or(current_type);
+
+        // 0. Entry (`ent`) variants (`Color.`)
+        let entry_ty = unwrap_entry_type(typed_program, current_type);
+        if let Some(ety) = entry_ty {
+            if let Some(layout) = typed_program.entry_layout(ety) {
+                for variant in layout {
+                    let detail = variant
+                        .payload
+                        .map(|ty| format!("({})", render_checked_type(table, ty)))
+                        .unwrap_or_else(|| "variant".to_string());
+                    push_item(variant.name.clone(), 20, detail);
+                }
+            } else if let Some(fol_typecheck::CheckedType::Entry { variants }) = table.get(ety) {
+                for (name, payload) in variants {
+                    let detail = payload
+                        .map(|ty| format!("({})", render_checked_type(table, ty)))
+                        .unwrap_or_else(|| "variant".to_string());
+                    push_item(name.clone(), 20, detail);
+                }
+            }
+        }
 
         // 1. Record fields
         if let Some(fol_typecheck::CheckedType::Record { fields }) = table.get(unwrapped_ty) {
@@ -1375,6 +1495,131 @@ impl SemanticSnapshot {
             }
         }
 
+        // 4. Built-in container & string helpers
+        let value_ty = peel_ownership_type(typed_program, current_type);
+        match table.get(value_ty) {
+            Some(
+                fol_typecheck::CheckedType::Vector { element_type }
+                | fol_typecheck::CheckedType::Sequence { element_type }
+                | fol_typecheck::CheckedType::Array { element_type, .. },
+            ) => {
+                let elem = render_checked_type(table, *element_type);
+                push_item("len".to_string(), 2, "(): int".to_string());
+                push_item("is_empty".to_string(), 2, "(): bol".to_string());
+                push_item("push".to_string(), 2, format!("({elem}): non"));
+                push_item("pop".to_string(), 2, format!("(): opt[{elem}]"));
+                push_item("clear".to_string(), 2, "(): non".to_string());
+                push_item("contains".to_string(), 2, format!("({elem}): bol"));
+            }
+            Some(fol_typecheck::CheckedType::Map {
+                key_type,
+                value_type,
+            }) => {
+                let k = render_checked_type(table, *key_type);
+                let v = render_checked_type(table, *value_type);
+                push_item("len".to_string(), 2, "(): int".to_string());
+                push_item("is_empty".to_string(), 2, "(): bol".to_string());
+                push_item("get".to_string(), 2, format!("({k}): opt[{v}]"));
+                push_item("has".to_string(), 2, format!("({k}): bol"));
+                push_item("insert".to_string(), 2, format!("({k}, {v}): non"));
+                push_item("remove".to_string(), 2, format!("({k}): opt[{v}]"));
+                push_item("keys".to_string(), 2, format!("(): vec[{k}]"));
+                push_item("values".to_string(), 2, format!("(): vec[{v}]"));
+                push_item("clear".to_string(), 2, "(): non".to_string());
+            }
+            Some(fol_typecheck::CheckedType::Relation { .. }) => {
+                push_item("len".to_string(), 2, "(): int".to_string());
+                push_item("is_empty".to_string(), 2, "(): bol".to_string());
+            }
+            Some(fol_typecheck::CheckedType::Builtin(fol_typecheck::BuiltinType::Str)) => {
+                push_item("len".to_string(), 2, "(): int".to_string());
+                push_item("is_empty".to_string(), 2, "(): bol".to_string());
+                push_item("contains".to_string(), 2, "(str): bol".to_string());
+                push_item("starts_with".to_string(), 2, "(str): bol".to_string());
+                push_item("ends_with".to_string(), 2, "(str): bol".to_string());
+                push_item("trim".to_string(), 2, "(): str".to_string());
+                push_item("split".to_string(), 2, "(str): vec[str]".to_string());
+            }
+            _ => {}
+        }
+
+        (!items.is_empty()).then_some(items)
+    }
+
+    fn record_literal_field_completion_items(
+        &self,
+        document: &EditorDocument,
+        position: LspPosition,
+    ) -> Option<Vec<EditorCompletionItem>> {
+        let offset = position_to_offset(&document.text, position)?;
+        let prefix = &document.text[..offset];
+        let masked = crate::source_scan::mask_non_code(prefix);
+        let (open_brace, inside) = find_enclosing_record_literal_brace(&masked)?;
+        if inside.contains(';') {
+            return None;
+        }
+        let before_brace = masked[..open_brace].trim_end();
+        let before_eq = before_brace.strip_suffix('=').map(str::trim_end)?;
+        let type_name = extract_record_literal_type_name(before_eq)?;
+
+        let mut already_set = std::collections::BTreeSet::new();
+        for part in inside.split(',') {
+            if let Some((lhs, _)) = part.split_once('=') {
+                let name = lhs.trim();
+                if !name.is_empty() {
+                    already_set.insert(name.to_string());
+                }
+            }
+        }
+
+        let mut fields: Vec<(String, String)> = Vec::new();
+        if let Some((package, program)) = self.current_resolved_package() {
+            if let Some(typed_pkg) = self
+                .typed_workspace
+                .as_ref()
+                .and_then(|w| w.package(&package.identity))
+            {
+                let tprog = &typed_pkg.program;
+                let table = tprog.type_table();
+                let key = fol_types::canonical_identifier_key(&type_name);
+                if let Some(sym) = program.all_symbols().find(|s| {
+                    matches!(
+                        s.kind,
+                        fol_resolver::SymbolKind::Type | fol_resolver::SymbolKind::Alias
+                    ) && s.canonical_name == key
+                }) {
+                    if let Some(decl_ty) = tprog.typed_symbol(sym.id).and_then(|s| s.declared_type)
+                    {
+                        if let Some(rec_ty) = unwrap_record_type(tprog, decl_ty) {
+                            if let Some(fol_typecheck::CheckedType::Record { fields: map }) =
+                                table.get(rec_ty)
+                            {
+                                for (fname, fty) in map {
+                                    fields.push((fname.clone(), render_checked_type(table, *fty)));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if fields.is_empty() {
+            fields = fallback_record_fields_for_type(&document.text, &type_name);
+        }
+        if fields.is_empty() {
+            return None;
+        }
+
+        let items: Vec<EditorCompletionItem> = fields
+            .into_iter()
+            .filter(|(name, _)| !already_set.contains(name))
+            .map(|(name, ty)| EditorCompletionItem {
+                label: name.clone(),
+                kind: 5,
+                detail: Some(format!("{ty} (record field)")),
+                insert_text: Some(format!("{name} = ")),
+            })
+            .collect();
         (!items.is_empty()).then_some(items)
     }
 
@@ -1386,17 +1631,48 @@ impl SemanticSnapshot {
     ) -> Option<Vec<EditorCompletionItem>> {
         let offset = position_to_offset(&document.text, position)?;
         let prefix = &document.text[..offset];
-        let mut segments = receiver.split('.');
-        let root_name = segments.next()?;
-        let mut type_name = fallback_binding_type_name(prefix, root_name)?;
-        for seg in segments {
-            let fields = fallback_record_fields_for_type(&document.text, &type_name);
-            let (_, next_ty) = fields.into_iter().find(|(name, _)| name == seg)?;
-            type_name = next_ty;
-        }
+        let segments = parse_receiver_segments(receiver);
+        let root_seg = segments.first()?;
         let mut items = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
-        for (field_name, field_ty) in fallback_record_fields_for_type(&document.text, &type_name) {
+
+        if segments.len() == 1 && !root_seg.is_call && root_seg.index_count == 0 {
+            for (variant_name, variant_detail) in
+                fallback_entry_variants_for_type(&document.text, &root_seg.name)
+            {
+                if seen.insert(variant_name.clone()) {
+                    items.push(EditorCompletionItem {
+                        label: variant_name,
+                        kind: 20,
+                        detail: Some(variant_detail),
+                        insert_text: None,
+                    });
+                }
+            }
+            if !items.is_empty() {
+                return Some(items);
+            }
+        }
+
+        let mut type_name = if root_seg.is_call {
+            fallback_routine_return_type_name(&document.text, &root_seg.name)?
+        } else {
+            fallback_binding_type_expr(prefix, &root_seg.name)?
+        };
+        for _ in 0..root_seg.index_count {
+            type_name = peel_fallback_indexed_type(&type_name)?;
+        }
+        let base_type = strip_fallback_type_wrappers(&type_name);
+        for seg in &segments[1..] {
+            let fields = fallback_record_fields_for_type(&document.text, &base_type);
+            let (_, next_ty) = fields.into_iter().find(|(name, _)| name == &seg.name)?;
+            type_name = next_ty;
+            for _ in 0..seg.index_count {
+                type_name = peel_fallback_indexed_type(&type_name)?;
+            }
+        }
+        let clean_type = strip_fallback_type_wrappers(&type_name);
+        for (field_name, field_ty) in fallback_record_fields_for_type(&document.text, &clean_type) {
             if seen.insert(field_name.clone()) {
                 items.push(EditorCompletionItem {
                     label: field_name,
@@ -1406,14 +1682,80 @@ impl SemanticSnapshot {
                 });
             }
         }
-        for method_name in fallback_receiver_methods_for_type(&document.text, &type_name) {
+        for method_name in fallback_receiver_methods_for_type(&document.text, &clean_type) {
             if seen.insert(method_name.clone()) {
                 items.push(EditorCompletionItem {
                     label: method_name,
                     kind: 2,
-                    detail: Some(format!("({type_name}) method")),
+                    detail: Some(format!("({clean_type}) method")),
                     insert_text: None,
                 });
+            }
+        }
+        let trimmed_ty = type_name
+            .trim()
+            .strip_prefix('@')
+            .unwrap_or(type_name.trim());
+        if trimmed_ty.starts_with("vec[")
+            || trimmed_ty.starts_with("seq[")
+            || trimmed_ty.starts_with("arr[")
+        {
+            for (name, sig) in [
+                ("len", "(): int"),
+                ("is_empty", "(): bol"),
+                ("push", "(T): non"),
+                ("pop", "(): opt[T]"),
+                ("clear", "(): non"),
+                ("contains", "(T): bol"),
+            ] {
+                if seen.insert(name.to_string()) {
+                    items.push(EditorCompletionItem {
+                        label: name.to_string(),
+                        kind: 2,
+                        detail: Some(sig.to_string()),
+                        insert_text: None,
+                    });
+                }
+            }
+        } else if trimmed_ty.starts_with("map[") {
+            for (name, sig) in [
+                ("len", "(): int"),
+                ("is_empty", "(): bol"),
+                ("get", "(K): opt[V]"),
+                ("has", "(K): bol"),
+                ("insert", "(K, V): non"),
+                ("remove", "(K): opt[V]"),
+                ("keys", "(): vec[K]"),
+                ("values", "(): vec[V]"),
+                ("clear", "(): non"),
+            ] {
+                if seen.insert(name.to_string()) {
+                    items.push(EditorCompletionItem {
+                        label: name.to_string(),
+                        kind: 2,
+                        detail: Some(sig.to_string()),
+                        insert_text: None,
+                    });
+                }
+            }
+        } else if trimmed_ty == "str" {
+            for (name, sig) in [
+                ("len", "(): int"),
+                ("is_empty", "(): bol"),
+                ("contains", "(str): bol"),
+                ("starts_with", "(str): bol"),
+                ("ends_with", "(str): bol"),
+                ("trim", "(): str"),
+                ("split", "(str): vec[str]"),
+            ] {
+                if seen.insert(name.to_string()) {
+                    items.push(EditorCompletionItem {
+                        label: name.to_string(),
+                        kind: 2,
+                        detail: Some(sig.to_string()),
+                        insert_text: None,
+                    });
+                }
             }
         }
         (!items.is_empty()).then_some(items)
@@ -2397,7 +2739,13 @@ impl SemanticSnapshot {
             })
             .unwrap_or_default();
         let logic_summary = typed_package
-            .and_then(|typed_package| relation_hover_summary(&typed_package.program, symbol_id))
+            .and_then(|typed_package| {
+                relation_hover_summary(&typed_package.program, symbol_id).or_else(|| {
+                    (symbol.kind == fol_resolver::SymbolKind::ClauseLabel).then(|| {
+                        clause_label_hover_summary(program, &typed_package.program, symbol)
+                    })?
+                })
+            })
             .unwrap_or_default();
         let kind_label = if typed_package
             .is_some_and(|typed_package| typed_package.program.log_signature(symbol_id).is_some())
@@ -2662,12 +3010,27 @@ impl SemanticSnapshot {
         let type_id = node.inferred_type?;
         let table = typed_package.program.type_table();
         let rendered = render_checked_type(table, type_id);
-        let contents = match node.recoverable_effect {
-            Some(effect) => {
-                let err = render_checked_type(table, effect.error_type);
-                format!("```fol\n{rendered} / {err}\n```")
+        let contents = if let Some(query) = typed_package.program.logic_query(syntax_id) {
+            let arg_modes = query
+                .args
+                .iter()
+                .map(|arg| match arg {
+                    fol_typecheck::logic::QueryArg::Relation => "rel",
+                    fol_typecheck::logic::QueryArg::Bound => "bound",
+                    fol_typecheck::logic::QueryArg::Free => "free(_)",
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let res = render_checked_type(table, query.result_type);
+            format!("```fol\nquery({arg_modes}) -> {res}\n```")
+        } else {
+            match node.recoverable_effect {
+                Some(effect) => {
+                    let err = render_checked_type(table, effect.error_type);
+                    format!("```fol\n{rendered} / {err}\n```")
+                }
+                None => format!("```fol\n{rendered}\n```"),
             }
-            None => format!("```fol\n{rendered}\n```"),
         };
         let range = program.syntax_index().origin(syntax_id).map(|origin| {
             location_to_range(&fol_diagnostics::DiagnosticLocation {
@@ -3546,6 +3909,43 @@ impl SemanticSnapshot {
                     }
                 }
                 fol_resolver::SymbolKind::Routine => {
+                    if let Some(typed_pkg) = typed_package {
+                        if let Some(log_sig) = typed_pkg.program.log_signature(symbol.id) {
+                            let (stratum, rec_label) = typed_pkg
+                                .program
+                                .logic()
+                                .and_then(|logic| {
+                                    let rel = logic.relation_of(symbol.id)?;
+                                    let checked = logic.checked();
+                                    let stratum = checked.stratum(rel);
+                                    let recursive =
+                                        checked.component(rel).is_some_and(|c| c.recursive);
+                                    Some((
+                                        stratum,
+                                        if recursive {
+                                            "recursive"
+                                        } else {
+                                            "non-recursive"
+                                        },
+                                    ))
+                                })
+                                .unwrap_or((0, "non-recursive"));
+                            lenses.push(LspCodeLens {
+                                range,
+                                command: Some(LspCommand {
+                                    title: format!(
+                                        "⊢ log (stratum {stratum} · {rec_label} · arity {})",
+                                        log_sig.arity()
+                                    ),
+                                    command: "fol.contract.info".to_string(),
+                                    arguments: vec![
+                                        fol_json::Value::String(uri.to_string()),
+                                        fol_json::Value::String(symbol.name.clone()),
+                                    ],
+                                }),
+                            });
+                        }
+                    }
                     if let Some(title) = self.routine_contract_code_lens_title(symbol) {
                         lenses.push(LspCodeLens {
                             range,
@@ -4891,7 +5291,25 @@ fn collect_parameter_inlay_hints(
                         reference_for_syntax_id(program, callee_id).and_then(|r| r.resolved)
                     };
                     if let Some(symbol_id) = target_id {
-                        let param_names = routine_param_names_for_symbol(program, symbol_id);
+                        let mut param_names = routine_param_names_for_symbol(program, symbol_id);
+                        if param_names.is_empty() {
+                            if let Some(log_sig) = typed_program.log_signature(symbol_id) {
+                                param_names = log_sig
+                                    .params
+                                    .iter()
+                                    .map(|p| p.name().to_string())
+                                    .collect();
+                            } else if let Some(ty_id) = typed_program
+                                .typed_symbol(symbol_id)
+                                .and_then(|s| s.declared_type)
+                            {
+                                if let Some(fol_typecheck::CheckedType::Routine(sig)) =
+                                    typed_program.type_table().get(ty_id)
+                                {
+                                    param_names = sig.param_names.clone();
+                                }
+                            }
+                        }
                         if !param_names.is_empty() {
                             if let Some(arg_positions) = call_argument_start_positions(text, origin)
                             {
@@ -5674,6 +6092,398 @@ fn declared_symbol_of_type(
     None
 }
 
+struct ReceiverSegment {
+    name: String,
+    is_call: bool,
+    index_count: usize,
+}
+
+fn parse_receiver_segments(receiver: &str) -> Vec<ReceiverSegment> {
+    let mut segments = Vec::new();
+    let mut current = String::new();
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut raw_parts = Vec::new();
+    for ch in receiver.chars() {
+        match ch {
+            '(' => {
+                paren_depth += 1;
+                current.push(ch);
+            }
+            ')' => {
+                paren_depth = paren_depth.saturating_sub(1);
+                current.push(ch);
+            }
+            '[' => {
+                bracket_depth += 1;
+                current.push(ch);
+            }
+            ']' => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+                current.push(ch);
+            }
+            '.' if paren_depth == 0 && bracket_depth == 0 => {
+                if !current.is_empty() {
+                    raw_parts.push(std::mem::take(&mut current));
+                }
+            }
+            _ => current.push(ch),
+        }
+    }
+    if !current.is_empty() {
+        raw_parts.push(current);
+    }
+
+    for part in raw_parts {
+        let name: String = part
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if name.is_empty() {
+            continue;
+        }
+        let suffix = &part[name.len()..];
+        let is_call = suffix.starts_with('(');
+        let mut index_count = 0usize;
+        let mut depth = 0usize;
+        for ch in suffix.chars() {
+            match ch {
+                '[' => {
+                    if depth == 0 {
+                        index_count += 1;
+                    }
+                    depth += 1;
+                }
+                ']' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        segments.push(ReceiverSegment {
+            name,
+            is_call,
+            index_count,
+        });
+    }
+    segments
+}
+
+fn peel_ownership_type(
+    typed_program: &fol_typecheck::TypedProgram,
+    mut type_id: fol_typecheck::CheckedTypeId,
+) -> fol_typecheck::CheckedTypeId {
+    let table = typed_program.type_table();
+    let mut visited = std::collections::HashSet::new();
+    while visited.insert(type_id) {
+        if let Some(overridden) = typed_program.apparent_type_override(type_id) {
+            if overridden != type_id {
+                type_id = overridden;
+                continue;
+            }
+        }
+        match table.get(type_id) {
+            Some(
+                fol_typecheck::CheckedType::Owned { inner }
+                | fol_typecheck::CheckedType::Borrowed { inner, .. },
+            ) => type_id = *inner,
+            Some(fol_typecheck::CheckedType::Pointer { target, .. }) => type_id = *target,
+            Some(fol_typecheck::CheckedType::Declared { symbol, .. }) => {
+                if let Some(next) = typed_program
+                    .typed_symbol(*symbol)
+                    .and_then(|s| s.declared_type)
+                {
+                    type_id = next;
+                } else {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    type_id
+}
+
+fn unwrap_indexed_element_type(
+    typed_program: &fol_typecheck::TypedProgram,
+    type_id: fol_typecheck::CheckedTypeId,
+) -> Option<fol_typecheck::CheckedTypeId> {
+    let inner = peel_ownership_type(typed_program, type_id);
+    match typed_program.type_table().get(inner)? {
+        fol_typecheck::CheckedType::Vector { element_type }
+        | fol_typecheck::CheckedType::Sequence { element_type }
+        | fol_typecheck::CheckedType::Array { element_type, .. } => Some(*element_type),
+        fol_typecheck::CheckedType::Map { value_type, .. } => Some(*value_type),
+        _ => None,
+    }
+}
+
+fn unwrap_entry_type(
+    typed_program: &fol_typecheck::TypedProgram,
+    mut type_id: fol_typecheck::CheckedTypeId,
+) -> Option<fol_typecheck::CheckedTypeId> {
+    let table = typed_program.type_table();
+    let mut visited = std::collections::HashSet::new();
+    while visited.insert(type_id) {
+        if let Some(overridden) = typed_program.apparent_type_override(type_id) {
+            if overridden != type_id {
+                type_id = overridden;
+                continue;
+            }
+        }
+        match table.get(type_id)? {
+            fol_typecheck::CheckedType::Entry { .. } => return Some(type_id),
+            fol_typecheck::CheckedType::Owned { inner }
+            | fol_typecheck::CheckedType::Borrowed { inner, .. } => type_id = *inner,
+            fol_typecheck::CheckedType::Pointer { target, .. } => type_id = *target,
+            fol_typecheck::CheckedType::Declared { symbol, .. } => {
+                type_id = typed_program.typed_symbol(*symbol)?.declared_type?;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn find_enclosing_record_literal_brace(masked: &str) -> Option<(usize, &str)> {
+    let mut depth = 0usize;
+    for (idx, ch) in masked.char_indices().rev() {
+        match ch {
+            '}' => depth += 1,
+            '{' => {
+                if depth == 0 {
+                    return Some((idx, &masked[idx + 1..]));
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn extract_record_literal_type_name(before_eq: &str) -> Option<String> {
+    let line = before_eq.rsplit('\n').next().unwrap_or(before_eq).trim();
+    if line.starts_with("fun")
+        || line.starts_with("pro")
+        || line.starts_with("typ")
+        || line.starts_with("log")
+        || line.starts_with("std")
+        || line.starts_with("asm")
+        || line.starts_with("thm")
+    {
+        return None;
+    }
+    let after_colon = line.rsplit(':').next()?.trim();
+    let clean = after_colon
+        .strip_prefix('@')
+        .unwrap_or(after_colon)
+        .split('[')
+        .next()
+        .unwrap_or(after_colon)
+        .trim();
+    let ident: String = clean
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    if ident.is_empty() || !ident.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+        return None;
+    }
+    Some(ident)
+}
+
+fn fallback_entry_variants_for_type(source: &str, type_name: &str) -> Vec<(String, String)> {
+    let mut variants = Vec::new();
+    let masked = crate::source_scan::mask_non_code(source);
+    let mut search_from = 0usize;
+    while let Some(rel) = masked[search_from..].find("typ") {
+        let pos = search_from + rel;
+        search_from = pos + 3;
+        let before_ok = pos == 0
+            || !masked[..pos]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        if !before_ok {
+            continue;
+        }
+        let rest = &masked[pos + 3..];
+        let after_opts = if let Some(stripped) = rest.trim_start().strip_prefix('[') {
+            let Some(close) = stripped.find(']') else {
+                continue;
+            };
+            stripped[close + 1..].trim_start()
+        } else {
+            rest.trim_start()
+        };
+        let decl_name: String = after_opts
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if decl_name != type_name {
+            continue;
+        }
+        let after_name = &after_opts[decl_name.len()..];
+        let Some(open_brace) = after_name.find('{') else {
+            continue;
+        };
+        let header = &after_name[..open_brace];
+        if !header.contains("ent") {
+            continue;
+        }
+        let body_start = open_brace + 1;
+        let mut depth = 1usize;
+        let mut body_end = None;
+        for (i, ch) in after_name[body_start..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        body_end = Some(body_start + i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(body_end) = body_end else {
+            continue;
+        };
+        for entry in after_name[body_start..body_end].split([';', ',', '\n']) {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            let entry = entry.strip_prefix("var").map(str::trim).unwrap_or(entry);
+            let (vname, detail) = if let Some((lhs, rhs)) = entry.split_once(':') {
+                (lhs.trim(), format!("({})", rhs.trim()))
+            } else {
+                (
+                    entry.split('=').next().unwrap_or(entry).trim(),
+                    "variant".to_string(),
+                )
+            };
+            if !vname.is_empty() && vname.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                variants.push((vname.to_string(), detail));
+            }
+        }
+        break;
+    }
+    variants
+}
+
+fn fallback_binding_type_expr(prefix: &str, name: &str) -> Option<String> {
+    if name == "self" {
+        return fallback_binding_type_name(prefix, name);
+    }
+    let masked = crate::source_scan::mask_non_code(prefix);
+    let mut best: Option<String> = None;
+    for (idx, _) in masked.match_indices(name) {
+        let before_ok = idx == 0
+            || !masked[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let after = &masked[idx + name.len()..];
+        let after_ok = !after
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        if !before_ok || !after_ok {
+            continue;
+        }
+        let mut rest = after.trim_start();
+        if let Some(after_opt) = rest.strip_prefix('[') {
+            if let Some(close) = after_opt.find(']') {
+                rest = after_opt[close + 1..].trim_start();
+            }
+        }
+        let Some(after_colon) = rest.strip_prefix(':') else {
+            continue;
+        };
+        if after_colon.starts_with(':') {
+            continue;
+        }
+        let ty_raw = after_colon.trim_start();
+        let mut depth = 0usize;
+        let mut end = 0usize;
+        for (i, ch) in ty_raw.char_indices() {
+            match ch {
+                '[' => depth += 1,
+                ']' => depth = depth.saturating_sub(1),
+                ',' | ')' | ';' | '=' | '{' | '\n' if depth == 0 => break,
+                _ => {}
+            }
+            end = i + ch.len_utf8();
+        }
+        let expr = ty_raw[..end].trim();
+        if !expr.is_empty() {
+            best = Some(expr.to_string());
+        }
+    }
+    best
+}
+
+fn fallback_routine_return_type_name(source: &str, routine_name: &str) -> Option<String> {
+    let masked = crate::source_scan::mask_non_code(source);
+    for line in masked.lines() {
+        let trimmed = line.trim();
+        if !(trimmed.starts_with("fun") || trimmed.starts_with("pro")) {
+            continue;
+        }
+        let Some(name_pos) = trimmed.find(routine_name) else {
+            continue;
+        };
+        let after_name = &trimmed[name_pos + routine_name.len()..];
+        if !after_name.trim_start().starts_with('(') {
+            continue;
+        }
+        let Some(close_paren) = after_name.find(')') else {
+            continue;
+        };
+        let after_params = after_name[close_paren + 1..].trim_start();
+        let Some(after_colon) = after_params.strip_prefix(':') else {
+            continue;
+        };
+        let ret = after_colon
+            .split(['=', '{', '/', ';'])
+            .next()
+            .unwrap_or("")
+            .trim();
+        if !ret.is_empty() {
+            return Some(ret.to_string());
+        }
+    }
+    None
+}
+
+fn peel_fallback_indexed_type(ty: &str) -> Option<String> {
+    let trimmed = ty.trim().strip_prefix('@').unwrap_or(ty.trim());
+    let open = trimmed.find('[')?;
+    let close = trimmed.rfind(']')?;
+    let head = trimmed[..open].trim();
+    let inner = trimmed[open + 1..close].trim();
+    match head {
+        "vec" | "seq" => Some(inner.to_string()),
+        "arr" => Some(inner.split(',').next()?.trim().to_string()),
+        "map" => Some(inner.rsplit(',').next()?.trim().to_string()),
+        _ => None,
+    }
+}
+
+fn strip_fallback_type_wrappers(ty: &str) -> String {
+    let trimmed = ty.trim().strip_prefix('@').unwrap_or(ty.trim()).trim();
+    let trimmed = if let Some(inner) = trimmed.strip_prefix("ptr[") {
+        let inner = inner.split(']').next().unwrap_or(inner);
+        inner.rsplit(',').next().unwrap_or(inner).trim()
+    } else {
+        trimmed
+    };
+    trimmed
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect()
+}
+
 fn fallback_binding_type_name(prefix: &str, name: &str) -> Option<String> {
     if name == "self" {
         for line in prefix.lines().rev() {
@@ -6002,6 +6812,38 @@ fn relation_hover_summary(
     Some(summary)
 }
 
+fn clause_label_hover_summary(
+    resolved: &fol_resolver::ResolvedProgram,
+    typed: &fol_typecheck::TypedProgram,
+    symbol: &fol_resolver::ResolvedSymbol,
+) -> Option<String> {
+    let origin = symbol.origin.as_ref()?;
+    let mut best: Option<(usize, fol_resolver::SymbolId, &str)> = None;
+    for (log_sym_id, log_sig) in typed.log_signatures() {
+        let Some(log_sym) = resolved.symbol(log_sym_id) else {
+            continue;
+        };
+        let Some(log_origin) = log_sym.origin.as_ref() else {
+            continue;
+        };
+        if log_origin.file == origin.file && log_origin.line <= origin.line {
+            let replace = best.is_none_or(|(best_line, _, _)| log_origin.line >= best_line);
+            if replace {
+                best = Some((log_origin.line, log_sym_id, log_sig.name.as_str()));
+            }
+        }
+    }
+    let (_, log_sym_id, head_name) = best?;
+    let stratum = typed
+        .logic()
+        .and_then(|logic| {
+            let rel = logic.relation_of(log_sym_id)?;
+            Some(logic.checked().stratum(rel))
+        })
+        .unwrap_or(0);
+    Some(format!(" (clause of log `{head_name}`, stratum {stratum})"))
+}
+
 fn pointer_type_info(
     program: &fol_typecheck::TypedProgram,
     mut type_id: fol_typecheck::CheckedTypeId,
@@ -6304,6 +7146,7 @@ fn semantic_token_modifiers_for_symbol(
     if program.foreign_routine(symbol.id).is_some()
         || program.foreign_handle(symbol.id).is_some()
         || program.foreign_record(symbol.id).is_some()
+        || program.foreign_constant(symbol.id).is_some()
     {
         bits |= MOD_FOREIGN;
     }

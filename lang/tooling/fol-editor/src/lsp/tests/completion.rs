@@ -2053,3 +2053,107 @@ fn lsp_server_completes_borrowed_and_generic_record_members() {
     );
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn lsp_server_completes_chained_calls_indexed_entries_containers_records_and_snippet_filter_text() {
+    let (root, uri) = sample_package_root("completion_chained_entry_container_record");
+
+    // 1. Chained call `make_pt().` + indexed `pts[0].`
+    let chained_src = concat!(
+        "typ Pt: rec = { x: int; y: int; };\n",
+        "fun[] make_pt(): Pt = { return { x = 1, y = 2 }; };\n",
+        "fun[] main(): int = {\n",
+        "    return make_pt().<|>\n",
+        "};\n",
+    );
+    let chained_labels = completion_labels_at_marker(&root, &uri, chained_src);
+    assert!(
+        chained_labels.iter().any(|l| l == "x") && chained_labels.iter().any(|l| l == "y"),
+        "chained call dot completion should offer Pt fields, got: {chained_labels:?}"
+    );
+
+    let indexed_src = concat!(
+        "typ Pt: rec = { x: int; y: int; };\n",
+        "fun[] main(pts: vec[Pt]): int = {\n",
+        "    return pts[0].<|>\n",
+        "};\n",
+    );
+    let indexed_labels = completion_labels_at_marker(&root, &uri, indexed_src);
+    assert!(
+        indexed_labels.iter().any(|l| l == "x") && indexed_labels.iter().any(|l| l == "y"),
+        "indexed vec[Pt] dot completion should offer Pt fields, got: {indexed_labels:?}"
+    );
+
+    // 2. Entry variant completion `Color.`
+    let entry_src = concat!(
+        "typ Color: ent = {\n",
+        "    var Red;\n",
+        "    var Green;\n",
+        "    var Rgb: int;\n",
+        "};\n",
+        "fun[] main(): int = {\n",
+        "    var c = Color.<|>\n",
+        "    return 0;\n",
+        "};\n",
+    );
+    let entry_labels = completion_labels_at_marker(&root, &uri, entry_src);
+    for expected in ["Red", "Green", "Rgb"] {
+        assert!(
+            entry_labels.iter().any(|l| l == expected),
+            "entry dot completion should include '{expected}', got: {entry_labels:?}"
+        );
+    }
+
+    // 3. Container `vec[int]` methods (`nums.`)
+    let container_src = concat!(
+        "fun[] main(nums: vec[int]): int = {\n",
+        "    return nums.<|>\n",
+        "};\n",
+    );
+    let container_labels = completion_labels_at_marker(&root, &uri, container_src);
+    assert!(
+        container_labels.iter().any(|l| l == "len") && container_labels.iter().any(|l| l == "push"),
+        "vec dot completion should offer len/push, got: {container_labels:?}"
+    );
+
+    // 4. Record-literal `{ x = 1, <|> }` field completion
+    let rec_lit_src = concat!(
+        "typ Pt: rec = { x: int; y: int; label: str; };\n",
+        "fun[] main(): int = {\n",
+        "    var p: Pt = { x = 1, <|> };\n",
+        "    return 0;\n",
+        "};\n",
+    );
+    let rec_labels = completion_labels_at_marker(&root, &uri, rec_lit_src);
+    assert!(
+        rec_labels.iter().any(|l| l == "y")
+            && rec_labels.iter().any(|l| l == "label")
+            && !rec_labels.iter().any(|l| l == "x"),
+        "record-literal completion should offer remaining fields y/label and omit x, got: {rec_labels:?}"
+    );
+
+    // 5. Snippet items set `filterText` to their keyword prefix
+    let plain_src = "fun[] main(): int = {\n    \n    return 0;\n};\n";
+    fs::write(root.join("src/main.fol"), plain_src).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, uri.clone(), plain_src);
+    let parsed_uri = crate::EditorDocumentUri::parse(&uri).unwrap();
+    let list = server
+        .completion(
+            &parsed_uri,
+            LspPosition {
+                line: 1,
+                character: 4,
+            },
+            None,
+        )
+        .unwrap();
+    let fun_snip = list
+        .items
+        .iter()
+        .find(|i| i.kind == 15 && i.label.starts_with("fun"))
+        .expect("fun snippet item");
+    assert_eq!(fun_snip.filter_text.as_deref(), Some("fun"));
+
+    fs::remove_dir_all(root).ok();
+}

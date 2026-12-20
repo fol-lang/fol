@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.16] - 2026-12-20
+
+### <!-- 0 -->⛰️  Features
+
+- Chained, entry, and record completions
+- Proof hover, admit warns, logic and ffi
+- Full .asm LSP parity and inline asm
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.7.16
+
 ## [0.7.15] - 2026-12-20
 
 ### <!-- 1 -->🐛 Bug Fixes
