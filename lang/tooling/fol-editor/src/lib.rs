@@ -30,8 +30,11 @@ pub use convert::{
 };
 pub use documents::{EditorDocument, EditorDocumentStore};
 pub use error::{EditorError, EditorErrorKind, EditorResult};
-pub(crate) use format::formatting_edit;
-pub use format::{format_document, format_document_in_place};
+pub use format::{
+    format_document, format_document_check, format_document_in_place, format_document_with_options,
+    format_unified_diff, formatting_edit,
+};
+pub(crate) use format::{formatting_edit_with_options, range_formatting_edits, FormatOptions};
 pub use lsp::{
     run_lsp_stdio, EditorCompletionItem, EditorLspServer, JsonRpcError, JsonRpcId,
     JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, LspCallHierarchyIncomingCall,
@@ -41,17 +44,17 @@ pub use lsp::{
     LspCompletionItem, LspCompletionList, LspCompletionOptions, LspCompletionParams,
     LspDefinitionParams, LspDidChangeTextDocumentParams, LspDidCloseTextDocumentParams,
     LspDidOpenTextDocumentParams, LspDocumentFormattingParams, LspDocumentLink,
-    LspDocumentLinkOptions, LspDocumentLinkParams, LspDocumentSymbol, LspDocumentSymbolParams,
-    LspExperimentalCapabilities, LspHover, LspHoverParams, LspInitializeParams,
-    LspInitializeResult, LspParameterInformation, LspProofGoal, LspProofGoals, LspProofGoalsParams,
-    LspProofHypothesis, LspPublishDiagnosticsParams, LspReferenceContext, LspReferenceParams,
-    LspRenameParams, LspSemanticTokens, LspSemanticTokensLegend, LspSemanticTokensOptions,
-    LspSemanticTokensParams, LspServerCapabilities, LspServerInfo, LspSignatureHelp,
-    LspSignatureHelpOptions, LspSignatureHelpParams, LspSignatureInformation,
-    LspTextDocumentContentChangeEvent, LspTextDocumentIdentifier, LspTextDocumentItem,
-    LspTextDocumentSyncOptions, LspTextEdit, LspTypeHierarchyItem, LspTypeHierarchyItemParams,
-    LspVersionedTextDocumentIdentifier, LspWorkspaceEdit, LspWorkspaceSymbol,
-    LspWorkspaceSymbolParams,
+    LspDocumentLinkOptions, LspDocumentLinkParams, LspDocumentRangeFormattingParams,
+    LspDocumentSymbol, LspDocumentSymbolParams, LspExperimentalCapabilities, LspFormattingOptions,
+    LspHover, LspHoverParams, LspInitializeParams, LspInitializeResult, LspParameterInformation,
+    LspProofGoal, LspProofGoals, LspProofGoalsParams, LspProofHypothesis,
+    LspPublishDiagnosticsParams, LspReferenceContext, LspReferenceParams, LspRenameParams,
+    LspSemanticTokens, LspSemanticTokensLegend, LspSemanticTokensOptions, LspSemanticTokensParams,
+    LspServerCapabilities, LspServerInfo, LspSignatureHelp, LspSignatureHelpOptions,
+    LspSignatureHelpParams, LspSignatureInformation, LspTextDocumentContentChangeEvent,
+    LspTextDocumentIdentifier, LspTextDocumentItem, LspTextDocumentSyncOptions, LspTextEdit,
+    LspTypeHierarchyItem, LspTypeHierarchyItemParams, LspVersionedTextDocumentIdentifier,
+    LspWorkspaceEdit, LspWorkspaceSymbol, LspWorkspaceSymbolParams,
 };
 pub use paths::{EditorDocumentPath, EditorDocumentUri};
 pub use session::{EditorConfig, EditorSession};

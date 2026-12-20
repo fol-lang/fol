@@ -1401,7 +1401,7 @@ fn parse_tool_command(cursor: &mut ArgCursor) -> Result<FrontendCommand, ParseEr
         .to_string();
     let subcommand = match sub.as_str() {
         "lsp" => ToolSubcommand::Lsp(UnitCommand),
-        "format" => ToolSubcommand::Format(parse_editor_path_command(cursor, &sub)?),
+        "format" => ToolSubcommand::Format(parse_editor_format_command(cursor)?),
         "parse" => ToolSubcommand::Parse(parse_editor_path_command(cursor, &sub)?),
         "highlight" => ToolSubcommand::Highlight(parse_editor_path_command(cursor, &sub)?),
         "symbols" => ToolSubcommand::Symbols(parse_editor_path_command(cursor, &sub)?),
@@ -1801,6 +1801,53 @@ fn abi_usage() -> String {
      [--allow-breaking]\n\
      \x20      fol tool abi package --prefix <DIR> --out <ARCHIVE> [--license <PATH>]"
         .to_string()
+}
+
+fn parse_editor_format_command(cursor: &mut ArgCursor) -> Result<EditorFormatCommand, ParseError> {
+    if matches!(cursor.peek(), Some("-h" | "--help")) {
+        return Err(ParseError::help(
+            "Usage: fol tool format [--check] [--diff] [--stdin] [PATH]\n\nOptions:\n  --check  Exit non-zero if any file would change without writing\n  --diff   Print unified diff for files that would change without writing\n  --stdin  Read source from stdin and print formatted source to stdout"
+                .to_string(),
+        ));
+    }
+    let mut path = None;
+    let mut check = false;
+    let mut diff = false;
+    let mut stdin = false;
+    while let Some(arg) = cursor.advance() {
+        match arg {
+            "-h" | "--help" => {
+                return Err(ParseError::help(
+                    "Usage: fol tool format [--check] [--diff] [--stdin] [PATH]".to_string(),
+                ));
+            }
+            "--check" => check = true,
+            "--diff" => diff = true,
+            "--stdin" => stdin = true,
+            flag if flag.starts_with('-') => {
+                return Err(ParseError::invalid(format!(
+                    "unexpected flag '{flag}' for `fol tool format`"
+                )));
+            }
+            value => {
+                if path.is_some() {
+                    return Err(ParseError::invalid(format!(
+                        "unexpected extra path '{value}' for `fol tool format`"
+                    )));
+                }
+                path = Some(value.to_string());
+            }
+        }
+    }
+    if !stdin && path.is_none() {
+        return Err(ParseError::missing("expected a file path or --stdin"));
+    }
+    Ok(EditorFormatCommand {
+        path,
+        check,
+        diff,
+        stdin,
+    })
 }
 
 fn parse_editor_path_command(

@@ -53,35 +53,145 @@ pub fn editor_completion_command(
 }
 
 pub fn editor_format_command(path: &str) -> FrontendResult<FrontendCommandResult> {
+    editor_format_command_with_options(Some(path), false, false, false)
+}
+
+pub fn editor_format_command_with_options(
+    path: Option<&str>,
+    check: bool,
+    diff: bool,
+    stdin: bool,
+) -> FrontendResult<FrontendCommandResult> {
+    if stdin {
+        use std::io::Read;
+        let mut input = String::new();
+        std::io::stdin().read_to_string(&mut input).map_err(|e| {
+            FrontendError::new(
+                FrontendErrorKind::CommandFailed,
+                format!("failed to read stdin: {e}"),
+            )
+        })?;
+        let formatted = fol_editor::format_document(&input);
+        if check && formatted != input {
+            return Err(FrontendError::new(
+                FrontendErrorKind::CommandFailed,
+                "stdin is not formatted",
+            ));
+        }
+        if diff {
+            let d = fol_editor::format_unified_diff(Path::new("<stdin>"), &input, &formatted);
+            return Ok(FrontendCommandResult::new("format", d));
+        }
+        return Ok(FrontendCommandResult::new("format", formatted));
+    }
+    let path = path.ok_or_else(|| {
+        FrontendError::new(
+            FrontendErrorKind::InvalidInput,
+            "expected a file or directory path for `fol tool format`",
+        )
+    })?;
     let target = Path::new(path);
     if target.is_dir() {
-        return editor_format_directory(target);
+        return editor_format_directory_with_options(target, check, diff);
+    }
+    if check || diff {
+        let result = fol_editor::format_document_check(target).map_err(lower_editor_error)?;
+        if diff && result.changed {
+            let rendered = fol_editor::format_unified_diff(
+                &result.canonical_path,
+                &result.original,
+                &result.formatted,
+            );
+            if check {
+                return Err(FrontendError::new(
+                    FrontendErrorKind::CommandFailed,
+                    format!(
+                        "{} is not formatted\n{rendered}",
+                        result.canonical_path.display()
+                    ),
+                ));
+            }
+            return Ok(FrontendCommandResult::new("format", rendered));
+        }
+        if check && result.changed {
+            return Err(FrontendError::new(
+                FrontendErrorKind::CommandFailed,
+                format!("{} is not formatted", result.canonical_path.display()),
+            ));
+        }
+        return Ok(FrontendCommandResult::new(
+            "format",
+            format!("already formatted {}", result.canonical_path.display()),
+        ));
     }
     fol_editor::editor_format_file(target)
         .map(editor_summary_to_result)
         .map_err(lower_editor_error)
 }
 
-/// Format every `.fol` file under a directory.
-///
-/// Formatting a package one file at a time is what everyone actually wants, and
-/// passing the package root used to fail with a raw `Is a directory` OS error
-/// under an unrelated build code — which also made "the package is
-/// formatter-stable" trivially true for anyone who checked it that way.
-fn editor_format_directory(root: &Path) -> FrontendResult<FrontendCommandResult> {
+/// Format every `.fol` file under a directory, skipping build/VCS artifacts.
+fn editor_format_directory_with_options(
+    root: &Path,
+    check: bool,
+    diff: bool,
+) -> FrontendResult<FrontendCommandResult> {
     let mut sources = Vec::new();
     collect_fol_sources(root, &mut sources)?;
     sources.sort();
     let mut changed = 0usize;
+    let mut unformatted_paths = Vec::new();
+    let mut combined_diff = String::new();
     for source in &sources {
-        let summary = fol_editor::editor_format_file(source).map_err(lower_editor_error)?;
-        if summary
-            .details
-            .iter()
-            .any(|detail| detail == "changed=true")
-        {
-            changed += 1;
+        if check || diff {
+            let result = fol_editor::format_document_check(source).map_err(lower_editor_error)?;
+            if result.changed {
+                changed += 1;
+                unformatted_paths.push(result.canonical_path.display().to_string());
+                if diff {
+                    combined_diff.push_str(&fol_editor::format_unified_diff(
+                        &result.canonical_path,
+                        &result.original,
+                        &result.formatted,
+                    ));
+                }
+            }
+        } else {
+            let summary = fol_editor::editor_format_file(source).map_err(lower_editor_error)?;
+            if summary
+                .details
+                .iter()
+                .any(|detail| detail == "changed=true")
+            {
+                changed += 1;
+            }
         }
+    }
+    if check && changed > 0 {
+        let mut msg = format!(
+            "{changed} of {} file(s) under {} are not formatted:\n{}",
+            sources.len(),
+            root.display(),
+            unformatted_paths.join("\n")
+        );
+        if !combined_diff.is_empty() {
+            msg.push('\n');
+            msg.push_str(&combined_diff);
+        }
+        return Err(FrontendError::new(FrontendErrorKind::CommandFailed, msg));
+    }
+    if diff {
+        return Ok(FrontendCommandResult::new(
+            "tool format",
+            if combined_diff.is_empty() {
+                format!(
+                    "all {} file(s) under {} are formatted",
+                    sources.len(),
+                    root.display()
+                )
+            } else {
+                combined_diff
+            },
+        ));
     }
     Ok(FrontendCommandResult::new(
         "tool format",
@@ -183,6 +293,14 @@ fn collect_fol_sources_inner(
                 out.push(path);
             }
         } else if file_type.is_dir() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if matches!(
+                    name,
+                    ".fol" | ".git" | ".direnv" | "target" | "result" | "node_modules" | ".tmp"
+                ) {
+                    continue;
+                }
+            }
             collect_fol_sources_inner(source_root, &path, out, visited)?;
         } else if file_type.is_file()
             && path.extension().is_some_and(|extension| extension == "fol")

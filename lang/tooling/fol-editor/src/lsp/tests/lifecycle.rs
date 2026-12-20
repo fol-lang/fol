@@ -188,7 +188,7 @@ fn lsp_server_initialize_surface_stays_aligned_with_shipped_capabilities() {
     assert!(rendered.contains("\"inlayHintProvider\":true"));
     assert!(rendered.contains("\"codeLensProvider\""));
     assert!(rendered.contains("\"resolveProvider\":true"));
-    assert!(!rendered.contains("\"rangeFormattingProvider\":true"));
+    assert!(rendered.contains("\"documentRangeFormattingProvider\":true"));
     assert!(!rendered.contains("\"executeCommandProvider\""));
 }
 
@@ -202,7 +202,7 @@ fn lsp_server_rejects_unimplemented_v1_methods_explicitly() {
         .handle_request(JsonRpcRequest {
             jsonrpc: "2.0".to_string(),
             id: JsonRpcId::Number(99),
-            method: "textDocument/rangeFormatting".to_string(),
+            method: "textDocument/unsupportedFutureMethod".to_string(),
             params: Some(fol_json::json!({})),
         })
         .expect("unimplemented requests should produce a response")
@@ -212,7 +212,9 @@ fn lsp_server_rejects_unimplemented_v1_methods_explicitly() {
         .error
         .expect("unimplemented requests should carry an error");
     assert_eq!(error.code, -32601);
-    assert!(error.message.contains("textDocument/rangeFormatting"));
+    assert!(error
+        .message
+        .contains("textDocument/unsupportedFutureMethod"));
 }
 
 #[test]

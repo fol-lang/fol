@@ -3,6 +3,31 @@ use crate::{EditorError, EditorErrorKind, EditorResult, LspPosition, LspRange};
 
 const INDENT_WIDTH: usize = 4;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FormatOptions {
+    pub tab_size: usize,
+    pub insert_spaces: bool,
+}
+
+impl Default for FormatOptions {
+    fn default() -> Self {
+        Self {
+            tab_size: INDENT_WIDTH,
+            insert_spaces: true,
+        }
+    }
+}
+
+impl FormatOptions {
+    fn indent_unit(&self, depth: usize) -> String {
+        if self.insert_spaces {
+            " ".repeat(depth * self.tab_size.max(1))
+        } else {
+            "\t".repeat(depth)
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum IndentDelim {
     Brace,
@@ -10,6 +35,10 @@ enum IndentDelim {
 }
 
 pub fn format_document(text: &str) -> String {
+    format_document_with_options(text, FormatOptions::default())
+}
+
+pub fn format_document_with_options(text: &str, options: FormatOptions) -> String {
     if text.is_empty() {
         return String::new();
     }
@@ -46,7 +75,7 @@ pub fn format_document(text: &str) -> String {
         if protection.starts_protected {
             lines.push(raw_line.to_string());
         } else {
-            let indent = " ".repeat(indent_depth * INDENT_WIDTH);
+            let indent = options.indent_unit(indent_depth);
             let content = if protection.ends_protected {
                 raw_line.trim_start()
             } else {
@@ -57,10 +86,7 @@ pub fn format_document(text: &str) -> String {
         update_delim_stack(&mut stack, masked_line, line_index);
     }
 
-    let depth = stack
-        .iter()
-        .filter(|(delim, _)| matches!(delim, IndentDelim::Brace))
-        .count();
+    let has_unclosed = !stack.is_empty();
     let ends_in_protected_content = source_scan.terminal_unclosed;
     if !ends_in_protected_content {
         while matches!(lines.last(), Some(line) if line.is_empty()) {
@@ -70,7 +96,7 @@ pub fn format_document(text: &str) -> String {
 
     if lines.is_empty() {
         String::new()
-    } else if depth > 0 || ends_in_protected_content {
+    } else if has_unclosed || ends_in_protected_content {
         // The document is structurally incomplete (for example mid-edit);
         // keep the truncated tail instead of appending a terminator inside it.
         let joined = lines.join("\n");
@@ -100,7 +126,14 @@ pub fn format_document(text: &str) -> String {
 }
 
 pub fn formatting_edit(text: &str) -> Option<crate::LspTextEdit> {
-    let formatted = format_document(text);
+    formatting_edit_with_options(text, FormatOptions::default())
+}
+
+pub fn formatting_edit_with_options(
+    text: &str,
+    options: FormatOptions,
+) -> Option<crate::LspTextEdit> {
+    let formatted = format_document_with_options(text, options);
     if formatted == text {
         None
     } else {
@@ -111,7 +144,61 @@ pub fn formatting_edit(text: &str) -> Option<crate::LspTextEdit> {
     }
 }
 
-pub fn format_document_in_place(path: &std::path::Path) -> EditorResult<FormatResult> {
+pub fn range_formatting_edits(
+    text: &str,
+    range: LspRange,
+    options: FormatOptions,
+) -> Vec<crate::LspTextEdit> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let source_scan = scan_source(&normalized);
+    let raw_lines: Vec<&str> = normalized.split('\n').collect();
+    let masked_lines: Vec<&str> = source_scan.masked_code.split('\n').collect();
+    let mut stack: Vec<(IndentDelim, usize)> = Vec::new();
+    let mut edits = Vec::new();
+
+    for (line_index, raw_line) in raw_lines.iter().enumerate() {
+        let protection = source_scan.lines[line_index];
+        let masked_line = masked_lines.get(line_index).copied().unwrap_or("");
+        let line_num = line_index as u32;
+
+        if line_num >= range.start.line && line_num <= range.end.line {
+            let trimmed = raw_line.trim();
+            if !trimmed.is_empty() && !protection.starts_protected {
+                let indent_depth = indent_depth_for_line(&stack, masked_line);
+                let indent = options.indent_unit(indent_depth);
+                let content = if protection.ends_protected {
+                    raw_line.trim_start()
+                } else {
+                    trimmed
+                };
+                let formatted_line = format!("{indent}{content}");
+                if formatted_line != *raw_line {
+                    let line_utf16_len = raw_line.encode_utf16().count() as u32;
+                    edits.push(crate::LspTextEdit {
+                        range: LspRange {
+                            start: LspPosition {
+                                line: line_num,
+                                character: 0,
+                            },
+                            end: LspPosition {
+                                line: line_num,
+                                character: line_utf16_len,
+                            },
+                        },
+                        new_text: formatted_line,
+                    });
+                }
+            }
+        }
+        update_delim_stack(&mut stack, masked_line, line_index);
+    }
+    edits
+}
+
+pub fn format_document_check(path: &std::path::Path) -> EditorResult<FormatResult> {
     let canonical = path.canonicalize().map_err(|error| {
         EditorError::new(
             EditorErrorKind::InvalidDocumentPath,
@@ -124,22 +211,62 @@ pub fn format_document_in_place(path: &std::path::Path) -> EditorResult<FormatRe
             format!("failed to read '{}': {error}", canonical.display()),
         )
     })?;
+    if canonical.extension().and_then(|e| e.to_str()) == Some("asm") {
+        return Ok(FormatResult {
+            canonical_path: canonical,
+            formatted: source.clone(),
+            original: source,
+            changed: false,
+        });
+    }
     let formatted = format_document(&source);
     let changed = formatted != source;
-    if changed {
-        std::fs::write(&canonical, &formatted).map_err(|error| {
-            EditorError::new(
-                EditorErrorKind::Internal,
-                format!("failed to write '{}': {error}", canonical.display()),
-            )
-        })?;
-    }
     Ok(FormatResult {
         canonical_path: canonical,
         original: source,
         formatted,
         changed,
     })
+}
+
+pub fn format_unified_diff(path: &std::path::Path, original: &str, formatted: &str) -> String {
+    if original == formatted {
+        return String::new();
+    }
+    let mut out = format!("--- {}\n+++ {}\n", path.display(), path.display());
+    let orig_lines: Vec<&str> = original.lines().collect();
+    let fmt_lines: Vec<&str> = formatted.lines().collect();
+    let max_len = orig_lines.len().max(fmt_lines.len());
+    for i in 0..max_len {
+        let a = orig_lines.get(i).copied();
+        let b = fmt_lines.get(i).copied();
+        if a != b {
+            out.push_str(&format!("@@ line {} @@\n", i + 1));
+            if let Some(line) = a {
+                out.push_str(&format!("-{line}\n"));
+            }
+            if let Some(line) = b {
+                out.push_str(&format!("+{line}\n"));
+            }
+        }
+    }
+    out
+}
+
+pub fn format_document_in_place(path: &std::path::Path) -> EditorResult<FormatResult> {
+    let result = format_document_check(path)?;
+    if result.changed {
+        std::fs::write(&result.canonical_path, &result.formatted).map_err(|error| {
+            EditorError::new(
+                EditorErrorKind::Internal,
+                format!(
+                    "failed to write '{}': {error}",
+                    result.canonical_path.display()
+                ),
+            )
+        })?;
+    }
+    Ok(result)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -577,5 +704,50 @@ fun[] main(): int = {\n    return helper();\n};\n"
 
         assert_eq!(format_document(source), expected);
         assert_eq!(format_document(expected), expected);
+    }
+
+    #[test]
+    fn formatter_preserves_unclosed_parens_honors_options_and_supports_range_formatting() {
+        use super::{format_document_with_options, range_formatting_edits, FormatOptions};
+        use crate::{LspPosition, LspRange};
+        let incomplete = "fun[] main(a: int\n";
+        assert_eq!(format_document(incomplete), "fun[] main(a: int\n");
+
+        let source = "fun[] main(): int = {\nreturn 1;\n};\n";
+        let two_spaces = format_document_with_options(
+            source,
+            FormatOptions {
+                tab_size: 2,
+                insert_spaces: true,
+            },
+        );
+        assert_eq!(two_spaces, "fun[] main(): int = {\n  return 1;\n};\n");
+
+        let tabbed = format_document_with_options(
+            source,
+            FormatOptions {
+                tab_size: 4,
+                insert_spaces: false,
+            },
+        );
+        assert_eq!(tabbed, "fun[] main(): int = {\n\treturn 1;\n};\n");
+
+        let edits = range_formatting_edits(
+            "fun[] main(): int = {\nreturn 1;\nvar x = 2;\n};\n",
+            LspRange {
+                start: LspPosition {
+                    line: 1,
+                    character: 0,
+                },
+                end: LspPosition {
+                    line: 1,
+                    character: 9,
+                },
+            },
+            FormatOptions::default(),
+        );
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].range.start.line, 1);
+        assert_eq!(edits[0].new_text, "    return 1;");
     }
 }

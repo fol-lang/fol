@@ -75,7 +75,12 @@ pub fn dispatch_cli(
         }
         Some(cmd @ FrontendCommand::Tool(command)) => match &command.command {
             ToolSubcommand::Lsp(_) => crate::editor_lsp_command(config),
-            ToolSubcommand::Format(command) => crate::editor_format_command(&command.path),
+            ToolSubcommand::Format(command) => crate::editor_format_command_with_options(
+                command.path.as_deref(),
+                command.check,
+                command.diff,
+                command.stdin,
+            ),
             ToolSubcommand::Parse(command) => crate::editor_parse_command(&command.path),
             ToolSubcommand::Highlight(command) => crate::editor_highlight_command(&command.path),
             ToolSubcommand::Symbols(command) => crate::editor_symbols_command(&command.path),

@@ -446,15 +446,23 @@ pub fn editor_references_file(
                 "reference request produced no response",
             )
         })?;
-    let references: Vec<LspLocation> =
-        fol_json::from_value(response.result.expect("references result should exist"))
-            .expect("references should deserialize");
+    let references: Vec<LspLocation> = fol_json::from_value(response.result.ok_or_else(|| {
+        EditorError::new(
+            EditorErrorKind::Internal,
+            "references response carried no result",
+        )
+    })?)
+    .map_err(|error| {
+        EditorError::new(
+            EditorErrorKind::Internal,
+            format!("references response was not decodable: {error}"),
+        )
+    })?;
     let cross_file_count = references
         .iter()
         .filter(|location| location.uri != uri.as_str())
         .count();
-
-    Ok(EditorCommandSummary::new(
+    let mut summary = EditorCommandSummary::new(
         "references",
         format!(
             "resolved {} references at the requested position",
@@ -466,7 +474,16 @@ pub fn editor_references_file(
     .with_detail(format!("character={}", position.character))
     .with_detail(format!("include_declaration={include_declaration}"))
     .with_detail(format!("reference_count={}", references.len()))
-    .with_detail(format!("cross_file_count={cross_file_count}")))
+    .with_detail(format!("cross_file_count={cross_file_count}"));
+    for loc in &references {
+        let file = loc.uri.strip_prefix("file://").unwrap_or(&loc.uri);
+        summary = summary.with_detail(format!(
+            "location={file}:{}:{}",
+            loc.range.start.line + 1,
+            loc.range.start.character + 1
+        ));
+    }
+    Ok(summary)
 }
 
 pub fn editor_rename_file(
@@ -505,14 +522,28 @@ pub fn editor_rename_file(
                 .expect("rename params should serialize"),
             ),
         })?
-        .expect("rename request should return a response");
-    let edit: LspWorkspaceEdit =
-        fol_json::from_value(response.result.expect("rename result should exist"))
-            .expect("rename edit should deserialize");
+        .ok_or_else(|| {
+            EditorError::new(
+                EditorErrorKind::Internal,
+                "rename request produced no response",
+            )
+        })?;
+    let edit: LspWorkspaceEdit = fol_json::from_value(response.result.ok_or_else(|| {
+        EditorError::new(
+            EditorErrorKind::Internal,
+            "rename response carried no result",
+        )
+    })?)
+    .map_err(|error| {
+        EditorError::new(
+            EditorErrorKind::Internal,
+            format!("rename response was not decodable: {error}"),
+        )
+    })?;
     let change_count = edit.changes.values().map(Vec::len).sum::<usize>();
     let touched_files = edit.changes.len();
 
-    Ok(EditorCommandSummary::new(
+    let mut summary = EditorCommandSummary::new(
         "rename",
         format!("prepared {change_count} rename edits for '{new_name}'"),
     )
@@ -521,7 +552,19 @@ pub fn editor_rename_file(
     .with_detail(format!("character={}", position.character))
     .with_detail(format!("new_name={new_name}"))
     .with_detail(format!("edit_count={change_count}"))
-    .with_detail(format!("touched_files={touched_files}")))
+    .with_detail(format!("touched_files={touched_files}"));
+    for (file_uri, edits) in &edit.changes {
+        let file = file_uri.strip_prefix("file://").unwrap_or(file_uri);
+        for item in edits {
+            summary = summary.with_detail(format!(
+                "edit={file}:{}:{}->{}",
+                item.range.start.line + 1,
+                item.range.start.character + 1,
+                item.new_text
+            ));
+        }
+    }
+    Ok(summary)
 }
 
 pub fn editor_completion_file(
