@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.11] - 2026-12-20
+
+### <!-- 0 -->⛰️  Features
+
+- Add proof, contract, asm, and std code lenses
+- Live asm byte, register, and clobber inlays
+- Add live proof goal and parameter inlay hints
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.7.11
+
 ## [0.7.10] - 2026-12-19
 
 ### <!-- 0 -->⛰️  Features

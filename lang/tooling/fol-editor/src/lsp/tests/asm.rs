@@ -321,3 +321,138 @@ fn lsp_asm_supports_definition_references_completion_and_column_aware_hover() {
 
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn lsp_asm_provides_register_hover_and_live_byte_clobber_inlay_hints() {
+    let (root, _main_uri) = sample_package_root("asm-lsp-inlay");
+    let asm_path = root.join("src/clobber.asm");
+    let asm_text = concat!(
+        ".arch x86_64\n",
+        ".abi sysv64\n",
+        "\n",
+        ".export fn bad(x: i64) -> i64 {\n",
+        "    mov rbx, $x\n",
+        "    mov $ret, rbx\n",
+        "    ret\n",
+        "}\n",
+    );
+    fs::write(&asm_path, asm_text).unwrap();
+    let asm_uri = EditorDocumentUri::from_file_path(asm_path).unwrap();
+
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, asm_uri.as_str().to_string(), asm_text);
+
+    let rbx_hover = server
+        .hover(
+            &asm_uri,
+            LspPosition {
+                line: 4,
+                character: 9,
+            },
+        )
+        .unwrap()
+        .expect("hover on physical register rbx");
+    assert!(
+        rbx_hover.contents.contains("callee-saved") && rbx_hover.contents.contains("clobbered"),
+        "expected callee-saved clobber info, got: {}",
+        rbx_hover.contents
+    );
+
+    let hints = server
+        .inlay_hints(
+            &asm_uri,
+            crate::LspRange {
+                start: LspPosition {
+                    line: 0,
+                    character: 0,
+                },
+                end: LspPosition {
+                    line: 20,
+                    character: 0,
+                },
+            },
+        )
+        .unwrap();
+    assert!(
+        hints.iter().any(|h| h.position.line == 3
+            && h.label.contains("B")
+            && h.label.contains("clobbers rbx")),
+        "function header should show byte size and clobber summary: {hints:?}"
+    );
+    assert!(
+        hints.iter().any(|h| h.position.line == 4
+            && h.label.contains("B")
+            && h.label.contains("clobbers rbx")),
+        "instruction writing rbx should show hex bytes and clobber badge: {hints:?}"
+    );
+    assert!(
+        hints
+            .iter()
+            .any(|h| h.position.line == 6 && h.label.contains("c3") && h.label.contains("1B")),
+        "ret instruction should show c3 · 1B: {hints:?}"
+    );
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn lsp_fol_inline_asm_provides_hover_and_inlay_hints() {
+    let (root, uri_str) = sample_package_root("asm-lsp-fol-inlay");
+    let fol_text = concat!(
+        "asm[] add_fast(a: int[64], b: int[64]): int[64] = {\n",
+        "    x86_64 = {\n",
+        "        mov $ret, $a\n",
+        "        add $ret, $b\n",
+        "        ret\n",
+        "    };\n",
+        "};\n",
+        "fun[] main(): int = { return 0; };\n",
+    );
+    fs::write(root.join("src/main.fol"), fol_text).unwrap();
+    let uri = EditorDocumentUri::parse(&uri_str).unwrap();
+
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, uri_str, fol_text);
+
+    // Hover `$a` inside inline asm arm (line 2, col 19)
+    let param_hover = server
+        .hover(
+            &uri,
+            LspPosition {
+                line: 2,
+                character: 19,
+            },
+        )
+        .unwrap()
+        .expect("hover on $a inside inline asm[]");
+    assert!(
+        param_hover.contents.contains("$a") && param_hover.contents.contains("rdi"),
+        "expected $a -> rdi hover, got: {}",
+        param_hover.contents
+    );
+
+    // Inlay hints inside inline asm[] show encoded bytes (ret -> c3 · 1B)
+    let hints = server
+        .inlay_hints(
+            &uri,
+            crate::LspRange {
+                start: LspPosition {
+                    line: 0,
+                    character: 0,
+                },
+                end: LspPosition {
+                    line: 10,
+                    character: 0,
+                },
+            },
+        )
+        .unwrap();
+    assert!(
+        hints
+            .iter()
+            .any(|h| h.position.line == 4 && h.label.contains("c3") && h.label.contains("1B")),
+        "inline asm ret line should show c3 · 1B inlay hint: {hints:?}"
+    );
+
+    fs::remove_dir_all(root).ok();
+}

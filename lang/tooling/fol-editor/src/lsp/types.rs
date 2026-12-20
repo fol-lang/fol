@@ -118,6 +118,7 @@ pub struct LspServerCapabilities {
     pub folding_range_provider: Option<bool>,
     pub selection_range_provider: Option<bool>,
     pub inlay_hint_provider: Option<bool>,
+    pub code_lens_provider: Option<LspCodeLensOptions>,
     pub experimental: Option<LspExperimentalCapabilities>,
 }
 fol_json::json_struct! {
@@ -141,6 +142,7 @@ fol_json::json_struct! {
         folding_range_provider: "foldingRangeProvider" [default, skip_if = Option::is_none],
         selection_range_provider: "selectionRangeProvider" [default, skip_if = Option::is_none],
         inlay_hint_provider: "inlayHintProvider" [default, skip_if = Option::is_none],
+        code_lens_provider: "codeLensProvider" [default, skip_if = Option::is_none],
         experimental: "experimental" [default, skip_if = Option::is_none],
     }
 }
@@ -901,6 +903,8 @@ pub struct LspInlayHint {
     pub position: LspPosition,
     pub label: String,
     pub kind: Option<u8>,
+    pub tooltip: Option<String>,
+    pub text_edits: Vec<LspTextEdit>,
     pub padding_left: bool,
     pub padding_right: bool,
 }
@@ -909,6 +913,8 @@ fol_json::json_struct! {
         position: "position",
         label: "label",
         kind: "kind" [default, skip_if = Option::is_none],
+        tooltip: "tooltip" [default, skip_if = Option::is_none],
+        text_edits: "textEdits" [default, skip_if = Vec::is_empty],
         padding_left: "paddingLeft" [default, skip_if = std::ops::Not::not],
         padding_right: "paddingRight" [default, skip_if = std::ops::Not::not],
     }
@@ -935,5 +941,51 @@ pub struct LspRenameOptions {
 fol_json::json_struct! {
     LspRenameOptions {
         prepare_provider: "prepareProvider",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspCodeLensOptions {
+    pub resolve_provider: bool,
+}
+fol_json::json_struct! {
+    LspCodeLensOptions {
+        resolve_provider: "resolveProvider" [default],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspCodeLensParams {
+    pub text_document: LspTextDocumentIdentifier,
+}
+fol_json::json_struct! {
+    LspCodeLensParams {
+        text_document: "textDocument",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspCommand {
+    pub title: String,
+    pub command: String,
+    pub arguments: Vec<fol_json::Value>,
+}
+fol_json::json_struct! {
+    LspCommand {
+        title: "title",
+        command: "command",
+        arguments: "arguments" [default, skip_if = Vec::is_empty],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspCodeLens {
+    pub range: LspRange,
+    pub command: Option<LspCommand>,
+}
+fol_json::json_struct! {
+    LspCodeLens {
+        range: "range",
+        command: "command" [default, skip_if = Option::is_none],
     }
 }

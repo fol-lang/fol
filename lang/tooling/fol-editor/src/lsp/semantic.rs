@@ -26,9 +26,9 @@ use super::completion_helpers::{
     FALLBACK_ALIAS_PREFIXES, FALLBACK_ROUTINE_PREFIXES, FALLBACK_TYPE_PREFIXES,
 };
 use super::types::{
-    EditorCompletionItem, LspDocumentHighlight, LspDocumentSymbol, LspFoldingRange, LspHover,
-    LspInlayHint, LspParameterInformation, LspPrepareRenameResult, LspSelectionRange,
-    LspSignatureHelp, LspSignatureInformation, LspWorkspaceSymbol,
+    EditorCompletionItem, LspCodeLens, LspCommand, LspDocumentHighlight, LspDocumentSymbol,
+    LspFoldingRange, LspHover, LspInlayHint, LspParameterInformation, LspPrepareRenameResult,
+    LspSelectionRange, LspSignatureHelp, LspSignatureInformation, LspWorkspaceSymbol,
 };
 
 const SEMANTIC_TOKEN_TYPES: &[&str] = &[
@@ -84,6 +84,7 @@ pub(crate) struct SemanticSnapshot {
     pub(super) proof_input: Option<fol_proof::front::ProofInput>,
     pub(super) proof_outcome: super::proofs::ProofOutcomeCache,
     pub(super) span_index: std::sync::OnceLock<super::analysis::SyntaxSpanIndex>,
+    pub(super) asm_snapshot: Option<super::asm::AsmSnapshot>,
 }
 
 impl SemanticSnapshot {
@@ -2178,6 +2179,16 @@ impl SemanticSnapshot {
         })
     }
 
+    pub(super) fn hover_inline_asm(
+        &self,
+        document: &EditorDocument,
+        position: LspPosition,
+    ) -> Option<LspHover> {
+        let (_, program) = self.current_resolved_package()?;
+        let analyzed_path = self.analyzed_path.as_ref()?;
+        super::asm::hover_inline_asm_in_fol(document, program, analyzed_path.as_path(), position)
+    }
+
     // COMPILER-BACKED: expression-level hover fallback via TypedNode when no
     // symbol/reference sits directly under the cursor.
     pub(super) fn hover_for_expression_at(&self, position: LspPosition) -> Option<LspHover> {
@@ -2880,14 +2891,48 @@ impl SemanticSnapshot {
                 continue;
             }
             let character = (origin.column.saturating_sub(1) + origin.length) as u32;
+            let pos = LspPosition { line, character };
+            let label = format!(": {type_text}");
             hints.push(LspInlayHint {
-                position: LspPosition { line, character },
-                label: format!(": {type_text}"),
+                position: pos,
+                label: label.clone(),
                 kind: Some(1),
+                tooltip: Some(format!("Inferred type `{type_text}`")),
+                text_edits: vec![LspTextEdit {
+                    range: LspRange {
+                        start: pos,
+                        end: pos,
+                    },
+                    new_text: label,
+                }],
                 padding_left: false,
                 padding_right: false,
             });
         }
+
+        if let Some(source_unit) = self.current_source_unit(program) {
+            if let Some(syntax_unit) = program.syntax().source_units.get(source_unit.id.0) {
+                for item in &syntax_unit.items {
+                    collect_parameter_inlay_hints(
+                        &item.node,
+                        program,
+                        &typed_package.program,
+                        &document.text,
+                        range,
+                        &mut hints,
+                    );
+                }
+            }
+        }
+
+        hints.extend(self.proof_goal_inlay_hints(document, range));
+        hints.extend(super::asm::inlay_hints_inline_asm_in_fol(
+            document,
+            program,
+            analyzed_path.as_path(),
+            range,
+        ));
+
         hints.sort_by(|left, right| {
             left.position
                 .line
@@ -2895,6 +2940,138 @@ impl SemanticSnapshot {
                 .then(left.position.character.cmp(&right.position.character))
         });
         hints
+    }
+
+    pub(super) fn code_lenses(&self, uri: &str) -> Vec<LspCodeLens> {
+        let Some((package, program)) = self.current_resolved_package() else {
+            return Vec::new();
+        };
+        let Some(analyzed_path) = self.analyzed_path.as_ref() else {
+            return Vec::new();
+        };
+        let path_text = analyzed_path.to_string_lossy();
+        let typed_package = self
+            .typed_workspace
+            .as_ref()
+            .and_then(|typed| typed.package(&package.identity));
+
+        let mut lenses = Vec::new();
+
+        for symbol in program.all_symbols() {
+            let Some(origin) = symbol.origin.as_ref() else {
+                continue;
+            };
+            if origin.file.as_deref() != Some(path_text.as_ref()) {
+                continue;
+            }
+            let range = location_to_range(&fol_diagnostics::DiagnosticLocation {
+                file: Some(self.map_analyzed_file_to_source(path_text.as_ref())),
+                line: origin.line,
+                column: origin.column,
+                length: Some(origin.length),
+            });
+
+            match symbol.kind {
+                fol_resolver::SymbolKind::Theorem => {
+                    if let Some(title) = self.theorem_code_lens_title(symbol) {
+                        lenses.push(LspCodeLens {
+                            range,
+                            command: Some(LspCommand {
+                                title,
+                                command: "fol.proof.goals".to_string(),
+                                arguments: vec![
+                                    fol_json::Value::String(uri.to_string()),
+                                    fol_json::Value::String(symbol.name.clone()),
+                                ],
+                            }),
+                        });
+                    }
+                }
+                fol_resolver::SymbolKind::Routine => {
+                    if let Some(title) = self.routine_contract_code_lens_title(symbol) {
+                        lenses.push(LspCodeLens {
+                            range,
+                            command: Some(LspCommand {
+                                title,
+                                command: "fol.contract.info".to_string(),
+                                arguments: vec![fol_json::Value::String(symbol.name.clone())],
+                            }),
+                        });
+                    }
+                    if symbol.name == "main" {
+                        lenses.push(LspCodeLens {
+                            range,
+                            command: Some(LspCommand {
+                                title: "▶ Run".to_string(),
+                                command: "fol.code.run".to_string(),
+                                arguments: vec![fol_json::Value::String(uri.to_string())],
+                            }),
+                        });
+                    }
+                }
+                fol_resolver::SymbolKind::Standard => {
+                    if let Some(typed_pkg) = typed_package {
+                        let count = typed_pkg
+                            .program
+                            .all_typed_conformances()
+                            .filter(|c| c.standard_symbol_ids.contains(&symbol.id))
+                            .count();
+                        let noun = if count == 1 {
+                            "implementation"
+                        } else {
+                            "implementations"
+                        };
+                        lenses.push(LspCodeLens {
+                            range,
+                            command: Some(LspCommand {
+                                title: format!("{count} {noun}"),
+                                command: "fol.std.implementations".to_string(),
+                                arguments: vec![fol_json::Value::String(symbol.name.clone())],
+                            }),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if let Some(source_unit) = self.current_source_unit(program) {
+            if let Some(syntax_unit) = program.syntax().source_units.get(source_unit.id.0) {
+                for item in &syntax_unit.items {
+                    if let Some(title) = super::asm::asm_decl_summary_for_lens(&item.node) {
+                        if let Some(origin) = item
+                            .node
+                            .syntax_id()
+                            .and_then(|id| program.syntax_index().origin(id))
+                        {
+                            let range = location_to_range(&fol_diagnostics::DiagnosticLocation {
+                                file: Some(self.map_analyzed_file_to_source(path_text.as_ref())),
+                                line: origin.line,
+                                column: origin.column,
+                                length: Some(origin.length),
+                            });
+                            lenses.push(LspCodeLens {
+                                range,
+                                command: Some(LspCommand {
+                                    title,
+                                    command: "fol.asm.inspect".to_string(),
+                                    arguments: vec![fol_json::Value::String(uri.to_string())],
+                                }),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        lenses.sort_by(|left, right| {
+            left.range
+                .start
+                .line
+                .cmp(&right.range.start.line)
+                .then(left.range.start.character.cmp(&right.range.start.character))
+        });
+        lenses
     }
 
     fn current_source_unit<'a>(
@@ -3078,6 +3255,7 @@ mod tests {
             proof_input: None,
             proof_outcome: super::super::proofs::ProofOutcomeCache::new(),
             span_index: std::sync::OnceLock::new(),
+            asm_snapshot: None,
         }
     }
 
@@ -3698,6 +3876,211 @@ fn signature_call_site(
         active_parameter: active_parameter_index(&masked, open_paren, cursor_offset),
         span_len: close_paren.saturating_sub(callee_start),
     })
+}
+
+fn collect_parameter_inlay_hints(
+    node: &AstNode,
+    program: &fol_resolver::ResolvedProgram,
+    typed_program: &fol_typecheck::TypedProgram,
+    text: &str,
+    range: LspRange,
+    out: &mut Vec<LspInlayHint>,
+) {
+    let call_info: Option<(SyntaxNodeId, &[AstNode], bool)> = match node {
+        AstNode::FunctionCall {
+            syntax_id: Some(syntax_id),
+            args,
+            ..
+        } => Some((*syntax_id, args.as_slice(), false)),
+        AstNode::QualifiedFunctionCall { path, args, .. } => {
+            path.syntax_id().map(|id| (id, args.as_slice(), false))
+        }
+        AstNode::MethodCall {
+            syntax_id: Some(syntax_id),
+            args,
+            ..
+        } => Some((*syntax_id, args.as_slice(), true)),
+        _ => None,
+    };
+
+    if let Some((callee_id, args, is_method)) = call_info {
+        if !args.is_empty() {
+            if let Some(origin) = program.syntax_index().origin(callee_id) {
+                let line = origin.line.saturating_sub(1) as u32;
+                if line >= range.start.line && line <= range.end.line {
+                    let target_id = if is_method {
+                        typed_program.method_call_target(callee_id)
+                    } else {
+                        reference_for_syntax_id(program, callee_id).and_then(|r| r.resolved)
+                    };
+                    if let Some(symbol_id) = target_id {
+                        let param_names = routine_param_names_for_symbol(program, symbol_id);
+                        if !param_names.is_empty() {
+                            if let Some(arg_positions) = call_argument_start_positions(text, origin)
+                            {
+                                for (idx, (arg, param_name)) in
+                                    args.iter().zip(param_names.iter()).enumerate()
+                                {
+                                    if param_name == "self"
+                                        || param_name == "_"
+                                        || matches!(arg, AstNode::NamedArgument { .. })
+                                    {
+                                        continue;
+                                    }
+                                    if let AstNode::Identifier { name, .. } = arg {
+                                        if name == param_name {
+                                            continue;
+                                        }
+                                    }
+                                    let Some(&pos) = arg_positions.get(idx) else {
+                                        continue;
+                                    };
+                                    if pos.line < range.start.line || pos.line > range.end.line {
+                                        continue;
+                                    }
+                                    out.push(LspInlayHint {
+                                        position: pos,
+                                        label: format!("{param_name}:"),
+                                        kind: Some(2),
+                                        tooltip: None,
+                                        text_edits: Vec::new(),
+                                        padding_left: false,
+                                        padding_right: true,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for child in node.children() {
+        collect_parameter_inlay_hints(child, program, typed_program, text, range, out);
+    }
+}
+
+fn routine_param_names_for_symbol(
+    program: &fol_resolver::ResolvedProgram,
+    symbol_id: fol_resolver::SymbolId,
+) -> Vec<String> {
+    let Some(symbol) = program.symbol(symbol_id) else {
+        return Vec::new();
+    };
+    let target_origin = symbol.origin.as_ref();
+    for unit in &program.syntax().source_units {
+        for item in &unit.items {
+            if let Some(names) =
+                find_routine_params_in_node(&item.node, program, &symbol.name, target_origin)
+            {
+                return names;
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn find_routine_params_in_node(
+    node: &AstNode,
+    program: &fol_resolver::ResolvedProgram,
+    target_name: &str,
+    target_origin: Option<&fol_parser::ast::SyntaxOrigin>,
+) -> Option<Vec<String>> {
+    match node {
+        AstNode::Commented { node, .. } => {
+            find_routine_params_in_node(node, program, target_name, target_origin)
+        }
+        AstNode::FunDecl {
+            syntax_id,
+            name,
+            params,
+            ..
+        }
+        | AstNode::ProDecl {
+            syntax_id,
+            name,
+            params,
+            ..
+        }
+        | AstNode::AsmDecl {
+            syntax_id,
+            name,
+            params,
+            ..
+        } => {
+            let origin_matches = match (syntax_id, target_origin) {
+                (Some(id), Some(expected)) => program
+                    .syntax_index()
+                    .origin(*id)
+                    .is_some_and(|o| o.file == expected.file && o.line == expected.line),
+                _ => name == target_name,
+            };
+            if origin_matches && name == target_name {
+                return Some(params.iter().map(|p| p.name.clone()).collect());
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn call_argument_start_positions(
+    text: &str,
+    callee_origin: &fol_parser::ast::SyntaxOrigin,
+) -> Option<Vec<LspPosition>> {
+    let callee_start = offset_for_origin(text, callee_origin)?;
+    let callee_end = text[callee_start..]
+        .char_indices()
+        .nth(callee_origin.length)
+        .map(|(offset, _)| callee_start + offset)
+        .unwrap_or(text.len());
+    let masked = crate::source_scan::mask_non_code(text);
+    let open_paren = find_call_open_paren(&masked, callee_end)?;
+    let close_paren = find_matching_paren(&masked, open_paren)?;
+    let bytes = masked.as_bytes();
+    let mut positions = Vec::new();
+    let mut depth = 0usize;
+    let mut seg_start = open_paren + 1;
+
+    let push_trimmed = |start: usize, end: usize, out: &mut Vec<LspPosition>| {
+        if start >= end {
+            return;
+        }
+        let slice = &text[start..end];
+        let trimmed_offset = slice.len() - slice.trim_start().len();
+        if start + trimmed_offset < end {
+            out.push(byte_offset_to_position(text, start + trimmed_offset));
+        }
+    };
+
+    for (idx, &byte) in bytes
+        .iter()
+        .enumerate()
+        .take(close_paren)
+        .skip(open_paren + 1)
+    {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
+                push_trimmed(seg_start, idx, &mut positions);
+                seg_start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    push_trimmed(seg_start, close_paren, &mut positions);
+    Some(positions)
+}
+
+fn byte_offset_to_position(text: &str, offset: usize) -> LspPosition {
+    let clamped = offset.min(text.len());
+    let prefix = &text[..clamped];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count() as u32;
+    let line_start = prefix.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let character = text[line_start..clamped].chars().count() as u32;
+    LspPosition { line, character }
 }
 
 /// Expand a rename/references target across closure-capture links. A

@@ -13,22 +13,22 @@ pub use transport::run_lsp_stdio;
 pub(crate) use transport::run_lsp_stdio_with_io;
 pub use types::{
     EditorCompletionItem, JsonRpcError, JsonRpcId, JsonRpcNotification, JsonRpcRequest,
-    JsonRpcResponse, LspCodeAction, LspCodeActionContext, LspCodeActionParams,
-    LspCompletionContext, LspCompletionItem, LspCompletionList, LspCompletionOptions,
-    LspCompletionParams, LspDefinitionParams, LspDidChangeTextDocumentParams,
-    LspDidCloseTextDocumentParams, LspDidOpenTextDocumentParams, LspDocumentFormattingParams,
-    LspDocumentHighlight, LspDocumentSymbol, LspDocumentSymbolParams, LspExperimentalCapabilities,
-    LspFoldingRange, LspFoldingRangeParams, LspHover, LspHoverParams, LspInitializeParams,
-    LspInitializeResult, LspInlayHint, LspInlayHintParams, LspParameterInformation,
-    LspPrepareRenameResult, LspProofGoal, LspProofGoals, LspProofGoalsParams, LspProofHypothesis,
-    LspPublishDiagnosticsParams, LspReferenceContext, LspReferenceParams, LspRenameOptions,
-    LspRenameParams, LspSelectionRange, LspSelectionRangeParams, LspSemanticTokens,
-    LspSemanticTokensLegend, LspSemanticTokensOptions, LspSemanticTokensParams,
-    LspServerCapabilities, LspServerInfo, LspSignatureHelp, LspSignatureHelpOptions,
-    LspSignatureHelpParams, LspSignatureInformation, LspTextDocumentContentChangeEvent,
-    LspTextDocumentIdentifier, LspTextDocumentItem, LspTextDocumentSyncOptions, LspTextEdit,
-    LspVersionedTextDocumentIdentifier, LspWorkspaceEdit, LspWorkspaceSymbol,
-    LspWorkspaceSymbolParams,
+    JsonRpcResponse, LspCodeAction, LspCodeActionContext, LspCodeActionParams, LspCodeLens,
+    LspCodeLensOptions, LspCodeLensParams, LspCommand, LspCompletionContext, LspCompletionItem,
+    LspCompletionList, LspCompletionOptions, LspCompletionParams, LspDefinitionParams,
+    LspDidChangeTextDocumentParams, LspDidCloseTextDocumentParams, LspDidOpenTextDocumentParams,
+    LspDocumentFormattingParams, LspDocumentHighlight, LspDocumentSymbol, LspDocumentSymbolParams,
+    LspExperimentalCapabilities, LspFoldingRange, LspFoldingRangeParams, LspHover, LspHoverParams,
+    LspInitializeParams, LspInitializeResult, LspInlayHint, LspInlayHintParams,
+    LspParameterInformation, LspPrepareRenameResult, LspProofGoal, LspProofGoals,
+    LspProofGoalsParams, LspProofHypothesis, LspPublishDiagnosticsParams, LspReferenceContext,
+    LspReferenceParams, LspRenameOptions, LspRenameParams, LspSelectionRange,
+    LspSelectionRangeParams, LspSemanticTokens, LspSemanticTokensLegend, LspSemanticTokensOptions,
+    LspSemanticTokensParams, LspServerCapabilities, LspServerInfo, LspSignatureHelp,
+    LspSignatureHelpOptions, LspSignatureHelpParams, LspSignatureInformation,
+    LspTextDocumentContentChangeEvent, LspTextDocumentIdentifier, LspTextDocumentItem,
+    LspTextDocumentSyncOptions, LspTextEdit, LspVersionedTextDocumentIdentifier, LspWorkspaceEdit,
+    LspWorkspaceSymbol, LspWorkspaceSymbolParams,
 };
 
 use crate::{
@@ -445,6 +445,9 @@ impl EditorLspServer {
                                 folding_range_provider: Some(true),
                                 selection_range_provider: Some(true),
                                 inlay_hint_provider: Some(true),
+                                code_lens_provider: Some(LspCodeLensOptions {
+                                    resolve_provider: false,
+                                }),
                                 experimental: Some(LspExperimentalCapabilities { fol_goals: true }),
                             },
                             server_info: LspServerInfo {
@@ -714,6 +717,17 @@ impl EditorLspServer {
                     &EditorDocumentUri::parse(&params.text_document.uri)?,
                     params.range,
                 )?;
+                Ok(Some(JsonRpcResponse {
+                    jsonrpc: "2.0".to_string(),
+                    id: request.id,
+                    result: Some(serialize_result(&result)?),
+                    error: None,
+                }))
+            }
+            "textDocument/codeLens" => {
+                let params: LspCodeLensParams = from_params(request.params)?;
+                let result =
+                    self.code_lenses(&EditorDocumentUri::parse(&params.text_document.uri)?)?;
                 Ok(Some(JsonRpcResponse {
                     jsonrpc: "2.0".to_string(),
                     id: request.id,
@@ -997,7 +1011,9 @@ impl EditorLspServer {
         let document = self.open_document(uri)?.clone();
         let position = scalar_position_for_document(&document, position)?;
         if asm::is_asm_path(document.path.as_path()) {
-            let mut hit = asm::hover_asm_document(&document, position);
+            let snapshot = self.semantic_snapshot(uri, &document)?;
+            let mut hit =
+                asm::hover_asm_document(&document, snapshot.asm_snapshot.as_ref(), position);
             if let Some(range) = hit.as_mut().and_then(|hover| hover.range.as_mut()) {
                 if let Some(converted) =
                     crate::positions::scalar_range_to_utf16(&document.text, *range)
@@ -1149,6 +1165,9 @@ impl EditorLspServer {
                     });
             }
         }
+        if hit.is_none() {
+            hit = snapshot.hover_inline_asm(&document, position);
+        }
         if hit.is_none() && raw_fallback_allowed {
             hit = snapshot.hover_for_expression_at(position);
         }
@@ -1189,7 +1208,9 @@ impl EditorLspServer {
         let document = self.open_document(uri)?.clone();
         let position = scalar_position_for_document(&document, position)?;
         if asm::is_asm_path(document.path.as_path()) {
-            let mut location = asm::definition_asm_document(&document, position);
+            let snapshot = self.semantic_snapshot(uri, &document)?;
+            let mut location =
+                asm::definition_asm_document(&document, snapshot.asm_snapshot.as_ref(), position);
             if let Some(location) = location.as_mut() {
                 location_to_utf16(&self.session, location);
             }
@@ -1275,7 +1296,9 @@ impl EditorLspServer {
     ) -> EditorResult<Vec<LspDocumentSymbol>> {
         let document = self.open_document(uri)?.clone();
         if asm::is_asm_path(document.path.as_path()) {
-            let mut symbols = asm::document_symbols_asm_document(&document);
+            let snapshot = self.semantic_snapshot(uri, &document)?;
+            let mut symbols =
+                asm::document_symbols_asm_document(&document, snapshot.asm_snapshot.as_ref());
             for symbol in &mut symbols {
                 document_symbol_to_utf16(&document.text, symbol);
             }
@@ -1298,8 +1321,13 @@ impl EditorLspServer {
         let document = self.open_document(uri)?.clone();
         let position = scalar_position_for_document(&document, position)?;
         if asm::is_asm_path(document.path.as_path()) {
-            let mut locations =
-                asm::references_asm_document(&document, position, include_declaration);
+            let snapshot = self.semantic_snapshot(uri, &document)?;
+            let mut locations = asm::references_asm_document(
+                &document,
+                snapshot.asm_snapshot.as_ref(),
+                position,
+                include_declaration,
+            );
             for location in &mut locations {
                 location_to_utf16(&self.session, location);
             }
@@ -1508,17 +1536,22 @@ impl EditorLspServer {
         let document = self.open_document(uri)?.clone();
         let position = scalar_position_for_document(&document, position)?;
         if asm::is_asm_path(document.path.as_path()) {
+            let snapshot = self.semantic_snapshot(uri, &document)?;
             return Ok(LspCompletionList {
                 is_incomplete: false,
-                items: asm::completion_asm_document(&document, position)
-                    .into_iter()
-                    .map(|item| LspCompletionItem {
-                        label: item.label,
-                        kind: item.kind,
-                        detail: item.detail,
-                        insert_text: item.insert_text,
-                    })
-                    .collect(),
+                items: asm::completion_asm_document(
+                    &document,
+                    snapshot.asm_snapshot.as_ref(),
+                    position,
+                )
+                .into_iter()
+                .map(|item| LspCompletionItem {
+                    label: item.label,
+                    kind: item.kind,
+                    detail: item.detail,
+                    insert_text: item.insert_text,
+                })
+                .collect(),
             });
         }
         if completion_cursor_is_protected(&document, position) {
@@ -1657,15 +1690,43 @@ impl EditorLspServer {
         let document = self.open_document(uri)?.clone();
         let range = scalar_range_for_document(&document, range)?;
         let snapshot = self.semantic_snapshot(uri, &document)?;
-        let mut hints = snapshot.inlay_hints(&document, range);
+        let mut hints = if asm::is_asm_path(document.path.as_path()) {
+            asm::inlay_hints_asm_document(&document, snapshot.asm_snapshot.as_ref(), range)
+        } else {
+            snapshot.inlay_hints(&document, range)
+        };
         for hint in &mut hints {
             if let Some(position) =
                 crate::positions::scalar_position_to_utf16(&document.text, hint.position)
             {
                 hint.position = position;
             }
+            for edit in &mut hint.text_edits {
+                if let Some(edit_range) =
+                    crate::positions::scalar_range_to_utf16(&document.text, edit.range)
+                {
+                    edit.range = edit_range;
+                }
+            }
         }
         Ok(hints)
+    }
+
+    pub fn code_lenses(&mut self, uri: &EditorDocumentUri) -> EditorResult<Vec<LspCodeLens>> {
+        let document = self.open_document(uri)?.clone();
+        let snapshot = self.semantic_snapshot(uri, &document)?;
+        let mut lenses = if asm::is_asm_path(document.path.as_path()) {
+            asm::code_lenses_asm_document(&document, snapshot.asm_snapshot.as_ref())
+        } else {
+            snapshot.code_lenses(uri.as_str())
+        };
+        for lens in &mut lenses {
+            if let Some(range) = crate::positions::scalar_range_to_utf16(&document.text, lens.range)
+            {
+                lens.range = range;
+            }
+        }
+        Ok(lenses)
     }
 
     pub fn semantic_tokens(&mut self, uri: &EditorDocumentUri) -> EditorResult<LspSemanticTokens> {
