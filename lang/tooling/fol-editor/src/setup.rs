@@ -9,6 +9,27 @@ vim.filetype.add({
   },
 })
 
+-- Register Tree-sitter grammar when nvim-treesitter is present.
+local ok_ts, parsers = pcall(require, "nvim-treesitter.parsers")
+if ok_ts and type(parsers.get_parser_configs) == "function" then
+  parsers.get_parser_configs().fol = {
+    install_info = {
+      url = "https://github.com/fol-lang/fol",
+      location = "lang/tooling/fol-editor/tree-sitter",
+      files = { "src/parser.c" },
+      branch = "main",
+    },
+    filetype = "fol",
+  }
+end
+
+vim.api.nvim_create_autocmd("FileType", {
+  pattern = "fol",
+  callback = function(ev)
+    pcall(vim.treesitter.start, ev.buf, "fol")
+  end,
+})
+
 vim.lsp.config("fol", {
   cmd = { "fol", "tool", "lsp" },
   filetypes = { "fol", "asm" },
@@ -16,7 +37,7 @@ vim.lsp.config("fol", {
 })
 vim.lsp.enable("fol")
 
--- Enable live proof-goal, parameter, type, and assembly inlay hints + code lenses.
+-- Enable live proof-goal, parameter, type, and assembly inlay hints, code lenses, and keymaps.
 vim.api.nvim_create_autocmd("LspAttach", {
   callback = function(ev)
     local client = vim.lsp.get_client_by_id(ev.data.client_id)
@@ -28,7 +49,15 @@ vim.api.nvim_create_autocmd("LspAttach", {
     end
     if vim.lsp.codelens then
       vim.lsp.codelens.refresh({ bufnr = ev.buf })
+      vim.api.nvim_create_autocmd({ "BufEnter", "CursorHold", "InsertLeave" }, {
+        buffer = ev.buf,
+        callback = function()
+          vim.lsp.codelens.refresh({ bufnr = ev.buf })
+        end,
+      })
     end
+    vim.keymap.set("n", "<leader>fg", "<cmd>FolGoals<cr>", { buffer = ev.buf, desc = "FOL: Toggle proof goals" })
+    vim.keymap.set("n", "<leader>fl", vim.lsp.codelens.run, { buffer = ev.buf, desc = "FOL: Run code lens" })
   end,
 })
 
@@ -66,10 +95,21 @@ local function refresh_goals()
   if vim.bo[bufnr].filetype ~= "fol" then
     return
   end
-  local params = vim.lsp.util.make_position_params(0, "utf-16")
-  vim.lsp.buf_request(bufnr, "fol/goals", params, function(_, result)
-    render_goals(result)
-  end)
+  local clients = vim.lsp.get_clients({ bufnr = bufnr, name = "fol" })
+  local client = clients[1]
+  if not client then
+    return
+  end
+  local params = vim.lsp.util.make_position_params(0, client.offset_encoding or "utf-16")
+  if type(client.request) == "function" then
+    client:request("fol/goals", params, function(_, result)
+      render_goals(result)
+    end, bufnr)
+  else
+    vim.lsp.buf_request(bufnr, "fol/goals", params, function(_, result)
+      render_goals(result)
+    end)
+  end
 end
 
 vim.api.nvim_create_user_command("FolGoals", function()
@@ -108,13 +148,16 @@ comment-token = "//"
 indent = { tab-width = 4, unit = "    " }
 language-servers = ["fol-lsp"]
 formatter = { command = "fol", args = ["tool", "format", "--stdin"] }
+grammar = "fol"
+
+[[grammar]]
+name = "fol"
+source = { git = "https://github.com/fol-lang/fol", rev = "main", subpath = "lang/tooling/fol-editor/tree-sitter" }
 
 [[language]]
-name = "fol-asm"
-scope = "source.asm"
-file-types = ["asm"]
+name = "asm"
 roots = ["build.fol", "fol.work.yaml", ".git"]
-comment-token = ";"
+comment-token = "//"
 language-servers = ["fol-lsp"]
 "#;
 
@@ -146,6 +189,30 @@ brackets = [
 ]
 "#;
 
+const ZED_SETTINGS_JSON: &str = r#"{
+  "lsp": {
+    "fol-lsp": {
+      "binary": {
+        "path": "fol",
+        "arguments": ["tool", "lsp"]
+      }
+    }
+  },
+  "languages": {
+    "FOL": {
+      "language_servers": ["fol-lsp"],
+      "formatter": {
+        "external": {
+          "command": "fol",
+          "arguments": ["tool", "format", "--stdin"]
+        }
+      },
+      "inlay_hints": { "enabled": true }
+    }
+  }
+}
+"#;
+
 const VSCODE_TASKS_JSON: &str = r#"{
   "version": "2.0.0",
   "tasks": [
@@ -153,18 +220,49 @@ const VSCODE_TASKS_JSON: &str = r#"{
       "label": "FOL: Build",
       "type": "shell",
       "command": "fol code build",
-      "group": { "kind": "build", "isDefault": true }
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": {
+        "owner": "fol",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^([^:\\s]+):(\\d+):(\\d+):\\s+(error|warning)(?:\\[([^\\]]+)\\])?:\\s+(.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      }
     },
     {
       "label": "FOL: Test",
       "type": "shell",
       "command": "fol code test",
-      "group": { "kind": "test", "isDefault": true }
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": {
+        "owner": "fol",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^([^:\\s]+):(\\d+):(\\d+):\\s+(error|warning)(?:\\[([^\\]]+)\\])?:\\s+(.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      }
     },
     {
       "label": "FOL: Run",
       "type": "shell",
       "command": "fol code run"
+    },
+    {
+      "label": "FOL: Format",
+      "type": "shell",
+      "command": "fol tool format ."
     },
     {
       "label": "FOL: Check Format",
@@ -190,6 +288,7 @@ pub fn editor_setup_files(editor: &str) -> EditorResult<Vec<(&'static str, &'sta
         "nvim" | "neovim" => Ok(vec![("fol.lua", NVIM_FOL_LUA)]),
         "helix" | "hx" => Ok(vec![("languages.toml", HELIX_LANGUAGES_TOML)]),
         "zed" => Ok(vec![
+            (".zed/settings.json", ZED_SETTINGS_JSON),
             ("extension.toml", ZED_EXTENSION_TOML),
             ("languages/fol/config.toml", ZED_LANGUAGE_CONFIG_TOML),
         ]),
