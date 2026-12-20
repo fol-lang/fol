@@ -15,6 +15,11 @@
 (block) @local.scope
 (for_stmt) @local.scope
 (each_stmt) @local.scope
+(while_stmt) @local.scope
+(loop_expr) @local.scope
+(when_expr) @local.scope
+(if_stmt) @local.scope
+(if_expr) @local.scope
 
 (fun_decl declaration: (plain_fun_decl name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @local.definition.function))
 (fun_decl declaration: (method_decl name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @local.definition.method))

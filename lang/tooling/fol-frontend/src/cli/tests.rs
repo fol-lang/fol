@@ -1,8 +1,8 @@
 use super::args::{
     BuildCommand, BuildOptionArgs, BuildStepArgs, CheckCommand, CodeCommand, CodeSubcommand,
     CompileRootArgs, CompleteCommand, CompletionCommand, CompletionShellArg, DirectTargetArg,
-    EditorPathCommand, EditorReferenceCommand, EditorRenameCommand, EmitCommand,
-    EmitLoweredCommand, EmitRustCommand, EmitSubcommand, ExplainCommand, FetchCommand,
+    EditorFormatCommand, EditorPathCommand, EditorReferenceCommand, EditorRenameCommand,
+    EmitCommand, EmitLoweredCommand, EmitRustCommand, EmitSubcommand, ExplainCommand, FetchCommand,
     FrontendCommand, FrontendOutputArgs, FrontendProfile, FrontendProfileArgs, InitCommand,
     NewCommand, PackCommand, PackSubcommand, ProofSubcommand, RunCommand, TestCommand, ToolCommand,
     ToolSubcommand, TreeCommand, TreeGenerateCommand, TreeSubcommand, UnitCommand, UpdateCommand,
@@ -158,8 +158,11 @@ fn editor_subcommands_parse_through_derive_tree() {
         format.command,
         Some(FrontendCommand::Tool(ToolCommand {
             output: default_output_args(),
-            command: ToolSubcommand::Format(EditorPathCommand {
-                path: "demo/main.fol".to_string(),
+            command: ToolSubcommand::Format(EditorFormatCommand {
+                path: Some("demo/main.fol".to_string()),
+                check: false,
+                diff: false,
+                stdin: false,
             }),
         }))
     );

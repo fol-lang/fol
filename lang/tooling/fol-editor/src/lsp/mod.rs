@@ -20,24 +20,26 @@ pub use types::{
     LspCompletionOptions, LspCompletionParams, LspDefinitionParams, LspDidChangeTextDocumentParams,
     LspDidCloseTextDocumentParams, LspDidOpenTextDocumentParams, LspDocumentFormattingParams,
     LspDocumentHighlight, LspDocumentLink, LspDocumentLinkOptions, LspDocumentLinkParams,
-    LspDocumentSymbol, LspDocumentSymbolParams, LspExperimentalCapabilities, LspFoldingRange,
-    LspFoldingRangeParams, LspHover, LspHoverParams, LspInitializeParams, LspInitializeResult,
-    LspInlayHint, LspInlayHintParams, LspParameterInformation, LspPrepareRenameResult,
-    LspProofGoal, LspProofGoals, LspProofGoalsParams, LspProofHypothesis,
-    LspPublishDiagnosticsParams, LspReferenceContext, LspReferenceParams, LspRenameOptions,
-    LspRenameParams, LspSelectionRange, LspSelectionRangeParams, LspSemanticTokens,
-    LspSemanticTokensLegend, LspSemanticTokensOptions, LspSemanticTokensParams,
-    LspServerCapabilities, LspServerInfo, LspSignatureHelp, LspSignatureHelpOptions,
-    LspSignatureHelpParams, LspSignatureInformation, LspTextDocumentContentChangeEvent,
-    LspTextDocumentIdentifier, LspTextDocumentItem, LspTextDocumentSyncOptions, LspTextEdit,
-    LspTypeHierarchyItem, LspTypeHierarchyItemParams, LspVersionedTextDocumentIdentifier,
-    LspWorkspaceEdit, LspWorkspaceSymbol, LspWorkspaceSymbolParams,
+    LspDocumentRangeFormattingParams, LspDocumentSymbol, LspDocumentSymbolParams,
+    LspExperimentalCapabilities, LspFoldingRange, LspFoldingRangeParams, LspFormattingOptions,
+    LspHover, LspHoverParams, LspInitializeParams, LspInitializeResult, LspInlayHint,
+    LspInlayHintParams, LspParameterInformation, LspPrepareRenameResult, LspProofGoal,
+    LspProofGoals, LspProofGoalsParams, LspProofHypothesis, LspPublishDiagnosticsParams,
+    LspReferenceContext, LspReferenceParams, LspRenameOptions, LspRenameParams, LspSelectionRange,
+    LspSelectionRangeParams, LspSemanticTokens, LspSemanticTokensLegend, LspSemanticTokensOptions,
+    LspSemanticTokensParams, LspServerCapabilities, LspServerInfo, LspSignatureHelp,
+    LspSignatureHelpOptions, LspSignatureHelpParams, LspSignatureInformation,
+    LspTextDocumentContentChangeEvent, LspTextDocumentIdentifier, LspTextDocumentItem,
+    LspTextDocumentSyncOptions, LspTextEdit, LspTypeHierarchyItem, LspTypeHierarchyItemParams,
+    LspVersionedTextDocumentIdentifier, LspWorkspaceEdit, LspWorkspaceSymbol,
+    LspWorkspaceSymbolParams,
 };
 
 use crate::{
-    dedup_lsp_diagnostics, formatting_edit, EditorConfig, EditorDocument, EditorDocumentUri,
-    EditorError, EditorErrorKind, EditorResult, EditorSession, EditorWorkspaceMapping,
-    EditorWorkspaceRoots, LspLocation, LspPosition, LspRange,
+    dedup_lsp_diagnostics, formatting_edit_with_options, range_formatting_edits, EditorConfig,
+    EditorDocument, EditorDocumentUri, EditorError, EditorErrorKind, EditorResult, EditorSession,
+    EditorWorkspaceMapping, EditorWorkspaceRoots, FormatOptions, LspLocation, LspPosition,
+    LspRange,
 };
 
 fn editor_completion_to_lsp(item: EditorCompletionItem) -> LspCompletionItem {
@@ -427,6 +429,7 @@ impl EditorLspServer {
                                 document_symbol_provider: true,
                                 workspace_symbol_provider: Some(true),
                                 document_formatting_provider: Some(true),
+                                document_range_formatting_provider: Some(true),
                                 code_action_provider: Some(true),
                                 signature_help_provider: Some(LspSignatureHelpOptions {
                                     trigger_characters: vec!["(".to_string(), ",".to_string()],
@@ -537,9 +540,50 @@ impl EditorLspServer {
                 }))
             }
             "textDocument/formatting" => {
+                let format_options = request
+                    .params
+                    .as_ref()
+                    .and_then(|v| v.get("options"))
+                    .and_then(|o| fol_json::from_value::<LspFormattingOptions>(o.clone()).ok())
+                    .map(|o| FormatOptions {
+                        tab_size: if o.tab_size == 0 {
+                            4
+                        } else {
+                            o.tab_size as usize
+                        },
+                        insert_spaces: o.insert_spaces,
+                    })
+                    .unwrap_or_default();
                 let params: LspDocumentFormattingParams = from_params(request.params)?;
-                let result =
-                    self.format_document(&EditorDocumentUri::parse(&params.text_document.uri)?)?;
+                let result = self.format_document_with_options(
+                    &EditorDocumentUri::parse(&params.text_document.uri)?,
+                    format_options,
+                )?;
+                Ok(Some(JsonRpcResponse {
+                    jsonrpc: "2.0".to_string(),
+                    id: request.id,
+                    result: Some(serialize_result(&result)?),
+                    error: None,
+                }))
+            }
+            "textDocument/rangeFormatting" => {
+                let params: LspDocumentRangeFormattingParams = from_params(request.params)?;
+                let format_options = params
+                    .options
+                    .map(|o| FormatOptions {
+                        tab_size: if o.tab_size == 0 {
+                            4
+                        } else {
+                            o.tab_size as usize
+                        },
+                        insert_spaces: o.insert_spaces,
+                    })
+                    .unwrap_or_default();
+                let result = self.format_document_range(
+                    &EditorDocumentUri::parse(&params.text_document.uri)?,
+                    params.range,
+                    format_options,
+                )?;
                 Ok(Some(JsonRpcResponse {
                     jsonrpc: "2.0".to_string(),
                     id: request.id,
@@ -1382,11 +1426,35 @@ impl EditorLspServer {
         &mut self,
         uri: &EditorDocumentUri,
     ) -> EditorResult<Vec<crate::LspTextEdit>> {
+        self.format_document_with_options(uri, FormatOptions::default())
+    }
+
+    pub fn format_document_with_options(
+        &mut self,
+        uri: &EditorDocumentUri,
+        options: FormatOptions,
+    ) -> EditorResult<Vec<crate::LspTextEdit>> {
         let document = self.open_document(uri)?.clone();
         if asm::is_asm_path(document.path.as_path()) {
             return Ok(Vec::new());
         }
-        Ok(formatting_edit(&document.text).into_iter().collect())
+        Ok(formatting_edit_with_options(&document.text, options)
+            .into_iter()
+            .collect())
+    }
+
+    pub fn format_document_range(
+        &mut self,
+        uri: &EditorDocumentUri,
+        range: LspRange,
+        options: FormatOptions,
+    ) -> EditorResult<Vec<crate::LspTextEdit>> {
+        let document = self.open_document(uri)?.clone();
+        if asm::is_asm_path(document.path.as_path()) {
+            return Ok(Vec::new());
+        }
+        let range = scalar_range_for_document(&document, range)?;
+        Ok(range_formatting_edits(&document.text, range, options))
     }
 
     pub fn document_symbols(

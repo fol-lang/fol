@@ -15,6 +15,7 @@ mod lsp;
 mod paths;
 mod positions;
 mod session;
+mod setup;
 mod source_scan;
 mod tree_sitter;
 mod workspace;
@@ -30,8 +31,11 @@ pub use convert::{
 };
 pub use documents::{EditorDocument, EditorDocumentStore};
 pub use error::{EditorError, EditorErrorKind, EditorResult};
-pub(crate) use format::formatting_edit;
-pub use format::{format_document, format_document_in_place};
+pub use format::{
+    format_document, format_document_check, format_document_in_place, format_document_with_options,
+    format_unified_diff, formatting_edit,
+};
+pub(crate) use format::{formatting_edit_with_options, range_formatting_edits, FormatOptions};
 pub use lsp::{
     run_lsp_stdio, EditorCompletionItem, EditorLspServer, JsonRpcError, JsonRpcId,
     JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, LspCallHierarchyIncomingCall,
@@ -41,25 +45,27 @@ pub use lsp::{
     LspCompletionItem, LspCompletionList, LspCompletionOptions, LspCompletionParams,
     LspDefinitionParams, LspDidChangeTextDocumentParams, LspDidCloseTextDocumentParams,
     LspDidOpenTextDocumentParams, LspDocumentFormattingParams, LspDocumentLink,
-    LspDocumentLinkOptions, LspDocumentLinkParams, LspDocumentSymbol, LspDocumentSymbolParams,
-    LspExperimentalCapabilities, LspHover, LspHoverParams, LspInitializeParams,
-    LspInitializeResult, LspParameterInformation, LspProofGoal, LspProofGoals, LspProofGoalsParams,
-    LspProofHypothesis, LspPublishDiagnosticsParams, LspReferenceContext, LspReferenceParams,
-    LspRenameParams, LspSemanticTokens, LspSemanticTokensLegend, LspSemanticTokensOptions,
-    LspSemanticTokensParams, LspServerCapabilities, LspServerInfo, LspSignatureHelp,
-    LspSignatureHelpOptions, LspSignatureHelpParams, LspSignatureInformation,
-    LspTextDocumentContentChangeEvent, LspTextDocumentIdentifier, LspTextDocumentItem,
-    LspTextDocumentSyncOptions, LspTextEdit, LspTypeHierarchyItem, LspTypeHierarchyItemParams,
-    LspVersionedTextDocumentIdentifier, LspWorkspaceEdit, LspWorkspaceSymbol,
-    LspWorkspaceSymbolParams,
+    LspDocumentLinkOptions, LspDocumentLinkParams, LspDocumentRangeFormattingParams,
+    LspDocumentSymbol, LspDocumentSymbolParams, LspExperimentalCapabilities, LspFormattingOptions,
+    LspHover, LspHoverParams, LspInitializeParams, LspInitializeResult, LspParameterInformation,
+    LspProofGoal, LspProofGoals, LspProofGoalsParams, LspProofHypothesis,
+    LspPublishDiagnosticsParams, LspReferenceContext, LspReferenceParams, LspRenameParams,
+    LspSemanticTokens, LspSemanticTokensLegend, LspSemanticTokensOptions, LspSemanticTokensParams,
+    LspServerCapabilities, LspServerInfo, LspSignatureHelp, LspSignatureHelpOptions,
+    LspSignatureHelpParams, LspSignatureInformation, LspTextDocumentContentChangeEvent,
+    LspTextDocumentIdentifier, LspTextDocumentItem, LspTextDocumentSyncOptions, LspTextEdit,
+    LspTypeHierarchyItem, LspTypeHierarchyItemParams, LspVersionedTextDocumentIdentifier,
+    LspWorkspaceEdit, LspWorkspaceSymbol, LspWorkspaceSymbolParams,
 };
 pub use paths::{EditorDocumentPath, EditorDocumentUri};
 pub use session::{EditorConfig, EditorSession};
+pub use setup::{editor_setup_command, editor_setup_files};
 pub use tree_sitter::{
-    fol_tree_sitter_config, fol_tree_sitter_corpus, fol_tree_sitter_grammar,
-    fol_tree_sitter_highlights_query, fol_tree_sitter_locals_query,
-    fol_tree_sitter_query_snapshots, fol_tree_sitter_symbols_query, TreeSitterCorpusCase,
-    TreeSitterQuerySnapshot,
+    fol_tree_sitter_config, fol_tree_sitter_corpus, fol_tree_sitter_folds_query,
+    fol_tree_sitter_grammar, fol_tree_sitter_highlights_query, fol_tree_sitter_indents_query,
+    fol_tree_sitter_injections_query, fol_tree_sitter_locals_query,
+    fol_tree_sitter_query_snapshots, fol_tree_sitter_symbols_query, fol_tree_sitter_tags_query,
+    fol_tree_sitter_textobjects_query, TreeSitterCorpusCase, TreeSitterQuerySnapshot,
 };
 pub use workspace::{
     map_document_workspace, materialize_analysis_overlay, EditorAnalysisOverlay,

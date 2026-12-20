@@ -106,6 +106,7 @@ pub struct LspServerCapabilities {
     pub document_symbol_provider: bool,
     pub workspace_symbol_provider: Option<bool>,
     pub document_formatting_provider: Option<bool>,
+    pub document_range_formatting_provider: Option<bool>,
     pub code_action_provider: Option<bool>,
     pub signature_help_provider: Option<LspSignatureHelpOptions>,
     pub references_provider: Option<bool>,
@@ -133,6 +134,7 @@ fol_json::json_struct! {
         document_symbol_provider: "documentSymbolProvider",
         workspace_symbol_provider: "workspaceSymbolProvider" [default, skip_if = Option::is_none],
         document_formatting_provider: "documentFormattingProvider" [default, skip_if = Option::is_none],
+        document_range_formatting_provider: "documentRangeFormattingProvider" [default, skip_if = Option::is_none],
         code_action_provider: "codeActionProvider" [default, skip_if = Option::is_none],
         signature_help_provider: "signatureHelpProvider" [default, skip_if = Option::is_none],
         references_provider: "referencesProvider" [default, skip_if = Option::is_none],
@@ -1119,6 +1121,32 @@ fol_json::json_struct! {
         uri: "uri",
         range: "range",
         selection_range: "selectionRange",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspFormattingOptions {
+    pub tab_size: u32,
+    pub insert_spaces: bool,
+}
+fol_json::json_struct! {
+    LspFormattingOptions {
+        tab_size: "tabSize" [default],
+        insert_spaces: "insertSpaces" [default],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspDocumentRangeFormattingParams {
+    pub text_document: LspTextDocumentIdentifier,
+    pub range: LspRange,
+    pub options: Option<LspFormattingOptions>,
+}
+fol_json::json_struct! {
+    LspDocumentRangeFormattingParams {
+        text_document: "textDocument",
+        range: "range",
+        options: "options" [default, skip_if = Option::is_none],
     }
 }
 

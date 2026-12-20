@@ -233,6 +233,20 @@ pub struct EditorPathCommand {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorFormatCommand {
+    pub path: Option<String>,
+    pub check: bool,
+    pub diff: bool,
+    pub stdin: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorSetupCommand {
+    pub editor: String,
+    pub out_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditorReferenceCommand {
     pub path: String,
     pub line: u32,
@@ -284,7 +298,8 @@ pub enum CodeSubcommand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolSubcommand {
     Lsp(UnitCommand),
-    Format(EditorPathCommand),
+    Format(EditorFormatCommand),
+    EditorSetup(EditorSetupCommand),
     Parse(EditorPathCommand),
     Highlight(EditorPathCommand),
     Symbols(EditorPathCommand),

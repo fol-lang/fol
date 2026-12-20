@@ -110,6 +110,11 @@ const HIGHLIGHTS_QUERY_BASE: &str = include_str!("../queries/fol/highlights.base
 const CHECKED_IN_HIGHLIGHTS_QUERY: &str = include_str!("../queries/fol/highlights.scm");
 const LOCALS_QUERY: &str = include_str!("../queries/fol/locals.scm");
 const SYMBOLS_QUERY: &str = include_str!("../queries/fol/symbols.scm");
+const FOLDS_QUERY: &str = include_str!("../queries/fol/folds.scm");
+const INDENTS_QUERY: &str = include_str!("../queries/fol/indents.scm");
+const TEXTOBJECTS_QUERY: &str = include_str!("../queries/fol/textobjects.scm");
+const INJECTIONS_QUERY: &str = include_str!("../queries/fol/injections.scm");
+const TAGS_QUERY: &str = include_str!("../queries/fol/tags.scm");
 const CORPUS_DECLARATIONS: &str = include_str!("../tree-sitter/test/corpus/declarations.txt");
 const CORPUS_EXPRESSIONS: &str = include_str!("../tree-sitter/test/corpus/expressions.txt");
 const CORPUS_RECOVERABLE: &str = include_str!("../tree-sitter/test/corpus/recoverable.txt");
@@ -133,7 +138,7 @@ const SHOWCASE_FIXTURE: &str =
     include_str!("../../../../test/apps/showcases/full_v1_showcase/app/main.fol");
 static GENERATED_GRAMMAR_SOURCE: OnceLock<String> = OnceLock::new();
 static GENERATED_HIGHLIGHTS_QUERY: OnceLock<String> = OnceLock::new();
-static QUERY_SNAPSHOTS: OnceLock<[TreeSitterQuerySnapshot; 3]> = OnceLock::new();
+static QUERY_SNAPSHOTS: OnceLock<[TreeSitterQuerySnapshot; 8]> = OnceLock::new();
 
 pub fn fol_tree_sitter_grammar() -> &'static str {
     GENERATED_GRAMMAR_SOURCE
@@ -157,6 +162,26 @@ pub fn fol_tree_sitter_locals_query() -> &'static str {
 
 pub fn fol_tree_sitter_symbols_query() -> &'static str {
     SYMBOLS_QUERY
+}
+
+pub fn fol_tree_sitter_folds_query() -> &'static str {
+    FOLDS_QUERY
+}
+
+pub fn fol_tree_sitter_indents_query() -> &'static str {
+    INDENTS_QUERY
+}
+
+pub fn fol_tree_sitter_textobjects_query() -> &'static str {
+    TEXTOBJECTS_QUERY
+}
+
+pub fn fol_tree_sitter_injections_query() -> &'static str {
+    INJECTIONS_QUERY
+}
+
+pub fn fol_tree_sitter_tags_query() -> &'static str {
+    TAGS_QUERY
 }
 
 pub(crate) fn fol_tree_sitter_showcase_fixture() -> &'static str {
@@ -251,6 +276,26 @@ pub fn fol_tree_sitter_query_snapshots() -> &'static [TreeSitterQuerySnapshot] {
                 TreeSitterQuerySnapshot {
                     name: "symbols",
                     query: SYMBOLS_QUERY,
+                },
+                TreeSitterQuerySnapshot {
+                    name: "folds",
+                    query: FOLDS_QUERY,
+                },
+                TreeSitterQuerySnapshot {
+                    name: "indents",
+                    query: INDENTS_QUERY,
+                },
+                TreeSitterQuerySnapshot {
+                    name: "textobjects",
+                    query: TEXTOBJECTS_QUERY,
+                },
+                TreeSitterQuerySnapshot {
+                    name: "injections",
+                    query: INJECTIONS_QUERY,
+                },
+                TreeSitterQuerySnapshot {
+                    name: "tags",
+                    query: TAGS_QUERY,
                 },
             ]
         })
@@ -1347,10 +1392,15 @@ mod tests {
     #[test]
     fn query_snapshots_stay_in_editor_consumable_order() {
         let snapshots = fol_tree_sitter_query_snapshots();
-        assert_eq!(snapshots.len(), 3);
+        assert_eq!(snapshots.len(), 8);
         assert_eq!(snapshots[0].name, "highlights");
         assert_eq!(snapshots[1].name, "locals");
         assert_eq!(snapshots[2].name, "symbols");
+        assert_eq!(snapshots[3].name, "folds");
+        assert_eq!(snapshots[4].name, "indents");
+        assert_eq!(snapshots[5].name, "textobjects");
+        assert_eq!(snapshots[6].name, "injections");
+        assert_eq!(snapshots[7].name, "tags");
     }
 
     #[cfg(feature = "tree-sitter")]
