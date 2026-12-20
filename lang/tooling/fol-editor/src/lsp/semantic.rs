@@ -182,7 +182,9 @@ impl SemanticSnapshot {
         let typed_package = typed.package(&package.identity)?;
         let cursor_offset = offset_for_position(&document.text, position)?;
         let call_site = self.call_site_at_position(program, document, cursor_offset)?;
-        let symbol_id = reference_for_syntax_id(program, call_site.callee_syntax_id)
+        let symbol_id = self
+            .span_index(program)
+            .reference_for_syntax(program, call_site.callee_syntax_id)
             .and_then(|reference| reference.resolved)
             .or_else(|| {
                 typed_package
@@ -3025,6 +3027,7 @@ impl SemanticSnapshot {
         let source_unit = self.current_source_unit(program)?;
         let path = self.analyzed_path.as_ref()?;
         let text = document.text.as_str();
+        let masked = crate::source_scan::mask_non_code(text);
         let mut best: Option<SignatureCallSite> = None;
         for item in &program.syntax().source_units {
             if item.path != source_unit.path {
@@ -3036,6 +3039,7 @@ impl SemanticSnapshot {
                     program,
                     path.as_path(),
                     text,
+                    &masked,
                     cursor_offset,
                     &mut best,
                 );
@@ -4366,12 +4370,16 @@ impl SemanticSnapshot {
 
         if let Some(source_unit) = self.current_source_unit(program) {
             if let Some(syntax_unit) = program.syntax().source_units.get(source_unit.id.0) {
+                let masked = crate::source_scan::mask_non_code(&document.text);
+                let span_index = self.span_index(program);
                 for item in &syntax_unit.items {
                     collect_parameter_inlay_hints(
                         &item.node,
                         program,
                         &typed_package.program,
+                        span_index,
                         &document.text,
+                        &masked,
                         range,
                         &mut hints,
                     );
@@ -5700,6 +5708,7 @@ fn visit_call_sites(
     program: &fol_resolver::ResolvedProgram,
     path: &std::path::Path,
     text: &str,
+    masked: &str,
     cursor_offset: usize,
     best: &mut Option<SignatureCallSite>,
 ) {
@@ -5710,7 +5719,7 @@ fn visit_call_sites(
             ..
         } => {
             if let Some(candidate) =
-                signature_call_site(program, path, text, cursor_offset, *syntax_id, name)
+                signature_call_site(program, path, text, masked, cursor_offset, *syntax_id, name)
             {
                 choose_better_call_site(best, candidate);
             }
@@ -5723,6 +5732,7 @@ fn visit_call_sites(
                     program,
                     path,
                     text,
+                    masked,
                     cursor_offset,
                     syntax_id,
                     &qualified.joined(),
@@ -5736,16 +5746,22 @@ fn visit_call_sites(
             method,
             ..
         } => {
-            if let Some(candidate) =
-                signature_call_site(program, path, text, cursor_offset, *syntax_id, method)
-            {
+            if let Some(candidate) = signature_call_site(
+                program,
+                path,
+                text,
+                masked,
+                cursor_offset,
+                *syntax_id,
+                method,
+            ) {
                 choose_better_call_site(best, candidate);
             }
         }
         _ => {}
     }
     for child in node.children() {
-        visit_call_sites(child, program, path, text, cursor_offset, best);
+        visit_call_sites(child, program, path, text, masked, cursor_offset, best);
     }
 }
 
@@ -5760,6 +5776,7 @@ fn signature_call_site(
     program: &fol_resolver::ResolvedProgram,
     path: &std::path::Path,
     text: &str,
+    masked: &str,
     cursor_offset: usize,
     callee_syntax_id: SyntaxNodeId,
     display_name: &str,
@@ -5774,25 +5791,27 @@ fn signature_call_site(
         .nth(origin.length)
         .map(|(offset, _)| callee_start + offset)
         .unwrap_or(text.len());
-    let masked = crate::source_scan::mask_non_code(text);
-    let open_paren = find_call_open_paren(&masked, callee_end)?;
-    let close_paren = find_matching_paren(&masked, open_paren).unwrap_or(masked.len());
+    let open_paren = find_call_open_paren(masked, callee_end)?;
+    let close_paren = find_matching_paren(masked, open_paren).unwrap_or(masked.len());
     if cursor_offset < callee_start || cursor_offset > close_paren + 1 {
         return None;
     }
     Some(SignatureCallSite {
         callee_syntax_id,
         display_name: display_name.to_string(),
-        active_parameter: active_parameter_index(&masked, open_paren, cursor_offset),
+        active_parameter: active_parameter_index(masked, open_paren, cursor_offset),
         span_len: close_paren.saturating_sub(callee_start),
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_parameter_inlay_hints(
     node: &AstNode,
     program: &fol_resolver::ResolvedProgram,
     typed_program: &fol_typecheck::TypedProgram,
+    span_index: &super::analysis::SyntaxSpanIndex,
     text: &str,
+    masked: &str,
     range: LspRange,
     out: &mut Vec<LspInlayHint>,
 ) {
@@ -5821,7 +5840,9 @@ fn collect_parameter_inlay_hints(
                     let target_id = if is_method {
                         typed_program.method_call_target(callee_id)
                     } else {
-                        reference_for_syntax_id(program, callee_id).and_then(|r| r.resolved)
+                        span_index
+                            .reference_for_syntax(program, callee_id)
+                            .and_then(|r| r.resolved)
                     };
                     if let Some(symbol_id) = target_id {
                         let mut param_names = routine_param_names_for_symbol(program, symbol_id);
@@ -5844,7 +5865,8 @@ fn collect_parameter_inlay_hints(
                             }
                         }
                         if !param_names.is_empty() {
-                            if let Some(arg_positions) = call_argument_start_positions(text, origin)
+                            if let Some(arg_positions) =
+                                call_argument_start_positions(text, masked, origin)
                             {
                                 for (idx, (arg, param_name)) in
                                     args.iter().zip(param_names.iter()).enumerate()
@@ -5885,7 +5907,16 @@ fn collect_parameter_inlay_hints(
     }
 
     for child in node.children() {
-        collect_parameter_inlay_hints(child, program, typed_program, text, range, out);
+        collect_parameter_inlay_hints(
+            child,
+            program,
+            typed_program,
+            span_index,
+            text,
+            masked,
+            range,
+            out,
+        );
     }
 }
 
@@ -5955,6 +5986,7 @@ fn find_routine_params_in_node(
 
 fn call_argument_start_positions(
     text: &str,
+    masked: &str,
     callee_origin: &fol_parser::ast::SyntaxOrigin,
 ) -> Option<Vec<LspPosition>> {
     let callee_start = offset_for_origin(text, callee_origin)?;
@@ -5963,9 +5995,8 @@ fn call_argument_start_positions(
         .nth(callee_origin.length)
         .map(|(offset, _)| callee_start + offset)
         .unwrap_or(text.len());
-    let masked = crate::source_scan::mask_non_code(text);
-    let open_paren = find_call_open_paren(&masked, callee_end)?;
-    let close_paren = find_matching_paren(&masked, open_paren)?;
+    let open_paren = find_call_open_paren(masked, callee_end)?;
+    let close_paren = find_matching_paren(masked, open_paren)?;
     let bytes = masked.as_bytes();
     let mut positions = Vec::new();
     let mut depth = 0usize;

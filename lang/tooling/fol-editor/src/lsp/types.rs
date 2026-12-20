@@ -107,6 +107,7 @@ pub struct LspServerCapabilities {
     pub workspace_symbol_provider: Option<bool>,
     pub document_formatting_provider: Option<bool>,
     pub document_range_formatting_provider: Option<bool>,
+    pub document_on_type_formatting_provider: Option<LspDocumentOnTypeFormattingOptions>,
     pub code_action_provider: Option<bool>,
     pub signature_help_provider: Option<LspSignatureHelpOptions>,
     pub references_provider: Option<bool>,
@@ -118,11 +119,13 @@ pub struct LspServerCapabilities {
     pub document_highlight_provider: Option<bool>,
     pub folding_range_provider: Option<bool>,
     pub selection_range_provider: Option<bool>,
+    pub linked_editing_range_provider: Option<bool>,
     pub inlay_hint_provider: Option<bool>,
     pub code_lens_provider: Option<LspCodeLensOptions>,
     pub document_link_provider: Option<LspDocumentLinkOptions>,
     pub call_hierarchy_provider: Option<bool>,
     pub type_hierarchy_provider: Option<bool>,
+    pub diagnostic_provider: Option<LspDiagnosticOptions>,
     pub execute_command_provider: Option<LspExecuteCommandOptions>,
     pub experimental: Option<LspExperimentalCapabilities>,
 }
@@ -136,6 +139,7 @@ fol_json::json_struct! {
         workspace_symbol_provider: "workspaceSymbolProvider" [default, skip_if = Option::is_none],
         document_formatting_provider: "documentFormattingProvider" [default, skip_if = Option::is_none],
         document_range_formatting_provider: "documentRangeFormattingProvider" [default, skip_if = Option::is_none],
+        document_on_type_formatting_provider: "documentOnTypeFormattingProvider" [default, skip_if = Option::is_none],
         code_action_provider: "codeActionProvider" [default, skip_if = Option::is_none],
         signature_help_provider: "signatureHelpProvider" [default, skip_if = Option::is_none],
         references_provider: "referencesProvider" [default, skip_if = Option::is_none],
@@ -147,11 +151,13 @@ fol_json::json_struct! {
         document_highlight_provider: "documentHighlightProvider" [default, skip_if = Option::is_none],
         folding_range_provider: "foldingRangeProvider" [default, skip_if = Option::is_none],
         selection_range_provider: "selectionRangeProvider" [default, skip_if = Option::is_none],
+        linked_editing_range_provider: "linkedEditingRangeProvider" [default, skip_if = Option::is_none],
         inlay_hint_provider: "inlayHintProvider" [default, skip_if = Option::is_none],
         code_lens_provider: "codeLensProvider" [default, skip_if = Option::is_none],
         document_link_provider: "documentLinkProvider" [default, skip_if = Option::is_none],
         call_hierarchy_provider: "callHierarchyProvider" [default, skip_if = Option::is_none],
         type_hierarchy_provider: "typeHierarchyProvider" [default, skip_if = Option::is_none],
+        diagnostic_provider: "diagnosticProvider" [default, skip_if = Option::is_none],
         execute_command_provider: "executeCommandProvider" [default, skip_if = Option::is_none],
         experimental: "experimental" [default, skip_if = Option::is_none],
     }
@@ -269,11 +275,109 @@ fol_json::json_struct! {
 pub struct LspSemanticTokensOptions {
     pub legend: LspSemanticTokensLegend,
     pub full: bool,
+    pub range: Option<bool>,
 }
 fol_json::json_struct! {
     LspSemanticTokensOptions {
         legend: "legend",
         full: "full",
+        range: "range" [default, skip_if = Option::is_none],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspSemanticTokensRangeParams {
+    pub text_document: LspTextDocumentIdentifier,
+    pub range: LspRange,
+}
+fol_json::json_struct! {
+    LspSemanticTokensRangeParams {
+        text_document: "textDocument",
+        range: "range",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspDocumentOnTypeFormattingOptions {
+    pub first_trigger_character: String,
+    pub more_trigger_character: Vec<String>,
+}
+fol_json::json_struct! {
+    LspDocumentOnTypeFormattingOptions {
+        first_trigger_character: "firstTriggerCharacter",
+        more_trigger_character: "moreTriggerCharacter" [default, skip_if = Vec::is_empty],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspDocumentOnTypeFormattingParams {
+    pub text_document: LspTextDocumentIdentifier,
+    pub position: LspPosition,
+    pub ch: String,
+}
+fol_json::json_struct! {
+    LspDocumentOnTypeFormattingParams {
+        text_document: "textDocument",
+        position: "position",
+        ch: "ch",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspLinkedEditingRangeParams {
+    pub text_document: LspTextDocumentIdentifier,
+    pub position: LspPosition,
+}
+fol_json::json_struct! {
+    LspLinkedEditingRangeParams {
+        text_document: "textDocument",
+        position: "position",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspLinkedEditingRanges {
+    pub ranges: Vec<LspRange>,
+    pub word_pattern: Option<String>,
+}
+fol_json::json_struct! {
+    LspLinkedEditingRanges {
+        ranges: "ranges",
+        word_pattern: "wordPattern" [default, skip_if = Option::is_none],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspDiagnosticOptions {
+    pub inter_file_dependencies: bool,
+    pub workspace_diagnostics: bool,
+}
+fol_json::json_struct! {
+    LspDiagnosticOptions {
+        inter_file_dependencies: "interFileDependencies",
+        workspace_diagnostics: "workspaceDiagnostics",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspDocumentDiagnosticParams {
+    pub text_document: LspTextDocumentIdentifier,
+}
+fol_json::json_struct! {
+    LspDocumentDiagnosticParams {
+        text_document: "textDocument",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspDocumentDiagnosticReport {
+    pub kind: String,
+    pub items: Vec<LspDiagnostic>,
+}
+fol_json::json_struct! {
+    LspDocumentDiagnosticReport {
+        kind: "kind",
+        items: "items",
     }
 }
 

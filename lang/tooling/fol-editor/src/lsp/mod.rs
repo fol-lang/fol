@@ -17,18 +17,21 @@ pub use types::{
     LspCallHierarchyItem, LspCallHierarchyOutgoingCall, LspCallHierarchyOutgoingCallsParams,
     LspCodeAction, LspCodeActionContext, LspCodeActionParams, LspCodeLens, LspCodeLensOptions,
     LspCodeLensParams, LspCommand, LspCompletionContext, LspCompletionItem, LspCompletionList,
-    LspCompletionOptions, LspCompletionParams, LspDefinitionParams, LspDidChangeTextDocumentParams,
-    LspDidCloseTextDocumentParams, LspDidOpenTextDocumentParams, LspDocumentFormattingParams,
+    LspCompletionOptions, LspCompletionParams, LspDefinitionParams, LspDiagnosticOptions,
+    LspDidChangeTextDocumentParams, LspDidCloseTextDocumentParams, LspDidOpenTextDocumentParams,
+    LspDocumentDiagnosticParams, LspDocumentDiagnosticReport, LspDocumentFormattingParams,
     LspDocumentHighlight, LspDocumentLink, LspDocumentLinkOptions, LspDocumentLinkParams,
+    LspDocumentOnTypeFormattingOptions, LspDocumentOnTypeFormattingParams,
     LspDocumentRangeFormattingParams, LspDocumentSymbol, LspDocumentSymbolParams,
     LspExecuteCommandOptions, LspExecuteCommandParams, LspExperimentalCapabilities,
     LspFoldingRange, LspFoldingRangeParams, LspFormattingOptions, LspHover, LspHoverParams,
     LspInitializeParams, LspInitializeResult, LspInlayHint, LspInlayHintParams,
-    LspParameterInformation, LspPrepareRenameResult, LspProofGoal, LspProofGoals,
-    LspProofGoalsParams, LspProofHypothesis, LspPublishDiagnosticsParams, LspReferenceContext,
-    LspReferenceParams, LspRenameOptions, LspRenameParams, LspSelectionRange,
-    LspSelectionRangeParams, LspSemanticTokens, LspSemanticTokensLegend, LspSemanticTokensOptions,
-    LspSemanticTokensParams, LspServerCapabilities, LspServerInfo, LspSignatureHelp,
+    LspLinkedEditingRangeParams, LspLinkedEditingRanges, LspParameterInformation,
+    LspPrepareRenameResult, LspProofGoal, LspProofGoals, LspProofGoalsParams, LspProofHypothesis,
+    LspPublishDiagnosticsParams, LspReferenceContext, LspReferenceParams, LspRenameOptions,
+    LspRenameParams, LspSelectionRange, LspSelectionRangeParams, LspSemanticTokens,
+    LspSemanticTokensLegend, LspSemanticTokensOptions, LspSemanticTokensParams,
+    LspSemanticTokensRangeParams, LspServerCapabilities, LspServerInfo, LspSignatureHelp,
     LspSignatureHelpOptions, LspSignatureHelpParams, LspSignatureInformation,
     LspTextDocumentContentChangeEvent, LspTextDocumentIdentifier, LspTextDocumentItem,
     LspTextDocumentSyncOptions, LspTextEdit, LspTypeHierarchyItem, LspTypeHierarchyItemParams,
@@ -518,6 +521,15 @@ impl EditorLspServer {
                                 workspace_symbol_provider: Some(true),
                                 document_formatting_provider: Some(true),
                                 document_range_formatting_provider: Some(true),
+                                document_on_type_formatting_provider: Some(
+                                    LspDocumentOnTypeFormattingOptions {
+                                        first_trigger_character: "}".to_string(),
+                                        more_trigger_character: vec![
+                                            ";".to_string(),
+                                            "\n".to_string(),
+                                        ],
+                                    },
+                                ),
                                 code_action_provider: Some(true),
                                 signature_help_provider: Some(LspSignatureHelpOptions {
                                     trigger_characters: vec!["(".to_string(), ",".to_string()],
@@ -538,6 +550,7 @@ impl EditorLspServer {
                                             .collect(),
                                     },
                                     full: true,
+                                    range: Some(true),
                                 }),
                                 completion_provider: Some(LspCompletionOptions {
                                     trigger_characters: vec![
@@ -552,6 +565,7 @@ impl EditorLspServer {
                                 document_highlight_provider: Some(true),
                                 folding_range_provider: Some(true),
                                 selection_range_provider: Some(true),
+                                linked_editing_range_provider: Some(true),
                                 inlay_hint_provider: Some(true),
                                 code_lens_provider: Some(LspCodeLensOptions {
                                     resolve_provider: false,
@@ -561,6 +575,10 @@ impl EditorLspServer {
                                 }),
                                 call_hierarchy_provider: Some(true),
                                 type_hierarchy_provider: Some(true),
+                                diagnostic_provider: Some(LspDiagnosticOptions {
+                                    inter_file_dependencies: true,
+                                    workspace_diagnostics: false,
+                                }),
                                 execute_command_provider: Some(LspExecuteCommandOptions {
                                     commands: vec![
                                         "fol.proof.goals".to_string(),
@@ -740,6 +758,68 @@ impl EditorLspServer {
                 let params: LspSemanticTokensParams = from_params(request.params)?;
                 let result =
                     self.semantic_tokens(&EditorDocumentUri::parse(&params.text_document.uri)?)?;
+                Ok(Some(JsonRpcResponse {
+                    jsonrpc: "2.0".to_string(),
+                    id: request.id,
+                    result: Some(serialize_result(&result)?),
+                    error: None,
+                }))
+            }
+            "textDocument/semanticTokens/range" => {
+                let params: LspSemanticTokensRangeParams = from_params(request.params)?;
+                let result = self.semantic_tokens_range(
+                    &EditorDocumentUri::parse(&params.text_document.uri)?,
+                    params.range,
+                )?;
+                Ok(Some(JsonRpcResponse {
+                    jsonrpc: "2.0".to_string(),
+                    id: request.id,
+                    result: Some(serialize_result(&result)?),
+                    error: None,
+                }))
+            }
+            "textDocument/onTypeFormatting" => {
+                let format_options = request
+                    .params
+                    .as_ref()
+                    .and_then(|v| v.get("options"))
+                    .and_then(|v| fol_json::from_value::<LspFormattingOptions>(v.clone()).ok())
+                    .map(|opts| FormatOptions {
+                        tab_size: opts.tab_size as usize,
+                        insert_spaces: opts.insert_spaces,
+                    })
+                    .unwrap_or_default();
+                let params: LspDocumentOnTypeFormattingParams = from_params(request.params)?;
+                let result = self.on_type_formatting(
+                    &EditorDocumentUri::parse(&params.text_document.uri)?,
+                    params.position,
+                    &params.ch,
+                    format_options,
+                )?;
+                Ok(Some(JsonRpcResponse {
+                    jsonrpc: "2.0".to_string(),
+                    id: request.id,
+                    result: Some(serialize_result(&result)?),
+                    error: None,
+                }))
+            }
+            "textDocument/linkedEditingRange" => {
+                let params: LspLinkedEditingRangeParams = from_params(request.params)?;
+                let result = self.linked_editing_ranges(
+                    &EditorDocumentUri::parse(&params.text_document.uri)?,
+                    params.position,
+                )?;
+                Ok(Some(JsonRpcResponse {
+                    jsonrpc: "2.0".to_string(),
+                    id: request.id,
+                    result: Some(serialize_result(&result)?),
+                    error: None,
+                }))
+            }
+            "textDocument/diagnostic" => {
+                let params: LspDocumentDiagnosticParams = from_params(request.params)?;
+                let result = self
+                    .document_diagnostic(&EditorDocumentUri::parse(&params.text_document.uri)?)?;
                 Ok(Some(JsonRpcResponse {
                     jsonrpc: "2.0".to_string(),
                     id: request.id,
@@ -1192,6 +1272,13 @@ impl EditorLspServer {
         self.session.semantic_snapshots.retain(|uri, cached| {
             uri != primary_key && !sees_change(&cached.snapshot.source_analysis_root)
         });
+        if remap {
+            self.session.last_good_snapshots.clear();
+        } else if !changed.is_empty() {
+            self.session.last_good_snapshots.retain(|uri, cached| {
+                uri == primary_key || !sees_change(&cached.source_analysis_root)
+            });
+        }
 
         let mut owners: Vec<_> = self
             .session
@@ -2481,6 +2568,202 @@ impl EditorLspServer {
         Ok(LspSemanticTokens {
             data: crate::positions::scalar_semantic_tokens_to_utf16(&document.text, &data)
                 .unwrap_or(data),
+        })
+    }
+
+    pub fn semantic_tokens_range(
+        &mut self,
+        uri: &EditorDocumentUri,
+        range: LspRange,
+    ) -> EditorResult<LspSemanticTokens> {
+        let document = self.open_document(uri)?.clone();
+        let range = scalar_range_for_document(&document, range)?;
+        let snapshot = self.semantic_snapshot(uri, &document)?;
+        let full = if asm::is_asm_path(document.path.as_path()) {
+            let cached = snapshot.asm_snapshot.as_ref().or_else(|| {
+                self.session
+                    .last_good_snapshots
+                    .get(uri.as_str())
+                    .and_then(|s| s.asm_snapshot.as_ref())
+            });
+            asm::semantic_tokens_asm_document(&document, cached)
+        } else {
+            snapshot.semantic_tokens_for_current_path()
+        };
+        let mut filtered = Vec::new();
+        let mut line = 0u32;
+        let mut col = 0u32;
+        let mut prev_out_line = 0u32;
+        let mut prev_out_col = 0u32;
+        for chunk in full.chunks_exact(5) {
+            let dl = chunk[0];
+            let dc = chunk[1];
+            let len = chunk[2];
+            let tt = chunk[3];
+            let mods = chunk[4];
+            line += dl;
+            col = if dl == 0 { col + dc } else { dc };
+            if line < range.start.line || line > range.end.line {
+                continue;
+            }
+            if line == range.start.line && col + len <= range.start.character {
+                continue;
+            }
+            if line == range.end.line && col >= range.end.character {
+                continue;
+            }
+            let out_dl = line - prev_out_line;
+            let out_dc = if out_dl == 0 { col - prev_out_col } else { col };
+            filtered.extend_from_slice(&[out_dl, out_dc, len, tt, mods]);
+            prev_out_line = line;
+            prev_out_col = col;
+        }
+        Ok(LspSemanticTokens {
+            data: crate::positions::scalar_semantic_tokens_to_utf16(&document.text, &filtered)
+                .unwrap_or(filtered),
+        })
+    }
+
+    pub fn on_type_formatting(
+        &mut self,
+        uri: &EditorDocumentUri,
+        position: LspPosition,
+        ch: &str,
+        options: FormatOptions,
+    ) -> EditorResult<Vec<crate::LspTextEdit>> {
+        let document = self.open_document(uri)?.clone();
+        if asm::is_asm_path(document.path.as_path()) {
+            return Ok(Vec::new());
+        }
+        let position = scalar_position_for_document(&document, position)?;
+        let start_line = if ch == "}" {
+            let lines: Vec<&str> = document.text.split('\n').collect();
+            let mut depth = 0i32;
+            let mut open_line = position.line;
+            for l in (0..=position.line as usize).rev() {
+                if let Some(raw) = lines.get(l) {
+                    for c in raw.chars().rev() {
+                        if c == '}' {
+                            depth += 1;
+                        } else if c == '{' {
+                            depth -= 1;
+                            if depth <= 0 {
+                                open_line = l as u32;
+                                break;
+                            }
+                        }
+                    }
+                    if depth <= 0 {
+                        break;
+                    }
+                }
+            }
+            open_line
+        } else {
+            position.line
+        };
+        let range = LspRange {
+            start: LspPosition {
+                line: start_line,
+                character: 0,
+            },
+            end: LspPosition {
+                line: position.line,
+                character: u32::MAX / 2,
+            },
+        };
+        Ok(range_formatting_edits(&document.text, range, options))
+    }
+
+    pub fn linked_editing_ranges(
+        &mut self,
+        uri: &EditorDocumentUri,
+        position: LspPosition,
+    ) -> EditorResult<Option<LspLinkedEditingRanges>> {
+        let document = self.open_document(uri)?.clone();
+        let position = scalar_position_for_document(&document, position)?;
+        let snapshot = self.semantic_snapshot(uri, &document)?;
+        if asm::is_asm_path(document.path.as_path()) {
+            let cached = snapshot.asm_snapshot.as_ref().or_else(|| {
+                self.session
+                    .last_good_snapshots
+                    .get(uri.as_str())
+                    .and_then(|s| s.asm_snapshot.as_ref())
+            });
+            if asm::prepare_rename_asm_document(&document, cached, position).is_none() {
+                return Ok(None);
+            }
+            let locs = asm::references_asm_document(&document, cached, position, true);
+            if locs.len() < 2 {
+                return Ok(None);
+            }
+            let ranges = locs
+                .into_iter()
+                .map(|loc| {
+                    crate::positions::scalar_range_to_utf16(&document.text, loc.range)
+                        .unwrap_or(loc.range)
+                })
+                .collect();
+            return Ok(Some(LspLinkedEditingRanges {
+                ranges,
+                word_pattern: Some("[A-Za-z0-9_.$]+".to_string()),
+            }));
+        }
+        let Some(reference) = snapshot.reference_at(position) else {
+            return Ok(None);
+        };
+        let Some(symbol_id) = reference.resolved else {
+            return Ok(None);
+        };
+        let Some((_, program)) = snapshot.current_resolved_package() else {
+            return Ok(None);
+        };
+        let Some(symbol) = program.symbol(symbol_id) else {
+            return Ok(None);
+        };
+        if !matches!(
+            symbol.kind,
+            fol_resolver::SymbolKind::ValueBinding
+                | fol_resolver::SymbolKind::LabelBinding
+                | fol_resolver::SymbolKind::DestructureBinding
+                | fol_resolver::SymbolKind::Parameter
+                | fol_resolver::SymbolKind::Capture
+                | fol_resolver::SymbolKind::LoopBinder
+                | fol_resolver::SymbolKind::RollingBinder
+        ) {
+            return Ok(None);
+        }
+        let target_uri = uri.as_str();
+        let ranges: Vec<LspRange> = snapshot
+            .references_for_reference(&reference, true)
+            .into_iter()
+            .filter(|loc| loc.uri == target_uri)
+            .map(|loc| {
+                crate::positions::scalar_range_to_utf16(&document.text, loc.range)
+                    .unwrap_or(loc.range)
+            })
+            .collect();
+        if ranges.len() < 2 {
+            return Ok(None);
+        }
+        Ok(Some(LspLinkedEditingRanges {
+            ranges,
+            word_pattern: Some("[A-Za-z_][A-Za-z0-9_]*".to_string()),
+        }))
+    }
+
+    pub fn document_diagnostic(
+        &mut self,
+        uri: &EditorDocumentUri,
+    ) -> EditorResult<LspDocumentDiagnosticReport> {
+        let document = self.open_document(uri)?.clone();
+        let mut items = self.diagnostic_snapshot(uri, &document)?;
+        for diagnostic in &mut items {
+            diagnostic_to_utf16(&self.session, &document, diagnostic);
+        }
+        Ok(LspDocumentDiagnosticReport {
+            kind: "full".to_string(),
+            items,
         })
     }
 

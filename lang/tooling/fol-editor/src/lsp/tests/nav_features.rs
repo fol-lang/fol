@@ -1467,3 +1467,161 @@ fn lsp_smart_code_actions_auto_import_when_arms_mutability_organize_and_only_fil
     fs::remove_dir_all(root).ok();
     fs::remove_dir_all(root2).ok();
 }
+
+#[test]
+fn lsp_3_17_range_tokens_on_type_formatting_linked_editing_and_pull_diagnostics() {
+    let (root, uri) = sample_package_root("lsp_3_17_features");
+    let src = concat!(
+        "fun[] helper(val: int): int = {\n",
+        "    var total: int = val + 1;\n",
+        "    return total;\n",
+        "};\n",
+        "fun[] main(): int = {\n",
+        "return helper(1);\n",
+        "};\n",
+    );
+    fs::write(root.join("src/main.fol"), src).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+
+    // 1. Capabilities advertise range tokens, onTypeFormatting, linkedEditingRange, diagnosticProvider
+    let init = server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(1),
+            method: "initialize".to_string(),
+            params: Some(fol_json::json!({})),
+        })
+        .unwrap()
+        .unwrap();
+    let init_res: crate::LspInitializeResult = fol_json::from_value(init.result.unwrap()).unwrap();
+    assert_eq!(
+        init_res
+            .capabilities
+            .semantic_tokens_provider
+            .as_ref()
+            .and_then(|s| s.range),
+        Some(true)
+    );
+    assert!(init_res
+        .capabilities
+        .document_on_type_formatting_provider
+        .is_some());
+    assert_eq!(
+        init_res.capabilities.linked_editing_range_provider,
+        Some(true)
+    );
+    assert!(init_res.capabilities.diagnostic_provider.is_some());
+
+    open_document(&mut server, uri.clone(), src);
+
+    // 2. textDocument/semanticTokens/range filters tokens to lines 1..=2
+    let range_tok_resp = server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(2),
+            method: "textDocument/semanticTokens/range".to_string(),
+            params: Some(
+                fol_json::to_value(crate::LspSemanticTokensRangeParams {
+                    text_document: LspTextDocumentIdentifier { uri: uri.clone() },
+                    range: LspRange {
+                        start: LspPosition {
+                            line: 1,
+                            character: 0,
+                        },
+                        end: LspPosition {
+                            line: 2,
+                            character: 20,
+                        },
+                    },
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap()
+        .unwrap();
+    let full_tokens = server
+        .semantic_tokens(&crate::EditorDocumentUri::parse(&uri).unwrap())
+        .unwrap();
+    let range_tokens: crate::LspSemanticTokens =
+        fol_json::from_value(range_tok_resp.result.unwrap()).unwrap();
+    assert!(!range_tokens.data.is_empty());
+    assert!(range_tokens.data.len() < full_tokens.data.len());
+
+    // 3. textDocument/onTypeFormatting indents unindented `return helper(1);` on `;`
+    let on_type_resp = server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(3),
+            method: "textDocument/onTypeFormatting".to_string(),
+            params: Some(
+                fol_json::to_value(crate::LspDocumentOnTypeFormattingParams {
+                    text_document: LspTextDocumentIdentifier { uri: uri.clone() },
+                    position: LspPosition {
+                        line: 5,
+                        character: 17,
+                    },
+                    ch: ";".to_string(),
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap()
+        .unwrap();
+    let edits: Vec<crate::LspTextEdit> =
+        fol_json::from_value(on_type_resp.result.unwrap()).unwrap();
+    assert!(
+        !edits.is_empty(),
+        "expected onTypeFormatting edit on line 5"
+    );
+    assert!(edits[0].new_text.contains("    return helper(1);"));
+
+    // 4. textDocument/linkedEditingRange on local `total` returns decl + use (2 ranges)
+    let linked_resp = server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(4),
+            method: "textDocument/linkedEditingRange".to_string(),
+            params: Some(
+                fol_json::to_value(crate::LspLinkedEditingRangeParams {
+                    text_document: LspTextDocumentIdentifier { uri: uri.clone() },
+                    position: LspPosition {
+                        line: 2,
+                        character: 13,
+                    },
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap()
+        .unwrap();
+    let linked: Option<crate::LspLinkedEditingRanges> =
+        fol_json::from_value(linked_resp.result.unwrap()).unwrap();
+    let linked = linked.expect("linked editing ranges for local binding `total`");
+    assert_eq!(
+        linked.ranges.len(),
+        2,
+        "expected decl + use ranges: {linked:?}"
+    );
+
+    // 5. textDocument/diagnostic (LSP 3.17 pull diagnostics) returns full report
+    let diag_resp = server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(5),
+            method: "textDocument/diagnostic".to_string(),
+            params: Some(
+                fol_json::to_value(crate::LspDocumentDiagnosticParams {
+                    text_document: LspTextDocumentIdentifier { uri: uri.clone() },
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap()
+        .unwrap();
+    let report: crate::LspDocumentDiagnosticReport =
+        fol_json::from_value(diag_resp.result.unwrap()).unwrap();
+    assert_eq!(report.kind, "full");
+    assert!(report.items.is_empty());
+
+    fs::remove_dir_all(root).ok();
+}
