@@ -165,6 +165,37 @@ static COMMAND_TREE: &[CmdEntry] = &[
                 subcommands: &[],
             },
             CmdEntry {
+                name: "editor-setup",
+                aliases: &[],
+                hidden: false,
+                subcommands: &[
+                    CmdEntry {
+                        name: "nvim",
+                        aliases: &[],
+                        hidden: false,
+                        subcommands: &[],
+                    },
+                    CmdEntry {
+                        name: "helix",
+                        aliases: &[],
+                        hidden: false,
+                        subcommands: &[],
+                    },
+                    CmdEntry {
+                        name: "zed",
+                        aliases: &[],
+                        hidden: false,
+                        subcommands: &[],
+                    },
+                    CmdEntry {
+                        name: "vscode",
+                        aliases: &[],
+                        hidden: false,
+                        subcommands: &[],
+                    },
+                ],
+            },
+            CmdEntry {
                 name: "parse",
                 aliases: &[],
                 hidden: false,
@@ -303,6 +334,12 @@ static COMMAND_TREE: &[CmdEntry] = &[
                     },
                     CmdEntry {
                         name: "check",
+                        aliases: &[],
+                        hidden: false,
+                        subcommands: &[],
+                    },
+                    CmdEntry {
+                        name: "verify",
                         aliases: &[],
                         hidden: false,
                         subcommands: &[],

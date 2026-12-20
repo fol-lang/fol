@@ -635,13 +635,21 @@ where
             let output = FrontendOutput::new(config.output);
             match dispatch_cli(&cli, &config) {
                 Ok(result) => match output.render_command_summary(&result) {
-                    Ok(rendered) => match writeln!(stdout, "{rendered}") {
-                        Ok(()) => 0,
-                        Err(error) => {
-                            let _ = writeln!(stderr, "FrontendInternal: {error}");
-                            1
+                    Ok(rendered) => {
+                        if result.payload.as_deref() == Some("")
+                            && !matches!(config.output.mode, crate::OutputMode::Json)
+                        {
+                            0
+                        } else {
+                            match writeln!(stdout, "{rendered}") {
+                                Ok(()) => 0,
+                                Err(error) => {
+                                    let _ = writeln!(stderr, "FrontendInternal: {error}");
+                                    1
+                                }
+                            }
                         }
-                    },
+                    }
                     Err(error) => {
                         let _ = writeln!(stderr, "FrontendInternal: {error}");
                         1

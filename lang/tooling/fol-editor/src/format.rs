@@ -31,7 +31,30 @@ impl FormatOptions {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum IndentDelim {
     Brace,
-    Group { indented: bool },
+    Paren { indented: bool },
+    Bracket { indented: bool },
+}
+
+fn is_asm_arm_open(masked_line: &str) -> bool {
+    let trimmed = masked_line.trim();
+    let Some(before_eq) = trimmed
+        .strip_suffix('{')
+        .and_then(|s| s.trim_end().strip_suffix('='))
+    else {
+        return false;
+    };
+    let lhs = before_eq.trim();
+    lhs == "x86_64"
+        || lhs == "aarch64"
+        || lhs == "riscv64"
+        || lhs.starts_with("x86_64+")
+        || lhs.starts_with("aarch64+")
+        || lhs.starts_with("riscv64+")
+}
+
+fn is_asm_arm_close(raw_line: &str) -> bool {
+    let code = raw_line.split(';').next().unwrap_or(raw_line).trim();
+    code == "};" || code == "}"
 }
 
 pub fn format_document(text: &str) -> String {
@@ -52,10 +75,29 @@ pub fn format_document_with_options(text: &str, options: FormatOptions) -> Strin
         .collect::<Vec<_>>();
     let mut stack: Vec<(IndentDelim, usize)> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
+    let mut in_asm_arm = false;
 
     for (line_index, raw_line) in normalized.split('\n').enumerate() {
         let protection = source_scan.lines[line_index];
         let trimmed = raw_line.trim();
+
+        if in_asm_arm {
+            if is_asm_arm_close(raw_line) {
+                in_asm_arm = false;
+                let masked_line = masked_lines
+                    .get(line_index)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let indent_depth = indent_depth_for_line(&stack, masked_line);
+                let indent = options.indent_unit(indent_depth);
+                lines.push(format!("{indent}{trimmed}"));
+                update_delim_stack(&mut stack, masked_line, line_index);
+            } else {
+                lines.push(raw_line.trim_end().to_string());
+            }
+            continue;
+        }
+
         if trimmed.is_empty() {
             if protection.starts_protected || protection.ends_protected {
                 lines.push(raw_line.to_string());
@@ -84,6 +126,9 @@ pub fn format_document_with_options(text: &str, options: FormatOptions) -> Strin
             lines.push(format!("{indent}{content}"));
         }
         update_delim_stack(&mut stack, masked_line, line_index);
+        if is_asm_arm_open(masked_line) {
+            in_asm_arm = true;
+        }
     }
 
     let has_unclosed = !stack.is_empty();
@@ -159,14 +204,49 @@ pub fn range_formatting_edits(
     let mut stack: Vec<(IndentDelim, usize)> = Vec::new();
     let mut edits = Vec::new();
 
+    let mut in_asm_arm = false;
     for (line_index, raw_line) in raw_lines.iter().enumerate() {
         let protection = source_scan.lines[line_index];
         let masked_line = masked_lines.get(line_index).copied().unwrap_or("");
         let line_num = line_index as u32;
 
-        if line_num >= range.start.line && line_num <= range.end.line {
+        if in_asm_arm {
+            if is_asm_arm_close(raw_line) {
+                in_asm_arm = false;
+                if line_num >= range.start.line && line_num <= range.end.line {
+                    let indent_depth = indent_depth_for_line(&stack, masked_line);
+                    let formatted_line =
+                        format!("{}{}", options.indent_unit(indent_depth), raw_line.trim());
+                    if formatted_line != *raw_line {
+                        let line_utf16_len = raw_line.encode_utf16().count() as u32;
+                        edits.push(crate::LspTextEdit {
+                            range: LspRange {
+                                start: LspPosition {
+                                    line: line_num,
+                                    character: 0,
+                                },
+                                end: LspPosition {
+                                    line: line_num,
+                                    character: line_utf16_len,
+                                },
+                            },
+                            new_text: formatted_line,
+                        });
+                    }
+                }
+                update_delim_stack(&mut stack, masked_line, line_index);
+            }
+            continue;
+        }
+
+        if line_num >= range.start.line
+            && line_num <= range.end.line
+            && !protection.starts_protected
+        {
             let trimmed = raw_line.trim();
-            if !trimmed.is_empty() && !protection.starts_protected {
+            let formatted_line = if trimmed.is_empty() {
+                String::new()
+            } else {
                 let indent_depth = indent_depth_for_line(&stack, masked_line);
                 let indent = options.indent_unit(indent_depth);
                 let content = if protection.ends_protected {
@@ -174,26 +254,29 @@ pub fn range_formatting_edits(
                 } else {
                     trimmed
                 };
-                let formatted_line = format!("{indent}{content}");
-                if formatted_line != *raw_line {
-                    let line_utf16_len = raw_line.encode_utf16().count() as u32;
-                    edits.push(crate::LspTextEdit {
-                        range: LspRange {
-                            start: LspPosition {
-                                line: line_num,
-                                character: 0,
-                            },
-                            end: LspPosition {
-                                line: line_num,
-                                character: line_utf16_len,
-                            },
+                format!("{indent}{content}")
+            };
+            if formatted_line != *raw_line {
+                let line_utf16_len = raw_line.encode_utf16().count() as u32;
+                edits.push(crate::LspTextEdit {
+                    range: LspRange {
+                        start: LspPosition {
+                            line: line_num,
+                            character: 0,
                         },
-                        new_text: formatted_line,
-                    });
-                }
+                        end: LspPosition {
+                            line: line_num,
+                            character: line_utf16_len,
+                        },
+                    },
+                    new_text: formatted_line,
+                });
             }
         }
         update_delim_stack(&mut stack, masked_line, line_index);
+        if is_asm_arm_open(masked_line) {
+            in_asm_arm = true;
+        }
     }
     edits
 }
@@ -233,21 +316,118 @@ pub fn format_unified_diff(path: &std::path::Path, original: &str, formatted: &s
     if original == formatted {
         return String::new();
     }
-    let mut out = format!("--- {}\n+++ {}\n", path.display(), path.display());
-    let orig_lines: Vec<&str> = original.lines().collect();
-    let fmt_lines: Vec<&str> = formatted.lines().collect();
-    let max_len = orig_lines.len().max(fmt_lines.len());
-    for i in 0..max_len {
-        let a = orig_lines.get(i).copied();
-        let b = fmt_lines.get(i).copied();
-        if a != b {
-            out.push_str(&format!("@@ line {} @@\n", i + 1));
-            if let Some(line) = a {
-                out.push_str(&format!("-{line}\n"));
+    let a: Vec<&str> = original.lines().collect();
+    let b: Vec<&str> = formatted.lines().collect();
+    let n = a.len();
+    let m = b.len();
+
+    // Trim common prefix and suffix to bound LCS table size on large files.
+    let mut prefix = 0usize;
+    while prefix < n && prefix < m && a[prefix] == b[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < (n - prefix) && suffix < (m - prefix) && a[n - 1 - suffix] == b[m - 1 - suffix] {
+        suffix += 1;
+    }
+
+    let a_mid = &a[prefix..n - suffix];
+    let b_mid = &b[prefix..m - suffix];
+    let mut ops: Vec<(char, &str)> = Vec::new();
+    for &line in &a[..prefix] {
+        ops.push((' ', line));
+    }
+
+    if a_mid.len().saturating_mul(b_mid.len()) <= 250_000 {
+        let rows = a_mid.len() + 1;
+        let cols = b_mid.len() + 1;
+        let mut dp = vec![0u32; rows * cols];
+        for i in (0..a_mid.len()).rev() {
+            for j in (0..b_mid.len()).rev() {
+                dp[i * cols + j] = if a_mid[i] == b_mid[j] {
+                    dp[(i + 1) * cols + (j + 1)] + 1
+                } else {
+                    dp[(i + 1) * cols + j].max(dp[i * cols + (j + 1)])
+                };
             }
-            if let Some(line) = b {
-                out.push_str(&format!("+{line}\n"));
+        }
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < a_mid.len() && j < b_mid.len() {
+            if a_mid[i] == b_mid[j] {
+                ops.push((' ', a_mid[i]));
+                i += 1;
+                j += 1;
+            } else if dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)] {
+                ops.push(('-', a_mid[i]));
+                i += 1;
+            } else {
+                ops.push(('+', b_mid[j]));
+                j += 1;
             }
+        }
+        while i < a_mid.len() {
+            ops.push(('-', a_mid[i]));
+            i += 1;
+        }
+        while j < b_mid.len() {
+            ops.push(('+', b_mid[j]));
+            j += 1;
+        }
+    } else {
+        for &line in a_mid {
+            ops.push(('-', line));
+        }
+        for &line in b_mid {
+            ops.push(('+', line));
+        }
+    }
+
+    for &line in &a[n - suffix..] {
+        ops.push((' ', line));
+    }
+
+    let context = 3usize;
+    let changed_indices: Vec<usize> = ops
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, (tag, _))| (*tag != ' ').then_some(idx))
+        .collect();
+    if changed_indices.is_empty() {
+        return String::new();
+    }
+
+    let mut out = format!("--- a/{}\n+++ b/{}\n", path.display(), path.display());
+    let mut hunks: Vec<(usize, usize)> = Vec::new();
+    for idx in changed_indices {
+        let start = idx.saturating_sub(context);
+        let end = (idx + context + 1).min(ops.len());
+        if let Some(last) = hunks.last_mut() {
+            if start <= last.1 {
+                last.1 = last.1.max(end);
+                continue;
+            }
+        }
+        hunks.push((start, end));
+    }
+
+    for (hunk_start, hunk_end) in hunks {
+        let old_start = ops[..hunk_start].iter().filter(|(t, _)| *t != '+').count() + 1;
+        let new_start = ops[..hunk_start].iter().filter(|(t, _)| *t != '-').count() + 1;
+        let old_count = ops[hunk_start..hunk_end]
+            .iter()
+            .filter(|(t, _)| *t != '+')
+            .count();
+        let new_count = ops[hunk_start..hunk_end]
+            .iter()
+            .filter(|(t, _)| *t != '-')
+            .count();
+        out.push_str(&format!(
+            "@@ -{old_start},{old_count} +{new_start},{new_count} @@\n"
+        ));
+        for &(tag, line) in &ops[hunk_start..hunk_end] {
+            out.push(tag);
+            out.push_str(line);
+            out.push('\n');
         }
     }
     out
@@ -302,7 +482,9 @@ fn indent_depth_for_line(stack: &[(IndentDelim, usize)], masked_line: &str) -> u
         .filter(|(delim, _)| {
             matches!(
                 delim,
-                IndentDelim::Brace | IndentDelim::Group { indented: true }
+                IndentDelim::Brace
+                    | IndentDelim::Paren { indented: true }
+                    | IndentDelim::Bracket { indented: true }
             )
         })
         .count();
@@ -318,12 +500,22 @@ fn indent_depth_for_line(stack: &[(IndentDelim, usize)], masked_line: &str) -> u
                     depth = depth.saturating_sub(1);
                 }
             }
-            ')' | ']' => {
+            ')' => {
                 if let Some(pos) = preview
                     .iter()
-                    .rposition(|d| matches!(d, IndentDelim::Group { .. }))
+                    .rposition(|d| matches!(d, IndentDelim::Paren { .. }))
                 {
-                    if matches!(preview.remove(pos), IndentDelim::Group { indented: true }) {
+                    if matches!(preview.remove(pos), IndentDelim::Paren { indented: true }) {
+                        depth = depth.saturating_sub(1);
+                    }
+                }
+            }
+            ']' => {
+                if let Some(pos) = preview
+                    .iter()
+                    .rposition(|d| matches!(d, IndentDelim::Bracket { .. }))
+                {
+                    if matches!(preview.remove(pos), IndentDelim::Bracket { indented: true }) {
                         depth = depth.saturating_sub(1);
                     }
                 }
@@ -338,7 +530,8 @@ fn update_delim_stack(stack: &mut Vec<(IndentDelim, usize)>, masked_line: &str, 
     for ch in masked_line.chars() {
         match ch {
             '{' => stack.push((IndentDelim::Brace, line_index)),
-            '(' | '[' => stack.push((IndentDelim::Group { indented: true }, line_index)),
+            '(' => stack.push((IndentDelim::Paren { indented: true }, line_index)),
+            '[' => stack.push((IndentDelim::Bracket { indented: true }, line_index)),
             '}' => {
                 if let Some(pos) = stack
                     .iter()
@@ -347,10 +540,18 @@ fn update_delim_stack(stack: &mut Vec<(IndentDelim, usize)>, masked_line: &str, 
                     stack.remove(pos);
                 }
             }
-            ')' | ']' => {
+            ')' => {
                 if let Some(pos) = stack
                     .iter()
-                    .rposition(|(d, _)| matches!(d, IndentDelim::Group { .. }))
+                    .rposition(|(d, _)| matches!(d, IndentDelim::Paren { .. }))
+                {
+                    stack.remove(pos);
+                }
+            }
+            ']' => {
+                if let Some(pos) = stack
+                    .iter()
+                    .rposition(|(d, _)| matches!(d, IndentDelim::Bracket { .. }))
                 {
                     stack.remove(pos);
                 }
@@ -364,8 +565,11 @@ fn update_delim_stack(stack: &mut Vec<(IndentDelim, usize)>, masked_line: &str, 
     {
         for (delim, opened_line) in &mut stack[..last_brace] {
             if *opened_line == line_index {
-                if let IndentDelim::Group { indented } = delim {
-                    *indented = false;
+                match delim {
+                    IndentDelim::Paren { indented } | IndentDelim::Bracket { indented } => {
+                        *indented = false;
+                    }
+                    IndentDelim::Brace => {}
                 }
             }
         }
@@ -379,7 +583,7 @@ fn whole_document_range(text: &str) -> LspRange {
         if ch == '\n' {
             line += 1;
             character = 0;
-        } else {
+        } else if ch != '\r' {
             character += ch.len_utf16() as u32;
         }
     }
@@ -749,5 +953,36 @@ fun[] main(): int = {\n    return helper();\n};\n"
         assert_eq!(edits.len(), 1);
         assert_eq!(edits[0].range.start.line, 1);
         assert_eq!(edits[0].new_text, "    return 1;");
+
+        // Inline asm[] raw blocks preserve labels and `;` comments with braces intact
+        let asm_fol = concat!(
+            "asm[] fast(x: int[64]): int[64] = {\n",
+            "    x86_64 = {\n",
+            ".loop:\n",
+            "        mov $ret, $x ; comment with { brace }\n",
+            "        ret\n",
+            "    };\n",
+            "};\n",
+            "fun[] main(): int = {\n",
+            "return 0;\n",
+            "};\n",
+        );
+        let formatted_asm = format_document(asm_fol);
+        assert!(formatted_asm.contains("\n.loop:\n"), "{formatted_asm}");
+        assert!(
+            formatted_asm.contains("    return 0;\n"),
+            "asm comment brace must not break following FOL indent: {formatted_asm}"
+        );
+
+        // Unified diff emits standard @@ -a,b +c,d @@ hunks
+        let diff = super::format_unified_diff(
+            std::path::Path::new("main.fol"),
+            "fun[] main(): int = {\nreturn 0;\n};\n",
+            "fun[] main(): int = {\n    return 0;\n};\n",
+        );
+        assert!(
+            diff.contains("--- a/main.fol") && diff.contains("@@ -1,3 +1,3 @@"),
+            "{diff}"
+        );
     }
 }
