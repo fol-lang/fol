@@ -1713,7 +1713,7 @@ impl EditorLspServer {
         let document = self.open_document(uri)?.clone();
         let position = scalar_position_for_document(&document, position)?;
         let snapshot = self.semantic_snapshot(uri, &document)?;
-        let mut highlights = snapshot.document_highlights_at(position);
+        let mut highlights = snapshot.document_highlights_at(&document, position);
         for highlight in &mut highlights {
             if let Some(range) =
                 crate::positions::scalar_range_to_utf16(&document.text, highlight.range)

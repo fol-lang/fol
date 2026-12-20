@@ -943,3 +943,104 @@ fn lsp_server_provides_document_links_call_hierarchy_type_hierarchy_and_explicit
 
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn lsp_server_supports_cross_file_same_package_rename_rw_highlights_and_comment_folds() {
+    let (root, main_uri) = sample_package_root("cross_file_rename_and_rw");
+    let helper_path = root.join("src/helper.fol");
+    let helper_uri = format!("file://{}", helper_path.display());
+    fs::write(
+        &helper_path,
+        "fun[] compute(v: int): int = {\n    return v + 1;\n};\n",
+    )
+    .unwrap();
+    let main_text = concat!(
+        "// header line 1\n",
+        "// header line 2\n",
+        "fun[] main(): int = {\n",
+        "    var[mut] x: int = compute(1);\n",
+        "    x = x + 2;\n",
+        "    return x;\n",
+        "};\n",
+    );
+    fs::write(root.join("src/main.fol"), main_text).unwrap();
+
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, main_uri.clone(), main_text);
+
+    // 1. Cross-file same-package rename of `compute` from `src/main.fol` edits both files
+    let rename_val = server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(20),
+            method: "textDocument/rename".to_string(),
+            params: Some(
+                fol_json::to_value(crate::LspRenameParams {
+                    text_document: LspTextDocumentIdentifier {
+                        uri: main_uri.clone(),
+                    },
+                    position: LspPosition {
+                        line: 3,
+                        character: 24,
+                    },
+                    new_name: "calc".to_string(),
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap()
+        .unwrap()
+        .result
+        .unwrap();
+    let edit: crate::LspWorkspaceEdit = fol_json::from_value(rename_val).unwrap();
+    assert!(
+        edit.changes.contains_key(&main_uri) && edit.changes.contains_key(&helper_uri),
+        "cross-file same-package rename should edit both main.fol and helper.fol, got: {:?}",
+        edit.changes.keys().collect::<Vec<_>>()
+    );
+
+    // 2. Read (2) vs Write (3) highlights on `x`
+    let hl_val = position_request(
+        &mut server,
+        &main_uri,
+        "textDocument/documentHighlight",
+        5,
+        11,
+    );
+    let highlights: Vec<LspDocumentHighlight> = fol_json::from_value(hl_val).unwrap();
+    assert!(
+        highlights.iter().any(|h| h.kind == Some(3)),
+        "expected Write (3) highlight on x decl/assignment: {highlights:?}"
+    );
+    assert!(
+        highlights.iter().any(|h| h.kind == Some(2)),
+        "expected Read (2) highlight on x read: {highlights:?}"
+    );
+
+    // 3. Comment block fold on lines 0..=1
+    let fold_val = server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(21),
+            method: "textDocument/foldingRange".to_string(),
+            params: Some(
+                fol_json::to_value(LspFoldingRangeParams {
+                    text_document: LspTextDocumentIdentifier { uri: main_uri },
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap()
+        .unwrap()
+        .result
+        .unwrap();
+    let folds: Vec<LspFoldingRange> = fol_json::from_value(fold_val).unwrap();
+    assert!(
+        folds
+            .iter()
+            .any(|f| f.start_line == 0 && f.end_line == 1 && f.kind.as_deref() == Some("comment")),
+        "expected comment block folding range on lines 0..=1: {folds:?}"
+    );
+
+    fs::remove_dir_all(root).ok();
+}

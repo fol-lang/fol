@@ -2813,6 +2813,38 @@ impl SemanticSnapshot {
             ));
         }
 
+        if let Some((package, _)) = self.current_resolved_package() {
+            if let Some(typed_package) = self
+                .typed_workspace
+                .as_ref()
+                .and_then(|typed| typed.package(&package.identity))
+            {
+                for (syntax_id, target_id) in typed_package.program.method_call_targets() {
+                    if !symbol_ids.contains(&target_id) {
+                        continue;
+                    }
+                    let Some(origin) = program.syntax_index().origin(syntax_id) else {
+                        continue;
+                    };
+                    let Some(file) = origin.file.as_ref() else {
+                        continue;
+                    };
+                    edits.push((
+                        self.map_analyzed_file_to_source(file),
+                        LspTextEdit {
+                            range: location_to_range(&fol_diagnostics::DiagnosticLocation {
+                                file: Some(self.map_analyzed_file_to_source(file)),
+                                line: origin.line,
+                                column: origin.column,
+                                length: Some(origin.length),
+                            }),
+                            new_text: new_name.to_string(),
+                        },
+                    ));
+                }
+            }
+        }
+
         edits.sort_by(|left, right| {
             left.0
                 .cmp(&right.0)
@@ -2938,7 +2970,10 @@ impl SemanticSnapshot {
                 "rename does not support build entry symbols",
             ));
         }
-        if declaration_file.as_ref() != analyzed_path_text.as_str() {
+        let _ = analyzed_path_text;
+        let in_current_package =
+            |file: &str| program.source_units.iter().any(|unit| unit.path == file);
+        if !in_current_package(declaration_file.as_ref()) {
             return Err(EditorError::new(
                 EditorErrorKind::InvalidInput,
                 "rename currently supports same-file symbols only",
@@ -2958,7 +2993,7 @@ impl SemanticSnapshot {
             let Some(file) = origin.file.as_deref() else {
                 continue;
             };
-            if file != analyzed_path_text.as_str() {
+            if !in_current_package(file) {
                 return Err(EditorError::new(
                     EditorErrorKind::InvalidInput,
                     "rename currently supports same-file symbols only",
@@ -3106,24 +3141,51 @@ impl SemanticSnapshot {
     // COMPILER-BACKED: occurrences of the symbol under the cursor, current file only
     pub(super) fn document_highlights_at(
         &self,
+        document: &EditorDocument,
         position: LspPosition,
     ) -> Vec<LspDocumentHighlight> {
         let Some(current_uri) = self.current_document_uri() else {
             return Vec::new();
         };
-        let locations = if let Some(reference) = self.reference_at(position) {
-            self.references_for_reference(&reference, true)
-        } else if let Some(symbol_id) = self.method_target_symbol_at(position) {
-            self.references_for_symbol(symbol_id, true)
-        } else {
+        let target_symbol_id = self
+            .reference_at(position)
+            .and_then(|r| r.resolved)
+            .or_else(|| self.method_target_symbol_at(position));
+        let Some(symbol_id) = target_symbol_id else {
             return Vec::new();
         };
+        let decl_ranges: Vec<LspRange> = self
+            .current_resolved_package()
+            .map(|(_, program)| {
+                capture_linked_symbol_ids(program, symbol_id)
+                    .into_iter()
+                    .filter_map(|id| program.symbol(id)?.origin.as_ref())
+                    .filter_map(|origin| {
+                        let file = self.map_analyzed_file_to_source(origin.file.as_deref()?);
+                        let uri = EditorDocumentUri::from_file_path(PathBuf::from(&file)).ok()?;
+                        (uri.as_str() == current_uri).then(|| {
+                            location_to_range(&fol_diagnostics::DiagnosticLocation {
+                                file: Some(file),
+                                line: origin.line,
+                                column: origin.column,
+                                length: Some(origin.length),
+                            })
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let locations = self.references_for_symbol(symbol_id, true);
         let mut highlights = locations
             .into_iter()
             .filter(|location| location.uri == current_uri)
-            .map(|location| LspDocumentHighlight {
-                range: location.range,
-                kind: Some(1),
+            .map(|location| {
+                let is_write = decl_ranges.contains(&location.range)
+                    || highlight_range_is_assignment_target(&document.text, location.range);
+                LspDocumentHighlight {
+                    range: location.range,
+                    kind: Some(if is_write { 3 } else { 2 }),
+                }
             })
             .collect::<Vec<_>>();
         highlights.sort_by(|left, right| {
@@ -3161,10 +3223,10 @@ impl SemanticSnapshot {
         })
     }
 
-    // Structural folding of every multi-line brace block (routine/record bodies,
-    // nested blocks). Text-driven so it works even while the buffer is mid-edit.
+    // Structural folding of multi-line brace blocks, contiguous import groups,
+    // and contiguous comment blocks. Text-driven so it works mid-edit.
     pub(super) fn folding_ranges(&self, document: &EditorDocument) -> Vec<LspFoldingRange> {
-        scan_brace_blocks(&document.text)
+        let mut ranges: Vec<LspFoldingRange> = scan_brace_blocks(&document.text)
             .into_iter()
             .filter(|(start, end)| end.line > start.line)
             .map(|(start, end)| LspFoldingRange {
@@ -3174,10 +3236,23 @@ impl SemanticSnapshot {
                 end_character: None,
                 kind: None,
             })
-            .collect()
+            .collect();
+        ranges.extend(scan_line_group_folds(&document.text, "imports", |line| {
+            line.starts_with("use ") || line.starts_with("use[")
+        }));
+        ranges.extend(scan_line_group_folds(&document.text, "comment", |line| {
+            line.starts_with("//") || line.starts_with('`')
+        }));
+        ranges.sort_by(|a, b| {
+            a.start_line
+                .cmp(&b.start_line)
+                .then(a.end_line.cmp(&b.end_line))
+        });
+        ranges.dedup();
+        ranges
     }
 
-    // Syntax-aware expand/shrink selection: word -> enclosing brace blocks -> file.
+    // Syntax-aware expand/shrink selection: word -> AST spans -> enclosing brace blocks -> file.
     pub(super) fn selection_ranges(
         &self,
         document: &EditorDocument,
@@ -3185,6 +3260,26 @@ impl SemanticSnapshot {
     ) -> Vec<LspSelectionRange> {
         let blocks = scan_brace_blocks(&document.text);
         let doc_range = document_full_range(&document.text);
+        let ast_spans: Vec<LspRange> = self
+            .current_resolved_package()
+            .zip(self.analyzed_path.as_ref())
+            .map(|((_, program), path)| {
+                let path_str = path.to_string_lossy();
+                let index = program.syntax_index();
+                (0..index.len())
+                    .filter_map(|i| index.origin(SyntaxNodeId(i)))
+                    .filter(|origin| origin.file.as_deref() == Some(path_str.as_ref()))
+                    .map(|origin| {
+                        location_to_range(&fol_diagnostics::DiagnosticLocation {
+                            file: Some(self.map_analyzed_file_to_source(path_str.as_ref())),
+                            line: origin.line,
+                            column: origin.column,
+                            length: Some(origin.length),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         positions
             .iter()
             .map(|position| {
@@ -3192,14 +3287,15 @@ impl SemanticSnapshot {
                 if let Some(word) = word_range_at(&document.text, *position) {
                     ranges.push(word);
                 }
-                let mut enclosing = blocks
+                let mut enclosing: Vec<LspRange> = ast_spans
                     .iter()
-                    .map(|(start, end)| LspRange {
+                    .copied()
+                    .chain(blocks.iter().map(|(start, end)| LspRange {
                         start: *start,
                         end: *end,
-                    })
+                    }))
                     .filter(|range| range_contains_position(range, *position))
-                    .collect::<Vec<_>>();
+                    .collect();
                 enclosing.sort_by_key(|range| {
                     (
                         range.end.line.saturating_sub(range.start.line),
@@ -5321,6 +5417,69 @@ fn collect_outgoing_calls(
     for child in node.children() {
         collect_outgoing_calls(child, program, typed_program, out);
     }
+}
+
+fn highlight_range_is_assignment_target(text: &str, range: LspRange) -> bool {
+    if range.start.line != range.end.line {
+        return false;
+    }
+    let Some(line) = text
+        .split('\n')
+        .nth(range.end.line as usize)
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+    else {
+        return false;
+    };
+    let end_byte = line
+        .char_indices()
+        .nth(range.end.character as usize)
+        .map(|(i, _)| i)
+        .unwrap_or(line.len());
+    let rest = line[end_byte..].trim_start();
+    (rest.starts_with('=') && !rest.starts_with("=="))
+        || rest.starts_with("+=")
+        || rest.starts_with("-=")
+        || rest.starts_with("*=")
+        || rest.starts_with("/=")
+        || rest.starts_with("%=")
+}
+
+fn scan_line_group_folds(
+    text: &str,
+    kind: &str,
+    predicate: impl Fn(&str) -> bool,
+) -> Vec<LspFoldingRange> {
+    let mut folds = Vec::new();
+    let mut run_start: Option<u32> = None;
+    let mut run_end: u32 = 0;
+
+    let flush = |start: &mut Option<u32>, end: u32, out: &mut Vec<LspFoldingRange>| {
+        if let Some(s) = start.take() {
+            if end > s {
+                out.push(LspFoldingRange {
+                    start_line: s,
+                    start_character: None,
+                    end_line: end,
+                    end_character: None,
+                    kind: Some(kind.to_string()),
+                });
+            }
+        }
+    };
+
+    for (idx, raw) in text.split('\n').enumerate() {
+        let trimmed = raw.trim();
+        if predicate(trimmed) {
+            if run_start.is_none() {
+                run_start = Some(idx as u32);
+            }
+            run_end = idx as u32;
+        } else {
+            flush(&mut run_start, run_end, &mut folds);
+        }
+    }
+    flush(&mut run_start, run_end, &mut folds);
+    folds
 }
 
 fn unwrap_record_type(

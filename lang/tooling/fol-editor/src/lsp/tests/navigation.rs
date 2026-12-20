@@ -2103,7 +2103,7 @@ fn lsp_server_refuses_same_package_namespaced_rename_outside_safe_boundary() {
     let mut server = EditorLspServer::new(EditorConfig::default());
     open_document(&mut server, uri, &text);
 
-    let error = server
+    let response = server
         .handle_request(JsonRpcRequest {
             jsonrpc: "2.0".to_string(),
             id: JsonRpcId::Number(945),
@@ -2122,8 +2122,16 @@ fn lsp_server_refuses_same_package_namespaced_rename_outside_safe_boundary() {
                 .unwrap(),
             ),
         })
-        .expect_err("same-package namespace rename should stay outside the current safe boundary");
-    assert_eq!(error.kind, crate::EditorErrorKind::InvalidInput);
+        .unwrap()
+        .unwrap();
+    let edit: crate::LspWorkspaceEdit = fol_json::from_value(response.result.unwrap()).unwrap();
+    let main_uri = format!("file://{}", root.join("src/main.fol").display());
+    let api_uri = format!("file://{}", root.join("src/api/lib.fol").display());
+    assert!(
+        edit.changes.contains_key(&main_uri) && edit.changes.contains_key(&api_uri),
+        "same-package namespaced rename should edit both files: {:?}",
+        edit.changes
+    );
 
     fs::remove_dir_all(root).ok();
 }
