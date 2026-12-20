@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.12] - 2026-12-20
+
+### <!-- 0 -->⛰️  Features
+
+- Cross-file rename, rw highlights, and folding
+- Smart code actions, document links, and hierarchies
+- Record field/method dot completion and snippets
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.7.12
+
 ## [0.7.11] - 2026-12-20
 
 ### <!-- 0 -->⛰️  Features

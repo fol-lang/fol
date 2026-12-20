@@ -15,10 +15,13 @@ struct ColumnShift {
     delta_after: i64,
 }
 
-struct Rewrite {
-    path: String,
-    text: String,
+struct FileRewrite {
     shifts: BTreeMap<usize, Vec<ColumnShift>>,
+}
+
+struct Rewrite {
+    files: BTreeMap<String, FileRewrite>,
+    candidates: BTreeMap<EditorDocumentUri, EditorDocument>,
 }
 
 fn refused(reason: impl std::fmt::Display) -> EditorError {
@@ -29,87 +32,108 @@ fn refused(reason: impl std::fmt::Display) -> EditorError {
 }
 
 impl Rewrite {
-    fn new(
-        snapshot: &SemanticSnapshot,
-        text: &str,
-        edit: &LspWorkspaceEdit,
-        old_key: &str,
-    ) -> EditorResult<Self> {
-        let uri = EditorDocumentUri::from_file_path(snapshot.source_document_path.clone())?;
-        let edits = edit
-            .changes
-            .get(uri.as_str())
-            .filter(|edits| !edits.is_empty());
-        let Some(edits) = edits.filter(|_| edit.changes.len() == 1) else {
-            return Err(refused("only edits to the current file are supported"));
-        };
-
-        let line_starts = std::iter::once(0)
-            .chain(text.match_indices('\n').map(|(index, _)| index + 1))
-            .collect::<Vec<_>>();
-        let mut rewrite = Self {
-            path: snapshot.source_document_path.to_string_lossy().into_owned(),
-            text: String::with_capacity(text.len()),
-            shifts: BTreeMap::new(),
-        };
-        let mut cursor = 0;
-        let mut last_line = None;
-        let mut columns = Vec::new();
-        for edit in edits {
-            let line = edit.range.start.line as usize;
-            let start = edit.range.start.character as usize;
-            let end = edit.range.end.character as usize;
-            if edit.range.start.line != edit.range.end.line
-                || start >= end
-                || edit.new_text.contains('\n')
-            {
-                return Err(refused("the server produced an invalid identifier span"));
-            }
-            if last_line != Some(line) {
-                let base = *line_starts
-                    .get(line)
-                    .ok_or_else(|| refused("edit line is outside the document"))?;
-                let limit = line_starts
-                    .get(line + 1)
-                    .map_or(text.len(), |next| next - 1);
-                columns.clear();
-                columns.extend(
-                    text[base..limit]
-                        .char_indices()
-                        .map(|(index, _)| base + index),
-                );
-                columns.push(limit);
-                last_line = Some(line);
-            }
-            let (Some(&from), Some(&until)) = (columns.get(start), columns.get(end)) else {
-                return Err(refused("edit column is outside the document"));
-            };
-            if from < cursor || fol_types::canonical_identifier_key(&text[from..until]) != old_key {
-                return Err(refused(
-                    "identifier spans overlap or do not match the original name",
-                ));
-            }
-            rewrite.text.push_str(&text[cursor..from]);
-            rewrite.text.push_str(&edit.new_text);
-            cursor = until;
-
-            let shifts = rewrite.shifts.entry(line).or_default();
-            let delta = edit.new_text.chars().count() as i64 - (end - start) as i64;
-            let delta_after = shifts.last().map_or(0, |previous| previous.delta_after) + delta;
-            shifts.push(ColumnShift {
-                start,
-                end,
-                delta_after,
-            });
+    fn new(server: &EditorLspServer, edit: &LspWorkspaceEdit, old_key: &str) -> EditorResult<Self> {
+        if edit.changes.is_empty() {
+            return Err(refused("no edits to validate"));
         }
-        rewrite.text.push_str(&text[cursor..]);
-        Ok(rewrite)
+
+        let mut files = BTreeMap::new();
+        let mut candidates = BTreeMap::new();
+
+        for (uri_str, edits) in &edit.changes {
+            if edits.is_empty() {
+                continue;
+            }
+            let uri = EditorDocumentUri::parse(uri_str)?;
+            let path = uri.to_file_path()?;
+            let path_key = path.to_string_lossy().into_owned();
+            let base_doc = if let Some(opened) = server.session.documents.get(&uri) {
+                opened.clone()
+            } else {
+                let disk_text = std::fs::read_to_string(&path)
+                    .map_err(|e| refused(format!("could not read '{}': {e}", path.display())))?;
+                EditorDocument::new(uri.clone(), 0, disk_text)?
+            };
+            let text = base_doc.text.as_str();
+            let line_starts = std::iter::once(0)
+                .chain(text.match_indices('\n').map(|(index, _)| index + 1))
+                .collect::<Vec<_>>();
+            let mut rewritten = String::with_capacity(text.len());
+            let mut shifts: BTreeMap<usize, Vec<ColumnShift>> = BTreeMap::new();
+            let mut cursor = 0;
+            let mut last_line = None;
+            let mut columns = Vec::new();
+            for item in edits {
+                let line = item.range.start.line as usize;
+                let start = item.range.start.character as usize;
+                let end = item.range.end.character as usize;
+                if item.range.start.line != item.range.end.line
+                    || start >= end
+                    || item.new_text.contains('\n')
+                {
+                    return Err(refused("the server produced an invalid identifier span"));
+                }
+                if last_line != Some(line) {
+                    let base = *line_starts
+                        .get(line)
+                        .ok_or_else(|| refused("edit line is outside the document"))?;
+                    let limit = line_starts
+                        .get(line + 1)
+                        .map_or(text.len(), |next| next - 1);
+                    columns.clear();
+                    columns.extend(
+                        text[base..limit]
+                            .char_indices()
+                            .map(|(index, _)| base + index),
+                    );
+                    columns.push(limit);
+                    last_line = Some(line);
+                }
+                let (Some(&from), Some(&until)) = (columns.get(start), columns.get(end)) else {
+                    return Err(refused("edit column is outside the document"));
+                };
+                if from < cursor
+                    || fol_types::canonical_identifier_key(&text[from..until]) != old_key
+                {
+                    return Err(refused(
+                        "identifier spans overlap or do not match the original name",
+                    ));
+                }
+                rewritten.push_str(&text[cursor..from]);
+                rewritten.push_str(&item.new_text);
+                cursor = until;
+
+                let line_shifts = shifts.entry(line).or_default();
+                let delta = item.new_text.chars().count() as i64 - (end - start) as i64;
+                let delta_after = line_shifts
+                    .last()
+                    .map_or(0, |previous| previous.delta_after)
+                    + delta;
+                line_shifts.push(ColumnShift {
+                    start,
+                    end,
+                    delta_after,
+                });
+            }
+            rewritten.push_str(&text[cursor..]);
+            let mut candidate = base_doc;
+            candidate.text = rewritten;
+            candidates.insert(uri, candidate);
+            files.insert(path_key, FileRewrite { shifts });
+        }
+
+        if files.is_empty() {
+            return Err(refused("no edits to validate"));
+        }
+
+        Ok(Self { files, candidates })
     }
 
     fn column(&self, file: &str, line: usize, column: usize) -> EditorResult<usize> {
-        let Some(shifts) = (file == self.path)
-            .then(|| self.shifts.get(&line))
-            .flatten()
+        let Some(shifts) = self
+            .files
+            .get(file)
+            .and_then(|entry| entry.shifts.get(&line))
         else {
             return Ok(column);
         };
@@ -272,18 +296,34 @@ pub(super) fn validate(
     edit: &LspWorkspaceEdit,
     old_key: &str,
 ) -> EditorResult<()> {
-    let mut rewrite = Rewrite::new(snapshot, &document.text, edit, old_key)?;
-    if rewrite.text == document.text {
+    let rewrite = Rewrite::new(server, edit, old_key)?;
+    let any_changed = rewrite.candidates.iter().any(|(uri, cand)| {
+        server
+            .session
+            .documents
+            .get(uri)
+            .map(|orig| orig.text != cand.text)
+            .unwrap_or(true)
+    });
+    if !any_changed {
         return Ok(());
     }
-    let mut candidate = document.clone();
-    candidate.text = std::mem::take(&mut rewrite.text);
+    let candidate = rewrite
+        .candidates
+        .get(&document.uri)
+        .cloned()
+        .unwrap_or_else(|| document.clone());
+    let mut overlay_docs: Vec<EditorDocument> = server
+        .session
+        .documents
+        .iter()
+        .filter(|(_, opened)| !rewrite.candidates.contains_key(&opened.uri))
+        .map(|(_, opened)| opened.clone())
+        .collect();
+    overlay_docs.extend(rewrite.candidates.values().cloned());
+
     let mapping = server.document_mapping(document, &document.uri)?;
-    let checked = analyze_document_semantics(
-        &candidate,
-        &mapping,
-        server.session.documents.iter().map(|(_, opened)| opened),
-    )?;
+    let checked = analyze_document_semantics(&candidate, &mapping, overlay_docs.iter())?;
 
     let before = View {
         snapshot,

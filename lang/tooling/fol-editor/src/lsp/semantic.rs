@@ -26,9 +26,11 @@ use super::completion_helpers::{
     FALLBACK_ALIAS_PREFIXES, FALLBACK_ROUTINE_PREFIXES, FALLBACK_TYPE_PREFIXES,
 };
 use super::types::{
-    EditorCompletionItem, LspCodeLens, LspCommand, LspDocumentHighlight, LspDocumentSymbol,
-    LspFoldingRange, LspHover, LspInlayHint, LspParameterInformation, LspPrepareRenameResult,
-    LspSelectionRange, LspSignatureHelp, LspSignatureInformation, LspWorkspaceSymbol,
+    EditorCompletionItem, LspCallHierarchyIncomingCall, LspCallHierarchyItem,
+    LspCallHierarchyOutgoingCall, LspCodeLens, LspCommand, LspDocumentHighlight, LspDocumentLink,
+    LspDocumentSymbol, LspFoldingRange, LspHover, LspInlayHint, LspParameterInformation,
+    LspPrepareRenameResult, LspSelectionRange, LspSignatureHelp, LspSignatureInformation,
+    LspTypeHierarchyItem, LspWorkspaceSymbol,
 };
 
 const SEMANTIC_TOKEN_TYPES: &[&str] = &[
@@ -237,6 +239,7 @@ impl SemanticSnapshot {
 
     pub(super) fn code_actions(
         &self,
+        document: &EditorDocument,
         uri: &str,
         range: LspRange,
         requested_diagnostics: &[LspDiagnostic],
@@ -248,14 +251,17 @@ impl SemanticSnapshot {
         let mut actions = self
             .compiler_diagnostics
             .iter()
-            .filter_map(|diagnostic| {
-                let location = diagnostic.primary_location()?;
-                if location.file.as_deref()? != path_text {
-                    return None;
+            .flat_map(|diagnostic| {
+                let mut out = Vec::new();
+                let Some(location) = diagnostic.primary_location() else {
+                    return out;
+                };
+                if location.file.as_deref() != Some(path_text.as_ref()) {
+                    return out;
                 }
                 let diagnostic_range = location_to_range(location);
                 if !ranges_overlap(diagnostic_range, range) {
-                    return None;
+                    return out;
                 }
                 let lsp_diagnostic = diagnostic_to_lsp(diagnostic);
                 if !requested_diagnostics.is_empty()
@@ -264,36 +270,232 @@ impl SemanticSnapshot {
                             && requested.range == lsp_diagnostic.range
                     })
                 {
-                    return None;
+                    return out;
                 }
-                let suggestion = diagnostic.suggestions.iter().find(|suggestion| {
-                    suggestion.replacement.is_some() && suggestion.location.is_some()
-                })?;
-                let suggestion_location = suggestion.location.as_ref()?;
-                if suggestion_location.file.as_deref()? != path_text {
-                    return None;
+                for suggestion in &diagnostic.suggestions {
+                    let (Some(replacement), Some(suggestion_location)) = (
+                        suggestion.replacement.as_ref(),
+                        suggestion.location.as_ref(),
+                    ) else {
+                        continue;
+                    };
+                    if suggestion_location.file.as_deref() != Some(path_text.as_ref()) {
+                        continue;
+                    }
+                    let mut changes = std::collections::BTreeMap::new();
+                    changes.insert(
+                        uri.to_string(),
+                        vec![LspTextEdit {
+                            range: location_to_range(suggestion_location),
+                            new_text: replacement.clone(),
+                        }],
+                    );
+                    out.push(super::types::LspCodeAction {
+                        title: suggestion.message.clone(),
+                        kind: "quickfix".to_string(),
+                        diagnostics: vec![lsp_diagnostic.clone()],
+                        edit: LspWorkspaceEdit { changes },
+                    });
                 }
+                out
+            })
+            .collect::<Vec<_>>();
+        actions.extend(self.proof_code_actions(uri, range, requested_diagnostics));
+        actions.extend(self.explicit_type_code_actions(document, uri, range));
+        actions.extend(self.missing_standard_stub_code_actions(document, uri, range));
+        actions.sort_by(|left, right| left.title.cmp(&right.title));
+        actions.dedup_by(|left, right| left.title == right.title && left.edit == right.edit);
+        actions
+    }
+
+    fn explicit_type_code_actions(
+        &self,
+        document: &EditorDocument,
+        uri: &str,
+        range: LspRange,
+    ) -> Vec<super::types::LspCodeAction> {
+        let Some((package, program)) = self.current_resolved_package() else {
+            return Vec::new();
+        };
+        let Some(analyzed_path) = self.analyzed_path.as_ref() else {
+            return Vec::new();
+        };
+        let path_text = analyzed_path.to_string_lossy();
+        let Some(typed_package) = self
+            .typed_workspace
+            .as_ref()
+            .and_then(|typed| typed.package(&package.identity))
+        else {
+            return Vec::new();
+        };
+        let mut actions = Vec::new();
+        for symbol in program.all_symbols() {
+            if !matches!(
+                symbol.kind,
+                fol_resolver::SymbolKind::ValueBinding | fol_resolver::SymbolKind::LabelBinding
+            ) {
+                continue;
+            }
+            let Some(origin) = symbol.origin.as_ref() else {
+                continue;
+            };
+            if origin.file.as_deref() != Some(path_text.as_ref()) {
+                continue;
+            }
+            let line = origin.line.saturating_sub(1) as u32;
+            if line < range.start.line || line > range.end.line {
+                continue;
+            }
+            if binding_has_explicit_annotation(&document.text, origin) {
+                continue;
+            }
+            let Some(type_id) = typed_package
+                .program
+                .typed_symbol(symbol.id)
+                .and_then(|ts| ts.declared_type)
+            else {
+                continue;
+            };
+            let type_text = render_checked_type(typed_package.program.type_table(), type_id);
+            if type_text == "unknown" {
+                continue;
+            }
+            let insert_pos = LspPosition {
+                line,
+                character: (origin.column.saturating_sub(1) + origin.length) as u32,
+            };
+            let mut changes = std::collections::BTreeMap::new();
+            changes.insert(
+                uri.to_string(),
+                vec![LspTextEdit {
+                    range: LspRange {
+                        start: insert_pos,
+                        end: insert_pos,
+                    },
+                    new_text: format!(": {type_text}"),
+                }],
+            );
+            actions.push(super::types::LspCodeAction {
+                title: format!("Add explicit type `: {type_text}` to `{}`", symbol.name),
+                kind: "refactor.rewrite".to_string(),
+                diagnostics: Vec::new(),
+                edit: LspWorkspaceEdit { changes },
+            });
+        }
+        actions
+    }
+
+    fn missing_standard_stub_code_actions(
+        &self,
+        document: &EditorDocument,
+        uri: &str,
+        range: LspRange,
+    ) -> Vec<super::types::LspCodeAction> {
+        let Some((package, program)) = self.current_resolved_package() else {
+            return Vec::new();
+        };
+        let Some(analyzed_path) = self.analyzed_path.as_ref() else {
+            return Vec::new();
+        };
+        let path_text = analyzed_path.to_string_lossy();
+        let Some(typed_package) = self
+            .typed_workspace
+            .as_ref()
+            .and_then(|typed| typed.package(&package.identity))
+        else {
+            return Vec::new();
+        };
+        let typed_program = &typed_package.program;
+        let table = typed_program.type_table();
+        let mut actions = Vec::new();
+
+        for conformance in typed_program.all_typed_conformances() {
+            let Some(type_sym) = program.symbol(conformance.type_symbol_id) else {
+                continue;
+            };
+            let Some(origin) = type_sym.origin.as_ref() else {
+                continue;
+            };
+            if origin.file.as_deref() != Some(path_text.as_ref()) {
+                continue;
+            }
+            let line = origin.line.saturating_sub(1) as u32;
+            if line < range.start.line || line > range.end.line {
+                continue;
+            }
+            let implemented: std::collections::HashSet<String> = typed_program
+                .all_typed_symbols()
+                .filter(|ts| {
+                    ts.receiver_type.is_some_and(|rt| {
+                        declared_symbol_of_type(typed_program, rt) == Some(type_sym.id)
+                    })
+                })
+                .filter_map(|ts| program.symbol(ts.symbol_id).map(|s| s.name.clone()))
+                .collect();
+
+            for &std_id in &conformance.standard_symbol_ids {
+                let Some(std_sym) = program.symbol(std_id) else {
+                    continue;
+                };
+                let Some(typed_std) = typed_program.typed_standard(std_id) else {
+                    continue;
+                };
+                let missing: Vec<_> = typed_std
+                    .required_routines
+                    .iter()
+                    .filter(|r| !r.has_default_body && !implemented.contains(&r.name))
+                    .collect();
+                if missing.is_empty() {
+                    continue;
+                }
+                let mut stub_text = String::new();
+                for routine in &missing {
+                    let kw = if routine.procedure { "pro" } else { "fun" };
+                    let params = routine
+                        .params
+                        .iter()
+                        .enumerate()
+                        .map(|(i, ty)| format!("arg{i}: {}", render_checked_type(table, *ty)))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let ret = routine
+                        .return_type
+                        .map(|ty| format!(": {}", render_checked_type(table, ty)))
+                        .unwrap_or_default();
+                    stub_text.push_str(&format!(
+                        "\n{kw} ({}){}({params}){ret} = {{\n    \n}};\n",
+                        type_sym.name, routine.name
+                    ));
+                }
+                let end_line = document.text.split('\n').count() as u32;
+                let insert_pos = LspPosition {
+                    line: end_line,
+                    character: 0,
+                };
                 let mut changes = std::collections::BTreeMap::new();
                 changes.insert(
                     uri.to_string(),
                     vec![LspTextEdit {
-                        range: location_to_range(suggestion_location),
-                        new_text: suggestion
-                            .replacement
-                            .clone()
-                            .expect("replacement checked above"),
+                        range: LspRange {
+                            start: insert_pos,
+                            end: insert_pos,
+                        },
+                        new_text: stub_text,
                     }],
                 );
-                Some(super::types::LspCodeAction {
-                    title: suggestion.message.clone(),
+                actions.push(super::types::LspCodeAction {
+                    title: format!(
+                        "Implement {} missing method(s) of `{}` for `{}`",
+                        missing.len(),
+                        std_sym.name,
+                        type_sym.name
+                    ),
                     kind: "quickfix".to_string(),
-                    diagnostics: vec![lsp_diagnostic],
+                    diagnostics: Vec::new(),
                     edit: LspWorkspaceEdit { changes },
-                })
-            })
-            .collect::<Vec<_>>();
-        actions.extend(self.proof_code_actions(uri, range, requested_diagnostics));
-        actions.sort_by(|left, right| left.title.cmp(&right.title));
+                });
+            }
+        }
         actions
     }
 
@@ -650,6 +852,16 @@ impl SemanticSnapshot {
                     if let Some(items) = self.mutex_completion_items(document, receiver, position) {
                         return items;
                     }
+                    if let Some(items) =
+                        self.dot_member_completion_items(document, receiver, position)
+                    {
+                        return items;
+                    }
+                    if let Some(items) =
+                        self.fallback_dot_member_completion_items(document, receiver, position)
+                    {
+                        return items;
+                    }
                 }
                 return self.dot_intrinsic_fallback_completion_items();
             }
@@ -674,6 +886,7 @@ impl SemanticSnapshot {
             items.extend(self.processor_pipe_stage_completion_items());
         } else {
             items.extend(self.keyword_completion_items());
+            items.extend(fol_snippet_completion_items());
         }
         dedupe_completion_items(items)
     }
@@ -708,14 +921,12 @@ impl SemanticSnapshot {
             .unwrap_or(line.len());
         let prefix = &line[..cursor];
 
-        // Field completions inside a `method({ ... })` config record.
-        //
-        // The shape comes from the same registry the build executor validates
-        // against, so a field the executor would reject is never offered and a
-        // field it requires is never missing. Previously only git dependencies
-        // completed, through a hardcoded string test, and every other config
-        // record -- including `add_c_import` -- offered nothing.
-        if let Some(items) = config_field_completions(prefix) {
+        let doc_prefix = position_to_offset(&document.text, position)
+            .map(|offset| &document.text[..offset])
+            .unwrap_or(prefix);
+
+        // Field completions inside a `method({ ... })` config record (single or multi-line).
+        if let Some(items) = config_field_completions(doc_prefix) {
             return Some(items);
         }
 
@@ -766,6 +977,9 @@ impl SemanticSnapshot {
                 .as_deref()
                 .and_then(|receiver| {
                     self.fallback_mutex_completion_items(document, position, receiver)
+                        .or_else(|| {
+                            self.fallback_dot_member_completion_items(document, receiver, position)
+                        })
                 })
                 .unwrap_or_else(|| self.dot_intrinsic_fallback_completion_items()),
             CompletionContext::QualifiedPath { qualifier } => {
@@ -967,6 +1181,177 @@ impl SemanticSnapshot {
                 .map(|endpoint| completion_keyword_item(endpoint))
                 .collect(),
         )
+    }
+
+    fn dot_member_completion_items(
+        &self,
+        _document: &EditorDocument,
+        receiver: &str,
+        position: LspPosition,
+    ) -> Option<Vec<EditorCompletionItem>> {
+        let (package, _) = self.current_resolved_package()?;
+        let (program, mut scope_id) = self.scope_at_position(position)?;
+        let typed_package = self.typed_workspace.as_ref()?.package(&package.identity)?;
+        let typed_program = &typed_package.program;
+        let table = typed_program.type_table();
+
+        let mut segments = receiver.split('.');
+        let root_name = segments.next()?;
+        let root_key = fol_types::canonical_identifier_key(root_name);
+        let root_symbol_id = loop {
+            let named = program.symbols_named_in_scope(scope_id, &root_key);
+            if let Some(symbol) = named.into_iter().find(|symbol| {
+                matches!(
+                    symbol.kind,
+                    fol_resolver::SymbolKind::ValueBinding
+                        | fol_resolver::SymbolKind::LabelBinding
+                        | fol_resolver::SymbolKind::DestructureBinding
+                        | fol_resolver::SymbolKind::Parameter
+                        | fol_resolver::SymbolKind::Capture
+                        | fol_resolver::SymbolKind::LoopBinder
+                        | fol_resolver::SymbolKind::RollingBinder
+                )
+            }) {
+                break symbol.id;
+            }
+            scope_id = program.scope(scope_id)?.parent?;
+        };
+
+        let mut current_type = typed_program.typed_symbol(root_symbol_id)?.declared_type?;
+        for field_name in segments {
+            let field_key = fol_types::canonical_identifier_key(field_name);
+            let resolved_ty = unwrap_record_type(typed_program, current_type)?;
+            let fol_typecheck::CheckedType::Record { fields } = table.get(resolved_ty)? else {
+                return None;
+            };
+            let (_, &next_ty) = fields
+                .iter()
+                .find(|(k, _)| fol_types::canonical_identifier_key(k) == field_key)?;
+            current_type = next_ty;
+        }
+
+        let mut items = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut push_item = |label: String, kind: u8, detail: String| {
+            if seen.insert(label.clone()) {
+                items.push(EditorCompletionItem {
+                    label,
+                    kind,
+                    detail: Some(detail),
+                    insert_text: None,
+                });
+            }
+        };
+
+        let target_symbol = declared_symbol_of_type(typed_program, current_type);
+        let unwrapped_ty = unwrap_record_type(typed_program, current_type).unwrap_or(current_type);
+
+        // 1. Record fields
+        if let Some(fol_typecheck::CheckedType::Record { fields }) = table.get(unwrapped_ty) {
+            for (field_name, &field_ty) in fields {
+                push_item(field_name.clone(), 5, render_checked_type(table, field_ty));
+            }
+        }
+
+        // 2. Receiver methods declared for this type
+        let matches_receiver = |recv_ty: fol_typecheck::CheckedTypeId| {
+            if recv_ty == current_type || recv_ty == unwrapped_ty {
+                return true;
+            }
+            if let Some(target_sym) = target_symbol {
+                if declared_symbol_of_type(typed_program, recv_ty) == Some(target_sym) {
+                    return true;
+                }
+            }
+            false
+        };
+
+        for typed_sym in typed_program.all_typed_symbols() {
+            let Some(recv_ty) = typed_sym.receiver_type else {
+                continue;
+            };
+            if !matches_receiver(recv_ty) {
+                continue;
+            }
+            let Some(sym) = program.symbol(typed_sym.symbol_id) else {
+                continue;
+            };
+            let detail = typed_sym
+                .declared_type
+                .map(|ty| render_checked_type(table, ty))
+                .unwrap_or_else(|| "method".to_string());
+            push_item(sym.name.clone(), 2, detail);
+        }
+
+        // 3. Conforming standard methods
+        if let Some(type_sym_id) = target_symbol {
+            for conformance in typed_program.all_typed_conformances() {
+                if conformance.type_symbol_id != type_sym_id {
+                    continue;
+                }
+                for &std_id in &conformance.standard_symbol_ids {
+                    let Some(standard) = typed_program.typed_standard(std_id) else {
+                        continue;
+                    };
+                    for req in &standard.required_routines {
+                        let params = req
+                            .params
+                            .iter()
+                            .map(|t| render_checked_type(table, *t))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let ret = req
+                            .return_type
+                            .map(|t| format!(": {}", render_checked_type(table, t)))
+                            .unwrap_or_default();
+                        push_item(req.name.clone(), 2, format!("({params}){ret}"));
+                    }
+                }
+            }
+        }
+
+        (!items.is_empty()).then_some(items)
+    }
+
+    fn fallback_dot_member_completion_items(
+        &self,
+        document: &EditorDocument,
+        receiver: &str,
+        position: LspPosition,
+    ) -> Option<Vec<EditorCompletionItem>> {
+        let offset = position_to_offset(&document.text, position)?;
+        let prefix = &document.text[..offset];
+        let mut segments = receiver.split('.');
+        let root_name = segments.next()?;
+        let mut type_name = fallback_binding_type_name(prefix, root_name)?;
+        for seg in segments {
+            let fields = fallback_record_fields_for_type(&document.text, &type_name);
+            let (_, next_ty) = fields.into_iter().find(|(name, _)| name == seg)?;
+            type_name = next_ty;
+        }
+        let mut items = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for (field_name, field_ty) in fallback_record_fields_for_type(&document.text, &type_name) {
+            if seen.insert(field_name.clone()) {
+                items.push(EditorCompletionItem {
+                    label: field_name,
+                    kind: 5,
+                    detail: Some(field_ty),
+                    insert_text: None,
+                });
+            }
+        }
+        for method_name in fallback_receiver_methods_for_type(&document.text, &type_name) {
+            if seen.insert(method_name.clone()) {
+                items.push(EditorCompletionItem {
+                    label: method_name,
+                    kind: 2,
+                    detail: Some(format!("({type_name}) method")),
+                    insert_text: None,
+                });
+            }
+        }
+        (!items.is_empty()).then_some(items)
     }
 
     fn fallback_channel_endpoint_completion_items(
@@ -2428,6 +2813,38 @@ impl SemanticSnapshot {
             ));
         }
 
+        if let Some((package, _)) = self.current_resolved_package() {
+            if let Some(typed_package) = self
+                .typed_workspace
+                .as_ref()
+                .and_then(|typed| typed.package(&package.identity))
+            {
+                for (syntax_id, target_id) in typed_package.program.method_call_targets() {
+                    if !symbol_ids.contains(&target_id) {
+                        continue;
+                    }
+                    let Some(origin) = program.syntax_index().origin(syntax_id) else {
+                        continue;
+                    };
+                    let Some(file) = origin.file.as_ref() else {
+                        continue;
+                    };
+                    edits.push((
+                        self.map_analyzed_file_to_source(file),
+                        LspTextEdit {
+                            range: location_to_range(&fol_diagnostics::DiagnosticLocation {
+                                file: Some(self.map_analyzed_file_to_source(file)),
+                                line: origin.line,
+                                column: origin.column,
+                                length: Some(origin.length),
+                            }),
+                            new_text: new_name.to_string(),
+                        },
+                    ));
+                }
+            }
+        }
+
         edits.sort_by(|left, right| {
             left.0
                 .cmp(&right.0)
@@ -2553,7 +2970,10 @@ impl SemanticSnapshot {
                 "rename does not support build entry symbols",
             ));
         }
-        if declaration_file.as_ref() != analyzed_path_text.as_str() {
+        let _ = analyzed_path_text;
+        let in_current_package =
+            |file: &str| program.source_units.iter().any(|unit| unit.path == file);
+        if !in_current_package(declaration_file.as_ref()) {
             return Err(EditorError::new(
                 EditorErrorKind::InvalidInput,
                 "rename currently supports same-file symbols only",
@@ -2573,7 +2993,7 @@ impl SemanticSnapshot {
             let Some(file) = origin.file.as_deref() else {
                 continue;
             };
-            if file != analyzed_path_text.as_str() {
+            if !in_current_package(file) {
                 return Err(EditorError::new(
                     EditorErrorKind::InvalidInput,
                     "rename currently supports same-file symbols only",
@@ -2721,24 +3141,51 @@ impl SemanticSnapshot {
     // COMPILER-BACKED: occurrences of the symbol under the cursor, current file only
     pub(super) fn document_highlights_at(
         &self,
+        document: &EditorDocument,
         position: LspPosition,
     ) -> Vec<LspDocumentHighlight> {
         let Some(current_uri) = self.current_document_uri() else {
             return Vec::new();
         };
-        let locations = if let Some(reference) = self.reference_at(position) {
-            self.references_for_reference(&reference, true)
-        } else if let Some(symbol_id) = self.method_target_symbol_at(position) {
-            self.references_for_symbol(symbol_id, true)
-        } else {
+        let target_symbol_id = self
+            .reference_at(position)
+            .and_then(|r| r.resolved)
+            .or_else(|| self.method_target_symbol_at(position));
+        let Some(symbol_id) = target_symbol_id else {
             return Vec::new();
         };
+        let decl_ranges: Vec<LspRange> = self
+            .current_resolved_package()
+            .map(|(_, program)| {
+                capture_linked_symbol_ids(program, symbol_id)
+                    .into_iter()
+                    .filter_map(|id| program.symbol(id)?.origin.as_ref())
+                    .filter_map(|origin| {
+                        let file = self.map_analyzed_file_to_source(origin.file.as_deref()?);
+                        let uri = EditorDocumentUri::from_file_path(PathBuf::from(&file)).ok()?;
+                        (uri.as_str() == current_uri).then(|| {
+                            location_to_range(&fol_diagnostics::DiagnosticLocation {
+                                file: Some(file),
+                                line: origin.line,
+                                column: origin.column,
+                                length: Some(origin.length),
+                            })
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let locations = self.references_for_symbol(symbol_id, true);
         let mut highlights = locations
             .into_iter()
             .filter(|location| location.uri == current_uri)
-            .map(|location| LspDocumentHighlight {
-                range: location.range,
-                kind: Some(1),
+            .map(|location| {
+                let is_write = decl_ranges.contains(&location.range)
+                    || highlight_range_is_assignment_target(&document.text, location.range);
+                LspDocumentHighlight {
+                    range: location.range,
+                    kind: Some(if is_write { 3 } else { 2 }),
+                }
             })
             .collect::<Vec<_>>();
         highlights.sort_by(|left, right| {
@@ -2776,10 +3223,10 @@ impl SemanticSnapshot {
         })
     }
 
-    // Structural folding of every multi-line brace block (routine/record bodies,
-    // nested blocks). Text-driven so it works even while the buffer is mid-edit.
+    // Structural folding of multi-line brace blocks, contiguous import groups,
+    // and contiguous comment blocks. Text-driven so it works mid-edit.
     pub(super) fn folding_ranges(&self, document: &EditorDocument) -> Vec<LspFoldingRange> {
-        scan_brace_blocks(&document.text)
+        let mut ranges: Vec<LspFoldingRange> = scan_brace_blocks(&document.text)
             .into_iter()
             .filter(|(start, end)| end.line > start.line)
             .map(|(start, end)| LspFoldingRange {
@@ -2789,10 +3236,23 @@ impl SemanticSnapshot {
                 end_character: None,
                 kind: None,
             })
-            .collect()
+            .collect();
+        ranges.extend(scan_line_group_folds(&document.text, "imports", |line| {
+            line.starts_with("use ") || line.starts_with("use[")
+        }));
+        ranges.extend(scan_line_group_folds(&document.text, "comment", |line| {
+            line.starts_with("//") || line.starts_with('`')
+        }));
+        ranges.sort_by(|a, b| {
+            a.start_line
+                .cmp(&b.start_line)
+                .then(a.end_line.cmp(&b.end_line))
+        });
+        ranges.dedup();
+        ranges
     }
 
-    // Syntax-aware expand/shrink selection: word -> enclosing brace blocks -> file.
+    // Syntax-aware expand/shrink selection: word -> AST spans -> enclosing brace blocks -> file.
     pub(super) fn selection_ranges(
         &self,
         document: &EditorDocument,
@@ -2800,6 +3260,26 @@ impl SemanticSnapshot {
     ) -> Vec<LspSelectionRange> {
         let blocks = scan_brace_blocks(&document.text);
         let doc_range = document_full_range(&document.text);
+        let ast_spans: Vec<LspRange> = self
+            .current_resolved_package()
+            .zip(self.analyzed_path.as_ref())
+            .map(|((_, program), path)| {
+                let path_str = path.to_string_lossy();
+                let index = program.syntax_index();
+                (0..index.len())
+                    .filter_map(|i| index.origin(SyntaxNodeId(i)))
+                    .filter(|origin| origin.file.as_deref() == Some(path_str.as_ref()))
+                    .map(|origin| {
+                        location_to_range(&fol_diagnostics::DiagnosticLocation {
+                            file: Some(self.map_analyzed_file_to_source(path_str.as_ref())),
+                            line: origin.line,
+                            column: origin.column,
+                            length: Some(origin.length),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         positions
             .iter()
             .map(|position| {
@@ -2807,14 +3287,15 @@ impl SemanticSnapshot {
                 if let Some(word) = word_range_at(&document.text, *position) {
                     ranges.push(word);
                 }
-                let mut enclosing = blocks
+                let mut enclosing: Vec<LspRange> = ast_spans
                     .iter()
-                    .map(|(start, end)| LspRange {
+                    .copied()
+                    .chain(blocks.iter().map(|(start, end)| LspRange {
                         start: *start,
                         end: *end,
-                    })
+                    }))
                     .filter(|range| range_contains_position(range, *position))
-                    .collect::<Vec<_>>();
+                    .collect();
                 enclosing.sort_by_key(|range| {
                     (
                         range.end.line.saturating_sub(range.start.line),
@@ -3072,6 +3553,355 @@ impl SemanticSnapshot {
                 .then(left.range.start.character.cmp(&right.range.start.character))
         });
         lenses
+    }
+
+    pub(super) fn document_links(&self, document: &EditorDocument) -> Vec<LspDocumentLink> {
+        let base_dir = self
+            .source_package_root
+            .as_deref()
+            .or_else(|| self.source_document_path.parent())
+            .unwrap_or_else(|| Path::new("."));
+        let doc_dir = self.source_document_path.parent().unwrap_or(base_dir);
+        let mut links = Vec::new();
+        for (line_idx, raw_line) in document.text.split('\n').enumerate() {
+            let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+            let mut offset = 0usize;
+            while let Some(open_rel) = line[offset..].find('"') {
+                let open = offset + open_rel;
+                let rest = &line[open + 1..];
+                let Some(close_rel) = rest.find('"') else {
+                    break;
+                };
+                let close = open + 1 + close_rel;
+                let literal = &line[open + 1..close];
+                offset = close + 1;
+                if literal.is_empty()
+                    || literal.contains('\n')
+                    || literal.starts_with("http://")
+                    || literal.starts_with("https://")
+                {
+                    continue;
+                }
+                let looks_like_path = literal.ends_with(".fol")
+                    || literal.ends_with(".asm")
+                    || literal.ends_with(".h")
+                    || literal.contains('/')
+                    || line[..open].contains("use ")
+                    || line[..open].contains("root")
+                    || line[..open].contains("header");
+                if !looks_like_path {
+                    continue;
+                }
+                let candidates = [
+                    doc_dir.join(literal),
+                    base_dir.join(literal),
+                    doc_dir.join(format!("{literal}.fol")),
+                    base_dir.join(format!("{literal}.fol")),
+                    doc_dir.join(literal).join("lib.fol"),
+                    base_dir.join(literal).join("lib.fol"),
+                ];
+                let resolved = candidates.into_iter().find(|p| p.is_file());
+                let Some(target_path) = resolved else {
+                    continue;
+                };
+                let Ok(target_uri) = EditorDocumentUri::from_file_path(target_path.clone()) else {
+                    continue;
+                };
+                let start_char = line[..open + 1].chars().count() as u32;
+                let end_char = line[..close].chars().count() as u32;
+                links.push(LspDocumentLink {
+                    range: LspRange {
+                        start: LspPosition {
+                            line: line_idx as u32,
+                            character: start_char,
+                        },
+                        end: LspPosition {
+                            line: line_idx as u32,
+                            character: end_char,
+                        },
+                    },
+                    target: Some(target_uri.as_str().to_string()),
+                    tooltip: Some(format!("Open {}", target_path.display())),
+                });
+            }
+        }
+        links
+    }
+
+    pub(super) fn prepare_call_hierarchy(
+        &self,
+        position: LspPosition,
+    ) -> Option<Vec<LspCallHierarchyItem>> {
+        let (_, program) = self.current_resolved_package()?;
+        let symbol_id = self
+            .reference_at(position)
+            .and_then(|r| r.resolved)
+            .or_else(|| self.method_target_symbol_at(position))?;
+        let symbol = program.symbol(symbol_id)?;
+        if symbol.kind != fol_resolver::SymbolKind::Routine {
+            return None;
+        }
+        let item = self.call_hierarchy_item_for_symbol(program, symbol)?;
+        Some(vec![item])
+    }
+
+    pub(super) fn call_hierarchy_incoming(
+        &self,
+        item: &LspCallHierarchyItem,
+    ) -> Vec<LspCallHierarchyIncomingCall> {
+        let Some((package, program)) = self.current_resolved_package() else {
+            return Vec::new();
+        };
+        let Some(target_symbol) = program
+            .all_symbols()
+            .find(|s| s.kind == fol_resolver::SymbolKind::Routine && s.name == item.name)
+        else {
+            return Vec::new();
+        };
+        let typed_program = self
+            .typed_workspace
+            .as_ref()
+            .and_then(|typed| typed.package(&package.identity))
+            .map(|p| &p.program);
+
+        let mut grouped: std::collections::BTreeMap<
+            fol_resolver::SymbolId,
+            (LspCallHierarchyItem, Vec<LspRange>),
+        > = std::collections::BTreeMap::new();
+
+        for unit in &program.syntax().source_units {
+            for top in &unit.items {
+                let Some((caller_sym, body_nodes)) = routine_symbol_and_body(program, &top.node)
+                else {
+                    continue;
+                };
+                let mut call_ranges = Vec::new();
+                for stmt in body_nodes {
+                    collect_calls_to_target(
+                        stmt,
+                        program,
+                        typed_program,
+                        target_symbol.id,
+                        &mut call_ranges,
+                    );
+                }
+                if !call_ranges.is_empty() {
+                    if let Some(caller_item) =
+                        self.call_hierarchy_item_for_symbol(program, caller_sym)
+                    {
+                        grouped
+                            .entry(caller_sym.id)
+                            .or_insert_with(|| (caller_item, Vec::new()))
+                            .1
+                            .extend(call_ranges);
+                    }
+                }
+            }
+        }
+
+        grouped
+            .into_values()
+            .map(|(from, from_ranges)| LspCallHierarchyIncomingCall { from, from_ranges })
+            .collect()
+    }
+
+    pub(super) fn call_hierarchy_outgoing(
+        &self,
+        item: &LspCallHierarchyItem,
+    ) -> Vec<LspCallHierarchyOutgoingCall> {
+        let Some((package, program)) = self.current_resolved_package() else {
+            return Vec::new();
+        };
+        let typed_program = self
+            .typed_workspace
+            .as_ref()
+            .and_then(|typed| typed.package(&package.identity))
+            .map(|p| &p.program);
+
+        let mut grouped: std::collections::BTreeMap<
+            fol_resolver::SymbolId,
+            (LspCallHierarchyItem, Vec<LspRange>),
+        > = std::collections::BTreeMap::new();
+
+        for unit in &program.syntax().source_units {
+            for top in &unit.items {
+                let Some((caller_sym, body_nodes)) = routine_symbol_and_body(program, &top.node)
+                else {
+                    continue;
+                };
+                if caller_sym.name != item.name {
+                    continue;
+                }
+                let mut hits = Vec::new();
+                for stmt in body_nodes {
+                    collect_outgoing_calls(stmt, program, typed_program, &mut hits);
+                }
+                for (callee_id, call_range) in hits {
+                    let Some(callee_sym) = program.symbol(callee_id) else {
+                        continue;
+                    };
+                    if let Some(callee_item) =
+                        self.call_hierarchy_item_for_symbol(program, callee_sym)
+                    {
+                        grouped
+                            .entry(callee_id)
+                            .or_insert_with(|| (callee_item, Vec::new()))
+                            .1
+                            .push(call_range);
+                    }
+                }
+            }
+        }
+
+        grouped
+            .into_values()
+            .map(|(to, from_ranges)| LspCallHierarchyOutgoingCall { to, from_ranges })
+            .collect()
+    }
+
+    pub(super) fn prepare_type_hierarchy(
+        &self,
+        position: LspPosition,
+    ) -> Option<Vec<LspTypeHierarchyItem>> {
+        let (_, program) = self.current_resolved_package()?;
+        let symbol_id = self.reference_at(position)?.resolved?;
+        let symbol = program.symbol(symbol_id)?;
+        if !matches!(
+            symbol.kind,
+            fol_resolver::SymbolKind::Type | fol_resolver::SymbolKind::Standard
+        ) {
+            return None;
+        }
+        let item = self.type_hierarchy_item_for_symbol(symbol)?;
+        Some(vec![item])
+    }
+
+    pub(super) fn type_hierarchy_supertypes(
+        &self,
+        item: &LspTypeHierarchyItem,
+    ) -> Vec<LspTypeHierarchyItem> {
+        let Some((package, program)) = self.current_resolved_package() else {
+            return Vec::new();
+        };
+        let Some(typed_package) = self
+            .typed_workspace
+            .as_ref()
+            .and_then(|typed| typed.package(&package.identity))
+        else {
+            return Vec::new();
+        };
+        let Some(type_sym) = program
+            .all_symbols()
+            .find(|s| s.kind == fol_resolver::SymbolKind::Type && s.name == item.name)
+        else {
+            return Vec::new();
+        };
+        let mut results = Vec::new();
+        for conformance in typed_package.program.all_typed_conformances() {
+            if conformance.type_symbol_id != type_sym.id {
+                continue;
+            }
+            for &std_id in &conformance.standard_symbol_ids {
+                if let Some(std_sym) = program.symbol(std_id) {
+                    if let Some(entry) = self.type_hierarchy_item_for_symbol(std_sym) {
+                        results.push(entry);
+                    }
+                }
+            }
+        }
+        results
+    }
+
+    pub(super) fn type_hierarchy_subtypes(
+        &self,
+        item: &LspTypeHierarchyItem,
+    ) -> Vec<LspTypeHierarchyItem> {
+        let Some((package, program)) = self.current_resolved_package() else {
+            return Vec::new();
+        };
+        let Some(typed_package) = self
+            .typed_workspace
+            .as_ref()
+            .and_then(|typed| typed.package(&package.identity))
+        else {
+            return Vec::new();
+        };
+        let Some(std_sym) = program
+            .all_symbols()
+            .find(|s| s.kind == fol_resolver::SymbolKind::Standard && s.name == item.name)
+        else {
+            return Vec::new();
+        };
+        let mut results = Vec::new();
+        for conformance in typed_package.program.all_typed_conformances() {
+            if !conformance.standard_symbol_ids.contains(&std_sym.id) {
+                continue;
+            }
+            if let Some(type_sym) = program.symbol(conformance.type_symbol_id) {
+                if let Some(entry) = self.type_hierarchy_item_for_symbol(type_sym) {
+                    results.push(entry);
+                }
+            }
+        }
+        results
+    }
+
+    fn call_hierarchy_item_for_symbol(
+        &self,
+        _program: &fol_resolver::ResolvedProgram,
+        symbol: &fol_resolver::ResolvedSymbol,
+    ) -> Option<LspCallHierarchyItem> {
+        let origin = symbol.origin.as_ref()?;
+        let file = self.map_analyzed_file_to_source(origin.file.as_ref()?);
+        let uri = EditorDocumentUri::from_file_path(PathBuf::from(&file))
+            .ok()?
+            .as_str()
+            .to_string();
+        let range = location_to_range(&fol_diagnostics::DiagnosticLocation {
+            file: Some(file),
+            line: origin.line,
+            column: origin.column,
+            length: Some(origin.length),
+        });
+        Some(LspCallHierarchyItem {
+            name: symbol.name.clone(),
+            kind: 12,
+            detail: None,
+            uri,
+            range,
+            selection_range: range,
+        })
+    }
+
+    fn type_hierarchy_item_for_symbol(
+        &self,
+        symbol: &fol_resolver::ResolvedSymbol,
+    ) -> Option<LspTypeHierarchyItem> {
+        let origin = symbol.origin.as_ref()?;
+        let file = self.map_analyzed_file_to_source(origin.file.as_ref()?);
+        let uri = EditorDocumentUri::from_file_path(PathBuf::from(&file))
+            .ok()?
+            .as_str()
+            .to_string();
+        let range = location_to_range(&fol_diagnostics::DiagnosticLocation {
+            file: Some(file),
+            line: origin.line,
+            column: origin.column,
+            length: Some(origin.length),
+        });
+        let kind = if symbol.kind == fol_resolver::SymbolKind::Standard {
+            11
+        } else {
+            23
+        };
+        Some(LspTypeHierarchyItem {
+            name: symbol.name.clone(),
+            kind,
+            detail: None,
+            uri,
+            range,
+            selection_range: range,
+        })
     }
 
     fn current_source_unit<'a>(
@@ -4493,13 +5323,425 @@ fn binding_has_explicit_annotation(text: &str, origin: &fol_parser::ast::SyntaxO
         .unwrap_or(false)
 }
 
-/// Completion-item resolution: enrich a keyword item's detail with its lexer
-/// category. Symbol items already carry an authoritative detail and pass
-/// through unchanged.
-pub(super) fn resolve_completion_item(mut item: EditorCompletionItem) -> EditorCompletionItem {
+fn routine_symbol_and_body<'a>(
+    program: &'a fol_resolver::ResolvedProgram,
+    node: &'a AstNode,
+) -> Option<(&'a fol_resolver::ResolvedSymbol, &'a [AstNode])> {
+    match node {
+        AstNode::Commented { node, .. } => routine_symbol_and_body(program, node),
+        AstNode::FunDecl {
+            syntax_id,
+            name,
+            body,
+            ..
+        }
+        | AstNode::ProDecl {
+            syntax_id,
+            name,
+            body,
+            ..
+        } => {
+            let origin = (*syntax_id).and_then(|id| program.syntax_index().origin(id));
+            let symbol = program.all_symbols().find(|s| {
+                s.kind == fol_resolver::SymbolKind::Routine
+                    && s.name == *name
+                    && match (s.origin.as_ref(), origin) {
+                        (Some(so), Some(no)) => so.file == no.file && so.line == no.line,
+                        _ => true,
+                    }
+            })?;
+            Some((symbol, body.as_slice()))
+        }
+        _ => None,
+    }
+}
+
+fn call_site_target_and_range(
+    node: &AstNode,
+    program: &fol_resolver::ResolvedProgram,
+    typed_program: Option<&fol_typecheck::TypedProgram>,
+) -> Option<(fol_resolver::SymbolId, LspRange)> {
+    let (callee_id, is_method) = match node {
+        AstNode::FunctionCall {
+            syntax_id: Some(id),
+            ..
+        } => (*id, false),
+        AstNode::QualifiedFunctionCall { path, .. } => (path.syntax_id()?, false),
+        AstNode::MethodCall {
+            syntax_id: Some(id),
+            ..
+        } => (*id, true),
+        _ => return None,
+    };
+    let target_id = if is_method {
+        typed_program?.method_call_target(callee_id)?
+    } else {
+        reference_for_syntax_id(program, callee_id)?.resolved?
+    };
+    let origin = program.syntax_index().origin(callee_id)?;
+    let range = location_to_range(&fol_diagnostics::DiagnosticLocation {
+        file: origin.file.as_deref().map(str::to_string),
+        line: origin.line,
+        column: origin.column,
+        length: Some(origin.length),
+    });
+    Some((target_id, range))
+}
+
+fn collect_calls_to_target(
+    node: &AstNode,
+    program: &fol_resolver::ResolvedProgram,
+    typed_program: Option<&fol_typecheck::TypedProgram>,
+    target_id: fol_resolver::SymbolId,
+    out: &mut Vec<LspRange>,
+) {
+    if let Some((callee_id, range)) = call_site_target_and_range(node, program, typed_program) {
+        if callee_id == target_id {
+            out.push(range);
+        }
+    }
+    for child in node.children() {
+        collect_calls_to_target(child, program, typed_program, target_id, out);
+    }
+}
+
+fn collect_outgoing_calls(
+    node: &AstNode,
+    program: &fol_resolver::ResolvedProgram,
+    typed_program: Option<&fol_typecheck::TypedProgram>,
+    out: &mut Vec<(fol_resolver::SymbolId, LspRange)>,
+) {
+    if let Some(hit) = call_site_target_and_range(node, program, typed_program) {
+        out.push(hit);
+    }
+    for child in node.children() {
+        collect_outgoing_calls(child, program, typed_program, out);
+    }
+}
+
+fn highlight_range_is_assignment_target(text: &str, range: LspRange) -> bool {
+    if range.start.line != range.end.line {
+        return false;
+    }
+    let Some(line) = text
+        .split('\n')
+        .nth(range.end.line as usize)
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+    else {
+        return false;
+    };
+    let end_byte = line
+        .char_indices()
+        .nth(range.end.character as usize)
+        .map(|(i, _)| i)
+        .unwrap_or(line.len());
+    let rest = line[end_byte..].trim_start();
+    (rest.starts_with('=') && !rest.starts_with("=="))
+        || rest.starts_with("+=")
+        || rest.starts_with("-=")
+        || rest.starts_with("*=")
+        || rest.starts_with("/=")
+        || rest.starts_with("%=")
+}
+
+fn scan_line_group_folds(
+    text: &str,
+    kind: &str,
+    predicate: impl Fn(&str) -> bool,
+) -> Vec<LspFoldingRange> {
+    let mut folds = Vec::new();
+    let mut run_start: Option<u32> = None;
+    let mut run_end: u32 = 0;
+
+    let flush = |start: &mut Option<u32>, end: u32, out: &mut Vec<LspFoldingRange>| {
+        if let Some(s) = start.take() {
+            if end > s {
+                out.push(LspFoldingRange {
+                    start_line: s,
+                    start_character: None,
+                    end_line: end,
+                    end_character: None,
+                    kind: Some(kind.to_string()),
+                });
+            }
+        }
+    };
+
+    for (idx, raw) in text.split('\n').enumerate() {
+        let trimmed = raw.trim();
+        if predicate(trimmed) {
+            if run_start.is_none() {
+                run_start = Some(idx as u32);
+            }
+            run_end = idx as u32;
+        } else {
+            flush(&mut run_start, run_end, &mut folds);
+        }
+    }
+    flush(&mut run_start, run_end, &mut folds);
+    folds
+}
+
+fn unwrap_record_type(
+    typed_program: &fol_typecheck::TypedProgram,
+    mut type_id: fol_typecheck::CheckedTypeId,
+) -> Option<fol_typecheck::CheckedTypeId> {
+    let table = typed_program.type_table();
+    let mut visited = std::collections::HashSet::new();
+    while visited.insert(type_id) {
+        match table.get(type_id)? {
+            fol_typecheck::CheckedType::Record { .. } => return Some(type_id),
+            fol_typecheck::CheckedType::Pointer { target, .. } => type_id = *target,
+            fol_typecheck::CheckedType::Declared { symbol, .. } => {
+                type_id = typed_program.typed_symbol(*symbol)?.declared_type?;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn declared_symbol_of_type(
+    typed_program: &fol_typecheck::TypedProgram,
+    mut type_id: fol_typecheck::CheckedTypeId,
+) -> Option<fol_resolver::SymbolId> {
+    let table = typed_program.type_table();
+    let mut visited = std::collections::HashSet::new();
+    while visited.insert(type_id) {
+        match table.get(type_id)? {
+            fol_typecheck::CheckedType::Declared { symbol, .. } => return Some(*symbol),
+            fol_typecheck::CheckedType::Pointer { target, .. } => type_id = *target,
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn fallback_binding_type_name(prefix: &str, name: &str) -> Option<String> {
+    if name == "self" {
+        for line in prefix.lines().rev() {
+            let trimmed = line.trim();
+            if let Some(after) = trimmed
+                .strip_prefix("fun")
+                .or_else(|| trimmed.strip_prefix("pro"))
+            {
+                if let Some(open) = after.find('(') {
+                    if let Some(close) = after[open + 1..].find(')') {
+                        let recv = after[open + 1..open + 1 + close].trim();
+                        if !recv.is_empty() && !recv.contains(':') && !recv.contains(',') {
+                            return Some(recv.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        return None;
+    }
+    let masked = crate::source_scan::mask_non_code(prefix);
+    let mut best: Option<String> = None;
+    for (idx, _) in masked.match_indices(name) {
+        let before_ok = idx == 0
+            || !masked[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let after = &masked[idx + name.len()..];
+        let after_ok = !after
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        if !before_ok || !after_ok {
+            continue;
+        }
+        let mut rest = after.trim_start();
+        if let Some(after_opt) = rest.strip_prefix('[') {
+            if let Some(close) = after_opt.find(']') {
+                rest = after_opt[close + 1..].trim_start();
+            }
+        }
+        let Some(after_colon) = rest.strip_prefix(':') else {
+            continue;
+        };
+        if after_colon.starts_with(':') {
+            continue;
+        }
+        let ty_raw = after_colon.trim_start();
+        let ty_raw = ty_raw.strip_prefix('@').unwrap_or(ty_raw).trim_start();
+        let ty_raw = if let Some(inner) = ty_raw.strip_prefix("ptr[") {
+            let inner = inner.split(']').next().unwrap_or(inner);
+            inner.rsplit(',').next().unwrap_or(inner).trim()
+        } else {
+            ty_raw
+        };
+        let ty_name: String = ty_raw
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if !ty_name.is_empty() {
+            best = Some(ty_name);
+        }
+    }
+    best
+}
+
+fn fallback_record_fields_for_type(source: &str, type_name: &str) -> Vec<(String, String)> {
+    let mut fields = Vec::new();
+    let masked = crate::source_scan::mask_non_code(source);
+    let mut search_from = 0usize;
+    while let Some(rel) = masked[search_from..].find("typ") {
+        let pos = search_from + rel;
+        search_from = pos + 3;
+        let before_ok = pos == 0
+            || !masked[..pos]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        if !before_ok {
+            continue;
+        }
+        let rest = &masked[pos + 3..];
+        let after_opts = if let Some(stripped) = rest.trim_start().strip_prefix('[') {
+            let Some(close) = stripped.find(']') else {
+                continue;
+            };
+            stripped[close + 1..].trim_start()
+        } else {
+            rest.trim_start()
+        };
+        let decl_name: String = after_opts
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if decl_name != type_name {
+            continue;
+        }
+        let after_name = &after_opts[decl_name.len()..];
+        let Some(open_brace) = after_name.find('{') else {
+            continue;
+        };
+        let header = &after_name[..open_brace];
+        if !header.contains("rec") {
+            continue;
+        }
+        let body_start = open_brace + 1;
+        let mut depth = 1usize;
+        let mut body_end = None;
+        for (i, ch) in after_name[body_start..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        body_end = Some(body_start + i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(body_end) = body_end else {
+            continue;
+        };
+        for entry in after_name[body_start..body_end].split([';', ',', '\n']) {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            if let Some((fname, fty)) = entry.split_once(':') {
+                let fname = fname.trim();
+                let fty = fty.split('=').next().unwrap_or(fty).trim();
+                if !fname.is_empty()
+                    && fname.chars().all(|c| c.is_alphanumeric() || c == '_')
+                    && !fty.is_empty()
+                {
+                    fields.push((fname.to_string(), fty.to_string()));
+                }
+            }
+        }
+        break;
+    }
+    fields
+}
+
+fn fallback_receiver_methods_for_type(source: &str, type_name: &str) -> Vec<String> {
+    let mut methods = Vec::new();
+    let needle = format!("({type_name})");
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if !(trimmed.starts_with("fun") || trimmed.starts_with("pro")) {
+            continue;
+        }
+        if let Some(idx) = trimmed.find(&needle) {
+            let after = trimmed[idx + needle.len()..].trim_start();
+            let method_name: String = after
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if !method_name.is_empty() {
+                methods.push(method_name);
+            }
+        }
+    }
+    methods
+}
+
+fn fol_snippet_completion_items() -> Vec<EditorCompletionItem> {
+    vec![
+        EditorCompletionItem {
+            label: "fun (snippet)".to_string(),
+            kind: 15,
+            detail: Some("function declaration snippet".to_string()),
+            insert_text: Some(
+                "fun[] ${1:name}(${2:params}): ${3:int} = {\n    $0\n};".to_string(),
+            ),
+        },
+        EditorCompletionItem {
+            label: "typ (rec)".to_string(),
+            kind: 15,
+            detail: Some("record type declaration snippet".to_string()),
+            insert_text: Some(
+                "typ ${1:Name}: rec = {\n    ${2:field}: ${3:int}\n};".to_string(),
+            ),
+        },
+        EditorCompletionItem {
+            label: "when (match)".to_string(),
+            kind: 15,
+            detail: Some("when match expression snippet".to_string()),
+            insert_text: Some(
+                "when(${1:value}) {\n    is(${2:pat}) { $0 };\n    * { };\n};".to_string(),
+            ),
+        },
+        EditorCompletionItem {
+            label: "thm (proof)".to_string(),
+            kind: 15,
+            detail: Some("theorem proof snippet".to_string()),
+            insert_text: Some(
+                "thm[] ${1:name}(${2:n: int}): ${3:n == n} = prf {\n    ${0:rfl;}\n};".to_string(),
+            ),
+        },
+        EditorCompletionItem {
+            label: "asm (block)".to_string(),
+            kind: 15,
+            detail: Some("inline assembly routine snippet".to_string()),
+            insert_text: Some(
+                "asm[] ${1:name}(${2:x: int[64]}): ${3:int[64]} = {\n    x86_64 = {\n        ${0:mov \\$ret, \\$x\n        ret}\n    };\n};".to_string(),
+            ),
+        },
+    ]
+}
+
+/// Completion-item resolution: enrich keyword, snippet, and symbol items with
+/// category detail and documentation.
+pub(super) fn resolve_completion_item(
+    mut item: super::types::LspCompletionItem,
+) -> super::types::LspCompletionItem {
     if item.kind == 14 {
         if let Some(category) = keyword_category(&item.label) {
             item.detail = Some(format!("{category} keyword"));
+        }
+    } else if item.kind == 15 && item.documentation.is_none() {
+        if let Some(snippet) = item.insert_text.as_deref() {
+            item.documentation = Some(format!("```fol\n{snippet}\n```"));
         }
     }
     item

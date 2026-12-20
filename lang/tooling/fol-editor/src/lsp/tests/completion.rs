@@ -1957,3 +1957,77 @@ fn lsp_server_gates_heap_binding_completion_by_model() {
         fs::remove_dir_all(root).ok();
     }
 }
+
+#[test]
+fn lsp_server_completes_record_fields_receiver_methods_and_chained_dot_access() {
+    let (root, uri) = sample_package_root("completion_record_dot");
+    let source = concat!(
+        "typ Inner: rec = {\n",
+        "    score: int;\n",
+        "    label: str;\n",
+        "};\n",
+        "typ Outer: rec = {\n",
+        "    inner: Inner;\n",
+        "};\n",
+        "fun (Inner)double(): int = {\n",
+        "    return self.score + self.score;\n",
+        "};\n",
+        "fun[] main(): int = {\n",
+        "    var o: Outer = { inner = { score = 1, label = \"a\" } };\n",
+        "    return o.inner.<|>\n",
+        "};\n",
+    );
+    let labels = completion_labels_at_marker(&root, &uri, source);
+    for expected in ["score", "label", "double"] {
+        assert!(
+            labels.iter().any(|l| l == expected),
+            "chained dot completion should include '{expected}', got: {labels:?}"
+        );
+    }
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn lsp_server_completes_multiline_build_fol_config_fields() {
+    let (root, _main_uri) = sample_package_root("completion_multiline_build");
+    let build_uri = format!("file://{}", root.join("build.fol").display());
+    let build_source = concat!(
+        "pro[] build(): non = {\n",
+        "    var build = .build();\n",
+        "    var graph = build.graph();\n",
+        "    graph.add_exe({\n",
+        "        name = \"app\",\n",
+        "        \n",
+        "    });\n",
+        "};\n",
+    );
+    fs::write(root.join("build.fol"), build_source).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, build_uri.clone(), build_source);
+    let response = server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(912),
+            method: "textDocument/completion".to_string(),
+            params: Some(
+                fol_json::to_value(LspCompletionParams {
+                    text_document: LspTextDocumentIdentifier { uri: build_uri },
+                    position: LspPosition {
+                        line: 5,
+                        character: 8,
+                    },
+                    context: None,
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap()
+        .unwrap();
+    let list: LspCompletionList = fol_json::from_value(response.result.unwrap()).unwrap();
+    let labels: Vec<&str> = list.items.iter().map(|i| i.label.as_str()).collect();
+    assert!(
+        labels.contains(&"root") && labels.contains(&"fol_model"),
+        "multiline build.fol config should offer ExeConfig fields, got: {labels:?}"
+    );
+    fs::remove_dir_all(root).ok();
+}
