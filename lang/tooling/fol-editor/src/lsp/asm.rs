@@ -1720,20 +1720,16 @@ pub(super) fn prepare_rename_asm_document(
                 placeholder: param_name.to_string(),
             });
         }
-    } else if func
+    } else if (func
         .sig
         .param_locations(func.arch)
         .iter()
         .any(|(n, _, _)| n == &token)
         && func
             .span
-            .is_some_and(|s| s.line.saturating_sub(1) == position.line)
+            .is_some_and(|s| s.line.saturating_sub(1) == position.line))
+        || find_label_decl_range(&document.text, start_line, end_line, &token).is_some()
     {
-        return Some(LspPrepareRenameResult {
-            range,
-            placeholder: token,
-        });
-    } else if find_label_decl_range(&document.text, start_line, end_line, &token).is_some() {
         return Some(LspPrepareRenameResult {
             range,
             placeholder: token,

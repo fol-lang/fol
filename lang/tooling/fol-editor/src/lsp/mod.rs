@@ -45,12 +45,20 @@ use crate::{
 
 fn editor_completion_to_lsp(item: EditorCompletionItem) -> LspCompletionItem {
     let insert_text_format = (item.kind == 15 && item.insert_text.is_some()).then_some(2);
+    let filter_text = (item.kind == 15 && item.label.contains(' ')).then(|| {
+        item.label
+            .split_whitespace()
+            .next()
+            .unwrap_or(&item.label)
+            .to_string()
+    });
     LspCompletionItem {
         label: item.label,
         kind: item.kind,
         detail: item.detail,
         documentation: None,
         sort_text: None,
+        filter_text,
         insert_text: item.insert_text,
         insert_text_format,
         additional_text_edits: Vec::new(),
@@ -1650,22 +1658,20 @@ impl EditorLspServer {
             snapshot.references_for_reference(&reference, include_declaration)
         } else if let Some(symbol_id) = snapshot.method_target_symbol_at(position) {
             snapshot.references_for_symbol(symbol_id, include_declaration)
-        } else if let Some(inline_locs) = snapshot
-            .current_program()
-            .zip(snapshot.analyzed_path.as_deref())
-            .and_then(|(program, path)| {
-                asm::references_inline_asm_in_fol(
-                    &document,
-                    program,
-                    path,
-                    position,
-                    include_declaration,
-                )
-            })
-        {
-            inline_locs
         } else {
-            Vec::new()
+            snapshot
+                .current_program()
+                .zip(snapshot.analyzed_path.as_deref())
+                .and_then(|(program, path)| {
+                    asm::references_inline_asm_in_fol(
+                        &document,
+                        program,
+                        path,
+                        position,
+                        include_declaration,
+                    )
+                })
+                .unwrap_or_default()
         };
         for location in &mut locations {
             location_to_utf16(&self.session, location);

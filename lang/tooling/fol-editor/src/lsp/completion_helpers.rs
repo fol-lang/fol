@@ -216,17 +216,50 @@ fn trailing_dot_receiver(line_prefix: &str) -> Option<String> {
     {
         return None;
     }
-    let receiver_start = before_dot
-        .char_indices()
-        .rev()
-        .find(|(_, ch)| !(ch.is_alphanumeric() || *ch == '_' || *ch == '.'))
-        .map_or(0, |(index, ch)| index + ch.len_utf8());
-    let receiver = before_dot[receiver_start..].trim_matches('.');
-    if receiver.is_empty()
-        || receiver
-            .split('.')
-            .any(|seg| seg.is_empty() || seg.chars().next().is_some_and(|c| c.is_ascii_digit()))
-    {
+    let bytes = before_dot.as_bytes();
+    let mut i = bytes.len();
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    while i > 0 {
+        let ch = before_dot[..i].chars().next_back()?;
+        let ch_len = ch.len_utf8();
+        match ch {
+            ')' => {
+                paren_depth += 1;
+                i -= ch_len;
+            }
+            '(' => {
+                if paren_depth == 0 {
+                    break;
+                }
+                paren_depth -= 1;
+                i -= ch_len;
+            }
+            ']' => {
+                bracket_depth += 1;
+                i -= ch_len;
+            }
+            '[' => {
+                if bracket_depth == 0 {
+                    break;
+                }
+                bracket_depth -= 1;
+                i -= ch_len;
+            }
+            _ if paren_depth > 0 || bracket_depth > 0 => {
+                i -= ch_len;
+            }
+            _ if ch.is_alphanumeric() || ch == '_' || ch == '.' => {
+                i -= ch_len;
+            }
+            _ => break,
+        }
+    }
+    if paren_depth != 0 || bracket_depth != 0 {
+        return None;
+    }
+    let receiver = before_dot[i..].trim_matches('.');
+    if receiver.is_empty() || receiver.chars().next().is_some_and(|c| c.is_ascii_digit()) {
         return None;
     }
     Some(receiver.to_string())

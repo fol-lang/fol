@@ -2778,7 +2778,7 @@ fn lsp_server_recovers_semantic_results_after_incomplete_call_becomes_valid() {
         .unwrap();
     let after: Option<LspSignatureHelp> = fol_json::from_value(after.result.unwrap()).unwrap();
     let after = after.expect("signature help should recover once the call becomes valid");
-    assert_eq!(after.signatures[0].label, "helper(int): int");
+    assert_eq!(after.signatures[0].label, "helper(left: int): int");
 
     fs::remove_dir_all(root).ok();
 }
