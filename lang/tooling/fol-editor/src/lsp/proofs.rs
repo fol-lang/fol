@@ -238,9 +238,65 @@ impl SemanticSnapshot {
                 new_diags.push(pd.to_diagnostic());
             }
         }
+        let admit_warnings = admit_warning_diagnostics(&input, outcome, &target_path, &source_path);
         for diag in new_diags {
             self.diagnostics.push(diagnostic_to_lsp(&diag));
         }
+        self.diagnostics.extend(admit_warnings);
+    }
+
+    /// Hover on a tactic inside `prf { ... }` showing goal state before and after.
+    pub(super) fn hover_proof_tactic_at(
+        &self,
+        position: LspPosition,
+    ) -> Option<super::types::LspHover> {
+        let goals = self.proof_goals_at(position)?;
+        if goals.goals_before.is_empty() && goals.goals_after.is_empty() {
+            return None;
+        }
+        let mut sections = Vec::new();
+        sections.push(format!(
+            "**Proof tactic** (`{}` · `{}`)",
+            goals.theorem, goals.status
+        ));
+        if !goals.goals_before.is_empty() {
+            let before = goals
+                .goals_before
+                .iter()
+                .enumerate()
+                .map(|(i, g)| {
+                    let hyps = g
+                        .hypotheses
+                        .iter()
+                        .map(|h| format!("  {}: {}", h.names, h.ty))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if hyps.is_empty() {
+                        format!("Goal {}:\n  ⊢ {}", i + 1, g.target)
+                    } else {
+                        format!("Goal {}:\n{hyps}\n  ⊢ {}", i + 1, g.target)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            sections.push(format!("**Before:**\n```fol\n{before}\n```"));
+        }
+        if goals.goals_after.is_empty() && goals.status == "proved" {
+            sections.push("**After:** `✓ QED` (all goals discharged)".to_string());
+        } else if !goals.goals_after.is_empty() {
+            let after = goals
+                .goals_after
+                .iter()
+                .enumerate()
+                .map(|(i, g)| format!("Goal {}:\n  ⊢ {}", i + 1, g.target))
+                .collect::<Vec<_>>()
+                .join("\n");
+            sections.push(format!("**After:**\n```fol\n{after}\n```"));
+        }
+        Some(super::types::LspHover {
+            contents: sections.join("\n\n"),
+            range: None,
+        })
     }
 
     /// The goals before and after the tactic at `position` (0-based line,
@@ -548,12 +604,62 @@ impl SemanticSnapshot {
                                 ),
                             );
                             break;
+                        } else if let Some(arms) = self.entry_cas_arms_for_type_name(&hyp.ty) {
+                            push_action(
+                                &mut actions,
+                                format!("Split `{first_name}` with exhaustive `cas`"),
+                                format!("cas {first_name} {{\n{arms}}};\n"),
+                            );
+                            break;
                         }
                     }
                 }
             }
         }
         actions
+    }
+
+    fn entry_cas_arms_for_type_name(&self, type_name: &str) -> Option<String> {
+        let (package, program) = self.current_resolved_package()?;
+        let typed_program = &self
+            .typed_workspace
+            .as_ref()?
+            .package(&package.identity)?
+            .program;
+        let base_name = type_name.split('[').next().unwrap_or(type_name).trim();
+        let sym = program
+            .all_symbols()
+            .find(|s| matches!(s.kind, fol_resolver::SymbolKind::Type) && s.name == base_name)?;
+        let type_id = typed_program.typed_symbol(sym.id)?.declared_type?;
+        if let Some(layout) = typed_program.entry_layout(type_id) {
+            if !layout.is_empty() {
+                let mut arms = String::new();
+                for variant in layout {
+                    if variant.payload.is_some() {
+                        arms.push_str(&format!("    is {}(v) -> {{ admit; }};\n", variant.name));
+                    } else {
+                        arms.push_str(&format!("    is {} -> {{ admit; }};\n", variant.name));
+                    }
+                }
+                return Some(arms);
+            }
+        }
+        if let Some(fol_typecheck::CheckedType::Entry { variants }) =
+            typed_program.type_table().get(type_id)
+        {
+            if !variants.is_empty() {
+                let mut arms = String::new();
+                for (name, payload) in variants {
+                    if payload.is_some() {
+                        arms.push_str(&format!("    is {name}(v) -> {{ admit; }};\n"));
+                    } else {
+                        arms.push_str(&format!("    is {name} -> {{ admit; }};\n"));
+                    }
+                }
+                return Some(arms);
+            }
+        }
+        None
     }
 
     /// In-scope proof hypotheses from the goal at `position`, for completions inside `prf { ... }`.
@@ -639,6 +745,13 @@ impl SemanticSnapshot {
         {
             return Some("🔒 Guarded Contract".to_string());
         }
+        if input
+            .trusted_asm_contracts
+            .iter()
+            .any(|c| matches_path(&c.routine))
+        {
+            return Some("🛡 Trusted Asm Contract".to_string());
+        }
         None
     }
 
@@ -672,6 +785,9 @@ impl SemanticSnapshot {
         let verdict = outcome.theorems().find(|v| v.path == decl.path);
         let title = match verdict {
             Some(v) if v.accepted && v.assumed => "⚠ Assumed (thm[axm])".to_string(),
+            Some(v) if v.accepted && v.axioms.iter().any(|a| a.contains("admit")) => {
+                "⚠ Admitted (incomplete proof)".to_string()
+            }
             Some(v) if v.accepted && v.axioms.is_empty() => "✓ Proved (0 axioms)".to_string(),
             Some(v) if v.accepted => format!("✓ Proved (axioms: {})", v.axioms.join(", ")),
             _ => "✗ Proof failed".to_string(),
@@ -712,6 +828,9 @@ impl SemanticSnapshot {
         let verdict = outcome.theorems().find(|v| v.path == decl.path);
         let status = match verdict {
             Some(v) if v.accepted && v.assumed => "assumed (`thm[axm]`)".to_string(),
+            Some(v) if v.accepted && v.axioms.iter().any(|a| a.contains("admit")) => {
+                "admitted (incomplete proof via `admit;`)".to_string()
+            }
             Some(v) if v.accepted && v.axioms.is_empty() => "proved; axioms: none".to_string(),
             Some(v) if v.accepted => format!("proved; axioms: {}", v.axioms.join(", ")),
             _ => match first_error(outcome, decl) {
@@ -825,6 +944,86 @@ fn byte_offset_to_line(text: &str, offset: usize) -> u32 {
         .iter()
         .filter(|&&b| b == b'\n')
         .count() as u32
+}
+
+fn byte_offset_to_position(text: &str, offset: usize) -> LspPosition {
+    let clamped = offset.min(text.len());
+    let prefix = &text[..clamped];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count() as u32;
+    let character = prefix
+        .rsplit('\n')
+        .next()
+        .map(|s| s.chars().count() as u32)
+        .unwrap_or(0);
+    LspPosition { line, character }
+}
+
+/// Emits Warning diagnostics (`V1009`) for every `admit;` placeholder inside admitted theorems.
+pub(super) fn admit_warning_diagnostics(
+    input: &ProofInput,
+    outcome: &ProofOutcome,
+    target_path: &str,
+    source_path: &str,
+) -> Vec<crate::LspDiagnostic> {
+    let mut warnings = Vec::new();
+    for decl in &input.decls {
+        if decl.module.file != target_path && decl.module.file != source_path {
+            continue;
+        }
+        let Some(verdict) = outcome.theorems().find(|v| v.path == decl.path) else {
+            continue;
+        };
+        if !verdict.axioms.iter().any(|a| a.contains("admit")) {
+            continue;
+        }
+        let Some(first_decl) = decl.module.decls.first() else {
+            continue;
+        };
+        if !matches!(first_decl.kind, DeclKind::Thm(_)) {
+            continue;
+        }
+        let Some(source) = input.sources.get(&decl.module.file) else {
+            continue;
+        };
+        let start = (first_decl.span.start as usize).min(source.text.len());
+        let end = (first_decl.span.end as usize).min(source.text.len());
+        if start >= end {
+            continue;
+        }
+        let slice = &source.text[start..end];
+        let masked = crate::source_scan::mask_non_code(slice);
+        for (rel, _) in masked.match_indices("admit") {
+            let before_ok = rel == 0
+                || !masked[..rel]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_');
+            let after_ok = !masked[rel + 5..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+            if !before_ok || !after_ok {
+                continue;
+            }
+            let abs_start = start + rel;
+            let abs_end = abs_start + 5;
+            warnings.push(crate::LspDiagnostic {
+                code: "V1009".to_string(),
+                severity: crate::LspDiagnosticSeverity::Warning,
+                message: format!(
+                    "theorem `{}` uses `admit;` (unverified proof hole)",
+                    decl.path
+                ),
+                range: LspRange {
+                    start: byte_offset_to_position(&source.text, abs_start),
+                    end: byte_offset_to_position(&source.text, abs_end),
+                },
+                source: "fol".to_string(),
+                related_information: Vec::new(),
+            });
+        }
+    }
+    warnings
 }
 
 fn truncate_goal_text(text: &str, max_chars: usize) -> String {

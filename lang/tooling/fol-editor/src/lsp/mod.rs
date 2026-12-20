@@ -1428,6 +1428,9 @@ impl EditorLspServer {
             hit = snapshot.hover_inline_asm(&document, position);
         }
         if hit.is_none() && raw_fallback_allowed {
+            hit = snapshot.hover_proof_tactic_at(position);
+        }
+        if hit.is_none() && raw_fallback_allowed {
             hit = snapshot.hover_for_expression_at(position);
         }
         let owned_type_site = current_line

@@ -491,3 +491,111 @@ fn lsp_proof_code_actions_offer_admit_and_tactic_skeletons_for_v100x() {
     let _ = fs::remove_file(&cache_file);
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn lsp_proof_tactic_hover_and_admit_warning_and_lens() {
+    let (root, uri) = sample_package_root("proof_tactic_hover_admit");
+    let src = concat!(
+        "thm proved_ok(x: int): x == x = prf {\n",
+        "    rfl;\n",
+        "};\n",
+        "thm hole_thm(x: int): x == x + 1 = prf {\n",
+        "    admit;\n",
+        "};\n",
+        "fun[] main(): int = { return 0; };\n",
+    );
+    fs::write(root.join("src/main.fol"), src).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    let published = open_document(&mut server, uri.clone(), src);
+    let diags: Vec<_> = published
+        .iter()
+        .flat_map(|p| p.diagnostics.iter())
+        .collect();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code == "V1009" && d.severity == crate::LspDiagnosticSeverity::Warning),
+        "expected V1009 warning diagnostic on admit;, got: {diags:?}"
+    );
+
+    let parsed_uri = crate::EditorDocumentUri::parse(&uri).unwrap();
+    let lenses = server.code_lenses(&parsed_uri).unwrap();
+    assert!(
+        lenses.iter().any(|l| l
+            .command
+            .as_ref()
+            .is_some_and(|c| c.title.contains("Admitted"))),
+        "expected Admitted code lens on hole_thm, got: {lenses:?}"
+    );
+
+    let tactic_hover = server
+        .hover(
+            &parsed_uri,
+            LspPosition {
+                line: 1,
+                character: 5,
+            },
+        )
+        .unwrap()
+        .expect("hover on `rfl;` tactic inside prf block");
+    assert!(
+        tactic_hover.contents.contains("Proof tactic") && tactic_hover.contents.contains("Before:"),
+        "expected tactic goal hover, got: {}",
+        tactic_hover.contents
+    );
+
+    let cache_file = super::super::proofs::lsp_proof_cache_path(&root);
+    let _ = fs::remove_file(&cache_file);
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn lsp_signature_help_shows_param_names_and_logic_code_lens() {
+    let (root, uri) = sample_package_root("sig_param_names_and_log_lens");
+    let src = concat!(
+        "fun[] add_pair(left: int, right: int): int = {\n",
+        "    return left + right;\n",
+        "};\n",
+        "con parent: rel[str, str] = { { \"a\", \"b\" } };\n",
+        "log ancestor(a, d: str) = {\n",
+        "    direct => parent(a, d);\n",
+        "    step => exi mid: str, parent(a, mid) and ancestor(mid, d);\n",
+        "};\n",
+        "fun[] main(): int = {\n",
+        "    return add_pair(1, 2);\n",
+        "};\n",
+    );
+    fs::write(root.join("src/main.fol"), src).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, uri.clone(), src);
+    let parsed_uri = crate::EditorDocumentUri::parse(&uri).unwrap();
+
+    let sig = server
+        .signature_help(
+            &parsed_uri,
+            LspPosition {
+                line: 9,
+                character: 22,
+            },
+        )
+        .unwrap()
+        .expect("signature help for add_pair");
+    assert!(
+        sig.signatures[0].label.contains("left: int")
+            && sig.signatures[0].label.contains("right: int"),
+        "signature help should include param names, got: {}",
+        sig.signatures[0].label
+    );
+
+    let lenses = server.code_lenses(&parsed_uri).unwrap();
+    assert!(
+        lenses.iter().any(|l| {
+            l.command
+                .as_ref()
+                .is_some_and(|c| c.title.contains("log (stratum") && c.title.contains("recursive"))
+        }),
+        "expected log stratum code lens, got: {lenses:?}"
+    );
+
+    fs::remove_dir_all(root).ok();
+}

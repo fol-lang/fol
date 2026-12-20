@@ -189,32 +189,67 @@ impl SemanticSnapshot {
                     .program
                     .method_call_target(call_site.callee_syntax_id)
             })?;
-        let declared_type = typed_package
-            .program
-            .typed_symbol(symbol_id)?
-            .declared_type?;
-        let signature = match typed_package.program.type_table().get(declared_type) {
-            Some(fol_typecheck::CheckedType::Routine(signature)) => signature,
-            _ => return None,
+        let callee_name = program
+            .symbol(symbol_id)
+            .map(|symbol| symbol.name.as_str())
+            .unwrap_or(&call_site.display_name);
+        let table = typed_package.program.type_table();
+        let (parameters, return_type, error_type) = if let Some(log_sig) =
+            typed_package.program.log_signature(symbol_id)
+        {
+            let params = log_sig
+                .params
+                .iter()
+                .map(|p| format!("{}: {}", p.name(), render_checked_type(table, p.type_id())))
+                .collect::<Vec<_>>();
+            (
+                params,
+                Some(render_checked_type(table, log_sig.relation_type)),
+                None,
+            )
+        } else {
+            let declared_type = typed_package
+                .program
+                .typed_symbol(symbol_id)?
+                .declared_type?;
+            match table.get(declared_type) {
+                Some(fol_typecheck::CheckedType::Routine(signature)) => {
+                    let params = signature
+                        .params
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, type_id)| {
+                            let ty = render_checked_type(table, *type_id);
+                            match signature.param_names.get(idx).map(String::as_str) {
+                                Some(name) if !name.is_empty() && name != "_" => {
+                                    format!("{name}: {ty}")
+                                }
+                                _ => ty,
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    (
+                        params,
+                        signature
+                            .return_type
+                            .map(|type_id| render_checked_type(table, type_id)),
+                        signature
+                            .error_type
+                            .map(|type_id| render_checked_type(table, type_id)),
+                    )
+                }
+                Some(fol_typecheck::CheckedType::Relation { columns }) => {
+                    let params = columns
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, col)| format!("col{idx}: {}", render_checked_type(table, *col)))
+                        .collect::<Vec<_>>();
+                    (params, Some("bol | set | rel".to_string()), None)
+                }
+                _ => return None,
+            }
         };
-        let parameters = signature
-            .params
-            .iter()
-            .map(|type_id| render_checked_type(typed_package.program.type_table(), *type_id))
-            .collect::<Vec<_>>();
-        let label = render_signature_label(
-            program
-                .symbol(symbol_id)
-                .map(|symbol| symbol.name.as_str())
-                .unwrap_or(&call_site.display_name),
-            &parameters,
-            signature
-                .return_type
-                .map(|type_id| render_checked_type(typed_package.program.type_table(), type_id)),
-            signature
-                .error_type
-                .map(|type_id| render_checked_type(typed_package.program.type_table(), type_id)),
-        );
+        let label = render_signature_label(callee_name, &parameters, return_type, error_type);
         let active_parameter = if parameters.is_empty() {
             None
         } else {
@@ -2397,7 +2432,13 @@ impl SemanticSnapshot {
             })
             .unwrap_or_default();
         let logic_summary = typed_package
-            .and_then(|typed_package| relation_hover_summary(&typed_package.program, symbol_id))
+            .and_then(|typed_package| {
+                relation_hover_summary(&typed_package.program, symbol_id).or_else(|| {
+                    (symbol.kind == fol_resolver::SymbolKind::ClauseLabel).then(|| {
+                        clause_label_hover_summary(program, &typed_package.program, symbol)
+                    })?
+                })
+            })
             .unwrap_or_default();
         let kind_label = if typed_package
             .is_some_and(|typed_package| typed_package.program.log_signature(symbol_id).is_some())
@@ -2662,12 +2703,27 @@ impl SemanticSnapshot {
         let type_id = node.inferred_type?;
         let table = typed_package.program.type_table();
         let rendered = render_checked_type(table, type_id);
-        let contents = match node.recoverable_effect {
-            Some(effect) => {
-                let err = render_checked_type(table, effect.error_type);
-                format!("```fol\n{rendered} / {err}\n```")
+        let contents = if let Some(query) = typed_package.program.logic_query(syntax_id) {
+            let arg_modes = query
+                .args
+                .iter()
+                .map(|arg| match arg {
+                    fol_typecheck::logic::QueryArg::Relation => "rel",
+                    fol_typecheck::logic::QueryArg::Bound => "bound",
+                    fol_typecheck::logic::QueryArg::Free => "free(_)",
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let res = render_checked_type(table, query.result_type);
+            format!("```fol\nquery({arg_modes}) -> {res}\n```")
+        } else {
+            match node.recoverable_effect {
+                Some(effect) => {
+                    let err = render_checked_type(table, effect.error_type);
+                    format!("```fol\n{rendered} / {err}\n```")
+                }
+                None => format!("```fol\n{rendered}\n```"),
             }
-            None => format!("```fol\n{rendered}\n```"),
         };
         let range = program.syntax_index().origin(syntax_id).map(|origin| {
             location_to_range(&fol_diagnostics::DiagnosticLocation {
@@ -3546,6 +3602,43 @@ impl SemanticSnapshot {
                     }
                 }
                 fol_resolver::SymbolKind::Routine => {
+                    if let Some(typed_pkg) = typed_package {
+                        if let Some(log_sig) = typed_pkg.program.log_signature(symbol.id) {
+                            let (stratum, rec_label) = typed_pkg
+                                .program
+                                .logic()
+                                .and_then(|logic| {
+                                    let rel = logic.relation_of(symbol.id)?;
+                                    let checked = logic.checked();
+                                    let stratum = checked.stratum(rel);
+                                    let recursive =
+                                        checked.component(rel).is_some_and(|c| c.recursive);
+                                    Some((
+                                        stratum,
+                                        if recursive {
+                                            "recursive"
+                                        } else {
+                                            "non-recursive"
+                                        },
+                                    ))
+                                })
+                                .unwrap_or((0, "non-recursive"));
+                            lenses.push(LspCodeLens {
+                                range,
+                                command: Some(LspCommand {
+                                    title: format!(
+                                        "⊢ log (stratum {stratum} · {rec_label} · arity {})",
+                                        log_sig.arity()
+                                    ),
+                                    command: "fol.contract.info".to_string(),
+                                    arguments: vec![
+                                        fol_json::Value::String(uri.to_string()),
+                                        fol_json::Value::String(symbol.name.clone()),
+                                    ],
+                                }),
+                            });
+                        }
+                    }
                     if let Some(title) = self.routine_contract_code_lens_title(symbol) {
                         lenses.push(LspCodeLens {
                             range,
@@ -4891,7 +4984,25 @@ fn collect_parameter_inlay_hints(
                         reference_for_syntax_id(program, callee_id).and_then(|r| r.resolved)
                     };
                     if let Some(symbol_id) = target_id {
-                        let param_names = routine_param_names_for_symbol(program, symbol_id);
+                        let mut param_names = routine_param_names_for_symbol(program, symbol_id);
+                        if param_names.is_empty() {
+                            if let Some(log_sig) = typed_program.log_signature(symbol_id) {
+                                param_names = log_sig
+                                    .params
+                                    .iter()
+                                    .map(|p| p.name().to_string())
+                                    .collect();
+                            } else if let Some(ty_id) = typed_program
+                                .typed_symbol(symbol_id)
+                                .and_then(|s| s.declared_type)
+                            {
+                                if let Some(fol_typecheck::CheckedType::Routine(sig)) =
+                                    typed_program.type_table().get(ty_id)
+                                {
+                                    param_names = sig.param_names.clone();
+                                }
+                            }
+                        }
                         if !param_names.is_empty() {
                             if let Some(arg_positions) = call_argument_start_positions(text, origin)
                             {
@@ -6002,6 +6113,38 @@ fn relation_hover_summary(
     Some(summary)
 }
 
+fn clause_label_hover_summary(
+    resolved: &fol_resolver::ResolvedProgram,
+    typed: &fol_typecheck::TypedProgram,
+    symbol: &fol_resolver::ResolvedSymbol,
+) -> Option<String> {
+    let origin = symbol.origin.as_ref()?;
+    let mut best: Option<(usize, fol_resolver::SymbolId, &str)> = None;
+    for (log_sym_id, log_sig) in typed.log_signatures() {
+        let Some(log_sym) = resolved.symbol(log_sym_id) else {
+            continue;
+        };
+        let Some(log_origin) = log_sym.origin.as_ref() else {
+            continue;
+        };
+        if log_origin.file == origin.file && log_origin.line <= origin.line {
+            let replace = best.is_none_or(|(best_line, _, _)| log_origin.line >= best_line);
+            if replace {
+                best = Some((log_origin.line, log_sym_id, log_sig.name.as_str()));
+            }
+        }
+    }
+    let (_, log_sym_id, head_name) = best?;
+    let stratum = typed
+        .logic()
+        .and_then(|logic| {
+            let rel = logic.relation_of(log_sym_id)?;
+            Some(logic.checked().stratum(rel))
+        })
+        .unwrap_or(0);
+    Some(format!(" (clause of log `{head_name}`, stratum {stratum})"))
+}
+
 fn pointer_type_info(
     program: &fol_typecheck::TypedProgram,
     mut type_id: fol_typecheck::CheckedTypeId,
@@ -6304,6 +6447,7 @@ fn semantic_token_modifiers_for_symbol(
     if program.foreign_routine(symbol.id).is_some()
         || program.foreign_handle(symbol.id).is_some()
         || program.foreign_record(symbol.id).is_some()
+        || program.foreign_constant(symbol.id).is_some()
     {
         bits |= MOD_FOREIGN;
     }

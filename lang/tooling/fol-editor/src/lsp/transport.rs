@@ -149,6 +149,20 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write + Send>(
                                 merged.push(lsp_diag);
                             }
                         }
+                        for mut warn in super::proofs::admit_warning_diagnostics(
+                            &proof_input,
+                            outcome,
+                            &job.analyzed_path,
+                            &job.source_path,
+                        ) {
+                            if let Some(range) = crate::positions::scalar_range_to_utf16(
+                                &job.document_text,
+                                warn.range,
+                            ) {
+                                warn.range = range;
+                            }
+                            merged.push(warn);
+                        }
                         let params = LspPublishDiagnosticsParams {
                             uri: job.uri,
                             diagnostics: dedup_lsp_diagnostics(merged),

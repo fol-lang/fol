@@ -53,38 +53,80 @@ impl SemanticSnapshot {
         Some(format!("{}::{}", binding.alias, binding.domain))
     }
 
-    /// Resolves a foreign routine symbol to its C header declaration location.
+    /// Resolves a foreign routine, record, handle, or enum constant to its C header declaration.
     pub(super) fn foreign_definition(
         &self,
         program: &ResolvedProgram,
         symbol_id: SymbolId,
     ) -> Option<LspLocation> {
-        let binding = program.foreign_routine(symbol_id)?;
-        let interface = self.c_import(&binding.alias)?;
-        let routine = interface.routine(&binding.fol_name)?;
-        if routine.origin.file.is_empty() {
-            return None;
+        if let Some(binding) = program.foreign_routine(symbol_id) {
+            let interface = self.c_import(&binding.alias)?;
+            let routine = interface.routine(&binding.fol_name)?;
+            if !routine.origin.file.is_empty() {
+                if let Some(canonical) = self.resolve_foreign_header_path(&routine.origin.file) {
+                    let file = canonical.to_string_lossy().to_string();
+                    return Some(LspLocation {
+                        uri: format!("file://{file}"),
+                        range: location_to_range(&fol_diagnostics::DiagnosticLocation {
+                            file: Some(file),
+                            line: routine.origin.line.max(1) as usize,
+                            column: routine.origin.column.max(1) as usize,
+                            length: Some(routine.symbol.len().max(1)),
+                        }),
+                    });
+                }
+            }
         }
-        let raw_path = Path::new(&routine.origin.file);
+        let (alias, needle) = if let Some(binding) = program.foreign_record(symbol_id) {
+            (binding.alias.as_str(), binding.name.as_str())
+        } else if let Some(binding) = program.foreign_handle(symbol_id) {
+            (binding.alias.as_str(), binding.domain.as_str())
+        } else if let Some(binding) = program.foreign_constant(symbol_id) {
+            (binding.alias.as_str(), binding.name.as_str())
+        } else {
+            return None;
+        };
+        let interface = self.c_import(alias)?;
+        let mut seen_headers = std::collections::BTreeSet::new();
+        for routine in &interface.routines {
+            if routine.origin.file.is_empty() || !seen_headers.insert(routine.origin.file.as_str())
+            {
+                continue;
+            }
+            let Some(canonical) = self.resolve_foreign_header_path(&routine.origin.file) else {
+                continue;
+            };
+            let Ok(text) = std::fs::read_to_string(&canonical) else {
+                continue;
+            };
+            for (idx, line) in text.lines().enumerate() {
+                if let Some(byte_col) = find_c_ident_in_line(line, needle) {
+                    let col = line[..byte_col].chars().count() + 1;
+                    let file = canonical.to_string_lossy().to_string();
+                    return Some(LspLocation {
+                        uri: format!("file://{file}"),
+                        range: location_to_range(&fol_diagnostics::DiagnosticLocation {
+                            file: Some(file),
+                            line: idx + 1,
+                            column: col,
+                            length: Some(needle.chars().count().max(1)),
+                        }),
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    fn resolve_foreign_header_path(&self, raw: &str) -> Option<std::path::PathBuf> {
+        let raw_path = Path::new(raw);
         let resolved_path = if raw_path.is_absolute() {
             raw_path.to_path_buf()
         } else {
             self.source_package_root.as_ref()?.join(raw_path)
         };
         let canonical = resolved_path.canonicalize().unwrap_or(resolved_path);
-        if !canonical.is_file() {
-            return None;
-        }
-        let file = canonical.to_string_lossy().to_string();
-        Some(LspLocation {
-            uri: format!("file://{file}"),
-            range: location_to_range(&fol_diagnostics::DiagnosticLocation {
-                file: Some(file),
-                line: routine.origin.line.max(1) as usize,
-                column: routine.origin.column.max(1) as usize,
-                length: Some(routine.symbol.len().max(1)),
-            }),
-        })
+        canonical.is_file().then_some(canonical)
     }
 
     /// What a C import says about `symbol_id`, as a hover suffix.
@@ -102,6 +144,15 @@ impl SemanticSnapshot {
         }
         if let Some(binding) = program.foreign_routine(symbol_id) {
             return self.routine_summary(&binding.alias, &binding.fol_name);
+        }
+        if let Some(binding) = program.foreign_constant(symbol_id) {
+            let interface = self.c_import(&binding.alias)?;
+            let constant = interface.constants.get(&binding.name)?;
+            let ty = render_abi_type(&interface.types, constant.type_id);
+            return Some(format!(
+                " (C enum constant {}::{} = {} [{ty}] from import '{}')",
+                binding.alias, binding.name, constant.value, binding.alias
+            ));
         }
         let typed = typed?;
         let type_id = value_type(typed, typed.typed_symbol(symbol_id)?.declared_type?);
@@ -369,4 +420,26 @@ fn render_abi_type(table: &fol_abi::AbiTypeTable, id: fol_abi::AbiTypeId) -> Str
         }
         _ => "abi".to_string(),
     }
+}
+
+fn find_c_ident_in_line(line: &str, needle: &str) -> Option<usize> {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
+        return None;
+    }
+    for (idx, _) in line.match_indices(needle) {
+        let before_ok = idx == 0
+            || !line[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let after_ok = !line[idx + needle.len()..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        if before_ok && after_ok {
+            return Some(idx);
+        }
+    }
+    None
 }
