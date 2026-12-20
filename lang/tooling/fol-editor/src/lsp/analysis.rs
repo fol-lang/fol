@@ -98,6 +98,15 @@ pub(super) fn analyze_document_semantics<'a>(
     mapping: &EditorWorkspaceMapping,
     open_documents: impl IntoIterator<Item = &'a EditorDocument>,
 ) -> EditorResult<SemanticSnapshot> {
+    analyze_document_semantics_with_options(document, mapping, open_documents, false)
+}
+
+pub(super) fn analyze_document_semantics_with_options<'a>(
+    document: &EditorDocument,
+    mapping: &EditorWorkspaceMapping,
+    open_documents: impl IntoIterator<Item = &'a EditorDocument>,
+    defer_proofs: bool,
+) -> EditorResult<SemanticSnapshot> {
     #[cfg(test)]
     ANALYZE_DOCUMENT_SEMANTICS_CALLS.with(|cell| cell.set(cell.get() + 1));
 
@@ -216,6 +225,7 @@ pub(super) fn analyze_document_semantics<'a>(
                 analyzed_package_root.as_deref(),
                 analyzed_source_scope.as_deref(),
                 &analyzed_document_path,
+                defer_proofs,
             )
         });
     }
@@ -228,9 +238,11 @@ pub(super) fn analyze_document_semantics<'a>(
         overlay.package_root(),
         overlay.artifact_source_scope(),
         overlay.document_path(),
+        defer_proofs,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn analyze_document_in_roots(
     document: &EditorDocument,
     mapping: &EditorWorkspaceMapping,
@@ -238,6 +250,7 @@ fn analyze_document_in_roots(
     analyzed_package_root: Option<&Path>,
     analyzed_source_scope: Option<&Path>,
     analyzed_document_path: &Path,
+    defer_proofs: bool,
 ) -> EditorResult<SemanticSnapshot> {
     if let Some(package_root) = analyzed_package_root {
         let source_scope = analyzed_source_scope.unwrap_or(package_root);
@@ -449,7 +462,9 @@ fn analyze_document_in_roots(
                     span_index: std::sync::OnceLock::new(),
                     asm_snapshot: None,
                 };
-                snapshot.collect_proof_diagnostics();
+                if !defer_proofs {
+                    snapshot.collect_proof_diagnostics();
+                }
                 Ok(snapshot)
             }
             Err(errors) => {
@@ -557,7 +572,7 @@ fn analyze_document_in_roots(
             span_index: std::sync::OnceLock::new(),
             asm_snapshot: None,
         };
-        if snapshot.typed_workspace.is_some() {
+        if snapshot.typed_workspace.is_some() && !defer_proofs {
             snapshot.collect_proof_diagnostics();
         }
         Ok(snapshot)

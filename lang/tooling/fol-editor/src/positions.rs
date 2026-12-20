@@ -6,6 +6,7 @@
 
 use crate::{LspPosition, LspRange};
 
+#[cfg(test)]
 pub(crate) fn utf16_position_to_scalar(text: &str, position: LspPosition) -> Option<LspPosition> {
     let line = source_line(text, position.line)?;
     let character = utf16_character_to_scalar(line, position.character)?;
@@ -80,6 +81,7 @@ pub(crate) fn scalar_position_to_offset(text: &str, position: LspPosition) -> Op
     Some(line_start + byte_in_line)
 }
 
+#[cfg(test)]
 pub(crate) fn utf16_position_to_offset(text: &str, position: LspPosition) -> Option<usize> {
     scalar_position_to_offset(text, utf16_position_to_scalar(text, position)?)
 }

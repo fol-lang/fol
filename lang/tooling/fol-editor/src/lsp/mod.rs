@@ -56,6 +56,13 @@ fn editor_completion_to_lsp(item: EditorCompletionItem) -> LspCompletionItem {
     }
 }
 
+fn request_id_key(id: &JsonRpcId) -> String {
+    match id {
+        JsonRpcId::Number(n) => format!("n:{n}"),
+        JsonRpcId::String(s) => format!("s:{s}"),
+    }
+}
+
 fn serialize_result(value: &impl fol_json::ToJson) -> EditorResult<fol_json::Value> {
     fol_json::to_value(value).map_err(|e| {
         EditorError::new(
@@ -340,7 +347,6 @@ fn selection_range_to_utf16(text: &str, selection: &mut LspSelectionRange) {
 }
 
 use crate::workspace::{discover_workspace_roots, overlay_source_path};
-use analysis::analyze_document_semantics;
 use completion_helpers::{completion_context_with_lsp, completion_cursor_is_protected};
 use std::collections::BTreeSet;
 use std::fs;
@@ -354,6 +360,17 @@ pub(crate) fn semantic_token_type_names() -> &'static [&'static str] {
 
 type DiagnosticGroups = std::collections::BTreeMap<String, Vec<crate::LspDiagnostic>>;
 
+pub(super) struct BackgroundProofJob {
+    pub(super) uri: String,
+    pub(super) document_text: String,
+    pub(super) proof_input: fol_proof::front::ProofInput,
+    pub(super) typed_workspace: Option<fol_typecheck::TypedWorkspace>,
+    pub(super) cache_path: Option<PathBuf>,
+    pub(super) analyzed_path: String,
+    pub(super) source_path: String,
+    pub(super) base_diagnostics: Vec<crate::LspDiagnostic>,
+}
+
 pub struct EditorLspServer {
     pub session: EditorSession,
     /// Last per-URI diagnostic groups contributed by each open document's
@@ -362,6 +379,7 @@ pub struct EditorLspServer {
     /// still diagnosed by another open document.
     published_diagnostics_by_document: std::collections::BTreeMap<String, DiagnosticGroups>,
     workspace_roots: Vec<PathBuf>,
+    cancelled_requests: std::collections::BTreeSet<String>,
 }
 
 impl EditorLspServer {
@@ -370,13 +388,61 @@ impl EditorLspServer {
             session: EditorSession::new(config),
             published_diagnostics_by_document: std::collections::BTreeMap::new(),
             workspace_roots: Vec::new(),
+            cancelled_requests: std::collections::BTreeSet::new(),
         }
+    }
+
+    pub(super) fn pending_proof_job(&self, uri: &str) -> Option<BackgroundProofJob> {
+        let cached = self.session.semantic_snapshots.get(uri)?;
+        let snapshot = &cached.snapshot;
+        let proof_input = snapshot.proof_input.clone()?;
+        snapshot.typed_workspace.as_ref()?;
+        let parsed_uri = EditorDocumentUri::parse(uri).ok()?;
+        let document = self.session.documents.get(&parsed_uri)?;
+        let analyzed_path = snapshot
+            .analyzed_path
+            .as_ref()?
+            .to_string_lossy()
+            .to_string();
+        let source_path = snapshot.source_document_path.to_string_lossy().to_string();
+        let cache_path = snapshot
+            .source_package_root
+            .as_deref()
+            .map(proofs::lsp_proof_cache_path);
+        let base_diagnostics = self
+            .session
+            .diagnostic_snapshots
+            .get(uri)
+            .map(|c| c.diagnostics.clone())
+            .unwrap_or_default();
+        Some(BackgroundProofJob {
+            uri: uri.to_string(),
+            document_text: document.text.clone(),
+            proof_input,
+            typed_workspace: snapshot.typed_workspace.clone(),
+            cache_path,
+            analyzed_path,
+            source_path,
+            base_diagnostics,
+        })
     }
 
     pub fn handle_request(
         &mut self,
         request: JsonRpcRequest,
     ) -> EditorResult<Option<JsonRpcResponse>> {
+        let req_key = request_id_key(&request.id);
+        if self.cancelled_requests.remove(&req_key) {
+            return Ok(Some(JsonRpcResponse {
+                jsonrpc: "2.0".to_string(),
+                id: request.id,
+                result: None,
+                error: Some(JsonRpcError {
+                    code: -32800,
+                    message: "request cancelled".to_string(),
+                }),
+            }));
+        }
         match request.method.as_str() {
             "initialize" => {
                 if let Some(params) = request
@@ -1001,6 +1067,17 @@ impl EditorLspServer {
                     .collect();
                 let remap = paths.iter().any(|path| is_workspace_configuration(path));
                 self.refresh_analysis(None, false, &paths, remap)
+            }
+            "$/cancelRequest" => {
+                if let Some(id_val) = notification.params.as_ref().and_then(|p| p.get("id")) {
+                    if let Ok(id) = fol_json::from_value::<JsonRpcId>(id_val.clone()) {
+                        if self.cancelled_requests.len() > 256 {
+                            self.cancelled_requests.clear();
+                        }
+                        self.cancelled_requests.insert(request_id_key(&id));
+                    }
+                }
+                Ok(Vec::new())
             }
             _ => Ok(Vec::new()),
         }
@@ -2106,10 +2183,11 @@ impl EditorLspServer {
         }
 
         let mapping = self.document_mapping(document, uri)?;
-        let snapshot = Arc::new(analyze_document_semantics(
+        let snapshot = Arc::new(analysis::analyze_document_semantics_with_options(
             document,
             &mapping,
             self.session.documents.iter().map(|(_, opened)| opened),
+            self.session.config.async_proofs,
         )?);
         if self.session.documents.get(uri).is_some() {
             if snapshot.resolved_workspace.is_some() && snapshot.typed_workspace.is_some() {

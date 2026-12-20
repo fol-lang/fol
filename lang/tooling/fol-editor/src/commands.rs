@@ -2214,12 +2214,17 @@ mod tests {
         assert!(root.join("queries/fol/highlights.scm").is_file());
         assert!(root.join("queries/fol/locals.scm").is_file());
         assert!(root.join("queries/fol/symbols.scm").is_file());
+        assert!(root.join("queries/fol/folds.scm").is_file());
+        assert!(root.join("queries/fol/indents.scm").is_file());
+        assert!(root.join("queries/fol/textobjects.scm").is_file());
+        assert!(root.join("queries/fol/injections.scm").is_file());
+        assert!(root.join("queries/fol/tags.scm").is_file());
         assert!(root.join("test/corpus/declarations.txt").is_file());
         assert!(root.join("test/fixtures/showcase.fol").is_file());
         assert!(summary
             .details
             .iter()
-            .any(|detail| detail.contains("query_files=3")));
+            .any(|detail| detail.contains("query_files=8")));
         assert!(summary
             .details
             .iter()

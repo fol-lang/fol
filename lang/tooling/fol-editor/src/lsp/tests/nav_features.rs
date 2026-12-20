@@ -1152,3 +1152,91 @@ fn lsp_server_typechecks_standalone_files_and_retains_last_good_inlays_mid_edit(
         "last-good snapshot should preserve inlay hints mid-edit: {hints:?}"
     );
 }
+
+#[test]
+fn lsp_stdio_async_proof_worker_emits_progress_and_deferred_diagnostics_and_handles_cancel() {
+    let (root, uri) = sample_package_root("async_proof_worker");
+    let source = concat!(
+        "thm[] broken(n: int): n == n + 1 = prf {\n",
+        "    rfl;\n",
+        "};\n",
+        "fun[] main(): int = { return 0; };\n",
+    );
+    fs::write(root.join("src/main.fol"), source).unwrap();
+
+    let mut input = Vec::new();
+    let push_msg = |buf: &mut Vec<u8>, value: fol_json::Value| {
+        let body = fol_json::to_string(&value).unwrap();
+        buf.extend_from_slice(format!("Content-Length: {}\r\n\r\n{}", body.len(), body).as_bytes());
+    };
+    push_msg(
+        &mut input,
+        fol_json::json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": uri,
+                    "languageId": "fol",
+                    "version": 1,
+                    "text": source,
+                }
+            }
+        }),
+    );
+    push_msg(
+        &mut input,
+        fol_json::json!({
+            "jsonrpc": "2.0",
+            "method": "$/cancelRequest",
+            "params": { "id": 77 }
+        }),
+    );
+    push_msg(
+        &mut input,
+        fol_json::json!({
+            "jsonrpc": "2.0",
+            "id": 77,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": { "uri": uri },
+                "position": { "line": 3, "character": 6 }
+            }
+        }),
+    );
+    push_msg(
+        &mut input,
+        fol_json::json!({
+            "jsonrpc": "2.0",
+            "method": "exit",
+            "params": {}
+        }),
+    );
+
+    let mut output = Vec::new();
+    let config = EditorConfig {
+        async_proofs: true,
+        ..EditorConfig::default()
+    };
+    super::super::run_lsp_stdio_with_io(std::io::Cursor::new(input), &mut output, config).unwrap();
+
+    let rendered = String::from_utf8(output).unwrap();
+    assert!(
+        rendered.contains("\"$/progress\"") && rendered.contains("\"kind\":\"begin\""),
+        "expected $/progress begin notification: {rendered}"
+    );
+    assert!(
+        rendered.contains("\"kind\":\"end\""),
+        "expected $/progress end notification: {rendered}"
+    );
+    assert!(
+        rendered.contains("V100"),
+        "expected deferred proof diagnostic V100x from background worker: {rendered}"
+    );
+    assert!(
+        rendered.contains("-32800"),
+        "expected -32800 RequestCancelled response for cancelled request 77: {rendered}"
+    );
+
+    fs::remove_dir_all(root).ok();
+}

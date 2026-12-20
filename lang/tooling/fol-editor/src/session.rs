@@ -10,6 +10,7 @@ use std::sync::Arc;
 pub struct EditorConfig {
     pub full_document_sync: bool,
     pub root_markers: Vec<String>,
+    pub async_proofs: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -33,6 +34,7 @@ impl Default for EditorConfig {
                 "build.fol".to_string(),
                 ".git".to_string(),
             ],
+            async_proofs: false,
         }
     }
 }
