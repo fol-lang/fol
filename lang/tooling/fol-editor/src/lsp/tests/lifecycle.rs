@@ -1954,6 +1954,7 @@ fn lsp_server_reuses_snapshots_for_repeated_code_actions() {
                 },
                 context: LspCodeActionContext {
                     diagnostics: Vec::new(),
+                    only: Vec::new(),
                 },
             })
             .unwrap(),
@@ -2622,6 +2623,7 @@ fn lsp_server_returns_safe_empty_results_for_broken_when_blocks() {
                     },
                     context: LspCodeActionContext {
                         diagnostics: diagnostics[0].diagnostics.clone(),
+                        only: Vec::new(),
                     },
                 })
                 .unwrap(),

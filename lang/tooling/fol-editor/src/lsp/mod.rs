@@ -624,11 +624,18 @@ impl EditorLspServer {
             }
             "textDocument/codeAction" => {
                 let params: LspCodeActionParams = from_params(request.params)?;
-                let result = self.code_actions(
+                let mut result = self.code_actions(
                     &EditorDocumentUri::parse(&params.text_document.uri)?,
                     params.range,
                     &params.context.diagnostics,
                 )?;
+                if !params.context.only.is_empty() {
+                    result.retain(|action| {
+                        params.context.only.iter().any(|want| {
+                            action.kind == *want || action.kind.starts_with(&format!("{want}."))
+                        })
+                    });
+                }
                 Ok(Some(JsonRpcResponse {
                     jsonrpc: "2.0".to_string(),
                     id: request.id,

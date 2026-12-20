@@ -1940,6 +1940,7 @@ pub(super) fn code_actions_asm_document(
                 title: format!("Save/restore callee-saved register {reg}"),
                 kind: "quickfix".to_string(),
                 diagnostics: Vec::new(),
+                is_preferred: Some(true),
                 edit: LspWorkspaceEdit { changes },
             });
         }

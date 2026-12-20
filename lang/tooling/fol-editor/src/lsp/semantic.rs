@@ -329,6 +329,7 @@ impl SemanticSnapshot {
                         title: suggestion.message.clone(),
                         kind: "quickfix".to_string(),
                         diagnostics: vec![lsp_diagnostic.clone()],
+                        is_preferred: (diagnostic.suggestions.len() == 1).then_some(true),
                         edit: LspWorkspaceEdit { changes },
                     });
                 }
@@ -336,8 +337,14 @@ impl SemanticSnapshot {
             })
             .collect::<Vec<_>>();
         actions.extend(self.proof_code_actions(uri, range, requested_diagnostics));
+        actions.extend(self.auto_import_code_actions(document, uri, range, requested_diagnostics));
         actions.extend(self.explicit_type_code_actions(document, uri, range));
         actions.extend(self.missing_standard_stub_code_actions(document, uri, range));
+        actions.extend(self.when_arms_code_actions(document, uri, range));
+        actions.extend(self.mutability_toggle_code_actions(document, uri, range));
+        if let Some(organize) = self.organize_imports_code_action(document, uri) {
+            actions.push(organize);
+        }
         actions.sort_by(|left, right| left.title.cmp(&right.title));
         actions.dedup_by(|left, right| left.title == right.title && left.edit == right.edit);
         actions
@@ -414,6 +421,7 @@ impl SemanticSnapshot {
                 title: format!("Add explicit type `: {type_text}` to `{}`", symbol.name),
                 kind: "refactor.rewrite".to_string(),
                 diagnostics: Vec::new(),
+                is_preferred: None,
                 edit: LspWorkspaceEdit { changes },
             });
         }
@@ -532,11 +540,536 @@ impl SemanticSnapshot {
                     ),
                     kind: "quickfix".to_string(),
                     diagnostics: Vec::new(),
+                    is_preferred: None,
                     edit: LspWorkspaceEdit { changes },
                 });
             }
         }
         actions
+    }
+
+    fn auto_import_code_actions(
+        &self,
+        document: &EditorDocument,
+        uri: &str,
+        range: LspRange,
+        requested_diagnostics: &[LspDiagnostic],
+    ) -> Vec<super::types::LspCodeAction> {
+        let mut actions = Vec::new();
+        let insert_line = import_insert_line(&document.text);
+        let existing_uses: std::collections::BTreeSet<&str> = document
+            .text
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with("use "))
+            .collect();
+
+        for diag in &self.diagnostics {
+            if !ranges_overlap(diag.range, range) {
+                continue;
+            }
+            if !requested_diagnostics.is_empty()
+                && !requested_diagnostics
+                    .iter()
+                    .any(|req| req.code == diag.code && req.range == diag.range)
+            {
+                continue;
+            }
+            let msg_lower = diag.message.to_ascii_lowercase();
+            let is_unresolved = diag.code == "R1003"
+                || msg_lower.contains("unresolved")
+                || msg_lower.contains("could not resolve")
+                || msg_lower.contains("unknown name")
+                || msg_lower.contains("unknown namespace");
+            if !is_unresolved {
+                continue;
+            }
+
+            let line_text = document
+                .text
+                .split('\n')
+                .nth(diag.range.start.line as usize)
+                .map(|l| l.strip_suffix('\r').unwrap_or(l))
+                .unwrap_or("");
+            let start_col = diag.range.start.character as usize;
+            let end_col = if diag.range.end.line == diag.range.start.line {
+                diag.range.end.character as usize
+            } else {
+                line_text.chars().count()
+            };
+            let span_text: String = line_text
+                .chars()
+                .skip(start_col)
+                .take(end_col.saturating_sub(start_col))
+                .collect();
+            let root_ident = span_text
+                .split("::")
+                .next()
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect::<String>();
+            if root_ident.is_empty() {
+                continue;
+            }
+
+            let mut candidate_use: Option<String> = None;
+            if root_ident == "std" {
+                candidate_use = Some("use std: pkg = {\"std\"};".to_string());
+            } else if self.c_imports.iter().any(|c| c.alias == root_ident) {
+                candidate_use = Some(format!("use {root_ident}: pkg = {{\"{root_ident}\"}};"));
+            } else if let Some(pkg_root) = &self.source_package_root {
+                let sibling = pkg_root.parent().map(|p| p.join(&root_ident));
+                if sibling.as_ref().is_some_and(|p| p.is_dir()) {
+                    candidate_use =
+                        Some(format!("use {root_ident}: loc = {{\"../{root_ident}\"}};"));
+                } else if pkg_root.join(".fol/pkg").join(&root_ident).is_dir() {
+                    candidate_use = Some(format!("use {root_ident}: pkg = {{\"{root_ident}\"}};"));
+                }
+            }
+
+            if let Some(use_stmt) = candidate_use {
+                if existing_uses.contains(use_stmt.as_str()) {
+                    continue;
+                }
+                let mut changes = std::collections::BTreeMap::new();
+                changes.insert(
+                    uri.to_string(),
+                    vec![LspTextEdit {
+                        range: LspRange {
+                            start: LspPosition {
+                                line: insert_line,
+                                character: 0,
+                            },
+                            end: LspPosition {
+                                line: insert_line,
+                                character: 0,
+                            },
+                        },
+                        new_text: format!("{use_stmt}\n"),
+                    }],
+                );
+                actions.push(super::types::LspCodeAction {
+                    title: format!("Add `{use_stmt}`"),
+                    kind: "quickfix".to_string(),
+                    diagnostics: vec![diag.clone()],
+                    is_preferred: Some(true),
+                    edit: LspWorkspaceEdit { changes },
+                });
+            }
+        }
+        actions
+    }
+
+    fn when_arms_code_actions(
+        &self,
+        document: &EditorDocument,
+        uri: &str,
+        range: LspRange,
+    ) -> Vec<super::types::LspCodeAction> {
+        let lines: Vec<&str> = document
+            .text
+            .split('\n')
+            .map(|l| l.strip_suffix('\r').unwrap_or(l))
+            .collect();
+        let target_line = range.start.line as usize;
+        let Some(when_line_idx) = (0..=target_line.min(lines.len().saturating_sub(1)))
+            .rev()
+            .take(4)
+            .find(|&i| lines[i].trim_start().starts_with("when("))
+        else {
+            return Vec::new();
+        };
+        let header = lines[when_line_idx];
+        let Some(open_p) = header.find("when(") else {
+            return Vec::new();
+        };
+        let rest_after_when = &header[open_p + 5..];
+        let Some(close_p) = rest_after_when.find(')') else {
+            return Vec::new();
+        };
+        let scrutinee = rest_after_when[..close_p].trim();
+        if scrutinee.is_empty() {
+            return Vec::new();
+        }
+
+        // Locate closing `}` of this `when(...) { ... }` block.
+        let mut depth = 0i32;
+        let mut seen_open = false;
+        let mut close_line: Option<usize> = None;
+        let mut body_text = String::new();
+        for (idx, line) in lines.iter().enumerate().skip(when_line_idx) {
+            for ch in line.chars() {
+                if ch == '{' {
+                    depth += 1;
+                    seen_open = true;
+                } else if ch == '}' {
+                    depth -= 1;
+                    if seen_open && depth == 0 {
+                        close_line = Some(idx);
+                        break;
+                    }
+                }
+            }
+            if close_line.is_some() {
+                break;
+            }
+            if idx > when_line_idx {
+                body_text.push_str(line);
+                body_text.push('\n');
+            }
+        }
+        let Some(close_line) = close_line else {
+            return Vec::new();
+        };
+
+        let expected_arms =
+            self.when_expected_arms_for_scrutinee(document, scrutinee, when_line_idx);
+        if expected_arms.is_empty() {
+            return Vec::new();
+        }
+        let missing: Vec<String> = expected_arms
+            .into_iter()
+            .filter(|(needle, _)| !body_text.contains(needle.as_str()))
+            .map(|(_, arm)| arm)
+            .collect();
+        if missing.is_empty() {
+            return Vec::new();
+        }
+
+        let base_indent: String = header.chars().take_while(|c| c.is_whitespace()).collect();
+        let arm_indent = format!("{base_indent}    ");
+        let new_text = missing
+            .into_iter()
+            .map(|arm| format!("{arm_indent}{arm}\n"))
+            .collect::<String>();
+        let mut changes = std::collections::BTreeMap::new();
+        changes.insert(
+            uri.to_string(),
+            vec![LspTextEdit {
+                range: LspRange {
+                    start: LspPosition {
+                        line: close_line as u32,
+                        character: 0,
+                    },
+                    end: LspPosition {
+                        line: close_line as u32,
+                        character: 0,
+                    },
+                },
+                new_text,
+            }],
+        );
+        vec![super::types::LspCodeAction {
+            title: "Fill missing `when` arms".to_string(),
+            kind: "refactor.rewrite".to_string(),
+            diagnostics: Vec::new(),
+            is_preferred: None,
+            edit: LspWorkspaceEdit { changes },
+        }]
+    }
+
+    fn when_expected_arms_for_scrutinee(
+        &self,
+        document: &EditorDocument,
+        scrutinee: &str,
+        when_line_idx: usize,
+    ) -> Vec<(String, String)> {
+        let mut arms = Vec::new();
+        if let Some((package, program)) = self.current_resolved_package() {
+            if let Some(typed_pkg) = self
+                .typed_workspace
+                .as_ref()
+                .and_then(|w| w.package(&package.identity))
+            {
+                let tprog = &typed_pkg.program;
+                let table = tprog.type_table();
+                let pos = LspPosition {
+                    line: when_line_idx as u32,
+                    character: 0,
+                };
+                if let Some((_, mut scope_id)) = self.scope_at_position(pos) {
+                    let key = fol_types::canonical_identifier_key(scrutinee);
+                    let mut found_ty = None;
+                    loop {
+                        if let Some(sym) = program
+                            .symbols_named_in_scope(scope_id, &key)
+                            .into_iter()
+                            .find(|s| {
+                                matches!(
+                                    s.kind,
+                                    fol_resolver::SymbolKind::ValueBinding
+                                        | fol_resolver::SymbolKind::LabelBinding
+                                        | fol_resolver::SymbolKind::Parameter
+                                        | fol_resolver::SymbolKind::Capture
+                                )
+                            })
+                        {
+                            found_ty = tprog.typed_symbol(sym.id).and_then(|ts| ts.declared_type);
+                            break;
+                        }
+                        let Some(parent) = program.scope(scope_id).and_then(|s| s.parent) else {
+                            break;
+                        };
+                        scope_id = parent;
+                    }
+                    if let Some(ty_id) = found_ty {
+                        let inner = peel_ownership_type(tprog, ty_id);
+                        match table.get(inner) {
+                            Some(fol_typecheck::CheckedType::Entry { variants }) => {
+                                if let Some(layout) = tprog.entry_layout(inner) {
+                                    for v in layout {
+                                        if v.payload.is_some() {
+                                            arms.push((
+                                                format!("is({}(", v.name),
+                                                format!("is({}(v)) {{ }}", v.name),
+                                            ));
+                                        } else {
+                                            arms.push((
+                                                format!("is({})", v.name),
+                                                format!("is({}) {{ }}", v.name),
+                                            ));
+                                        }
+                                    }
+                                } else {
+                                    for (name, payload) in variants {
+                                        if payload.is_some() {
+                                            arms.push((
+                                                format!("is({name}("),
+                                                format!("is({name}(v)) {{ }}"),
+                                            ));
+                                        } else {
+                                            arms.push((
+                                                format!("is({name})"),
+                                                format!("is({name}) {{ }}"),
+                                            ));
+                                        }
+                                    }
+                                }
+                                return arms;
+                            }
+                            Some(fol_typecheck::CheckedType::Optional { .. }) => {
+                                return vec![
+                                    ("is(som(".to_string(), "is(som(v)) { }".to_string()),
+                                    ("is(non)".to_string(), "is(non) { }".to_string()),
+                                ];
+                            }
+                            Some(fol_typecheck::CheckedType::Error { .. }) => {
+                                return vec![
+                                    ("is(ok(".to_string(), "is(ok(v)) { }".to_string()),
+                                    ("is(err(".to_string(), "is(err(e)) { }".to_string()),
+                                ];
+                            }
+                            Some(fol_typecheck::CheckedType::Builtin(
+                                fol_typecheck::BuiltinType::Bool,
+                            )) => {
+                                return vec![
+                                    ("is(true)".to_string(), "is(true) { }".to_string()),
+                                    ("is(false)".to_string(), "is(false) { }".to_string()),
+                                ];
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        // Fallback text scan when unresolved
+        let prefix = document
+            .text
+            .split('\n')
+            .take(when_line_idx + 1)
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Some(ty_expr) = fallback_binding_type_expr(&prefix, scrutinee) {
+            let trimmed = ty_expr.trim();
+            if trimmed == "bol" {
+                return vec![
+                    ("is(true)".to_string(), "is(true) { }".to_string()),
+                    ("is(false)".to_string(), "is(false) { }".to_string()),
+                ];
+            } else if trimmed.starts_with("opt[") {
+                return vec![
+                    ("is(som(".to_string(), "is(som(v)) { }".to_string()),
+                    ("is(non)".to_string(), "is(non) { }".to_string()),
+                ];
+            } else if trimmed.starts_with("err[") {
+                return vec![
+                    ("is(ok(".to_string(), "is(ok(v)) { }".to_string()),
+                    ("is(err(".to_string(), "is(err(e)) { }".to_string()),
+                ];
+            } else {
+                let clean = strip_fallback_type_wrappers(trimmed);
+                for (name, detail) in fallback_entry_variants_for_type(&document.text, &clean) {
+                    if detail == "variant" {
+                        arms.push((format!("is({name})"), format!("is({name}) {{ }}")));
+                    } else {
+                        arms.push((format!("is({name}("), format!("is({name}(v)) {{ }}")));
+                    }
+                }
+            }
+        }
+        arms
+    }
+
+    fn mutability_toggle_code_actions(
+        &self,
+        document: &EditorDocument,
+        uri: &str,
+        range: LspRange,
+    ) -> Vec<super::types::LspCodeAction> {
+        let line_idx = range.start.line as usize;
+        let Some(raw) = document.text.split('\n').nth(line_idx) else {
+            return Vec::new();
+        };
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let trimmed = line.trim_start();
+        let indent_chars = line.chars().count() - trimmed.chars().count();
+        let has_mut_diag = self.diagnostics.iter().any(|d| {
+            ranges_overlap(d.range, range) && {
+                let m = d.message.to_ascii_lowercase();
+                m.contains("immutable") || m.contains("not mutable") || m.contains("cannot mutate")
+            }
+        });
+        if let Some(after) = trimmed.strip_prefix("var[mut]") {
+            if after.is_empty() || after.starts_with(char::is_whitespace) {
+                let mut changes = std::collections::BTreeMap::new();
+                changes.insert(
+                    uri.to_string(),
+                    vec![LspTextEdit {
+                        range: LspRange {
+                            start: LspPosition {
+                                line: line_idx as u32,
+                                character: indent_chars as u32,
+                            },
+                            end: LspPosition {
+                                line: line_idx as u32,
+                                character: (indent_chars + 8) as u32,
+                            },
+                        },
+                        new_text: "var".to_string(),
+                    }],
+                );
+                return vec![super::types::LspCodeAction {
+                    title: "Make binding immutable (`var`)".to_string(),
+                    kind: "refactor.rewrite".to_string(),
+                    diagnostics: Vec::new(),
+                    is_preferred: None,
+                    edit: LspWorkspaceEdit { changes },
+                }];
+            }
+        } else if let Some(after) = trimmed.strip_prefix("var ") {
+            if !after.trim_start().is_empty() {
+                let mut changes = std::collections::BTreeMap::new();
+                changes.insert(
+                    uri.to_string(),
+                    vec![LspTextEdit {
+                        range: LspRange {
+                            start: LspPosition {
+                                line: line_idx as u32,
+                                character: indent_chars as u32,
+                            },
+                            end: LspPosition {
+                                line: line_idx as u32,
+                                character: (indent_chars + 3) as u32,
+                            },
+                        },
+                        new_text: "var[mut]".to_string(),
+                    }],
+                );
+                return vec![super::types::LspCodeAction {
+                    title: "Make binding mutable (`var[mut]`)".to_string(),
+                    kind: if has_mut_diag {
+                        "quickfix".to_string()
+                    } else {
+                        "refactor.rewrite".to_string()
+                    },
+                    diagnostics: Vec::new(),
+                    is_preferred: has_mut_diag.then_some(true),
+                    edit: LspWorkspaceEdit { changes },
+                }];
+            }
+        }
+        Vec::new()
+    }
+
+    fn organize_imports_code_action(
+        &self,
+        document: &EditorDocument,
+        uri: &str,
+    ) -> Option<super::types::LspCodeAction> {
+        let lines: Vec<&str> = document
+            .text
+            .split('\n')
+            .map(|l| l.strip_suffix('\r').unwrap_or(l))
+            .collect();
+        let mut first_use: Option<usize> = None;
+        let mut last_use: Option<usize> = None;
+        let mut use_lines: Vec<String> = Vec::new();
+
+        for (idx, line) in lines.iter().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("use ") && trimmed.ends_with(';') {
+                if first_use.is_none() {
+                    first_use = Some(idx);
+                }
+                last_use = Some(idx);
+                use_lines.push(trimmed.to_string());
+            } else if first_use.is_some() && !trimmed.is_empty() {
+                break;
+            }
+        }
+        let (first, last) = (first_use?, last_use?);
+        if use_lines.len() < 2 {
+            return None;
+        }
+        let original_block = lines[first..=last].join("\n");
+        let mut organized = use_lines;
+        organized.sort_by(|a, b| {
+            let rank = |s: &str| -> u8 {
+                if s.contains("\"std\"") {
+                    0
+                } else if s.contains(": pkg") {
+                    1
+                } else if s.contains(": loc") {
+                    2
+                } else {
+                    3
+                }
+            };
+            rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
+        });
+        organized.dedup();
+        let new_block = organized.join("\n");
+        if new_block == original_block {
+            return None;
+        }
+        let last_len = lines[last].chars().count() as u32;
+        let mut changes = std::collections::BTreeMap::new();
+        changes.insert(
+            uri.to_string(),
+            vec![LspTextEdit {
+                range: LspRange {
+                    start: LspPosition {
+                        line: first as u32,
+                        character: 0,
+                    },
+                    end: LspPosition {
+                        line: last as u32,
+                        character: last_len,
+                    },
+                },
+                new_text: new_block,
+            }],
+        );
+        Some(super::types::LspCodeAction {
+            title: "Organize imports".to_string(),
+            kind: "source.organizeImports".to_string(),
+            diagnostics: Vec::new(),
+            is_preferred: None,
+            edit: LspWorkspaceEdit { changes },
+        })
     }
 
     pub(super) fn semantic_tokens_for_current_path(&self) -> Vec<u32> {
@@ -6482,6 +7015,19 @@ fn strip_fallback_type_wrappers(ty: &str) -> String {
         .chars()
         .take_while(|c| c.is_alphanumeric() || *c == '_')
         .collect()
+}
+
+fn import_insert_line(text: &str) -> u32 {
+    let mut last_use: Option<u32> = None;
+    for (idx, line) in text.split('\n').enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("use ") && trimmed.ends_with(';') {
+            last_use = Some(idx as u32);
+        } else if last_use.is_some() && !trimmed.is_empty() {
+            break;
+        }
+    }
+    last_use.map(|l| l + 1).unwrap_or(0)
 }
 
 fn fallback_binding_type_name(prefix: &str, name: &str) -> Option<String> {

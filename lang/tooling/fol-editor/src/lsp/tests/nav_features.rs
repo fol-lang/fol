@@ -924,6 +924,7 @@ fn lsp_server_provides_document_links_call_hierarchy_type_hierarchy_and_explicit
                     },
                     context: LspCodeActionContext {
                         diagnostics: Vec::new(),
+                        only: Vec::new(),
                     },
                 })
                 .unwrap(),
@@ -1317,4 +1318,152 @@ fn lsp_server_executes_codelens_commands_and_rejects_post_shutdown_requests() {
     assert_eq!(after_shutdown.error.unwrap().code, -32600);
 
     fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn lsp_smart_code_actions_auto_import_when_arms_mutability_organize_and_only_filter() {
+    let (root, uri) = sample_package_root("smart_code_actions_h1");
+    let src = concat!(
+        "use b: loc = {\"../b\"};\n",
+        "use std: pkg = {\"std\"};\n",
+        "use std: pkg = {\"std\"};\n",
+        "\n",
+        "typ Color: ent = {\n",
+        "    var Red;\n",
+        "    var Green;\n",
+        "    var Blue;\n",
+        "};\n",
+        "fun[] main(c: Color): int = {\n",
+        "    var count: int = 0;\n",
+        "    when(c) {\n",
+        "        is(Red) { }\n",
+        "    };\n",
+        "    return count;\n",
+        "};\n",
+    );
+    fs::write(root.join("src/main.fol"), src).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, uri.clone(), src);
+
+    // 1. Organize imports via `context.only = ["source.organizeImports"]`
+    let org_resp = server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(41),
+            method: "textDocument/codeAction".to_string(),
+            params: Some(
+                fol_json::to_value(LspCodeActionParams {
+                    text_document: LspTextDocumentIdentifier { uri: uri.clone() },
+                    range: LspRange {
+                        start: LspPosition {
+                            line: 0,
+                            character: 0,
+                        },
+                        end: LspPosition {
+                            line: 0,
+                            character: 0,
+                        },
+                    },
+                    context: LspCodeActionContext {
+                        diagnostics: Vec::new(),
+                        only: vec!["source.organizeImports".to_string()],
+                    },
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap()
+        .unwrap();
+    let org_actions: Vec<crate::LspCodeAction> =
+        fol_json::from_value(org_resp.result.unwrap()).unwrap();
+    assert_eq!(
+        org_actions.len(),
+        1,
+        "expected only organizeImports action: {org_actions:?}"
+    );
+    assert_eq!(org_actions[0].kind, "source.organizeImports");
+    let org_edit = &org_actions[0].edit.changes[&uri][0].new_text;
+    assert_eq!(
+        org_edit,
+        "use std: pkg = {\"std\"};\nuse b: loc = {\"../b\"};"
+    );
+
+    // 2. `var` -> `var[mut]` toggle on line 10
+    let mut_actions = server
+        .code_actions(
+            &crate::EditorDocumentUri::parse(&uri).unwrap(),
+            LspRange {
+                start: LspPosition {
+                    line: 10,
+                    character: 4,
+                },
+                end: LspPosition {
+                    line: 10,
+                    character: 10,
+                },
+            },
+            &[],
+        )
+        .unwrap();
+    assert!(
+        mut_actions.iter().any(|a| a.title.contains("var[mut]")),
+        "expected var -> var[mut] action, got: {mut_actions:?}"
+    );
+
+    // 3. Exhaustive `when(c)` arm filler on line 11
+    let when_actions = server
+        .code_actions(
+            &crate::EditorDocumentUri::parse(&uri).unwrap(),
+            LspRange {
+                start: LspPosition {
+                    line: 11,
+                    character: 4,
+                },
+                end: LspPosition {
+                    line: 11,
+                    character: 11,
+                },
+            },
+            &[],
+        )
+        .unwrap();
+    let fill = when_actions
+        .iter()
+        .find(|a| a.title.contains("when"))
+        .expect("expected Fill missing when arms action");
+    let inserted = &fill.edit.changes[&uri][0].new_text;
+    assert!(
+        inserted.contains("is(Green)")
+            && inserted.contains("is(Blue)")
+            && !inserted.contains("is(Red)"),
+        "expected only missing Green/Blue arms, got: {inserted}"
+    );
+
+    // 4. Auto-import quickfix for missing `std::` import
+    let (root2, uri2) = sample_package_root("smart_auto_import_std");
+    let missing_std = "fun[] main(): int = {\n    return std::io::echo_int(1);\n};\n";
+    fs::write(root2.join("src/main.fol"), missing_std).unwrap();
+    let mut server2 = EditorLspServer::new(EditorConfig::default());
+    let pubs = open_document(&mut server2, uri2.clone(), missing_std);
+    let diag = pubs
+        .iter()
+        .flat_map(|p| p.diagnostics.iter())
+        .next()
+        .expect("expected unresolved diagnostic for std");
+    let import_actions = server2
+        .code_actions(
+            &crate::EditorDocumentUri::parse(&uri2).unwrap(),
+            diag.range,
+            &[],
+        )
+        .unwrap();
+    assert!(
+        import_actions
+            .iter()
+            .any(|a| a.title.contains("use std: pkg = {\"std\"};") && a.is_preferred == Some(true)),
+        "expected preferred Add use std quickfix, got: {import_actions:?}"
+    );
+
+    fs::remove_dir_all(root).ok();
+    fs::remove_dir_all(root2).ok();
 }

@@ -530,6 +530,7 @@ impl SemanticSnapshot {
                         title,
                         kind: "quickfix".to_string(),
                         diagnostics: vec![diag.clone()],
+                        is_preferred: None,
                         edit: super::types::LspWorkspaceEdit { changes },
                     });
                 };

@@ -986,6 +986,7 @@ fn lsp_server_surfaces_quick_fix_for_unresolved_names_with_suggestions() {
                     range: diagnostic.range,
                     context: LspCodeActionContext {
                         diagnostics: vec![diagnostic.clone()],
+                        only: Vec::new(),
                     },
                 })
                 .unwrap(),
@@ -1032,6 +1033,7 @@ fn lsp_server_returns_no_code_actions_without_structured_suggestions() {
                     },
                     context: LspCodeActionContext {
                         diagnostics: Vec::new(),
+                        only: Vec::new(),
                     },
                 })
                 .unwrap(),
@@ -1083,6 +1085,7 @@ fn lsp_server_code_actions_follow_requested_diagnostic_context() {
                     range: unresolved.range,
                     context: LspCodeActionContext {
                         diagnostics: vec![unrelated],
+                        only: Vec::new(),
                     },
                 })
                 .unwrap(),
@@ -1105,6 +1108,7 @@ fn lsp_server_code_actions_follow_requested_diagnostic_context() {
                     range: unresolved.range,
                     context: LspCodeActionContext {
                         diagnostics: vec![unresolved],
+                        only: Vec::new(),
                     },
                 })
                 .unwrap(),
@@ -1152,6 +1156,7 @@ fn lsp_server_surfaces_quick_fix_for_build_file_unresolved_names() {
                     range: diagnostic.range,
                     context: LspCodeActionContext {
                         diagnostics: vec![diagnostic.clone()],
+                        only: Vec::new(),
                     },
                 })
                 .unwrap(),
@@ -1195,6 +1200,7 @@ fn lsp_server_returns_no_code_actions_for_parse_only_diagnostics() {
                     range: diagnostic.range,
                     context: LspCodeActionContext {
                         diagnostics: vec![diagnostic],
+                        only: Vec::new(),
                     },
                 })
                 .unwrap(),
@@ -1240,6 +1246,7 @@ fn lsp_server_returns_no_code_actions_for_typecheck_diagnostics_without_exact_re
                     },
                     context: LspCodeActionContext {
                         diagnostics: Vec::new(),
+                        only: Vec::new(),
                     },
                 })
                 .unwrap(),
@@ -1301,6 +1308,7 @@ fn lsp_server_keeps_current_v1_code_actions_to_structured_replacements_only() {
                     },
                     context: LspCodeActionContext {
                         diagnostics: unresolved,
+                        only: Vec::new(),
                     },
                 })
                 .unwrap(),
@@ -1366,6 +1374,7 @@ fn lsp_server_keeps_missing_std_dependency_without_quick_fix_for_now() {
                     range: diagnostic.range,
                     context: LspCodeActionContext {
                         diagnostics: vec![diagnostic],
+                        only: Vec::new(),
                     },
                 })
                 .unwrap(),

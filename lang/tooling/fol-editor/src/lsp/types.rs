@@ -547,13 +547,15 @@ fol_json::json_struct! {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LspCodeActionContext {
     pub diagnostics: Vec<LspDiagnostic>,
+    pub only: Vec<String>,
 }
 fol_json::json_struct! {
     LspCodeActionContext {
         diagnostics: "diagnostics" [default, skip_if = Vec::is_empty],
+        only: "only" [default, skip_if = Vec::is_empty],
     }
 }
 
@@ -814,6 +816,7 @@ pub struct LspCodeAction {
     pub title: String,
     pub kind: String,
     pub diagnostics: Vec<LspDiagnostic>,
+    pub is_preferred: Option<bool>,
     pub edit: LspWorkspaceEdit,
 }
 fol_json::json_struct! {
@@ -821,6 +824,7 @@ fol_json::json_struct! {
         title: "title",
         kind: "kind",
         diagnostics: "diagnostics" [default, skip_if = Vec::is_empty],
+        is_preferred: "isPreferred" [default, skip_if = Option::is_none],
         edit: "edit",
     }
 }
