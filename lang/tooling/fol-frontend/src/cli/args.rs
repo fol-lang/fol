@@ -241,6 +241,12 @@ pub struct EditorFormatCommand {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorSetupCommand {
+    pub editor: String,
+    pub out_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditorReferenceCommand {
     pub path: String,
     pub line: u32,
@@ -293,6 +299,7 @@ pub enum CodeSubcommand {
 pub enum ToolSubcommand {
     Lsp(UnitCommand),
     Format(EditorFormatCommand),
+    EditorSetup(EditorSetupCommand),
     Parse(EditorPathCommand),
     Highlight(EditorPathCommand),
     Symbols(EditorPathCommand),

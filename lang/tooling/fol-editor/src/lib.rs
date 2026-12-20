@@ -15,6 +15,7 @@ mod lsp;
 mod paths;
 mod positions;
 mod session;
+mod setup;
 mod source_scan;
 mod tree_sitter;
 mod workspace;
@@ -58,6 +59,7 @@ pub use lsp::{
 };
 pub use paths::{EditorDocumentPath, EditorDocumentUri};
 pub use session::{EditorConfig, EditorSession};
+pub use setup::{editor_setup_command, editor_setup_files};
 pub use tree_sitter::{
     fol_tree_sitter_config, fol_tree_sitter_corpus, fol_tree_sitter_folds_query,
     fol_tree_sitter_grammar, fol_tree_sitter_highlights_query, fol_tree_sitter_indents_query,

@@ -1,11 +1,25 @@
-# Neovim Integration
+# Neovim & Editor Integration
 
-Neovim integration has two separate pieces:
+Editor integration has two separate pieces:
 
-- Tree-sitter for syntax/highlighting/queries
-- LSP for diagnostics and semantic editor features
+- Tree-sitter for syntax highlighting, folds, indents, textobjects, injections, and tags
+- LSP (`fol tool lsp`) for diagnostics, live proof goals, assembly inlays, code lenses, and semantic navigation
 
-They should be configured together, but they do different jobs.
+## Quick Setup (`fol tool editor-setup`)
+
+Generate a ready-to-drop configuration for Neovim, Helix, Zed, or VSCode:
+
+```console
+$ fol tool editor-setup nvim --out ~/.config/nvim/after/plugin
+$ fol tool editor-setup helix
+$ fol tool editor-setup zed --out ./fol-zed-extension
+$ fol tool editor-setup vscode --out .
+```
+
+The Neovim config automatically registers `.fol` and `.asm` filetypes, enables
+`fol tool lsp`, activates inlay hints and code lenses on attach, and defines
+`:FolGoals` — a live right-hand split that updates proof goals (`fol/goals`)
+as you move through `prf { ... }` blocks.
 
 ## LSP Setup
 
@@ -14,18 +28,18 @@ The language server command is:
 ```lua
 vim.lsp.config("fol", {
   cmd = { "fol", "tool", "lsp" },
-  filetypes = { "fol" },
+  filetypes = { "fol", "asm" },
   root_markers = { "fol.work.yaml", "build.fol", ".git" },
 })
 
 vim.lsp.enable("fol")
 ```
 
-Also ensure Neovim recognizes `.fol` files:
+Also ensure Neovim recognizes `.fol` and `.asm` files:
 
 ```lua
 vim.filetype.add({
-  extension = { fol = "fol" },
+  extension = { fol = "fol", asm = "asm" },
 })
 ```
 

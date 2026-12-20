@@ -49,10 +49,10 @@ pub use clean::{clean_workspace, clean_workspace_with_config};
 pub use cli::{
     BuildCommand, CheckCommand, CodeCommand, CodeSubcommand, CompleteCommand, CompletionCommand,
     CompletionShellArg, EditorFormatCommand, EditorPathCommand, EditorReferenceCommand,
-    EditorRenameCommand, EmitCommand, EmitLoweredCommand, EmitRustCommand, EmitSubcommand,
-    ExplainCommand, FetchCommand, FrontendCli, FrontendCommand, FrontendProfile, InitCommand,
-    NewCommand, PackCommand, PackSubcommand, ParseError, ParseErrorKind, RunCommand, TestCommand,
-    ToolCommand, ToolSubcommand, UnitCommand, UpdateCommand,
+    EditorRenameCommand, EditorSetupCommand, EmitCommand, EmitLoweredCommand, EmitRustCommand,
+    EmitSubcommand, ExplainCommand, FetchCommand, FrontendCli, FrontendCommand, FrontendProfile,
+    InitCommand, NewCommand, PackCommand, PackSubcommand, ParseError, ParseErrorKind, RunCommand,
+    TestCommand, ToolCommand, ToolSubcommand, UnitCommand, UpdateCommand,
 };
 pub use compile::{
     build_workspace, build_workspace_for_profile_with_config, build_workspace_with_config,
@@ -78,7 +78,7 @@ pub use editor::{
     editor_completion_command, editor_format_command, editor_format_command_with_options,
     editor_highlight_command, editor_lsp_command, editor_lsp_stdio, editor_parse_command,
     editor_references_command, editor_rename_command, editor_semantic_tokens_command,
-    editor_symbols_command, editor_tree_generate_command,
+    editor_setup_command, editor_symbols_command, editor_tree_generate_command,
 };
 pub use errors::{FrontendError, FrontendErrorKind, FrontendResult};
 pub use explain::{explain_command, render_explain, ExplainRendering};

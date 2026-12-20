@@ -9,9 +9,10 @@ pub use args::{
     BindCCommand, BindSubcommand, BuildCommand, BuildOptionArgs, BuildStepArgs, CheckCommand,
     CodeCommand, CodeSubcommand, CompileRootArgs, CompleteCommand, CompletionCommand,
     CompletionShellArg, EditorFormatCommand, EditorPathCommand, EditorReferenceCommand,
-    EditorRenameCommand, EmitCommand, EmitLoweredCommand, EmitRustCommand, EmitSubcommand,
-    ExplainCommand, FetchCommand, FrontendCommand, FrontendProfile, InitCommand, NewCommand,
-    PackCommand, PackSubcommand, ProofCommand, ProofSubcommand, RunCommand, TestCommand,
-    ToolCommand, ToolSubcommand, TreeSubcommand, UnitCommand, UpdateCommand, WorkSubcommand,
+    EditorRenameCommand, EditorSetupCommand, EmitCommand, EmitLoweredCommand, EmitRustCommand,
+    EmitSubcommand, ExplainCommand, FetchCommand, FrontendCommand, FrontendProfile, InitCommand,
+    NewCommand, PackCommand, PackSubcommand, ProofCommand, ProofSubcommand, RunCommand,
+    TestCommand, ToolCommand, ToolSubcommand, TreeSubcommand, UnitCommand, UpdateCommand,
+    WorkSubcommand,
 };
 pub use parser::{FrontendCli, ParseError, ParseErrorKind};

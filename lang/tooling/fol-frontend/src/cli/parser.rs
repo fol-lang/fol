@@ -1402,6 +1402,7 @@ fn parse_tool_command(cursor: &mut ArgCursor) -> Result<FrontendCommand, ParseEr
     let subcommand = match sub.as_str() {
         "lsp" => ToolSubcommand::Lsp(UnitCommand),
         "format" => ToolSubcommand::Format(parse_editor_format_command(cursor)?),
+        "editor-setup" => ToolSubcommand::EditorSetup(parse_editor_setup_command(cursor)?),
         "parse" => ToolSubcommand::Parse(parse_editor_path_command(cursor, &sub)?),
         "highlight" => ToolSubcommand::Highlight(parse_editor_path_command(cursor, &sub)?),
         "symbols" => ToolSubcommand::Symbols(parse_editor_path_command(cursor, &sub)?),
@@ -1801,6 +1802,47 @@ fn abi_usage() -> String {
      [--allow-breaking]\n\
      \x20      fol tool abi package --prefix <DIR> --out <ARCHIVE> [--license <PATH>]"
         .to_string()
+}
+
+fn parse_editor_setup_command(cursor: &mut ArgCursor) -> Result<EditorSetupCommand, ParseError> {
+    if matches!(cursor.peek(), Some("-h" | "--help")) {
+        return Err(ParseError::help(
+            "Usage: fol tool editor-setup <nvim|helix|zed|vscode> [--out DIR]".to_string(),
+        ));
+    }
+    let mut editor = None;
+    let mut out_dir = None;
+    while let Some(arg) = cursor.advance() {
+        match arg {
+            "-h" | "--help" => {
+                return Err(ParseError::help(
+                    "Usage: fol tool editor-setup <nvim|helix|zed|vscode> [--out DIR]".to_string(),
+                ));
+            }
+            "--out" => {
+                let dir = cursor
+                    .advance()
+                    .ok_or_else(|| ParseError::missing("expected directory path after --out"))?;
+                out_dir = Some(dir.to_string());
+            }
+            flag if flag.starts_with('-') => {
+                return Err(ParseError::invalid(format!(
+                    "unexpected flag '{flag}' for `fol tool editor-setup`"
+                )));
+            }
+            value => {
+                if editor.is_some() {
+                    return Err(ParseError::invalid(format!(
+                        "unexpected extra argument '{value}' for `fol tool editor-setup`"
+                    )));
+                }
+                editor = Some(value.to_string());
+            }
+        }
+    }
+    let editor = editor
+        .ok_or_else(|| ParseError::missing("expected an editor name (nvim, helix, zed, vscode)"))?;
+    Ok(EditorSetupCommand { editor, out_dir })
 }
 
 fn parse_editor_format_command(cursor: &mut ArgCursor) -> Result<EditorFormatCommand, ParseError> {

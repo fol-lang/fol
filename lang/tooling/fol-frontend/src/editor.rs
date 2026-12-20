@@ -371,6 +371,15 @@ pub fn editor_tree_generate_command(path: &str) -> FrontendResult<FrontendComman
         .map_err(lower_editor_error)
 }
 
+pub fn editor_setup_command(
+    editor: &str,
+    out_dir: Option<&str>,
+) -> FrontendResult<FrontendCommandResult> {
+    fol_editor::editor_setup_command(editor, out_dir.map(Path::new))
+        .map(editor_summary_to_result)
+        .map_err(lower_editor_error)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
