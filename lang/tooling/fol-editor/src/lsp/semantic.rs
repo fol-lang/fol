@@ -1183,7 +1183,7 @@ impl SemanticSnapshot {
         )
     }
 
-    fn dot_member_completion_items(
+    pub(super) fn dot_member_completion_items(
         &self,
         _document: &EditorDocument,
         receiver: &str,

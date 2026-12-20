@@ -4,7 +4,7 @@ pub(crate) mod completion_helpers;
 mod foreign;
 mod proofs;
 mod rename;
-mod semantic;
+pub(crate) mod semantic;
 mod transport;
 mod types;
 
@@ -963,6 +963,7 @@ impl EditorLspServer {
             "textDocument/didClose" => {
                 let params: LspDidCloseTextDocumentParams = from_params(notification.params)?;
                 let uri = EditorDocumentUri::parse(&params.text_document.uri)?;
+                self.session.last_good_snapshots.remove(uri.as_str());
                 let had_diagnostics = self
                     .published_diagnostics_by_document
                     .get(uri.as_str())
@@ -1724,15 +1725,44 @@ impl EditorLspServer {
         }
         let completion_context = completion_context_with_lsp(&document, position, context);
         let snapshot = self.semantic_snapshot(uri, &document)?;
-        Ok(LspCompletionList {
-            is_incomplete: false,
-            items: snapshot
-                .completion_items(
+        let raw_items = if snapshot.resolved_workspace.is_none() {
+            if let completion_helpers::CompletionContext::DotTrigger {
+                receiver: Some(ref receiver),
+            } = completion_context
+            {
+                self.session
+                    .last_good_snapshots
+                    .get(uri.as_str())
+                    .and_then(|last_good| {
+                        last_good.dot_member_completion_items(&document, receiver, position)
+                    })
+                    .unwrap_or_else(|| {
+                        snapshot.completion_items(
+                            &document,
+                            position,
+                            completion_context,
+                            Some(&self.session.documents),
+                        )
+                    })
+            } else {
+                snapshot.completion_items(
                     &document,
                     position,
                     completion_context,
                     Some(&self.session.documents),
                 )
+            }
+        } else {
+            snapshot.completion_items(
+                &document,
+                position,
+                completion_context,
+                Some(&self.session.documents),
+            )
+        };
+        Ok(LspCompletionList {
+            is_incomplete: false,
+            items: raw_items
                 .into_iter()
                 .map(editor_completion_to_lsp)
                 .collect(),
@@ -1849,8 +1879,17 @@ impl EditorLspServer {
         let snapshot = self.semantic_snapshot(uri, &document)?;
         let mut hints = if asm::is_asm_path(document.path.as_path()) {
             asm::inlay_hints_asm_document(&document, snapshot.asm_snapshot.as_ref(), range)
-        } else {
+        } else if snapshot.resolved_workspace.is_some() {
             snapshot.inlay_hints(&document, range)
+        } else if let Some(last_good) = self.session.last_good_snapshots.get(uri.as_str()) {
+            let max_line = document.text.split('\n').count().saturating_sub(1) as u32;
+            last_good
+                .inlay_hints(&document, range)
+                .into_iter()
+                .filter(|h| h.position.line <= max_line)
+                .collect()
+        } else {
+            Vec::new()
         };
         for hint in &mut hints {
             if let Some(position) =
@@ -1874,8 +1913,17 @@ impl EditorLspServer {
         let snapshot = self.semantic_snapshot(uri, &document)?;
         let mut lenses = if asm::is_asm_path(document.path.as_path()) {
             asm::code_lenses_asm_document(&document, snapshot.asm_snapshot.as_ref())
-        } else {
+        } else if snapshot.resolved_workspace.is_some() {
             snapshot.code_lenses(uri.as_str())
+        } else if let Some(last_good) = self.session.last_good_snapshots.get(uri.as_str()) {
+            let max_line = document.text.split('\n').count().saturating_sub(1) as u32;
+            last_good
+                .code_lenses(uri.as_str())
+                .into_iter()
+                .filter(|l| l.range.start.line <= max_line)
+                .collect()
+        } else {
+            Vec::new()
         };
         for lens in &mut lenses {
             if let Some(range) = crate::positions::scalar_range_to_utf16(&document.text, lens.range)
@@ -2064,6 +2112,11 @@ impl EditorLspServer {
             self.session.documents.iter().map(|(_, opened)| opened),
         )?);
         if self.session.documents.get(uri).is_some() {
+            if snapshot.resolved_workspace.is_some() && snapshot.typed_workspace.is_some() {
+                self.session
+                    .last_good_snapshots
+                    .insert(uri.as_str().to_string(), Arc::clone(&snapshot));
+            }
             self.session.semantic_snapshots.insert(
                 uri.as_str().to_string(),
                 analysis::CachedSemanticSnapshot {

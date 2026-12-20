@@ -149,6 +149,8 @@ pub(super) fn analyze_document_semantics<'a>(
                 .file_name()
                 .and_then(|name| name.to_str())
                 == Some("build.fol")
+                && std::fs::read_to_string(doc.path.as_path()).ok().as_deref()
+                    != Some(doc.text.as_str())
         });
     let doc_parent_exists =
         |path: &Path| path.exists() || path.parent().is_some_and(|parent| parent.is_dir());
@@ -507,12 +509,35 @@ fn analyze_document_in_roots(
                         },
                         syntax,
                     );
-                    let resolved = Resolver::new().resolve_prepared_workspace(prepared).ok();
-                    (Vec::new(), resolved)
+                    match Resolver::new().resolve_prepared_workspace(prepared) {
+                        Ok(resolved) => (Vec::new(), Some(resolved)),
+                        Err(errors) => (errors.iter().map(|e| e.to_diagnostic()).collect(), None),
+                    }
                 }
                 Err(diagnostics) => (diagnostics, None),
             };
-        Ok(SemanticSnapshot {
+        let mut compiler_diagnostics = diagnostics;
+        let (typed_workspace, proof_input) = if let Some(resolved) = resolved_workspace.as_ref() {
+            let proof_input = super::proofs::collect_proof_input(resolved);
+            let mut typechecker = Typechecker::with_config(TypecheckConfig {
+                capability_model: mapping.active_fol_model.unwrap_or_default(),
+            });
+            match typechecker.check_resolved_workspace(resolved.clone()) {
+                Ok(typed) => (Some(typed), proof_input),
+                Err(errors) => {
+                    compiler_diagnostics.extend(errors.iter().map(|e| e.to_diagnostic()));
+                    (None, proof_input)
+                }
+            }
+        } else {
+            (None, None)
+        };
+        let lsp_diagnostics = compiler_diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic_targets_path(diagnostic, &mapping.document_path))
+            .map(diagnostic_to_lsp)
+            .collect();
+        let mut snapshot = SemanticSnapshot {
             source_analysis_root: mapping.analysis_root.clone(),
             analyzed_analysis_root: mapping.analysis_root.clone(),
             analyzed_path: Some(mapping.document_path.clone()),
@@ -522,20 +547,20 @@ fn analyze_document_in_roots(
             active_fol_model: mapping.active_fol_model,
             active_internal_standard_aliases: mapping.active_internal_standard_aliases.clone(),
             fol_model_scope_unresolved: mapping.fol_model_scope_unresolved,
-            compiler_diagnostics: diagnostics.clone(),
-            diagnostics: diagnostics
-                .into_iter()
-                .filter(|diagnostic| diagnostic_targets_path(diagnostic, &mapping.document_path))
-                .map(|diagnostic| diagnostic_to_lsp(&diagnostic))
-                .collect(),
+            compiler_diagnostics,
+            diagnostics: lsp_diagnostics,
             resolved_workspace,
-            typed_workspace: None,
+            typed_workspace,
             c_imports: Vec::new(),
-            proof_input: None,
+            proof_input,
             proof_outcome: super::proofs::ProofOutcomeCache::new(),
             span_index: std::sync::OnceLock::new(),
             asm_snapshot: None,
-        })
+        };
+        if snapshot.typed_workspace.is_some() {
+            snapshot.collect_proof_diagnostics();
+        }
+        Ok(snapshot)
     }
 }
 

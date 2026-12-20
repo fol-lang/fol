@@ -58,6 +58,21 @@ pub(crate) fn scalar_range_to_utf16(text: &str, range: LspRange) -> Option<LspRa
     })
 }
 
+pub(crate) fn utf16_character_to_byte(line: &str, character: u32) -> Option<usize> {
+    let mut utf16_col = 0u32;
+    for (byte_idx, ch) in line.char_indices() {
+        if utf16_col == character {
+            return Some(byte_idx);
+        }
+        let width = ch.len_utf16() as u32;
+        if utf16_col + width > character {
+            return None;
+        }
+        utf16_col += width;
+    }
+    (utf16_col == character).then_some(line.len())
+}
+
 pub(crate) fn scalar_position_to_offset(text: &str, position: LspPosition) -> Option<usize> {
     let line_start = line_start_offset(text, position.line)?;
     let line = source_line(text, position.line)?;
