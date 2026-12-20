@@ -6,7 +6,9 @@
       "path": ".",
       "file-types": ["fol"],
       "highlights": "queries/fol/highlights.scm",
-      "locals": "queries/fol/locals.scm"
+      "locals": "queries/fol/locals.scm",
+      "injections": "queries/fol/injections.scm",
+      "tags": "queries/fol/tags.scm"
     }
   ],
   "metadata": {

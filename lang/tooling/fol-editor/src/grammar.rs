@@ -2496,7 +2496,6 @@ fn add_conflicts(g: &mut GrammarSpec) {
         &["generic_params", "type_contract_claims"],
         &["generic_param", "param"],
         &["_generic_constraints", "param"],
-        &["param", "generic_type_expr"],
         &["generic_param", "type_expr"],
         &["expr", "range_expr"],
         &["type_expr", "generic_type_expr"],
@@ -2527,7 +2526,6 @@ fn add_conflicts(g: &mut GrammarSpec) {
         &["con_decl", "typed_binding"],
         &["modifier_list", "ghost_modifier_list"],
         &["binder_group", "expr_atom"],
-        &["asm_dispatch_block", "asm_raw_block"],
     ];
     for set in sets {
         g.conflict(set);

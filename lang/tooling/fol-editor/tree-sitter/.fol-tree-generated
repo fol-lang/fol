@@ -1,6 +1,11 @@
+queries/fol/folds.scm
 queries/fol/highlights.scm
+queries/fol/indents.scm
+queries/fol/injections.scm
 queries/fol/locals.scm
 queries/fol/symbols.scm
+queries/fol/tags.scm
+queries/fol/textobjects.scm
 src/grammar.json
 src/node-types.json
 src/parser.c
