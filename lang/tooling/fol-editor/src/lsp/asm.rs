@@ -1,5 +1,6 @@
 use crate::{
-    diagnostic_to_lsp, EditorDocument, EditorWorkspaceMapping, LspLocation, LspPosition, LspRange,
+    diagnostic_to_lsp, EditorDocument, EditorError, EditorErrorKind, EditorResult,
+    EditorWorkspaceMapping, LspLocation, LspPosition, LspRange, LspTextEdit,
 };
 use asma::analyze::{AnalysisReport, FunctionAnalysis};
 use asma::diag::{AsmaDiag, AsmaError, DiagSeverity};
@@ -15,7 +16,9 @@ use std::path::Path;
 
 use super::semantic::SemanticSnapshot;
 use super::types::{
-    EditorCompletionItem, LspCodeLens, LspCommand, LspDocumentSymbol, LspHover, LspInlayHint,
+    EditorCompletionItem, LspCodeAction, LspCodeLens, LspCommand, LspDocumentHighlight,
+    LspDocumentSymbol, LspFoldingRange, LspHover, LspInlayHint, LspParameterInformation,
+    LspPrepareRenameResult, LspSignatureHelp, LspSignatureInformation, LspWorkspaceEdit,
 };
 
 #[derive(Debug)]
@@ -513,6 +516,284 @@ pub(super) fn hover_inline_asm_in_fol(
                     return Some(hit);
                 }
             }
+        }
+    }
+
+    if let Some(opt_hover) = hover_inline_asm_option(line_text, &token, hover_range) {
+        return Some(opt_hover);
+    }
+
+    None
+}
+
+fn hover_inline_asm_option(
+    line_text: &str,
+    token: &str,
+    hover_range: Option<LspRange>,
+) -> Option<LspHover> {
+    let trimmed = line_text.trim();
+    let is_asm_header = trimmed.starts_with("asm[")
+        || trimmed.contains("x86_64")
+        || trimmed.contains("aarch64")
+        || trimmed.contains("riscv64");
+    if !is_asm_header {
+        return None;
+    }
+    let desc = match token {
+        "allow_unsaved" => {
+            "`allow_unsaved` — suppress callee-saved register clobber diagnostics for this `asm[]` routine"
+        }
+        "abi" => {
+            "`abi` — calling convention override (`sysv64`, `win64`, `aapcs64`, `lp64d`)"
+        }
+        "x86_64" => "`x86_64` — 64-bit x86 target arm (default ABI: SysV AMD64)",
+        "aarch64" => "`aarch64` — 64-bit ARM target arm (default ABI: AAPCS64)",
+        "riscv64" => "`riscv64` — 64-bit RISC-V target arm (default ABI: LP64D)",
+        "avx2" => "`avx2` — x86_64 AVX2 256-bit SIMD target feature (runtime CPUID gated)",
+        "sse2" => "`sse2` — x86_64 baseline 128-bit SIMD target feature",
+        "bmi2" => "`bmi2` — x86_64 bit manipulation extension (`pext`, `pdep`, `bzhi`)",
+        "neon" => "`neon` — AArch64 Advanced SIMD 128-bit vector extension",
+        "rvv" => "`rvv` — RISC-V Vector extension 1.0",
+        _ => return None,
+    };
+    Some(LspHover {
+        contents: desc.to_string(),
+        range: hover_range,
+    })
+}
+
+pub(super) fn completion_inline_asm_in_fol(
+    document: &EditorDocument,
+    program: &fol_resolver::ResolvedProgram,
+    analyzed_path: &Path,
+    position: LspPosition,
+) -> Option<Vec<EditorCompletionItem>> {
+    let path_str = analyzed_path.to_string_lossy();
+    let doc_line_1 = position.line as usize + 1;
+    for unit in &program.syntax().source_units {
+        if unit.path != path_str {
+            continue;
+        }
+        for item in &unit.items {
+            let Some(decl) = extract_asm_decl(&item.node) else {
+                continue;
+            };
+            for arm in decl.arms {
+                let arm_lines = arm.body.split('\n').count().max(1);
+                let arm_start = arm.body_line;
+                let arm_end = arm_start + arm_lines.saturating_sub(1);
+                if doc_line_1 < arm_start || doc_line_1 > arm_end {
+                    continue;
+                }
+                let arch = Arch::parse(&arm.arch)?;
+                let mut items = Vec::new();
+                let mut seen = std::collections::BTreeSet::new();
+                let mut push = |label: String, kind: u8, detail: String| {
+                    if seen.insert(label.clone()) {
+                        items.push(EditorCompletionItem {
+                            label,
+                            kind,
+                            detail: Some(detail),
+                            insert_text: None,
+                        });
+                    }
+                };
+                if let Some(func) = parse_inline_asm_arm(
+                    decl.name,
+                    decl.options,
+                    decl.params,
+                    decl.return_type,
+                    arm,
+                ) {
+                    if let Some(ret_loc) = func.sig.return_location(arch) {
+                        push(
+                            "$ret".to_string(),
+                            6,
+                            format!("{} -> {}", func.sig.ret, format_abi_loc(&ret_loc)),
+                        );
+                    }
+                    for (name, ty, loc) in func.sig.param_locations(arch) {
+                        push(
+                            format!("${name}"),
+                            6,
+                            format!("{ty} -> {}", format_abi_loc(&loc)),
+                        );
+                    }
+                } else {
+                    push("$ret".to_string(), 6, "return value".to_string());
+                    for p in decl.params {
+                        push(format!("${}", p.name), 6, "asm parameter".to_string());
+                    }
+                }
+                let arm_start_0 = arm_start.saturating_sub(1) as u32;
+                let arm_end_0 = arm_end as u32;
+                for label in collect_label_names(&document.text, arm_start_0, arm_end_0) {
+                    push(label, 20, "asm label".to_string());
+                }
+                for &(reg, role) in arch_registers(arch) {
+                    push(reg.to_string(), 6, format!("{arch} {role}"));
+                }
+                for mnemonic in arch_mnemonics(arch) {
+                    push((*mnemonic).to_string(), 14, format!("{arch} instruction"));
+                }
+                return Some(items);
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn definition_inline_asm_in_fol(
+    document: &EditorDocument,
+    program: &fol_resolver::ResolvedProgram,
+    analyzed_path: &Path,
+    position: LspPosition,
+) -> Option<LspLocation> {
+    let path_str = analyzed_path.to_string_lossy();
+    let line_text = asm_line(&document.text, position.line)?;
+    let code_line = strip_asm_comment(line_text);
+    let (_, _, token) = asm_token_at_position(code_line, position.character)?;
+    let doc_line_1 = position.line as usize + 1;
+    let uri = document.uri.as_str().to_string();
+
+    for unit in &program.syntax().source_units {
+        if unit.path != path_str {
+            continue;
+        }
+        for item in &unit.items {
+            let Some(decl) = extract_asm_decl(&item.node) else {
+                continue;
+            };
+            for arm in decl.arms {
+                let arm_lines = arm.body.split('\n').count().max(1);
+                let arm_start = arm.body_line;
+                let arm_end = arm_start + arm_lines.saturating_sub(1);
+                if doc_line_1 < arm_start || doc_line_1 > arm_end {
+                    continue;
+                }
+                if let Some(param_name) = token.strip_prefix('$') {
+                    if param_name != "ret" && decl.params.iter().any(|p| p.name == param_name) {
+                        if let Some(range) =
+                            find_inline_asm_param_range(&document.text, decl.name, param_name)
+                        {
+                            return Some(LspLocation { uri, range });
+                        }
+                    }
+                }
+                let arm_start_0 = arm_start.saturating_sub(1) as u32;
+                let arm_end_0 = arm_end as u32;
+                if let Some(range) =
+                    find_label_decl_range(&document.text, arm_start_0, arm_end_0, &token)
+                {
+                    return Some(LspLocation { uri, range });
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn references_inline_asm_in_fol(
+    document: &EditorDocument,
+    program: &fol_resolver::ResolvedProgram,
+    analyzed_path: &Path,
+    position: LspPosition,
+    include_declaration: bool,
+) -> Option<Vec<LspLocation>> {
+    let path_str = analyzed_path.to_string_lossy();
+    let line_text = asm_line(&document.text, position.line)?;
+    let code_line = strip_asm_comment(line_text);
+    let (_, _, token) = asm_token_at_position(code_line, position.character)?;
+    let doc_line_1 = position.line as usize + 1;
+    let uri = document.uri.as_str().to_string();
+
+    for unit in &program.syntax().source_units {
+        if unit.path != path_str {
+            continue;
+        }
+        for item in &unit.items {
+            let Some(decl) = extract_asm_decl(&item.node) else {
+                continue;
+            };
+            for arm in decl.arms {
+                let arm_lines = arm.body.split('\n').count().max(1);
+                let arm_start = arm.body_line;
+                let arm_end = arm_start + arm_lines.saturating_sub(1);
+                if doc_line_1 < arm_start || doc_line_1 > arm_end {
+                    continue;
+                }
+                let arm_start_0 = arm_start.saturating_sub(1) as u32;
+                let arm_end_0 = arm_end as u32;
+                if let Some(param_name) = token.strip_prefix('$') {
+                    if param_name != "ret" && decl.params.iter().any(|p| p.name == param_name) {
+                        let mut locs = Vec::new();
+                        if include_declaration {
+                            if let Some(r) =
+                                find_inline_asm_param_range(&document.text, decl.name, param_name)
+                            {
+                                locs.push(LspLocation {
+                                    uri: uri.clone(),
+                                    range: r,
+                                });
+                            }
+                        }
+                        let needle = format!("${param_name}");
+                        for r in collect_token_occurrences(
+                            &document.text,
+                            arm_start_0,
+                            arm_end_0,
+                            &needle,
+                        ) {
+                            locs.push(LspLocation {
+                                uri: uri.clone(),
+                                range: r,
+                            });
+                        }
+                        return Some(locs);
+                    }
+                }
+                if let Some(decl_range) =
+                    find_label_decl_range(&document.text, arm_start_0, arm_end_0, &token)
+                {
+                    let locs =
+                        collect_token_occurrences(&document.text, arm_start_0, arm_end_0, &token)
+                            .into_iter()
+                            .filter(|r| include_declaration || *r != decl_range)
+                            .map(|range| LspLocation {
+                                uri: uri.clone(),
+                                range,
+                            })
+                            .collect();
+                    return Some(locs);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_inline_asm_param_range(text: &str, fn_name: &str, param_name: &str) -> Option<LspRange> {
+    for (idx, raw) in text.split('\n').enumerate() {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let trimmed = line.trim_start();
+        if !trimmed.starts_with("asm") || !line.contains(fn_name) {
+            continue;
+        }
+        let open = line.find('(')?;
+        let close = line[open + 1..].find(')')? + open + 1;
+        let params_slice = &line[open + 1..close];
+        let prefix_chars = line[..open + 1].chars().count();
+        if let Some((start, end)) = find_token_on_line(params_slice, param_name) {
+            return Some(LspRange {
+                start: LspPosition {
+                    line: idx as u32,
+                    character: (prefix_chars + start) as u32,
+                },
+                end: LspPosition {
+                    line: idx as u32,
+                    character: (prefix_chars + end) as u32,
+                },
+            });
         }
     }
     None
@@ -1066,6 +1347,9 @@ pub(super) fn completion_asm_document(
             for label in collect_label_names(&document.text, start_line, end_line) {
                 push(label, 20, "asm label".to_string());
             }
+            for &(reg, role) in arch_registers(func.arch) {
+                push(reg.to_string(), 6, format!("{} {role}", func.arch));
+            }
             for mnemonic in arch_mnemonics(func.arch) {
                 push(
                     (*mnemonic).to_string(),
@@ -1081,6 +1365,590 @@ pub(super) fn completion_asm_document(
     }
 
     items
+}
+
+pub(super) fn semantic_tokens_asm_document(
+    document: &EditorDocument,
+    cached: Option<&AsmSnapshot>,
+) -> Vec<u32> {
+    const TOK_TYPE: u32 = 1;
+    const TOK_FUNCTION: u32 = 2;
+    const TOK_PARAMETER: u32 = 3;
+    const TOK_METHOD: u32 = 5;
+    const TOK_LABEL: u32 = 8;
+    const TOK_PROPERTY: u32 = 9;
+    const TOK_MACRO: u32 = 11;
+
+    let owned_module = cached
+        .is_none()
+        .then(|| asma::syntax::parse_module(&document.text).ok())
+        .flatten();
+    let module = cached.map(|s| &s.module).or(owned_module.as_ref());
+
+    let mut raw_tokens: Vec<(u32, u32, u32, u32, u32)> = Vec::new();
+    let mut current_arch = module
+        .and_then(|m| m.functions().next().map(|f| f.arch))
+        .unwrap_or(Arch::X86_64);
+
+    for (line_idx, raw_line) in document.text.split('\n').enumerate() {
+        let line_num = line_idx as u32;
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let code = strip_asm_comment(line);
+        let trimmed = code.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(m) = module {
+            if let Some(f) = enclosing_function(m, line_num + 1) {
+                current_arch = f.arch;
+            }
+        }
+
+        let chars: Vec<char> = code.chars().collect();
+        let mut tokens_on_line: Vec<(usize, usize, String)> = Vec::new();
+        let mut i = 0usize;
+        while i < chars.len() {
+            if is_asm_token_char(chars[i]) {
+                let start = i;
+                while i < chars.len() && is_asm_token_char(chars[i]) {
+                    i += 1;
+                }
+                tokens_on_line.push((start, i, chars[start..i].iter().collect()));
+            } else {
+                i += 1;
+            }
+        }
+        if tokens_on_line.is_empty() {
+            continue;
+        }
+
+        let is_label_decl = trimmed.ends_with(':');
+        let fn_idx = tokens_on_line.iter().position(|(_, _, w)| w == "fn");
+        let is_directive = fn_idx.is_none()
+            && tokens_on_line.first().is_some_and(|(_, _, w)| {
+                matches!(
+                    w.as_str(),
+                    ".arch" | ".abi" | ".export" | ".section" | ".data" | ".rodata"
+                )
+            });
+
+        for (idx, (start, end, word)) in tokens_on_line.iter().enumerate() {
+            let len = (*end - *start) as u32;
+            let token_type = if is_directive && idx == 0 {
+                Some(TOK_MACRO)
+            } else if let Some(fidx) = fn_idx {
+                if idx <= fidx {
+                    Some(TOK_MACRO)
+                } else if idx == fidx + 1 {
+                    Some(TOK_FUNCTION)
+                } else if matches!(
+                    word.as_str(),
+                    "i8" | "u8"
+                        | "i16"
+                        | "u16"
+                        | "i32"
+                        | "u32"
+                        | "i64"
+                        | "u64"
+                        | "f32"
+                        | "f64"
+                        | "bool"
+                        | "ptr"
+                        | "void"
+                ) {
+                    Some(TOK_TYPE)
+                } else {
+                    Some(TOK_PARAMETER)
+                }
+            } else if is_label_decl && idx == 0 {
+                Some(TOK_LABEL)
+            } else if idx == 0 {
+                Some(TOK_METHOD)
+            } else if word.starts_with('$') {
+                Some(TOK_PARAMETER)
+            } else if word.starts_with('.') {
+                Some(TOK_LABEL)
+            } else if asma::arch::parse_register(current_arch, word).is_some() {
+                Some(TOK_PROPERTY)
+            } else if module.is_some_and(|m| m.functions().any(|f| f.name == *word)) {
+                Some(TOK_FUNCTION)
+            } else {
+                None
+            };
+            if let Some(tt) = token_type {
+                raw_tokens.push((line_num, *start as u32, len, tt, 0));
+            }
+        }
+    }
+
+    raw_tokens.sort_by_key(|t| (t.0, t.1));
+    let mut encoded = Vec::with_capacity(raw_tokens.len() * 5);
+    let mut prev_line = 0u32;
+    let mut prev_col = 0u32;
+    for (line, col, len, tt, mods) in raw_tokens {
+        let delta_line = line - prev_line;
+        let delta_col = if delta_line == 0 { col - prev_col } else { col };
+        encoded.extend_from_slice(&[delta_line, delta_col, len, tt, mods]);
+        prev_line = line;
+        prev_col = col;
+    }
+    encoded
+}
+
+pub(super) fn document_highlights_asm_document(
+    document: &EditorDocument,
+    cached: Option<&AsmSnapshot>,
+    position: LspPosition,
+) -> Vec<LspDocumentHighlight> {
+    let owned_module = cached
+        .is_none()
+        .then(|| asma::syntax::parse_module(&document.text).ok())
+        .flatten();
+    let Some(module) = cached.map(|s| &s.module).or(owned_module.as_ref()) else {
+        return Vec::new();
+    };
+    let Some(line_text) = asm_line(&document.text, position.line) else {
+        return Vec::new();
+    };
+    let code_line = strip_asm_comment(line_text);
+    let Some((_, _, token)) = asm_token_at_position(code_line, position.character) else {
+        return Vec::new();
+    };
+
+    let locs = references_asm_document(document, cached, position, true);
+    if !locs.is_empty() {
+        return locs
+            .into_iter()
+            .map(|loc| {
+                let kind = asm_occurrence_highlight_kind(&document.text, loc.range);
+                LspDocumentHighlight {
+                    range: loc.range,
+                    kind: Some(kind),
+                }
+            })
+            .collect();
+    }
+
+    let target_line = position.line + 1;
+    let Some(func) = enclosing_function(module, target_line) else {
+        return Vec::new();
+    };
+    if asma::arch::parse_register(func.arch, &token).is_some() || token == "$ret" {
+        let (start_line, end_line) = function_line_bounds(&document.text, module, func);
+        return collect_token_occurrences(&document.text, start_line, end_line, &token)
+            .into_iter()
+            .map(|range| {
+                let kind = asm_occurrence_highlight_kind(&document.text, range);
+                LspDocumentHighlight {
+                    range,
+                    kind: Some(kind),
+                }
+            })
+            .collect();
+    }
+
+    Vec::new()
+}
+
+fn asm_occurrence_highlight_kind(text: &str, range: LspRange) -> u8 {
+    let Some(raw) = asm_line(text, range.start.line) else {
+        return 2;
+    };
+    let code = strip_asm_comment(raw);
+    let trimmed = code.trim();
+    if trimmed.starts_with("fn ") || trimmed.starts_with(".export fn ") || trimmed.ends_with(':') {
+        return 3;
+    }
+    let mut parts = trimmed.splitn(2, char::is_whitespace);
+    let mnemonic = parts.next().unwrap_or("");
+    let rest = parts.next().unwrap_or("");
+    if matches!(
+        mnemonic,
+        "mov"
+            | "mv"
+            | "add"
+            | "sub"
+            | "imul"
+            | "mul"
+            | "xor"
+            | "and"
+            | "or"
+            | "lea"
+            | "ldr"
+            | "ld"
+            | "pop"
+            | "vmovdqu"
+            | "vpxor"
+            | "vpaddd"
+            | "vpcmpeqb"
+            | "vpcmpgtb"
+            | "vpmovmskb"
+            | "vpbroadcastb"
+            | "vpshufb"
+            | "addi"
+            | "li"
+    ) {
+        if let Some(first_op) = rest.split(',').next() {
+            let prefix_chars = code.chars().count().saturating_sub(rest.chars().count());
+            let first_end = prefix_chars + first_op.chars().count();
+            if (range.start.character as usize) >= prefix_chars
+                && (range.end.character as usize) <= first_end
+            {
+                return 3;
+            }
+        }
+    }
+    2
+}
+
+pub(super) fn folding_ranges_asm_document(
+    document: &EditorDocument,
+    cached: Option<&AsmSnapshot>,
+) -> Vec<LspFoldingRange> {
+    let mut folds = Vec::new();
+    let owned_module = cached
+        .is_none()
+        .then(|| asma::syntax::parse_module(&document.text).ok())
+        .flatten();
+    if let Some(module) = cached.map(|s| &s.module).or(owned_module.as_ref()) {
+        for func in module.functions() {
+            let (start_line, end_line) = function_line_bounds(&document.text, module, func);
+            let mut last_non_empty = start_line;
+            for line_idx in start_line..end_line {
+                if asm_line(&document.text, line_idx).is_some_and(|l| !l.trim().is_empty()) {
+                    last_non_empty = line_idx;
+                }
+            }
+            if last_non_empty > start_line {
+                folds.push(LspFoldingRange {
+                    start_line,
+                    start_character: None,
+                    end_line: last_non_empty,
+                    end_character: None,
+                    kind: Some("region".to_string()),
+                });
+            }
+        }
+    }
+
+    let mut run_start: Option<u32> = None;
+    let mut run_end = 0u32;
+    for (idx, raw) in document.text.split('\n').enumerate() {
+        let trimmed = raw.trim();
+        if trimmed.starts_with(';') || trimmed.starts_with("//") {
+            if run_start.is_none() {
+                run_start = Some(idx as u32);
+            }
+            run_end = idx as u32;
+        } else if let Some(s) = run_start.take() {
+            if run_end > s {
+                folds.push(LspFoldingRange {
+                    start_line: s,
+                    start_character: None,
+                    end_line: run_end,
+                    end_character: None,
+                    kind: Some("comment".to_string()),
+                });
+            }
+        }
+    }
+    if let Some(s) = run_start {
+        if run_end > s {
+            folds.push(LspFoldingRange {
+                start_line: s,
+                start_character: None,
+                end_line: run_end,
+                end_character: None,
+                kind: Some("comment".to_string()),
+            });
+        }
+    }
+    folds
+}
+
+pub(super) fn prepare_rename_asm_document(
+    document: &EditorDocument,
+    cached: Option<&AsmSnapshot>,
+    position: LspPosition,
+) -> Option<LspPrepareRenameResult> {
+    let owned_module = cached
+        .is_none()
+        .then(|| asma::syntax::parse_module(&document.text).ok())
+        .flatten();
+    let module = cached.map(|s| &s.module).or(owned_module.as_ref())?;
+    let line_text = asm_line(&document.text, position.line)?;
+    let code_line = strip_asm_comment(line_text);
+    let (tok_start, tok_end, token) = asm_token_at_position(code_line, position.character)?;
+    let range = LspRange {
+        start: LspPosition {
+            line: position.line,
+            character: tok_start as u32,
+        },
+        end: LspPosition {
+            line: position.line,
+            character: tok_end as u32,
+        },
+    };
+
+    if token == "$ret"
+        || matches!(
+            token.as_str(),
+            ".arch" | ".abi" | ".export" | ".section" | ".data" | ".rodata" | "fn"
+        )
+    {
+        return None;
+    }
+
+    if module.functions().any(|f| f.name == token) {
+        return Some(LspPrepareRenameResult {
+            range,
+            placeholder: token,
+        });
+    }
+
+    let func = enclosing_function(module, position.line + 1)?;
+    let (start_line, end_line) = function_line_bounds(&document.text, module, func);
+    if let Some(param_name) = token.strip_prefix('$') {
+        if func
+            .sig
+            .param_locations(func.arch)
+            .iter()
+            .any(|(n, _, _)| n == param_name)
+        {
+            return Some(LspPrepareRenameResult {
+                range,
+                placeholder: param_name.to_string(),
+            });
+        }
+    } else if func
+        .sig
+        .param_locations(func.arch)
+        .iter()
+        .any(|(n, _, _)| n == &token)
+        && func
+            .span
+            .is_some_and(|s| s.line.saturating_sub(1) == position.line)
+    {
+        return Some(LspPrepareRenameResult {
+            range,
+            placeholder: token,
+        });
+    } else if find_label_decl_range(&document.text, start_line, end_line, &token).is_some() {
+        return Some(LspPrepareRenameResult {
+            range,
+            placeholder: token,
+        });
+    }
+
+    None
+}
+
+pub(super) fn rename_asm_document(
+    document: &EditorDocument,
+    cached: Option<&AsmSnapshot>,
+    position: LspPosition,
+    new_name: &str,
+) -> EditorResult<LspWorkspaceEdit> {
+    let trimmed = new_name.trim();
+    if trimmed.is_empty() {
+        return Err(EditorError::new(
+            EditorErrorKind::InvalidInput,
+            "rename target name cannot be empty",
+        ));
+    }
+    let Some(prep) = prepare_rename_asm_document(document, cached, position) else {
+        return Err(EditorError::new(
+            EditorErrorKind::InvalidInput,
+            format!(
+                "no renameable asm symbol at {}:{}",
+                position.line, position.character
+            ),
+        ));
+    };
+    let locs = references_asm_document(document, cached, position, true);
+    if locs.is_empty() {
+        return Err(EditorError::new(
+            EditorErrorKind::InvalidInput,
+            "no references found for asm rename target",
+        ));
+    }
+    let clean_new = trimmed.strip_prefix('$').unwrap_or(trimmed);
+    let is_param = prep.placeholder != trimmed || {
+        let line_text = asm_line(&document.text, position.line).unwrap_or("");
+        asm_token_at_position(strip_asm_comment(line_text), position.character)
+            .is_some_and(|(_, _, tok)| tok.starts_with('$'))
+            || locs.iter().any(|loc| {
+                asm_line(&document.text, loc.range.start.line)
+                    .and_then(|l| l.chars().nth(loc.range.start.character as usize))
+                    == Some('$')
+            })
+    };
+
+    let mut edits = Vec::new();
+    for loc in locs {
+        let starts_with_dollar = asm_line(&document.text, loc.range.start.line)
+            .and_then(|l| l.chars().nth(loc.range.start.character as usize))
+            == Some('$');
+        let replacement = if is_param && starts_with_dollar {
+            format!("${clean_new}")
+        } else if is_param {
+            clean_new.to_string()
+        } else {
+            trimmed.to_string()
+        };
+        edits.push(LspTextEdit {
+            range: loc.range,
+            new_text: replacement,
+        });
+    }
+    let mut changes = BTreeMap::new();
+    changes.insert(document.uri.as_str().to_string(), edits);
+    Ok(LspWorkspaceEdit { changes })
+}
+
+pub(super) fn signature_help_asm_document(
+    document: &EditorDocument,
+    cached: Option<&AsmSnapshot>,
+    position: LspPosition,
+) -> Option<LspSignatureHelp> {
+    let owned_module = cached
+        .is_none()
+        .then(|| asma::syntax::parse_module(&document.text).ok())
+        .flatten();
+    let module = cached.map(|s| &s.module).or(owned_module.as_ref())?;
+    let line_text = asm_line(&document.text, position.line)?;
+    let code_line = strip_asm_comment(line_text);
+    let trimmed = code_line.trim();
+    let callee = trimmed
+        .strip_prefix("call ")
+        .or_else(|| trimmed.strip_prefix("bl "))
+        .or_else(|| trimmed.strip_prefix("jal "))
+        .map(|rest| {
+            rest.trim()
+                .chars()
+                .take_while(|c| is_asm_token_char(*c))
+                .collect::<String>()
+        })?;
+    let func = module.functions().find(|f| f.name == callee)?;
+    let param_locs = func.sig.param_locations(func.arch);
+    let params_info: Vec<LspParameterInformation> = param_locs
+        .iter()
+        .map(|(name, ty, loc)| LspParameterInformation {
+            label: format!("{name}: {ty} [{}]", format_abi_loc(loc)),
+        })
+        .collect();
+    let params_str = params_info
+        .iter()
+        .map(|p| p.label.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let ret_loc = func
+        .sig
+        .return_location(func.arch)
+        .map(|l| format!(" -> {}", format_abi_loc(&l)))
+        .unwrap_or_default();
+    let label = format!(
+        "fn {}({params_str}): {}{ret_loc} [{} / {}]",
+        func.name, func.sig.ret, func.arch, func.sig.calling_conv
+    );
+    Some(LspSignatureHelp {
+        signatures: vec![LspSignatureInformation {
+            label,
+            parameters: params_info,
+        }],
+        active_signature: Some(0),
+        active_parameter: Some(0),
+    })
+}
+
+pub(super) fn code_actions_asm_document(
+    document: &EditorDocument,
+    cached: Option<&AsmSnapshot>,
+    uri: &str,
+    range: LspRange,
+) -> Vec<LspCodeAction> {
+    let owned_module;
+    let owned_report;
+    let (module, report) = match cached {
+        Some(snap) => (&snap.module, &snap.report),
+        None => {
+            let Ok(m) = asma::syntax::parse_module(&document.text) else {
+                return Vec::new();
+            };
+            owned_module = m;
+            owned_report = asma::analyze::analyze_module(&owned_module);
+            (&owned_module, &owned_report)
+        }
+    };
+
+    let mut actions = Vec::new();
+    for (func, analysis) in module.functions().zip(report.functions.iter()) {
+        if analysis.callee_saved_clobbered.is_empty() {
+            continue;
+        }
+        let (start_line, end_line) = function_line_bounds(&document.text, module, func);
+        if range.end.line < start_line || range.start.line > end_line {
+            continue;
+        }
+        let entry_line = start_line + 1;
+        let ret_lines: Vec<u32> = (start_line..end_line)
+            .filter(|&l| {
+                asm_line(&document.text, l)
+                    .map(|raw| strip_asm_comment(raw).trim() == "ret")
+                    .unwrap_or(false)
+            })
+            .collect();
+        for reg in &analysis.callee_saved_clobbered {
+            let (save_inst, restore_inst) = match func.arch {
+                Arch::X86_64 => (format!("    push {reg}\n"), format!("    pop {reg}\n")),
+                Arch::Aarch64 => (
+                    format!("    str {reg}, [sp, #-16]!\n"),
+                    format!("    ldr {reg}, [sp], #16\n"),
+                ),
+                Arch::Riscv64 => (
+                    format!("    addi sp, sp, -16\n    sd {reg}, 0(sp)\n"),
+                    format!("    ld {reg}, 0(sp)\n    addi sp, sp, 16\n"),
+                ),
+            };
+            let mut edits = vec![LspTextEdit {
+                range: LspRange {
+                    start: LspPosition {
+                        line: entry_line,
+                        character: 0,
+                    },
+                    end: LspPosition {
+                        line: entry_line,
+                        character: 0,
+                    },
+                },
+                new_text: save_inst,
+            }];
+            for &ret_line in &ret_lines {
+                edits.push(LspTextEdit {
+                    range: LspRange {
+                        start: LspPosition {
+                            line: ret_line,
+                            character: 0,
+                        },
+                        end: LspPosition {
+                            line: ret_line,
+                            character: 0,
+                        },
+                    },
+                    new_text: restore_inst.clone(),
+                });
+            }
+            let mut changes = BTreeMap::new();
+            changes.insert(uri.to_string(), edits);
+            actions.push(LspCodeAction {
+                title: format!("Save/restore callee-saved register {reg}"),
+                kind: "quickfix".to_string(),
+                diagnostics: Vec::new(),
+                edit: LspWorkspaceEdit { changes },
+            });
+        }
+    }
+    actions
 }
 
 pub(super) fn document_symbols_asm_document(
@@ -1344,16 +2212,155 @@ fn find_token_on_line(code_line: &str, target: &str) -> Option<(usize, usize)> {
 fn arch_mnemonics(arch: Arch) -> &'static [&'static str] {
     match arch {
         Arch::X86_64 => &[
-            "mov", "add", "sub", "imul", "xor", "and", "or", "cmp", "test", "lea", "jmp", "je",
-            "jne", "jl", "jle", "jg", "jge", "call", "ret", "push", "pop",
+            "mov",
+            "movzx",
+            "movsx",
+            "add",
+            "sub",
+            "imul",
+            "idiv",
+            "xor",
+            "and",
+            "or",
+            "not",
+            "neg",
+            "shl",
+            "shr",
+            "sar",
+            "cmp",
+            "test",
+            "lea",
+            "cmove",
+            "cmovne",
+            "jmp",
+            "je",
+            "jne",
+            "jl",
+            "jle",
+            "jg",
+            "jge",
+            "jb",
+            "jae",
+            "call",
+            "ret",
+            "push",
+            "pop",
+            "nop",
+            "cpuid",
+            "xchg",
+            "tzcnt",
+            "lzcnt",
+            "popcnt",
+            "pext",
+            "pdep",
+            "vmovdqu",
+            "vmovdqa",
+            "vpxor",
+            "vpaddd",
+            "vpcmpeqb",
+            "vpcmpgtb",
+            "vpmovmskb",
+            "vpbroadcastb",
+            "vpshufb",
+            "vpunpcklbw",
+            "vpunpckhbw",
+            "vpmullw",
+            "vpackuswb",
+            "vpsrlw",
+            "vaddps",
+            "vmulps",
+            "vfmadd231ps",
+            "pcmpeqb",
+            "pcmpgtb",
+            "pmovmskb",
+            "pshufb",
+            "pmullw",
+            "packuswb",
+            "psrlw",
+            "vzeroupper",
         ],
         Arch::Aarch64 => &[
-            "mov", "add", "sub", "mul", "cmp", "b", "bl", "beq", "bne", "ldr", "str", "stp", "ldp",
-            "ret",
+            "mov", "add", "sub", "mul", "madd", "sdiv", "udiv", "and", "orr", "eor", "lsl", "lsr",
+            "asr", "cmp", "csel", "b", "bl", "beq", "bne", "blt", "bge", "cbz", "cbnz", "ldr",
+            "str", "ldrb", "strb", "stp", "ldp", "ret", "ld1", "st1", "cmeq", "cmgt", "tbl",
+            "zip1", "zip2", "addv", "ldxr", "stxr", "dmb",
         ],
         Arch::Riscv64 => &[
-            "mv", "add", "sub", "mul", "and", "or", "xor", "ld", "sd", "j", "jal", "beq", "bne",
-            "ret",
+            "mv", "li", "add", "addi", "addw", "sub", "subw", "mul", "div", "and", "or", "xor",
+            "slli", "srli", "srai", "slt", "sltu", "ld", "sd", "lw", "sw", "lb", "sb", "j", "jal",
+            "jalr", "beq", "bne", "blt", "bge", "bltu", "bgeu", "auipc", "lui", "ret", "vsetvli",
+            "vle8.v", "vse8.v", "vmseq.vi", "vadd.vv", "vxor.vv", "lr.d", "sc.d", "amoadd.d",
+        ],
+    }
+}
+
+fn arch_registers(arch: Arch) -> &'static [(&'static str, &'static str)] {
+    match arch {
+        Arch::X86_64 => &[
+            ("rax", "return / caller-saved"),
+            ("rcx", "arg4 / caller-saved"),
+            ("rdx", "arg3 / caller-saved"),
+            ("rbx", "callee-saved"),
+            ("rsp", "stack pointer"),
+            ("rbp", "frame pointer / callee-saved"),
+            ("rsi", "arg2 / caller-saved"),
+            ("rdi", "arg1 / caller-saved"),
+            ("r8", "arg5 / caller-saved"),
+            ("r9", "arg6 / caller-saved"),
+            ("r10", "caller-saved"),
+            ("r11", "caller-saved"),
+            ("r12", "callee-saved"),
+            ("r13", "callee-saved"),
+            ("r14", "callee-saved"),
+            ("r15", "callee-saved"),
+            ("xmm0", "fp/simd arg1 & return"),
+            ("xmm1", "fp/simd arg2"),
+            ("xmm2", "fp/simd arg3"),
+            ("xmm3", "fp/simd arg4"),
+            ("ymm0", "avx2 256-bit vector"),
+            ("ymm1", "avx2 256-bit vector"),
+            ("ymm2", "avx2 256-bit vector"),
+            ("ymm3", "avx2 256-bit vector"),
+        ],
+        Arch::Aarch64 => &[
+            ("x0", "arg1 / return"),
+            ("x1", "arg2"),
+            ("x2", "arg3"),
+            ("x3", "arg4"),
+            ("x4", "arg5"),
+            ("x5", "arg6"),
+            ("x6", "arg7"),
+            ("x7", "arg8"),
+            ("x9", "caller-saved"),
+            ("x10", "caller-saved"),
+            ("x19", "callee-saved"),
+            ("x20", "callee-saved"),
+            ("x29", "frame pointer"),
+            ("x30", "link register"),
+            ("sp", "stack pointer"),
+            ("v0", "neon/fp arg1 & return"),
+            ("v1", "neon/fp arg2"),
+            ("v2", "neon/fp vector"),
+            ("v3", "neon/fp vector"),
+        ],
+        Arch::Riscv64 => &[
+            ("a0", "arg1 / return"),
+            ("a1", "arg2 / return"),
+            ("a2", "arg3"),
+            ("a3", "arg4"),
+            ("a4", "arg5"),
+            ("a5", "arg6"),
+            ("a6", "arg7"),
+            ("a7", "arg8"),
+            ("t0", "caller-saved temp"),
+            ("t1", "caller-saved temp"),
+            ("t2", "caller-saved temp"),
+            ("s0", "callee-saved / fp"),
+            ("s1", "callee-saved"),
+            ("sp", "stack pointer"),
+            ("ra", "return address"),
+            ("v0", "rvv vector"),
+            ("v1", "rvv vector"),
         ],
     }
 }

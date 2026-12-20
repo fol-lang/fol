@@ -510,3 +510,280 @@ fn lsp_inline_asm_single_line_arm_hover_resolves_mnemonic_and_params() {
 
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn lsp_asm_full_parity_tokens_highlights_folds_rename_sighelp_and_code_action() {
+    let root = std::env::temp_dir().join("fol_asm_full_parity_test");
+    fs::create_dir_all(&root).unwrap();
+    let asm_path = root.join("kernel.asm");
+    let asm_text = concat!(
+        "// header comment 1\n",
+        "// header comment 2\n",
+        ".arch x86_64\n",
+        ".abi sysv64\n",
+        ".export fn helper(n: i64) -> i64 {\n",
+        "    mov rbx, $n\n",
+        ".loop:\n",
+        "    sub rbx, 1\n",
+        "    jne .loop\n",
+        "    mov $ret, rbx\n",
+        "    ret\n",
+        "}\n",
+        "\n",
+        ".export fn caller(x: i64) -> i64 {\n",
+        "    call helper\n",
+        "    ret\n",
+        "}\n",
+    );
+    fs::write(&asm_path, asm_text).unwrap();
+    let asm_uri = EditorDocumentUri::from_file_path(asm_path).unwrap();
+
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, asm_uri.as_str().to_string(), asm_text);
+
+    // 1. Semantic tokens
+    let tokens = server.semantic_tokens(&asm_uri).unwrap();
+    assert!(
+        tokens.data.len() >= 25,
+        "expected rich semantic tokens for .asm, got {} ints",
+        tokens.data.len()
+    );
+
+    // 2. Document highlights on `rbx` (Write at line 5, Read/Write at line 7, Read at line 9)
+    let rbx_col = asm_text.lines().nth(5).unwrap().find("rbx").unwrap() as u32;
+    let highlights = server
+        .document_highlights(
+            &asm_uri,
+            LspPosition {
+                line: 5,
+                character: rbx_col,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        highlights.len(),
+        3,
+        "expected 3 highlights for rbx: {highlights:?}"
+    );
+    assert_eq!(highlights[0].kind, Some(3), "mov dst should be Write (3)");
+    assert_eq!(highlights[2].kind, Some(2), "mov src should be Read (2)");
+
+    // 3. Folding ranges: comment group (0..1) + 2 function bodies
+    let folds = server.folding_ranges(&asm_uri).unwrap();
+    assert!(
+        folds
+            .iter()
+            .any(|f| f.kind.as_deref() == Some("comment") && f.start_line == 0 && f.end_line == 1),
+        "expected comment fold: {folds:?}"
+    );
+    assert!(
+        folds
+            .iter()
+            .filter(|f| f.kind.as_deref() == Some("region"))
+            .count()
+            >= 2,
+        "expected 2 function body folds: {folds:?}"
+    );
+
+    // 4. Prepare rename & rename on label `.loop`
+    let loop_col = asm_text.lines().nth(8).unwrap().find(".loop").unwrap() as u32 + 1;
+    let prep = server
+        .prepare_rename(
+            &asm_uri,
+            LspPosition {
+                line: 8,
+                character: loop_col,
+            },
+        )
+        .unwrap()
+        .expect("prepare_rename on label .loop");
+    assert_eq!(prep.placeholder, ".loop");
+    let rename_edit = server
+        .rename(
+            &asm_uri,
+            LspPosition {
+                line: 8,
+                character: loop_col,
+            },
+            ".retry",
+        )
+        .unwrap();
+    let edits = rename_edit.changes.get(asm_uri.as_str()).unwrap();
+    assert_eq!(
+        edits.len(),
+        2,
+        "rename .loop should edit decl and jump: {edits:?}"
+    );
+    assert!(edits.iter().all(|e| e.new_text == ".retry"));
+
+    // 5. Rename `$n` updates both header param `n` and `$n` usage
+    let param_col = asm_text.lines().nth(5).unwrap().find("$n").unwrap() as u32 + 1;
+    let param_edit = server
+        .rename(
+            &asm_uri,
+            LspPosition {
+                line: 5,
+                character: param_col,
+            },
+            "count",
+        )
+        .unwrap();
+    let pedits = param_edit.changes.get(asm_uri.as_str()).unwrap();
+    assert_eq!(
+        pedits.len(),
+        2,
+        "rename $n should update header & use: {pedits:?}"
+    );
+    assert!(pedits.iter().any(|e| e.new_text == "count"));
+    assert!(pedits.iter().any(|e| e.new_text == "$count"));
+
+    // 6. Signature help on `call helper`
+    let call_col = asm_text.lines().nth(14).unwrap().find("helper").unwrap() as u32 + 2;
+    let sig = server
+        .signature_help(
+            &asm_uri,
+            LspPosition {
+                line: 14,
+                character: call_col,
+            },
+        )
+        .unwrap()
+        .expect("signature help on call helper");
+    assert!(sig.signatures[0]
+        .label
+        .contains("fn helper(n: i64 [rdi]): i64 -> rax"));
+
+    // 7. Code action for callee-saved clobber `rbx`
+    let actions = server
+        .code_actions(
+            &asm_uri,
+            crate::LspRange {
+                start: LspPosition {
+                    line: 5,
+                    character: 0,
+                },
+                end: LspPosition {
+                    line: 5,
+                    character: 15,
+                },
+            },
+            &[],
+        )
+        .unwrap();
+    assert!(
+        actions.iter().any(|a| a.title.contains("rbx")),
+        "expected push/pop quickfix for clobbered rbx: {actions:?}"
+    );
+
+    // 8. Completion includes physical registers & AVX2 SIMD mnemonics
+    let comp = server
+        .completion(
+            &asm_uri,
+            LspPosition {
+                line: 7,
+                character: 4,
+            },
+            None,
+        )
+        .unwrap();
+    let labels: Vec<&str> = comp.items.iter().map(|i| i.label.as_str()).collect();
+    assert!(
+        labels.contains(&"rax") && labels.contains(&"ymm0") && labels.contains(&"vpcmpeqb"),
+        "expected registers and AVX2 mnemonics in .asm completion, got: {labels:?}"
+    );
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn lsp_inline_asm_in_fol_supports_completion_definition_references_and_option_hover() {
+    let (root, uri_str) = sample_package_root("asm-lsp-inline-full");
+    let fol_text = concat!(
+        "asm[allow_unsaved] loop_fast(a: i64): i64 = {\n",
+        "    x86_64 = {\n",
+        "        mov $ret, $a\n",
+        "    .again:\n",
+        "        sub $ret, 1\n",
+        "        jne .again\n",
+        "        ret\n",
+        "    };\n",
+        "};\n",
+        "fun[] main(): int = { return 0; };\n",
+    );
+    fs::write(root.join("src/main.fol"), fol_text).unwrap();
+    let uri = EditorDocumentUri::parse(&uri_str).unwrap();
+
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, uri_str, fol_text);
+
+    // Completion inside inline asm arm
+    let comp = server
+        .completion(
+            &uri,
+            LspPosition {
+                line: 4,
+                character: 8,
+            },
+            None,
+        )
+        .unwrap();
+    let labels: Vec<&str> = comp.items.iter().map(|i| i.label.as_str()).collect();
+    assert!(
+        labels.contains(&"$a")
+            && labels.contains(&"$ret")
+            && labels.contains(&".again")
+            && labels.contains(&"rax")
+            && labels.contains(&"vpcmpeqb"),
+        "inline asm completion missing expected items: {labels:?}"
+    );
+
+    // Go-to-def on `$a` jumps to param on line 0
+    let a_col = fol_text.lines().nth(2).unwrap().find("$a").unwrap() as u32 + 1;
+    let def = server
+        .definition(
+            &uri,
+            LspPosition {
+                line: 2,
+                character: a_col,
+            },
+        )
+        .unwrap()
+        .expect("definition for $a inside inline asm");
+    assert_eq!(def.range.start.line, 0);
+
+    // References on `.again` finds decl (line 3) and jump (line 5)
+    let lbl_col = fol_text.lines().nth(5).unwrap().find(".again").unwrap() as u32 + 1;
+    let refs = server
+        .references(
+            &uri,
+            LspPosition {
+                line: 5,
+                character: lbl_col,
+            },
+            true,
+        )
+        .unwrap();
+    assert_eq!(refs.len(), 2, "expected 2 refs for .again: {refs:?}");
+
+    // Hover on `allow_unsaved` option
+    let opt_col = fol_text
+        .lines()
+        .next()
+        .unwrap()
+        .find("allow_unsaved")
+        .unwrap() as u32
+        + 2;
+    let opt_hover = server
+        .hover(
+            &uri,
+            LspPosition {
+                line: 0,
+                character: opt_col,
+            },
+        )
+        .unwrap()
+        .expect("hover on allow_unsaved");
+    assert!(opt_hover.contents.contains("callee-saved"));
+
+    fs::remove_dir_all(root).ok();
+}
