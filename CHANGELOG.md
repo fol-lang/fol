@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.7.14] - 2026-12-20
+
+### <!-- 0 -->⛰️  Features
+
+- Async background proof worker with progress
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.7.14
+
+### <!-- 4 -->⚡ Performance
+
+- Cache LineIndex and resilient snapshots
+
 ## [0.7.13] - 2026-12-20
 
 ### <!-- 0 -->⛰️  Features

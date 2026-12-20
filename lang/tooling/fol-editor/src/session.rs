@@ -4,11 +4,13 @@ use crate::{
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditorConfig {
     pub full_document_sync: bool,
     pub root_markers: Vec<String>,
+    pub async_proofs: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -19,6 +21,7 @@ pub struct EditorSession {
     pub(crate) workspace_roots: BTreeMap<PathBuf, EditorWorkspaceRoots>,
     pub(crate) diagnostic_snapshots: BTreeMap<String, CachedDiagnosticSnapshot>,
     pub(crate) semantic_snapshots: BTreeMap<String, CachedSemanticSnapshot>,
+    pub(crate) last_good_snapshots: BTreeMap<String, Arc<crate::lsp::semantic::SemanticSnapshot>>,
     pub shutdown_requested: bool,
 }
 
@@ -31,6 +34,7 @@ impl Default for EditorConfig {
                 "build.fol".to_string(),
                 ".git".to_string(),
             ],
+            async_proofs: false,
         }
     }
 }
@@ -44,6 +48,7 @@ impl EditorSession {
             workspace_roots: BTreeMap::new(),
             diagnostic_snapshots: BTreeMap::new(),
             semantic_snapshots: BTreeMap::new(),
+            last_good_snapshots: BTreeMap::new(),
             shutdown_requested: false,
         }
     }

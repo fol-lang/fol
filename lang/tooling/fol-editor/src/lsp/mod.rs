@@ -4,7 +4,7 @@ pub(crate) mod completion_helpers;
 mod foreign;
 mod proofs;
 mod rename;
-mod semantic;
+pub(crate) mod semantic;
 mod transport;
 mod types;
 
@@ -53,6 +53,13 @@ fn editor_completion_to_lsp(item: EditorCompletionItem) -> LspCompletionItem {
         insert_text: item.insert_text,
         insert_text_format,
         additional_text_edits: Vec::new(),
+    }
+}
+
+fn request_id_key(id: &JsonRpcId) -> String {
+    match id {
+        JsonRpcId::Number(n) => format!("n:{n}"),
+        JsonRpcId::String(s) => format!("s:{s}"),
     }
 }
 
@@ -340,7 +347,6 @@ fn selection_range_to_utf16(text: &str, selection: &mut LspSelectionRange) {
 }
 
 use crate::workspace::{discover_workspace_roots, overlay_source_path};
-use analysis::analyze_document_semantics;
 use completion_helpers::{completion_context_with_lsp, completion_cursor_is_protected};
 use std::collections::BTreeSet;
 use std::fs;
@@ -354,6 +360,17 @@ pub(crate) fn semantic_token_type_names() -> &'static [&'static str] {
 
 type DiagnosticGroups = std::collections::BTreeMap<String, Vec<crate::LspDiagnostic>>;
 
+pub(super) struct BackgroundProofJob {
+    pub(super) uri: String,
+    pub(super) document_text: String,
+    pub(super) proof_input: fol_proof::front::ProofInput,
+    pub(super) typed_workspace: Option<fol_typecheck::TypedWorkspace>,
+    pub(super) cache_path: Option<PathBuf>,
+    pub(super) analyzed_path: String,
+    pub(super) source_path: String,
+    pub(super) base_diagnostics: Vec<crate::LspDiagnostic>,
+}
+
 pub struct EditorLspServer {
     pub session: EditorSession,
     /// Last per-URI diagnostic groups contributed by each open document's
@@ -362,6 +379,7 @@ pub struct EditorLspServer {
     /// still diagnosed by another open document.
     published_diagnostics_by_document: std::collections::BTreeMap<String, DiagnosticGroups>,
     workspace_roots: Vec<PathBuf>,
+    cancelled_requests: std::collections::BTreeSet<String>,
 }
 
 impl EditorLspServer {
@@ -370,13 +388,61 @@ impl EditorLspServer {
             session: EditorSession::new(config),
             published_diagnostics_by_document: std::collections::BTreeMap::new(),
             workspace_roots: Vec::new(),
+            cancelled_requests: std::collections::BTreeSet::new(),
         }
+    }
+
+    pub(super) fn pending_proof_job(&self, uri: &str) -> Option<BackgroundProofJob> {
+        let cached = self.session.semantic_snapshots.get(uri)?;
+        let snapshot = &cached.snapshot;
+        let proof_input = snapshot.proof_input.clone()?;
+        snapshot.typed_workspace.as_ref()?;
+        let parsed_uri = EditorDocumentUri::parse(uri).ok()?;
+        let document = self.session.documents.get(&parsed_uri)?;
+        let analyzed_path = snapshot
+            .analyzed_path
+            .as_ref()?
+            .to_string_lossy()
+            .to_string();
+        let source_path = snapshot.source_document_path.to_string_lossy().to_string();
+        let cache_path = snapshot
+            .source_package_root
+            .as_deref()
+            .map(proofs::lsp_proof_cache_path);
+        let base_diagnostics = self
+            .session
+            .diagnostic_snapshots
+            .get(uri)
+            .map(|c| c.diagnostics.clone())
+            .unwrap_or_default();
+        Some(BackgroundProofJob {
+            uri: uri.to_string(),
+            document_text: document.text.clone(),
+            proof_input,
+            typed_workspace: snapshot.typed_workspace.clone(),
+            cache_path,
+            analyzed_path,
+            source_path,
+            base_diagnostics,
+        })
     }
 
     pub fn handle_request(
         &mut self,
         request: JsonRpcRequest,
     ) -> EditorResult<Option<JsonRpcResponse>> {
+        let req_key = request_id_key(&request.id);
+        if self.cancelled_requests.remove(&req_key) {
+            return Ok(Some(JsonRpcResponse {
+                jsonrpc: "2.0".to_string(),
+                id: request.id,
+                result: None,
+                error: Some(JsonRpcError {
+                    code: -32800,
+                    message: "request cancelled".to_string(),
+                }),
+            }));
+        }
         match request.method.as_str() {
             "initialize" => {
                 if let Some(params) = request
@@ -963,6 +1029,7 @@ impl EditorLspServer {
             "textDocument/didClose" => {
                 let params: LspDidCloseTextDocumentParams = from_params(notification.params)?;
                 let uri = EditorDocumentUri::parse(&params.text_document.uri)?;
+                self.session.last_good_snapshots.remove(uri.as_str());
                 let had_diagnostics = self
                     .published_diagnostics_by_document
                     .get(uri.as_str())
@@ -1000,6 +1067,17 @@ impl EditorLspServer {
                     .collect();
                 let remap = paths.iter().any(|path| is_workspace_configuration(path));
                 self.refresh_analysis(None, false, &paths, remap)
+            }
+            "$/cancelRequest" => {
+                if let Some(id_val) = notification.params.as_ref().and_then(|p| p.get("id")) {
+                    if let Ok(id) = fol_json::from_value::<JsonRpcId>(id_val.clone()) {
+                        if self.cancelled_requests.len() > 256 {
+                            self.cancelled_requests.clear();
+                        }
+                        self.cancelled_requests.insert(request_id_key(&id));
+                    }
+                }
+                Ok(Vec::new())
             }
             _ => Ok(Vec::new()),
         }
@@ -1724,15 +1802,44 @@ impl EditorLspServer {
         }
         let completion_context = completion_context_with_lsp(&document, position, context);
         let snapshot = self.semantic_snapshot(uri, &document)?;
-        Ok(LspCompletionList {
-            is_incomplete: false,
-            items: snapshot
-                .completion_items(
+        let raw_items = if snapshot.resolved_workspace.is_none() {
+            if let completion_helpers::CompletionContext::DotTrigger {
+                receiver: Some(ref receiver),
+            } = completion_context
+            {
+                self.session
+                    .last_good_snapshots
+                    .get(uri.as_str())
+                    .and_then(|last_good| {
+                        last_good.dot_member_completion_items(&document, receiver, position)
+                    })
+                    .unwrap_or_else(|| {
+                        snapshot.completion_items(
+                            &document,
+                            position,
+                            completion_context,
+                            Some(&self.session.documents),
+                        )
+                    })
+            } else {
+                snapshot.completion_items(
                     &document,
                     position,
                     completion_context,
                     Some(&self.session.documents),
                 )
+            }
+        } else {
+            snapshot.completion_items(
+                &document,
+                position,
+                completion_context,
+                Some(&self.session.documents),
+            )
+        };
+        Ok(LspCompletionList {
+            is_incomplete: false,
+            items: raw_items
                 .into_iter()
                 .map(editor_completion_to_lsp)
                 .collect(),
@@ -1849,8 +1956,17 @@ impl EditorLspServer {
         let snapshot = self.semantic_snapshot(uri, &document)?;
         let mut hints = if asm::is_asm_path(document.path.as_path()) {
             asm::inlay_hints_asm_document(&document, snapshot.asm_snapshot.as_ref(), range)
-        } else {
+        } else if snapshot.resolved_workspace.is_some() {
             snapshot.inlay_hints(&document, range)
+        } else if let Some(last_good) = self.session.last_good_snapshots.get(uri.as_str()) {
+            let max_line = document.text.split('\n').count().saturating_sub(1) as u32;
+            last_good
+                .inlay_hints(&document, range)
+                .into_iter()
+                .filter(|h| h.position.line <= max_line)
+                .collect()
+        } else {
+            Vec::new()
         };
         for hint in &mut hints {
             if let Some(position) =
@@ -1874,8 +1990,17 @@ impl EditorLspServer {
         let snapshot = self.semantic_snapshot(uri, &document)?;
         let mut lenses = if asm::is_asm_path(document.path.as_path()) {
             asm::code_lenses_asm_document(&document, snapshot.asm_snapshot.as_ref())
-        } else {
+        } else if snapshot.resolved_workspace.is_some() {
             snapshot.code_lenses(uri.as_str())
+        } else if let Some(last_good) = self.session.last_good_snapshots.get(uri.as_str()) {
+            let max_line = document.text.split('\n').count().saturating_sub(1) as u32;
+            last_good
+                .code_lenses(uri.as_str())
+                .into_iter()
+                .filter(|l| l.range.start.line <= max_line)
+                .collect()
+        } else {
+            Vec::new()
         };
         for lens in &mut lenses {
             if let Some(range) = crate::positions::scalar_range_to_utf16(&document.text, lens.range)
@@ -2058,12 +2183,18 @@ impl EditorLspServer {
         }
 
         let mapping = self.document_mapping(document, uri)?;
-        let snapshot = Arc::new(analyze_document_semantics(
+        let snapshot = Arc::new(analysis::analyze_document_semantics_with_options(
             document,
             &mapping,
             self.session.documents.iter().map(|(_, opened)| opened),
+            self.session.config.async_proofs,
         )?);
         if self.session.documents.get(uri).is_some() {
+            if snapshot.resolved_workspace.is_some() && snapshot.typed_workspace.is_some() {
+                self.session
+                    .last_good_snapshots
+                    .insert(uri.as_str().to_string(), Arc::clone(&snapshot));
+            }
             self.session.semantic_snapshots.insert(
                 uri.as_str().to_string(),
                 analysis::CachedSemanticSnapshot {

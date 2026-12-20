@@ -1,124 +1,291 @@
-use super::{EditorLspServer, JsonRpcError, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse};
-use crate::{EditorConfig, EditorError, EditorErrorKind, EditorResult};
+use super::{
+    BackgroundProofJob, EditorLspServer, JsonRpcError, JsonRpcNotification, JsonRpcRequest,
+    JsonRpcResponse, LspPublishDiagnosticsParams,
+};
+use crate::{
+    dedup_lsp_diagnostics, diagnostic_to_lsp, EditorConfig, EditorError, EditorErrorKind,
+    EditorResult,
+};
+use fol_diagnostics::ToDiagnostic;
 use fol_json::ToJson;
 use std::io::{BufRead, Read, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Mutex};
 
 const MAX_HEADER_LINE_BYTES: usize = 8 * 1024;
 const MAX_CONTENT_LENGTH: usize = 16 * 1024 * 1024;
 
-pub fn run_lsp_stdio(config: EditorConfig) -> EditorResult<()> {
+pub fn run_lsp_stdio(mut config: EditorConfig) -> EditorResult<()> {
+    if std::env::var_os("FOL_SYNC_PROOFS").is_none() {
+        config.async_proofs = true;
+    }
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    run_lsp_stdio_with_io(stdin.lock(), stdout.lock(), config)
+    run_lsp_stdio_with_io(stdin.lock(), stdout, config)
 }
 
-pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write>(
+fn write_locked_message<W: Write>(writer: &Mutex<W>, message: &impl ToJson) -> EditorResult<()> {
+    let mut guard = writer.lock().map_err(|_| {
+        EditorError::new(
+            EditorErrorKind::Internal,
+            "LSP output lock poisoned".to_string(),
+        )
+    })?;
+    write_jsonrpc_message(&mut *guard, message)
+}
+
+fn write_locked_error<W: Write>(
+    writer: &Mutex<W>,
+    id: fol_json::Value,
+    code: i64,
+    message: String,
+) -> EditorResult<()> {
+    let mut guard = writer.lock().map_err(|_| {
+        EditorError::new(
+            EditorErrorKind::Internal,
+            "LSP output lock poisoned".to_string(),
+        )
+    })?;
+    write_jsonrpc_error(&mut *guard, id, code, message)
+}
+
+fn emit_progress<W: Write>(
+    writer: &Mutex<W>,
+    token: &str,
+    value: fol_json::Value,
+) -> EditorResult<()> {
+    write_locked_message(
+        writer,
+        &JsonRpcNotification {
+            jsonrpc: "2.0".to_string(),
+            method: "$/progress".to_string(),
+            params: Some(fol_json::json!({
+                "token": token,
+                "value": value,
+            })),
+        },
+    )
+}
+
+pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write + Send>(
     mut reader: R,
-    mut writer: W,
+    writer: W,
     config: EditorConfig,
 ) -> EditorResult<()> {
+    let async_proofs = config.async_proofs;
     let mut server = EditorLspServer::new(config);
+    let shared_writer = Mutex::new(writer);
+    let latest_gen = AtomicU64::new(0);
 
-    while let Some(payload) = read_jsonrpc_payload(&mut reader)? {
-        let value: fol_json::Value = match fol_json::from_slice(&payload) {
-            Ok(value) => value,
-            Err(error) => {
-                write_jsonrpc_error(
-                    &mut writer,
-                    fol_json::Value::Null,
-                    -32700,
-                    format!("failed to decode JSON-RPC payload: {error}"),
-                )?;
-                continue;
-            }
+    std::thread::scope(|scope| {
+        let (proof_tx, worker_handle) = if async_proofs {
+            let (tx, rx) = mpsc::channel::<(u64, BackgroundProofJob)>();
+            let writer_ref = &shared_writer;
+            let gen_ref = &latest_gen;
+            let handle = scope.spawn(move || {
+                while let Ok((gen, job)) = rx.recv() {
+                    if gen_ref.load(Ordering::Acquire) != gen {
+                        continue;
+                    }
+                    let token = format!("fol-proof-{gen}");
+                    let lowered = job.typed_workspace.and_then(|typed| {
+                        fol_lower::Lowerer::new().lower_typed_workspace(typed).ok()
+                    });
+                    let opts = fol_proof::front::ProofOptions {
+                        cache_path: job.cache_path,
+                        record_trace: true,
+                        ..fol_proof::front::ProofOptions::default()
+                    };
+                    let outcome =
+                        fol_proof::front::check(&job.proof_input, lowered.as_ref(), &opts);
+                    let theorem_count = outcome.theorems().count();
+                    if gen_ref.load(Ordering::Acquire) == gen {
+                        let mut merged = job.base_diagnostics;
+                        for pd in &outcome.diagnostics {
+                            if pd.file == job.analyzed_path || pd.file == job.source_path {
+                                let mut lsp_diag = diagnostic_to_lsp(&pd.to_diagnostic());
+                                if let Some(range) = crate::positions::scalar_range_to_utf16(
+                                    &job.document_text,
+                                    lsp_diag.range,
+                                ) {
+                                    lsp_diag.range = range;
+                                }
+                                merged.push(lsp_diag);
+                            }
+                        }
+                        let params = LspPublishDiagnosticsParams {
+                            uri: job.uri,
+                            diagnostics: dedup_lsp_diagnostics(merged),
+                        };
+                        if let Ok(val) = fol_json::to_value(params) {
+                            let _ = write_locked_message(
+                                writer_ref,
+                                &JsonRpcNotification {
+                                    jsonrpc: "2.0".to_string(),
+                                    method: "textDocument/publishDiagnostics".to_string(),
+                                    params: Some(val),
+                                },
+                            );
+                        }
+                    }
+                    let _ = emit_progress(
+                        writer_ref,
+                        &token,
+                        fol_json::json!({
+                            "kind": "end",
+                            "message": format!("Verified {theorem_count} theorem(s)"),
+                        }),
+                    );
+                }
+            });
+            (Some(tx), Some(handle))
+        } else {
+            (None, None)
         };
 
-        if !value.is_object() {
-            write_jsonrpc_error(
-                &mut writer,
-                fol_json::Value::Null,
-                -32600,
-                "invalid JSON-RPC message: expected JSON object".to_string(),
-            )?;
-            continue;
-        }
+        let loop_result = (|| -> EditorResult<()> {
+            while let Some(payload) = read_jsonrpc_payload(&mut reader)? {
+                let value: fol_json::Value = match fol_json::from_slice(&payload) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        write_locked_error(
+                            &shared_writer,
+                            fol_json::Value::Null,
+                            -32700,
+                            format!("failed to decode JSON-RPC payload: {error}"),
+                        )?;
+                        continue;
+                    }
+                };
 
-        let raw_id = value.get("id").cloned();
-        let has_request_id = matches!(raw_id.as_ref(), Some(id) if !id.is_null());
-
-        if has_request_id {
-            let request: JsonRpcRequest = match fol_json::from_value(value) {
-                Ok(request) => request,
-                Err(error) => {
-                    let error_id = match raw_id {
-                        Some(id @ (fol_json::Value::Number(_) | fol_json::Value::String(_))) => id,
-                        _ => fol_json::Value::Null,
-                    };
-                    write_jsonrpc_error(
-                        &mut writer,
-                        error_id,
+                if !value.is_object() {
+                    write_locked_error(
+                        &shared_writer,
+                        fol_json::Value::Null,
                         -32600,
-                        format!("failed to decode JSON-RPC request: {error}"),
+                        "invalid JSON-RPC message: expected JSON object".to_string(),
                     )?;
                     continue;
                 }
-            };
-            let id = request.id.clone();
-            match server.handle_request(request) {
-                Ok(Some(response)) => {
-                    write_jsonrpc_message(&mut writer, &response)?;
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    let code = match error.kind {
-                        EditorErrorKind::InvalidInput
-                        | EditorErrorKind::InvalidDocumentUri
-                        | EditorErrorKind::InvalidDocumentPath => -32602,
-                        EditorErrorKind::DocumentNotOpen | EditorErrorKind::Internal => -32603,
+
+                let raw_id = value.get("id").cloned();
+                let has_request_id = matches!(raw_id.as_ref(), Some(id) if !id.is_null());
+
+                if has_request_id {
+                    let request: JsonRpcRequest = match fol_json::from_value(value) {
+                        Ok(request) => request,
+                        Err(error) => {
+                            let error_id = match raw_id {
+                                Some(
+                                    id @ (fol_json::Value::Number(_) | fol_json::Value::String(_)),
+                                ) => id,
+                                _ => fol_json::Value::Null,
+                            };
+                            write_locked_error(
+                                &shared_writer,
+                                error_id,
+                                -32600,
+                                format!("failed to decode JSON-RPC request: {error}"),
+                            )?;
+                            continue;
+                        }
                     };
-                    let response = JsonRpcResponse {
-                        jsonrpc: "2.0".to_string(),
-                        id,
-                        result: None,
-                        error: Some(JsonRpcError {
-                            code,
-                            message: error.message,
-                        }),
+                    let id = request.id.clone();
+                    match server.handle_request(request) {
+                        Ok(Some(response)) => {
+                            write_locked_message(&shared_writer, &response)?;
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            let code = match error.kind {
+                                EditorErrorKind::InvalidInput
+                                | EditorErrorKind::InvalidDocumentUri
+                                | EditorErrorKind::InvalidDocumentPath => -32602,
+                                EditorErrorKind::DocumentNotOpen | EditorErrorKind::Internal => {
+                                    -32603
+                                }
+                            };
+                            let response = JsonRpcResponse {
+                                jsonrpc: "2.0".to_string(),
+                                id,
+                                result: None,
+                                error: Some(JsonRpcError {
+                                    code,
+                                    message: error.message,
+                                }),
+                            };
+                            write_locked_message(&shared_writer, &response)?;
+                        }
+                    }
+                } else {
+                    let notification: JsonRpcNotification = match fol_json::from_value(value) {
+                        Ok(notification) => notification,
+                        Err(_) => continue,
                     };
-                    write_jsonrpc_message(&mut writer, &response)?;
+                    let should_exit = notification.method == "exit";
+                    let notif_uri = matches!(
+                        notification.method.as_str(),
+                        "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didSave"
+                    )
+                    .then(|| {
+                        notification
+                            .params
+                            .as_ref()
+                            .and_then(|p| p.get("textDocument"))
+                            .and_then(|td| td.get("uri"))
+                            .and_then(|u| u.as_str())
+                            .map(str::to_string)
+                    })
+                    .flatten();
+
+                    let Ok(diagnostics) = server.handle_notification(notification) else {
+                        if should_exit {
+                            break;
+                        }
+                        continue;
+                    };
+                    for diagnostics in diagnostics {
+                        write_locked_message(
+                            &shared_writer,
+                            &JsonRpcNotification {
+                                jsonrpc: "2.0".to_string(),
+                                method: "textDocument/publishDiagnostics".to_string(),
+                                params: Some(
+                                    fol_json::to_value(diagnostics)
+                                        .expect("publish diagnostics should serialize"),
+                                ),
+                            },
+                        )?;
+                    }
+                    if let (Some(tx), Some(uri)) = (proof_tx.as_ref(), notif_uri.as_deref()) {
+                        if let Some(job) = server.pending_proof_job(uri) {
+                            let gen = latest_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                            let token = format!("fol-proof-{gen}");
+                            let _ = emit_progress(
+                                &shared_writer,
+                                &token,
+                                fol_json::json!({
+                                    "kind": "begin",
+                                    "title": "Verifying FOL proofs...",
+                                }),
+                            );
+                            let _ = tx.send((gen, job));
+                        }
+                    }
+                    if should_exit {
+                        break;
+                    }
                 }
             }
-        } else {
-            let notification: JsonRpcNotification = match fol_json::from_value(value) {
-                Ok(notification) => notification,
-                Err(_) => continue,
-            };
-            let should_exit = notification.method == "exit";
-            let Ok(diagnostics) = server.handle_notification(notification) else {
-                if should_exit {
-                    break;
-                }
-                continue;
-            };
-            for diagnostics in diagnostics {
-                write_jsonrpc_message(
-                    &mut writer,
-                    &JsonRpcNotification {
-                        jsonrpc: "2.0".to_string(),
-                        method: "textDocument/publishDiagnostics".to_string(),
-                        params: Some(
-                            fol_json::to_value(diagnostics)
-                                .expect("publish diagnostics should serialize"),
-                        ),
-                    },
-                )?;
-            }
-            if should_exit {
-                break;
-            }
+            Ok(())
+        })();
+
+        drop(proof_tx);
+        if let Some(handle) = worker_handle {
+            let _ = handle.join();
         }
-    }
-    Ok(())
+        loop_result
+    })
 }
 
 pub(crate) fn read_jsonrpc_payload(reader: &mut impl BufRead) -> EditorResult<Option<Vec<u8>>> {

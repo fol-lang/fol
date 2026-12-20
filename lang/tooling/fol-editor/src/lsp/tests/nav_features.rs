@@ -1044,3 +1044,199 @@ fn lsp_server_supports_cross_file_same_package_rename_rw_highlights_and_comment_
 
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn lsp_server_typechecks_standalone_files_and_retains_last_good_inlays_mid_edit() {
+    let temp = fol_testkit::TempFixture::new("standalone_and_resilient");
+    fs::create_dir_all(temp.path()).unwrap();
+    let file_path = temp.path().join("scratch.fol");
+    let valid_source = concat!(
+        "typ Pt: rec = { x: int; y: int };\n",
+        "fun[] make_pt(): Pt = { return { x = 1, y = 2 }; };\n",
+        "thm[] law(n: int): n + 0 == n = prf { lia; };\n",
+        "fun[] main(): int = {\n",
+        "    var p = make_pt();\n",
+        "    return p.x;\n",
+        "};\n",
+    );
+    fs::write(&file_path, valid_source).unwrap();
+    let uri_str = format!("file://{}", file_path.display());
+    let uri = crate::EditorDocumentUri::parse(&uri_str).unwrap();
+
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    let pubs = open_document(&mut server, uri_str.clone(), valid_source);
+    let diag_count: usize = pubs.iter().map(|p| p.diagnostics.len()).sum();
+    assert_eq!(
+        diag_count, 0,
+        "standalone valid file should have 0 diags: {pubs:?}"
+    );
+
+    // Standalone file now has type inlay hints and theorem code lenses!
+    let lenses = server.code_lenses(&uri).unwrap();
+    assert!(
+        lenses.iter().any(|l| l
+            .command
+            .as_ref()
+            .is_some_and(|c| c.title.contains("Proved"))),
+        "standalone file should emit proved theorem code lens: {lenses:?}"
+    );
+
+    // Simulate mid-keystroke syntax error (`return p.`)
+    let mid_edit = concat!(
+        "typ Pt: rec = { x: int; y: int };\n",
+        "fun[] make_pt(): Pt = { return { x = 1, y = 2 }; };\n",
+        "thm[] law(n: int): n + 0 == n = prf { lia; };\n",
+        "fun[] main(): int = {\n",
+        "    var p = make_pt();\n",
+        "    return p.\n",
+        "};\n",
+    );
+    let change_pubs = server
+        .handle_notification(crate::JsonRpcNotification {
+            jsonrpc: "2.0".to_string(),
+            method: "textDocument/didChange".to_string(),
+            params: Some(
+                fol_json::to_value(crate::LspDidChangeTextDocumentParams {
+                    text_document: crate::LspVersionedTextDocumentIdentifier {
+                        uri: uri_str.clone(),
+                        version: 2,
+                    },
+                    content_changes: vec![crate::LspTextDocumentContentChangeEvent {
+                        range: None,
+                        range_length: None,
+                        text: mid_edit.to_string(),
+                    }],
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap();
+    assert!(
+        change_pubs.iter().any(|p| !p.diagnostics.is_empty()),
+        "mid-edit broken buffer should still publish live diagnostics"
+    );
+
+    // Last-good snapshot preserves inferred dot-completion for `p.` AND inlay hints mid-edit!
+    let comp = server
+        .completion(
+            &uri,
+            LspPosition {
+                line: 5,
+                character: 13,
+            },
+            None,
+        )
+        .unwrap();
+    let labels: Vec<&str> = comp.items.iter().map(|i| i.label.as_str()).collect();
+    assert!(
+        labels.contains(&"x") && labels.contains(&"y"),
+        "last-good snapshot should power inferred `p.` completion mid-edit: {labels:?}"
+    );
+    let hints = server
+        .inlay_hints(
+            &uri,
+            LspRange {
+                start: LspPosition {
+                    line: 0,
+                    character: 0,
+                },
+                end: LspPosition {
+                    line: 10,
+                    character: 0,
+                },
+            },
+        )
+        .unwrap();
+    assert!(
+        hints.iter().any(|h| h.label == ": Pt"),
+        "last-good snapshot should preserve inlay hints mid-edit: {hints:?}"
+    );
+}
+
+#[test]
+fn lsp_stdio_async_proof_worker_emits_progress_and_deferred_diagnostics_and_handles_cancel() {
+    let (root, uri) = sample_package_root("async_proof_worker");
+    let source = concat!(
+        "thm[] broken(n: int): n == n + 1 = prf {\n",
+        "    rfl;\n",
+        "};\n",
+        "fun[] main(): int = { return 0; };\n",
+    );
+    fs::write(root.join("src/main.fol"), source).unwrap();
+
+    let mut input = Vec::new();
+    let push_msg = |buf: &mut Vec<u8>, value: fol_json::Value| {
+        let body = fol_json::to_string(&value).unwrap();
+        buf.extend_from_slice(format!("Content-Length: {}\r\n\r\n{}", body.len(), body).as_bytes());
+    };
+    push_msg(
+        &mut input,
+        fol_json::json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": uri,
+                    "languageId": "fol",
+                    "version": 1,
+                    "text": source,
+                }
+            }
+        }),
+    );
+    push_msg(
+        &mut input,
+        fol_json::json!({
+            "jsonrpc": "2.0",
+            "method": "$/cancelRequest",
+            "params": { "id": 77 }
+        }),
+    );
+    push_msg(
+        &mut input,
+        fol_json::json!({
+            "jsonrpc": "2.0",
+            "id": 77,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": { "uri": uri },
+                "position": { "line": 3, "character": 6 }
+            }
+        }),
+    );
+    push_msg(
+        &mut input,
+        fol_json::json!({
+            "jsonrpc": "2.0",
+            "method": "exit",
+            "params": {}
+        }),
+    );
+
+    let mut output = Vec::new();
+    let config = EditorConfig {
+        async_proofs: true,
+        ..EditorConfig::default()
+    };
+    super::super::run_lsp_stdio_with_io(std::io::Cursor::new(input), &mut output, config).unwrap();
+
+    let rendered = String::from_utf8(output).unwrap();
+    assert!(
+        rendered.contains("\"$/progress\"") && rendered.contains("\"kind\":\"begin\""),
+        "expected $/progress begin notification: {rendered}"
+    );
+    assert!(
+        rendered.contains("\"kind\":\"end\""),
+        "expected $/progress end notification: {rendered}"
+    );
+    assert!(
+        rendered.contains("V100"),
+        "expected deferred proof diagnostic V100x from background worker: {rendered}"
+    );
+    assert!(
+        rendered.contains("-32800"),
+        "expected -32800 RequestCancelled response for cancelled request 77: {rendered}"
+    );
+
+    fs::remove_dir_all(root).ok();
+}

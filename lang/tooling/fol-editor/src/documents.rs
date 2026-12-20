@@ -1,5 +1,6 @@
 use crate::{
-    EditorDocumentPath, EditorDocumentUri, EditorError, EditorErrorKind, EditorResult, LspRange,
+    EditorDocumentPath, EditorDocumentUri, EditorError, EditorErrorKind, EditorResult, LspPosition,
+    LspRange,
 };
 use std::collections::BTreeMap;
 
@@ -9,6 +10,7 @@ pub struct EditorDocument {
     pub path: EditorDocumentPath,
     pub version: i32,
     pub text: String,
+    line_starts: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -16,15 +18,51 @@ pub struct EditorDocumentStore {
     documents: BTreeMap<String, EditorDocument>,
 }
 
+fn compute_line_starts(text: &str) -> Vec<usize> {
+    let mut starts = vec![0usize];
+    for (idx, &byte) in text.as_bytes().iter().enumerate() {
+        if byte == b'\n' {
+            starts.push(idx + 1);
+        }
+    }
+    starts
+}
+
 impl EditorDocument {
     pub fn new(uri: EditorDocumentUri, version: i32, text: String) -> EditorResult<Self> {
         let path = EditorDocumentPath::new(uri.to_file_path()?);
+        let line_starts = compute_line_starts(&text);
         Ok(Self {
             uri,
             path,
             version,
             text,
+            line_starts,
         })
+    }
+
+    pub(crate) fn line_slice(&self, line: u32) -> Option<(usize, &str)> {
+        let idx = line as usize;
+        let &start = self.line_starts.get(idx)?;
+        let raw_end = self
+            .line_starts
+            .get(idx + 1)
+            .map(|&next| next.saturating_sub(1))
+            .unwrap_or(self.text.len());
+        let slice = self.text.get(start..raw_end)?;
+        let trimmed = slice.strip_suffix('\r').unwrap_or(slice);
+        Some((start, trimmed))
+    }
+
+    pub(crate) fn utf16_position_to_offset(&self, position: LspPosition) -> Option<usize> {
+        let (line_start, line_text) = self.line_slice(position.line)?;
+        let byte_in_line =
+            crate::positions::utf16_character_to_byte(line_text, position.character)?;
+        Some(line_start + byte_in_line)
+    }
+
+    pub(crate) fn rebuild_line_index(&mut self) {
+        self.line_starts = compute_line_starts(&self.text);
     }
 }
 
@@ -48,6 +86,7 @@ impl EditorDocumentStore {
         })?;
         document.version = version;
         document.text = text;
+        document.rebuild_line_index();
         Ok(())
     }
 
@@ -64,7 +103,8 @@ impl EditorDocumentStore {
                 format!("document '{}' is not open", uri.as_str()),
             )
         })?;
-        let start = crate::positions::utf16_position_to_offset(&document.text, range.start)
+        let start = document
+            .utf16_position_to_offset(range.start)
             .ok_or_else(|| {
                 EditorError::new(
                     EditorErrorKind::InvalidInput,
@@ -76,7 +116,8 @@ impl EditorDocumentStore {
                     ),
                 )
             })?;
-        let end = crate::positions::utf16_position_to_offset(&document.text, range.end)
+        let end = document
+            .utf16_position_to_offset(range.end)
             .ok_or_else(|| {
                 EditorError::new(
                     EditorErrorKind::InvalidInput,
@@ -100,6 +141,7 @@ impl EditorDocumentStore {
 
         document.text.replace_range(start..end, &text);
         document.version = version;
+        document.rebuild_line_index();
         Ok(())
     }
 
