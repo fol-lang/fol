@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.15] - 2026-12-20
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- C-import, dot completion, and injections
+- ExecuteCommand, async prover, and hierarchy utf16
+- Raw stdout, asm formatting, and unified diff
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.7.15
+
 ## [0.7.14] - 2026-12-20
 
 ### <!-- 0 -->⛰️  Features
