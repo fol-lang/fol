@@ -456,3 +456,57 @@ fn lsp_fol_inline_asm_provides_hover_and_inlay_hints() {
 
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn lsp_inline_asm_single_line_arm_hover_resolves_mnemonic_and_params() {
+    let (root, uri_str) = sample_package_root("asm-lsp-fol-single-line");
+    let fol_text = concat!(
+        "asm[] id_fast(x: i64): i64 = {\n",
+        "    x86_64 = { mov $ret, $x };\n",
+        "};\n",
+        "fun[] main(): int = { return 0; };\n",
+    );
+    fs::write(root.join("src/main.fol"), fol_text).unwrap();
+    let uri = EditorDocumentUri::parse(&uri_str).unwrap();
+
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, uri_str, fol_text);
+
+    // Hover `mov` on single-line arm (line 1, col 16)
+    let mov_col = fol_text.lines().nth(1).unwrap().find("mov").unwrap() as u32 + 1;
+    let mov_hover = server
+        .hover(
+            &uri,
+            LspPosition {
+                line: 1,
+                character: mov_col,
+            },
+        )
+        .unwrap()
+        .expect("hover on mov in single-line inline asm arm");
+    assert!(
+        mov_hover.contents.contains("mov"),
+        "expected mov hover, got: {}",
+        mov_hover.contents
+    );
+
+    // Hover `$x` on single-line arm
+    let x_col = fol_text.lines().nth(1).unwrap().find("$x").unwrap() as u32 + 1;
+    let x_hover = server
+        .hover(
+            &uri,
+            LspPosition {
+                line: 1,
+                character: x_col,
+            },
+        )
+        .unwrap()
+        .expect("hover on $x in single-line inline asm arm");
+    assert!(
+        x_hover.contents.contains("$x") && x_hover.contents.contains("rdi"),
+        "expected $x -> rdi hover, got: {}",
+        x_hover.contents
+    );
+
+    fs::remove_dir_all(root).ok();
+}

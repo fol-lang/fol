@@ -362,7 +362,8 @@ fn tool_help() -> String {
 
 {cmds}
   {c0}  Start the LSP server
-  {c1}  Format a source file
+  {c1}  Format a source file or directory
+  {ce0}  Generate editor integration config (nvim|helix|zed|vscode)
   {c2}  Parse and dump a source file
   {c3}  Highlight a source file
   {c4}  List symbols in a source file
@@ -386,6 +387,7 @@ fn tool_help() -> String {
         opts = s("Options:"),
         c0 = cmd("lsp", 15),
         c1 = cmd("format", 15),
+        ce0 = cmd("editor-setup", 15),
         c2 = cmd("parse", 15),
         c3 = cmd("highlight", 15),
         c4 = cmd("symbols", 15),
@@ -1823,6 +1825,13 @@ fn parse_editor_setup_command(cursor: &mut ArgCursor) -> Result<EditorSetupComma
                 let dir = cursor
                     .advance()
                     .ok_or_else(|| ParseError::missing("expected directory path after --out"))?;
+                out_dir = Some(dir.to_string());
+            }
+            arg if arg.starts_with("--out=") => {
+                let dir = arg.strip_prefix("--out=").unwrap_or_default();
+                if dir.is_empty() {
+                    return Err(ParseError::missing("expected directory path after --out="));
+                }
                 out_dir = Some(dir.to_string());
             }
             flag if flag.starts_with('-') => {

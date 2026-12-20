@@ -189,7 +189,7 @@ fn lsp_server_initialize_surface_stays_aligned_with_shipped_capabilities() {
     assert!(rendered.contains("\"codeLensProvider\""));
     assert!(rendered.contains("\"resolveProvider\":true"));
     assert!(rendered.contains("\"documentRangeFormattingProvider\":true"));
-    assert!(!rendered.contains("\"executeCommandProvider\""));
+    assert!(rendered.contains("\"executeCommandProvider\""));
 }
 
 #[test]

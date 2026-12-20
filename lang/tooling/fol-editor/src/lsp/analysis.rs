@@ -141,7 +141,7 @@ pub(super) fn analyze_document_semantics_with_options<'a>(
             typed_workspace: None,
             c_imports: Vec::new(),
             proof_input: None,
-            proof_outcome: super::proofs::ProofOutcomeCache::new(),
+            proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
             span_index: std::sync::OnceLock::new(),
             asm_snapshot: None,
         });
@@ -255,6 +255,8 @@ fn analyze_document_in_roots(
     if let Some(package_root) = analyzed_package_root {
         let source_scope = analyzed_source_scope.unwrap_or(package_root);
         let formal_package_root = mapping.package_root.as_deref().unwrap_or(package_root);
+        let (c_imports, stale_c_warnings) =
+            checked_c_imports(formal_package_root, &mapping.c_import_aliases);
         let (parser_diags, pre_prepared) =
             parse_directory_with_prepared_entry(source_scope, formal_package_root)?;
         let parser_lsp_diags = parser_diags
@@ -277,18 +279,14 @@ fn analyze_document_in_roots(
                 diagnostics: parser_lsp_diags,
                 resolved_workspace: None,
                 typed_workspace: None,
-                c_imports: Vec::new(),
+                c_imports,
                 proof_input: None,
-                proof_outcome: super::proofs::ProofOutcomeCache::new(),
+                proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
                 span_index: std::sync::OnceLock::new(),
                 asm_snapshot: None,
             });
         }
         if !parser_diags.is_empty() {
-            // Some parser errors anchored at synthetic EOF do not carry a file
-            // path. Confirm those against the open buffer alone before
-            // publishing them; otherwise a neighbor/build-file error could be
-            // misattributed to this document's URI.
             let current_parser_diags =
                 parse_single_file_diagnostics(analyzed_document_path, &document.text)?;
             if !current_parser_diags.is_empty() {
@@ -308,9 +306,9 @@ fn analyze_document_in_roots(
                     compiler_diagnostics: current_parser_diags,
                     resolved_workspace: None,
                     typed_workspace: None,
-                    c_imports: Vec::new(),
+                    c_imports,
                     proof_input: None,
-                    proof_outcome: super::proofs::ProofOutcomeCache::new(),
+                    proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
                     span_index: std::sync::OnceLock::new(),
                     asm_snapshot: None,
                 });
@@ -355,9 +353,9 @@ fn analyze_document_in_roots(
                         diagnostics: lsp_diags,
                         resolved_workspace: None,
                         typed_workspace: None,
-                        c_imports: Vec::new(),
+                        c_imports,
                         proof_input: None,
-                        proof_outcome: super::proofs::ProofOutcomeCache::new(),
+                        proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
                         span_index: std::sync::OnceLock::new(),
                         asm_snapshot: None,
                     });
@@ -366,10 +364,6 @@ fn analyze_document_in_roots(
         };
 
         let package_store_root = package_root.join(".fol/pkg");
-        let (c_imports, stale_c_warnings) = checked_c_imports(
-            mapping.package_root.as_deref().unwrap_or(package_root),
-            &mapping.c_import_aliases,
-        );
         let mut resolver = Resolver::new();
         #[cfg(test)]
         RESOLVE_WORKSPACE_CALLS.with(|cell| cell.set(cell.get() + 1));
@@ -412,9 +406,9 @@ fn analyze_document_in_roots(
                         .collect(),
                     resolved_workspace: None,
                     typed_workspace: None,
-                    c_imports: Vec::new(),
+                    c_imports,
                     proof_input: None,
-                    proof_outcome: super::proofs::ProofOutcomeCache::new(),
+                    proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
                     span_index: std::sync::OnceLock::new(),
                     asm_snapshot: None,
                 });
@@ -458,7 +452,7 @@ fn analyze_document_in_roots(
                     typed_workspace: Some(typed_workspace),
                     c_imports,
                     proof_input,
-                    proof_outcome: super::proofs::ProofOutcomeCache::new(),
+                    proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
                     span_index: std::sync::OnceLock::new(),
                     asm_snapshot: None,
                 };
@@ -496,7 +490,7 @@ fn analyze_document_in_roots(
                     typed_workspace: None,
                     c_imports,
                     proof_input,
-                    proof_outcome: super::proofs::ProofOutcomeCache::new(),
+                    proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
                     span_index: std::sync::OnceLock::new(),
                     asm_snapshot: None,
                 })
@@ -568,7 +562,7 @@ fn analyze_document_in_roots(
             typed_workspace,
             c_imports: Vec::new(),
             proof_input,
-            proof_outcome: super::proofs::ProofOutcomeCache::new(),
+            proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
             span_index: std::sync::OnceLock::new(),
             asm_snapshot: None,
         };

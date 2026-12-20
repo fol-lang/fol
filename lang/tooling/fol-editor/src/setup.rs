@@ -238,11 +238,15 @@ pub fn editor_setup_command(
         }
         Ok(summary)
     } else {
-        let rendered = files
-            .iter()
-            .map(|(rel, content)| format!("# --- {rel} ---\n{content}"))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let rendered = if files.len() == 1 {
+            files[0].1.to_string()
+        } else {
+            files
+                .iter()
+                .map(|(rel, content)| format!("# --- {rel} ---\n{content}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         Ok(EditorCommandSummary::new("editor-setup", rendered))
     }
 }

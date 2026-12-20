@@ -12,7 +12,7 @@ use std::path::Path;
 
 use super::completion_helpers::render_checked_type;
 use super::semantic::SemanticSnapshot;
-use crate::{location_to_range, LspLocation};
+use crate::{location_to_range, EditorCompletionItem, LspLocation};
 
 /// The routine that consumes a handle of `domain`, which is its destroy.
 fn destroy_of<'a>(interface: &'a ImportedInterface, domain: &str) -> Option<&'a str> {
@@ -226,5 +226,147 @@ impl SemanticSnapshot {
             " (C record {alias}::{} from import '{alias}', {shape}: {fields})",
             binding.name
         ))
+    }
+
+    /// Completion items for a checked C import namespace (`alias::` or `local_alias::`).
+    pub(super) fn c_import_completion_items(
+        &self,
+        qualifier: &str,
+        document: Option<&crate::EditorDocument>,
+    ) -> Vec<EditorCompletionItem> {
+        let interface = self.c_import(qualifier).or_else(|| {
+            if let Some(program) = self.current_program() {
+                for imp in program.imports.iter() {
+                    if imp.alias_name == qualifier {
+                        let target = imp.import_target.trim().trim_matches('"');
+                        if let Some(found) = self.c_import(target) {
+                            return Some(found);
+                        }
+                    }
+                }
+            }
+            if let Some(doc) = document {
+                for line in doc.text.lines() {
+                    let trimmed = line.trim();
+                    let Some(rest) = trimmed.strip_prefix("use ") else {
+                        continue;
+                    };
+                    let Some((alias_part, rhs)) = rest.split_once(':') else {
+                        continue;
+                    };
+                    if alias_part.trim() != qualifier {
+                        continue;
+                    }
+                    if let Some(open) = rhs.find('"') {
+                        if let Some(close) = rhs[open + 1..].find('"') {
+                            let target = &rhs[open + 1..open + 1 + close];
+                            if let Some(found) = self.c_import(target) {
+                                return Some(found);
+                            }
+                        }
+                    }
+                }
+            }
+            None
+        });
+        let Some(interface) = interface else {
+            return Vec::new();
+        };
+        let mut items = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut push = |label: String, kind: u8, detail: String| {
+            if seen.insert(label.clone()) {
+                items.push(EditorCompletionItem {
+                    label,
+                    kind,
+                    detail: Some(detail),
+                    insert_text: None,
+                });
+            }
+        };
+
+        for routine in &interface.routines {
+            let params = routine
+                .parameters
+                .iter()
+                .map(|param| {
+                    format!(
+                        "{}: {}",
+                        param.name,
+                        render_abi_type(&interface.types, param.type_id)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let ret = render_abi_type(&interface.types, routine.result);
+            let detail = if ret == "non" {
+                format!("C fn({params})")
+            } else {
+                format!("C fn({params}): {ret}")
+            };
+            push(routine.fol_name.clone(), 3, detail);
+        }
+
+        for domain in interface.handle_domains() {
+            let kind_note = if destroy_of(interface, domain).is_some() {
+                "linear"
+            } else {
+                "borrow-only"
+            };
+            push(domain.to_string(), 22, format!("C handle ({kind_note})"));
+        }
+
+        for (_, ty) in interface.types.iter() {
+            if let AbiType::Record { name, .. } = ty {
+                push(
+                    name.clone(),
+                    22,
+                    format!("C record {}::{name}", interface.alias),
+                );
+            }
+        }
+
+        for (alias_name, target_id) in &interface.type_aliases {
+            let target = render_abi_type(&interface.types, *target_id);
+            push(alias_name.clone(), 22, format!("C typedef -> {target}"));
+        }
+
+        for (const_name, constant) in &interface.constants {
+            let ty = render_abi_type(&interface.types, constant.type_id);
+            push(
+                const_name.clone(),
+                21,
+                format!("C enum {ty} = {}", constant.value),
+            );
+        }
+
+        items
+    }
+}
+
+fn render_abi_type(table: &fol_abi::AbiTypeTable, id: fol_abi::AbiTypeId) -> String {
+    match table.get(id) {
+        Some(AbiType::Void) => "non".to_string(),
+        Some(AbiType::Scalar(fol_abi::AbiScalar::Bool)) => "bol".to_string(),
+        Some(AbiType::Scalar(fol_abi::AbiScalar::Char)) => "chr".to_string(),
+        Some(AbiType::Scalar(fol_abi::AbiScalar::Int(w))) => w.fol_spelling().to_string(),
+        Some(AbiType::Scalar(fol_abi::AbiScalar::Float(w))) => w.fol_spelling().to_string(),
+        Some(AbiType::Record { name, .. }) => name.clone(),
+        Some(AbiType::Entry { name, .. }) => name.clone(),
+        Some(AbiType::OpaqueHandle { name }) => name.clone(),
+        Some(AbiType::BorrowedString)
+        | Some(AbiType::CString { .. })
+        | Some(AbiType::CopiedString) => "str".to_string(),
+        Some(AbiType::CStringList { .. }) | Some(AbiType::CopiedStringList) => {
+            "vec[str]".to_string()
+        }
+        Some(AbiType::Pointer { target, .. }) => {
+            format!("ptr[raw, {}]", render_abi_type(table, *target))
+        }
+        Some(AbiType::RawBytes { .. }) | Some(AbiType::OffsetPointer) => "ptr[raw, u8]".to_string(),
+        Some(AbiType::RawSlice { element, .. }) | Some(AbiType::CopiedSlice { element }) => {
+            format!("vec[{}]", render_abi_type(table, *element))
+        }
+        _ => "abi".to_string(),
     }
 }

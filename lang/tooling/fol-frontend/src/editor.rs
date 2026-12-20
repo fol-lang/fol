@@ -78,11 +78,17 @@ pub fn editor_format_command_with_options(
                 "stdin is not formatted",
             ));
         }
+        if check {
+            return Ok(
+                FrontendCommandResult::new("format", "stdin is already formatted")
+                    .with_payload(String::new()),
+            );
+        }
         if diff {
             let d = fol_editor::format_unified_diff(Path::new("<stdin>"), &input, &formatted);
-            return Ok(FrontendCommandResult::new("format", d));
+            return Ok(FrontendCommandResult::new("format", "formatted stdin diff").with_payload(d));
         }
-        return Ok(FrontendCommandResult::new("format", formatted));
+        return Ok(FrontendCommandResult::new("format", "formatted stdin").with_payload(formatted));
     }
     let path = path.ok_or_else(|| {
         FrontendError::new(
@@ -111,7 +117,9 @@ pub fn editor_format_command_with_options(
                     ),
                 ));
             }
-            return Ok(FrontendCommandResult::new("format", rendered));
+            return Ok(
+                FrontendCommandResult::new("format", "formatted diff").with_payload(rendered)
+            );
         }
         if check && result.changed {
             return Err(FrontendError::new(
@@ -180,18 +188,19 @@ fn editor_format_directory_with_options(
         return Err(FrontendError::new(FrontendErrorKind::CommandFailed, msg));
     }
     if diff {
-        return Ok(FrontendCommandResult::new(
-            "tool format",
-            if combined_diff.is_empty() {
+        return Ok(if combined_diff.is_empty() {
+            FrontendCommandResult::new(
+                "format",
                 format!(
                     "all {} file(s) under {} are formatted",
                     sources.len(),
                     root.display()
-                )
-            } else {
-                combined_diff
-            },
-        ));
+                ),
+            )
+        } else {
+            FrontendCommandResult::new("format", "formatted directory diff")
+                .with_payload(combined_diff)
+        });
     }
     Ok(FrontendCommandResult::new(
         "tool format",
@@ -375,9 +384,16 @@ pub fn editor_setup_command(
     editor: &str,
     out_dir: Option<&str>,
 ) -> FrontendResult<FrontendCommandResult> {
-    fol_editor::editor_setup_command(editor, out_dir.map(Path::new))
-        .map(editor_summary_to_result)
-        .map_err(lower_editor_error)
+    let summary = fol_editor::editor_setup_command(editor, out_dir.map(Path::new))
+        .map_err(lower_editor_error)?;
+    if out_dir.is_none() {
+        return Ok(FrontendCommandResult::new(
+            "editor-setup",
+            format!("generated {editor} config"),
+        )
+        .with_payload(summary.summary));
+    }
+    Ok(editor_summary_to_result(summary))
 }
 
 #[cfg(test)]

@@ -31,7 +31,7 @@ impl ProofOutcomeCache {
         }
     }
 
-    fn get_or_init(&self, init: impl FnOnce() -> ProofOutcome) -> &ProofOutcome {
+    pub(super) fn get_or_init(&self, init: impl FnOnce() -> ProofOutcome) -> &ProofOutcome {
         self.cached.get_or_init(init)
     }
 
@@ -414,11 +414,31 @@ impl SemanticSnapshot {
         range: crate::LspRange,
         requested_diagnostics: &[crate::LspDiagnostic],
     ) -> Vec<super::types::LspCodeAction> {
-        let mut actions = Vec::new();
-        for diag in &self.diagnostics {
-            if !matches!(diag.code.as_str(), "V1002" | "V1004" | "V1005") {
-                continue;
+        let mut proof_diags: Vec<crate::LspDiagnostic> = self
+            .diagnostics
+            .iter()
+            .filter(|diag| matches!(diag.code.as_str(), "V1002" | "V1004" | "V1005"))
+            .cloned()
+            .collect();
+        if proof_diags.is_empty() {
+            if let (Some(input), Some(analyzed_path)) =
+                (self.proof_input.as_ref(), self.analyzed_path.as_ref())
+            {
+                let target_path = analyzed_path.to_string_lossy();
+                let source_path = self.source_document_path.to_string_lossy();
+                let outcome = self.proof_outcome(input);
+                for pd in &outcome.diagnostics {
+                    if pd.file == target_path.as_ref() || pd.file == source_path.as_ref() {
+                        let lsp_diag = diagnostic_to_lsp(&pd.to_diagnostic());
+                        if matches!(lsp_diag.code.as_str(), "V1002" | "V1004" | "V1005") {
+                            proof_diags.push(lsp_diag);
+                        }
+                    }
+                }
             }
+        }
+        let mut actions = Vec::new();
+        for diag in &proof_diags {
             let overlaps = !(diag.range.end.line < range.start.line
                 || range.end.line < diag.range.start.line
                 || (diag.range.end.line == range.start.line
