@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.13] - 2026-12-20
+
+### <!-- 0 -->⛰️  Features
+
+- Add fol tool editor-setup command
+- Fix formatter edge cases and add check/range
+- Add full query suite and fix grammar
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.7.13
+
 ## [0.7.12] - 2026-12-20
 
 ### <!-- 0 -->⛰️  Features
