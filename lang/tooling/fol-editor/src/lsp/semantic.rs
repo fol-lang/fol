@@ -26,9 +26,11 @@ use super::completion_helpers::{
     FALLBACK_ALIAS_PREFIXES, FALLBACK_ROUTINE_PREFIXES, FALLBACK_TYPE_PREFIXES,
 };
 use super::types::{
-    EditorCompletionItem, LspCodeLens, LspCommand, LspDocumentHighlight, LspDocumentSymbol,
-    LspFoldingRange, LspHover, LspInlayHint, LspParameterInformation, LspPrepareRenameResult,
-    LspSelectionRange, LspSignatureHelp, LspSignatureInformation, LspWorkspaceSymbol,
+    EditorCompletionItem, LspCallHierarchyIncomingCall, LspCallHierarchyItem,
+    LspCallHierarchyOutgoingCall, LspCodeLens, LspCommand, LspDocumentHighlight, LspDocumentLink,
+    LspDocumentSymbol, LspFoldingRange, LspHover, LspInlayHint, LspParameterInformation,
+    LspPrepareRenameResult, LspSelectionRange, LspSignatureHelp, LspSignatureInformation,
+    LspTypeHierarchyItem, LspWorkspaceSymbol,
 };
 
 const SEMANTIC_TOKEN_TYPES: &[&str] = &[
@@ -237,6 +239,7 @@ impl SemanticSnapshot {
 
     pub(super) fn code_actions(
         &self,
+        document: &EditorDocument,
         uri: &str,
         range: LspRange,
         requested_diagnostics: &[LspDiagnostic],
@@ -248,14 +251,17 @@ impl SemanticSnapshot {
         let mut actions = self
             .compiler_diagnostics
             .iter()
-            .filter_map(|diagnostic| {
-                let location = diagnostic.primary_location()?;
-                if location.file.as_deref()? != path_text {
-                    return None;
+            .flat_map(|diagnostic| {
+                let mut out = Vec::new();
+                let Some(location) = diagnostic.primary_location() else {
+                    return out;
+                };
+                if location.file.as_deref() != Some(path_text.as_ref()) {
+                    return out;
                 }
                 let diagnostic_range = location_to_range(location);
                 if !ranges_overlap(diagnostic_range, range) {
-                    return None;
+                    return out;
                 }
                 let lsp_diagnostic = diagnostic_to_lsp(diagnostic);
                 if !requested_diagnostics.is_empty()
@@ -264,36 +270,232 @@ impl SemanticSnapshot {
                             && requested.range == lsp_diagnostic.range
                     })
                 {
-                    return None;
+                    return out;
                 }
-                let suggestion = diagnostic.suggestions.iter().find(|suggestion| {
-                    suggestion.replacement.is_some() && suggestion.location.is_some()
-                })?;
-                let suggestion_location = suggestion.location.as_ref()?;
-                if suggestion_location.file.as_deref()? != path_text {
-                    return None;
+                for suggestion in &diagnostic.suggestions {
+                    let (Some(replacement), Some(suggestion_location)) = (
+                        suggestion.replacement.as_ref(),
+                        suggestion.location.as_ref(),
+                    ) else {
+                        continue;
+                    };
+                    if suggestion_location.file.as_deref() != Some(path_text.as_ref()) {
+                        continue;
+                    }
+                    let mut changes = std::collections::BTreeMap::new();
+                    changes.insert(
+                        uri.to_string(),
+                        vec![LspTextEdit {
+                            range: location_to_range(suggestion_location),
+                            new_text: replacement.clone(),
+                        }],
+                    );
+                    out.push(super::types::LspCodeAction {
+                        title: suggestion.message.clone(),
+                        kind: "quickfix".to_string(),
+                        diagnostics: vec![lsp_diagnostic.clone()],
+                        edit: LspWorkspaceEdit { changes },
+                    });
                 }
+                out
+            })
+            .collect::<Vec<_>>();
+        actions.extend(self.proof_code_actions(uri, range, requested_diagnostics));
+        actions.extend(self.explicit_type_code_actions(document, uri, range));
+        actions.extend(self.missing_standard_stub_code_actions(document, uri, range));
+        actions.sort_by(|left, right| left.title.cmp(&right.title));
+        actions.dedup_by(|left, right| left.title == right.title && left.edit == right.edit);
+        actions
+    }
+
+    fn explicit_type_code_actions(
+        &self,
+        document: &EditorDocument,
+        uri: &str,
+        range: LspRange,
+    ) -> Vec<super::types::LspCodeAction> {
+        let Some((package, program)) = self.current_resolved_package() else {
+            return Vec::new();
+        };
+        let Some(analyzed_path) = self.analyzed_path.as_ref() else {
+            return Vec::new();
+        };
+        let path_text = analyzed_path.to_string_lossy();
+        let Some(typed_package) = self
+            .typed_workspace
+            .as_ref()
+            .and_then(|typed| typed.package(&package.identity))
+        else {
+            return Vec::new();
+        };
+        let mut actions = Vec::new();
+        for symbol in program.all_symbols() {
+            if !matches!(
+                symbol.kind,
+                fol_resolver::SymbolKind::ValueBinding | fol_resolver::SymbolKind::LabelBinding
+            ) {
+                continue;
+            }
+            let Some(origin) = symbol.origin.as_ref() else {
+                continue;
+            };
+            if origin.file.as_deref() != Some(path_text.as_ref()) {
+                continue;
+            }
+            let line = origin.line.saturating_sub(1) as u32;
+            if line < range.start.line || line > range.end.line {
+                continue;
+            }
+            if binding_has_explicit_annotation(&document.text, origin) {
+                continue;
+            }
+            let Some(type_id) = typed_package
+                .program
+                .typed_symbol(symbol.id)
+                .and_then(|ts| ts.declared_type)
+            else {
+                continue;
+            };
+            let type_text = render_checked_type(typed_package.program.type_table(), type_id);
+            if type_text == "unknown" {
+                continue;
+            }
+            let insert_pos = LspPosition {
+                line,
+                character: (origin.column.saturating_sub(1) + origin.length) as u32,
+            };
+            let mut changes = std::collections::BTreeMap::new();
+            changes.insert(
+                uri.to_string(),
+                vec![LspTextEdit {
+                    range: LspRange {
+                        start: insert_pos,
+                        end: insert_pos,
+                    },
+                    new_text: format!(": {type_text}"),
+                }],
+            );
+            actions.push(super::types::LspCodeAction {
+                title: format!("Add explicit type `: {type_text}` to `{}`", symbol.name),
+                kind: "refactor.rewrite".to_string(),
+                diagnostics: Vec::new(),
+                edit: LspWorkspaceEdit { changes },
+            });
+        }
+        actions
+    }
+
+    fn missing_standard_stub_code_actions(
+        &self,
+        document: &EditorDocument,
+        uri: &str,
+        range: LspRange,
+    ) -> Vec<super::types::LspCodeAction> {
+        let Some((package, program)) = self.current_resolved_package() else {
+            return Vec::new();
+        };
+        let Some(analyzed_path) = self.analyzed_path.as_ref() else {
+            return Vec::new();
+        };
+        let path_text = analyzed_path.to_string_lossy();
+        let Some(typed_package) = self
+            .typed_workspace
+            .as_ref()
+            .and_then(|typed| typed.package(&package.identity))
+        else {
+            return Vec::new();
+        };
+        let typed_program = &typed_package.program;
+        let table = typed_program.type_table();
+        let mut actions = Vec::new();
+
+        for conformance in typed_program.all_typed_conformances() {
+            let Some(type_sym) = program.symbol(conformance.type_symbol_id) else {
+                continue;
+            };
+            let Some(origin) = type_sym.origin.as_ref() else {
+                continue;
+            };
+            if origin.file.as_deref() != Some(path_text.as_ref()) {
+                continue;
+            }
+            let line = origin.line.saturating_sub(1) as u32;
+            if line < range.start.line || line > range.end.line {
+                continue;
+            }
+            let implemented: std::collections::HashSet<String> = typed_program
+                .all_typed_symbols()
+                .filter(|ts| {
+                    ts.receiver_type.is_some_and(|rt| {
+                        declared_symbol_of_type(typed_program, rt) == Some(type_sym.id)
+                    })
+                })
+                .filter_map(|ts| program.symbol(ts.symbol_id).map(|s| s.name.clone()))
+                .collect();
+
+            for &std_id in &conformance.standard_symbol_ids {
+                let Some(std_sym) = program.symbol(std_id) else {
+                    continue;
+                };
+                let Some(typed_std) = typed_program.typed_standard(std_id) else {
+                    continue;
+                };
+                let missing: Vec<_> = typed_std
+                    .required_routines
+                    .iter()
+                    .filter(|r| !r.has_default_body && !implemented.contains(&r.name))
+                    .collect();
+                if missing.is_empty() {
+                    continue;
+                }
+                let mut stub_text = String::new();
+                for routine in &missing {
+                    let kw = if routine.procedure { "pro" } else { "fun" };
+                    let params = routine
+                        .params
+                        .iter()
+                        .enumerate()
+                        .map(|(i, ty)| format!("arg{i}: {}", render_checked_type(table, *ty)))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let ret = routine
+                        .return_type
+                        .map(|ty| format!(": {}", render_checked_type(table, ty)))
+                        .unwrap_or_default();
+                    stub_text.push_str(&format!(
+                        "\n{kw} ({}){}({params}){ret} = {{\n    \n}};\n",
+                        type_sym.name, routine.name
+                    ));
+                }
+                let end_line = document.text.split('\n').count() as u32;
+                let insert_pos = LspPosition {
+                    line: end_line,
+                    character: 0,
+                };
                 let mut changes = std::collections::BTreeMap::new();
                 changes.insert(
                     uri.to_string(),
                     vec![LspTextEdit {
-                        range: location_to_range(suggestion_location),
-                        new_text: suggestion
-                            .replacement
-                            .clone()
-                            .expect("replacement checked above"),
+                        range: LspRange {
+                            start: insert_pos,
+                            end: insert_pos,
+                        },
+                        new_text: stub_text,
                     }],
                 );
-                Some(super::types::LspCodeAction {
-                    title: suggestion.message.clone(),
+                actions.push(super::types::LspCodeAction {
+                    title: format!(
+                        "Implement {} missing method(s) of `{}` for `{}`",
+                        missing.len(),
+                        std_sym.name,
+                        type_sym.name
+                    ),
                     kind: "quickfix".to_string(),
-                    diagnostics: vec![lsp_diagnostic],
+                    diagnostics: Vec::new(),
                     edit: LspWorkspaceEdit { changes },
-                })
-            })
-            .collect::<Vec<_>>();
-        actions.extend(self.proof_code_actions(uri, range, requested_diagnostics));
-        actions.sort_by(|left, right| left.title.cmp(&right.title));
+                });
+            }
+        }
         actions
     }
 
@@ -3257,6 +3459,355 @@ impl SemanticSnapshot {
         lenses
     }
 
+    pub(super) fn document_links(&self, document: &EditorDocument) -> Vec<LspDocumentLink> {
+        let base_dir = self
+            .source_package_root
+            .as_deref()
+            .or_else(|| self.source_document_path.parent())
+            .unwrap_or_else(|| Path::new("."));
+        let doc_dir = self.source_document_path.parent().unwrap_or(base_dir);
+        let mut links = Vec::new();
+        for (line_idx, raw_line) in document.text.split('\n').enumerate() {
+            let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+            let mut offset = 0usize;
+            while let Some(open_rel) = line[offset..].find('"') {
+                let open = offset + open_rel;
+                let rest = &line[open + 1..];
+                let Some(close_rel) = rest.find('"') else {
+                    break;
+                };
+                let close = open + 1 + close_rel;
+                let literal = &line[open + 1..close];
+                offset = close + 1;
+                if literal.is_empty()
+                    || literal.contains('\n')
+                    || literal.starts_with("http://")
+                    || literal.starts_with("https://")
+                {
+                    continue;
+                }
+                let looks_like_path = literal.ends_with(".fol")
+                    || literal.ends_with(".asm")
+                    || literal.ends_with(".h")
+                    || literal.contains('/')
+                    || line[..open].contains("use ")
+                    || line[..open].contains("root")
+                    || line[..open].contains("header");
+                if !looks_like_path {
+                    continue;
+                }
+                let candidates = [
+                    doc_dir.join(literal),
+                    base_dir.join(literal),
+                    doc_dir.join(format!("{literal}.fol")),
+                    base_dir.join(format!("{literal}.fol")),
+                    doc_dir.join(literal).join("lib.fol"),
+                    base_dir.join(literal).join("lib.fol"),
+                ];
+                let resolved = candidates.into_iter().find(|p| p.is_file());
+                let Some(target_path) = resolved else {
+                    continue;
+                };
+                let Ok(target_uri) = EditorDocumentUri::from_file_path(target_path.clone()) else {
+                    continue;
+                };
+                let start_char = line[..open + 1].chars().count() as u32;
+                let end_char = line[..close].chars().count() as u32;
+                links.push(LspDocumentLink {
+                    range: LspRange {
+                        start: LspPosition {
+                            line: line_idx as u32,
+                            character: start_char,
+                        },
+                        end: LspPosition {
+                            line: line_idx as u32,
+                            character: end_char,
+                        },
+                    },
+                    target: Some(target_uri.as_str().to_string()),
+                    tooltip: Some(format!("Open {}", target_path.display())),
+                });
+            }
+        }
+        links
+    }
+
+    pub(super) fn prepare_call_hierarchy(
+        &self,
+        position: LspPosition,
+    ) -> Option<Vec<LspCallHierarchyItem>> {
+        let (_, program) = self.current_resolved_package()?;
+        let symbol_id = self
+            .reference_at(position)
+            .and_then(|r| r.resolved)
+            .or_else(|| self.method_target_symbol_at(position))?;
+        let symbol = program.symbol(symbol_id)?;
+        if symbol.kind != fol_resolver::SymbolKind::Routine {
+            return None;
+        }
+        let item = self.call_hierarchy_item_for_symbol(program, symbol)?;
+        Some(vec![item])
+    }
+
+    pub(super) fn call_hierarchy_incoming(
+        &self,
+        item: &LspCallHierarchyItem,
+    ) -> Vec<LspCallHierarchyIncomingCall> {
+        let Some((package, program)) = self.current_resolved_package() else {
+            return Vec::new();
+        };
+        let Some(target_symbol) = program
+            .all_symbols()
+            .find(|s| s.kind == fol_resolver::SymbolKind::Routine && s.name == item.name)
+        else {
+            return Vec::new();
+        };
+        let typed_program = self
+            .typed_workspace
+            .as_ref()
+            .and_then(|typed| typed.package(&package.identity))
+            .map(|p| &p.program);
+
+        let mut grouped: std::collections::BTreeMap<
+            fol_resolver::SymbolId,
+            (LspCallHierarchyItem, Vec<LspRange>),
+        > = std::collections::BTreeMap::new();
+
+        for unit in &program.syntax().source_units {
+            for top in &unit.items {
+                let Some((caller_sym, body_nodes)) = routine_symbol_and_body(program, &top.node)
+                else {
+                    continue;
+                };
+                let mut call_ranges = Vec::new();
+                for stmt in body_nodes {
+                    collect_calls_to_target(
+                        stmt,
+                        program,
+                        typed_program,
+                        target_symbol.id,
+                        &mut call_ranges,
+                    );
+                }
+                if !call_ranges.is_empty() {
+                    if let Some(caller_item) =
+                        self.call_hierarchy_item_for_symbol(program, caller_sym)
+                    {
+                        grouped
+                            .entry(caller_sym.id)
+                            .or_insert_with(|| (caller_item, Vec::new()))
+                            .1
+                            .extend(call_ranges);
+                    }
+                }
+            }
+        }
+
+        grouped
+            .into_values()
+            .map(|(from, from_ranges)| LspCallHierarchyIncomingCall { from, from_ranges })
+            .collect()
+    }
+
+    pub(super) fn call_hierarchy_outgoing(
+        &self,
+        item: &LspCallHierarchyItem,
+    ) -> Vec<LspCallHierarchyOutgoingCall> {
+        let Some((package, program)) = self.current_resolved_package() else {
+            return Vec::new();
+        };
+        let typed_program = self
+            .typed_workspace
+            .as_ref()
+            .and_then(|typed| typed.package(&package.identity))
+            .map(|p| &p.program);
+
+        let mut grouped: std::collections::BTreeMap<
+            fol_resolver::SymbolId,
+            (LspCallHierarchyItem, Vec<LspRange>),
+        > = std::collections::BTreeMap::new();
+
+        for unit in &program.syntax().source_units {
+            for top in &unit.items {
+                let Some((caller_sym, body_nodes)) = routine_symbol_and_body(program, &top.node)
+                else {
+                    continue;
+                };
+                if caller_sym.name != item.name {
+                    continue;
+                }
+                let mut hits = Vec::new();
+                for stmt in body_nodes {
+                    collect_outgoing_calls(stmt, program, typed_program, &mut hits);
+                }
+                for (callee_id, call_range) in hits {
+                    let Some(callee_sym) = program.symbol(callee_id) else {
+                        continue;
+                    };
+                    if let Some(callee_item) =
+                        self.call_hierarchy_item_for_symbol(program, callee_sym)
+                    {
+                        grouped
+                            .entry(callee_id)
+                            .or_insert_with(|| (callee_item, Vec::new()))
+                            .1
+                            .push(call_range);
+                    }
+                }
+            }
+        }
+
+        grouped
+            .into_values()
+            .map(|(to, from_ranges)| LspCallHierarchyOutgoingCall { to, from_ranges })
+            .collect()
+    }
+
+    pub(super) fn prepare_type_hierarchy(
+        &self,
+        position: LspPosition,
+    ) -> Option<Vec<LspTypeHierarchyItem>> {
+        let (_, program) = self.current_resolved_package()?;
+        let symbol_id = self.reference_at(position)?.resolved?;
+        let symbol = program.symbol(symbol_id)?;
+        if !matches!(
+            symbol.kind,
+            fol_resolver::SymbolKind::Type | fol_resolver::SymbolKind::Standard
+        ) {
+            return None;
+        }
+        let item = self.type_hierarchy_item_for_symbol(symbol)?;
+        Some(vec![item])
+    }
+
+    pub(super) fn type_hierarchy_supertypes(
+        &self,
+        item: &LspTypeHierarchyItem,
+    ) -> Vec<LspTypeHierarchyItem> {
+        let Some((package, program)) = self.current_resolved_package() else {
+            return Vec::new();
+        };
+        let Some(typed_package) = self
+            .typed_workspace
+            .as_ref()
+            .and_then(|typed| typed.package(&package.identity))
+        else {
+            return Vec::new();
+        };
+        let Some(type_sym) = program
+            .all_symbols()
+            .find(|s| s.kind == fol_resolver::SymbolKind::Type && s.name == item.name)
+        else {
+            return Vec::new();
+        };
+        let mut results = Vec::new();
+        for conformance in typed_package.program.all_typed_conformances() {
+            if conformance.type_symbol_id != type_sym.id {
+                continue;
+            }
+            for &std_id in &conformance.standard_symbol_ids {
+                if let Some(std_sym) = program.symbol(std_id) {
+                    if let Some(entry) = self.type_hierarchy_item_for_symbol(std_sym) {
+                        results.push(entry);
+                    }
+                }
+            }
+        }
+        results
+    }
+
+    pub(super) fn type_hierarchy_subtypes(
+        &self,
+        item: &LspTypeHierarchyItem,
+    ) -> Vec<LspTypeHierarchyItem> {
+        let Some((package, program)) = self.current_resolved_package() else {
+            return Vec::new();
+        };
+        let Some(typed_package) = self
+            .typed_workspace
+            .as_ref()
+            .and_then(|typed| typed.package(&package.identity))
+        else {
+            return Vec::new();
+        };
+        let Some(std_sym) = program
+            .all_symbols()
+            .find(|s| s.kind == fol_resolver::SymbolKind::Standard && s.name == item.name)
+        else {
+            return Vec::new();
+        };
+        let mut results = Vec::new();
+        for conformance in typed_package.program.all_typed_conformances() {
+            if !conformance.standard_symbol_ids.contains(&std_sym.id) {
+                continue;
+            }
+            if let Some(type_sym) = program.symbol(conformance.type_symbol_id) {
+                if let Some(entry) = self.type_hierarchy_item_for_symbol(type_sym) {
+                    results.push(entry);
+                }
+            }
+        }
+        results
+    }
+
+    fn call_hierarchy_item_for_symbol(
+        &self,
+        _program: &fol_resolver::ResolvedProgram,
+        symbol: &fol_resolver::ResolvedSymbol,
+    ) -> Option<LspCallHierarchyItem> {
+        let origin = symbol.origin.as_ref()?;
+        let file = self.map_analyzed_file_to_source(origin.file.as_ref()?);
+        let uri = EditorDocumentUri::from_file_path(PathBuf::from(&file))
+            .ok()?
+            .as_str()
+            .to_string();
+        let range = location_to_range(&fol_diagnostics::DiagnosticLocation {
+            file: Some(file),
+            line: origin.line,
+            column: origin.column,
+            length: Some(origin.length),
+        });
+        Some(LspCallHierarchyItem {
+            name: symbol.name.clone(),
+            kind: 12,
+            detail: None,
+            uri,
+            range,
+            selection_range: range,
+        })
+    }
+
+    fn type_hierarchy_item_for_symbol(
+        &self,
+        symbol: &fol_resolver::ResolvedSymbol,
+    ) -> Option<LspTypeHierarchyItem> {
+        let origin = symbol.origin.as_ref()?;
+        let file = self.map_analyzed_file_to_source(origin.file.as_ref()?);
+        let uri = EditorDocumentUri::from_file_path(PathBuf::from(&file))
+            .ok()?
+            .as_str()
+            .to_string();
+        let range = location_to_range(&fol_diagnostics::DiagnosticLocation {
+            file: Some(file),
+            line: origin.line,
+            column: origin.column,
+            length: Some(origin.length),
+        });
+        let kind = if symbol.kind == fol_resolver::SymbolKind::Standard {
+            11
+        } else {
+            23
+        };
+        Some(LspTypeHierarchyItem {
+            name: symbol.name.clone(),
+            kind,
+            detail: None,
+            uri,
+            range,
+            selection_range: range,
+        })
+    }
+
     fn current_source_unit<'a>(
         &self,
         program: &'a fol_resolver::ResolvedProgram,
@@ -4674,6 +5225,102 @@ fn binding_has_explicit_annotation(text: &str, origin: &fol_parser::ast::SyntaxO
         .find(|c| !c.is_whitespace())
         .map(|c| *c == ':')
         .unwrap_or(false)
+}
+
+fn routine_symbol_and_body<'a>(
+    program: &'a fol_resolver::ResolvedProgram,
+    node: &'a AstNode,
+) -> Option<(&'a fol_resolver::ResolvedSymbol, &'a [AstNode])> {
+    match node {
+        AstNode::Commented { node, .. } => routine_symbol_and_body(program, node),
+        AstNode::FunDecl {
+            syntax_id,
+            name,
+            body,
+            ..
+        }
+        | AstNode::ProDecl {
+            syntax_id,
+            name,
+            body,
+            ..
+        } => {
+            let origin = (*syntax_id).and_then(|id| program.syntax_index().origin(id));
+            let symbol = program.all_symbols().find(|s| {
+                s.kind == fol_resolver::SymbolKind::Routine
+                    && s.name == *name
+                    && match (s.origin.as_ref(), origin) {
+                        (Some(so), Some(no)) => so.file == no.file && so.line == no.line,
+                        _ => true,
+                    }
+            })?;
+            Some((symbol, body.as_slice()))
+        }
+        _ => None,
+    }
+}
+
+fn call_site_target_and_range(
+    node: &AstNode,
+    program: &fol_resolver::ResolvedProgram,
+    typed_program: Option<&fol_typecheck::TypedProgram>,
+) -> Option<(fol_resolver::SymbolId, LspRange)> {
+    let (callee_id, is_method) = match node {
+        AstNode::FunctionCall {
+            syntax_id: Some(id),
+            ..
+        } => (*id, false),
+        AstNode::QualifiedFunctionCall { path, .. } => (path.syntax_id()?, false),
+        AstNode::MethodCall {
+            syntax_id: Some(id),
+            ..
+        } => (*id, true),
+        _ => return None,
+    };
+    let target_id = if is_method {
+        typed_program?.method_call_target(callee_id)?
+    } else {
+        reference_for_syntax_id(program, callee_id)?.resolved?
+    };
+    let origin = program.syntax_index().origin(callee_id)?;
+    let range = location_to_range(&fol_diagnostics::DiagnosticLocation {
+        file: origin.file.as_deref().map(str::to_string),
+        line: origin.line,
+        column: origin.column,
+        length: Some(origin.length),
+    });
+    Some((target_id, range))
+}
+
+fn collect_calls_to_target(
+    node: &AstNode,
+    program: &fol_resolver::ResolvedProgram,
+    typed_program: Option<&fol_typecheck::TypedProgram>,
+    target_id: fol_resolver::SymbolId,
+    out: &mut Vec<LspRange>,
+) {
+    if let Some((callee_id, range)) = call_site_target_and_range(node, program, typed_program) {
+        if callee_id == target_id {
+            out.push(range);
+        }
+    }
+    for child in node.children() {
+        collect_calls_to_target(child, program, typed_program, target_id, out);
+    }
+}
+
+fn collect_outgoing_calls(
+    node: &AstNode,
+    program: &fol_resolver::ResolvedProgram,
+    typed_program: Option<&fol_typecheck::TypedProgram>,
+    out: &mut Vec<(fol_resolver::SymbolId, LspRange)>,
+) {
+    if let Some(hit) = call_site_target_and_range(node, program, typed_program) {
+        out.push(hit);
+    }
+    for child in node.children() {
+        collect_outgoing_calls(child, program, typed_program, out);
+    }
 }
 
 fn unwrap_record_type(

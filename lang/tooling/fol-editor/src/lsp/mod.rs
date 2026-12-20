@@ -13,22 +13,25 @@ pub use transport::run_lsp_stdio;
 pub(crate) use transport::run_lsp_stdio_with_io;
 pub use types::{
     EditorCompletionItem, JsonRpcError, JsonRpcId, JsonRpcNotification, JsonRpcRequest,
-    JsonRpcResponse, LspCodeAction, LspCodeActionContext, LspCodeActionParams, LspCodeLens,
-    LspCodeLensOptions, LspCodeLensParams, LspCommand, LspCompletionContext, LspCompletionItem,
-    LspCompletionList, LspCompletionOptions, LspCompletionParams, LspDefinitionParams,
-    LspDidChangeTextDocumentParams, LspDidCloseTextDocumentParams, LspDidOpenTextDocumentParams,
-    LspDocumentFormattingParams, LspDocumentHighlight, LspDocumentSymbol, LspDocumentSymbolParams,
-    LspExperimentalCapabilities, LspFoldingRange, LspFoldingRangeParams, LspHover, LspHoverParams,
-    LspInitializeParams, LspInitializeResult, LspInlayHint, LspInlayHintParams,
-    LspParameterInformation, LspPrepareRenameResult, LspProofGoal, LspProofGoals,
-    LspProofGoalsParams, LspProofHypothesis, LspPublishDiagnosticsParams, LspReferenceContext,
-    LspReferenceParams, LspRenameOptions, LspRenameParams, LspSelectionRange,
-    LspSelectionRangeParams, LspSemanticTokens, LspSemanticTokensLegend, LspSemanticTokensOptions,
-    LspSemanticTokensParams, LspServerCapabilities, LspServerInfo, LspSignatureHelp,
-    LspSignatureHelpOptions, LspSignatureHelpParams, LspSignatureInformation,
-    LspTextDocumentContentChangeEvent, LspTextDocumentIdentifier, LspTextDocumentItem,
-    LspTextDocumentSyncOptions, LspTextEdit, LspVersionedTextDocumentIdentifier, LspWorkspaceEdit,
-    LspWorkspaceSymbol, LspWorkspaceSymbolParams,
+    JsonRpcResponse, LspCallHierarchyIncomingCall, LspCallHierarchyIncomingCallsParams,
+    LspCallHierarchyItem, LspCallHierarchyOutgoingCall, LspCallHierarchyOutgoingCallsParams,
+    LspCodeAction, LspCodeActionContext, LspCodeActionParams, LspCodeLens, LspCodeLensOptions,
+    LspCodeLensParams, LspCommand, LspCompletionContext, LspCompletionItem, LspCompletionList,
+    LspCompletionOptions, LspCompletionParams, LspDefinitionParams, LspDidChangeTextDocumentParams,
+    LspDidCloseTextDocumentParams, LspDidOpenTextDocumentParams, LspDocumentFormattingParams,
+    LspDocumentHighlight, LspDocumentLink, LspDocumentLinkOptions, LspDocumentLinkParams,
+    LspDocumentSymbol, LspDocumentSymbolParams, LspExperimentalCapabilities, LspFoldingRange,
+    LspFoldingRangeParams, LspHover, LspHoverParams, LspInitializeParams, LspInitializeResult,
+    LspInlayHint, LspInlayHintParams, LspParameterInformation, LspPrepareRenameResult,
+    LspProofGoal, LspProofGoals, LspProofGoalsParams, LspProofHypothesis,
+    LspPublishDiagnosticsParams, LspReferenceContext, LspReferenceParams, LspRenameOptions,
+    LspRenameParams, LspSelectionRange, LspSelectionRangeParams, LspSemanticTokens,
+    LspSemanticTokensLegend, LspSemanticTokensOptions, LspSemanticTokensParams,
+    LspServerCapabilities, LspServerInfo, LspSignatureHelp, LspSignatureHelpOptions,
+    LspSignatureHelpParams, LspSignatureInformation, LspTextDocumentContentChangeEvent,
+    LspTextDocumentIdentifier, LspTextDocumentItem, LspTextDocumentSyncOptions, LspTextEdit,
+    LspTypeHierarchyItem, LspTypeHierarchyItemParams, LspVersionedTextDocumentIdentifier,
+    LspWorkspaceEdit, LspWorkspaceSymbol, LspWorkspaceSymbolParams,
 };
 
 use crate::{
@@ -462,6 +465,11 @@ impl EditorLspServer {
                                 code_lens_provider: Some(LspCodeLensOptions {
                                     resolve_provider: false,
                                 }),
+                                document_link_provider: Some(LspDocumentLinkOptions {
+                                    resolve_provider: false,
+                                }),
+                                call_hierarchy_provider: Some(true),
+                                type_hierarchy_provider: Some(true),
                                 experimental: Some(LspExperimentalCapabilities { fol_goals: true }),
                             },
                             server_info: LspServerInfo {
@@ -742,6 +750,83 @@ impl EditorLspServer {
                 let params: LspCodeLensParams = from_params(request.params)?;
                 let result =
                     self.code_lenses(&EditorDocumentUri::parse(&params.text_document.uri)?)?;
+                Ok(Some(JsonRpcResponse {
+                    jsonrpc: "2.0".to_string(),
+                    id: request.id,
+                    result: Some(serialize_result(&result)?),
+                    error: None,
+                }))
+            }
+            "textDocument/documentLink" => {
+                let params: LspDocumentLinkParams = from_params(request.params)?;
+                let result =
+                    self.document_links(&EditorDocumentUri::parse(&params.text_document.uri)?)?;
+                Ok(Some(JsonRpcResponse {
+                    jsonrpc: "2.0".to_string(),
+                    id: request.id,
+                    result: Some(serialize_result(&result)?),
+                    error: None,
+                }))
+            }
+            "textDocument/prepareCallHierarchy" => {
+                let params: LspDefinitionParams = from_params(request.params)?;
+                let result = self.prepare_call_hierarchy(
+                    &EditorDocumentUri::parse(&params.text_document.uri)?,
+                    params.position,
+                )?;
+                Ok(Some(JsonRpcResponse {
+                    jsonrpc: "2.0".to_string(),
+                    id: request.id,
+                    result: Some(serialize_result(&result)?),
+                    error: None,
+                }))
+            }
+            "callHierarchy/incomingCalls" => {
+                let params: LspCallHierarchyIncomingCallsParams = from_params(request.params)?;
+                let result = self.call_hierarchy_incoming(&params.item)?;
+                Ok(Some(JsonRpcResponse {
+                    jsonrpc: "2.0".to_string(),
+                    id: request.id,
+                    result: Some(serialize_result(&result)?),
+                    error: None,
+                }))
+            }
+            "callHierarchy/outgoingCalls" => {
+                let params: LspCallHierarchyOutgoingCallsParams = from_params(request.params)?;
+                let result = self.call_hierarchy_outgoing(&params.item)?;
+                Ok(Some(JsonRpcResponse {
+                    jsonrpc: "2.0".to_string(),
+                    id: request.id,
+                    result: Some(serialize_result(&result)?),
+                    error: None,
+                }))
+            }
+            "textDocument/prepareTypeHierarchy" => {
+                let params: LspDefinitionParams = from_params(request.params)?;
+                let result = self.prepare_type_hierarchy(
+                    &EditorDocumentUri::parse(&params.text_document.uri)?,
+                    params.position,
+                )?;
+                Ok(Some(JsonRpcResponse {
+                    jsonrpc: "2.0".to_string(),
+                    id: request.id,
+                    result: Some(serialize_result(&result)?),
+                    error: None,
+                }))
+            }
+            "typeHierarchy/supertypes" => {
+                let params: LspTypeHierarchyItemParams = from_params(request.params)?;
+                let result = self.type_hierarchy_supertypes(&params.item)?;
+                Ok(Some(JsonRpcResponse {
+                    jsonrpc: "2.0".to_string(),
+                    id: request.id,
+                    result: Some(serialize_result(&result)?),
+                    error: None,
+                }))
+            }
+            "typeHierarchy/subtypes" => {
+                let params: LspTypeHierarchyItemParams = from_params(request.params)?;
+                let result = self.type_hierarchy_subtypes(&params.item)?;
                 Ok(Some(JsonRpcResponse {
                     jsonrpc: "2.0".to_string(),
                     id: request.id,
@@ -1283,7 +1368,7 @@ impl EditorLspServer {
             diagnostic_to_scalar(&document, diagnostic);
         }
         let snapshot = self.semantic_snapshot(uri, &document)?;
-        let mut actions = snapshot.code_actions(uri.as_str(), range, &diagnostics);
+        let mut actions = snapshot.code_actions(&document, uri.as_str(), range, &diagnostics);
         for action in &mut actions {
             for diagnostic in &mut action.diagnostics {
                 diagnostic_to_utf16(&self.session, &document, diagnostic);
@@ -1731,6 +1816,84 @@ impl EditorLspServer {
             }
         }
         Ok(lenses)
+    }
+
+    pub fn document_links(
+        &mut self,
+        uri: &EditorDocumentUri,
+    ) -> EditorResult<Vec<LspDocumentLink>> {
+        let document = self.open_document(uri)?.clone();
+        let snapshot = self.semantic_snapshot(uri, &document)?;
+        let mut links = snapshot.document_links(&document);
+        for link in &mut links {
+            if let Some(range) = crate::positions::scalar_range_to_utf16(&document.text, link.range)
+            {
+                link.range = range;
+            }
+        }
+        Ok(links)
+    }
+
+    pub fn prepare_call_hierarchy(
+        &mut self,
+        uri: &EditorDocumentUri,
+        position: LspPosition,
+    ) -> EditorResult<Option<Vec<LspCallHierarchyItem>>> {
+        let document = self.open_document(uri)?.clone();
+        let position = scalar_position_for_document(&document, position)?;
+        let snapshot = self.semantic_snapshot(uri, &document)?;
+        Ok(snapshot.prepare_call_hierarchy(position))
+    }
+
+    pub fn call_hierarchy_incoming(
+        &mut self,
+        item: &LspCallHierarchyItem,
+    ) -> EditorResult<Vec<LspCallHierarchyIncomingCall>> {
+        let uri = EditorDocumentUri::parse(&item.uri)?;
+        let document = self.open_document(&uri)?.clone();
+        let snapshot = self.semantic_snapshot(&uri, &document)?;
+        Ok(snapshot.call_hierarchy_incoming(item))
+    }
+
+    pub fn call_hierarchy_outgoing(
+        &mut self,
+        item: &LspCallHierarchyItem,
+    ) -> EditorResult<Vec<LspCallHierarchyOutgoingCall>> {
+        let uri = EditorDocumentUri::parse(&item.uri)?;
+        let document = self.open_document(&uri)?.clone();
+        let snapshot = self.semantic_snapshot(&uri, &document)?;
+        Ok(snapshot.call_hierarchy_outgoing(item))
+    }
+
+    pub fn prepare_type_hierarchy(
+        &mut self,
+        uri: &EditorDocumentUri,
+        position: LspPosition,
+    ) -> EditorResult<Option<Vec<LspTypeHierarchyItem>>> {
+        let document = self.open_document(uri)?.clone();
+        let position = scalar_position_for_document(&document, position)?;
+        let snapshot = self.semantic_snapshot(uri, &document)?;
+        Ok(snapshot.prepare_type_hierarchy(position))
+    }
+
+    pub fn type_hierarchy_supertypes(
+        &mut self,
+        item: &LspTypeHierarchyItem,
+    ) -> EditorResult<Vec<LspTypeHierarchyItem>> {
+        let uri = EditorDocumentUri::parse(&item.uri)?;
+        let document = self.open_document(&uri)?.clone();
+        let snapshot = self.semantic_snapshot(&uri, &document)?;
+        Ok(snapshot.type_hierarchy_supertypes(item))
+    }
+
+    pub fn type_hierarchy_subtypes(
+        &mut self,
+        item: &LspTypeHierarchyItem,
+    ) -> EditorResult<Vec<LspTypeHierarchyItem>> {
+        let uri = EditorDocumentUri::parse(&item.uri)?;
+        let document = self.open_document(&uri)?.clone();
+        let snapshot = self.semantic_snapshot(&uri, &document)?;
+        Ok(snapshot.type_hierarchy_subtypes(item))
     }
 
     pub fn semantic_tokens(&mut self, uri: &EditorDocumentUri) -> EditorResult<LspSemanticTokens> {

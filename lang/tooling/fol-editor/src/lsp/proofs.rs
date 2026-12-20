@@ -464,6 +464,26 @@ impl SemanticSnapshot {
             );
             if let Some(goals) = self.proof_goals_at(insert_pos) {
                 if let Some(first) = goals.goals_before.first() {
+                    if first.target.contains("==") {
+                        push_action(
+                            &mut actions,
+                            "Try closing goal with `rfl;`".to_string(),
+                            "rfl;\n".to_string(),
+                        );
+                    }
+                    if first.target.contains('+')
+                        || first.target.contains('-')
+                        || first.target.contains("<=")
+                        || first.target.contains(">=")
+                        || first.target.contains('<')
+                        || first.target.contains('>')
+                    {
+                        push_action(
+                            &mut actions,
+                            "Try linear arithmetic with `lia;`".to_string(),
+                            "lia;\n".to_string(),
+                        );
+                    }
                     if first.target.contains("->") {
                         push_action(
                             &mut actions,

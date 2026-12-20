@@ -119,6 +119,9 @@ pub struct LspServerCapabilities {
     pub selection_range_provider: Option<bool>,
     pub inlay_hint_provider: Option<bool>,
     pub code_lens_provider: Option<LspCodeLensOptions>,
+    pub document_link_provider: Option<LspDocumentLinkOptions>,
+    pub call_hierarchy_provider: Option<bool>,
+    pub type_hierarchy_provider: Option<bool>,
     pub experimental: Option<LspExperimentalCapabilities>,
 }
 fol_json::json_struct! {
@@ -143,6 +146,9 @@ fol_json::json_struct! {
         selection_range_provider: "selectionRangeProvider" [default, skip_if = Option::is_none],
         inlay_hint_provider: "inlayHintProvider" [default, skip_if = Option::is_none],
         code_lens_provider: "codeLensProvider" [default, skip_if = Option::is_none],
+        document_link_provider: "documentLinkProvider" [default, skip_if = Option::is_none],
+        call_hierarchy_provider: "callHierarchyProvider" [default, skip_if = Option::is_none],
+        type_hierarchy_provider: "typeHierarchyProvider" [default, skip_if = Option::is_none],
         experimental: "experimental" [default, skip_if = Option::is_none],
     }
 }
@@ -995,5 +1001,133 @@ fol_json::json_struct! {
     LspCodeLens {
         range: "range",
         command: "command" [default, skip_if = Option::is_none],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspDocumentLinkOptions {
+    pub resolve_provider: bool,
+}
+fol_json::json_struct! {
+    LspDocumentLinkOptions {
+        resolve_provider: "resolveProvider" [default],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspDocumentLinkParams {
+    pub text_document: LspTextDocumentIdentifier,
+}
+fol_json::json_struct! {
+    LspDocumentLinkParams {
+        text_document: "textDocument",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspDocumentLink {
+    pub range: LspRange,
+    pub target: Option<String>,
+    pub tooltip: Option<String>,
+}
+fol_json::json_struct! {
+    LspDocumentLink {
+        range: "range",
+        target: "target" [default, skip_if = Option::is_none],
+        tooltip: "tooltip" [default, skip_if = Option::is_none],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspCallHierarchyItem {
+    pub name: String,
+    pub kind: u8,
+    pub detail: Option<String>,
+    pub uri: String,
+    pub range: LspRange,
+    pub selection_range: LspRange,
+}
+fol_json::json_struct! {
+    LspCallHierarchyItem {
+        name: "name",
+        kind: "kind",
+        detail: "detail" [default, skip_if = Option::is_none],
+        uri: "uri",
+        range: "range",
+        selection_range: "selectionRange",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspCallHierarchyIncomingCallsParams {
+    pub item: LspCallHierarchyItem,
+}
+fol_json::json_struct! {
+    LspCallHierarchyIncomingCallsParams {
+        item: "item",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspCallHierarchyIncomingCall {
+    pub from: LspCallHierarchyItem,
+    pub from_ranges: Vec<LspRange>,
+}
+fol_json::json_struct! {
+    LspCallHierarchyIncomingCall {
+        from: "from",
+        from_ranges: "fromRanges",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspCallHierarchyOutgoingCallsParams {
+    pub item: LspCallHierarchyItem,
+}
+fol_json::json_struct! {
+    LspCallHierarchyOutgoingCallsParams {
+        item: "item",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspCallHierarchyOutgoingCall {
+    pub to: LspCallHierarchyItem,
+    pub from_ranges: Vec<LspRange>,
+}
+fol_json::json_struct! {
+    LspCallHierarchyOutgoingCall {
+        to: "to",
+        from_ranges: "fromRanges",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspTypeHierarchyItem {
+    pub name: String,
+    pub kind: u8,
+    pub detail: Option<String>,
+    pub uri: String,
+    pub range: LspRange,
+    pub selection_range: LspRange,
+}
+fol_json::json_struct! {
+    LspTypeHierarchyItem {
+        name: "name",
+        kind: "kind",
+        detail: "detail" [default, skip_if = Option::is_none],
+        uri: "uri",
+        range: "range",
+        selection_range: "selectionRange",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspTypeHierarchyItemParams {
+    pub item: LspTypeHierarchyItem,
+}
+fol_json::json_struct! {
+    LspTypeHierarchyItemParams {
+        item: "item",
     }
 }

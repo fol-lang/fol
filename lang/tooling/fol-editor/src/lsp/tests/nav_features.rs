@@ -1,9 +1,12 @@
 use super::super::{
-    EditorCompletionItem, EditorLspServer, JsonRpcId, JsonRpcRequest, LspCodeLens,
-    LspCodeLensParams, LspDefinitionParams, LspDocumentHighlight, LspFoldingRange,
-    LspFoldingRangeParams, LspInlayHint, LspInlayHintParams, LspLocation, LspPosition,
-    LspPrepareRenameResult, LspRange, LspSelectionRange, LspSelectionRangeParams,
-    LspTextDocumentIdentifier,
+    EditorCompletionItem, EditorLspServer, JsonRpcId, JsonRpcRequest, LspCallHierarchyIncomingCall,
+    LspCallHierarchyIncomingCallsParams, LspCallHierarchyItem, LspCallHierarchyOutgoingCall,
+    LspCallHierarchyOutgoingCallsParams, LspCodeAction, LspCodeActionContext, LspCodeActionParams,
+    LspCodeLens, LspCodeLensParams, LspDefinitionParams, LspDocumentHighlight, LspDocumentLink,
+    LspDocumentLinkParams, LspFoldingRange, LspFoldingRangeParams, LspInlayHint,
+    LspInlayHintParams, LspLocation, LspPosition, LspPrepareRenameResult, LspRange,
+    LspSelectionRange, LspSelectionRangeParams, LspTextDocumentIdentifier, LspTypeHierarchyItem,
+    LspTypeHierarchyItemParams,
 };
 use super::helpers::{hosted_sample_package_root, open_document, sample_package_root};
 use crate::EditorConfig;
@@ -753,5 +756,190 @@ fn fallback_imported_completions_prefer_open_session_buffers() {
         !labels.contains(&"disk_only"),
         "fallback imported completions should not read stale disk over open buffer: {labels:?}"
     );
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn lsp_server_provides_document_links_call_hierarchy_type_hierarchy_and_explicit_type_action() {
+    let source = concat!(
+        "std Geo: pro = {\n",
+        "    fun area(): int;\n",
+        "};\n",
+        "typ Box()(Geo): rec = { w: int };\n",
+        "fun (Box)area(): int = { return self.w; };\n",
+        "fun[] leaf(): int = { return 1; };\n",
+        "fun[] mid(): int = { return leaf(); };\n",
+        "fun[] main(): int = {\n",
+        "    var inferred = mid();\n",
+        "    return inferred;\n",
+        "};\n",
+    );
+    let (root, uri, mut server) = open("hierarchies_and_actions", source);
+
+    // 1. Document links on build.fol point to src/main.fol
+    let build_uri = format!("file://{}", root.join("build.fol").display());
+    let build_text = fs::read_to_string(root.join("build.fol")).unwrap();
+    open_document(&mut server, build_uri.clone(), &build_text);
+    let links_val = server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(10),
+            method: "textDocument/documentLink".to_string(),
+            params: Some(
+                fol_json::to_value(LspDocumentLinkParams {
+                    text_document: LspTextDocumentIdentifier { uri: build_uri },
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap()
+        .unwrap()
+        .result
+        .unwrap();
+    let links: Vec<LspDocumentLink> = fol_json::from_value(links_val).unwrap();
+    assert!(
+        links.iter().any(|l| l
+            .target
+            .as_deref()
+            .is_some_and(|t| t.ends_with("src/main.fol"))),
+        "build.fol should link to src/main.fol, got {links:?}"
+    );
+
+    // 2. Call hierarchy on `mid` (line 6, col 6): incoming from `main`, outgoing to `leaf`
+    let prep_call = position_request(&mut server, &uri, "textDocument/prepareCallHierarchy", 6, 6);
+    let items: Vec<LspCallHierarchyItem> = fol_json::from_value(prep_call).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].name, "mid");
+
+    let inc_val = server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(11),
+            method: "callHierarchy/incomingCalls".to_string(),
+            params: Some(
+                fol_json::to_value(LspCallHierarchyIncomingCallsParams {
+                    item: items[0].clone(),
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap()
+        .unwrap()
+        .result
+        .unwrap();
+    let incoming: Vec<LspCallHierarchyIncomingCall> = fol_json::from_value(inc_val).unwrap();
+    assert!(
+        incoming.iter().any(|c| c.from.name == "main"),
+        "expected incoming call from main, got {incoming:?}"
+    );
+
+    let out_val = server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(12),
+            method: "callHierarchy/outgoingCalls".to_string(),
+            params: Some(
+                fol_json::to_value(LspCallHierarchyOutgoingCallsParams {
+                    item: items[0].clone(),
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap()
+        .unwrap()
+        .result
+        .unwrap();
+    let outgoing: Vec<LspCallHierarchyOutgoingCall> = fol_json::from_value(out_val).unwrap();
+    assert!(
+        outgoing.iter().any(|c| c.to.name == "leaf"),
+        "expected outgoing call to leaf, got {outgoing:?}"
+    );
+
+    // 3. Type hierarchy: Box -> supertype Geo; Geo -> subtype Box
+    let prep_box = position_request(&mut server, &uri, "textDocument/prepareTypeHierarchy", 3, 4);
+    let box_items: Vec<LspTypeHierarchyItem> = fol_json::from_value(prep_box).unwrap();
+    assert_eq!(box_items.len(), 1);
+    let supers_val = server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(13),
+            method: "typeHierarchy/supertypes".to_string(),
+            params: Some(
+                fol_json::to_value(LspTypeHierarchyItemParams {
+                    item: box_items[0].clone(),
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap()
+        .unwrap()
+        .result
+        .unwrap();
+    let supers: Vec<LspTypeHierarchyItem> = fol_json::from_value(supers_val).unwrap();
+    assert!(
+        supers.iter().any(|s| s.name == "Geo"),
+        "expected Geo supertype, got {supers:?}"
+    );
+
+    let subs_val = server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(14),
+            method: "typeHierarchy/subtypes".to_string(),
+            params: Some(
+                fol_json::to_value(LspTypeHierarchyItemParams {
+                    item: supers[0].clone(),
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap()
+        .unwrap()
+        .result
+        .unwrap();
+    let subs: Vec<LspTypeHierarchyItem> = fol_json::from_value(subs_val).unwrap();
+    assert!(
+        subs.iter().any(|s| s.name == "Box"),
+        "expected Box subtype, got {subs:?}"
+    );
+
+    // 4. Explicit type annotation code action on `var inferred = mid();` (line 8)
+    let act_val = server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(15),
+            method: "textDocument/codeAction".to_string(),
+            params: Some(
+                fol_json::to_value(LspCodeActionParams {
+                    text_document: LspTextDocumentIdentifier { uri: uri.clone() },
+                    range: LspRange {
+                        start: LspPosition {
+                            line: 8,
+                            character: 4,
+                        },
+                        end: LspPosition {
+                            line: 8,
+                            character: 16,
+                        },
+                    },
+                    context: LspCodeActionContext {
+                        diagnostics: Vec::new(),
+                    },
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap()
+        .unwrap()
+        .result
+        .unwrap();
+    let actions: Vec<LspCodeAction> = fol_json::from_value(act_val).unwrap();
+    assert!(
+        actions
+            .iter()
+            .any(|a| a.title.contains("Add explicit type `: int`")),
+        "expected explicit type annotation code action, got {actions:?}"
+    );
+
     fs::remove_dir_all(root).ok();
 }
