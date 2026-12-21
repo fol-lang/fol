@@ -3,9 +3,9 @@
 //! un-altered user locals and CFGs.
 
 use crate::{
-    LoweredBinaryOp, LoweredBuiltinType, LoweredInstrKind, LoweredLocalId, LoweredOperand,
-    LoweredPlaceProj, LoweredRoutine, LoweredTerminator, LoweredType, LoweredTypeTable,
-    LoweredUnaryOp, LoweredWorkspace,
+    LoweredBinaryOp, LoweredBlockId, LoweredBuiltinType, LoweredInstrKind, LoweredLocalId,
+    LoweredOperand, LoweredPlaceProj, LoweredRoutine, LoweredSwitchCase, LoweredTerminator,
+    LoweredType, LoweredTypeTable, LoweredUnaryOp, LoweredWorkspace,
 };
 use fol_types::IntWidth;
 
@@ -37,33 +37,87 @@ pub fn optimize_routine(
             def_count[param.0] = def_count[param.0].saturating_add(2);
         }
     }
-    for instr in routine.instructions.iter() {
-        if let Some(res) = instr.result {
-            if res.0 < local_count {
-                def_count[res.0] = def_count[res.0].saturating_add(1);
-            }
-        }
-        match &instr.kind {
-            LoweredInstrKind::StoreLocal { local, .. }
-            | LoweredInstrKind::StoreField { base: local, .. }
-            | LoweredInstrKind::StoreIndex { base: local, .. }
-            | LoweredInstrKind::ContainerMutate { base: local, .. }
-            | LoweredInstrKind::RelationOp { base: local, .. }
-            | LoweredInstrKind::StoreMutexValue { mutex: local, .. }
-            | LoweredInstrKind::ConstructBorrow { owner: local, .. } => {
-                if local.0 < local_count {
-                    def_count[local.0] = def_count[local.0].saturating_add(2);
+    let mut read_sites: Vec<Vec<(LoweredBlockId, Option<usize>)>> = vec![Vec::new(); local_count];
+    let mut read_buf = Vec::new();
+    for block in routine.blocks.iter() {
+        for (pos, &iid) in block.instructions.iter().enumerate() {
+            let Some(instr) = routine.instructions.get(iid) else {
+                continue;
+            };
+            if let Some(res) = instr.result {
+                if res.0 < local_count {
+                    def_count[res.0] = def_count[res.0].saturating_add(1);
                 }
             }
-            _ => {}
+            match &instr.kind {
+                LoweredInstrKind::StoreLocal { local, .. }
+                | LoweredInstrKind::StoreField { base: local, .. }
+                | LoweredInstrKind::StoreIndex { base: local, .. }
+                | LoweredInstrKind::ContainerMutate { base: local, .. }
+                | LoweredInstrKind::RelationOp { base: local, .. }
+                | LoweredInstrKind::StoreMutexValue { mutex: local, .. }
+                | LoweredInstrKind::ConstructBorrow { owner: local, .. } => {
+                    if local.0 < local_count {
+                        def_count[local.0] = def_count[local.0].saturating_add(2);
+                    }
+                }
+                _ => {}
+            }
+            read_buf.clear();
+            collect_instr_reads(&instr.kind, &mut read_buf);
+            for &r in &read_buf {
+                if r.0 < local_count {
+                    read_sites[r.0].push((block.id, Some(pos)));
+                }
+            }
+        }
+        if let Some(term) = &block.terminator {
+            if let LoweredTerminator::Switch { cases, .. } = term {
+                for (case, _) in cases {
+                    if let LoweredSwitchCase::EntryVariant {
+                        payload_binding: Some(b),
+                        ..
+                    } = case
+                    {
+                        if b.0 < local_count {
+                            def_count[b.0] = def_count[b.0].saturating_add(2);
+                        }
+                    }
+                }
+            }
+            read_buf.clear();
+            collect_term_reads(term, &mut read_buf);
+            for &r in &read_buf {
+                if r.0 < local_count {
+                    read_sites[r.0].push((block.id, None));
+                }
+            }
         }
     }
 
+    let doms = compute_dominators(routine);
+    let def_dominates_reads = |def_blk: LoweredBlockId, def_pos: usize, res: LoweredLocalId| {
+        read_sites[res.0].iter().all(|&(read_blk, read_pos)| {
+            if read_blk == def_blk {
+                read_pos.is_none_or(|rp| rp > def_pos)
+            } else {
+                dominates(&doms, def_blk, read_blk)
+            }
+        })
+    };
+
     let mut const_vals: Vec<Option<LoweredOperand>> = vec![None; local_count];
-    for instr in routine.instructions.iter() {
-        if let (Some(res), LoweredInstrKind::Const(op)) = (instr.result, &instr.kind) {
-            if res.0 < local_count && def_count[res.0] == 1 {
-                const_vals[res.0] = Some(op.clone());
+    for block in routine.blocks.iter() {
+        for (pos, &iid) in block.instructions.iter().enumerate() {
+            if let Some(instr) = routine.instructions.get(iid) {
+                if let (Some(res), LoweredInstrKind::Const(op)) = (instr.result, &instr.kind) {
+                    if res.0 < local_count
+                        && def_count[res.0] == 1
+                        && def_dominates_reads(block.id, pos, res)
+                    {
+                        const_vals[res.0] = Some(op.clone());
+                    }
+                }
             }
         }
     }
@@ -72,45 +126,56 @@ pub fn optimize_routine(
     let mut changed = true;
     while changed {
         changed = false;
-        for instr in routine.instructions.iter_mut() {
-            let Some(res) = instr.result else {
-                continue;
-            };
-            if res.0 >= local_count || def_count[res.0] != 1 {
-                continue;
-            }
-            let res_type = routine
-                .locals
-                .get(res)
-                .and_then(|l| l.type_id)
-                .and_then(|id| type_table.get(id));
-            let folded = match &instr.kind {
-                LoweredInstrKind::UnaryOp { op, operand } => const_vals
-                    .get(operand.0)
-                    .and_then(|v| v.as_ref())
-                    .and_then(|v| fold_unary(*op, v, res_type, pointer_width)),
-                LoweredInstrKind::BinaryOp { op, left, right } => {
-                    match (
-                        const_vals.get(left.0).and_then(|v| v.as_ref()),
-                        const_vals.get(right.0).and_then(|v| v.as_ref()),
-                    ) {
-                        (Some(lhs), Some(rhs)) => {
-                            let op_type = routine
-                                .locals
-                                .get(*left)
-                                .and_then(|l| l.type_id)
-                                .and_then(|id| type_table.get(id));
-                            fold_binary(*op, lhs, rhs, op_type, res_type, pointer_width)
-                        }
-                        _ => None,
-                    }
+        for b_idx in 0..routine.blocks.len() {
+            let blk_id = LoweredBlockId(b_idx);
+            let instr_ids = routine.blocks.get(blk_id).unwrap().instructions.clone();
+            for (pos, iid) in instr_ids.into_iter().enumerate() {
+                let Some(instr) = routine.instructions.get(iid) else {
+                    continue;
+                };
+                let Some(res) = instr.result else {
+                    continue;
+                };
+                if res.0 >= local_count
+                    || def_count[res.0] != 1
+                    || !def_dominates_reads(blk_id, pos, res)
+                {
+                    continue;
                 }
-                _ => None,
-            };
-            if let Some(val) = folded {
-                instr.kind = LoweredInstrKind::Const(val.clone());
-                const_vals[res.0] = Some(val);
-                changed = true;
+                let res_type = routine
+                    .locals
+                    .get(res)
+                    .and_then(|l| l.type_id)
+                    .and_then(|id| type_table.get(id));
+                let folded = match &instr.kind {
+                    LoweredInstrKind::UnaryOp { op, operand } => const_vals
+                        .get(operand.0)
+                        .and_then(|v| v.as_ref())
+                        .and_then(|v| fold_unary(*op, v, res_type, pointer_width)),
+                    LoweredInstrKind::BinaryOp { op, left, right } => {
+                        match (
+                            const_vals.get(left.0).and_then(|v| v.as_ref()),
+                            const_vals.get(right.0).and_then(|v| v.as_ref()),
+                        ) {
+                            (Some(lhs), Some(rhs)) => {
+                                let op_type = routine
+                                    .locals
+                                    .get(*left)
+                                    .and_then(|l| l.type_id)
+                                    .and_then(|id| type_table.get(id));
+                                fold_binary(*op, lhs, rhs, op_type, res_type, pointer_width)
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(val) = folded {
+                    routine.instructions.get_mut(iid).unwrap().kind =
+                        LoweredInstrKind::Const(val.clone());
+                    const_vals[res.0] = Some(val);
+                    changed = true;
+                }
             }
         }
     }
@@ -266,6 +331,299 @@ fn fold_binary(
 fn mark(local: LoweredLocalId, used: &mut [bool]) {
     if local.0 < used.len() {
         used[local.0] = true;
+    }
+}
+
+fn compute_dominators(routine: &LoweredRoutine) -> Vec<Vec<u64>> {
+    let n = routine.blocks.len();
+    let word_count = n.div_ceil(64).max(1);
+    let mut succs = vec![Vec::new(); n];
+    let mut preds = vec![Vec::new(); n];
+    for blk in routine.blocks.iter() {
+        if let Some(term) = &blk.terminator {
+            let mut add = |t: LoweredBlockId| {
+                if t.0 < n {
+                    succs[blk.id.0].push(t.0);
+                    preds[t.0].push(blk.id.0);
+                }
+            };
+            match term {
+                LoweredTerminator::Jump { target } => add(*target),
+                LoweredTerminator::Branch {
+                    then_block,
+                    else_block,
+                    ..
+                } => {
+                    add(*then_block);
+                    add(*else_block);
+                }
+                LoweredTerminator::Switch { cases, default, .. } => {
+                    for &(_, t) in cases {
+                        add(t);
+                    }
+                    if let Some(d) = default {
+                        add(*d);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut all_ones = vec![u64::MAX; word_count];
+    if n % 64 != 0 {
+        all_ones[word_count - 1] = (1u64 << (n % 64)) - 1;
+    }
+    let mut doms = vec![all_ones; n];
+    let entry = routine.entry_block.0;
+    let mut visited = vec![false; n];
+    let mut postorder = Vec::with_capacity(n);
+    if entry < n {
+        doms[entry].fill(0);
+        doms[entry][entry / 64] |= 1u64 << (entry % 64);
+        let mut stack = vec![(entry, 0usize)];
+        visited[entry] = true;
+        while let Some((node, next_i)) = stack.last_mut() {
+            let u = *node;
+            if *next_i < succs[u].len() {
+                let v = succs[u][*next_i];
+                *next_i += 1;
+                if !visited[v] {
+                    visited[v] = true;
+                    stack.push((v, 0));
+                }
+            } else {
+                postorder.push(u);
+                stack.pop();
+            }
+        }
+    }
+    postorder.reverse();
+    for (b, &was_visited) in visited.iter().enumerate() {
+        if !was_visited {
+            doms[b].fill(0);
+        }
+    }
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &b in &postorder {
+            if b == entry {
+                continue;
+            }
+            let mut first = true;
+            let mut next_dom = vec![0u64; word_count];
+            for &p in &preds[b] {
+                if !visited[p] {
+                    continue;
+                }
+                if first {
+                    next_dom.copy_from_slice(&doms[p]);
+                    first = false;
+                } else {
+                    for (dst, &src) in next_dom.iter_mut().zip(doms[p].iter()) {
+                        *dst &= src;
+                    }
+                }
+            }
+            next_dom[b / 64] |= 1u64 << (b % 64);
+            if next_dom != doms[b] {
+                doms[b] = next_dom;
+                changed = true;
+            }
+        }
+    }
+    doms
+}
+
+fn dominates(doms: &[Vec<u64>], a: LoweredBlockId, b: LoweredBlockId) -> bool {
+    let Some(words) = doms.get(b.0) else {
+        return false;
+    };
+    words
+        .get(a.0 / 64)
+        .is_some_and(|&w| (w & (1u64 << (a.0 % 64))) != 0)
+}
+
+fn collect_place_reads(path: &[LoweredPlaceProj], out: &mut Vec<LoweredLocalId>) {
+    for proj in path {
+        if let LoweredPlaceProj::Index(idx) = proj {
+            out.push(*idx);
+        }
+    }
+}
+
+fn collect_instr_reads(kind: &LoweredInstrKind, out: &mut Vec<LoweredLocalId>) {
+    match kind {
+        LoweredInstrKind::Const(LoweredOperand::Local(l)) => out.push(*l),
+        LoweredInstrKind::Const(_)
+        | LoweredInstrKind::LoadGlobal { .. }
+        | LoweredInstrKind::ProcessorYield
+        | LoweredInstrKind::RoutineRef { .. } => {}
+        LoweredInstrKind::LoadLocal { local }
+        | LoweredInstrKind::DropLocal { local }
+        | LoweredInstrKind::CheckRecoverable { operand: local }
+        | LoweredInstrKind::UnwrapRecoverable { operand: local }
+        | LoweredInstrKind::ExtractRecoverableError { operand: local }
+        | LoweredInstrKind::StoreGlobal { value: local, .. }
+        | LoweredInstrKind::AwaitEventual {
+            eventual: local, ..
+        }
+        | LoweredInstrKind::InitChannel { channel: local }
+        | LoweredInstrKind::ChannelSender { channel: local }
+        | LoweredInstrKind::ChannelReceiver { channel: local }
+        | LoweredInstrKind::ChannelReceiveOptional { channel: local }
+        | LoweredInstrKind::ChannelTryReceive { channel: local }
+        | LoweredInstrKind::ChannelIsClosed { channel: local }
+        | LoweredInstrKind::MutexLock { mutex: local }
+        | LoweredInstrKind::MutexUnlock { mutex: local }
+        | LoweredInstrKind::OptionalHasValue { operand: local }
+        | LoweredInstrKind::LengthOf { operand: local }
+        | LoweredInstrKind::TypeNameOf { operand: local }
+        | LoweredInstrKind::SizeOfValue { operand: local }
+        | LoweredInstrKind::ConstructOwned { value: local, .. }
+        | LoweredInstrKind::ConsumeOwned { value: local }
+        | LoweredInstrKind::ReadBorrow { borrow: local }
+        | LoweredInstrKind::ConstructPointer { value: local, .. }
+        | LoweredInstrKind::WeakDowngrade { pointer: local, .. }
+        | LoweredInstrKind::WeakUpgrade { pointer: local, .. }
+        | LoweredInstrKind::DerefPointer { pointer: local, .. }
+        | LoweredInstrKind::GiveBackBorrow { borrow: local }
+        | LoweredInstrKind::FieldAccess { base: local, .. }
+        | LoweredInstrKind::FinalizeEach {
+            container: local, ..
+        }
+        | LoweredInstrKind::Cast { operand: local, .. }
+        | LoweredInstrKind::UnwrapShell { operand: local }
+        | LoweredInstrKind::UnaryOp { operand: local, .. } => out.push(*local),
+        LoweredInstrKind::StoreLocal { value, .. } => out.push(*value),
+        LoweredInstrKind::StoreField {
+            base, path, value, ..
+        } => {
+            out.push(*base);
+            collect_place_reads(path, out);
+            out.push(*value);
+        }
+        LoweredInstrKind::StoreIndex {
+            base,
+            path,
+            index,
+            value,
+        } => {
+            out.push(*base);
+            collect_place_reads(path, out);
+            out.push(*index);
+            out.push(*value);
+        }
+        LoweredInstrKind::ContainerMutate {
+            base, path, args, ..
+        } => {
+            out.push(*base);
+            collect_place_reads(path, out);
+            out.extend_from_slice(args);
+        }
+        LoweredInstrKind::ReadPlace { base, path }
+        | LoweredInstrKind::LengthOfPlace { base, path }
+        | LoweredInstrKind::ConstructBorrow {
+            owner: base, path, ..
+        } => {
+            out.push(*base);
+            collect_place_reads(path, out);
+        }
+        LoweredInstrKind::Call { args, .. }
+        | LoweredInstrKind::SpawnCall { args, .. }
+        | LoweredInstrKind::AsyncCall { args, .. }
+        | LoweredInstrKind::IntrinsicCall { args, .. }
+        | LoweredInstrKind::RuntimeHook { args, .. }
+        | LoweredInstrKind::ConstructLinear { elements: args, .. }
+        | LoweredInstrKind::ConstructSet { members: args, .. }
+        | LoweredInstrKind::ClosureRef { env: args, .. }
+        | LoweredInstrKind::ConstraintCall { args, .. } => out.extend_from_slice(args),
+        LoweredInstrKind::ForeignCall(fc) => out.extend_from_slice(&fc.args),
+        LoweredInstrKind::CallIndirect { callee, args, .. } => {
+            out.push(*callee);
+            out.extend_from_slice(args);
+        }
+        LoweredInstrKind::ChannelSend { channel, value }
+        | LoweredInstrKind::StoreMutexValue {
+            mutex: channel,
+            value,
+        }
+        | LoweredInstrKind::StoreDeref {
+            pointer: channel,
+            value,
+        }
+        | LoweredInstrKind::IndexAccess {
+            container: channel,
+            index: value,
+        }
+        | LoweredInstrKind::BinaryOp {
+            left: channel,
+            right: value,
+            ..
+        } => {
+            out.push(*channel);
+            out.push(*value);
+        }
+        LoweredInstrKind::SliceAccess {
+            container,
+            start,
+            end,
+        } => {
+            out.push(*container);
+            out.push(*start);
+            out.push(*end);
+        }
+        LoweredInstrKind::ConstructRecord { fields, .. } => {
+            for &(_, l) in fields {
+                out.push(l);
+            }
+        }
+        LoweredInstrKind::ConstructEntry { payload, .. }
+        | LoweredInstrKind::ConstructOptional { value: payload, .. }
+        | LoweredInstrKind::ConstructError { value: payload, .. } => {
+            if let Some(l) = payload {
+                out.push(*l);
+            }
+        }
+        LoweredInstrKind::ConstructMap { entries, .. } => {
+            for &(k, v) in entries {
+                out.push(k);
+                out.push(v);
+            }
+        }
+        LoweredInstrKind::ConstructRelation { tuples, .. } => {
+            for tuple in tuples {
+                out.extend_from_slice(tuple);
+            }
+        }
+        LoweredInstrKind::RelationOp { base, values, .. } => {
+            out.push(*base);
+            out.extend_from_slice(values);
+        }
+        LoweredInstrKind::Query(q) => {
+            if let crate::LoweredQueryRelation::Value(local) = q.relation {
+                out.push(local);
+            }
+            out.extend_from_slice(&q.rel_args);
+            out.extend_from_slice(&q.args);
+        }
+    }
+}
+
+fn collect_term_reads(term: &LoweredTerminator, out: &mut Vec<LoweredLocalId>) {
+    match term {
+        LoweredTerminator::Jump { .. } | LoweredTerminator::Unreachable => {}
+        LoweredTerminator::Branch { condition, .. } => out.push(*condition),
+        LoweredTerminator::Switch { scrutinee, .. } => out.push(*scrutinee),
+        LoweredTerminator::Return { value }
+        | LoweredTerminator::Report { value }
+        | LoweredTerminator::Panic { value } => {
+            if let Some(l) = value {
+                out.push(*l);
+            }
+        }
     }
 }
 
