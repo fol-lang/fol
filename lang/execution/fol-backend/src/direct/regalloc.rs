@@ -1,19 +1,20 @@
 //! Callee-saved x86_64 GPR allocator for hot scalar and borrowed-pointer locals.
 
 use super::layout::{FrameLayout, ParamLoc, ReturnLoc, ValueClass};
-use super::opt::{collect_instr_reads, collect_term_reads, CfgInfo};
-use super::x86_64::emit::{R13, R14, R15};
+use super::opt::{collect_instr_reads, collect_term_reads, CfgInfo, RoutineOptHints};
+use super::x86_64::emit::{R12, R13, R14, R15};
 use super::x86_64::instr::{type_needs_clone, type_needs_drop};
 use super::x86_64::ModuleContext;
 use crate::BackendResult;
 use fol_intrinsics::intrinsic_by_id;
 use fol_lower::{
-    LoweredBlockId, LoweredBuiltinType, LoweredInstrKind, LoweredLocalId, LoweredOperand,
-    LoweredRoutine, LoweredSwitchCase, LoweredTerminator, LoweredType,
+    LoweredBlockId, LoweredBuiltinType, LoweredInstrId, LoweredInstrKind, LoweredLocalId,
+    LoweredOperand, LoweredRoutine, LoweredSwitchCase, LoweredTerminator, LoweredType,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 
-pub const ALLOCATABLE_REGS: [u8; 3] = [R13, R14, R15];
+pub const ALLOCATABLE_REGS_SRET: [u8; 3] = [R13, R14, R15];
+pub const ALLOCATABLE_REGS_NO_SRET: [u8; 4] = [R13, R14, R15, R12];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RegBinding {
@@ -24,6 +25,9 @@ pub struct RegBinding {
 #[derive(Debug, Clone, Default)]
 pub struct RoutineRegAlloc {
     pub bindings: HashMap<LoweredLocalId, RegBinding>,
+    pub hoisted_ptr_regs: HashMap<usize, u8>,
+    pub hoisted_instr_ptr: HashMap<LoweredInstrId, u8>,
+    pub preheader_hoists: HashMap<LoweredBlockId, Vec<(usize, u8)>>,
     pub used_callee_regs: Vec<u8>,
 }
 
@@ -43,18 +47,26 @@ impl RoutineRegAlloc {
             .get(&id)
             .and_then(|b| b.is_borrow.then_some(b.reg))
     }
+
+    pub fn hoisted_ptr_of_instr(&self, id: LoweredInstrId) -> Option<u8> {
+        self.hoisted_instr_ptr.get(&id).copied()
+    }
 }
 
 pub fn allocate_routine_registers(
     ctx: &mut ModuleContext<'_>,
     routine: &LoweredRoutine,
     frame: &FrameLayout,
+    has_sret: bool,
     single_def_consts: &HashSet<LoweredLocalId>,
+    opt_hints: Option<&RoutineOptHints>,
 ) -> BackendResult<RoutineRegAlloc> {
     let n_locals = routine.locals.len();
     if n_locals == 0 || routine.blocks.is_empty() {
         return Ok(RoutineRegAlloc::default());
     }
+
+    let has_hoists = opt_hints.is_some_and(|h| !h.hoisted_ptrs.is_empty());
 
     // 1. Identify structurally eligible locals (scalar GPR or Borrowed ptr, no drop/clone/mutex/recover).
     let mut candidate_is_borrow: HashMap<LoweredLocalId, bool> = HashMap::new();
@@ -89,7 +101,7 @@ pub fn allocate_routine_registers(
         }
     }
 
-    if candidate_is_borrow.is_empty() {
+    if candidate_is_borrow.is_empty() && !has_hoists {
         return Ok(RoutineRegAlloc::default());
     }
 
@@ -130,7 +142,7 @@ pub fn allocate_routine_registers(
     }
 
     candidate_is_borrow.retain(|id, _| !disqualified.contains(id));
-    if candidate_is_borrow.is_empty() {
+    if candidate_is_borrow.is_empty() && !has_hoists {
         return Ok(RoutineRegAlloc::default());
     }
 
@@ -139,10 +151,12 @@ pub fn allocate_routine_registers(
 
     // 4. Score eligible locals by weighted read/write frequency (1 outside loops, 16^depth inside).
     let mut scores: HashMap<LoweredLocalId, u64> = HashMap::new();
+    let mut instr_block: HashMap<LoweredInstrId, LoweredBlockId> = HashMap::new();
     for blk in routine.blocks.iter() {
         let depth = loop_depth.get(blk.id.0).copied().unwrap_or(0).min(3);
         let weight: u64 = 1u64 << (depth * 4);
         for &iid in &blk.instructions {
+            instr_block.insert(iid, blk.id);
             let Some(instr) = routine.instructions.get(iid) else {
                 continue;
             };
@@ -175,22 +189,88 @@ pub fn allocate_routine_registers(
         }
     }
 
-    let mut ranked: Vec<(LoweredLocalId, u64)> = scores
-        .into_iter()
-        .filter(|&(_, score)| score >= 2)
-        .collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0 .0.cmp(&b.0 .0)));
+    // 5. Score loop-invariant hoisted container data pointers.
+    let mut hoist_candidates: Vec<(usize, u64, LoweredLocalId, u64)> = Vec::new();
+    if let Some(hints) = opt_hints {
+        for (idx, hint) in hints.hoisted_ptrs.iter().enumerate() {
+            let mut in_loop_weight = 0u64;
+            for &iid in &hint.proven_instrs {
+                if let Some(&bid) = instr_block.get(&iid) {
+                    let depth = loop_depth.get(bid.0).copied().unwrap_or(0).min(3);
+                    in_loop_weight = in_loop_weight.saturating_add(1u64 << (depth * 4));
+                }
+            }
+            if in_loop_weight > 0 {
+                let score = in_loop_weight.saturating_mul(2).saturating_add(1);
+                hoist_candidates.push((idx, score, hint.container, in_loop_weight));
+            }
+        }
+    }
+
+    let pool: &[u8] = if has_sret {
+        &ALLOCATABLE_REGS_SRET
+    } else {
+        &ALLOCATABLE_REGS_NO_SRET
+    };
 
     let mut bindings = HashMap::new();
+    let mut hoisted_ptr_regs = HashMap::new();
+    let mut hoisted_instr_ptr = HashMap::new();
+    let mut preheader_hoists: HashMap<LoweredBlockId, Vec<(usize, u8)>> = HashMap::new();
     let mut used_callee_regs = Vec::new();
-    for ((local_id, _), &reg) in ranked.into_iter().zip(ALLOCATABLE_REGS.iter()) {
-        let is_borrow = candidate_is_borrow[&local_id];
-        bindings.insert(local_id, RegBinding { reg, is_borrow });
-        used_callee_regs.push(reg);
+    let mut used_hoists = vec![false; hoist_candidates.len()];
+
+    for &reg in pool {
+        let best_local = scores
+            .iter()
+            .filter(|&(_, &sc)| sc >= 2)
+            .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0 .0.cmp(&a.0 .0)))
+            .map(|(&lid, &sc)| (lid, sc));
+        let best_hoist = hoist_candidates
+            .iter()
+            .enumerate()
+            .filter(|&(pos, &(_, sc, _, _))| !used_hoists[pos] && sc >= 2)
+            .max_by(|a, b| a.1 .1.cmp(&b.1 .1).then_with(|| b.0.cmp(&a.0)))
+            .map(|(pos, &(h_idx, sc, cont, red))| (pos, h_idx, sc, cont, red));
+
+        let pick_hoist = match (best_hoist, best_local) {
+            (Some((_, _, h_sc, _, _)), Some((_, l_sc))) => h_sc >= l_sc,
+            (Some(_), None) => true,
+            _ => false,
+        };
+
+        if pick_hoist {
+            let (pos, h_idx, _, container, reduction) = best_hoist.unwrap();
+            used_hoists[pos] = true;
+            if let Some(hint) = opt_hints.and_then(|h| h.hoisted_ptrs.get(h_idx)) {
+                hoisted_ptr_regs.insert(hint.id, reg);
+                for &iid in &hint.proven_instrs {
+                    hoisted_instr_ptr.insert(iid, reg);
+                }
+                preheader_hoists
+                    .entry(hint.preheader)
+                    .or_default()
+                    .push((hint.id, reg));
+                used_callee_regs.push(reg);
+                if let Some(sc) = scores.get_mut(&container) {
+                    *sc = sc.saturating_sub(reduction);
+                }
+            }
+        } else if let Some((local_id, _)) = best_local {
+            scores.remove(&local_id);
+            let is_borrow = candidate_is_borrow[&local_id];
+            bindings.insert(local_id, RegBinding { reg, is_borrow });
+            used_callee_regs.push(reg);
+        } else {
+            break;
+        }
     }
 
     Ok(RoutineRegAlloc {
         bindings,
+        hoisted_ptr_regs,
+        hoisted_instr_ptr,
+        preheader_hoists,
         used_callee_regs,
     })
 }

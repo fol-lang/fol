@@ -35,9 +35,11 @@ pub fn emit_x86_64_object(
         .unwrap_or_else(|| session.workspace().clone());
     let mut opt_plan = plan.clone();
     opt_plan.monomorphized_workspace = None;
-    super::opt::optimize_direct_workspace(&mut workspace, &mut opt_plan, config.build_profile);
+    let opt_hints =
+        super::opt::optimize_direct_workspace(&mut workspace, &mut opt_plan, config.build_profile);
     let overflow_checks = config.build_profile != crate::BackendBuildProfile::ReleaseFast;
     let mut ctx = ModuleContext::new(&workspace, &opt_plan, overflow_checks);
+    ctx.opt_hints = opt_hints;
 
     ctx.emit_global_bss_slots()?;
 
@@ -137,6 +139,7 @@ pub fn emit_x86_64_object(
 pub struct ModuleContext<'a> {
     pub workspace: &'a LoweredWorkspace,
     pub plan: &'a DirectEligibilityPlan,
+    pub opt_hints: super::opt::DirectOptHints,
     pub overflow_checks: bool,
     pub layout: LayoutCache<'a>,
     pub routines: HashMap<LoweredRoutineId, &'a LoweredRoutine>,
@@ -191,6 +194,7 @@ impl<'a> ModuleContext<'a> {
         Self {
             workspace,
             plan,
+            opt_hints: super::opt::DirectOptHints::default(),
             overflow_checks,
             layout: LayoutCache::new(workspace),
             routines,

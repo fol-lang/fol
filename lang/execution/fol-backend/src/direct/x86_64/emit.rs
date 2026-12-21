@@ -62,6 +62,25 @@ pub fn mem_base(base: u8, disp: i64, size_hint: Option<u16>) -> MemAddr {
     }
 }
 
+pub fn mem_base_index(
+    base: u8,
+    index: u8,
+    scale: u8,
+    disp: i64,
+    size_hint: Option<u16>,
+) -> MemAddr {
+    debug_assert!(matches!(scale, 1 | 2 | 4 | 8));
+    debug_assert!(index != RSP);
+    MemAddr {
+        size_hint,
+        base: Some(reg64(base)),
+        index: Some(reg64(index)),
+        scale,
+        disp,
+        ..MemAddr::default()
+    }
+}
+
 pub fn mem_rbp(disp: i64, size_hint: Option<u16>) -> MemAddr {
     mem_base(RBP, disp, size_hint)
 }
@@ -90,6 +109,10 @@ pub fn inst1(mnemonic: &str, a: Operand) -> FunctionItem {
 
 pub fn inst2(mnemonic: &str, a: Operand, b: Operand) -> FunctionItem {
     FunctionItem::Inst(Instruction::new(Arch::X86_64, mnemonic, vec![a, b]))
+}
+
+pub fn inst3(mnemonic: &str, a: Operand, b: Operand, c: Operand) -> FunctionItem {
+    FunctionItem::Inst(Instruction::new(Arch::X86_64, mnemonic, vec![a, b, c]))
 }
 
 pub fn label_item(name: impl Into<String>) -> FunctionItem {
@@ -138,6 +161,30 @@ impl FnBuilder {
 
     pub fn emit2(&mut self, mnemonic: &str, a: Operand, b: Operand) {
         self.items.push(inst2(mnemonic, a, b));
+    }
+
+    pub fn emit3(&mut self, mnemonic: &str, a: Operand, b: Operand, c: Operand) {
+        self.items.push(inst3(mnemonic, a, b, c));
+    }
+
+    pub fn emit_lean_prologue(&mut self, push_regs: &[u8], stack_pad: u64) {
+        for &reg in push_regs {
+            self.emit1("push", Operand::Reg(reg64(reg)));
+        }
+        if stack_pad > 0 {
+            self.emit_sub_rsp(stack_pad);
+        }
+    }
+
+    pub fn emit_lean_epilogue(&mut self, push_regs: &[u8], stack_pad: u64) {
+        self.label(self.epilogue_label.clone());
+        if stack_pad > 0 {
+            self.emit_add_rsp(stack_pad);
+        }
+        for &reg in push_regs.iter().rev() {
+            self.emit1("pop", Operand::Reg(reg64(reg)));
+        }
+        self.emit0("ret");
     }
 
     pub fn emit_prologue(&mut self, frame_size: u64) {
@@ -265,6 +312,14 @@ impl FnBuilder {
         }
     }
 
+    pub fn lea_base_index(&mut self, dst: u8, base: u8, index: u8, scale: u8) {
+        self.emit2(
+            "lea",
+            Operand::Reg(reg64(dst)),
+            Operand::Mem(mem_base_index(base, index, scale, 0, None)),
+        );
+    }
+
     pub fn call_sym(&mut self, sym: impl Into<String>) {
         self.emit1("call", Operand::Symbol(SymbolRef::plain(sym)));
     }
@@ -282,6 +337,21 @@ impl FnBuilder {
     }
 
     pub fn load_from_mem(&mut self, dst: u8, base: u8, disp: i64, layout: TypeLayout) {
+        self.load_from_mem_addr(dst, mem_base(base, disp, None), layout);
+    }
+
+    pub fn load_from_mem_indexed(
+        &mut self,
+        dst: u8,
+        base: u8,
+        index: u8,
+        scale: u8,
+        layout: TypeLayout,
+    ) {
+        self.load_from_mem_addr(dst, mem_base_index(base, index, scale, 0, None), layout);
+    }
+
+    fn load_from_mem_addr(&mut self, dst: u8, mut addr: MemAddr, layout: TypeLayout) {
         if layout.is_zero_sized() {
             return;
         }
@@ -290,77 +360,53 @@ impl FnBuilder {
                 bits: 8,
                 signed: true,
             } => {
-                self.emit2(
-                    "movsx",
-                    Operand::Reg(reg64(dst)),
-                    Operand::Mem(mem_base(base, disp, Some(8))),
-                );
+                addr.size_hint = Some(8);
+                self.emit2("movsx", Operand::Reg(reg64(dst)), Operand::Mem(addr));
             }
             ValueClass::Int {
                 bits: 16,
                 signed: true,
             } => {
-                self.emit2(
-                    "movsx",
-                    Operand::Reg(reg64(dst)),
-                    Operand::Mem(mem_base(base, disp, Some(16))),
-                );
+                addr.size_hint = Some(16);
+                self.emit2("movsx", Operand::Reg(reg64(dst)), Operand::Mem(addr));
             }
             ValueClass::Int {
                 bits: 32,
                 signed: true,
             } => {
-                self.emit2(
-                    "movsxd",
-                    Operand::Reg(reg64(dst)),
-                    Operand::Mem(mem_base(base, disp, Some(32))),
-                );
+                addr.size_hint = Some(32);
+                self.emit2("movsxd", Operand::Reg(reg64(dst)), Operand::Mem(addr));
             }
             ValueClass::Int {
                 bits: 8,
                 signed: false,
             }
             | ValueClass::Bool => {
-                self.emit2(
-                    "movzx",
-                    Operand::Reg(reg32(dst)),
-                    Operand::Mem(mem_base(base, disp, Some(8))),
-                );
+                addr.size_hint = Some(8);
+                self.emit2("movzx", Operand::Reg(reg32(dst)), Operand::Mem(addr));
             }
             ValueClass::Int {
                 bits: 16,
                 signed: false,
             } => {
-                self.emit2(
-                    "movzx",
-                    Operand::Reg(reg32(dst)),
-                    Operand::Mem(mem_base(base, disp, Some(16))),
-                );
+                addr.size_hint = Some(16);
+                self.emit2("movzx", Operand::Reg(reg32(dst)), Operand::Mem(addr));
             }
             ValueClass::Int {
                 bits: 32,
                 signed: false,
             }
             | ValueClass::Char => {
-                self.emit2(
-                    "mov",
-                    Operand::Reg(reg32(dst)),
-                    Operand::Mem(mem_base(base, disp, Some(32))),
-                );
+                addr.size_hint = Some(32);
+                self.emit2("mov", Operand::Reg(reg32(dst)), Operand::Mem(addr));
             }
             ValueClass::Int { bits: 64, .. } | ValueClass::Ptr => {
-                self.emit2(
-                    "mov",
-                    Operand::Reg(reg64(dst)),
-                    Operand::Mem(mem_base(base, disp, Some(64))),
-                );
+                addr.size_hint = Some(64);
+                self.emit2("mov", Operand::Reg(reg64(dst)), Operand::Mem(addr));
             }
             _ => {
-                self.emit2(
-                    "mov",
-                    Operand::Reg(reg64(dst)),
-                    Operand::Mem(mem_base(base, disp, Some(64))),
-                );
+                addr.size_hint = Some(64);
+                self.emit2("mov", Operand::Reg(reg64(dst)), Operand::Mem(addr));
             }
         }
     }
@@ -392,6 +438,26 @@ impl FnBuilder {
         self.emit2(
             "mov",
             Operand::Mem(mem_base(base, disp, hint)),
+            Operand::Reg(reg),
+        );
+    }
+
+    pub fn store_gpr_to_mem_indexed(
+        &mut self,
+        base: u8,
+        index: u8,
+        scale: u8,
+        src: u8,
+        bytes: u64,
+    ) {
+        if bytes == 0 {
+            return;
+        }
+        let reg = reg_of_bytes(src, bytes);
+        let hint = Some((bytes * 8) as u16);
+        self.emit2(
+            "mov",
+            Operand::Mem(mem_base_index(base, index, scale, 0, hint)),
             Operand::Reg(reg),
         );
     }

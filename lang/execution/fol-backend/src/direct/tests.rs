@@ -4169,7 +4169,8 @@ pro[] main(): int = {
     };
     let mut plan = super::check_direct_eligibility(&session, &cfg).expect("eligible");
     let mut opt_ws = workspace.clone();
-    super::opt::optimize_direct_workspace(&mut opt_ws, &mut plan, BackendBuildProfile::Release);
+    let opt_hints =
+        super::opt::optimize_direct_workspace(&mut opt_ws, &mut plan, BackendBuildProfile::Release);
     let step_rid = opt_ws
         .entry_package()
         .routine_decls
@@ -4211,12 +4212,15 @@ pro[] main(): int = {
         &mut ctx,
         target_routine,
         &frame,
+        frame.abi.has_sret,
         &std::collections::HashSet::new(),
+        opt_hints.routines.get(&target_routine.id),
     )
     .expect("regalloc");
+    let max_regs = if frame.abi.has_sret { 3 } else { 4 };
     assert!(
-        !regalloc.used_callee_regs.is_empty() && regalloc.used_callee_regs.len() <= 3,
-        "expected 1..=3 callee-saved regs for hot loop routine, got {:?}",
+        !regalloc.used_callee_regs.is_empty() && regalloc.used_callee_regs.len() <= max_regs,
+        "expected 1..={max_regs} callee-saved regs for hot loop routine, got {:?}",
         regalloc.used_callee_regs
     );
 
@@ -5003,4 +5007,1029 @@ fn direct_phase7a_conditional_single_def_const_not_folded_across_merge() {
             "non-dominating conditional Const(99) must not fold across merge under {profile:?}"
         );
     }
+}
+
+#[test]
+fn phase7b_magic_division_formulas_exact_for_signed_and_unsigned() {
+    use super::x86_64::instr::{compute_signed_magic, compute_unsigned_magic};
+
+    let eval_unsigned = |x: u64, d: u64| -> (u64, u64) {
+        let m = compute_unsigned_magic(d);
+        let hi = ((u128::from(x) * u128::from(m.magic)) >> 64) as u64;
+        let q = if !m.add_indicator {
+            hi >> m.shift
+        } else {
+            let t = ((x.wrapping_sub(hi)) >> 1).wrapping_add(hi);
+            t >> (m.shift - 1)
+        };
+        let r = x.wrapping_sub(q.wrapping_mul(d));
+        (q, r)
+    };
+
+    let eval_signed = |x: i64, d: i64| -> (i64, i64) {
+        let m = compute_signed_magic(d);
+        let mut hi = ((i128::from(x) * i128::from(m.magic)) >> 64) as i64;
+        if m.add_adjust {
+            hi = hi.wrapping_add(x);
+        }
+        if m.shift > 0 {
+            hi >>= m.shift;
+        }
+        let q = hi.wrapping_add(((x as u64) >> 63) as i64);
+        let r = x.wrapping_sub(q.wrapping_mul(d));
+        (q, r)
+    };
+
+    let mut u_divisors: Vec<u64> = vec![
+        3,
+        5,
+        6,
+        7,
+        9,
+        10,
+        11,
+        12,
+        13,
+        17,
+        97,
+        100,
+        1000,
+        1_000_003,
+        (1u64 << 31) - 1,
+        (1u64 << 32) + 1,
+        (1u64 << 62) + 1,
+        (1u64 << 63) - 1,
+        0x8000_0000_0000_0001,
+        u64::MAX - 1,
+        u64::MAX,
+    ];
+    for d in 3u64..=256 {
+        if !d.is_power_of_two() {
+            u_divisors.push(d);
+        }
+    }
+
+    for &d in &u_divisors {
+        let mut dividends = vec![
+            0u64,
+            1,
+            2,
+            3,
+            d.saturating_sub(2),
+            d.saturating_sub(1),
+            d,
+            d.saturating_add(1),
+            d.saturating_add(2),
+            d.saturating_mul(2).saturating_sub(1),
+            d.saturating_mul(2),
+            d.saturating_mul(2).saturating_add(1),
+            u64::MAX / 2 - 1,
+            u64::MAX / 2,
+            u64::MAX / 2 + 1,
+            u64::MAX - 2,
+            u64::MAX - 1,
+            u64::MAX,
+        ];
+        let k = u64::MAX / d;
+        if k > 0 {
+            dividends.push(k.saturating_mul(d).saturating_sub(1));
+            dividends.push(k.saturating_mul(d));
+            dividends.push(k.saturating_mul(d).saturating_add(1));
+        }
+        for x in dividends {
+            let (q, r) = eval_unsigned(x, d);
+            assert_eq!(q, x / d, "unsigned div mismatch for {x} / {d}");
+            assert_eq!(r, x % d, "unsigned mod mismatch for {x} % {d}");
+        }
+    }
+
+    let mut s_divisors: Vec<i64> = vec![
+        3,
+        5,
+        6,
+        7,
+        9,
+        10,
+        11,
+        12,
+        13,
+        17,
+        97,
+        100,
+        1000,
+        1_000_003,
+        (1i64 << 31) - 1,
+        (1i64 << 32) + 1,
+        (1i64 << 62) + 1,
+        i64::MAX - 1,
+        i64::MAX,
+    ];
+    for d in 3i64..=256 {
+        if !(d as u64).is_power_of_two() {
+            s_divisors.push(d);
+        }
+    }
+
+    for &d in &s_divisors {
+        let dividends = [
+            i64::MIN,
+            i64::MIN + 1,
+            i64::MIN + 2,
+            -1_000_004,
+            -1_000_003,
+            -1_000_002,
+            -d.saturating_mul(2).saturating_sub(1),
+            -d.saturating_mul(2),
+            -d.saturating_mul(2).saturating_add(1),
+            -d.saturating_sub(1),
+            -d,
+            -d.saturating_add(1),
+            -98,
+            -97,
+            -96,
+            -2,
+            -1,
+            0,
+            1,
+            2,
+            96,
+            97,
+            98,
+            d.saturating_sub(1),
+            d,
+            d.saturating_add(1),
+            d.saturating_mul(2).saturating_sub(1),
+            d.saturating_mul(2),
+            d.saturating_mul(2).saturating_add(1),
+            1_000_002,
+            1_000_003,
+            1_000_004,
+            i64::MAX - 2,
+            i64::MAX - 1,
+            i64::MAX,
+        ];
+        for x in dividends {
+            let (q, r) = eval_signed(x, d);
+            assert_eq!(q, x / d, "signed div mismatch for {x} / {d}");
+            assert_eq!(r, x % d, "signed mod mismatch for {x} % {d}");
+        }
+    }
+}
+
+#[test]
+fn diff_phase7b_const_div_mod_strength_reduction_and_traps() {
+    assert_direct_matches_rust(
+        "phase7b_const_div_mod",
+        r#"
+pro[] check_signed(x: i64): i64 = {
+    .echo(x / 2);
+    .echo(x % 2);
+    .echo(x / 4);
+    .echo(x % 4);
+    .echo(x / 3);
+    .echo(x % 3);
+    .echo(x / 7);
+    .echo(x % 7);
+    .echo(x / 10);
+    .echo(x % 10);
+    .echo(x / 97);
+    .echo(x % 97);
+    .echo(x / 1000003);
+    .echo(x % 1000003);
+    .echo(x / 4611686018427387904);
+    .echo(x % 4611686018427387904);
+    .echo(x / -3);
+    .echo(x % -3);
+    .echo(x / -7);
+    .echo(x % -7);
+    return x % 97;
+};
+
+pro[] check_unsigned(x: u64): u64 = {
+    .echo(x / 2);
+    .echo(x % 2);
+    .echo(x / 8);
+    .echo(x % 8);
+    .echo(x / 3);
+    .echo(x % 3);
+    .echo(x / 7);
+    .echo(x % 7);
+    .echo(x / 10);
+    .echo(x % 10);
+    .echo(x / 97);
+    .echo(x % 97);
+    .echo(x / 1000003);
+    .echo(x % 1000003);
+    .echo(x / 9223372036854775808);
+    .echo(x % 9223372036854775808);
+    .echo(x / 9223372036854775809);
+    .echo(x % 9223372036854775809);
+    return x % 97;
+};
+
+pro[] main(): int = {
+    var min_i64: i64 = -9223372036854775807 - 1;
+    var max_i64: i64 = 9223372036854775807;
+    var s_cases: vec[i64] = {
+        min_i64,
+        min_i64 + 1,
+        -1000004,
+        -1000003,
+        -1000002,
+        -98,
+        -97,
+        -96,
+        -7,
+        -3,
+        -2,
+        -1,
+        0,
+        1,
+        2,
+        3,
+        7,
+        96,
+        97,
+        98,
+        1000002,
+        1000003,
+        1000004,
+        max_i64 - 1,
+        max_i64
+    };
+    var i: int = 0;
+    loop(i < .len(s_cases)) {
+        .echo(check_signed(s_cases[i]));
+        i = i + 1;
+    };
+
+    var max_u64: u64 = 18446744073709551615;
+    var u_cases: vec[u64] = {
+        0,
+        1,
+        2,
+        3,
+        7,
+        96,
+        97,
+        98,
+        1000002,
+        1000003,
+        1000004,
+        9223372036854775807,
+        9223372036854775808,
+        9223372036854775809,
+        max_u64 - 1,
+        max_u64
+    };
+    var j: int = 0;
+    loop(j < .len(u_cases)) {
+        .echo(check_unsigned(u_cases[j]));
+        j = j + 1;
+    };
+    return 0;
+};
+"#,
+    );
+
+    // Verify i64::MIN / -1 and constant x / 0 still trap in DirectDev.
+    let trap_cases = [
+        (
+            "phase7b_trap_min_div_neg1",
+            "fun[] div_neg1(x: i64): i64 = { return x / -1; }; pro[] main(): int = { var m: i64 = -9223372036854775807 - 1; .echo(div_neg1(m)); return 0; };\n",
+        ),
+        (
+            "phase7b_trap_const_div_zero",
+            "fun[] div_zero(x: i64): i64 = { return x / 0; }; pro[] main(): int = { .echo(div_zero(42)); return 0; };\n",
+        ),
+        (
+            "phase7b_trap_u64_div_zero",
+            "fun[] udiv_zero(x: u64): u64 = { return x / 0; }; pro[] main(): int = { .echo(udiv_zero(42)); return 0; };\n",
+        ),
+    ];
+    for (name, source) in trap_cases {
+        let src_fixture = fol_testkit::TempFixture::new(&format!("{name}_src"));
+        fs::create_dir_all(src_fixture.path()).expect("src dir");
+        let entry = src_fixture.path().join("main.fol");
+        fs::write(&entry, source).expect("write");
+        let workspace = lowered_workspace_from_entry_path(&entry);
+        let session = BackendSession::new(workspace);
+        let out_fixture = fol_testkit::TempFixture::new(&format!("{name}_out"));
+        let cfg = BackendConfig {
+            target: BackendTarget::DirectDev,
+            build_profile: BackendBuildProfile::Release,
+            mode: BackendMode::BuildArtifact,
+            ..BackendConfig::default()
+        };
+        let artifact = emit_backend_artifact(&session, &cfg, out_fixture.path())
+            .unwrap_or_else(|e| panic!("build '{name}' failed: {e}"));
+        let BackendArtifact::CompiledBinary { binary_path, .. } = artifact else {
+            panic!("expected CompiledBinary");
+        };
+        let (code, _, stderr) = run_binary(Path::new(&binary_path), &[]);
+        assert_eq!(
+            code,
+            Some(101),
+            "expected fault exit 101 for '{name}', stderr={stderr}"
+        );
+    }
+}
+
+#[test]
+fn diff_phase7b_self_tail_call_elimination() {
+    let source = r#"
+fun[] gcd(a: int, b: int): int = {
+    if (b == 0) {
+        return a;
+    };
+    return gcd(b, a % b);
+};
+
+fun[] swap_countdown(n: int, x: int, y: int): int = {
+    if (n <= 0) {
+        return x * 10 + y;
+    };
+    return swap_countdown(n - 1, y, x);
+};
+
+fun[] sum_tail(n: int, acc: int): int = {
+    if (n <= 0) {
+        return acc;
+    };
+    return sum_tail(n - 1, acc + n);
+};
+
+pro[] main(): int = {
+    .echo(gcd(1071, 462));
+    .echo(gcd(987654321, 123456789));
+    .echo(swap_countdown(5, 3, 7));
+    .echo(swap_countdown(6, 3, 7));
+    .echo(sum_tail(200000, 0));
+    return 0;
+};
+"#;
+    let fixture = fol_testkit::TempFixture::new("phase7b_tco_src");
+    fs::create_dir_all(fixture.path()).unwrap();
+    let main_path = fixture.path().join("main.fol");
+    fs::write(&main_path, source).unwrap();
+    let workspace = lowered_workspace_from_entry_path(&main_path);
+
+    // Verify self-calls in `gcd`, `swap_countdown`, and `sum_tail` were eliminated in IR.
+    let session = BackendSession::new(workspace.clone());
+    let cfg = BackendConfig {
+        target: BackendTarget::DirectDev,
+        build_profile: BackendBuildProfile::Release,
+        mode: BackendMode::BuildArtifact,
+        ..BackendConfig::default()
+    };
+    let mut plan = super::check_direct_eligibility(&session, &cfg).expect("eligible");
+    let mut opt_ws = workspace.clone();
+    super::opt::optimize_direct_workspace(&mut opt_ws, &mut plan, BackendBuildProfile::Release);
+    for fname in ["gcd", "swap_countdown", "sum_tail"] {
+        let routine = opt_ws
+            .entry_package()
+            .routine_decls
+            .values()
+            .find(|r| r.name == fname)
+            .unwrap_or_else(|| panic!("missing routine '{fname}'"));
+        let has_self_call = routine.blocks.iter().any(|b| {
+            b.instructions.iter().any(|&iid| {
+                routine.instructions.get(iid).is_some_and(|i| {
+                    matches!(i.kind, fol_lower::LoweredInstrKind::Call { callee, .. } if callee == routine.id)
+                })
+            })
+        });
+        assert!(
+            !has_self_call,
+            "self-tail-call in '{fname}' should be eliminated into a loop"
+        );
+    }
+
+    assert_direct_matches_rust("phase7b_tco", source);
+}
+
+#[test]
+fn diff_phase7b_hoisted_vec_ptr_and_sib_indexing() {
+    let source = r#"
+fun[] sum_i64(xs[bor]: vec[int]): int = {
+    var total: int = 0;
+    var i: int = 0;
+    var n: int = .len(xs);
+    loop(i < n) {
+        total = total + xs[i];
+        i = i + 1;
+    };
+    return total;
+};
+
+fun[] sum_u8(xs[bor]: vec[u8]): int = {
+    var total: int = 0;
+    var i: int = 0;
+    var n: int = .len(xs);
+    loop(i < n) {
+        var v: int = .widen(xs[i]);
+        total = total + v;
+        i = i + 1;
+    };
+    return total;
+};
+
+fun[] sum_i32(xs[bor]: vec[i32]): int = {
+    var total: int = 0;
+    var i: int = 0;
+    var n: int = .len(xs);
+    loop(i < n) {
+        var v: int = .widen(xs[i]);
+        total = total + v;
+        i = i + 1;
+    };
+    return total;
+};
+
+pro[] double_in_place(xs[bor, mut]: vec[int]): int = {
+    var i: int = 0;
+    var n: int = .len(xs);
+    loop(i < n) {
+        xs[i] = xs[i] * 2;
+        i = i + 1;
+    };
+    return sum_i64(xs);
+};
+
+pro[] main(): int = {
+    var[mut] v64: vec[int] = {1, 2, 3, 4};
+    v64.push(10);
+    v64.push(20);
+    v64.push(30);
+    v64.push(40);
+    var rep_sum: int = 0;
+    var rep: int = 0;
+    loop(rep < 3) {
+        rep_sum = rep_sum + sum_i64([bor]v64);
+        rep = rep + 1;
+    };
+    .echo(rep_sum);
+    .echo(double_in_place([bor, mut]v64));
+
+    var[mut] v8: vec[u8] = {1, 2, 200, 250};
+    v8.push(5);
+    .echo(sum_u8([bor]v8));
+
+    var[mut] v32: vec[i32] = {-10, 20, -30, 40, 100000};
+    v32.push(-50000);
+    .echo(sum_i32([bor]v32));
+
+    var empty: vec[int] = {};
+    .echo(sum_i64([bor]empty));
+    return 0;
+};
+"#;
+    let fixture = fol_testkit::TempFixture::new("phase7b_hoist_src");
+    fs::create_dir_all(fixture.path()).unwrap();
+    let main_path = fixture.path().join("main.fol");
+    fs::write(&main_path, source).unwrap();
+    let workspace = lowered_workspace_from_entry_path(&main_path);
+
+    let session = BackendSession::new(workspace.clone());
+    let cfg = BackendConfig {
+        target: BackendTarget::DirectDev,
+        build_profile: BackendBuildProfile::Release,
+        mode: BackendMode::BuildArtifact,
+        ..BackendConfig::default()
+    };
+    let mut plan = super::check_direct_eligibility(&session, &cfg).expect("eligible");
+    let mut opt_ws = workspace.clone();
+    let hints =
+        super::opt::optimize_direct_workspace(&mut opt_ws, &mut plan, BackendBuildProfile::Release);
+    let target_r = opt_ws
+        .entry_package()
+        .routine_decls
+        .values()
+        .find(|r| r.name == "sum_i64" && plan.reachable_routines.contains(&r.id))
+        .unwrap_or_else(|| {
+            opt_ws
+                .entry_package()
+                .routine_decls
+                .values()
+                .find(|r| r.name == "main")
+                .expect("main")
+        });
+    let target_hints = hints
+        .routines
+        .get(&target_r.id)
+        .unwrap_or_else(|| panic!("{} should record hoisted loop pointer hint", target_r.name));
+    assert!(
+        !target_hints.hoisted_ptrs.is_empty(),
+        "expected hoisted vec.ptr hint in {}",
+        target_r.name
+    );
+
+    let mut ctx = super::x86_64::ModuleContext::new(&opt_ws, &plan, true);
+    let frame = ctx.layout.frame_layout(target_r).expect("frame");
+    let regalloc = super::regalloc::allocate_routine_registers(
+        &mut ctx,
+        target_r,
+        &frame,
+        frame.abi.has_sret,
+        &std::collections::HashSet::new(),
+        Some(target_hints),
+    )
+    .expect("regalloc");
+    assert!(
+        !regalloc.hoisted_ptr_regs.is_empty(),
+        "{} hoisted vec.ptr should receive a callee-saved register",
+        target_r.name
+    );
+
+    assert_direct_matches_rust("phase7b_hoist_vec_ptr", source);
+}
+
+#[test]
+fn diff_phase7b_hoist_does_not_alias_cloned_vec_local() {
+    assert_direct_matches_rust(
+        "phase7b_cloned_vec_loop",
+        r#"
+pro[] main(): int = {
+    var xs: vec[int] = {10, 20, 30, 40};
+    var i: int = 0;
+    var n: int = .len(xs);
+    var copy_sum: int = 0;
+    var orig_sum: int = 0;
+    loop(i < n) {
+        var[mut] copy: vec[int] = xs;
+        copy[i] = 99;
+        copy_sum = copy_sum + copy[i];
+        orig_sum = orig_sum + xs[i];
+        i = i + 1;
+    };
+    .echo(copy_sum);
+    .echo(orig_sum);
+    .echo(xs[0]);
+    .echo(xs[1]);
+    .echo(xs[2]);
+    .echo(xs[3]);
+    return 0;
+};
+"#,
+    );
+}
+
+#[test]
+fn phase7b_tco_rejects_conditionally_initialized_local() {
+    use fol_lower::{
+        LoweredBinaryOp, LoweredBlock, LoweredBlockId, LoweredBuiltinType, LoweredEntryCandidate,
+        LoweredInstr, LoweredInstrId, LoweredInstrKind, LoweredLocal, LoweredLocalId,
+        LoweredOperand, LoweredPackage, LoweredPackageId, LoweredRecoverableAbi, LoweredRoutine,
+        LoweredRoutineId, LoweredRoutineType, LoweredSourceMap, LoweredTerminator, LoweredType,
+        LoweredTypeTable, LoweredWorkspace,
+    };
+    use fol_resolver::{PackageIdentity, PackageSourceKind};
+    use fol_types::IntWidth;
+    use std::collections::BTreeMap;
+
+    let mut types = LoweredTypeTable::new();
+    let i64_ty = types.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+    let bool_ty = types.intern_builtin(LoweredBuiltinType::Bool);
+    let rec_sig = types.intern(LoweredType::Routine(LoweredRoutineType {
+        params: vec![i64_ty],
+        return_type: Some(i64_ty),
+        error_type: None,
+    }));
+    let main_sig = types.intern(LoweredType::Routine(LoweredRoutineType {
+        params: vec![],
+        return_type: Some(i64_ty),
+        error_type: None,
+    }));
+
+    // rec(n): if n > 0 { acc = 777; return rec(n - 1); } else { return acc; }
+    // `acc` is uninitialized on the base path, so rec(1) must return 0 (never 777).
+    let mut rec = LoweredRoutine::new(LoweredRoutineId(1), "rec", LoweredBlockId(0));
+    rec.signature = Some(rec_sig);
+    let p_n = rec.locals.push(LoweredLocal {
+        id: LoweredLocalId(0),
+        type_id: Some(i64_ty),
+        name: Some("n".to_string()),
+    });
+    rec.params.push(p_n);
+    let l_acc = rec.locals.push(LoweredLocal {
+        id: LoweredLocalId(1),
+        type_id: Some(i64_ty),
+        name: Some("acc".to_string()),
+    });
+    let l_zero = rec.locals.push(LoweredLocal {
+        id: LoweredLocalId(2),
+        type_id: Some(i64_ty),
+        name: None,
+    });
+    let l_cond = rec.locals.push(LoweredLocal {
+        id: LoweredLocalId(3),
+        type_id: Some(bool_ty),
+        name: None,
+    });
+    let l_one = rec.locals.push(LoweredLocal {
+        id: LoweredLocalId(4),
+        type_id: Some(i64_ty),
+        name: None,
+    });
+    let l_next = rec.locals.push(LoweredLocal {
+        id: LoweredLocalId(5),
+        type_id: Some(i64_ty),
+        name: None,
+    });
+    let l_call = rec.locals.push(LoweredLocal {
+        id: LoweredLocalId(6),
+        type_id: Some(i64_ty),
+        name: None,
+    });
+
+    let i0 = rec.instructions.push(LoweredInstr {
+        id: LoweredInstrId(0),
+        result: Some(l_zero),
+        kind: LoweredInstrKind::Const(LoweredOperand::Int(0)),
+    });
+    let i1 = rec.instructions.push(LoweredInstr {
+        id: LoweredInstrId(1),
+        result: Some(l_cond),
+        kind: LoweredInstrKind::BinaryOp {
+            op: LoweredBinaryOp::Gt,
+            left: p_n,
+            right: l_zero,
+        },
+    });
+    let i2 = rec.instructions.push(LoweredInstr {
+        id: LoweredInstrId(2),
+        result: Some(l_acc),
+        kind: LoweredInstrKind::Const(LoweredOperand::Int(777)),
+    });
+    let i3 = rec.instructions.push(LoweredInstr {
+        id: LoweredInstrId(3),
+        result: Some(l_one),
+        kind: LoweredInstrKind::Const(LoweredOperand::Int(1)),
+    });
+    let i4 = rec.instructions.push(LoweredInstr {
+        id: LoweredInstrId(4),
+        result: Some(l_next),
+        kind: LoweredInstrKind::BinaryOp {
+            op: LoweredBinaryOp::Sub,
+            left: p_n,
+            right: l_one,
+        },
+    });
+    let i5 = rec.instructions.push(LoweredInstr {
+        id: LoweredInstrId(5),
+        result: Some(l_call),
+        kind: LoweredInstrKind::Call {
+            callee: LoweredRoutineId(1),
+            args: vec![l_next],
+            error_type: None,
+        },
+    });
+    rec.blocks.push(LoweredBlock {
+        id: LoweredBlockId(0),
+        instructions: vec![i0, i1],
+        terminator: Some(LoweredTerminator::Branch {
+            condition: l_cond,
+            then_block: LoweredBlockId(1),
+            else_block: LoweredBlockId(2),
+        }),
+    });
+    rec.blocks.push(LoweredBlock {
+        id: LoweredBlockId(1),
+        instructions: vec![i2, i3, i4, i5],
+        terminator: Some(LoweredTerminator::Return {
+            value: Some(l_call),
+        }),
+    });
+    rec.blocks.push(LoweredBlock {
+        id: LoweredBlockId(2),
+        instructions: Vec::new(),
+        terminator: Some(LoweredTerminator::Return { value: Some(l_acc) }),
+    });
+
+    let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+    main.signature = Some(main_sig);
+    let m_one = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(0),
+        type_id: Some(i64_ty),
+        name: None,
+    });
+    let m_res = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(1),
+        type_id: Some(i64_ty),
+        name: None,
+    });
+    let mi0 = main.instructions.push(LoweredInstr {
+        id: LoweredInstrId(0),
+        result: Some(m_one),
+        kind: LoweredInstrKind::Const(LoweredOperand::Int(1)),
+    });
+    let mi1 = main.instructions.push(LoweredInstr {
+        id: LoweredInstrId(1),
+        result: Some(m_res),
+        kind: LoweredInstrKind::Call {
+            callee: LoweredRoutineId(1),
+            args: vec![m_one],
+            error_type: None,
+        },
+    });
+    main.blocks.push(LoweredBlock {
+        id: LoweredBlockId(0),
+        instructions: vec![mi0, mi1],
+        terminator: Some(LoweredTerminator::Return { value: Some(m_res) }),
+    });
+
+    let pkg_id = PackageIdentity {
+        source_kind: PackageSourceKind::Entry,
+        canonical_root: "/phase7b_tco_uninit".to_string(),
+        display_name: "app".to_string(),
+    };
+    let mut pkg = LoweredPackage::new(LoweredPackageId(0), pkg_id.clone());
+    pkg.routine_decls.insert(LoweredRoutineId(0), main);
+    pkg.routine_decls.insert(LoweredRoutineId(1), rec);
+    let mut pkgs = BTreeMap::new();
+    pkgs.insert(pkg_id.clone(), pkg);
+    let ws = LoweredWorkspace::new(
+        pkg_id.clone(),
+        pkgs,
+        vec![LoweredEntryCandidate {
+            package_identity: pkg_id,
+            routine_id: LoweredRoutineId(0),
+            name: "main".to_string(),
+        }],
+        types,
+        LoweredSourceMap::new(),
+        LoweredRecoverableAbi::v1(i64_ty),
+    );
+
+    for profile in [BackendBuildProfile::Debug, BackendBuildProfile::Release] {
+        let out = compile_direct_with_profile("phase7b_tco_uninit", &ws, profile, &[]);
+        assert_eq!(
+            out.0,
+            Some(0),
+            "conditionally-initialized local must not leak across tail recursion under {profile:?}"
+        );
+    }
+}
+
+#[test]
+fn phase7b_overwritten_header_bound_does_not_elide_bounds_check() {
+    use fol_lower::{
+        LoweredBinaryOp, LoweredBlock, LoweredBlockId, LoweredBuiltinType, LoweredEntryCandidate,
+        LoweredInstr, LoweredInstrId, LoweredInstrKind, LoweredLinearKind, LoweredLocal,
+        LoweredLocalId, LoweredOperand, LoweredPackage, LoweredPackageId, LoweredRecoverableAbi,
+        LoweredRoutine, LoweredRoutineId, LoweredRoutineType, LoweredSourceMap, LoweredTerminator,
+        LoweredType, LoweredTypeTable, LoweredWorkspace,
+    };
+    use fol_resolver::{PackageIdentity, PackageSourceKind};
+    use fol_types::IntWidth;
+    use std::collections::BTreeMap;
+
+    let mut types = LoweredTypeTable::new();
+    let i64_ty = types.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+    let bool_ty = types.intern_builtin(LoweredBuiltinType::Bool);
+    let vec_ty = types.intern(LoweredType::Vector {
+        element_type: i64_ty,
+    });
+    let main_sig = types.intern(LoweredType::Routine(LoweredRoutineType {
+        params: vec![],
+        return_type: Some(i64_ty),
+        error_type: None,
+    }));
+
+    // bb0: xs = [10, 20]; i = 0; big = 99999; one = 1; acc = 0; jump bb1
+    // bb1 (header): b = .len(xs); StoreLocal(b, big); cond = i < b; branch(cond, bb2, bb3)
+    // bb2 (body): elem = xs[i]; acc = acc + elem; i = i + 1; jump bb1
+    // bb3 (exit): return acc
+    let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+    main.signature = Some(main_sig);
+    let l_c10 = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(0),
+        type_id: Some(i64_ty),
+        name: None,
+    });
+    let l_c20 = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(1),
+        type_id: Some(i64_ty),
+        name: None,
+    });
+    let l_xs = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(2),
+        type_id: Some(vec_ty),
+        name: Some("xs".to_string()),
+    });
+    let l_i = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(3),
+        type_id: Some(i64_ty),
+        name: Some("i".to_string()),
+    });
+    let l_big = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(4),
+        type_id: Some(i64_ty),
+        name: Some("big".to_string()),
+    });
+    let l_one = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(5),
+        type_id: Some(i64_ty),
+        name: None,
+    });
+    let l_acc = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(6),
+        type_id: Some(i64_ty),
+        name: Some("acc".to_string()),
+    });
+    let l_b = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(7),
+        type_id: Some(i64_ty),
+        name: Some("b".to_string()),
+    });
+    let l_cond = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(8),
+        type_id: Some(bool_ty),
+        name: None,
+    });
+    let l_elem = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(9),
+        type_id: Some(i64_ty),
+        name: None,
+    });
+
+    let i0 = main.instructions.push(LoweredInstr {
+        id: LoweredInstrId(0),
+        result: Some(l_c10),
+        kind: LoweredInstrKind::Const(LoweredOperand::Int(10)),
+    });
+    let i1 = main.instructions.push(LoweredInstr {
+        id: LoweredInstrId(1),
+        result: Some(l_c20),
+        kind: LoweredInstrKind::Const(LoweredOperand::Int(20)),
+    });
+    let i2 = main.instructions.push(LoweredInstr {
+        id: LoweredInstrId(2),
+        result: Some(l_xs),
+        kind: LoweredInstrKind::ConstructLinear {
+            kind: LoweredLinearKind::Vector,
+            type_id: vec_ty,
+            elements: vec![l_c10, l_c20],
+        },
+    });
+    let i3 = main.instructions.push(LoweredInstr {
+        id: LoweredInstrId(3),
+        result: Some(l_i),
+        kind: LoweredInstrKind::Const(LoweredOperand::Int(0)),
+    });
+    let i4 = main.instructions.push(LoweredInstr {
+        id: LoweredInstrId(4),
+        result: Some(l_big),
+        kind: LoweredInstrKind::Const(LoweredOperand::Int(99999)),
+    });
+    let i5 = main.instructions.push(LoweredInstr {
+        id: LoweredInstrId(5),
+        result: Some(l_one),
+        kind: LoweredInstrKind::Const(LoweredOperand::Int(1)),
+    });
+    let i6 = main.instructions.push(LoweredInstr {
+        id: LoweredInstrId(6),
+        result: Some(l_acc),
+        kind: LoweredInstrKind::Const(LoweredOperand::Int(0)),
+    });
+    let i7 = main.instructions.push(LoweredInstr {
+        id: LoweredInstrId(7),
+        result: Some(l_b),
+        kind: LoweredInstrKind::LengthOf { operand: l_xs },
+    });
+    let i8 = main.instructions.push(LoweredInstr {
+        id: LoweredInstrId(8),
+        result: None,
+        kind: LoweredInstrKind::StoreLocal {
+            local: l_b,
+            value: l_big,
+        },
+    });
+    let i9 = main.instructions.push(LoweredInstr {
+        id: LoweredInstrId(9),
+        result: Some(l_cond),
+        kind: LoweredInstrKind::BinaryOp {
+            op: LoweredBinaryOp::Lt,
+            left: l_i,
+            right: l_b,
+        },
+    });
+    let i10 = main.instructions.push(LoweredInstr {
+        id: LoweredInstrId(10),
+        result: Some(l_elem),
+        kind: LoweredInstrKind::IndexAccess {
+            container: l_xs,
+            index: l_i,
+        },
+    });
+    let i11 = main.instructions.push(LoweredInstr {
+        id: LoweredInstrId(11),
+        result: Some(l_acc),
+        kind: LoweredInstrKind::BinaryOp {
+            op: LoweredBinaryOp::Add,
+            left: l_acc,
+            right: l_elem,
+        },
+    });
+    let i12 = main.instructions.push(LoweredInstr {
+        id: LoweredInstrId(12),
+        result: Some(l_i),
+        kind: LoweredInstrKind::BinaryOp {
+            op: LoweredBinaryOp::Add,
+            left: l_i,
+            right: l_one,
+        },
+    });
+
+    main.blocks.push(LoweredBlock {
+        id: LoweredBlockId(0),
+        instructions: vec![i0, i1, i2, i3, i4, i5, i6],
+        terminator: Some(LoweredTerminator::Jump {
+            target: LoweredBlockId(1),
+        }),
+    });
+    main.blocks.push(LoweredBlock {
+        id: LoweredBlockId(1),
+        instructions: vec![i7, i8, i9],
+        terminator: Some(LoweredTerminator::Branch {
+            condition: l_cond,
+            then_block: LoweredBlockId(2),
+            else_block: LoweredBlockId(3),
+        }),
+    });
+    main.blocks.push(LoweredBlock {
+        id: LoweredBlockId(2),
+        instructions: vec![i10, i11, i12],
+        terminator: Some(LoweredTerminator::Jump {
+            target: LoweredBlockId(1),
+        }),
+    });
+    main.blocks.push(LoweredBlock {
+        id: LoweredBlockId(3),
+        instructions: Vec::new(),
+        terminator: Some(LoweredTerminator::Return { value: Some(l_acc) }),
+    });
+
+    let pkg_id = PackageIdentity {
+        source_kind: PackageSourceKind::Entry,
+        canonical_root: "/phase7b_overwritten_bound".to_string(),
+        display_name: "app".to_string(),
+    };
+    let mut pkg = LoweredPackage::new(LoweredPackageId(0), pkg_id.clone());
+    pkg.routine_decls.insert(LoweredRoutineId(0), main);
+    let mut pkgs = BTreeMap::new();
+    pkgs.insert(pkg_id.clone(), pkg);
+    let ws = LoweredWorkspace::new(
+        pkg_id.clone(),
+        pkgs,
+        vec![LoweredEntryCandidate {
+            package_identity: pkg_id,
+            routine_id: LoweredRoutineId(0),
+            name: "main".to_string(),
+        }],
+        types,
+        LoweredSourceMap::new(),
+        LoweredRecoverableAbi::v1(i64_ty),
+    );
+
+    // Verify IR pass does NOT mark IndexAccess as proven_safe.
+    let session = BackendSession::new(ws.clone());
+    let cfg = BackendConfig {
+        target: BackendTarget::DirectDev,
+        build_profile: BackendBuildProfile::Release,
+        mode: BackendMode::BuildArtifact,
+        ..BackendConfig::default()
+    };
+    let mut plan = super::check_direct_eligibility(&session, &cfg).expect("eligible");
+    let mut opt_ws = ws.clone();
+    super::opt::optimize_direct_workspace(&mut opt_ws, &mut plan, BackendBuildProfile::Release);
+    let opt_main = opt_ws
+        .entry_package()
+        .routine_decls
+        .get(&LoweredRoutineId(0))
+        .expect("main");
+    let proven_idx = opt_main.instructions.iter().any(|instr| {
+        matches!(instr.kind, LoweredInstrKind::IndexAccess { .. })
+            && opt_main.proven_safe_instrs.contains(&instr.id)
+    });
+    assert!(
+        !proven_idx,
+        "overwritten bound_local must not allow IndexAccess bounds check elision"
+    );
+
+    let (code, _, stderr) = compile_direct_with_profile(
+        "phase7b_overwritten_bound",
+        &ws,
+        BackendBuildProfile::Release,
+        &[],
+    );
+    assert_eq!(
+        code,
+        Some(101),
+        "expected bounds trap exit 101, stderr={stderr}"
+    );
+    assert!(
+        stderr.contains("fol runtime fault:"),
+        "expected runtime fault message, stderr={stderr}"
+    );
 }

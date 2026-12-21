@@ -2,7 +2,8 @@
 
 use super::emit::{
     mem_base, mem_rbp, mem_rip_sym, mem_rsp, reg16, reg32, reg64, reg8, reg_of_bytes, reg_xmm,
-    FnBuilder, R10, R11, R12, R8, R9, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP, SYSV_GPR_ARGS,
+    FnBuilder, R10, R11, R12, R13, R14, R15, R8, R9, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP,
+    SYSV_GPR_ARGS,
 };
 use super::helpers;
 use super::hooks::{self, CmpKind};
@@ -13,7 +14,7 @@ use crate::direct::layout::{
 use crate::direct::opt::{collect_instr_reads, collect_term_reads, CfgInfo};
 use crate::direct::regalloc::{allocate_routine_registers, RoutineRegAlloc};
 use crate::{BackendError, BackendErrorKind, BackendResult};
-use asma::ir::{Function, Operand};
+use asma::ir::{Function, FunctionItem, Operand, Reg, RegClass};
 use fol_intrinsics::intrinsic_by_id;
 use fol_lower::{
     ContainerMutateOp, FinalizeEachForm, LoweredBinaryOp, LoweredBlockId, LoweredBuiltinType,
@@ -45,6 +46,10 @@ impl<'a> RoutineEmitter<'a> {
 
     pub fn borrow_reg_of(&self, id: LoweredLocalId) -> Option<u8> {
         self.regalloc.borrow_reg_of(id)
+    }
+
+    pub fn hoisted_ptr_of_instr(&self, id: LoweredInstrId) -> Option<u8> {
+        self.regalloc.hoisted_ptr_of_instr(id)
     }
 
     pub fn known_int_const(&self, id: LoweredLocalId) -> Option<i64> {
@@ -372,11 +377,11 @@ fn compute_elided_const_locals(
             };
             match &instr.kind {
                 LoweredInstrKind::BinaryOp { op, left, right } => {
-                    let bits_opt = frame.local_layouts.get(left).and_then(|l| match l.class {
-                        ValueClass::Int { bits, .. } if bits <= 64 => Some(bits),
+                    let int_info = frame.local_layouts.get(left).and_then(|l| match l.class {
+                        ValueClass::Int { bits, signed } if bits <= 64 => Some((bits, signed)),
                         _ => None,
                     });
-                    let Some(bits) = bits_opt else {
+                    let Some((bits, signed)) = int_info else {
                         candidates.remove(left);
                         candidates.remove(right);
                         continue;
@@ -406,6 +411,15 @@ fn compute_elided_const_locals(
                                     && v.trailing_zeros() < u32::from(bits)
                             })
                         }
+                        LoweredBinaryOp::Div | LoweredBinaryOp::Mod if bits == 64 => {
+                            known_int_consts.get(right).is_some_and(|&v| {
+                                if signed {
+                                    v >= 1
+                                } else {
+                                    (v as u64) >= 1
+                                }
+                            })
+                        }
                         _ => false,
                     };
                     candidates.remove(left);
@@ -433,12 +447,240 @@ fn compute_elided_const_locals(
     candidates
 }
 
+#[derive(Default)]
+struct BodyRegUsage {
+    uses_rbp: bool,
+    uses_rbx: bool,
+    uses_r12: bool,
+    uses_r13: bool,
+    uses_r14: bool,
+    uses_r15: bool,
+    has_calls: bool,
+}
+
+fn mark_used_reg(reg: &Reg, usage: &mut BodyRegUsage) {
+    if reg.class == RegClass::Gpr {
+        match reg.id {
+            RBP => usage.uses_rbp = true,
+            RBX => usage.uses_rbx = true,
+            R12 => usage.uses_r12 = true,
+            R13 => usage.uses_r13 = true,
+            R14 => usage.uses_r14 = true,
+            R15 => usage.uses_r15 = true,
+            _ => {}
+        }
+    }
+}
+
+fn scan_body_usage(items: &[FunctionItem]) -> BodyRegUsage {
+    let mut usage = BodyRegUsage::default();
+    for item in items {
+        if let FunctionItem::Inst(inst) = item {
+            if inst.mnemonic == "call" {
+                usage.has_calls = true;
+            }
+            for op in &inst.operands {
+                match op {
+                    Operand::Reg(r) => mark_used_reg(r, &mut usage),
+                    Operand::Mem(m) => {
+                        if let Some(b) = &m.base {
+                            mark_used_reg(b, &mut usage);
+                        }
+                        if let Some(i) = &m.index {
+                            mark_used_reg(i, &mut usage);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    usage
+}
+
+struct ZeroInitNeeds {
+    stack_slots: Vec<(i64, u64)>,
+    promoted_regs: Vec<u8>,
+}
+
+fn compute_zero_init_needs(
+    ctx: &ModuleContext<'_>,
+    routine: &LoweredRoutine,
+    frame: &FrameLayout,
+    regalloc: &RoutineRegAlloc,
+    elided_const_locals: &HashSet<LoweredLocalId>,
+) -> BackendResult<ZeroInitNeeds> {
+    let param_set: HashSet<LoweredLocalId> = routine.params.iter().copied().collect();
+    let n_blocks = routine.blocks.len();
+    let cfg = CfgInfo::build(routine);
+
+    let is_full_store_local =
+        |local: LoweredLocalId, value: LoweredLocalId| -> BackendResult<bool> {
+            let dst_is_mut_bor = routine
+                .locals
+                .get(local)
+                .and_then(|l| l.type_id)
+                .map(|t| ctx.is_mut_borrowed_type(t))
+                .transpose()?
+                .unwrap_or(false);
+            if !dst_is_mut_bor {
+                return Ok(true);
+            }
+            let src_is_bor = routine
+                .locals
+                .get(value)
+                .and_then(|l| l.type_id)
+                .map(|t| ctx.is_borrowed_type(t))
+                .transpose()?
+                .unwrap_or(false);
+            Ok(src_is_bor)
+        };
+
+    // Forward must-def analysis from entry_block.
+    let mut def_in: Vec<Option<HashSet<LoweredLocalId>>> = vec![None; n_blocks];
+    let mut def_out: Vec<Option<HashSet<LoweredLocalId>>> = vec![None; n_blocks];
+    if routine.entry_block.0 < n_blocks {
+        def_in[routine.entry_block.0] = Some(param_set.clone());
+    }
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for b_idx in 0..n_blocks {
+            let mut cur = if b_idx == routine.entry_block.0 {
+                def_in[b_idx].clone().unwrap()
+            } else {
+                let mut merged: Option<HashSet<LoweredLocalId>> = None;
+                for &pred in &cfg.preds[b_idx] {
+                    if let Some(pred_out) = &def_out[pred.0] {
+                        merged = Some(match merged {
+                            None => pred_out.clone(),
+                            Some(acc) => acc.intersection(pred_out).copied().collect(),
+                        });
+                    }
+                }
+                let Some(m) = merged else {
+                    continue;
+                };
+                def_in[b_idx] = Some(m.clone());
+                m
+            };
+            let Some(blk) = routine.blocks.get(LoweredBlockId(b_idx)) else {
+                continue;
+            };
+            for &iid in &blk.instructions {
+                let Some(instr) = routine.instructions.get(iid) else {
+                    continue;
+                };
+                if let Some(res) = instr.result {
+                    cur.insert(res);
+                }
+                if let LoweredInstrKind::StoreLocal { local, value } = instr.kind {
+                    if is_full_store_local(local, value)? {
+                        cur.insert(local);
+                    }
+                }
+            }
+            if def_out[b_idx].as_ref() != Some(&cur) {
+                def_out[b_idx] = Some(cur);
+                changed = true;
+            }
+        }
+    }
+
+    let mut read_before_def: HashSet<LoweredLocalId> = HashSet::new();
+    let mut reads_buf = Vec::new();
+    for blk in routine.blocks.iter() {
+        let Some(mut cur) = def_in[blk.id.0].clone() else {
+            continue;
+        };
+        for &iid in &blk.instructions {
+            let Some(instr) = routine.instructions.get(iid) else {
+                continue;
+            };
+            reads_buf.clear();
+            collect_instr_reads(&instr.kind, &mut reads_buf);
+            if let LoweredInstrKind::StoreLocal { local, value } = instr.kind {
+                if !is_full_store_local(local, value)? {
+                    reads_buf.push(local);
+                }
+            }
+            for &r in &reads_buf {
+                if !cur.contains(&r) {
+                    read_before_def.insert(r);
+                }
+            }
+            if let Some(res) = instr.result {
+                cur.insert(res);
+            }
+            if let LoweredInstrKind::StoreLocal { local, value } = instr.kind {
+                if is_full_store_local(local, value)? {
+                    cur.insert(local);
+                }
+            }
+        }
+        if let Some(term) = &blk.terminator {
+            reads_buf.clear();
+            collect_term_reads(term, &mut reads_buf);
+            for &r in &reads_buf {
+                if !cur.contains(&r) {
+                    read_before_def.insert(r);
+                }
+            }
+        }
+    }
+
+    let mut zero_stack_slots: Vec<(i64, u64)> = Vec::new();
+    let mut zero_promoted_regs: Vec<u8> = Vec::new();
+
+    for local in routine.locals.iter() {
+        let id = local.id;
+        if param_set.contains(&id) || elided_const_locals.contains(&id) {
+            continue;
+        }
+        if let Some(reg) = regalloc.reg_of(id) {
+            if read_before_def.contains(&id) {
+                zero_promoted_regs.push(reg);
+            }
+            continue;
+        }
+        let Some(&layout) = frame.local_layouts.get(&id) else {
+            continue;
+        };
+        if layout.size == 0 {
+            continue;
+        }
+        let is_mutex = frame.mutex_guard_offsets.contains_key(&id);
+        let is_rec = routine.recoverable_error_type(id).is_some();
+        let needs_drop = match local.type_id {
+            Some(ty) => type_needs_drop(ctx, ty)?,
+            None => false,
+        };
+        if is_mutex || is_rec || needs_drop || read_before_def.contains(&id) {
+            if let Some(&off) = frame.local_offsets.get(&id) {
+                zero_stack_slots.push((off, layout.size));
+            }
+        }
+    }
+
+    for &guard_off in frame.mutex_guard_offsets.values() {
+        zero_stack_slots.push((guard_off, 8));
+    }
+
+    zero_stack_slots.sort_by_key(|&(off, _)| off);
+    Ok(ZeroInitNeeds {
+        stack_slots: zero_stack_slots,
+        promoted_regs: zero_promoted_regs,
+    })
+}
+
 pub fn emit_routine_with_name(
     ctx: &mut ModuleContext<'_>,
     routine_id: LoweredRoutineId,
     fn_name: String,
 ) -> BackendResult<Function> {
     let routine = ctx.routine(routine_id)?;
+    let opt_hints = ctx.opt_hints.routines.get(&routine_id).cloned();
     let frame = ctx.layout.frame_layout(routine)?;
     let mutex_panic_sym = if !frame.mutex_guard_offsets.is_empty() {
         Some(ctx.intern_str(b"mutex access requires .lock()"))
@@ -450,8 +692,19 @@ pub fn emit_routine_with_name(
     let (known_int_consts, single_def_consts, read_counts) =
         analyze_routine_consts_and_reads(routine, &frame);
     let elided_const_locals = compute_elided_const_locals(ctx, routine, &frame, &known_int_consts);
-    let regalloc = allocate_routine_registers(ctx, routine, &frame, &single_def_consts)?;
-    let saved_regs = regalloc.used_callee_regs.clone();
+    let has_sret = frame.abi.has_sret;
+    let regalloc = allocate_routine_registers(
+        ctx,
+        routine,
+        &frame,
+        has_sret,
+        &single_def_consts,
+        opt_hints.as_ref(),
+    )?;
+    let ZeroInitNeeds {
+        stack_slots: zero_stack_slots,
+        promoted_regs: zero_promoted_regs,
+    } = compute_zero_init_needs(ctx, routine, &frame, &regalloc, &elided_const_locals)?;
 
     let mut em = RoutineEmitter {
         routine,
@@ -464,26 +717,31 @@ pub fn emit_routine_with_name(
         mutex_panic_sym,
     };
 
-    em.b.emit_prologue_with_saved(em.frame.frame_size, &saved_regs);
-    if em.frame.frame_size > 0 {
-        em.b.lea_rbp(R10, -(16 + em.frame.frame_size as i64));
-        em.b.emit_zero_bytes(R10, em.frame.frame_size);
+    // Zero only stack slots that may be read or dropped before initialization.
+    if !zero_stack_slots.is_empty() && em.frame.frame_size > 0 {
+        let total_zero_bytes: u64 = zero_stack_slots.iter().map(|&(_, sz)| sz).sum();
+        if zero_stack_slots.len() > 6 || total_zero_bytes * 2 >= em.frame.frame_size {
+            em.b.lea_rbp(R10, -(16 + em.frame.frame_size as i64));
+            em.b.emit_zero_bytes(R10, em.frame.frame_size);
+        } else {
+            for (off, sz) in zero_stack_slots {
+                if sz <= 8 && matches!(sz, 1 | 2 | 4 | 8) {
+                    em.b.mov_ri(RAX, 0);
+                    em.b.store_gpr_to_mem(RBP, off, RAX, sz);
+                } else {
+                    em.b.lea_rbp(R10, off);
+                    em.b.emit_zero_bytes(R10, sz);
+                }
+            }
+        }
     }
     if em.frame.abi.has_sret {
         em.b.mov_rr(R12, RDI);
     }
 
-    // Initialize non-parameter promoted registers to 0.
-    let param_set: HashSet<LoweredLocalId> = routine.params.iter().copied().collect();
-    for &reg in &saved_regs {
-        let is_param_reg = em
-            .regalloc
-            .bindings
-            .iter()
-            .any(|(lid, b)| b.reg == reg && param_set.contains(lid));
-        if !is_param_reg {
-            em.b.mov_ri(reg, 0);
-        }
+    // Initialize non-parameter promoted registers that may be read before definition.
+    for reg in zero_promoted_regs {
+        em.b.mov_ri(reg, 0);
     }
 
     // Spill incoming arguments from registers/stack into their local slots or promoted regs.
@@ -599,6 +857,25 @@ pub fn emit_routine_with_name(
             }
         }
 
+        // Materialize loop-invariant container data pointers at the end of preheader blocks.
+        if let (Some(hoists), Some(hints)) = (
+            em.regalloc.preheader_hoists.get(&block.id).cloned(),
+            opt_hints.as_ref(),
+        ) {
+            for (hint_id, dst_reg) in hoists {
+                if let Some(hint) = hints.hoisted_ptrs.get(hint_id) {
+                    let _ = emit_load_place_base_addr(ctx, &mut em, hint.container, dst_reg)?;
+                    if hint.is_heap_vec {
+                        em.b.emit2(
+                            "mov",
+                            Operand::Reg(reg64(dst_reg)),
+                            Operand::Mem(mem_base(dst_reg, 0, Some(64))),
+                        );
+                    }
+                }
+            }
+        }
+
         if let Some(fused) = fused_cmp {
             emit_fused_cmp_branch(ctx, &mut em, fused, next_block)?;
         } else if let Some(term) = &block.terminator {
@@ -606,8 +883,55 @@ pub fn emit_routine_with_name(
         }
     }
 
-    em.b.emit_epilogue_with_saved(em.frame.frame_size, &saved_regs);
-    Ok(make_asma_function(fn_name, false, em.b.items))
+    // Wrap body with lean prologue/epilogue when RBP is unused, else standard frame.
+    let usage = scan_body_usage(&em.b.items);
+    let mut final_b = FnBuilder::new(fn_name.clone());
+    if !usage.uses_rbp {
+        let mut push_regs = Vec::with_capacity(5);
+        for (reg, used) in [
+            (RBX, usage.uses_rbx),
+            (
+                R12,
+                usage.uses_r12 || em.regalloc.used_callee_regs.contains(&R12),
+            ),
+            (
+                R13,
+                usage.uses_r13 || em.regalloc.used_callee_regs.contains(&R13),
+            ),
+            (
+                R14,
+                usage.uses_r14 || em.regalloc.used_callee_regs.contains(&R14),
+            ),
+            (
+                R15,
+                usage.uses_r15 || em.regalloc.used_callee_regs.contains(&R15),
+            ),
+        ] {
+            if used {
+                push_regs.push(reg);
+            }
+        }
+        let stack_pad = if usage.has_calls && push_regs.len() % 2 == 0 {
+            8
+        } else {
+            0
+        };
+        final_b.emit_lean_prologue(&push_regs, stack_pad);
+        final_b.items.append(&mut em.b.items);
+        final_b.emit_lean_epilogue(&push_regs, stack_pad);
+    } else {
+        let extra_saved: Vec<u8> = em
+            .regalloc
+            .used_callee_regs
+            .iter()
+            .copied()
+            .filter(|&r| r != R12)
+            .collect();
+        final_b.emit_prologue_with_saved(em.frame.frame_size, &extra_saved);
+        final_b.items.append(&mut em.b.items);
+        final_b.emit_epilogue_with_saved(em.frame.frame_size, &extra_saved);
+    }
+    Ok(make_asma_function(fn_name, false, final_b.items))
 }
 
 struct FusedCmpBranch {
@@ -2040,6 +2364,72 @@ fn emit_instruction(
             };
             let res_layout = em.local_layout(res_id)?;
             let res_ty = em.local_type(res_id)?;
+            if let Some(base_reg) = em.hoisted_ptr_of_instr(instr.id) {
+                let peeled_cont = ctx.peel_owned_and_borrowed(em.local_type(*container)?)?;
+                let elem_ty = match ctx.workspace.type_table().get(peeled_cont) {
+                    Some(
+                        LoweredType::Array { element_type, .. }
+                        | LoweredType::Vector { element_type }
+                        | LoweredType::Sequence { element_type },
+                    ) => *element_type,
+                    other => {
+                        return Err(BackendError::new(
+                            BackendErrorKind::InvalidInput,
+                            format!("hoisted IndexAccess on non-linear type {other:?}"),
+                        ));
+                    }
+                };
+                let stride = ctx.layout.layout_of(elem_ty)?.stride();
+                if res_layout.size == 0 {
+                    return Ok(());
+                }
+                let direct_scalar = matches!(stride, 1 | 2 | 4 | 8)
+                    && res_layout.size <= 8
+                    && !res_layout.is_float()
+                    && !res_layout.is_aggregate()
+                    && !type_needs_drop(ctx, res_ty)?
+                    && !type_needs_clone(ctx, res_ty)?;
+                if direct_scalar {
+                    let idx_reg = if let Some(r) = em.value_reg_of(*index) {
+                        r
+                    } else {
+                        emit_load_scalar_peeled(ctx, em, *index, RCX)?;
+                        RCX
+                    };
+                    if let Some(dst_reg) = em.reg_of(res_id) {
+                        em.b.load_from_mem_indexed(
+                            dst_reg,
+                            base_reg,
+                            idx_reg,
+                            stride as u8,
+                            res_layout,
+                        );
+                    } else {
+                        let res_off = em.local_off(res_id)?;
+                        em.b.load_from_mem_indexed(
+                            RAX,
+                            base_reg,
+                            idx_reg,
+                            stride as u8,
+                            res_layout,
+                        );
+                        em.b.store_gpr_to_mem(RBP, res_off, RAX, res_layout.size);
+                    }
+                    return Ok(());
+                }
+                if em.reg_of(res_id).is_none() {
+                    emit_drop_local_slot(ctx, em, res_id)?;
+                }
+                emit_hoisted_elem_addr(ctx, em, base_reg, *index, stride, R11)?;
+                if let Some(dst_reg) = em.reg_of(res_id) {
+                    em.b.load_from_mem(dst_reg, R11, 0, res_layout);
+                } else {
+                    let res_off = em.local_off(res_id)?;
+                    em.b.lea_rbp(R10, res_off);
+                    emit_deep_clone_value_at(ctx, &mut em.b, res_ty, R10, R11)?;
+                }
+                return Ok(());
+            }
             if em.reg_of(res_id).is_some() {
                 let container_ty = emit_load_place_base_addr(ctx, em, *container, R10)?;
                 let _ = emit_index_step(ctx, em, container_ty, *index, proven_safe, R10)?;
@@ -2117,6 +2507,61 @@ fn emit_instruction(
             index,
             value,
         } => {
+            if path.is_empty() {
+                if let Some(base_reg) = em.hoisted_ptr_of_instr(instr.id) {
+                    let peeled_cont = ctx.peel_owned_and_borrowed(em.local_type(*base)?)?;
+                    let elem_ty = match ctx.workspace.type_table().get(peeled_cont) {
+                        Some(
+                            LoweredType::Array { element_type, .. }
+                            | LoweredType::Vector { element_type }
+                            | LoweredType::Sequence { element_type },
+                        ) => *element_type,
+                        other => {
+                            return Err(BackendError::new(
+                                BackendErrorKind::InvalidInput,
+                                format!("hoisted StoreIndex on non-linear type {other:?}"),
+                            ));
+                        }
+                    };
+                    let elem_layout = ctx.layout.layout_of(elem_ty)?;
+                    let stride = elem_layout.stride();
+                    if elem_layout.size == 0 {
+                        return Ok(());
+                    }
+                    let direct_scalar = matches!(stride, 1 | 2 | 4 | 8)
+                        && elem_layout.size <= 8
+                        && !elem_layout.is_float()
+                        && !elem_layout.is_aggregate()
+                        && !type_needs_drop(ctx, elem_ty)?
+                        && !type_needs_clone(ctx, elem_ty)?;
+                    if direct_scalar {
+                        let idx_reg = if let Some(r) = em.value_reg_of(*index) {
+                            r
+                        } else {
+                            emit_load_scalar_peeled(ctx, em, *index, RCX)?;
+                            RCX
+                        };
+                        let val_reg = if let Some(r) = em.value_reg_of(*value) {
+                            r
+                        } else {
+                            emit_load_scalar_peeled(ctx, em, *value, RAX)?;
+                            RAX
+                        };
+                        em.b.store_gpr_to_mem_indexed(
+                            base_reg,
+                            idx_reg,
+                            stride as u8,
+                            val_reg,
+                            elem_layout.size,
+                        );
+                        return Ok(());
+                    }
+                    emit_hoisted_elem_addr(ctx, em, base_reg, *index, stride, R10)?;
+                    let _ = emit_load_arg_of_type_addr(ctx, em, *value, elem_ty, R11)?;
+                    emit_assign_value_at(ctx, &mut em.b, elem_ty, R10, R11)?;
+                    return Ok(());
+                }
+            }
             let container_ty =
                 resolve_place_addr(ctx, em, *base, path, FinalDeref::All, proven_safe, R10)?;
             let elem_ty = emit_index_step(ctx, em, container_ty, *index, proven_safe, R10)?;
@@ -2900,9 +3345,11 @@ fn emit_panic_terminator(
         em.b.emit0("ud2");
         return Ok(());
     }
+    let mut sub_rsp_16 = false;
     match val_layout.class {
         ValueClass::Int { signed: true, .. } => {
             em.b.emit_sub_rsp(16);
+            sub_rsp_16 = true;
             emit_load_scalar_peeled(ctx, em, val_id, RDI)?;
             em.b.mov_rr(RSI, RSP);
             em.b.call_sym("fol_rt_int_to_str");
@@ -2924,6 +3371,7 @@ fn emit_panic_terminator(
         }
         ValueClass::Float { bits } => {
             em.b.emit_sub_rsp(16);
+            sub_rsp_16 = true;
             emit_load_value_addr(ctx, em, val_id, R10)?;
             em.b.load_xmm_from_mem(0, R10, 0, bits);
             if bits == 32 {
@@ -2966,6 +3414,7 @@ fn emit_panic_terminator(
         }
         ValueClass::Char => {
             em.b.emit_sub_rsp(16);
+            sub_rsp_16 = true;
             emit_load_scalar_peeled(ctx, em, val_id, RDI)?;
             em.b.mov_rr(RSI, RSP);
             em.b.call_sym("fol_rt_chr_to_str");
@@ -2988,6 +3437,9 @@ fn emit_panic_terminator(
         }
     }
     em.b.emit0("ud2");
+    if sub_rsp_16 {
+        em.b.emit_add_rsp(16);
+    }
     Ok(())
 }
 
@@ -5434,18 +5886,18 @@ fn emit_index_step(
         em.b.mov_rr(addr_reg, R11);
     }
 
-    if stride > 0 {
-        if stride > 1 {
-            if stride.is_power_of_two() {
-                em.b.emit2(
-                    "shl",
-                    Operand::Reg(reg64(RCX)),
-                    Operand::Imm(stride.trailing_zeros() as i64),
-                );
-            } else {
-                em.b.mov_ri(RDX, stride as i64);
-                em.b.emit2("imul", Operand::Reg(reg64(RCX)), Operand::Reg(reg64(RDX)));
-            }
+    if matches!(stride, 1 | 2 | 4 | 8) {
+        em.b.lea_base_index(addr_reg, addr_reg, RCX, stride as u8);
+    } else if stride > 0 {
+        if stride.is_power_of_two() {
+            em.b.emit2(
+                "shl",
+                Operand::Reg(reg64(RCX)),
+                Operand::Imm(stride.trailing_zeros() as i64),
+            );
+        } else {
+            em.b.mov_ri(RDX, stride as i64);
+            em.b.emit2("imul", Operand::Reg(reg64(RCX)), Operand::Reg(reg64(RDX)));
         }
         em.b.emit2(
             "add",
@@ -5454,6 +5906,43 @@ fn emit_index_step(
         );
     }
     Ok(elem_ty)
+}
+
+fn emit_hoisted_elem_addr(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    base_reg: u8,
+    index_local: LoweredLocalId,
+    stride: u64,
+    dst_reg: u8,
+) -> BackendResult<()> {
+    if stride == 0 {
+        em.b.mov_rr(dst_reg, base_reg);
+        return Ok(());
+    }
+    if matches!(stride, 1 | 2 | 4 | 8) {
+        let idx_reg = if let Some(r) = em.value_reg_of(index_local) {
+            r
+        } else {
+            emit_load_scalar_peeled(ctx, em, index_local, RCX)?;
+            RCX
+        };
+        em.b.lea_base_index(dst_reg, base_reg, idx_reg, stride as u8);
+        return Ok(());
+    }
+    emit_load_scalar_peeled(ctx, em, index_local, RCX)?;
+    if stride.is_power_of_two() {
+        em.b.emit2(
+            "shl",
+            Operand::Reg(reg64(RCX)),
+            Operand::Imm(stride.trailing_zeros() as i64),
+        );
+    } else {
+        em.b.mov_ri(RDX, stride as i64);
+        em.b.emit2("imul", Operand::Reg(reg64(RCX)), Operand::Reg(reg64(RDX)));
+    }
+    em.b.lea_base_index(dst_reg, base_reg, RCX, 1);
+    Ok(())
 }
 
 fn emit_length_from_addr(
@@ -6746,6 +7235,266 @@ fn emit_cast(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UnsignedMagic {
+    pub magic: u64,
+    pub add_indicator: bool,
+    pub shift: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SignedMagic {
+    pub magic: i64,
+    pub add_adjust: bool,
+    pub shift: u8,
+}
+
+pub(crate) fn compute_unsigned_magic(d: u64) -> UnsignedMagic {
+    debug_assert!(d > 1 && !d.is_power_of_two());
+    let two63: u64 = 1u64 << 63;
+    let mut add_indicator = false;
+    let nc: u64 = u64::MAX - (0u64.wrapping_sub(d) % d);
+    let mut p: u32 = 63;
+    let mut q1: u64 = two63 / nc;
+    let mut r1: u64 = two63 - q1 * nc;
+    let mut q2: u64 = (two63 - 1) / d;
+    let mut r2: u64 = (two63 - 1) - q2 * d;
+
+    loop {
+        p += 1;
+        if r1 >= nc - r1 {
+            q1 = q1.wrapping_mul(2).wrapping_add(1);
+            r1 = r1.wrapping_mul(2).wrapping_sub(nc);
+        } else {
+            q1 = q1.wrapping_mul(2);
+            r1 = r1.wrapping_mul(2);
+        }
+        if r2.wrapping_add(1) >= d - r2 {
+            if q2 >= two63 - 1 {
+                add_indicator = true;
+            }
+            q2 = q2.wrapping_mul(2).wrapping_add(1);
+            r2 = r2.wrapping_mul(2).wrapping_add(1).wrapping_sub(d);
+        } else {
+            if q2 >= two63 {
+                add_indicator = true;
+            }
+            q2 = q2.wrapping_mul(2);
+            r2 = r2.wrapping_mul(2).wrapping_add(1);
+        }
+        let delta = d - 1 - r2;
+        if !(p < 128 && (q1 < delta || (q1 == delta && r1 == 0))) {
+            break;
+        }
+    }
+
+    UnsignedMagic {
+        magic: q2.wrapping_add(1),
+        add_indicator,
+        shift: (p - 64) as u8,
+    }
+}
+
+pub(crate) fn compute_signed_magic(d: i64) -> SignedMagic {
+    debug_assert!(d >= 3 && !(d as u64).is_power_of_two());
+    let ad = d as u64;
+    let two63: u64 = 1u64 << 63;
+    let anc: u64 = two63 - 1 - (two63 % ad);
+    let mut p: u32 = 63;
+    let mut q1: u64 = two63 / anc;
+    let mut r1: u64 = two63 - q1 * anc;
+    let mut q2: u64 = two63 / ad;
+    let mut r2: u64 = two63 - q2 * ad;
+
+    loop {
+        p += 1;
+        q1 = q1.wrapping_mul(2);
+        r1 = r1.wrapping_mul(2);
+        if r1 >= anc {
+            q1 = q1.wrapping_add(1);
+            r1 = r1.wrapping_sub(anc);
+        }
+        q2 = q2.wrapping_mul(2);
+        r2 = r2.wrapping_mul(2);
+        if r2 >= ad {
+            q2 = q2.wrapping_add(1);
+            r2 = r2.wrapping_sub(ad);
+        }
+        let delta = ad - r2;
+        if !(q1 < delta || (q1 == delta && r1 == 0)) {
+            break;
+        }
+    }
+
+    let magic = q2.wrapping_add(1) as i64;
+    SignedMagic {
+        magic,
+        add_adjust: magic < 0,
+        shift: (p - 64) as u8,
+    }
+}
+
+fn emit_const_div_mod_64(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    op: LoweredBinaryOp,
+    signed: bool,
+    left: LoweredLocalId,
+    d_raw: i64,
+    res_id: LoweredLocalId,
+) -> BackendResult<bool> {
+    if !signed {
+        let d = d_raw as u64;
+        if d == 0 {
+            return Ok(false);
+        }
+        emit_load_scalar_peeled(ctx, em, left, RAX)?;
+        if d == 1 {
+            if op == LoweredBinaryOp::Mod {
+                em.b.mov_ri(RAX, 0);
+            }
+            emit_store_local_gpr(em, res_id, RAX)?;
+            return Ok(true);
+        }
+        if d.is_power_of_two() {
+            if op == LoweredBinaryOp::Div {
+                em.b.emit2(
+                    "shr",
+                    Operand::Reg(reg64(RAX)),
+                    Operand::Imm(i64::from(d.trailing_zeros())),
+                );
+            } else {
+                let mask = (d - 1) as i64;
+                if let Some(imm) = fits_cmp_imm(mask) {
+                    em.b.emit2("and", Operand::Reg(reg64(RAX)), Operand::Imm(imm));
+                } else {
+                    em.b.mov_ri(RCX, mask);
+                    em.b.emit2("and", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+                }
+            }
+            emit_store_local_gpr(em, res_id, RAX)?;
+            return Ok(true);
+        }
+
+        let m = compute_unsigned_magic(d);
+        if op == LoweredBinaryOp::Mod || m.add_indicator {
+            em.b.mov_rr(R8, RAX);
+        }
+        em.b.mov_ri(RCX, m.magic as i64);
+        em.b.emit1("mul", Operand::Reg(reg64(RCX)));
+        let q_reg = if !m.add_indicator {
+            if m.shift > 0 {
+                em.b.emit2(
+                    "shr",
+                    Operand::Reg(reg64(RDX)),
+                    Operand::Imm(i64::from(m.shift)),
+                );
+            }
+            RDX
+        } else {
+            em.b.mov_rr(RAX, R8);
+            em.b.emit2("sub", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RDX)));
+            em.b.emit2("shr", Operand::Reg(reg64(RAX)), Operand::Imm(1));
+            em.b.emit2("add", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RDX)));
+            if m.shift > 1 {
+                em.b.emit2(
+                    "shr",
+                    Operand::Reg(reg64(RAX)),
+                    Operand::Imm(i64::from(m.shift - 1)),
+                );
+            }
+            RAX
+        };
+        if op == LoweredBinaryOp::Div {
+            emit_store_local_gpr(em, res_id, q_reg)?;
+        } else {
+            if d <= i32::MAX as u64 {
+                em.b.emit3(
+                    "imul",
+                    Operand::Reg(reg64(q_reg)),
+                    Operand::Reg(reg64(q_reg)),
+                    Operand::Imm(d as i64),
+                );
+            } else {
+                em.b.mov_ri(RCX, d as i64);
+                em.b.emit2("imul", Operand::Reg(reg64(q_reg)), Operand::Reg(reg64(RCX)));
+            }
+            em.b.emit2("sub", Operand::Reg(reg64(R8)), Operand::Reg(reg64(q_reg)));
+            emit_store_local_gpr(em, res_id, R8)?;
+        }
+        return Ok(true);
+    }
+
+    if d_raw <= 0 {
+        return Ok(false);
+    }
+    emit_load_scalar_peeled(ctx, em, left, RAX)?;
+    if d_raw == 1 {
+        if op == LoweredBinaryOp::Mod {
+            em.b.mov_ri(RAX, 0);
+        }
+        emit_store_local_gpr(em, res_id, RAX)?;
+        return Ok(true);
+    }
+    if (d_raw as u64).is_power_of_two() {
+        let k = i64::from(d_raw.trailing_zeros());
+        em.b.mov_rr(R8, RAX);
+        if k == 1 {
+            em.b.emit2("shr", Operand::Reg(reg64(RAX)), Operand::Imm(63));
+        } else {
+            em.b.emit2("sar", Operand::Reg(reg64(RAX)), Operand::Imm(63));
+            em.b.emit2("shr", Operand::Reg(reg64(RAX)), Operand::Imm(64 - k));
+        }
+        em.b.emit2("add", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(R8)));
+        em.b.emit2("sar", Operand::Reg(reg64(RAX)), Operand::Imm(k));
+        if op == LoweredBinaryOp::Div {
+            emit_store_local_gpr(em, res_id, RAX)?;
+        } else {
+            em.b.emit2("shl", Operand::Reg(reg64(RAX)), Operand::Imm(k));
+            em.b.emit2("sub", Operand::Reg(reg64(R8)), Operand::Reg(reg64(RAX)));
+            emit_store_local_gpr(em, res_id, R8)?;
+        }
+        return Ok(true);
+    }
+
+    let m = compute_signed_magic(d_raw);
+    em.b.mov_rr(R8, RAX);
+    em.b.mov_ri(RCX, m.magic);
+    em.b.emit1("imul", Operand::Reg(reg64(RCX)));
+    if m.add_adjust {
+        em.b.emit2("add", Operand::Reg(reg64(RDX)), Operand::Reg(reg64(R8)));
+    }
+    if m.shift > 0 {
+        em.b.emit2(
+            "sar",
+            Operand::Reg(reg64(RDX)),
+            Operand::Imm(i64::from(m.shift)),
+        );
+    }
+    em.b.mov_rr(RAX, R8);
+    em.b.emit2("shr", Operand::Reg(reg64(RAX)), Operand::Imm(63));
+    em.b.emit2("add", Operand::Reg(reg64(RDX)), Operand::Reg(reg64(RAX)));
+    if op == LoweredBinaryOp::Div {
+        emit_store_local_gpr(em, res_id, RDX)?;
+    } else {
+        if let Some(imm) = fits_cmp_imm(d_raw) {
+            em.b.emit3(
+                "imul",
+                Operand::Reg(reg64(RDX)),
+                Operand::Reg(reg64(RDX)),
+                Operand::Imm(imm),
+            );
+        } else {
+            em.b.mov_ri(RCX, d_raw);
+            em.b.emit2("imul", Operand::Reg(reg64(RDX)), Operand::Reg(reg64(RCX)));
+        }
+        em.b.mov_rr(RAX, R8);
+        em.b.emit2("sub", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RDX)));
+        emit_store_local_gpr(em, res_id, RAX)?;
+    }
+    Ok(true)
+}
+
 fn emit_binary_op(
     ctx: &mut ModuleContext<'_>,
     em: &mut RoutineEmitter<'_>,
@@ -6991,6 +7740,13 @@ fn emit_binary_op(
                     emit_store_local_gpr(em, res_id, RAX)?;
                 }
                 LoweredBinaryOp::Div | LoweredBinaryOp::Mod => {
+                    if bits == 64 {
+                        if let Some(d_raw) = em.known_int_const(right) {
+                            if emit_const_div_mod_64(ctx, em, op, signed, left, d_raw, res_id)? {
+                                return Ok(());
+                            }
+                        }
+                    }
                     emit_load_scalar_peeled(ctx, em, left, RAX)?;
                     emit_load_scalar_peeled(ctx, em, right, RCX)?;
                     if !proven_safe {

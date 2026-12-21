@@ -14,11 +14,31 @@ use fol_resolver::{PackageIdentity, SymbolId};
 use fol_types::IntWidth;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
+#[derive(Debug, Clone, Default)]
+pub struct DirectOptHints {
+    pub routines: HashMap<LoweredRoutineId, RoutineOptHints>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RoutineOptHints {
+    pub hoisted_ptrs: Vec<HoistedLoopPtr>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HoistedLoopPtr {
+    pub id: usize,
+    pub preheader: LoweredBlockId,
+    pub header: LoweredBlockId,
+    pub container: LoweredLocalId,
+    pub is_heap_vec: bool,
+    pub proven_instrs: HashSet<LoweredInstrId>,
+}
+
 pub fn optimize_direct_workspace(
     workspace: &mut LoweredWorkspace,
     plan: &mut DirectEligibilityPlan,
     profile: BackendBuildProfile,
-) {
+) -> DirectOptHints {
     let type_info = TypeInfo::from_workspace(workspace);
     let pointer_width = workspace.pointer_width();
 
@@ -27,6 +47,7 @@ pub fn optimize_direct_workspace(
         recompute_reachable_routines(workspace, plan);
     }
 
+    let mut hints = DirectOptHints::default();
     let reachable = plan.reachable_routines.clone();
     for package in workspace.packages_mut() {
         for (&rid, routine) in &mut package.routine_decls {
@@ -45,9 +66,17 @@ pub fn optimize_direct_workspace(
             simplify_algebra(routine, &type_info, pointer_width);
             propagate_copies_and_dce(routine, &type_info);
             simplify_cfg(routine);
-            hoist_loop_checks(routine, &type_info, pointer_width);
+            if eliminate_self_tail_calls(routine, &type_info) {
+                propagate_copies_and_dce(routine, &type_info);
+                simplify_cfg(routine);
+            }
+            let routine_hints = hoist_loop_checks(routine, &type_info, pointer_width);
+            if !routine_hints.hoisted_ptrs.is_empty() {
+                hints.routines.insert(rid, routine_hints);
+            }
         }
     }
+    hints
 }
 
 struct TypeInfo {
@@ -187,6 +216,71 @@ impl TypeInfo {
                     | LoweredType::Array { .. }
             )
         )
+    }
+
+    fn is_heap_linear_container(&self, type_id: LoweredTypeId) -> bool {
+        let Some(peeled) = self.peel_borrows_and_owned(type_id) else {
+            return false;
+        };
+        matches!(
+            self.table.get(peeled),
+            Some(LoweredType::Vector { .. } | LoweredType::Sequence { .. })
+        )
+    }
+
+    fn linear_element_is_scalar(&self, type_id: LoweredTypeId) -> bool {
+        let Some(peeled) = self.peel_borrows_and_owned(type_id) else {
+            return false;
+        };
+        let elem_ty = match self.table.get(peeled) {
+            Some(
+                LoweredType::Vector { element_type }
+                | LoweredType::Sequence { element_type }
+                | LoweredType::Array { element_type, .. },
+            ) => *element_type,
+            _ => return false,
+        };
+        matches!(
+            self.get_resolved(elem_ty),
+            Some(LoweredType::Builtin(
+                LoweredBuiltinType::Int(_)
+                    | LoweredBuiltinType::Float(_)
+                    | LoweredBuiltinType::Bool
+                    | LoweredBuiltinType::Char(_)
+            ))
+        )
+    }
+
+    fn is_sret_return(&self, sig: &fol_lower::LoweredRoutineType) -> bool {
+        if sig.error_type.is_some() {
+            return true;
+        }
+        let Some(ret_ty) = sig.return_type else {
+            return false;
+        };
+        match self.get_resolved(ret_ty) {
+            Some(LoweredType::Builtin(
+                LoweredBuiltinType::Bool
+                | LoweredBuiltinType::Char(_)
+                | LoweredBuiltinType::Float(_)
+                | LoweredBuiltinType::Never,
+            )) => false,
+            Some(LoweredType::Builtin(LoweredBuiltinType::Int(width))) => {
+                matches!(width, IntWidth::I128 | IntWidth::U128)
+            }
+            Some(
+                LoweredType::Borrowed { .. }
+                | LoweredType::Owned { .. }
+                | LoweredType::Pointer { .. }
+                | LoweredType::Set { .. }
+                | LoweredType::Map { .. }
+                | LoweredType::Channel { .. }
+                | LoweredType::ChannelSender { .. }
+                | LoweredType::ChannelReceiver { .. }
+                | LoweredType::Eventual { .. },
+            ) => false,
+            _ => true,
+        }
     }
 
     fn needs_drop(&self, type_id: LoweredTypeId) -> bool {
@@ -2341,16 +2435,342 @@ fn fold_binary(
     }
 }
 
+/// Converts direct self-recursive tail calls into parameter reassignments and a jump to entry.
+fn eliminate_self_tail_calls(routine: &mut LoweredRoutine, type_info: &TypeInfo) -> bool {
+    if routine.blocks.is_empty()
+        || routine.asm_spec.is_some()
+        || !routine.mutex_params.is_empty()
+        || !compute_recoverable_locals(routine).is_empty()
+    {
+        return false;
+    }
+    let Some(sig_id) = routine.signature else {
+        return false;
+    };
+    let Some(LoweredType::Routine(sig)) = type_info.get_resolved(sig_id) else {
+        return false;
+    };
+    if sig.error_type.is_some() || type_info.is_sret_return(sig) {
+        return false;
+    }
+    for local in routine.locals.iter() {
+        let Some(ty) = local.type_id else {
+            continue;
+        };
+        if type_info.needs_drop(ty) {
+            return false;
+        }
+    }
+    for &param_id in &routine.params {
+        let Some(ty) = routine.locals.get(param_id).and_then(|l| l.type_id) else {
+            return false;
+        };
+        if type_info.needs_clone(ty) {
+            return false;
+        }
+    }
+
+    // Reject routines with DropLocal or local borrows that could alias overwritten params.
+    for blk in routine.blocks.iter() {
+        for &iid in &blk.instructions {
+            let Some(instr) = routine.instructions.get(iid) else {
+                return false;
+            };
+            if matches!(
+                instr.kind,
+                LoweredInstrKind::DropLocal { .. } | LoweredInstrKind::ConstructBorrow { .. }
+            ) {
+                return false;
+            }
+        }
+    }
+
+    // Verify every local read is definitely initialized on all paths from entry_block,
+    // since TCO reuses the same frame across recursive iterations.
+    let is_full_store_local = |local: LoweredLocalId, value: LoweredLocalId| -> bool {
+        let dst_is_mut_bor = routine
+            .locals
+            .get(local)
+            .and_then(|l| l.type_id)
+            .is_some_and(|t| type_info.is_mut_borrowed(t));
+        if !dst_is_mut_bor {
+            return true;
+        }
+        routine
+            .locals
+            .get(value)
+            .and_then(|l| l.type_id)
+            .is_some_and(|t| type_info.is_borrowed(t))
+    };
+
+    let n_blocks = routine.blocks.len();
+    let cfg = CfgInfo::build(routine);
+    let param_set: HashSet<LoweredLocalId> = routine.params.iter().copied().collect();
+    let mut def_in: Vec<Option<HashSet<LoweredLocalId>>> = vec![None; n_blocks];
+    let mut def_out: Vec<Option<HashSet<LoweredLocalId>>> = vec![None; n_blocks];
+    if routine.entry_block.0 >= n_blocks {
+        return false;
+    }
+    def_in[routine.entry_block.0] = Some(param_set);
+
+    let mut def_changed = true;
+    while def_changed {
+        def_changed = false;
+        for b_idx in 0..n_blocks {
+            let mut cur = if b_idx == routine.entry_block.0 {
+                def_in[b_idx].clone().unwrap()
+            } else {
+                let mut merged: Option<HashSet<LoweredLocalId>> = None;
+                for &pred in &cfg.preds[b_idx] {
+                    if let Some(pred_out) = &def_out[pred.0] {
+                        merged = Some(match merged {
+                            None => pred_out.clone(),
+                            Some(acc) => acc.intersection(pred_out).copied().collect(),
+                        });
+                    }
+                }
+                let Some(m) = merged else {
+                    continue;
+                };
+                def_in[b_idx] = Some(m.clone());
+                m
+            };
+            let Some(blk) = routine.blocks.get(LoweredBlockId(b_idx)) else {
+                return false;
+            };
+            for &iid in &blk.instructions {
+                let Some(instr) = routine.instructions.get(iid) else {
+                    return false;
+                };
+                if let Some(res) = instr.result {
+                    cur.insert(res);
+                }
+                if let LoweredInstrKind::StoreLocal { local, value } = instr.kind {
+                    if is_full_store_local(local, value) {
+                        cur.insert(local);
+                    }
+                }
+            }
+            if def_out[b_idx].as_ref() != Some(&cur) {
+                def_out[b_idx] = Some(cur);
+                def_changed = true;
+            }
+        }
+    }
+
+    let mut reads_buf = Vec::new();
+    for blk in routine.blocks.iter() {
+        let Some(mut cur) = def_in[blk.id.0].clone() else {
+            continue;
+        };
+        for &iid in &blk.instructions {
+            let Some(instr) = routine.instructions.get(iid) else {
+                return false;
+            };
+            reads_buf.clear();
+            collect_instr_reads(&instr.kind, &mut reads_buf);
+            if let LoweredInstrKind::StoreLocal { local, value } = instr.kind {
+                if !is_full_store_local(local, value) {
+                    reads_buf.push(local);
+                }
+            }
+            if reads_buf.iter().any(|r| !cur.contains(r)) {
+                return false;
+            }
+            if let Some(res) = instr.result {
+                cur.insert(res);
+            }
+            if let LoweredInstrKind::StoreLocal { local, value } = instr.kind {
+                if is_full_store_local(local, value) {
+                    cur.insert(local);
+                }
+            }
+        }
+        if let Some(term) = &blk.terminator {
+            reads_buf.clear();
+            collect_term_reads(term, &mut reads_buf);
+            if reads_buf.iter().any(|r| !cur.contains(r)) {
+                return false;
+            }
+        }
+    }
+
+    // Precompute pure return blocks (`Return` with optional single `LoadLocal`).
+    let mut pure_ret_blocks: HashMap<LoweredBlockId, Option<LoweredLocalId>> = HashMap::new();
+    for blk in routine.blocks.iter() {
+        let Some(LoweredTerminator::Return { value }) = blk.terminator else {
+            continue;
+        };
+        if blk.instructions.is_empty() {
+            pure_ret_blocks.insert(blk.id, value);
+        } else if blk.instructions.len() == 1 {
+            if let (Some(ret_v), Some(instr)) =
+                (value, routine.instructions.get(blk.instructions[0]))
+            {
+                if instr.result == Some(ret_v) {
+                    if let LoweredInstrKind::LoadLocal { local } = instr.kind {
+                        pure_ret_blocks.insert(blk.id, Some(local));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut sites: Vec<(LoweredBlockId, usize, Vec<LoweredLocalId>)> = Vec::new();
+    for blk in routine.blocks.iter() {
+        let expected_ret: Option<Option<LoweredLocalId>> = match blk.terminator {
+            Some(LoweredTerminator::Return { value }) => Some(value),
+            Some(LoweredTerminator::Jump { target }) => pure_ret_blocks.get(&target).copied(),
+            _ => None,
+        };
+        let Some(ret_local) = expected_ret else {
+            continue;
+        };
+        let len = blk.instructions.len();
+        if len == 0 {
+            continue;
+        }
+        let last_instr = match routine.instructions.get(blk.instructions[len - 1]) {
+            Some(i) => i,
+            None => continue,
+        };
+
+        let matched: Option<(usize, Vec<LoweredLocalId>)> = match ret_local {
+            None => match &last_instr.kind {
+                LoweredInstrKind::Call {
+                    callee,
+                    args,
+                    error_type: None,
+                } if *callee == routine.id => Some((1, args.clone())),
+                _ => None,
+            },
+            Some(r) => match &last_instr.kind {
+                LoweredInstrKind::Call {
+                    callee,
+                    args,
+                    error_type: None,
+                } if *callee == routine.id && last_instr.result == Some(r) => {
+                    Some((1, args.clone()))
+                }
+                LoweredInstrKind::StoreLocal { local, value } if *local == r && len >= 2 => routine
+                    .instructions
+                    .get(blk.instructions[len - 2])
+                    .and_then(|prev| match &prev.kind {
+                        LoweredInstrKind::Call {
+                            callee,
+                            args,
+                            error_type: None,
+                        } if *callee == routine.id && prev.result == Some(*value) => {
+                            Some((2, args.clone()))
+                        }
+                        _ => None,
+                    }),
+                LoweredInstrKind::LoadLocal { local }
+                    if last_instr.result == Some(r) && len >= 2 =>
+                {
+                    routine
+                        .instructions
+                        .get(blk.instructions[len - 2])
+                        .and_then(|prev| match &prev.kind {
+                            LoweredInstrKind::Call {
+                                callee,
+                                args,
+                                error_type: None,
+                            } if *callee == routine.id && prev.result == Some(*local) => {
+                                Some((2, args.clone()))
+                            }
+                            _ => None,
+                        })
+                }
+                _ => None,
+            },
+        };
+
+        let Some((strip_count, args)) = matched else {
+            continue;
+        };
+        if args.len() != routine.params.len() {
+            continue;
+        }
+        let types_ok = args.iter().zip(routine.params.iter()).all(|(&a, &p)| {
+            let a_ty = routine.locals.get(a).and_then(|l| l.type_id);
+            let p_ty = routine.locals.get(p).and_then(|l| l.type_id);
+            matches!((a_ty, p_ty), (Some(at), Some(pt)) if type_info.same_storage_type(at, pt))
+        });
+        if !types_ok {
+            continue;
+        }
+        sites.push((blk.id, strip_count, args));
+    }
+
+    if sites.is_empty() {
+        return false;
+    }
+
+    let params = routine.params.clone();
+    let entry_block = routine.entry_block;
+    for (bid, strip_count, args) in sites {
+        let mut staged: Vec<(LoweredLocalId, LoweredLocalId)> = Vec::new();
+        let mut extra_instrs: Vec<LoweredInstrId> = Vec::new();
+        for (&arg, &param) in args.iter().zip(params.iter()) {
+            if arg == param {
+                continue;
+            }
+            let param_ty = routine.locals.get(param).and_then(|l| l.type_id);
+            let tmp_id = LoweredLocalId(routine.locals.len());
+            routine.locals.push(LoweredLocal {
+                id: tmp_id,
+                type_id: param_ty,
+                name: None,
+            });
+            let copy_id = LoweredInstrId(routine.instructions.len());
+            routine.instructions.push(LoweredInstr {
+                id: copy_id,
+                result: None,
+                kind: LoweredInstrKind::StoreLocal {
+                    local: tmp_id,
+                    value: arg,
+                },
+            });
+            extra_instrs.push(copy_id);
+            staged.push((param, tmp_id));
+        }
+        for (param, tmp_id) in staged {
+            let store_id = LoweredInstrId(routine.instructions.len());
+            routine.instructions.push(LoweredInstr {
+                id: store_id,
+                result: None,
+                kind: LoweredInstrKind::StoreLocal {
+                    local: param,
+                    value: tmp_id,
+                },
+            });
+            extra_instrs.push(store_id);
+        }
+
+        let blk = routine.blocks.get_mut(bid).expect("tail call block");
+        let new_len = blk.instructions.len() - strip_count;
+        blk.instructions.truncate(new_len);
+        blk.instructions.extend(extra_instrs);
+        blk.terminator = Some(LoweredTerminator::Jump {
+            target: entry_block,
+        });
+    }
+
+    true
+}
+
 /// Computes dominators and detects natural counted loops to mark provably safe
-/// `IndexAccess` bounds checks and `idx + 1` induction increments.
+/// `IndexAccess` bounds checks, `idx + 1` induction increments, and hoistable container pointers.
 fn hoist_loop_checks(
     routine: &mut LoweredRoutine,
     type_info: &TypeInfo,
     pointer_width: u16,
-) -> bool {
+) -> RoutineOptHints {
+    let mut hints = RoutineOptHints::default();
     let n_blocks = routine.blocks.len();
     if n_blocks < 2 {
-        return false;
+        return hints;
     }
 
     let cfg = CfgInfo::build(routine);
@@ -2496,6 +2916,12 @@ fn hoist_loop_checks(
         };
 
         // Mark `IndexAccess` / `StoreIndex` using `(container, idx)` that strictly precede `step_pos`.
+        let container_is_bor = routine
+            .locals
+            .get(container)
+            .and_then(|l| l.type_id)
+            .is_some_and(|t| type_info.is_borrowed(t));
+        let mut loop_proven_indexing = HashSet::new();
         for &bid in &loop_blocks {
             if bid == header {
                 continue;
@@ -2526,6 +2952,16 @@ fn hoist_loop_checks(
                         let i_root = unwrap_in_block_load(routine, blk, pos, *index);
                         if c_root == container && i_root == idx {
                             newly_proven.push(iid);
+                            let same_ptr = *c == container
+                                || (container_is_bor
+                                    && routine
+                                        .locals
+                                        .get(*c)
+                                        .and_then(|l| l.type_id)
+                                        .is_some_and(|t| type_info.is_borrowed(t)));
+                            if same_ptr {
+                                loop_proven_indexing.insert(iid);
+                            }
                         }
                     }
                     LoweredInstrKind::StoreIndex {
@@ -2538,21 +2974,233 @@ fn hoist_loop_checks(
                         let i_root = unwrap_in_block_load(routine, blk, pos, *index);
                         if c_root == container && i_root == idx {
                             newly_proven.push(iid);
+                            let same_ptr = *c == container
+                                || (container_is_bor
+                                    && routine
+                                        .locals
+                                        .get(*c)
+                                        .and_then(|l| l.type_id)
+                                        .is_some_and(|t| type_info.is_borrowed(t)));
+                            if same_ptr {
+                                loop_proven_indexing.insert(iid);
+                            }
                         }
                     }
                     _ => {}
                 }
             }
         }
-    }
 
-    let mut changed = false;
-    for iid in newly_proven {
-        if routine.proven_safe_instrs.insert(iid) {
-            changed = true;
+        // Record a hoistable container data pointer when header has a unique Jump preheader.
+        if !loop_proven_indexing.is_empty() && outside_preds.len() == 1 {
+            let preheader = outside_preds[0];
+            let preheader_jumps_to_header = matches!(
+                routine.blocks.get(preheader).and_then(|b| b.terminator.as_ref()),
+                Some(LoweredTerminator::Jump { target }) if *target == header
+            );
+            if preheader_jumps_to_header
+                && cfg.dominates(preheader, header)
+                && container_defined_by_preheader(routine, &cfg, preheader, container)
+                && header_prefix_preserves_container(
+                    routine, header_blk, cmp_pos, container, type_info,
+                )
+            {
+                if let Some(cont_ty) = routine.locals.get(container).and_then(|l| l.type_id) {
+                    let hint_id = hints.hoisted_ptrs.len();
+                    hints.hoisted_ptrs.push(HoistedLoopPtr {
+                        id: hint_id,
+                        preheader,
+                        header,
+                        container,
+                        is_heap_vec: type_info.is_heap_linear_container(cont_ty),
+                        proven_instrs: loop_proven_indexing,
+                    });
+                }
+            }
         }
     }
-    changed
+
+    for iid in newly_proven {
+        routine.proven_safe_instrs.insert(iid);
+    }
+    hints
+}
+
+fn container_defined_by_preheader(
+    routine: &LoweredRoutine,
+    cfg: &CfgInfo,
+    preheader: LoweredBlockId,
+    container: LoweredLocalId,
+) -> bool {
+    if routine.params.contains(&container) {
+        return true;
+    }
+    for blk in routine.blocks.iter() {
+        if !cfg.dominates(blk.id, preheader) {
+            continue;
+        }
+        for &iid in &blk.instructions {
+            if let Some(instr) = routine.instructions.get(iid) {
+                if instr.result == Some(container)
+                    || matches!(
+                        instr.kind,
+                        LoweredInstrKind::StoreLocal { local, .. } if local == container
+                    )
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn is_pure_scalar_runtime_hook(intrinsic: fol_intrinsics::IntrinsicId) -> bool {
+    intrinsic_by_id(intrinsic).is_some_and(|entry| {
+        matches!(
+            entry.name,
+            "widen"
+                | "min"
+                | "max"
+                | "abs"
+                | "bit_and"
+                | "bit_or"
+                | "bit_xor"
+                | "bit_not"
+                | "shl"
+                | "shr"
+                | "ushr"
+                | "ult"
+                | "rotl"
+                | "rotr"
+                | "pop_count"
+                | "clz"
+                | "ctz"
+                | "wrapping_add"
+                | "wrapping_sub"
+                | "wrapping_mul"
+                | "saturating_add"
+                | "saturating_sub"
+                | "saturating_mul"
+                | "chr_to_int"
+        )
+    })
+}
+
+fn instr_may_invalidate_container(
+    routine: &LoweredRoutine,
+    instr: &LoweredInstr,
+    container: LoweredLocalId,
+    container_ty: LoweredTypeId,
+    type_info: &TypeInfo,
+) -> bool {
+    if instr.result == Some(container) {
+        return true;
+    }
+    let container_is_bor = type_info.is_borrowed(container_ty);
+    let is_mut_bor = type_info.is_mut_borrowed(container_ty);
+    match &instr.kind {
+        LoweredInstrKind::StoreLocal { local, .. }
+        | LoweredInstrKind::StoreField { base: local, .. }
+        | LoweredInstrKind::DropLocal { local }
+        | LoweredInstrKind::StoreMutexValue { mutex: local, .. }
+        | LoweredInstrKind::ConsumeOwned { value: local }
+            if *local == container =>
+        {
+            true
+        }
+        LoweredInstrKind::ConstructBorrow {
+            owner,
+            mutable: true,
+            ..
+        } if *owner == container => true,
+        LoweredInstrKind::StoreLocal { local, .. }
+            if container_is_bor
+                && routine
+                    .locals
+                    .get(*local)
+                    .and_then(|l| l.type_id)
+                    .is_some_and(|t| type_info.is_mut_borrowed(t)) =>
+        {
+            true
+        }
+        LoweredInstrKind::StoreField { .. } if container_is_bor => true,
+        LoweredInstrKind::StoreIndex { base, path, .. } if container_is_bor => {
+            *base != container
+                || !path.is_empty()
+                || !type_info.linear_element_is_scalar(container_ty)
+        }
+        LoweredInstrKind::StoreDeref { .. } => true,
+        LoweredInstrKind::ContainerMutate { base, op, .. }
+            if !op.is_read_only() && (*base == container || container_is_bor) =>
+        {
+            true
+        }
+        LoweredInstrKind::Call { args, .. } | LoweredInstrKind::CallIndirect { args, .. } => {
+            container_is_bor
+                || is_mut_bor
+                || args.contains(&container)
+                || args.iter().any(|a| {
+                    routine
+                        .locals
+                        .get(*a)
+                        .and_then(|l| l.type_id)
+                        .is_some_and(|t| type_info.is_mut_borrowed(t))
+                })
+        }
+        LoweredInstrKind::RuntimeHook {
+            intrinsic, args, ..
+        } => {
+            if is_pure_scalar_runtime_hook(*intrinsic) {
+                args.contains(&container)
+                    || args.iter().any(|a| {
+                        routine
+                            .locals
+                            .get(*a)
+                            .and_then(|l| l.type_id)
+                            .is_some_and(|t| type_info.is_mut_borrowed(t))
+                    })
+            } else {
+                container_is_bor
+                    || is_mut_bor
+                    || args.contains(&container)
+                    || args.iter().any(|a| {
+                        routine
+                            .locals
+                            .get(*a)
+                            .and_then(|l| l.type_id)
+                            .is_some_and(|t| type_info.is_mut_borrowed(t))
+                    })
+            }
+        }
+        LoweredInstrKind::ForeignCall(_)
+        | LoweredInstrKind::FinalizeEach { .. }
+        | LoweredInstrKind::SpawnCall { .. }
+        | LoweredInstrKind::AsyncCall { .. } => true,
+        _ => false,
+    }
+}
+
+fn header_prefix_preserves_container(
+    routine: &LoweredRoutine,
+    header_blk: &LoweredBlock,
+    cmp_pos: usize,
+    container: LoweredLocalId,
+    type_info: &TypeInfo,
+) -> bool {
+    let Some(container_ty) = routine.locals.get(container).and_then(|l| l.type_id) else {
+        return false;
+    };
+    let end = (cmp_pos + 1).min(header_blk.instructions.len());
+    for &iid in &header_blk.instructions[..end] {
+        let Some(instr) = routine.instructions.get(iid) else {
+            return false;
+        };
+        if instr_may_invalidate_container(routine, instr, container, container_ty, type_info) {
+            return false;
+        }
+    }
+    true
 }
 
 fn find_header_lt_check(
@@ -2584,6 +3232,9 @@ fn find_header_lt_check(
                 _ => None,
             };
         }
+        if instr_writes_local(instr, condition) {
+            return None;
+        }
     }
     None
 }
@@ -2599,6 +3250,11 @@ fn instr_writes_local(instr: &LoweredInstr, target: LoweredLocalId) -> bool {
                 | LoweredInstrKind::RelationOp { base: local, .. }
                 | LoweredInstrKind::StoreMutexValue { mutex: local, .. }
                 | LoweredInstrKind::DropLocal { local }
+                | LoweredInstrKind::ConstructBorrow {
+                    owner: local,
+                    mutable: true,
+                    ..
+                }
                 if local == target
         )
 }
@@ -2662,6 +3318,9 @@ fn block_sets_nonneg_const(
                     .is_some_and(|&v| (0..=i64::MAX as i128).contains(&v));
             }
         }
+        if instr_writes_local(instr, target_local) {
+            return false;
+        }
     }
     false
 }
@@ -2677,19 +3336,22 @@ fn find_unique_unit_increment(
 
     for &bid in loop_blocks {
         let blk = routine.blocks.get(bid)?;
+        if let Some(LoweredTerminator::Switch { cases, .. }) = &blk.terminator {
+            for (case, _) in cases {
+                if let LoweredSwitchCase::EntryVariant {
+                    payload_binding: Some(b),
+                    ..
+                } = case
+                {
+                    if *b == idx {
+                        return None;
+                    }
+                }
+            }
+        }
         for (pos, &iid) in blk.instructions.iter().enumerate() {
             let instr = routine.instructions.get(iid)?;
-            let writes_idx = instr.result == Some(idx)
-                || matches!(
-                    instr.kind,
-                    LoweredInstrKind::StoreLocal { local, .. }
-                        | LoweredInstrKind::StoreField { base: local, .. }
-                        | LoweredInstrKind::StoreIndex { base: local, .. }
-                        | LoweredInstrKind::ContainerMutate { base: local, .. }
-                        | LoweredInstrKind::StoreMutexValue { mutex: local, .. }
-                        if local == idx
-                );
-            if !writes_idx {
+            if !instr_writes_local(instr, idx) {
                 continue;
             }
             if bid == header || found.is_some() {
@@ -2741,8 +3403,12 @@ fn find_def_in_block_before(
 ) -> Option<(usize, LoweredInstrId)> {
     for pos in (0..before_pos).rev() {
         let iid = blk.instructions[pos];
-        if routine.instructions.get(iid)?.result == Some(target) {
+        let instr = routine.instructions.get(iid)?;
+        if instr.result == Some(target) {
             return Some((pos, iid));
+        }
+        if instr_writes_local(instr, target) {
+            return None;
         }
     }
     None
@@ -2757,23 +3423,16 @@ fn is_idx_plus_one(
     idx: LoweredLocalId,
     single_int_consts: &HashMap<LoweredLocalId, i128>,
 ) -> bool {
-    let resolve_ref = |l: LoweredLocalId| {
-        if l == idx {
-            return idx;
-        }
-        if let Some((_, def_iid)) = find_def_in_block_before(routine, blk, before_pos, l) {
-            if let Some(LoweredInstr {
-                kind: LoweredInstrKind::LoadLocal { local: src },
-                ..
-            }) = routine.instructions.get(def_iid)
-            {
-                return *src;
-            }
-        }
-        l
+    let l_root = if left == idx {
+        idx
+    } else {
+        unwrap_in_block_load(routine, blk, before_pos, left)
     };
-    let l_root = resolve_ref(left);
-    let r_root = resolve_ref(right);
+    let r_root = if right == idx {
+        idx
+    } else {
+        unwrap_in_block_load(routine, blk, before_pos, right)
+    };
     (l_root == idx && single_int_consts.get(&right) == Some(&1))
         || (r_root == idx && single_int_consts.get(&left) == Some(&1))
 }
@@ -2807,6 +3466,9 @@ fn resolve_bound_container(
                     let root = unwrap_in_block_load(routine, header_blk, pos, operand);
                     candidate_container = Some((root, true, header, pos));
                 }
+                break;
+            }
+            if instr_writes_local(instr, bound_local) {
                 break;
             }
         }
@@ -2868,15 +3530,51 @@ fn resolve_bound_container(
         return None;
     }
 
-    let container_is_bor = type_info.is_borrowed(container_ty);
-    let is_mut_bor = type_info.is_mut_borrowed(container_ty);
+    // Compute exact blocks that can execute between `(def_blk, def_pos)` and `loop_blocks`
+    // without re-executing `def_blk`.
+    let relevant_blocks: HashSet<LoweredBlockId> = if defined_in_header {
+        loop_blocks.clone()
+    } else {
+        let mut fwd = HashSet::new();
+        let mut q = VecDeque::new();
+        for &s in &cfg.succs[def_blk.0] {
+            if s != def_blk && fwd.insert(s) {
+                q.push_back(s);
+            }
+        }
+        while let Some(cur) = q.pop_front() {
+            for &s in &cfg.succs[cur.0] {
+                if s != def_blk && fwd.insert(s) {
+                    q.push_back(s);
+                }
+            }
+        }
+
+        let mut bwd = HashSet::new();
+        let mut bq = VecDeque::new();
+        for &lb in loop_blocks {
+            if bwd.insert(lb) {
+                bq.push_back(lb);
+            }
+        }
+        while let Some(cur) = bq.pop_front() {
+            for &p in &cfg.preds[cur.0] {
+                if p != def_blk && bwd.insert(p) {
+                    bq.push_back(p);
+                }
+            }
+        }
+
+        let mut rel: HashSet<LoweredBlockId> = fwd.intersection(&bwd).copied().collect();
+        rel.extend(loop_blocks.iter().copied());
+        rel.insert(def_blk);
+        rel
+    };
 
     // Reject any mutation, reassignment, or aliasing call affecting `container`
-    // in `loop_blocks` (or anywhere outside `def_blk[..=def_pos]` when hoisted).
-    for blk in routine.blocks.iter() {
-        if defined_in_header && !loop_blocks.contains(&blk.id) {
-            continue;
-        }
+    // along any path from `(def_blk, def_pos)` through `loop_blocks`.
+    for &bid in &relevant_blocks {
+        let blk = routine.blocks.get(bid)?;
         let start_pos = if blk.id == def_blk {
             (def_pos + 1).min(blk.instructions.len())
         } else {
@@ -2884,57 +3582,8 @@ fn resolve_bound_container(
         };
         for &iid in &blk.instructions[start_pos..] {
             let instr = routine.instructions.get(iid)?;
-            if instr.result == Some(container) {
+            if instr_may_invalidate_container(routine, instr, container, container_ty, type_info) {
                 return None;
-            }
-            match &instr.kind {
-                LoweredInstrKind::StoreLocal { local, .. }
-                | LoweredInstrKind::StoreField { base: local, .. }
-                | LoweredInstrKind::DropLocal { local }
-                | LoweredInstrKind::StoreMutexValue { mutex: local, .. }
-                    if *local == container =>
-                {
-                    return None;
-                }
-                LoweredInstrKind::StoreLocal { local, .. }
-                    if container_is_bor
-                        && routine
-                            .locals
-                            .get(*local)
-                            .and_then(|l| l.type_id)
-                            .is_some_and(|t| type_info.is_mut_borrowed(t)) =>
-                {
-                    return None;
-                }
-                LoweredInstrKind::StoreDeref { .. } => return None,
-                LoweredInstrKind::ContainerMutate { base, op, .. }
-                    if !op.is_read_only() && (*base == container || container_is_bor) =>
-                {
-                    return None;
-                }
-                LoweredInstrKind::Call { args, .. }
-                | LoweredInstrKind::CallIndirect { args, .. }
-                | LoweredInstrKind::RuntimeHook { args, .. } => {
-                    if is_mut_bor
-                        || args.contains(&container)
-                        || args.iter().any(|a| {
-                            routine
-                                .locals
-                                .get(*a)
-                                .and_then(|l| l.type_id)
-                                .is_some_and(|t| type_info.is_mut_borrowed(t))
-                        })
-                    {
-                        return None;
-                    }
-                }
-                LoweredInstrKind::ForeignCall(_)
-                | LoweredInstrKind::FinalizeEach { .. }
-                | LoweredInstrKind::SpawnCall { .. }
-                | LoweredInstrKind::AsyncCall { .. } => {
-                    return None;
-                }
-                _ => {}
             }
         }
     }
