@@ -217,6 +217,10 @@ pub struct LayoutCache<'a> {
     entry_decls_by_type: HashMap<LoweredTypeId, Vec<LoweredVariantLayout>>,
     record_decls_by_symbol: HashMap<(PackageIdentity, SymbolId), Vec<LoweredFieldLayout>>,
     entry_decls_by_symbol: HashMap<(PackageIdentity, SymbolId), Vec<LoweredVariantLayout>>,
+    record_names_by_type: HashMap<LoweredTypeId, String>,
+    entry_names_by_type: HashMap<LoweredTypeId, String>,
+    record_names_by_symbol: HashMap<(PackageIdentity, SymbolId), String>,
+    entry_names_by_symbol: HashMap<(PackageIdentity, SymbolId), String>,
     types: HashMap<LoweredTypeId, TypeLayout>,
     records: HashMap<LoweredTypeId, RecordLayout>,
     entries: HashMap<LoweredTypeId, EntryLayout>,
@@ -229,6 +233,10 @@ impl<'a> LayoutCache<'a> {
         let mut entry_decls_by_type = HashMap::new();
         let mut record_decls_by_symbol = HashMap::new();
         let mut entry_decls_by_symbol = HashMap::new();
+        let mut record_names_by_type = HashMap::new();
+        let mut entry_names_by_type = HashMap::new();
+        let mut record_names_by_symbol = HashMap::new();
+        let mut entry_names_by_symbol = HashMap::new();
 
         for package in workspace.packages() {
             for (&symbol_id, decl) in &package.type_decls {
@@ -239,6 +247,11 @@ impl<'a> LayoutCache<'a> {
                             .or_insert_with(|| fields.clone());
                         record_decls_by_symbol
                             .insert((package.identity.clone(), symbol_id), fields.clone());
+                        record_names_by_type
+                            .entry(decl.runtime_type)
+                            .or_insert_with(|| decl.name.clone());
+                        record_names_by_symbol
+                            .insert((package.identity.clone(), symbol_id), decl.name.clone());
                     }
                     LoweredTypeDeclKind::Entry { variants } => {
                         entry_decls_by_type
@@ -246,6 +259,11 @@ impl<'a> LayoutCache<'a> {
                             .or_insert_with(|| variants.clone());
                         entry_decls_by_symbol
                             .insert((package.identity.clone(), symbol_id), variants.clone());
+                        entry_names_by_type
+                            .entry(decl.runtime_type)
+                            .or_insert_with(|| decl.name.clone());
+                        entry_names_by_symbol
+                            .insert((package.identity.clone(), symbol_id), decl.name.clone());
                     }
                     LoweredTypeDeclKind::Alias { .. } => {}
                 }
@@ -258,11 +276,43 @@ impl<'a> LayoutCache<'a> {
             entry_decls_by_type,
             record_decls_by_symbol,
             entry_decls_by_symbol,
+            record_names_by_type,
+            entry_names_by_type,
+            record_names_by_symbol,
+            entry_names_by_symbol,
             types: HashMap::new(),
             records: HashMap::new(),
             entries: HashMap::new(),
             shells: HashMap::new(),
         }
+    }
+
+    pub fn record_name_of(&self, type_id: LoweredTypeId) -> Option<&str> {
+        let target = self.resolve_preserve_decl(type_id).ok()?;
+        if let Some(LoweredType::Named {
+            package, symbol, ..
+        }) = self.workspace.type_table().get(target)
+        {
+            if let Some(name) = self.record_names_by_symbol.get(&(package.clone(), *symbol)) {
+                return Some(name.as_str());
+            }
+        }
+        let resolved = self.resolve_type_id(target).ok()?;
+        self.record_names_by_type.get(&resolved).map(String::as_str)
+    }
+
+    pub fn entry_name_of(&self, type_id: LoweredTypeId) -> Option<&str> {
+        let target = self.resolve_preserve_decl(type_id).ok()?;
+        if let Some(LoweredType::Named {
+            package, symbol, ..
+        }) = self.workspace.type_table().get(target)
+        {
+            if let Some(name) = self.entry_names_by_symbol.get(&(package.clone(), *symbol)) {
+                return Some(name.as_str());
+            }
+        }
+        let resolved = self.resolve_type_id(target).ok()?;
+        self.entry_names_by_type.get(&resolved).map(String::as_str)
     }
 
     pub fn resolve_type_id(&self, mut type_id: LoweredTypeId) -> BackendResult<LoweredTypeId> {
@@ -297,29 +347,6 @@ impl<'a> LayoutCache<'a> {
                         }
                     };
                 }
-                Some(_) => return Ok(type_id),
-                None => {
-                    return Err(BackendError::new(
-                        BackendErrorKind::InvalidInput,
-                        format!("lowered type {:?} is missing from the type table", type_id),
-                    ));
-                }
-            }
-        }
-    }
-
-    pub fn peel_owned_and_named(&self, mut type_id: LoweredTypeId) -> BackendResult<LoweredTypeId> {
-        let mut visited = HashSet::new();
-        loop {
-            type_id = self.resolve_type_id(type_id)?;
-            if !visited.insert(type_id) {
-                return Err(BackendError::new(
-                    BackendErrorKind::InvalidInput,
-                    format!("cyclic owned type wrapper involving {:?}", type_id),
-                ));
-            }
-            match self.workspace.type_table().get(type_id) {
-                Some(LoweredType::Owned { inner }) => type_id = *inner,
                 Some(_) => return Ok(type_id),
                 None => {
                     return Err(BackendError::new(
@@ -669,13 +696,11 @@ impl<'a> LayoutCache<'a> {
                             signed: false,
                         },
                     }),
-                    IntWidth::I128 | IntWidth::U128 => Err(BackendError::new(
-                        BackendErrorKind::Unsupported,
-                        format!(
-                            "128-bit integer '{:?}' is unsupported in direct backend",
-                            width
-                        ),
-                    )),
+                    IntWidth::I128 | IntWidth::U128 => Ok(TypeLayout {
+                        size: 16,
+                        align: 16,
+                        class: ValueClass::Aggregate,
+                    }),
                 },
                 LoweredBuiltinType::Float(width) => match width {
                     FloatWidth::F32 => Ok(TypeLayout {
@@ -733,8 +758,11 @@ impl<'a> LayoutCache<'a> {
                     }
                 }
             }
-            LoweredType::Owned { inner } => self.layout_of_inner(inner, visiting),
-            LoweredType::Borrowed { .. } | LoweredType::Pointer { .. } => Ok(TypeLayout {
+            LoweredType::Owned { .. }
+            | LoweredType::Borrowed { .. }
+            | LoweredType::Pointer { .. }
+            | LoweredType::Set { .. }
+            | LoweredType::Map { .. } => Ok(TypeLayout {
                 size: 8,
                 align: 8,
                 class: ValueClass::Ptr,
@@ -836,8 +864,6 @@ impl<'a> LayoutCache<'a> {
             | LoweredType::ChannelSender { .. }
             | LoweredType::ChannelReceiver { .. }
             | LoweredType::Eventual { .. }
-            | LoweredType::Set { .. }
-            | LoweredType::Map { .. }
             | LoweredType::Relation { .. } => Err(BackendError::new(
                 BackendErrorKind::Unsupported,
                 format!("type {:?} is unsupported in direct backend", ty),
@@ -858,7 +884,7 @@ impl<'a> LayoutCache<'a> {
         if let Some(cached) = self.records.get(&type_id) {
             return Ok(cached.clone());
         }
-        let target = self.peel_owned_preserve_decl(type_id)?;
+        let target = self.resolve_preserve_decl(type_id)?;
         if let Some(cached) = self.records.get(&target) {
             return Ok(cached.clone());
         }
@@ -879,7 +905,7 @@ impl<'a> LayoutCache<'a> {
         if let Some(cached) = self.entries.get(&type_id) {
             return Ok(cached.clone());
         }
-        let target = self.peel_owned_preserve_decl(type_id)?;
+        let target = self.resolve_preserve_decl(type_id)?;
         if let Some(cached) = self.entries.get(&target) {
             return Ok(cached.clone());
         }
@@ -900,7 +926,7 @@ impl<'a> LayoutCache<'a> {
         if let Some(cached) = self.shells.get(&type_id) {
             return Ok(cached.clone());
         }
-        let target = self.peel_owned_and_named(type_id)?;
+        let target = self.resolve_type_id(type_id)?;
         if let Some(cached) = self.shells.get(&target) {
             return Ok(cached.clone());
         }
@@ -913,7 +939,7 @@ impl<'a> LayoutCache<'a> {
         })
     }
 
-    pub fn peel_owned_preserve_decl(
+    pub fn resolve_preserve_decl(
         &self,
         mut type_id: LoweredTypeId,
     ) -> BackendResult<LoweredTypeId> {
@@ -926,7 +952,6 @@ impl<'a> LayoutCache<'a> {
                 ));
             }
             match self.workspace.type_table().get(type_id) {
-                Some(LoweredType::Owned { inner }) => type_id = *inner,
                 Some(LoweredType::Named {
                     package,
                     symbol,
@@ -1240,7 +1265,14 @@ mod tests {
                 },
             }
         );
-        assert!(cache.layout_of(t_i128).is_err());
+        assert_eq!(
+            cache.layout_of(t_i128).unwrap(),
+            TypeLayout {
+                size: 16,
+                align: 16,
+                class: ValueClass::Aggregate,
+            }
+        );
         assert_eq!(
             cache.layout_of(t_f32).unwrap(),
             TypeLayout {
@@ -1275,7 +1307,11 @@ mod tests {
         );
         assert_eq!(
             cache.layout_of(t_owned_str).unwrap(),
-            cache.layout_of(t_str).unwrap()
+            TypeLayout {
+                size: 8,
+                align: 8,
+                class: ValueClass::Ptr,
+            }
         );
         assert_eq!(
             cache.layout_of(t_bor).unwrap(),

@@ -2,6 +2,7 @@
 
 pub mod emit;
 pub mod entry;
+pub mod helpers;
 pub mod hooks;
 pub mod instr;
 
@@ -27,7 +28,10 @@ pub fn emit_x86_64_object(
     _config: &BackendConfig,
     plan: &DirectEligibilityPlan,
 ) -> BackendResult<Vec<u8>> {
-    let workspace = session.workspace();
+    let workspace = plan
+        .monomorphized_workspace
+        .as_ref()
+        .unwrap_or_else(|| session.workspace());
     let mut ctx = ModuleContext::new(workspace, plan);
 
     ctx.emit_global_bss_slots()?;
@@ -95,6 +99,12 @@ pub struct ModuleContext<'a> {
     queued_inc_types: BTreeSet<LoweredTypeId>,
     pub pending_clone_types: Vec<LoweredTypeId>,
     queued_clone_types: BTreeSet<LoweredTypeId>,
+    pub pending_cmp_types: Vec<LoweredTypeId>,
+    queued_cmp_types: BTreeSet<LoweredTypeId>,
+    pub pending_ord_types: Vec<LoweredTypeId>,
+    queued_ord_types: BTreeSet<LoweredTypeId>,
+    pub pending_fmt_types: Vec<LoweredTypeId>,
+    queued_fmt_types: BTreeSet<LoweredTypeId>,
 }
 
 pub type EnvStructLayout = (u64, u64, Vec<(u64, TypeLayout)>);
@@ -134,6 +144,12 @@ impl<'a> ModuleContext<'a> {
             queued_inc_types: BTreeSet::new(),
             pending_clone_types: Vec::new(),
             queued_clone_types: BTreeSet::new(),
+            pending_cmp_types: Vec::new(),
+            queued_cmp_types: BTreeSet::new(),
+            pending_ord_types: Vec::new(),
+            queued_ord_types: BTreeSet::new(),
+            pending_fmt_types: Vec::new(),
+            queued_fmt_types: BTreeSet::new(),
         }
     }
 
@@ -187,8 +203,20 @@ impl<'a> ModuleContext<'a> {
         format!("__fol_clone_ty_{}", id.0)
     }
 
+    pub fn cmp_type_symbol(id: LoweredTypeId) -> String {
+        format!("__fol_cmp_ty_{}", id.0)
+    }
+
+    pub fn ord_type_symbol(id: LoweredTypeId) -> String {
+        format!("__fol_ord_ty_{}", id.0)
+    }
+
+    pub fn fmt_type_symbol(id: LoweredTypeId) -> String {
+        format!("__fol_fmt_ty_{}", id.0)
+    }
+
     pub fn queue_drop_type(&mut self, type_id: LoweredTypeId) -> BackendResult<String> {
-        let key = self.layout.peel_owned_preserve_decl(type_id)?;
+        let key = self.layout.resolve_preserve_decl(type_id)?;
         if self.queued_drop_types.insert(key) {
             self.pending_drop_types.push(key);
         }
@@ -196,7 +224,7 @@ impl<'a> ModuleContext<'a> {
     }
 
     pub fn queue_inc_type(&mut self, type_id: LoweredTypeId) -> BackendResult<String> {
-        let key = self.layout.peel_owned_preserve_decl(type_id)?;
+        let key = self.layout.resolve_preserve_decl(type_id)?;
         if self.queued_inc_types.insert(key) {
             self.pending_inc_types.push(key);
         }
@@ -204,11 +232,35 @@ impl<'a> ModuleContext<'a> {
     }
 
     pub fn queue_clone_type(&mut self, type_id: LoweredTypeId) -> BackendResult<String> {
-        let key = self.layout.peel_owned_preserve_decl(type_id)?;
+        let key = self.layout.resolve_preserve_decl(type_id)?;
         if self.queued_clone_types.insert(key) {
             self.pending_clone_types.push(key);
         }
         Ok(Self::clone_type_symbol(key))
+    }
+
+    pub fn queue_cmp_type(&mut self, type_id: LoweredTypeId) -> BackendResult<String> {
+        let key = self.layout.resolve_preserve_decl(type_id)?;
+        if self.queued_cmp_types.insert(key) {
+            self.pending_cmp_types.push(key);
+        }
+        Ok(Self::cmp_type_symbol(key))
+    }
+
+    pub fn queue_ord_type(&mut self, type_id: LoweredTypeId) -> BackendResult<String> {
+        let key = self.layout.resolve_preserve_decl(type_id)?;
+        if self.queued_ord_types.insert(key) {
+            self.pending_ord_types.push(key);
+        }
+        Ok(Self::ord_type_symbol(key))
+    }
+
+    pub fn queue_fmt_type(&mut self, type_id: LoweredTypeId) -> BackendResult<String> {
+        let key = self.layout.resolve_preserve_decl(type_id)?;
+        if self.queued_fmt_types.insert(key) {
+            self.pending_fmt_types.push(key);
+        }
+        Ok(Self::fmt_type_symbol(key))
     }
 
     pub fn intern_str(&mut self, bytes: &[u8]) -> String {
@@ -417,19 +469,36 @@ impl<'a> ModuleContext<'a> {
     }
 
     pub fn is_borrowed_type(&self, type_id: LoweredTypeId) -> BackendResult<bool> {
-        let peeled = self.layout.peel_owned_and_named(type_id)?;
+        let resolved = self.layout.resolve_type_id(type_id)?;
         Ok(matches!(
-            self.workspace.type_table().get(peeled),
+            self.workspace.type_table().get(resolved),
             Some(LoweredType::Borrowed { .. })
         ))
     }
 
     pub fn is_mut_borrowed_type(&self, type_id: LoweredTypeId) -> BackendResult<bool> {
-        let peeled = self.layout.peel_owned_and_named(type_id)?;
+        let resolved = self.layout.resolve_type_id(type_id)?;
         Ok(matches!(
-            self.workspace.type_table().get(peeled),
+            self.workspace.type_table().get(resolved),
             Some(LoweredType::Borrowed { mutable: true, .. })
         ))
+    }
+
+    pub fn is_owned_type(&self, type_id: LoweredTypeId) -> BackendResult<bool> {
+        let resolved = self.layout.resolve_type_id(type_id)?;
+        Ok(matches!(
+            self.workspace.type_table().get(resolved),
+            Some(LoweredType::Owned { .. })
+        ))
+    }
+
+    pub fn int128_signedness(&self, type_id: LoweredTypeId) -> BackendResult<Option<bool>> {
+        let peeled = self.peel_owned_and_borrowed(type_id)?;
+        Ok(match self.workspace.type_table().get(peeled) {
+            Some(LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::I128))) => Some(true),
+            Some(LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::U128))) => Some(false),
+            _ => None,
+        })
     }
 }
 
@@ -568,11 +637,11 @@ pub fn return_is_int_type(ctx: &ModuleContext<'_>, ret_ty: Option<LoweredTypeId>
     let Some(ty) = ret_ty else {
         return false;
     };
-    let Ok(peeled) = ctx.layout.peel_owned_and_named(ty) else {
+    let Ok(resolved) = ctx.layout.resolve_type_id(ty) else {
         return false;
     };
     matches!(
-        ctx.workspace.type_table().get(peeled),
+        ctx.workspace.type_table().get(resolved),
         Some(LoweredType::Builtin(LoweredBuiltinType::Int(_)))
     )
 }

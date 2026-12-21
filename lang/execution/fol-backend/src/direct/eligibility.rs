@@ -196,6 +196,7 @@ pub struct DirectEligibilityPlan {
     pub reachable_routines: BTreeSet<LoweredRoutineId>,
     pub reachable_globals: BTreeSet<LoweredGlobalId>,
     pub needs_runtime_archive: bool,
+    pub monomorphized_workspace: Option<LoweredWorkspace>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -225,13 +226,279 @@ impl fmt::Display for DirectIneligibleReason {
 
 impl std::error::Error for DirectIneligibleReason {}
 
+pub fn has_remaining_generics(workspace: &LoweredWorkspace) -> bool {
+    let type_table = workspace.type_table();
+    let mut table_has_generic = false;
+    for i in 0..type_table.len() {
+        if matches!(
+            type_table.get(LoweredTypeId(i)),
+            Some(LoweredType::GenericParameter { .. })
+        ) {
+            table_has_generic = true;
+            break;
+        }
+    }
+
+    let mut routines: HashMap<LoweredRoutineId, &LoweredRoutine> = HashMap::new();
+    let mut any_constraint_call = false;
+    for package in workspace.packages() {
+        for (&rid, routine) in &package.routine_decls {
+            routines.insert(rid, routine);
+            if !table_has_generic {
+                for instr in routine.instructions.iter() {
+                    if matches!(instr.kind, LoweredInstrKind::ConstraintCall { .. }) {
+                        any_constraint_call = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if !table_has_generic && !any_constraint_call {
+        return false;
+    }
+
+    let mut visited = HashSet::new();
+    let mut queue = VecDeque::new();
+    for entry in workspace.entry_candidates() {
+        if visited.insert(entry.routine_id) {
+            queue.push_back(entry.routine_id);
+        }
+    }
+
+    let mut type_memo: HashMap<LoweredTypeId, bool> = HashMap::new();
+    while let Some(rid) = queue.pop_front() {
+        let Some(&routine) = routines.get(&rid) else {
+            continue;
+        };
+        if routine_mentions_generic(workspace, routine, &mut type_memo) {
+            return true;
+        }
+        for instr in routine.instructions.iter() {
+            match &instr.kind {
+                LoweredInstrKind::Call { callee, .. } => {
+                    if visited.insert(*callee) {
+                        queue.push_back(*callee);
+                    }
+                }
+                LoweredInstrKind::RoutineRef { routine: target }
+                | LoweredInstrKind::ClosureRef {
+                    routine: target, ..
+                } => {
+                    if visited.insert(*target) {
+                        queue.push_back(*target);
+                    }
+                }
+                LoweredInstrKind::FinalizeEach {
+                    callee,
+                    secondary_callee,
+                    ..
+                } => {
+                    if visited.insert(*callee) {
+                        queue.push_back(*callee);
+                    }
+                    if let Some(sec) = secondary_callee {
+                        if visited.insert(*sec) {
+                            queue.push_back(*sec);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+fn type_mentions_generic(
+    workspace: &LoweredWorkspace,
+    type_id: LoweredTypeId,
+    memo: &mut HashMap<LoweredTypeId, bool>,
+    active: &mut HashSet<LoweredTypeId>,
+) -> bool {
+    if let Some(&cached) = memo.get(&type_id) {
+        return cached;
+    }
+    if !active.insert(type_id) {
+        return false;
+    }
+    let result = match workspace.type_table().get(type_id) {
+        Some(LoweredType::GenericParameter { .. }) => true,
+        Some(
+            LoweredType::Owned { inner }
+            | LoweredType::Borrowed { inner, .. }
+            | LoweredType::Optional { inner }
+            | LoweredType::Pointer { target: inner, .. }
+            | LoweredType::Array {
+                element_type: inner,
+                ..
+            }
+            | LoweredType::Vector {
+                element_type: inner,
+            }
+            | LoweredType::Sequence {
+                element_type: inner,
+            }
+            | LoweredType::ChannelReceiver {
+                element_type: inner,
+            },
+        ) => type_mentions_generic(workspace, *inner, memo, active),
+        Some(LoweredType::Eventual {
+            value_type,
+            error_type,
+        }) => {
+            type_mentions_generic(workspace, *value_type, memo, active)
+                || error_type.is_some_and(|e| type_mentions_generic(workspace, e, memo, active))
+        }
+        Some(LoweredType::Set { member_types }) => member_types
+            .iter()
+            .any(|&m| type_mentions_generic(workspace, m, memo, active)),
+        Some(LoweredType::Error { inner: Some(inner) }) => {
+            type_mentions_generic(workspace, *inner, memo, active)
+        }
+        Some(LoweredType::Map {
+            key_type,
+            value_type,
+        }) => {
+            type_mentions_generic(workspace, *key_type, memo, active)
+                || type_mentions_generic(workspace, *value_type, memo, active)
+        }
+        Some(LoweredType::Record { fields, .. }) => fields
+            .values()
+            .any(|&fty| type_mentions_generic(workspace, fty, memo, active)),
+        Some(LoweredType::Entry { variants }) => variants
+            .values()
+            .flatten()
+            .any(|&pty| type_mentions_generic(workspace, pty, memo, active)),
+        Some(LoweredType::Routine(sig)) => {
+            sig.params
+                .iter()
+                .any(|&p| type_mentions_generic(workspace, p, memo, active))
+                || sig
+                    .return_type
+                    .is_some_and(|r| type_mentions_generic(workspace, r, memo, active))
+                || sig
+                    .error_type
+                    .is_some_and(|e| type_mentions_generic(workspace, e, memo, active))
+        }
+        Some(LoweredType::Named {
+            package, symbol, ..
+        }) => workspace
+            .package(package)
+            .and_then(|pkg| pkg.type_decls.get(symbol))
+            .is_some_and(|decl| {
+                let target = match decl.kind {
+                    LoweredTypeDeclKind::Alias { target_type } => target_type,
+                    LoweredTypeDeclKind::Record { .. } | LoweredTypeDeclKind::Entry { .. } => {
+                        decl.runtime_type
+                    }
+                };
+                type_mentions_generic(workspace, target, memo, active)
+            }),
+        _ => false,
+    };
+    active.remove(&type_id);
+    memo.insert(type_id, result);
+    result
+}
+
+fn routine_mentions_generic(
+    workspace: &LoweredWorkspace,
+    routine: &LoweredRoutine,
+    memo: &mut HashMap<LoweredTypeId, bool>,
+) -> bool {
+    let mut active = HashSet::new();
+    if let Some(sig) = routine.signature {
+        if type_mentions_generic(workspace, sig, memo, &mut active) {
+            return true;
+        }
+    }
+    if let Some(rec) = routine.receiver_type {
+        if type_mentions_generic(workspace, rec, memo, &mut active) {
+            return true;
+        }
+    }
+    for local in routine.locals.iter() {
+        if let Some(ty) = local.type_id {
+            if type_mentions_generic(workspace, ty, memo, &mut active) {
+                return true;
+            }
+        }
+        if let Some(err_ty) = routine.recoverable_error_type(local.id) {
+            if type_mentions_generic(workspace, err_ty, memo, &mut active) {
+                return true;
+            }
+        }
+    }
+    for instr in routine.instructions.iter() {
+        match &instr.kind {
+            LoweredInstrKind::ConstraintCall { .. } => return true,
+            LoweredInstrKind::Call {
+                error_type: Some(ty),
+                ..
+            }
+            | LoweredInstrKind::CallIndirect {
+                error_type: Some(ty),
+                ..
+            }
+            | LoweredInstrKind::RuntimeHook {
+                error_type: Some(ty),
+                ..
+            }
+            | LoweredInstrKind::ConstructRecord { type_id: ty, .. }
+            | LoweredInstrKind::ConstructEntry { type_id: ty, .. }
+            | LoweredInstrKind::ConstructOptional { type_id: ty, .. }
+            | LoweredInstrKind::ConstructError { type_id: ty, .. }
+            | LoweredInstrKind::ConstructOwned { type_id: ty, .. }
+            | LoweredInstrKind::ConstructBorrow { type_id: ty, .. }
+            | LoweredInstrKind::ConstructLinear { type_id: ty, .. }
+            | LoweredInstrKind::ConstructSet { type_id: ty, .. }
+            | LoweredInstrKind::ConstructMap { type_id: ty, .. }
+            | LoweredInstrKind::ConstructPointer { type_id: ty, .. }
+            | LoweredInstrKind::WeakDowngrade { type_id: ty, .. }
+            | LoweredInstrKind::WeakUpgrade { type_id: ty, .. }
+            | LoweredInstrKind::Cast {
+                target_type: ty, ..
+            } => {
+                if type_mentions_generic(workspace, *ty, memo, &mut active) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 pub fn check_direct_eligibility(
     session: &BackendSession,
     config: &BackendConfig,
 ) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
     check_config_preconditions(config)?;
 
-    let workspace = session.workspace();
+    let raw_workspace = session.workspace();
+    if has_remaining_generics(raw_workspace) {
+        let mono_ws = raw_workspace
+            .monomorphize_all_generics()
+            .map_err(|errors| {
+                let msg = errors
+                    .iter()
+                    .map(|e| e.to_string())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                DirectIneligibleReason::new("monomorphize", msg)
+            })?;
+        let mut plan = check_workspace_eligibility(&mono_ws)?;
+        plan.monomorphized_workspace = Some(mono_ws);
+        return Ok(plan);
+    }
+
+    check_workspace_eligibility(raw_workspace)
+}
+
+fn check_workspace_eligibility(
+    workspace: &LoweredWorkspace,
+) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
     let entry_candidate = match workspace.entry_candidates() {
         [single] => single,
         [] => {
@@ -428,16 +695,6 @@ impl<'a> EligibilityChecker<'a> {
                     )
                 })?;
 
-        if !entry_routine.params.is_empty() {
-            return Err(DirectIneligibleReason::new(
-                "entry-params",
-                format!(
-                    "entry routine '{}' accepts {} parameters",
-                    entry_routine.name,
-                    entry_routine.params.len()
-                ),
-            ));
-        }
         if entry_routine.receiver_type.is_some() {
             return Err(DirectIneligibleReason::new(
                 "entry-receiver",
@@ -447,7 +704,23 @@ impl<'a> EligibilityChecker<'a> {
 
         if let Some(sig_id) = entry_routine.signature {
             let resolved_sig = self.resolve_type_id(sig_id)?;
-            if let Some(LoweredType::Routine(sig)) = self.workspace.type_table().get(resolved_sig) {
+            if let Some(LoweredType::Routine(sig)) =
+                self.workspace.type_table().get(resolved_sig).cloned()
+            {
+                if !entry_routine.params.is_empty() {
+                    self.needs_runtime_archive = true;
+                    for &param_ty in &sig.params {
+                        if !self.is_entry_cli_param_type(param_ty)? {
+                            return Err(DirectIneligibleReason::new(
+                                "entry-param-type",
+                                format!(
+                                    "entry routine '{}' parameter type {:?} is unsupported for CLI parsing",
+                                    entry_routine.name, param_ty
+                                ),
+                            ));
+                        }
+                    }
+                }
                 if let Some(err_ty) = sig.error_type {
                     self.needs_runtime_archive = true;
                     if !self.is_scalar_or_str(err_ty)? {
@@ -476,6 +749,7 @@ impl<'a> EligibilityChecker<'a> {
             reachable_routines: self.reachable_routines,
             reachable_globals: self.reachable_globals,
             needs_runtime_archive: self.needs_runtime_archive,
+            monomorphized_workspace: None,
         })
     }
 
@@ -814,14 +1088,8 @@ impl<'a> EligibilityChecker<'a> {
             )
         })?;
         match ty {
-            LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::I128 | IntWidth::U128)) => {
-                return Err(DirectIneligibleReason::new(
-                    "type-int128",
-                    "128-bit integer globals are unsupported in direct backend",
-                ));
-            }
             LoweredType::Builtin(_) => {}
-            LoweredType::Owned { inner } | LoweredType::Optional { inner } => {
+            LoweredType::Optional { inner } => {
                 self.validate_global_storage_type(*inner, active)?;
             }
             LoweredType::Error { inner } => {
@@ -878,20 +1146,9 @@ impl<'a> EligibilityChecker<'a> {
                 self.enqueue_global(*gid);
                 Ok(())
             }
-            LoweredOperand::UInt(_) => Err(DirectIneligibleReason::new(
-                "const-uint128",
-                "128-bit unsigned constant is not supported in direct backend",
-            )),
-            LoweredOperand::Int(val) => {
-                if *val < i64::MIN as i128 || *val > u64::MAX as i128 {
-                    return Err(DirectIneligibleReason::new(
-                        "const-int128",
-                        "integer constant exceeds 64-bit range",
-                    ));
-                }
-                Ok(())
-            }
-            LoweredOperand::Local(_)
+            LoweredOperand::Int(_)
+            | LoweredOperand::UInt(_)
+            | LoweredOperand::Local(_)
             | LoweredOperand::Float(_)
             | LoweredOperand::Bool(_)
             | LoweredOperand::Char(_)
@@ -918,7 +1175,6 @@ impl<'a> EligibilityChecker<'a> {
             | LoweredInstrKind::DropLocal { .. }
             | LoweredInstrKind::CheckRecoverable { .. }
             | LoweredInstrKind::OptionalHasValue { .. }
-            | LoweredInstrKind::ConsumeOwned { .. }
             | LoweredInstrKind::ReadBorrow { .. }
             | LoweredInstrKind::DerefPointer { .. }
             | LoweredInstrKind::StoreDeref { .. }
@@ -927,7 +1183,8 @@ impl<'a> EligibilityChecker<'a> {
             | LoweredInstrKind::LengthOf { .. }
             | LoweredInstrKind::TypeNameOf { .. }
             | LoweredInstrKind::SizeOfValue { .. } => {}
-            LoweredInstrKind::UnwrapRecoverable { .. }
+            LoweredInstrKind::ConsumeOwned { .. }
+            | LoweredInstrKind::UnwrapRecoverable { .. }
             | LoweredInstrKind::ExtractRecoverableError { .. }
             | LoweredInstrKind::UnwrapShell { .. } => {
                 self.needs_runtime_archive = true;
@@ -962,32 +1219,21 @@ impl<'a> EligibilityChecker<'a> {
                 let peeled = self.peel_place_wrappers(container_ty)?;
                 if !matches!(
                     self.workspace.type_table().get(peeled),
-                    Some(LoweredType::Vector { .. } | LoweredType::Sequence { .. })
+                    Some(
+                        LoweredType::Vector { .. }
+                            | LoweredType::Sequence { .. }
+                            | LoweredType::Array { size: Some(_), .. }
+                    )
                 ) {
                     return Err(DirectIneligibleReason::new(
                         "slice-unsupported-container",
-                        "slice access requires a vector or sequence container in direct backend",
+                        "slice access requires a sized array, vector, or sequence container in direct backend",
                     ));
                 }
                 self.needs_runtime_archive = true;
             }
             LoweredInstrKind::ContainerMutate { base, path, op, .. } => {
                 match op {
-                    ContainerMutateOp::MapInsert
-                    | ContainerMutateOp::MapGet
-                    | ContainerMutateOp::MapRemove
-                    | ContainerMutateOp::MapContains
-                    | ContainerMutateOp::MapClear
-                    | ContainerMutateOp::MapKeys
-                    | ContainerMutateOp::MapValues => {
-                        return Err(DirectIneligibleReason::new(
-                            "instr-map-mutate",
-                            format!(
-                                "map container operation '{}' is unsupported",
-                                op.method_name()
-                            ),
-                        ));
-                    }
                     ContainerMutateOp::VecSort => {
                         let elem_ty = self.resolve_vec_element_type(routine, *base, path)?;
                         if !self.is_supported_vec_sort_element(elem_ty)? {
@@ -997,7 +1243,14 @@ impl<'a> EligibilityChecker<'a> {
                             ));
                         }
                     }
-                    ContainerMutateOp::VecPush
+                    ContainerMutateOp::MapInsert
+                    | ContainerMutateOp::MapGet
+                    | ContainerMutateOp::MapRemove
+                    | ContainerMutateOp::MapContains
+                    | ContainerMutateOp::MapClear
+                    | ContainerMutateOp::MapKeys
+                    | ContainerMutateOp::MapValues
+                    | ContainerMutateOp::VecPush
                     | ContainerMutateOp::VecPop
                     | ContainerMutateOp::VecInsertAt
                     | ContainerMutateOp::VecRemoveAt
@@ -1061,38 +1314,31 @@ impl<'a> EligibilityChecker<'a> {
                 form,
                 ..
             } => {
-                match form {
+                if matches!(
+                    form,
                     FinalizeEachForm::Set
-                    | FinalizeEachForm::MapKey
-                    | FinalizeEachForm::MapValue
-                    | FinalizeEachForm::MapKeyValue => {
-                        return Err(DirectIneligibleReason::new(
-                            "instr-finalize-each-form",
-                            format!("FinalizeEach form {:?} is unsupported", form),
-                        ));
-                    }
-                    FinalizeEachForm::Linear
-                    | FinalizeEachForm::Array
-                    | FinalizeEachForm::OptionalPayload
-                    | FinalizeEachForm::ErrorPayload => {}
+                        | FinalizeEachForm::MapKey
+                        | FinalizeEachForm::MapValue
+                        | FinalizeEachForm::MapKeyValue
+                ) {
+                    self.needs_runtime_archive = true;
                 }
-                if let Some((_, callee_routine)) = self.routines.get(callee) {
-                    let abi = self.layout_cache.routine_abi(callee_routine).map_err(|e| {
-                        DirectIneligibleReason::new("finalize-callee-abi", e.to_string())
-                    })?;
-                    if abi.has_sret || abi.recover_layout.is_some() {
-                        return Err(DirectIneligibleReason::new(
-                            "finalize-callee-sret",
-                            format!(
-                                "finalizer '{}' with aggregate or recoverable return is unsupported",
-                                callee_routine.name
-                            ),
-                        ));
+                for target_id in std::iter::once(*callee).chain(secondary_callee.iter().copied()) {
+                    if let Some((_, callee_routine)) = self.routines.get(&target_id) {
+                        let abi = self.layout_cache.routine_abi(callee_routine).map_err(|e| {
+                            DirectIneligibleReason::new("finalize-callee-abi", e.to_string())
+                        })?;
+                        if abi.has_sret || abi.recover_layout.is_some() {
+                            return Err(DirectIneligibleReason::new(
+                                "finalize-callee-sret",
+                                format!(
+                                    "finalizer '{}' with aggregate or recoverable return is unsupported",
+                                    callee_routine.name
+                                ),
+                            ));
+                        }
                     }
-                }
-                self.enqueue_routine(*callee);
-                if let Some(sec) = secondary_callee {
-                    self.enqueue_routine(*sec);
+                    self.enqueue_routine(target_id);
                 }
             }
             LoweredInstrKind::IntrinsicCall { intrinsic, args } => {
@@ -1123,20 +1369,7 @@ impl<'a> EligibilityChecker<'a> {
                         }
                     }
                     "eq" | "nq" | "lt" | "gt" | "ge" | "le" => {
-                        let lhs = self.local_scalar_kind(routine, args[0])?;
-                        let rhs = self.local_scalar_kind(routine, args[1])?;
-                        if lhs != rhs {
-                            return Err(DirectIneligibleReason::new(
-                                "intrinsic-operand-types",
-                                format!(
-                                    "intrinsic '.{}' requires matching scalar or str operands",
-                                    entry.name
-                                ),
-                            ));
-                        }
-                        if lhs == ScalarOpKind::Str {
-                            self.needs_runtime_archive = true;
-                        }
+                        self.validate_comparison_operands(routine, args[0], args[1], entry.name)?;
                     }
                     other => {
                         return Err(DirectIneligibleReason::new(
@@ -1185,6 +1418,30 @@ impl<'a> EligibilityChecker<'a> {
                 if let Some(err_ty) = error_type {
                     self.validate_type(*err_ty)?;
                 }
+                let arg_is_128 = args.iter().try_fold(false, |acc, &arg| {
+                    let ty = routine.locals.get(arg).and_then(|l| l.type_id);
+                    Ok(acc || ty.map_or(Ok(false), |t| self.is_int128_type(t))?)
+                })?;
+                let res_is_128 = instr
+                    .result
+                    .and_then(|r| routine.locals.get(r))
+                    .and_then(|l| l.type_id)
+                    .map_or(Ok(false), |t| self.is_int128_type(t))?;
+                let err_is_128 = error_type.map_or(Ok(false), |t| self.is_int128_type(t))?;
+                let allow_128 = match entry.name {
+                    "echo" | "write" => true,
+                    "widen" => !arg_is_128 && !err_is_128,
+                    _ => false,
+                };
+                if !allow_128 && (arg_is_128 || res_is_128 || err_is_128) {
+                    return Err(DirectIneligibleReason::new(
+                        "runtime-hook-int128",
+                        format!(
+                            "runtime hook '.{}' on 128-bit integers is unsupported in direct backend",
+                            entry.name
+                        ),
+                    ));
+                }
                 if matches!(entry.name, "echo" | "write" | "write_err") {
                     let Some(&operand) = args.first() else {
                         return Err(DirectIneligibleReason::new(
@@ -1202,22 +1459,13 @@ impl<'a> EligibilityChecker<'a> {
                                 format!("runtime hook '.{}' operand has no type", entry.name),
                             )
                         })?;
-                    if entry.name == "write_err" {
-                        if !self.is_str_type(operand_ty)? {
-                            return Err(DirectIneligibleReason::new(
-                                "write-err-non-str",
-                                "runtime hook '.write_err' requires a str operand in direct backend",
-                            ));
-                        }
-                    } else if !self.is_scalar_or_str(operand_ty)? {
+                    if entry.name == "write_err" && !self.is_str_type(operand_ty)? {
                         return Err(DirectIneligibleReason::new(
-                            "echo-aggregate-operand",
-                            format!(
-                                "runtime hook '.{}' on aggregate type is deferred to standard backend",
-                                entry.name
-                            ),
+                            "write-err-non-str",
+                            "runtime hook '.write_err' requires a str operand in direct backend",
                         ));
                     }
+                    self.validate_type(operand_ty)?;
                 }
                 if !is_pure_inline_hook(entry.name) {
                     self.needs_runtime_archive = true;
@@ -1226,9 +1474,14 @@ impl<'a> EligibilityChecker<'a> {
             LoweredInstrKind::ConstructRecord { type_id, .. }
             | LoweredInstrKind::ConstructEntry { type_id, .. }
             | LoweredInstrKind::ConstructOptional { type_id, .. }
-            | LoweredInstrKind::ConstructOwned { type_id, .. }
             | LoweredInstrKind::ConstructError { type_id, .. } => {
                 self.validate_type(*type_id)?;
+            }
+            LoweredInstrKind::ConstructOwned { type_id, .. }
+            | LoweredInstrKind::ConstructSet { type_id, .. }
+            | LoweredInstrKind::ConstructMap { type_id, .. } => {
+                self.validate_type(*type_id)?;
+                self.needs_runtime_archive = true;
             }
             LoweredInstrKind::Cast {
                 operand,
@@ -1278,72 +1531,86 @@ impl<'a> EligibilityChecker<'a> {
                 self.needs_runtime_archive = true;
             }
             LoweredInstrKind::BinaryOp { op, left, right } => {
-                let lhs = self.local_scalar_kind(routine, *left)?;
-                let rhs = self.local_scalar_kind(routine, *right)?;
-                let valid = match op {
-                    LoweredBinaryOp::Add => {
-                        matches!(
-                            (lhs, rhs),
-                            (ScalarOpKind::Int(a), ScalarOpKind::Int(b)) if a == b
-                        ) || matches!(
-                            (lhs, rhs),
-                            (ScalarOpKind::Float(a), ScalarOpKind::Float(b)) if a == b
-                        ) || matches!((lhs, rhs), (ScalarOpKind::Str, ScalarOpKind::Str))
-                    }
-                    LoweredBinaryOp::Sub
-                    | LoweredBinaryOp::Mul
-                    | LoweredBinaryOp::Div
-                    | LoweredBinaryOp::Mod
-                    | LoweredBinaryOp::Pow => {
-                        matches!(
-                            (lhs, rhs),
-                            (ScalarOpKind::Int(a), ScalarOpKind::Int(b)) if a == b
-                        ) || matches!(
-                            (lhs, rhs),
-                            (ScalarOpKind::Float(a), ScalarOpKind::Float(b)) if a == b
-                        )
-                    }
-                    LoweredBinaryOp::And | LoweredBinaryOp::Or => {
-                        matches!((lhs, rhs), (ScalarOpKind::Bool, ScalarOpKind::Bool))
-                    }
-                    LoweredBinaryOp::Xor => {
-                        matches!((lhs, rhs), (ScalarOpKind::Bool, ScalarOpKind::Bool))
-                            || matches!(
+                if matches!(
+                    op,
+                    LoweredBinaryOp::Eq
+                        | LoweredBinaryOp::Ne
+                        | LoweredBinaryOp::Lt
+                        | LoweredBinaryOp::Le
+                        | LoweredBinaryOp::Gt
+                        | LoweredBinaryOp::Ge
+                ) {
+                    self.validate_comparison_operands(routine, *left, *right, "cmp")?;
+                } else {
+                    let lhs = self.local_scalar_kind(routine, *left)?;
+                    let rhs = self.local_scalar_kind(routine, *right)?;
+                    let valid = match op {
+                        LoweredBinaryOp::Add => {
+                            matches!(
                                 (lhs, rhs),
                                 (ScalarOpKind::Int(a), ScalarOpKind::Int(b)) if a == b
+                            ) || matches!(
+                                (lhs, rhs),
+                                (ScalarOpKind::Float(a), ScalarOpKind::Float(b)) if a == b
+                            ) || matches!((lhs, rhs), (ScalarOpKind::Str, ScalarOpKind::Str))
+                        }
+                        LoweredBinaryOp::Sub
+                        | LoweredBinaryOp::Mul
+                        | LoweredBinaryOp::Div
+                        | LoweredBinaryOp::Mod
+                        | LoweredBinaryOp::Pow => {
+                            matches!(
+                                (lhs, rhs),
+                                (ScalarOpKind::Int(a), ScalarOpKind::Int(b)) if a == b
+                            ) || matches!(
+                                (lhs, rhs),
+                                (ScalarOpKind::Float(a), ScalarOpKind::Float(b)) if a == b
                             )
+                        }
+                        LoweredBinaryOp::And | LoweredBinaryOp::Or => {
+                            matches!((lhs, rhs), (ScalarOpKind::Bool, ScalarOpKind::Bool))
+                        }
+                        LoweredBinaryOp::Xor => {
+                            matches!((lhs, rhs), (ScalarOpKind::Bool, ScalarOpKind::Bool))
+                                || matches!(
+                                    (lhs, rhs),
+                                    (ScalarOpKind::Int(a), ScalarOpKind::Int(b)) if a == b
+                                )
+                        }
+                        _ => unreachable!(),
+                    };
+                    if !valid {
+                        return Err(DirectIneligibleReason::new(
+                            "binop-operand-types",
+                            format!(
+                                "binary operator {:?} has unsupported operand types {:?} and {:?}",
+                                op, lhs, rhs
+                            ),
+                        ));
                     }
-                    LoweredBinaryOp::Eq
-                    | LoweredBinaryOp::Ne
-                    | LoweredBinaryOp::Lt
-                    | LoweredBinaryOp::Le
-                    | LoweredBinaryOp::Gt
-                    | LoweredBinaryOp::Ge => lhs == rhs,
-                };
-                if !valid {
-                    return Err(DirectIneligibleReason::new(
-                        "binop-operand-types",
-                        format!(
-                            "binary operator {:?} has unsupported operand types {:?} and {:?}",
-                            op, lhs, rhs
-                        ),
-                    ));
-                }
-                let float_mod =
-                    *op == LoweredBinaryOp::Mod && matches!(lhs, ScalarOpKind::Float(_));
-                let traps_int = !proven_safe
-                    && matches!(
-                        op,
-                        LoweredBinaryOp::Add
-                            | LoweredBinaryOp::Sub
-                            | LoweredBinaryOp::Mul
-                            | LoweredBinaryOp::Div
-                            | LoweredBinaryOp::Mod
-                    )
-                    && matches!(lhs, ScalarOpKind::Int(_));
-                if lhs == ScalarOpKind::Str || *op == LoweredBinaryOp::Pow || float_mod || traps_int
-                {
-                    self.needs_runtime_archive = true;
+                    let float_mod =
+                        *op == LoweredBinaryOp::Mod && matches!(lhs, ScalarOpKind::Float(_));
+                    let int128_divmod =
+                        matches!(lhs, ScalarOpKind::Int(IntWidth::I128 | IntWidth::U128))
+                            && matches!(op, LoweredBinaryOp::Div | LoweredBinaryOp::Mod);
+                    let traps_int = !proven_safe
+                        && matches!(
+                            op,
+                            LoweredBinaryOp::Add
+                                | LoweredBinaryOp::Sub
+                                | LoweredBinaryOp::Mul
+                                | LoweredBinaryOp::Div
+                                | LoweredBinaryOp::Mod
+                        )
+                        && matches!(lhs, ScalarOpKind::Int(_));
+                    if lhs == ScalarOpKind::Str
+                        || *op == LoweredBinaryOp::Pow
+                        || float_mod
+                        || int128_divmod
+                        || traps_int
+                    {
+                        self.needs_runtime_archive = true;
+                    }
                 }
             }
             LoweredInstrKind::UnaryOp { op, operand } => {
@@ -1418,18 +1685,6 @@ impl<'a> EligibilityChecker<'a> {
                 return Err(DirectIneligibleReason::new(
                     "instr-mutex",
                     "mutex operations are unsupported in direct backend",
-                ));
-            }
-            LoweredInstrKind::ConstructSet { .. } => {
-                return Err(DirectIneligibleReason::new(
-                    "instr-construct-set",
-                    "set construction is unsupported in direct backend",
-                ));
-            }
-            LoweredInstrKind::ConstructMap { .. } => {
-                return Err(DirectIneligibleReason::new(
-                    "instr-construct-map",
-                    "map construction is unsupported in direct backend",
                 ));
             }
             LoweredInstrKind::ConstructRelation { .. } => {
@@ -1521,12 +1776,6 @@ impl<'a> EligibilityChecker<'a> {
             })?;
 
         match ty {
-            LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::I128 | IntWidth::U128)) => {
-                return Err(DirectIneligibleReason::new(
-                    "type-int128",
-                    "128-bit integers are unsupported in direct backend",
-                ));
-            }
             LoweredType::Builtin(_) => {}
             LoweredType::GenericParameter { name } => {
                 return Err(DirectIneligibleReason::new(
@@ -1570,18 +1819,6 @@ impl<'a> EligibilityChecker<'a> {
                     "eventual types are unsupported in direct backend",
                 ));
             }
-            LoweredType::Set { .. } => {
-                return Err(DirectIneligibleReason::new(
-                    "type-set",
-                    "set types are unsupported in direct backend",
-                ));
-            }
-            LoweredType::Map { .. } => {
-                return Err(DirectIneligibleReason::new(
-                    "type-map",
-                    "map types are unsupported in direct backend",
-                ));
-            }
             LoweredType::Relation { .. } => {
                 return Err(DirectIneligibleReason::new(
                     "type-relation",
@@ -1594,16 +1831,35 @@ impl<'a> EligibilityChecker<'a> {
                     "unsized array types are unsupported in direct backend",
                 ));
             }
+            LoweredType::Owned { inner } => {
+                self.needs_runtime_archive = true;
+                self.validate_type_inner(inner, active)?;
+            }
+            LoweredType::Set { member_types } => {
+                let [element_type] = member_types.as_slice() else {
+                    return Err(DirectIneligibleReason::new(
+                        "type-set-heterogeneous",
+                        "heterogeneous sets are unsupported in direct backend",
+                    ));
+                };
+                self.needs_runtime_archive = true;
+                self.validate_type_inner(*element_type, active)?;
+            }
             LoweredType::Vector { element_type } | LoweredType::Sequence { element_type } => {
                 self.needs_runtime_archive = true;
                 self.validate_type_inner(element_type, active)?;
             }
+            LoweredType::Map {
+                key_type,
+                value_type,
+            } => {
+                self.needs_runtime_archive = true;
+                self.validate_type_inner(key_type, active)?;
+                self.validate_type_inner(value_type, active)?;
+            }
             LoweredType::Array {
                 element_type,
                 size: Some(_),
-            }
-            | LoweredType::Owned {
-                inner: element_type,
             }
             | LoweredType::Borrowed {
                 inner: element_type,
@@ -1741,10 +1997,23 @@ impl<'a> EligibilityChecker<'a> {
         }
     }
 
-    fn is_cast_scalar_type(&self, type_id: LoweredTypeId) -> Result<bool, DirectIneligibleReason> {
+    fn is_int128_type(&self, type_id: LoweredTypeId) -> Result<bool, DirectIneligibleReason> {
         let peeled = self.peel_wrappers(type_id)?;
         Ok(matches!(
             self.workspace.type_table().get(peeled),
+            Some(LoweredType::Builtin(LoweredBuiltinType::Int(
+                IntWidth::I128 | IntWidth::U128
+            )))
+        ))
+    }
+
+    fn is_entry_cli_param_type(
+        &self,
+        type_id: LoweredTypeId,
+    ) -> Result<bool, DirectIneligibleReason> {
+        let resolved = self.resolve_type_id(type_id)?;
+        Ok(matches!(
+            self.workspace.type_table().get(resolved),
             Some(LoweredType::Builtin(
                 LoweredBuiltinType::Int(
                     IntWidth::I8
@@ -1760,6 +2029,113 @@ impl<'a> EligibilityChecker<'a> {
                 ) | LoweredBuiltinType::Float(_)
                     | LoweredBuiltinType::Bool
                     | LoweredBuiltinType::Char(_)
+                    | LoweredBuiltinType::Str
+            ))
+        ))
+    }
+
+    fn type_contains_str(&self, type_id: LoweredTypeId, seen: &mut HashSet<LoweredTypeId>) -> bool {
+        let Ok(resolved) = self.resolve_type_id(type_id) else {
+            return false;
+        };
+        if !seen.insert(resolved) {
+            return false;
+        }
+        match self.workspace.type_table().get(resolved) {
+            Some(LoweredType::Builtin(LoweredBuiltinType::Str)) => true,
+            Some(
+                LoweredType::Owned { inner }
+                | LoweredType::Borrowed { inner, .. }
+                | LoweredType::Optional { inner }
+                | LoweredType::Pointer { target: inner, .. }
+                | LoweredType::Array {
+                    element_type: inner,
+                    ..
+                }
+                | LoweredType::Vector {
+                    element_type: inner,
+                }
+                | LoweredType::Sequence {
+                    element_type: inner,
+                },
+            ) => self.type_contains_str(*inner, seen),
+            Some(LoweredType::Set { member_types }) => member_types
+                .iter()
+                .any(|&m| self.type_contains_str(m, seen)),
+            Some(LoweredType::Error { inner: Some(inner) }) => self.type_contains_str(*inner, seen),
+            Some(LoweredType::Map {
+                key_type,
+                value_type,
+            }) => {
+                self.type_contains_str(*key_type, seen) || self.type_contains_str(*value_type, seen)
+            }
+            Some(LoweredType::Record { fields, .. }) => fields
+                .values()
+                .any(|&fty| self.type_contains_str(fty, seen)),
+            Some(LoweredType::Entry { variants }) => variants
+                .values()
+                .flatten()
+                .any(|&pty| self.type_contains_str(pty, seen)),
+            _ => false,
+        }
+    }
+
+    fn validate_comparison_operands(
+        &mut self,
+        routine: &LoweredRoutine,
+        left: LoweredLocalId,
+        right: LoweredLocalId,
+        op_name: &str,
+    ) -> Result<(), DirectIneligibleReason> {
+        let lhs_ty = routine
+            .locals
+            .get(left)
+            .and_then(|l| l.type_id)
+            .ok_or_else(|| {
+                DirectIneligibleReason::new(
+                    "op-untyped-operand",
+                    format!("operand local {:?} has no lowered type", left),
+                )
+            })?;
+        let rhs_ty = routine
+            .locals
+            .get(right)
+            .and_then(|l| l.type_id)
+            .ok_or_else(|| {
+                DirectIneligibleReason::new(
+                    "op-untyped-operand",
+                    format!("operand local {:?} has no lowered type", right),
+                )
+            })?;
+        self.validate_type(lhs_ty)?;
+        self.validate_type(rhs_ty)?;
+        let lhs_peeled = self.peel_wrappers(lhs_ty)?;
+        let rhs_peeled = self.peel_wrappers(rhs_ty)?;
+        if lhs_peeled != rhs_peeled {
+            return Err(DirectIneligibleReason::new(
+                "binop-operand-types",
+                format!(
+                    "comparison operator '{op_name}' has mismatched operand types {:?} and {:?}",
+                    lhs_peeled, rhs_peeled
+                ),
+            ));
+        }
+        let mut seen = HashSet::new();
+        if self.type_contains_str(lhs_peeled, &mut seen) {
+            self.needs_runtime_archive = true;
+        }
+        Ok(())
+    }
+
+    fn is_cast_scalar_type(&self, type_id: LoweredTypeId) -> Result<bool, DirectIneligibleReason> {
+        let peeled = self.peel_wrappers(type_id)?;
+        Ok(matches!(
+            self.workspace.type_table().get(peeled),
+            Some(LoweredType::Builtin(
+                LoweredBuiltinType::Int(_)
+                    | LoweredBuiltinType::Float(_)
+                    | LoweredBuiltinType::Bool
+                    | LoweredBuiltinType::Char(_)
             )) | Some(LoweredType::Pointer { raw: true, .. })
         ))
     }
@@ -1769,18 +2145,8 @@ impl<'a> EligibilityChecker<'a> {
         Ok(matches!(
             self.workspace.type_table().get(peeled),
             Some(LoweredType::Builtin(
-                LoweredBuiltinType::Int(
-                    IntWidth::I8
-                        | IntWidth::I16
-                        | IntWidth::I32
-                        | IntWidth::I64
-                        | IntWidth::Arch
-                        | IntWidth::U8
-                        | IntWidth::U16
-                        | IntWidth::U32
-                        | IntWidth::U64
-                        | IntWidth::UArch
-                ) | LoweredBuiltinType::Float(_)
+                LoweredBuiltinType::Int(_)
+                    | LoweredBuiltinType::Float(_)
                     | LoweredBuiltinType::Bool
                     | LoweredBuiltinType::Char(_)
                     | LoweredBuiltinType::Str
@@ -1834,11 +2200,7 @@ impl<'a> EligibilityChecker<'a> {
             })?;
         let peeled = self.peel_wrappers(ty)?;
         match self.workspace.type_table().get(peeled) {
-            Some(LoweredType::Builtin(LoweredBuiltinType::Int(w)))
-                if !matches!(w, IntWidth::I128 | IntWidth::U128) =>
-            {
-                Ok(ScalarOpKind::Int(*w))
-            }
+            Some(LoweredType::Builtin(LoweredBuiltinType::Int(w))) => Ok(ScalarOpKind::Int(*w)),
             Some(LoweredType::Builtin(LoweredBuiltinType::Float(w))) => Ok(ScalarOpKind::Float(*w)),
             Some(LoweredType::Builtin(LoweredBuiltinType::Bool)) => Ok(ScalarOpKind::Bool),
             Some(LoweredType::Builtin(LoweredBuiltinType::Char(_))) => Ok(ScalarOpKind::Char),
@@ -2054,7 +2416,7 @@ mod tests {
     }
 
     #[test]
-    fn scalar_echo_is_eligible_while_aggregate_echo_is_rejected() {
+    fn scalar_and_aggregate_echo_are_eligible() {
         let scalar_session = session_from_fol(
             "elig_echo_scalar",
             "pro[] main(): non = {\n    .echo(42);\n    .echo(\"hi\");\n    return;\n};\n",
@@ -2067,14 +2429,14 @@ mod tests {
             "elig_echo_agg",
             "typ Point: rec = {\n    x: int;\n    y: int;\n};\npro[] main(): non = {\n    var p: Point = { x = 1, y = 2 };\n    .echo(p);\n    return;\n};\n",
         );
-        let err = check_direct_eligibility(&agg_session, &debug_direct_config())
-            .expect_err("aggregate echo must fall back");
-        assert_eq!(err.code, "echo-aggregate-operand");
+        let agg_plan = check_direct_eligibility(&agg_session, &debug_direct_config())
+            .expect("aggregate echo should be eligible");
+        assert!(agg_plan.needs_runtime_archive);
     }
 
     #[test]
     fn unsupported_types_and_instructions_are_rejected() {
-        // 128-bit integer
+        // 128-bit integer is eligible
         let ws_i128 = synthetic_single_routine_workspace(|table, _, main| {
             let t_i128 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I128));
             let _ = main.locals.push(LoweredLocal {
@@ -2083,11 +2445,27 @@ mod tests {
                 name: Some("big".to_string()),
             });
         });
+        assert!(
+            check_direct_eligibility(&BackendSession::new(ws_i128), &debug_direct_config()).is_ok()
+        );
+
+        // Channel type is rejected
+        let ws_chan = synthetic_single_routine_workspace(|table, _, main| {
+            let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+            let t_ch = table.intern(LoweredType::Channel {
+                element_type: t_i64,
+            });
+            let _ = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(0),
+                type_id: Some(t_ch),
+                name: Some("ch".to_string()),
+            });
+        });
         assert_eq!(
-            check_direct_eligibility(&BackendSession::new(ws_i128), &debug_direct_config())
+            check_direct_eligibility(&BackendSession::new(ws_chan), &debug_direct_config())
                 .unwrap_err()
                 .code,
-            "type-int128"
+            "type-channel"
         );
 
         // Sync pointer
@@ -2216,7 +2594,7 @@ mod tests {
         )
         .is_ok());
 
-        // FinalizeEach with Set form rejected
+        // FinalizeEach with Set form is eligible and requires runtime archive
         let ws_fin_set = synthetic_single_routine_workspace(|_, _, main| {
             let instr_id = main.instructions.push(LoweredInstr {
                 id: LoweredInstrId(0),
@@ -2234,12 +2612,10 @@ mod tests {
                 .instructions
                 .push(instr_id);
         });
-        assert_eq!(
+        let fin_plan =
             check_direct_eligibility(&BackendSession::new(ws_fin_set), &debug_direct_config())
-                .unwrap_err()
-                .code,
-            "instr-finalize-each-form"
-        );
+                .expect("FinalizeEach with Set form should be eligible");
+        assert!(fin_plan.needs_runtime_archive);
     }
 
     #[test]
@@ -2383,20 +2759,48 @@ mod tests {
     }
 
     #[test]
-    fn parameterized_entry_routine_is_rejected() {
+    fn parameterized_entry_routine_accepts_scalars_and_rejects_aggregates() {
         let ws = crate::testing::sample_lowered_workspace();
         let session = BackendSession::new(ws);
-        let err = check_direct_eligibility(&session, &debug_direct_config())
-            .expect_err("entry routine with params should be rejected");
-        assert_eq!(err.code, "entry-params");
+        let plan = check_direct_eligibility(&session, &debug_direct_config())
+            .expect("entry routine with scalar bool param should be eligible");
+        assert!(plan.needs_runtime_archive);
+
+        let ws_agg_param = synthetic_single_routine_workspace(|table, _, main| {
+            let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+            let t_rec = table.intern(LoweredType::Record {
+                fields: BTreeMap::from([("x".to_string(), t_i64)]),
+                finalized: false,
+                nominal: Some("app::Arg".to_string()),
+            });
+            let sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+                params: vec![t_rec],
+                return_type: Some(t_i64),
+                error_type: None,
+            }));
+            main.signature = Some(sig);
+            let p0 = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(0),
+                type_id: Some(t_rec),
+                name: Some("arg".to_string()),
+            });
+            main.params.push(p0);
+        });
+        let err =
+            check_direct_eligibility(&BackendSession::new(ws_agg_param), &debug_direct_config())
+                .expect_err("entry routine with aggregate param should be rejected");
+        assert_eq!(err.code, "entry-param-type");
     }
 
     #[test]
     fn unreachable_unsupported_routine_does_not_disqualify_workspace() {
         let ws = synthetic_single_routine_workspace(|table, pkg, _| {
-            let t_i128 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I128));
+            let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+            let t_ch = table.intern(LoweredType::Channel {
+                element_type: t_i64,
+            });
             let dead_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
-                params: vec![t_i128],
+                params: vec![t_ch],
                 return_type: None,
                 error_type: None,
             }));
@@ -2476,7 +2880,7 @@ mod tests {
     }
 
     #[test]
-    fn aggregate_equality_is_rejected_in_binop_and_intrinsic() {
+    fn aggregate_equality_is_eligible_in_binop_and_intrinsic() {
         let ws_binop = synthetic_single_routine_workspace(|table, _, main| {
             let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
             let t_rec = table.intern(LoweredType::Record {
@@ -2509,11 +2913,9 @@ mod tests {
                 .instructions
                 .push(instr_id);
         });
-        assert_eq!(
+        assert!(
             check_direct_eligibility(&BackendSession::new(ws_binop), &debug_direct_config())
-                .unwrap_err()
-                .code,
-            "op-aggregate-operand"
+                .is_ok()
         );
 
         let ws_intrinsic = synthetic_single_routine_workspace(|table, _, main| {
@@ -2548,12 +2950,11 @@ mod tests {
                 .instructions
                 .push(instr_id);
         });
-        assert_eq!(
-            check_direct_eligibility(&BackendSession::new(ws_intrinsic), &debug_direct_config())
-                .unwrap_err()
-                .code,
-            "op-aggregate-operand"
-        );
+        assert!(check_direct_eligibility(
+            &BackendSession::new(ws_intrinsic),
+            &debug_direct_config()
+        )
+        .is_ok());
     }
 
     #[test]
@@ -2873,5 +3274,124 @@ mod tests {
                 .code,
             "asm-param-abi"
         );
+    }
+
+    #[test]
+    fn runtime_hook_rejects_unsupported_int128_and_allows_echo_widen() {
+        let ws_narrow_128 = synthetic_single_routine_workspace(|table, _pkg, main| {
+            let t_i128 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I128));
+            let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+            let t_str = table.intern_builtin(LoweredBuiltinType::Str);
+            let l_arg = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(0),
+                type_id: Some(t_i128),
+                name: Some("x".to_string()),
+            });
+            let l_res = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(1),
+                type_id: Some(t_i64),
+                name: Some("r".to_string()),
+            });
+            let narrow_id = fol_intrinsics::intrinsic_by_canonical_name("narrow")
+                .unwrap()
+                .id;
+            let instr_id = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: Some(l_res),
+                kind: LoweredInstrKind::RuntimeHook {
+                    intrinsic: narrow_id,
+                    args: vec![l_arg],
+                    error_type: Some(t_str),
+                },
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(instr_id);
+        });
+        assert_eq!(
+            check_direct_eligibility(&BackendSession::new(ws_narrow_128), &debug_direct_config())
+                .unwrap_err()
+                .code,
+            "runtime-hook-int128"
+        );
+
+        let ws_widen_from_128 = synthetic_single_routine_workspace(|table, _pkg, main| {
+            let t_i128 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I128));
+            let l_arg = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(0),
+                type_id: Some(t_i128),
+                name: Some("x".to_string()),
+            });
+            let l_res = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(1),
+                type_id: Some(t_i128),
+                name: Some("r".to_string()),
+            });
+            let widen_id = fol_intrinsics::intrinsic_by_canonical_name("widen")
+                .unwrap()
+                .id;
+            let instr_id = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: Some(l_res),
+                kind: LoweredInstrKind::RuntimeHook {
+                    intrinsic: widen_id,
+                    args: vec![l_arg],
+                    error_type: None,
+                },
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(instr_id);
+        });
+        assert_eq!(
+            check_direct_eligibility(
+                &BackendSession::new(ws_widen_from_128),
+                &debug_direct_config()
+            )
+            .unwrap_err()
+            .code,
+            "runtime-hook-int128"
+        );
+
+        let ws_widen_to_128 = synthetic_single_routine_workspace(|table, _pkg, main| {
+            let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+            let t_i128 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I128));
+            let l_arg = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(0),
+                type_id: Some(t_i64),
+                name: Some("x".to_string()),
+            });
+            let l_res = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(1),
+                type_id: Some(t_i128),
+                name: Some("r".to_string()),
+            });
+            let widen_id = fol_intrinsics::intrinsic_by_canonical_name("widen")
+                .unwrap()
+                .id;
+            let instr_id = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: Some(l_res),
+                kind: LoweredInstrKind::RuntimeHook {
+                    intrinsic: widen_id,
+                    args: vec![l_arg],
+                    error_type: None,
+                },
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(instr_id);
+        });
+        assert!(check_direct_eligibility(
+            &BackendSession::new(ws_widen_to_128),
+            &debug_direct_config()
+        )
+        .is_ok());
     }
 }

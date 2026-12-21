@@ -1879,6 +1879,45 @@ pub extern "C" fn fol_rt_map_remove(
 }
 
 #[no_mangle]
+pub extern "C" fn fol_rt_map_remove_entry(
+    map: *mut u8,
+    key: *const u8,
+    out_key: *mut u8,
+    out_opt_val: *mut u8,
+    payload_offset: u64,
+) -> u8 {
+    if map.is_null() {
+        write_opt_val(out_opt_val, payload_offset, 0, None);
+        return 0;
+    }
+    let target = unsafe { &mut *(map as *mut FolCMap) };
+    let probe = CmpBytes {
+        bytes: AlignedBytes::from_raw(
+            key,
+            target.key_size,
+            target.key_align,
+            "fol runtime fault: null key pointer in map_remove_entry",
+        ),
+        cmp_fn: target.key_cmp_fn,
+    };
+    match target.inner.remove_entry(&probe) {
+        Some((old_key, old_val)) => {
+            if target.key_size > 0 && !out_key.is_null() {
+                unsafe {
+                    std::ptr::copy(old_key.bytes.as_ptr(), out_key, target.key_size);
+                }
+            }
+            write_opt_val(out_opt_val, payload_offset, target.val_size, Some(&old_val));
+            1
+        }
+        None => {
+            write_opt_val(out_opt_val, payload_offset, target.val_size, None);
+            0
+        }
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn fol_rt_map_contains(map: *mut u8, key: *const u8) -> u8 {
     if map.is_null() {
         return 0;

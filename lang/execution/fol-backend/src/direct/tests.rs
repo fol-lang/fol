@@ -4,7 +4,9 @@ use crate::emit::{
     build_generated_crate_with_rustc, emit_backend_artifact,
     emit_generated_crate_skeleton_for_config, prepare_backend_build_paths, write_generated_crate,
 };
-use crate::testing::lowered_workspace_from_entry_path;
+use crate::testing::{
+    lowered_workspace_from_entry_path, lowered_workspace_from_entry_path_with_config,
+};
 use crate::{
     BackendArtifact, BackendBuildProfile, BackendConfig, BackendMode, BackendProductKind,
     BackendSession, BackendTarget,
@@ -29,6 +31,40 @@ fn run_binary(path: &Path, args: &[&str]) -> RunOutput {
 
 fn compile_direct_and_rust(name: &str, entry_path: &Path, args: &[&str]) -> (RunOutput, RunOutput) {
     let workspace = lowered_workspace_from_entry_path(entry_path);
+    compile_workspace_direct_and_rust(name, workspace, args)
+}
+
+fn compile_direct_and_rust_with_std(
+    name: &str,
+    entry_path: &Path,
+    args: &[&str],
+) -> (RunOutput, RunOutput) {
+    let std_root = fol_package::bundled_std_root();
+    let pkg_store = std_root
+        .parent()
+        .expect("std parent dir")
+        .to_string_lossy()
+        .into_owned();
+    let std_str = std_root.to_string_lossy().into_owned();
+    let pkg_cfg = fol_package::PackageConfig {
+        std_root: Some(std_str.clone()),
+        package_store_root: Some(pkg_store.clone()),
+        ..fol_package::PackageConfig::default()
+    };
+    let res_cfg = fol_resolver::ResolverConfig {
+        std_root: Some(std_str),
+        package_store_root: Some(pkg_store),
+        ..fol_resolver::ResolverConfig::default()
+    };
+    let workspace = lowered_workspace_from_entry_path_with_config(entry_path, pkg_cfg, res_cfg);
+    compile_workspace_direct_and_rust(name, workspace, args)
+}
+
+fn compile_workspace_direct_and_rust(
+    name: &str,
+    workspace: fol_lower::LoweredWorkspace,
+    args: &[&str],
+) -> (RunOutput, RunOutput) {
     let session = BackendSession::new(workspace);
 
     let direct_fixture = fol_testkit::TempFixture::new(&format!("{name}_direct"));
@@ -109,8 +145,24 @@ fn assert_example_matches_rust(name: &str, rel_entry: &str) {
         .and_then(Path::parent)
         .expect("repo root");
     let entry = repo_root.join(rel_entry);
-    assert!(entry.is_file(), "example missing: {}", entry.display());
+    assert!(entry.exists(), "example missing: {}", entry.display());
     let (direct_out, rust_out) = compile_direct_and_rust(name, &entry, &[]);
+    assert_eq!(
+        direct_out, rust_out,
+        "example parity mismatch for '{name}':\n  DirectDev = {direct_out:?}\n  Rust      = {rust_out:?}"
+    );
+}
+
+fn assert_example_with_std_matches_rust(name: &str, rel_entry: &str) {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .expect("repo root");
+    let entry = repo_root.join(rel_entry);
+    assert!(entry.exists(), "example missing: {}", entry.display());
+    let (direct_out, rust_out) = compile_direct_and_rust_with_std(name, &entry, &[]);
     assert_eq!(
         direct_out, rust_out,
         "example parity mismatch for '{name}':\n  DirectDev = {direct_out:?}\n  Rust      = {rust_out:?}"
@@ -711,7 +763,7 @@ fn direct_dev_target_rejects_ineligible_without_fallback() {
     let entry = src_fixture.path().join("main.fol");
     fs::write(
         &entry,
-        "typ Pt: rec = { x: int; y: int; };\npro[] main(): non = { var p: Pt = { x = 1, y = 2 }; .echo(p); return; };\n",
+        "typ Arg: rec = { x: int; };\npro[] main(a: Arg): int = { return a.x; };\n",
     )
     .expect("write");
     let workspace = lowered_workspace_from_entry_path(&entry);
@@ -726,7 +778,7 @@ fn direct_dev_target_rejects_ineligible_without_fallback() {
     let err = emit_backend_artifact(&session, &cfg, out_fixture.path())
         .expect_err("DirectDev must error on ineligible program instead of falling back");
     assert!(
-        err.to_string().contains("echo-aggregate-operand"),
+        err.to_string().contains("entry-param-type"),
         "unexpected error: {err}"
     );
 }
@@ -1609,4 +1661,1575 @@ pro[] main(): int = {
 };
 "#,
     );
+}
+
+#[test]
+fn diff_phase5a2_generic_and_collection_examples() {
+    assert_example_matches_rust(
+        "ex_generic_routine_m1",
+        "examples/generic_routine_m1/src/main.fol",
+    );
+    assert_example_matches_rust(
+        "ex_generic_routine_pair_m1",
+        "examples/generic_routine_pair_m1/src/main.fol",
+    );
+    assert_example_matches_rust(
+        "ex_generic_routine_cross_file_m1",
+        "examples/generic_routine_cross_file_m1/src",
+    );
+    assert_example_with_std_matches_rust(
+        "ex_generic_turbofish_m1",
+        "examples/generic_turbofish_m1/src/main.fol",
+    );
+    assert_example_with_std_matches_rust(
+        "ex_generic_error_m1m2",
+        "examples/generic_error_m1m2/src/main.fol",
+    );
+    assert_example_with_std_matches_rust(
+        "ex_generic_standard_constraint_m1m2",
+        "examples/generic_standard_constraint_m1m2/src/main.fol",
+    );
+    assert_example_with_std_matches_rust(
+        "ex_standards_blueprint_m2",
+        "examples/standards_blueprint_m2/src/main.fol",
+    );
+    assert_example_with_std_matches_rust(
+        "ex_mem_generic_ord_bound_m1",
+        "examples/mem_generic_ord_bound_m1/src/main.fol",
+    );
+    assert_example_matches_rust(
+        "ex_mem_linked_list_m1",
+        "examples/mem_linked_list_m1/src/main.fol",
+    );
+    assert_example_matches_rust("ex_mem_tree_m1", "examples/mem_tree_m1/src/main.fol");
+    assert_example_matches_rust(
+        "ex_memo_collections",
+        "examples/memo_collections/src/main.fol",
+    );
+    assert_example_matches_rust(
+        "ex_mem_set_observation_m1",
+        "examples/mem_set_observation_m1/src/main.fol",
+    );
+}
+
+#[test]
+fn diff_map_operations_and_set_map_finalize_each() {
+    assert_direct_matches_rust(
+        "diff_map_ops_and_fin",
+        r#"
+typ Tracked: rec = {
+    id: int;
+};
+
+pro (Tracked) finalize(): non = {
+    .echo(self.id);
+    return;
+};
+
+pro[] run_fin_containers(): non = {
+    var s: set[Tracked] = { { id = 10 } };
+    .echo(.len(s));
+    var m: map[str, Tracked] = { { "b", { id = 2 } }, { "a", { id = 1 } } };
+    .echo(.len(m));
+    return;
+};
+
+pro[] main(): int = {
+    var[mut] m: map[str, int] = { { "beta", 20 }, { "alpha", 10 } };
+    .echo(.len(m));
+    .echo(m["alpha"]);
+    .echo(m["beta"]);
+    .echo(m.contains("alpha"));
+    .echo(m.contains("gamma"));
+
+    var prev1: opt[int] = m.insert("gamma", 30);
+    .echo(prev1);
+    var prev2: opt[int] = m.insert("alpha", 100);
+    .echo(prev2);
+    .echo(m["alpha"]);
+
+    var g1: opt[int] = m.get("gamma");
+    var g2: opt[int] = m.get("missing");
+    .echo(g1);
+    .echo(g2);
+
+    var ks: vec[str] = m.keys();
+    var vs: vec[int] = m.values();
+    .echo(ks);
+    .echo(vs);
+
+    var[mut] copy_m: map[str, int] = m;
+    var r1: opt[int] = copy_m.remove("beta");
+    var r2: opt[int] = copy_m.remove("nope");
+    .echo(r1);
+    .echo(r2);
+    .echo(.len(m));
+    .echo(.len(copy_m));
+
+    copy_m.clear();
+    .echo(.len(copy_m));
+    .echo(.len(m));
+
+    run_fin_containers();
+    return 0;
+};
+"#,
+    );
+}
+
+#[test]
+fn diff_owned_recursive_return_pass_and_consume() {
+    assert_direct_matches_rust(
+        "diff_owned_recursive",
+        r#"
+typ Node: rec = {
+    value: int;
+    next: opt @Node;
+};
+
+fun[] make_node(v: int, tail: opt @Node): @Node = {
+    @var n: Node = { value = v, next = [mov]tail };
+    return [mov]n;
+};
+
+fun[] sum_list(head: @Node): int = {
+    var total: int = head.value;
+    var nxt: opt @Node = [mov]head.next;
+    when (nxt) {
+        on(rest) {
+            return total + sum_list([mov]rest);
+        }
+        * {
+            return total;
+        }
+    };
+    return total;
+};
+
+typ BoxedVal: rec = {
+    v: int;
+};
+
+fun[] take_owned(b: @BoxedVal): int = {
+    return b.v + 1;
+};
+
+pro[] main(): int = {
+    @var n3: Node = make_node(30, nil);
+    var t3: opt @Node = [mov]n3;
+    @var n2: Node = make_node(20, [mov]t3);
+    var t2: opt @Node = [mov]n2;
+    @var n1: Node = make_node(10, [mov]t2);
+    .echo(sum_list([mov]n1));
+
+    @var boxed: BoxedVal = { v = 77 };
+    .echo(take_owned([mov]boxed));
+    return 0;
+};
+"#,
+    );
+}
+
+#[test]
+fn diff_int128_and_uint128_ops_casts_and_echo() {
+    assert_direct_matches_rust(
+        "diff_int128_u128",
+        r#"
+fun[] add128(a: i128, b: i128): i128 = {
+    return a + b;
+};
+
+pro[] main(): int = {
+    var a: i128 = 100000000000000000000;
+    var b: i128 = 25000000000000000000;
+    var c: i128 = add128(a, b);
+    .echo(c);
+    .echo(a - b);
+    .echo(-b);
+    .echo(a / 7);
+    .echo(a % 7);
+    var neg_a: i128 = -100000000000000000000;
+    .echo(neg_a * 3);
+    .echo(neg_a / 7);
+    .echo(neg_a % 7);
+    .echo(a == a);
+    .echo(a != b);
+    .echo(neg_a < a);
+    .echo(a > b);
+    .echo(a >= a);
+    .echo(b <= a);
+
+    var ua: u128 = 300000000000000000000;
+    var ub: u128 = 100000000000000000000;
+    .echo(ua + ub);
+    .echo(ua - ub);
+    .echo(ua / 9);
+    .echo(ua % 9);
+    .echo(ua > ub);
+    .echo(ub < ua);
+    return 0;
+};
+"#,
+    );
+
+    // DirectDev 128-bit power verification (3^40 and 2^100).
+    let pow_src = fol_testkit::TempFixture::new("direct_pow128_src");
+    fs::create_dir_all(pow_src.path()).expect("src dir");
+    let pow_entry = pow_src.path().join("main.fol");
+    fs::write(
+        &pow_entry,
+        r#"
+pro[] main(): int = {
+    var base: i128 = 3;
+    var exp: i128 = 40;
+    .echo(base ^ exp);
+    var ubase: u128 = 2;
+    var uexp: u128 = 100;
+    .echo(ubase ^ uexp);
+    return 0;
+};
+"#,
+    )
+    .expect("write");
+    let pow_ws = lowered_workspace_from_entry_path(&pow_entry);
+    let pow_session = BackendSession::new(pow_ws);
+    let pow_out = fol_testkit::TempFixture::new("direct_pow128_out");
+    let pow_art = emit_backend_artifact(
+        &pow_session,
+        &BackendConfig {
+            target: BackendTarget::DirectDev,
+            build_profile: BackendBuildProfile::Debug,
+            mode: BackendMode::BuildArtifact,
+            ..BackendConfig::default()
+        },
+        pow_out.path(),
+    )
+    .expect("DirectDev 128-bit pow build");
+    let BackendArtifact::CompiledBinary { binary_path, .. } = pow_art else {
+        panic!("expected CompiledBinary");
+    };
+    let (code, stdout, stderr) = run_binary(Path::new(&binary_path), &[]);
+    assert_eq!(code, Some(0), "stderr={stderr}");
+    assert_eq!(
+        stdout,
+        "12157665459056928801\n1267650600228229401496703205376\n"
+    );
+
+    // Differential MIR test for i128/u128 casts <-> scalars/floats/bools.
+    use crate::testing::package_identity;
+    use fol_lower::{
+        LoweredBlock, LoweredBlockId, LoweredBuiltinType, LoweredEntryCandidate, LoweredInstr,
+        LoweredInstrId, LoweredInstrKind, LoweredLocal, LoweredLocalId, LoweredOperand,
+        LoweredPackage, LoweredPackageId, LoweredRecoverableAbi, LoweredRoutine, LoweredRoutineId,
+        LoweredRoutineType, LoweredSourceMap, LoweredSourceUnit, LoweredTerminator, LoweredType,
+        LoweredTypeTable, LoweredWorkspace,
+    };
+    use fol_resolver::{PackageSourceKind, SourceUnitId};
+    use fol_types::{FloatWidth, IntWidth};
+    use std::collections::BTreeMap;
+
+    let entry_id = package_identity("cast128", PackageSourceKind::Entry, "/workspace/cast128");
+    let mut table = LoweredTypeTable::new();
+    let t_bool = table.intern_builtin(LoweredBuiltinType::Bool);
+    let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+    let t_u64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::U64));
+    let t_i128 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I128));
+    let t_u128 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::U128));
+    let t_f64 = table.intern_builtin(LoweredBuiltinType::Float(FloatWidth::F64));
+    let t_f32 = table.intern_builtin(LoweredBuiltinType::Float(FloatWidth::F32));
+    let main_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+        params: Vec::new(),
+        return_type: Some(t_i64),
+        error_type: None,
+    }));
+
+    let mut pkg = LoweredPackage::new(LoweredPackageId(0), entry_id.clone());
+    pkg.source_units.push(LoweredSourceUnit {
+        source_unit_id: SourceUnitId(0),
+        path: "cast128/main.fol".to_string(),
+        package: "cast128".to_string(),
+        namespace: "cast128".to_string(),
+    });
+    let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+    main.source_unit_id = Some(SourceUnitId(0));
+    main.signature = Some(main_sig);
+    let _ = main.blocks.push(LoweredBlock {
+        id: LoweredBlockId(0),
+        instructions: Vec::new(),
+        terminator: None,
+    });
+    let echo_id = fol_intrinsics::intrinsic_by_canonical_name("echo")
+        .unwrap()
+        .id;
+    let push_local = |m: &mut LoweredRoutine, ty: fol_lower::LoweredTypeId| -> LoweredLocalId {
+        let id = LoweredLocalId(m.locals.len());
+        m.locals.push(LoweredLocal {
+            id,
+            type_id: Some(ty),
+            name: None,
+        })
+    };
+    let push_instr =
+        |m: &mut LoweredRoutine, result: Option<LoweredLocalId>, kind: LoweredInstrKind| {
+            let id = LoweredInstrId(m.instructions.len());
+            let pushed = m.instructions.push(LoweredInstr { id, result, kind });
+            m.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(pushed);
+        };
+
+    // Cast i64(-42) -> i128 -> i64 & f64 & f32 & bool
+    let l_i64 = push_local(&mut main, t_i64);
+    push_instr(
+        &mut main,
+        Some(l_i64),
+        LoweredInstrKind::Const(LoweredOperand::Int(-42)),
+    );
+    let l_i128 = push_local(&mut main, t_i128);
+    push_instr(
+        &mut main,
+        Some(l_i128),
+        LoweredInstrKind::Cast {
+            operand: l_i64,
+            target_type: t_i128,
+        },
+    );
+    push_instr(
+        &mut main,
+        None,
+        LoweredInstrKind::RuntimeHook {
+            intrinsic: echo_id,
+            args: vec![l_i128],
+            error_type: None,
+        },
+    );
+
+    let l_big = push_local(&mut main, t_i128);
+    push_instr(
+        &mut main,
+        Some(l_big),
+        LoweredInstrKind::Const(LoweredOperand::Int(-100_000_000_000_000_000_000i128)),
+    );
+    for dst_ty in [t_i64, t_f64, t_f32] {
+        let out = push_local(&mut main, dst_ty);
+        push_instr(
+            &mut main,
+            Some(out),
+            LoweredInstrKind::Cast {
+                operand: l_big,
+                target_type: dst_ty,
+            },
+        );
+        push_instr(
+            &mut main,
+            None,
+            LoweredInstrKind::RuntimeHook {
+                intrinsic: echo_id,
+                args: vec![out],
+                error_type: None,
+            },
+        );
+    }
+
+    // Cast u128(3e20) -> f64, f32, u64
+    let l_ubig = push_local(&mut main, t_u128);
+    push_instr(
+        &mut main,
+        Some(l_ubig),
+        LoweredInstrKind::Const(LoweredOperand::UInt(300_000_000_000_000_000_000u128)),
+    );
+    for dst_ty in [t_u64, t_f64, t_f32] {
+        let out = push_local(&mut main, dst_ty);
+        push_instr(
+            &mut main,
+            Some(out),
+            LoweredInstrKind::Cast {
+                operand: l_ubig,
+                target_type: dst_ty,
+            },
+        );
+        push_instr(
+            &mut main,
+            None,
+            LoweredInstrKind::RuntimeHook {
+                intrinsic: echo_id,
+                args: vec![out],
+                error_type: None,
+            },
+        );
+    }
+
+    // Cast f64(-123456.75) -> i128 & u128, and f64(987654.25) -> u128
+    for (bits, dst_ty) in [
+        ((-123456.75f64).to_bits(), t_i128),
+        ((-5.5f64).to_bits(), t_u128),
+        ((987654.25f64).to_bits(), t_u128),
+        ((1e30f64).to_bits(), t_i128),
+    ] {
+        let lf = push_local(&mut main, t_f64);
+        push_instr(
+            &mut main,
+            Some(lf),
+            LoweredInstrKind::Const(LoweredOperand::Float(bits)),
+        );
+        let out = push_local(&mut main, dst_ty);
+        push_instr(
+            &mut main,
+            Some(out),
+            LoweredInstrKind::Cast {
+                operand: lf,
+                target_type: dst_ty,
+            },
+        );
+        push_instr(
+            &mut main,
+            None,
+            LoweredInstrKind::RuntimeHook {
+                intrinsic: echo_id,
+                args: vec![out],
+                error_type: None,
+            },
+        );
+    }
+
+    // UnaryOp::Not on u128
+    let l_not = push_local(&mut main, t_u128);
+    push_instr(
+        &mut main,
+        Some(l_not),
+        LoweredInstrKind::UnaryOp {
+            op: fol_lower::LoweredUnaryOp::Not,
+            operand: l_ubig,
+        },
+    );
+    push_instr(
+        &mut main,
+        None,
+        LoweredInstrKind::RuntimeHook {
+            intrinsic: echo_id,
+            args: vec![l_not],
+            error_type: None,
+        },
+    );
+
+    let l_zero = push_local(&mut main, t_i64);
+    push_instr(
+        &mut main,
+        Some(l_zero),
+        LoweredInstrKind::Const(LoweredOperand::Int(0)),
+    );
+    main.blocks.get_mut(LoweredBlockId(0)).unwrap().terminator = Some(LoweredTerminator::Return {
+        value: Some(l_zero),
+    });
+    pkg.routines.push(LoweredRoutineId(0));
+    pkg.routine_decls.insert(LoweredRoutineId(0), main);
+    let mut packages = BTreeMap::new();
+    packages.insert(entry_id.clone(), pkg);
+    let ws = LoweredWorkspace::new(
+        entry_id.clone(),
+        packages,
+        vec![LoweredEntryCandidate {
+            package_identity: entry_id,
+            routine_id: LoweredRoutineId(0),
+            name: "main".to_string(),
+        }],
+        table,
+        LoweredSourceMap::new(),
+        LoweredRecoverableAbi::v1(t_bool),
+    );
+    let (direct_out, rust_out) = compile_workspace_direct_and_rust("diff_cast_128", ws, &[]);
+    assert_eq!(direct_out, rust_out, "128-bit cast parity mismatch");
+}
+
+#[test]
+fn diff_aggregate_equality_ordering_and_echo() {
+    assert_direct_matches_rust(
+        "diff_agg_echo",
+        r#"
+typ Point: rec = {
+    x: int;
+    y: str;
+};
+
+typ Tag: ent = {
+    con Unit;
+    con Num: int;
+    con Pair: Point;
+};
+
+pro[] main(): int = {
+    var p1: Point = { x = 1, y = "hi" };
+    .echo(p1);
+
+    var t1: Tag = Tag::Unit;
+    var t2: Tag = Tag::Num(42);
+    var t3: Tag = Tag::Pair(p1);
+    .echo(t1);
+    .echo(t2);
+    .echo(t3);
+
+    var arr: arr[int, 3] = { 1, 2, 3 };
+    var v: vec[int] = { 4, 5, 6 };
+    var sq: seq[str] = { "x", "y" };
+    var st: set[int] = { 10 };
+    var mp: map[str, int] = { { "b", 2 }, { "a", 1 } };
+    var o1: opt[int] = 9;
+    var o2: opt[int] = nil;
+    var e1: err[str] = "boom";
+    var e2: err[str] = nil;
+
+    .echo(arr);
+    .echo(v);
+    .echo(sq);
+    .echo(st);
+    .echo(mp);
+    .echo(o1);
+    .echo(o2);
+    .echo(e1);
+    .echo(e2);
+    return 0;
+};
+"#,
+    );
+
+    // Differential MIR test for structural aggregate ==/!=/</<=/>/>= (Record, FltBox with NaN,
+    // Vec, Map, Optional) comparing DirectDev vs Rust byte-for-byte.
+    use crate::testing::package_identity;
+    use fol_lower::{
+        LoweredBinaryOp, LoweredBlock, LoweredBlockId, LoweredBuiltinType, LoweredEntryCandidate,
+        LoweredFieldLayout, LoweredInstr, LoweredInstrId, LoweredInstrKind, LoweredLinearKind,
+        LoweredLocal, LoweredLocalId, LoweredOperand, LoweredPackage, LoweredPackageId,
+        LoweredRecoverableAbi, LoweredRoutine, LoweredRoutineId, LoweredRoutineType,
+        LoweredSourceMap, LoweredSourceUnit, LoweredTerminator, LoweredType, LoweredTypeDecl,
+        LoweredTypeDeclKind, LoweredTypeTable, LoweredWorkspace,
+    };
+    use fol_resolver::{PackageSourceKind, SourceUnitId, SymbolId};
+    use fol_types::{FloatWidth, IntWidth};
+    use std::collections::BTreeMap;
+
+    let entry_id = package_identity("agg_cmp", PackageSourceKind::Entry, "/workspace/agg_cmp");
+    let mut table = LoweredTypeTable::new();
+    let t_bool = table.intern_builtin(LoweredBuiltinType::Bool);
+    let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+    let t_f64 = table.intern_builtin(LoweredBuiltinType::Float(FloatWidth::F64));
+    let t_str = table.intern_builtin(LoweredBuiltinType::Str);
+    let t_pt_rec = table.intern(LoweredType::Record {
+        fields: BTreeMap::from([("x".to_string(), t_i64), ("y".to_string(), t_str)]),
+        finalized: false,
+        nominal: Some("agg_cmp::Pt".to_string()),
+    });
+    let t_fbox_rec = table.intern(LoweredType::Record {
+        fields: BTreeMap::from([("v".to_string(), t_f64)]),
+        finalized: false,
+        nominal: Some("agg_cmp::FBox".to_string()),
+    });
+    let t_pt = t_pt_rec;
+    let t_fbox = t_fbox_rec;
+    let t_vec = table.intern(LoweredType::Vector {
+        element_type: t_i64,
+    });
+    let t_opt = table.intern(LoweredType::Optional { inner: t_i64 });
+    let t_map = table.intern(LoweredType::Map {
+        key_type: t_str,
+        value_type: t_i64,
+    });
+    let main_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+        params: Vec::new(),
+        return_type: Some(t_i64),
+        error_type: None,
+    }));
+
+    let mut pkg = LoweredPackage::new(LoweredPackageId(0), entry_id.clone());
+    pkg.source_units.push(LoweredSourceUnit {
+        source_unit_id: SourceUnitId(0),
+        path: "agg_cmp/main.fol".to_string(),
+        package: "agg_cmp".to_string(),
+        namespace: "agg_cmp".to_string(),
+    });
+    pkg.types.extend([t_pt_rec, t_fbox_rec]);
+    pkg.type_decls.insert(
+        SymbolId(1),
+        LoweredTypeDecl {
+            symbol_id: SymbolId(1),
+            source_unit_id: SourceUnitId(0),
+            name: "Pt".to_string(),
+            runtime_type: t_pt_rec,
+            kind: LoweredTypeDeclKind::Record {
+                fields: vec![
+                    LoweredFieldLayout {
+                        name: "x".to_string(),
+                        type_id: t_i64,
+                    },
+                    LoweredFieldLayout {
+                        name: "y".to_string(),
+                        type_id: t_str,
+                    },
+                ],
+            },
+        },
+    );
+    pkg.type_decls.insert(
+        SymbolId(2),
+        LoweredTypeDecl {
+            symbol_id: SymbolId(2),
+            source_unit_id: SourceUnitId(0),
+            name: "FBox".to_string(),
+            runtime_type: t_fbox_rec,
+            kind: LoweredTypeDeclKind::Record {
+                fields: vec![LoweredFieldLayout {
+                    name: "v".to_string(),
+                    type_id: t_f64,
+                }],
+            },
+        },
+    );
+
+    let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+    main.source_unit_id = Some(SourceUnitId(0));
+    main.signature = Some(main_sig);
+    let _ = main.blocks.push(LoweredBlock {
+        id: LoweredBlockId(0),
+        instructions: Vec::new(),
+        terminator: None,
+    });
+    let echo_id = fol_intrinsics::intrinsic_by_canonical_name("echo")
+        .unwrap()
+        .id;
+    let push_local = |m: &mut LoweredRoutine, ty: fol_lower::LoweredTypeId| -> LoweredLocalId {
+        let id = LoweredLocalId(m.locals.len());
+        m.locals.push(LoweredLocal {
+            id,
+            type_id: Some(ty),
+            name: None,
+        })
+    };
+    let push_instr =
+        |m: &mut LoweredRoutine, result: Option<LoweredLocalId>, kind: LoweredInstrKind| {
+            let id = LoweredInstrId(m.instructions.len());
+            let pushed = m.instructions.push(LoweredInstr { id, result, kind });
+            m.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(pushed);
+        };
+    let emit_cmp_echo =
+        |m: &mut LoweredRoutine, op: LoweredBinaryOp, a: LoweredLocalId, b: LoweredLocalId| {
+            let r = push_local(m, t_bool);
+            push_instr(
+                m,
+                Some(r),
+                LoweredInstrKind::BinaryOp {
+                    op,
+                    left: a,
+                    right: b,
+                },
+            );
+            push_instr(
+                m,
+                None,
+                LoweredInstrKind::RuntimeHook {
+                    intrinsic: echo_id,
+                    args: vec![r],
+                    error_type: None,
+                },
+            );
+        };
+
+    let c1 = push_local(&mut main, t_i64);
+    let c2 = push_local(&mut main, t_i64);
+    let sa = push_local(&mut main, t_str);
+    let sb = push_local(&mut main, t_str);
+    push_instr(
+        &mut main,
+        Some(c1),
+        LoweredInstrKind::Const(LoweredOperand::Int(1)),
+    );
+    push_instr(
+        &mut main,
+        Some(c2),
+        LoweredInstrKind::Const(LoweredOperand::Int(2)),
+    );
+    push_instr(
+        &mut main,
+        Some(sa),
+        LoweredInstrKind::Const(LoweredOperand::Str("a".into())),
+    );
+    push_instr(
+        &mut main,
+        Some(sb),
+        LoweredInstrKind::Const(LoweredOperand::Str("b".into())),
+    );
+
+    let p1 = push_local(&mut main, t_pt);
+    let p2 = push_local(&mut main, t_pt);
+    let p3 = push_local(&mut main, t_pt);
+    push_instr(
+        &mut main,
+        Some(p1),
+        LoweredInstrKind::ConstructRecord {
+            type_id: t_pt,
+            fields: vec![("x".into(), c1), ("y".into(), sa)],
+        },
+    );
+    push_instr(
+        &mut main,
+        Some(p2),
+        LoweredInstrKind::ConstructRecord {
+            type_id: t_pt,
+            fields: vec![("x".into(), c1), ("y".into(), sa)],
+        },
+    );
+    push_instr(
+        &mut main,
+        Some(p3),
+        LoweredInstrKind::ConstructRecord {
+            type_id: t_pt,
+            fields: vec![("x".into(), c2), ("y".into(), sa)],
+        },
+    );
+    emit_cmp_echo(&mut main, LoweredBinaryOp::Eq, p1, p2);
+    emit_cmp_echo(&mut main, LoweredBinaryOp::Ne, p1, p3);
+    emit_cmp_echo(&mut main, LoweredBinaryOp::Lt, p1, p3);
+    emit_cmp_echo(&mut main, LoweredBinaryOp::Gt, p3, p1);
+    emit_cmp_echo(&mut main, LoweredBinaryOp::Le, p1, p2);
+
+    // Float NaN inside record
+    let l_nan = push_local(&mut main, t_f64);
+    push_instr(
+        &mut main,
+        Some(l_nan),
+        LoweredInstrKind::Const(LoweredOperand::Float(f64::NAN.to_bits())),
+    );
+    let fb = push_local(&mut main, t_fbox);
+    push_instr(
+        &mut main,
+        Some(fb),
+        LoweredInstrKind::ConstructRecord {
+            type_id: t_fbox,
+            fields: vec![("v".into(), l_nan)],
+        },
+    );
+    emit_cmp_echo(&mut main, LoweredBinaryOp::Eq, fb, fb);
+    emit_cmp_echo(&mut main, LoweredBinaryOp::Ne, fb, fb);
+    emit_cmp_echo(&mut main, LoweredBinaryOp::Lt, fb, fb);
+    emit_cmp_echo(&mut main, LoweredBinaryOp::Le, fb, fb);
+
+    // Vec comparison
+    let v1 = push_local(&mut main, t_vec);
+    let v2 = push_local(&mut main, t_vec);
+    push_instr(
+        &mut main,
+        Some(v1),
+        LoweredInstrKind::ConstructLinear {
+            kind: LoweredLinearKind::Vector,
+            type_id: t_vec,
+            elements: vec![c1, c2],
+        },
+    );
+    push_instr(
+        &mut main,
+        Some(v2),
+        LoweredInstrKind::ConstructLinear {
+            kind: LoweredLinearKind::Vector,
+            type_id: t_vec,
+            elements: vec![c1, c2, c1],
+        },
+    );
+    emit_cmp_echo(&mut main, LoweredBinaryOp::Eq, v1, v1);
+    emit_cmp_echo(&mut main, LoweredBinaryOp::Lt, v1, v2);
+    emit_cmp_echo(&mut main, LoweredBinaryOp::Gt, v2, v1);
+
+    // Optional Some vs Nil ordering (FolOption::Some < FolOption::Nil)
+    let o_some = push_local(&mut main, t_opt);
+    let o_nil = push_local(&mut main, t_opt);
+    push_instr(
+        &mut main,
+        Some(o_some),
+        LoweredInstrKind::ConstructOptional {
+            type_id: t_opt,
+            value: Some(c1),
+        },
+    );
+    push_instr(
+        &mut main,
+        Some(o_nil),
+        LoweredInstrKind::ConstructOptional {
+            type_id: t_opt,
+            value: None,
+        },
+    );
+    emit_cmp_echo(&mut main, LoweredBinaryOp::Eq, o_some, o_nil);
+    emit_cmp_echo(&mut main, LoweredBinaryOp::Lt, o_some, o_nil);
+    emit_cmp_echo(&mut main, LoweredBinaryOp::Gt, o_nil, o_some);
+
+    // Map comparison independent of insertion order
+    let m1 = push_local(&mut main, t_map);
+    let m2 = push_local(&mut main, t_map);
+    push_instr(
+        &mut main,
+        Some(m1),
+        LoweredInstrKind::ConstructMap {
+            type_id: t_map,
+            entries: vec![(sb, c2), (sa, c1)],
+        },
+    );
+    push_instr(
+        &mut main,
+        Some(m2),
+        LoweredInstrKind::ConstructMap {
+            type_id: t_map,
+            entries: vec![(sa, c1), (sb, c2)],
+        },
+    );
+    emit_cmp_echo(&mut main, LoweredBinaryOp::Eq, m1, m2);
+    emit_cmp_echo(&mut main, LoweredBinaryOp::Ne, m1, m2);
+
+    let l_zero = push_local(&mut main, t_i64);
+    push_instr(
+        &mut main,
+        Some(l_zero),
+        LoweredInstrKind::Const(LoweredOperand::Int(0)),
+    );
+    main.blocks.get_mut(LoweredBlockId(0)).unwrap().terminator = Some(LoweredTerminator::Return {
+        value: Some(l_zero),
+    });
+    pkg.routines.push(LoweredRoutineId(0));
+    pkg.routine_decls.insert(LoweredRoutineId(0), main);
+    let mut packages = BTreeMap::new();
+    packages.insert(entry_id.clone(), pkg);
+    let ws = LoweredWorkspace::new(
+        entry_id.clone(),
+        packages,
+        vec![LoweredEntryCandidate {
+            package_identity: entry_id,
+            routine_id: LoweredRoutineId(0),
+            name: "main".to_string(),
+        }],
+        table,
+        LoweredSourceMap::new(),
+        LoweredRecoverableAbi::v1(t_bool),
+    );
+    let (direct_out, rust_out) = compile_workspace_direct_and_rust("diff_agg_cmp_mir", ws, &[]);
+    assert_eq!(direct_out, rust_out, "aggregate comparison parity mismatch");
+}
+
+#[test]
+fn diff_parameterized_main_cli_args_and_usage_errors() {
+    let source = r#"
+pro[] main(a: int, b: u8, c: flt, d: f32, e: bol, f: chr, g: str): int = {
+    .echo(a);
+    .echo(b);
+    .echo(c);
+    .echo(d);
+    .echo(e);
+    .echo(f);
+    .echo(g);
+    return 0;
+};
+"#;
+    assert_direct_matches_rust_with_args(
+        "diff_param_main_ok",
+        source,
+        &["-42", "200", "3.5", "1.25", "true", "Z", "hello"],
+    );
+    assert_direct_matches_rust_with_args("diff_param_main_missing", source, &["-42", "200"]);
+    assert_direct_matches_rust_with_args(
+        "diff_param_main_overflow_u8",
+        source,
+        &["-42", "300", "3.5", "1.25", "true", "Z", "hello"],
+    );
+    assert_direct_matches_rust_with_args(
+        "diff_param_main_bad_bool",
+        source,
+        &["-42", "200", "3.5", "1.25", "maybe", "Z", "hello"],
+    );
+}
+
+#[test]
+fn direct_dev_array_slice_access_matches_slice_bound_semantics() {
+    use crate::testing::package_identity;
+    use fol_lower::{
+        LoweredBlock, LoweredBlockId, LoweredBuiltinType, LoweredEntryCandidate, LoweredInstr,
+        LoweredInstrId, LoweredInstrKind, LoweredLinearKind, LoweredLocal, LoweredLocalId,
+        LoweredOperand, LoweredPackage, LoweredPackageId, LoweredRecoverableAbi, LoweredRoutine,
+        LoweredRoutineId, LoweredRoutineType, LoweredSourceMap, LoweredTerminator, LoweredType,
+        LoweredTypeTable, LoweredWorkspace,
+    };
+    use fol_resolver::PackageSourceKind;
+    use fol_types::IntWidth;
+    use std::collections::BTreeMap;
+
+    let entry_id = package_identity(
+        "arr_slice",
+        PackageSourceKind::Entry,
+        "/workspace/arr_slice",
+    );
+    let mut table = LoweredTypeTable::new();
+    let t_bool = table.intern_builtin(LoweredBuiltinType::Bool);
+    let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+    let t_arr = table.intern(LoweredType::Array {
+        element_type: t_i64,
+        size: Some(5),
+    });
+    let t_vec = table.intern(LoweredType::Vector {
+        element_type: t_i64,
+    });
+    let main_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+        params: Vec::new(),
+        return_type: Some(t_i64),
+        error_type: None,
+    }));
+
+    let mut pkg = LoweredPackage::new(LoweredPackageId(0), entry_id.clone());
+    let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+    main.signature = Some(main_sig);
+    let _ = main.blocks.push(LoweredBlock {
+        id: LoweredBlockId(0),
+        instructions: Vec::new(),
+        terminator: None,
+    });
+
+    let echo_id = fol_intrinsics::intrinsic_by_canonical_name("echo")
+        .unwrap()
+        .id;
+    let push_local = |m: &mut LoweredRoutine, ty: fol_lower::LoweredTypeId| -> LoweredLocalId {
+        let id = LoweredLocalId(m.locals.len());
+        m.locals.push(LoweredLocal {
+            id,
+            type_id: Some(ty),
+            name: None,
+        })
+    };
+    let push_instr =
+        |m: &mut LoweredRoutine, result: Option<LoweredLocalId>, kind: LoweredInstrKind| {
+            let id = LoweredInstrId(m.instructions.len());
+            let pushed = m.instructions.push(LoweredInstr { id, result, kind });
+            m.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(pushed);
+        };
+
+    let mut elems = Vec::new();
+    for val in [10i128, 20, 30, 40, 50] {
+        let l = push_local(&mut main, t_i64);
+        push_instr(
+            &mut main,
+            Some(l),
+            LoweredInstrKind::Const(LoweredOperand::Int(val)),
+        );
+        elems.push(l);
+    }
+    let l_arr = push_local(&mut main, t_arr);
+    push_instr(
+        &mut main,
+        Some(l_arr),
+        LoweredInstrKind::ConstructLinear {
+            kind: LoweredLinearKind::Array,
+            type_id: t_arr,
+            elements: elems,
+        },
+    );
+
+    for (start_v, end_v) in [(1i128, 4i128), (-3, 5), (0, 100), (4, 2)] {
+        let ls = push_local(&mut main, t_i64);
+        let le = push_local(&mut main, t_i64);
+        let lsl = push_local(&mut main, t_vec);
+        push_instr(
+            &mut main,
+            Some(ls),
+            LoweredInstrKind::Const(LoweredOperand::Int(start_v)),
+        );
+        push_instr(
+            &mut main,
+            Some(le),
+            LoweredInstrKind::Const(LoweredOperand::Int(end_v)),
+        );
+        push_instr(
+            &mut main,
+            Some(lsl),
+            LoweredInstrKind::SliceAccess {
+                container: l_arr,
+                start: ls,
+                end: le,
+            },
+        );
+        push_instr(
+            &mut main,
+            None,
+            LoweredInstrKind::RuntimeHook {
+                intrinsic: echo_id,
+                args: vec![lsl],
+                error_type: None,
+            },
+        );
+    }
+
+    let l_zero = push_local(&mut main, t_i64);
+    push_instr(
+        &mut main,
+        Some(l_zero),
+        LoweredInstrKind::Const(LoweredOperand::Int(0)),
+    );
+    main.blocks.get_mut(LoweredBlockId(0)).unwrap().terminator = Some(LoweredTerminator::Return {
+        value: Some(l_zero),
+    });
+
+    pkg.routines.push(LoweredRoutineId(0));
+    pkg.routine_decls.insert(LoweredRoutineId(0), main);
+    let mut packages = BTreeMap::new();
+    packages.insert(entry_id.clone(), pkg);
+    let ws = LoweredWorkspace::new(
+        entry_id.clone(),
+        packages,
+        vec![LoweredEntryCandidate {
+            package_identity: entry_id,
+            routine_id: LoweredRoutineId(0),
+            name: "main".to_string(),
+        }],
+        table,
+        LoweredSourceMap::new(),
+        LoweredRecoverableAbi::v1(t_bool),
+    );
+
+    let session = BackendSession::new(ws);
+    let out_fixture = fol_testkit::TempFixture::new("arr_slice_out");
+    let cfg = BackendConfig {
+        target: BackendTarget::DirectDev,
+        build_profile: BackendBuildProfile::Debug,
+        mode: BackendMode::BuildArtifact,
+        ..BackendConfig::default()
+    };
+    let artifact = emit_backend_artifact(&session, &cfg, out_fixture.path())
+        .expect("DirectDev build for array slicing");
+    let BackendArtifact::CompiledBinary { binary_path, .. } = artifact else {
+        panic!("expected CompiledBinary");
+    };
+    let (code, stdout, stderr) = run_binary(Path::new(&binary_path), &[]);
+    assert_eq!(code, Some(0), "stderr={stderr}");
+    assert_eq!(
+        stdout,
+        "vec[20, 30, 40]\nvec[30, 40, 50]\nvec[10, 20, 30, 40, 50]\nvec[]\n"
+    );
+}
+
+#[test]
+fn diff_map_rc_key_overwrite_and_remove_drops_key() {
+    assert_direct_matches_rust(
+        "diff_map_rc_key_drop",
+        r#"
+pro[] make_shared(v: int): ptr[shared, int] = {
+    var x: int = v;
+    return [ref]x;
+};
+
+pro[] is_alive(w: ptr[weak, int]): int = {
+    var up: opt[ptr[shared, int]] = [upg]w;
+    when (up) {
+        on(p) { return 1; }
+        * { return 0; }
+    };
+    return 0;
+};
+
+pro[] insert_rc_key(m[bor, mut]: map[ptr[shared, int], int], key_val: int, mapped: int): ptr[weak, int] = {
+    var k: ptr[shared, int] = make_shared(key_val);
+    var w: ptr[weak, int] = [weak]k;
+    m.insert(k, mapped);
+    return w;
+};
+
+pro[] insert_rc_key_capture(m[bor, mut]: map[ptr[shared, int], int], key_val: int, mapped: int): ptr[weak, int] = {
+    var k: ptr[shared, int] = make_shared(key_val);
+    var w: ptr[weak, int] = [weak]k;
+    var prev: opt[int] = m.insert(k, mapped);
+    .echo(prev);
+    return w;
+};
+
+pro[] remove_rc_key(m[bor, mut]: map[ptr[shared, int], int], key_val: int): opt[int] = {
+    var probe: ptr[shared, int] = make_shared(key_val);
+    return m.remove(probe);
+};
+
+pro[] remove_rc_key_discard(m[bor, mut]: map[ptr[shared, int], int], key_val: int): non = {
+    var probe: ptr[shared, int] = make_shared(key_val);
+    m.remove(probe);
+};
+
+pro[] insert_rc_kv(
+    m[bor, mut]: map[ptr[shared, int], ptr[shared, int]],
+    k_val: int,
+    v_val: int,
+): vec[ptr[weak, int]] = {
+    var k: ptr[shared, int] = make_shared(k_val);
+    var v: ptr[shared, int] = make_shared(v_val);
+    var wk: ptr[weak, int] = [weak]k;
+    var wv: ptr[weak, int] = [weak]v;
+    m.insert(k, v);
+    return { wk, wv };
+};
+
+pro[] remove_rc_kv_discard(
+    m[bor, mut]: map[ptr[shared, int], ptr[shared, int]],
+    k_val: int,
+): non = {
+    var probe: ptr[shared, int] = make_shared(k_val);
+    m.remove(probe);
+};
+
+pro[] main(): int = {
+    var[mut] m: map[ptr[shared, int], int] = {};
+    var w1: ptr[weak, int] = insert_rc_key([bor]m, 10, 100);
+    .echo(is_alive(w1));
+
+    var w2: ptr[weak, int] = insert_rc_key([bor]m, 10, 200);
+    .echo(is_alive(w1));
+    .echo(is_alive(w2));
+
+    var w3: ptr[weak, int] = insert_rc_key_capture([bor]m, 10, 300);
+    .echo(is_alive(w1));
+    .echo(is_alive(w3));
+
+    var removed: opt[int] = remove_rc_key([bor]m, 10);
+    .echo(removed);
+    .echo(is_alive(w1));
+
+    var w4: ptr[weak, int] = insert_rc_key([bor]m, 20, 400);
+    .echo(is_alive(w4));
+    remove_rc_key_discard([bor]m, 20);
+    .echo(is_alive(w4));
+
+    var[mut] kv: map[ptr[shared, int], ptr[shared, int]] = {};
+    var p1: vec[ptr[weak, int]] = insert_rc_kv([bor]kv, 7, 70);
+    .echo(is_alive(p1[0]));
+    .echo(is_alive(p1[1]));
+    var p2: vec[ptr[weak, int]] = insert_rc_kv([bor]kv, 7, 80);
+    .echo(is_alive(p1[0]));
+    .echo(is_alive(p1[1]));
+    .echo(is_alive(p2[0]));
+    .echo(is_alive(p2[1]));
+    remove_rc_kv_discard([bor]kv, 7);
+    .echo(is_alive(p1[0]));
+    .echo(is_alive(p2[1]));
+    return 0;
+};
+"#,
+    );
+}
+
+#[test]
+fn diff_echo_borrowed_owned_returns_owned() {
+    assert_direct_matches_rust(
+        "diff_echo_bor_owned",
+        r#"
+typ BoxedVal: rec = {
+    v: int;
+};
+
+pro[] echo_bor_rec(x[bor]: BoxedVal): BoxedVal = {
+    return .echo(x);
+};
+
+pro[] echo_owned_rec(x: @BoxedVal): @BoxedVal = {
+    return .echo([mov]x);
+};
+
+pro[] main(): int = {
+    var r: BoxedVal = { v = 55 };
+    var echoed_r: BoxedVal = echo_bor_rec([bor]r);
+    .echo(echoed_r.v);
+
+    @var b: BoxedVal = { v = 77 };
+    @var b2: BoxedVal = echo_owned_rec([mov]b);
+    .echo(b2.v);
+    return 0;
+};
+"#,
+    );
+
+    // Explicitly exercise RuntimeHook::echo with arg: Borrowed<Owned<i64>> and res: Owned<i64>
+    // so hooks.rs preserves the Owned pointer level instead of reading i64 as a heap pointer.
+    use crate::testing::package_identity;
+    use fol_lower::{
+        LoweredBlock, LoweredBlockId, LoweredBuiltinType, LoweredEntryCandidate, LoweredInstr,
+        LoweredInstrId, LoweredInstrKind, LoweredLocal, LoweredLocalId, LoweredOperand,
+        LoweredPackage, LoweredPackageId, LoweredRecoverableAbi, LoweredRoutine, LoweredRoutineId,
+        LoweredRoutineType, LoweredSourceMap, LoweredTerminator, LoweredType, LoweredTypeTable,
+        LoweredWorkspace,
+    };
+    use fol_resolver::PackageSourceKind;
+    use fol_types::IntWidth;
+    use std::collections::BTreeMap;
+
+    let entry_id = package_identity(
+        "echo_bor_owned_mir",
+        PackageSourceKind::Entry,
+        "/workspace/echo_bor_owned_mir",
+    );
+    let mut table = LoweredTypeTable::new();
+    let t_bool = table.intern_builtin(LoweredBuiltinType::Bool);
+    let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+    let t_owned = table.intern(LoweredType::Owned { inner: t_i64 });
+    let t_bor_owned = table.intern(LoweredType::Borrowed {
+        inner: t_owned,
+        mutable: false,
+    });
+    let main_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+        params: Vec::new(),
+        return_type: Some(t_i64),
+        error_type: None,
+    }));
+
+    let mut pkg = LoweredPackage::new(LoweredPackageId(0), entry_id.clone());
+    let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+    main.signature = Some(main_sig);
+    let _ = main.blocks.push(LoweredBlock {
+        id: LoweredBlockId(0),
+        instructions: Vec::new(),
+        terminator: None,
+    });
+    let echo_id = fol_intrinsics::intrinsic_by_canonical_name("echo")
+        .unwrap()
+        .id;
+    let push_local = |m: &mut LoweredRoutine, ty: fol_lower::LoweredTypeId| -> LoweredLocalId {
+        let id = LoweredLocalId(m.locals.len());
+        m.locals.push(LoweredLocal {
+            id,
+            type_id: Some(ty),
+            name: None,
+        })
+    };
+    let push_instr =
+        |m: &mut LoweredRoutine, result: Option<LoweredLocalId>, kind: LoweredInstrKind| {
+            let id = LoweredInstrId(m.instructions.len());
+            let pushed = m.instructions.push(LoweredInstr { id, result, kind });
+            m.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(pushed);
+        };
+
+    let l_val = push_local(&mut main, t_i64);
+    let l_owned = push_local(&mut main, t_owned);
+    let l_bor = push_local(&mut main, t_bor_owned);
+    let l_cloned = push_local(&mut main, t_owned);
+    let l_zero = push_local(&mut main, t_i64);
+    push_instr(
+        &mut main,
+        Some(l_val),
+        LoweredInstrKind::Const(LoweredOperand::Int(919)),
+    );
+    push_instr(
+        &mut main,
+        Some(l_owned),
+        LoweredInstrKind::ConstructOwned {
+            type_id: t_owned,
+            value: l_val,
+        },
+    );
+    push_instr(
+        &mut main,
+        Some(l_bor),
+        LoweredInstrKind::ConstructBorrow {
+            type_id: t_bor_owned,
+            owner: l_owned,
+            path: Vec::new(),
+            mutable: false,
+        },
+    );
+    push_instr(
+        &mut main,
+        Some(l_cloned),
+        LoweredInstrKind::RuntimeHook {
+            intrinsic: echo_id,
+            args: vec![l_bor],
+            error_type: None,
+        },
+    );
+    push_instr(
+        &mut main,
+        None,
+        LoweredInstrKind::RuntimeHook {
+            intrinsic: echo_id,
+            args: vec![l_cloned],
+            error_type: None,
+        },
+    );
+    push_instr(
+        &mut main,
+        Some(l_zero),
+        LoweredInstrKind::Const(LoweredOperand::Int(0)),
+    );
+    main.blocks.get_mut(LoweredBlockId(0)).unwrap().terminator = Some(LoweredTerminator::Return {
+        value: Some(l_zero),
+    });
+
+    pkg.routines.push(LoweredRoutineId(0));
+    pkg.routine_decls.insert(LoweredRoutineId(0), main);
+    let mut packages = BTreeMap::new();
+    packages.insert(entry_id.clone(), pkg);
+    let ws = LoweredWorkspace::new(
+        entry_id.clone(),
+        packages,
+        vec![LoweredEntryCandidate {
+            package_identity: entry_id,
+            routine_id: LoweredRoutineId(0),
+            name: "main".to_string(),
+        }],
+        table,
+        LoweredSourceMap::new(),
+        LoweredRecoverableAbi::v1(t_bool),
+    );
+
+    let session = BackendSession::new(ws);
+    let out_fixture = fol_testkit::TempFixture::new("echo_bor_owned_mir_out");
+    let cfg = BackendConfig {
+        target: BackendTarget::DirectDev,
+        build_profile: BackendBuildProfile::Debug,
+        mode: BackendMode::BuildArtifact,
+        ..BackendConfig::default()
+    };
+    let artifact = emit_backend_artifact(&session, &cfg, out_fixture.path())
+        .expect("DirectDev build for echo(bor[@int]) -> @int");
+    let BackendArtifact::CompiledBinary { binary_path, .. } = artifact else {
+        panic!("expected CompiledBinary");
+    };
+    let (code, stdout, stderr) = run_binary(Path::new(&binary_path), &[]);
+    assert_eq!(code, Some(0), "stderr={stderr}");
+    assert_eq!(stdout, "919\n919\n");
+}
+
+#[test]
+fn diff_in_place_vec_slice_aliasing_rc_and_owned() {
+    assert_direct_matches_rust(
+        "diff_inplace_vec_slice",
+        r#"
+pro[] make_shared(v: int): ptr[shared, int] = {
+    var x: int = v;
+    return [ref]x;
+};
+
+pro[] is_alive(w: ptr[weak, int]): int = {
+    var up: opt[ptr[shared, int]] = [upg]w;
+    when (up) {
+        on(p) { return 1; }
+        * { return 0; }
+    };
+    return 0;
+};
+
+pro[] push_rc(xs[bor, mut]: vec[ptr[shared, int]], v: int): ptr[weak, int] = {
+    var p: ptr[shared, int] = make_shared(v);
+    var w: ptr[weak, int] = [weak]p;
+    xs.push(p);
+    return w;
+};
+
+pro[] main(): int = {
+    var[mut] rc_v: vec[ptr[shared, int]] = {};
+    var w0: ptr[weak, int] = push_rc([bor]rc_v, 10);
+    var w1: ptr[weak, int] = push_rc([bor]rc_v, 20);
+    var w2: ptr[weak, int] = push_rc([bor]rc_v, 30);
+    var w3: ptr[weak, int] = push_rc([bor]rc_v, 40);
+
+    rc_v = rc_v[1:3];
+    .echo(.len(rc_v));
+    .echo(is_alive(w0));
+    .echo(is_alive(w1));
+    .echo(is_alive(w2));
+    .echo(is_alive(w3));
+    .echo(rc_v[0]);
+    .echo(rc_v[1]);
+
+    var[mut] nested: vec[vec[int]] = { { 1, 2 }, { 3, 4 }, { 5, 6 }, { 7, 8 } };
+    nested = nested[1:3];
+    .echo(nested);
+    return 0;
+};
+"#,
+    );
+}
+
+#[test]
+fn diff_set_and_map_with_float_total_order() {
+    assert_direct_matches_rust(
+        "diff_map_float_values",
+        r#"
+pro[] main(): int = {
+    var[mut] m: map[int, flt] = {};
+    m.insert(1, 2.5);
+    m.insert(2, -1.25);
+    var nan_v: flt = 0.0 / 0.0;
+    m.insert(3, nan_v);
+    .echo(.len(m));
+    .echo(m[1]);
+    .echo(m[2]);
+    .echo(m[3]);
+    .echo(m[3] == m[3]);
+    return 0;
+};
+"#,
+    );
+
+    // Build a set[flt] containing NaN, -1.0, 2.0, and a second NaN to verify __fol_ord_ty_<id>
+    // imposes a valid total order in BTreeSet without panicking on NaN.
+    use crate::testing::package_identity;
+    use fol_lower::{
+        LoweredBlock, LoweredBlockId, LoweredBuiltinType, LoweredEntryCandidate, LoweredInstr,
+        LoweredInstrId, LoweredInstrKind, LoweredLocal, LoweredLocalId, LoweredOperand,
+        LoweredPackage, LoweredPackageId, LoweredRecoverableAbi, LoweredRoutine, LoweredRoutineId,
+        LoweredRoutineType, LoweredSourceMap, LoweredTerminator, LoweredType, LoweredTypeTable,
+        LoweredWorkspace,
+    };
+    use fol_resolver::PackageSourceKind;
+    use fol_types::{FloatWidth, IntWidth};
+    use std::collections::BTreeMap;
+
+    let entry_id = package_identity(
+        "flt_set_ord",
+        PackageSourceKind::Entry,
+        "/workspace/flt_set_ord",
+    );
+    let mut table = LoweredTypeTable::new();
+    let t_bool = table.intern_builtin(LoweredBuiltinType::Bool);
+    let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+    let t_f64 = table.intern_builtin(LoweredBuiltinType::Float(FloatWidth::F64));
+    let t_set = table.intern(LoweredType::Set {
+        member_types: vec![t_f64],
+    });
+    let main_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+        params: Vec::new(),
+        return_type: Some(t_i64),
+        error_type: None,
+    }));
+
+    let mut pkg = LoweredPackage::new(LoweredPackageId(0), entry_id.clone());
+    let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+    main.signature = Some(main_sig);
+    let _ = main.blocks.push(LoweredBlock {
+        id: LoweredBlockId(0),
+        instructions: Vec::new(),
+        terminator: None,
+    });
+    let echo_id = fol_intrinsics::intrinsic_by_canonical_name("echo")
+        .unwrap()
+        .id;
+    let push_local = |m: &mut LoweredRoutine, ty: fol_lower::LoweredTypeId| -> LoweredLocalId {
+        let id = LoweredLocalId(m.locals.len());
+        m.locals.push(LoweredLocal {
+            id,
+            type_id: Some(ty),
+            name: None,
+        })
+    };
+    let push_instr =
+        |m: &mut LoweredRoutine, result: Option<LoweredLocalId>, kind: LoweredInstrKind| {
+            let id = LoweredInstrId(m.instructions.len());
+            let pushed = m.instructions.push(LoweredInstr { id, result, kind });
+            m.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(pushed);
+        };
+
+    let mut members = Vec::new();
+    for bits in [
+        f64::NAN.to_bits(),
+        (-1.5_f64).to_bits(),
+        2.25_f64.to_bits(),
+        f64::NAN.to_bits(),
+        (-0.0_f64).to_bits(),
+    ] {
+        let l = push_local(&mut main, t_f64);
+        push_instr(
+            &mut main,
+            Some(l),
+            LoweredInstrKind::Const(LoweredOperand::Float(bits)),
+        );
+        members.push(l);
+    }
+    let l_set = push_local(&mut main, t_set);
+    push_instr(
+        &mut main,
+        Some(l_set),
+        LoweredInstrKind::ConstructSet {
+            type_id: t_set,
+            members,
+        },
+    );
+    let l_len = push_local(&mut main, t_i64);
+    push_instr(
+        &mut main,
+        Some(l_len),
+        LoweredInstrKind::LengthOf { operand: l_set },
+    );
+    push_instr(
+        &mut main,
+        None,
+        LoweredInstrKind::RuntimeHook {
+            intrinsic: echo_id,
+            args: vec![l_len],
+            error_type: None,
+        },
+    );
+    push_instr(
+        &mut main,
+        None,
+        LoweredInstrKind::RuntimeHook {
+            intrinsic: echo_id,
+            args: vec![l_set],
+            error_type: None,
+        },
+    );
+
+    let l_zero = push_local(&mut main, t_i64);
+    push_instr(
+        &mut main,
+        Some(l_zero),
+        LoweredInstrKind::Const(LoweredOperand::Int(0)),
+    );
+    main.blocks.get_mut(LoweredBlockId(0)).unwrap().terminator = Some(LoweredTerminator::Return {
+        value: Some(l_zero),
+    });
+
+    pkg.routines.push(LoweredRoutineId(0));
+    pkg.routine_decls.insert(LoweredRoutineId(0), main);
+    let mut packages = BTreeMap::new();
+    packages.insert(entry_id.clone(), pkg);
+    let ws = LoweredWorkspace::new(
+        entry_id.clone(),
+        packages,
+        vec![LoweredEntryCandidate {
+            package_identity: entry_id,
+            routine_id: LoweredRoutineId(0),
+            name: "main".to_string(),
+        }],
+        table,
+        LoweredSourceMap::new(),
+        LoweredRecoverableAbi::v1(t_bool),
+    );
+
+    let session = BackendSession::new(ws);
+    let out_fixture = fol_testkit::TempFixture::new("flt_set_ord_out");
+    let cfg = BackendConfig {
+        target: BackendTarget::DirectDev,
+        build_profile: BackendBuildProfile::Debug,
+        mode: BackendMode::BuildArtifact,
+        ..BackendConfig::default()
+    };
+    let artifact = emit_backend_artifact(&session, &cfg, out_fixture.path())
+        .expect("DirectDev build for float set total order");
+    let BackendArtifact::CompiledBinary { binary_path, .. } = artifact else {
+        panic!("expected CompiledBinary");
+    };
+    let (code, stdout, stderr) = run_binary(Path::new(&binary_path), &[]);
+    assert_eq!(code, Some(0), "stderr={stderr}");
+    assert_eq!(stdout, "4\nset{-1.5, -0, 2.25, NaN}\n");
 }

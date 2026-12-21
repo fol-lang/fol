@@ -1,11 +1,12 @@
 //! Entry wrapper (`main`), global initializer (`__fol_init_globals`), and indirect-call thunks.
 
 use super::emit::{
-    mem_rbp, mem_rsp, reg64, FnBuilder, R10, R11, R12, RAX, RBP, RBX, RDI, RSI, RSP, SYSV_GPR_ARGS,
+    mem_rbp, mem_rsp, reg64, reg_xmm, FnBuilder, R10, R11, R12, R8, RAX, RBP, RBX, RCX, RDI, RDX,
+    RSI, RSP, SYSV_GPR_ARGS,
 };
 use super::instr::{
-    emit_deep_clone_value_at, emit_rc_inc_value_at, emit_store_operand_to_mem, type_contains_rc,
-    type_contains_vec,
+    emit_deep_clone_value_at, emit_rc_inc_value_at, emit_store_operand_to_mem, type_needs_clone,
+    type_needs_drop,
 };
 use super::{make_asma_function, return_is_int_type, ModuleContext};
 use crate::direct::layout::{align_up, checked_align_up, ParamLoc, RoutineAbi, ValueClass};
@@ -15,6 +16,7 @@ use fol_lower::{
     LoweredBuiltinType, LoweredGlobalId, LoweredGlobalInit, LoweredOperand, LoweredRoutineId,
     LoweredRoutineType, LoweredType, LoweredTypeId,
 };
+use fol_types::{FloatWidth, IntWidth};
 use std::collections::HashSet;
 
 pub fn emit_all_thunks(ctx: &mut ModuleContext<'_>) -> BackendResult<()> {
@@ -127,10 +129,10 @@ fn emit_forwarding_thunk(
     let vis_count = incoming_abi.params.len().saturating_sub(1);
     let mut cursor = 16u64 + (vis_count as u64) * 8;
 
-    // Allocate staging slots for by-ptr env captures that contain Vec/Seq so each call gets an independent copy.
+    // Allocate staging slots for env captures that need deep cloning so each call gets an independent copy.
     let mut env_clone_slots: Vec<Option<i64>> = vec![None; env_fields.len()];
     for (idx, (&env_ty, &(_, env_layout))) in env_types.iter().zip(env_fields.iter()).enumerate() {
-        let needs_clone_slot = outgoing_abi.params[idx].by_ptr && type_contains_vec(ctx, env_ty)?;
+        let needs_clone_slot = type_needs_clone(ctx, env_ty)?;
         if needs_clone_slot {
             let align = env_layout.align.max(1);
             let end = checked_align_up(cursor + env_layout.size, align).ok_or_else(|| {
@@ -178,13 +180,13 @@ fn emit_forwarding_thunk(
         }
     }
 
-    // Clone Vec/Seq env captures into staging slots and increment Rc refcounts for callee ownership.
+    // Clone heap-owning env captures into staging slots and increment Rc refcounts for callee ownership.
     for (idx, (&env_ty, &(env_off, _))) in env_types.iter().zip(env_fields.iter()).enumerate() {
         if let Some(slot_off) = env_clone_slots[idx] {
             b.lea_rbp(R10, slot_off);
             b.lea_base(R11, RBX, env_off as i64);
             emit_deep_clone_value_at(ctx, &mut b, env_ty, R10, R11)?;
-        } else if type_contains_rc(ctx, env_ty)? {
+        } else if type_needs_drop(ctx, env_ty)? {
             b.lea_base(R10, RBX, env_off as i64);
             emit_rc_inc_value_at(ctx, &mut b, env_ty, R10)?;
         }
@@ -206,7 +208,11 @@ fn emit_forwarding_thunk(
         if out_idx < env_len {
             let (env_off, env_layout) = env_fields[out_idx];
             if let Some(slot_off) = env_clone_slots[out_idx] {
-                b.lea_rbp(RAX, slot_off);
+                if out_param.by_ptr {
+                    b.lea_rbp(RAX, slot_off);
+                } else {
+                    b.load_from_mem(RAX, RBP, slot_off, env_layout);
+                }
                 b.emit2(
                     "mov",
                     Operand::Mem(mem_rsp(rsp_off, Some(64))),
@@ -274,7 +280,11 @@ fn emit_forwarding_thunk(
         if out_idx < env_len {
             let (env_off, env_layout) = env_fields[out_idx];
             if let Some(slot_off) = env_clone_slots[out_idx] {
-                b.lea_rbp(reg, slot_off);
+                if out_param.by_ptr {
+                    b.lea_rbp(reg, slot_off);
+                } else {
+                    b.load_from_mem(reg, RBP, slot_off, env_layout);
+                }
             } else if out_param.by_ptr {
                 b.lea_base(reg, RBX, env_off as i64);
             } else {
@@ -378,7 +388,7 @@ fn emit_init_global_operand(
     base: u8,
     disp: i64,
 ) -> BackendResult<()> {
-    let resolved = ctx.layout.peel_owned_and_named(type_id)?;
+    let resolved = ctx.layout.resolve_type_id(type_id)?;
     let shell_inner = match ctx.workspace.type_table().get(resolved) {
         Some(LoweredType::Optional { inner }) => Some(Some(*inner)),
         Some(LoweredType::Error { inner }) => Some(*inner),
@@ -473,13 +483,28 @@ pub fn emit_c_main(ctx: &mut ModuleContext<'_>) -> BackendResult<Function> {
     };
     let returns_int = return_is_int_type(ctx, sig.return_type);
 
-    let result_slot_bytes = if entry_abi.has_sret {
-        align_up(entry_abi.return_layout.size.max(1), 16)
+    let mut cursor = 16u64;
+    let mut param_offsets = Vec::with_capacity(entry_abi.params.len());
+    for param in &entry_abi.params {
+        let align = param.layout.align.max(1);
+        let end = checked_align_up(cursor + param.layout.size, align).ok_or_else(|| {
+            BackendError::new(BackendErrorKind::InvalidInput, "main frame overflow")
+        })?;
+        param_offsets.push(-(end as i64));
+        cursor = end;
+    }
+    let result_slot_off = if entry_abi.has_sret {
+        let align = entry_abi.return_layout.align.max(16);
+        let end = checked_align_up(cursor + entry_abi.return_layout.size.max(1), align)
+            .ok_or_else(|| {
+                BackendError::new(BackendErrorKind::InvalidInput, "main frame overflow")
+            })?;
+        cursor = end;
+        -(end as i64)
     } else {
         0
     };
-    let frame_size = result_slot_bytes;
-    let result_slot_off = -16 - (result_slot_bytes as i64);
+    let frame_size = align_up(cursor - 16, 16);
 
     let mut b = FnBuilder::new("main");
     b.emit_prologue(frame_size);
@@ -489,10 +514,151 @@ pub fn emit_c_main(ctx: &mut ModuleContext<'_>) -> BackendResult<Function> {
     }
     b.call_sym("__fol_init_globals");
 
+    // Parse CLI arguments for parameterized entry routines.
+    for (idx, (param, &slot_off)) in entry_abi
+        .params
+        .iter()
+        .zip(param_offsets.iter())
+        .enumerate()
+    {
+        let resolved_pty = ctx.layout.resolve_type_id(param.type_id)?;
+        let Some(ty) = ctx.workspace.type_table().get(resolved_pty).cloned() else {
+            return Err(BackendError::new(
+                BackendErrorKind::InvalidInput,
+                format!("entry parameter {idx} missing lowered type"),
+            ));
+        };
+        match ty {
+            LoweredType::Builtin(LoweredBuiltinType::Int(width)) => {
+                let spelling = width.fol_spelling();
+                let name_sym = ctx.intern_str(spelling.as_bytes());
+                if width.is_signed() {
+                    let (min_v, max_v) = match width {
+                        IntWidth::I8 => (i8::MIN as i64, i8::MAX as i64),
+                        IntWidth::I16 => (i16::MIN as i64, i16::MAX as i64),
+                        IntWidth::I32 => (i32::MIN as i64, i32::MAX as i64),
+                        _ => (i64::MIN, i64::MAX),
+                    };
+                    b.mov_ri(RDI, idx as i64);
+                    b.mov_ri(RSI, min_v);
+                    b.mov_ri(RDX, max_v);
+                    b.lea_sym(RCX, name_sym);
+                    b.mov_ri(R8, spelling.len() as i64);
+                    b.call_sym("fol_rt_entry_arg_i64");
+                } else {
+                    let max_u: u64 = match width {
+                        IntWidth::U8 => u8::MAX as u64,
+                        IntWidth::U16 => u16::MAX as u64,
+                        IntWidth::U32 => u32::MAX as u64,
+                        _ => u64::MAX,
+                    };
+                    b.mov_ri(RDI, idx as i64);
+                    b.mov_ri(RSI, max_u as i64);
+                    b.lea_sym(RDX, name_sym);
+                    b.mov_ri(RCX, spelling.len() as i64);
+                    b.call_sym("fol_rt_entry_arg_u64");
+                }
+                b.store_gpr_to_mem(RBP, slot_off, RAX, param.layout.size);
+            }
+            LoweredType::Builtin(LoweredBuiltinType::Float(width)) => {
+                let is_f32 = matches!(width, FloatWidth::F32);
+                let spelling = width.fol_spelling();
+                let name_sym = ctx.intern_str(spelling.as_bytes());
+                b.mov_ri(RDI, idx as i64);
+                b.mov_ri(RSI, i64::from(is_f32));
+                b.lea_sym(RDX, name_sym);
+                b.mov_ri(RCX, spelling.len() as i64);
+                b.call_sym("fol_rt_entry_arg_f64");
+                if is_f32 {
+                    b.emit2(
+                        "cvtsd2ss",
+                        Operand::Reg(reg_xmm(0)),
+                        Operand::Reg(reg_xmm(0)),
+                    );
+                    b.store_xmm_to_mem(RBP, slot_off, 0, 32);
+                } else {
+                    b.store_xmm_to_mem(RBP, slot_off, 0, 64);
+                }
+            }
+            LoweredType::Builtin(LoweredBuiltinType::Bool) => {
+                b.mov_ri(RDI, idx as i64);
+                b.call_sym("fol_rt_entry_arg_bool");
+                b.store_gpr_to_mem(RBP, slot_off, RAX, 1);
+            }
+            LoweredType::Builtin(LoweredBuiltinType::Char(_)) => {
+                b.mov_ri(RDI, idx as i64);
+                b.call_sym("fol_rt_entry_arg_char");
+                b.store_gpr_to_mem(RBP, slot_off, RAX, 4);
+            }
+            LoweredType::Builtin(LoweredBuiltinType::Str) => {
+                b.mov_ri(RDI, idx as i64);
+                b.lea_rbp(RSI, slot_off);
+                b.call_sym("fol_rt_entry_arg_str");
+            }
+            other => {
+                return Err(BackendError::new(
+                    BackendErrorKind::Unsupported,
+                    format!("unsupported entry CLI parameter type {other:?}"),
+                ));
+            }
+        }
+    }
+
+    let out_stack = align_up(entry_abi.stack_arg_bytes, 16);
+    if out_stack > 0 {
+        b.emit_sub_rsp(out_stack);
+    }
+
+    // Place outgoing arguments per entry_abi.
+    for (param, &slot_off) in entry_abi.params.iter().zip(param_offsets.iter()) {
+        if let ParamLoc::StackArg(callee_rbp_off) = param.loc {
+            let rsp_off = callee_rbp_off - 16;
+            if param.by_ptr {
+                b.lea_rbp(RAX, slot_off);
+                b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rsp(rsp_off, Some(64))),
+                    Operand::Reg(reg64(RAX)),
+                );
+            } else if let ValueClass::Float { bits } = param.layout.class {
+                b.load_xmm_from_mem(0, RBP, slot_off, bits);
+                b.store_xmm_to_mem(RSP, rsp_off, 0, bits);
+            } else {
+                b.load_from_mem(RAX, RBP, slot_off, param.layout);
+                b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rsp(rsp_off, Some(64))),
+                    Operand::Reg(reg64(RAX)),
+                );
+            }
+        }
+    }
+    for (param, &slot_off) in entry_abi.params.iter().zip(param_offsets.iter()) {
+        if let ParamLoc::RegXmm(xmm_idx) = param.loc {
+            let bits = match param.layout.class {
+                ValueClass::Float { bits } => bits,
+                _ => 64,
+            };
+            b.load_xmm_from_mem(xmm_idx, RBP, slot_off, bits);
+        }
+    }
+    for (param, &slot_off) in entry_abi.params.iter().zip(param_offsets.iter()) {
+        if let ParamLoc::RegGpr(gpr_idx) = param.loc {
+            let reg = SYSV_GPR_ARGS[gpr_idx as usize];
+            if param.by_ptr {
+                b.lea_rbp(reg, slot_off);
+            } else {
+                b.load_from_mem(reg, RBP, slot_off, param.layout);
+            }
+        }
+    }
     if entry_abi.has_sret {
         b.lea_rbp(RDI, result_slot_off);
     }
     b.call_sym(entry_sym);
+    if out_stack > 0 {
+        b.emit_add_rsp(out_stack);
+    }
 
     if let Some(rec) = &entry_abi.recover_layout {
         let err_ty = sig.error_type.ok_or_else(|| {
@@ -511,12 +677,23 @@ pub fn emit_c_main(ctx: &mut ModuleContext<'_>) -> BackendResult<Function> {
         b.jcc_label("jne", err_lbl.clone());
 
         if returns_int {
-            b.load_from_mem(
-                RAX,
-                RBP,
-                result_slot_off + rec.payload_offset as i64,
-                rec.ok_layout,
-            );
+            if rec.ok_layout.size == 16 {
+                b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RAX)),
+                    Operand::Mem(mem_rbp(
+                        result_slot_off + rec.payload_offset as i64,
+                        Some(64),
+                    )),
+                );
+            } else {
+                b.load_from_mem(
+                    RAX,
+                    RBP,
+                    result_slot_off + rec.payload_offset as i64,
+                    rec.ok_layout,
+                );
+            }
         } else {
             b.mov_ri(RAX, 0);
         }
@@ -540,6 +717,22 @@ pub fn emit_c_main(ctx: &mut ModuleContext<'_>) -> BackendResult<Function> {
                 Operand::Mem(mem_rbp(pay_off + 8, Some(64))),
             );
             b.call_sym("fol_rt_eprintln_str");
+        } else if let Some(signed_128) = ctx.int128_signedness(peeled_err)? {
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDI)),
+                Operand::Mem(mem_rbp(pay_off, Some(64))),
+            );
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RSI)),
+                Operand::Mem(mem_rbp(pay_off + 8, Some(64))),
+            );
+            b.call_sym(if signed_128 {
+                "fol_rt_eprintln_i128"
+            } else {
+                "fol_rt_eprintln_u128"
+            });
         } else {
             match rec.err_layout.class {
                 ValueClass::Int { signed: true, .. } => {
@@ -573,6 +766,12 @@ pub fn emit_c_main(ctx: &mut ModuleContext<'_>) -> BackendResult<Function> {
         b.jmp_label(epilogue);
     } else if !returns_int {
         b.mov_ri(RAX, 0);
+    } else if entry_abi.has_sret {
+        b.emit2(
+            "mov",
+            Operand::Reg(reg64(RAX)),
+            Operand::Mem(mem_rbp(result_slot_off, Some(64))),
+        );
     }
 
     b.emit_epilogue(frame_size);
