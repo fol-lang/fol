@@ -1,0 +1,578 @@
+//! Direct x86_64 ELF object emitter built on `asma`.
+
+pub mod emit;
+pub mod entry;
+pub mod hooks;
+pub mod instr;
+
+use super::eligibility::DirectEligibilityPlan;
+use super::layout::{
+    checked_align_up, LayoutCache, ParamAbi, ParamLoc, RoutineAbi, TypeLayout, ValueClass,
+};
+use crate::{BackendConfig, BackendError, BackendErrorKind, BackendResult, BackendSession};
+use asma::ir::{AbiParam, AbiSignature, AbiType, DataItem, Function, Module, Section};
+use asma::syntax::BodyParseContext;
+use asma::target::{Arch, CallingConv, TargetSpec};
+use fol_lower::{
+    LoweredAsmArm, LoweredAsmSpec, LoweredBuiltinType, LoweredGlobal, LoweredGlobalId,
+    LoweredRoutine, LoweredRoutineId, LoweredRoutineType, LoweredType, LoweredTypeId,
+    LoweredWorkspace,
+};
+use fol_resolver::{PackageIdentity, SymbolId};
+use fol_types::{FloatWidth, IntWidth};
+use std::collections::{BTreeSet, HashMap};
+
+pub fn emit_x86_64_object(
+    session: &BackendSession,
+    _config: &BackendConfig,
+    plan: &DirectEligibilityPlan,
+) -> BackendResult<Vec<u8>> {
+    let workspace = session.workspace();
+    let mut ctx = ModuleContext::new(workspace, plan);
+
+    ctx.emit_global_bss_slots()?;
+
+    let reachable: Vec<LoweredRoutineId> = plan.reachable_routines.iter().copied().collect();
+    for rid in reachable {
+        let routine = ctx.routine(rid)?;
+        if let Some((spec, arm)) = native_x86_64_asm_arm(routine) {
+            let func = build_native_asm_function(&ctx, routine, spec, arm)?;
+            ctx.text.functions.push(func);
+        } else {
+            let func = instr::emit_routine(&mut ctx, rid)?;
+            ctx.text.functions.push(func);
+        }
+    }
+
+    entry::emit_all_thunks(&mut ctx)?;
+    let init_fn = entry::emit_init_globals(&mut ctx)?;
+    ctx.text.functions.push(init_fn);
+    let main_fn = entry::emit_c_main(&mut ctx)?;
+    ctx.text.functions.push(main_fn);
+    instr::emit_all_type_helpers(&mut ctx)?;
+
+    let mut module = Module::new(Arch::X86_64, CallingConv::SysV64);
+    module.sections.push(ctx.text);
+    if !ctx.rodata.data.is_empty() {
+        module.sections.push(ctx.rodata);
+    }
+    if !ctx.bss.data.is_empty() {
+        module.sections.push(ctx.bss);
+    }
+
+    let assembled = asma::assemble_module(&module).map_err(|error| {
+        BackendError::new(
+            BackendErrorKind::EmissionFailure,
+            format!("direct backend x86_64 assembly failed: {error}"),
+        )
+    })?;
+    asma::object::emit_object(&assembled, TargetSpec::X86_64_LINUX_ELF).map_err(|error| {
+        BackendError::new(
+            BackendErrorKind::EmissionFailure,
+            format!("direct backend ELF emission failed: {error}"),
+        )
+    })
+}
+
+pub struct ModuleContext<'a> {
+    pub workspace: &'a LoweredWorkspace,
+    pub plan: &'a DirectEligibilityPlan,
+    pub layout: LayoutCache<'a>,
+    pub routines: HashMap<LoweredRoutineId, &'a LoweredRoutine>,
+    pub globals: HashMap<LoweredGlobalId, &'a LoweredGlobal>,
+    pub globals_by_symbol: HashMap<(PackageIdentity, SymbolId), LoweredGlobalId>,
+    pub text: Section,
+    pub rodata: Section,
+    pub bss: Section,
+    rodata_strings: HashMap<Vec<u8>, String>,
+    rodata_u64s: HashMap<u64, String>,
+    next_rodata_id: usize,
+    pub routine_thunks: BTreeSet<LoweredRoutineId>,
+    pub closure_thunks: BTreeSet<(LoweredRoutineId, usize)>,
+    pub pending_drop_types: Vec<LoweredTypeId>,
+    queued_drop_types: BTreeSet<LoweredTypeId>,
+    pub pending_inc_types: Vec<LoweredTypeId>,
+    queued_inc_types: BTreeSet<LoweredTypeId>,
+    pub pending_clone_types: Vec<LoweredTypeId>,
+    queued_clone_types: BTreeSet<LoweredTypeId>,
+}
+
+pub type EnvStructLayout = (u64, u64, Vec<(u64, TypeLayout)>);
+
+impl<'a> ModuleContext<'a> {
+    pub fn new(workspace: &'a LoweredWorkspace, plan: &'a DirectEligibilityPlan) -> Self {
+        let mut routines = HashMap::new();
+        let mut globals = HashMap::new();
+        let mut globals_by_symbol = HashMap::new();
+        for package in workspace.packages() {
+            for (&rid, routine) in &package.routine_decls {
+                routines.insert(rid, routine);
+            }
+            for (&gid, global) in &package.global_decls {
+                globals.insert(gid, global);
+                globals_by_symbol.insert((package.identity.clone(), global.symbol_id), gid);
+            }
+        }
+        Self {
+            workspace,
+            plan,
+            layout: LayoutCache::new(workspace),
+            routines,
+            globals,
+            globals_by_symbol,
+            text: Section::text(Arch::X86_64),
+            rodata: Section::rodata(),
+            bss: Section::bss(),
+            rodata_strings: HashMap::new(),
+            rodata_u64s: HashMap::new(),
+            next_rodata_id: 0,
+            routine_thunks: BTreeSet::new(),
+            closure_thunks: BTreeSet::new(),
+            pending_drop_types: Vec::new(),
+            queued_drop_types: BTreeSet::new(),
+            pending_inc_types: Vec::new(),
+            queued_inc_types: BTreeSet::new(),
+            pending_clone_types: Vec::new(),
+            queued_clone_types: BTreeSet::new(),
+        }
+    }
+
+    pub fn routine(&self, id: LoweredRoutineId) -> BackendResult<&'a LoweredRoutine> {
+        self.routines.get(&id).copied().ok_or_else(|| {
+            BackendError::new(
+                BackendErrorKind::InvalidInput,
+                format!("routine {:?} is missing from workspace", id),
+            )
+        })
+    }
+
+    pub fn global(&self, id: LoweredGlobalId) -> BackendResult<&'a LoweredGlobal> {
+        self.globals.get(&id).copied().ok_or_else(|| {
+            BackendError::new(
+                BackendErrorKind::InvalidInput,
+                format!("global {:?} is missing from workspace", id),
+            )
+        })
+    }
+
+    pub fn routine_symbol(&self, id: LoweredRoutineId) -> BackendResult<String> {
+        let routine = self.routine(id)?;
+        if let Some((spec, _)) = native_x86_64_asm_arm(routine) {
+            return Ok(spec.link_symbol.clone());
+        }
+        Ok(format!("__fol_fn_{}", id.0))
+    }
+
+    pub fn global_symbol(id: LoweredGlobalId) -> String {
+        format!("__fol_glob_{}", id.0)
+    }
+
+    pub fn routine_thunk_symbol(id: LoweredRoutineId) -> String {
+        format!("__fol_thunk_{}", id.0)
+    }
+
+    pub fn closure_thunk_symbol(id: LoweredRoutineId, env_len: usize) -> String {
+        format!("__fol_cthunk_{}_{}", id.0, env_len)
+    }
+
+    pub fn drop_type_symbol(id: LoweredTypeId) -> String {
+        format!("__fol_drop_ty_{}", id.0)
+    }
+
+    pub fn inc_type_symbol(id: LoweredTypeId) -> String {
+        format!("__fol_inc_ty_{}", id.0)
+    }
+
+    pub fn clone_type_symbol(id: LoweredTypeId) -> String {
+        format!("__fol_clone_ty_{}", id.0)
+    }
+
+    pub fn queue_drop_type(&mut self, type_id: LoweredTypeId) -> BackendResult<String> {
+        let key = self.layout.peel_owned_preserve_decl(type_id)?;
+        if self.queued_drop_types.insert(key) {
+            self.pending_drop_types.push(key);
+        }
+        Ok(Self::drop_type_symbol(key))
+    }
+
+    pub fn queue_inc_type(&mut self, type_id: LoweredTypeId) -> BackendResult<String> {
+        let key = self.layout.peel_owned_preserve_decl(type_id)?;
+        if self.queued_inc_types.insert(key) {
+            self.pending_inc_types.push(key);
+        }
+        Ok(Self::inc_type_symbol(key))
+    }
+
+    pub fn queue_clone_type(&mut self, type_id: LoweredTypeId) -> BackendResult<String> {
+        let key = self.layout.peel_owned_preserve_decl(type_id)?;
+        if self.queued_clone_types.insert(key) {
+            self.pending_clone_types.push(key);
+        }
+        Ok(Self::clone_type_symbol(key))
+    }
+
+    pub fn intern_str(&mut self, bytes: &[u8]) -> String {
+        if let Some(existing) = self.rodata_strings.get(bytes) {
+            return existing.clone();
+        }
+        let id = self.next_rodata_id;
+        self.next_rodata_id += 1;
+        let sym = format!("__fol_ro_str_{id}");
+        self.rodata.data.push(DataItem::Label {
+            name: sym.clone(),
+            export: false,
+        });
+        if !bytes.is_empty() {
+            self.rodata.data.push(DataItem::Bytes(bytes.to_vec()));
+        }
+        self.rodata.data.push(DataItem::U8(0));
+        self.rodata_strings.insert(bytes.to_vec(), sym.clone());
+        sym
+    }
+
+    pub fn intern_u64(&mut self, value: u64) -> String {
+        if let Some(existing) = self.rodata_u64s.get(&value) {
+            return existing.clone();
+        }
+        let id = self.next_rodata_id;
+        self.next_rodata_id += 1;
+        let sym = format!("__fol_ro_u64_{id}");
+        self.rodata.data.push(DataItem::Align(8));
+        self.rodata.data.push(DataItem::Label {
+            name: sym.clone(),
+            export: false,
+        });
+        self.rodata.data.push(DataItem::U64(value));
+        self.rodata_u64s.insert(value, sym.clone());
+        sym
+    }
+
+    fn emit_global_bss_slots(&mut self) -> BackendResult<()> {
+        let gids: Vec<LoweredGlobalId> = self.plan.reachable_globals.iter().copied().collect();
+        for gid in gids {
+            let global = self.global(gid)?;
+            let layout = self.layout.layout_of(global.type_id)?;
+            let align = layout.align.max(1);
+            let size = layout.size.max(1) as usize;
+            self.bss.data.push(DataItem::Align(align));
+            self.bss.data.push(DataItem::Label {
+                name: Self::global_symbol(gid),
+                export: false,
+            });
+            self.bss.data.push(DataItem::Zero(size));
+        }
+        Ok(())
+    }
+
+    /// Computes the uniform indirect-call thunk ABI: `(sret?, env_ptr, visible_params...)`.
+    pub fn thunk_abi_for_signature(
+        &mut self,
+        sig: &LoweredRoutineType,
+    ) -> BackendResult<RoutineAbi> {
+        let base = self.layout.signature_abi(None, sig)?;
+        let mut next_gpr: u8 = if base.has_sret { 2 } else { 1 };
+        let mut next_xmm: u8 = 0;
+        let mut next_stack_offset: i64 = 16;
+
+        let mut params = Vec::with_capacity(sig.params.len() + 1);
+        let env_loc = if base.has_sret {
+            ParamLoc::RegGpr(1)
+        } else {
+            ParamLoc::RegGpr(0)
+        };
+        params.push(ParamAbi {
+            type_id: LoweredTypeId(0),
+            layout: TypeLayout {
+                size: 8,
+                align: 8,
+                class: ValueClass::Ptr,
+            },
+            loc: env_loc,
+            by_ptr: false,
+        });
+
+        for &param_ty in &sig.params {
+            let layout = self.layout.layout_of(param_ty)?;
+            let (loc, by_ptr) = if layout.is_zero_sized() {
+                (ParamLoc::None, false)
+            } else {
+                match layout.class {
+                    ValueClass::Float { .. } => {
+                        let loc = if next_xmm < 8 {
+                            let r = ParamLoc::RegXmm(next_xmm);
+                            next_xmm += 1;
+                            r
+                        } else {
+                            let s = ParamLoc::StackArg(next_stack_offset);
+                            next_stack_offset += 8;
+                            s
+                        };
+                        (loc, false)
+                    }
+                    ValueClass::Aggregate => {
+                        let loc = if next_gpr < 6 {
+                            let r = ParamLoc::RegGpr(next_gpr);
+                            next_gpr += 1;
+                            r
+                        } else {
+                            let s = ParamLoc::StackArg(next_stack_offset);
+                            next_stack_offset += 8;
+                            s
+                        };
+                        (loc, true)
+                    }
+                    _ => {
+                        let loc = if next_gpr < 6 {
+                            let r = ParamLoc::RegGpr(next_gpr);
+                            next_gpr += 1;
+                            r
+                        } else {
+                            let s = ParamLoc::StackArg(next_stack_offset);
+                            next_stack_offset += 8;
+                            s
+                        };
+                        (loc, false)
+                    }
+                }
+            };
+            params.push(ParamAbi {
+                type_id: param_ty,
+                layout,
+                loc,
+                by_ptr,
+            });
+        }
+
+        Ok(RoutineAbi {
+            has_sret: base.has_sret,
+            return_loc: base.return_loc,
+            return_layout: base.return_layout,
+            recover_layout: base.recover_layout,
+            params,
+            stack_arg_bytes: (next_stack_offset - 16) as u64,
+        })
+    }
+
+    pub fn env_struct_layout(
+        &mut self,
+        env_types: &[LoweredTypeId],
+    ) -> BackendResult<EnvStructLayout> {
+        let mut offset = 0u64;
+        let mut max_align = 1u64;
+        let mut fields = Vec::with_capacity(env_types.len());
+        for &ty in env_types {
+            let layout = self.layout.layout_of(ty)?;
+            let align = layout.align.max(1);
+            offset = checked_align_up(offset, align).ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    "closure environment layout overflow",
+                )
+            })?;
+            max_align = max_align.max(align);
+            fields.push((offset, layout));
+            offset = offset.checked_add(layout.size).ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    "closure environment layout overflow",
+                )
+            })?;
+        }
+        let size = checked_align_up(offset, max_align).ok_or_else(|| {
+            BackendError::new(
+                BackendErrorKind::InvalidInput,
+                "closure environment layout overflow",
+            )
+        })?;
+        Ok((size, max_align, fields))
+    }
+
+    pub fn peel_owned_and_borrowed(
+        &self,
+        mut type_id: LoweredTypeId,
+    ) -> BackendResult<LoweredTypeId> {
+        loop {
+            type_id = self.layout.resolve_type_id(type_id)?;
+            match self.workspace.type_table().get(type_id) {
+                Some(LoweredType::Owned { inner }) | Some(LoweredType::Borrowed { inner, .. }) => {
+                    type_id = *inner;
+                }
+                _ => return Ok(type_id),
+            }
+        }
+    }
+
+    pub fn peel_owned_and_borrowed_preserve_named(
+        &self,
+        mut type_id: LoweredTypeId,
+    ) -> LoweredTypeId {
+        loop {
+            match self.workspace.type_table().get(type_id) {
+                Some(LoweredType::Owned { inner }) | Some(LoweredType::Borrowed { inner, .. }) => {
+                    type_id = *inner;
+                }
+                _ => return type_id,
+            }
+        }
+    }
+
+    pub fn is_borrowed_type(&self, type_id: LoweredTypeId) -> BackendResult<bool> {
+        let peeled = self.layout.peel_owned_and_named(type_id)?;
+        Ok(matches!(
+            self.workspace.type_table().get(peeled),
+            Some(LoweredType::Borrowed { .. })
+        ))
+    }
+
+    pub fn is_mut_borrowed_type(&self, type_id: LoweredTypeId) -> BackendResult<bool> {
+        let peeled = self.layout.peel_owned_and_named(type_id)?;
+        Ok(matches!(
+            self.workspace.type_table().get(peeled),
+            Some(LoweredType::Borrowed { mutable: true, .. })
+        ))
+    }
+}
+
+pub fn native_x86_64_asm_arm(
+    routine: &LoweredRoutine,
+) -> Option<(&LoweredAsmSpec, &LoweredAsmArm)> {
+    let spec = routine.asm_spec.as_ref()?;
+    let arm = spec.arms.iter().find(|arm| {
+        (arm.arch == "x86_64" || Arch::parse(&arm.arch) == Some(Arch::X86_64))
+            && arm.features.is_empty()
+    })?;
+    Some((spec, arm))
+}
+
+fn lowered_type_to_asma_abi(workspace: &LoweredWorkspace, id: LoweredTypeId) -> Option<AbiType> {
+    match workspace.type_table().get(id)? {
+        LoweredType::Builtin(LoweredBuiltinType::Never) => Some(AbiType::Void),
+        LoweredType::Builtin(LoweredBuiltinType::Bool) => Some(AbiType::Bool),
+        LoweredType::Builtin(LoweredBuiltinType::Char(_)) => Some(AbiType::U32),
+        LoweredType::Builtin(LoweredBuiltinType::Int(w)) => Some(match w {
+            IntWidth::I8 => AbiType::I8,
+            IntWidth::I16 => AbiType::I16,
+            IntWidth::I32 => AbiType::I32,
+            IntWidth::I64 | IntWidth::Arch => AbiType::I64,
+            IntWidth::U8 => AbiType::U8,
+            IntWidth::U16 => AbiType::U16,
+            IntWidth::U32 => AbiType::U32,
+            IntWidth::U64 | IntWidth::UArch => AbiType::U64,
+            IntWidth::I128 | IntWidth::U128 => return None,
+        }),
+        LoweredType::Builtin(LoweredBuiltinType::Float(w)) => Some(match w {
+            FloatWidth::F32 => AbiType::F32,
+            FloatWidth::F64 | FloatWidth::Arch => AbiType::F64,
+        }),
+        LoweredType::Pointer { raw: true, .. } | LoweredType::Borrowed { .. } => Some(AbiType::Ptr),
+        _ => None,
+    }
+}
+
+fn build_native_asm_function(
+    ctx: &ModuleContext<'_>,
+    routine: &LoweredRoutine,
+    spec: &LoweredAsmSpec,
+    arm: &LoweredAsmArm,
+) -> BackendResult<Function> {
+    let sig_id = routine.signature.ok_or_else(|| {
+        BackendError::new(
+            BackendErrorKind::InvalidInput,
+            format!("asm routine '{}' missing signature", routine.name),
+        )
+    })?;
+    let resolved_sig = ctx.layout.resolve_type_id(sig_id)?;
+    let Some(LoweredType::Routine(sig)) = ctx.workspace.type_table().get(resolved_sig) else {
+        return Err(BackendError::new(
+            BackendErrorKind::InvalidInput,
+            format!("asm routine '{}' signature is not a routine", routine.name),
+        ));
+    };
+    let full_params: Vec<LoweredTypeId> = routine
+        .receiver_type
+        .into_iter()
+        .chain(sig.params.iter().copied())
+        .collect();
+    let mut abi_params = Vec::with_capacity(full_params.len());
+    for (idx, &pty) in full_params.iter().enumerate() {
+        let resolved_pty = ctx.layout.resolve_type_id(pty)?;
+        let abi_ty = lowered_type_to_asma_abi(ctx.workspace, resolved_pty).ok_or_else(|| {
+            BackendError::new(
+                BackendErrorKind::InvalidInput,
+                format!(
+                    "asm routine '{}' param {idx} has unsupported ABI type",
+                    routine.name
+                ),
+            )
+        })?;
+        let name = spec
+            .param_names
+            .get(idx)
+            .cloned()
+            .unwrap_or_else(|| format!("p{idx}"));
+        abi_params.push(AbiParam { name, ty: abi_ty });
+    }
+    let abi_ret = match sig.return_type {
+        None => AbiType::Void,
+        Some(rt) => {
+            let resolved_rt = ctx.layout.resolve_type_id(rt)?;
+            lowered_type_to_asma_abi(ctx.workspace, resolved_rt).ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    format!(
+                        "asm routine '{}' return has unsupported ABI type",
+                        routine.name
+                    ),
+                )
+            })?
+        }
+    };
+    let asma_sig = AbiSignature::new(abi_params, abi_ret, CallingConv::SysV64);
+    let parse_ctx = BodyParseContext {
+        consts: spec.layout_consts.clone(),
+    };
+    let mut func = asma::syntax::parse_function_body(
+        &spec.link_symbol,
+        Arch::X86_64,
+        asma_sig,
+        &arm.body,
+        &parse_ctx,
+    )
+    .map_err(|error| {
+        BackendError::new(
+            BackendErrorKind::EmissionFailure,
+            format!("failed to assemble inline asm '{}': {error}", routine.name),
+        )
+    })?;
+    func.export = false;
+    func.allow_unsaved = spec.allow_unsaved;
+    Ok(func)
+}
+
+pub fn make_asma_function(
+    name: String,
+    export: bool,
+    items: Vec<asma::ir::FunctionItem>,
+) -> Function {
+    let mut func = Function::new(
+        name,
+        Arch::X86_64,
+        AbiSignature::new(Vec::new(), AbiType::Void, CallingConv::SysV64),
+    );
+    func.export = export;
+    func.items = items;
+    func
+}
+
+pub fn return_is_int_type(ctx: &ModuleContext<'_>, ret_ty: Option<LoweredTypeId>) -> bool {
+    let Some(ty) = ret_ty else {
+        return false;
+    };
+    let Ok(peeled) = ctx.layout.peel_owned_and_named(ty) else {
+        return false;
+    };
+    matches!(
+        ctx.workspace.type_table().get(peeled),
+        Some(LoweredType::Builtin(LoweredBuiltinType::Int(_)))
+    )
+}

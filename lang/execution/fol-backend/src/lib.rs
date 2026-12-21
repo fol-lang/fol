@@ -11,6 +11,7 @@ pub mod abi;
 mod auxiliary;
 mod config;
 mod control;
+pub mod direct;
 mod emit;
 mod error;
 mod identity;

@@ -1,12 +1,14 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendTarget {
     Rust,
+    DirectDev,
 }
 
 impl BackendTarget {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Rust => "rust",
+            Self::DirectDev => "direct-dev",
         }
     }
 }
@@ -278,6 +280,9 @@ mod tests {
 
     #[test]
     fn backend_config_defaults_to_effective_std_runtime_tier() {
+        assert_eq!(BackendConfig::default().target, super::BackendTarget::Rust);
+        assert_eq!(super::BackendTarget::Rust.as_str(), "rust");
+        assert_eq!(super::BackendTarget::DirectDev.as_str(), "direct-dev");
         assert_eq!(BackendConfig::default().fol_model, BackendFolModel::Std);
         assert_eq!(BackendFolModel::Core.as_str(), "core");
         assert_eq!(BackendFolModel::Memo.as_str(), "memo");

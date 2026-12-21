@@ -1,0 +1,580 @@
+//! Entry wrapper (`main`), global initializer (`__fol_init_globals`), and indirect-call thunks.
+
+use super::emit::{
+    mem_rbp, mem_rsp, reg64, FnBuilder, R10, R11, R12, RAX, RBP, RBX, RDI, RSI, RSP, SYSV_GPR_ARGS,
+};
+use super::instr::{
+    emit_deep_clone_value_at, emit_rc_inc_value_at, emit_store_operand_to_mem, type_contains_rc,
+    type_contains_vec,
+};
+use super::{make_asma_function, return_is_int_type, ModuleContext};
+use crate::direct::layout::{align_up, checked_align_up, ParamLoc, RoutineAbi, ValueClass};
+use crate::{BackendError, BackendErrorKind, BackendResult};
+use asma::ir::{Function, Operand};
+use fol_lower::{
+    LoweredBuiltinType, LoweredGlobalId, LoweredGlobalInit, LoweredOperand, LoweredRoutineId,
+    LoweredRoutineType, LoweredType, LoweredTypeId,
+};
+use std::collections::HashSet;
+
+pub fn emit_all_thunks(ctx: &mut ModuleContext<'_>) -> BackendResult<()> {
+    let routine_ids: Vec<LoweredRoutineId> = ctx.routine_thunks.iter().copied().collect();
+    for rid in routine_ids {
+        let func = emit_routine_thunk(ctx, rid)?;
+        ctx.text.functions.push(func);
+    }
+    let closure_specs: Vec<(LoweredRoutineId, usize)> =
+        ctx.closure_thunks.iter().copied().collect();
+    for (rid, env_len) in closure_specs {
+        let func = emit_closure_thunk(ctx, rid, env_len)?;
+        ctx.text.functions.push(func);
+    }
+    Ok(())
+}
+
+fn emit_routine_thunk(
+    ctx: &mut ModuleContext<'_>,
+    routine_id: LoweredRoutineId,
+) -> BackendResult<Function> {
+    let routine = ctx.routine(routine_id)?;
+    let sig_id = routine.signature.ok_or_else(|| {
+        BackendError::new(
+            BackendErrorKind::InvalidInput,
+            format!("routine '{}' missing signature for thunk", routine.name),
+        )
+    })?;
+    let resolved_sig = ctx.layout.resolve_type_id(sig_id)?;
+    let sig = match ctx.workspace.type_table().get(resolved_sig) {
+        Some(LoweredType::Routine(sig)) => sig.clone(),
+        _ => {
+            return Err(BackendError::new(
+                BackendErrorKind::InvalidInput,
+                "routine thunk signature is not a routine type",
+            ));
+        }
+    };
+    let incoming_abi = ctx.thunk_abi_for_signature(&sig)?;
+    let outgoing_abi = ctx.layout.routine_abi(routine)?;
+    let target_sym = ctx.routine_symbol(routine_id)?;
+    let thunk_name = ModuleContext::routine_thunk_symbol(routine_id);
+
+    emit_forwarding_thunk(
+        ctx,
+        thunk_name,
+        target_sym,
+        &incoming_abi,
+        &outgoing_abi,
+        &[],
+        &[],
+    )
+}
+
+fn emit_closure_thunk(
+    ctx: &mut ModuleContext<'_>,
+    routine_id: LoweredRoutineId,
+    env_len: usize,
+) -> BackendResult<Function> {
+    let routine = ctx.routine(routine_id)?;
+    let sig_id = routine.signature.ok_or_else(|| {
+        BackendError::new(
+            BackendErrorKind::InvalidInput,
+            format!("closure '{}' missing signature for thunk", routine.name),
+        )
+    })?;
+    let resolved_sig = ctx.layout.resolve_type_id(sig_id)?;
+    let full_sig = match ctx.workspace.type_table().get(resolved_sig) {
+        Some(LoweredType::Routine(sig)) => sig.clone(),
+        _ => {
+            return Err(BackendError::new(
+                BackendErrorKind::InvalidInput,
+                "closure thunk signature is not a routine type",
+            ));
+        }
+    };
+    let env_types = full_sig.params[..env_len].to_vec();
+    let visible_sig = LoweredRoutineType {
+        params: full_sig.params[env_len..].to_vec(),
+        return_type: full_sig.return_type,
+        error_type: full_sig.error_type,
+    };
+    let (_, _, env_fields) = ctx.env_struct_layout(&env_types)?;
+    let incoming_abi = ctx.thunk_abi_for_signature(&visible_sig)?;
+    let outgoing_abi = ctx.layout.routine_abi(routine)?;
+    let target_sym = ctx.routine_symbol(routine_id)?;
+    let thunk_name = ModuleContext::closure_thunk_symbol(routine_id, env_len);
+
+    emit_forwarding_thunk(
+        ctx,
+        thunk_name,
+        target_sym,
+        &incoming_abi,
+        &outgoing_abi,
+        &env_types,
+        &env_fields,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_forwarding_thunk(
+    ctx: &mut ModuleContext<'_>,
+    thunk_name: String,
+    target_sym: String,
+    incoming_abi: &RoutineAbi,
+    outgoing_abi: &RoutineAbi,
+    env_types: &[LoweredTypeId],
+    env_fields: &[(u64, crate::direct::layout::TypeLayout)],
+) -> BackendResult<Function> {
+    let vis_count = incoming_abi.params.len().saturating_sub(1);
+    let mut cursor = 16u64 + (vis_count as u64) * 8;
+
+    // Allocate staging slots for by-ptr env captures that contain Vec/Seq so each call gets an independent copy.
+    let mut env_clone_slots: Vec<Option<i64>> = vec![None; env_fields.len()];
+    for (idx, (&env_ty, &(_, env_layout))) in env_types.iter().zip(env_fields.iter()).enumerate() {
+        let needs_clone_slot = outgoing_abi.params[idx].by_ptr && type_contains_vec(ctx, env_ty)?;
+        if needs_clone_slot {
+            let align = env_layout.align.max(1);
+            let end = checked_align_up(cursor + env_layout.size, align).ok_or_else(|| {
+                BackendError::new(BackendErrorKind::InvalidInput, "thunk frame overflow")
+            })?;
+            env_clone_slots[idx] = Some(-(end as i64));
+            cursor = end;
+        }
+    }
+
+    let frame_size = align_up(cursor - 16, 16);
+    let mut b = FnBuilder::new(thunk_name.clone());
+    b.emit_prologue(frame_size);
+
+    if incoming_abi.has_sret {
+        b.mov_rr(R12, RDI);
+    }
+    let env_param_reg = if incoming_abi.has_sret { RSI } else { RDI };
+    b.mov_rr(RBX, env_param_reg);
+
+    // Spill all incoming visible arguments into [rbp - 16 - (i+1)*8].
+    for (idx, param) in incoming_abi.params[1..].iter().enumerate() {
+        let slot_off = -16 - ((idx as i64) + 1) * 8;
+        match param.loc {
+            ParamLoc::None => {}
+            ParamLoc::RegGpr(gpr_idx) => {
+                let reg = SYSV_GPR_ARGS[gpr_idx as usize];
+                b.store_gpr_to_mem(RBP, slot_off, reg, 8);
+            }
+            ParamLoc::RegXmm(xmm_idx) => {
+                let bits = match param.layout.class {
+                    ValueClass::Float { bits } => bits,
+                    _ => 64,
+                };
+                b.store_xmm_to_mem(RBP, slot_off, xmm_idx, bits);
+            }
+            ParamLoc::StackArg(in_rbp_off) => {
+                b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RAX)),
+                    Operand::Mem(mem_rbp(in_rbp_off, Some(64))),
+                );
+                b.store_gpr_to_mem(RBP, slot_off, RAX, 8);
+            }
+        }
+    }
+
+    // Clone Vec/Seq env captures into staging slots and increment Rc refcounts for callee ownership.
+    for (idx, (&env_ty, &(env_off, _))) in env_types.iter().zip(env_fields.iter()).enumerate() {
+        if let Some(slot_off) = env_clone_slots[idx] {
+            b.lea_rbp(R10, slot_off);
+            b.lea_base(R11, RBX, env_off as i64);
+            emit_deep_clone_value_at(ctx, &mut b, env_ty, R10, R11)?;
+        } else if type_contains_rc(ctx, env_ty)? {
+            b.lea_base(R10, RBX, env_off as i64);
+            emit_rc_inc_value_at(ctx, &mut b, env_ty, R10)?;
+        }
+    }
+
+    let out_stack = align_up(outgoing_abi.stack_arg_bytes, 16);
+    if out_stack > 0 {
+        b.emit_sub_rsp(out_stack);
+    }
+
+    let env_len = env_fields.len();
+
+    // 1. Outgoing stack arguments.
+    for (out_idx, out_param) in outgoing_abi.params.iter().enumerate() {
+        let ParamLoc::StackArg(callee_rbp_off) = out_param.loc else {
+            continue;
+        };
+        let rsp_off = callee_rbp_off - 16;
+        if out_idx < env_len {
+            let (env_off, env_layout) = env_fields[out_idx];
+            if let Some(slot_off) = env_clone_slots[out_idx] {
+                b.lea_rbp(RAX, slot_off);
+                b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rsp(rsp_off, Some(64))),
+                    Operand::Reg(reg64(RAX)),
+                );
+            } else if out_param.by_ptr {
+                b.lea_base(RAX, RBX, env_off as i64);
+                b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rsp(rsp_off, Some(64))),
+                    Operand::Reg(reg64(RAX)),
+                );
+            } else if let ValueClass::Float { bits } = env_layout.class {
+                b.load_xmm_from_mem(0, RBX, env_off as i64, bits);
+                b.store_xmm_to_mem(RSP, rsp_off, 0, bits);
+            } else {
+                b.load_from_mem(RAX, RBX, env_off as i64, env_layout);
+                b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rsp(rsp_off, Some(64))),
+                    Operand::Reg(reg64(RAX)),
+                );
+            }
+        } else {
+            let vis_idx = out_idx - env_len;
+            let slot_off = -16 - ((vis_idx as i64) + 1) * 8;
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rbp(slot_off, Some(64))),
+            );
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(rsp_off, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+        }
+    }
+
+    // 2. Outgoing XMM arguments.
+    for (out_idx, out_param) in outgoing_abi.params.iter().enumerate() {
+        let ParamLoc::RegXmm(xmm_idx) = out_param.loc else {
+            continue;
+        };
+        let bits = match out_param.layout.class {
+            ValueClass::Float { bits } => bits,
+            _ => 64,
+        };
+        if out_idx < env_len {
+            let (env_off, _) = env_fields[out_idx];
+            b.load_xmm_from_mem(xmm_idx, RBX, env_off as i64, bits);
+        } else {
+            let vis_idx = out_idx - env_len;
+            let slot_off = -16 - ((vis_idx as i64) + 1) * 8;
+            b.load_xmm_from_mem(xmm_idx, RBP, slot_off, bits);
+        }
+    }
+
+    // 3. Outgoing GPR arguments.
+    for (out_idx, out_param) in outgoing_abi.params.iter().enumerate() {
+        let ParamLoc::RegGpr(gpr_idx) = out_param.loc else {
+            continue;
+        };
+        let reg = SYSV_GPR_ARGS[gpr_idx as usize];
+        if out_idx < env_len {
+            let (env_off, env_layout) = env_fields[out_idx];
+            if let Some(slot_off) = env_clone_slots[out_idx] {
+                b.lea_rbp(reg, slot_off);
+            } else if out_param.by_ptr {
+                b.lea_base(reg, RBX, env_off as i64);
+            } else {
+                b.load_from_mem(reg, RBX, env_off as i64, env_layout);
+            }
+        } else {
+            let vis_idx = out_idx - env_len;
+            let slot_off = -16 - ((vis_idx as i64) + 1) * 8;
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(reg)),
+                Operand::Mem(mem_rbp(slot_off, Some(64))),
+            );
+        }
+    }
+
+    if outgoing_abi.has_sret {
+        b.mov_rr(RDI, R12);
+    }
+
+    b.call_sym(target_sym);
+    if out_stack > 0 {
+        b.emit_add_rsp(out_stack);
+    }
+    b.emit_epilogue(frame_size);
+    Ok(make_asma_function(thunk_name, false, b.items))
+}
+
+pub fn emit_init_globals(ctx: &mut ModuleContext<'_>) -> BackendResult<Function> {
+    let ordered = topo_sort_globals(ctx)?;
+    let mut b = FnBuilder::new("__fol_init_globals");
+    b.emit_prologue(0);
+
+    for gid in ordered {
+        let global = ctx.global(gid)?;
+        let layout = ctx.layout.layout_of(global.type_id)?;
+        let glob_sym = ModuleContext::global_symbol(gid);
+        match &global.initializer {
+            None => {}
+            Some(LoweredGlobalInit::Operand(op)) => {
+                b.lea_sym(RBX, glob_sym);
+                emit_init_global_operand(ctx, &mut b, global.type_id, op, RBX, 0)?;
+            }
+            Some(LoweredGlobalInit::GlobalRef { package, symbol }) => {
+                let target_gid = ctx
+                    .globals_by_symbol
+                    .get(&(package.clone(), *symbol))
+                    .copied()
+                    .ok_or_else(|| {
+                        BackendError::new(
+                            BackendErrorKind::InvalidInput,
+                            format!(
+                                "global '{}' references unresolved symbol {:?}",
+                                global.name, symbol
+                            ),
+                        )
+                    })?;
+                let target_sym = ModuleContext::global_symbol(target_gid);
+                b.lea_sym(R10, glob_sym);
+                b.lea_sym(R11, target_sym);
+                b.emit_copy_bytes(R10, R11, layout.size);
+            }
+            Some(LoweredGlobalInit::Record { fields }) => {
+                let rec = ctx.layout.record_layout(global.type_id)?;
+                b.lea_sym(RBX, glob_sym);
+                for (field_name, op) in fields {
+                    let f = rec.field(field_name).ok_or_else(|| {
+                        BackendError::new(
+                            BackendErrorKind::InvalidInput,
+                            format!(
+                                "global record '{}' missing field '{field_name}'",
+                                global.name
+                            ),
+                        )
+                    })?;
+                    emit_init_global_operand(ctx, &mut b, f.type_id, op, RBX, f.offset as i64)?;
+                }
+            }
+            Some(LoweredGlobalInit::Relation { .. }) => {
+                return Err(BackendError::new(
+                    BackendErrorKind::Unsupported,
+                    "relation global initializer is unsupported in direct backend",
+                ));
+            }
+        }
+    }
+
+    b.emit_epilogue(0);
+    Ok(make_asma_function(
+        "__fol_init_globals".to_string(),
+        false,
+        b.items,
+    ))
+}
+
+fn emit_init_global_operand(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    type_id: LoweredTypeId,
+    op: &LoweredOperand,
+    base: u8,
+    disp: i64,
+) -> BackendResult<()> {
+    let resolved = ctx.layout.peel_owned_and_named(type_id)?;
+    let shell_inner = match ctx.workspace.type_table().get(resolved) {
+        Some(LoweredType::Optional { inner }) => Some(Some(*inner)),
+        Some(LoweredType::Error { inner }) => Some(*inner),
+        _ => None,
+    };
+    if let Some(inner_opt) = shell_inner {
+        let shell = ctx.layout.shell_layout(resolved)?;
+        if matches!(op, LoweredOperand::Nil) {
+            b.lea_base(R10, base, disp);
+            b.emit_zero_bytes(R10, shell.size);
+            return Ok(());
+        }
+        if matches!(op, LoweredOperand::Global(_)) {
+            let layout = shell.as_type_layout();
+            return emit_store_operand_to_mem(ctx, b, op, base, disp, layout, None);
+        }
+        b.mov_ri(RAX, 1);
+        b.store_gpr_to_mem(base, disp, RAX, 1);
+        if let Some(inner_ty) = inner_opt {
+            emit_init_global_operand(
+                ctx,
+                b,
+                inner_ty,
+                op,
+                base,
+                disp + shell.payload_offset as i64,
+            )?;
+        }
+        return Ok(());
+    }
+    let layout = ctx.layout.layout_of(type_id)?;
+    emit_store_operand_to_mem(ctx, b, op, base, disp, layout, None)
+}
+
+fn topo_sort_globals(ctx: &ModuleContext<'_>) -> BackendResult<Vec<LoweredGlobalId>> {
+    let mut visited = HashSet::new();
+    let mut order = Vec::with_capacity(ctx.plan.reachable_globals.len());
+
+    fn visit(
+        ctx: &ModuleContext<'_>,
+        gid: LoweredGlobalId,
+        visited: &mut HashSet<LoweredGlobalId>,
+        order: &mut Vec<LoweredGlobalId>,
+    ) -> BackendResult<()> {
+        if !visited.insert(gid) {
+            return Ok(());
+        }
+        let global = ctx.global(gid)?;
+        let dep = match &global.initializer {
+            Some(LoweredGlobalInit::GlobalRef { package, symbol }) => ctx
+                .globals_by_symbol
+                .get(&(package.clone(), *symbol))
+                .copied(),
+            Some(LoweredGlobalInit::Operand(LoweredOperand::Global(target))) => Some(*target),
+            _ => None,
+        };
+        if let Some(dep_gid) = dep {
+            if ctx.plan.reachable_globals.contains(&dep_gid) {
+                visit(ctx, dep_gid, visited, order)?;
+            }
+        }
+        order.push(gid);
+        Ok(())
+    }
+
+    for &gid in &ctx.plan.reachable_globals {
+        visit(ctx, gid, &mut visited, &mut order)?;
+    }
+    Ok(order)
+}
+
+pub fn emit_c_main(ctx: &mut ModuleContext<'_>) -> BackendResult<Function> {
+    let entry_id = ctx.plan.entry_routine;
+    let entry_routine = ctx.routine(entry_id)?;
+    let entry_abi = ctx.layout.routine_abi(entry_routine)?;
+    let entry_sym = ctx.routine_symbol(entry_id)?;
+    let sig_id = entry_routine.signature.ok_or_else(|| {
+        BackendError::new(
+            BackendErrorKind::InvalidInput,
+            "entry routine missing signature",
+        )
+    })?;
+    let resolved_sig = ctx.layout.resolve_type_id(sig_id)?;
+    let sig = match ctx.workspace.type_table().get(resolved_sig) {
+        Some(LoweredType::Routine(sig)) => sig.clone(),
+        _ => {
+            return Err(BackendError::new(
+                BackendErrorKind::InvalidInput,
+                "entry routine signature is not a routine",
+            ));
+        }
+    };
+    let returns_int = return_is_int_type(ctx, sig.return_type);
+
+    let result_slot_bytes = if entry_abi.has_sret {
+        align_up(entry_abi.return_layout.size.max(1), 16)
+    } else {
+        0
+    };
+    let frame_size = result_slot_bytes;
+    let result_slot_off = -16 - (result_slot_bytes as i64);
+
+    let mut b = FnBuilder::new("main");
+    b.emit_prologue(frame_size);
+
+    if ctx.plan.needs_runtime_archive {
+        b.call_sym("fol_rt_init_args");
+    }
+    b.call_sym("__fol_init_globals");
+
+    if entry_abi.has_sret {
+        b.lea_rbp(RDI, result_slot_off);
+    }
+    b.call_sym(entry_sym);
+
+    if let Some(rec) = &entry_abi.recover_layout {
+        let err_ty = sig.error_type.ok_or_else(|| {
+            BackendError::new(
+                BackendErrorKind::InvalidInput,
+                "recoverable entry missing error type",
+            )
+        })?;
+        let peeled_err = ctx.peel_owned_and_borrowed(err_ty)?;
+        let err_lbl = b.fresh_label("main_err");
+        b.emit2(
+            "cmp",
+            Operand::Mem(mem_rbp(result_slot_off, Some(8))),
+            Operand::Imm(0),
+        );
+        b.jcc_label("jne", err_lbl.clone());
+
+        if returns_int {
+            b.load_from_mem(
+                RAX,
+                RBP,
+                result_slot_off + rec.payload_offset as i64,
+                rec.ok_layout,
+            );
+        } else {
+            b.mov_ri(RAX, 0);
+        }
+        let epilogue = b.epilogue_label.clone();
+        b.jmp_label(epilogue.clone());
+
+        b.label(err_lbl);
+        let pay_off = result_slot_off + rec.payload_offset as i64;
+        if matches!(
+            ctx.workspace.type_table().get(peeled_err),
+            Some(LoweredType::Builtin(LoweredBuiltinType::Str))
+        ) {
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDI)),
+                Operand::Mem(mem_rbp(pay_off, Some(64))),
+            );
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RSI)),
+                Operand::Mem(mem_rbp(pay_off + 8, Some(64))),
+            );
+            b.call_sym("fol_rt_eprintln_str");
+        } else {
+            match rec.err_layout.class {
+                ValueClass::Int { signed: true, .. } => {
+                    b.load_from_mem(RDI, RBP, pay_off, rec.err_layout);
+                    b.call_sym("fol_rt_eprintln_i64");
+                }
+                ValueClass::Int { signed: false, .. } => {
+                    b.load_from_mem(RDI, RBP, pay_off, rec.err_layout);
+                    b.call_sym("fol_rt_eprintln_u64");
+                }
+                ValueClass::Float { bits: 64 } => {
+                    b.load_xmm_from_mem(0, RBP, pay_off, 64);
+                    b.call_sym("fol_rt_eprintln_f64");
+                }
+                ValueClass::Float { bits: 32 } => {
+                    b.load_xmm_from_mem(0, RBP, pay_off, 32);
+                    b.call_sym("fol_rt_eprintln_f32");
+                }
+                ValueClass::Bool => {
+                    b.load_from_mem(RDI, RBP, pay_off, rec.err_layout);
+                    b.call_sym("fol_rt_eprintln_bool");
+                }
+                ValueClass::Char => {
+                    b.load_from_mem(RDI, RBP, pay_off, rec.err_layout);
+                    b.call_sym("fol_rt_eprintln_char");
+                }
+                _ => {}
+            }
+        }
+        b.mov_ri(RAX, 1);
+        b.jmp_label(epilogue);
+    } else if !returns_int {
+        b.mov_ri(RAX, 0);
+    }
+
+    b.emit_epilogue(frame_size);
+    Ok(make_asma_function("main".to_string(), true, b.items))
+}

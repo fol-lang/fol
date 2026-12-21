@@ -1,0 +1,115 @@
+//! Direct native development backend modules.
+
+pub mod eligibility;
+pub mod layout;
+pub mod link;
+pub mod runtime_archive;
+pub mod x86_64;
+
+#[cfg(test)]
+mod tests;
+
+pub use eligibility::{
+    check_direct_eligibility, is_supported_runtime_hook, DirectEligibilityPlan,
+    DirectIneligibleReason, SUPPORTED_RUNTIME_HOOKS,
+};
+pub use layout::{
+    align_up, checked_align_up, EntryLayout, EntryVariantLayout, FieldOffset, FrameLayout,
+    LayoutCache, ParamAbi, ParamLoc, RecordLayout, RecoverLayout, ReturnLoc, RoutineAbi,
+    ShellLayout, TypeLayout, ValueClass,
+};
+pub use link::link_direct_dev_binary;
+pub use runtime_archive::{
+    cached_direct_runtime_archive, cached_direct_runtime_archive_from_source,
+    direct_runtime_cache_key, direct_runtime_domain, DIRECT_RUNTIME_ARCHIVE_NAME,
+};
+pub use x86_64::emit_x86_64_object;
+
+use crate::{
+    BackendArtifact, BackendConfig, BackendError, BackendErrorKind, BackendResult, BackendSession,
+};
+use std::path::Path;
+
+pub fn emit_direct_dev_binary(
+    session: &BackendSession,
+    config: &BackendConfig,
+    output_root: &Path,
+) -> BackendResult<BackendArtifact> {
+    let plan = check_direct_eligibility(session, config)
+        .map_err(|reason| BackendError::new(BackendErrorKind::Unsupported, reason.to_string()))?;
+    emit_direct_dev_binary_with_plan(session, config, output_root, &plan)
+}
+
+pub fn emit_direct_dev_binary_with_plan(
+    session: &BackendSession,
+    config: &BackendConfig,
+    output_root: &Path,
+    plan: &DirectEligibilityPlan,
+) -> BackendResult<BackendArtifact> {
+    crate::progress::notify(crate::BackendProgressEvent::Codegen);
+    let obj_bytes = emit_x86_64_object(session, config, plan)?;
+    link_direct_dev_binary(session, config, output_root, plan, &obj_bytes)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectBackendPreference {
+    Auto,
+    Direct,
+    Rust,
+}
+
+impl DirectBackendPreference {
+    pub fn from_env() -> Self {
+        let raw = std::env::var("FOL_BACKEND").ok();
+        Self::parse(raw.as_deref())
+    }
+
+    pub fn parse(raw: Option<&str>) -> Self {
+        let Some(value) = raw else {
+            return Self::Auto;
+        };
+        match value.trim().to_ascii_lowercase().as_str() {
+            "direct" => Self::Direct,
+            "rust" => Self::Rust,
+            "" | "auto" => Self::Auto,
+            _ => Self::Auto,
+        }
+    }
+}
+
+#[cfg(test)]
+mod preference_tests {
+    use super::DirectBackendPreference;
+
+    #[test]
+    fn backend_preference_parses_env_values() {
+        assert_eq!(
+            DirectBackendPreference::parse(None),
+            DirectBackendPreference::Auto
+        );
+        assert_eq!(
+            DirectBackendPreference::parse(Some("")),
+            DirectBackendPreference::Auto
+        );
+        assert_eq!(
+            DirectBackendPreference::parse(Some("auto")),
+            DirectBackendPreference::Auto
+        );
+        assert_eq!(
+            DirectBackendPreference::parse(Some("direct")),
+            DirectBackendPreference::Direct
+        );
+        assert_eq!(
+            DirectBackendPreference::parse(Some("  DIRECT  ")),
+            DirectBackendPreference::Direct
+        );
+        assert_eq!(
+            DirectBackendPreference::parse(Some("rust")),
+            DirectBackendPreference::Rust
+        );
+        assert_eq!(
+            DirectBackendPreference::parse(Some("unknown")),
+            DirectBackendPreference::Auto
+        );
+    }
+}

@@ -1735,6 +1735,9 @@ pub fn emit_backend_artifact(
     config: &BackendConfig,
     output_root: &Path,
 ) -> BackendResult<BackendArtifact> {
+    if config.target == crate::BackendTarget::DirectDev {
+        return crate::direct::emit_direct_dev_binary(session, config, output_root);
+    }
     if config.machine_target.execution() == fol_types::TargetExecution::BrowserWasm {
         crate::progress::notify(crate::BackendProgressEvent::Codegen);
         let source = emit_generated_crate_skeleton_for_config(session, config)?;
@@ -1776,6 +1779,26 @@ pub fn emit_backend_artifact(
             target: config.machine_target.rust_target_triple().to_string(),
         });
         return super::c_archive::build_library(&source, config, output_root);
+    }
+    if config.build_profile == BackendBuildProfile::Debug
+        && config.mode == BackendMode::BuildArtifact
+    {
+        match crate::direct::DirectBackendPreference::from_env() {
+            crate::direct::DirectBackendPreference::Rust => {}
+            crate::direct::DirectBackendPreference::Direct => {
+                return crate::direct::emit_direct_dev_binary(session, config, output_root);
+            }
+            crate::direct::DirectBackendPreference::Auto => {
+                if let Ok(plan) = crate::direct::check_direct_eligibility(session, config) {
+                    return crate::direct::emit_direct_dev_binary_with_plan(
+                        session,
+                        config,
+                        output_root,
+                        &plan,
+                    );
+                }
+            }
+        }
     }
     if let Some(plan) = &config.auxiliary_rust_plan {
         if !matches!(config.mode, BackendMode::BuildArtifact) {

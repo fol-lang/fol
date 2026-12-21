@@ -1,0 +1,2877 @@
+//! Conservative eligibility analysis and transitive reachability planner for the direct backend.
+
+use super::layout::LayoutCache;
+use crate::{BackendConfig, BackendMode, BackendProductKind, BackendSession};
+use fol_intrinsics::{intrinsic_by_id, IntrinsicArity};
+use fol_lower::{
+    ContainerMutateOp, FinalizeEachForm, LoweredAsmSpec, LoweredBinaryOp, LoweredBuiltinType,
+    LoweredGlobal, LoweredGlobalId, LoweredGlobalInit, LoweredInstr, LoweredInstrKind,
+    LoweredLinearKind, LoweredLocalId, LoweredOperand, LoweredPackage, LoweredPlaceProj,
+    LoweredRoutine, LoweredRoutineId, LoweredTerminator, LoweredType, LoweredTypeDeclKind,
+    LoweredTypeId, LoweredUnaryOp, LoweredVariantLayout, LoweredWorkspace,
+};
+use fol_resolver::{PackageIdentity, SymbolId};
+use fol_types::{FloatWidth, IntWidth, ObjectFormat, TargetArch, TargetExecution};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::fmt;
+
+pub const SUPPORTED_RUNTIME_HOOKS: &[&str] = &[
+    // Diagnostics and process control
+    "echo",
+    "write",
+    "write_err",
+    "assert",
+    "exit_process",
+    // Width conversions and scalar arithmetic/bitwise ops
+    "widen",
+    "narrow",
+    "min",
+    "max",
+    "abs",
+    "bit_and",
+    "bit_or",
+    "bit_xor",
+    "bit_not",
+    "shl",
+    "shr",
+    "ushr",
+    "ult",
+    "rotl",
+    "rotr",
+    "pop_count",
+    "clz",
+    "ctz",
+    "checked_add",
+    "checked_sub",
+    "checked_mul",
+    "checked_div",
+    "wrapping_add",
+    "wrapping_sub",
+    "wrapping_mul",
+    "saturating_add",
+    "saturating_sub",
+    "saturating_mul",
+    "int_to_flt",
+    "flt_to_int",
+    "flt_abs",
+    "flt_bits",
+    "flt_from_bits",
+    "is_nan",
+    "is_inf",
+    "flt_is_finite",
+    "flt_copysign",
+    "chr_to_int",
+    "int_to_chr",
+    // String and character helpers
+    "str_byte_len",
+    "str_char_len",
+    "str_width",
+    "chr_width",
+    "str_sub",
+    "str_char",
+    "str_byte",
+    "byte_to_str",
+    "chr_to_str",
+    "str_find",
+    "str_find_from",
+    "str_replace",
+    "str_trim",
+    "str_upper",
+    "str_lower",
+    "str_valid_utf8",
+    "str_normalize",
+    "str_is_normalized",
+    "int_to_str",
+    "float_to_str",
+    "flt_to_str_exact",
+    "parse_int",
+    "parse_flt",
+    "chr_upper",
+    "chr_lower",
+    "chr_is_alpha",
+    "chr_is_digit",
+    "chr_is_space",
+    "hash_bytes",
+    // Math, time, and process metadata
+    "sqrt",
+    "sin",
+    "cos",
+    "tan",
+    "asin",
+    "acos",
+    "atan",
+    "atan2",
+    "ln",
+    "log2",
+    "log10",
+    "exp",
+    "hypot",
+    "flt_floor",
+    "flt_ceil",
+    "flt_round",
+    "flt_floor_f",
+    "flt_ceil_f",
+    "flt_trunc_f",
+    "flt_rem",
+    "flt_mul_add",
+    "flt_next_after",
+    "now_ms",
+    "now_ns",
+    "mono_ns",
+    "clock_monotonic_ns",
+    "sleep_ms",
+    "process_id",
+    "arg_count",
+    "arg_program",
+    "arg_at",
+    "env_var",
+];
+
+pub fn is_supported_runtime_hook(name: &str) -> bool {
+    SUPPORTED_RUNTIME_HOOKS.contains(&name)
+}
+
+fn is_pure_inline_hook(name: &str) -> bool {
+    matches!(
+        name,
+        "widen"
+            | "min"
+            | "max"
+            | "bit_and"
+            | "bit_or"
+            | "bit_xor"
+            | "bit_not"
+            | "ult"
+            | "rotl"
+            | "rotr"
+            | "pop_count"
+            | "clz"
+            | "ctz"
+            | "wrapping_add"
+            | "wrapping_sub"
+            | "wrapping_mul"
+            | "saturating_add"
+            | "saturating_sub"
+            | "saturating_mul"
+            | "int_to_flt"
+            | "flt_abs"
+            | "flt_bits"
+            | "flt_from_bits"
+            | "is_nan"
+            | "is_inf"
+            | "flt_is_finite"
+            | "chr_to_int"
+            | "str_byte_len"
+    )
+}
+
+fn arity_matches(arity: IntrinsicArity, count: usize) -> bool {
+    match arity {
+        IntrinsicArity::Exactly(n) => count == usize::from(n),
+        IntrinsicArity::AtLeast(n) => count >= usize::from(n),
+        IntrinsicArity::Between { min, max } => {
+            count >= usize::from(min) && count <= usize::from(max)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScalarOpKind {
+    Int(IntWidth),
+    Float(FloatWidth),
+    Bool,
+    Char,
+    Str,
+}
+
+impl ScalarOpKind {
+    fn is_signed_int(self) -> bool {
+        matches!(self, Self::Int(w) if w.is_signed())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectEligibilityPlan {
+    pub entry_routine: LoweredRoutineId,
+    pub reachable_routines: BTreeSet<LoweredRoutineId>,
+    pub reachable_globals: BTreeSet<LoweredGlobalId>,
+    pub needs_runtime_archive: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectIneligibleReason {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl DirectIneligibleReason {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for DirectIneligibleReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "direct backend ineligible ({}): {}",
+            self.code, self.message
+        )
+    }
+}
+
+impl std::error::Error for DirectIneligibleReason {}
+
+pub fn check_direct_eligibility(
+    session: &BackendSession,
+    config: &BackendConfig,
+) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
+    check_config_preconditions(config)?;
+
+    let workspace = session.workspace();
+    let entry_candidate = match workspace.entry_candidates() {
+        [single] => single,
+        [] => {
+            return Err(DirectIneligibleReason::new(
+                "entry-missing",
+                "workspace does not expose an entry routine",
+            ));
+        }
+        many => {
+            return Err(DirectIneligibleReason::new(
+                "entry-ambiguous",
+                format!("workspace exposes {} entry routines", many.len()),
+            ));
+        }
+    };
+
+    let checker = EligibilityChecker::new(workspace);
+    checker.validate_entry_and_walk(entry_candidate.routine_id)
+}
+
+fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectIneligibleReason> {
+    if config.mode != BackendMode::BuildArtifact {
+        return Err(DirectIneligibleReason::new(
+            "mode",
+            format!("mode '{}' is not build-artifact", config.mode.as_str()),
+        ));
+    }
+    if !matches!(
+        config.product_kind(),
+        BackendProductKind::Executable | BackendProductKind::TestExecutable
+    ) {
+        return Err(DirectIneligibleReason::new(
+            "product-kind",
+            format!(
+                "product kind '{}' is not an executable",
+                config.product_kind().as_str()
+            ),
+        ));
+    }
+    if config.machine_target.execution() != TargetExecution::Hosted {
+        return Err(DirectIneligibleReason::new(
+            "target-execution",
+            format!(
+                "target '{}' is not a hosted target",
+                config.machine_target.as_str()
+            ),
+        ));
+    }
+    if config.machine_target.arch() != TargetArch::X86_64 {
+        return Err(DirectIneligibleReason::new(
+            "target-arch",
+            format!(
+                "target '{}' architecture is not x86_64",
+                config.machine_target.as_str()
+            ),
+        ));
+    }
+    if config.machine_target.object_format() != ObjectFormat::Elf {
+        return Err(DirectIneligibleReason::new(
+            "target-format",
+            format!(
+                "target '{}' object format is not ELF",
+                config.machine_target.as_str()
+            ),
+        ));
+    }
+    if !config.machine_target.runs_on_host().unwrap_or(false) {
+        return Err(DirectIneligibleReason::new(
+            "target-cross",
+            format!(
+                "target '{}' does not match host",
+                config.machine_target.as_str()
+            ),
+        ));
+    }
+    if config.keep_build_dir && config.target != crate::BackendTarget::DirectDev {
+        return Err(DirectIneligibleReason::new(
+            "keep-build-dir",
+            "keep-build-dir preserves the generated Rust crate via the standard backend",
+        ));
+    }
+    if !config.sanitizers.is_empty() {
+        return Err(DirectIneligibleReason::new(
+            "sanitizers",
+            "sanitizers require the standard build pipeline",
+        ));
+    }
+    if config.auxiliary_rust_plan.is_some() {
+        return Err(DirectIneligibleReason::new(
+            "auxiliary-plan",
+            "auxiliary crate compilation is not handled by the direct backend",
+        ));
+    }
+    if config.abi_exports.is_some() {
+        return Err(DirectIneligibleReason::new(
+            "abi-exports",
+            "C ABI export surfaces are not handled by the direct backend",
+        ));
+    }
+    if config.native_link_plan.as_ref().is_some_and(|plan| {
+        !plan.atoms.is_empty() || !plan.search_paths.is_empty() || plan.soname.is_some()
+    }) {
+        return Err(DirectIneligibleReason::new(
+            "native-link-plan",
+            "non-empty native link plans are deferred to the standard backend",
+        ));
+    }
+    if let Some(plan) = &config.artifact_plan {
+        if !plan.link_plan.directives.is_empty()
+            || !plan.link_plan.linked_artifacts.is_empty()
+            || !plan.link_plan.propagated_interface.is_empty()
+        {
+            return Err(DirectIneligibleReason::new(
+                "native-link-plan",
+                "artifact plan carries native link inputs",
+            ));
+        }
+        let att = &plan.native_attachments;
+        if !att.include_paths.is_empty()
+            || !att.library_paths.is_empty()
+            || !att.link_inputs.is_empty()
+            || !att.asm_sources.is_empty()
+        {
+            return Err(DirectIneligibleReason::new(
+                "native-attachments",
+                "artifact plan carries native attachments",
+            ));
+        }
+    }
+    Ok(())
+}
+
+struct EligibilityChecker<'a> {
+    workspace: &'a LoweredWorkspace,
+    layout_cache: LayoutCache<'a>,
+    routines: HashMap<LoweredRoutineId, (&'a LoweredPackage, &'a LoweredRoutine)>,
+    globals: HashMap<LoweredGlobalId, &'a LoweredGlobal>,
+    globals_by_symbol: HashMap<(PackageIdentity, SymbolId), LoweredGlobalId>,
+    validated_types: HashSet<LoweredTypeId>,
+    global_ref_checked: HashSet<LoweredGlobalId>,
+    reachable_routines: BTreeSet<LoweredRoutineId>,
+    reachable_globals: BTreeSet<LoweredGlobalId>,
+    pending_routines: VecDeque<LoweredRoutineId>,
+    pending_globals: VecDeque<LoweredGlobalId>,
+    needs_runtime_archive: bool,
+}
+
+impl<'a> EligibilityChecker<'a> {
+    fn new(workspace: &'a LoweredWorkspace) -> Self {
+        let mut routines = HashMap::new();
+        let mut globals = HashMap::new();
+        let mut globals_by_symbol = HashMap::new();
+
+        for package in workspace.packages() {
+            for (&rid, routine) in &package.routine_decls {
+                routines.insert(rid, (package, routine));
+            }
+            for (&gid, global) in &package.global_decls {
+                globals.insert(gid, global);
+                globals_by_symbol.insert((package.identity.clone(), global.symbol_id), gid);
+            }
+        }
+
+        Self {
+            workspace,
+            layout_cache: LayoutCache::new(workspace),
+            routines,
+            globals,
+            globals_by_symbol,
+            validated_types: HashSet::new(),
+            global_ref_checked: HashSet::new(),
+            reachable_routines: BTreeSet::new(),
+            reachable_globals: BTreeSet::new(),
+            pending_routines: VecDeque::new(),
+            pending_globals: VecDeque::new(),
+            needs_runtime_archive: false,
+        }
+    }
+
+    fn validate_entry_and_walk(
+        mut self,
+        entry_routine_id: LoweredRoutineId,
+    ) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
+        self.check_entry_discriminant_conflicts()?;
+
+        let (_, entry_routine) =
+            self.routines
+                .get(&entry_routine_id)
+                .copied()
+                .ok_or_else(|| {
+                    DirectIneligibleReason::new(
+                        "entry-missing-decl",
+                        format!("entry routine {:?} not found", entry_routine_id),
+                    )
+                })?;
+
+        if !entry_routine.params.is_empty() {
+            return Err(DirectIneligibleReason::new(
+                "entry-params",
+                format!(
+                    "entry routine '{}' accepts {} parameters",
+                    entry_routine.name,
+                    entry_routine.params.len()
+                ),
+            ));
+        }
+        if entry_routine.receiver_type.is_some() {
+            return Err(DirectIneligibleReason::new(
+                "entry-receiver",
+                format!("entry routine '{}' declares a receiver", entry_routine.name),
+            ));
+        }
+
+        if let Some(sig_id) = entry_routine.signature {
+            let resolved_sig = self.resolve_type_id(sig_id)?;
+            if let Some(LoweredType::Routine(sig)) = self.workspace.type_table().get(resolved_sig) {
+                if let Some(err_ty) = sig.error_type {
+                    self.needs_runtime_archive = true;
+                    if !self.is_scalar_or_str(err_ty)? {
+                        return Err(DirectIneligibleReason::new(
+                            "entry-aggregate-error",
+                            "entry routine recoverable error type is an aggregate",
+                        ));
+                    }
+                }
+            }
+        }
+
+        self.enqueue_routine(entry_routine_id);
+
+        while !self.pending_routines.is_empty() || !self.pending_globals.is_empty() {
+            while let Some(rid) = self.pending_routines.pop_front() {
+                self.inspect_routine(rid)?;
+            }
+            while let Some(gid) = self.pending_globals.pop_front() {
+                self.inspect_global(gid)?;
+            }
+        }
+
+        Ok(DirectEligibilityPlan {
+            entry_routine: entry_routine_id,
+            reachable_routines: self.reachable_routines,
+            reachable_globals: self.reachable_globals,
+            needs_runtime_archive: self.needs_runtime_archive,
+        })
+    }
+
+    fn check_entry_discriminant_conflicts(&self) -> Result<(), DirectIneligibleReason> {
+        let mut seen: HashMap<LoweredTypeId, (&str, &[LoweredVariantLayout])> = HashMap::new();
+        for package in self.workspace.packages() {
+            for decl in package.type_decls.values() {
+                if let LoweredTypeDeclKind::Entry { variants } = &decl.kind {
+                    if let Some((prev_name, prev_variants)) = seen.get(&decl.runtime_type) {
+                        if *prev_variants != variants.as_slice() {
+                            return Err(DirectIneligibleReason::new(
+                                "entry-discriminant-conflict",
+                                format!(
+                                    "entry declarations '{}' and '{}' share runtime type {:?} with differing variants",
+                                    prev_name, decl.name, decl.runtime_type
+                                ),
+                            ));
+                        }
+                    } else {
+                        seen.insert(decl.runtime_type, (decl.name.as_str(), variants.as_slice()));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn enqueue_routine(&mut self, id: LoweredRoutineId) {
+        if self.reachable_routines.insert(id) {
+            self.pending_routines.push_back(id);
+        }
+    }
+
+    fn enqueue_global(&mut self, id: LoweredGlobalId) {
+        if self.reachable_globals.insert(id) {
+            self.pending_globals.push_back(id);
+        }
+    }
+
+    fn inspect_routine(&mut self, rid: LoweredRoutineId) -> Result<(), DirectIneligibleReason> {
+        let (_, routine) = self.routines.get(&rid).copied().ok_or_else(|| {
+            DirectIneligibleReason::new(
+                "missing-routine",
+                format!("reachable routine {:?} is missing from workspace", rid),
+            )
+        })?;
+
+        if !routine.mutex_params.is_empty() {
+            return Err(DirectIneligibleReason::new(
+                "mutex-params",
+                format!("routine '{}' uses mutex parameters", routine.name),
+            ));
+        }
+
+        let Some(sig_id) = routine.signature else {
+            return Err(DirectIneligibleReason::new(
+                "missing-signature",
+                format!("routine '{}' has no lowered signature", routine.name),
+            ));
+        };
+        self.validate_type(sig_id)?;
+        if let Some(receiver_ty) = routine.receiver_type {
+            self.validate_type(receiver_ty)?;
+        }
+
+        let uses_native_asm = match &routine.asm_spec {
+            Some(spec) => self.validate_asm_spec(routine, spec)?,
+            None => false,
+        };
+
+        for local in routine.locals.iter() {
+            if let Some(ty) = local.type_id {
+                self.validate_type(ty)?;
+            }
+            if let Some(err_ty) = routine.recoverable_error_type(local.id) {
+                self.validate_type(err_ty)?;
+            }
+        }
+
+        if uses_native_asm {
+            return Ok(());
+        }
+
+        for block in routine.blocks.iter() {
+            for &instr_id in &block.instructions {
+                let instr = routine.instructions.get(instr_id).ok_or_else(|| {
+                    DirectIneligibleReason::new(
+                        "missing-instr",
+                        format!(
+                            "routine '{}' references missing instruction {:?}",
+                            routine.name, instr_id
+                        ),
+                    )
+                })?;
+                self.inspect_instruction(routine, instr)?;
+            }
+            if let Some(term) = &block.terminator {
+                self.inspect_terminator(routine, term)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn validate_asm_spec(
+        &self,
+        routine: &LoweredRoutine,
+        spec: &LoweredAsmSpec,
+    ) -> Result<bool, DirectIneligibleReason> {
+        if spec.external_file.is_some() {
+            return Err(DirectIneligibleReason::new(
+                "asm-external-file",
+                format!(
+                    "asm routine '{}' references an external assembly file",
+                    routine.name
+                ),
+            ));
+        }
+
+        let mut has_baseline_x86_64 = false;
+        for arm in &spec.arms {
+            let is_x86_64 = arm.arch == "x86_64"
+                || asma::target::Arch::parse(&arm.arch) == Some(asma::target::Arch::X86_64);
+            if !is_x86_64 {
+                continue;
+            }
+            if !arm.features.is_empty() {
+                return Err(DirectIneligibleReason::new(
+                    "asm-feature-dispatch",
+                    format!(
+                        "asm routine '{}' uses feature-gated x86_64 dispatch ({})",
+                        routine.name,
+                        arm.features.join(", ")
+                    ),
+                ));
+            }
+            has_baseline_x86_64 = true;
+        }
+
+        if has_baseline_x86_64 {
+            if matches!(spec.link_symbol.as_str(), "main" | "__fol_init_globals") {
+                return Err(DirectIneligibleReason::new(
+                    "asm-reserved-symbol",
+                    format!(
+                        "asm routine '{}' link symbol '{}' collides with a reserved entry symbol",
+                        routine.name, spec.link_symbol
+                    ),
+                ));
+            }
+            if let Some(raw_abi) = spec.abi.as_deref() {
+                let cc =
+                    asma::target::CallingConv::parse_for_arch(raw_abi, asma::target::Arch::X86_64);
+                if cc != Some(asma::target::CallingConv::SysV64) {
+                    return Err(DirectIneligibleReason::new(
+                        "asm-unsupported-abi",
+                        format!(
+                            "asm routine '{}' specifies non-SysV64 ABI '{}'",
+                            routine.name, raw_abi
+                        ),
+                    ));
+                }
+            }
+            let sig_id = routine.signature.ok_or_else(|| {
+                DirectIneligibleReason::new(
+                    "missing-signature",
+                    format!("asm routine '{}' has no lowered signature", routine.name),
+                )
+            })?;
+            let resolved_sig = self.resolve_type_id(sig_id)?;
+            let Some(LoweredType::Routine(sig)) = self.workspace.type_table().get(resolved_sig)
+            else {
+                return Err(DirectIneligibleReason::new(
+                    "missing-signature",
+                    format!("asm routine '{}' signature is not a routine", routine.name),
+                ));
+            };
+            if sig.error_type.is_some() {
+                return Err(DirectIneligibleReason::new(
+                    "asm-recoverable",
+                    format!(
+                        "asm routine '{}' declares a recoverable error channel",
+                        routine.name
+                    ),
+                ));
+            }
+            if let Some(receiver_ty) = routine.receiver_type {
+                if !self.is_native_asm_abi_type(receiver_ty, false)? {
+                    return Err(DirectIneligibleReason::new(
+                        "asm-param-abi",
+                        format!(
+                            "asm routine '{}' uses a non-scalar receiver type",
+                            routine.name
+                        ),
+                    ));
+                }
+            }
+            for &param_ty in &sig.params {
+                if !self.is_native_asm_abi_type(param_ty, false)? {
+                    return Err(DirectIneligibleReason::new(
+                        "asm-param-abi",
+                        format!(
+                            "asm routine '{}' uses a parameter type requiring C-bridge marshaling",
+                            routine.name
+                        ),
+                    ));
+                }
+            }
+            if let Some(ret_ty) = sig.return_type {
+                if !self.is_native_asm_abi_type(ret_ty, true)? {
+                    return Err(DirectIneligibleReason::new(
+                        "asm-return-abi",
+                        format!(
+                            "asm routine '{}' uses a non-scalar return type",
+                            routine.name
+                        ),
+                    ));
+                }
+            }
+            return Ok(true);
+        }
+        if spec.has_fallback {
+            return Ok(false);
+        }
+
+        Err(DirectIneligibleReason::new(
+            "asm-missing-x86_64",
+            format!(
+                "asm routine '{}' has no baseline x86_64 arm or fallback",
+                routine.name
+            ),
+        ))
+    }
+
+    fn inspect_global(&mut self, gid: LoweredGlobalId) -> Result<(), DirectIneligibleReason> {
+        let global = self.globals.get(&gid).copied().ok_or_else(|| {
+            DirectIneligibleReason::new(
+                "missing-global",
+                format!("reachable global {:?} is missing from workspace", gid),
+            )
+        })?;
+
+        self.validate_type(global.type_id)?;
+        let mut active = HashSet::new();
+        self.validate_global_storage_type(global.type_id, &mut active)?;
+
+        match &global.initializer {
+            None => {}
+            Some(LoweredGlobalInit::Operand(op)) => {
+                self.inspect_global_init_operand(op, false)?;
+            }
+            Some(LoweredGlobalInit::Record { fields }) => {
+                for (_, op) in fields {
+                    self.inspect_global_init_operand(op, true)?;
+                }
+            }
+            Some(LoweredGlobalInit::GlobalRef { package, symbol }) => {
+                let target = self
+                    .globals_by_symbol
+                    .get(&(package.clone(), *symbol))
+                    .copied()
+                    .ok_or_else(|| {
+                        DirectIneligibleReason::new(
+                            "global-ref-missing",
+                            format!(
+                                "global '{}' references unresolved symbol {:?}",
+                                global.name, symbol
+                            ),
+                        )
+                    })?;
+                self.enqueue_global(target);
+            }
+            Some(LoweredGlobalInit::Relation { .. }) => {
+                return Err(DirectIneligibleReason::new(
+                    "global-init-relation",
+                    format!("global '{}' uses a relation initializer", global.name),
+                ));
+            }
+        }
+
+        self.check_global_init_cycles(gid)?;
+        Ok(())
+    }
+
+    fn check_global_init_cycles(
+        &mut self,
+        start: LoweredGlobalId,
+    ) -> Result<(), DirectIneligibleReason> {
+        if self.global_ref_checked.contains(&start) {
+            return Ok(());
+        }
+        let mut visiting = BTreeSet::new();
+        let mut current = start;
+        loop {
+            if self.global_ref_checked.contains(&current) {
+                break;
+            }
+            if !visiting.insert(current) {
+                return Err(DirectIneligibleReason::new(
+                    "global-init-cycle",
+                    format!("cyclic global initializer involving {:?}", current),
+                ));
+            }
+            let Some(global) = self.globals.get(&current).copied() else {
+                break;
+            };
+            let next = match &global.initializer {
+                Some(LoweredGlobalInit::GlobalRef { package, symbol }) => self
+                    .globals_by_symbol
+                    .get(&(package.clone(), *symbol))
+                    .copied(),
+                Some(LoweredGlobalInit::Operand(LoweredOperand::Global(target))) => Some(*target),
+                _ => None,
+            };
+            match next {
+                Some(next_gid) => current = next_gid,
+                None => break,
+            }
+        }
+        self.global_ref_checked.extend(visiting);
+        Ok(())
+    }
+
+    fn validate_global_storage_type(
+        &self,
+        type_id: LoweredTypeId,
+        active: &mut HashSet<LoweredTypeId>,
+    ) -> Result<(), DirectIneligibleReason> {
+        let resolved = self.resolve_type_id(type_id)?;
+        if !active.insert(resolved) {
+            return Ok(());
+        }
+        let ty = self.workspace.type_table().get(resolved).ok_or_else(|| {
+            DirectIneligibleReason::new(
+                "type-missing",
+                format!("lowered type {:?} is missing from type table", resolved),
+            )
+        })?;
+        match ty {
+            LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::I128 | IntWidth::U128)) => {
+                return Err(DirectIneligibleReason::new(
+                    "type-int128",
+                    "128-bit integer globals are unsupported in direct backend",
+                ));
+            }
+            LoweredType::Builtin(_) => {}
+            LoweredType::Owned { inner } | LoweredType::Optional { inner } => {
+                self.validate_global_storage_type(*inner, active)?;
+            }
+            LoweredType::Error { inner } => {
+                if let Some(inner_ty) = inner {
+                    self.validate_global_storage_type(*inner_ty, active)?;
+                }
+            }
+            LoweredType::Array {
+                element_type,
+                size: Some(_),
+            } => {
+                self.validate_global_storage_type(*element_type, active)?;
+            }
+            LoweredType::Record { fields, .. } => {
+                for field_ty in fields.values() {
+                    self.validate_global_storage_type(*field_ty, active)?;
+                }
+            }
+            _ => {
+                return Err(DirectIneligibleReason::new(
+                    "global-storage-type",
+                    format!(
+                        "global storage type {:?} is not statically initializable in direct backend",
+                        ty
+                    ),
+                ));
+            }
+        }
+        active.remove(&resolved);
+        Ok(())
+    }
+
+    fn inspect_global_init_operand(
+        &mut self,
+        op: &LoweredOperand,
+        in_record_field: bool,
+    ) -> Result<(), DirectIneligibleReason> {
+        match op {
+            LoweredOperand::Local(_) => Err(DirectIneligibleReason::new(
+                "global-init-local",
+                "global initializer cannot reference a local slot",
+            )),
+            LoweredOperand::Global(_) if in_record_field => Err(DirectIneligibleReason::new(
+                "global-init-record-global",
+                "record global field initializer referencing another global is unsupported",
+            )),
+            other => self.inspect_operand(other),
+        }
+    }
+
+    fn inspect_operand(&mut self, op: &LoweredOperand) -> Result<(), DirectIneligibleReason> {
+        match op {
+            LoweredOperand::Global(gid) => {
+                self.enqueue_global(*gid);
+                Ok(())
+            }
+            LoweredOperand::UInt(_) => Err(DirectIneligibleReason::new(
+                "const-uint128",
+                "128-bit unsigned constant is not supported in direct backend",
+            )),
+            LoweredOperand::Int(val) => {
+                if *val < i64::MIN as i128 || *val > u64::MAX as i128 {
+                    return Err(DirectIneligibleReason::new(
+                        "const-int128",
+                        "integer constant exceeds 64-bit range",
+                    ));
+                }
+                Ok(())
+            }
+            LoweredOperand::Local(_)
+            | LoweredOperand::Float(_)
+            | LoweredOperand::Bool(_)
+            | LoweredOperand::Char(_)
+            | LoweredOperand::Str(_)
+            | LoweredOperand::Nil => Ok(()),
+        }
+    }
+
+    fn inspect_instruction(
+        &mut self,
+        routine: &LoweredRoutine,
+        instr: &LoweredInstr,
+    ) -> Result<(), DirectIneligibleReason> {
+        let proven_safe = routine.proven_safe_instrs.contains(&instr.id);
+
+        match &instr.kind {
+            LoweredInstrKind::Const(op) => self.inspect_operand(op)?,
+            LoweredInstrKind::LoadGlobal { global }
+            | LoweredInstrKind::StoreGlobal { global, .. } => {
+                self.enqueue_global(*global);
+            }
+            LoweredInstrKind::LoadLocal { .. }
+            | LoweredInstrKind::StoreLocal { .. }
+            | LoweredInstrKind::DropLocal { .. }
+            | LoweredInstrKind::CheckRecoverable { .. }
+            | LoweredInstrKind::OptionalHasValue { .. }
+            | LoweredInstrKind::ConsumeOwned { .. }
+            | LoweredInstrKind::ReadBorrow { .. }
+            | LoweredInstrKind::DerefPointer { .. }
+            | LoweredInstrKind::StoreDeref { .. }
+            | LoweredInstrKind::GiveBackBorrow { .. }
+            | LoweredInstrKind::FieldAccess { .. }
+            | LoweredInstrKind::LengthOf { .. }
+            | LoweredInstrKind::TypeNameOf { .. }
+            | LoweredInstrKind::SizeOfValue { .. } => {}
+            LoweredInstrKind::UnwrapRecoverable { .. }
+            | LoweredInstrKind::ExtractRecoverableError { .. }
+            | LoweredInstrKind::UnwrapShell { .. } => {
+                self.needs_runtime_archive = true;
+            }
+            LoweredInstrKind::StoreField { path, .. }
+            | LoweredInstrKind::ReadPlace { path, .. }
+            | LoweredInstrKind::LengthOfPlace { path, .. } => {
+                if !proven_safe
+                    && path
+                        .iter()
+                        .any(|step| matches!(step, LoweredPlaceProj::Index(_)))
+                {
+                    self.needs_runtime_archive = true;
+                }
+            }
+            LoweredInstrKind::StoreIndex { .. } | LoweredInstrKind::IndexAccess { .. } => {
+                if !proven_safe {
+                    self.needs_runtime_archive = true;
+                }
+            }
+            LoweredInstrKind::SliceAccess { container, .. } => {
+                let container_ty = routine
+                    .locals
+                    .get(*container)
+                    .and_then(|l| l.type_id)
+                    .ok_or_else(|| {
+                        DirectIneligibleReason::new(
+                            "slice-untyped",
+                            "slice container local has no lowered type",
+                        )
+                    })?;
+                let peeled = self.peel_place_wrappers(container_ty)?;
+                if !matches!(
+                    self.workspace.type_table().get(peeled),
+                    Some(LoweredType::Vector { .. } | LoweredType::Sequence { .. })
+                ) {
+                    return Err(DirectIneligibleReason::new(
+                        "slice-unsupported-container",
+                        "slice access requires a vector or sequence container in direct backend",
+                    ));
+                }
+                self.needs_runtime_archive = true;
+            }
+            LoweredInstrKind::ContainerMutate { base, path, op, .. } => {
+                match op {
+                    ContainerMutateOp::MapInsert
+                    | ContainerMutateOp::MapGet
+                    | ContainerMutateOp::MapRemove
+                    | ContainerMutateOp::MapContains
+                    | ContainerMutateOp::MapClear
+                    | ContainerMutateOp::MapKeys
+                    | ContainerMutateOp::MapValues => {
+                        return Err(DirectIneligibleReason::new(
+                            "instr-map-mutate",
+                            format!(
+                                "map container operation '{}' is unsupported",
+                                op.method_name()
+                            ),
+                        ));
+                    }
+                    ContainerMutateOp::VecSort => {
+                        let elem_ty = self.resolve_vec_element_type(routine, *base, path)?;
+                        if !self.is_supported_vec_sort_element(elem_ty)? {
+                            return Err(DirectIneligibleReason::new(
+                                "instr-vec-sort-elem-type",
+                                "vec.sort() requires i64, u64, or f64 element type in direct backend",
+                            ));
+                        }
+                    }
+                    ContainerMutateOp::VecPush
+                    | ContainerMutateOp::VecPop
+                    | ContainerMutateOp::VecInsertAt
+                    | ContainerMutateOp::VecRemoveAt
+                    | ContainerMutateOp::VecClear
+                    | ContainerMutateOp::VecTruncate
+                    | ContainerMutateOp::VecSwap
+                    | ContainerMutateOp::VecReserve => {}
+                }
+                self.needs_runtime_archive = true;
+            }
+            LoweredInstrKind::Call {
+                callee, error_type, ..
+            } => {
+                self.enqueue_routine(*callee);
+                if let Some(err_ty) = error_type {
+                    self.validate_type(*err_ty)?;
+                }
+            }
+            LoweredInstrKind::CallIndirect { error_type, .. } => {
+                if let Some(err_ty) = error_type {
+                    self.validate_type(*err_ty)?;
+                }
+            }
+            LoweredInstrKind::RoutineRef { routine: target } => {
+                if let Some((_, target_routine)) = self.routines.get(target) {
+                    if target_routine.receiver_type.is_some() {
+                        return Err(DirectIneligibleReason::new(
+                            "routine-ref-receiver",
+                            format!(
+                                "routine reference to method '{}' with receiver is unsupported",
+                                target_routine.name
+                            ),
+                        ));
+                    }
+                }
+                self.enqueue_routine(*target);
+            }
+            LoweredInstrKind::ClosureRef {
+                routine: target,
+                env,
+            } => {
+                if let Some((_, target_routine)) = self.routines.get(target) {
+                    if target_routine.receiver_type.is_some() {
+                        return Err(DirectIneligibleReason::new(
+                            "routine-ref-receiver",
+                            format!(
+                                "closure targeting method '{}' with receiver is unsupported",
+                                target_routine.name
+                            ),
+                        ));
+                    }
+                }
+                self.enqueue_routine(*target);
+                if !env.is_empty() {
+                    self.needs_runtime_archive = true;
+                }
+            }
+            LoweredInstrKind::FinalizeEach {
+                callee,
+                secondary_callee,
+                form,
+                ..
+            } => {
+                match form {
+                    FinalizeEachForm::Set
+                    | FinalizeEachForm::MapKey
+                    | FinalizeEachForm::MapValue
+                    | FinalizeEachForm::MapKeyValue => {
+                        return Err(DirectIneligibleReason::new(
+                            "instr-finalize-each-form",
+                            format!("FinalizeEach form {:?} is unsupported", form),
+                        ));
+                    }
+                    FinalizeEachForm::Linear
+                    | FinalizeEachForm::Array
+                    | FinalizeEachForm::OptionalPayload
+                    | FinalizeEachForm::ErrorPayload => {}
+                }
+                if let Some((_, callee_routine)) = self.routines.get(callee) {
+                    let abi = self.layout_cache.routine_abi(callee_routine).map_err(|e| {
+                        DirectIneligibleReason::new("finalize-callee-abi", e.to_string())
+                    })?;
+                    if abi.has_sret || abi.recover_layout.is_some() {
+                        return Err(DirectIneligibleReason::new(
+                            "finalize-callee-sret",
+                            format!(
+                                "finalizer '{}' with aggregate or recoverable return is unsupported",
+                                callee_routine.name
+                            ),
+                        ));
+                    }
+                }
+                self.enqueue_routine(*callee);
+                if let Some(sec) = secondary_callee {
+                    self.enqueue_routine(*sec);
+                }
+            }
+            LoweredInstrKind::IntrinsicCall { intrinsic, args } => {
+                let entry = intrinsic_by_id(*intrinsic).ok_or_else(|| {
+                    DirectIneligibleReason::new(
+                        "intrinsic-unknown",
+                        format!("unknown intrinsic id {:?}", intrinsic),
+                    )
+                })?;
+                if !arity_matches(entry.arity, args.len()) {
+                    return Err(DirectIneligibleReason::new(
+                        "intrinsic-arity",
+                        format!(
+                            "intrinsic '.{}' received unexpected arity {}",
+                            entry.name,
+                            args.len()
+                        ),
+                    ));
+                }
+                match entry.name {
+                    "not" => {
+                        let kind = self.local_scalar_kind(routine, args[0])?;
+                        if !matches!(kind, ScalarOpKind::Bool | ScalarOpKind::Int(_)) {
+                            return Err(DirectIneligibleReason::new(
+                                "intrinsic-operand-types",
+                                "intrinsic '.not' requires a bool or integer operand",
+                            ));
+                        }
+                    }
+                    "eq" | "nq" | "lt" | "gt" | "ge" | "le" => {
+                        let lhs = self.local_scalar_kind(routine, args[0])?;
+                        let rhs = self.local_scalar_kind(routine, args[1])?;
+                        if lhs != rhs {
+                            return Err(DirectIneligibleReason::new(
+                                "intrinsic-operand-types",
+                                format!(
+                                    "intrinsic '.{}' requires matching scalar or str operands",
+                                    entry.name
+                                ),
+                            ));
+                        }
+                        if lhs == ScalarOpKind::Str {
+                            self.needs_runtime_archive = true;
+                        }
+                    }
+                    other => {
+                        return Err(DirectIneligibleReason::new(
+                            "intrinsic-unsupported",
+                            format!("intrinsic '.{other}' is unsupported in direct backend"),
+                        ));
+                    }
+                }
+            }
+            LoweredInstrKind::RuntimeHook {
+                intrinsic,
+                args,
+                error_type,
+            } => {
+                let entry = intrinsic_by_id(*intrinsic).ok_or_else(|| {
+                    DirectIneligibleReason::new(
+                        "runtime-hook-unknown",
+                        format!("unknown runtime hook intrinsic id {:?}", intrinsic),
+                    )
+                })?;
+                if !is_supported_runtime_hook(entry.name) {
+                    return Err(DirectIneligibleReason::new(
+                        "runtime-hook-unsupported",
+                        format!(
+                            "runtime hook '.{}' is not in direct backend C-ABI allowlist",
+                            entry.name
+                        ),
+                    ));
+                }
+                if !arity_matches(entry.arity, args.len()) {
+                    return Err(DirectIneligibleReason::new(
+                        "runtime-hook-arity",
+                        format!(
+                            "runtime hook '.{}' received unexpected arity {}",
+                            entry.name,
+                            args.len()
+                        ),
+                    ));
+                }
+                if entry.name == "assert" && args.len() > 2 {
+                    return Err(DirectIneligibleReason::new(
+                        "runtime-hook-arity",
+                        "runtime hook '.assert' expects 1 or 2 arguments",
+                    ));
+                }
+                if let Some(err_ty) = error_type {
+                    self.validate_type(*err_ty)?;
+                }
+                if matches!(entry.name, "echo" | "write" | "write_err") {
+                    let Some(&operand) = args.first() else {
+                        return Err(DirectIneligibleReason::new(
+                            "echo-missing-operand",
+                            format!("runtime hook '.{}' is missing its operand", entry.name),
+                        ));
+                    };
+                    let operand_ty = routine
+                        .locals
+                        .get(operand)
+                        .and_then(|local| local.type_id)
+                        .ok_or_else(|| {
+                            DirectIneligibleReason::new(
+                                "echo-untyped-operand",
+                                format!("runtime hook '.{}' operand has no type", entry.name),
+                            )
+                        })?;
+                    if entry.name == "write_err" {
+                        if !self.is_str_type(operand_ty)? {
+                            return Err(DirectIneligibleReason::new(
+                                "write-err-non-str",
+                                "runtime hook '.write_err' requires a str operand in direct backend",
+                            ));
+                        }
+                    } else if !self.is_scalar_or_str(operand_ty)? {
+                        return Err(DirectIneligibleReason::new(
+                            "echo-aggregate-operand",
+                            format!(
+                                "runtime hook '.{}' on aggregate type is deferred to standard backend",
+                                entry.name
+                            ),
+                        ));
+                    }
+                }
+                if !is_pure_inline_hook(entry.name) {
+                    self.needs_runtime_archive = true;
+                }
+            }
+            LoweredInstrKind::ConstructRecord { type_id, .. }
+            | LoweredInstrKind::ConstructEntry { type_id, .. }
+            | LoweredInstrKind::ConstructOptional { type_id, .. }
+            | LoweredInstrKind::ConstructOwned { type_id, .. }
+            | LoweredInstrKind::ConstructError { type_id, .. } => {
+                self.validate_type(*type_id)?;
+            }
+            LoweredInstrKind::Cast {
+                operand,
+                target_type,
+            } => {
+                self.validate_type(*target_type)?;
+                let src_ty = routine
+                    .locals
+                    .get(*operand)
+                    .and_then(|l| l.type_id)
+                    .ok_or_else(|| {
+                        DirectIneligibleReason::new(
+                            "cast-untyped",
+                            "cast operand has no lowered type",
+                        )
+                    })?;
+                if !self.is_cast_scalar_type(src_ty)? || !self.is_cast_scalar_type(*target_type)? {
+                    return Err(DirectIneligibleReason::new(
+                        "cast-non-scalar",
+                        "cast requires scalar or raw-pointer operand and target types",
+                    ));
+                }
+            }
+            LoweredInstrKind::ConstructBorrow { type_id, path, .. } => {
+                self.validate_type(*type_id)?;
+                if !proven_safe
+                    && path
+                        .iter()
+                        .any(|step| matches!(step, LoweredPlaceProj::Index(_)))
+                {
+                    self.needs_runtime_archive = true;
+                }
+            }
+            LoweredInstrKind::ConstructLinear { kind, type_id, .. } => {
+                self.validate_type(*type_id)?;
+                if matches!(
+                    kind,
+                    LoweredLinearKind::Vector | LoweredLinearKind::Sequence
+                ) {
+                    self.needs_runtime_archive = true;
+                }
+            }
+            LoweredInstrKind::ConstructPointer { type_id, .. }
+            | LoweredInstrKind::WeakDowngrade { type_id, .. }
+            | LoweredInstrKind::WeakUpgrade { type_id, .. } => {
+                self.validate_type(*type_id)?;
+                self.needs_runtime_archive = true;
+            }
+            LoweredInstrKind::BinaryOp { op, left, right } => {
+                let lhs = self.local_scalar_kind(routine, *left)?;
+                let rhs = self.local_scalar_kind(routine, *right)?;
+                let valid = match op {
+                    LoweredBinaryOp::Add => {
+                        matches!(
+                            (lhs, rhs),
+                            (ScalarOpKind::Int(a), ScalarOpKind::Int(b)) if a == b
+                        ) || matches!(
+                            (lhs, rhs),
+                            (ScalarOpKind::Float(a), ScalarOpKind::Float(b)) if a == b
+                        ) || matches!((lhs, rhs), (ScalarOpKind::Str, ScalarOpKind::Str))
+                    }
+                    LoweredBinaryOp::Sub
+                    | LoweredBinaryOp::Mul
+                    | LoweredBinaryOp::Div
+                    | LoweredBinaryOp::Mod
+                    | LoweredBinaryOp::Pow => {
+                        matches!(
+                            (lhs, rhs),
+                            (ScalarOpKind::Int(a), ScalarOpKind::Int(b)) if a == b
+                        ) || matches!(
+                            (lhs, rhs),
+                            (ScalarOpKind::Float(a), ScalarOpKind::Float(b)) if a == b
+                        )
+                    }
+                    LoweredBinaryOp::And | LoweredBinaryOp::Or => {
+                        matches!((lhs, rhs), (ScalarOpKind::Bool, ScalarOpKind::Bool))
+                    }
+                    LoweredBinaryOp::Xor => {
+                        matches!((lhs, rhs), (ScalarOpKind::Bool, ScalarOpKind::Bool))
+                            || matches!(
+                                (lhs, rhs),
+                                (ScalarOpKind::Int(a), ScalarOpKind::Int(b)) if a == b
+                            )
+                    }
+                    LoweredBinaryOp::Eq
+                    | LoweredBinaryOp::Ne
+                    | LoweredBinaryOp::Lt
+                    | LoweredBinaryOp::Le
+                    | LoweredBinaryOp::Gt
+                    | LoweredBinaryOp::Ge => lhs == rhs,
+                };
+                if !valid {
+                    return Err(DirectIneligibleReason::new(
+                        "binop-operand-types",
+                        format!(
+                            "binary operator {:?} has unsupported operand types {:?} and {:?}",
+                            op, lhs, rhs
+                        ),
+                    ));
+                }
+                let float_mod =
+                    *op == LoweredBinaryOp::Mod && matches!(lhs, ScalarOpKind::Float(_));
+                let traps_int = !proven_safe
+                    && matches!(
+                        op,
+                        LoweredBinaryOp::Add
+                            | LoweredBinaryOp::Sub
+                            | LoweredBinaryOp::Mul
+                            | LoweredBinaryOp::Div
+                            | LoweredBinaryOp::Mod
+                    )
+                    && matches!(lhs, ScalarOpKind::Int(_));
+                if lhs == ScalarOpKind::Str || *op == LoweredBinaryOp::Pow || float_mod || traps_int
+                {
+                    self.needs_runtime_archive = true;
+                }
+            }
+            LoweredInstrKind::UnaryOp { op, operand } => {
+                let kind = self.local_scalar_kind(routine, *operand)?;
+                match op {
+                    LoweredUnaryOp::Neg => {
+                        if !kind.is_signed_int() && !matches!(kind, ScalarOpKind::Float(_)) {
+                            return Err(DirectIneligibleReason::new(
+                                "unop-operand-type",
+                                format!("unary neg does not support operand type {:?}", kind),
+                            ));
+                        }
+                        if !proven_safe && kind.is_signed_int() {
+                            self.needs_runtime_archive = true;
+                        }
+                    }
+                    LoweredUnaryOp::Not => {
+                        if !matches!(kind, ScalarOpKind::Bool | ScalarOpKind::Int(_)) {
+                            return Err(DirectIneligibleReason::new(
+                                "unop-operand-type",
+                                format!("unary not does not support operand type {:?}", kind),
+                            ));
+                        }
+                    }
+                }
+            }
+            LoweredInstrKind::ForeignCall(_) => {
+                return Err(DirectIneligibleReason::new(
+                    "instr-foreign-call",
+                    "foreign calls are unsupported in direct backend",
+                ));
+            }
+            LoweredInstrKind::SpawnCall { .. } => {
+                return Err(DirectIneligibleReason::new(
+                    "instr-spawn-call",
+                    "spawn calls are unsupported in direct backend",
+                ));
+            }
+            LoweredInstrKind::AsyncCall { .. } => {
+                return Err(DirectIneligibleReason::new(
+                    "instr-async-call",
+                    "async calls are unsupported in direct backend",
+                ));
+            }
+            LoweredInstrKind::AwaitEventual { .. } => {
+                return Err(DirectIneligibleReason::new(
+                    "instr-await-eventual",
+                    "awaiting eventuals is unsupported in direct backend",
+                ));
+            }
+            LoweredInstrKind::InitChannel { .. }
+            | LoweredInstrKind::ChannelSender { .. }
+            | LoweredInstrKind::ChannelReceiver { .. }
+            | LoweredInstrKind::ChannelSend { .. }
+            | LoweredInstrKind::ChannelReceiveOptional { .. }
+            | LoweredInstrKind::ChannelTryReceive { .. }
+            | LoweredInstrKind::ChannelIsClosed { .. } => {
+                return Err(DirectIneligibleReason::new(
+                    "instr-channel",
+                    "channel operations are unsupported in direct backend",
+                ));
+            }
+            LoweredInstrKind::ProcessorYield => {
+                return Err(DirectIneligibleReason::new(
+                    "instr-processor-yield",
+                    "processor yield is unsupported in direct backend",
+                ));
+            }
+            LoweredInstrKind::MutexLock { .. }
+            | LoweredInstrKind::MutexUnlock { .. }
+            | LoweredInstrKind::StoreMutexValue { .. } => {
+                return Err(DirectIneligibleReason::new(
+                    "instr-mutex",
+                    "mutex operations are unsupported in direct backend",
+                ));
+            }
+            LoweredInstrKind::ConstructSet { .. } => {
+                return Err(DirectIneligibleReason::new(
+                    "instr-construct-set",
+                    "set construction is unsupported in direct backend",
+                ));
+            }
+            LoweredInstrKind::ConstructMap { .. } => {
+                return Err(DirectIneligibleReason::new(
+                    "instr-construct-map",
+                    "map construction is unsupported in direct backend",
+                ));
+            }
+            LoweredInstrKind::ConstructRelation { .. } => {
+                return Err(DirectIneligibleReason::new(
+                    "instr-construct-relation",
+                    "relation construction is unsupported in direct backend",
+                ));
+            }
+            LoweredInstrKind::RelationOp { .. } => {
+                return Err(DirectIneligibleReason::new(
+                    "instr-relation-op",
+                    "relation operations are unsupported in direct backend",
+                ));
+            }
+            LoweredInstrKind::Query(_) => {
+                return Err(DirectIneligibleReason::new(
+                    "instr-query",
+                    "logic queries are unsupported in direct backend",
+                ));
+            }
+            LoweredInstrKind::ConstraintCall { .. } => {
+                return Err(DirectIneligibleReason::new(
+                    "instr-constraint-call",
+                    "unmonomorphized constraint calls are unsupported in direct backend",
+                ));
+            }
+        }
+
+        Ok(())
+    }
+
+    fn inspect_terminator(
+        &mut self,
+        routine: &LoweredRoutine,
+        terminator: &LoweredTerminator,
+    ) -> Result<(), DirectIneligibleReason> {
+        match terminator {
+            LoweredTerminator::Jump { .. }
+            | LoweredTerminator::Branch { .. }
+            | LoweredTerminator::Switch { .. }
+            | LoweredTerminator::Return { .. }
+            | LoweredTerminator::Report { .. }
+            | LoweredTerminator::Unreachable => Ok(()),
+            LoweredTerminator::Panic { value } => {
+                self.needs_runtime_archive = true;
+                if let Some(local_id) = value {
+                    if let Some(ty) = routine.locals.get(*local_id).and_then(|l| l.type_id) {
+                        if !self.is_scalar_or_str(ty)? {
+                            return Err(DirectIneligibleReason::new(
+                                "panic-aggregate-payload",
+                                "panic with aggregate payload is deferred to standard backend",
+                            ));
+                        }
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn validate_type(&mut self, type_id: LoweredTypeId) -> Result<(), DirectIneligibleReason> {
+        let mut active = HashSet::new();
+        self.validate_type_inner(type_id, &mut active)?;
+        self.layout_cache
+            .layout_of(type_id)
+            .map_err(|error| DirectIneligibleReason::new("type-layout", error.to_string()))?;
+        Ok(())
+    }
+
+    fn validate_type_inner(
+        &mut self,
+        type_id: LoweredTypeId,
+        active: &mut HashSet<LoweredTypeId>,
+    ) -> Result<(), DirectIneligibleReason> {
+        if self.validated_types.contains(&type_id) || !active.insert(type_id) {
+            return Ok(());
+        }
+
+        let ty = self
+            .workspace
+            .type_table()
+            .get(type_id)
+            .cloned()
+            .ok_or_else(|| {
+                DirectIneligibleReason::new(
+                    "type-missing",
+                    format!("lowered type {:?} is missing from type table", type_id),
+                )
+            })?;
+
+        match ty {
+            LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::I128 | IntWidth::U128)) => {
+                return Err(DirectIneligibleReason::new(
+                    "type-int128",
+                    "128-bit integers are unsupported in direct backend",
+                ));
+            }
+            LoweredType::Builtin(_) => {}
+            LoweredType::GenericParameter { name } => {
+                return Err(DirectIneligibleReason::new(
+                    "type-generic-param",
+                    format!("generic parameter '{name}' is unsupported in direct backend"),
+                ));
+            }
+            LoweredType::ForeignHandle { alias, domain } => {
+                return Err(DirectIneligibleReason::new(
+                    "type-foreign-handle",
+                    format!("foreign handle '{alias}::{domain}' is unsupported"),
+                ));
+            }
+            LoweredType::ForeignRecord { alias, name, .. } => {
+                return Err(DirectIneligibleReason::new(
+                    "type-foreign-record",
+                    format!("foreign record '{alias}::{name}' is unsupported"),
+                ));
+            }
+            LoweredType::Channel { .. } => {
+                return Err(DirectIneligibleReason::new(
+                    "type-channel",
+                    "channel types are unsupported in direct backend",
+                ));
+            }
+            LoweredType::ChannelSender { .. } => {
+                return Err(DirectIneligibleReason::new(
+                    "type-channel-sender",
+                    "channel sender types are unsupported in direct backend",
+                ));
+            }
+            LoweredType::ChannelReceiver { .. } => {
+                return Err(DirectIneligibleReason::new(
+                    "type-channel-receiver",
+                    "channel receiver types are unsupported in direct backend",
+                ));
+            }
+            LoweredType::Eventual { .. } => {
+                return Err(DirectIneligibleReason::new(
+                    "type-eventual",
+                    "eventual types are unsupported in direct backend",
+                ));
+            }
+            LoweredType::Set { .. } => {
+                return Err(DirectIneligibleReason::new(
+                    "type-set",
+                    "set types are unsupported in direct backend",
+                ));
+            }
+            LoweredType::Map { .. } => {
+                return Err(DirectIneligibleReason::new(
+                    "type-map",
+                    "map types are unsupported in direct backend",
+                ));
+            }
+            LoweredType::Relation { .. } => {
+                return Err(DirectIneligibleReason::new(
+                    "type-relation",
+                    "relation types are unsupported in direct backend",
+                ));
+            }
+            LoweredType::Array { size: None, .. } => {
+                return Err(DirectIneligibleReason::new(
+                    "type-unsized-array",
+                    "unsized array types are unsupported in direct backend",
+                ));
+            }
+            LoweredType::Vector { element_type } | LoweredType::Sequence { element_type } => {
+                self.needs_runtime_archive = true;
+                self.validate_type_inner(element_type, active)?;
+            }
+            LoweredType::Array {
+                element_type,
+                size: Some(_),
+            }
+            | LoweredType::Owned {
+                inner: element_type,
+            }
+            | LoweredType::Borrowed {
+                inner: element_type,
+                ..
+            }
+            | LoweredType::Optional {
+                inner: element_type,
+            } => {
+                self.validate_type_inner(element_type, active)?;
+            }
+            LoweredType::Pointer {
+                target,
+                shared,
+                weak,
+                sync,
+                ..
+            } => {
+                if sync {
+                    return Err(DirectIneligibleReason::new(
+                        "type-sync-pointer",
+                        "atomic sync pointers are unsupported in direct backend",
+                    ));
+                }
+                if shared || weak {
+                    self.needs_runtime_archive = true;
+                }
+                self.validate_type_inner(target, active)?;
+            }
+            LoweredType::Error { inner } => {
+                if let Some(inner_ty) = inner {
+                    self.validate_type_inner(inner_ty, active)?;
+                }
+            }
+            LoweredType::Record { fields, .. } => {
+                for field_ty in fields.values() {
+                    self.validate_type_inner(*field_ty, active)?;
+                }
+            }
+            LoweredType::Entry { variants } => {
+                for payload_ty in variants.values().flatten() {
+                    self.validate_type_inner(*payload_ty, active)?;
+                }
+            }
+            LoweredType::Routine(sig) => {
+                for param in sig.params {
+                    self.validate_type_inner(param, active)?;
+                }
+                if let Some(ret) = sig.return_type {
+                    self.validate_type_inner(ret, active)?;
+                }
+                if let Some(err) = sig.error_type {
+                    self.validate_type_inner(err, active)?;
+                }
+            }
+            LoweredType::Named {
+                package,
+                symbol,
+                name,
+            } => {
+                let decl = self
+                    .workspace
+                    .package(&package)
+                    .and_then(|pkg| pkg.type_decls.get(&symbol))
+                    .ok_or_else(|| {
+                        DirectIneligibleReason::new(
+                            "type-unresolved-named",
+                            format!("unresolved named type '{name}'"),
+                        )
+                    })?;
+                let target = match decl.kind {
+                    LoweredTypeDeclKind::Alias { target_type } => target_type,
+                    LoweredTypeDeclKind::Record { .. } | LoweredTypeDeclKind::Entry { .. } => {
+                        decl.runtime_type
+                    }
+                };
+                self.validate_type_inner(target, active)?;
+            }
+        }
+
+        active.remove(&type_id);
+        self.validated_types.insert(type_id);
+        Ok(())
+    }
+
+    fn resolve_type_id(
+        &self,
+        type_id: LoweredTypeId,
+    ) -> Result<LoweredTypeId, DirectIneligibleReason> {
+        self.layout_cache
+            .resolve_type_id(type_id)
+            .map_err(|error| DirectIneligibleReason::new("type-resolve", error.to_string()))
+    }
+
+    fn peel_wrappers(
+        &self,
+        mut type_id: LoweredTypeId,
+    ) -> Result<LoweredTypeId, DirectIneligibleReason> {
+        let mut seen = HashSet::new();
+        loop {
+            type_id = self.resolve_type_id(type_id)?;
+            if !seen.insert(type_id) {
+                return Err(DirectIneligibleReason::new(
+                    "type-cycle",
+                    format!("cyclic wrapper type {:?}", type_id),
+                ));
+            }
+            match self.workspace.type_table().get(type_id) {
+                Some(LoweredType::Owned { inner }) | Some(LoweredType::Borrowed { inner, .. }) => {
+                    type_id = *inner
+                }
+                _ => return Ok(type_id),
+            }
+        }
+    }
+
+    fn peel_place_wrappers(
+        &self,
+        mut type_id: LoweredTypeId,
+    ) -> Result<LoweredTypeId, DirectIneligibleReason> {
+        let mut seen = HashSet::new();
+        loop {
+            type_id = self.resolve_type_id(type_id)?;
+            if !seen.insert(type_id) {
+                return Err(DirectIneligibleReason::new(
+                    "type-cycle",
+                    format!("cyclic wrapper type {:?}", type_id),
+                ));
+            }
+            match self.workspace.type_table().get(type_id) {
+                Some(LoweredType::Owned { inner })
+                | Some(LoweredType::Borrowed { inner, .. })
+                | Some(LoweredType::Pointer { target: inner, .. }) => type_id = *inner,
+                _ => return Ok(type_id),
+            }
+        }
+    }
+
+    fn is_cast_scalar_type(&self, type_id: LoweredTypeId) -> Result<bool, DirectIneligibleReason> {
+        let peeled = self.peel_wrappers(type_id)?;
+        Ok(matches!(
+            self.workspace.type_table().get(peeled),
+            Some(LoweredType::Builtin(
+                LoweredBuiltinType::Int(
+                    IntWidth::I8
+                        | IntWidth::I16
+                        | IntWidth::I32
+                        | IntWidth::I64
+                        | IntWidth::Arch
+                        | IntWidth::U8
+                        | IntWidth::U16
+                        | IntWidth::U32
+                        | IntWidth::U64
+                        | IntWidth::UArch
+                ) | LoweredBuiltinType::Float(_)
+                    | LoweredBuiltinType::Bool
+                    | LoweredBuiltinType::Char(_)
+            )) | Some(LoweredType::Pointer { raw: true, .. })
+        ))
+    }
+
+    fn is_scalar_or_str(&self, type_id: LoweredTypeId) -> Result<bool, DirectIneligibleReason> {
+        let peeled = self.peel_wrappers(type_id)?;
+        Ok(matches!(
+            self.workspace.type_table().get(peeled),
+            Some(LoweredType::Builtin(
+                LoweredBuiltinType::Int(
+                    IntWidth::I8
+                        | IntWidth::I16
+                        | IntWidth::I32
+                        | IntWidth::I64
+                        | IntWidth::Arch
+                        | IntWidth::U8
+                        | IntWidth::U16
+                        | IntWidth::U32
+                        | IntWidth::U64
+                        | IntWidth::UArch
+                ) | LoweredBuiltinType::Float(_)
+                    | LoweredBuiltinType::Bool
+                    | LoweredBuiltinType::Char(_)
+                    | LoweredBuiltinType::Str
+            ))
+        ))
+    }
+
+    fn is_str_type(&self, type_id: LoweredTypeId) -> Result<bool, DirectIneligibleReason> {
+        let peeled = self.peel_wrappers(type_id)?;
+        Ok(matches!(
+            self.workspace.type_table().get(peeled),
+            Some(LoweredType::Builtin(LoweredBuiltinType::Str))
+        ))
+    }
+
+    fn is_native_asm_abi_type(
+        &self,
+        type_id: LoweredTypeId,
+        allow_void: bool,
+    ) -> Result<bool, DirectIneligibleReason> {
+        let resolved = self.resolve_type_id(type_id)?;
+        Ok(match self.workspace.type_table().get(resolved) {
+            Some(LoweredType::Builtin(LoweredBuiltinType::Never)) => allow_void,
+            Some(LoweredType::Builtin(LoweredBuiltinType::Int(w))) => {
+                !matches!(w, IntWidth::I128 | IntWidth::U128)
+            }
+            Some(LoweredType::Builtin(
+                LoweredBuiltinType::Float(_)
+                | LoweredBuiltinType::Bool
+                | LoweredBuiltinType::Char(_),
+            )) => true,
+            Some(LoweredType::Pointer { raw: true, .. }) => true,
+            _ => false,
+        })
+    }
+
+    fn local_scalar_kind(
+        &self,
+        routine: &LoweredRoutine,
+        local_id: LoweredLocalId,
+    ) -> Result<ScalarOpKind, DirectIneligibleReason> {
+        let ty = routine
+            .locals
+            .get(local_id)
+            .and_then(|local| local.type_id)
+            .ok_or_else(|| {
+                DirectIneligibleReason::new(
+                    "op-untyped-operand",
+                    format!("operand local {:?} has no lowered type", local_id),
+                )
+            })?;
+        let peeled = self.peel_wrappers(ty)?;
+        match self.workspace.type_table().get(peeled) {
+            Some(LoweredType::Builtin(LoweredBuiltinType::Int(w)))
+                if !matches!(w, IntWidth::I128 | IntWidth::U128) =>
+            {
+                Ok(ScalarOpKind::Int(*w))
+            }
+            Some(LoweredType::Builtin(LoweredBuiltinType::Float(w))) => Ok(ScalarOpKind::Float(*w)),
+            Some(LoweredType::Builtin(LoweredBuiltinType::Bool)) => Ok(ScalarOpKind::Bool),
+            Some(LoweredType::Builtin(LoweredBuiltinType::Char(_))) => Ok(ScalarOpKind::Char),
+            Some(LoweredType::Builtin(LoweredBuiltinType::Str)) => Ok(ScalarOpKind::Str),
+            other => Err(DirectIneligibleReason::new(
+                "op-aggregate-operand",
+                format!(
+                    "operator on non-scalar type {:?} is deferred to standard backend",
+                    other
+                ),
+            )),
+        }
+    }
+
+    fn resolve_vec_element_type(
+        &self,
+        routine: &LoweredRoutine,
+        base: LoweredLocalId,
+        path: &[LoweredPlaceProj],
+    ) -> Result<LoweredTypeId, DirectIneligibleReason> {
+        let mut current = routine
+            .locals
+            .get(base)
+            .and_then(|l| l.type_id)
+            .ok_or_else(|| {
+                DirectIneligibleReason::new(
+                    "vec-sort-untyped",
+                    "container base local for vec.sort() has no type",
+                )
+            })?;
+
+        for step in path {
+            current = self.peel_place_wrappers(current)?;
+            current = match (step, self.workspace.type_table().get(current)) {
+                (LoweredPlaceProj::Field(field), Some(LoweredType::Record { fields, .. })) => {
+                    fields.get(field).copied().ok_or_else(|| {
+                        DirectIneligibleReason::new(
+                            "vec-sort-missing-field",
+                            format!("field '{field}' not found on record during vec.sort() check"),
+                        )
+                    })?
+                }
+                (
+                    LoweredPlaceProj::Index(_),
+                    Some(
+                        LoweredType::Array { element_type, .. }
+                        | LoweredType::Vector { element_type }
+                        | LoweredType::Sequence { element_type },
+                    ),
+                ) => *element_type,
+                _ => {
+                    return Err(DirectIneligibleReason::new(
+                        "vec-sort-bad-path",
+                        "invalid place projection on vec.sort() receiver",
+                    ));
+                }
+            };
+        }
+
+        current = self.peel_place_wrappers(current)?;
+        match self.workspace.type_table().get(current) {
+            Some(LoweredType::Vector { element_type }) => Ok(*element_type),
+            _ => Err(DirectIneligibleReason::new(
+                "vec-sort-not-vec",
+                "vec.sort() receiver is not a vector",
+            )),
+        }
+    }
+
+    fn is_supported_vec_sort_element(
+        &self,
+        elem_ty: LoweredTypeId,
+    ) -> Result<bool, DirectIneligibleReason> {
+        let peeled = self.peel_wrappers(elem_ty)?;
+        Ok(matches!(
+            self.workspace.type_table().get(peeled),
+            Some(LoweredType::Builtin(
+                LoweredBuiltinType::Int(
+                    IntWidth::I64 | IntWidth::Arch | IntWidth::U64 | IntWidth::UArch
+                ) | LoweredBuiltinType::Float(FloatWidth::F64 | FloatWidth::Arch)
+            ))
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_direct_eligibility;
+    use crate::testing::{lowered_workspace_from_entry_path, package_identity};
+    use crate::{
+        BackendBuildProfile, BackendConfig, BackendMode, BackendSanitizer, BackendSession,
+        BackendTarget, ResolvedTarget,
+    };
+    use fol_intrinsics::intrinsic_by_canonical_name;
+    use fol_lower::{
+        ContainerMutateOp, FinalizeEachForm, LoweredAsmArm, LoweredAsmSpec, LoweredBlock,
+        LoweredBlockId, LoweredBuiltinType, LoweredEntryCandidate, LoweredGlobal, LoweredGlobalId,
+        LoweredGlobalInit, LoweredInstr, LoweredInstrId, LoweredInstrKind, LoweredLocal,
+        LoweredLocalId, LoweredOperand, LoweredPackage, LoweredPackageId, LoweredRecoverableAbi,
+        LoweredRoutine, LoweredRoutineId, LoweredRoutineType, LoweredSourceMap, LoweredTerminator,
+        LoweredType, LoweredTypeTable, LoweredWorkspace,
+    };
+    use fol_resolver::{PackageSourceKind, SourceUnitId, SymbolId};
+    use fol_types::IntWidth;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fs;
+
+    fn debug_direct_config() -> BackendConfig {
+        BackendConfig {
+            target: BackendTarget::DirectDev,
+            build_profile: BackendBuildProfile::Debug,
+            mode: BackendMode::BuildArtifact,
+            ..BackendConfig::default()
+        }
+    }
+
+    fn session_from_fol(name: &str, source: &str) -> BackendSession {
+        let fixture = fol_testkit::TempFixture::new(name);
+        fs::create_dir_all(fixture.path()).unwrap();
+        let file = fixture.path().join("main.fol");
+        fs::write(&file, source).unwrap();
+        let ws = lowered_workspace_from_entry_path(&file);
+        BackendSession::new(ws)
+    }
+
+    fn synthetic_single_routine_workspace(
+        configure: impl FnOnce(&mut LoweredTypeTable, &mut LoweredPackage, &mut LoweredRoutine),
+    ) -> LoweredWorkspace {
+        let entry_id = package_identity("app", PackageSourceKind::Entry, "/workspace/app");
+        let mut table = LoweredTypeTable::new();
+        let t_bool = table.intern_builtin(LoweredBuiltinType::Bool);
+        let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+        let main_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+            params: Vec::new(),
+            return_type: Some(t_i64),
+            error_type: None,
+        }));
+
+        let mut pkg = LoweredPackage::new(LoweredPackageId(0), entry_id.clone());
+        let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+        main.signature = Some(main_sig);
+        let _ = main.blocks.push(LoweredBlock {
+            id: LoweredBlockId(0),
+            instructions: Vec::new(),
+            terminator: Some(LoweredTerminator::Return { value: None }),
+        });
+
+        configure(&mut table, &mut pkg, &mut main);
+
+        pkg.routines.push(LoweredRoutineId(0));
+        pkg.routine_decls.insert(LoweredRoutineId(0), main);
+
+        let mut packages = BTreeMap::new();
+        packages.insert(entry_id.clone(), pkg);
+
+        LoweredWorkspace::new(
+            entry_id.clone(),
+            packages,
+            vec![LoweredEntryCandidate {
+                package_identity: entry_id,
+                routine_id: LoweredRoutineId(0),
+                name: "main".to_string(),
+            }],
+            table,
+            LoweredSourceMap::new(),
+            LoweredRecoverableAbi::v1(t_bool),
+        )
+    }
+
+    #[test]
+    fn config_preconditions_reject_emit_source_sanitizers_and_cross_targets() {
+        let session =
+            session_from_fol("elig_precond", "fun[] main(): int = {\n    return 0;\n};\n");
+
+        let mut emit_cfg = debug_direct_config();
+        emit_cfg.mode = BackendMode::EmitSource;
+        assert_eq!(
+            check_direct_eligibility(&session, &emit_cfg)
+                .unwrap_err()
+                .code,
+            "mode"
+        );
+
+        let mut san_cfg = debug_direct_config();
+        san_cfg.sanitizers = vec![BackendSanitizer::Address];
+        assert_eq!(
+            check_direct_eligibility(&session, &san_cfg)
+                .unwrap_err()
+                .code,
+            "sanitizers"
+        );
+
+        let mut cross_cfg = debug_direct_config();
+        cross_cfg.machine_target = ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap();
+        assert_eq!(
+            check_direct_eligibility(&session, &cross_cfg)
+                .unwrap_err()
+                .code,
+            "target-arch"
+        );
+    }
+
+    #[test]
+    fn pure_fol_program_is_eligible_without_runtime_archive() {
+        let session = session_from_fol(
+            "elig_pure",
+            "fun[] helper(): int = {\n    return 42;\n};\nfun[] main(): int = {\n    return helper();\n};\n",
+        );
+        let plan = check_direct_eligibility(&session, &debug_direct_config())
+            .expect("pure arithmetic-free program should be eligible");
+        assert_eq!(plan.reachable_routines.len(), 2);
+        assert!(!plan.needs_runtime_archive);
+    }
+
+    #[test]
+    fn scalar_echo_is_eligible_while_aggregate_echo_is_rejected() {
+        let scalar_session = session_from_fol(
+            "elig_echo_scalar",
+            "pro[] main(): non = {\n    .echo(42);\n    .echo(\"hi\");\n    return;\n};\n",
+        );
+        let plan = check_direct_eligibility(&scalar_session, &debug_direct_config())
+            .expect("scalar echo should be eligible");
+        assert!(plan.needs_runtime_archive);
+
+        let agg_session = session_from_fol(
+            "elig_echo_agg",
+            "typ Point: rec = {\n    x: int;\n    y: int;\n};\npro[] main(): non = {\n    var p: Point = { x = 1, y = 2 };\n    .echo(p);\n    return;\n};\n",
+        );
+        let err = check_direct_eligibility(&agg_session, &debug_direct_config())
+            .expect_err("aggregate echo must fall back");
+        assert_eq!(err.code, "echo-aggregate-operand");
+    }
+
+    #[test]
+    fn unsupported_types_and_instructions_are_rejected() {
+        // 128-bit integer
+        let ws_i128 = synthetic_single_routine_workspace(|table, _, main| {
+            let t_i128 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I128));
+            let _ = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(0),
+                type_id: Some(t_i128),
+                name: Some("big".to_string()),
+            });
+        });
+        assert_eq!(
+            check_direct_eligibility(&BackendSession::new(ws_i128), &debug_direct_config())
+                .unwrap_err()
+                .code,
+            "type-int128"
+        );
+
+        // Sync pointer
+        let ws_sync_ptr = synthetic_single_routine_workspace(|table, _, main| {
+            let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+            let t_arc = table.intern(LoweredType::Pointer {
+                target: t_i64,
+                shared: true,
+                weak: false,
+                sync: true,
+                raw: false,
+                mutable: false,
+            });
+            let _ = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(0),
+                type_id: Some(t_arc),
+                name: None,
+            });
+        });
+        assert_eq!(
+            check_direct_eligibility(&BackendSession::new(ws_sync_ptr), &debug_direct_config())
+                .unwrap_err()
+                .code,
+            "type-sync-pointer"
+        );
+
+        // Mutex params
+        let ws_mutex = synthetic_single_routine_workspace(|_, _, main| {
+            main.mutex_params = BTreeSet::from([LoweredLocalId(0)]);
+        });
+        assert_eq!(
+            check_direct_eligibility(&BackendSession::new(ws_mutex), &debug_direct_config())
+                .unwrap_err()
+                .code,
+            "mutex-params"
+        );
+
+        // Unsupported RuntimeHook (e.g. tcp_listen)
+        let ws_hook = synthetic_single_routine_workspace(|_, _, main| {
+            let hook = intrinsic_by_canonical_name("tcp_listen").unwrap().id;
+            let instr_id = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: None,
+                kind: LoweredInstrKind::RuntimeHook {
+                    intrinsic: hook,
+                    args: Vec::new(),
+                    error_type: None,
+                },
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(instr_id);
+        });
+        assert_eq!(
+            check_direct_eligibility(&BackendSession::new(ws_hook), &debug_direct_config())
+                .unwrap_err()
+                .code,
+            "runtime-hook-unsupported"
+        );
+
+        // VecSort on i32 rejected vs VecSort on i64 accepted
+        let ws_sort_i32 = synthetic_single_routine_workspace(|table, _, main| {
+            let t_i32 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I32));
+            let t_vec_i32 = table.intern(LoweredType::Vector {
+                element_type: t_i32,
+            });
+            let l_vec = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(0),
+                type_id: Some(t_vec_i32),
+                name: Some("v".to_string()),
+            });
+            let instr_id = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: None,
+                kind: LoweredInstrKind::ContainerMutate {
+                    base: l_vec,
+                    path: Vec::new(),
+                    op: ContainerMutateOp::VecSort,
+                    args: Vec::new(),
+                },
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(instr_id);
+        });
+        assert_eq!(
+            check_direct_eligibility(&BackendSession::new(ws_sort_i32), &debug_direct_config())
+                .unwrap_err()
+                .code,
+            "instr-vec-sort-elem-type"
+        );
+
+        let ws_sort_i64 = synthetic_single_routine_workspace(|table, _, main| {
+            let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+            let t_vec_i64 = table.intern(LoweredType::Vector {
+                element_type: t_i64,
+            });
+            let l_vec = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(0),
+                type_id: Some(t_vec_i64),
+                name: Some("v".to_string()),
+            });
+            let instr_id = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: None,
+                kind: LoweredInstrKind::ContainerMutate {
+                    base: l_vec,
+                    path: Vec::new(),
+                    op: ContainerMutateOp::VecSort,
+                    args: Vec::new(),
+                },
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(instr_id);
+        });
+        assert!(check_direct_eligibility(
+            &BackendSession::new(ws_sort_i64),
+            &debug_direct_config()
+        )
+        .is_ok());
+
+        // FinalizeEach with Set form rejected
+        let ws_fin_set = synthetic_single_routine_workspace(|_, _, main| {
+            let instr_id = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: None,
+                kind: LoweredInstrKind::FinalizeEach {
+                    container: LoweredLocalId(0),
+                    callee: LoweredRoutineId(0),
+                    secondary_callee: None,
+                    form: FinalizeEachForm::Set,
+                },
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(instr_id);
+        });
+        assert_eq!(
+            check_direct_eligibility(&BackendSession::new(ws_fin_set), &debug_direct_config())
+                .unwrap_err()
+                .code,
+            "instr-finalize-each-form"
+        );
+    }
+
+    #[test]
+    fn asm_spec_accepts_baseline_x86_64_and_rejects_feature_dispatch() {
+        let ws_baseline = synthetic_single_routine_workspace(|_, _, main| {
+            main.asm_spec = Some(LoweredAsmSpec {
+                link_symbol: "fol_asm_add".to_string(),
+                abi: None,
+                allow_unsaved: false,
+                inline_hint: false,
+                param_names: Vec::new(),
+                arms: vec![LoweredAsmArm {
+                    arch: "x86_64".to_string(),
+                    features: Vec::new(),
+                    body: "mov rax, 1\nret".to_string(),
+                    body_line: 1,
+                    body_col: 1,
+                }],
+                layout_consts: BTreeMap::new(),
+                has_fallback: false,
+                external_file: None,
+            });
+        });
+        assert!(check_direct_eligibility(
+            &BackendSession::new(ws_baseline),
+            &debug_direct_config()
+        )
+        .is_ok());
+
+        let ws_avx2 = synthetic_single_routine_workspace(|_, _, main| {
+            main.asm_spec = Some(LoweredAsmSpec {
+                link_symbol: "fol_asm_simd".to_string(),
+                abi: None,
+                allow_unsaved: false,
+                inline_hint: false,
+                param_names: Vec::new(),
+                arms: vec![LoweredAsmArm {
+                    arch: "x86_64".to_string(),
+                    features: vec!["avx2".to_string()],
+                    body: "ret".to_string(),
+                    body_line: 1,
+                    body_col: 1,
+                }],
+                layout_consts: BTreeMap::new(),
+                has_fallback: true,
+                external_file: None,
+            });
+        });
+        assert_eq!(
+            check_direct_eligibility(&BackendSession::new(ws_avx2), &debug_direct_config())
+                .unwrap_err()
+                .code,
+            "asm-feature-dispatch"
+        );
+    }
+
+    #[test]
+    fn transitive_global_reachability_and_relation_init_rejection() {
+        let ws_globals = synthetic_single_routine_workspace(|table, pkg, main| {
+            let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+            let g0 = LoweredGlobalId(0);
+            let g1 = LoweredGlobalId(1);
+            pkg.globals.extend([g0, g1]);
+            pkg.global_decls.insert(
+                g0,
+                LoweredGlobal {
+                    id: g0,
+                    symbol_id: SymbolId(100),
+                    source_unit_id: SourceUnitId(0),
+                    name: "A".to_string(),
+                    type_id: t_i64,
+                    mutable: false,
+                    initializer: Some(LoweredGlobalInit::GlobalRef {
+                        package: pkg.identity.clone(),
+                        symbol: SymbolId(101),
+                    }),
+                },
+            );
+            pkg.global_decls.insert(
+                g1,
+                LoweredGlobal {
+                    id: g1,
+                    symbol_id: SymbolId(101),
+                    source_unit_id: SourceUnitId(0),
+                    name: "B".to_string(),
+                    type_id: t_i64,
+                    mutable: false,
+                    initializer: Some(LoweredGlobalInit::Operand(LoweredOperand::Int(7))),
+                },
+            );
+            let instr_id = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: None,
+                kind: LoweredInstrKind::LoadGlobal { global: g0 },
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(instr_id);
+        });
+        let plan =
+            check_direct_eligibility(&BackendSession::new(ws_globals), &debug_direct_config())
+                .expect("chained scalar globals should be eligible");
+        assert!(plan.reachable_globals.contains(&LoweredGlobalId(0)));
+        assert!(plan.reachable_globals.contains(&LoweredGlobalId(1)));
+
+        let ws_rel_global = synthetic_single_routine_workspace(|table, pkg, main| {
+            let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+            let g0 = LoweredGlobalId(0);
+            pkg.globals.push(g0);
+            pkg.global_decls.insert(
+                g0,
+                LoweredGlobal {
+                    id: g0,
+                    symbol_id: SymbolId(100),
+                    source_unit_id: SourceUnitId(0),
+                    name: "R".to_string(),
+                    type_id: t_i64,
+                    mutable: false,
+                    initializer: Some(LoweredGlobalInit::Relation { tuples: Vec::new() }),
+                },
+            );
+            let instr_id = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: None,
+                kind: LoweredInstrKind::LoadGlobal { global: g0 },
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(instr_id);
+        });
+        assert_eq!(
+            check_direct_eligibility(&BackendSession::new(ws_rel_global), &debug_direct_config())
+                .unwrap_err()
+                .code,
+            "global-init-relation"
+        );
+    }
+
+    #[test]
+    fn parameterized_entry_routine_is_rejected() {
+        let ws = crate::testing::sample_lowered_workspace();
+        let session = BackendSession::new(ws);
+        let err = check_direct_eligibility(&session, &debug_direct_config())
+            .expect_err("entry routine with params should be rejected");
+        assert_eq!(err.code, "entry-params");
+    }
+
+    #[test]
+    fn unreachable_unsupported_routine_does_not_disqualify_workspace() {
+        let ws = synthetic_single_routine_workspace(|table, pkg, _| {
+            let t_i128 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I128));
+            let dead_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+                params: vec![t_i128],
+                return_type: None,
+                error_type: None,
+            }));
+            let mut dead =
+                LoweredRoutine::new(LoweredRoutineId(1), "dead_helper", LoweredBlockId(0));
+            dead.signature = Some(dead_sig);
+            pkg.routines.push(LoweredRoutineId(1));
+            pkg.routine_decls.insert(LoweredRoutineId(1), dead);
+        });
+        let plan = check_direct_eligibility(&BackendSession::new(ws), &debug_direct_config())
+            .expect("unreachable routine should not affect eligibility");
+        assert_eq!(plan.reachable_routines.len(), 1);
+        assert!(plan.reachable_routines.contains(&LoweredRoutineId(0)));
+    }
+
+    #[test]
+    fn supported_runtime_hooks_match_catalog_names_modes_and_arities() {
+        use fol_intrinsics::{IntrinsicArity, IntrinsicLoweringMode};
+        for &name in super::SUPPORTED_RUNTIME_HOOKS {
+            let entry = intrinsic_by_canonical_name(name)
+                .unwrap_or_else(|| panic!("allowlisted hook '{name}' not found in catalog"));
+            assert_eq!(
+                entry.lowering_mode,
+                IntrinsicLoweringMode::RuntimeHook,
+                "hook '{name}' has unexpected lowering mode"
+            );
+        }
+        assert_eq!(
+            intrinsic_by_canonical_name("float_to_str").unwrap().arity,
+            IntrinsicArity::Exactly(2)
+        );
+        assert_eq!(
+            intrinsic_by_canonical_name("flt_to_str_exact")
+                .unwrap()
+                .arity,
+            IntrinsicArity::Exactly(1)
+        );
+    }
+
+    #[test]
+    fn float_mod_requires_runtime_archive() {
+        let ws = synthetic_single_routine_workspace(|table, _, main| {
+            let t_f64 = table.intern_builtin(LoweredBuiltinType::Float(fol_types::FloatWidth::F64));
+            let l0 = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(0),
+                type_id: Some(t_f64),
+                name: Some("a".to_string()),
+            });
+            let l1 = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(1),
+                type_id: Some(t_f64),
+                name: Some("b".to_string()),
+            });
+            let l2 = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(2),
+                type_id: Some(t_f64),
+                name: Some("r".to_string()),
+            });
+            let instr_id = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: Some(l2),
+                kind: LoweredInstrKind::BinaryOp {
+                    op: fol_lower::LoweredBinaryOp::Mod,
+                    left: l0,
+                    right: l1,
+                },
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(instr_id);
+        });
+        let plan = check_direct_eligibility(&BackendSession::new(ws), &debug_direct_config())
+            .expect("float mod should be eligible");
+        assert!(plan.needs_runtime_archive);
+    }
+
+    #[test]
+    fn aggregate_equality_is_rejected_in_binop_and_intrinsic() {
+        let ws_binop = synthetic_single_routine_workspace(|table, _, main| {
+            let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+            let t_rec = table.intern(LoweredType::Record {
+                fields: BTreeMap::from([("x".to_string(), t_i64)]),
+                finalized: false,
+                nominal: Some("app::Box".to_string()),
+            });
+            let l0 = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(0),
+                type_id: Some(t_rec),
+                name: None,
+            });
+            let l1 = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(1),
+                type_id: Some(t_rec),
+                name: None,
+            });
+            let instr_id = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: None,
+                kind: LoweredInstrKind::BinaryOp {
+                    op: fol_lower::LoweredBinaryOp::Eq,
+                    left: l0,
+                    right: l1,
+                },
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(instr_id);
+        });
+        assert_eq!(
+            check_direct_eligibility(&BackendSession::new(ws_binop), &debug_direct_config())
+                .unwrap_err()
+                .code,
+            "op-aggregate-operand"
+        );
+
+        let ws_intrinsic = synthetic_single_routine_workspace(|table, _, main| {
+            let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+            let t_rec = table.intern(LoweredType::Record {
+                fields: BTreeMap::from([("x".to_string(), t_i64)]),
+                finalized: false,
+                nominal: Some("app::Box".to_string()),
+            });
+            let l0 = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(0),
+                type_id: Some(t_rec),
+                name: None,
+            });
+            let l1 = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(1),
+                type_id: Some(t_rec),
+                name: None,
+            });
+            let eq_id = intrinsic_by_canonical_name("eq").unwrap().id;
+            let instr_id = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: None,
+                kind: LoweredInstrKind::IntrinsicCall {
+                    intrinsic: eq_id,
+                    args: vec![l0, l1],
+                },
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(instr_id);
+        });
+        assert_eq!(
+            check_direct_eligibility(&BackendSession::new(ws_intrinsic), &debug_direct_config())
+                .unwrap_err()
+                .code,
+            "op-aggregate-operand"
+        );
+    }
+
+    #[test]
+    fn global_ref_cycle_and_invalid_global_storage_are_rejected() {
+        let ws_cycle = synthetic_single_routine_workspace(|table, pkg, main| {
+            let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+            let g0 = LoweredGlobalId(0);
+            let g1 = LoweredGlobalId(1);
+            pkg.globals.extend([g0, g1]);
+            pkg.global_decls.insert(
+                g0,
+                LoweredGlobal {
+                    id: g0,
+                    symbol_id: SymbolId(100),
+                    source_unit_id: SourceUnitId(0),
+                    name: "A".to_string(),
+                    type_id: t_i64,
+                    mutable: false,
+                    initializer: Some(LoweredGlobalInit::GlobalRef {
+                        package: pkg.identity.clone(),
+                        symbol: SymbolId(101),
+                    }),
+                },
+            );
+            pkg.global_decls.insert(
+                g1,
+                LoweredGlobal {
+                    id: g1,
+                    symbol_id: SymbolId(101),
+                    source_unit_id: SourceUnitId(0),
+                    name: "B".to_string(),
+                    type_id: t_i64,
+                    mutable: false,
+                    initializer: Some(LoweredGlobalInit::GlobalRef {
+                        package: pkg.identity.clone(),
+                        symbol: SymbolId(100),
+                    }),
+                },
+            );
+            let instr_id = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: None,
+                kind: LoweredInstrKind::LoadGlobal { global: g0 },
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(instr_id);
+        });
+        assert_eq!(
+            check_direct_eligibility(&BackendSession::new(ws_cycle), &debug_direct_config())
+                .unwrap_err()
+                .code,
+            "global-init-cycle"
+        );
+
+        let ws_vec_global = synthetic_single_routine_workspace(|table, pkg, main| {
+            let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+            let t_vec = table.intern(LoweredType::Vector {
+                element_type: t_i64,
+            });
+            let g0 = LoweredGlobalId(0);
+            pkg.globals.push(g0);
+            pkg.global_decls.insert(
+                g0,
+                LoweredGlobal {
+                    id: g0,
+                    symbol_id: SymbolId(100),
+                    source_unit_id: SourceUnitId(0),
+                    name: "V".to_string(),
+                    type_id: t_vec,
+                    mutable: false,
+                    initializer: None,
+                },
+            );
+            let instr_id = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: None,
+                kind: LoweredInstrKind::LoadGlobal { global: g0 },
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(instr_id);
+        });
+        assert_eq!(
+            check_direct_eligibility(&BackendSession::new(ws_vec_global), &debug_direct_config())
+                .unwrap_err()
+                .code,
+            "global-storage-type"
+        );
+    }
+
+    #[test]
+    fn entry_discriminant_conflict_is_rejected() {
+        let ws = synthetic_single_routine_workspace(|table, pkg, _| {
+            let ent_ty = table.intern(LoweredType::Entry {
+                variants: BTreeMap::from([("A".to_string(), None), ("B".to_string(), None)]),
+            });
+            pkg.type_decls.insert(
+                SymbolId(1),
+                fol_lower::LoweredTypeDecl {
+                    symbol_id: SymbolId(1),
+                    source_unit_id: SourceUnitId(0),
+                    name: "First".to_string(),
+                    runtime_type: ent_ty,
+                    kind: fol_lower::LoweredTypeDeclKind::Entry {
+                        variants: vec![
+                            fol_lower::LoweredVariantLayout {
+                                name: "A".to_string(),
+                                payload_type: None,
+                                discriminant: 1,
+                                explicit: true,
+                            },
+                            fol_lower::LoweredVariantLayout {
+                                name: "B".to_string(),
+                                payload_type: None,
+                                discriminant: 2,
+                                explicit: true,
+                            },
+                        ],
+                    },
+                },
+            );
+            pkg.type_decls.insert(
+                SymbolId(2),
+                fol_lower::LoweredTypeDecl {
+                    symbol_id: SymbolId(2),
+                    source_unit_id: SourceUnitId(0),
+                    name: "Second".to_string(),
+                    runtime_type: ent_ty,
+                    kind: fol_lower::LoweredTypeDeclKind::Entry {
+                        variants: vec![
+                            fol_lower::LoweredVariantLayout {
+                                name: "A".to_string(),
+                                payload_type: None,
+                                discriminant: 10,
+                                explicit: true,
+                            },
+                            fol_lower::LoweredVariantLayout {
+                                name: "B".to_string(),
+                                payload_type: None,
+                                discriminant: 20,
+                                explicit: true,
+                            },
+                        ],
+                    },
+                },
+            );
+        });
+        assert_eq!(
+            check_direct_eligibility(&BackendSession::new(ws), &debug_direct_config())
+                .unwrap_err()
+                .code,
+            "entry-discriminant-conflict"
+        );
+    }
+
+    #[test]
+    fn write_err_rejects_non_str_while_write_accepts_f32() {
+        let ws_bad_write_err = synthetic_single_routine_workspace(|table, _, main| {
+            let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+            let l0 = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(0),
+                type_id: Some(t_i64),
+                name: None,
+            });
+            let hook = intrinsic_by_canonical_name("write_err").unwrap().id;
+            let instr_id = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: None,
+                kind: LoweredInstrKind::RuntimeHook {
+                    intrinsic: hook,
+                    args: vec![l0],
+                    error_type: None,
+                },
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(instr_id);
+        });
+        assert_eq!(
+            check_direct_eligibility(
+                &BackendSession::new(ws_bad_write_err),
+                &debug_direct_config()
+            )
+            .unwrap_err()
+            .code,
+            "write-err-non-str"
+        );
+
+        let ws_write_f32 = synthetic_single_routine_workspace(|table, _, main| {
+            let t_f32 = table.intern_builtin(LoweredBuiltinType::Float(fol_types::FloatWidth::F32));
+            let l0 = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(0),
+                type_id: Some(t_f32),
+                name: None,
+            });
+            let hook = intrinsic_by_canonical_name("write").unwrap().id;
+            let instr_id = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: None,
+                kind: LoweredInstrKind::RuntimeHook {
+                    intrinsic: hook,
+                    args: vec![l0],
+                    error_type: None,
+                },
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(instr_id);
+        });
+        let plan =
+            check_direct_eligibility(&BackendSession::new(ws_write_f32), &debug_direct_config())
+                .expect("write on f32 should be eligible");
+        assert!(plan.needs_runtime_archive);
+    }
+
+    #[test]
+    fn native_link_plan_and_asm_abi_constraints_are_enforced() {
+        let session = session_from_fol(
+            "elig_native_plan",
+            "fun[] main(): int = {\n    return 0;\n};\n",
+        );
+        let mut cfg = debug_direct_config();
+        let mut link_plan =
+            fol_build::link_plan::NativeLinkPlan::new("app", ResolvedTarget::host().unwrap());
+        link_plan.push(fol_build::link_plan::NativeLinkAtom::system_library(
+            "z",
+            fol_build::native::NativeLinkMode::Dynamic,
+        ));
+        cfg.native_link_plan = Some(link_plan);
+        assert_eq!(
+            check_direct_eligibility(&session, &cfg).unwrap_err().code,
+            "native-link-plan"
+        );
+
+        let ws_asm_ext = synthetic_single_routine_workspace(|_, _, main| {
+            main.asm_spec = Some(LoweredAsmSpec {
+                link_symbol: "ext_fn".to_string(),
+                abi: None,
+                allow_unsaved: false,
+                inline_hint: false,
+                param_names: Vec::new(),
+                arms: Vec::new(),
+                layout_consts: BTreeMap::new(),
+                has_fallback: false,
+                external_file: Some("helper.s".to_string()),
+            });
+        });
+        assert_eq!(
+            check_direct_eligibility(&BackendSession::new(ws_asm_ext), &debug_direct_config())
+                .unwrap_err()
+                .code,
+            "asm-external-file"
+        );
+
+        let ws_asm_bor_vec = synthetic_single_routine_workspace(|table, pkg, main| {
+            let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+            let t_vec = table.intern(LoweredType::Vector {
+                element_type: t_i64,
+            });
+            let t_bor_vec = table.intern(LoweredType::Borrowed {
+                inner: t_vec,
+                mutable: false,
+            });
+            let helper_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+                params: vec![t_bor_vec],
+                return_type: Some(t_i64),
+                error_type: None,
+            }));
+            let mut helper = LoweredRoutine::new(LoweredRoutineId(1), "asm_sum", LoweredBlockId(0));
+            helper.signature = Some(helper_sig);
+            helper.asm_spec = Some(LoweredAsmSpec {
+                link_symbol: "asm_sum".to_string(),
+                abi: None,
+                allow_unsaved: false,
+                inline_hint: false,
+                param_names: vec!["xs".to_string()],
+                arms: vec![LoweredAsmArm {
+                    arch: "x86_64".to_string(),
+                    features: Vec::new(),
+                    body: "xor rax, rax\nret".to_string(),
+                    body_line: 1,
+                    body_col: 1,
+                }],
+                layout_consts: BTreeMap::new(),
+                has_fallback: false,
+                external_file: None,
+            });
+            pkg.routines.push(LoweredRoutineId(1));
+            pkg.routine_decls.insert(LoweredRoutineId(1), helper);
+            let instr_id = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: None,
+                kind: LoweredInstrKind::Call {
+                    callee: LoweredRoutineId(1),
+                    args: Vec::new(),
+                    error_type: None,
+                },
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(instr_id);
+        });
+        assert_eq!(
+            check_direct_eligibility(&BackendSession::new(ws_asm_bor_vec), &debug_direct_config())
+                .unwrap_err()
+                .code,
+            "asm-param-abi"
+        );
+    }
+}

@@ -1,0 +1,4749 @@
+//! MIR instruction and terminator codegen for the direct x86_64 backend.
+
+use super::emit::{
+    mem_base, mem_rbp, mem_rip_sym, mem_rsp, reg16, reg32, reg64, reg8, reg_of_bytes, reg_xmm,
+    FnBuilder, R10, R11, R12, R8, R9, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP, SYSV_GPR_ARGS,
+};
+use super::hooks::{self, CmpKind};
+use super::{make_asma_function, ModuleContext};
+use crate::direct::layout::{
+    align_up, FrameLayout, ParamLoc, ReturnLoc, RoutineAbi, TypeLayout, ValueClass,
+};
+use crate::{BackendError, BackendErrorKind, BackendResult};
+use asma::ir::{Function, Operand};
+use fol_lower::{
+    ContainerMutateOp, FinalizeEachForm, LoweredBinaryOp, LoweredBuiltinType, LoweredInstr,
+    LoweredInstrKind, LoweredLinearKind, LoweredLocalId, LoweredOperand, LoweredPlaceProj,
+    LoweredRoutine, LoweredRoutineId, LoweredSwitchCase, LoweredTerminator, LoweredType,
+    LoweredTypeId, LoweredUnaryOp,
+};
+use std::collections::HashSet;
+
+pub struct RoutineEmitter<'a> {
+    pub routine: &'a LoweredRoutine,
+    pub frame: FrameLayout,
+    pub b: FnBuilder,
+}
+
+impl<'a> RoutineEmitter<'a> {
+    pub fn local_off(&self, id: LoweredLocalId) -> BackendResult<i64> {
+        self.frame.local_offsets.get(&id).copied().ok_or_else(|| {
+            BackendError::new(
+                BackendErrorKind::InvalidInput,
+                format!("local {:?} missing from frame layout", id),
+            )
+        })
+    }
+
+    pub fn local_layout(&self, id: LoweredLocalId) -> BackendResult<TypeLayout> {
+        self.frame.local_layouts.get(&id).copied().ok_or_else(|| {
+            BackendError::new(
+                BackendErrorKind::InvalidInput,
+                format!("local {:?} layout missing from frame layout", id),
+            )
+        })
+    }
+
+    pub fn local_type(&self, id: LoweredLocalId) -> BackendResult<LoweredTypeId> {
+        self.routine
+            .locals
+            .get(id)
+            .and_then(|l| l.type_id)
+            .ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    format!("local {:?} has no lowered type", id),
+                )
+            })
+    }
+
+    pub fn block_label(&self, block_id: fol_lower::LoweredBlockId) -> String {
+        format!(".L{}_bb_{}", self.b.fn_name, block_id.0)
+    }
+}
+
+pub fn emit_routine(
+    ctx: &mut ModuleContext<'_>,
+    routine_id: LoweredRoutineId,
+) -> BackendResult<Function> {
+    let routine = ctx.routine(routine_id)?;
+    let frame = ctx.layout.frame_layout(routine)?;
+    let fn_name = ctx.routine_symbol(routine_id)?;
+
+    let mut em = RoutineEmitter {
+        routine,
+        frame,
+        b: FnBuilder::new(fn_name.clone()),
+    };
+
+    em.b.emit_prologue(em.frame.frame_size);
+    if em.frame.frame_size > 0 {
+        em.b.emit_zero_bytes(RSP, em.frame.frame_size);
+    }
+    if em.frame.abi.has_sret {
+        em.b.mov_rr(R12, RDI);
+    }
+
+    // Spill incoming arguments from registers/stack into their local slots.
+    let param_pairs: Vec<(LoweredLocalId, _)> = routine
+        .params
+        .iter()
+        .copied()
+        .zip(em.frame.abi.params.iter().cloned())
+        .collect();
+    for (local_id, param_abi) in param_pairs {
+        let local_off = em.local_off(local_id)?;
+        match param_abi.loc {
+            ParamLoc::None => {}
+            ParamLoc::RegGpr(idx) => {
+                let reg = SYSV_GPR_ARGS[idx as usize];
+                if param_abi.by_ptr {
+                    em.b.lea_rbp(R10, local_off);
+                    em.b.emit_copy_bytes(R10, reg, param_abi.layout.size);
+                } else {
+                    em.b.store_gpr_to_mem(RBP, local_off, reg, param_abi.layout.size);
+                }
+            }
+            ParamLoc::RegXmm(idx) => {
+                let bits = match param_abi.layout.class {
+                    ValueClass::Float { bits } => bits,
+                    _ => 64,
+                };
+                em.b.store_xmm_to_mem(RBP, local_off, idx, bits);
+            }
+            ParamLoc::StackArg(stack_off) => {
+                if param_abi.by_ptr {
+                    em.b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(R11)),
+                        Operand::Mem(mem_rbp(stack_off, Some(64))),
+                    );
+                    em.b.lea_rbp(R10, local_off);
+                    em.b.emit_copy_bytes(R10, R11, param_abi.layout.size);
+                } else if let ValueClass::Float { bits } = param_abi.layout.class {
+                    em.b.load_xmm_from_mem(8, RBP, stack_off, bits);
+                    em.b.store_xmm_to_mem(RBP, local_off, 8, bits);
+                } else {
+                    em.b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(RAX)),
+                        Operand::Mem(mem_rbp(stack_off, Some(64))),
+                    );
+                    em.b.store_gpr_to_mem(RBP, local_off, RAX, param_abi.layout.size);
+                }
+            }
+        }
+    }
+
+    if routine.entry_block.0 != 0 {
+        let entry_lbl = em.block_label(routine.entry_block);
+        em.b.jmp_label(entry_lbl);
+    }
+
+    for block in routine.blocks.iter() {
+        let lbl = em.block_label(block.id);
+        em.b.label(lbl);
+        for &instr_id in &block.instructions {
+            let instr = routine.instructions.get(instr_id).ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    format!("missing instruction {:?} in '{}'", instr_id, routine.name),
+                )
+            })?;
+            emit_instruction(ctx, &mut em, instr)?;
+        }
+        if let Some(term) = &block.terminator {
+            emit_terminator(ctx, &mut em, term)?;
+        }
+    }
+
+    em.b.emit_epilogue(em.frame.frame_size);
+    Ok(make_asma_function(fn_name, false, em.b.items))
+}
+
+/// Computes the address of the underlying value of `local_id`, following `Borrowed` pointers
+/// while preserving `Named` record/entry declaration identities. Clobbers ONLY `dst_reg`.
+pub fn emit_load_value_addr(
+    ctx: &ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    local_id: LoweredLocalId,
+    dst_reg: u8,
+) -> BackendResult<LoweredTypeId> {
+    let off = em.local_off(local_id)?;
+    let mut ty = em.local_type(local_id)?;
+    em.b.lea_rbp(dst_reg, off);
+    loop {
+        ty = ctx.layout.peel_owned_preserve_decl(ty)?;
+        match ctx.workspace.type_table().get(ty) {
+            Some(LoweredType::Borrowed { inner, .. }) => {
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(dst_reg)),
+                    Operand::Mem(mem_base(dst_reg, 0, Some(64))),
+                );
+                ty = *inner;
+            }
+            _ => return Ok(ty),
+        }
+    }
+}
+
+/// Loads scalar value of `local_id` (peeling `Owned`/`Borrowed`) into `dst_reg`.
+/// Clobbers ONLY `R10` and `dst_reg`.
+pub fn emit_load_scalar_peeled(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    local_id: LoweredLocalId,
+    dst_reg: u8,
+) -> BackendResult<TypeLayout> {
+    let peeled_ty = emit_load_value_addr(ctx, em, local_id, R10)?;
+    let layout = ctx.layout.layout_of(peeled_ty)?;
+    em.b.load_from_mem(dst_reg, R10, 0, layout);
+    Ok(layout)
+}
+
+/// Loads `(ptr, len)` of a `str` (or `vec`/`seq`) local into `(ptr_reg, len_reg)`.
+/// Clobbers ONLY `R10`, `ptr_reg`, and `len_reg`.
+pub fn emit_load_str_parts(
+    ctx: &ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    local_id: LoweredLocalId,
+    ptr_reg: u8,
+    len_reg: u8,
+) -> BackendResult<()> {
+    let _ = emit_load_value_addr(ctx, em, local_id, R10)?;
+    if ptr_reg == R10 {
+        em.b.emit2(
+            "mov",
+            Operand::Reg(reg64(len_reg)),
+            Operand::Mem(mem_base(R10, 8, Some(64))),
+        );
+        em.b.emit2(
+            "mov",
+            Operand::Reg(reg64(ptr_reg)),
+            Operand::Mem(mem_base(R10, 0, Some(64))),
+        );
+    } else {
+        em.b.emit2(
+            "mov",
+            Operand::Reg(reg64(ptr_reg)),
+            Operand::Mem(mem_base(R10, 0, Some(64))),
+        );
+        em.b.emit2(
+            "mov",
+            Operand::Reg(reg64(len_reg)),
+            Operand::Mem(mem_base(R10, 8, Some(64))),
+        );
+    }
+    Ok(())
+}
+
+fn emit_drop_local_slot(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    local_id: LoweredLocalId,
+) -> BackendResult<()> {
+    if let Some(err_ty) = em.routine.recoverable_error_type(local_id) {
+        let ok_ty = em.routine.locals.get(local_id).and_then(|l| l.type_id);
+        let ok_rc = match ok_ty {
+            Some(t) => type_contains_rc(ctx, t)?,
+            None => false,
+        };
+        let err_rc = type_contains_rc(ctx, err_ty)?;
+        if !ok_rc && !err_rc {
+            return Ok(());
+        }
+        let rec = ctx.layout.recover_layout(ok_ty, err_ty)?;
+        let off = em.local_off(local_id)?;
+        let err_lbl = em.b.fresh_label("drp_rec_err");
+        let done_lbl = em.b.fresh_label("drp_rec_done");
+        em.b.emit2("cmp", Operand::Mem(mem_rbp(off, Some(8))), Operand::Imm(0));
+        em.b.jcc_label("jne", err_lbl.clone());
+        if let Some(ot) = ok_ty {
+            if ok_rc {
+                em.b.lea_rbp(R10, off + rec.payload_offset as i64);
+                emit_drop_value_at(ctx, &mut em.b, ot, R10)?;
+            }
+        }
+        em.b.jmp_label(done_lbl.clone());
+        em.b.label(err_lbl);
+        if err_rc {
+            em.b.lea_rbp(R10, off + rec.payload_offset as i64);
+            emit_drop_value_at(ctx, &mut em.b, err_ty, R10)?;
+        }
+        em.b.label(done_lbl);
+        return Ok(());
+    }
+    let Some(ty) = em.routine.locals.get(local_id).and_then(|l| l.type_id) else {
+        return Ok(());
+    };
+    if type_contains_rc(ctx, ty)? {
+        let off = em.local_off(local_id)?;
+        em.b.lea_rbp(R10, off);
+        emit_drop_value_at(ctx, &mut em.b, ty, R10)?;
+    }
+    Ok(())
+}
+
+fn emit_instruction(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    instr: &LoweredInstr,
+) -> BackendResult<()> {
+    let proven_safe = em.routine.proven_safe_instrs.contains(&instr.id);
+
+    match &instr.kind {
+        LoweredInstrKind::Const(op) => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            if let LoweredOperand::Local(src_id) = op {
+                if res_id == *src_id {
+                    return Ok(());
+                }
+                let dst_off = em.local_off(res_id)?;
+                let src_off = em.local_off(*src_id)?;
+                if let Some(err_ty) = em.routine.recoverable_error_type(res_id) {
+                    let ok_ty = em.routine.locals.get(res_id).and_then(|l| l.type_id);
+                    emit_assign_recoverable_local(
+                        ctx, em, res_id, ok_ty, err_ty, dst_off, src_off,
+                    )?;
+                    return Ok(());
+                }
+                let res_ty = em.local_type(res_id)?;
+                em.b.lea_rbp(R10, dst_off);
+                em.b.lea_rbp(R11, src_off);
+                emit_assign_value_at(ctx, &mut em.b, res_ty, R10, R11)?;
+                return Ok(());
+            }
+            emit_drop_local_slot(ctx, em, res_id)?;
+            let res_off = em.local_off(res_id)?;
+            let res_layout = em.local_layout(res_id)?;
+            emit_store_operand_to_mem(
+                ctx,
+                &mut em.b,
+                op,
+                RBP,
+                res_off,
+                res_layout,
+                Some(&em.frame),
+            )
+        }
+        LoweredInstrKind::LoadLocal { local } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            if res_id == *local {
+                return Ok(());
+            }
+            emit_drop_local_slot(ctx, em, res_id)?;
+            let src_off = em.local_off(*local)?;
+            let dst_off = em.local_off(res_id)?;
+            let src_ty = em.local_type(*local)?;
+            let dst_ty = em.local_type(res_id)?;
+            let src_is_borrow = ctx.is_borrowed_type(src_ty)?;
+            let dst_is_borrow = ctx.is_borrowed_type(dst_ty)?;
+
+            if src_is_borrow && !dst_is_borrow {
+                let _ = emit_load_value_addr(ctx, em, *local, R11)?;
+                em.b.lea_rbp(R10, dst_off);
+                emit_deep_clone_value_at(ctx, &mut em.b, dst_ty, R10, R11)?;
+            } else {
+                em.b.lea_rbp(R10, dst_off);
+                em.b.lea_rbp(R11, src_off);
+                emit_deep_clone_value_at(ctx, &mut em.b, dst_ty, R10, R11)?;
+            }
+            Ok(())
+        }
+        LoweredInstrKind::StoreLocal { local, value } => {
+            if local == value {
+                return Ok(());
+            }
+            let dst_off = em.local_off(*local)?;
+            let src_off = em.local_off(*value)?;
+            let dst_ty = em.routine.locals.get(*local).and_then(|l| l.type_id);
+            let src_ty = em.routine.locals.get(*value).and_then(|l| l.type_id);
+
+            let dst_is_mut_borrow = match dst_ty {
+                Some(t) => ctx.is_mut_borrowed_type(t)?,
+                None => false,
+            };
+            let src_is_borrow = match src_ty {
+                Some(t) => ctx.is_borrowed_type(t)?,
+                None => false,
+            };
+
+            if dst_is_mut_borrow && !src_is_borrow {
+                let val_ty = src_ty.ok_or_else(|| {
+                    BackendError::new(
+                        BackendErrorKind::InvalidInput,
+                        "StoreLocal through mutable borrow missing value type",
+                    )
+                })?;
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(R10)),
+                    Operand::Mem(mem_rbp(dst_off, Some(64))),
+                );
+                em.b.lea_rbp(R11, src_off);
+                emit_assign_value_at(ctx, &mut em.b, val_ty, R10, R11)?;
+                return Ok(());
+            }
+
+            if let Some(err_ty) = em.routine.recoverable_error_type(*local) {
+                emit_assign_recoverable_local(ctx, em, *local, dst_ty, err_ty, dst_off, src_off)?;
+                return Ok(());
+            }
+
+            let val_ty = dst_ty.or(src_ty).ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    "StoreLocal missing lowered type",
+                )
+            })?;
+            em.b.lea_rbp(R10, dst_off);
+            em.b.lea_rbp(R11, src_off);
+            emit_assign_value_at(ctx, &mut em.b, val_ty, R10, R11)
+        }
+        LoweredInstrKind::DropLocal { local } => emit_drop_local_slot(ctx, em, *local),
+        LoweredInstrKind::LoadGlobal { global } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            emit_drop_local_slot(ctx, em, res_id)?;
+            let res_off = em.local_off(res_id)?;
+            let res_ty = em.local_type(res_id)?;
+            let sym = ModuleContext::global_symbol(*global);
+            em.b.lea_sym(R11, sym);
+            em.b.lea_rbp(R10, res_off);
+            emit_deep_clone_value_at(ctx, &mut em.b, res_ty, R10, R11)
+        }
+        LoweredInstrKind::StoreGlobal { global, value } => {
+            let val_off = em.local_off(*value)?;
+            let val_ty = em.local_type(*value)?;
+            let sym = ModuleContext::global_symbol(*global);
+            em.b.lea_sym(R10, sym);
+            em.b.lea_rbp(R11, val_off);
+            emit_assign_value_at(ctx, &mut em.b, val_ty, R10, R11)
+        }
+        LoweredInstrKind::CheckRecoverable { operand } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            let op_off = em.local_off(*operand)?;
+            let res_off = em.local_off(res_id)?;
+            em.b.emit2(
+                "cmp",
+                Operand::Mem(mem_rbp(op_off, Some(8))),
+                Operand::Imm(0),
+            );
+            em.b.emit1("setne", Operand::Reg(reg8(RAX)));
+            em.b.store_gpr_to_mem(RBP, res_off, RAX, 1);
+            Ok(())
+        }
+        LoweredInstrKind::UnwrapRecoverable { operand } => {
+            let op_off = em.local_off(*operand)?;
+            let ok_ty = em.routine.locals.get(*operand).and_then(|l| l.type_id);
+            let err_ty = em.routine.recoverable_error_type(*operand).ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    "UnwrapRecoverable operand is not a recoverable local",
+                )
+            })?;
+            let rec = ctx.layout.recover_layout(ok_ty, err_ty)?;
+            em.b.emit2(
+                "cmp",
+                Operand::Mem(mem_rbp(op_off, Some(8))),
+                Operand::Imm(0),
+            );
+            let ok_lbl = em.b.fresh_label("unw_rec_ok");
+            em.b.jcc_label("je", ok_lbl.clone());
+            em.b.call_sym("fol_rt_panic_unwrap");
+            em.b.emit0("ud2");
+            em.b.label(ok_lbl);
+            if let Some(res_id) = instr.result {
+                emit_drop_local_slot(ctx, em, res_id)?;
+                if let Some(ot) = ok_ty {
+                    if rec.ok_layout.size > 0 {
+                        let res_off = em.local_off(res_id)?;
+                        em.b.lea_rbp(R10, res_off);
+                        em.b.lea_rbp(R11, op_off + rec.payload_offset as i64);
+                        emit_deep_clone_value_at(ctx, &mut em.b, ot, R10, R11)?;
+                    }
+                }
+            }
+            Ok(())
+        }
+        LoweredInstrKind::ExtractRecoverableError { operand } => {
+            let op_off = em.local_off(*operand)?;
+            let ok_ty = em.routine.locals.get(*operand).and_then(|l| l.type_id);
+            let err_ty = em.routine.recoverable_error_type(*operand).ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    "ExtractRecoverableError operand is not a recoverable local",
+                )
+            })?;
+            let rec = ctx.layout.recover_layout(ok_ty, err_ty)?;
+            em.b.emit2(
+                "cmp",
+                Operand::Mem(mem_rbp(op_off, Some(8))),
+                Operand::Imm(0),
+            );
+            let err_lbl = em.b.fresh_label("ext_rec_ok");
+            em.b.jcc_label("jne", err_lbl.clone());
+            em.b.call_sym("fol_rt_panic_unwrap");
+            em.b.emit0("ud2");
+            em.b.label(err_lbl);
+            if let Some(res_id) = instr.result {
+                emit_drop_local_slot(ctx, em, res_id)?;
+                if rec.err_layout.size > 0 {
+                    let res_off = em.local_off(res_id)?;
+                    em.b.lea_rbp(R10, res_off);
+                    em.b.lea_rbp(R11, op_off + rec.payload_offset as i64);
+                    emit_deep_clone_value_at(ctx, &mut em.b, err_ty, R10, R11)?;
+                }
+            }
+            Ok(())
+        }
+        LoweredInstrKind::OptionalHasValue { operand } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            let res_off = em.local_off(res_id)?;
+            let _ = emit_load_value_addr(ctx, em, *operand, R10)?;
+            em.b.emit2(
+                "cmp",
+                Operand::Mem(mem_base(R10, 0, Some(8))),
+                Operand::Imm(0),
+            );
+            em.b.emit1("setne", Operand::Reg(reg8(RAX)));
+            em.b.store_gpr_to_mem(RBP, res_off, RAX, 1);
+            Ok(())
+        }
+        LoweredInstrKind::UnwrapShell { operand } => {
+            let op_ty = em.local_type(*operand)?;
+            let peeled_ty = emit_load_value_addr(ctx, em, *operand, RBX)?;
+            let resolved_shell = ctx.layout.resolve_type_id(peeled_ty)?;
+            let is_error = matches!(
+                ctx.workspace.type_table().get(resolved_shell),
+                Some(LoweredType::Error { .. })
+            );
+            let shell = ctx.layout.shell_layout(resolved_shell)?;
+            em.b.emit2(
+                "cmp",
+                Operand::Mem(mem_base(RBX, 0, Some(8))),
+                Operand::Imm(0),
+            );
+            let ok_lbl = em.b.fresh_label("unw_sh_ok");
+            em.b.jcc_label("jne", ok_lbl.clone());
+            em.b.call_sym(if is_error {
+                "fol_rt_panic_unwrap_err"
+            } else {
+                "fol_rt_panic_unwrap_opt"
+            });
+            em.b.emit0("ud2");
+            em.b.label(ok_lbl);
+            if let Some(res_id) = instr.result {
+                let res_off = em.local_off(res_id)?;
+                let res_ty = em.local_type(res_id)?;
+                let op_is_borrow = ctx.is_borrowed_type(op_ty)?;
+                let res_is_borrow = ctx.is_borrowed_type(res_ty)?;
+                if op_is_borrow && res_is_borrow {
+                    em.b.lea_base(RAX, RBX, shell.payload_offset as i64);
+                    em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
+                } else {
+                    // Save shell ptr across potential drop of previous res_id.
+                    em.b.emit_sub_rsp(16);
+                    em.b.emit2(
+                        "mov",
+                        Operand::Mem(mem_rsp(0, Some(64))),
+                        Operand::Reg(reg64(RBX)),
+                    );
+                    emit_drop_local_slot(ctx, em, res_id)?;
+                    em.b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(RBX)),
+                        Operand::Mem(mem_rsp(0, Some(64))),
+                    );
+                    em.b.emit_add_rsp(16);
+                    if let Some(pl) = shell.payload_layout {
+                        if pl.size > 0 {
+                            em.b.lea_base(R11, RBX, shell.payload_offset as i64);
+                            em.b.lea_rbp(R10, res_off);
+                            emit_deep_clone_value_at(ctx, &mut em.b, res_ty, R10, R11)?;
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        LoweredInstrKind::ConstructOptional { type_id, value }
+        | LoweredInstrKind::ConstructError { type_id, value } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            emit_drop_local_slot(ctx, em, res_id)?;
+            let res_off = em.local_off(res_id)?;
+            let shell = ctx.layout.shell_layout(*type_id)?;
+            em.b.lea_rbp(R10, res_off);
+            em.b.emit_zero_bytes(R10, shell.size);
+            if let Some(val_id) = value {
+                em.b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rbp(res_off, Some(8))),
+                    Operand::Imm(1),
+                );
+                if let Some(pl) = shell.payload_layout {
+                    if pl.size > 0 {
+                        let val_off = em.local_off(*val_id)?;
+                        let val_ty = em.local_type(*val_id)?;
+                        em.b.lea_rbp(R10, res_off + shell.payload_offset as i64);
+                        em.b.lea_rbp(R11, val_off);
+                        emit_deep_clone_value_at(ctx, &mut em.b, val_ty, R10, R11)?;
+                    }
+                }
+            }
+            Ok(())
+        }
+        LoweredInstrKind::ConstructOwned { value, .. }
+        | LoweredInstrKind::ConsumeOwned { value } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            emit_drop_local_slot(ctx, em, res_id)?;
+            let res_off = em.local_off(res_id)?;
+            let res_ty = em.local_type(res_id)?;
+            let val_off = em.local_off(*value)?;
+            em.b.lea_rbp(R10, res_off);
+            em.b.lea_rbp(R11, val_off);
+            emit_deep_clone_value_at(ctx, &mut em.b, res_ty, R10, R11)
+        }
+        LoweredInstrKind::ConstructRecord { type_id, fields } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            emit_drop_local_slot(ctx, em, res_id)?;
+            let res_off = em.local_off(res_id)?;
+            let rec = ctx.layout.record_layout(*type_id)?;
+            em.b.lea_rbp(R10, res_off);
+            em.b.emit_zero_bytes(R10, rec.size);
+            for (field_name, val_id) in fields {
+                let f = rec.field(field_name).ok_or_else(|| {
+                    BackendError::new(
+                        BackendErrorKind::InvalidInput,
+                        format!("record missing field '{field_name}'"),
+                    )
+                })?;
+                if f.layout.size > 0 {
+                    let val_off = em.local_off(*val_id)?;
+                    em.b.lea_rbp(R10, res_off + f.offset as i64);
+                    em.b.lea_rbp(R11, val_off);
+                    emit_deep_clone_value_at(ctx, &mut em.b, f.type_id, R10, R11)?;
+                }
+            }
+            Ok(())
+        }
+        LoweredInstrKind::FieldAccess { base, field } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            emit_drop_local_slot(ctx, em, res_id)?;
+            let res_off = em.local_off(res_id)?;
+            let base_ty = emit_load_place_base_addr(ctx, em, *base, R11)?;
+            let rec = ctx.layout.record_layout(base_ty)?;
+            let f = rec.field(field).ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    format!("field '{field}' not found on record {:?}", base_ty),
+                )
+            })?;
+            if f.layout.size > 0 {
+                em.b.lea_base(R11, R11, f.offset as i64);
+                em.b.lea_rbp(R10, res_off);
+                emit_deep_clone_value_at(ctx, &mut em.b, f.type_id, R10, R11)?;
+            }
+            Ok(())
+        }
+        LoweredInstrKind::StoreField {
+            base,
+            path,
+            field,
+            value,
+        } => {
+            let parent_ty =
+                resolve_place_addr(ctx, em, *base, path, FinalDeref::All, proven_safe, R10)?;
+            let rec = ctx.layout.record_layout(parent_ty)?;
+            let f = rec.field(field).ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    format!("StoreField missing field '{field}' on {:?}", parent_ty),
+                )
+            })?;
+            if f.layout.size > 0 {
+                let val_off = em.local_off(*value)?;
+                em.b.lea_base(R10, R10, f.offset as i64);
+                em.b.lea_rbp(R11, val_off);
+                emit_assign_value_at(ctx, &mut em.b, f.type_id, R10, R11)?;
+            }
+            Ok(())
+        }
+        LoweredInstrKind::ReadPlace { base, path } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            emit_drop_local_slot(ctx, em, res_id)?;
+            let res_off = em.local_off(res_id)?;
+            let res_layout = em.local_layout(res_id)?;
+            let res_ty = em.local_type(res_id)?;
+            let res_is_borrow = ctx.is_borrowed_type(res_ty)?;
+            let final_deref = if res_is_borrow {
+                FinalDeref::None
+            } else {
+                FinalDeref::BorrowsOnly
+            };
+            let _ = resolve_place_addr(ctx, em, *base, path, final_deref, proven_safe, R11)?;
+            if res_layout.size > 0 {
+                em.b.lea_rbp(R10, res_off);
+                emit_deep_clone_value_at(ctx, &mut em.b, res_ty, R10, R11)?;
+            }
+            Ok(())
+        }
+        LoweredInstrKind::LengthOfPlace { base, path } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            let res_off = em.local_off(res_id)?;
+            let leaf_ty =
+                resolve_place_addr(ctx, em, *base, path, FinalDeref::All, proven_safe, R10)?;
+            emit_length_from_addr(ctx, &mut em.b, leaf_ty, R10, RAX)?;
+            em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
+            Ok(())
+        }
+        LoweredInstrKind::LengthOf { operand } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            let res_off = em.local_off(res_id)?;
+            let leaf_ty = emit_load_place_base_addr(ctx, em, *operand, R10)?;
+            emit_length_from_addr(ctx, &mut em.b, leaf_ty, R10, RAX)?;
+            em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
+            Ok(())
+        }
+        LoweredInstrKind::ConstructEntry {
+            type_id,
+            variant,
+            payload,
+        } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            emit_drop_local_slot(ctx, em, res_id)?;
+            let res_off = em.local_off(res_id)?;
+            let entry = ctx.layout.entry_layout(*type_id)?;
+            let v = entry.variant(variant).ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    format!("entry {:?} missing variant '{variant}'", type_id),
+                )
+            })?;
+            em.b.lea_rbp(R10, res_off);
+            em.b.emit_zero_bytes(R10, entry.size);
+            em.b.mov_ri(RAX, v.discriminant);
+            em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
+            if let (Some(pay_id), Some(pay_ty), Some(pl)) =
+                (payload, v.payload_type, v.payload_layout)
+            {
+                if pl.size > 0 {
+                    let pay_off = em.local_off(*pay_id)?;
+                    em.b.lea_rbp(R10, res_off + v.payload_offset as i64);
+                    em.b.lea_rbp(R11, pay_off);
+                    emit_deep_clone_value_at(ctx, &mut em.b, pay_ty, R10, R11)?;
+                }
+            }
+            Ok(())
+        }
+        LoweredInstrKind::ConstructLinear {
+            kind,
+            type_id,
+            elements,
+        } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            emit_drop_local_slot(ctx, em, res_id)?;
+            let res_off = em.local_off(res_id)?;
+            let resolved = ctx.layout.peel_owned_and_named(*type_id)?;
+            let elem_ty = match ctx.workspace.type_table().get(resolved) {
+                Some(
+                    LoweredType::Array { element_type, .. }
+                    | LoweredType::Vector { element_type }
+                    | LoweredType::Sequence { element_type },
+                ) => *element_type,
+                other => {
+                    return Err(BackendError::new(
+                        BackendErrorKind::InvalidInput,
+                        format!("ConstructLinear expected linear type, got {other:?}"),
+                    ));
+                }
+            };
+            let elem_layout = ctx.layout.layout_of(elem_ty)?;
+            let stride = elem_layout.stride();
+            match kind {
+                LoweredLinearKind::Array => {
+                    let arr_layout = ctx.layout.layout_of(resolved)?;
+                    em.b.lea_rbp(R10, res_off);
+                    em.b.emit_zero_bytes(R10, arr_layout.size);
+                    for (idx, &elem_id) in elements.iter().enumerate() {
+                        if elem_layout.size > 0 {
+                            let elem_off = em.local_off(elem_id)?;
+                            em.b.lea_rbp(R10, res_off + (idx as u64 * stride) as i64);
+                            em.b.lea_rbp(R11, elem_off);
+                            emit_deep_clone_value_at(ctx, &mut em.b, elem_ty, R10, R11)?;
+                        }
+                    }
+                }
+                LoweredLinearKind::Vector | LoweredLinearKind::Sequence => {
+                    let count = elements.len() as u64;
+                    em.b.mov_ri(RDI, stride as i64);
+                    em.b.mov_ri(RSI, elem_layout.align.max(1) as i64);
+                    em.b.mov_ri(RDX, count as i64);
+                    em.b.lea_rbp(RCX, res_off);
+                    em.b.call_sym("fol_rt_vec_new");
+                    if count > 0 {
+                        em.b.mov_ri(RAX, count as i64);
+                        em.b.store_gpr_to_mem(RBP, res_off + 8, RAX, 8);
+                        if elem_layout.size > 0 {
+                            for (idx, &elem_id) in elements.iter().enumerate() {
+                                let elem_off = em.local_off(elem_id)?;
+                                // Reload data pointer from [rbp + res_off] on each element so
+                                // nested calls inside deep_clone cannot clobber RBX.
+                                em.b.emit2(
+                                    "mov",
+                                    Operand::Reg(reg64(R10)),
+                                    Operand::Mem(mem_rbp(res_off, Some(64))),
+                                );
+                                em.b.lea_base(R10, R10, (idx as u64 * stride) as i64);
+                                em.b.lea_rbp(R11, elem_off);
+                                emit_deep_clone_value_at(ctx, &mut em.b, elem_ty, R10, R11)?;
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        LoweredInstrKind::IndexAccess { container, index } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            emit_drop_local_slot(ctx, em, res_id)?;
+            let res_off = em.local_off(res_id)?;
+            let res_layout = em.local_layout(res_id)?;
+            let res_ty = em.local_type(res_id)?;
+            let container_ty = emit_load_place_base_addr(ctx, em, *container, R10)?;
+            let _ = emit_index_step(ctx, em, container_ty, *index, proven_safe, R10)?;
+            if res_layout.size > 0 {
+                em.b.mov_rr(R11, R10);
+                em.b.lea_rbp(R10, res_off);
+                emit_deep_clone_value_at(ctx, &mut em.b, res_ty, R10, R11)?;
+            }
+            Ok(())
+        }
+        LoweredInstrKind::StoreIndex {
+            base,
+            path,
+            index,
+            value,
+        } => {
+            let container_ty =
+                resolve_place_addr(ctx, em, *base, path, FinalDeref::All, proven_safe, R10)?;
+            let elem_ty = emit_index_step(ctx, em, container_ty, *index, proven_safe, R10)?;
+            let elem_layout = ctx.layout.layout_of(elem_ty)?;
+            if elem_layout.size > 0 {
+                let val_off = em.local_off(*value)?;
+                em.b.lea_rbp(R11, val_off);
+                emit_assign_value_at(ctx, &mut em.b, elem_ty, R10, R11)?;
+            }
+            Ok(())
+        }
+        LoweredInstrKind::SliceAccess {
+            container,
+            start,
+            end,
+        } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            emit_drop_local_slot(ctx, em, res_id)?;
+            let res_off = em.local_off(res_id)?;
+            let container_ty = emit_load_place_base_addr(ctx, em, *container, RBX)?;
+            let resolved_cont = ctx.layout.resolve_type_id(container_ty)?;
+            let elem_ty = match ctx.workspace.type_table().get(resolved_cont) {
+                Some(
+                    LoweredType::Vector { element_type } | LoweredType::Sequence { element_type },
+                ) => *element_type,
+                other => {
+                    return Err(BackendError::new(
+                        BackendErrorKind::InvalidInput,
+                        format!("SliceAccess expected vector/sequence, got {other:?}"),
+                    ));
+                }
+            };
+            let elem_layout = ctx.layout.layout_of(elem_ty)?;
+            em.b.mov_rr(RDI, RBX);
+            emit_load_scalar_peeled(ctx, em, *start, RSI)?;
+            emit_load_scalar_peeled(ctx, em, *end, RDX)?;
+            em.b.mov_ri(RCX, elem_layout.stride() as i64);
+            em.b.mov_ri(R8, elem_layout.align.max(1) as i64);
+            em.b.lea_rbp(R9, res_off);
+            em.b.call_sym("fol_rt_vec_slice");
+            // Deep-clone nested Vec/Seq elements or bump Rc refcounts for sliced elements.
+            if type_contains_vec(ctx, elem_ty)? {
+                emit_deep_clone_vec_elements_in_place(ctx, &mut em.b, res_off, elem_ty)?;
+            } else if type_contains_rc(ctx, elem_ty)? {
+                em.b.lea_rbp(R10, res_off);
+                let res_ty = em.local_type(res_id)?;
+                emit_rc_inc_value_at(ctx, &mut em.b, res_ty, R10)?;
+            }
+            Ok(())
+        }
+        LoweredInstrKind::ContainerMutate {
+            base,
+            path,
+            op,
+            args,
+        } => emit_container_mutate(ctx, em, instr, *base, path, *op, args, proven_safe),
+        LoweredInstrKind::ConstructBorrow { owner, path, .. } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            let res_off = em.local_off(res_id)?;
+            let res_ty = em.local_type(res_id)?;
+            let res_inner_is_borrow = match ctx
+                .workspace
+                .type_table()
+                .get(ctx.layout.resolve_type_id(res_ty)?)
+            {
+                Some(LoweredType::Borrowed { inner, .. }) => ctx.is_borrowed_type(*inner)?,
+                _ => false,
+            };
+            let final_deref = if res_inner_is_borrow {
+                FinalDeref::None
+            } else {
+                FinalDeref::BorrowsOnly
+            };
+            let _ = resolve_place_addr(ctx, em, *owner, path, final_deref, proven_safe, RAX)?;
+            em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
+            Ok(())
+        }
+        LoweredInstrKind::ReadBorrow { borrow } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            emit_drop_local_slot(ctx, em, res_id)?;
+            let res_off = em.local_off(res_id)?;
+            let res_ty = em.local_type(res_id)?;
+            let bor_off = em.local_off(*borrow)?;
+            em.b.emit2(
+                "mov",
+                Operand::Reg(reg64(R11)),
+                Operand::Mem(mem_rbp(bor_off, Some(64))),
+            );
+            em.b.lea_rbp(R10, res_off);
+            emit_deep_clone_value_at(ctx, &mut em.b, res_ty, R10, R11)
+        }
+        LoweredInstrKind::GiveBackBorrow { .. } => Ok(()),
+        LoweredInstrKind::ConstructPointer {
+            value,
+            shared,
+            type_id,
+        } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            emit_drop_local_slot(ctx, em, res_id)?;
+            let res_off = em.local_off(res_id)?;
+            let resolved = ctx.layout.peel_owned_and_named(*type_id)?;
+            let target_ty = match ctx.workspace.type_table().get(resolved) {
+                Some(LoweredType::Pointer { target, .. }) => *target,
+                other => {
+                    return Err(BackendError::new(
+                        BackendErrorKind::InvalidInput,
+                        format!("ConstructPointer expected Pointer type, got {other:?}"),
+                    ));
+                }
+            };
+            let target_layout = ctx.layout.layout_of(target_ty)?;
+            em.b.mov_ri(RDI, target_layout.size as i64);
+            em.b.mov_ri(RSI, target_layout.align.max(1) as i64);
+            em.b.call_sym(if *shared {
+                "fol_rt_rc_new"
+            } else {
+                "fol_rt_alloc"
+            });
+            em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
+            if target_layout.size > 0 {
+                let val_off = em.local_off(*value)?;
+                em.b.mov_rr(R10, RAX);
+                em.b.lea_rbp(R11, val_off);
+                emit_deep_clone_value_at(ctx, &mut em.b, target_ty, R10, R11)?;
+            }
+            Ok(())
+        }
+        LoweredInstrKind::WeakDowngrade { pointer, .. } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            emit_drop_local_slot(ctx, em, res_id)?;
+            let res_off = em.local_off(res_id)?;
+            emit_load_scalar_peeled(ctx, em, *pointer, RDI)?;
+            em.b.call_sym("fol_rt_rc_weak_downgrade");
+            em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
+            Ok(())
+        }
+        LoweredInstrKind::WeakUpgrade { pointer, .. } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            emit_drop_local_slot(ctx, em, res_id)?;
+            let res_off = em.local_off(res_id)?;
+            let res_ty = em.local_type(res_id)?;
+            let shell = ctx.layout.shell_layout(res_ty)?;
+            emit_load_scalar_peeled(ctx, em, *pointer, RDI)?;
+            em.b.call_sym("fol_rt_rc_weak_upgrade");
+            em.b.store_gpr_to_mem(RBP, res_off + shell.payload_offset as i64, RAX, 8);
+            em.b.emit2("test", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RAX)));
+            em.b.emit1("setne", Operand::Reg(reg8(RCX)));
+            em.b.store_gpr_to_mem(RBP, res_off, RCX, 1);
+            Ok(())
+        }
+        LoweredInstrKind::DerefPointer { pointer, .. } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            emit_drop_local_slot(ctx, em, res_id)?;
+            let res_off = em.local_off(res_id)?;
+            let res_ty = em.local_type(res_id)?;
+            emit_load_scalar_peeled(ctx, em, *pointer, R11)?;
+            em.b.lea_rbp(R10, res_off);
+            emit_deep_clone_value_at(ctx, &mut em.b, res_ty, R10, R11)
+        }
+        LoweredInstrKind::StoreDeref { pointer, value } => {
+            let val_off = em.local_off(*value)?;
+            let val_ty = em.local_type(*value)?;
+            emit_load_scalar_peeled(ctx, em, *pointer, R10)?;
+            em.b.lea_rbp(R11, val_off);
+            emit_assign_value_at(ctx, &mut em.b, val_ty, R10, R11)
+        }
+        LoweredInstrKind::FinalizeEach {
+            container,
+            callee,
+            form,
+            ..
+        } => emit_finalize_each(ctx, em, *container, *callee, *form),
+        LoweredInstrKind::TypeNameOf { operand } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            let res_off = em.local_off(res_id)?;
+            let op_ty = em.local_type(*operand)?;
+            // Preserve Named aliases so .type_name matches the Rust backend spelling.
+            let peeled = ctx.peel_owned_and_borrowed_preserve_named(op_ty);
+            let spelling = ctx.workspace.type_table().render_type(peeled);
+            let sym = ctx.intern_str(spelling.as_bytes());
+            em.b.lea_sym(RAX, sym);
+            em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
+            em.b.mov_ri(RAX, spelling.len() as i64);
+            em.b.store_gpr_to_mem(RBP, res_off + 8, RAX, 8);
+            Ok(())
+        }
+        LoweredInstrKind::SizeOfValue { operand } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            let res_off = em.local_off(res_id)?;
+            let op_ty = em.local_type(*operand)?;
+            let peeled = ctx.peel_owned_and_borrowed(op_ty)?;
+            let layout = ctx.layout.layout_of(peeled)?;
+            em.b.mov_ri(RAX, layout.size as i64);
+            em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
+            Ok(())
+        }
+        LoweredInstrKind::Cast {
+            operand,
+            target_type,
+        } => emit_cast(ctx, em, instr.result, *operand, *target_type),
+        LoweredInstrKind::BinaryOp { op, left, right } => {
+            emit_binary_op(ctx, em, instr.result, *op, *left, *right, proven_safe)
+        }
+        LoweredInstrKind::UnaryOp { op, operand } => {
+            emit_unary_op(ctx, em, instr.result, *op, *operand, proven_safe)
+        }
+        LoweredInstrKind::Call { callee, args, .. } => {
+            emit_direct_call(ctx, em, instr.result, *callee, args)
+        }
+        LoweredInstrKind::RoutineRef { routine } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            ctx.routine_thunks.insert(*routine);
+            let res_off = em.local_off(res_id)?;
+            let thunk_sym = ModuleContext::routine_thunk_symbol(*routine);
+            em.b.lea_sym(RAX, thunk_sym);
+            em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
+            em.b.mov_ri(RAX, 0);
+            em.b.store_gpr_to_mem(RBP, res_off + 8, RAX, 8);
+            Ok(())
+        }
+        LoweredInstrKind::ClosureRef { routine, env } => {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            ctx.closure_thunks.insert((*routine, env.len()));
+            let res_off = em.local_off(res_id)?;
+            let target_routine = ctx.routine(*routine)?;
+            let sig_id = target_routine.signature.ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    format!("closure target '{}' missing signature", target_routine.name),
+                )
+            })?;
+            let resolved_sig = ctx.layout.resolve_type_id(sig_id)?;
+            let env_types = match ctx.workspace.type_table().get(resolved_sig) {
+                Some(LoweredType::Routine(sig)) => sig.params[..env.len()].to_vec(),
+                _ => {
+                    return Err(BackendError::new(
+                        BackendErrorKind::InvalidInput,
+                        "closure target signature is not a routine",
+                    ));
+                }
+            };
+            let (env_size, env_align, field_offsets) = ctx.env_struct_layout(&env_types)?;
+            if env_size == 0 {
+                em.b.mov_ri(RAX, 0);
+            } else {
+                em.b.mov_ri(RDI, env_size as i64);
+                em.b.mov_ri(RSI, env_align.max(1) as i64);
+                em.b.call_sym("fol_rt_alloc");
+                em.b.store_gpr_to_mem(RBP, res_off + 8, RAX, 8);
+                for ((&cap_local, &cap_ty), (off, layout)) in
+                    env.iter().zip(env_types.iter()).zip(field_offsets.iter())
+                {
+                    if layout.size > 0 {
+                        let cap_off = em.local_off(cap_local)?;
+                        // Reload env ptr from [rbp + res_off + 8] so deep_clone never clobbers it.
+                        em.b.emit2(
+                            "mov",
+                            Operand::Reg(reg64(R10)),
+                            Operand::Mem(mem_rbp(res_off + 8, Some(64))),
+                        );
+                        em.b.lea_base(R10, R10, *off as i64);
+                        em.b.lea_rbp(R11, cap_off);
+                        emit_deep_clone_value_at(ctx, &mut em.b, cap_ty, R10, R11)?;
+                    }
+                }
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RAX)),
+                    Operand::Mem(mem_rbp(res_off + 8, Some(64))),
+                );
+            }
+            em.b.store_gpr_to_mem(RBP, res_off + 8, RAX, 8);
+            let thunk_sym = ModuleContext::closure_thunk_symbol(*routine, env.len());
+            em.b.lea_sym(RAX, thunk_sym);
+            em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
+            Ok(())
+        }
+        LoweredInstrKind::CallIndirect { callee, args, .. } => {
+            emit_indirect_call(ctx, em, instr.result, *callee, args)
+        }
+        LoweredInstrKind::IntrinsicCall { intrinsic, args } => {
+            hooks::emit_intrinsic_call(ctx, em, instr, *intrinsic, args)
+        }
+        LoweredInstrKind::RuntimeHook {
+            intrinsic, args, ..
+        } => hooks::emit_runtime_hook(ctx, em, instr, *intrinsic, args),
+        other => Err(BackendError::new(
+            BackendErrorKind::Unsupported,
+            format!("instruction {:?} is unsupported in direct backend", other),
+        )),
+    }
+}
+
+fn emit_terminator(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    terminator: &LoweredTerminator,
+) -> BackendResult<()> {
+    match terminator {
+        LoweredTerminator::Jump { target } => {
+            let lbl = em.block_label(*target);
+            em.b.jmp_label(lbl);
+            Ok(())
+        }
+        LoweredTerminator::Branch {
+            condition,
+            then_block,
+            else_block,
+        } => {
+            emit_load_scalar_peeled(ctx, em, *condition, RAX)?;
+            em.b.emit2("test", Operand::Reg(reg8(RAX)), Operand::Reg(reg8(RAX)));
+            let then_lbl = em.block_label(*then_block);
+            let else_lbl = em.block_label(*else_block);
+            em.b.jcc_label("jnz", then_lbl);
+            em.b.jmp_label(else_lbl);
+            Ok(())
+        }
+        LoweredTerminator::Switch {
+            scrutinee,
+            cases,
+            default,
+        } => emit_switch_terminator(ctx, em, *scrutinee, cases, *default),
+        LoweredTerminator::Return { value } => {
+            if let Some(rec) = &em.frame.abi.recover_layout.clone() {
+                em.b.emit2(
+                    "mov",
+                    Operand::Mem(mem_base(R12, 0, Some(8))),
+                    Operand::Imm(0),
+                );
+                if let Some(val_id) = value {
+                    if rec.ok_layout.size > 0 {
+                        let val_off = em.local_off(*val_id)?;
+                        let val_ty = em.local_type(*val_id)?;
+                        em.b.lea_base(R10, R12, rec.payload_offset as i64);
+                        em.b.lea_rbp(R11, val_off);
+                        emit_deep_clone_value_at(ctx, &mut em.b, val_ty, R10, R11)?;
+                    }
+                }
+            } else if let Some(val_id) = value {
+                let val_off = em.local_off(*val_id)?;
+                let val_ty = em.local_type(*val_id)?;
+                match em.frame.abi.return_loc {
+                    ReturnLoc::Void => {}
+                    ReturnLoc::GprRax => {
+                        if type_contains_rc(ctx, val_ty)? {
+                            em.b.lea_rbp(R10, val_off);
+                            emit_rc_inc_value_at(ctx, &mut em.b, val_ty, R10)?;
+                        }
+                        em.b.load_from_mem(RAX, RBP, val_off, em.frame.abi.return_layout);
+                    }
+                    ReturnLoc::Xmm0 => {
+                        let bits = match em.frame.abi.return_layout.class {
+                            ValueClass::Float { bits } => bits,
+                            _ => 64,
+                        };
+                        em.b.load_xmm_from_mem(0, RBP, val_off, bits);
+                    }
+                    ReturnLoc::Sret => {
+                        if em.frame.abi.return_layout.size > 0 {
+                            em.b.lea_rbp(R11, val_off);
+                            emit_deep_clone_value_at(ctx, &mut em.b, val_ty, R12, R11)?;
+                        }
+                    }
+                }
+            }
+            emit_drop_all_rc_locals_on_exit(ctx, em)?;
+            let epilogue = em.b.epilogue_label.clone();
+            em.b.jmp_label(epilogue);
+            Ok(())
+        }
+        LoweredTerminator::Report { value } => {
+            let rec = em.frame.abi.recover_layout.clone().ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    format!(
+                        "Report terminator in non-recoverable routine '{}'",
+                        em.routine.name
+                    ),
+                )
+            })?;
+            em.b.emit2(
+                "mov",
+                Operand::Mem(mem_base(R12, 0, Some(8))),
+                Operand::Imm(1),
+            );
+            if let Some(val_id) = value {
+                if rec.err_layout.size > 0 {
+                    let val_off = em.local_off(*val_id)?;
+                    let val_ty = em.local_type(*val_id)?;
+                    em.b.lea_base(R10, R12, rec.payload_offset as i64);
+                    em.b.lea_rbp(R11, val_off);
+                    emit_deep_clone_value_at(ctx, &mut em.b, val_ty, R10, R11)?;
+                }
+            }
+            emit_drop_all_rc_locals_on_exit(ctx, em)?;
+            let epilogue = em.b.epilogue_label.clone();
+            em.b.jmp_label(epilogue);
+            Ok(())
+        }
+        LoweredTerminator::Panic { value } => emit_panic_terminator(ctx, em, *value),
+        LoweredTerminator::Unreachable => {
+            em.b.emit0("ud2");
+            Ok(())
+        }
+    }
+}
+
+fn emit_switch_terminator(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    scrutinee: LoweredLocalId,
+    cases: &[(LoweredSwitchCase, fol_lower::LoweredBlockId)],
+    default: Option<fol_lower::LoweredBlockId>,
+) -> BackendResult<()> {
+    if cases.is_empty() {
+        match default {
+            Some(target) => {
+                let lbl = em.block_label(target);
+                em.b.jmp_label(lbl);
+            }
+            None => em.b.emit0("ud2"),
+        }
+        return Ok(());
+    }
+
+    let is_entry = cases
+        .first()
+        .is_some_and(|(c, _)| matches!(c, LoweredSwitchCase::EntryVariant { .. }));
+
+    if !is_entry {
+        emit_load_scalar_peeled(ctx, em, scrutinee, RAX)?;
+        for (case, target) in cases {
+            let LoweredSwitchCase::Int(val) = case else {
+                return Err(BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    "mixed int and entry switch cases",
+                ));
+            };
+            em.b.emit2("mov", Operand::Reg(reg64(RCX)), Operand::Imm(*val));
+            em.b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+            let target_lbl = em.block_label(*target);
+            em.b.jcc_label("je", target_lbl);
+        }
+    } else {
+        let scrut_ty = emit_load_value_addr(ctx, em, scrutinee, RBX)?;
+        let entry = ctx.layout.entry_layout(scrut_ty)?;
+        em.b.emit2(
+            "mov",
+            Operand::Reg(reg64(RAX)),
+            Operand::Mem(mem_base(RBX, 0, Some(64))),
+        );
+        for (case, target) in cases {
+            let LoweredSwitchCase::EntryVariant {
+                variant,
+                payload_binding,
+            } = case
+            else {
+                return Err(BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    "mixed entry and int switch cases",
+                ));
+            };
+            let v = entry.variant(variant).ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    format!("switch references unknown variant '{variant}'"),
+                )
+            })?;
+            em.b.emit2(
+                "mov",
+                Operand::Reg(reg64(RCX)),
+                Operand::Imm(v.discriminant),
+            );
+            em.b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+            let target_lbl = em.block_label(*target);
+            if let (Some(bind_local), Some(pay_ty), Some(pl)) =
+                (payload_binding, v.payload_type, v.payload_layout)
+            {
+                let next_lbl = em.b.fresh_label("sw_next");
+                em.b.jcc_label("jne", next_lbl.clone());
+                if pl.size > 0 {
+                    // Save scrutinee address across potential drop of previous bind_local.
+                    em.b.emit_sub_rsp(16);
+                    em.b.emit2(
+                        "mov",
+                        Operand::Mem(mem_rsp(0, Some(64))),
+                        Operand::Reg(reg64(RBX)),
+                    );
+                    emit_drop_local_slot(ctx, em, *bind_local)?;
+                    em.b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(RBX)),
+                        Operand::Mem(mem_rsp(0, Some(64))),
+                    );
+                    em.b.emit_add_rsp(16);
+                    let bind_off = em.local_off(*bind_local)?;
+                    em.b.lea_base(R11, RBX, v.payload_offset as i64);
+                    em.b.lea_rbp(R10, bind_off);
+                    emit_deep_clone_value_at(ctx, &mut em.b, pay_ty, R10, R11)?;
+                }
+                em.b.jmp_label(target_lbl);
+                em.b.label(next_lbl);
+            } else {
+                em.b.jcc_label("je", target_lbl);
+            }
+        }
+    }
+
+    match default {
+        Some(target) => {
+            let lbl = em.block_label(target);
+            em.b.jmp_label(lbl);
+        }
+        None => {
+            em.b.emit0("ud2");
+        }
+    }
+    Ok(())
+}
+
+fn emit_panic_terminator(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    value: Option<LoweredLocalId>,
+) -> BackendResult<()> {
+    let Some(val_id) = value else {
+        em.b.mov_ri(RDI, 0);
+        em.b.mov_ri(RSI, 0);
+        em.b.call_sym("fol_rt_panic_msg");
+        em.b.emit0("ud2");
+        return Ok(());
+    };
+    let (peeled_ty, val_layout) = hooks::peeled_local_info(ctx, em, val_id)?;
+    if matches!(
+        ctx.workspace.type_table().get(peeled_ty),
+        Some(LoweredType::Builtin(LoweredBuiltinType::Str))
+    ) {
+        emit_load_str_parts(ctx, em, val_id, RDI, RSI)?;
+        em.b.call_sym("fol_rt_panic_msg");
+        em.b.emit0("ud2");
+        return Ok(());
+    }
+    match val_layout.class {
+        ValueClass::Int { signed: true, .. } => {
+            em.b.emit_sub_rsp(16);
+            emit_load_scalar_peeled(ctx, em, val_id, RDI)?;
+            em.b.mov_rr(RSI, RSP);
+            em.b.call_sym("fol_rt_int_to_str");
+            em.b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDI)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            em.b.emit2(
+                "mov",
+                Operand::Reg(reg64(RSI)),
+                Operand::Mem(mem_rsp(8, Some(64))),
+            );
+            em.b.call_sym("fol_rt_panic_msg");
+        }
+        ValueClass::Int { signed: false, .. } => {
+            emit_load_scalar_peeled(ctx, em, val_id, RDI)?;
+            em.b.call_sym("fol_rt_panic_u64");
+        }
+        ValueClass::Float { bits } => {
+            em.b.emit_sub_rsp(16);
+            emit_load_value_addr(ctx, em, val_id, R10)?;
+            em.b.load_xmm_from_mem(0, R10, 0, bits);
+            if bits == 32 {
+                em.b.emit2(
+                    "cvtss2sd",
+                    Operand::Reg(reg_xmm(0)),
+                    Operand::Reg(reg_xmm(0)),
+                );
+            }
+            em.b.mov_rr(RDI, RSP);
+            em.b.call_sym("fol_rt_float_to_str");
+            em.b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDI)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            em.b.emit2(
+                "mov",
+                Operand::Reg(reg64(RSI)),
+                Operand::Mem(mem_rsp(8, Some(64))),
+            );
+            em.b.call_sym("fol_rt_panic_msg");
+        }
+        ValueClass::Bool => {
+            let t_sym = ctx.intern_str(b"true");
+            let f_sym = ctx.intern_str(b"false");
+            emit_load_scalar_peeled(ctx, em, val_id, RAX)?;
+            em.b.emit2("test", Operand::Reg(reg8(RAX)), Operand::Reg(reg8(RAX)));
+            let false_lbl = em.b.fresh_label("pan_f");
+            let call_lbl = em.b.fresh_label("pan_call");
+            em.b.jcc_label("jz", false_lbl.clone());
+            em.b.lea_sym(RDI, t_sym);
+            em.b.mov_ri(RSI, 4);
+            em.b.jmp_label(call_lbl.clone());
+            em.b.label(false_lbl);
+            em.b.lea_sym(RDI, f_sym);
+            em.b.mov_ri(RSI, 5);
+            em.b.label(call_lbl);
+            em.b.call_sym("fol_rt_panic_msg");
+        }
+        ValueClass::Char => {
+            em.b.emit_sub_rsp(16);
+            emit_load_scalar_peeled(ctx, em, val_id, RDI)?;
+            em.b.mov_rr(RSI, RSP);
+            em.b.call_sym("fol_rt_chr_to_str");
+            em.b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDI)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            em.b.emit2(
+                "mov",
+                Operand::Reg(reg64(RSI)),
+                Operand::Mem(mem_rsp(8, Some(64))),
+            );
+            em.b.call_sym("fol_rt_panic_msg");
+        }
+        _ => {
+            em.b.mov_ri(RDI, 0);
+            em.b.mov_ri(RSI, 0);
+            em.b.call_sym("fol_rt_panic_msg");
+        }
+    }
+    em.b.emit0("ud2");
+    Ok(())
+}
+
+/// Emits a `LoweredOperand` constant directly into `[base + disp]`.
+pub fn emit_store_operand_to_mem(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    op: &LoweredOperand,
+    base: u8,
+    disp: i64,
+    dst_layout: TypeLayout,
+    frame_opt: Option<&FrameLayout>,
+) -> BackendResult<()> {
+    match op {
+        LoweredOperand::Int(val) => {
+            let bits = *val as u64 as i64;
+            b.mov_ri(RAX, bits);
+            b.store_gpr_to_mem(base, disp, RAX, dst_layout.size);
+        }
+        LoweredOperand::UInt(val) => {
+            let bits = *val as u64 as i64;
+            b.mov_ri(RAX, bits);
+            b.store_gpr_to_mem(base, disp, RAX, dst_layout.size);
+        }
+        LoweredOperand::Float(bits) => {
+            if matches!(dst_layout.class, ValueClass::Float { bits: 32 }) {
+                let f32_bits = (f64::from_bits(*bits) as f32).to_bits() as i64;
+                b.mov_ri(RAX, f32_bits);
+                b.store_gpr_to_mem(base, disp, RAX, 4);
+            } else {
+                b.mov_ri(RAX, *bits as i64);
+                b.store_gpr_to_mem(base, disp, RAX, 8);
+            }
+        }
+        LoweredOperand::Bool(v) => {
+            b.mov_ri(RAX, i64::from(*v));
+            b.store_gpr_to_mem(base, disp, RAX, 1);
+        }
+        LoweredOperand::Char(c) => {
+            b.mov_ri(RAX, *c as u32 as i64);
+            b.store_gpr_to_mem(base, disp, RAX, 4);
+        }
+        LoweredOperand::Str(text) => {
+            let sym = ctx.intern_str(text.as_bytes());
+            b.lea_sym(RAX, sym);
+            b.store_gpr_to_mem(base, disp, RAX, 8);
+            b.mov_ri(RAX, text.len() as i64);
+            b.store_gpr_to_mem(base, disp + 8, RAX, 8);
+        }
+        LoweredOperand::Nil => {
+            b.lea_base(R10, base, disp);
+            b.emit_zero_bytes(R10, dst_layout.size);
+        }
+        LoweredOperand::Global(gid) => {
+            let sym = ModuleContext::global_symbol(*gid);
+            b.lea_sym(R11, sym);
+            b.lea_base(R10, base, disp);
+            b.emit_copy_bytes(R10, R11, dst_layout.size);
+        }
+        LoweredOperand::Local(src_id) => {
+            let frame = frame_opt.ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    "local operand cannot appear outside a routine",
+                )
+            })?;
+            let src_off = frame.local_offsets.get(src_id).copied().ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    format!("local {:?} missing from frame layout", src_id),
+                )
+            })?;
+            b.lea_base(R10, base, disp);
+            b.lea_rbp(R11, src_off);
+            b.emit_copy_bytes(R10, R11, dst_layout.size);
+        }
+    }
+    Ok(())
+}
+
+pub fn type_contains_rc(ctx: &ModuleContext<'_>, type_id: LoweredTypeId) -> BackendResult<bool> {
+    let mut visited = HashSet::new();
+    type_contains_rc_inner(ctx, type_id, &mut visited)
+}
+
+fn type_contains_rc_inner(
+    ctx: &ModuleContext<'_>,
+    type_id: LoweredTypeId,
+    visited: &mut HashSet<LoweredTypeId>,
+) -> BackendResult<bool> {
+    let resolved = ctx.layout.peel_owned_and_named(type_id)?;
+    if !visited.insert(resolved) {
+        return Ok(false);
+    }
+    let Some(ty) = ctx.workspace.type_table().get(resolved) else {
+        return Ok(false);
+    };
+    match ty {
+        LoweredType::Pointer { shared: true, .. } | LoweredType::Pointer { weak: true, .. } => {
+            Ok(true)
+        }
+        LoweredType::Optional { inner } => type_contains_rc_inner(ctx, *inner, visited),
+        LoweredType::Error { inner: Some(inner) } => type_contains_rc_inner(ctx, *inner, visited),
+        LoweredType::Array { element_type, .. }
+        | LoweredType::Vector { element_type }
+        | LoweredType::Sequence { element_type } => {
+            type_contains_rc_inner(ctx, *element_type, visited)
+        }
+        LoweredType::Record { fields, .. } => {
+            for &fty in fields.values() {
+                if type_contains_rc_inner(ctx, fty, visited)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        LoweredType::Entry { variants } => {
+            for payload in variants.values().flatten() {
+                if type_contains_rc_inner(ctx, *payload, visited)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        _ => Ok(false),
+    }
+}
+
+pub fn type_contains_vec(ctx: &ModuleContext<'_>, type_id: LoweredTypeId) -> BackendResult<bool> {
+    let mut visited = HashSet::new();
+    type_contains_vec_inner(ctx, type_id, &mut visited)
+}
+
+fn type_contains_vec_inner(
+    ctx: &ModuleContext<'_>,
+    type_id: LoweredTypeId,
+    visited: &mut HashSet<LoweredTypeId>,
+) -> BackendResult<bool> {
+    let resolved = ctx.layout.peel_owned_and_named(type_id)?;
+    if !visited.insert(resolved) {
+        return Ok(false);
+    }
+    let Some(ty) = ctx.workspace.type_table().get(resolved) else {
+        return Ok(false);
+    };
+    match ty {
+        LoweredType::Vector { .. } | LoweredType::Sequence { .. } => Ok(true),
+        LoweredType::Optional { inner } => type_contains_vec_inner(ctx, *inner, visited),
+        LoweredType::Error { inner: Some(inner) } => type_contains_vec_inner(ctx, *inner, visited),
+        LoweredType::Array { element_type, .. } => {
+            type_contains_vec_inner(ctx, *element_type, visited)
+        }
+        LoweredType::Record { fields, .. } => {
+            for &fty in fields.values() {
+                if type_contains_vec_inner(ctx, fty, visited)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        LoweredType::Entry { variants } => {
+            for payload in variants.values().flatten() {
+                if type_contains_vec_inner(ctx, *payload, visited)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Deep-clones a value from `[src_reg]` into `[dst_reg]`, duplicating any nested
+/// `Vector`/`Sequence` buffers and incrementing all `Rc`/`Weak` refcounts.
+pub fn emit_deep_clone_value_at(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    type_id: LoweredTypeId,
+    dst_reg: u8,
+    src_reg: u8,
+) -> BackendResult<()> {
+    let layout = ctx.layout.layout_of(type_id)?;
+    if layout.size == 0 {
+        return Ok(());
+    }
+    let has_vec = type_contains_vec(ctx, type_id)?;
+    let has_rc = type_contains_rc(ctx, type_id)?;
+    if !has_vec {
+        if has_rc {
+            b.emit_sub_rsp(16);
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(0, Some(64))),
+                Operand::Reg(reg64(dst_reg)),
+            );
+            b.emit_copy_bytes(dst_reg, src_reg, layout.size);
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(R10)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            emit_rc_inc_value_at(ctx, b, type_id, R10)?;
+            b.emit_add_rsp(16);
+        } else {
+            b.emit_copy_bytes(dst_reg, src_reg, layout.size);
+        }
+        return Ok(());
+    }
+
+    let resolved = ctx.layout.peel_owned_and_named(type_id)?;
+    let Some(ty) = ctx.workspace.type_table().get(resolved).cloned() else {
+        b.emit_copy_bytes(dst_reg, src_reg, layout.size);
+        return Ok(());
+    };
+
+    // Save [rsp+0] = dst, [rsp+8] = src across recursive calls.
+    b.emit_sub_rsp(16);
+    b.emit2(
+        "mov",
+        Operand::Mem(mem_rsp(0, Some(64))),
+        Operand::Reg(reg64(dst_reg)),
+    );
+    b.emit2(
+        "mov",
+        Operand::Mem(mem_rsp(8, Some(64))),
+        Operand::Reg(reg64(src_reg)),
+    );
+
+    match ty {
+        LoweredType::Vector { element_type } | LoweredType::Sequence { element_type } => {
+            let elem_layout = ctx.layout.layout_of(element_type)?;
+            let stride = elem_layout.stride();
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(R11)),
+                Operand::Mem(mem_rsp(8, Some(64))),
+            );
+            b.mov_ri(RDI, stride as i64);
+            b.mov_ri(RSI, elem_layout.align.max(1) as i64);
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDX)),
+                Operand::Mem(mem_base(R11, 8, Some(64))),
+            );
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RCX)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.call_sym("fol_rt_vec_new");
+
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(R10)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(R11)),
+                Operand::Mem(mem_rsp(8, Some(64))),
+            );
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_base(R11, 8, Some(64))),
+            );
+            b.store_gpr_to_mem(R10, 8, RAX, 8);
+
+            if stride > 0 {
+                if !type_contains_vec(ctx, element_type)? && !type_contains_rc(ctx, element_type)? {
+                    b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(RCX)),
+                        Operand::Mem(mem_base(R11, 8, Some(64))),
+                    );
+                    b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(R10)),
+                        Operand::Mem(mem_base(R10, 0, Some(64))),
+                    );
+                    b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(R11)),
+                        Operand::Mem(mem_base(R11, 0, Some(64))),
+                    );
+                    b.mov_ri(RDX, stride as i64);
+                    b.emit2("imul", Operand::Reg(reg64(RCX)), Operand::Reg(reg64(RDX)));
+                    b.emit_copy_bytes_dynamic(R10, R11, RCX);
+                } else {
+                    // Loop cloning each element: [rsp+0]=idx, [rsp+8]=len, [rsp+16]=dst_buf, [rsp+24]=src_buf
+                    b.emit_sub_rsp(32);
+                    b.mov_ri(RAX, 0);
+                    b.emit2(
+                        "mov",
+                        Operand::Mem(mem_rsp(0, Some(64))),
+                        Operand::Reg(reg64(RAX)),
+                    );
+                    b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(RAX)),
+                        Operand::Mem(mem_base(R11, 8, Some(64))),
+                    );
+                    b.emit2(
+                        "mov",
+                        Operand::Mem(mem_rsp(8, Some(64))),
+                        Operand::Reg(reg64(RAX)),
+                    );
+                    b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(RAX)),
+                        Operand::Mem(mem_base(R10, 0, Some(64))),
+                    );
+                    b.emit2(
+                        "mov",
+                        Operand::Mem(mem_rsp(16, Some(64))),
+                        Operand::Reg(reg64(RAX)),
+                    );
+                    b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(RAX)),
+                        Operand::Mem(mem_base(R11, 0, Some(64))),
+                    );
+                    b.emit2(
+                        "mov",
+                        Operand::Mem(mem_rsp(24, Some(64))),
+                        Operand::Reg(reg64(RAX)),
+                    );
+                    let loop_lbl = b.fresh_label("cln_vec");
+                    let done_lbl = b.fresh_label("cln_vec_d");
+                    b.label(loop_lbl.clone());
+                    b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(RAX)),
+                        Operand::Mem(mem_rsp(0, Some(64))),
+                    );
+                    b.emit2(
+                        "cmp",
+                        Operand::Reg(reg64(RAX)),
+                        Operand::Mem(mem_rsp(8, Some(64))),
+                    );
+                    b.jcc_label("jae", done_lbl.clone());
+                    b.mov_ri(RCX, stride as i64);
+                    b.emit2("imul", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+                    b.mov_rr(R10, RAX);
+                    b.emit2(
+                        "add",
+                        Operand::Reg(reg64(R10)),
+                        Operand::Mem(mem_rsp(16, Some(64))),
+                    );
+                    b.mov_rr(R11, RAX);
+                    b.emit2(
+                        "add",
+                        Operand::Reg(reg64(R11)),
+                        Operand::Mem(mem_rsp(24, Some(64))),
+                    );
+                    let clone_sym = ctx.queue_clone_type(element_type)?;
+                    b.mov_rr(RDI, R10);
+                    b.mov_rr(RSI, R11);
+                    b.call_sym(clone_sym);
+                    b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(RAX)),
+                        Operand::Mem(mem_rsp(0, Some(64))),
+                    );
+                    b.emit2("add", Operand::Reg(reg64(RAX)), Operand::Imm(1));
+                    b.emit2(
+                        "mov",
+                        Operand::Mem(mem_rsp(0, Some(64))),
+                        Operand::Reg(reg64(RAX)),
+                    );
+                    b.jmp_label(loop_lbl);
+                    b.label(done_lbl);
+                    b.emit_add_rsp(32);
+                }
+            }
+        }
+        LoweredType::Optional { inner } | LoweredType::Error { inner: Some(inner) } => {
+            let shell = ctx.layout.shell_layout(resolved)?;
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(R10)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.emit_zero_bytes(R10, shell.size);
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(R11)),
+                Operand::Mem(mem_rsp(8, Some(64))),
+            );
+            let nil_lbl = b.fresh_label("cln_sh_nil");
+            b.emit2(
+                "cmp",
+                Operand::Mem(mem_base(R11, 0, Some(8))),
+                Operand::Imm(0),
+            );
+            b.jcc_label("je", nil_lbl.clone());
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(R10)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_base(R10, 0, Some(8))),
+                Operand::Imm(1),
+            );
+            b.lea_base(R10, R10, shell.payload_offset as i64);
+            b.lea_base(R11, R11, shell.payload_offset as i64);
+            emit_deep_clone_value_at(ctx, b, inner, R10, R11)?;
+            b.label(nil_lbl);
+        }
+        LoweredType::Record { .. } => {
+            let rec = ctx.layout.record_layout(type_id)?;
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(R10)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.emit_zero_bytes(R10, rec.size);
+            for field in &rec.fields {
+                if field.layout.size > 0 {
+                    b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(R10)),
+                        Operand::Mem(mem_rsp(0, Some(64))),
+                    );
+                    b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(R11)),
+                        Operand::Mem(mem_rsp(8, Some(64))),
+                    );
+                    b.lea_base(R10, R10, field.offset as i64);
+                    b.lea_base(R11, R11, field.offset as i64);
+                    emit_deep_clone_value_at(ctx, b, field.type_id, R10, R11)?;
+                }
+            }
+        }
+        LoweredType::Entry { .. } => {
+            let entry = ctx.layout.entry_layout(type_id)?;
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(R10)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.emit_zero_bytes(R10, entry.size);
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(R10)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(R11)),
+                Operand::Mem(mem_rsp(8, Some(64))),
+            );
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_base(R11, 0, Some(64))),
+            );
+            b.store_gpr_to_mem(R10, 0, RAX, 8);
+            let done_lbl = b.fresh_label("cln_ent_d");
+            for v in &entry.variants {
+                if let (Some(pay_ty), Some(pl)) = (v.payload_type, v.payload_layout) {
+                    if pl.size > 0 {
+                        let next_lbl = b.fresh_label("cln_ent_n");
+                        b.emit2(
+                            "mov",
+                            Operand::Reg(reg64(R11)),
+                            Operand::Mem(mem_rsp(8, Some(64))),
+                        );
+                        b.emit2(
+                            "mov",
+                            Operand::Reg(reg64(RAX)),
+                            Operand::Mem(mem_base(R11, 0, Some(64))),
+                        );
+                        b.emit2(
+                            "mov",
+                            Operand::Reg(reg64(RCX)),
+                            Operand::Imm(v.discriminant),
+                        );
+                        b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+                        b.jcc_label("jne", next_lbl.clone());
+                        b.emit2(
+                            "mov",
+                            Operand::Reg(reg64(R10)),
+                            Operand::Mem(mem_rsp(0, Some(64))),
+                        );
+                        b.lea_base(R10, R10, v.payload_offset as i64);
+                        b.lea_base(R11, R11, v.payload_offset as i64);
+                        emit_deep_clone_value_at(ctx, b, pay_ty, R10, R11)?;
+                        b.jmp_label(done_lbl.clone());
+                        b.label(next_lbl);
+                    }
+                }
+            }
+            b.label(done_lbl);
+        }
+        LoweredType::Array {
+            element_type,
+            size: Some(n),
+        } => {
+            let elem_layout = ctx.layout.layout_of(element_type)?;
+            let stride = elem_layout.stride();
+            b.emit_sub_rsp(16);
+            b.mov_ri(RAX, 0);
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(0, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+            let loop_lbl = b.fresh_label("cln_arr");
+            let done_lbl = b.fresh_label("cln_arr_d");
+            b.label(loop_lbl.clone());
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.emit2("mov", Operand::Reg(reg64(RCX)), Operand::Imm(n as i64));
+            b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+            b.jcc_label("jae", done_lbl.clone());
+            b.mov_ri(RCX, stride as i64);
+            b.emit2("imul", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+            b.mov_rr(R10, RAX);
+            b.emit2(
+                "add",
+                Operand::Reg(reg64(R10)),
+                Operand::Mem(mem_rsp(16, Some(64))),
+            );
+            b.mov_rr(R11, RAX);
+            b.emit2(
+                "add",
+                Operand::Reg(reg64(R11)),
+                Operand::Mem(mem_rsp(24, Some(64))),
+            );
+            emit_deep_clone_value_at(ctx, b, element_type, R10, R11)?;
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.emit2("add", Operand::Reg(reg64(RAX)), Operand::Imm(1));
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(0, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+            b.jmp_label(loop_lbl);
+            b.label(done_lbl);
+            b.emit_add_rsp(16);
+        }
+        _ => {
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(R10)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(R11)),
+                Operand::Mem(mem_rsp(8, Some(64))),
+            );
+            b.emit_copy_bytes(R10, R11, layout.size);
+        }
+    }
+
+    b.emit_add_rsp(16);
+    Ok(())
+}
+
+/// Alias-safe assignment of `[src_reg]` into `[dst_reg]`: clones/inc-refs source into a
+/// temporary buffer before dropping the old destination value, then copies into destination.
+fn emit_assign_value_at(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    type_id: LoweredTypeId,
+    dst_reg: u8,
+    src_reg: u8,
+) -> BackendResult<()> {
+    let layout = ctx.layout.layout_of(type_id)?;
+    if layout.size == 0 {
+        return Ok(());
+    }
+    let has_rc = type_contains_rc(ctx, type_id)?;
+    let has_vec = type_contains_vec(ctx, type_id)?;
+    if !has_rc && !has_vec {
+        b.emit_copy_bytes(dst_reg, src_reg, layout.size);
+        return Ok(());
+    }
+    let tmp_bytes = align_up(layout.size, 16);
+    let total_stack = 16 + tmp_bytes;
+    b.emit_sub_rsp(total_stack);
+    b.emit2(
+        "mov",
+        Operand::Mem(mem_rsp(0, Some(64))),
+        Operand::Reg(reg64(dst_reg)),
+    );
+    b.emit2(
+        "mov",
+        Operand::Mem(mem_rsp(8, Some(64))),
+        Operand::Reg(reg64(src_reg)),
+    );
+
+    // 1. Deep-clone / rc_inc source into stack temp at [rsp + 16].
+    b.lea_base(R10, RSP, 16);
+    b.emit2(
+        "mov",
+        Operand::Reg(reg64(R11)),
+        Operand::Mem(mem_rsp(8, Some(64))),
+    );
+    emit_deep_clone_value_at(ctx, b, type_id, R10, R11)?;
+
+    // 2. Drop old destination value.
+    if has_rc {
+        b.emit2(
+            "mov",
+            Operand::Reg(reg64(R10)),
+            Operand::Mem(mem_rsp(0, Some(64))),
+        );
+        emit_drop_value_at(ctx, b, type_id, R10)?;
+    }
+
+    // 3. Move staged temp bytes into destination.
+    b.emit2(
+        "mov",
+        Operand::Reg(reg64(R10)),
+        Operand::Mem(mem_rsp(0, Some(64))),
+    );
+    b.lea_base(R11, RSP, 16);
+    b.emit_copy_bytes(R10, R11, layout.size);
+    b.emit_add_rsp(total_stack);
+    Ok(())
+}
+
+/// Replaces each element of a freshly sliced vector at `[rbp + vec_off]` with a deep clone.
+fn emit_deep_clone_vec_elements_in_place(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    vec_off: i64,
+    elem_ty: LoweredTypeId,
+) -> BackendResult<()> {
+    let elem_layout = ctx.layout.layout_of(elem_ty)?;
+    let stride = elem_layout.stride();
+    if stride == 0 {
+        return Ok(());
+    }
+    let tmp_bytes = align_up(elem_layout.size, 16);
+    let stack = 32 + tmp_bytes;
+    b.emit_sub_rsp(stack);
+    b.mov_ri(RAX, 0);
+    b.emit2(
+        "mov",
+        Operand::Mem(mem_rsp(0, Some(64))),
+        Operand::Reg(reg64(RAX)),
+    );
+    b.emit2(
+        "mov",
+        Operand::Reg(reg64(RAX)),
+        Operand::Mem(mem_rbp(vec_off + 8, Some(64))),
+    );
+    b.emit2(
+        "mov",
+        Operand::Mem(mem_rsp(8, Some(64))),
+        Operand::Reg(reg64(RAX)),
+    );
+    b.emit2(
+        "mov",
+        Operand::Reg(reg64(RAX)),
+        Operand::Mem(mem_rbp(vec_off, Some(64))),
+    );
+    b.emit2(
+        "mov",
+        Operand::Mem(mem_rsp(16, Some(64))),
+        Operand::Reg(reg64(RAX)),
+    );
+
+    let loop_lbl = b.fresh_label("slc_cln");
+    let done_lbl = b.fresh_label("slc_cln_d");
+    b.label(loop_lbl.clone());
+    b.emit2(
+        "mov",
+        Operand::Reg(reg64(RAX)),
+        Operand::Mem(mem_rsp(0, Some(64))),
+    );
+    b.emit2(
+        "cmp",
+        Operand::Reg(reg64(RAX)),
+        Operand::Mem(mem_rsp(8, Some(64))),
+    );
+    b.jcc_label("jae", done_lbl.clone());
+    b.mov_ri(RCX, stride as i64);
+    b.emit2("imul", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+    b.emit2(
+        "add",
+        Operand::Reg(reg64(RAX)),
+        Operand::Mem(mem_rsp(16, Some(64))),
+    );
+    b.emit2(
+        "mov",
+        Operand::Mem(mem_rsp(24, Some(64))),
+        Operand::Reg(reg64(RAX)),
+    );
+
+    let clone_sym = ctx.queue_clone_type(elem_ty)?;
+    b.lea_base(RDI, RSP, 32);
+    b.mov_rr(RSI, RAX);
+    b.call_sym(clone_sym);
+    b.emit2(
+        "mov",
+        Operand::Reg(reg64(R10)),
+        Operand::Mem(mem_rsp(24, Some(64))),
+    );
+    b.lea_base(R11, RSP, 32);
+    b.emit_copy_bytes(R10, R11, elem_layout.size);
+
+    b.emit2(
+        "mov",
+        Operand::Reg(reg64(RAX)),
+        Operand::Mem(mem_rsp(0, Some(64))),
+    );
+    b.emit2("add", Operand::Reg(reg64(RAX)), Operand::Imm(1));
+    b.emit2(
+        "mov",
+        Operand::Mem(mem_rsp(0, Some(64))),
+        Operand::Reg(reg64(RAX)),
+    );
+    b.jmp_label(loop_lbl);
+    b.label(done_lbl);
+    b.emit_add_rsp(stack);
+    Ok(())
+}
+
+pub fn emit_rc_inc_value_at(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    type_id: LoweredTypeId,
+    addr_reg: u8,
+) -> BackendResult<()> {
+    if !type_contains_rc(ctx, type_id)? {
+        return Ok(());
+    }
+    let resolved = ctx.layout.peel_owned_and_named(type_id)?;
+    let Some(ty) = ctx.workspace.type_table().get(resolved).cloned() else {
+        return Ok(());
+    };
+    match ty {
+        LoweredType::Pointer {
+            shared: true,
+            weak: false,
+            ..
+        } => {
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDI)),
+                Operand::Mem(mem_base(addr_reg, 0, Some(64))),
+            );
+            b.call_sym("fol_rt_rc_inc");
+            Ok(())
+        }
+        LoweredType::Pointer { weak: true, .. } => {
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDI)),
+                Operand::Mem(mem_base(addr_reg, 0, Some(64))),
+            );
+            b.call_sym("fol_rt_rc_weak_downgrade");
+            Ok(())
+        }
+        LoweredType::Optional { inner } | LoweredType::Error { inner: Some(inner) } => {
+            let shell = ctx.layout.shell_layout(resolved)?;
+            let skip_lbl = b.fresh_label("inc_sh_skip");
+            b.emit2(
+                "cmp",
+                Operand::Mem(mem_base(addr_reg, 0, Some(8))),
+                Operand::Imm(0),
+            );
+            b.jcc_label("je", skip_lbl.clone());
+            b.lea_base(R10, addr_reg, shell.payload_offset as i64);
+            emit_rc_inc_value_at(ctx, b, inner, R10)?;
+            b.label(skip_lbl);
+            Ok(())
+        }
+        LoweredType::Record { .. } => {
+            let rec = ctx.layout.record_layout(type_id)?;
+            b.emit_sub_rsp(16);
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(0, Some(64))),
+                Operand::Reg(reg64(addr_reg)),
+            );
+            for field in &rec.fields {
+                if type_contains_rc(ctx, field.type_id)? {
+                    b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(R10)),
+                        Operand::Mem(mem_rsp(0, Some(64))),
+                    );
+                    b.lea_base(R10, R10, field.offset as i64);
+                    emit_rc_inc_value_at(ctx, b, field.type_id, R10)?;
+                }
+            }
+            b.emit_add_rsp(16);
+            Ok(())
+        }
+        LoweredType::Entry { .. } => {
+            let entry = ctx.layout.entry_layout(type_id)?;
+            b.emit_sub_rsp(16);
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(0, Some(64))),
+                Operand::Reg(reg64(addr_reg)),
+            );
+            let done_lbl = b.fresh_label("inc_ent_done");
+            for v in &entry.variants {
+                if let Some(pay_ty) = v.payload_type {
+                    if type_contains_rc(ctx, pay_ty)? {
+                        let next_lbl = b.fresh_label("inc_ent_next");
+                        b.emit2(
+                            "mov",
+                            Operand::Reg(reg64(R10)),
+                            Operand::Mem(mem_rsp(0, Some(64))),
+                        );
+                        b.emit2(
+                            "mov",
+                            Operand::Reg(reg64(RAX)),
+                            Operand::Mem(mem_base(R10, 0, Some(64))),
+                        );
+                        b.emit2(
+                            "mov",
+                            Operand::Reg(reg64(RCX)),
+                            Operand::Imm(v.discriminant),
+                        );
+                        b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+                        b.jcc_label("jne", next_lbl.clone());
+                        b.lea_base(R10, R10, v.payload_offset as i64);
+                        emit_rc_inc_value_at(ctx, b, pay_ty, R10)?;
+                        b.jmp_label(done_lbl.clone());
+                        b.label(next_lbl);
+                    }
+                }
+            }
+            b.label(done_lbl);
+            b.emit_add_rsp(16);
+            Ok(())
+        }
+        LoweredType::Array {
+            element_type,
+            size: Some(n),
+        } => {
+            let elem_layout = ctx.layout.layout_of(element_type)?;
+            let stride = elem_layout.stride();
+            b.emit_sub_rsp(32);
+            b.mov_ri(RAX, 0);
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(0, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+            b.mov_ri(RAX, n as i64);
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(8, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(16, Some(64))),
+                Operand::Reg(reg64(addr_reg)),
+            );
+            let loop_lbl = b.fresh_label("inc_arr");
+            let done_lbl = b.fresh_label("inc_arr_d");
+            b.label(loop_lbl.clone());
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.emit2(
+                "cmp",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(8, Some(64))),
+            );
+            b.jcc_label("jae", done_lbl.clone());
+            b.mov_ri(RCX, stride as i64);
+            b.emit2("imul", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+            b.emit2(
+                "add",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(16, Some(64))),
+            );
+            let inc_sym = ctx.queue_inc_type(element_type)?;
+            b.mov_rr(RDI, RAX);
+            b.call_sym(inc_sym);
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.emit2("add", Operand::Reg(reg64(RAX)), Operand::Imm(1));
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(0, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+            b.jmp_label(loop_lbl);
+            b.label(done_lbl);
+            b.emit_add_rsp(32);
+            Ok(())
+        }
+        LoweredType::Vector { element_type } | LoweredType::Sequence { element_type } => {
+            let elem_layout = ctx.layout.layout_of(element_type)?;
+            let stride = elem_layout.stride();
+            b.emit_sub_rsp(32);
+            b.mov_ri(RAX, 0);
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(0, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_base(addr_reg, 8, Some(64))),
+            );
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(8, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_base(addr_reg, 0, Some(64))),
+            );
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(16, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+            let loop_lbl = b.fresh_label("inc_vec");
+            let done_lbl = b.fresh_label("inc_vec_d");
+            b.label(loop_lbl.clone());
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.emit2(
+                "cmp",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(8, Some(64))),
+            );
+            b.jcc_label("jae", done_lbl.clone());
+            b.mov_ri(RCX, stride as i64);
+            b.emit2("imul", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+            b.emit2(
+                "add",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(16, Some(64))),
+            );
+            let inc_sym = ctx.queue_inc_type(element_type)?;
+            b.mov_rr(RDI, RAX);
+            b.call_sym(inc_sym);
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.emit2("add", Operand::Reg(reg64(RAX)), Operand::Imm(1));
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(0, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+            b.jmp_label(loop_lbl);
+            b.label(done_lbl);
+            b.emit_add_rsp(32);
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn emit_rc_inc_recoverable_at(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    ok_ty: Option<LoweredTypeId>,
+    err_ty: LoweredTypeId,
+    slot_off: i64,
+) -> BackendResult<()> {
+    let ok_rc = match ok_ty {
+        Some(t) => type_contains_rc(ctx, t)?,
+        None => false,
+    };
+    let err_rc = type_contains_rc(ctx, err_ty)?;
+    if !ok_rc && !err_rc {
+        return Ok(());
+    }
+    let rec = ctx.layout.recover_layout(ok_ty, err_ty)?;
+    let err_lbl = b.fresh_label("inc_rec_err");
+    let done_lbl = b.fresh_label("inc_rec_done");
+    b.emit2(
+        "cmp",
+        Operand::Mem(mem_rbp(slot_off, Some(8))),
+        Operand::Imm(0),
+    );
+    b.jcc_label("jne", err_lbl.clone());
+    if let Some(ot) = ok_ty {
+        if ok_rc {
+            b.lea_rbp(R10, slot_off + rec.payload_offset as i64);
+            emit_rc_inc_value_at(ctx, b, ot, R10)?;
+        }
+    }
+    b.jmp_label(done_lbl.clone());
+    b.label(err_lbl);
+    if err_rc {
+        b.lea_rbp(R10, slot_off + rec.payload_offset as i64);
+        emit_rc_inc_value_at(ctx, b, err_ty, R10)?;
+    }
+    b.label(done_lbl);
+    Ok(())
+}
+
+pub fn emit_drop_value_at(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    type_id: LoweredTypeId,
+    addr_reg: u8,
+) -> BackendResult<()> {
+    if !type_contains_rc(ctx, type_id)? {
+        return Ok(());
+    }
+    let resolved = ctx.layout.peel_owned_and_named(type_id)?;
+    let Some(ty) = ctx.workspace.type_table().get(resolved).cloned() else {
+        return Ok(());
+    };
+    match ty {
+        LoweredType::Pointer {
+            target,
+            shared: true,
+            weak: false,
+            ..
+        } => {
+            let skip_lbl = b.fresh_label("rcd_skip");
+            b.emit_sub_rsp(16);
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_base(addr_reg, 0, Some(64))),
+            );
+            b.emit2("test", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RAX)));
+            b.jcc_label("jz", skip_lbl.clone());
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(0, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+            b.mov_ri(RCX, 0);
+            b.store_gpr_to_mem(addr_reg, 0, RCX, 8);
+            b.mov_rr(RDI, RAX);
+            b.call_sym("fol_rt_rc_dec");
+            b.emit2("test", Operand::Reg(reg8(RAX)), Operand::Reg(reg8(RAX)));
+            b.jcc_label("jz", skip_lbl.clone());
+            // Strong count reached 0: drop inner pointee before releasing the strong-side weak ref.
+            if type_contains_rc(ctx, target)? {
+                let drop_sym = ctx.queue_drop_type(target)?;
+                b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RDI)),
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                );
+                b.call_sym(drop_sym);
+            }
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDI)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.call_sym("fol_rt_rc_weak_dec");
+            b.label(skip_lbl);
+            b.emit_add_rsp(16);
+            Ok(())
+        }
+        LoweredType::Pointer { weak: true, .. } => {
+            let skip_lbl = b.fresh_label("rcw_skip");
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDI)),
+                Operand::Mem(mem_base(addr_reg, 0, Some(64))),
+            );
+            b.emit2("test", Operand::Reg(reg64(RDI)), Operand::Reg(reg64(RDI)));
+            b.jcc_label("jz", skip_lbl.clone());
+            b.mov_ri(RAX, 0);
+            b.store_gpr_to_mem(addr_reg, 0, RAX, 8);
+            b.call_sym("fol_rt_rc_weak_dec");
+            b.label(skip_lbl);
+            Ok(())
+        }
+        LoweredType::Optional { inner } | LoweredType::Error { inner: Some(inner) } => {
+            let shell = ctx.layout.shell_layout(resolved)?;
+            let skip_lbl = b.fresh_label("drp_sh_skip");
+            b.emit2(
+                "cmp",
+                Operand::Mem(mem_base(addr_reg, 0, Some(8))),
+                Operand::Imm(0),
+            );
+            b.jcc_label("je", skip_lbl.clone());
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_base(addr_reg, 0, Some(8))),
+                Operand::Imm(0),
+            );
+            b.lea_base(R10, addr_reg, shell.payload_offset as i64);
+            emit_drop_value_at(ctx, b, inner, R10)?;
+            b.label(skip_lbl);
+            Ok(())
+        }
+        LoweredType::Record { .. } => {
+            let rec = ctx.layout.record_layout(type_id)?;
+            b.emit_sub_rsp(16);
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(0, Some(64))),
+                Operand::Reg(reg64(addr_reg)),
+            );
+            for field in &rec.fields {
+                if type_contains_rc(ctx, field.type_id)? {
+                    b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(R10)),
+                        Operand::Mem(mem_rsp(0, Some(64))),
+                    );
+                    b.lea_base(R10, R10, field.offset as i64);
+                    emit_drop_value_at(ctx, b, field.type_id, R10)?;
+                }
+            }
+            b.emit_add_rsp(16);
+            Ok(())
+        }
+        LoweredType::Entry { .. } => {
+            let entry = ctx.layout.entry_layout(type_id)?;
+            b.emit_sub_rsp(16);
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(0, Some(64))),
+                Operand::Reg(reg64(addr_reg)),
+            );
+            let done_lbl = b.fresh_label("drp_ent_done");
+            for v in &entry.variants {
+                if let Some(pay_ty) = v.payload_type {
+                    if type_contains_rc(ctx, pay_ty)? {
+                        let next_lbl = b.fresh_label("drp_ent_next");
+                        b.emit2(
+                            "mov",
+                            Operand::Reg(reg64(R10)),
+                            Operand::Mem(mem_rsp(0, Some(64))),
+                        );
+                        b.emit2(
+                            "mov",
+                            Operand::Reg(reg64(RAX)),
+                            Operand::Mem(mem_base(R10, 0, Some(64))),
+                        );
+                        b.emit2(
+                            "mov",
+                            Operand::Reg(reg64(RCX)),
+                            Operand::Imm(v.discriminant),
+                        );
+                        b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+                        b.jcc_label("jne", next_lbl.clone());
+                        b.lea_base(R10, R10, v.payload_offset as i64);
+                        emit_drop_value_at(ctx, b, pay_ty, R10)?;
+                        b.jmp_label(done_lbl.clone());
+                        b.label(next_lbl);
+                    }
+                }
+            }
+            b.label(done_lbl);
+            b.emit_add_rsp(16);
+            Ok(())
+        }
+        LoweredType::Array {
+            element_type,
+            size: Some(n),
+        } => {
+            let elem_layout = ctx.layout.layout_of(element_type)?;
+            let stride = elem_layout.stride();
+            b.emit_sub_rsp(32);
+            b.mov_ri(RAX, 0);
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(0, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+            b.mov_ri(RAX, n as i64);
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(8, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(16, Some(64))),
+                Operand::Reg(reg64(addr_reg)),
+            );
+            let loop_lbl = b.fresh_label("drp_arr");
+            let done_lbl = b.fresh_label("drp_arr_done");
+            b.label(loop_lbl.clone());
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.emit2(
+                "cmp",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(8, Some(64))),
+            );
+            b.jcc_label("jae", done_lbl.clone());
+            b.mov_ri(RCX, stride as i64);
+            b.emit2("imul", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+            b.emit2(
+                "add",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(16, Some(64))),
+            );
+            b.mov_rr(R10, RAX);
+            emit_drop_value_at(ctx, b, element_type, R10)?;
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.emit2("add", Operand::Reg(reg64(RAX)), Operand::Imm(1));
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(0, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+            b.jmp_label(loop_lbl);
+            b.label(done_lbl);
+            b.emit_add_rsp(32);
+            Ok(())
+        }
+        LoweredType::Vector { element_type } | LoweredType::Sequence { element_type } => {
+            let elem_layout = ctx.layout.layout_of(element_type)?;
+            let stride = elem_layout.stride();
+            b.emit_sub_rsp(32);
+            b.mov_ri(RAX, 0);
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(0, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_base(addr_reg, 8, Some(64))),
+            );
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(8, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_base(addr_reg, 0, Some(64))),
+            );
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(16, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+            // Clear vector length so double-drop is a no-op.
+            b.mov_ri(RAX, 0);
+            b.store_gpr_to_mem(addr_reg, 8, RAX, 8);
+            let loop_lbl = b.fresh_label("drp_vec");
+            let done_lbl = b.fresh_label("drp_vec_done");
+            b.label(loop_lbl.clone());
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.emit2(
+                "cmp",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(8, Some(64))),
+            );
+            b.jcc_label("jae", done_lbl.clone());
+            b.mov_ri(RCX, stride as i64);
+            b.emit2("imul", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+            b.emit2(
+                "add",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(16, Some(64))),
+            );
+            let drop_sym = ctx.queue_drop_type(element_type)?;
+            b.mov_rr(RDI, RAX);
+            b.call_sym(drop_sym);
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.emit2("add", Operand::Reg(reg64(RAX)), Operand::Imm(1));
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(0, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+            b.jmp_label(loop_lbl);
+            b.label(done_lbl);
+            b.emit_add_rsp(32);
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+pub fn emit_all_type_helpers(ctx: &mut ModuleContext<'_>) -> BackendResult<()> {
+    while !ctx.pending_drop_types.is_empty()
+        || !ctx.pending_inc_types.is_empty()
+        || !ctx.pending_clone_types.is_empty()
+    {
+        while let Some(ty) = ctx.pending_drop_types.pop() {
+            let sym = ModuleContext::drop_type_symbol(ty);
+            let mut b = FnBuilder::new(sym.clone());
+            b.emit_prologue(0);
+            b.mov_rr(R10, RDI);
+            emit_drop_value_at(ctx, &mut b, ty, R10)?;
+            b.emit_epilogue(0);
+            ctx.text
+                .functions
+                .push(make_asma_function(sym, false, b.items));
+        }
+        while let Some(ty) = ctx.pending_inc_types.pop() {
+            let sym = ModuleContext::inc_type_symbol(ty);
+            let mut b = FnBuilder::new(sym.clone());
+            b.emit_prologue(0);
+            b.mov_rr(R10, RDI);
+            emit_rc_inc_value_at(ctx, &mut b, ty, R10)?;
+            b.emit_epilogue(0);
+            ctx.text
+                .functions
+                .push(make_asma_function(sym, false, b.items));
+        }
+        while let Some(ty) = ctx.pending_clone_types.pop() {
+            let sym = ModuleContext::clone_type_symbol(ty);
+            let mut b = FnBuilder::new(sym.clone());
+            b.emit_prologue(0);
+            b.mov_rr(R10, RDI);
+            b.mov_rr(R11, RSI);
+            emit_deep_clone_value_at(ctx, &mut b, ty, R10, R11)?;
+            b.emit_epilogue(0);
+            ctx.text
+                .functions
+                .push(make_asma_function(sym, false, b.items));
+        }
+    }
+    Ok(())
+}
+
+fn emit_assign_recoverable_local(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    dst_local: LoweredLocalId,
+    ok_ty: Option<LoweredTypeId>,
+    err_ty: LoweredTypeId,
+    dst_off: i64,
+    src_off: i64,
+) -> BackendResult<()> {
+    emit_drop_local_slot(ctx, em, dst_local)?;
+    let rec = ctx.layout.recover_layout(ok_ty, err_ty)?;
+    let ok_has_vec = ok_ty
+        .map(|t| type_contains_vec(ctx, t))
+        .transpose()?
+        .unwrap_or(false);
+    let err_has_vec = type_contains_vec(ctx, err_ty)?;
+
+    if ok_has_vec || err_has_vec {
+        em.b.emit2(
+            "mov",
+            Operand::Reg(reg8(RAX)),
+            Operand::Mem(mem_rbp(src_off, Some(8))),
+        );
+        em.b.store_gpr_to_mem(RBP, dst_off, RAX, 1);
+        let err_lbl = em.b.fresh_label("rec_cp_err");
+        let done_lbl = em.b.fresh_label("rec_cp_done");
+        em.b.emit2("test", Operand::Reg(reg8(RAX)), Operand::Reg(reg8(RAX)));
+        em.b.jcc_label("jnz", err_lbl.clone());
+        if let Some(ot) = ok_ty {
+            em.b.lea_rbp(R10, dst_off + rec.payload_offset as i64);
+            em.b.lea_rbp(R11, src_off + rec.payload_offset as i64);
+            emit_deep_clone_value_at(ctx, &mut em.b, ot, R10, R11)?;
+        }
+        em.b.jmp_label(done_lbl.clone());
+        em.b.label(err_lbl);
+        em.b.lea_rbp(R10, dst_off + rec.payload_offset as i64);
+        em.b.lea_rbp(R11, src_off + rec.payload_offset as i64);
+        emit_deep_clone_value_at(ctx, &mut em.b, err_ty, R10, R11)?;
+        em.b.label(done_lbl);
+    } else {
+        em.b.lea_rbp(R10, dst_off);
+        em.b.lea_rbp(R11, src_off);
+        em.b.emit_copy_bytes(R10, R11, rec.size);
+        emit_rc_inc_recoverable_at(ctx, &mut em.b, ok_ty, err_ty, dst_off)?;
+    }
+    Ok(())
+}
+
+fn emit_drop_all_rc_locals_on_exit(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+) -> BackendResult<()> {
+    let mut has_any = false;
+    let local_ids: Vec<LoweredLocalId> = em.routine.locals.iter().map(|l| l.id).collect();
+    for &lid in &local_ids {
+        if let Some(err_ty) = em.routine.recoverable_error_type(lid) {
+            let ok_rc = em
+                .routine
+                .locals
+                .get(lid)
+                .and_then(|l| l.type_id)
+                .map(|t| type_contains_rc(ctx, t))
+                .transpose()?
+                .unwrap_or(false);
+            if ok_rc || type_contains_rc(ctx, err_ty)? {
+                has_any = true;
+                break;
+            }
+        } else if let Some(ty) = em.routine.locals.get(lid).and_then(|l| l.type_id) {
+            if type_contains_rc(ctx, ty)? {
+                has_any = true;
+                break;
+            }
+        }
+    }
+    if !has_any {
+        return Ok(());
+    }
+    let save_ret = matches!(em.frame.abi.return_loc, ReturnLoc::GprRax | ReturnLoc::Xmm0);
+    if save_ret {
+        em.b.emit_sub_rsp(16);
+        match em.frame.abi.return_loc {
+            ReturnLoc::GprRax => {
+                em.b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                    Operand::Reg(reg64(RAX)),
+                );
+            }
+            ReturnLoc::Xmm0 => {
+                em.b.store_xmm_to_mem(RSP, 0, 0, 64);
+            }
+            _ => {}
+        }
+    }
+    for lid in local_ids {
+        emit_drop_local_slot(ctx, em, lid)?;
+    }
+    if save_ret {
+        match em.frame.abi.return_loc {
+            ReturnLoc::GprRax => {
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RAX)),
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                );
+            }
+            ReturnLoc::Xmm0 => {
+                em.b.load_xmm_from_mem(0, RSP, 0, 64);
+            }
+            _ => {}
+        }
+        em.b.emit_add_rsp(16);
+    }
+    Ok(())
+}
+
+fn emit_load_place_base_addr(
+    ctx: &ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    base: LoweredLocalId,
+    dst_reg: u8,
+) -> BackendResult<LoweredTypeId> {
+    let off = em.local_off(base)?;
+    let mut ty = em.local_type(base)?;
+    em.b.lea_rbp(dst_reg, off);
+    loop {
+        ty = ctx.layout.peel_owned_preserve_decl(ty)?;
+        match ctx.workspace.type_table().get(ty) {
+            Some(
+                LoweredType::Borrowed { inner, .. } | LoweredType::Pointer { target: inner, .. },
+            ) => {
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(dst_reg)),
+                    Operand::Mem(mem_base(dst_reg, 0, Some(64))),
+                );
+                ty = *inner;
+            }
+            _ => return Ok(ty),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FinalDeref {
+    None,
+    BorrowsOnly,
+    All,
+}
+
+fn resolve_place_addr(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    base: LoweredLocalId,
+    path: &[LoweredPlaceProj],
+    final_deref: FinalDeref,
+    proven_safe: bool,
+    dst_reg: u8,
+) -> BackendResult<LoweredTypeId> {
+    let base_off = em.local_off(base)?;
+    let mut cur_ty = em.local_type(base)?;
+    em.b.lea_rbp(dst_reg, base_off);
+
+    for step in path {
+        cur_ty = peel_place_derefs(ctx, &mut em.b, cur_ty, dst_reg, true)?;
+        match step {
+            LoweredPlaceProj::Field(field_name) => {
+                let rec = ctx.layout.record_layout(cur_ty)?;
+                let f = rec.field(field_name).ok_or_else(|| {
+                    BackendError::new(
+                        BackendErrorKind::InvalidInput,
+                        format!("place projection missing field '{field_name}'"),
+                    )
+                })?;
+                if f.offset > 0 {
+                    em.b.lea_base(dst_reg, dst_reg, f.offset as i64);
+                }
+                cur_ty = f.type_id;
+            }
+            LoweredPlaceProj::Index(index_local) => {
+                cur_ty = emit_index_step(ctx, em, cur_ty, *index_local, proven_safe, dst_reg)?;
+            }
+        }
+    }
+
+    cur_ty = match final_deref {
+        FinalDeref::None => ctx.layout.peel_owned_preserve_decl(cur_ty)?,
+        FinalDeref::BorrowsOnly => peel_place_derefs(ctx, &mut em.b, cur_ty, dst_reg, false)?,
+        FinalDeref::All => peel_place_derefs(ctx, &mut em.b, cur_ty, dst_reg, true)?,
+    };
+    Ok(cur_ty)
+}
+
+fn peel_place_derefs(
+    ctx: &ModuleContext<'_>,
+    b: &mut FnBuilder,
+    mut ty: LoweredTypeId,
+    addr_reg: u8,
+    deref_pointers: bool,
+) -> BackendResult<LoweredTypeId> {
+    loop {
+        ty = ctx.layout.peel_owned_preserve_decl(ty)?;
+        match ctx.workspace.type_table().get(ty) {
+            Some(LoweredType::Borrowed { inner, .. }) => {
+                b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(addr_reg)),
+                    Operand::Mem(mem_base(addr_reg, 0, Some(64))),
+                );
+                ty = *inner;
+            }
+            Some(LoweredType::Pointer { target: inner, .. }) if deref_pointers => {
+                b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(addr_reg)),
+                    Operand::Mem(mem_base(addr_reg, 0, Some(64))),
+                );
+                ty = *inner;
+            }
+            _ => return Ok(ty),
+        }
+    }
+}
+
+/// Advances `addr_reg` from container address to element address; returns element type.
+fn emit_index_step(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    container_ty: LoweredTypeId,
+    index_local: LoweredLocalId,
+    proven_safe: bool,
+    addr_reg: u8,
+) -> BackendResult<LoweredTypeId> {
+    em.b.mov_rr(R11, addr_reg);
+    emit_load_scalar_peeled(ctx, em, index_local, RCX)?;
+    let resolved_cont = ctx.layout.resolve_type_id(container_ty)?;
+    let (elem_ty, is_heap, static_len) = match ctx.workspace.type_table().get(resolved_cont) {
+        Some(LoweredType::Array {
+            element_type,
+            size: Some(n),
+        }) => (*element_type, false, Some(*n as u64)),
+        Some(LoweredType::Vector { element_type } | LoweredType::Sequence { element_type }) => {
+            (*element_type, true, None)
+        }
+        other => {
+            return Err(BackendError::new(
+                BackendErrorKind::InvalidInput,
+                format!("index projection on non-linear type {other:?}"),
+            ));
+        }
+    };
+    let elem_layout = ctx.layout.layout_of(elem_ty)?;
+    let stride = elem_layout.stride();
+
+    if is_heap {
+        if !proven_safe {
+            em.b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDX)),
+                Operand::Mem(mem_base(R11, 8, Some(64))),
+            );
+            em.b.emit2("cmp", Operand::Reg(reg64(RCX)), Operand::Reg(reg64(RDX)));
+            let ok_lbl = em.b.fresh_label("idx_ok");
+            em.b.jcc_label("jb", ok_lbl.clone());
+            em.b.mov_rr(RDI, RCX);
+            em.b.mov_rr(RSI, RDX);
+            em.b.call_sym("fol_rt_panic_bounds");
+            em.b.emit0("ud2");
+            em.b.label(ok_lbl);
+        }
+        em.b.emit2(
+            "mov",
+            Operand::Reg(reg64(addr_reg)),
+            Operand::Mem(mem_base(R11, 0, Some(64))),
+        );
+    } else {
+        let len = static_len.unwrap_or(0);
+        if !proven_safe {
+            em.b.mov_ri(RDX, len as i64);
+            em.b.emit2("cmp", Operand::Reg(reg64(RCX)), Operand::Reg(reg64(RDX)));
+            let ok_lbl = em.b.fresh_label("idx_ok");
+            em.b.jcc_label("jb", ok_lbl.clone());
+            em.b.mov_rr(RDI, RCX);
+            em.b.mov_rr(RSI, RDX);
+            em.b.call_sym("fol_rt_panic_bounds");
+            em.b.emit0("ud2");
+            em.b.label(ok_lbl);
+        }
+        em.b.mov_rr(addr_reg, R11);
+    }
+
+    if stride > 0 {
+        em.b.mov_ri(RDX, stride as i64);
+        em.b.emit2("imul", Operand::Reg(reg64(RCX)), Operand::Reg(reg64(RDX)));
+        em.b.emit2(
+            "add",
+            Operand::Reg(reg64(addr_reg)),
+            Operand::Reg(reg64(RCX)),
+        );
+    }
+    Ok(elem_ty)
+}
+
+fn emit_length_from_addr(
+    ctx: &ModuleContext<'_>,
+    b: &mut FnBuilder,
+    leaf_ty: LoweredTypeId,
+    addr_reg: u8,
+    dst_reg: u8,
+) -> BackendResult<()> {
+    let resolved = ctx.layout.resolve_type_id(leaf_ty)?;
+    match ctx.workspace.type_table().get(resolved) {
+        Some(LoweredType::Array { size: Some(n), .. }) => {
+            b.mov_ri(dst_reg, *n as i64);
+            Ok(())
+        }
+        Some(
+            LoweredType::Builtin(LoweredBuiltinType::Str)
+            | LoweredType::Vector { .. }
+            | LoweredType::Sequence { .. },
+        ) => {
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(dst_reg)),
+                Operand::Mem(mem_base(addr_reg, 8, Some(64))),
+            );
+            Ok(())
+        }
+        other => Err(BackendError::new(
+            BackendErrorKind::InvalidInput,
+            format!("LengthOf unsupported type {other:?}"),
+        )),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_container_mutate(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    instr: &LoweredInstr,
+    base: LoweredLocalId,
+    path: &[LoweredPlaceProj],
+    op: ContainerMutateOp,
+    args: &[LoweredLocalId],
+    proven_safe: bool,
+) -> BackendResult<()> {
+    let vec_ty = resolve_place_addr(ctx, em, base, path, FinalDeref::All, proven_safe, RBX)?;
+    let resolved_vec = ctx.layout.resolve_type_id(vec_ty)?;
+    let elem_ty = match ctx.workspace.type_table().get(resolved_vec) {
+        Some(LoweredType::Vector { element_type }) => *element_type,
+        other => {
+            return Err(BackendError::new(
+                BackendErrorKind::InvalidInput,
+                format!("ContainerMutate expected Vector, got {other:?}"),
+            ));
+        }
+    };
+    let elem_layout = ctx.layout.layout_of(elem_ty)?;
+    let stride = elem_layout.stride();
+    let align = elem_layout.align.max(1);
+    let elem_needs_clone = type_contains_vec(ctx, elem_ty)? || type_contains_rc(ctx, elem_ty)?;
+
+    match op {
+        ContainerMutateOp::VecPush => {
+            let val_off = em.local_off(args[0])?;
+            if elem_needs_clone {
+                let tmp_bytes = align_up(elem_layout.size.max(1), 16);
+                em.b.emit_sub_rsp(16 + tmp_bytes);
+                em.b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                    Operand::Reg(reg64(RBX)),
+                );
+                em.b.lea_base(R10, RSP, 16);
+                em.b.lea_rbp(R11, val_off);
+                emit_deep_clone_value_at(ctx, &mut em.b, elem_ty, R10, R11)?;
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RDI)),
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                );
+                em.b.lea_base(RSI, RSP, 16);
+                em.b.mov_ri(RDX, stride as i64);
+                em.b.mov_ri(RCX, align as i64);
+                em.b.call_sym("fol_rt_vec_push");
+                em.b.emit_add_rsp(16 + tmp_bytes);
+            } else {
+                em.b.mov_rr(RDI, RBX);
+                em.b.lea_rbp(RSI, val_off);
+                em.b.mov_ri(RDX, stride as i64);
+                em.b.mov_ri(RCX, align as i64);
+                em.b.call_sym("fol_rt_vec_push");
+            }
+        }
+        ContainerMutateOp::VecPop => {
+            if let Some(res_id) = instr.result {
+                em.b.emit_sub_rsp(16);
+                em.b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                    Operand::Reg(reg64(RBX)),
+                );
+                emit_drop_local_slot(ctx, em, res_id)?;
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RBX)),
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                );
+                em.b.emit_add_rsp(16);
+                let res_off = em.local_off(res_id)?;
+                let res_ty = em.local_type(res_id)?;
+                let shell = ctx.layout.shell_layout(res_ty)?;
+                em.b.mov_rr(RDI, RBX);
+                em.b.lea_rbp(RSI, res_off + shell.payload_offset as i64);
+                em.b.mov_ri(RDX, stride as i64);
+                em.b.call_sym("fol_rt_vec_pop");
+                em.b.store_gpr_to_mem(RBP, res_off, RAX, 1);
+            } else if type_contains_rc(ctx, elem_ty)? {
+                let tmp_bytes = align_up(elem_layout.size.max(1), 16);
+                em.b.emit_sub_rsp(tmp_bytes);
+                em.b.mov_rr(RDI, RBX);
+                em.b.mov_rr(RSI, RSP);
+                em.b.mov_ri(RDX, stride as i64);
+                em.b.call_sym("fol_rt_vec_pop");
+                let empty_lbl = em.b.fresh_label("pop_ign_empty");
+                em.b.emit2("test", Operand::Reg(reg8(RAX)), Operand::Reg(reg8(RAX)));
+                em.b.jcc_label("jz", empty_lbl.clone());
+                em.b.mov_rr(R10, RSP);
+                emit_drop_value_at(ctx, &mut em.b, elem_ty, R10)?;
+                em.b.label(empty_lbl);
+                em.b.emit_add_rsp(tmp_bytes);
+            } else {
+                em.b.mov_rr(RDI, RBX);
+                em.b.mov_ri(RSI, 0);
+                em.b.mov_ri(RDX, stride as i64);
+                em.b.call_sym("fol_rt_vec_pop");
+            }
+        }
+        ContainerMutateOp::VecInsertAt => {
+            let val_off = em.local_off(args[1])?;
+            if elem_needs_clone {
+                let tmp_bytes = align_up(elem_layout.size.max(1), 16);
+                em.b.emit_sub_rsp(16 + tmp_bytes);
+                em.b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                    Operand::Reg(reg64(RBX)),
+                );
+                em.b.lea_base(R10, RSP, 16);
+                em.b.lea_rbp(R11, val_off);
+                emit_deep_clone_value_at(ctx, &mut em.b, elem_ty, R10, R11)?;
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RDI)),
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                );
+                emit_load_scalar_peeled(ctx, em, args[0], RSI)?;
+                em.b.lea_base(RDX, RSP, 16);
+                em.b.mov_ri(RCX, stride as i64);
+                em.b.mov_ri(R8, align as i64);
+                em.b.call_sym("fol_rt_vec_insert");
+                em.b.emit_add_rsp(16 + tmp_bytes);
+            } else {
+                em.b.mov_rr(RDI, RBX);
+                emit_load_scalar_peeled(ctx, em, args[0], RSI)?;
+                em.b.lea_rbp(RDX, val_off);
+                em.b.mov_ri(RCX, stride as i64);
+                em.b.mov_ri(R8, align as i64);
+                em.b.call_sym("fol_rt_vec_insert");
+            }
+        }
+        ContainerMutateOp::VecRemoveAt => {
+            if let Some(res_id) = instr.result {
+                em.b.emit_sub_rsp(16);
+                em.b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                    Operand::Reg(reg64(RBX)),
+                );
+                emit_drop_local_slot(ctx, em, res_id)?;
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RBX)),
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                );
+                em.b.emit_add_rsp(16);
+                let res_off = em.local_off(res_id)?;
+                let res_ty = em.local_type(res_id)?;
+                let shell = ctx.layout.shell_layout(res_ty)?;
+                em.b.mov_rr(RDI, RBX);
+                emit_load_scalar_peeled(ctx, em, args[0], RSI)?;
+                em.b.lea_rbp(RDX, res_off + shell.payload_offset as i64);
+                em.b.mov_ri(RCX, stride as i64);
+                em.b.call_sym("fol_rt_vec_remove");
+                em.b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rbp(res_off, Some(8))),
+                    Operand::Imm(1),
+                );
+            } else if type_contains_rc(ctx, elem_ty)? {
+                let tmp_bytes = align_up(elem_layout.size.max(1), 16);
+                em.b.emit_sub_rsp(tmp_bytes);
+                em.b.mov_rr(RDI, RBX);
+                emit_load_scalar_peeled(ctx, em, args[0], RSI)?;
+                em.b.mov_rr(RDX, RSP);
+                em.b.mov_ri(RCX, stride as i64);
+                em.b.call_sym("fol_rt_vec_remove");
+                em.b.mov_rr(R10, RSP);
+                emit_drop_value_at(ctx, &mut em.b, elem_ty, R10)?;
+                em.b.emit_add_rsp(tmp_bytes);
+            } else {
+                em.b.mov_rr(RDI, RBX);
+                emit_load_scalar_peeled(ctx, em, args[0], RSI)?;
+                em.b.mov_ri(RDX, 0);
+                em.b.mov_ri(RCX, stride as i64);
+                em.b.call_sym("fol_rt_vec_remove");
+            }
+        }
+        ContainerMutateOp::VecClear => {
+            if type_contains_rc(ctx, elem_ty)? {
+                em.b.emit_sub_rsp(16);
+                em.b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                    Operand::Reg(reg64(RBX)),
+                );
+                emit_drop_value_at(ctx, &mut em.b, resolved_vec, RBX)?;
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RDI)),
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                );
+                em.b.emit_add_rsp(16);
+            } else {
+                em.b.mov_rr(RDI, RBX);
+            }
+            em.b.call_sym("fol_rt_vec_clear");
+        }
+        ContainerMutateOp::VecTruncate => {
+            if type_contains_rc(ctx, elem_ty)? {
+                em.b.emit_sub_rsp(32);
+                em.b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rsp(24, Some(64))),
+                    Operand::Reg(reg64(RBX)),
+                );
+                emit_load_scalar_peeled(ctx, em, args[0], RAX)?;
+                em.b.emit2("test", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RAX)));
+                let do_trunc_lbl = em.b.fresh_label("trnc_call");
+                em.b.jcc_label("js", do_trunc_lbl.clone());
+                em.b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                    Operand::Reg(reg64(RAX)),
+                );
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RAX)),
+                    Operand::Mem(mem_base(RBX, 8, Some(64))),
+                );
+                em.b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rsp(8, Some(64))),
+                    Operand::Reg(reg64(RAX)),
+                );
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RAX)),
+                    Operand::Mem(mem_base(RBX, 0, Some(64))),
+                );
+                em.b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rsp(16, Some(64))),
+                    Operand::Reg(reg64(RAX)),
+                );
+                let loop_lbl = em.b.fresh_label("trnc_drp");
+                em.b.label(loop_lbl.clone());
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RAX)),
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                );
+                em.b.emit2(
+                    "cmp",
+                    Operand::Reg(reg64(RAX)),
+                    Operand::Mem(mem_rsp(8, Some(64))),
+                );
+                em.b.jcc_label("jae", do_trunc_lbl.clone());
+                em.b.mov_ri(RCX, stride as i64);
+                em.b.emit2("imul", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+                em.b.emit2(
+                    "add",
+                    Operand::Reg(reg64(RAX)),
+                    Operand::Mem(mem_rsp(16, Some(64))),
+                );
+                em.b.mov_rr(R10, RAX);
+                emit_drop_value_at(ctx, &mut em.b, elem_ty, R10)?;
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RAX)),
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                );
+                em.b.emit2("add", Operand::Reg(reg64(RAX)), Operand::Imm(1));
+                em.b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                    Operand::Reg(reg64(RAX)),
+                );
+                em.b.jmp_label(loop_lbl);
+                em.b.label(do_trunc_lbl);
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RDI)),
+                    Operand::Mem(mem_rsp(24, Some(64))),
+                );
+                em.b.emit_add_rsp(32);
+                emit_load_scalar_peeled(ctx, em, args[0], RSI)?;
+                em.b.call_sym("fol_rt_vec_truncate");
+            } else {
+                em.b.mov_rr(RDI, RBX);
+                emit_load_scalar_peeled(ctx, em, args[0], RSI)?;
+                em.b.call_sym("fol_rt_vec_truncate");
+            }
+        }
+        ContainerMutateOp::VecSwap => {
+            em.b.mov_rr(RDI, RBX);
+            emit_load_scalar_peeled(ctx, em, args[0], RSI)?;
+            emit_load_scalar_peeled(ctx, em, args[1], RDX)?;
+            em.b.mov_ri(RCX, stride as i64);
+            em.b.call_sym("fol_rt_vec_swap");
+        }
+        ContainerMutateOp::VecReserve => {
+            em.b.mov_rr(RDI, RBX);
+            emit_load_scalar_peeled(ctx, em, args[0], RSI)?;
+            em.b.mov_ri(RDX, stride as i64);
+            em.b.mov_ri(RCX, align as i64);
+            em.b.call_sym("fol_rt_vec_reserve");
+        }
+        ContainerMutateOp::VecSort => {
+            em.b.mov_rr(RDI, RBX);
+            let peeled_elem = ctx.peel_owned_and_borrowed(elem_ty)?;
+            let sym = match ctx.workspace.type_table().get(peeled_elem) {
+                Some(LoweredType::Builtin(LoweredBuiltinType::Int(
+                    fol_types::IntWidth::I64 | fol_types::IntWidth::Arch,
+                ))) => "fol_rt_vec_sort_i64",
+                Some(LoweredType::Builtin(LoweredBuiltinType::Int(
+                    fol_types::IntWidth::U64 | fol_types::IntWidth::UArch,
+                ))) => "fol_rt_vec_sort_u64",
+                Some(LoweredType::Builtin(LoweredBuiltinType::Float(
+                    fol_types::FloatWidth::F64 | fol_types::FloatWidth::Arch,
+                ))) => "fol_rt_vec_sort_f64",
+                other => {
+                    return Err(BackendError::new(
+                        BackendErrorKind::Unsupported,
+                        format!("vec.sort() unsupported element type {other:?}"),
+                    ));
+                }
+            };
+            em.b.call_sym(sym);
+        }
+        other => {
+            return Err(BackendError::new(
+                BackendErrorKind::Unsupported,
+                format!(
+                    "container operation {:?} unsupported in direct backend",
+                    other
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn emit_finalize_each(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    container: LoweredLocalId,
+    callee_id: LoweredRoutineId,
+    form: FinalizeEachForm,
+) -> BackendResult<()> {
+    let callee = ctx.routine(callee_id)?;
+    let callee_abi = ctx.layout.routine_abi(callee)?;
+    let callee_sym = ctx.routine_symbol(callee_id)?;
+    let cont_ty = emit_load_value_addr(ctx, em, container, RBX)?;
+    let resolved_cont = ctx.layout.resolve_type_id(cont_ty)?;
+
+    let param_is_borrow = match callee_abi.params.first() {
+        Some(p0) => ctx.is_borrowed_type(p0.type_id)?,
+        None => false,
+    };
+
+    let pass_elem_and_call = |ctx: &mut ModuleContext<'_>,
+                              em: &mut RoutineEmitter<'_>,
+                              elem_ptr_reg: u8|
+     -> BackendResult<()> {
+        if let Some(p0) = callee_abi.params.first() {
+            if param_is_borrow {
+                em.b.mov_rr(RDI, elem_ptr_reg);
+                em.b.call_sym(callee_sym.clone());
+                return Ok(());
+            }
+            if p0.by_ptr && type_contains_vec(ctx, p0.type_id)? {
+                let tmp_bytes = align_up(p0.layout.size.max(1), 16);
+                em.b.emit_sub_rsp(tmp_bytes);
+                em.b.mov_rr(R11, elem_ptr_reg);
+                em.b.mov_rr(R10, RSP);
+                emit_deep_clone_value_at(ctx, &mut em.b, p0.type_id, R10, R11)?;
+                em.b.mov_rr(RDI, RSP);
+                em.b.call_sym(callee_sym.clone());
+                em.b.emit_add_rsp(tmp_bytes);
+                return Ok(());
+            }
+            if type_contains_rc(ctx, p0.type_id)? {
+                em.b.emit_sub_rsp(16);
+                em.b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                    Operand::Reg(reg64(elem_ptr_reg)),
+                );
+                em.b.mov_rr(R10, elem_ptr_reg);
+                emit_rc_inc_value_at(ctx, &mut em.b, p0.type_id, R10)?;
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(R10)),
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                );
+                em.b.emit_add_rsp(16);
+                if p0.by_ptr {
+                    em.b.mov_rr(RDI, R10);
+                } else if let ValueClass::Float { bits } = p0.layout.class {
+                    em.b.load_xmm_from_mem(0, R10, 0, bits);
+                } else if !p0.layout.is_zero_sized() {
+                    em.b.load_from_mem(RDI, R10, 0, p0.layout);
+                }
+                em.b.call_sym(callee_sym.clone());
+                return Ok(());
+            }
+            if p0.by_ptr {
+                em.b.mov_rr(RDI, elem_ptr_reg);
+            } else if let ValueClass::Float { bits } = p0.layout.class {
+                em.b.load_xmm_from_mem(0, elem_ptr_reg, 0, bits);
+            } else if !p0.layout.is_zero_sized() {
+                em.b.load_from_mem(RDI, elem_ptr_reg, 0, p0.layout);
+            }
+        }
+        em.b.call_sym(callee_sym.clone());
+        Ok(())
+    };
+
+    match form {
+        FinalizeEachForm::OptionalPayload | FinalizeEachForm::ErrorPayload => {
+            let shell = ctx.layout.shell_layout(resolved_cont)?;
+            em.b.emit2(
+                "cmp",
+                Operand::Mem(mem_base(RBX, 0, Some(8))),
+                Operand::Imm(0),
+            );
+            let done_lbl = em.b.fresh_label("fin_done");
+            em.b.jcc_label("je", done_lbl.clone());
+            em.b.lea_base(R10, RBX, shell.payload_offset as i64);
+            pass_elem_and_call(ctx, em, R10)?;
+            em.b.label(done_lbl);
+            Ok(())
+        }
+        FinalizeEachForm::Array | FinalizeEachForm::Linear => {
+            let (elem_ty, static_len) = match ctx.workspace.type_table().get(resolved_cont) {
+                Some(LoweredType::Array {
+                    element_type,
+                    size: Some(n),
+                }) => (*element_type, Some(*n as u64)),
+                Some(
+                    LoweredType::Vector { element_type } | LoweredType::Sequence { element_type },
+                ) => (*element_type, None),
+                other => {
+                    return Err(BackendError::new(
+                        BackendErrorKind::InvalidInput,
+                        format!("FinalizeEach container has unexpected type {other:?}"),
+                    ));
+                }
+            };
+            let elem_layout = ctx.layout.layout_of(elem_ty)?;
+            let stride = elem_layout.stride();
+            em.b.emit_sub_rsp(32);
+            em.b.mov_ri(RAX, 0);
+            em.b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(0, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+            if let Some(n) = static_len {
+                em.b.mov_ri(RAX, n as i64);
+                em.b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rsp(8, Some(64))),
+                    Operand::Reg(reg64(RAX)),
+                );
+                em.b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rsp(16, Some(64))),
+                    Operand::Reg(reg64(RBX)),
+                );
+            } else {
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RAX)),
+                    Operand::Mem(mem_base(RBX, 8, Some(64))),
+                );
+                em.b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rsp(8, Some(64))),
+                    Operand::Reg(reg64(RAX)),
+                );
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RAX)),
+                    Operand::Mem(mem_base(RBX, 0, Some(64))),
+                );
+                em.b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rsp(16, Some(64))),
+                    Operand::Reg(reg64(RAX)),
+                );
+            }
+
+            let loop_lbl = em.b.fresh_label("fin_loop");
+            let done_lbl = em.b.fresh_label("fin_done");
+            em.b.label(loop_lbl.clone());
+            em.b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            em.b.emit2(
+                "cmp",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(8, Some(64))),
+            );
+            em.b.jcc_label("jae", done_lbl.clone());
+            em.b.mov_ri(RCX, stride as i64);
+            em.b.emit2("imul", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+            em.b.emit2(
+                "add",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(16, Some(64))),
+            );
+            pass_elem_and_call(ctx, em, RAX)?;
+            em.b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            em.b.emit2("add", Operand::Reg(reg64(RAX)), Operand::Imm(1));
+            em.b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(0, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+            em.b.jmp_label(loop_lbl);
+            em.b.label(done_lbl);
+            em.b.emit_add_rsp(32);
+            Ok(())
+        }
+        other => Err(BackendError::new(
+            BackendErrorKind::Unsupported,
+            format!(
+                "FinalizeEach form {:?} is unsupported in direct backend",
+                other
+            ),
+        )),
+    }
+}
+
+fn emit_cast(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    result: Option<LoweredLocalId>,
+    operand: LoweredLocalId,
+    target_type: LoweredTypeId,
+) -> BackendResult<()> {
+    let Some(res_id) = result else {
+        return Ok(());
+    };
+    let res_off = em.local_off(res_id)?;
+    let (_, src_layout) = hooks::peeled_local_info(ctx, em, operand)?;
+    let dst_layout = ctx.layout.layout_of(target_type)?;
+
+    match (src_layout.class, dst_layout.class) {
+        // Float -> Float
+        (ValueClass::Float { bits: sb }, ValueClass::Float { bits: db }) => {
+            emit_load_value_addr(ctx, em, operand, R10)?;
+            em.b.load_xmm_from_mem(0, R10, 0, sb);
+            if sb == 32 && db == 64 {
+                em.b.emit2(
+                    "cvtss2sd",
+                    Operand::Reg(reg_xmm(0)),
+                    Operand::Reg(reg_xmm(0)),
+                );
+            } else if sb == 64 && db == 32 {
+                em.b.emit2(
+                    "cvtsd2ss",
+                    Operand::Reg(reg_xmm(0)),
+                    Operand::Reg(reg_xmm(0)),
+                );
+            }
+            em.b.store_xmm_to_mem(RBP, res_off, 0, db);
+        }
+        // Float -> Bool (`v != 0.0`, so `-0.0` is false and `NaN` is true).
+        (ValueClass::Float { bits: sb }, ValueClass::Bool) => {
+            emit_load_value_addr(ctx, em, operand, R10)?;
+            em.b.load_xmm_from_mem(0, R10, 0, sb);
+            let xor = if sb == 32 { "xorps" } else { "xorpd" };
+            let ucomi = if sb == 32 { "ucomiss" } else { "ucomisd" };
+            em.b.emit2(xor, Operand::Reg(reg_xmm(1)), Operand::Reg(reg_xmm(1)));
+            em.b.emit2(ucomi, Operand::Reg(reg_xmm(0)), Operand::Reg(reg_xmm(1)));
+            em.b.emit1("setne", Operand::Reg(reg8(RAX)));
+            em.b.emit1("setp", Operand::Reg(reg8(RCX)));
+            em.b.emit2("or", Operand::Reg(reg8(RAX)), Operand::Reg(reg8(RCX)));
+            em.b.store_gpr_to_mem(RBP, res_off, RAX, 1);
+        }
+        // Int/Bool/Char -> Float
+        (
+            ValueClass::Int {
+                bits: 64,
+                signed: false,
+            },
+            ValueClass::Float { bits: db },
+        ) => {
+            emit_load_scalar_peeled(ctx, em, operand, RAX)?;
+            em.b.emit_u64_to_float(db);
+            em.b.store_xmm_to_mem(RBP, res_off, 0, db);
+        }
+        (
+            ValueClass::Int { .. } | ValueClass::Bool | ValueClass::Char,
+            ValueClass::Float { bits: db },
+        ) => {
+            emit_load_scalar_peeled(ctx, em, operand, RAX)?;
+            let cvt = if db == 32 { "cvtsi2ss" } else { "cvtsi2sd" };
+            em.b.emit2(cvt, Operand::Reg(reg_xmm(0)), Operand::Reg(reg64(RAX)));
+            em.b.store_xmm_to_mem(RBP, res_off, 0, db);
+        }
+        // Float -> Signed Int
+        (
+            ValueClass::Float { bits: sb },
+            ValueClass::Int {
+                bits: db,
+                signed: true,
+            },
+        ) => {
+            emit_load_value_addr(ctx, em, operand, R10)?;
+            em.b.load_xmm_from_mem(0, R10, 0, sb);
+            if sb == 32 {
+                em.b.emit2(
+                    "cvtss2sd",
+                    Operand::Reg(reg_xmm(0)),
+                    Operand::Reg(reg_xmm(0)),
+                );
+            }
+            em.b.emit_f64_to_i64_saturating();
+            if db < 64 {
+                let (min_v, max_v) = match db {
+                    8 => (i8::MIN as i64, i8::MAX as i64),
+                    16 => (i16::MIN as i64, i16::MAX as i64),
+                    _ => (i32::MIN as i64, i32::MAX as i64),
+                };
+                em.b.emit2("mov", Operand::Reg(reg64(RCX)), Operand::Imm(min_v));
+                em.b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+                em.b.emit2("cmovl", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+                em.b.emit2("mov", Operand::Reg(reg64(RCX)), Operand::Imm(max_v));
+                em.b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+                em.b.emit2("cmovg", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+            }
+            em.b.store_gpr_to_mem(RBP, res_off, RAX, dst_layout.size);
+        }
+        // Float -> Unsigned Int
+        (
+            ValueClass::Float { bits: sb },
+            ValueClass::Int {
+                bits: db,
+                signed: false,
+            },
+        ) => {
+            emit_load_value_addr(ctx, em, operand, R10)?;
+            em.b.load_xmm_from_mem(0, R10, 0, sb);
+            if sb == 32 {
+                em.b.emit2(
+                    "cvtss2sd",
+                    Operand::Reg(reg_xmm(0)),
+                    Operand::Reg(reg_xmm(0)),
+                );
+            }
+            if db < 64 {
+                em.b.emit_f64_to_i64_saturating();
+                let max_u: i64 = match db {
+                    8 => u8::MAX as i64,
+                    16 => u16::MAX as i64,
+                    _ => u32::MAX as i64,
+                };
+                em.b.mov_ri(RCX, 0);
+                em.b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+                em.b.emit2("cmovl", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+                em.b.emit2("mov", Operand::Reg(reg64(RCX)), Operand::Imm(max_u));
+                em.b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+                em.b.emit2("cmovg", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+            } else {
+                let sym_2p63 = ctx.intern_u64(0x43e0_0000_0000_0000_u64);
+                let sym_2p64 = ctx.intern_u64(0x43f0_0000_0000_0000_u64);
+                let zero_lbl = em.b.fresh_label("f2u_z");
+                let hi_lbl = em.b.fresh_label("f2u_hi");
+                let max_lbl = em.b.fresh_label("f2u_max");
+                let done_lbl = em.b.fresh_label("f2u_d");
+
+                em.b.emit2("xorpd", Operand::Reg(reg_xmm(1)), Operand::Reg(reg_xmm(1)));
+                em.b.emit2(
+                    "ucomisd",
+                    Operand::Reg(reg_xmm(0)),
+                    Operand::Reg(reg_xmm(1)),
+                );
+                em.b.jcc_label("jp", zero_lbl.clone());
+                em.b.jcc_label("jbe", zero_lbl.clone());
+
+                em.b.emit2(
+                    "movsd",
+                    Operand::Reg(reg_xmm(1)),
+                    Operand::Mem(mem_rip_sym(sym_2p63, 0, None)),
+                );
+                em.b.emit2(
+                    "ucomisd",
+                    Operand::Reg(reg_xmm(0)),
+                    Operand::Reg(reg_xmm(1)),
+                );
+                em.b.jcc_label("jae", hi_lbl.clone());
+                em.b.emit2(
+                    "cvttsd2si",
+                    Operand::Reg(reg64(RAX)),
+                    Operand::Reg(reg_xmm(0)),
+                );
+                em.b.jmp_label(done_lbl.clone());
+
+                em.b.label(hi_lbl);
+                em.b.emit2(
+                    "movsd",
+                    Operand::Reg(reg_xmm(2)),
+                    Operand::Mem(mem_rip_sym(sym_2p64, 0, None)),
+                );
+                em.b.emit2(
+                    "ucomisd",
+                    Operand::Reg(reg_xmm(0)),
+                    Operand::Reg(reg_xmm(2)),
+                );
+                em.b.jcc_label("jae", max_lbl.clone());
+                em.b.emit2("subsd", Operand::Reg(reg_xmm(0)), Operand::Reg(reg_xmm(1)));
+                em.b.emit2(
+                    "cvttsd2si",
+                    Operand::Reg(reg64(RAX)),
+                    Operand::Reg(reg_xmm(0)),
+                );
+                em.b.emit2("btc", Operand::Reg(reg64(RAX)), Operand::Imm(63));
+                em.b.jmp_label(done_lbl.clone());
+
+                em.b.label(zero_lbl);
+                em.b.mov_ri(RAX, 0);
+                em.b.jmp_label(done_lbl.clone());
+
+                em.b.label(max_lbl);
+                em.b.mov_ri(RAX, -1);
+                em.b.label(done_lbl);
+            }
+            em.b.store_gpr_to_mem(RBP, res_off, RAX, dst_layout.size);
+        }
+        // Scalar Int/Bool/Char/Ptr -> Bool
+        (
+            ValueClass::Int { .. } | ValueClass::Bool | ValueClass::Char | ValueClass::Ptr,
+            ValueClass::Bool,
+        ) => {
+            emit_load_scalar_peeled(ctx, em, operand, RAX)?;
+            em.b.emit2("test", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RAX)));
+            em.b.emit1("setne", Operand::Reg(reg8(RAX)));
+            em.b.store_gpr_to_mem(RBP, res_off, RAX, 1);
+        }
+        // Int/Bool/Char/Ptr <-> Int/Char/Ptr
+        (
+            ValueClass::Int { .. } | ValueClass::Bool | ValueClass::Char | ValueClass::Ptr,
+            ValueClass::Int { .. } | ValueClass::Char | ValueClass::Ptr,
+        ) => {
+            emit_load_scalar_peeled(ctx, em, operand, RAX)?;
+            em.b.store_gpr_to_mem(RBP, res_off, RAX, dst_layout.size);
+        }
+        (src_cls, dst_cls) => {
+            return Err(BackendError::new(
+                BackendErrorKind::Unsupported,
+                format!("unsupported cast from {:?} to {:?}", src_cls, dst_cls),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn emit_binary_op(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    result: Option<LoweredLocalId>,
+    op: LoweredBinaryOp,
+    left: LoweredLocalId,
+    right: LoweredLocalId,
+    proven_safe: bool,
+) -> BackendResult<()> {
+    let Some(res_id) = result else {
+        return Ok(());
+    };
+    let res_off = em.local_off(res_id)?;
+
+    if matches!(
+        op,
+        LoweredBinaryOp::Eq
+            | LoweredBinaryOp::Ne
+            | LoweredBinaryOp::Lt
+            | LoweredBinaryOp::Le
+            | LoweredBinaryOp::Gt
+            | LoweredBinaryOp::Ge
+    ) {
+        let cmp = match op {
+            LoweredBinaryOp::Eq => CmpKind::Eq,
+            LoweredBinaryOp::Ne => CmpKind::Ne,
+            LoweredBinaryOp::Lt => CmpKind::Lt,
+            LoweredBinaryOp::Le => CmpKind::Le,
+            LoweredBinaryOp::Gt => CmpKind::Gt,
+            LoweredBinaryOp::Ge => CmpKind::Ge,
+            _ => unreachable!(),
+        };
+        return hooks::emit_scalar_or_str_cmp(ctx, em, left, right, cmp, res_off);
+    }
+
+    let (peeled_ty, val_layout) = hooks::peeled_local_info(ctx, em, left)?;
+    if matches!(
+        ctx.workspace.type_table().get(peeled_ty),
+        Some(LoweredType::Builtin(LoweredBuiltinType::Str))
+    ) {
+        if op == LoweredBinaryOp::Add {
+            emit_load_str_parts(ctx, em, left, RDI, RSI)?;
+            emit_load_str_parts(ctx, em, right, RDX, RCX)?;
+            em.b.lea_rbp(R8, res_off);
+            em.b.call_sym("fol_rt_str_concat");
+            return Ok(());
+        }
+        return Err(BackendError::new(
+            BackendErrorKind::Unsupported,
+            format!("unsupported binary op {:?} on str", op),
+        ));
+    }
+
+    match val_layout.class {
+        ValueClass::Bool => {
+            emit_load_scalar_peeled(ctx, em, left, RAX)?;
+            emit_load_scalar_peeled(ctx, em, right, RCX)?;
+            let mnem = match op {
+                LoweredBinaryOp::And => "and",
+                LoweredBinaryOp::Or => "or",
+                LoweredBinaryOp::Xor => "xor",
+                _ => {
+                    return Err(BackendError::new(
+                        BackendErrorKind::Unsupported,
+                        format!("unsupported bool binary op {:?}", op),
+                    ));
+                }
+            };
+            em.b.emit2(mnem, Operand::Reg(reg8(RAX)), Operand::Reg(reg8(RCX)));
+            em.b.store_gpr_to_mem(RBP, res_off, RAX, 1);
+            Ok(())
+        }
+        ValueClass::Float { bits } => {
+            emit_load_value_addr(ctx, em, left, R10)?;
+            em.b.load_xmm_from_mem(0, R10, 0, bits);
+            emit_load_value_addr(ctx, em, right, R10)?;
+            em.b.load_xmm_from_mem(1, R10, 0, bits);
+            match op {
+                LoweredBinaryOp::Add
+                | LoweredBinaryOp::Sub
+                | LoweredBinaryOp::Mul
+                | LoweredBinaryOp::Div => {
+                    let mnem = match (op, bits) {
+                        (LoweredBinaryOp::Add, 32) => "addss",
+                        (LoweredBinaryOp::Add, _) => "addsd",
+                        (LoweredBinaryOp::Sub, 32) => "subss",
+                        (LoweredBinaryOp::Sub, _) => "subsd",
+                        (LoweredBinaryOp::Mul, 32) => "mulss",
+                        (LoweredBinaryOp::Mul, _) => "mulsd",
+                        (LoweredBinaryOp::Div, 32) => "divss",
+                        (LoweredBinaryOp::Div, _) => "divsd",
+                        _ => unreachable!(),
+                    };
+                    em.b.emit2(mnem, Operand::Reg(reg_xmm(0)), Operand::Reg(reg_xmm(1)));
+                    em.b.store_xmm_to_mem(RBP, res_off, 0, bits);
+                }
+                LoweredBinaryOp::Mod | LoweredBinaryOp::Pow => {
+                    if bits == 32 {
+                        em.b.emit2(
+                            "cvtss2sd",
+                            Operand::Reg(reg_xmm(0)),
+                            Operand::Reg(reg_xmm(0)),
+                        );
+                        em.b.emit2(
+                            "cvtss2sd",
+                            Operand::Reg(reg_xmm(1)),
+                            Operand::Reg(reg_xmm(1)),
+                        );
+                    }
+                    let sym = if op == LoweredBinaryOp::Mod {
+                        "fol_rt_rem_f64"
+                    } else {
+                        "fol_rt_pow_f64"
+                    };
+                    em.b.call_sym(sym);
+                    if bits == 32 {
+                        em.b.emit2(
+                            "cvtsd2ss",
+                            Operand::Reg(reg_xmm(0)),
+                            Operand::Reg(reg_xmm(0)),
+                        );
+                    }
+                    em.b.store_xmm_to_mem(RBP, res_off, 0, bits);
+                }
+                _ => {
+                    return Err(BackendError::new(
+                        BackendErrorKind::Unsupported,
+                        format!("unsupported float binary op {:?}", op),
+                    ));
+                }
+            }
+            Ok(())
+        }
+        ValueClass::Int { bits, signed } => {
+            let bytes = (bits / 8) as u64;
+            emit_load_scalar_peeled(ctx, em, left, RAX)?;
+            emit_load_scalar_peeled(ctx, em, right, RCX)?;
+            let ra = reg_of_bytes(RAX, bytes);
+            let rc = reg_of_bytes(RCX, bytes);
+            match op {
+                LoweredBinaryOp::Add | LoweredBinaryOp::Sub => {
+                    let mnem = if op == LoweredBinaryOp::Add {
+                        "add"
+                    } else {
+                        "sub"
+                    };
+                    em.b.emit2(mnem, Operand::Reg(ra), Operand::Reg(rc));
+                    if !proven_safe {
+                        let ok_lbl = em.b.fresh_label("ov_ok");
+                        em.b.jcc_label(if signed { "jno" } else { "jnc" }, ok_lbl.clone());
+                        em.b.call_sym("fol_rt_panic_overflow");
+                        em.b.emit0("ud2");
+                        em.b.label(ok_lbl);
+                    }
+                    em.b.store_gpr_to_mem(RBP, res_off, RAX, bytes);
+                }
+                LoweredBinaryOp::Mul => {
+                    if signed {
+                        if bytes == 1 {
+                            em.b.emit1("imul", Operand::Reg(reg8(RCX)));
+                        } else {
+                            em.b.emit2("imul", Operand::Reg(ra), Operand::Reg(rc));
+                        }
+                    } else {
+                        em.b.emit1("mul", Operand::Reg(rc));
+                    }
+                    if !proven_safe {
+                        let ok_lbl = em.b.fresh_label("mul_ok");
+                        em.b.jcc_label(if signed { "jno" } else { "jnc" }, ok_lbl.clone());
+                        em.b.call_sym("fol_rt_panic_overflow");
+                        em.b.emit0("ud2");
+                        em.b.label(ok_lbl);
+                    }
+                    em.b.store_gpr_to_mem(RBP, res_off, RAX, bytes);
+                }
+                LoweredBinaryOp::Div | LoweredBinaryOp::Mod => {
+                    if !proven_safe {
+                        em.b.emit2("test", Operand::Reg(rc.clone()), Operand::Reg(rc.clone()));
+                        let nz_lbl = em.b.fresh_label("div_nz");
+                        em.b.jcc_label("jnz", nz_lbl.clone());
+                        em.b.call_sym("fol_rt_panic_div_zero");
+                        em.b.emit0("ud2");
+                        em.b.label(nz_lbl);
+                        if signed {
+                            let min_val = match bits {
+                                8 => i8::MIN as i64,
+                                16 => i16::MIN as i64,
+                                32 => i32::MIN as i64,
+                                _ => i64::MIN,
+                            };
+                            let ok_lbl = em.b.fresh_label("div_ok");
+                            em.b.emit2("cmp", Operand::Reg(reg64(RCX)), Operand::Imm(-1));
+                            em.b.jcc_label("jne", ok_lbl.clone());
+                            em.b.emit2("mov", Operand::Reg(reg64(RDX)), Operand::Imm(min_val));
+                            em.b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RDX)));
+                            em.b.jcc_label("jne", ok_lbl.clone());
+                            em.b.call_sym("fol_rt_panic_overflow");
+                            em.b.emit0("ud2");
+                            em.b.label(ok_lbl);
+                        }
+                    }
+                    if signed {
+                        match bits {
+                            8 => {
+                                em.b.emit0("cbw");
+                                em.b.emit1("idiv", Operand::Reg(reg8(RCX)));
+                            }
+                            16 => {
+                                em.b.emit0("cwd");
+                                em.b.emit1("idiv", Operand::Reg(reg16(RCX)));
+                            }
+                            32 => {
+                                em.b.emit0("cdq");
+                                em.b.emit1("idiv", Operand::Reg(reg32(RCX)));
+                            }
+                            _ => {
+                                em.b.emit0("cqo");
+                                em.b.emit1("idiv", Operand::Reg(reg64(RCX)));
+                            }
+                        }
+                    } else {
+                        match bits {
+                            8 => {
+                                em.b.emit2(
+                                    "movzx",
+                                    Operand::Reg(reg16(RAX)),
+                                    Operand::Reg(reg8(RAX)),
+                                );
+                                em.b.emit1("div", Operand::Reg(reg8(RCX)));
+                            }
+                            16 => {
+                                em.b.emit2(
+                                    "xor",
+                                    Operand::Reg(reg32(RDX)),
+                                    Operand::Reg(reg32(RDX)),
+                                );
+                                em.b.emit1("div", Operand::Reg(reg16(RCX)));
+                            }
+                            32 => {
+                                em.b.emit2(
+                                    "xor",
+                                    Operand::Reg(reg32(RDX)),
+                                    Operand::Reg(reg32(RDX)),
+                                );
+                                em.b.emit1("div", Operand::Reg(reg32(RCX)));
+                            }
+                            _ => {
+                                em.b.emit2(
+                                    "xor",
+                                    Operand::Reg(reg32(RDX)),
+                                    Operand::Reg(reg32(RDX)),
+                                );
+                                em.b.emit1("div", Operand::Reg(reg64(RCX)));
+                            }
+                        }
+                    }
+                    if op == LoweredBinaryOp::Mod {
+                        if bits == 8 {
+                            em.b.emit2("shr", Operand::Reg(reg16(RAX)), Operand::Imm(8));
+                            em.b.store_gpr_to_mem(RBP, res_off, RAX, 1);
+                        } else {
+                            em.b.store_gpr_to_mem(RBP, res_off, RDX, bytes);
+                        }
+                    } else {
+                        em.b.store_gpr_to_mem(RBP, res_off, RAX, bytes);
+                    }
+                }
+                LoweredBinaryOp::Pow => {
+                    em.b.mov_rr(RDI, RAX);
+                    em.b.mov_rr(RSI, RCX);
+                    em.b.call_sym(if signed {
+                        "fol_rt_pow_i64"
+                    } else {
+                        "fol_rt_pow_u64"
+                    });
+                    if bits < 64 && !proven_safe {
+                        let ok_lbl = em.b.fresh_label("pow_ok");
+                        let trap_lbl = em.b.fresh_label("pow_ov");
+                        if signed {
+                            let (min_v, max_v) = match bits {
+                                8 => (i8::MIN as i64, i8::MAX as i64),
+                                16 => (i16::MIN as i64, i16::MAX as i64),
+                                _ => (i32::MIN as i64, i32::MAX as i64),
+                            };
+                            em.b.emit2("mov", Operand::Reg(reg64(RCX)), Operand::Imm(min_v));
+                            em.b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+                            em.b.jcc_label("jl", trap_lbl.clone());
+                            em.b.emit2("mov", Operand::Reg(reg64(RCX)), Operand::Imm(max_v));
+                            em.b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+                            em.b.jcc_label("jle", ok_lbl.clone());
+                        } else {
+                            let max_u: i64 = match bits {
+                                8 => u8::MAX as i64,
+                                16 => u16::MAX as i64,
+                                _ => u32::MAX as i64,
+                            };
+                            em.b.emit2("mov", Operand::Reg(reg64(RCX)), Operand::Imm(max_u));
+                            em.b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+                            em.b.jcc_label("jbe", ok_lbl.clone());
+                        }
+                        em.b.label(trap_lbl);
+                        em.b.call_sym("fol_rt_panic_overflow");
+                        em.b.emit0("ud2");
+                        em.b.label(ok_lbl);
+                    }
+                    em.b.store_gpr_to_mem(RBP, res_off, RAX, bytes);
+                }
+                LoweredBinaryOp::Xor => {
+                    em.b.emit2("xor", Operand::Reg(ra), Operand::Reg(rc));
+                    em.b.store_gpr_to_mem(RBP, res_off, RAX, bytes);
+                }
+                _ => {
+                    return Err(BackendError::new(
+                        BackendErrorKind::Unsupported,
+                        format!("unsupported integer binary op {:?}", op),
+                    ));
+                }
+            }
+            Ok(())
+        }
+        other => Err(BackendError::new(
+            BackendErrorKind::Unsupported,
+            format!("unsupported binary op {:?} on class {:?}", op, other),
+        )),
+    }
+}
+
+fn emit_unary_op(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    result: Option<LoweredLocalId>,
+    op: LoweredUnaryOp,
+    operand: LoweredLocalId,
+    proven_safe: bool,
+) -> BackendResult<()> {
+    let Some(res_id) = result else {
+        return Ok(());
+    };
+    let res_off = em.local_off(res_id)?;
+    let (_, val_layout) = hooks::peeled_local_info(ctx, em, operand)?;
+
+    match (op, val_layout.class) {
+        (LoweredUnaryOp::Neg, ValueClass::Int { bits, signed: true }) => {
+            let bytes = (bits / 8) as u64;
+            emit_load_scalar_peeled(ctx, em, operand, RAX)?;
+            let ra = reg_of_bytes(RAX, bytes);
+            em.b.emit1("neg", Operand::Reg(ra));
+            if !proven_safe {
+                let ok_lbl = em.b.fresh_label("neg_ok");
+                em.b.jcc_label("jno", ok_lbl.clone());
+                em.b.call_sym("fol_rt_panic_overflow");
+                em.b.emit0("ud2");
+                em.b.label(ok_lbl);
+            }
+            em.b.store_gpr_to_mem(RBP, res_off, RAX, bytes);
+        }
+        (LoweredUnaryOp::Neg, ValueClass::Float { bits: 64 }) => {
+            emit_load_value_addr(ctx, em, operand, R10)?;
+            em.b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_base(R10, 0, Some(64))),
+            );
+            em.b.emit2("btc", Operand::Reg(reg64(RAX)), Operand::Imm(63));
+            em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
+        }
+        (LoweredUnaryOp::Neg, ValueClass::Float { bits: 32 }) => {
+            emit_load_value_addr(ctx, em, operand, R10)?;
+            em.b.emit2(
+                "mov",
+                Operand::Reg(reg32(RAX)),
+                Operand::Mem(mem_base(R10, 0, Some(32))),
+            );
+            em.b.emit2("btc", Operand::Reg(reg32(RAX)), Operand::Imm(31));
+            em.b.store_gpr_to_mem(RBP, res_off, RAX, 4);
+        }
+        (LoweredUnaryOp::Not, ValueClass::Bool) => {
+            emit_load_scalar_peeled(ctx, em, operand, RAX)?;
+            em.b.emit2("xor", Operand::Reg(reg8(RAX)), Operand::Imm(1));
+            em.b.store_gpr_to_mem(RBP, res_off, RAX, 1);
+        }
+        (LoweredUnaryOp::Not, ValueClass::Int { bits, .. }) => {
+            let bytes = (bits / 8) as u64;
+            emit_load_scalar_peeled(ctx, em, operand, RAX)?;
+            em.b.emit1("not", Operand::Reg(reg_of_bytes(RAX, bytes)));
+            em.b.store_gpr_to_mem(RBP, res_off, RAX, bytes);
+        }
+        other => {
+            return Err(BackendError::new(
+                BackendErrorKind::Unsupported,
+                format!("unsupported unary op {:?}", other),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn emit_direct_call(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    result: Option<LoweredLocalId>,
+    callee_id: LoweredRoutineId,
+    args: &[LoweredLocalId],
+) -> BackendResult<()> {
+    let callee = ctx.routine(callee_id)?;
+    let callee_abi = ctx.layout.routine_abi(callee)?;
+    let callee_sym = ctx.routine_symbol(callee_id)?;
+    let sig_id = callee.signature.ok_or_else(|| {
+        BackendError::new(
+            BackendErrorKind::InvalidInput,
+            format!("callee '{}' missing signature", callee.name),
+        )
+    })?;
+    let resolved_sig = ctx.layout.resolve_type_id(sig_id)?;
+    let (ret_ty, err_ty) = match ctx.workspace.type_table().get(resolved_sig) {
+        Some(LoweredType::Routine(sig)) => (sig.return_type, sig.error_type),
+        _ => (None, None),
+    };
+    emit_call_with_abi(
+        ctx,
+        em,
+        result,
+        &callee_abi,
+        ret_ty,
+        err_ty,
+        args,
+        CallTarget::Symbol(callee_sym),
+        false,
+    )
+}
+
+fn emit_indirect_call(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    result: Option<LoweredLocalId>,
+    callee_local: LoweredLocalId,
+    args: &[LoweredLocalId],
+) -> BackendResult<()> {
+    let callee_ty = em.local_type(callee_local)?;
+    let peeled = ctx.peel_owned_and_borrowed(callee_ty)?;
+    let sig = match ctx.workspace.type_table().get(peeled) {
+        Some(LoweredType::Routine(sig)) => sig.clone(),
+        other => {
+            return Err(BackendError::new(
+                BackendErrorKind::InvalidInput,
+                format!("CallIndirect callee is not a routine type: {other:?}"),
+            ));
+        }
+    };
+    let thunk_abi = ctx.thunk_abi_for_signature(&sig)?;
+    emit_call_with_abi(
+        ctx,
+        em,
+        result,
+        &thunk_abi,
+        sig.return_type,
+        sig.error_type,
+        args,
+        CallTarget::Indirect(callee_local),
+        true,
+    )
+}
+
+enum CallTarget {
+    Symbol(String),
+    Indirect(LoweredLocalId),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_call_with_abi(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    result: Option<LoweredLocalId>,
+    abi: &RoutineAbi,
+    ret_ty: Option<LoweredTypeId>,
+    err_ty: Option<LoweredTypeId>,
+    args: &[LoweredLocalId],
+    target: CallTarget,
+    is_indirect: bool,
+) -> BackendResult<()> {
+    let param_slice = if is_indirect {
+        &abi.params[1..]
+    } else {
+        &abi.params[..]
+    };
+
+    // Plan stack staging slots for by-ptr Vec/Seq args that need deep cloning for callee ownership.
+    let mut clone_offsets: Vec<Option<i64>> = vec![None; args.len()];
+    let mut staging_bytes = 0u64;
+    for (idx, param) in param_slice.iter().enumerate() {
+        if idx >= args.len() {
+            break;
+        }
+        if param.by_ptr && type_contains_vec(ctx, param.type_id)? {
+            let aligned = align_up(staging_bytes, param.layout.align.max(1));
+            clone_offsets[idx] = Some((abi.stack_arg_bytes + aligned) as i64);
+            staging_bytes = aligned + param.layout.size;
+        }
+    }
+
+    let result_aliases_arg = result.is_some_and(|res_id| args.contains(&res_id));
+    let needs_stage_sret = abi.has_sret && (result.is_none() || result_aliases_arg);
+    let stage_sret_off = abi.stack_arg_bytes + align_up(staging_bytes, 16);
+    let stage_sret_bytes = if needs_stage_sret {
+        align_up(abi.return_layout.size.max(1), 16)
+    } else {
+        0
+    };
+    let stack_alloc = align_up(
+        abi.stack_arg_bytes + align_up(staging_bytes, 16) + stage_sret_bytes,
+        16,
+    );
+
+    // Drop old result slot before call when it does not alias any argument.
+    if let Some(res_id) = result {
+        if !result_aliases_arg {
+            emit_drop_local_slot(ctx, em, res_id)?;
+        }
+    }
+
+    if stack_alloc > 0 {
+        em.b.emit_sub_rsp(stack_alloc);
+    }
+
+    // 0. Deep-clone Vec/Seq by-ptr args into staging slots and rc_inc all other RC-bearing args.
+    for (idx, (&arg_local, param)) in args.iter().zip(param_slice.iter()).enumerate() {
+        let arg_off = em.local_off(arg_local)?;
+        if let Some(rsp_off) = clone_offsets[idx] {
+            em.b.lea_base(R10, RSP, rsp_off);
+            em.b.lea_rbp(R11, arg_off);
+            emit_deep_clone_value_at(ctx, &mut em.b, param.type_id, R10, R11)?;
+        } else if type_contains_rc(ctx, param.type_id)? {
+            em.b.lea_rbp(R10, arg_off);
+            emit_rc_inc_value_at(ctx, &mut em.b, param.type_id, R10)?;
+        }
+    }
+
+    // 1. Place stack-overflow arguments first.
+    for (idx, (&arg_local, param)) in args.iter().zip(param_slice.iter()).enumerate() {
+        let ParamLoc::StackArg(callee_rbp_off) = param.loc else {
+            continue;
+        };
+        let rsp_off = callee_rbp_off - 16;
+        let arg_off = em.local_off(arg_local)?;
+        if let Some(stage_off) = clone_offsets[idx] {
+            em.b.lea_base(RAX, RSP, stage_off);
+            em.b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(rsp_off, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+        } else if param.by_ptr {
+            em.b.lea_rbp(RAX, arg_off);
+            em.b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(rsp_off, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+        } else if let ValueClass::Float { bits } = param.layout.class {
+            em.b.load_xmm_from_mem(0, RBP, arg_off, bits);
+            em.b.store_xmm_to_mem(RSP, rsp_off, 0, bits);
+        } else {
+            emit_load_call_scalar_arg(ctx, em, arg_local, param.type_id, param.layout, RAX)?;
+            em.b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(rsp_off, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+        }
+    }
+
+    // 2. Load XMM arguments.
+    for (&arg_local, param) in args.iter().zip(param_slice.iter()) {
+        if let ParamLoc::RegXmm(xmm_idx) = param.loc {
+            let arg_off = em.local_off(arg_local)?;
+            let bits = match param.layout.class {
+                ValueClass::Float { bits } => bits,
+                _ => 64,
+            };
+            em.b.load_xmm_from_mem(xmm_idx, RBP, arg_off, bits);
+        }
+    }
+
+    // 3. Load GPR arguments.
+    for (idx, (&arg_local, param)) in args.iter().zip(param_slice.iter()).enumerate() {
+        if let ParamLoc::RegGpr(gpr_idx) = param.loc {
+            let reg = SYSV_GPR_ARGS[gpr_idx as usize];
+            let arg_off = em.local_off(arg_local)?;
+            if let Some(stage_off) = clone_offsets[idx] {
+                em.b.lea_base(reg, RSP, stage_off);
+            } else if param.by_ptr {
+                em.b.lea_rbp(reg, arg_off);
+            } else {
+                emit_load_call_scalar_arg(ctx, em, arg_local, param.type_id, param.layout, reg)?;
+            }
+        }
+    }
+
+    // 4. Load hidden `sret` into RDI (if present).
+    if abi.has_sret {
+        if needs_stage_sret {
+            em.b.lea_base(RDI, RSP, stage_sret_off as i64);
+        } else if let Some(res_id) = result {
+            let res_off = em.local_off(res_id)?;
+            em.b.lea_rbp(RDI, res_off);
+        }
+    }
+
+    // 5. Invoke target.
+    match target {
+        CallTarget::Symbol(sym) => {
+            em.b.call_sym(sym);
+        }
+        CallTarget::Indirect(callee_local) => {
+            let _ = emit_load_value_addr(ctx, em, callee_local, R11)?;
+            let env_reg = if abi.has_sret { RSI } else { RDI };
+            em.b.emit2(
+                "mov",
+                Operand::Reg(reg64(env_reg)),
+                Operand::Mem(mem_base(R11, 8, Some(64))),
+            );
+            em.b.emit2(
+                "mov",
+                Operand::Reg(reg64(R10)),
+                Operand::Mem(mem_base(R11, 0, Some(64))),
+            );
+            em.b.call_reg(R10);
+        }
+    }
+
+    // Commit staged sret result or drop ignored RC-bearing return value.
+    if let Some(res_id) = result {
+        if abi.has_sret && result_aliases_arg {
+            emit_drop_local_slot(ctx, em, res_id)?;
+            let res_off = em.local_off(res_id)?;
+            em.b.lea_rbp(R10, res_off);
+            em.b.lea_base(R11, RSP, stage_sret_off as i64);
+            em.b.emit_copy_bytes(R10, R11, abi.return_layout.size);
+        }
+    } else if abi.has_sret {
+        if let Some(et) = err_ty {
+            let rec = ctx.layout.recover_layout(ret_ty, et)?;
+            let ok_rc = ret_ty
+                .map(|t| type_contains_rc(ctx, t))
+                .transpose()?
+                .unwrap_or(false);
+            let err_rc = type_contains_rc(ctx, et)?;
+            if ok_rc || err_rc {
+                let err_lbl = em.b.fresh_label("ign_rec_e");
+                let done_lbl = em.b.fresh_label("ign_rec_d");
+                em.b.emit2(
+                    "cmp",
+                    Operand::Mem(mem_rsp(stage_sret_off as i64, Some(8))),
+                    Operand::Imm(0),
+                );
+                em.b.jcc_label("jne", err_lbl.clone());
+                if let Some(ot) = ret_ty {
+                    if ok_rc {
+                        em.b.lea_base(R10, RSP, (stage_sret_off + rec.payload_offset) as i64);
+                        emit_drop_value_at(ctx, &mut em.b, ot, R10)?;
+                    }
+                }
+                em.b.jmp_label(done_lbl.clone());
+                em.b.label(err_lbl);
+                if err_rc {
+                    em.b.lea_base(R10, RSP, (stage_sret_off + rec.payload_offset) as i64);
+                    emit_drop_value_at(ctx, &mut em.b, et, R10)?;
+                }
+                em.b.label(done_lbl);
+            }
+        } else if let Some(rt) = ret_ty {
+            if type_contains_rc(ctx, rt)? {
+                em.b.lea_base(R10, RSP, stage_sret_off as i64);
+                emit_drop_value_at(ctx, &mut em.b, rt, R10)?;
+            }
+        }
+    } else if abi.return_loc == ReturnLoc::GprRax {
+        if let Some(rt) = ret_ty {
+            if type_contains_rc(ctx, rt)? {
+                em.b.emit_sub_rsp(16);
+                em.b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                    Operand::Reg(reg64(RAX)),
+                );
+                em.b.mov_rr(R10, RSP);
+                emit_drop_value_at(ctx, &mut em.b, rt, R10)?;
+                em.b.emit_add_rsp(16);
+            }
+        }
+    }
+
+    if stack_alloc > 0 {
+        em.b.emit_add_rsp(stack_alloc);
+    }
+
+    // 6. Store scalar return value into `result` slot (if any).
+    if let Some(res_id) = result {
+        let res_off = em.local_off(res_id)?;
+        match abi.return_loc {
+            ReturnLoc::Void | ReturnLoc::Sret => {}
+            ReturnLoc::GprRax => {
+                if result_aliases_arg {
+                    em.b.emit_sub_rsp(16);
+                    em.b.emit2(
+                        "mov",
+                        Operand::Mem(mem_rsp(0, Some(64))),
+                        Operand::Reg(reg64(RAX)),
+                    );
+                    emit_drop_local_slot(ctx, em, res_id)?;
+                    em.b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(RAX)),
+                        Operand::Mem(mem_rsp(0, Some(64))),
+                    );
+                    em.b.emit_add_rsp(16);
+                }
+                em.b.store_gpr_to_mem(RBP, res_off, RAX, abi.return_layout.size);
+            }
+            ReturnLoc::Xmm0 => {
+                let bits = match abi.return_layout.class {
+                    ValueClass::Float { bits } => bits,
+                    _ => 64,
+                };
+                em.b.store_xmm_to_mem(RBP, res_off, 0, bits);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Loads a scalar argument into `dst_reg`, handling raw-pointer marshaling for `asm` routines.
+/// Clobbers ONLY `R10` and `dst_reg`.
+fn emit_load_call_scalar_arg(
+    ctx: &ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    arg_local: LoweredLocalId,
+    param_ty: LoweredTypeId,
+    param_layout: TypeLayout,
+    dst_reg: u8,
+) -> BackendResult<()> {
+    let arg_off = em.local_off(arg_local)?;
+    let resolved_param = ctx.layout.resolve_type_id(param_ty)?;
+    if matches!(
+        ctx.workspace.type_table().get(resolved_param),
+        Some(LoweredType::Pointer { raw: true, .. })
+    ) {
+        if let Ok(arg_ty) = em.local_type(arg_local) {
+            if let Some(LoweredType::Borrowed { inner, .. }) = ctx
+                .workspace
+                .type_table()
+                .get(ctx.layout.resolve_type_id(arg_ty)?)
+            {
+                if matches!(
+                    ctx.workspace
+                        .type_table()
+                        .get(ctx.layout.resolve_type_id(*inner)?),
+                    Some(LoweredType::Vector { .. })
+                ) {
+                    em.b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(dst_reg)),
+                        Operand::Mem(mem_rbp(arg_off, Some(64))),
+                    );
+                    em.b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(dst_reg)),
+                        Operand::Mem(mem_base(dst_reg, 0, Some(64))),
+                    );
+                    return Ok(());
+                }
+            }
+        }
+    }
+    em.b.load_from_mem(dst_reg, RBP, arg_off, param_layout);
+    Ok(())
+}
