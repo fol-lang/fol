@@ -4139,7 +4139,7 @@ pub fn float_to_str(value: crate::value::FolFloat, decimals: crate::value::FolIn
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn process_pipe_handle_reservations_never_wrap_or_partially_allocate() {
         use std::sync::atomic::{AtomicI64, Ordering};
@@ -4222,7 +4222,7 @@ mod tests {
         assert_eq!(str_sub(FolStr::new("hi"), -5, 1).as_str(), "h");
     }
 
-    fn task_registry_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn task_registry_test_guard() -> std::sync::MutexGuard<'static, ()> {
         static TEST_TASKS: std::sync::Mutex<()> = std::sync::Mutex::new(());
         TEST_TASKS.lock().unwrap_or_else(|error| error.into_inner())
     }
