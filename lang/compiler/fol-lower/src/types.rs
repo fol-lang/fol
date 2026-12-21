@@ -615,9 +615,16 @@ impl LoweredTypeTable {
                 self.contains_generic_parameter(*key_type)
                     || self.contains_generic_parameter(*value_type)
             }
-            LoweredType::Record { fields, .. } => fields
-                .values()
-                .any(|field_type| self.contains_generic_parameter(*field_type)),
+            LoweredType::Record { fields, .. } => {
+                fields
+                    .values()
+                    .any(|field_type| self.contains_generic_parameter(*field_type))
+                    || self
+                        .record_instance_args(id)
+                        .into_iter()
+                        .flatten()
+                        .any(|arg| self.contains_generic_parameter(*arg))
+            }
             LoweredType::Entry { variants } => variants
                 .values()
                 .flatten()
@@ -787,6 +794,9 @@ impl LoweredTypeTable {
             LoweredType::Record { fields, .. } => {
                 for field_type in fields.values() {
                     self.collect_generic_parameter_names(*field_type, out);
+                }
+                for arg in self.record_instance_args(id).into_iter().flatten() {
+                    self.collect_generic_parameter_names(*arg, out);
                 }
             }
             LoweredType::Entry { variants } => {

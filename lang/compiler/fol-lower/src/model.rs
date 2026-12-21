@@ -516,6 +516,26 @@ impl LoweredWorkspace {
         &self.recoverable_abi
     }
 
+    /// Monomorphizes every remaining generic routine into concrete clones and
+    /// moves uninstantiated generic templates into `package.generic_routines`.
+    pub fn monomorphize_all_generics(&self) -> crate::LoweringResult<Self> {
+        let mut packages = self.packages.clone();
+        let mut type_table = self.type_table.clone();
+        crate::mono::monomorphize_all_generic_routines(&mut packages, &mut type_table)?;
+        crate::session::prune_unused_synthetic_type_decls(&mut packages, &type_table);
+        let result = Self::new(
+            self.entry_identity.clone(),
+            packages,
+            self.entry_candidates.clone(),
+            type_table,
+            self.source_map.clone(),
+            self.recoverable_abi.clone(),
+        )
+        .with_pointer_width(self.pointer_width);
+        crate::verify::verify_workspace(&result)?;
+        Ok(result)
+    }
+
     /// Marks arithmetic, division, and indexed access instructions inside
     /// unconditionally total routines as proven fault-free.
     pub fn mark_proven_safe_routines(

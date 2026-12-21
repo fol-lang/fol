@@ -10,7 +10,7 @@
 //! routines. The templates themselves are removed once every call is rewritten.
 
 use crate::{
-    control::{LoweredInstrKind, LoweredRoutine},
+    control::{FinalizeEachForm, LoweredInstrKind, LoweredRoutine},
     ids::{LoweredInstrId, LoweredRoutineId, LoweredTypeId},
     types::{LoweredRoutineType, LoweredType, LoweredTypeTable},
     LoweredFieldLayout, LoweredPackage, LoweredTypeDecl, LoweredTypeDeclKind, LoweredVariantLayout,
@@ -22,6 +22,26 @@ use std::collections::{BTreeMap, BTreeSet};
 type GenericBindings = BTreeMap<String, LoweredTypeId>;
 type InstantiationKey = (LoweredRoutineId, Vec<(String, LoweredTypeId)>);
 
+const MAX_MONO_DEPTH: usize = 64;
+const MAX_INSTANTIATIONS_PER_TEMPLATE: usize = 256;
+
+fn reconcile_concrete_packages(packages: &mut BTreeMap<PackageIdentity, LoweredPackage>) {
+    for package in packages.values_mut() {
+        for routine in package.routine_decls.values_mut() {
+            routine.generic_bounds.clear();
+        }
+        package
+            .routines
+            .retain(|id| package.routine_decls.contains_key(id));
+        let existing: BTreeSet<LoweredRoutineId> = package.routines.iter().copied().collect();
+        for &id in package.routine_decls.keys() {
+            if !existing.contains(&id) {
+                package.routines.push(id);
+            }
+        }
+    }
+}
+
 pub(crate) fn monomorphize_generic_receiver_routines(
     packages: &mut BTreeMap<PackageIdentity, LoweredPackage>,
     type_table: &mut LoweredTypeTable,
@@ -32,33 +52,35 @@ pub(crate) fn monomorphize_generic_receiver_routines(
         return Ok(());
     }
 
-    let mut worklist: Vec<(PackageIdentity, LoweredRoutineId)> = packages
+    let mut worklist: Vec<(PackageIdentity, LoweredRoutineId, usize)> = packages
         .iter()
         .flat_map(|(identity, package)| {
             package
                 .routine_decls
                 .keys()
                 .filter(|routine_id| !templates.contains_key(routine_id))
-                .map(|routine_id| (identity.clone(), *routine_id))
+                .map(|routine_id| (identity.clone(), *routine_id, 0))
                 .collect::<Vec<_>>()
         })
         .collect();
     let mut instantiations: BTreeMap<InstantiationKey, LoweredRoutineId> = BTreeMap::new();
+    let mut per_template_counts: BTreeMap<LoweredRoutineId, usize> = BTreeMap::new();
     let mut errors = Vec::new();
 
-    while let Some((identity, routine_id)) = worklist.pop() {
-        let call_sites =
-            match collect_template_call_sites(packages, &identity, routine_id, &templates) {
-                Ok(call_sites) => call_sites,
-                Err(error) => {
-                    errors.push(error);
-                    continue;
-                }
-            };
+    while let Some((identity, routine_id, depth)) = worklist.pop() {
+        let call_sites = match collect_template_call_sites(
+            packages, type_table, &identity, routine_id, &templates, false,
+        ) {
+            Ok(call_sites) => call_sites,
+            Err(error) => {
+                errors.push(error);
+                continue;
+            }
+        };
 
-        for (instr_id, template_id, arg_types) in call_sites {
-            let template = &templates[&template_id];
-            let bindings = match derive_call_bindings(type_table, template, &arg_types) {
+        for site in call_sites {
+            let template = &templates[&site.template_id];
+            let bindings = match derive_use_bindings(type_table, template, &site.kind) {
                 Ok(bindings) => bindings,
                 Err(error) => {
                     errors.push(error);
@@ -66,7 +88,7 @@ pub(crate) fn monomorphize_generic_receiver_routines(
                 }
             };
             let key = (
-                template_id,
+                site.template_id,
                 bindings
                     .iter()
                     .map(|(name, type_id)| (name.clone(), *type_id))
@@ -74,25 +96,57 @@ pub(crate) fn monomorphize_generic_receiver_routines(
             );
             let concrete_id = match instantiations.get(&key) {
                 Some(existing) => *existing,
-                None => match instantiate_template(
-                    packages,
-                    type_table,
-                    next_routine_index,
-                    template,
-                    &bindings,
-                ) {
-                    Ok(concrete_id) => {
-                        instantiations.insert(key, concrete_id);
-                        worklist.push((template.owner.clone(), concrete_id));
-                        concrete_id
-                    }
-                    Err(error) => {
-                        errors.push(error);
+                None => {
+                    if depth >= MAX_MONO_DEPTH {
+                        errors.push(LoweringError::with_kind(
+                            LoweringErrorKind::Unsupported,
+                            format!(
+                                "monomorphization depth limit ({MAX_MONO_DEPTH}) exceeded while instantiating '{}'",
+                                template.routine.name
+                            ),
+                        ));
                         continue;
                     }
-                },
+                    let count = per_template_counts.entry(site.template_id).or_insert(0);
+                    if *count >= MAX_INSTANTIATIONS_PER_TEMPLATE {
+                        errors.push(LoweringError::with_kind(
+                            LoweringErrorKind::Unsupported,
+                            format!(
+                                "monomorphization instantiation limit ({MAX_INSTANTIATIONS_PER_TEMPLATE}) exceeded for '{}'",
+                                template.routine.name
+                            ),
+                        ));
+                        continue;
+                    }
+                    match instantiate_template(
+                        packages,
+                        type_table,
+                        next_routine_index,
+                        template,
+                        &bindings,
+                        false,
+                    ) {
+                        Ok(concrete_id) => {
+                            *count += 1;
+                            instantiations.insert(key, concrete_id);
+                            worklist.push((template.owner.clone(), concrete_id, depth + 1));
+                            concrete_id
+                        }
+                        Err(error) => {
+                            errors.push(error);
+                            continue;
+                        }
+                    }
+                }
             };
-            patch_call_target(packages, &identity, routine_id, instr_id, concrete_id);
+            patch_use_target(
+                packages,
+                &identity,
+                routine_id,
+                site.instr_id,
+                &site.kind,
+                concrete_id,
+            );
         }
     }
 
@@ -103,6 +157,142 @@ pub(crate) fn monomorphize_generic_receiver_routines(
             }
         }
     }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+pub(crate) fn monomorphize_all_generic_routines(
+    packages: &mut BTreeMap<PackageIdentity, LoweredPackage>,
+    type_table: &mut LoweredTypeTable,
+) -> LoweringResult<()> {
+    let templates = collect_all_generic_templates(packages, type_table);
+    if templates.is_empty() {
+        reconcile_concrete_packages(packages);
+        return Ok(());
+    }
+
+    let mut next_routine_index = packages
+        .values()
+        .flat_map(|package| {
+            package
+                .routine_decls
+                .keys()
+                .chain(package.generic_routines.keys())
+        })
+        .map(|id| id.0 + 1)
+        .max()
+        .unwrap_or(0);
+
+    let mut worklist: Vec<(PackageIdentity, LoweredRoutineId, usize)> = packages
+        .iter()
+        .flat_map(|(identity, package)| {
+            package
+                .routine_decls
+                .keys()
+                .filter(|routine_id| !templates.contains_key(routine_id))
+                .map(|routine_id| (identity.clone(), *routine_id, 0))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut instantiations: BTreeMap<InstantiationKey, LoweredRoutineId> = BTreeMap::new();
+    let mut per_template_counts: BTreeMap<LoweredRoutineId, usize> = BTreeMap::new();
+    let mut errors = Vec::new();
+
+    while let Some((identity, routine_id, depth)) = worklist.pop() {
+        let use_sites = match collect_template_call_sites(
+            packages, type_table, &identity, routine_id, &templates, true,
+        ) {
+            Ok(use_sites) => use_sites,
+            Err(error) => {
+                errors.push(error);
+                continue;
+            }
+        };
+
+        for site in use_sites {
+            let template = &templates[&site.template_id];
+            let bindings = match derive_use_bindings(type_table, template, &site.kind) {
+                Ok(bindings) => bindings,
+                Err(error) => {
+                    errors.push(error);
+                    continue;
+                }
+            };
+            let key = (
+                site.template_id,
+                bindings
+                    .iter()
+                    .map(|(name, type_id)| (name.clone(), *type_id))
+                    .collect(),
+            );
+            let concrete_id = match instantiations.get(&key) {
+                Some(existing) => *existing,
+                None => {
+                    if depth >= MAX_MONO_DEPTH {
+                        errors.push(LoweringError::with_kind(
+                            LoweringErrorKind::Unsupported,
+                            format!(
+                                "monomorphization depth limit ({MAX_MONO_DEPTH}) exceeded while instantiating '{}'",
+                                template.routine.name
+                            ),
+                        ));
+                        continue;
+                    }
+                    let count = per_template_counts.entry(site.template_id).or_insert(0);
+                    if *count >= MAX_INSTANTIATIONS_PER_TEMPLATE {
+                        errors.push(LoweringError::with_kind(
+                            LoweringErrorKind::Unsupported,
+                            format!(
+                                "monomorphization instantiation limit ({MAX_INSTANTIATIONS_PER_TEMPLATE}) exceeded for '{}'",
+                                template.routine.name
+                            ),
+                        ));
+                        continue;
+                    }
+                    match instantiate_template(
+                        packages,
+                        type_table,
+                        &mut next_routine_index,
+                        template,
+                        &bindings,
+                        true,
+                    ) {
+                        Ok(concrete_id) => {
+                            *count += 1;
+                            instantiations.insert(key, concrete_id);
+                            worklist.push((template.owner.clone(), concrete_id, depth + 1));
+                            concrete_id
+                        }
+                        Err(error) => {
+                            errors.push(error);
+                            continue;
+                        }
+                    }
+                }
+            };
+            patch_use_target(
+                packages,
+                &identity,
+                routine_id,
+                site.instr_id,
+                &site.kind,
+                concrete_id,
+            );
+        }
+    }
+
+    for template in templates.values() {
+        if let Some(package) = packages.get_mut(&template.owner) {
+            if let Some(routine) = package.routine_decls.remove(&template.routine.id) {
+                package.generic_routines.insert(routine.id, routine);
+            }
+        }
+    }
+    reconcile_concrete_packages(packages);
 
     if errors.is_empty() {
         Ok(())
@@ -271,10 +461,30 @@ fn collect_templates(
     templates
 }
 
+fn collect_all_generic_templates(
+    packages: &BTreeMap<PackageIdentity, LoweredPackage>,
+    type_table: &LoweredTypeTable,
+) -> BTreeMap<LoweredRoutineId, Template> {
+    let mut templates = BTreeMap::new();
+    for (identity, package) in packages {
+        for routine in package.routine_decls.values() {
+            if routine_is_generic(type_table, routine) {
+                templates.insert(
+                    routine.id,
+                    Template {
+                        owner: identity.clone(),
+                        routine: routine.clone(),
+                    },
+                );
+            }
+        }
+    }
+    templates
+}
+
 /// A routine is generic when any of its parameter/local types, its signature,
-/// or its receiver still mentions a generic parameter. Such routines can only
-/// be realized by monomorphization once their generic parameters are fixed.
-fn routine_is_generic(type_table: &LoweredTypeTable, routine: &LoweredRoutine) -> bool {
+/// its receiver, or an embedded instruction type mentions a generic parameter.
+pub(crate) fn routine_is_generic(type_table: &LoweredTypeTable, routine: &LoweredRoutine) -> bool {
     routine
         .locals
         .iter()
@@ -286,16 +496,137 @@ fn routine_is_generic(type_table: &LoweredTypeTable, routine: &LoweredRoutine) -
         || routine
             .receiver_type
             .is_some_and(|receiver_type| type_contains_generic_parameter(type_table, receiver_type))
+        || routine.instructions.iter().any(|instr| {
+            instruction_type_ids(&instr.kind)
+                .into_iter()
+                .any(|type_id| type_contains_generic_parameter(type_table, type_id))
+        })
 }
 
-type TemplateCallSite = (LoweredInstrId, LoweredRoutineId, Vec<LoweredTypeId>);
+fn instruction_type_ids(kind: &LoweredInstrKind) -> Vec<LoweredTypeId> {
+    let mut ids = Vec::new();
+    match kind {
+        LoweredInstrKind::Call { error_type, .. }
+        | LoweredInstrKind::AsyncCall { error_type, .. }
+        | LoweredInstrKind::AwaitEventual { error_type, .. }
+        | LoweredInstrKind::RuntimeHook { error_type, .. }
+        | LoweredInstrKind::CallIndirect { error_type, .. }
+        | LoweredInstrKind::ConstraintCall { error_type, .. } => {
+            if let Some(error_type) = *error_type {
+                ids.push(error_type);
+            }
+        }
+        LoweredInstrKind::ForeignCall(fc) => {
+            if let Some(error_type) = fc.error_type {
+                ids.push(error_type);
+            }
+        }
+        LoweredInstrKind::ConstructRecord { type_id, .. }
+        | LoweredInstrKind::ConstructEntry { type_id, .. }
+        | LoweredInstrKind::ConstructLinear { type_id, .. }
+        | LoweredInstrKind::ConstructSet { type_id, .. }
+        | LoweredInstrKind::ConstructRelation { type_id, .. }
+        | LoweredInstrKind::ConstructMap { type_id, .. }
+        | LoweredInstrKind::ConstructOptional { type_id, .. }
+        | LoweredInstrKind::ConstructOwned { type_id, .. }
+        | LoweredInstrKind::ConstructBorrow { type_id, .. }
+        | LoweredInstrKind::ConstructPointer { type_id, .. }
+        | LoweredInstrKind::WeakDowngrade { type_id, .. }
+        | LoweredInstrKind::WeakUpgrade { type_id, .. }
+        | LoweredInstrKind::ConstructError { type_id, .. }
+        | LoweredInstrKind::Cast {
+            target_type: type_id,
+            ..
+        } => ids.push(*type_id),
+        _ => {}
+    }
+    ids
+}
+
+enum TemplateUseKind {
+    Call {
+        arg_types: Vec<LoweredTypeId>,
+        result_type: Option<LoweredTypeId>,
+        error_type: Option<LoweredTypeId>,
+    },
+    AsyncCall {
+        arg_types: Vec<LoweredTypeId>,
+        eventual_type: Option<LoweredTypeId>,
+        error_type: Option<LoweredTypeId>,
+    },
+    SpawnCall {
+        arg_types: Vec<LoweredTypeId>,
+    },
+    RoutineRef {
+        result_type: LoweredTypeId,
+    },
+    ClosureRef {
+        env_types: Vec<LoweredTypeId>,
+        result_type: LoweredTypeId,
+    },
+    FinalizeEach {
+        elem_type: LoweredTypeId,
+        secondary: bool,
+    },
+}
+
+struct TemplateUseSite {
+    instr_id: LoweredInstrId,
+    template_id: LoweredRoutineId,
+    kind: TemplateUseKind,
+}
+
+fn finalize_each_element_types(
+    type_table: &LoweredTypeTable,
+    container_type: LoweredTypeId,
+    form: FinalizeEachForm,
+) -> Option<(LoweredTypeId, Option<LoweredTypeId>)> {
+    let mut ty_id = container_type;
+    while let LoweredType::Owned { inner } | LoweredType::Borrowed { inner, .. } =
+        type_table.get(ty_id)?
+    {
+        ty_id = *inner;
+    }
+    match (form, type_table.get(ty_id)?) {
+        (
+            FinalizeEachForm::Linear,
+            LoweredType::Vector { element_type } | LoweredType::Sequence { element_type },
+        )
+        | (FinalizeEachForm::Array, LoweredType::Array { element_type, .. }) => {
+            Some((*element_type, None))
+        }
+        (FinalizeEachForm::Set, LoweredType::Set { member_types }) => {
+            member_types.first().copied().map(|ty| (ty, None))
+        }
+        (FinalizeEachForm::MapKey, LoweredType::Map { key_type, .. }) => Some((*key_type, None)),
+        (FinalizeEachForm::MapValue, LoweredType::Map { value_type, .. }) => {
+            Some((*value_type, None))
+        }
+        (
+            FinalizeEachForm::MapKeyValue,
+            LoweredType::Map {
+                key_type,
+                value_type,
+            },
+        ) => Some((*key_type, Some(*value_type))),
+        (FinalizeEachForm::OptionalPayload, LoweredType::Optional { inner }) => {
+            Some((*inner, None))
+        }
+        (FinalizeEachForm::ErrorPayload, LoweredType::Error { inner: Some(inner) }) => {
+            Some((*inner, None))
+        }
+        _ => None,
+    }
+}
 
 fn collect_template_call_sites(
     packages: &BTreeMap<PackageIdentity, LoweredPackage>,
+    type_table: &LoweredTypeTable,
     identity: &PackageIdentity,
     routine_id: LoweredRoutineId,
     templates: &BTreeMap<LoweredRoutineId, Template>,
-) -> Result<Vec<TemplateCallSite>, LoweringError> {
+    allow_indirect_and_finalize: bool,
+) -> Result<Vec<TemplateUseSite>, LoweringError> {
     let Some(routine) = packages
         .get(identity)
         .and_then(|package| package.routine_decls.get(&routine_id))
@@ -303,42 +634,207 @@ fn collect_template_call_sites(
         return Ok(Vec::new());
     };
 
+    let local_type_of = |local_id: crate::ids::LoweredLocalId,
+                         context: &str|
+     -> Result<LoweredTypeId, LoweringError> {
+        routine
+            .locals
+            .get(local_id)
+            .and_then(|local| local.type_id)
+            .ok_or_else(|| {
+                LoweringError::with_kind(LoweringErrorKind::InvalidInput, context.to_string())
+            })
+    };
+
     let mut call_sites = Vec::new();
     for (instr_id, instr) in routine.instructions.iter_with_ids() {
+        let result_type = instr
+            .result
+            .and_then(|res| routine.locals.get(res))
+            .and_then(|local| local.type_id);
         match &instr.kind {
-            LoweredInstrKind::Call { callee, args, .. }
-            | LoweredInstrKind::SpawnCall { callee, args, .. }
-            | LoweredInstrKind::AsyncCall { callee, args, .. }
-                if templates.contains_key(callee) =>
-            {
+            LoweredInstrKind::Call {
+                callee,
+                args,
+                error_type,
+            } if templates.contains_key(callee) => {
                 let arg_types = args
                     .iter()
                     .map(|arg| {
-                        routine
-                            .locals
-                            .get(*arg)
-                            .and_then(|local| local.type_id)
-                            .ok_or_else(|| {
-                                LoweringError::with_kind(
-                                    LoweringErrorKind::InvalidInput,
-                                    format!(
-                                        "call to generic receiver routine '{}' passes an untyped argument",
-                                        templates[callee].routine.name
-                                    ),
-                                )
-                            })
+                        local_type_of(
+                            *arg,
+                            &format!(
+                                "call to generic receiver routine '{}' passes an untyped argument",
+                                templates[callee].routine.name
+                            ),
+                        )
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                call_sites.push((instr_id, *callee, arg_types));
+                call_sites.push(TemplateUseSite {
+                    instr_id,
+                    template_id: *callee,
+                    kind: TemplateUseKind::Call {
+                        arg_types,
+                        result_type,
+                        error_type: *error_type,
+                    },
+                });
             }
-            LoweredInstrKind::RoutineRef { routine } if templates.contains_key(routine) => {
-                return Err(LoweringError::with_kind(
-                    LoweringErrorKind::Unsupported,
-                    format!(
-                        "generic receiver routine '{}' cannot be referenced as a value",
-                        templates[routine].routine.name
-                    ),
-                ));
+            LoweredInstrKind::AsyncCall {
+                callee,
+                args,
+                error_type,
+            } if templates.contains_key(callee) => {
+                let arg_types = args
+                    .iter()
+                    .map(|arg| {
+                        local_type_of(
+                            *arg,
+                            &format!(
+                                "call to generic receiver routine '{}' passes an untyped argument",
+                                templates[callee].routine.name
+                            ),
+                        )
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                call_sites.push(TemplateUseSite {
+                    instr_id,
+                    template_id: *callee,
+                    kind: TemplateUseKind::AsyncCall {
+                        arg_types,
+                        eventual_type: result_type,
+                        error_type: *error_type,
+                    },
+                });
+            }
+            LoweredInstrKind::SpawnCall { callee, args, .. } if templates.contains_key(callee) => {
+                let arg_types = args
+                    .iter()
+                    .map(|arg| {
+                        local_type_of(
+                            *arg,
+                            &format!(
+                                "call to generic receiver routine '{}' passes an untyped argument",
+                                templates[callee].routine.name
+                            ),
+                        )
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                call_sites.push(TemplateUseSite {
+                    instr_id,
+                    template_id: *callee,
+                    kind: TemplateUseKind::SpawnCall { arg_types },
+                });
+            }
+            LoweredInstrKind::RoutineRef { routine: target } if templates.contains_key(target) => {
+                if !allow_indirect_and_finalize {
+                    return Err(LoweringError::with_kind(
+                        LoweringErrorKind::Unsupported,
+                        format!(
+                            "generic receiver routine '{}' cannot be referenced as a value",
+                            templates[target].routine.name
+                        ),
+                    ));
+                }
+                let result_type = result_type.ok_or_else(|| {
+                    LoweringError::with_kind(
+                        LoweringErrorKind::InvalidInput,
+                        format!(
+                            "routine reference to generic routine '{}' lacks a concrete routine type",
+                            templates[target].routine.name
+                        ),
+                    )
+                })?;
+                call_sites.push(TemplateUseSite {
+                    instr_id,
+                    template_id: *target,
+                    kind: TemplateUseKind::RoutineRef { result_type },
+                });
+            }
+            LoweredInstrKind::ClosureRef {
+                routine: target,
+                env,
+            } if allow_indirect_and_finalize && templates.contains_key(target) => {
+                let env_types = env
+                    .iter()
+                    .map(|cap| {
+                        local_type_of(
+                            *cap,
+                            &format!(
+                                "closure reference to generic routine '{}' captures an untyped local",
+                                templates[target].routine.name
+                            ),
+                        )
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let result_type = result_type.ok_or_else(|| {
+                    LoweringError::with_kind(
+                        LoweringErrorKind::InvalidInput,
+                        format!(
+                            "closure reference to generic routine '{}' lacks a concrete routine type",
+                            templates[target].routine.name
+                        ),
+                    )
+                })?;
+                call_sites.push(TemplateUseSite {
+                    instr_id,
+                    template_id: *target,
+                    kind: TemplateUseKind::ClosureRef {
+                        env_types,
+                        result_type,
+                    },
+                });
+            }
+            LoweredInstrKind::FinalizeEach {
+                container,
+                callee,
+                secondary_callee,
+                form,
+            } if allow_indirect_and_finalize
+                && (templates.contains_key(callee)
+                    || secondary_callee.is_some_and(|sec| templates.contains_key(&sec))) =>
+            {
+                let container_type = local_type_of(
+                    *container,
+                    "finalize-each instruction references an untyped container",
+                )?;
+                let (primary_elem, secondary_elem) =
+                    finalize_each_element_types(type_table, container_type, *form).ok_or_else(
+                        || {
+                            LoweringError::with_kind(
+                                LoweringErrorKind::InvalidInput,
+                                "finalize-each container type does not match its finalization form",
+                            )
+                        },
+                    )?;
+                if templates.contains_key(callee) {
+                    call_sites.push(TemplateUseSite {
+                        instr_id,
+                        template_id: *callee,
+                        kind: TemplateUseKind::FinalizeEach {
+                            elem_type: primary_elem,
+                            secondary: false,
+                        },
+                    });
+                }
+                if let Some(sec) = secondary_callee {
+                    if templates.contains_key(sec) {
+                        let sec_elem = secondary_elem.ok_or_else(|| {
+                            LoweringError::with_kind(
+                                LoweringErrorKind::InvalidInput,
+                                "secondary finalize-each callee has no matching container element type",
+                            )
+                        })?;
+                        call_sites.push(TemplateUseSite {
+                            instr_id,
+                            template_id: *sec,
+                            kind: TemplateUseKind::FinalizeEach {
+                                elem_type: sec_elem,
+                                secondary: true,
+                            },
+                        });
+                    }
+                }
             }
             _ => {}
         }
@@ -346,12 +842,8 @@ fn collect_template_call_sites(
     Ok(call_sites)
 }
 
-fn derive_call_bindings(
-    type_table: &LoweredTypeTable,
-    template: &Template,
-    arg_types: &[LoweredTypeId],
-) -> Result<GenericBindings, LoweringError> {
-    let param_types = template
+fn template_param_types(template: &Template) -> Result<Vec<LoweredTypeId>, LoweringError> {
+    template
         .routine
         .params
         .iter()
@@ -371,8 +863,28 @@ fn derive_call_bindings(
                     )
                 })
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect()
+}
 
+fn template_routine_signature<'a>(
+    type_table: &'a LoweredTypeTable,
+    template: &Template,
+) -> Option<&'a LoweredRoutineType> {
+    let sig_id = template.routine.signature?;
+    match type_table.get(sig_id) {
+        Some(LoweredType::Routine(sig)) => Some(sig),
+        _ => None,
+    }
+}
+
+fn derive_call_bindings(
+    type_table: &LoweredTypeTable,
+    template: &Template,
+    arg_types: &[LoweredTypeId],
+    result_type: Option<LoweredTypeId>,
+    error_type: Option<LoweredTypeId>,
+) -> Result<GenericBindings, LoweringError> {
+    let param_types = template_param_types(template)?;
     if param_types.len() != arg_types.len() {
         return Err(LoweringError::with_kind(
             LoweringErrorKind::InvalidInput,
@@ -386,20 +898,189 @@ fn derive_call_bindings(
     }
 
     let mut bindings = GenericBindings::new();
+    let map_unify_err = |detail: String| {
+        LoweringError::with_kind(
+            LoweringErrorKind::InvalidInput,
+            format!(
+                "call to generic receiver routine '{}' does not determine its generic parameters: {detail}",
+                template.routine.name
+            ),
+        )
+    };
+
     for (param_type, arg_type) in param_types.iter().zip(arg_types.iter()) {
-        unify_template_type(type_table, *param_type, *arg_type, &mut bindings).map_err(
-            |detail| {
+        unify_template_type(type_table, *param_type, *arg_type, &mut bindings)
+            .map_err(map_unify_err)?;
+    }
+
+    if let Some(template_sig) = template_routine_signature(type_table, template) {
+        if let (Some(tpl_ret), Some(concrete_ret)) = (template_sig.return_type, result_type) {
+            unify_template_type(type_table, tpl_ret, concrete_ret, &mut bindings)
+                .map_err(map_unify_err)?;
+        }
+        if let (Some(tpl_err), Some(concrete_err)) = (template_sig.error_type, error_type) {
+            unify_template_type(type_table, tpl_err, concrete_err, &mut bindings)
+                .map_err(map_unify_err)?;
+        }
+    }
+
+    validate_concrete_bindings(type_table, template, &bindings)?;
+    Ok(bindings)
+}
+
+fn derive_use_bindings(
+    type_table: &LoweredTypeTable,
+    template: &Template,
+    kind: &TemplateUseKind,
+) -> Result<GenericBindings, LoweringError> {
+    match kind {
+        TemplateUseKind::Call {
+            arg_types,
+            result_type,
+            error_type,
+        } => derive_call_bindings(type_table, template, arg_types, *result_type, *error_type),
+        TemplateUseKind::AsyncCall {
+            arg_types,
+            eventual_type,
+            error_type,
+        } => {
+            let (ret_type, ev_err_type) = match eventual_type.and_then(|ty| type_table.get(ty)) {
+                Some(LoweredType::Eventual {
+                    value_type,
+                    error_type: ev_err,
+                }) => (Some(*value_type), *ev_err),
+                _ => (None, None),
+            };
+            let effective_err = error_type.or(ev_err_type);
+            derive_call_bindings(type_table, template, arg_types, ret_type, effective_err)
+        }
+        TemplateUseKind::SpawnCall { arg_types } => {
+            derive_call_bindings(type_table, template, arg_types, None, None)
+        }
+        TemplateUseKind::RoutineRef { result_type } => {
+            let template_sig = template.routine.signature.ok_or_else(|| {
                 LoweringError::with_kind(
                     LoweringErrorKind::InvalidInput,
                     format!(
-                        "call to generic receiver routine '{}' does not determine its generic parameters: {detail}",
+                        "generic routine '{}' lacks a signature for routine reference binding",
                         template.routine.name
                     ),
                 )
-            },
-        )?;
+            })?;
+            let mut bindings = GenericBindings::new();
+            unify_template_type(type_table, template_sig, *result_type, &mut bindings).map_err(
+                |detail| {
+                    LoweringError::with_kind(
+                        LoweringErrorKind::InvalidInput,
+                        format!(
+                            "routine reference to '{}' does not determine its generic parameters: {detail}",
+                            template.routine.name
+                        ),
+                    )
+                },
+            )?;
+            validate_concrete_bindings(type_table, template, &bindings)?;
+            Ok(bindings)
+        }
+        TemplateUseKind::ClosureRef {
+            env_types,
+            result_type,
+        } => {
+            let param_types = template_param_types(template)?;
+            let Some(LoweredType::Routine(concrete_sig)) = type_table.get(*result_type) else {
+                return Err(LoweringError::with_kind(
+                    LoweringErrorKind::InvalidInput,
+                    format!(
+                        "closure reference to '{}' does not produce a routine type",
+                        template.routine.name
+                    ),
+                ));
+            };
+            if param_types.len() != env_types.len() + concrete_sig.params.len() {
+                return Err(LoweringError::with_kind(
+                    LoweringErrorKind::InvalidInput,
+                    format!(
+                        "closure reference to '{}' arity mismatch during monomorphization",
+                        template.routine.name
+                    ),
+                ));
+            }
+            let mut bindings = GenericBindings::new();
+            let map_err = |detail: String| {
+                LoweringError::with_kind(
+                    LoweringErrorKind::InvalidInput,
+                    format!(
+                        "closure reference to '{}' does not determine its generic parameters: {detail}",
+                        template.routine.name
+                    ),
+                )
+            };
+            for (param_ty, concrete_ty) in param_types
+                .iter()
+                .zip(env_types.iter().chain(concrete_sig.params.iter()))
+            {
+                unify_template_type(type_table, *param_ty, *concrete_ty, &mut bindings)
+                    .map_err(map_err)?;
+            }
+            if let Some(tpl_sig) = template_routine_signature(type_table, template) {
+                if let (Some(tpl_ret), Some(concrete_ret)) =
+                    (tpl_sig.return_type, concrete_sig.return_type)
+                {
+                    unify_template_type(type_table, tpl_ret, concrete_ret, &mut bindings)
+                        .map_err(map_err)?;
+                }
+                if let (Some(tpl_err), Some(concrete_err)) =
+                    (tpl_sig.error_type, concrete_sig.error_type)
+                {
+                    unify_template_type(type_table, tpl_err, concrete_err, &mut bindings)
+                        .map_err(map_err)?;
+                }
+            }
+            validate_concrete_bindings(type_table, template, &bindings)?;
+            Ok(bindings)
+        }
+        TemplateUseKind::FinalizeEach { elem_type, .. } => {
+            let param_types = template_param_types(template)?;
+            let [param_ty] = param_types.as_slice() else {
+                return Err(LoweringError::with_kind(
+                    LoweringErrorKind::InvalidInput,
+                    format!(
+                        "finalizer routine '{}' must declare exactly 1 parameter",
+                        template.routine.name
+                    ),
+                ));
+            };
+            let target_param = match (type_table.get(*param_ty), type_table.get(*elem_type)) {
+                (Some(LoweredType::Borrowed { inner, .. }), Some(other))
+                    if !matches!(other, LoweredType::Borrowed { .. }) =>
+                {
+                    *inner
+                }
+                _ => *param_ty,
+            };
+            let mut bindings = GenericBindings::new();
+            unify_template_type(type_table, target_param, *elem_type, &mut bindings).map_err(
+                |detail| {
+                    LoweringError::with_kind(
+                        LoweringErrorKind::InvalidInput,
+                        format!(
+                            "finalizer routine '{}' does not determine its generic parameters: {detail}",
+                            template.routine.name
+                        ),
+                    )
+                },
+            )?;
+            validate_concrete_bindings(type_table, template, &bindings)?;
+            Ok(bindings)
+        }
     }
+}
 
+fn validate_concrete_bindings(
+    type_table: &LoweredTypeTable,
+    template: &Template,
+    bindings: &GenericBindings,
+) -> Result<(), LoweringError> {
     for bound in bindings.values() {
         if type_contains_generic_parameter(type_table, *bound) {
             return Err(LoweringError::with_kind(
@@ -412,8 +1093,7 @@ fn derive_call_bindings(
             ));
         }
     }
-
-    Ok(bindings)
+    Ok(())
 }
 
 fn unify_template_type(
@@ -563,6 +1243,14 @@ fn unify_template_type(
             LoweredType::Set {
                 member_types: concrete_members,
             },
+        )
+        | (
+            LoweredType::Relation {
+                columns: template_members,
+            },
+            LoweredType::Relation {
+                columns: concrete_members,
+            },
         ) if template_members.len() == concrete_members.len() => {
             for (template_member, concrete_member) in
                 template_members.iter().zip(concrete_members.iter())
@@ -617,6 +1305,18 @@ fn unify_template_type(
                     ));
                 }
                 unify_template_type(type_table, *template_field, *concrete_field, bindings)?;
+            }
+            if let (Some(template_args), Some(concrete_args)) = (
+                type_table.record_instance_args(template_type),
+                type_table.record_instance_args(concrete_type),
+            ) {
+                if template_args.len() == concrete_args.len() {
+                    for (template_arg, concrete_arg) in
+                        template_args.iter().zip(concrete_args.iter())
+                    {
+                        unify_template_type(type_table, *template_arg, *concrete_arg, bindings)?;
+                    }
+                }
             }
             Ok(())
         }
@@ -696,6 +1396,7 @@ fn instantiate_template(
     next_routine_index: &mut usize,
     template: &Template,
     bindings: &GenericBindings,
+    register_in_package_routines: bool,
 ) -> Result<LoweredRoutineId, LoweringError> {
     let mut routine = template.routine.clone();
     routine.id = LoweredRoutineId(*next_routine_index);
@@ -720,8 +1421,17 @@ fn instantiate_template(
         match &mut instr.kind {
             LoweredInstrKind::Call { error_type, .. }
             | LoweredInstrKind::AsyncCall { error_type, .. }
-            | LoweredInstrKind::CallIndirect { error_type, .. } => {
+            | LoweredInstrKind::AwaitEventual { error_type, .. }
+            | LoweredInstrKind::RuntimeHook { error_type, .. }
+            | LoweredInstrKind::CallIndirect { error_type, .. }
+            | LoweredInstrKind::ConstraintCall { error_type, .. } => {
                 *error_type = error_type
+                    .map(|type_id| substitute_type(type_table, bindings, &mut memo, type_id))
+                    .transpose()?;
+            }
+            LoweredInstrKind::ForeignCall(fc) => {
+                fc.error_type = fc
+                    .error_type
                     .map(|type_id| substitute_type(type_table, bindings, &mut memo, type_id))
                     .transpose()?;
             }
@@ -735,6 +1445,8 @@ fn instantiate_template(
             | LoweredInstrKind::ConstructOwned { type_id, .. }
             | LoweredInstrKind::ConstructBorrow { type_id, .. }
             | LoweredInstrKind::ConstructPointer { type_id, .. }
+            | LoweredInstrKind::WeakDowngrade { type_id, .. }
+            | LoweredInstrKind::WeakUpgrade { type_id, .. }
             | LoweredInstrKind::ConstructError { type_id, .. }
             | LoweredInstrKind::Cast {
                 target_type: type_id,
@@ -744,6 +1456,9 @@ fn instantiate_template(
             }
             _ => {}
         }
+    }
+    if register_in_package_routines {
+        routine.generic_bounds.clear();
     }
 
     resolve_constraint_calls(packages, type_table, template, &mut routine)?;
@@ -760,6 +1475,9 @@ fn instantiate_template(
         ));
     };
     package.routine_decls.insert(routine_id, routine);
+    if register_in_package_routines {
+        package.routines.push(routine_id);
+    }
     Ok(routine_id)
 }
 
@@ -1117,6 +1835,17 @@ fn synthesize_missing_structural_decls(
             collect_named_structural_types(type_table, type_id, &mut used_types);
         }
     }
+    if let Some(signature) = routine.signature {
+        collect_named_structural_types(type_table, signature, &mut used_types);
+    }
+    if let Some(receiver_type) = routine.receiver_type {
+        collect_named_structural_types(type_table, receiver_type, &mut used_types);
+    }
+    for instr in routine.instructions.iter() {
+        for type_id in instruction_type_ids(&instr.kind) {
+            collect_named_structural_types(type_table, type_id, &mut used_types);
+        }
+    }
 
     let known_runtime_types = packages
         .values()
@@ -1284,11 +2013,12 @@ fn collect_named_structural_types(
     }
 }
 
-fn patch_call_target(
+fn patch_use_target(
     packages: &mut BTreeMap<PackageIdentity, LoweredPackage>,
     identity: &PackageIdentity,
     routine_id: LoweredRoutineId,
     instr_id: LoweredInstrId,
+    kind: &TemplateUseKind,
     concrete_id: LoweredRoutineId,
 ) {
     let Some(instr) = packages
@@ -1298,10 +2028,31 @@ fn patch_call_target(
     else {
         return;
     };
-    match &mut instr.kind {
-        LoweredInstrKind::Call { callee, .. }
-        | LoweredInstrKind::SpawnCall { callee, .. }
-        | LoweredInstrKind::AsyncCall { callee, .. } => *callee = concrete_id,
+    match (&mut instr.kind, kind) {
+        (
+            LoweredInstrKind::Call { callee, .. }
+            | LoweredInstrKind::SpawnCall { callee, .. }
+            | LoweredInstrKind::AsyncCall { callee, .. },
+            _,
+        ) => *callee = concrete_id,
+        (
+            LoweredInstrKind::RoutineRef { routine } | LoweredInstrKind::ClosureRef { routine, .. },
+            _,
+        ) => *routine = concrete_id,
+        (
+            LoweredInstrKind::FinalizeEach {
+                callee,
+                secondary_callee,
+                ..
+            },
+            TemplateUseKind::FinalizeEach { secondary, .. },
+        ) => {
+            if *secondary {
+                *secondary_callee = Some(concrete_id);
+            } else {
+                *callee = concrete_id;
+            }
+        }
         _ => {}
     }
 }
@@ -1361,9 +2112,16 @@ fn type_contains_generic_parameter(type_table: &LoweredTypeTable, type_id: Lower
             type_contains_generic_parameter(type_table, *key_type)
                 || type_contains_generic_parameter(type_table, *value_type)
         }
-        LoweredType::Record { fields, .. } => fields
-            .values()
-            .any(|field_type| type_contains_generic_parameter(type_table, *field_type)),
+        LoweredType::Record { fields, .. } => {
+            fields
+                .values()
+                .any(|field_type| type_contains_generic_parameter(type_table, *field_type))
+                || type_table
+                    .record_instance_args(type_id)
+                    .into_iter()
+                    .flatten()
+                    .any(|arg| type_contains_generic_parameter(type_table, *arg))
+        }
         LoweredType::Entry { variants } => variants
             .values()
             .flatten()

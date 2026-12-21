@@ -169,7 +169,7 @@ impl LoweringSession {
     }
 }
 
-fn prune_unused_synthetic_type_decls(
+pub(crate) fn prune_unused_synthetic_type_decls(
     packages: &mut BTreeMap<PackageIdentity, LoweredPackage>,
     type_table: &LoweredTypeTable,
 ) {
