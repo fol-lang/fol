@@ -8,6 +8,7 @@ use super::emit::{
 use super::helpers;
 use super::hooks::{self, CmpKind};
 use super::{make_asma_function, ModuleContext};
+use crate::direct::eligibility::{classify_hosted_std_fast_path, StdFastPathKind};
 use crate::direct::layout::{
     align_up, FrameLayout, ParamLoc, ReturnLoc, RoutineAbi, TypeLayout, ValueClass,
 };
@@ -674,12 +675,56 @@ fn compute_zero_init_needs(
     })
 }
 
+fn emit_std_fast_path_routine(fn_name: String, fast_path: StdFastPathKind) -> Function {
+    let mut b = FnBuilder::new(fn_name.clone());
+    b.emit_sub_rsp(8);
+    match fast_path {
+        StdFastPathKind::StrToInt(sym) => {
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RSI)),
+                Operand::Mem(mem_base(RDI, 8, Some(64))),
+            );
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDI)),
+                Operand::Mem(mem_base(RDI, 0, Some(64))),
+            );
+            b.call_sym(sym);
+        }
+        StdFastPathKind::SliceToStr(sym) => {
+            b.mov_rr(RDX, RDI);
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDI)),
+                Operand::Mem(mem_base(RSI, 0, Some(64))),
+            );
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RSI)),
+                Operand::Mem(mem_base(RSI, 8, Some(64))),
+            );
+            b.call_sym(sym);
+        }
+    }
+    b.emit_add_rsp(8);
+    b.emit0("ret");
+    make_asma_function(fn_name, false, b.items)
+}
+
 pub fn emit_routine_with_name(
     ctx: &mut ModuleContext<'_>,
     routine_id: LoweredRoutineId,
     fn_name: String,
 ) -> BackendResult<Function> {
     let routine = ctx.routine(routine_id)?;
+    if let Some(pkg_identity) = ctx.routine_package(routine_id) {
+        if let Some(fast_path) =
+            classify_hosted_std_fast_path(pkg_identity, routine, ctx.workspace.type_table())
+        {
+            return Ok(emit_std_fast_path_routine(fn_name, fast_path));
+        }
+    }
     let opt_hints = ctx.opt_hints.routines.get(&routine_id).cloned();
     let frame = ctx.layout.frame_layout(routine)?;
     let mutex_panic_sym = if !frame.mutex_guard_offsets.is_empty() {

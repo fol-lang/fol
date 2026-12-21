@@ -6033,3 +6033,249 @@ fn phase7b_overwritten_header_bound_does_not_elide_bounds_check() {
         "expected runtime fault message, stderr={stderr}"
     );
 }
+
+#[test]
+fn diff_phase5d2_str_bytes_chars_utf8_ct_and_parse_flt_strict() {
+    assert_direct_matches_rust(
+        "diff_p5d2_str_bytes_flt",
+        r#"
+pro[] main(): int = {
+    var text: str = "a\u{00E9}\u{1F600}z";
+    .echo(.str_char_index(text, 0));
+    .echo(.str_char_index(text, 1));
+    .echo(.str_char_index(text, 2));
+    .echo(.str_char_index(text, 3));
+    .echo(.str_char_index(text, 4));
+    .echo(.str_char_index(text, 99));
+
+    var bytes: vec[u8] = .str_bytes(text);
+    .echo(.len(bytes));
+    .echo(.bytes_valid_utf8(bytes));
+    .echo(.utf8_prefix_len(bytes));
+    var rebuilt_bytes: str = .str_from_bytes(bytes);
+    .echo(rebuilt_bytes == text);
+
+    var[mut] bad: vec[u8] = { 65, 66, 226, 130 };
+    .echo(.bytes_valid_utf8(bad));
+    .echo(.utf8_prefix_len(bad));
+
+    var chars: vec[chr] = .str_chars(text);
+    .echo(.len(chars));
+    var rebuilt_chars: str = .str_from_chars(chars);
+    .echo(rebuilt_chars == text);
+
+    .echo(.bytes_equal_ct("secret-token", "secret-token"));
+    .echo(.bytes_equal_ct("secret-token", "secret-tokeN"));
+    .echo(.bytes_equal_ct("short", "longer"));
+    .echo(.bytes_equal_ct("", ""));
+
+    var f1: flt = .parse_flt_strict("3.25");
+    var f2: flt = .parse_flt_strict("-1.5e2");
+    var f3: flt = .parse_flt_strict("not-a-float");
+    var f4: flt = .parse_flt_strict("inf");
+    var f5: flt = .parse_flt_strict("NaN");
+    .echo(f1);
+    .echo(f2);
+    .echo(.is_nan(f3));
+    .echo(.is_nan(f4));
+    .echo(.is_nan(f5));
+    return 0;
+};
+"#,
+    );
+}
+
+#[test]
+fn diff_phase5d2_filesystem_roundtrip() {
+    let dir_fixture = fol_testkit::TempFixture::new("diff_p5d2_fs_sandbox");
+    fs::create_dir_all(dir_fixture.path()).expect("sandbox dir");
+    let base = dir_fixture.path().to_string_lossy().into_owned();
+    assert_direct_matches_rust_with_args(
+        "diff_p5d2_fs_roundtrip",
+        r#"
+pro[] main(): int = {
+    var base: str = .arg_at(0);
+    var work: str = base + "/sub/nested";
+    var f1: str = work + "/alpha.txt";
+    var f2: str = work + "/beta.txt";
+    var f3: str = work + "/gamma.txt";
+    var fb: str = work + "/raw.bin";
+    var missing: str = work + "/does_not_exist.txt";
+
+    .echo(.len(.temp_dir()) > 0);
+    .echo(.len(.current_dir()) > 0);
+    .echo(.len(.home_dir()) >= 0);
+
+    .echo(.make_dir(work));
+    .echo(.file_exists(work));
+    .echo(.is_dir(work));
+    .echo(.is_file(work));
+
+    .echo(.write_file(f1, "hello"));
+    .echo(.append_file(f1, " world"));
+    .echo(.file_exists(f1));
+    .echo(.is_file(f1));
+    .echo(.is_dir(f1));
+    .echo(.file_size(f1));
+    .echo(.file_mtime(f1) > 0);
+    .echo(.read_file(f1));
+    .echo(.read_file(missing));
+    .echo(.file_size(missing));
+    .echo(.file_mtime(missing));
+
+    .echo(.copy_file(f1, f2));
+    .echo(.read_file(f2));
+    .echo(.rename_file(f2, f3));
+    .echo(.file_exists(f2));
+    .echo(.file_exists(f3));
+    .echo(.read_file(f3));
+
+    var raw: vec[u8] = { 0, 1, 2, 127, 255 };
+    .echo(.write_bytes(fb, raw));
+    var got: vec[u8] = .read_bytes(fb);
+    .echo(.len(got));
+    .echo(got[0]);
+    .echo(got[4]);
+    var empty_b: vec[u8] = .read_bytes(missing);
+    .echo(.len(empty_b));
+
+    .echo(.remove_file(f1));
+    .echo(.remove_file(f3));
+    .echo(.remove_file(fb));
+    .echo(.file_exists(f1));
+    return 0;
+};
+"#,
+        &[base.as_str()],
+    );
+}
+
+#[test]
+fn diff_phase5d2_env_process_threads_and_random() {
+    assert_direct_matches_rust(
+        "diff_p5d2_env_proc_rand",
+        r#"
+pro[] main(): int = {
+    .echo(.set_env_var("FOL_P5D2_TEST_KEY", "val_42"));
+    .echo(.env_var("FOL_P5D2_TEST_KEY"));
+    .echo(.unset_env_var("FOL_P5D2_TEST_KEY"));
+    .echo(.env_var("FOL_P5D2_TEST_KEY"));
+
+    .echo(.cpu_count() >= 1);
+    .echo(.thread_id() > 0);
+    .echo(.thread_yield());
+    .echo(.sleep_ns(1000));
+
+    var r_int: int = .random_int(10, 20);
+    .echo(r_int >= 10 and r_int < 20);
+    var r_flt: flt = .random_flt();
+    .echo(r_flt >= 0.0 and r_flt < 1.0);
+    var r_bytes: vec[u8] = .random_bytes(16);
+    .echo(.len(r_bytes));
+
+    .echo(.shell("true"));
+    .echo(.shell("false"));
+    .echo(.shell_out("printf fol_shell_ok"));
+
+    var argv: vec[str] = { "-c", "exit 7" };
+    .echo(.run_status("/bin/sh", argv));
+    return 0;
+};
+"#,
+    );
+}
+
+#[test]
+fn diff_phase5d2_std_hash_and_codec_fast_paths() {
+    let source = r#"
+use std: pkg = {"std"};
+
+pro[] main(): int = {
+    var empty: str = "";
+    var msg: str = "The quick brown fox jumps over the lazy dog";
+    var utf8: str = "caf\u{00E9}";
+    var msg_bytes: vec[u8] = .str_bytes(msg);
+
+    .echo(std::hash::fnv1a(empty));
+    .echo(std::hash::fnv1a(msg));
+    .echo(std::hash::sha256_hex(empty));
+    .echo(std::hash::sha256_hex(msg));
+    .echo(std::hash::sha256_bytes_hex([bor]msg_bytes));
+
+    .echo(std::codec::crc32(empty));
+    .echo(std::codec::crc32(msg));
+    .echo(std::codec::crc32_hex(empty));
+    .echo(std::codec::crc32_hex(msg));
+
+    var hx: str = std::codec::hex_encode(utf8);
+    .echo(hx);
+    .echo(std::codec::hex_decode(hx));
+    .echo(std::codec::hex_encode(empty));
+    .echo(std::codec::hex_decode("zz"));
+
+    var b64: str = std::codec::base64_encode(msg);
+    .echo(b64);
+    .echo(std::codec::base64_decode(b64));
+    .echo(std::codec::base64_encode(utf8));
+    .echo(std::codec::base64_decode(std::codec::base64_encode(utf8)));
+    return 0;
+};
+"#;
+    let src_fixture = fol_testkit::TempFixture::new("diff_p5d2_std_fast_src");
+    fs::create_dir_all(src_fixture.path()).expect("src dir");
+    let entry = src_fixture.path().join("main.fol");
+    fs::write(&entry, source).expect("write fol source");
+
+    let (direct_out, rust_out) =
+        compile_direct_and_rust_with_std("diff_p5d2_std_fast", &entry, &[]);
+    assert_eq!(
+        direct_out, rust_out,
+        "std hash/codec fast-path parity mismatch:\n  DirectDev = {direct_out:?}\n  Rust      = {rust_out:?}"
+    );
+    assert_eq!(direct_out.0, Some(0));
+
+    // Also verify Release profile keeps fast-path intercepts intact (not inlined away) and matches.
+    let std_root = fol_package::bundled_std_root();
+    let pkg_store = std_root
+        .parent()
+        .expect("std parent dir")
+        .to_string_lossy()
+        .into_owned();
+    let std_str = std_root.to_string_lossy().into_owned();
+    let pkg_cfg = fol_package::PackageConfig {
+        std_root: Some(std_str.clone()),
+        package_store_root: Some(pkg_store.clone()),
+        ..fol_package::PackageConfig::default()
+    };
+    let res_cfg = fol_resolver::ResolverConfig {
+        std_root: Some(std_str),
+        package_store_root: Some(pkg_store),
+        ..fol_resolver::ResolverConfig::default()
+    };
+    let ws = lowered_workspace_from_entry_path_with_config(&entry, pkg_cfg, res_cfg);
+    let session = BackendSession::new(ws.clone());
+    let rel_cfg = BackendConfig {
+        target: BackendTarget::DirectDev,
+        build_profile: BackendBuildProfile::Release,
+        mode: BackendMode::BuildArtifact,
+        ..BackendConfig::default()
+    };
+    let plan = super::check_direct_eligibility(&session, &rel_cfg).expect("eligible");
+    assert!(plan.needs_runtime_archive);
+    let reachable_names: std::collections::BTreeSet<&str> = ws
+        .packages()
+        .flat_map(|pkg| pkg.routine_decls.iter())
+        .filter(|(rid, _)| plan.reachable_routines.contains(rid))
+        .map(|(_, r)| r.name.as_str())
+        .collect();
+    assert!(!reachable_names.contains("hex_encode_inner"));
+    assert!(!reachable_names.contains("crc32_inner"));
+
+    let rel_out = compile_direct_with_profile(
+        "diff_p5d2_std_fast_release",
+        &ws,
+        BackendBuildProfile::Release,
+        &[],
+    );
+    assert_eq!(rel_out, rust_out);
+}

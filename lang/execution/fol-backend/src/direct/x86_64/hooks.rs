@@ -660,6 +660,24 @@ pub fn emit_runtime_hook(
             }
             Ok(())
         }
+        "str_char_index" => {
+            emit_load_str_parts(ctx, em, args[0], RDI, RSI)?;
+            emit_load_scalar_peeled(ctx, em, args[1], RDX)?;
+            em.b.call_sym("fol_rt_str_char_index");
+            if let Some(res_id) = res {
+                store_res_gpr(em, res_id, RAX)?;
+            }
+            Ok(())
+        }
+        "utf8_prefix_len" => emit_vec_to_gpr_call(ctx, em, args[0], res, "fol_rt_utf8_prefix_len"),
+        "bytes_valid_utf8" => {
+            emit_vec_to_gpr_call(ctx, em, args[0], res, "fol_rt_bytes_valid_utf8")
+        }
+        "str_bytes" => emit_str_to_vec_call(ctx, em, args[0], res, "fol_rt_str_bytes"),
+        "str_from_bytes" => emit_vec_to_str_call(ctx, em, args[0], res, "fol_rt_str_from_bytes"),
+        "str_chars" => emit_str_to_vec_call(ctx, em, args[0], res, "fol_rt_str_chars"),
+        "str_from_chars" => emit_vec_to_str_call(ctx, em, args[0], res, "fol_rt_str_from_chars"),
+        "bytes_equal_ct" => emit_str2_to_gpr_call(ctx, em, args, res, "fol_rt_bytes_equal_ct"),
         "str_byte" => {
             emit_load_str_parts(ctx, em, args[0], RDI, RSI)?;
             emit_load_scalar_peeled(ctx, em, args[1], RDX)?;
@@ -793,6 +811,15 @@ pub fn emit_runtime_hook(
             }
             Ok(())
         }
+        "parse_flt_strict" => {
+            emit_load_str_parts(ctx, em, args[0], RDI, RSI)?;
+            em.b.mov_ri(RDX, 0);
+            em.b.call_sym("fol_rt_parse_flt_strict");
+            if let Some(res_id) = res {
+                store_res_xmm64(em, res_id, 0)?;
+            }
+            Ok(())
+        }
         // Math
         "sqrt" => emit_f64_un_call(ctx, em, args[0], res, "fol_rt_sqrt_f64"),
         "sin" => emit_f64_un_call(ctx, em, args[0], res, "fol_rt_sin_f64"),
@@ -825,31 +852,87 @@ pub fn emit_runtime_hook(
             Ok(())
         }
         "flt_next_after" => emit_f64_bin_call(ctx, em, args, res, "fol_rt_next_after_f64"),
-        // Time and process metadata
+        // Time, threads, random, and process metadata
         "now_ms" => emit_nullary_gpr_call(em, res, "fol_rt_now_ms"),
         "now_ns" => emit_nullary_gpr_call(em, res, "fol_rt_now_ns"),
         "mono_ns" => emit_nullary_gpr_call(em, res, "fol_rt_mono_ns"),
         "clock_monotonic_ns" => emit_nullary_gpr_call(em, res, "fol_rt_clock_monotonic_ns"),
         "sleep_ms" => emit_gpr1_to_gpr_call(ctx, em, args[0], res, "fol_rt_sleep_ms"),
-        "process_id" => emit_nullary_gpr_call(em, res, "fol_rt_process_id"),
-        "arg_count" => emit_nullary_gpr_call(em, res, "fol_rt_arg_count"),
-        "arg_program" => emit_out_str_call(em, res, |em, out_reg| {
-            em.b.mov_rr(RDI, out_reg);
-            em.b.call_sym("fol_rt_arg_program");
+        "sleep_ns" => emit_gpr1_to_gpr_call(ctx, em, args[0], res, "fol_rt_sleep_ns"),
+        "cpu_count" => emit_nullary_gpr_call(em, res, "fol_rt_cpu_count"),
+        "thread_id" => emit_nullary_gpr_call(em, res, "fol_rt_thread_id"),
+        "thread_yield" => emit_nullary_gpr_call(em, res, "fol_rt_thread_yield"),
+        "random_int" => {
+            emit_load_scalar_peeled(ctx, em, args[0], RDI)?;
+            emit_load_scalar_peeled(ctx, em, args[1], RSI)?;
+            em.b.call_sym("fol_rt_random_int");
+            if let Some(res_id) = res {
+                store_res_gpr(em, res_id, RAX)?;
+            }
+            Ok(())
+        }
+        "random_flt" => {
+            em.b.call_sym("fol_rt_random_flt");
+            if let Some(res_id) = res {
+                store_res_xmm64(em, res_id, 0)?;
+            }
+            Ok(())
+        }
+        "random_bytes" => emit_out_vec_call(em, res, |em, out_reg| {
+            emit_load_scalar_peeled(ctx, em, args[0], RDI)?;
+            em.b.mov_rr(RSI, out_reg);
+            em.b.call_sym("fol_rt_random_bytes");
             Ok(())
         }),
+        "process_id" => emit_nullary_gpr_call(em, res, "fol_rt_process_id"),
+        "arg_count" => emit_nullary_gpr_call(em, res, "fol_rt_arg_count"),
+        "arg_program" => emit_nullary_str_call(em, res, "fol_rt_arg_program"),
         "arg_at" => emit_out_str_call(em, res, |em, out_reg| {
             emit_load_scalar_peeled(ctx, em, args[0], RDI)?;
             em.b.mov_rr(RSI, out_reg);
             em.b.call_sym("fol_rt_arg_at");
             Ok(())
         }),
-        "env_var" => emit_out_str_call(em, res, |em, out_reg| {
+        "env_var" => emit_str_to_str_call(ctx, em, args[0], res, "fol_rt_env_var"),
+        "set_env_var" => emit_str2_to_gpr_call(ctx, em, args, res, "fol_rt_set_env_var"),
+        "unset_env_var" => emit_str_to_gpr_call(ctx, em, args[0], res, "fol_rt_unset_env_var"),
+        "run_status" => {
             emit_load_str_parts(ctx, em, args[0], RDI, RSI)?;
-            em.b.mov_rr(RDX, out_reg);
-            em.b.call_sym("fol_rt_env_var");
+            let _ = emit_load_value_addr(ctx, em, args[1], RDX)?;
+            em.b.call_sym("fol_rt_run_status");
+            if let Some(res_id) = res {
+                store_res_gpr(em, res_id, RAX)?;
+            }
             Ok(())
-        }),
+        }
+        "shell" => emit_str_to_gpr_call(ctx, em, args[0], res, "fol_rt_shell"),
+        "shell_out" => emit_str_to_str_call(ctx, em, args[0], res, "fol_rt_shell_out"),
+        // Filesystem hooks
+        "file_exists" => emit_str_to_gpr_call(ctx, em, args[0], res, "fol_rt_file_exists"),
+        "is_file" => emit_str_to_gpr_call(ctx, em, args[0], res, "fol_rt_is_file"),
+        "is_dir" => emit_str_to_gpr_call(ctx, em, args[0], res, "fol_rt_is_dir"),
+        "file_size" => emit_str_to_gpr_call(ctx, em, args[0], res, "fol_rt_file_size"),
+        "file_mtime" => emit_str_to_gpr_call(ctx, em, args[0], res, "fol_rt_file_mtime"),
+        "read_file" => emit_str_to_str_call(ctx, em, args[0], res, "fol_rt_read_file"),
+        "write_file" => emit_str2_to_gpr_call(ctx, em, args, res, "fol_rt_write_file"),
+        "append_file" => emit_str2_to_gpr_call(ctx, em, args, res, "fol_rt_append_file"),
+        "rename_file" => emit_str2_to_gpr_call(ctx, em, args, res, "fol_rt_rename_file"),
+        "copy_file" => emit_str2_to_gpr_call(ctx, em, args, res, "fol_rt_copy_file"),
+        "remove_file" => emit_str_to_gpr_call(ctx, em, args[0], res, "fol_rt_remove_file"),
+        "make_dir" => emit_str_to_gpr_call(ctx, em, args[0], res, "fol_rt_make_dir"),
+        "current_dir" => emit_nullary_str_call(em, res, "fol_rt_current_dir"),
+        "temp_dir" => emit_nullary_str_call(em, res, "fol_rt_temp_dir"),
+        "home_dir" => emit_nullary_str_call(em, res, "fol_rt_home_dir"),
+        "read_bytes" => emit_str_to_vec_call(ctx, em, args[0], res, "fol_rt_read_bytes"),
+        "write_bytes" => {
+            emit_load_str_parts(ctx, em, args[0], RDI, RSI)?;
+            let _ = emit_load_value_addr(ctx, em, args[1], RDX)?;
+            em.b.call_sym("fol_rt_write_bytes");
+            if let Some(res_id) = res {
+                store_res_gpr(em, res_id, RAX)?;
+            }
+            Ok(())
+        }
         // Terminal hooks
         "term_cols" => emit_nullary_gpr_call(em, res, "fol_rt_term_cols"),
         "term_rows" => emit_nullary_gpr_call(em, res, "fol_rt_term_rows"),
@@ -1251,6 +1334,79 @@ fn emit_str_to_str_call(
     })
 }
 
+fn emit_str2_to_gpr_call(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    args: &[LoweredLocalId],
+    res: Option<LoweredLocalId>,
+    sym: &str,
+) -> BackendResult<()> {
+    emit_load_str_parts(ctx, em, args[0], RDI, RSI)?;
+    emit_load_str_parts(ctx, em, args[1], RDX, RCX)?;
+    em.b.call_sym(sym);
+    if let Some(res_id) = res {
+        store_res_gpr(em, res_id, RAX)?;
+    }
+    Ok(())
+}
+
+fn emit_nullary_str_call(
+    em: &mut RoutineEmitter<'_>,
+    res: Option<LoweredLocalId>,
+    sym: &str,
+) -> BackendResult<()> {
+    emit_out_str_call(em, res, |em, out_reg| {
+        em.b.mov_rr(RDI, out_reg);
+        em.b.call_sym(sym);
+        Ok(())
+    })
+}
+
+fn emit_vec_to_gpr_call(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    arg_id: LoweredLocalId,
+    res: Option<LoweredLocalId>,
+    sym: &str,
+) -> BackendResult<()> {
+    let _ = emit_load_value_addr(ctx, em, arg_id, RDI)?;
+    em.b.call_sym(sym);
+    if let Some(res_id) = res {
+        store_res_gpr(em, res_id, RAX)?;
+    }
+    Ok(())
+}
+
+fn emit_vec_to_str_call(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    arg_id: LoweredLocalId,
+    res: Option<LoweredLocalId>,
+    sym: &str,
+) -> BackendResult<()> {
+    emit_out_str_call(em, res, |em, out_reg| {
+        let _ = emit_load_value_addr(ctx, em, arg_id, RDI)?;
+        em.b.mov_rr(RSI, out_reg);
+        em.b.call_sym(sym);
+        Ok(())
+    })
+}
+
+fn emit_str_to_vec_call(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    arg_id: LoweredLocalId,
+    res: Option<LoweredLocalId>,
+    sym: &str,
+) -> BackendResult<()> {
+    emit_out_vec_call(em, res, |em, out_reg| {
+        emit_load_str_parts(ctx, em, arg_id, RDI, RSI)?;
+        em.b.mov_rr(RDX, out_reg);
+        em.b.call_sym(sym);
+        Ok(())
+    })
+}
+
 fn emit_out_str_call(
     em: &mut RoutineEmitter<'_>,
     res: Option<LoweredLocalId>,
@@ -1265,6 +1421,24 @@ fn emit_out_str_call(
         em.b.mov_rr(RBX, super::emit::RSP);
         body(em, RBX)?;
         em.b.emit_add_rsp(16);
+        Ok(())
+    }
+}
+
+fn emit_out_vec_call(
+    em: &mut RoutineEmitter<'_>,
+    res: Option<LoweredLocalId>,
+    body: impl FnOnce(&mut RoutineEmitter<'_>, u8) -> BackendResult<()>,
+) -> BackendResult<()> {
+    if let Some(res_id) = res {
+        let res_off = em.local_off(res_id)?;
+        em.b.lea_rbp(RBX, res_off);
+        body(em, RBX)
+    } else {
+        em.b.emit_sub_rsp(32);
+        em.b.mov_rr(RBX, super::emit::RSP);
+        body(em, RBX)?;
+        em.b.emit_add_rsp(32);
         Ok(())
     }
 }

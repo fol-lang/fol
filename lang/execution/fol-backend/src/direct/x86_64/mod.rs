@@ -143,6 +143,7 @@ pub struct ModuleContext<'a> {
     pub overflow_checks: bool,
     pub layout: LayoutCache<'a>,
     pub routines: HashMap<LoweredRoutineId, &'a LoweredRoutine>,
+    pub routine_packages: HashMap<LoweredRoutineId, &'a PackageIdentity>,
     pub globals: HashMap<LoweredGlobalId, &'a LoweredGlobal>,
     pub globals_by_symbol: HashMap<(PackageIdentity, SymbolId), LoweredGlobalId>,
     pub text: Section,
@@ -180,11 +181,13 @@ impl<'a> ModuleContext<'a> {
         overflow_checks: bool,
     ) -> Self {
         let mut routines = HashMap::new();
+        let mut routine_packages = HashMap::new();
         let mut globals = HashMap::new();
         let mut globals_by_symbol = HashMap::new();
         for package in workspace.packages() {
             for (&rid, routine) in &package.routine_decls {
                 routines.insert(rid, routine);
+                routine_packages.insert(rid, &package.identity);
             }
             for (&gid, global) in &package.global_decls {
                 globals.insert(gid, global);
@@ -198,6 +201,7 @@ impl<'a> ModuleContext<'a> {
             overflow_checks,
             layout: LayoutCache::new(workspace),
             routines,
+            routine_packages,
             globals,
             globals_by_symbol,
             text: Section::text(Arch::X86_64),
@@ -234,6 +238,10 @@ impl<'a> ModuleContext<'a> {
                 format!("routine {:?} is missing from workspace", id),
             )
         })
+    }
+
+    pub fn routine_package(&self, id: LoweredRoutineId) -> Option<&'a PackageIdentity> {
+        self.routine_packages.get(&id).copied()
     }
 
     pub fn global(&self, id: LoweredGlobalId) -> BackendResult<&'a LoweredGlobal> {

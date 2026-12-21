@@ -69,6 +69,14 @@ pub const SUPPORTED_RUNTIME_HOOKS: &[&str] = &[
     "chr_width",
     "str_sub",
     "str_char",
+    "str_char_index",
+    "str_chars",
+    "str_from_chars",
+    "str_bytes",
+    "str_from_bytes",
+    "bytes_valid_utf8",
+    "utf8_prefix_len",
+    "bytes_equal_ct",
     "str_byte",
     "byte_to_str",
     "chr_to_str",
@@ -86,13 +94,14 @@ pub const SUPPORTED_RUNTIME_HOOKS: &[&str] = &[
     "flt_to_str_exact",
     "parse_int",
     "parse_flt",
+    "parse_flt_strict",
     "chr_upper",
     "chr_lower",
     "chr_is_alpha",
     "chr_is_digit",
     "chr_is_space",
     "hash_bytes",
-    // Math, time, and process metadata
+    // Math, time, threads, random, and process metadata
     "sqrt",
     "sin",
     "cos",
@@ -120,11 +129,41 @@ pub const SUPPORTED_RUNTIME_HOOKS: &[&str] = &[
     "mono_ns",
     "clock_monotonic_ns",
     "sleep_ms",
+    "sleep_ns",
+    "cpu_count",
+    "thread_id",
+    "thread_yield",
+    "random_int",
+    "random_flt",
+    "random_bytes",
     "process_id",
     "arg_count",
     "arg_program",
     "arg_at",
     "env_var",
+    "set_env_var",
+    "unset_env_var",
+    "run_status",
+    "shell",
+    "shell_out",
+    // Filesystem hooks
+    "file_exists",
+    "is_file",
+    "is_dir",
+    "file_size",
+    "file_mtime",
+    "read_file",
+    "write_file",
+    "append_file",
+    "rename_file",
+    "copy_file",
+    "remove_file",
+    "make_dir",
+    "current_dir",
+    "temp_dir",
+    "home_dir",
+    "read_bytes",
+    "write_bytes",
     // Terminal hooks
     "term_cols",
     "term_rows",
@@ -132,6 +171,105 @@ pub const SUPPORTED_RUNTIME_HOOKS: &[&str] = &[
     "read_key",
     "read_key_ms",
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StdFastPathKind {
+    StrToInt(&'static str),
+    SliceToStr(&'static str),
+}
+
+pub(crate) fn classify_hosted_std_fast_path(
+    package_identity: &PackageIdentity,
+    routine: &LoweredRoutine,
+    type_table: &fol_lower::LoweredTypeTable,
+) -> Option<StdFastPathKind> {
+    if routine.receiver_type.is_some()
+        || routine.params.len() != 1
+        || !routine.mutex_params.is_empty()
+        || routine.asm_spec.is_some()
+    {
+        return None;
+    }
+    let sig_id = routine.signature?;
+    let Some(LoweredType::Routine(sig)) = type_table.get(sig_id) else {
+        return None;
+    };
+    if sig.error_type.is_some() || sig.params.len() != 1 {
+        return None;
+    }
+    let is_std_pkg = matches!(
+        package_identity.source_kind,
+        fol_resolver::PackageSourceKind::Standard | fol_resolver::PackageSourceKind::Package
+    ) && (matches!(
+        package_identity.display_name.as_str(),
+        "std" | "hash" | "codec"
+    ) || package_identity.canonical_root.ends_with("/std")
+        || package_identity.canonical_root.ends_with("\\std")
+        || package_identity.canonical_root.ends_with("/std/hash")
+        || package_identity.canonical_root.ends_with("/std/codec"));
+    if !is_std_pkg {
+        return None;
+    }
+    let is_str = |ty: LoweredTypeId| {
+        matches!(
+            type_table.get(ty),
+            Some(LoweredType::Builtin(LoweredBuiltinType::Str))
+        )
+    };
+    let is_int = |ty: LoweredTypeId| {
+        matches!(
+            type_table.get(ty),
+            Some(LoweredType::Builtin(LoweredBuiltinType::Int(
+                IntWidth::DEFAULT
+            )))
+        )
+    };
+    let is_borrowed_u8_vec = |ty: LoweredTypeId| match type_table.get(ty) {
+        Some(LoweredType::Borrowed {
+            inner,
+            mutable: false,
+        }) => match type_table.get(*inner) {
+            Some(LoweredType::Vector { element_type }) => matches!(
+                type_table.get(*element_type),
+                Some(LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::U8)))
+            ),
+            _ => false,
+        },
+        _ => false,
+    };
+    let param_ty = sig.params[0];
+    let ret_ty = sig.return_type?;
+    match routine.name.as_str() {
+        "sha256_bytes_hex" if is_borrowed_u8_vec(param_ty) && is_str(ret_ty) => {
+            Some(StdFastPathKind::SliceToStr("fol_rt_fast_sha256_bytes_hex"))
+        }
+        "sha256_hex" if is_str(param_ty) && is_str(ret_ty) => {
+            Some(StdFastPathKind::SliceToStr("fol_rt_fast_sha256_bytes_hex"))
+        }
+        "fnv1a" if is_str(param_ty) && is_int(ret_ty) => {
+            Some(StdFastPathKind::StrToInt("fol_rt_fast_fnv1a_32"))
+        }
+        "crc32" if is_str(param_ty) && is_int(ret_ty) => {
+            Some(StdFastPathKind::StrToInt("fol_rt_fast_crc32"))
+        }
+        "crc32_hex" if is_str(param_ty) && is_str(ret_ty) => {
+            Some(StdFastPathKind::SliceToStr("fol_rt_fast_crc32_hex"))
+        }
+        "hex_encode" if is_str(param_ty) && is_str(ret_ty) => {
+            Some(StdFastPathKind::SliceToStr("fol_rt_fast_hex_encode"))
+        }
+        "hex_decode" if is_str(param_ty) && is_str(ret_ty) => {
+            Some(StdFastPathKind::SliceToStr("fol_rt_fast_hex_decode"))
+        }
+        "base64_encode" if is_str(param_ty) && is_str(ret_ty) => {
+            Some(StdFastPathKind::SliceToStr("fol_rt_fast_base64_encode"))
+        }
+        "base64_decode" if is_str(param_ty) && is_str(ret_ty) => {
+            Some(StdFastPathKind::SliceToStr("fol_rt_fast_base64_decode"))
+        }
+        _ => None,
+    }
+}
 
 pub fn is_supported_runtime_hook(name: &str) -> bool {
     SUPPORTED_RUNTIME_HOOKS.contains(&name)
@@ -902,7 +1040,7 @@ impl<'a> EligibilityChecker<'a> {
     }
 
     fn inspect_routine(&mut self, rid: LoweredRoutineId) -> Result<(), DirectIneligibleReason> {
-        let (_, routine) = self.routines.get(&rid).copied().ok_or_else(|| {
+        let (package, routine) = self.routines.get(&rid).copied().ok_or_else(|| {
             DirectIneligibleReason::new(
                 "missing-routine",
                 format!("reachable routine {:?} is missing from workspace", rid),
@@ -922,6 +1060,13 @@ impl<'a> EligibilityChecker<'a> {
         self.validate_type(sig_id)?;
         if let Some(receiver_ty) = routine.receiver_type {
             self.validate_type(receiver_ty)?;
+        }
+
+        if classify_hosted_std_fast_path(&package.identity, routine, self.workspace.type_table())
+            .is_some()
+        {
+            self.needs_runtime_archive = true;
+            return Ok(());
         }
 
         let uses_native_asm = match &routine.asm_spec {

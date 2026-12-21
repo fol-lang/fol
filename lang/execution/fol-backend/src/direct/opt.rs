@@ -1,6 +1,6 @@
 //! IR-level optimization passes for the direct x86_64 backend.
 
-use super::eligibility::DirectEligibilityPlan;
+use super::eligibility::{classify_hosted_std_fast_path, DirectEligibilityPlan};
 use crate::BackendBuildProfile;
 use fol_intrinsics::intrinsic_by_id;
 use fol_lower::{
@@ -50,8 +50,12 @@ pub fn optimize_direct_workspace(
     let mut hints = DirectOptHints::default();
     let reachable = plan.reachable_routines.clone();
     for package in workspace.packages_mut() {
+        let pkg_identity = package.identity.clone();
         for (&rid, routine) in &mut package.routine_decls {
             if !reachable.contains(&rid) || routine.blocks.is_empty() {
+                continue;
+            }
+            if classify_hosted_std_fast_path(&pkg_identity, routine, &type_info.table).is_some() {
                 continue;
             }
             if routine
@@ -652,6 +656,8 @@ fn inline_small_routines(
         for package in workspace.packages() {
             for (&rid, routine) in &package.routine_decls {
                 if plan.reachable_routines.contains(&rid)
+                    && classify_hosted_std_fast_path(&package.identity, routine, &type_info.table)
+                        .is_none()
                     && is_inline_candidate(routine, plan, type_info, max_callee_instrs, leaf_only)
                 {
                     candidates.insert(rid, routine.clone());
@@ -664,8 +670,13 @@ fn inline_small_routines(
 
         let mut round_changed = false;
         for package in workspace.packages_mut() {
+            let pkg_identity = package.identity.clone();
             for (&caller_id, caller) in &mut package.routine_decls {
                 if !plan.reachable_routines.contains(&caller_id) {
+                    continue;
+                }
+                if classify_hosted_std_fast_path(&pkg_identity, caller, &type_info.table).is_some()
+                {
                     continue;
                 }
                 if caller
@@ -1148,10 +1159,10 @@ fn remap_instr_kind(
 }
 
 fn recompute_reachable_routines(workspace: &LoweredWorkspace, plan: &mut DirectEligibilityPlan) {
-    let mut by_id: HashMap<LoweredRoutineId, &LoweredRoutine> = HashMap::new();
+    let mut by_id: HashMap<LoweredRoutineId, (&PackageIdentity, &LoweredRoutine)> = HashMap::new();
     for package in workspace.packages() {
         for (&rid, routine) in &package.routine_decls {
-            by_id.insert(rid, routine);
+            by_id.insert(rid, (&package.identity, routine));
         }
     }
 
@@ -1169,9 +1180,12 @@ fn recompute_reachable_routines(workspace: &LoweredWorkspace, plan: &mut DirectE
     }
 
     while let Some(rid) = queue.pop_front() {
-        let Some(&routine) = by_id.get(&rid) else {
+        let Some(&(pkg_identity, routine)) = by_id.get(&rid) else {
             continue;
         };
+        if classify_hosted_std_fast_path(pkg_identity, routine, workspace.type_table()).is_some() {
+            continue;
+        }
         for block in routine.blocks.iter() {
             for &iid in &block.instructions {
                 let Some(instr) = routine.instructions.get(iid) else {
