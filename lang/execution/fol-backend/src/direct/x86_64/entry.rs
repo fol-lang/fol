@@ -693,7 +693,12 @@ fn topo_sort_globals(ctx: &ModuleContext<'_>) -> BackendResult<Vec<LoweredGlobal
 }
 
 pub fn emit_c_main(ctx: &mut ModuleContext<'_>) -> BackendResult<Function> {
-    let entry_id = ctx.plan.entry_routine;
+    let entry_id = ctx.plan.entry_routine.ok_or_else(|| {
+        BackendError::new(
+            BackendErrorKind::InvalidInput,
+            "cannot emit C main without an entry routine",
+        )
+    })?;
     let entry_routine = ctx.routine(entry_id)?;
     let entry_abi = ctx.layout.routine_abi(entry_routine)?;
     let entry_sym = ctx.routine_symbol(entry_id)?;

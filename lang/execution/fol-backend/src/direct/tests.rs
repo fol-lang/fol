@@ -3636,3 +3636,445 @@ pro[] main(): int = {
 "#,
     );
 }
+
+#[test]
+fn direct_native_link_plan_and_build_system_lib_eligibility() {
+    use fol_build::link_plan::{LinkAtomOrigin, NativeLinkAtom, NativeLinkPlan};
+    use fol_build::native::{NativeArtifactKind, NativeLinkMode};
+    use std::ffi::OsString;
+
+    let target = fol_types::ResolvedTarget::resolve("x86_64-unknown-linux-gnu").unwrap();
+    let mut plan = NativeLinkPlan::new("demo", target.clone());
+    plan.set_soname("libdemo.so.1");
+    plan.push_search_path("/usr/lib");
+    plan.push_search_path("/opt/custom lib");
+    plan.push(NativeLinkAtom::local_artifact(
+        "first",
+        "/tmp/libfirst.a",
+        NativeArtifactKind::StaticLibrary,
+        target.clone(),
+    ));
+    plan.push(NativeLinkAtom::system_library(
+        "ssl",
+        NativeLinkMode::Dynamic,
+    ));
+    plan.push(NativeLinkAtom::system_library(
+        "crypto",
+        NativeLinkMode::Static,
+    ));
+    // Repeat archive to verify exact order and non-deduplication.
+    plan.push(NativeLinkAtom::local_artifact(
+        "first",
+        "/tmp/libfirst.a",
+        NativeArtifactKind::StaticLibrary,
+        target.clone(),
+    ));
+    plan.push(NativeLinkAtom {
+        origin: LinkAtomOrigin::ExactFile,
+        name: "bare".to_string(),
+        path: None,
+        kind: NativeArtifactKind::SharedLibrary,
+        mode: NativeLinkMode::Dynamic,
+        target: None,
+        digest: None,
+    });
+
+    let shared_args =
+        super::link::native_link_plan_to_cc_args(&plan, BackendProductKind::SharedLibrary);
+    let expected_shared: Vec<OsString> = vec![
+        "-Wl,-soname",
+        "-Wl,libdemo.so.1",
+        "-L",
+        "/usr/lib",
+        "-L",
+        "/opt/custom lib",
+        "/tmp/libfirst.a",
+        "-lssl",
+        "-Wl,-Bstatic",
+        "-lcrypto",
+        "-Wl,-Bdynamic",
+        "/tmp/libfirst.a",
+        "-lbare",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+    assert_eq!(shared_args, expected_shared);
+
+    let exe_args = super::link::native_link_plan_to_cc_args(&plan, BackendProductKind::Executable);
+    assert_eq!(exe_args, expected_shared[2..]);
+
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .expect("workspace root");
+    let example_main = repo_root.join("examples/build_system_lib/src/main.fol");
+    let workspace = lowered_workspace_from_entry_path(&example_main);
+    let session = BackendSession::new(workspace);
+
+    let mut ssl_plan = NativeLinkPlan::new("demo", target);
+    ssl_plan.push_search_path("/usr/lib");
+    ssl_plan.push(NativeLinkAtom::system_library(
+        "ssl",
+        NativeLinkMode::Dynamic,
+    ));
+
+    let cfg = BackendConfig {
+        target: BackendTarget::DirectDev,
+        build_profile: BackendBuildProfile::Debug,
+        mode: BackendMode::BuildArtifact,
+        native_link_plan: Some(ssl_plan),
+        ..BackendConfig::default()
+    };
+    let elig = super::check_direct_eligibility(&session, &cfg)
+        .expect("examples/build_system_lib with NativeLinkPlan should be direct-eligible");
+    assert!(elig.entry_routine.is_some());
+}
+
+#[test]
+fn direct_static_and_shared_library_products() {
+    use fol_build::link_plan::NativeLinkPlan;
+    use fol_build::option::BuildOptimizeMode;
+    use fol_build::plan::{ResolvedArtifactKind, ResolvedArtifactPlan};
+
+    let make_lib_config =
+        |kind: ResolvedArtifactKind, name: &str, soname: Option<&str>| -> BackendConfig {
+            let target = fol_types::ResolvedTarget::resolve("x86_64-unknown-linux-gnu").unwrap();
+            let native_link_plan = soname.map(|s| {
+                let mut lp = NativeLinkPlan::new(name, target.clone());
+                lp.set_soname(s);
+                lp
+            });
+            BackendConfig {
+                target: BackendTarget::DirectDev,
+                build_profile: BackendBuildProfile::Debug,
+                mode: BackendMode::BuildArtifact,
+                machine_target: target.clone(),
+                native_link_plan,
+                artifact_plan: Some(ResolvedArtifactPlan {
+                    name: name.to_string(),
+                    kind,
+                    provenance: Default::default(),
+                    root_source: "src/lib.fol".to_string(),
+                    inputs: Vec::new(),
+                    fol_model: Default::default(),
+                    target,
+                    optimize: BuildOptimizeMode::Debug,
+                    board: None,
+                    abi: Default::default(),
+                    link_plan: Default::default(),
+                    native_attachments: Default::default(),
+                    outputs: Vec::new(),
+                    installs: Vec::new(),
+                }),
+                ..BackendConfig::default()
+            }
+        };
+
+    let src_dir = fol_testkit::TempFixture::new("direct_lib_products_src");
+    fs::create_dir_all(src_dir.path()).unwrap();
+    let pure_lib = src_dir.path().join("pure_lib.fol");
+    fs::write(
+        &pure_lib,
+        "fun[exp] scale3(x: int[64]): int[64] = {\n    return .wrapping_mul(x, 3);\n};\n",
+    )
+    .unwrap();
+
+    let workspace = lowered_workspace_from_entry_path(&pure_lib);
+    let session = BackendSession::new(workspace);
+
+    // 1. StaticLibrary (.a)
+    let static_cfg = make_lib_config(ResolvedArtifactKind::StaticLibrary, "purelib", None);
+    let static_plan = super::check_direct_eligibility(&session, &static_cfg)
+        .expect("pure static library should be direct-eligible");
+    assert!(static_plan.entry_routine.is_none());
+    assert!(!static_plan.needs_runtime_archive);
+    let static_out = fol_testkit::TempFixture::new("direct_lib_static_out");
+    let BackendArtifact::CompiledBinary {
+        binary_path: archive_path,
+        ..
+    } = emit_backend_artifact(&session, &static_cfg, static_out.path())
+        .expect("direct staticlib emission should succeed")
+    else {
+        panic!("expected CompiledBinary for static library");
+    };
+    let archive_bytes = fs::read(&archive_path).expect("static archive should be readable");
+    assert!(
+        archive_bytes.starts_with(b"!<arch>\n"),
+        "static library must have standard ar magic"
+    );
+
+    // 2. SharedLibrary (.so) with soname
+    let shared_cfg = make_lib_config(
+        ResolvedArtifactKind::SharedLibrary,
+        "purelib",
+        Some("libpurelib.so.1"),
+    );
+    let shared_out = fol_testkit::TempFixture::new("direct_lib_shared_out");
+    let BackendArtifact::CompiledBinary {
+        binary_path: shared_path,
+        ..
+    } = emit_backend_artifact(&session, &shared_cfg, shared_out.path())
+        .expect("direct sharedlib emission should succeed")
+    else {
+        panic!("expected CompiledBinary for shared library");
+    };
+    let shared_bytes = fs::read(&shared_path).expect("shared library should be readable");
+    assert_eq!(&shared_bytes[0..4], b"\x7fELF", "not an ELF file");
+    assert_eq!(shared_bytes[4], 2, "not ELF64");
+    assert_eq!(shared_bytes[5], 1, "not little-endian");
+    assert_eq!(
+        u16::from_le_bytes([shared_bytes[16], shared_bytes[17]]),
+        3,
+        "shared library must be ET_DYN"
+    );
+    assert_eq!(
+        u16::from_le_bytes([shared_bytes[18], shared_bytes[19]]),
+        0x3e,
+        "shared library must be EM_X86_64"
+    );
+
+    // Verify neither library exports a `main` symbol and both link cleanly into a C program.
+    if let Ok(nm_out) = Command::new("nm").arg(&archive_path).output() {
+        let nm_text = String::from_utf8_lossy(&nm_out.stdout);
+        assert!(
+            !nm_text.lines().any(|l| l.ends_with(" T main")),
+            "static library must not define main:\n{nm_text}"
+        );
+    }
+    if let Ok(nm_out) = Command::new("nm").arg("-D").arg(&shared_path).output() {
+        let nm_text = String::from_utf8_lossy(&nm_out.stdout);
+        assert!(
+            !nm_text.lines().any(|l| l.ends_with(" T main")),
+            "shared library must not define main:\n{nm_text}"
+        );
+    }
+    let c_src = src_dir.path().join("consumer.c");
+    fs::write(&c_src, "int main(void) { return 0; }\n").unwrap();
+    let static_exe = src_dir.path().join("use_static");
+    let link_static = Command::new("cc")
+        .arg(&c_src)
+        .arg(&archive_path)
+        .arg("-o")
+        .arg(&static_exe)
+        .output()
+        .expect("cc should run");
+    assert!(
+        link_static.status.success(),
+        "C link against direct staticlib failed:\n{}",
+        String::from_utf8_lossy(&link_static.stderr)
+    );
+    assert!(Command::new(&static_exe).status().unwrap().success());
+
+    let shared_parent = Path::new(&shared_path).parent().unwrap();
+    let soname_link = shared_parent.join("libpurelib.so.1");
+    let _ = fs::remove_file(&soname_link);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&shared_path, &soname_link).unwrap();
+
+    let shared_exe = src_dir.path().join("use_shared");
+    let link_shared = Command::new("cc")
+        .arg(&c_src)
+        .arg(&shared_path)
+        .arg(format!("-Wl,-rpath,{}", shared_parent.display()))
+        .arg("-o")
+        .arg(&shared_exe)
+        .output()
+        .expect("cc should run");
+    assert!(
+        link_shared.status.success(),
+        "C link against direct sharedlib failed:\n{}",
+        String::from_utf8_lossy(&link_shared.stderr)
+    );
+    assert!(Command::new(&shared_exe).status().unwrap().success());
+
+    // 3. Object (.o)
+    let obj_cfg = make_lib_config(ResolvedArtifactKind::Object, "purelib", None);
+    let obj_out = fol_testkit::TempFixture::new("direct_lib_obj_out");
+    let BackendArtifact::CompiledBinary {
+        binary_path: obj_path,
+        ..
+    } = emit_backend_artifact(&session, &obj_cfg, obj_out.path())
+        .expect("direct object emission should succeed")
+    else {
+        panic!("expected CompiledBinary for object");
+    };
+    let obj_bytes = fs::read(&obj_path).expect("object should be readable");
+    assert_eq!(&obj_bytes[0..4], b"\x7fELF");
+    assert_eq!(u16::from_le_bytes([obj_bytes[16], obj_bytes[17]]), 1);
+    assert_eq!(u16::from_le_bytes([obj_bytes[18], obj_bytes[19]]), 0x3e);
+
+    // 4. StaticLibrary requiring runtime archive falls back cleanly, while SharedLibrary builds directly.
+    let rt_lib = src_dir.path().join("rt_lib.fol");
+    fs::write(
+        &rt_lib,
+        "fun[exp] checked_mul(x: int): int = {\n    return x * 3;\n};\n",
+    )
+    .unwrap();
+    let rt_session = BackendSession::new(lowered_workspace_from_entry_path(&rt_lib));
+    let rt_static_cfg = make_lib_config(ResolvedArtifactKind::StaticLibrary, "rtlib", None);
+    assert_eq!(
+        super::check_direct_eligibility(&rt_session, &rt_static_cfg)
+            .unwrap_err()
+            .code,
+        "staticlib-needs-runtime"
+    );
+    let rt_shared_cfg = make_lib_config(ResolvedArtifactKind::SharedLibrary, "rtlib", None);
+    let rt_shared_out = fol_testkit::TempFixture::new("direct_lib_rt_shared_out");
+    let BackendArtifact::CompiledBinary {
+        binary_path: rt_shared_path,
+        ..
+    } = emit_backend_artifact(&rt_session, &rt_shared_cfg, rt_shared_out.path())
+        .expect("shared library with runtime should build directly")
+    else {
+        panic!("expected CompiledBinary for runtime shared library");
+    };
+    let rt_shared_bytes = fs::read(&rt_shared_path).unwrap();
+    assert_eq!(
+        u16::from_le_bytes([rt_shared_bytes[16], rt_shared_bytes[17]]),
+        3
+    );
+}
+
+#[test]
+fn diff_feature_gated_asm_cpuid_dispatch() {
+    let fixture = fol_testkit::TempFixture::new("diff_asm_cpuid_ext");
+    fs::create_dir_all(fixture.path()).unwrap();
+    fs::write(
+        fixture.path().join("ext_kern.asm"),
+        r#"
+.arch x86_64
+.abi sysv64
+.section .rodata, align=8
+.sym bias_val:
+    .u64 11
+.section .text, align=16
+.export fn ext_add_bias(a: i64, b: i64) -> i64 {
+    lea $ret, [$a + $b]
+    add $ret, [rip + @bias_val]
+    ret
+}
+"#,
+    )
+    .unwrap();
+    let main_path = fixture.path().join("main.fol");
+    fs::write(
+        &main_path,
+        r#"
+use ext_kern: asm = { "ext_kern.asm" };
+
+asm[] tier_tag(x: int[64]): int[64] = {
+    x86_64+avx2+fma = {
+        lea $ret, [$x + 200]
+        ret
+    };
+    x86_64+avx2 = {
+        lea $ret, [$x + 100]
+        ret
+    };
+    x86_64+bmi2 = {
+        lea $ret, [$x + 50]
+        ret
+    };
+    x86_64 = {
+        lea $ret, [$x + 10]
+        ret
+    };
+};
+
+asm[] preserve_six_args(
+    a: int[64], b: int[64], c: int[64], d: int[64], e: int[64], f: int[64]
+): int[64] = {
+    x86_64+avx2 = {
+        mov rax, $a
+        imul rax, 100000
+        mov r10, $b
+        imul r10, 10000
+        add rax, r10
+        mov r10, $c
+        imul r10, 1000
+        add rax, r10
+        mov r10, $d
+        imul r10, 100
+        add rax, r10
+        mov r10, $e
+        imul r10, 10
+        add rax, r10
+        add rax, $f
+        ret
+    };
+    x86_64+bmi2 = {
+        mov rax, $a
+        imul rax, 100000
+        mov r10, $b
+        imul r10, 10000
+        add rax, r10
+        mov r10, $c
+        imul r10, 1000
+        add rax, r10
+        mov r10, $d
+        imul r10, 100
+        add rax, r10
+        mov r10, $e
+        imul r10, 10
+        add rax, r10
+        add rax, $f
+        ret
+    };
+    x86_64 = {
+        mov rax, $a
+        imul rax, 100000
+        mov r10, $b
+        imul r10, 10000
+        add rax, r10
+        mov r10, $c
+        imul r10, 1000
+        add rax, r10
+        mov r10, $d
+        imul r10, 100
+        add rax, r10
+        mov r10, $e
+        imul r10, 10
+        add rax, r10
+        add rax, $f
+        ret
+    };
+};
+
+asm[] feat_with_fallback(x: int[64], y: int[64], z: int[64], w: int[64]): int[64] = {
+    x86_64+sse4_2 = {
+        mov rax, $x
+        add rax, $y
+        add rax, $z
+        add rax, $w
+        ret
+    };
+    fallback = {
+        return x + y + z + w;
+    };
+};
+
+pro[] main(): int = {
+    .echo(tier_tag(7));
+    .echo(preserve_six_args(1, 2, 3, 4, 5, 6));
+    .echo(feat_with_fallback(10, 20, 30, 40));
+    .echo(ext_kern::ext_add_bias(15, 16));
+    return 0;
+};
+"#,
+    )
+    .unwrap();
+
+    let (direct_out, rust_out) =
+        compile_direct_and_rust("diff_feature_gated_asm_cpuid_dispatch", &main_path, &[]);
+    assert_eq!(direct_out, rust_out);
+    assert_eq!(direct_out.0, Some(0));
+    assert!(
+        direct_out.1.contains("123456")
+            && direct_out.1.contains("100")
+            && direct_out.1.contains("42"),
+        "unexpected stdout:\n{}",
+        direct_out.1
+    );
+}

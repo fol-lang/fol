@@ -85,9 +85,17 @@ pub fn emit_routine(
     ctx: &mut ModuleContext<'_>,
     routine_id: LoweredRoutineId,
 ) -> BackendResult<Function> {
+    let fn_name = ctx.routine_symbol(routine_id)?;
+    emit_routine_with_name(ctx, routine_id, fn_name)
+}
+
+pub fn emit_routine_with_name(
+    ctx: &mut ModuleContext<'_>,
+    routine_id: LoweredRoutineId,
+    fn_name: String,
+) -> BackendResult<Function> {
     let routine = ctx.routine(routine_id)?;
     let frame = ctx.layout.frame_layout(routine)?;
-    let fn_name = ctx.routine_symbol(routine_id)?;
     let mutex_panic_sym = if !frame.mutex_guard_offsets.is_empty() {
         Some(ctx.intern_str(b"mutex access requires .lock()"))
     } else {

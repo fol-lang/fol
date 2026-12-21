@@ -11,9 +11,10 @@ use super::layout::{
     checked_align_up, LayoutCache, ParamAbi, ParamLoc, RoutineAbi, TypeLayout, ValueClass,
 };
 use crate::{BackendConfig, BackendError, BackendErrorKind, BackendResult, BackendSession};
-use asma::ir::{AbiParam, AbiSignature, AbiType, DataItem, Function, Module, Section};
+use asma::ir::{AbiParam, AbiSignature, AbiType, DataItem, Function, Module, Operand, Section};
 use asma::syntax::BodyParseContext;
 use asma::target::{Arch, CallingConv, TargetSpec};
+use emit::{mem_rsp, reg32, reg64, FnBuilder, R10, R11, RAX, RBX, RCX, RDX};
 use fol_lower::{
     LoweredAsmArm, LoweredAsmSpec, LoweredBuiltinType, LoweredGlobal, LoweredGlobalId,
     LoweredRoutine, LoweredRoutineId, LoweredRoutineType, LoweredType, LoweredTypeId,
@@ -36,23 +37,74 @@ pub fn emit_x86_64_object(
 
     ctx.emit_global_bss_slots()?;
 
+    let is_library = plan.entry_routine.is_none();
+    let entry_pkg_routines = &workspace.entry_package().routine_decls;
     let reachable: Vec<LoweredRoutineId> = plan.reachable_routines.iter().copied().collect();
     for rid in reachable {
         let routine = ctx.routine(rid)?;
-        if let Some((spec, arm)) = native_x86_64_asm_arm(routine) {
-            let func = build_native_asm_function(&ctx, routine, spec, arm)?;
-            ctx.text.functions.push(func);
-        } else {
-            let func = instr::emit_routine(&mut ctx, rid)?;
-            ctx.text.functions.push(func);
+        let export_fn = is_library && entry_pkg_routines.contains_key(&rid);
+        match classify_native_x86_64_asm(routine) {
+            Some(NativeX86AsmPlan::External(_)) => {}
+            Some(NativeX86AsmPlan::BaselineOnly(spec, arm)) => {
+                let func = build_native_asm_function(
+                    &ctx,
+                    routine,
+                    spec,
+                    arm,
+                    &spec.link_symbol,
+                    export_fn,
+                )?;
+                ctx.text.functions.push(func);
+            }
+            Some(NativeX86AsmPlan::Dispatched {
+                spec,
+                feature_arms,
+                baseline_arm,
+            }) => {
+                let mut tier_entries = Vec::with_capacity(feature_arms.len());
+                for (idx, arm) in feature_arms.iter().enumerate() {
+                    let tier_sym = format!("{}__tier_{idx}", spec.link_symbol);
+                    let func =
+                        build_native_asm_function(&ctx, routine, spec, arm, &tier_sym, false)?;
+                    ctx.text.functions.push(func);
+                    tier_entries.push((tier_sym, *arm));
+                }
+                let fallback_sym = if let Some(base_arm) = baseline_arm {
+                    let sym = format!("{}__base", spec.link_symbol);
+                    let func =
+                        build_native_asm_function(&ctx, routine, spec, base_arm, &sym, false)?;
+                    ctx.text.functions.push(func);
+                    sym
+                } else {
+                    let sym = format!("{}__fallback", spec.link_symbol);
+                    let mut func = instr::emit_routine_with_name(&mut ctx, rid, sym.clone())?;
+                    func.export = false;
+                    ctx.text.functions.push(func);
+                    sym
+                };
+                let dispatcher = build_asm_feature_dispatcher(
+                    &spec.link_symbol,
+                    export_fn,
+                    &tier_entries,
+                    &fallback_sym,
+                )?;
+                ctx.text.functions.push(dispatcher);
+            }
+            None => {
+                let mut func = instr::emit_routine(&mut ctx, rid)?;
+                func.export = export_fn;
+                ctx.text.functions.push(func);
+            }
         }
     }
 
     entry::emit_all_thunks(&mut ctx)?;
-    let init_fn = entry::emit_init_globals(&mut ctx)?;
-    ctx.text.functions.push(init_fn);
-    let main_fn = entry::emit_c_main(&mut ctx)?;
-    ctx.text.functions.push(main_fn);
+    if plan.entry_routine.is_some() {
+        let init_fn = entry::emit_init_globals(&mut ctx)?;
+        ctx.text.functions.push(init_fn);
+        let main_fn = entry::emit_c_main(&mut ctx)?;
+        ctx.text.functions.push(main_fn);
+    }
     instr::emit_all_type_helpers(&mut ctx)?;
 
     let mut module = Module::new(Arch::X86_64, CallingConv::SysV64);
@@ -181,7 +233,12 @@ impl<'a> ModuleContext<'a> {
 
     pub fn routine_symbol(&self, id: LoweredRoutineId) -> BackendResult<String> {
         let routine = self.routine(id)?;
-        if let Some((spec, _)) = native_x86_64_asm_arm(routine) {
+        if let Some(plan) = classify_native_x86_64_asm(routine) {
+            let spec = match plan {
+                NativeX86AsmPlan::External(spec)
+                | NativeX86AsmPlan::BaselineOnly(spec, _)
+                | NativeX86AsmPlan::Dispatched { spec, .. } => spec,
+            };
             return Ok(spec.link_symbol.clone());
         }
         Ok(format!("__fol_fn_{}", id.0))
@@ -555,15 +612,387 @@ impl<'a> ModuleContext<'a> {
     }
 }
 
-pub fn native_x86_64_asm_arm(
-    routine: &LoweredRoutine,
-) -> Option<(&LoweredAsmSpec, &LoweredAsmArm)> {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct X86FeatureMask {
+    pub leaf1_ecx: u32,
+    pub leaf7_ebx: u32,
+    pub leaf7_ecx: u32,
+    pub ext1_ecx: u32,
+    pub xcr0_mask: u32,
+}
+
+impl X86FeatureMask {
+    pub const fn or(self, other: Self) -> Self {
+        Self {
+            leaf1_ecx: self.leaf1_ecx | other.leaf1_ecx,
+            leaf7_ebx: self.leaf7_ebx | other.leaf7_ebx,
+            leaf7_ecx: self.leaf7_ecx | other.leaf7_ecx,
+            ext1_ecx: self.ext1_ecx | other.ext1_ecx,
+            xcr0_mask: self.xcr0_mask | other.xcr0_mask,
+        }
+    }
+}
+
+const LEAF1_ECX_OSXSAVE: u32 = 1 << 27;
+const LEAF1_ECX_AVX: u32 = 1 << 28;
+const XCR0_YMM: u32 = 0x06;
+const XCR0_ZMM: u32 = 0xE6;
+
+pub(crate) fn x86_64_feature_mask(feat: &str) -> Option<X86FeatureMask> {
+    let empty = X86FeatureMask::default();
+    Some(match feat {
+        "sse3" => X86FeatureMask {
+            leaf1_ecx: 1 << 0,
+            ..empty
+        },
+        "pclmulqdq" => X86FeatureMask {
+            leaf1_ecx: 1 << 1,
+            ..empty
+        },
+        "ssse3" => X86FeatureMask {
+            leaf1_ecx: 1 << 9,
+            ..empty
+        },
+        "fma" => X86FeatureMask {
+            leaf1_ecx: (1 << 12) | LEAF1_ECX_OSXSAVE | LEAF1_ECX_AVX,
+            xcr0_mask: XCR0_YMM,
+            ..empty
+        },
+        "sse4.1" => X86FeatureMask {
+            leaf1_ecx: 1 << 19,
+            ..empty
+        },
+        "sse4.2" => X86FeatureMask {
+            leaf1_ecx: 1 << 20,
+            ..empty
+        },
+        "popcnt" => X86FeatureMask {
+            leaf1_ecx: 1 << 23,
+            ..empty
+        },
+        "aes" => X86FeatureMask {
+            leaf1_ecx: 1 << 25,
+            ..empty
+        },
+        "avx" => X86FeatureMask {
+            leaf1_ecx: LEAF1_ECX_OSXSAVE | LEAF1_ECX_AVX,
+            xcr0_mask: XCR0_YMM,
+            ..empty
+        },
+        "f16c" => X86FeatureMask {
+            leaf1_ecx: LEAF1_ECX_OSXSAVE | LEAF1_ECX_AVX | (1 << 29),
+            xcr0_mask: XCR0_YMM,
+            ..empty
+        },
+        "bmi1" => X86FeatureMask {
+            leaf7_ebx: 1 << 3,
+            ..empty
+        },
+        "avx2" => X86FeatureMask {
+            leaf1_ecx: LEAF1_ECX_OSXSAVE | LEAF1_ECX_AVX,
+            leaf7_ebx: 1 << 5,
+            xcr0_mask: XCR0_YMM,
+            ..empty
+        },
+        "bmi2" => X86FeatureMask {
+            leaf7_ebx: 1 << 8,
+            ..empty
+        },
+        "avx512f" => X86FeatureMask {
+            leaf1_ecx: LEAF1_ECX_OSXSAVE | LEAF1_ECX_AVX,
+            leaf7_ebx: 1 << 16,
+            xcr0_mask: XCR0_ZMM,
+            ..empty
+        },
+        "avx512dq" => X86FeatureMask {
+            leaf1_ecx: LEAF1_ECX_OSXSAVE | LEAF1_ECX_AVX,
+            leaf7_ebx: (1 << 16) | (1 << 17),
+            xcr0_mask: XCR0_ZMM,
+            ..empty
+        },
+        "adx" => X86FeatureMask {
+            leaf7_ebx: 1 << 19,
+            ..empty
+        },
+        "avx512cd" => X86FeatureMask {
+            leaf1_ecx: LEAF1_ECX_OSXSAVE | LEAF1_ECX_AVX,
+            leaf7_ebx: (1 << 16) | (1 << 28),
+            xcr0_mask: XCR0_ZMM,
+            ..empty
+        },
+        "sha" => X86FeatureMask {
+            leaf7_ebx: 1 << 29,
+            ..empty
+        },
+        "avx512bw" => X86FeatureMask {
+            leaf1_ecx: LEAF1_ECX_OSXSAVE | LEAF1_ECX_AVX,
+            leaf7_ebx: (1 << 16) | (1 << 30),
+            xcr0_mask: XCR0_ZMM,
+            ..empty
+        },
+        "avx512vl" => X86FeatureMask {
+            leaf1_ecx: LEAF1_ECX_OSXSAVE | LEAF1_ECX_AVX,
+            leaf7_ebx: (1 << 16) | (1 << 31),
+            xcr0_mask: XCR0_ZMM,
+            ..empty
+        },
+        "vaes" => X86FeatureMask {
+            leaf1_ecx: LEAF1_ECX_OSXSAVE | LEAF1_ECX_AVX,
+            leaf7_ecx: 1 << 9,
+            xcr0_mask: XCR0_YMM,
+            ..empty
+        },
+        "vpclmulqdq" => X86FeatureMask {
+            leaf1_ecx: LEAF1_ECX_OSXSAVE | LEAF1_ECX_AVX,
+            leaf7_ecx: 1 << 10,
+            xcr0_mask: XCR0_YMM,
+            ..empty
+        },
+        "lzcnt" => X86FeatureMask {
+            ext1_ecx: 1 << 5,
+            ..empty
+        },
+        "abm" => X86FeatureMask {
+            leaf1_ecx: 1 << 23,
+            ext1_ecx: 1 << 5,
+            ..empty
+        },
+        _ => return None,
+    })
+}
+
+pub enum NativeX86AsmPlan<'a> {
+    External(&'a LoweredAsmSpec),
+    BaselineOnly(&'a LoweredAsmSpec, &'a LoweredAsmArm),
+    Dispatched {
+        spec: &'a LoweredAsmSpec,
+        feature_arms: Vec<&'a LoweredAsmArm>,
+        baseline_arm: Option<&'a LoweredAsmArm>,
+    },
+}
+
+fn x86_arm_priority_score(arm: &LoweredAsmArm) -> u32 {
+    arm.features
+        .iter()
+        .map(|f| crate::emit::asm_object::feature_tier_weight(Arch::X86_64, f))
+        .sum()
+}
+
+pub fn classify_native_x86_64_asm(routine: &LoweredRoutine) -> Option<NativeX86AsmPlan<'_>> {
     let spec = routine.asm_spec.as_ref()?;
-    let arm = spec.arms.iter().find(|arm| {
-        (arm.arch == "x86_64" || Arch::parse(&arm.arch) == Some(Arch::X86_64))
-            && arm.features.is_empty()
-    })?;
-    Some((spec, arm))
+    if spec.external_file.is_some() {
+        return Some(NativeX86AsmPlan::External(spec));
+    }
+    let mut feature_arms = Vec::new();
+    let mut baseline_arm = None;
+    for arm in &spec.arms {
+        let is_x86 = arm.arch == "x86_64" || Arch::parse(&arm.arch) == Some(Arch::X86_64);
+        if !is_x86 {
+            continue;
+        }
+        if arm.features.is_empty() {
+            baseline_arm = Some(arm);
+        } else {
+            feature_arms.push(arm);
+        }
+    }
+    if !feature_arms.is_empty() {
+        feature_arms.sort_by(|a, b| {
+            x86_arm_priority_score(b)
+                .cmp(&x86_arm_priority_score(a))
+                .then_with(|| b.features.len().cmp(&a.features.len()))
+                .then_with(|| a.features.cmp(&b.features))
+        });
+        return Some(NativeX86AsmPlan::Dispatched {
+            spec,
+            feature_arms,
+            baseline_arm,
+        });
+    }
+    baseline_arm.map(|arm| NativeX86AsmPlan::BaselineOnly(spec, arm))
+}
+
+fn arm_feature_mask(arm: &LoweredAsmArm) -> BackendResult<X86FeatureMask> {
+    let mut mask = X86FeatureMask::default();
+    for feat in &arm.features {
+        let m = x86_64_feature_mask(feat).ok_or_else(|| {
+            BackendError::new(
+                BackendErrorKind::Unsupported,
+                format!("unsupported x86_64 CPU feature '{feat}' in direct asm dispatch"),
+            )
+        })?;
+        mask = mask.or(m);
+    }
+    Ok(mask)
+}
+
+fn build_asm_feature_dispatcher(
+    link_symbol: &str,
+    export: bool,
+    tiers: &[(String, &LoweredAsmArm)],
+    fallback_sym: &str,
+) -> BackendResult<Function> {
+    let mut tier_masks = Vec::with_capacity(tiers.len());
+    let mut combined = X86FeatureMask::default();
+    for (sym, arm) in tiers {
+        let mask = arm_feature_mask(arm)?;
+        combined = combined.or(mask);
+        tier_masks.push((sym.as_str(), mask));
+    }
+
+    let mut b = FnBuilder::new(link_symbol);
+    let dispatch_lbl = b.fresh_label("dispatch");
+
+    // Preserve callee-saved RBX and SysV64 argument/clobbered regs RCX, RDX, RAX.
+    b.emit1("push", Operand::Reg(reg64(RBX)));
+    b.emit1("push", Operand::Reg(reg64(RCX)));
+    b.emit1("push", Operand::Reg(reg64(RDX)));
+    b.emit1("push", Operand::Reg(reg64(RAX)));
+    b.emit_sub_rsp(32);
+
+    b.emit2("xor", Operand::Reg(reg32(RAX)), Operand::Reg(reg32(RAX)));
+    b.emit2(
+        "mov",
+        Operand::Mem(mem_rsp(0, Some(64))),
+        Operand::Reg(reg64(RAX)),
+    );
+    b.emit2(
+        "mov",
+        Operand::Mem(mem_rsp(8, Some(64))),
+        Operand::Reg(reg64(RAX)),
+    );
+    b.emit2(
+        "mov",
+        Operand::Mem(mem_rsp(16, Some(32))),
+        Operand::Reg(reg32(RAX)),
+    );
+
+    let needs_leaf7 = combined.leaf7_ebx != 0 || combined.leaf7_ecx != 0;
+    let needs_leaf1 = combined.leaf1_ecx != 0 || combined.xcr0_mask != 0;
+
+    if needs_leaf7 {
+        b.emit2("xor", Operand::Reg(reg32(RAX)), Operand::Reg(reg32(RAX)));
+        b.emit2("xor", Operand::Reg(reg32(RCX)), Operand::Reg(reg32(RCX)));
+        b.emit0("cpuid");
+        b.emit2("mov", Operand::Reg(reg32(R10)), Operand::Reg(reg32(RAX)));
+    }
+
+    if needs_leaf1 {
+        b.emit2("mov", Operand::Reg(reg32(RAX)), Operand::Imm(1));
+        b.emit2("xor", Operand::Reg(reg32(RCX)), Operand::Reg(reg32(RCX)));
+        b.emit0("cpuid");
+        b.emit2(
+            "mov",
+            Operand::Mem(mem_rsp(0, Some(32))),
+            Operand::Reg(reg32(RCX)),
+        );
+        if combined.xcr0_mask != 0 {
+            let skip_xgetbv = b.fresh_label("no_xgetbv");
+            b.emit2(
+                "test",
+                Operand::Reg(reg32(RCX)),
+                Operand::Imm(LEAF1_ECX_OSXSAVE as i32 as i64),
+            );
+            b.jcc_label("jz", skip_xgetbv.clone());
+            b.emit2("xor", Operand::Reg(reg32(RCX)), Operand::Reg(reg32(RCX)));
+            b.emit0("xgetbv");
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(4, Some(32))),
+                Operand::Reg(reg32(RAX)),
+            );
+            b.label(skip_xgetbv);
+        }
+    }
+
+    if needs_leaf7 {
+        let skip_leaf7 = b.fresh_label("no_leaf7");
+        b.emit2("cmp", Operand::Reg(reg32(R10)), Operand::Imm(7));
+        b.jcc_label("jb", skip_leaf7.clone());
+        b.emit2("mov", Operand::Reg(reg32(RAX)), Operand::Imm(7));
+        b.emit2("xor", Operand::Reg(reg32(RCX)), Operand::Reg(reg32(RCX)));
+        b.emit0("cpuid");
+        b.emit2(
+            "mov",
+            Operand::Mem(mem_rsp(8, Some(32))),
+            Operand::Reg(reg32(RBX)),
+        );
+        b.emit2(
+            "mov",
+            Operand::Mem(mem_rsp(12, Some(32))),
+            Operand::Reg(reg32(RCX)),
+        );
+        b.label(skip_leaf7);
+    }
+
+    if combined.ext1_ecx != 0 {
+        let skip_ext1 = b.fresh_label("no_ext1");
+        b.emit2(
+            "mov",
+            Operand::Reg(reg32(RAX)),
+            Operand::Imm(0x8000_0000u32 as i32 as i64),
+        );
+        b.emit2("xor", Operand::Reg(reg32(RCX)), Operand::Reg(reg32(RCX)));
+        b.emit0("cpuid");
+        b.emit2(
+            "cmp",
+            Operand::Reg(reg32(RAX)),
+            Operand::Imm(0x8000_0001u32 as i32 as i64),
+        );
+        b.jcc_label("jb", skip_ext1.clone());
+        b.emit2(
+            "mov",
+            Operand::Reg(reg32(RAX)),
+            Operand::Imm(0x8000_0001u32 as i32 as i64),
+        );
+        b.emit2("xor", Operand::Reg(reg32(RCX)), Operand::Reg(reg32(RCX)));
+        b.emit0("cpuid");
+        b.emit2(
+            "mov",
+            Operand::Mem(mem_rsp(16, Some(32))),
+            Operand::Reg(reg32(RCX)),
+        );
+        b.label(skip_ext1);
+    }
+
+    for (tier_sym, mask) in &tier_masks {
+        let next_lbl = b.fresh_label("tier_next");
+        let checks = [
+            (0i64, mask.leaf1_ecx),
+            (4i64, mask.xcr0_mask),
+            (8i64, mask.leaf7_ebx),
+            (12i64, mask.leaf7_ecx),
+            (16i64, mask.ext1_ecx),
+        ];
+        for (slot_off, bits) in checks {
+            if bits == 0 {
+                continue;
+            }
+            let imm = bits as i32 as i64;
+            b.emit2(
+                "mov",
+                Operand::Reg(reg32(RAX)),
+                Operand::Mem(mem_rsp(slot_off, Some(32))),
+            );
+            b.emit2("and", Operand::Reg(reg32(RAX)), Operand::Imm(imm));
+            b.emit2("cmp", Operand::Reg(reg32(RAX)), Operand::Imm(imm));
+            b.jcc_label("jne", next_lbl.clone());
+        }
+        b.lea_sym(R11, *tier_sym);
+        b.jmp_label(dispatch_lbl.clone());
+        b.label(next_lbl);
+    }
+
+    b.lea_sym(R11, fallback_sym);
+    b.label(dispatch_lbl);
+    b.emit_add_rsp(32);
+    b.emit1("pop", Operand::Reg(reg64(RAX)));
+    b.emit1("pop", Operand::Reg(reg64(RDX)));
+    b.emit1("pop", Operand::Reg(reg64(RCX)));
+    b.emit1("pop", Operand::Reg(reg64(RBX)));
+    b.emit1("jmp", Operand::Reg(reg64(R11)));
+
+    Ok(make_asma_function(link_symbol.to_string(), export, b.items))
 }
 
 fn lowered_type_to_asma_abi(workspace: &LoweredWorkspace, id: LoweredTypeId) -> Option<AbiType> {
@@ -586,7 +1015,7 @@ fn lowered_type_to_asma_abi(workspace: &LoweredWorkspace, id: LoweredTypeId) -> 
             FloatWidth::F32 => AbiType::F32,
             FloatWidth::F64 | FloatWidth::Arch => AbiType::F64,
         }),
-        LoweredType::Pointer { raw: true, .. } | LoweredType::Borrowed { .. } => Some(AbiType::Ptr),
+        LoweredType::Pointer { raw: true, .. } => Some(AbiType::Ptr),
         _ => None,
     }
 }
@@ -596,6 +1025,8 @@ fn build_native_asm_function(
     routine: &LoweredRoutine,
     spec: &LoweredAsmSpec,
     arm: &LoweredAsmArm,
+    symbol_name: &str,
+    export: bool,
 ) -> BackendResult<Function> {
     let sig_id = routine.signature.ok_or_else(|| {
         BackendError::new(
@@ -654,7 +1085,7 @@ fn build_native_asm_function(
         consts: spec.layout_consts.clone(),
     };
     let mut func = asma::syntax::parse_function_body(
-        &spec.link_symbol,
+        symbol_name,
         Arch::X86_64,
         asma_sig,
         &arm.body,
@@ -666,7 +1097,7 @@ fn build_native_asm_function(
             format!("failed to assemble inline asm '{}': {error}", routine.name),
         )
     })?;
-    func.export = false;
+    func.export = export;
     func.allow_unsaved = spec.allow_unsaved;
     Ok(func)
 }

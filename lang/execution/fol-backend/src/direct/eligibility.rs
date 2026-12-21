@@ -198,7 +198,7 @@ impl ScalarOpKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectEligibilityPlan {
-    pub entry_routine: LoweredRoutineId,
+    pub entry_routine: Option<LoweredRoutineId>,
     pub reachable_routines: BTreeSet<LoweredRoutineId>,
     pub reachable_globals: BTreeSet<LoweredGlobalId>,
     pub needs_runtime_archive: bool,
@@ -234,6 +234,10 @@ impl fmt::Display for DirectIneligibleReason {
 impl std::error::Error for DirectIneligibleReason {}
 
 pub fn has_remaining_generics(workspace: &LoweredWorkspace) -> bool {
+    has_remaining_generics_for_mode(workspace, !workspace.entry_candidates().is_empty())
+}
+
+fn has_remaining_generics_for_mode(workspace: &LoweredWorkspace, has_entry_point: bool) -> bool {
     let type_table = workspace.type_table();
     let mut table_has_generic = false;
     for i in 0..type_table.len() {
@@ -267,9 +271,17 @@ pub fn has_remaining_generics(workspace: &LoweredWorkspace) -> bool {
 
     let mut visited = HashSet::new();
     let mut queue = VecDeque::new();
-    for entry in workspace.entry_candidates() {
-        if visited.insert(entry.routine_id) {
-            queue.push_back(entry.routine_id);
+    if !has_entry_point || workspace.entry_candidates().is_empty() {
+        for &rid in workspace.entry_package().routine_decls.keys() {
+            if visited.insert(rid) {
+                queue.push_back(rid);
+            }
+        }
+    } else {
+        for entry in workspace.entry_candidates() {
+            if visited.insert(entry.routine_id) {
+                queue.push_back(entry.routine_id);
+            }
         }
     }
 
@@ -500,7 +512,7 @@ pub fn check_direct_eligibility(
     check_config_preconditions(config)?;
 
     let raw_workspace = session.workspace();
-    if has_remaining_generics(raw_workspace) {
+    if has_remaining_generics_for_mode(raw_workspace, config.product_kind().has_entry_point()) {
         let mono_ws = raw_workspace
             .monomorphize_all_generics()
             .map_err(|errors| {
@@ -511,35 +523,107 @@ pub fn check_direct_eligibility(
                     .join("; ");
                 DirectIneligibleReason::new("monomorphize", msg)
             })?;
-        let mut plan = check_workspace_eligibility(&mono_ws)?;
+        let mut plan = check_workspace_eligibility(&mono_ws, config)?;
         plan.monomorphized_workspace = Some(mono_ws);
         return Ok(plan);
     }
 
-    check_workspace_eligibility(raw_workspace)
+    check_workspace_eligibility(raw_workspace, config)
 }
 
 fn check_workspace_eligibility(
     workspace: &LoweredWorkspace,
+    config: &BackendConfig,
 ) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
-    let entry_candidate = match workspace.entry_candidates() {
-        [single] => single,
-        [] => {
-            return Err(DirectIneligibleReason::new(
-                "entry-missing",
-                "workspace does not expose an entry routine",
-            ));
-        }
-        many => {
-            return Err(DirectIneligibleReason::new(
-                "entry-ambiguous",
-                format!("workspace exposes {} entry routines", many.len()),
-            ));
-        }
+    let product_kind = config.product_kind();
+    let plan = if product_kind.has_entry_point() {
+        let entry_candidate = match workspace.entry_candidates() {
+            [single] => single,
+            [] => {
+                return Err(DirectIneligibleReason::new(
+                    "entry-missing",
+                    "workspace does not expose an entry routine",
+                ));
+            }
+            many => {
+                return Err(DirectIneligibleReason::new(
+                    "entry-ambiguous",
+                    format!("workspace exposes {} entry routines", many.len()),
+                ));
+            }
+        };
+        let checker = EligibilityChecker::new(workspace);
+        checker.validate_entry_and_walk(entry_candidate.routine_id)?
+    } else {
+        let checker = EligibilityChecker::new(workspace);
+        checker.validate_library_and_walk()?
     };
 
-    let checker = EligibilityChecker::new(workspace);
-    checker.validate_entry_and_walk(entry_candidate.routine_id)
+    if !product_kind.has_entry_point() {
+        let has_initialized_global = workspace.packages().any(|pkg| {
+            pkg.global_decls.iter().any(|(gid, global)| {
+                plan.reachable_globals.contains(gid) && global.initializer.is_some()
+            })
+        });
+        if has_initialized_global {
+            return Err(DirectIneligibleReason::new(
+                "library-global-init",
+                "library product has initialized globals and is handled by the standard backend",
+            ));
+        }
+    }
+
+    let has_native_link_atoms = config
+        .native_link_plan
+        .as_ref()
+        .is_some_and(|p| !p.atoms.is_empty());
+
+    if product_kind == BackendProductKind::StaticLibrary && plan.needs_runtime_archive {
+        return Err(DirectIneligibleReason::new(
+            "staticlib-needs-runtime",
+            "static library requires runtime archive and is handled by the standard backend",
+        ));
+    }
+    if product_kind == BackendProductKind::StaticLibrary && has_native_link_atoms {
+        return Err(DirectIneligibleReason::new(
+            "staticlib-native-link-plan",
+            "static library with native link atoms is handled by the standard backend",
+        ));
+    }
+    if product_kind == BackendProductKind::Object && plan.needs_runtime_archive {
+        return Err(DirectIneligibleReason::new(
+            "object-needs-runtime",
+            "object product requires runtime archive and is handled by the standard backend",
+        ));
+    }
+    if product_kind == BackendProductKind::Object && has_native_link_atoms {
+        return Err(DirectIneligibleReason::new(
+            "object-native-link-plan",
+            "object product with native link atoms is handled by the standard backend",
+        ));
+    }
+    if product_kind == BackendProductKind::Object {
+        let has_attached_asm = config
+            .artifact_plan
+            .as_ref()
+            .is_some_and(|p| !p.native_attachments.asm_sources.is_empty());
+        let has_external_asm = workspace.packages().any(|pkg| {
+            pkg.routine_decls.iter().any(|(rid, routine)| {
+                plan.reachable_routines.contains(rid)
+                    && routine
+                        .asm_spec
+                        .as_ref()
+                        .is_some_and(|spec| spec.external_file.is_some())
+            })
+        });
+        if has_attached_asm || has_external_asm {
+            return Err(DirectIneligibleReason::new(
+                "object-external-asm",
+                "relocatable object output cannot bundle external .asm modules",
+            ));
+        }
+    }
+    Ok(plan)
 }
 
 fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectIneligibleReason> {
@@ -547,18 +631,6 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
         return Err(DirectIneligibleReason::new(
             "mode",
             format!("mode '{}' is not build-artifact", config.mode.as_str()),
-        ));
-    }
-    if !matches!(
-        config.product_kind(),
-        BackendProductKind::Executable | BackendProductKind::TestExecutable
-    ) {
-        return Err(DirectIneligibleReason::new(
-            "product-kind",
-            format!(
-                "product kind '{}' is not an executable",
-                config.product_kind().as_str()
-            ),
         ));
     }
     if config.machine_target.execution() != TargetExecution::Hosted {
@@ -620,36 +692,6 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
             "abi-exports",
             "C ABI export surfaces are not handled by the direct backend",
         ));
-    }
-    if config.native_link_plan.as_ref().is_some_and(|plan| {
-        !plan.atoms.is_empty() || !plan.search_paths.is_empty() || plan.soname.is_some()
-    }) {
-        return Err(DirectIneligibleReason::new(
-            "native-link-plan",
-            "non-empty native link plans are deferred to the standard backend",
-        ));
-    }
-    if let Some(plan) = &config.artifact_plan {
-        if !plan.link_plan.directives.is_empty()
-            || !plan.link_plan.linked_artifacts.is_empty()
-            || !plan.link_plan.propagated_interface.is_empty()
-        {
-            return Err(DirectIneligibleReason::new(
-                "native-link-plan",
-                "artifact plan carries native link inputs",
-            ));
-        }
-        let att = &plan.native_attachments;
-        if !att.include_paths.is_empty()
-            || !att.library_paths.is_empty()
-            || !att.link_inputs.is_empty()
-            || !att.asm_sources.is_empty()
-        {
-            return Err(DirectIneligibleReason::new(
-                "native-attachments",
-                "artifact plan carries native attachments",
-            ));
-        }
     }
     Ok(())
 }
@@ -772,7 +814,46 @@ impl<'a> EligibilityChecker<'a> {
         }
 
         self.enqueue_routine(entry_routine_id);
+        self.walk_pending()?;
 
+        Ok(DirectEligibilityPlan {
+            entry_routine: Some(entry_routine_id),
+            reachable_routines: self.reachable_routines,
+            reachable_globals: self.reachable_globals,
+            needs_runtime_archive: self.needs_runtime_archive,
+            uses_tasks: self.uses_tasks,
+            monomorphized_workspace: None,
+        })
+    }
+
+    fn validate_library_and_walk(
+        mut self,
+    ) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
+        self.check_entry_discriminant_conflicts()?;
+
+        let entry_routines: Vec<LoweredRoutineId> = self
+            .workspace
+            .entry_package()
+            .routine_decls
+            .keys()
+            .copied()
+            .collect();
+        for rid in entry_routines {
+            self.enqueue_routine(rid);
+        }
+        self.walk_pending()?;
+
+        Ok(DirectEligibilityPlan {
+            entry_routine: None,
+            reachable_routines: self.reachable_routines,
+            reachable_globals: self.reachable_globals,
+            needs_runtime_archive: self.needs_runtime_archive,
+            uses_tasks: self.uses_tasks,
+            monomorphized_workspace: None,
+        })
+    }
+
+    fn walk_pending(&mut self) -> Result<(), DirectIneligibleReason> {
         while !self.pending_routines.is_empty() || !self.pending_globals.is_empty() {
             while let Some(rid) = self.pending_routines.pop_front() {
                 self.inspect_routine(rid)?;
@@ -781,15 +862,7 @@ impl<'a> EligibilityChecker<'a> {
                 self.inspect_global(gid)?;
             }
         }
-
-        Ok(DirectEligibilityPlan {
-            entry_routine: entry_routine_id,
-            reachable_routines: self.reachable_routines,
-            reachable_globals: self.reachable_globals,
-            needs_runtime_archive: self.needs_runtime_archive,
-            uses_tasks: self.uses_tasks,
-            monomorphized_workspace: None,
-        })
+        Ok(())
     }
 
     fn check_entry_discriminant_conflicts(&self) -> Result<(), DirectIneligibleReason> {
@@ -895,134 +968,140 @@ impl<'a> EligibilityChecker<'a> {
         routine: &LoweredRoutine,
         spec: &LoweredAsmSpec,
     ) -> Result<bool, DirectIneligibleReason> {
-        if spec.external_file.is_some() {
-            return Err(DirectIneligibleReason::new(
-                "asm-external-file",
-                format!(
-                    "asm routine '{}' references an external assembly file",
-                    routine.name
-                ),
-            ));
-        }
-
         let mut has_baseline_x86_64 = false;
+        let mut has_feature_x86_64 = false;
         for arm in &spec.arms {
             let is_x86_64 = arm.arch == "x86_64"
                 || asma::target::Arch::parse(&arm.arch) == Some(asma::target::Arch::X86_64);
             if !is_x86_64 {
                 continue;
             }
-            if !arm.features.is_empty() {
-                return Err(DirectIneligibleReason::new(
-                    "asm-feature-dispatch",
-                    format!(
-                        "asm routine '{}' uses feature-gated x86_64 dispatch ({})",
-                        routine.name,
-                        arm.features.join(", ")
-                    ),
-                ));
+            if arm.features.is_empty() {
+                has_baseline_x86_64 = true;
+            } else {
+                for feat in &arm.features {
+                    if super::x86_64::x86_64_feature_mask(feat).is_none() {
+                        return Err(DirectIneligibleReason::new(
+                            "asm-unknown-feature",
+                            format!(
+                                "asm routine '{}' uses unsupported x86_64 feature '{}'",
+                                routine.name, feat
+                            ),
+                        ));
+                    }
+                }
+                has_feature_x86_64 = true;
             }
-            has_baseline_x86_64 = true;
         }
 
-        if has_baseline_x86_64 {
-            if !routine.mutex_params.is_empty() {
-                return Err(DirectIneligibleReason::new(
-                    "asm-mutex-param",
-                    format!("asm routine '{}' uses mutex parameters", routine.name),
-                ));
+        let is_external = spec.external_file.is_some();
+        if !is_external && !has_baseline_x86_64 && !has_feature_x86_64 {
+            if spec.has_fallback {
+                return Ok(false);
             }
-            if matches!(spec.link_symbol.as_str(), "main" | "__fol_init_globals") {
+            return Err(DirectIneligibleReason::new(
+                "asm-missing-x86_64",
+                format!(
+                    "asm routine '{}' has no baseline x86_64 arm or fallback",
+                    routine.name
+                ),
+            ));
+        }
+        if !is_external && has_feature_x86_64 && !has_baseline_x86_64 && !spec.has_fallback {
+            return Err(DirectIneligibleReason::new(
+                "asm-missing-x86_64",
+                format!(
+                    "asm routine '{}' has feature-gated x86_64 arms without baseline or fallback",
+                    routine.name
+                ),
+            ));
+        }
+
+        if !routine.mutex_params.is_empty() {
+            return Err(DirectIneligibleReason::new(
+                "asm-mutex-param",
+                format!("asm routine '{}' uses mutex parameters", routine.name),
+            ));
+        }
+        if matches!(spec.link_symbol.as_str(), "main" | "__fol_init_globals") {
+            return Err(DirectIneligibleReason::new(
+                "asm-reserved-symbol",
+                format!(
+                    "asm routine '{}' link symbol '{}' collides with a reserved entry symbol",
+                    routine.name, spec.link_symbol
+                ),
+            ));
+        }
+        if let Some(raw_abi) = spec.abi.as_deref() {
+            let cc = asma::target::CallingConv::parse_for_arch(raw_abi, asma::target::Arch::X86_64);
+            if cc != Some(asma::target::CallingConv::SysV64) {
                 return Err(DirectIneligibleReason::new(
-                    "asm-reserved-symbol",
+                    "asm-unsupported-abi",
                     format!(
-                        "asm routine '{}' link symbol '{}' collides with a reserved entry symbol",
-                        routine.name, spec.link_symbol
+                        "asm routine '{}' specifies non-SysV64 ABI '{}'",
+                        routine.name, raw_abi
                     ),
                 ));
             }
-            if let Some(raw_abi) = spec.abi.as_deref() {
-                let cc =
-                    asma::target::CallingConv::parse_for_arch(raw_abi, asma::target::Arch::X86_64);
-                if cc != Some(asma::target::CallingConv::SysV64) {
-                    return Err(DirectIneligibleReason::new(
-                        "asm-unsupported-abi",
-                        format!(
-                            "asm routine '{}' specifies non-SysV64 ABI '{}'",
-                            routine.name, raw_abi
-                        ),
-                    ));
-                }
-            }
-            let sig_id = routine.signature.ok_or_else(|| {
-                DirectIneligibleReason::new(
-                    "missing-signature",
-                    format!("asm routine '{}' has no lowered signature", routine.name),
-                )
-            })?;
-            let resolved_sig = self.resolve_type_id(sig_id)?;
-            let Some(LoweredType::Routine(sig)) = self.workspace.type_table().get(resolved_sig)
-            else {
+        }
+        let sig_id = routine.signature.ok_or_else(|| {
+            DirectIneligibleReason::new(
+                "missing-signature",
+                format!("asm routine '{}' has no lowered signature", routine.name),
+            )
+        })?;
+        let resolved_sig = self.resolve_type_id(sig_id)?;
+        let Some(LoweredType::Routine(sig)) = self.workspace.type_table().get(resolved_sig) else {
+            return Err(DirectIneligibleReason::new(
+                "missing-signature",
+                format!("asm routine '{}' signature is not a routine", routine.name),
+            ));
+        };
+        if sig.error_type.is_some() {
+            return Err(DirectIneligibleReason::new(
+                "asm-recoverable",
+                format!(
+                    "asm routine '{}' declares a recoverable error channel",
+                    routine.name
+                ),
+            ));
+        }
+        if let Some(receiver_ty) = routine.receiver_type {
+            if !self.is_native_asm_abi_type(receiver_ty, false)? {
                 return Err(DirectIneligibleReason::new(
-                    "missing-signature",
-                    format!("asm routine '{}' signature is not a routine", routine.name),
-                ));
-            };
-            if sig.error_type.is_some() {
-                return Err(DirectIneligibleReason::new(
-                    "asm-recoverable",
+                    "asm-param-abi",
                     format!(
-                        "asm routine '{}' declares a recoverable error channel",
+                        "asm routine '{}' uses a non-scalar receiver type",
                         routine.name
                     ),
                 ));
             }
-            if let Some(receiver_ty) = routine.receiver_type {
-                if !self.is_native_asm_abi_type(receiver_ty, false)? {
-                    return Err(DirectIneligibleReason::new(
-                        "asm-param-abi",
-                        format!(
-                            "asm routine '{}' uses a non-scalar receiver type",
-                            routine.name
-                        ),
-                    ));
-                }
-            }
-            for &param_ty in &sig.params {
-                if !self.is_native_asm_abi_type(param_ty, false)? {
-                    return Err(DirectIneligibleReason::new(
-                        "asm-param-abi",
-                        format!(
-                            "asm routine '{}' uses a parameter type requiring C-bridge marshaling",
-                            routine.name
-                        ),
-                    ));
-                }
-            }
-            if let Some(ret_ty) = sig.return_type {
-                if !self.is_native_asm_abi_type(ret_ty, true)? {
-                    return Err(DirectIneligibleReason::new(
-                        "asm-return-abi",
-                        format!(
-                            "asm routine '{}' uses a non-scalar return type",
-                            routine.name
-                        ),
-                    ));
-                }
-            }
-            return Ok(true);
         }
-        if spec.has_fallback {
-            return Ok(false);
+        for &param_ty in &sig.params {
+            if !self.is_native_asm_abi_type(param_ty, false)? {
+                return Err(DirectIneligibleReason::new(
+                    "asm-param-abi",
+                    format!(
+                        "asm routine '{}' uses a parameter type requiring C-bridge marshaling",
+                        routine.name
+                    ),
+                ));
+            }
+        }
+        if let Some(ret_ty) = sig.return_type {
+            if !self.is_native_asm_abi_type(ret_ty, true)? {
+                return Err(DirectIneligibleReason::new(
+                    "asm-return-abi",
+                    format!(
+                        "asm routine '{}' uses a non-scalar return type",
+                        routine.name
+                    ),
+                ));
+            }
         }
 
-        Err(DirectIneligibleReason::new(
-            "asm-missing-x86_64",
-            format!(
-                "asm routine '{}' has no baseline x86_64 arm or fallback",
-                routine.name
-            ),
-        ))
+        // Skip fallback MIR inspection when external .asm or baseline x86_64 handles all CPUs.
+        Ok(is_external || has_baseline_x86_64)
     }
 
     fn inspect_global(&mut self, gid: LoweredGlobalId) -> Result<(), DirectIneligibleReason> {
@@ -2809,7 +2888,7 @@ mod tests {
     }
 
     #[test]
-    fn asm_spec_accepts_baseline_x86_64_and_rejects_feature_dispatch() {
+    fn asm_spec_accepts_feature_dispatch_with_fallback_and_rejects_unknown_feature() {
         let ws_baseline = synthetic_single_routine_workspace(|_, _, main| {
             main.asm_spec = Some(LoweredAsmSpec {
                 link_symbol: "fol_asm_add".to_string(),
@@ -2854,11 +2933,63 @@ mod tests {
                 external_file: None,
             });
         });
+        assert!(
+            check_direct_eligibility(&BackendSession::new(ws_avx2), &debug_direct_config()).is_ok()
+        );
+
+        let ws_no_fallback = synthetic_single_routine_workspace(|_, _, main| {
+            main.asm_spec = Some(LoweredAsmSpec {
+                link_symbol: "fol_asm_simd_only".to_string(),
+                abi: None,
+                allow_unsaved: false,
+                inline_hint: false,
+                param_names: Vec::new(),
+                arms: vec![LoweredAsmArm {
+                    arch: "x86_64".to_string(),
+                    features: vec!["avx2".to_string()],
+                    body: "ret".to_string(),
+                    body_line: 1,
+                    body_col: 1,
+                }],
+                layout_consts: BTreeMap::new(),
+                has_fallback: false,
+                external_file: None,
+            });
+        });
         assert_eq!(
-            check_direct_eligibility(&BackendSession::new(ws_avx2), &debug_direct_config())
+            check_direct_eligibility(&BackendSession::new(ws_no_fallback), &debug_direct_config())
                 .unwrap_err()
                 .code,
-            "asm-feature-dispatch"
+            "asm-missing-x86_64"
+        );
+
+        let ws_unknown_feat = synthetic_single_routine_workspace(|_, _, main| {
+            main.asm_spec = Some(LoweredAsmSpec {
+                link_symbol: "fol_asm_bad_feat".to_string(),
+                abi: None,
+                allow_unsaved: false,
+                inline_hint: false,
+                param_names: Vec::new(),
+                arms: vec![LoweredAsmArm {
+                    arch: "x86_64".to_string(),
+                    features: vec!["avx999".to_string()],
+                    body: "ret".to_string(),
+                    body_line: 1,
+                    body_col: 1,
+                }],
+                layout_consts: BTreeMap::new(),
+                has_fallback: true,
+                external_file: None,
+            });
+        });
+        assert_eq!(
+            check_direct_eligibility(
+                &BackendSession::new(ws_unknown_feat),
+                &debug_direct_config()
+            )
+            .unwrap_err()
+            .code,
+            "asm-unknown-feature"
         );
     }
 
@@ -3383,10 +3514,7 @@ mod tests {
             fol_build::native::NativeLinkMode::Dynamic,
         ));
         cfg.native_link_plan = Some(link_plan);
-        assert_eq!(
-            check_direct_eligibility(&session, &cfg).unwrap_err().code,
-            "native-link-plan"
-        );
+        assert!(check_direct_eligibility(&session, &cfg).is_ok());
 
         let ws_asm_ext = synthetic_single_routine_workspace(|_, _, main| {
             main.asm_spec = Some(LoweredAsmSpec {
@@ -3398,14 +3526,12 @@ mod tests {
                 arms: Vec::new(),
                 layout_consts: BTreeMap::new(),
                 has_fallback: false,
-                external_file: Some("helper.s".to_string()),
+                external_file: Some("helper.asm".to_string()),
             });
         });
-        assert_eq!(
+        assert!(
             check_direct_eligibility(&BackendSession::new(ws_asm_ext), &debug_direct_config())
-                .unwrap_err()
-                .code,
-            "asm-external-file"
+                .is_ok()
         );
 
         let ws_asm_bor_vec = synthetic_single_routine_workspace(|table, pkg, main| {
