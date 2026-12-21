@@ -5,7 +5,7 @@
 use crate::aggregate::FolEchoDisplay;
 use std::alloc::Layout;
 use std::borrow::Cow;
-use std::cell::UnsafeCell;
+use std::cell::{RefCell, UnsafeCell};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{c_char, CStr};
@@ -43,7 +43,184 @@ struct FolRcHeader {
 static CLI_ARGS: OnceLock<Vec<String>> = OnceLock::new();
 static EMPTY_C_STR_BUF: [u8; 1] = [0];
 
+#[cfg(all(unix, target_arch = "x86_64", not(target_os = "macos")))]
+core::arch::global_asm!(
+    ".pushsection .text",
+    ".p2align 4",
+    ".globl fol_rt_attempt_enter_asm",
+    ".hidden fol_rt_attempt_enter_asm",
+    ".type fol_rt_attempt_enter_asm, @function",
+    "fol_rt_attempt_enter_asm:",
+    "mov [rdi + 0], rbx",
+    "mov [rdi + 8], rbp",
+    "mov [rdi + 16], r12",
+    "mov [rdi + 24], r13",
+    "mov [rdi + 32], r14",
+    "mov [rdi + 40], r15",
+    "mov [rdi + 48], rsp",
+    "lea rax, [rip + .Lfol_attempt_aborted]",
+    "mov [rdi + 56], rax",
+    "sub rsp, 8",
+    "mov rdi, rdx",
+    "call rsi",
+    "add rsp, 8",
+    "mov eax, 1",
+    "ret",
+    ".Lfol_attempt_aborted:",
+    "xor eax, eax",
+    "ret",
+    ".p2align 4",
+    ".globl fol_rt_attempt_abort_asm",
+    ".hidden fol_rt_attempt_abort_asm",
+    ".type fol_rt_attempt_abort_asm, @function",
+    "fol_rt_attempt_abort_asm:",
+    "mov rbx, [rdi + 0]",
+    "mov rbp, [rdi + 8]",
+    "mov r12, [rdi + 16]",
+    "mov r13, [rdi + 24]",
+    "mov r14, [rdi + 32]",
+    "mov r15, [rdi + 40]",
+    "mov rsp, [rdi + 48]",
+    "jmp qword ptr [rdi + 56]",
+    ".popsection",
+);
+
+#[cfg(all(unix, target_arch = "aarch64", not(target_os = "macos")))]
+core::arch::global_asm!(
+    ".pushsection .text",
+    ".p2align 2",
+    ".globl fol_rt_attempt_enter_asm",
+    ".hidden fol_rt_attempt_enter_asm",
+    ".type fol_rt_attempt_enter_asm, @function",
+    "fol_rt_attempt_enter_asm:",
+    "stp x19, x20, [x0, #0]",
+    "stp x21, x22, [x0, #16]",
+    "stp x23, x24, [x0, #32]",
+    "stp x25, x26, [x0, #48]",
+    "stp x27, x28, [x0, #64]",
+    "stp x29, x30, [x0, #80]",
+    "mov x9, sp",
+    "str x9, [x0, #96]",
+    "stp d8, d9, [x0, #104]",
+    "stp d10, d11, [x0, #120]",
+    "stp d12, d13, [x0, #136]",
+    "stp d14, d15, [x0, #152]",
+    "stp x29, x30, [sp, #-16]!",
+    "mov x29, sp",
+    "mov x0, x2",
+    "blr x1",
+    "ldp x29, x30, [sp], #16",
+    "mov w0, #1",
+    "ret",
+    ".p2align 2",
+    ".globl fol_rt_attempt_abort_asm",
+    ".hidden fol_rt_attempt_abort_asm",
+    ".type fol_rt_attempt_abort_asm, @function",
+    "fol_rt_attempt_abort_asm:",
+    "ldp x19, x20, [x0, #0]",
+    "ldp x21, x22, [x0, #16]",
+    "ldp x23, x24, [x0, #32]",
+    "ldp x25, x26, [x0, #48]",
+    "ldp x27, x28, [x0, #64]",
+    "ldp x29, x30, [x0, #80]",
+    "ldr x9, [x0, #96]",
+    "mov sp, x9",
+    "ldp d8, d9, [x0, #104]",
+    "ldp d10, d11, [x0, #120]",
+    "ldp d12, d13, [x0, #136]",
+    "ldp d14, d15, [x0, #152]",
+    "mov w0, #0",
+    "ret",
+    ".popsection",
+);
+
+#[cfg(all(
+    unix,
+    not(target_os = "macos"),
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+extern "C" {
+    fn fol_rt_attempt_enter_asm(buf: *mut u64, func: extern "C" fn(*mut u8), ctx: *mut u8) -> u8;
+    fn fol_rt_attempt_abort_asm(buf: *const u64) -> !;
+}
+
+#[cfg(all(
+    unix,
+    not(all(
+        not(target_os = "macos"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))
+))]
+extern "C" {
+    fn _setjmp(env: *mut u64) -> i32;
+    fn _longjmp(env: *mut u64, val: i32) -> !;
+}
+
+#[cfg(unix)]
+#[repr(C, align(16))]
+struct AttemptBuf([u64; 64]);
+
+#[cfg(unix)]
+thread_local! {
+    static LOGIC_ATTEMPT_STACK: RefCell<Vec<*mut u64>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(unix)]
+fn install_attempt_panic_hook() {
+    static QUIET: std::sync::Once = std::sync::Once::new();
+    QUIET.call_once(|| {
+        let report = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !has_active_attempt() {
+                report(info);
+            }
+        }));
+    });
+}
+
+#[inline]
+fn has_active_attempt() -> bool {
+    #[cfg(unix)]
+    {
+        LOGIC_ATTEMPT_STACK
+            .try_with(|stack| !stack.borrow().is_empty())
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+#[inline]
+fn try_abort_active_attempt() {
+    #[cfg(unix)]
+    {
+        let buf = LOGIC_ATTEMPT_STACK
+            .try_with(|stack| stack.borrow_mut().pop())
+            .ok()
+            .flatten();
+        if let Some(buf) = buf {
+            #[cfg(all(
+                not(target_os = "macos"),
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            unsafe {
+                fol_rt_attempt_abort_asm(buf);
+            }
+            #[cfg(not(all(
+                not(target_os = "macos"),
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )))]
+            unsafe {
+                _longjmp(buf, 1);
+            }
+        }
+    }
+}
+
 fn abort_fault(msg: &str) -> ! {
+    try_abort_active_attempt();
     let mut err = std::io::stderr().lock();
     let _ = writeln!(err, "{msg}");
     let _ = err.flush();
@@ -171,6 +348,7 @@ pub extern "C" fn fol_rt_init_args(argc: i32, argv: *const *const c_char) {
 
 #[no_mangle]
 pub extern "C" fn fol_rt_panic_msg(ptr: *const u8, len: u64) -> ! {
+    try_abort_active_attempt();
     let msg = unsafe { cow_str_from_c_str(ptr, len) };
     if msg.is_empty() {
         abort_fault("fol runtime fault: panic");
@@ -183,6 +361,7 @@ pub extern "C" fn fol_rt_panic_msg(ptr: *const u8, len: u64) -> ! {
 
 #[no_mangle]
 pub extern "C" fn fol_rt_panic_u64(v: u64) -> ! {
+    try_abort_active_attempt();
     abort_fault(&format!("fol runtime fault: {v}"));
 }
 
@@ -198,6 +377,7 @@ pub extern "C" fn fol_rt_panic_div_zero() -> ! {
 
 #[no_mangle]
 pub extern "C" fn fol_rt_panic_bounds(idx: i64, len: i64) -> ! {
+    try_abort_active_attempt();
     abort_fault(&format!(
         "fol runtime fault: index out of bounds: the len is {len} but the index is {idx}"
     ));
@@ -220,6 +400,7 @@ pub extern "C" fn fol_rt_panic_unwrap_err() -> ! {
 
 #[no_mangle]
 pub extern "C" fn fol_rt_assert_fail(ptr: *const u8, len: u64) -> ! {
+    try_abort_active_attempt();
     let msg = unsafe { cow_str_from_c_str(ptr, len) };
     if msg.is_empty() {
         abort_fault("fol runtime fault: assertion failed");
@@ -526,10 +707,18 @@ pub extern "C" fn fol_rt_str_char(ptr: *const u8, len: u64, idx: i64) -> u32 {
     let text = unsafe { cow_str_from_c_str(ptr, len) };
     match usize::try_from(idx).ok().and_then(|i| text.chars().nth(i)) {
         Some(ch) => ch as u32,
-        None => abort_fault(&format!(
-            "fol runtime fault: char index out of bounds: the char len is {} but the index is {idx}",
-            text.chars().count()
-        )),
+        None => {
+            if has_active_attempt() {
+                drop(text);
+                try_abort_active_attempt();
+                abort_fault("fol runtime fault: char index out of bounds");
+            }
+            let char_len = text.chars().count();
+            drop(text);
+            abort_fault(&format!(
+                "fol runtime fault: char index out of bounds: the char len is {char_len} but the index is {idx}"
+            ))
+        }
     }
 }
 
@@ -865,9 +1054,12 @@ pub extern "C" fn fol_rt_vec_insert(
     let len = unsafe { (*vec).len };
     let pos = match usize::try_from(idx) {
         Ok(pos) if (pos as u64) <= len => pos,
-        _ => abort_fault(&format!(
-            "fol runtime fault: insert index out of bounds: the len is {len} but the index is {idx}"
-        )),
+        _ => {
+            try_abort_active_attempt();
+            abort_fault(&format!(
+                "fol runtime fault: insert index out of bounds: the len is {len} but the index is {idx}"
+            ))
+        }
     };
     vec_reserve_positive(vec, 1, elem_size, elem_align);
     let header = unsafe { &mut *vec };
@@ -902,9 +1094,12 @@ pub extern "C" fn fol_rt_vec_remove(
     let len = header.len;
     let pos = match usize::try_from(idx) {
         Ok(pos) if (pos as u64) < len => pos,
-        _ => abort_fault(&format!(
-            "fol runtime fault: index out of bounds: the len is {len} but the index is {idx}"
-        )),
+        _ => {
+            try_abort_active_attempt();
+            abort_fault(&format!(
+                "fol runtime fault: index out of bounds: the len is {len} but the index is {idx}"
+            ))
+        }
     };
     let es = elem_size as usize;
     let len_usize = len as usize;
@@ -941,6 +1136,7 @@ pub extern "C" fn fol_rt_vec_truncate(vec: *mut FolCVec, new_len: i64) {
         return;
     }
     if new_len < 0 {
+        try_abort_active_attempt();
         abort_fault(&format!(
             "fol runtime fault: truncate count cannot be negative: {new_len}"
         ));
@@ -961,15 +1157,21 @@ pub extern "C" fn fol_rt_vec_swap(vec: *mut FolCVec, a: i64, b: i64, elem_size: 
     let len = header.len;
     let left = match usize::try_from(a) {
         Ok(pos) if (pos as u64) < len => pos,
-        _ => abort_fault(&format!(
-            "fol runtime fault: index out of bounds: the len is {len} but the index is {a}"
-        )),
+        _ => {
+            try_abort_active_attempt();
+            abort_fault(&format!(
+                "fol runtime fault: index out of bounds: the len is {len} but the index is {a}"
+            ))
+        }
     };
     let right = match usize::try_from(b) {
         Ok(pos) if (pos as u64) < len => pos,
-        _ => abort_fault(&format!(
-            "fol runtime fault: index out of bounds: the len is {len} but the index is {b}"
-        )),
+        _ => {
+            try_abort_active_attempt();
+            abort_fault(&format!(
+                "fol runtime fault: index out of bounds: the len is {len} but the index is {b}"
+            ))
+        }
     };
     let es = elem_size as usize;
     if left == right || es == 0 {
@@ -1173,6 +1375,7 @@ pub extern "C" fn fol_rt_rc_weak_dec(payload_ptr: *mut u8) {
 #[no_mangle]
 pub extern "C" fn fol_rt_pow_i64(base: i64, exp: i64) -> i64 {
     if exp < 0 {
+        try_abort_active_attempt();
         abort_fault(&format!(
             "fol runtime fault: negative integer exponent: {exp}"
         ));
@@ -1224,6 +1427,7 @@ pub extern "C" fn fol_rt_pow_f64(base: f64, exp: f64) -> f64 {
 #[no_mangle]
 pub extern "C" fn fol_rt_sqrt_f64(v: f64) -> f64 {
     if v < 0.0 {
+        try_abort_active_attempt();
         abort_fault(&format!(
             "fol runtime fault: sqrt of a negative number: {v}"
         ));
@@ -1844,7 +2048,10 @@ pub extern "C" fn fol_rt_map_lookup(map: *mut u8, key: *const u8, out_val: *mut 
                 }
             }
         }
-        None => abort_fault("fol runtime fault: map key not found"),
+        None => {
+            drop(probe);
+            abort_fault("fol runtime fault: map key not found");
+        }
     }
 }
 
@@ -2150,6 +2357,7 @@ pub extern "C" fn fol_rt_i128_pow(a_lo: u64, a_hi: u64, b_lo: u64, b_hi: u64, ou
     let base = i128_from_lo_hi(a_lo, a_hi);
     let exp = i128_from_lo_hi(b_lo, b_hi);
     if exp < 0 {
+        try_abort_active_attempt();
         abort_fault(&format!(
             "fol runtime fault: negative integer exponent: {exp}"
         ));
@@ -2558,6 +2766,11 @@ fn catch_ffi_panic<R, F: FnOnce() -> R + std::panic::UnwindSafe>(fallback_msg: &
     match std::panic::catch_unwind(f) {
         Ok(val) => val,
         Err(payload) => {
+            if has_active_attempt() {
+                drop(payload);
+                try_abort_active_attempt();
+                abort_fault(fallback_msg);
+            }
             let msg = if let Some(text) = payload.downcast_ref::<&str>() {
                 (*text).to_string()
             } else if let Some(text) = payload.downcast_ref::<String>() {
@@ -2565,6 +2778,7 @@ fn catch_ffi_panic<R, F: FnOnce() -> R + std::panic::UnwindSafe>(fallback_msg: &
             } else {
                 fallback_msg.to_string()
             };
+            drop(payload);
             abort_fault(&msg);
         }
     }
@@ -3110,6 +3324,660 @@ pub extern "C" fn fol_rt_read_key() -> i64 {
 #[no_mangle]
 pub extern "C" fn fol_rt_read_key_ms(ms: i64) -> i64 {
     crate::std::read_key_ms(ms)
+}
+
+// Flat vector/string conversion helpers.
+
+unsafe fn slice_from_c_vec<'a, T>(vec: *const FolCVec) -> &'a [T] {
+    if vec.is_null() {
+        return &[];
+    }
+    let header = &*vec;
+    if header.ptr.is_null() || header.len == 0 {
+        return &[];
+    }
+    if !(header.ptr as usize).is_multiple_of(std::mem::align_of::<T>()) {
+        abort_fault("fol runtime fault: unaligned vector pointer");
+    }
+    let len = usize::try_from(header.len)
+        .unwrap_or_else(|_| abort_fault("fol runtime fault: vector length overflow"));
+    let _ = len
+        .checked_mul(std::mem::size_of::<T>())
+        .filter(|&bytes| bytes <= isize::MAX as usize)
+        .unwrap_or_else(|| abort_fault("fol runtime fault: vector length overflow"));
+    std::slice::from_raw_parts(header.ptr as *const T, len)
+}
+
+fn write_c_vec_from_slice<T: Copy>(out: *mut FolCVec, items: &[T]) {
+    if out.is_null() {
+        return;
+    }
+    let elem_size = std::mem::size_of::<T>() as u64;
+    let elem_align = std::mem::align_of::<T>() as u64;
+    let count = items.len() as u64;
+    let mut fresh = FolCVec {
+        ptr: std::ptr::null_mut(),
+        len: 0,
+        cap: 0,
+    };
+    fol_rt_vec_new(elem_size, elem_align, count, &mut fresh);
+    if count > 0 && elem_size > 0 {
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                items.as_ptr() as *const u8,
+                fresh.ptr,
+                std::mem::size_of_val(items),
+            );
+        }
+    }
+    fresh.len = count;
+    unsafe {
+        *out = fresh;
+    }
+}
+
+unsafe fn fol_str_from_c_str(ptr: *const u8, len: u64) -> crate::memo::FolStr {
+    crate::memo::FolStr::new(cow_str_from_c_str(ptr, len).into_owned())
+}
+
+// Strings, bytes, floats, threads, and randomness.
+
+#[no_mangle]
+pub extern "C" fn fol_rt_str_char_index(ptr: *const u8, len: u64, char_idx: i64) -> i64 {
+    let text = unsafe { cow_str_from_c_str(ptr, len) };
+    crate::std::str_char_index(text.as_ref(), char_idx)
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_utf8_prefix_len(vec: *const FolCVec) -> i64 {
+    let bytes = unsafe { slice_from_c_vec::<u8>(vec) };
+    crate::std::utf8_prefix_len(bytes)
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_bytes_valid_utf8(vec: *const FolCVec) -> u8 {
+    let bytes = unsafe { slice_from_c_vec::<u8>(vec) };
+    u8::from(crate::std::bytes_valid_utf8(bytes))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_str_bytes(ptr: *const u8, len: u64, out_vec: *mut FolCVec) {
+    if out_vec.is_null() {
+        return;
+    }
+    let bytes = unsafe { slice_from_c_str(ptr, len) };
+    write_c_vec_from_slice(out_vec, bytes);
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_str_from_bytes(vec: *const FolCVec, out_str: *mut FolCStr) {
+    if out_str.is_null() {
+        return;
+    }
+    let bytes = unsafe { slice_from_c_vec::<u8>(vec) };
+    let result = crate::std::str_from_bytes(crate::memo::FolVec::from_items(bytes.to_vec()));
+    write_c_str(out_str, alloc_c_str_from_fol_str(result));
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_str_chars(ptr: *const u8, len: u64, out_vec: *mut FolCVec) {
+    if out_vec.is_null() {
+        return;
+    }
+    let text = unsafe { cow_str_from_c_str(ptr, len) };
+    let chars: Vec<u32> = crate::std::str_chars(text.as_ref())
+        .as_slice()
+        .iter()
+        .map(|&ch| ch as u32)
+        .collect();
+    write_c_vec_from_slice(out_vec, &chars);
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_str_from_chars(vec: *const FolCVec, out_str: *mut FolCStr) {
+    if out_str.is_null() {
+        return;
+    }
+    let raw = unsafe { slice_from_c_vec::<u32>(vec) };
+    let chars: Vec<char> = raw.iter().map(|&code| decode_char(code)).collect();
+    let result = crate::std::str_from_chars(crate::memo::FolVec::from_items(chars));
+    write_c_str(out_str, alloc_c_str_from_fol_str(result));
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_bytes_equal_ct(
+    a_ptr: *const u8,
+    a_len: u64,
+    b_ptr: *const u8,
+    b_len: u64,
+) -> u8 {
+    let left = unsafe { slice_from_c_str(a_ptr, a_len) };
+    let right = unsafe { slice_from_c_str(b_ptr, b_len) };
+    u8::from(crate::simd::bytes_equal_ct(left, right))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_parse_flt_strict(ptr: *const u8, len: u64, out_ok: *mut u8) -> f64 {
+    let text = unsafe { cow_str_from_c_str(ptr, len) };
+    let value = crate::builtins::parse_flt_strict(text.as_ref());
+    if !out_ok.is_null() {
+        unsafe {
+            *out_ok = u8::from(value.is_finite());
+        }
+    }
+    value
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_sleep_ns(ns: i64) -> i64 {
+    crate::std::sleep_ns(ns)
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_cpu_count() -> i64 {
+    crate::std::cpu_count()
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_thread_id() -> i64 {
+    crate::std::thread_id()
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_thread_yield() -> i64 {
+    crate::std::thread_yield()
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_random_int(low: i64, high: i64) -> i64 {
+    catch_ffi_panic("fol runtime fault: no entropy source available", || {
+        crate::std::random_int(low, high)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_random_flt() -> f64 {
+    catch_ffi_panic(
+        "fol runtime fault: no entropy source available",
+        crate::std::random_flt,
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_random_bytes(count: i64, out_vec: *mut FolCVec) {
+    let bytes = catch_ffi_panic("fol runtime fault: no entropy source available", || {
+        crate::std::random_bytes(count)
+    });
+    write_c_vec_from_slice(out_vec, bytes.as_slice());
+}
+
+// Environment and process execution.
+
+#[no_mangle]
+pub extern "C" fn fol_rt_set_env_var(
+    k_ptr: *const u8,
+    k_len: u64,
+    v_ptr: *const u8,
+    v_len: u64,
+) -> i64 {
+    let key = unsafe { fol_str_from_c_str(k_ptr, k_len) };
+    let val = unsafe { fol_str_from_c_str(v_ptr, v_len) };
+    crate::std::set_env_var(key, val)
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_unset_env_var(k_ptr: *const u8, k_len: u64) -> i64 {
+    let key = unsafe { fol_str_from_c_str(k_ptr, k_len) };
+    crate::std::unset_env_var(key)
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_run_status(
+    cmd_ptr: *const u8,
+    cmd_len: u64,
+    args_vec: *const FolCVec,
+) -> i64 {
+    let cmd = unsafe { fol_str_from_c_str(cmd_ptr, cmd_len) };
+    let raw_args = unsafe { slice_from_c_vec::<FolCStr>(args_vec) };
+    let mut args = Vec::with_capacity(raw_args.len());
+    for arg in raw_args {
+        args.push(unsafe { fol_str_from_c_str(arg.ptr, arg.len) });
+    }
+    crate::std::run_status(cmd, crate::memo::FolVec::from_items(args))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_shell(cmd_ptr: *const u8, cmd_len: u64) -> i64 {
+    let cmd = unsafe { fol_str_from_c_str(cmd_ptr, cmd_len) };
+    catch_ffi_panic("fol runtime fault: shell invocation failed", move || {
+        crate::std::shell(cmd)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_shell_out(cmd_ptr: *const u8, cmd_len: u64, out_str: *mut FolCStr) {
+    let cmd = unsafe { fol_str_from_c_str(cmd_ptr, cmd_len) };
+    let result = crate::std::shell_out(cmd);
+    if !out_str.is_null() {
+        write_c_str(out_str, alloc_c_str_from_fol_str(result));
+    }
+}
+
+// Filesystem helpers.
+
+#[no_mangle]
+pub extern "C" fn fol_rt_file_exists(p_ptr: *const u8, p_len: u64) -> u8 {
+    let path = unsafe { fol_str_from_c_str(p_ptr, p_len) };
+    u8::from(crate::std::file_exists(path))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_is_file(p_ptr: *const u8, p_len: u64) -> u8 {
+    let path = unsafe { fol_str_from_c_str(p_ptr, p_len) };
+    u8::from(crate::std::is_file(path))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_is_dir(p_ptr: *const u8, p_len: u64) -> u8 {
+    let path = unsafe { fol_str_from_c_str(p_ptr, p_len) };
+    u8::from(crate::std::is_dir(path))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_file_size(p_ptr: *const u8, p_len: u64) -> i64 {
+    let path = unsafe { fol_str_from_c_str(p_ptr, p_len) };
+    crate::std::file_size(path)
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_file_mtime(p_ptr: *const u8, p_len: u64) -> i64 {
+    let path = unsafe { fol_str_from_c_str(p_ptr, p_len) };
+    crate::std::file_mtime(path)
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_read_file(p_ptr: *const u8, p_len: u64, out_str: *mut FolCStr) -> u8 {
+    let path = unsafe { cow_str_from_c_str(p_ptr, p_len) };
+    match std::fs::read_to_string(path.as_ref()) {
+        Ok(text) => {
+            crate::std::clear_os_error();
+            if !out_str.is_null() {
+                write_c_str(out_str, alloc_c_str_from_string(text));
+            }
+            1
+        }
+        Err(error) => {
+            crate::std::note_os_error(&error);
+            write_c_str(out_str, empty_c_str());
+            0
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_write_file(
+    p_ptr: *const u8,
+    p_len: u64,
+    c_ptr: *const u8,
+    c_len: u64,
+) -> i64 {
+    let path = unsafe { fol_str_from_c_str(p_ptr, p_len) };
+    let contents = unsafe { fol_str_from_c_str(c_ptr, c_len) };
+    crate::std::write_file(path, contents)
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_append_file(
+    p_ptr: *const u8,
+    p_len: u64,
+    c_ptr: *const u8,
+    c_len: u64,
+) -> i64 {
+    let path = unsafe { fol_str_from_c_str(p_ptr, p_len) };
+    let contents = unsafe { fol_str_from_c_str(c_ptr, c_len) };
+    crate::std::append_file(path, contents)
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_remove_file(p_ptr: *const u8, p_len: u64) -> i64 {
+    let path = unsafe { fol_str_from_c_str(p_ptr, p_len) };
+    crate::std::remove_file(path)
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_make_dir(p_ptr: *const u8, p_len: u64) -> i64 {
+    let path = unsafe { fol_str_from_c_str(p_ptr, p_len) };
+    crate::std::make_dir(path)
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_rename_file(
+    a_ptr: *const u8,
+    a_len: u64,
+    b_ptr: *const u8,
+    b_len: u64,
+) -> i64 {
+    let from = unsafe { fol_str_from_c_str(a_ptr, a_len) };
+    let to = unsafe { fol_str_from_c_str(b_ptr, b_len) };
+    crate::std::rename_file(from, to)
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_copy_file(
+    a_ptr: *const u8,
+    a_len: u64,
+    b_ptr: *const u8,
+    b_len: u64,
+) -> i64 {
+    let from = unsafe { fol_str_from_c_str(a_ptr, a_len) };
+    let to = unsafe { fol_str_from_c_str(b_ptr, b_len) };
+    crate::std::copy_file(from, to)
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_current_dir(out_str: *mut FolCStr) {
+    if out_str.is_null() {
+        return;
+    }
+    write_c_str(out_str, alloc_c_str_from_fol_str(crate::std::current_dir()));
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_temp_dir(out_str: *mut FolCStr) {
+    if out_str.is_null() {
+        return;
+    }
+    write_c_str(out_str, alloc_c_str_from_fol_str(crate::std::temp_dir()));
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_home_dir(out_str: *mut FolCStr) {
+    if out_str.is_null() {
+        return;
+    }
+    write_c_str(out_str, alloc_c_str_from_fol_str(crate::std::home_dir()));
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_read_bytes(p_ptr: *const u8, p_len: u64, out_vec: *mut FolCVec) -> u8 {
+    let path = unsafe { cow_str_from_c_str(p_ptr, p_len) };
+    match std::fs::read(path.as_ref()) {
+        Ok(bytes) => {
+            crate::std::clear_os_error();
+            write_c_vec_from_slice(out_vec, &bytes);
+            1
+        }
+        Err(error) => {
+            crate::std::note_os_error(&error);
+            write_c_vec_from_slice::<u8>(out_vec, &[]);
+            0
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_write_bytes(p_ptr: *const u8, p_len: u64, data: *const FolCVec) -> i64 {
+    let path = unsafe { fol_str_from_c_str(p_ptr, p_len) };
+    let bytes = unsafe { slice_from_c_vec::<u8>(data) };
+    crate::std::write_bytes(path, crate::memo::FolVec::from_items(bytes.to_vec()))
+}
+
+// Crypto and codec fast-paths.
+
+#[no_mangle]
+pub extern "C" fn fol_rt_fast_fnv1a_32(ptr: *const u8, len: u64) -> i64 {
+    let bytes = unsafe { slice_from_c_str(ptr, len) };
+    crate::crypto_codec::fast_fnv1a_32(bytes)
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_fast_crc32(ptr: *const u8, len: u64) -> i64 {
+    let bytes = unsafe { slice_from_c_str(ptr, len) };
+    crate::crypto_codec::fast_crc32(bytes)
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_fast_crc32_hex(ptr: *const u8, len: u64, out_str: *mut FolCStr) {
+    if out_str.is_null() {
+        return;
+    }
+    let bytes = unsafe { slice_from_c_str(ptr, len) };
+    let result = crate::crypto_codec::fast_crc32_hex(bytes);
+    write_c_str(out_str, alloc_c_str_from_fol_str(result));
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_fast_sha256_bytes_hex(ptr: *const u8, len: u64, out_str: *mut FolCStr) {
+    if out_str.is_null() {
+        return;
+    }
+    let bytes = unsafe { slice_from_c_str(ptr, len) };
+    let result = crate::crypto_codec::fast_sha256_bytes_hex(bytes);
+    write_c_str(out_str, alloc_c_str_from_fol_str(result));
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_fast_hex_encode(ptr: *const u8, len: u64, out_str: *mut FolCStr) {
+    if out_str.is_null() {
+        return;
+    }
+    let bytes = unsafe { slice_from_c_str(ptr, len) };
+    let result = crate::crypto_codec::fast_hex_encode(bytes);
+    write_c_str(out_str, alloc_c_str_from_fol_str(result));
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_fast_hex_decode(ptr: *const u8, len: u64, out_str: *mut FolCStr) {
+    if out_str.is_null() {
+        return;
+    }
+    let bytes = unsafe { slice_from_c_str(ptr, len) };
+    let result = crate::crypto_codec::fast_hex_decode(bytes);
+    write_c_str(out_str, alloc_c_str_from_fol_str(result));
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_fast_base64_encode(ptr: *const u8, len: u64, out_str: *mut FolCStr) {
+    if out_str.is_null() {
+        return;
+    }
+    let bytes = unsafe { slice_from_c_str(ptr, len) };
+    let result = crate::crypto_codec::fast_base64_encode(bytes);
+    write_c_str(out_str, alloc_c_str_from_fol_str(result));
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_fast_base64_decode(ptr: *const u8, len: u64, out_str: *mut FolCStr) {
+    if out_str.is_null() {
+        return;
+    }
+    let bytes = unsafe { slice_from_c_str(ptr, len) };
+    let result = crate::crypto_codec::fast_base64_decode(bytes);
+    write_c_str(out_str, alloc_c_str_from_fol_str(result));
+}
+
+// Logic fault containment and type-erased relations.
+
+#[cfg(all(
+    unix,
+    not(target_os = "macos"),
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[no_mangle]
+pub extern "C" fn fol_rt_logic_attempt(func: extern "C" fn(*mut u8), ctx: *mut u8) -> u8 {
+    install_attempt_panic_hook();
+    let mut jmp_buf = AttemptBuf([0u64; 64]);
+    let buf_ptr = jmp_buf.0.as_mut_ptr();
+    LOGIC_ATTEMPT_STACK.with(|stack| stack.borrow_mut().push(buf_ptr));
+    let ok = unsafe { fol_rt_attempt_enter_asm(buf_ptr, func, ctx) };
+    if ok != 0 {
+        LOGIC_ATTEMPT_STACK.with(|stack| {
+            let _ = stack.borrow_mut().pop();
+        });
+    }
+    ok
+}
+
+#[cfg(all(
+    unix,
+    not(all(
+        not(target_os = "macos"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))
+))]
+#[inline(never)]
+#[no_mangle]
+pub extern "C" fn fol_rt_logic_attempt(func: extern "C" fn(*mut u8), ctx: *mut u8) -> u8 {
+    install_attempt_panic_hook();
+    let mut jmp_buf = AttemptBuf([0u64; 64]);
+    let buf_ptr = jmp_buf.0.as_mut_ptr();
+    LOGIC_ATTEMPT_STACK.with(|stack| stack.borrow_mut().push(buf_ptr));
+    if unsafe { _setjmp(buf_ptr) } == 0 {
+        func(ctx);
+        LOGIC_ATTEMPT_STACK.with(|stack| {
+            let _ = stack.borrow_mut().pop();
+        });
+        1
+    } else {
+        0
+    }
+}
+
+#[cfg(not(unix))]
+#[inline(never)]
+#[no_mangle]
+pub extern "C" fn fol_rt_logic_attempt(func: extern "C" fn(*mut u8), ctx: *mut u8) -> u8 {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| func(ctx)));
+    u8::from(result.is_ok())
+}
+
+#[derive(Clone)]
+struct FolCRel {
+    inner: BTreeSet<CmpBytes>,
+    row_size: usize,
+    row_align: usize,
+    cmp_fn: Option<FolCmpFn>,
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_rel_new(
+    row_size: u64,
+    row_align: u64,
+    cmp_fn: Option<FolCmpFn>,
+) -> *mut u8 {
+    let (row_size, row_align) = validate_item_layout(row_size, row_align);
+    let rel = Box::new(FolCRel {
+        inner: BTreeSet::new(),
+        row_size,
+        row_align,
+        cmp_fn,
+    });
+    Box::into_raw(rel) as *mut u8
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_rel_clone(rel: *mut u8) -> *mut u8 {
+    if rel.is_null() {
+        return std::ptr::null_mut();
+    }
+    let source = unsafe { &*(rel as *const FolCRel) };
+    Box::into_raw(Box::new(source.clone())) as *mut u8
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_rel_drop(rel: *mut u8) {
+    if rel.is_null() {
+        return;
+    }
+    unsafe {
+        drop(Box::from_raw(rel as *mut FolCRel));
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_rel_add(rel: *mut u8, row: *const u8) -> u8 {
+    if rel.is_null() {
+        return 0;
+    }
+    let target = unsafe { &mut *(rel as *mut FolCRel) };
+    let item = CmpBytes {
+        bytes: AlignedBytes::from_raw(
+            row,
+            target.row_size,
+            target.row_align,
+            "fol runtime fault: null row pointer in rel_add",
+        ),
+        cmp_fn: target.cmp_fn,
+    };
+    u8::from(target.inner.insert(item))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_rel_remove(rel: *mut u8, row: *const u8) -> u8 {
+    if rel.is_null() {
+        return 0;
+    }
+    let target = unsafe { &mut *(rel as *mut FolCRel) };
+    let probe = CmpBytes {
+        bytes: AlignedBytes::from_raw(
+            row,
+            target.row_size,
+            target.row_align,
+            "fol runtime fault: null row pointer in rel_remove",
+        ),
+        cmp_fn: target.cmp_fn,
+    };
+    u8::from(target.inner.remove(&probe))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_rel_has(rel: *mut u8, row: *const u8) -> u8 {
+    if rel.is_null() {
+        return 0;
+    }
+    let target = unsafe { &*(rel as *const FolCRel) };
+    let probe = CmpBytes {
+        bytes: AlignedBytes::from_raw(
+            row,
+            target.row_size,
+            target.row_align,
+            "fol runtime fault: null row pointer in rel_has",
+        ),
+        cmp_fn: target.cmp_fn,
+    };
+    u8::from(target.inner.contains(&probe))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_rel_len(rel: *mut u8) -> i64 {
+    if rel.is_null() {
+        return 0;
+    }
+    let target = unsafe { &*(rel as *const FolCRel) };
+    i64::try_from(target.inner.len())
+        .unwrap_or_else(|_| abort_fault("fol runtime fault: relation length overflow"))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_rel_get_at(rel: *mut u8, idx: i64, out_row: *mut u8) {
+    if rel.is_null() {
+        fol_rt_panic_bounds(idx, 0);
+    }
+    let target = unsafe { &*(rel as *const FolCRel) };
+    let len = target.inner.len();
+    let len_i64 = i64::try_from(len)
+        .unwrap_or_else(|_| abort_fault("fol runtime fault: relation length overflow"));
+    let Some(pos) = usize::try_from(idx).ok().filter(|&i| i < len) else {
+        fol_rt_panic_bounds(idx, len_i64);
+    };
+    let Some(item) = target.inner.iter().nth(pos) else {
+        fol_rt_panic_bounds(idx, len_i64);
+    };
+    if target.row_size > 0 && !out_row.is_null() {
+        unsafe {
+            std::ptr::copy(item.bytes.as_ptr(), out_row, target.row_size);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4185,5 +5053,547 @@ mod tests {
         assert_eq!(DROP_COUNT.load(AtomicOrdering::SeqCst), 30);
         fol_rt_mutex_drop(drop_mtx);
         assert_eq!(DROP_COUNT.load(AtomicOrdering::SeqCst), 35);
+    }
+
+    #[test]
+    fn hosted_strings_bytes_floats_threads_and_random_c_abi_work() {
+        let sample = "hél日本";
+        assert_eq!(
+            fol_rt_str_char_index(sample.as_ptr(), sample.len() as u64, 0),
+            0
+        );
+        assert_eq!(
+            fol_rt_str_char_index(sample.as_ptr(), sample.len() as u64, 2),
+            3
+        );
+        assert_eq!(
+            fol_rt_str_char_index(sample.as_ptr(), sample.len() as u64, 99),
+            -1
+        );
+
+        let partial = [b'h', 0xC3u8];
+        let mut partial_vec = FolCVec {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        write_c_vec_from_slice(&mut partial_vec, &partial);
+        assert_eq!(fol_rt_utf8_prefix_len(&partial_vec), 1);
+        fol_rt_free(partial_vec.ptr, partial_vec.cap, 1);
+
+        let complete = [b'h', 0xC3u8, 0xA9u8];
+        let mut complete_vec = FolCVec {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        write_c_vec_from_slice(&mut complete_vec, &complete);
+        assert_eq!(fol_rt_utf8_prefix_len(&complete_vec), 3);
+        fol_rt_free(complete_vec.ptr, complete_vec.cap, 1);
+        assert_eq!(fol_rt_utf8_prefix_len(std::ptr::null()), 0);
+
+        let mut bytes_vec = FolCVec {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        fol_rt_str_bytes(sample.as_ptr(), sample.len() as u64, &mut bytes_vec);
+        assert_eq!(bytes_vec.len, sample.len() as u64);
+        assert_eq!(fol_rt_bytes_valid_utf8(&bytes_vec), 1);
+
+        let mut roundtrip = empty_c_str();
+        fol_rt_str_from_bytes(&bytes_vec, &mut roundtrip);
+        assert_eq!(read_c_str(roundtrip), sample);
+        fol_rt_str_from_bytes(&bytes_vec, std::ptr::null_mut());
+
+        assert_eq!(
+            fol_rt_bytes_equal_ct(
+                sample.as_ptr(),
+                sample.len() as u64,
+                sample.as_ptr(),
+                sample.len() as u64
+            ),
+            1
+        );
+        let diff = "Hél日本";
+        assert_eq!(
+            fol_rt_bytes_equal_ct(
+                sample.as_ptr(),
+                sample.len() as u64,
+                diff.as_ptr(),
+                diff.len() as u64
+            ),
+            0
+        );
+
+        let invalid = [0xFFu8, 0xFEu8];
+        let mut invalid_vec = FolCVec {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        write_c_vec_from_slice(&mut invalid_vec, &invalid);
+        assert_eq!(fol_rt_bytes_valid_utf8(&invalid_vec), 0);
+        fol_rt_str_from_bytes(&invalid_vec, &mut roundtrip);
+        assert_eq!(read_c_str(roundtrip), "");
+
+        fol_rt_free(bytes_vec.ptr, bytes_vec.cap, 1);
+        fol_rt_free(invalid_vec.ptr, invalid_vec.cap, 1);
+
+        let mut chars_vec = FolCVec {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        fol_rt_str_chars(sample.as_ptr(), sample.len() as u64, &mut chars_vec);
+        assert_eq!(chars_vec.len, 5);
+        let chars_slice = unsafe {
+            std::slice::from_raw_parts(chars_vec.ptr as *const u32, chars_vec.len as usize)
+        };
+        assert_eq!(
+            chars_slice,
+            &['h' as u32, 'é' as u32, 'l' as u32, '日' as u32, '本' as u32]
+        );
+        fol_rt_str_from_chars(&chars_vec, &mut roundtrip);
+        assert_eq!(read_c_str(roundtrip), sample);
+        fol_rt_str_from_chars(&chars_vec, std::ptr::null_mut());
+        fol_rt_free(chars_vec.ptr, chars_vec.cap * 4, 4);
+
+        extern "C" fn read_unaligned_chars(ctx: *mut u8) {
+            let mut out = empty_c_str();
+            fol_rt_str_from_chars(ctx as *const FolCVec, &mut out);
+        }
+        let mut unaligned_buf = [0u8; 8];
+        let unaligned_vec = FolCVec {
+            ptr: unsafe { unaligned_buf.as_mut_ptr().add(1) },
+            len: 1,
+            cap: 1,
+        };
+        assert_eq!(
+            fol_rt_logic_attempt(
+                read_unaligned_chars,
+                &unaligned_vec as *const FolCVec as *mut u8
+            ),
+            0
+        );
+
+        let mut ok = 0u8;
+        assert_eq!(fol_rt_parse_flt_strict("3.25".as_ptr(), 4, &mut ok), 3.25);
+        assert_eq!(ok, 1);
+        assert!(fol_rt_parse_flt_strict(" 3.25 ".as_ptr(), 6, &mut ok).is_nan());
+        assert_eq!(ok, 0);
+        assert!(fol_rt_parse_flt_strict("inf".as_ptr(), 3, &mut ok).is_nan());
+        assert_eq!(ok, 0);
+        assert!(fol_rt_parse_flt_strict("".as_ptr(), 0, &mut ok).is_nan());
+        assert_eq!(ok, 0);
+
+        assert_eq!(fol_rt_sleep_ns(1), 0);
+        assert!(fol_rt_cpu_count() >= 1);
+        let tid = fol_rt_thread_id();
+        assert!(tid > 0);
+        assert_eq!(fol_rt_thread_id(), tid);
+        assert_eq!(fol_rt_thread_yield(), 0);
+
+        let r = fol_rt_random_int(10, 20);
+        assert!((10..20).contains(&r));
+        assert_eq!(fol_rt_random_int(5, 5), 5);
+        assert_eq!(fol_rt_random_int(9, 2), 9);
+        let rf = fol_rt_random_flt();
+        assert!((0.0..1.0).contains(&rf));
+        let mut rbytes = FolCVec {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        fol_rt_random_bytes(16, &mut rbytes);
+        assert_eq!(rbytes.len, 16);
+        fol_rt_free(rbytes.ptr, rbytes.cap, 1);
+    }
+
+    #[test]
+    fn hosted_env_process_and_filesystem_c_abi_work() {
+        let key = "FOL_RT_C_ABI_PHASE5D1_ENV";
+        let val = "ok-value";
+        assert_eq!(
+            fol_rt_set_env_var(
+                key.as_ptr(),
+                key.len() as u64,
+                val.as_ptr(),
+                val.len() as u64
+            ),
+            0
+        );
+        let mut out = empty_c_str();
+        assert_eq!(fol_rt_env_var(key.as_ptr(), key.len() as u64, &mut out), 1);
+        assert_eq!(read_c_str(out), val);
+        assert_eq!(fol_rt_unset_env_var(key.as_ptr(), key.len() as u64), 0);
+        assert_eq!(fol_rt_env_var(key.as_ptr(), key.len() as u64, &mut out), 0);
+        assert_eq!(
+            fol_rt_set_env_var("".as_ptr(), 0, val.as_ptr(), val.len() as u64),
+            -1
+        );
+        assert_eq!(fol_rt_unset_env_var("BAD=KEY".as_ptr(), 7), -1);
+
+        let sh_cmd = "true";
+        assert_eq!(fol_rt_shell(sh_cmd.as_ptr(), sh_cmd.len() as u64), 0);
+        let echo_cmd = "printf hello";
+        fol_rt_shell_out(echo_cmd.as_ptr(), echo_cmd.len() as u64, &mut out);
+        assert_eq!(read_c_str(out), "hello");
+        fol_rt_shell_out(
+            echo_cmd.as_ptr(),
+            echo_cmd.len() as u64,
+            std::ptr::null_mut(),
+        );
+
+        let mut args_vec = FolCVec {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        let arg0 = FolCStr {
+            ptr: "-c".as_ptr(),
+            len: 2,
+        };
+        let arg1 = FolCStr {
+            ptr: "exit 7".as_ptr(),
+            len: 6,
+        };
+        let args = [arg0, arg1];
+        write_c_vec_from_slice(&mut args_vec, &args);
+        assert_eq!(fol_rt_run_status("sh".as_ptr(), 2, &args_vec), 7);
+        fol_rt_free(
+            args_vec.ptr,
+            args_vec.cap * (std::mem::size_of::<FolCStr>() as u64),
+            std::mem::align_of::<FolCStr>() as u64,
+        );
+
+        let mut cur = empty_c_str();
+        let mut tmp = empty_c_str();
+        let mut home = empty_c_str();
+        fol_rt_current_dir(&mut cur);
+        fol_rt_temp_dir(&mut tmp);
+        fol_rt_home_dir(&mut home);
+        fol_rt_current_dir(std::ptr::null_mut());
+        fol_rt_temp_dir(std::ptr::null_mut());
+        fol_rt_home_dir(std::ptr::null_mut());
+        assert!(!read_c_str(cur).is_empty());
+        assert!(!read_c_str(tmp).is_empty());
+        let _ = read_c_str(home);
+
+        let base = std::env::temp_dir().join(format!(
+            "fol_rt_c_abi_5d1_{}_{}",
+            std::process::id(),
+            fol_rt_mono_ns()
+        ));
+        let base_str = base.display().to_string();
+        assert_eq!(fol_rt_make_dir(base_str.as_ptr(), base_str.len() as u64), 0);
+        assert_eq!(
+            fol_rt_file_exists(base_str.as_ptr(), base_str.len() as u64),
+            1
+        );
+        assert_eq!(fol_rt_is_dir(base_str.as_ptr(), base_str.len() as u64), 1);
+        assert_eq!(fol_rt_is_file(base_str.as_ptr(), base_str.len() as u64), 0);
+
+        let f1 = base.join("a.txt").display().to_string();
+        let f2 = base.join("b.txt").display().to_string();
+        let f3 = base.join("c.txt").display().to_string();
+        let missing = base.join("missing.txt").display().to_string();
+        assert_eq!(
+            fol_rt_read_file(missing.as_ptr(), missing.len() as u64, &mut out),
+            0
+        );
+        assert_eq!(read_c_str(out), "");
+        assert_eq!(
+            fol_rt_remove_file(missing.as_ptr(), missing.len() as u64),
+            -1
+        );
+
+        let body = "hello";
+        assert_eq!(
+            fol_rt_write_file(
+                f1.as_ptr(),
+                f1.len() as u64,
+                body.as_ptr(),
+                body.len() as u64
+            ),
+            0
+        );
+        let tail = " world";
+        assert_eq!(
+            fol_rt_append_file(
+                f1.as_ptr(),
+                f1.len() as u64,
+                tail.as_ptr(),
+                tail.len() as u64
+            ),
+            0
+        );
+        assert_eq!(fol_rt_is_file(f1.as_ptr(), f1.len() as u64), 1);
+        assert_eq!(fol_rt_file_size(f1.as_ptr(), f1.len() as u64), 11);
+        assert!(fol_rt_file_mtime(f1.as_ptr(), f1.len() as u64) > 0);
+        assert_eq!(fol_rt_read_file(f1.as_ptr(), f1.len() as u64, &mut out), 1);
+        assert_eq!(read_c_str(out), "hello world");
+
+        assert_eq!(
+            fol_rt_copy_file(f1.as_ptr(), f1.len() as u64, f2.as_ptr(), f2.len() as u64),
+            0
+        );
+        assert_eq!(
+            fol_rt_rename_file(f2.as_ptr(), f2.len() as u64, f3.as_ptr(), f3.len() as u64),
+            0
+        );
+        assert_eq!(fol_rt_file_exists(f2.as_ptr(), f2.len() as u64), 0);
+        assert_eq!(fol_rt_read_file(f3.as_ptr(), f3.len() as u64, &mut out), 1);
+        assert_eq!(read_c_str(out), "hello world");
+        assert_eq!(fol_rt_remove_file(f3.as_ptr(), f3.len() as u64), 0);
+        assert_eq!(fol_rt_file_exists(f3.as_ptr(), f3.len() as u64), 0);
+
+        let empty_f = base.join("empty.txt").display().to_string();
+        assert_eq!(
+            fol_rt_write_file(empty_f.as_ptr(), empty_f.len() as u64, "".as_ptr(), 0),
+            0
+        );
+        assert_eq!(
+            fol_rt_read_file(empty_f.as_ptr(), empty_f.len() as u64, &mut out),
+            1
+        );
+        assert_eq!(read_c_str(out), "");
+
+        let bin_f = base.join("raw.bin").display().to_string();
+        let raw_payload = [0x00u8, 0xFF, 0x10, 0xAB];
+        let mut raw_vec = FolCVec {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        write_c_vec_from_slice(&mut raw_vec, &raw_payload);
+        assert_eq!(
+            fol_rt_write_bytes(bin_f.as_ptr(), bin_f.len() as u64, &raw_vec),
+            0
+        );
+        let mut read_vec = FolCVec {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        assert_eq!(
+            fol_rt_read_bytes(bin_f.as_ptr(), bin_f.len() as u64, &mut read_vec),
+            1
+        );
+        assert_eq!(unsafe { slice_from_c_vec::<u8>(&read_vec) }, &raw_payload);
+        fol_rt_free(read_vec.ptr, read_vec.cap, 1);
+        assert_eq!(
+            fol_rt_read_bytes(missing.as_ptr(), missing.len() as u64, &mut read_vec),
+            0
+        );
+        assert_eq!(read_vec.len, 0);
+        fol_rt_free(raw_vec.ptr, raw_vec.cap, 1);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn crypto_and_codec_fast_paths_c_abi_match_runtime() {
+        let data = b"123456789";
+        assert_eq!(
+            fol_rt_fast_fnv1a_32(data.as_ptr(), data.len() as u64),
+            crate::crypto_codec::fast_fnv1a_32(data)
+        );
+        assert_eq!(
+            fol_rt_fast_crc32(data.as_ptr(), data.len() as u64),
+            0xcbf4_3926
+        );
+
+        let mut out = empty_c_str();
+        fol_rt_fast_crc32_hex(data.as_ptr(), data.len() as u64, &mut out);
+        assert_eq!(read_c_str(out), "cbf43926");
+        fol_rt_fast_crc32_hex(data.as_ptr(), data.len() as u64, std::ptr::null_mut());
+
+        fol_rt_fast_sha256_bytes_hex(b"abc".as_ptr(), 3, &mut out);
+        assert_eq!(
+            read_c_str(out),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        fol_rt_fast_sha256_bytes_hex(b"abc".as_ptr(), 3, std::ptr::null_mut());
+
+        let text = "café";
+        fol_rt_fast_hex_encode(text.as_ptr(), text.len() as u64, &mut out);
+        let hex_str = read_c_str(out);
+        assert_eq!(hex_str, "636166c3a9");
+        fol_rt_fast_hex_encode(text.as_ptr(), text.len() as u64, std::ptr::null_mut());
+
+        fol_rt_fast_hex_decode(hex_str.as_ptr(), hex_str.len() as u64, &mut out);
+        assert_eq!(read_c_str(out), text);
+        fol_rt_fast_hex_decode("123".as_ptr(), 3, &mut out);
+        assert_eq!(read_c_str(out), "");
+        fol_rt_fast_hex_decode("fffe".as_ptr(), 4, &mut out);
+        assert_eq!(read_c_str(out), "");
+        fol_rt_fast_hex_decode(hex_str.as_ptr(), hex_str.len() as u64, std::ptr::null_mut());
+
+        let long_msg = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!!";
+        fol_rt_fast_base64_encode(long_msg.as_ptr(), long_msg.len() as u64, &mut out);
+        let b64_str = read_c_str(out);
+        fol_rt_fast_base64_decode(b64_str.as_ptr(), b64_str.len() as u64, &mut out);
+        assert_eq!(read_c_str(out), long_msg);
+
+        fol_rt_fast_base64_decode("Zg==".as_ptr(), 4, &mut out);
+        assert_eq!(read_c_str(out), "f");
+        fol_rt_fast_base64_decode("abc".as_ptr(), 3, &mut out);
+        assert_eq!(read_c_str(out), "");
+        fol_rt_fast_base64_decode("====".as_ptr(), 4, &mut out);
+        assert_eq!(read_c_str(out), "");
+        fol_rt_fast_base64_encode(
+            long_msg.as_ptr(),
+            long_msg.len() as u64,
+            std::ptr::null_mut(),
+        );
+        fol_rt_fast_base64_decode(b64_str.as_ptr(), b64_str.len() as u64, std::ptr::null_mut());
+    }
+
+    #[test]
+    fn logic_attempt_catches_faults_silently_including_nested() {
+        extern "C" fn write_answer(ctx: *mut u8) {
+            unsafe {
+                *(ctx as *mut i64) = 42;
+            }
+        }
+        extern "C" fn fault_div_zero(_ctx: *mut u8) {
+            fol_rt_panic_div_zero();
+        }
+        extern "C" fn fault_overflow(_ctx: *mut u8) {
+            fol_rt_panic_overflow();
+        }
+        extern "C" fn fault_msg(_ctx: *mut u8) {
+            let msg = "clause broken";
+            fol_rt_panic_msg(msg.as_ptr(), msg.len() as u64);
+        }
+        extern "C" fn fault_u64(_ctx: *mut u8) {
+            fol_rt_panic_u64(77);
+        }
+        extern "C" fn fault_assert(_ctx: *mut u8) {
+            let msg = "bad state";
+            fol_rt_assert_fail(msg.as_ptr(), msg.len() as u64);
+        }
+        extern "C" fn fault_str_char(_ctx: *mut u8) {
+            let _ = fol_rt_str_char("hi".as_ptr(), 2, 9);
+        }
+        extern "C" fn nested_recover(ctx: *mut u8) {
+            let inner = fol_rt_logic_attempt(fault_div_zero, std::ptr::null_mut());
+            unsafe {
+                *(ctx as *mut i64) = if inner == 0 { 99 } else { -1 };
+            }
+        }
+        extern "C" fn nested_then_fault(_ctx: *mut u8) {
+            let mut inner_out = 0i64;
+            let inner = fol_rt_logic_attempt(write_answer, &mut inner_out as *mut i64 as *mut u8);
+            assert_eq!(inner, 1);
+            assert_eq!(inner_out, 42);
+            fol_rt_panic_overflow();
+        }
+
+        let mut value = 0i64;
+        assert_eq!(
+            fol_rt_logic_attempt(write_answer, &mut value as *mut i64 as *mut u8),
+            1
+        );
+        assert_eq!(value, 42);
+
+        assert_eq!(
+            fol_rt_logic_attempt(fault_div_zero, std::ptr::null_mut()),
+            0
+        );
+        assert_eq!(
+            fol_rt_logic_attempt(fault_overflow, std::ptr::null_mut()),
+            0
+        );
+        assert_eq!(fol_rt_logic_attempt(fault_msg, std::ptr::null_mut()), 0);
+        assert_eq!(fol_rt_logic_attempt(fault_u64, std::ptr::null_mut()), 0);
+        assert_eq!(fol_rt_logic_attempt(fault_assert, std::ptr::null_mut()), 0);
+        assert_eq!(
+            fol_rt_logic_attempt(fault_str_char, std::ptr::null_mut()),
+            0
+        );
+
+        let mut recovered = 0i64;
+        assert_eq!(
+            fol_rt_logic_attempt(nested_recover, &mut recovered as *mut i64 as *mut u8),
+            1
+        );
+        assert_eq!(recovered, 99);
+
+        assert_eq!(
+            fol_rt_logic_attempt(nested_then_fault, std::ptr::null_mut()),
+            0
+        );
+
+        #[cfg(unix)]
+        LOGIC_ATTEMPT_STACK.with(|stack| assert!(stack.borrow().is_empty()));
+    }
+
+    #[test]
+    fn logic_relation_c_abi_matches_relation_semantics() {
+        let rs = std::mem::size_of::<i64>() as u64;
+        let ra = std::mem::align_of::<i64>() as u64;
+        let rel = fol_rt_rel_new(rs, ra, Some(cmp_i64));
+        assert_eq!(fol_rt_rel_len(rel), 0);
+
+        let r1 = 20i64;
+        let r2 = -3i64;
+        let r3 = 7i64;
+        assert_eq!(fol_rt_rel_add(rel, &r1 as *const i64 as *const u8), 1);
+        assert_eq!(fol_rt_rel_add(rel, &r2 as *const i64 as *const u8), 1);
+        assert_eq!(fol_rt_rel_add(rel, &r3 as *const i64 as *const u8), 1);
+        assert_eq!(fol_rt_rel_add(rel, &r2 as *const i64 as *const u8), 0);
+        assert_eq!(fol_rt_rel_len(rel), 3);
+
+        assert_eq!(fol_rt_rel_has(rel, &r2 as *const i64 as *const u8), 1);
+        let missing = 100i64;
+        assert_eq!(fol_rt_rel_has(rel, &missing as *const i64 as *const u8), 0);
+
+        let mut ordered = Vec::new();
+        for idx in 0..3 {
+            let mut row = 0i64;
+            fol_rt_rel_get_at(rel, idx, &mut row as *mut i64 as *mut u8);
+            ordered.push(row);
+        }
+        assert_eq!(ordered, vec![-3, 7, 20]);
+
+        let cloned = fol_rt_rel_clone(rel);
+        assert_eq!(fol_rt_rel_remove(rel, &r3 as *const i64 as *const u8), 1);
+        assert_eq!(fol_rt_rel_remove(rel, &r3 as *const i64 as *const u8), 0);
+        assert_eq!(fol_rt_rel_len(rel), 2);
+        assert_eq!(fol_rt_rel_len(cloned), 3);
+        assert_eq!(fol_rt_rel_has(cloned, &r3 as *const i64 as *const u8), 1);
+
+        extern "C" fn read_oob_pos(ctx: *mut u8) {
+            let mut row = 0i64;
+            fol_rt_rel_get_at(ctx, 99, &mut row as *mut i64 as *mut u8);
+        }
+        extern "C" fn read_oob_neg(ctx: *mut u8) {
+            let mut row = 0i64;
+            fol_rt_rel_get_at(ctx, -1, &mut row as *mut i64 as *mut u8);
+        }
+        assert_eq!(fol_rt_logic_attempt(read_oob_pos, rel), 0);
+        assert_eq!(fol_rt_logic_attempt(read_oob_neg, rel), 0);
+
+        fol_rt_rel_drop(cloned);
+        fol_rt_rel_drop(rel);
+
+        let zst_rel = fol_rt_rel_new(0, 1, None);
+        assert_eq!(fol_rt_rel_add(zst_rel, std::ptr::null()), 1);
+        assert_eq!(fol_rt_rel_add(zst_rel, std::ptr::null()), 0);
+        assert_eq!(fol_rt_rel_len(zst_rel), 1);
+        assert_eq!(fol_rt_rel_has(zst_rel, std::ptr::null()), 1);
+        fol_rt_rel_get_at(zst_rel, 0, std::ptr::null_mut());
+        assert_eq!(fol_rt_rel_remove(zst_rel, std::ptr::null()), 1);
+        assert_eq!(fol_rt_rel_len(zst_rel), 0);
+        fol_rt_rel_drop(zst_rel);
+
+        assert_eq!(fol_rt_rel_len(std::ptr::null_mut()), 0);
+        assert_eq!(fol_rt_rel_add(std::ptr::null_mut(), std::ptr::null()), 0);
+        assert_eq!(fol_rt_rel_remove(std::ptr::null_mut(), std::ptr::null()), 0);
+        assert_eq!(fol_rt_rel_has(std::ptr::null_mut(), std::ptr::null()), 0);
+        assert!(fol_rt_rel_clone(std::ptr::null_mut()).is_null());
+        fol_rt_rel_drop(std::ptr::null_mut());
     }
 }
