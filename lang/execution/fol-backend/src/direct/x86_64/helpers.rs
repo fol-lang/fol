@@ -1210,6 +1210,13 @@ pub fn emit_fmt_type_fn(
             b.emit_epilogue(0);
             Ok(make_asma_function(sym, false, b.items))
         }
+        LoweredType::ChannelSender { .. } => {
+            let mut b = FnBuilder::new(sym.clone());
+            b.emit_prologue(0);
+            emit_write_lit(ctx, &mut b, "<channel sender>");
+            b.emit_epilogue(0);
+            Ok(make_asma_function(sym, false, b.items))
+        }
         LoweredType::Optional { inner } => {
             emit_fmt_shell_fn(ctx, sym, resolved, "some(", Some(inner))
         }

@@ -191,6 +191,7 @@ pub struct ParamAbi {
     pub layout: TypeLayout,
     pub loc: ParamLoc,
     pub by_ptr: bool,
+    pub is_mutex: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,6 +209,7 @@ pub struct FrameLayout {
     pub abi: RoutineAbi,
     pub local_offsets: HashMap<LoweredLocalId, i64>,
     pub local_layouts: HashMap<LoweredLocalId, TypeLayout>,
+    pub mutex_guard_offsets: HashMap<LoweredLocalId, i64>,
     pub frame_size: u64,
 }
 
@@ -434,13 +436,28 @@ impl<'a> LayoutCache<'a> {
                 ));
             }
         };
-        self.signature_abi(routine.receiver_type, &sig)
+        let mutex_param_indices: HashSet<usize> = routine
+            .params
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, param_id)| routine.mutex_params.contains(param_id).then_some(idx))
+            .collect();
+        self.signature_abi_with_mutex(routine.receiver_type, &sig, &mutex_param_indices)
     }
 
     pub fn signature_abi(
         &mut self,
         receiver_type: Option<LoweredTypeId>,
         sig: &LoweredRoutineType,
+    ) -> BackendResult<RoutineAbi> {
+        self.signature_abi_with_mutex(receiver_type, sig, &HashSet::new())
+    }
+
+    fn signature_abi_with_mutex(
+        &mut self,
+        receiver_type: Option<LoweredTypeId>,
+        sig: &LoweredRoutineType,
+        mutex_param_indices: &HashSet<usize>,
     ) -> BackendResult<RoutineAbi> {
         let (has_sret, return_loc, return_layout, recover_layout) =
             if let Some(err_ty) = sig.error_type {
@@ -475,8 +492,17 @@ impl<'a> LayoutCache<'a> {
             .collect::<Vec<_>>();
         let mut params = Vec::with_capacity(param_types.len());
 
-        for param_ty in param_types {
-            let layout = self.layout_of(param_ty)?;
+        for (idx, param_ty) in param_types.into_iter().enumerate() {
+            let is_mutex = mutex_param_indices.contains(&idx);
+            let layout = if is_mutex {
+                TypeLayout {
+                    size: 8,
+                    align: 8,
+                    class: ValueClass::Ptr,
+                }
+            } else {
+                self.layout_of(param_ty)?
+            };
             let (loc, by_ptr) = if layout.is_zero_sized() {
                 (ParamLoc::None, false)
             } else {
@@ -528,6 +554,7 @@ impl<'a> LayoutCache<'a> {
                 layout,
                 loc,
                 by_ptr,
+                is_mutex,
             });
         }
 
@@ -545,10 +572,19 @@ impl<'a> LayoutCache<'a> {
         let abi = self.routine_abi(routine)?;
         let mut local_offsets = HashMap::with_capacity(routine.locals.len());
         let mut local_layouts = HashMap::with_capacity(routine.locals.len());
+        let mut mutex_guard_offsets = HashMap::with_capacity(routine.mutex_params.len());
         let mut cursor = CALLEE_SAVED_BYTES;
 
         for local in routine.locals.iter() {
-            let layout = if let Some(err_ty) = routine.recoverable_error_type(local.id) {
+            let is_mutex = routine.mutex_params.contains(&local.id)
+                && routine.recoverable_error_type(local.id).is_none();
+            let layout = if is_mutex {
+                TypeLayout {
+                    size: 8,
+                    align: 8,
+                    class: ValueClass::Ptr,
+                }
+            } else if let Some(err_ty) = routine.recoverable_error_type(local.id) {
                 self.recover_layout(local.type_id, err_ty)?.as_type_layout()
             } else if let Some(ty_id) = local.type_id {
                 self.layout_of(ty_id)?
@@ -571,6 +607,23 @@ impl<'a> LayoutCache<'a> {
             local_offsets.insert(local.id, offset);
             local_layouts.insert(local.id, layout);
             cursor = end;
+
+            if is_mutex {
+                let guard_raw_end = cursor.checked_add(8).ok_or_else(|| {
+                    BackendError::new(BackendErrorKind::InvalidInput, "stack frame size overflow")
+                })?;
+                let guard_end = checked_align_up(guard_raw_end, 8).ok_or_else(|| {
+                    BackendError::new(BackendErrorKind::InvalidInput, "stack frame size overflow")
+                })?;
+                let guard_offset = -(i64::try_from(guard_end).map_err(|_| {
+                    BackendError::new(
+                        BackendErrorKind::InvalidInput,
+                        "stack frame offset exceeded i64 range",
+                    )
+                })?);
+                mutex_guard_offsets.insert(local.id, guard_offset);
+                cursor = guard_end;
+            }
         }
 
         let locals_bytes = cursor - CALLEE_SAVED_BYTES;
@@ -582,6 +635,7 @@ impl<'a> LayoutCache<'a> {
             abi,
             local_offsets,
             local_layouts,
+            mutex_guard_offsets,
             frame_size,
         })
     }
@@ -762,7 +816,11 @@ impl<'a> LayoutCache<'a> {
             | LoweredType::Borrowed { .. }
             | LoweredType::Pointer { .. }
             | LoweredType::Set { .. }
-            | LoweredType::Map { .. } => Ok(TypeLayout {
+            | LoweredType::Map { .. }
+            | LoweredType::Channel { .. }
+            | LoweredType::ChannelSender { .. }
+            | LoweredType::ChannelReceiver { .. }
+            | LoweredType::Eventual { .. } => Ok(TypeLayout {
                 size: 8,
                 align: 8,
                 class: ValueClass::Ptr,
@@ -860,10 +918,6 @@ impl<'a> LayoutCache<'a> {
             LoweredType::GenericParameter { .. }
             | LoweredType::ForeignHandle { .. }
             | LoweredType::ForeignRecord { .. }
-            | LoweredType::Channel { .. }
-            | LoweredType::ChannelSender { .. }
-            | LoweredType::ChannelReceiver { .. }
-            | LoweredType::Eventual { .. }
             | LoweredType::Relation { .. } => Err(BackendError::new(
                 BackendErrorKind::Unsupported,
                 format!("type {:?} is unsupported in direct backend", ty),

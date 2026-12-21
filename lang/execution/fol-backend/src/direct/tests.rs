@@ -3233,3 +3233,406 @@ pro[] main(): int = {
     assert_eq!(code, Some(0), "stderr={stderr}");
     assert_eq!(stdout, "4\nset{-1.5, -0, 2.25, NaN}\n");
 }
+
+#[test]
+fn diff_proc_spawn_and_sync_ptr_examples_match_rust() {
+    assert_example_with_std_matches_rust("proc_spawn_m1", "examples/proc_spawn_m1/src/main.fol");
+    assert_example_with_std_matches_rust(
+        "proc_spawn_canonical_m1",
+        "examples/proc_spawn_canonical_m1/src/main.fol",
+    );
+    assert_example_with_std_matches_rust(
+        "proc_spawn_detached_m1",
+        "examples/proc_spawn_detached_m1/src/main.fol",
+    );
+    assert_example_with_std_matches_rust(
+        "proc_spawn_borrow_m1",
+        "examples/proc_spawn_borrow_m1/src/main.fol",
+    );
+    assert_example_with_std_matches_rust(
+        "proc_spawn_move_heap_m1",
+        "examples/proc_spawn_move_heap_m1/src/main.fol",
+    );
+    assert_example_with_std_matches_rust(
+        "proc_shared_sync_ptr_m1",
+        "examples/proc_shared_sync_ptr_m1/src/main.fol",
+    );
+    assert_example_with_std_matches_rust(
+        "proc_generic_send_spawn_m1",
+        "examples/proc_generic_send_spawn_m1/src/main.fol",
+    );
+}
+
+#[test]
+fn diff_proc_channel_and_select_examples_match_rust() {
+    assert_example_with_std_matches_rust(
+        "proc_channel_m2",
+        "examples/proc_channel_m2/src/main.fol",
+    );
+    assert_example_with_std_matches_rust(
+        "proc_channel_capture_m2",
+        "examples/proc_channel_capture_m2/src/main.fol",
+    );
+    assert_example_with_std_matches_rust(
+        "proc_channel_loop_m2",
+        "examples/proc_channel_loop_m2/src/main.fol",
+    );
+    assert_example_with_std_matches_rust(
+        "proc_channel_pull_m2",
+        "examples/proc_channel_pull_m2/src/main.fol",
+    );
+    assert_example_with_std_matches_rust(
+        "proc_sender_endpoint_m2",
+        "examples/proc_sender_endpoint_m2/src/main.fol",
+    );
+    assert_example_with_std_matches_rust(
+        "proc_receiver_endpoint_m2",
+        "examples/proc_receiver_endpoint_m2/src/main.fol",
+    );
+    assert_example_with_std_matches_rust("proc_select_m3", "examples/proc_select_m3/src/main.fol");
+    assert_example_with_std_matches_rust(
+        "proc_receiver_select_m3",
+        "examples/proc_receiver_select_m3/src/main.fol",
+    );
+
+    // Build-only verification for proc_receiver_loop_m3 (draining an endpoint while the channel keeps a sender).
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .expect("repo root");
+    let entry = repo_root.join("examples/proc_receiver_loop_m3/src/main.fol");
+    let std_root = fol_package::bundled_std_root();
+    let pkg_store = std_root
+        .parent()
+        .expect("std parent dir")
+        .to_string_lossy()
+        .into_owned();
+    let std_str = std_root.to_string_lossy().into_owned();
+    let ws = lowered_workspace_from_entry_path_with_config(
+        &entry,
+        fol_package::PackageConfig {
+            std_root: Some(std_str.clone()),
+            package_store_root: Some(pkg_store.clone()),
+            ..fol_package::PackageConfig::default()
+        },
+        fol_resolver::ResolverConfig {
+            std_root: Some(std_str),
+            package_store_root: Some(pkg_store),
+            ..fol_resolver::ResolverConfig::default()
+        },
+    );
+    let session = BackendSession::new(ws);
+    let fixture = fol_testkit::TempFixture::new("proc_receiver_loop_m3_direct");
+    let cfg = BackendConfig {
+        target: BackendTarget::DirectDev,
+        build_profile: BackendBuildProfile::Debug,
+        mode: BackendMode::BuildArtifact,
+        ..BackendConfig::default()
+    };
+    let artifact = emit_backend_artifact(&session, &cfg, fixture.path())
+        .expect("DirectDev build for proc_receiver_loop_m3");
+    assert!(matches!(artifact, BackendArtifact::CompiledBinary { .. }));
+}
+
+#[test]
+fn diff_proc_mutex_examples_match_rust() {
+    assert_example_with_std_matches_rust("proc_mutex_m3", "examples/proc_mutex_m3/src/main.fol");
+    assert_example_with_std_matches_rust(
+        "proc_mutex_guard_m3",
+        "examples/proc_mutex_guard_m3/src/main.fol",
+    );
+    assert_example_with_std_matches_rust(
+        "proc_mutex_guard_end_m3",
+        "examples/proc_mutex_guard_end_m3/src/main.fol",
+    );
+    assert_example_with_std_matches_rust(
+        "proc_mutex_explicit_unlock_m3",
+        "examples/proc_mutex_explicit_unlock_m3/src/main.fol",
+    );
+    assert_example_with_std_matches_rust(
+        "proc_mutex_local_m3",
+        "examples/proc_mutex_local_m3/src/main.fol",
+    );
+    assert_example_with_std_matches_rust(
+        "proc_mutex_local_loop_m3",
+        "examples/proc_mutex_local_loop_m3/src/main.fol",
+    );
+}
+
+#[test]
+fn diff_proc_async_eventual_and_terminal_examples_match_rust() {
+    assert_example_with_std_matches_rust(
+        "proc_async_await_m4",
+        "examples/proc_async_await_m4/src/main.fol",
+    );
+    assert_example_with_std_matches_rust(
+        "proc_await_error_m4",
+        "examples/proc_await_error_m4/src/main.fol",
+    );
+    assert_example_with_std_matches_rust(
+        "proc_evt_lifetime_m4",
+        "examples/proc_evt_lifetime_m4/src/main.fol",
+    );
+    assert_example_with_std_matches_rust(
+        "proc_evt_named_m4",
+        "examples/proc_evt_named_m4/src/main.fol",
+    );
+    assert_example_with_std_matches_rust(
+        "std_terminal_hooks",
+        "examples/std_terminal_hooks/src/main.fol",
+    );
+}
+
+#[test]
+fn diff_concurrency_edge_cases_mutex_store_and_closed_channel() {
+    assert_direct_matches_rust(
+        "diff_conc_edge_cases",
+        r#"
+typ Pair: rec = {
+    a: int,
+    b: int,
+};
+
+fun[] make_pair(x: int): Pair = {
+    return { a = x, b = x * 2 };
+};
+
+pro[] set_scalar(state: mux[int], next_val: int): int = {
+    var[mut, bor] guard: int = ([bor]state).lock();
+    guard = next_val;
+    var out: int = guard;
+    [end]guard;
+    return out;
+};
+
+pro[] drop_receiver(rx: chn[rx, int]): non = {
+    return;
+};
+
+pro[] main(): int = {
+    var base: int = 10;
+    var got: int = set_scalar([mov]base, 99);
+    .echo(got);
+
+    var pending: evt[Pair] = make_pair(21) | async;
+    var pair: Pair = pending | await;
+    .echo(pair.a);
+    .echo(pair.b);
+
+    var ch: chn[int];
+    var tx: chn[tx, int] = ch[tx];
+    var rx: chn[rx, int] = ch[rx];
+    drop_receiver([mov]rx);
+    var failed_send: err[int] = 123 | tx;
+    when (failed_send) {
+        on (unsent) { .echo(unsent); }
+        * { .echo(-1); }
+    };
+    return 0;
+};
+"#,
+    );
+}
+
+#[test]
+fn diff_regression_mutex_guard_record_and_sender_cfg_and_payload_drop() {
+    assert_direct_matches_rust(
+        "diff_reg_mutex_guard_rec",
+        r#"
+typ Pair: rec = {
+    a: int,
+    b: int,
+};
+
+typ Wrap: rec = {
+    inner: Pair,
+    tag: int,
+};
+
+pro[] exercise_guard(state: mux[Pair]): int = {
+    var[mut, bor] guard: Pair = ([bor]state).lock();
+    var w: Wrap = { inner = guard, tag = 7 };
+    var[mut] list: vec[Pair] = {};
+    list.push(guard);
+    var echoed: Pair = .echo(guard);
+    .echo(w.inner.a);
+    .echo(w.inner.b);
+    .echo(w.tag);
+    .echo(list[0].a);
+    .echo(list[0].b);
+    .echo(echoed.a + echoed.b);
+    [end]guard;
+    return 0;
+};
+
+pro[] main(): int = {
+    var init: Pair = { a = 11, b = 31 };
+    return exercise_guard([mov]init);
+};
+"#,
+    );
+
+    // DirectDev CFG live->dead edge drop verification: tx1 used only in loop body and tx2
+    // used only in one `when` branch must drop on loop-exit / non-using-branch entry so
+    // channel drain terminates without deadlocking.
+    {
+        let src_fixture = fol_testkit::TempFixture::new("direct_sender_cfg_edges_src");
+        fs::create_dir_all(src_fixture.path()).expect("src dir");
+        let entry = src_fixture.path().join("main.fol");
+        fs::write(
+            &entry,
+            r#"
+pro[] main(): int = {
+    var ch1: chn[int];
+    var tx1: chn[tx, int] = ch1[tx];
+    var[mut] i: int = 1;
+    loop (i <= 3) {
+        var sent: err[int] = i | tx1;
+        i = i + 1;
+    };
+    var[mut] sum1: int = 0;
+    for (v in ch1[rx]) {
+        sum1 = sum1 + v;
+    };
+    .echo(sum1);
+
+    var ch2: chn[int];
+    var tx2: chn[tx, int] = ch2[tx];
+    var send_it: bol = false;
+    when (send_it) {
+        case (true) {
+            var sent: err[int] = 99 | tx2;
+        }
+        * {
+            .echo(0);
+        }
+    };
+    var[mut] count2: int = 0;
+    for (v in ch2[rx]) {
+        count2 = count2 + v;
+    };
+    .echo(count2);
+    return 0;
+};
+"#,
+        )
+        .expect("write fol source");
+        let ws = lowered_workspace_from_entry_path(&entry);
+        let session = BackendSession::new(ws);
+        let out_fixture = fol_testkit::TempFixture::new("direct_sender_cfg_edges_out");
+        let cfg = BackendConfig {
+            target: BackendTarget::DirectDev,
+            build_profile: BackendBuildProfile::Debug,
+            mode: BackendMode::BuildArtifact,
+            ..BackendConfig::default()
+        };
+        let artifact =
+            emit_backend_artifact(&session, &cfg, out_fixture.path()).expect("DirectDev build");
+        let BackendArtifact::CompiledBinary { binary_path, .. } = artifact else {
+            panic!("expected CompiledBinary");
+        };
+        let (code, stdout, stderr) = run_binary(Path::new(&binary_path), &[]);
+        assert_eq!(code, Some(0), "stderr={stderr}");
+        assert_eq!(stdout, "6\n0\n0\n");
+    }
+
+    assert_direct_matches_rust(
+        "diff_reg_sender_scoped_loop_and_branch",
+        r#"
+pro[] send_loop(tx: chn[tx, int], n: int): non = {
+    var[mut] i: int = 1;
+    loop (i <= n) {
+        var sent: err[int] = i | tx;
+        i = i + 1;
+    };
+    return;
+};
+
+pro[] maybe_send(tx: chn[tx, int], flag: bol): non = {
+    when (flag) {
+        case (true) {
+            var sent: err[int] = 99 | tx;
+        }
+        * {
+            .echo(0);
+        }
+    };
+    return;
+};
+
+pro[] main(): int = {
+    var ch1: chn[int];
+    [>]send_loop(ch1[tx], 3);
+    var[mut] sum1: int = 0;
+    for (v in ch1[rx]) {
+        sum1 = sum1 + v;
+    };
+    .echo(sum1);
+
+    var ch2: chn[int];
+    [>]maybe_send(ch2[tx], false);
+    var[mut] count2: int = 0;
+    for (v in ch2[rx]) {
+        count2 = count2 + v;
+    };
+    .echo(count2);
+    return 0;
+};
+"#,
+    );
+
+    assert_direct_matches_rust(
+        "diff_reg_mutex_payload_drop",
+        r#"
+typ Holder: rec = {
+    item: ptr[shared, int],
+};
+
+pro[] hold_in_mutex(state: mux[Holder]): int = {
+    var[mut, bor] guard: Holder = ([bor]state).lock();
+    var p: ptr[shared, int] = [cln](guard.item);
+    var v: int = [drf]p;
+    [end]guard;
+    return v;
+};
+
+pro[] make_and_drop_mutex(): ptr[weak, int] = {
+    var n: int = 55;
+    var sp: ptr[shared, int] = [ref]n;
+    var wk: ptr[weak, int] = [weak]sp;
+    var h: Holder = { item = [mov]sp };
+    var v: int = hold_in_mutex([mov]h);
+    .echo(v);
+    return wk;
+};
+
+pro[] make_and_drop_channel(): ptr[weak, int] = {
+    var n: int = 88;
+    var sp: ptr[shared, int] = [ref]n;
+    var wk: ptr[weak, int] = [weak]sp;
+    var ch: chn[ptr[shared, int]];
+    var sent: err[ptr[shared, int]] = [mov]sp | ch[tx];
+    return wk;
+};
+
+pro[] main(): int = {
+    var w1: ptr[weak, int] = make_and_drop_mutex();
+    var u1: opt[ptr[shared, int]] = [upg]w1;
+    when (u1) {
+        on (live) { .echo([drf]live); }
+        * { .echo(0); }
+    };
+
+    var w2: ptr[weak, int] = make_and_drop_channel();
+    var u2: opt[ptr[shared, int]] = [upg]w2;
+    when (u2) {
+        on (live) { .echo([drf]live); }
+        * { .echo(0); }
+    };
+    return 0;
+};
+"#,
+    );
+}

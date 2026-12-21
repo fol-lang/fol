@@ -837,6 +837,12 @@ pub fn emit_runtime_hook(
             em.b.call_sym("fol_rt_env_var");
             Ok(())
         }),
+        // Terminal hooks
+        "term_cols" => emit_nullary_gpr_call(em, res, "fol_rt_term_cols"),
+        "term_rows" => emit_nullary_gpr_call(em, res, "fol_rt_term_rows"),
+        "raw_mode" => emit_gpr1_to_gpr_call(ctx, em, args[0], res, "fol_rt_raw_mode"),
+        "read_key" => emit_nullary_gpr_call(em, res, "fol_rt_read_key"),
+        "read_key_ms" => emit_gpr1_to_gpr_call(ctx, em, args[0], res, "fol_rt_read_key_ms"),
         other => Err(BackendError::new(
             BackendErrorKind::Unsupported,
             format!("runtime hook '.{other}' is unsupported in direct backend"),
@@ -963,7 +969,10 @@ fn emit_print_hook(
             let res_is_borrow = ctx.is_borrowed_type(res_ty)?;
             let arg_is_owned = ctx.is_owned_type(arg_ty)?;
             let res_is_owned = ctx.is_owned_type(res_ty)?;
-            if (arg_is_borrow && !res_is_borrow) || (arg_is_owned && !res_is_owned) {
+            if (arg_is_borrow && !res_is_borrow)
+                || (arg_is_owned && !res_is_owned)
+                || em.is_mutex_local(arg_id)
+            {
                 let _ = emit_load_arg_of_type_addr(ctx, em, arg_id, res_ty, R11)?;
                 em.b.lea_rbp(R10, res_off);
                 emit_deep_clone_value_at(ctx, &mut em.b, res_ty, R10, R11)?;

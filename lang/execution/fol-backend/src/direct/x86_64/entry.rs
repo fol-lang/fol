@@ -5,11 +5,13 @@ use super::emit::{
     RSI, RSP, SYSV_GPR_ARGS,
 };
 use super::instr::{
-    emit_deep_clone_value_at, emit_rc_inc_value_at, emit_store_operand_to_mem, type_needs_clone,
-    type_needs_drop,
+    emit_deep_clone_value_at, emit_drop_value_at, emit_rc_inc_value_at, emit_store_operand_to_mem,
+    type_needs_clone, type_needs_drop,
 };
 use super::{make_asma_function, return_is_int_type, ModuleContext};
-use crate::direct::layout::{align_up, checked_align_up, ParamLoc, RoutineAbi, ValueClass};
+use crate::direct::layout::{
+    align_up, checked_align_up, ParamLoc, ReturnLoc, RoutineAbi, TypeLayout, ValueClass,
+};
 use crate::{BackendError, BackendErrorKind, BackendResult};
 use asma::ir::{Function, Operand};
 use fol_lower::{
@@ -31,7 +33,237 @@ pub fn emit_all_thunks(ctx: &mut ModuleContext<'_>) -> BackendResult<()> {
         let func = emit_closure_thunk(ctx, rid, env_len)?;
         ctx.text.functions.push(func);
     }
+    let spawn_ids: Vec<LoweredRoutineId> = ctx.spawn_thunks.iter().copied().collect();
+    for rid in spawn_ids {
+        let func = emit_spawn_thunk(ctx, rid)?;
+        ctx.text.functions.push(func);
+    }
+    let async_ids: Vec<LoweredRoutineId> = ctx.async_thunks.iter().copied().collect();
+    for rid in async_ids {
+        let func = emit_async_thunk(ctx, rid)?;
+        ctx.text.functions.push(func);
+    }
     Ok(())
+}
+
+fn emit_unpack_env_args(
+    b: &mut FnBuilder,
+    callee_abi: &RoutineAbi,
+    env_fields: &[(u64, TypeLayout)],
+) {
+    // 1. Outgoing stack arguments.
+    for (idx, param) in callee_abi.params.iter().enumerate() {
+        let ParamLoc::StackArg(callee_rbp_off) = param.loc else {
+            continue;
+        };
+        let rsp_off = callee_rbp_off - 16;
+        let (field_off, field_layout) = env_fields[idx];
+        if param.by_ptr {
+            b.lea_base(RAX, RBX, field_off as i64);
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(rsp_off, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+        } else if let ValueClass::Float { bits } = field_layout.class {
+            b.load_xmm_from_mem(0, RBX, field_off as i64, bits);
+            b.store_xmm_to_mem(RSP, rsp_off, 0, bits);
+        } else {
+            b.load_from_mem(RAX, RBX, field_off as i64, field_layout);
+            b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp(rsp_off, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+        }
+    }
+
+    // 2. Outgoing XMM arguments.
+    for (idx, param) in callee_abi.params.iter().enumerate() {
+        let ParamLoc::RegXmm(xmm_idx) = param.loc else {
+            continue;
+        };
+        let (field_off, _) = env_fields[idx];
+        let bits = match param.layout.class {
+            ValueClass::Float { bits } => bits,
+            _ => 64,
+        };
+        b.load_xmm_from_mem(xmm_idx, RBX, field_off as i64, bits);
+    }
+
+    // 3. Outgoing GPR arguments.
+    for (idx, param) in callee_abi.params.iter().enumerate() {
+        let ParamLoc::RegGpr(gpr_idx) = param.loc else {
+            continue;
+        };
+        let reg = SYSV_GPR_ARGS[gpr_idx as usize];
+        let (field_off, field_layout) = env_fields[idx];
+        if param.by_ptr {
+            b.lea_base(reg, RBX, field_off as i64);
+        } else {
+            b.load_from_mem(reg, RBX, field_off as i64, field_layout);
+        }
+    }
+}
+
+fn emit_spawn_thunk(
+    ctx: &mut ModuleContext<'_>,
+    routine_id: LoweredRoutineId,
+) -> BackendResult<Function> {
+    let routine = ctx.routine(routine_id)?;
+    let callee_abi = ctx.layout.routine_abi(routine)?;
+    let target_sym = ctx.routine_symbol(routine_id)?;
+    let thunk_name = ModuleContext::spawn_thunk_symbol(routine_id);
+    let sig_id = routine.signature.ok_or_else(|| {
+        BackendError::new(
+            BackendErrorKind::InvalidInput,
+            format!("spawn callee '{}' missing signature", routine.name),
+        )
+    })?;
+    let resolved_sig = ctx.layout.resolve_type_id(sig_id)?;
+    let (ret_ty, err_ty) = match ctx.workspace.type_table().get(resolved_sig) {
+        Some(LoweredType::Routine(sig)) => (sig.return_type, sig.error_type),
+        _ => (None, None),
+    };
+    let (env_size, env_align, env_fields) = ctx.spawn_env_layout(&callee_abi.params)?;
+
+    let sret_bytes = if callee_abi.has_sret {
+        align_up(callee_abi.return_layout.size.max(1), 16)
+    } else {
+        0
+    };
+    let sret_off = -((16 + sret_bytes) as i64);
+    let frame_size = sret_bytes;
+
+    let mut b = FnBuilder::new(thunk_name.clone());
+    b.emit_prologue(frame_size);
+    b.mov_rr(RBX, RDI);
+
+    let out_stack = align_up(callee_abi.stack_arg_bytes, 16);
+    if out_stack > 0 {
+        b.emit_sub_rsp(out_stack);
+    }
+    emit_unpack_env_args(&mut b, &callee_abi, &env_fields);
+    if callee_abi.has_sret {
+        b.lea_rbp(RDI, sret_off);
+    }
+    b.call_sym(target_sym);
+    if out_stack > 0 {
+        b.emit_add_rsp(out_stack);
+    }
+
+    // Drop any ignored return value produced by the spawned routine.
+    if callee_abi.has_sret {
+        if let Some(et) = err_ty {
+            let rec = ctx.layout.recover_layout(ret_ty, et)?;
+            let ok_rc = ret_ty
+                .map(|t| type_needs_drop(ctx, t))
+                .transpose()?
+                .unwrap_or(false);
+            let err_rc = type_needs_drop(ctx, et)?;
+            if ok_rc || err_rc {
+                let err_lbl = b.fresh_label("spn_ign_e");
+                let done_lbl = b.fresh_label("spn_ign_d");
+                b.emit2(
+                    "cmp",
+                    Operand::Mem(mem_rbp(sret_off, Some(8))),
+                    Operand::Imm(0),
+                );
+                b.jcc_label("jne", err_lbl.clone());
+                if let Some(ot) = ret_ty {
+                    if ok_rc {
+                        b.lea_rbp(R10, sret_off + rec.payload_offset as i64);
+                        emit_drop_value_at(ctx, &mut b, ot, R10)?;
+                    }
+                }
+                b.jmp_label(done_lbl.clone());
+                b.label(err_lbl);
+                if err_rc {
+                    b.lea_rbp(R10, sret_off + rec.payload_offset as i64);
+                    emit_drop_value_at(ctx, &mut b, et, R10)?;
+                }
+                b.label(done_lbl);
+            }
+        } else if let Some(rt) = ret_ty {
+            if type_needs_drop(ctx, rt)? {
+                b.lea_rbp(R10, sret_off);
+                emit_drop_value_at(ctx, &mut b, rt, R10)?;
+            }
+        }
+    } else if callee_abi.return_loc == ReturnLoc::GprRax {
+        if let Some(rt) = ret_ty {
+            if type_needs_drop(ctx, rt)? {
+                b.emit_sub_rsp(16);
+                b.store_gpr_to_mem(RSP, 0, RAX, 8);
+                b.mov_rr(R10, RSP);
+                emit_drop_value_at(ctx, &mut b, rt, R10)?;
+                b.emit_add_rsp(16);
+            }
+        }
+    }
+
+    if env_size > 0 {
+        b.mov_rr(RDI, RBX);
+        b.mov_ri(RSI, env_size as i64);
+        b.mov_ri(RDX, env_align.max(1) as i64);
+        b.call_sym("fol_rt_free");
+    }
+
+    b.emit_epilogue(frame_size);
+    Ok(make_asma_function(thunk_name, false, b.items))
+}
+
+fn emit_async_thunk(
+    ctx: &mut ModuleContext<'_>,
+    routine_id: LoweredRoutineId,
+) -> BackendResult<Function> {
+    let routine = ctx.routine(routine_id)?;
+    let callee_abi = ctx.layout.routine_abi(routine)?;
+    let target_sym = ctx.routine_symbol(routine_id)?;
+    let thunk_name = ModuleContext::async_thunk_symbol(routine_id);
+    let (env_size, env_align, env_fields) = ctx.spawn_env_layout(&callee_abi.params)?;
+
+    let mut b = FnBuilder::new(thunk_name.clone());
+    b.emit_prologue(0);
+    b.mov_rr(RBX, RDI);
+    b.mov_rr(R12, RSI);
+
+    let out_stack = align_up(callee_abi.stack_arg_bytes, 16);
+    if out_stack > 0 {
+        b.emit_sub_rsp(out_stack);
+    }
+    emit_unpack_env_args(&mut b, &callee_abi, &env_fields);
+    if callee_abi.has_sret {
+        b.mov_rr(RDI, R12);
+    }
+    b.call_sym(target_sym);
+    if out_stack > 0 {
+        b.emit_add_rsp(out_stack);
+    }
+
+    match callee_abi.return_loc {
+        ReturnLoc::Void | ReturnLoc::Sret => {}
+        ReturnLoc::GprRax => {
+            b.store_gpr_to_mem(R12, 0, RAX, callee_abi.return_layout.size);
+        }
+        ReturnLoc::Xmm0 => {
+            let bits = match callee_abi.return_layout.class {
+                ValueClass::Float { bits } => bits,
+                _ => 64,
+            };
+            b.store_xmm_to_mem(R12, 0, 0, bits);
+        }
+    }
+
+    if env_size > 0 {
+        b.mov_rr(RDI, RBX);
+        b.mov_ri(RSI, env_size as i64);
+        b.mov_ri(RDX, env_align.max(1) as i64);
+        b.call_sym("fol_rt_free");
+    }
+
+    b.emit_epilogue(0);
+    Ok(make_asma_function(thunk_name, false, b.items))
 }
 
 fn emit_routine_thunk(
@@ -658,6 +890,21 @@ pub fn emit_c_main(ctx: &mut ModuleContext<'_>) -> BackendResult<Function> {
     b.call_sym(entry_sym);
     if out_stack > 0 {
         b.emit_add_rsp(out_stack);
+    }
+    if ctx.plan.uses_tasks {
+        if entry_abi.return_loc == ReturnLoc::GprRax {
+            b.emit_sub_rsp(16);
+            b.store_gpr_to_mem(RSP, 0, RAX, 8);
+            b.call_sym("fol_rt_join_all_tasks");
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.emit_add_rsp(16);
+        } else {
+            b.call_sym("fol_rt_join_all_tasks");
+        }
     }
 
     if let Some(rec) = &entry_abi.recover_layout {

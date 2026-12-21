@@ -93,8 +93,12 @@ pub struct ModuleContext<'a> {
     next_rodata_id: usize,
     pub routine_thunks: BTreeSet<LoweredRoutineId>,
     pub closure_thunks: BTreeSet<(LoweredRoutineId, usize)>,
+    pub spawn_thunks: BTreeSet<LoweredRoutineId>,
+    pub async_thunks: BTreeSet<LoweredRoutineId>,
     pub pending_drop_types: Vec<LoweredTypeId>,
     queued_drop_types: BTreeSet<LoweredTypeId>,
+    pub pending_drop_recovers: Vec<(Option<LoweredTypeId>, LoweredTypeId)>,
+    queued_drop_recovers: BTreeSet<(Option<LoweredTypeId>, LoweredTypeId)>,
     pub pending_inc_types: Vec<LoweredTypeId>,
     queued_inc_types: BTreeSet<LoweredTypeId>,
     pub pending_clone_types: Vec<LoweredTypeId>,
@@ -138,8 +142,12 @@ impl<'a> ModuleContext<'a> {
             next_rodata_id: 0,
             routine_thunks: BTreeSet::new(),
             closure_thunks: BTreeSet::new(),
+            spawn_thunks: BTreeSet::new(),
+            async_thunks: BTreeSet::new(),
             pending_drop_types: Vec::new(),
             queued_drop_types: BTreeSet::new(),
+            pending_drop_recovers: Vec::new(),
+            queued_drop_recovers: BTreeSet::new(),
             pending_inc_types: Vec::new(),
             queued_inc_types: BTreeSet::new(),
             pending_clone_types: Vec::new(),
@@ -191,8 +199,23 @@ impl<'a> ModuleContext<'a> {
         format!("__fol_cthunk_{}_{}", id.0, env_len)
     }
 
+    pub fn spawn_thunk_symbol(id: LoweredRoutineId) -> String {
+        format!("__fol_spawn_thunk_{}", id.0)
+    }
+
+    pub fn async_thunk_symbol(id: LoweredRoutineId) -> String {
+        format!("__fol_async_thunk_{}", id.0)
+    }
+
     pub fn drop_type_symbol(id: LoweredTypeId) -> String {
         format!("__fol_drop_ty_{}", id.0)
+    }
+
+    pub fn drop_recover_symbol(ok_ty: Option<LoweredTypeId>, err_ty: LoweredTypeId) -> String {
+        match ok_ty {
+            Some(ok) => format!("__fol_drop_rec_{}_{}", ok.0, err_ty.0),
+            None => format!("__fol_drop_rec_void_{}", err_ty.0),
+        }
     }
 
     pub fn inc_type_symbol(id: LoweredTypeId) -> String {
@@ -221,6 +244,22 @@ impl<'a> ModuleContext<'a> {
             self.pending_drop_types.push(key);
         }
         Ok(Self::drop_type_symbol(key))
+    }
+
+    pub fn queue_drop_recover(
+        &mut self,
+        ok_ty: Option<LoweredTypeId>,
+        err_ty: LoweredTypeId,
+    ) -> BackendResult<String> {
+        let ok_key = ok_ty
+            .map(|t| self.layout.resolve_preserve_decl(t))
+            .transpose()?;
+        let err_key = self.layout.resolve_preserve_decl(err_ty)?;
+        let key = (ok_key, err_key);
+        if self.queued_drop_recovers.insert(key) {
+            self.pending_drop_recovers.push(key);
+        }
+        Ok(Self::drop_recover_symbol(ok_key, err_key))
     }
 
     pub fn queue_inc_type(&mut self, type_id: LoweredTypeId) -> BackendResult<String> {
@@ -341,6 +380,7 @@ impl<'a> ModuleContext<'a> {
             },
             loc: env_loc,
             by_ptr: false,
+            is_mutex: false,
         });
 
         for &param_ty in &sig.params {
@@ -392,6 +432,7 @@ impl<'a> ModuleContext<'a> {
                 layout,
                 loc,
                 by_ptr,
+                is_mutex: false,
             });
         }
 
@@ -409,16 +450,28 @@ impl<'a> ModuleContext<'a> {
         &mut self,
         env_types: &[LoweredTypeId],
     ) -> BackendResult<EnvStructLayout> {
+        let mut layouts = Vec::with_capacity(env_types.len());
+        for &ty in env_types {
+            layouts.push(self.layout.layout_of(ty)?);
+        }
+        Self::pack_struct_layouts(&layouts)
+    }
+
+    pub fn spawn_env_layout(&self, params: &[ParamAbi]) -> BackendResult<EnvStructLayout> {
+        let layouts: Vec<TypeLayout> = params.iter().map(|p| p.layout).collect();
+        Self::pack_struct_layouts(&layouts)
+    }
+
+    fn pack_struct_layouts(layouts: &[TypeLayout]) -> BackendResult<EnvStructLayout> {
         let mut offset = 0u64;
         let mut max_align = 1u64;
-        let mut fields = Vec::with_capacity(env_types.len());
-        for &ty in env_types {
-            let layout = self.layout.layout_of(ty)?;
+        let mut fields = Vec::with_capacity(layouts.len());
+        for &layout in layouts {
             let align = layout.align.max(1);
             offset = checked_align_up(offset, align).ok_or_else(|| {
                 BackendError::new(
                     BackendErrorKind::InvalidInput,
-                    "closure environment layout overflow",
+                    "environment layout overflow",
                 )
             })?;
             max_align = max_align.max(align);
@@ -426,14 +479,14 @@ impl<'a> ModuleContext<'a> {
             offset = offset.checked_add(layout.size).ok_or_else(|| {
                 BackendError::new(
                     BackendErrorKind::InvalidInput,
-                    "closure environment layout overflow",
+                    "environment layout overflow",
                 )
             })?;
         }
         let size = checked_align_up(offset, max_align).ok_or_else(|| {
             BackendError::new(
                 BackendErrorKind::InvalidInput,
-                "closure environment layout overflow",
+                "environment layout overflow",
             )
         })?;
         Ok((size, max_align, fields))

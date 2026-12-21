@@ -125,6 +125,12 @@ pub const SUPPORTED_RUNTIME_HOOKS: &[&str] = &[
     "arg_program",
     "arg_at",
     "env_var",
+    // Terminal hooks
+    "term_cols",
+    "term_rows",
+    "raw_mode",
+    "read_key",
+    "read_key_ms",
 ];
 
 pub fn is_supported_runtime_hook(name: &str) -> bool {
@@ -196,6 +202,7 @@ pub struct DirectEligibilityPlan {
     pub reachable_routines: BTreeSet<LoweredRoutineId>,
     pub reachable_globals: BTreeSet<LoweredGlobalId>,
     pub needs_runtime_archive: bool,
+    pub uses_tasks: bool,
     pub monomorphized_workspace: Option<LoweredWorkspace>,
 }
 
@@ -276,7 +283,9 @@ pub fn has_remaining_generics(workspace: &LoweredWorkspace) -> bool {
         }
         for instr in routine.instructions.iter() {
             match &instr.kind {
-                LoweredInstrKind::Call { callee, .. } => {
+                LoweredInstrKind::Call { callee, .. }
+                | LoweredInstrKind::SpawnCall { callee, .. }
+                | LoweredInstrKind::AsyncCall { callee, .. } => {
                     if visited.insert(*callee) {
                         queue.push_back(*callee);
                     }
@@ -337,6 +346,12 @@ fn type_mentions_generic(
                 element_type: inner,
             }
             | LoweredType::Sequence {
+                element_type: inner,
+            }
+            | LoweredType::Channel {
+                element_type: inner,
+            }
+            | LoweredType::ChannelSender {
                 element_type: inner,
             }
             | LoweredType::ChannelReceiver {
@@ -438,6 +453,14 @@ fn routine_mentions_generic(
                 ..
             }
             | LoweredInstrKind::CallIndirect {
+                error_type: Some(ty),
+                ..
+            }
+            | LoweredInstrKind::AsyncCall {
+                error_type: Some(ty),
+                ..
+            }
+            | LoweredInstrKind::AwaitEventual {
                 error_type: Some(ty),
                 ..
             }
@@ -644,6 +667,7 @@ struct EligibilityChecker<'a> {
     pending_routines: VecDeque<LoweredRoutineId>,
     pending_globals: VecDeque<LoweredGlobalId>,
     needs_runtime_archive: bool,
+    uses_tasks: bool,
 }
 
 impl<'a> EligibilityChecker<'a> {
@@ -675,6 +699,7 @@ impl<'a> EligibilityChecker<'a> {
             pending_routines: VecDeque::new(),
             pending_globals: VecDeque::new(),
             needs_runtime_archive: false,
+            uses_tasks: false,
         }
     }
 
@@ -699,6 +724,19 @@ impl<'a> EligibilityChecker<'a> {
             return Err(DirectIneligibleReason::new(
                 "entry-receiver",
                 format!("entry routine '{}' declares a receiver", entry_routine.name),
+            ));
+        }
+        if entry_routine
+            .params
+            .iter()
+            .any(|param| entry_routine.mutex_params.contains(param))
+        {
+            return Err(DirectIneligibleReason::new(
+                "entry-mutex-param",
+                format!(
+                    "entry routine '{}' declares a mutex parameter",
+                    entry_routine.name
+                ),
             ));
         }
 
@@ -749,6 +787,7 @@ impl<'a> EligibilityChecker<'a> {
             reachable_routines: self.reachable_routines,
             reachable_globals: self.reachable_globals,
             needs_runtime_archive: self.needs_runtime_archive,
+            uses_tasks: self.uses_tasks,
             monomorphized_workspace: None,
         })
     }
@@ -798,10 +837,7 @@ impl<'a> EligibilityChecker<'a> {
         })?;
 
         if !routine.mutex_params.is_empty() {
-            return Err(DirectIneligibleReason::new(
-                "mutex-params",
-                format!("routine '{}' uses mutex parameters", routine.name),
-            ));
+            self.needs_runtime_archive = true;
         }
 
         let Some(sig_id) = routine.signature else {
@@ -890,6 +926,12 @@ impl<'a> EligibilityChecker<'a> {
         }
 
         if has_baseline_x86_64 {
+            if !routine.mutex_params.is_empty() {
+                return Err(DirectIneligibleReason::new(
+                    "asm-mutex-param",
+                    format!("asm routine '{}' uses mutex parameters", routine.name),
+                ));
+            }
             if matches!(spec.link_symbol.as_str(), "main" | "__fol_init_globals") {
                 return Err(DirectIneligibleReason::new(
                     "asm-reserved-symbol",
@@ -1285,6 +1327,15 @@ impl<'a> EligibilityChecker<'a> {
                             ),
                         ));
                     }
+                    if !target_routine.mutex_params.is_empty() {
+                        return Err(DirectIneligibleReason::new(
+                            "routine-ref-mutex",
+                            format!(
+                                "routine reference to '{}' with mutex parameters is unsupported",
+                                target_routine.name
+                            ),
+                        ));
+                    }
                 }
                 self.enqueue_routine(*target);
             }
@@ -1298,6 +1349,15 @@ impl<'a> EligibilityChecker<'a> {
                             "routine-ref-receiver",
                             format!(
                                 "closure targeting method '{}' with receiver is unsupported",
+                                target_routine.name
+                            ),
+                        ));
+                    }
+                    if !target_routine.mutex_params.is_empty() {
+                        return Err(DirectIneligibleReason::new(
+                            "routine-ref-mutex",
+                            format!(
+                                "closure targeting '{}' with mutex parameters is unsupported",
                                 target_routine.name
                             ),
                         ));
@@ -1325,6 +1385,19 @@ impl<'a> EligibilityChecker<'a> {
                 }
                 for target_id in std::iter::once(*callee).chain(secondary_callee.iter().copied()) {
                     if let Some((_, callee_routine)) = self.routines.get(&target_id) {
+                        if callee_routine
+                            .params
+                            .iter()
+                            .any(|param| callee_routine.mutex_params.contains(param))
+                        {
+                            return Err(DirectIneligibleReason::new(
+                                "finalize-callee-mutex",
+                                format!(
+                                    "finalizer '{}' with mutex parameters is unsupported",
+                                    callee_routine.name
+                                ),
+                            ));
+                        }
                         let abi = self.layout_cache.routine_abi(callee_routine).map_err(|e| {
                             DirectIneligibleReason::new("finalize-callee-abi", e.to_string())
                         })?;
@@ -1463,6 +1536,20 @@ impl<'a> EligibilityChecker<'a> {
                         return Err(DirectIneligibleReason::new(
                             "write-err-non-str",
                             "runtime hook '.write_err' requires a str operand in direct backend",
+                        ));
+                    }
+                    if matches!(entry.name, "echo" | "write")
+                        && self.type_contains_unformattable_concurrency(
+                            operand_ty,
+                            &mut HashSet::new(),
+                        )
+                    {
+                        return Err(DirectIneligibleReason::new(
+                            "echo-unformattable-concurrency",
+                            format!(
+                                "runtime hook '.{}' operand contains an unformattable concurrency handle",
+                                entry.name
+                            ),
                         ));
                     }
                     self.validate_type(operand_ty)?;
@@ -1643,23 +1730,26 @@ impl<'a> EligibilityChecker<'a> {
                     "foreign calls are unsupported in direct backend",
                 ));
             }
-            LoweredInstrKind::SpawnCall { .. } => {
-                return Err(DirectIneligibleReason::new(
-                    "instr-spawn-call",
-                    "spawn calls are unsupported in direct backend",
-                ));
+            LoweredInstrKind::SpawnCall { callee, .. } => {
+                self.enqueue_routine(*callee);
+                self.needs_runtime_archive = true;
+                self.uses_tasks = true;
             }
-            LoweredInstrKind::AsyncCall { .. } => {
-                return Err(DirectIneligibleReason::new(
-                    "instr-async-call",
-                    "async calls are unsupported in direct backend",
-                ));
+            LoweredInstrKind::AsyncCall {
+                callee, error_type, ..
+            } => {
+                self.enqueue_routine(*callee);
+                if let Some(err_ty) = error_type {
+                    self.validate_type(*err_ty)?;
+                }
+                self.needs_runtime_archive = true;
+                self.uses_tasks = true;
             }
-            LoweredInstrKind::AwaitEventual { .. } => {
-                return Err(DirectIneligibleReason::new(
-                    "instr-await-eventual",
-                    "awaiting eventuals is unsupported in direct backend",
-                ));
+            LoweredInstrKind::AwaitEventual { error_type, .. } => {
+                if let Some(err_ty) = error_type {
+                    self.validate_type(*err_ty)?;
+                }
+                self.needs_runtime_archive = true;
             }
             LoweredInstrKind::InitChannel { .. }
             | LoweredInstrKind::ChannelSender { .. }
@@ -1667,25 +1757,12 @@ impl<'a> EligibilityChecker<'a> {
             | LoweredInstrKind::ChannelSend { .. }
             | LoweredInstrKind::ChannelReceiveOptional { .. }
             | LoweredInstrKind::ChannelTryReceive { .. }
-            | LoweredInstrKind::ChannelIsClosed { .. } => {
-                return Err(DirectIneligibleReason::new(
-                    "instr-channel",
-                    "channel operations are unsupported in direct backend",
-                ));
-            }
-            LoweredInstrKind::ProcessorYield => {
-                return Err(DirectIneligibleReason::new(
-                    "instr-processor-yield",
-                    "processor yield is unsupported in direct backend",
-                ));
-            }
-            LoweredInstrKind::MutexLock { .. }
+            | LoweredInstrKind::ChannelIsClosed { .. }
+            | LoweredInstrKind::ProcessorYield
+            | LoweredInstrKind::MutexLock { .. }
             | LoweredInstrKind::MutexUnlock { .. }
             | LoweredInstrKind::StoreMutexValue { .. } => {
-                return Err(DirectIneligibleReason::new(
-                    "instr-mutex",
-                    "mutex operations are unsupported in direct backend",
-                ));
+                self.needs_runtime_archive = true;
             }
             LoweredInstrKind::ConstructRelation { .. } => {
                 return Err(DirectIneligibleReason::new(
@@ -1795,29 +1872,21 @@ impl<'a> EligibilityChecker<'a> {
                     format!("foreign record '{alias}::{name}' is unsupported"),
                 ));
             }
-            LoweredType::Channel { .. } => {
-                return Err(DirectIneligibleReason::new(
-                    "type-channel",
-                    "channel types are unsupported in direct backend",
-                ));
+            LoweredType::Channel { element_type }
+            | LoweredType::ChannelSender { element_type }
+            | LoweredType::ChannelReceiver { element_type } => {
+                self.needs_runtime_archive = true;
+                self.validate_type_inner(element_type, active)?;
             }
-            LoweredType::ChannelSender { .. } => {
-                return Err(DirectIneligibleReason::new(
-                    "type-channel-sender",
-                    "channel sender types are unsupported in direct backend",
-                ));
-            }
-            LoweredType::ChannelReceiver { .. } => {
-                return Err(DirectIneligibleReason::new(
-                    "type-channel-receiver",
-                    "channel receiver types are unsupported in direct backend",
-                ));
-            }
-            LoweredType::Eventual { .. } => {
-                return Err(DirectIneligibleReason::new(
-                    "type-eventual",
-                    "eventual types are unsupported in direct backend",
-                ));
+            LoweredType::Eventual {
+                value_type,
+                error_type,
+            } => {
+                self.needs_runtime_archive = true;
+                self.validate_type_inner(value_type, active)?;
+                if let Some(err_ty) = error_type {
+                    self.validate_type_inner(err_ty, active)?;
+                }
             }
             LoweredType::Relation { .. } => {
                 return Err(DirectIneligibleReason::new(
@@ -1842,6 +1911,12 @@ impl<'a> EligibilityChecker<'a> {
                         "heterogeneous sets are unsupported in direct backend",
                     ));
                 };
+                if self.type_contains_concurrency_handle(*element_type, &mut HashSet::new()) {
+                    return Err(DirectIneligibleReason::new(
+                        "set-concurrency-element",
+                        "set elements containing concurrency handles are unsupported",
+                    ));
+                }
                 self.needs_runtime_archive = true;
                 self.validate_type_inner(*element_type, active)?;
             }
@@ -1853,6 +1928,12 @@ impl<'a> EligibilityChecker<'a> {
                 key_type,
                 value_type,
             } => {
+                if self.type_contains_concurrency_handle(key_type, &mut HashSet::new()) {
+                    return Err(DirectIneligibleReason::new(
+                        "map-concurrency-key",
+                        "map keys containing concurrency handles are unsupported",
+                    ));
+                }
                 self.needs_runtime_archive = true;
                 self.validate_type_inner(key_type, active)?;
                 self.validate_type_inner(value_type, active)?;
@@ -1877,13 +1958,7 @@ impl<'a> EligibilityChecker<'a> {
                 sync,
                 ..
             } => {
-                if sync {
-                    return Err(DirectIneligibleReason::new(
-                        "type-sync-pointer",
-                        "atomic sync pointers are unsupported in direct backend",
-                    ));
-                }
-                if shared || weak {
+                if shared || weak || sync {
                     self.needs_runtime_archive = true;
                 }
                 self.validate_type_inner(target, active)?;
@@ -2080,6 +2155,121 @@ impl<'a> EligibilityChecker<'a> {
         }
     }
 
+    fn type_contains_unformattable_concurrency(
+        &self,
+        type_id: LoweredTypeId,
+        seen: &mut HashSet<LoweredTypeId>,
+    ) -> bool {
+        let Ok(resolved) = self.resolve_type_id(type_id) else {
+            return false;
+        };
+        if !seen.insert(resolved) {
+            return false;
+        }
+        match self.workspace.type_table().get(resolved) {
+            Some(
+                LoweredType::Channel { .. }
+                | LoweredType::ChannelReceiver { .. }
+                | LoweredType::Eventual { .. },
+            ) => true,
+            Some(
+                LoweredType::Owned { inner }
+                | LoweredType::Borrowed { inner, .. }
+                | LoweredType::Optional { inner }
+                | LoweredType::Pointer { target: inner, .. }
+                | LoweredType::Array {
+                    element_type: inner,
+                    ..
+                }
+                | LoweredType::Vector {
+                    element_type: inner,
+                }
+                | LoweredType::Sequence {
+                    element_type: inner,
+                },
+            ) => self.type_contains_unformattable_concurrency(*inner, seen),
+            Some(LoweredType::Set { member_types }) => member_types
+                .iter()
+                .any(|&m| self.type_contains_unformattable_concurrency(m, seen)),
+            Some(LoweredType::Error { inner: Some(inner) }) => {
+                self.type_contains_unformattable_concurrency(*inner, seen)
+            }
+            Some(LoweredType::Map {
+                key_type,
+                value_type,
+            }) => {
+                self.type_contains_unformattable_concurrency(*key_type, seen)
+                    || self.type_contains_unformattable_concurrency(*value_type, seen)
+            }
+            Some(LoweredType::Record { fields, .. }) => fields
+                .values()
+                .any(|&fty| self.type_contains_unformattable_concurrency(fty, seen)),
+            Some(LoweredType::Entry { variants }) => variants
+                .values()
+                .flatten()
+                .any(|&pty| self.type_contains_unformattable_concurrency(pty, seen)),
+            _ => false,
+        }
+    }
+
+    fn type_contains_concurrency_handle(
+        &self,
+        type_id: LoweredTypeId,
+        seen: &mut HashSet<LoweredTypeId>,
+    ) -> bool {
+        let Ok(resolved) = self.resolve_type_id(type_id) else {
+            return false;
+        };
+        if !seen.insert(resolved) {
+            return false;
+        }
+        match self.workspace.type_table().get(resolved) {
+            Some(
+                LoweredType::Channel { .. }
+                | LoweredType::ChannelSender { .. }
+                | LoweredType::ChannelReceiver { .. }
+                | LoweredType::Eventual { .. },
+            ) => true,
+            Some(
+                LoweredType::Owned { inner }
+                | LoweredType::Borrowed { inner, .. }
+                | LoweredType::Optional { inner }
+                | LoweredType::Pointer { target: inner, .. }
+                | LoweredType::Array {
+                    element_type: inner,
+                    ..
+                }
+                | LoweredType::Vector {
+                    element_type: inner,
+                }
+                | LoweredType::Sequence {
+                    element_type: inner,
+                },
+            ) => self.type_contains_concurrency_handle(*inner, seen),
+            Some(LoweredType::Set { member_types }) => member_types
+                .iter()
+                .any(|&m| self.type_contains_concurrency_handle(m, seen)),
+            Some(LoweredType::Error { inner: Some(inner) }) => {
+                self.type_contains_concurrency_handle(*inner, seen)
+            }
+            Some(LoweredType::Map {
+                key_type,
+                value_type,
+            }) => {
+                self.type_contains_concurrency_handle(*key_type, seen)
+                    || self.type_contains_concurrency_handle(*value_type, seen)
+            }
+            Some(LoweredType::Record { fields, .. }) => fields
+                .values()
+                .any(|&fty| self.type_contains_concurrency_handle(fty, seen)),
+            Some(LoweredType::Entry { variants }) => variants
+                .values()
+                .flatten()
+                .any(|&pty| self.type_contains_concurrency_handle(pty, seen)),
+            _ => false,
+        }
+    }
+
     fn validate_comparison_operands(
         &mut self,
         routine: &LoweredRoutine,
@@ -2118,6 +2308,12 @@ impl<'a> EligibilityChecker<'a> {
                     "comparison operator '{op_name}' has mismatched operand types {:?} and {:?}",
                     lhs_peeled, rhs_peeled
                 ),
+            ));
+        }
+        if self.type_contains_concurrency_handle(lhs_peeled, &mut HashSet::new()) {
+            return Err(DirectIneligibleReason::new(
+                "cmp-concurrency-handle",
+                format!("comparison operator '{op_name}' on concurrency handles is unsupported"),
             ));
         }
         let mut seen = HashSet::new();
@@ -2449,7 +2645,7 @@ mod tests {
             check_direct_eligibility(&BackendSession::new(ws_i128), &debug_direct_config()).is_ok()
         );
 
-        // Channel type is rejected
+        // Channel type is accepted and requires runtime archive
         let ws_chan = synthetic_single_routine_workspace(|table, _, main| {
             let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
             let t_ch = table.intern(LoweredType::Channel {
@@ -2461,14 +2657,12 @@ mod tests {
                 name: Some("ch".to_string()),
             });
         });
-        assert_eq!(
+        let chan_plan =
             check_direct_eligibility(&BackendSession::new(ws_chan), &debug_direct_config())
-                .unwrap_err()
-                .code,
-            "type-channel"
-        );
+                .unwrap();
+        assert!(chan_plan.needs_runtime_archive);
 
-        // Sync pointer
+        // Sync pointer is accepted and requires runtime archive
         let ws_sync_ptr = synthetic_single_routine_workspace(|table, _, main| {
             let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
             let t_arc = table.intern(LoweredType::Pointer {
@@ -2485,23 +2679,19 @@ mod tests {
                 name: None,
             });
         });
-        assert_eq!(
+        let sync_plan =
             check_direct_eligibility(&BackendSession::new(ws_sync_ptr), &debug_direct_config())
-                .unwrap_err()
-                .code,
-            "type-sync-pointer"
-        );
+                .unwrap();
+        assert!(sync_plan.needs_runtime_archive);
 
-        // Mutex params
+        // Mutex params are accepted and require runtime archive
         let ws_mutex = synthetic_single_routine_workspace(|_, _, main| {
             main.mutex_params = BTreeSet::from([LoweredLocalId(0)]);
         });
-        assert_eq!(
+        let mutex_plan =
             check_direct_eligibility(&BackendSession::new(ws_mutex), &debug_direct_config())
-                .unwrap_err()
-                .code,
-            "mutex-params"
-        );
+                .unwrap();
+        assert!(mutex_plan.needs_runtime_archive);
 
         // Unsupported RuntimeHook (e.g. tcp_listen)
         let ws_hook = synthetic_single_routine_workspace(|_, _, main| {

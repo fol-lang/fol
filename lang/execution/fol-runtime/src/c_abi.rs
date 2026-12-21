@@ -2594,8 +2594,47 @@ pub extern "C" fn fol_rt_join_all_tasks() {
     );
 }
 
+type FolDropFn = extern "C" fn(*mut u8);
+
+struct OwnedPayload {
+    bytes: AlignedBytes,
+    drop_fn: Option<FolDropFn>,
+}
+
+impl OwnedPayload {
+    fn new(bytes: AlignedBytes, drop_fn: Option<FolDropFn>) -> Self {
+        Self { bytes, drop_fn }
+    }
+
+    fn take_into_raw(mut self, out_ptr: *mut u8, expected_size: usize) {
+        if expected_size != self.bytes.size {
+            abort_fault("fol runtime fault: payload size mismatch");
+        }
+        if expected_size > 0 && !out_ptr.is_null() {
+            unsafe {
+                std::ptr::copy(self.bytes.as_ptr(), out_ptr, expected_size);
+            }
+        }
+        self.drop_fn = None;
+    }
+
+    fn disarm(&mut self) {
+        self.drop_fn = None;
+    }
+}
+
+impl Drop for OwnedPayload {
+    fn drop(&mut self) {
+        if let Some(drop_fn) = self.drop_fn.take() {
+            if self.bytes.size > 0 {
+                drop_fn(self.bytes.as_mut_ptr());
+            }
+        }
+    }
+}
+
 struct CEventual {
-    receiver: mpsc::Receiver<AlignedBytes>,
+    receiver: mpsc::Receiver<OwnedPayload>,
     result_size: usize,
 }
 
@@ -2605,6 +2644,7 @@ pub extern "C" fn fol_rt_eventual_spawn(
     ctx: *mut u8,
     result_size: u64,
     result_align: u64,
+    drop_fn: Option<FolDropFn>,
 ) -> *mut u8 {
     let (size, align) = validate_item_layout(result_size, result_align);
     let (sender, receiver) = mpsc::channel();
@@ -2616,7 +2656,7 @@ pub extern "C" fn fol_rt_eventual_spawn(
                 let ptr = send_ctx;
                 let mut buf = AlignedBytes::zeroed(size, align);
                 entry(ptr.0, buf.as_mut_ptr());
-                let _ = sender.send(buf);
+                let _ = sender.send(OwnedPayload::new(buf, drop_fn));
             });
         },
     );
@@ -2638,16 +2678,7 @@ pub extern "C" fn fol_rt_eventual_await(handle: *mut u8, out_result: *mut u8, re
         abort_fault("fol runtime fault: eventual result size mismatch");
     }
     match eventual.receiver.recv() {
-        Ok(buf) => {
-            if req != buf.size {
-                abort_fault("fol runtime fault: eventual result size mismatch");
-            }
-            if req > 0 && !out_result.is_null() {
-                unsafe {
-                    std::ptr::copy(buf.as_ptr(), out_result, req);
-                }
-            }
-        }
+        Ok(payload) => payload.take_into_raw(out_result, req),
         Err(_) => abort_fault("fol runtime fault: eventual producer ended without a value"),
     }
 }
@@ -2663,20 +2694,22 @@ pub extern "C" fn fol_rt_eventual_drop(handle: *mut u8) {
 }
 
 struct CChannel {
-    inner: crate::std::FolChannel<AlignedBytes>,
+    inner: crate::std::FolChannel<OwnedPayload>,
     elem_size: usize,
     elem_align: usize,
+    drop_fn: Option<FolDropFn>,
 }
 
 #[derive(Clone)]
 struct CSender {
-    inner: crate::std::FolSender<AlignedBytes>,
+    inner: crate::std::FolSender<OwnedPayload>,
     elem_size: usize,
     elem_align: usize,
+    drop_fn: Option<FolDropFn>,
 }
 
 struct CReceiver {
-    inner: crate::std::FolReceiver<AlignedBytes>,
+    inner: crate::std::FolReceiver<OwnedPayload>,
     elem_size: usize,
 }
 
@@ -2690,19 +2723,15 @@ fn check_chan_elem_size(expected: usize, requested: u64) -> usize {
 }
 
 fn copy_chan_received(
-    received: crate::shell::FolOption<AlignedBytes>,
+    received: crate::shell::FolOption<OwnedPayload>,
     out_val: *mut u8,
     expected_size: usize,
     requested_size: u64,
 ) -> u8 {
     let req = check_chan_elem_size(expected_size, requested_size);
     match received {
-        crate::shell::FolOption::Some(bytes) => {
-            if req > 0 && !out_val.is_null() {
-                unsafe {
-                    std::ptr::copy(bytes.as_ptr(), out_val, req);
-                }
-            }
+        crate::shell::FolOption::Some(payload) => {
+            payload.take_into_raw(out_val, req);
             1
         }
         crate::shell::FolOption::Nil => 0,
@@ -2710,12 +2739,17 @@ fn copy_chan_received(
 }
 
 #[no_mangle]
-pub extern "C" fn fol_rt_chan_new(elem_size: u64, elem_align: u64) -> *mut u8 {
+pub extern "C" fn fol_rt_chan_new(
+    elem_size: u64,
+    elem_align: u64,
+    drop_fn: Option<FolDropFn>,
+) -> *mut u8 {
     let (elem_size, elem_align) = validate_item_layout(elem_size, elem_align);
     let ch = Box::new(CChannel {
         inner: crate::std::FolChannel::default(),
         elem_size,
         elem_align,
+        drop_fn,
     });
     Box::into_raw(ch) as *mut u8
 }
@@ -2741,6 +2775,7 @@ pub extern "C" fn fol_rt_chan_acquire_sender(ch: *mut u8) -> *mut u8 {
             inner: sender,
             elem_size: target.elem_size,
             elem_align: target.elem_align,
+            drop_fn: target.drop_fn,
         })) as *mut u8,
         None => abort_fault(
             "fol runtime fault: channel transmitter must be acquired before receiver use",
@@ -2774,13 +2809,22 @@ pub extern "C" fn fol_rt_chan_send(ch: *mut u8, val: *const u8, elem_size: u64) 
     }
     let target = unsafe { &*(ch as *const CChannel) };
     let size = check_chan_elem_size(target.elem_size, elem_size);
-    let item = AlignedBytes::from_raw(
-        val,
-        size,
-        target.elem_align,
-        "fol runtime fault: null element pointer in chan_send",
+    let item = OwnedPayload::new(
+        AlignedBytes::from_raw(
+            val,
+            size,
+            target.elem_align,
+            "fol runtime fault: null element pointer in chan_send",
+        ),
+        target.drop_fn,
     );
-    u8::from(target.inner.send(item).is_err())
+    match target.inner.send(item) {
+        Ok(()) => 0,
+        Err(mut unsent) => {
+            unsent.disarm();
+            1
+        }
+    }
 }
 
 #[no_mangle]
@@ -2847,13 +2891,22 @@ pub extern "C" fn fol_rt_sender_send(tx: *mut u8, val: *const u8, elem_size: u64
     }
     let target = unsafe { &*(tx as *const CSender) };
     let size = check_chan_elem_size(target.elem_size, elem_size);
-    let item = AlignedBytes::from_raw(
-        val,
-        size,
-        target.elem_align,
-        "fol runtime fault: null element pointer in sender_send",
+    let item = OwnedPayload::new(
+        AlignedBytes::from_raw(
+            val,
+            size,
+            target.elem_align,
+            "fol runtime fault: null element pointer in sender_send",
+        ),
+        target.drop_fn,
     );
-    u8::from(target.inner.send(item).is_err())
+    match target.inner.send(item) {
+        Ok(()) => 0,
+        Err(mut unsent) => {
+            unsent.disarm();
+            1
+        }
+    }
 }
 
 #[no_mangle]
@@ -2914,7 +2967,7 @@ struct RawCMutex {
     cvar: Condvar,
     elem_size: usize,
     elem_align: usize,
-    payload: UnsafeCell<AlignedBytes>,
+    payload: UnsafeCell<OwnedPayload>,
 }
 
 unsafe impl Send for RawCMutex {}
@@ -2925,9 +2978,10 @@ pub extern "C" fn fol_rt_mutex_new(
     elem_size: u64,
     elem_align: u64,
     init_val: *const u8,
+    drop_fn: Option<FolDropFn>,
 ) -> *mut u8 {
     let (size, align) = validate_item_layout(elem_size, elem_align);
-    let payload = if init_val.is_null() {
+    let bytes = if init_val.is_null() {
         AlignedBytes::zeroed(size, align)
     } else {
         AlignedBytes::from_raw(
@@ -2942,7 +2996,7 @@ pub extern "C" fn fol_rt_mutex_new(
         cvar: Condvar::new(),
         elem_size: size,
         elem_align: align,
-        payload: UnsafeCell::new(payload),
+        payload: UnsafeCell::new(OwnedPayload::new(bytes, drop_fn)),
     });
     Arc::into_raw(mutex) as *mut u8
 }
@@ -2984,7 +3038,7 @@ pub extern "C" fn fol_rt_mutex_lock(handle: *mut u8) -> *mut u8 {
         .unwrap_or_else(|error| error.into_inner());
     *guard = true;
     drop(guard);
-    unsafe { (*target.payload.get()).as_mut_ptr() }
+    unsafe { (*target.payload.get()).bytes.as_mut_ptr() }
 }
 
 #[no_mangle]
@@ -3021,6 +3075,9 @@ pub extern "C" fn fol_rt_mutex_replace(handle: *mut u8, val: *const u8, elem_siz
     );
     let dst = fol_rt_mutex_lock(handle);
     if req > 0 {
+        if let Some(drop_fn) = unsafe { (*target.payload.get()).drop_fn } {
+            drop_fn(dst);
+        }
         unsafe {
             std::ptr::copy_nonoverlapping(snapshot.as_ptr(), dst, req);
         }
@@ -3972,19 +4029,19 @@ mod tests {
         }
 
         let seed = Box::new(14i64);
-        let ev = fol_rt_eventual_spawn(compute_pair, &*seed as *const i64 as *mut u8, 16, 8);
+        let ev = fol_rt_eventual_spawn(compute_pair, &*seed as *const i64 as *mut u8, 16, 8, None);
         let mut pair = [0i64; 2];
         fol_rt_eventual_await(ev, pair.as_mut_ptr() as *mut u8, 16);
         assert_eq!(pair, [14, 42]);
 
         let dropped_ev =
-            fol_rt_eventual_spawn(compute_pair, &*seed as *const i64 as *mut u8, 16, 8);
+            fol_rt_eventual_spawn(compute_pair, &*seed as *const i64 as *mut u8, 16, 8, None);
         fol_rt_eventual_drop(dropped_ev);
         fol_rt_eventual_drop(std::ptr::null_mut());
         fol_rt_join_all_tasks();
 
         // Channel, sender, receiver, and local-sender closure semantics.
-        let ch = fol_rt_chan_new(8, 8);
+        let ch = fol_rt_chan_new(8, 8, None);
         let tx = fol_rt_chan_acquire_sender(ch);
         let tx2 = fol_rt_sender_clone(tx);
         let rx = fol_rt_chan_acquire_receiver(ch);
@@ -4026,7 +4083,7 @@ mod tests {
         fol_rt_receiver_drop(rx);
 
         // Channel direct receive closes local sender so disconnected channel terminates.
-        let ch2 = fol_rt_chan_new(8, 8);
+        let ch2 = fol_rt_chan_new(8, 8, None);
         let msg = 99i64;
         assert_eq!(fol_rt_chan_send(ch2, &msg as *const i64 as *const u8, 8), 0);
         assert_eq!(
@@ -4045,7 +4102,7 @@ mod tests {
 
         // Mutex mutual exclusion across threads and replace_value.
         let init = 0i64;
-        let mtx = fol_rt_mutex_new(8, 8, &init as *const i64 as *const u8);
+        let mtx = fol_rt_mutex_new(8, 8, &init as *const i64 as *const u8, None);
         let mut workers = Vec::new();
         for _ in 0..4 {
             let h = fol_rt_mutex_clone(mtx) as usize;
@@ -4081,5 +4138,52 @@ mod tests {
         let _: extern "C" fn(u8) -> u8 = fol_rt_raw_mode;
         let _: extern "C" fn() -> i64 = fol_rt_read_key;
         let _: extern "C" fn(i64) -> i64 = fol_rt_read_key_ms;
+
+        // Payload destructors fire on unread channel items, dropped eventuals, and dropped/replaced mutexes.
+        static DROP_COUNT: AtomicI64 = AtomicI64::new(0);
+        extern "C" fn count_drop(ptr: *mut u8) {
+            let val = unsafe { *(ptr as *const i64) };
+            DROP_COUNT.fetch_add(val, AtomicOrdering::SeqCst);
+        }
+        extern "C" fn write_seven(_ctx: *mut u8, out: *mut u8) {
+            unsafe {
+                *(out as *mut i64) = 7;
+            }
+        }
+        DROP_COUNT.store(0, AtomicOrdering::SeqCst);
+        let drop_ch = fol_rt_chan_new(8, 8, Some(count_drop));
+        let item_a = 10i64;
+        let item_b = 20i64;
+        assert_eq!(
+            fol_rt_chan_send(drop_ch, &item_a as *const i64 as *const u8, 8),
+            0
+        );
+        assert_eq!(
+            fol_rt_chan_send(drop_ch, &item_b as *const i64 as *const u8, 8),
+            0
+        );
+        let mut recv_a = 0i64;
+        assert_eq!(
+            fol_rt_chan_recv(drop_ch, &mut recv_a as *mut i64 as *mut u8, 8),
+            1
+        );
+        assert_eq!(recv_a, 10);
+        assert_eq!(DROP_COUNT.load(AtomicOrdering::SeqCst), 0);
+        fol_rt_chan_drop(drop_ch);
+        assert_eq!(DROP_COUNT.load(AtomicOrdering::SeqCst), 20);
+
+        let ev_drop =
+            fol_rt_eventual_spawn(write_seven, std::ptr::null_mut(), 8, 8, Some(count_drop));
+        fol_rt_eventual_drop(ev_drop);
+        fol_rt_join_all_tasks();
+        assert_eq!(DROP_COUNT.load(AtomicOrdering::SeqCst), 27);
+
+        let m_init = 3i64;
+        let m_next = 5i64;
+        let drop_mtx = fol_rt_mutex_new(8, 8, &m_init as *const i64 as *const u8, Some(count_drop));
+        fol_rt_mutex_replace(drop_mtx, &m_next as *const i64 as *const u8, 8);
+        assert_eq!(DROP_COUNT.load(AtomicOrdering::SeqCst), 30);
+        fol_rt_mutex_drop(drop_mtx);
+        assert_eq!(DROP_COUNT.load(AtomicOrdering::SeqCst), 35);
     }
 }
