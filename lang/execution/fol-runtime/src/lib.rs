@@ -21,6 +21,7 @@
 //! - hosted V3 task, channel, mutex, and eventual substrate
 //! - `rel[...]` storage, indexes, and semi-naive fixpoint helpers for `log`
 //!   rule sets ([`logic`], heap-backed)
+//! - flat C-ABI runtime entrypoints for direct native executables ([`c_abi`])
 //!
 //! The runtime implementation has three internal tiers:
 //!
@@ -44,7 +45,6 @@
 //! - compiler-owned borrowing and pointer legality
 //! - a runtime-owned generic reification model
 //! - object-style standards/dispatch machinery
-//! - C ABI
 //!
 //! The hosted [`std`] tier does provide the small V3 processor substrate used by
 //! generated programs: OS-thread task tracking, unbounded MPSC channels,
@@ -227,6 +227,7 @@
 pub mod abi;
 pub mod aggregate;
 pub mod builtins;
+pub mod c_abi;
 pub mod containers;
 pub mod core;
 pub mod cpu;
