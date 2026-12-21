@@ -26,20 +26,24 @@ use std::collections::{BTreeSet, HashMap};
 
 pub fn emit_x86_64_object(
     session: &BackendSession,
-    _config: &BackendConfig,
+    config: &BackendConfig,
     plan: &DirectEligibilityPlan,
 ) -> BackendResult<Vec<u8>> {
-    let workspace = plan
+    let mut workspace = plan
         .monomorphized_workspace
-        .as_ref()
-        .unwrap_or_else(|| session.workspace());
-    let mut ctx = ModuleContext::new(workspace, plan);
+        .clone()
+        .unwrap_or_else(|| session.workspace().clone());
+    let mut opt_plan = plan.clone();
+    opt_plan.monomorphized_workspace = None;
+    super::opt::optimize_direct_workspace(&mut workspace, &mut opt_plan, config.build_profile);
+    let overflow_checks = config.build_profile != crate::BackendBuildProfile::ReleaseFast;
+    let mut ctx = ModuleContext::new(&workspace, &opt_plan, overflow_checks);
 
     ctx.emit_global_bss_slots()?;
 
-    let is_library = plan.entry_routine.is_none();
+    let is_library = opt_plan.entry_routine.is_none();
     let entry_pkg_routines = &workspace.entry_package().routine_decls;
-    let reachable: Vec<LoweredRoutineId> = plan.reachable_routines.iter().copied().collect();
+    let reachable: Vec<LoweredRoutineId> = opt_plan.reachable_routines.iter().copied().collect();
     for rid in reachable {
         let routine = ctx.routine(rid)?;
         let export_fn = is_library && entry_pkg_routines.contains_key(&rid);
@@ -99,7 +103,7 @@ pub fn emit_x86_64_object(
     }
 
     entry::emit_all_thunks(&mut ctx)?;
-    if plan.entry_routine.is_some() {
+    if opt_plan.entry_routine.is_some() {
         let init_fn = entry::emit_init_globals(&mut ctx)?;
         ctx.text.functions.push(init_fn);
         let main_fn = entry::emit_c_main(&mut ctx)?;
@@ -133,6 +137,7 @@ pub fn emit_x86_64_object(
 pub struct ModuleContext<'a> {
     pub workspace: &'a LoweredWorkspace,
     pub plan: &'a DirectEligibilityPlan,
+    pub overflow_checks: bool,
     pub layout: LayoutCache<'a>,
     pub routines: HashMap<LoweredRoutineId, &'a LoweredRoutine>,
     pub globals: HashMap<LoweredGlobalId, &'a LoweredGlobal>,
@@ -166,7 +171,11 @@ pub struct ModuleContext<'a> {
 pub type EnvStructLayout = (u64, u64, Vec<(u64, TypeLayout)>);
 
 impl<'a> ModuleContext<'a> {
-    pub fn new(workspace: &'a LoweredWorkspace, plan: &'a DirectEligibilityPlan) -> Self {
+    pub fn new(
+        workspace: &'a LoweredWorkspace,
+        plan: &'a DirectEligibilityPlan,
+        overflow_checks: bool,
+    ) -> Self {
         let mut routines = HashMap::new();
         let mut globals = HashMap::new();
         let mut globals_by_symbol = HashMap::new();
@@ -182,6 +191,7 @@ impl<'a> ModuleContext<'a> {
         Self {
             workspace,
             plan,
+            overflow_checks,
             layout: LayoutCache::new(workspace),
             routines,
             globals,

@@ -3,6 +3,8 @@
 pub mod eligibility;
 pub mod layout;
 pub mod link;
+pub mod opt;
+pub mod regalloc;
 pub mod runtime_archive;
 pub mod x86_64;
 

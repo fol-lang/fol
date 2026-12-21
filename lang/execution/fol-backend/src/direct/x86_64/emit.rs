@@ -18,6 +18,9 @@ pub const R9: u8 = 9;
 pub const R10: u8 = 10;
 pub const R11: u8 = 11;
 pub const R12: u8 = 12;
+pub const R13: u8 = 13;
+pub const R14: u8 = 14;
+pub const R15: u8 = 15;
 
 pub const SYSV_GPR_ARGS: [u8; 6] = [RDI, RSI, RDX, RCX, R8, R9];
 
@@ -138,19 +141,57 @@ impl FnBuilder {
     }
 
     pub fn emit_prologue(&mut self, frame_size: u64) {
+        self.emit_prologue_with_saved(frame_size, &[]);
+    }
+
+    pub fn emit_prologue_with_saved(&mut self, frame_size: u64, saved_regs: &[u8]) {
+        let extra = if saved_regs.is_empty() {
+            0
+        } else {
+            super::super::layout::align_up((saved_regs.len() as u64) * 8, 16)
+        };
+        let total_frame = frame_size + extra;
         self.emit1("push", Operand::Reg(reg64(RBP)));
         self.emit2("mov", Operand::Reg(reg64(RBP)), Operand::Reg(reg64(RSP)));
         self.emit1("push", Operand::Reg(reg64(RBX)));
         self.emit1("push", Operand::Reg(reg64(R12)));
-        if frame_size > 0 {
-            self.emit_sub_rsp(frame_size);
+        if total_frame > 0 {
+            self.emit_sub_rsp(total_frame);
+        }
+        let base_save_off = -((16 + frame_size) as i64);
+        for (idx, &reg) in saved_regs.iter().enumerate() {
+            let off = base_save_off - ((idx as i64 + 1) * 8);
+            self.emit2(
+                "mov",
+                Operand::Mem(mem_rbp(off, Some(64))),
+                Operand::Reg(reg64(reg)),
+            );
         }
     }
 
     pub fn emit_epilogue(&mut self, frame_size: u64) {
+        self.emit_epilogue_with_saved(frame_size, &[]);
+    }
+
+    pub fn emit_epilogue_with_saved(&mut self, frame_size: u64, saved_regs: &[u8]) {
+        let extra = if saved_regs.is_empty() {
+            0
+        } else {
+            super::super::layout::align_up((saved_regs.len() as u64) * 8, 16)
+        };
+        let total_frame = frame_size + extra;
         self.label(self.epilogue_label.clone());
-        if frame_size > 0 {
-            self.emit_add_rsp(frame_size);
+        let base_save_off = -((16 + frame_size) as i64);
+        for (idx, &reg) in saved_regs.iter().enumerate() {
+            let off = base_save_off - ((idx as i64 + 1) * 8);
+            self.emit2(
+                "mov",
+                Operand::Reg(reg64(reg)),
+                Operand::Mem(mem_rbp(off, Some(64))),
+            );
+        }
+        if total_frame > 0 {
+            self.emit_add_rsp(total_frame);
         }
         self.emit1("pop", Operand::Reg(reg64(R12)));
         self.emit1("pop", Operand::Reg(reg64(RBX)));

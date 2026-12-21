@@ -7,7 +7,8 @@ use super::emit::{
 use super::helpers;
 use super::instr::{
     emit_deep_clone_value_at, emit_drop_local_slot, emit_load_arg_of_type_addr,
-    emit_load_scalar_peeled, emit_load_str_parts, emit_load_value_addr, RoutineEmitter,
+    emit_load_scalar_peeled, emit_load_str_parts, emit_load_value_addr, emit_store_local_gpr,
+    fits_cmp_imm, RoutineEmitter,
 };
 use super::ModuleContext;
 use crate::direct::layout::{TypeLayout, ValueClass};
@@ -32,14 +33,13 @@ pub fn emit_intrinsic_call(
     let Some(res_id) = instr.result else {
         return Ok(());
     };
-    let res_off = em.local_off(res_id)?;
-    let res_layout = em.local_layout(res_id)?;
 
     match entry.name {
         "not" => {
             let arg_id = args[0];
             let (peeled_ty, val_layout) = peeled_local_info(ctx, em, arg_id)?;
             if let Some(signed_128) = ctx.int128_signedness(peeled_ty)? {
+                let res_off = em.local_off(res_id)?;
                 return helpers::emit_unary_op_128(
                     ctx,
                     em,
@@ -54,12 +54,12 @@ pub fn emit_intrinsic_call(
             match val_layout.class {
                 ValueClass::Bool => {
                     em.b.emit2("xor", Operand::Reg(reg8(RAX)), Operand::Imm(1));
-                    em.b.store_gpr_to_mem(super::emit::RBP, res_off, RAX, 1);
+                    store_res_gpr(em, res_id, RAX)?;
                 }
                 ValueClass::Int { bits, .. } => {
                     let bytes = (bits / 8) as u64;
                     em.b.emit1("not", Operand::Reg(reg_of_bytes(RAX, bytes)));
-                    em.b.store_gpr_to_mem(super::emit::RBP, res_off, RAX, res_layout.size);
+                    store_res_gpr(em, res_id, RAX)?;
                 }
                 _ => {
                     return Err(BackendError::new(
@@ -80,7 +80,7 @@ pub fn emit_intrinsic_call(
                 "ge" => CmpKind::Ge,
                 _ => unreachable!(),
             };
-            emit_scalar_or_str_cmp(ctx, em, args[0], args[1], cmp, res_off)
+            emit_scalar_or_str_cmp(ctx, em, args[0], args[1], cmp, res_id)
         }
         other => Err(BackendError::new(
             BackendErrorKind::Unsupported,
@@ -105,7 +105,7 @@ pub fn emit_scalar_or_str_cmp(
     lhs_id: LoweredLocalId,
     rhs_id: LoweredLocalId,
     kind: CmpKind,
-    res_off: i64,
+    res_id: LoweredLocalId,
 ) -> BackendResult<()> {
     let (peeled_ty, val_layout) = peeled_local_info(ctx, em, lhs_id)?;
     if matches!(
@@ -135,11 +135,11 @@ pub fn emit_scalar_or_str_cmp(
                 em.b.emit1(setcc, Operand::Reg(reg8(RAX)));
             }
         }
-        em.b.store_gpr_to_mem(super::emit::RBP, res_off, RAX, 1);
-        return Ok(());
+        return store_res_gpr(em, res_id, RAX);
     }
 
     if let Some(signed_128) = ctx.int128_signedness(peeled_ty)? {
+        let res_off = em.local_off(res_id)?;
         return helpers::emit_cmp_128(ctx, em, lhs_id, rhs_id, signed_128, kind, res_off);
     }
 
@@ -163,12 +163,27 @@ pub fn emit_scalar_or_str_cmp(
                 CmpKind::Ge => FloatCmpOp::Ge,
             };
             em.b.emit_float_cmp(bits, fop);
-            em.b.store_gpr_to_mem(super::emit::RBP, res_off, RAX, 1);
+            store_res_gpr(em, res_id, RAX)?;
         }
         ValueClass::Int { signed, .. } => {
-            emit_load_scalar_peeled(ctx, em, lhs_id, RAX)?;
-            emit_load_scalar_peeled(ctx, em, rhs_id, RCX)?;
-            em.b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+            let lhs_reg = if let Some(r) = em.value_reg_of(lhs_id) {
+                r
+            } else {
+                emit_load_scalar_peeled(ctx, em, lhs_id, RAX)?;
+                RAX
+            };
+            if let Some(imm) = em.known_int_const(rhs_id).and_then(fits_cmp_imm) {
+                em.b.emit2("cmp", Operand::Reg(reg64(lhs_reg)), Operand::Imm(imm));
+            } else if let Some(r) = em.value_reg_of(rhs_id) {
+                em.b.emit2("cmp", Operand::Reg(reg64(lhs_reg)), Operand::Reg(reg64(r)));
+            } else {
+                emit_load_scalar_peeled(ctx, em, rhs_id, RCX)?;
+                em.b.emit2(
+                    "cmp",
+                    Operand::Reg(reg64(lhs_reg)),
+                    Operand::Reg(reg64(RCX)),
+                );
+            }
             let setcc = match (kind, signed) {
                 (CmpKind::Eq, _) => "sete",
                 (CmpKind::Ne, _) => "setne",
@@ -182,7 +197,7 @@ pub fn emit_scalar_or_str_cmp(
                 (CmpKind::Ge, false) => "setae",
             };
             em.b.emit1(setcc, Operand::Reg(reg8(RAX)));
-            em.b.store_gpr_to_mem(super::emit::RBP, res_off, RAX, 1);
+            store_res_gpr(em, res_id, RAX)?;
         }
         ValueClass::Bool | ValueClass::Char => {
             emit_load_scalar_peeled(ctx, em, lhs_id, RAX)?;
@@ -197,7 +212,7 @@ pub fn emit_scalar_or_str_cmp(
                 CmpKind::Ge => "setae",
             };
             em.b.emit1(setcc, Operand::Reg(reg8(RAX)));
-            em.b.store_gpr_to_mem(super::emit::RBP, res_off, RAX, 1);
+            store_res_gpr(em, res_id, RAX)?;
         }
         ValueClass::Ptr if is_raw_or_weak_ptr => {
             emit_load_scalar_peeled(ctx, em, lhs_id, RAX)?;
@@ -212,7 +227,7 @@ pub fn emit_scalar_or_str_cmp(
                 CmpKind::Ge => "setae",
             };
             em.b.emit1(setcc, Operand::Reg(reg8(RAX)));
-            em.b.store_gpr_to_mem(super::emit::RBP, res_off, RAX, 1);
+            store_res_gpr(em, res_id, RAX)?;
         }
         _ => {
             let lhs_val_ty = emit_load_value_addr(ctx, em, lhs_id, RDI)?;
@@ -251,7 +266,7 @@ pub fn emit_scalar_or_str_cmp(
                     em.b.emit2("or", Operand::Reg(reg8(RAX)), Operand::Reg(reg8(RCX)));
                 }
             }
-            em.b.store_gpr_to_mem(super::emit::RBP, res_off, RAX, 1);
+            store_res_gpr(em, res_id, RAX)?;
         }
     }
     Ok(())
@@ -309,18 +324,16 @@ pub fn emit_runtime_hook(
         }
         "widen" => {
             let Some(res_id) = res else { return Ok(()) };
-            let res_off = em.local_off(res_id)?;
             let res_ty = em.local_type(res_id)?;
             if let Some(dst_signed) = ctx.int128_signedness(res_ty)? {
+                let res_off = em.local_off(res_id)?;
                 let (_, src_layout) = peeled_local_info(ctx, em, args[0])?;
                 return helpers::emit_cast_to_128(
                     ctx, em, args[0], src_layout, dst_signed, res_off,
                 );
             }
             emit_load_scalar_peeled(ctx, em, args[0], RAX)?;
-            let res_layout = em.local_layout(res_id)?;
-            em.b.store_gpr_to_mem(super::emit::RBP, res_off, RAX, res_layout.size);
-            Ok(())
+            store_res_gpr(em, res_id, RAX)
         }
         "narrow" => emit_narrow_hook(ctx, em, args[0], res),
         "min" => {
@@ -1332,10 +1345,7 @@ fn store_res_gpr(
     res_id: LoweredLocalId,
     reg: u8,
 ) -> BackendResult<()> {
-    let off = em.local_off(res_id)?;
-    let layout = em.local_layout(res_id)?;
-    em.b.store_gpr_to_mem(super::emit::RBP, off, reg, layout.size);
-    Ok(())
+    emit_store_local_gpr(em, res_id, reg)
 }
 
 fn store_res_xmm64(

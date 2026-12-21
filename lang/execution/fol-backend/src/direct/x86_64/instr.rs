@@ -10,8 +10,11 @@ use super::{make_asma_function, ModuleContext};
 use crate::direct::layout::{
     align_up, FrameLayout, ParamLoc, ReturnLoc, RoutineAbi, TypeLayout, ValueClass,
 };
+use crate::direct::opt::{collect_instr_reads, collect_term_reads, CfgInfo};
+use crate::direct::regalloc::{allocate_routine_registers, RoutineRegAlloc};
 use crate::{BackendError, BackendErrorKind, BackendResult};
 use asma::ir::{Function, Operand};
+use fol_intrinsics::intrinsic_by_id;
 use fol_lower::{
     ContainerMutateOp, FinalizeEachForm, LoweredBinaryOp, LoweredBlockId, LoweredBuiltinType,
     LoweredInstr, LoweredInstrId, LoweredInstrKind, LoweredLinearKind, LoweredLocalId,
@@ -23,11 +26,31 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 pub struct RoutineEmitter<'a> {
     pub routine: &'a LoweredRoutine,
     pub frame: FrameLayout,
+    pub regalloc: RoutineRegAlloc,
+    pub known_int_consts: HashMap<LoweredLocalId, i64>,
+    pub elided_const_locals: HashSet<LoweredLocalId>,
+    pub read_counts: Vec<u32>,
     pub b: FnBuilder,
     pub mutex_panic_sym: Option<String>,
 }
 
 impl<'a> RoutineEmitter<'a> {
+    pub fn reg_of(&self, id: LoweredLocalId) -> Option<u8> {
+        self.regalloc.reg_of(id)
+    }
+
+    pub fn value_reg_of(&self, id: LoweredLocalId) -> Option<u8> {
+        self.regalloc.value_reg_of(id)
+    }
+
+    pub fn borrow_reg_of(&self, id: LoweredLocalId) -> Option<u8> {
+        self.regalloc.borrow_reg_of(id)
+    }
+
+    pub fn known_int_const(&self, id: LoweredLocalId) -> Option<i64> {
+        self.known_int_consts.get(&id).copied()
+    }
+
     pub fn is_mutex_local(&self, id: LoweredLocalId) -> bool {
         self.frame.mutex_guard_offsets.contains_key(&id)
     }
@@ -46,6 +69,12 @@ impl<'a> RoutineEmitter<'a> {
     }
 
     pub fn local_off(&self, id: LoweredLocalId) -> BackendResult<i64> {
+        debug_assert!(
+            self.regalloc.reg_of(id).is_none(),
+            "took stack offset of register-promoted local {:?} in '{}'",
+            id,
+            self.routine.name
+        );
         self.frame.local_offsets.get(&id).copied().ok_or_else(|| {
             BackendError::new(
                 BackendErrorKind::InvalidInput,
@@ -89,6 +118,321 @@ pub fn emit_routine(
     emit_routine_with_name(ctx, routine_id, fn_name)
 }
 
+pub fn fits_cmp_imm(val: i64) -> Option<i64> {
+    (i32::MIN as i64..=i32::MAX as i64)
+        .contains(&val)
+        .then_some(val)
+}
+
+fn fits_alu_imm(val: i64, bits: u16) -> Option<i64> {
+    let fits = match bits {
+        8 => (i8::MIN as i64..=i8::MAX as i64).contains(&val),
+        16 => (i16::MIN as i64..=i16::MAX as i64).contains(&val),
+        32 | 64 => (i32::MIN as i64..=i32::MAX as i64).contains(&val),
+        _ => false,
+    };
+    fits.then_some(val)
+}
+
+fn canonicalize_gpr_into(b: &mut FnBuilder, dst: u8, src: u8, layout: TypeLayout) {
+    match layout.class {
+        ValueClass::Int {
+            bits: 8,
+            signed: true,
+        } => {
+            b.emit2("movsx", Operand::Reg(reg64(dst)), Operand::Reg(reg8(src)));
+        }
+        ValueClass::Int {
+            bits: 16,
+            signed: true,
+        } => {
+            b.emit2("movsx", Operand::Reg(reg64(dst)), Operand::Reg(reg16(src)));
+        }
+        ValueClass::Int {
+            bits: 32,
+            signed: true,
+        } => {
+            b.emit2("movsxd", Operand::Reg(reg64(dst)), Operand::Reg(reg32(src)));
+        }
+        ValueClass::Int {
+            bits: 8,
+            signed: false,
+        }
+        | ValueClass::Bool => {
+            b.emit2("movzx", Operand::Reg(reg32(dst)), Operand::Reg(reg8(src)));
+        }
+        ValueClass::Int {
+            bits: 16,
+            signed: false,
+        } => {
+            b.emit2("movzx", Operand::Reg(reg32(dst)), Operand::Reg(reg16(src)));
+        }
+        ValueClass::Int {
+            bits: 32,
+            signed: false,
+        }
+        | ValueClass::Char => {
+            b.emit2("mov", Operand::Reg(reg32(dst)), Operand::Reg(reg32(src)));
+        }
+        _ => {
+            b.mov_rr(dst, src);
+        }
+    }
+}
+
+fn canonical_const_i64(raw: i64, layout: TypeLayout) -> i64 {
+    match layout.class {
+        ValueClass::Int {
+            bits: 8,
+            signed: true,
+        } => (raw as i8) as i64,
+        ValueClass::Int {
+            bits: 16,
+            signed: true,
+        } => (raw as i16) as i64,
+        ValueClass::Int {
+            bits: 32,
+            signed: true,
+        } => (raw as i32) as i64,
+        ValueClass::Int {
+            bits: 8,
+            signed: false,
+        }
+        | ValueClass::Bool => (raw as u8) as i64,
+        ValueClass::Int {
+            bits: 16,
+            signed: false,
+        } => (raw as u16) as i64,
+        ValueClass::Int {
+            bits: 32,
+            signed: false,
+        }
+        | ValueClass::Char => (raw as u32) as i64,
+        _ => raw,
+    }
+}
+
+pub fn emit_store_local_gpr(
+    em: &mut RoutineEmitter<'_>,
+    local_id: LoweredLocalId,
+    src_reg: u8,
+) -> BackendResult<()> {
+    let layout = em.local_layout(local_id)?;
+    if let Some(dst_reg) = em.reg_of(local_id) {
+        canonicalize_gpr_into(&mut em.b, dst_reg, src_reg, layout);
+    } else {
+        let off = em.local_off(local_id)?;
+        em.b.store_gpr_to_mem(RBP, off, src_reg, layout.size);
+    }
+    Ok(())
+}
+
+fn analyze_routine_consts_and_reads(
+    routine: &LoweredRoutine,
+    frame: &FrameLayout,
+) -> (
+    HashMap<LoweredLocalId, i64>,
+    HashSet<LoweredLocalId>,
+    Vec<u32>,
+) {
+    let n = routine.locals.len();
+    let mut defs = vec![0u32; n];
+    let mut reads = vec![0u32; n];
+    let mut read_sites: Vec<Vec<(LoweredBlockId, Option<usize>)>> = vec![Vec::new(); n];
+    for &p in &routine.params {
+        if p.0 < n {
+            defs[p.0] = defs[p.0].saturating_add(2);
+        }
+    }
+    let mut tmp = Vec::new();
+    for blk in routine.blocks.iter() {
+        for (pos, &iid) in blk.instructions.iter().enumerate() {
+            let Some(instr) = routine.instructions.get(iid) else {
+                continue;
+            };
+            if let Some(res) = instr.result {
+                if res.0 < n {
+                    defs[res.0] = defs[res.0].saturating_add(1);
+                }
+            }
+            match &instr.kind {
+                LoweredInstrKind::StoreLocal { local, .. }
+                | LoweredInstrKind::StoreField { base: local, .. }
+                | LoweredInstrKind::StoreIndex { base: local, .. }
+                | LoweredInstrKind::ContainerMutate { base: local, .. }
+                | LoweredInstrKind::RelationOp { base: local, .. }
+                | LoweredInstrKind::StoreMutexValue { mutex: local, .. }
+                | LoweredInstrKind::ConstructBorrow { owner: local, .. } => {
+                    if local.0 < n {
+                        defs[local.0] = defs[local.0].saturating_add(2);
+                    }
+                }
+                _ => {}
+            }
+            tmp.clear();
+            collect_instr_reads(&instr.kind, &mut tmp);
+            for &r in &tmp {
+                if r.0 < n {
+                    reads[r.0] = reads[r.0].saturating_add(1);
+                    read_sites[r.0].push((blk.id, Some(pos)));
+                }
+            }
+        }
+        if let Some(term) = &blk.terminator {
+            if let LoweredTerminator::Switch { cases, .. } = term {
+                for (case, _) in cases {
+                    if let LoweredSwitchCase::EntryVariant {
+                        payload_binding: Some(b),
+                        ..
+                    } = case
+                    {
+                        if b.0 < n {
+                            defs[b.0] = defs[b.0].saturating_add(2);
+                        }
+                    }
+                }
+            }
+            tmp.clear();
+            collect_term_reads(term, &mut tmp);
+            for &r in &tmp {
+                if r.0 < n {
+                    reads[r.0] = reads[r.0].saturating_add(1);
+                    read_sites[r.0].push((blk.id, None));
+                }
+            }
+        }
+    }
+
+    let cfg = CfgInfo::build(routine);
+    let mut known_int_consts = HashMap::new();
+    let mut single_def_consts = HashSet::new();
+    for blk in routine.blocks.iter() {
+        for (pos, &iid) in blk.instructions.iter().enumerate() {
+            let Some(instr) = routine.instructions.get(iid) else {
+                continue;
+            };
+            let (Some(res), LoweredInstrKind::Const(op)) = (instr.result, &instr.kind) else {
+                continue;
+            };
+            if res.0 >= n
+                || defs[res.0] != 1
+                || routine.mutex_params.contains(&res)
+                || routine.recoverable_error_type(res).is_some()
+                || !cfg.def_strictly_dominates_all(blk.id, pos, &read_sites[res.0])
+            {
+                continue;
+            }
+            single_def_consts.insert(res);
+            let Some(&layout) = frame.local_layouts.get(&res) else {
+                continue;
+            };
+            if let ValueClass::Int { bits, .. } = layout.class {
+                if bits <= 64 {
+                    match op {
+                        LoweredOperand::Int(v) => {
+                            let val = canonical_const_i64(*v as i64, layout);
+                            known_int_consts.insert(res, val);
+                        }
+                        LoweredOperand::UInt(v) => {
+                            let val = canonical_const_i64(*v as u64 as i64, layout);
+                            known_int_consts.insert(res, val);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    (known_int_consts, single_def_consts, reads)
+}
+
+fn compute_elided_const_locals(
+    ctx: &ModuleContext<'_>,
+    routine: &LoweredRoutine,
+    frame: &FrameLayout,
+    known_int_consts: &HashMap<LoweredLocalId, i64>,
+) -> HashSet<LoweredLocalId> {
+    let mut candidates: HashSet<LoweredLocalId> = known_int_consts
+        .keys()
+        .copied()
+        .filter(|&id| {
+            routine.body_result != Some(id)
+                && routine.locals.get(id).is_some_and(|l| l.name.is_none())
+        })
+        .collect();
+    if candidates.is_empty() {
+        return candidates;
+    }
+
+    let mut tmp = Vec::new();
+    for blk in routine.blocks.iter() {
+        for &iid in &blk.instructions {
+            let Some(instr) = routine.instructions.get(iid) else {
+                continue;
+            };
+            match &instr.kind {
+                LoweredInstrKind::BinaryOp { op, left, right } => {
+                    let bits_opt = frame.local_layouts.get(left).and_then(|l| match l.class {
+                        ValueClass::Int { bits, .. } if bits <= 64 => Some(bits),
+                        _ => None,
+                    });
+                    let Some(bits) = bits_opt else {
+                        candidates.remove(left);
+                        candidates.remove(right);
+                        continue;
+                    };
+                    let skip_ov = routine.proven_safe_instrs.contains(&iid) || !ctx.overflow_checks;
+                    let rhs_ok = match op {
+                        LoweredBinaryOp::Add | LoweredBinaryOp::Sub | LoweredBinaryOp::Xor => {
+                            known_int_consts
+                                .get(right)
+                                .and_then(|&v| fits_alu_imm(v, bits))
+                                .is_some()
+                        }
+                        LoweredBinaryOp::Eq
+                        | LoweredBinaryOp::Ne
+                        | LoweredBinaryOp::Lt
+                        | LoweredBinaryOp::Le
+                        | LoweredBinaryOp::Gt
+                        | LoweredBinaryOp::Ge => known_int_consts
+                            .get(right)
+                            .and_then(|&v| fits_cmp_imm(v))
+                            .is_some(),
+                        LoweredBinaryOp::Mul if skip_ov => {
+                            known_int_consts.get(right).is_some_and(|&v| {
+                                v > 0
+                                    && (v as u64).is_power_of_two()
+                                    && v.trailing_zeros() >= 1
+                                    && v.trailing_zeros() < u32::from(bits)
+                            })
+                        }
+                        _ => false,
+                    };
+                    candidates.remove(left);
+                    if !rhs_ok {
+                        candidates.remove(right);
+                    }
+                }
+                _ => {
+                    tmp.clear();
+                    collect_instr_reads(&instr.kind, &mut tmp);
+                    for r in &tmp {
+                        candidates.remove(r);
+                    }
+                }
+            }
+        }
+        if let Some(term) = &blk.terminator {
+            tmp.clear();
+            collect_term_reads(term, &mut tmp);
+            for r in &tmp {
+                candidates.remove(r);
+            }
+        }
+    }
+    candidates
+}
+
 pub fn emit_routine_with_name(
     ctx: &mut ModuleContext<'_>,
     routine_id: LoweredRoutineId,
@@ -103,23 +447,46 @@ pub fn emit_routine_with_name(
     };
     let (sender_drops_after, sender_block_entry_drops) =
         compute_sender_last_use_drops(ctx, routine)?;
+    let (known_int_consts, single_def_consts, read_counts) =
+        analyze_routine_consts_and_reads(routine, &frame);
+    let elided_const_locals = compute_elided_const_locals(ctx, routine, &frame, &known_int_consts);
+    let regalloc = allocate_routine_registers(ctx, routine, &frame, &single_def_consts)?;
+    let saved_regs = regalloc.used_callee_regs.clone();
 
     let mut em = RoutineEmitter {
         routine,
         frame,
+        regalloc,
+        known_int_consts,
+        elided_const_locals,
+        read_counts,
         b: FnBuilder::new(fn_name.clone()),
         mutex_panic_sym,
     };
 
-    em.b.emit_prologue(em.frame.frame_size);
+    em.b.emit_prologue_with_saved(em.frame.frame_size, &saved_regs);
     if em.frame.frame_size > 0 {
-        em.b.emit_zero_bytes(RSP, em.frame.frame_size);
+        em.b.lea_rbp(R10, -(16 + em.frame.frame_size as i64));
+        em.b.emit_zero_bytes(R10, em.frame.frame_size);
     }
     if em.frame.abi.has_sret {
         em.b.mov_rr(R12, RDI);
     }
 
-    // Spill incoming arguments from registers/stack into their local slots.
+    // Initialize non-parameter promoted registers to 0.
+    let param_set: HashSet<LoweredLocalId> = routine.params.iter().copied().collect();
+    for &reg in &saved_regs {
+        let is_param_reg = em
+            .regalloc
+            .bindings
+            .iter()
+            .any(|(lid, b)| b.reg == reg && param_set.contains(lid));
+        if !is_param_reg {
+            em.b.mov_ri(reg, 0);
+        }
+    }
+
+    // Spill incoming arguments from registers/stack into their local slots or promoted regs.
     let param_pairs: Vec<(LoweredLocalId, _)> = routine
         .params
         .iter()
@@ -127,6 +494,25 @@ pub fn emit_routine_with_name(
         .zip(em.frame.abi.params.iter().cloned())
         .collect();
     for (local_id, param_abi) in param_pairs {
+        if em.reg_of(local_id).is_some() {
+            match param_abi.loc {
+                ParamLoc::None => {}
+                ParamLoc::RegGpr(idx) => {
+                    let reg = SYSV_GPR_ARGS[idx as usize];
+                    emit_store_local_gpr(&mut em, local_id, reg)?;
+                }
+                ParamLoc::StackArg(stack_off) => {
+                    em.b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(RAX)),
+                        Operand::Mem(mem_rbp(stack_off, Some(64))),
+                    );
+                    emit_store_local_gpr(&mut em, local_id, RAX)?;
+                }
+                ParamLoc::RegXmm(_) => {}
+            }
+            continue;
+        }
         let local_off = em.local_off(local_id)?;
         match param_abi.loc {
             ParamLoc::None => {}
@@ -175,7 +561,9 @@ pub fn emit_routine_with_name(
         em.b.jmp_label(entry_lbl);
     }
 
-    for block in routine.blocks.iter() {
+    let n_blocks = routine.blocks.len();
+    for (b_idx, block) in routine.blocks.iter().enumerate() {
+        let next_block = (b_idx + 1 < n_blocks).then_some(LoweredBlockId(b_idx + 1));
         let lbl = em.block_label(block.id);
         em.b.label(lbl);
         if let Some(entry_drops) = sender_block_entry_drops.get(&block.id) {
@@ -183,13 +571,26 @@ pub fn emit_routine_with_name(
                 emit_drop_local_slot(ctx, &mut em, lid)?;
             }
         }
-        for &instr_id in &block.instructions {
+
+        let fused_cmp = detect_fused_cmp_branch(ctx, &em, block, &sender_drops_after)?;
+        let emit_len = if fused_cmp.is_some() {
+            block.instructions.len() - 1
+        } else {
+            block.instructions.len()
+        };
+
+        for &instr_id in &block.instructions[..emit_len] {
             let instr = routine.instructions.get(instr_id).ok_or_else(|| {
                 BackendError::new(
                     BackendErrorKind::InvalidInput,
                     format!("missing instruction {:?} in '{}'", instr_id, routine.name),
                 )
             })?;
+            if let (Some(res_id), LoweredInstrKind::Const(_)) = (instr.result, &instr.kind) {
+                if em.elided_const_locals.contains(&res_id) {
+                    continue;
+                }
+            }
             emit_instruction(ctx, &mut em, instr)?;
             if let Some(to_drop) = sender_drops_after.get(&instr_id) {
                 for &lid in to_drop {
@@ -197,13 +598,162 @@ pub fn emit_routine_with_name(
                 }
             }
         }
-        if let Some(term) = &block.terminator {
-            emit_terminator(ctx, &mut em, term)?;
+
+        if let Some(fused) = fused_cmp {
+            emit_fused_cmp_branch(ctx, &mut em, fused, next_block)?;
+        } else if let Some(term) = &block.terminator {
+            emit_terminator(ctx, &mut em, term, next_block)?;
         }
     }
 
-    em.b.emit_epilogue(em.frame.frame_size);
+    em.b.emit_epilogue_with_saved(em.frame.frame_size, &saved_regs);
     Ok(make_asma_function(fn_name, false, em.b.items))
+}
+
+struct FusedCmpBranch {
+    left: LoweredLocalId,
+    right: LoweredLocalId,
+    kind: CmpKind,
+    signed: bool,
+    then_block: LoweredBlockId,
+    else_block: LoweredBlockId,
+}
+
+fn detect_fused_cmp_branch(
+    ctx: &mut ModuleContext<'_>,
+    em: &RoutineEmitter<'_>,
+    block: &fol_lower::LoweredBlock,
+    sender_drops_after: &HashMap<LoweredInstrId, Vec<LoweredLocalId>>,
+) -> BackendResult<Option<FusedCmpBranch>> {
+    let Some(LoweredTerminator::Branch {
+        condition,
+        then_block,
+        else_block,
+    }) = block.terminator
+    else {
+        return Ok(None);
+    };
+    let Some(&last_iid) = block.instructions.last() else {
+        return Ok(None);
+    };
+    if sender_drops_after.contains_key(&last_iid) {
+        return Ok(None);
+    }
+    let Some(last_instr) = em.routine.instructions.get(last_iid) else {
+        return Ok(None);
+    };
+    if last_instr.result != Some(condition)
+        || em.routine.body_result == Some(condition)
+        || em.read_counts.get(condition.0).copied().unwrap_or(0) != 1
+        || em
+            .routine
+            .locals
+            .get(condition)
+            .is_none_or(|l| l.name.is_some())
+        || em.is_mutex_local(condition)
+        || em.routine.recoverable_error_type(condition).is_some()
+    {
+        return Ok(None);
+    }
+
+    let cmp_parts = match &last_instr.kind {
+        LoweredInstrKind::BinaryOp { op, left, right } => {
+            let kind = match op {
+                LoweredBinaryOp::Eq => Some(CmpKind::Eq),
+                LoweredBinaryOp::Ne => Some(CmpKind::Ne),
+                LoweredBinaryOp::Lt => Some(CmpKind::Lt),
+                LoweredBinaryOp::Le => Some(CmpKind::Le),
+                LoweredBinaryOp::Gt => Some(CmpKind::Gt),
+                LoweredBinaryOp::Ge => Some(CmpKind::Ge),
+                _ => None,
+            };
+            kind.map(|k| (*left, *right, k))
+        }
+        LoweredInstrKind::IntrinsicCall { intrinsic, args } if args.len() == 2 => {
+            let kind = intrinsic_by_id(*intrinsic).and_then(|e| match e.name {
+                "eq" => Some(CmpKind::Eq),
+                "nq" => Some(CmpKind::Ne),
+                "lt" => Some(CmpKind::Lt),
+                "le" => Some(CmpKind::Le),
+                "gt" => Some(CmpKind::Gt),
+                "ge" => Some(CmpKind::Ge),
+                _ => None,
+            });
+            kind.map(|k| (args[0], args[1], k))
+        }
+        _ => None,
+    };
+
+    let Some((left, right, kind)) = cmp_parts else {
+        return Ok(None);
+    };
+    let (peeled_ty, val_layout) = hooks::peeled_local_info(ctx, em, left)?;
+    if ctx.int128_signedness(peeled_ty)?.is_some() {
+        return Ok(None);
+    }
+    let signed = match val_layout.class {
+        ValueClass::Int { bits, signed } if bits <= 64 => signed,
+        ValueClass::Bool | ValueClass::Char => false,
+        _ => return Ok(None),
+    };
+    Ok(Some(FusedCmpBranch {
+        left,
+        right,
+        kind,
+        signed,
+        then_block,
+        else_block,
+    }))
+}
+
+fn emit_fused_cmp_branch(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    fused: FusedCmpBranch,
+    next_block: Option<LoweredBlockId>,
+) -> BackendResult<()> {
+    let lhs_reg = if let Some(r) = em.value_reg_of(fused.left) {
+        r
+    } else {
+        emit_load_scalar_peeled(ctx, em, fused.left, RAX)?;
+        RAX
+    };
+    if let Some(imm) = em.known_int_const(fused.right).and_then(fits_cmp_imm) {
+        em.b.emit2("cmp", Operand::Reg(reg64(lhs_reg)), Operand::Imm(imm));
+    } else if let Some(r) = em.value_reg_of(fused.right) {
+        em.b.emit2("cmp", Operand::Reg(reg64(lhs_reg)), Operand::Reg(reg64(r)));
+    } else {
+        emit_load_scalar_peeled(ctx, em, fused.right, RCX)?;
+        em.b.emit2(
+            "cmp",
+            Operand::Reg(reg64(lhs_reg)),
+            Operand::Reg(reg64(RCX)),
+        );
+    }
+
+    let (jcc_true, jcc_false) = match (fused.kind, fused.signed) {
+        (CmpKind::Eq, _) => ("je", "jne"),
+        (CmpKind::Ne, _) => ("jne", "je"),
+        (CmpKind::Lt, true) => ("jl", "jge"),
+        (CmpKind::Le, true) => ("jle", "jg"),
+        (CmpKind::Gt, true) => ("jg", "jle"),
+        (CmpKind::Ge, true) => ("jge", "jl"),
+        (CmpKind::Lt, false) => ("jb", "jae"),
+        (CmpKind::Le, false) => ("jbe", "ja"),
+        (CmpKind::Gt, false) => ("ja", "jbe"),
+        (CmpKind::Ge, false) => ("jae", "jb"),
+    };
+    let then_lbl = em.block_label(fused.then_block);
+    let else_lbl = em.block_label(fused.else_block);
+    if next_block == Some(fused.else_block) {
+        em.b.jcc_label(jcc_true, then_lbl);
+    } else if next_block == Some(fused.then_block) {
+        em.b.jcc_label(jcc_false, else_lbl);
+    } else {
+        em.b.jcc_label(jcc_true, then_lbl);
+        em.b.jmp_label(else_lbl);
+    }
+    Ok(())
 }
 
 /// Loads the locked payload pointer of a mutex local into `dst_reg`, trapping if unlocked.
@@ -401,6 +951,12 @@ pub fn emit_load_value_addr(
     let mut ty = em.local_type(local_id)?;
     if em.is_mutex_local(local_id) {
         emit_load_mutex_guard_ptr(em, local_id, dst_reg)?;
+    } else if let Some(reg) = em.borrow_reg_of(local_id) {
+        em.b.mov_rr(dst_reg, reg);
+        ty = ctx.layout.resolve_preserve_decl(ty)?;
+        if let Some(LoweredType::Borrowed { inner, .. }) = ctx.workspace.type_table().get(ty) {
+            ty = *inner;
+        }
     } else {
         let off = em.local_off(local_id)?;
         em.b.lea_rbp(dst_reg, off);
@@ -434,6 +990,12 @@ pub(super) fn emit_load_arg_of_type_addr(
     let expected_is_owned = ctx.is_owned_type(expected_ty)?;
     if em.is_mutex_local(local_id) {
         emit_load_mutex_guard_ptr(em, local_id, dst_reg)?;
+    } else if let Some(reg) = em.borrow_reg_of(local_id) {
+        em.b.mov_rr(dst_reg, reg);
+        ty = ctx.layout.resolve_preserve_decl(ty)?;
+        if let Some(LoweredType::Borrowed { inner, .. }) = ctx.workspace.type_table().get(ty) {
+            ty = *inner;
+        }
     } else {
         let off = em.local_off(local_id)?;
         em.b.lea_rbp(dst_reg, off);
@@ -470,6 +1032,10 @@ pub fn emit_load_scalar_peeled(
     local_id: LoweredLocalId,
     dst_reg: u8,
 ) -> BackendResult<TypeLayout> {
+    if let Some(reg) = em.value_reg_of(local_id) {
+        em.b.mov_rr(dst_reg, reg);
+        return em.local_layout(local_id);
+    }
     let peeled_ty = emit_load_value_addr(ctx, em, local_id, R10)?;
     let layout = ctx.layout.layout_of(peeled_ty)?;
     em.b.load_from_mem(dst_reg, R10, 0, layout);
@@ -592,6 +1158,15 @@ fn emit_instruction(
                 if res_id == *src_id {
                     return Ok(());
                 }
+                if em.reg_of(res_id).is_some() || em.reg_of(*src_id).is_some() {
+                    if let Some(sreg) = em.reg_of(*src_id) {
+                        return emit_store_local_gpr(em, res_id, sreg);
+                    }
+                    let src_off = em.local_off(*src_id)?;
+                    let src_layout = em.local_layout(*src_id)?;
+                    em.b.load_from_mem(RAX, RBP, src_off, src_layout);
+                    return emit_store_local_gpr(em, res_id, RAX);
+                }
                 let dst_is_mutex = em.is_mutex_local(res_id);
                 let src_is_mutex = em.is_mutex_local(*src_id);
                 if dst_is_mutex && src_is_mutex {
@@ -622,6 +1197,18 @@ fn emit_instruction(
                 emit_assign_value_at(ctx, &mut em.b, res_ty, R10, R11)?;
                 return Ok(());
             }
+            if let Some(dst_reg) = em.reg_of(res_id) {
+                let res_layout = em.local_layout(res_id)?;
+                let raw = match op {
+                    LoweredOperand::Int(v) => *v as u64 as i64,
+                    LoweredOperand::UInt(v) => *v as u64 as i64,
+                    LoweredOperand::Bool(v) => i64::from(*v),
+                    LoweredOperand::Char(c) => *c as u32 as i64,
+                    _ => 0,
+                };
+                em.b.mov_ri(dst_reg, canonical_const_i64(raw, res_layout));
+                return Ok(());
+            }
             emit_drop_local_slot(ctx, em, res_id)?;
             let res_off = em.local_off(res_id)?;
             let res_layout = em.local_layout(res_id)?;
@@ -650,9 +1237,36 @@ fn emit_instruction(
             if !src_is_mutex && dst_is_mutex {
                 return emit_store_value_into_mutex_local(ctx, em, res_id, *local);
             }
+            let dst_ty = em.local_type(res_id)?;
+            let src_ty = em.local_type(*local)?;
+            let src_is_borrow = ctx.is_borrowed_type(src_ty)?;
+            let dst_is_borrow = ctx.is_borrowed_type(dst_ty)?;
+            let src_is_owned = ctx.is_owned_type(src_ty)?;
+            let dst_is_owned = ctx.is_owned_type(dst_ty)?;
+
+            if !src_is_mutex && (em.reg_of(res_id).is_some() || em.reg_of(*local).is_some()) {
+                if src_is_borrow && !dst_is_borrow {
+                    if em.reg_of(res_id).is_some() {
+                        emit_load_scalar_peeled(ctx, em, *local, RAX)?;
+                        return emit_store_local_gpr(em, res_id, RAX);
+                    }
+                    emit_drop_local_slot(ctx, em, res_id)?;
+                    let dst_off = em.local_off(res_id)?;
+                    let _ = emit_load_arg_of_type_addr(ctx, em, *local, dst_ty, R11)?;
+                    em.b.lea_rbp(R10, dst_off);
+                    return emit_deep_clone_value_at(ctx, &mut em.b, dst_ty, R10, R11);
+                }
+                if let Some(sreg) = em.reg_of(*local) {
+                    return emit_store_local_gpr(em, res_id, sreg);
+                }
+                let src_off = em.local_off(*local)?;
+                let src_layout = em.local_layout(*local)?;
+                em.b.load_from_mem(RAX, RBP, src_off, src_layout);
+                return emit_store_local_gpr(em, res_id, RAX);
+            }
+
             emit_drop_local_slot(ctx, em, res_id)?;
             let dst_off = em.local_off(res_id)?;
-            let dst_ty = em.local_type(res_id)?;
             if src_is_mutex {
                 emit_load_mutex_guard_ptr(em, *local, R11)?;
                 em.b.lea_rbp(R10, dst_off);
@@ -660,11 +1274,6 @@ fn emit_instruction(
                 return Ok(());
             }
             let src_off = em.local_off(*local)?;
-            let src_ty = em.local_type(*local)?;
-            let src_is_borrow = ctx.is_borrowed_type(src_ty)?;
-            let dst_is_borrow = ctx.is_borrowed_type(dst_ty)?;
-            let src_is_owned = ctx.is_owned_type(src_ty)?;
-            let dst_is_owned = ctx.is_owned_type(dst_ty)?;
 
             if (src_is_borrow && !dst_is_borrow) || (src_is_owned && !dst_is_owned) {
                 let _ = emit_load_arg_of_type_addr(ctx, em, *local, dst_ty, R11)?;
@@ -689,8 +1298,6 @@ fn emit_instruction(
             if dst_is_mutex {
                 return emit_store_value_into_mutex_local(ctx, em, *local, *value);
             }
-            let dst_off = em.local_off(*local)?;
-            let src_off = em.local_off(*value)?;
             let dst_ty = em.routine.locals.get(*local).and_then(|l| l.type_id);
             let src_ty = em.routine.locals.get(*value).and_then(|l| l.type_id);
 
@@ -710,19 +1317,43 @@ fn emit_instruction(
                         "StoreLocal through mutable borrow missing value type",
                     )
                 })?;
-                em.b.emit2(
-                    "mov",
-                    Operand::Reg(reg64(R10)),
-                    Operand::Mem(mem_rbp(dst_off, Some(64))),
-                );
+                if let Some(ptr_reg) = em.borrow_reg_of(*local) {
+                    em.b.mov_rr(R10, ptr_reg);
+                } else {
+                    let dst_off = em.local_off(*local)?;
+                    em.b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(R10)),
+                        Operand::Mem(mem_rbp(dst_off, Some(64))),
+                    );
+                }
+                if let Some(val_reg) = em.value_reg_of(*value) {
+                    let val_layout = em.local_layout(*value)?;
+                    em.b.store_gpr_to_mem(R10, 0, val_reg, val_layout.size);
+                    return Ok(());
+                }
                 if src_is_mutex {
                     emit_load_mutex_guard_ptr(em, *value, R11)?;
                 } else {
+                    let src_off = em.local_off(*value)?;
                     em.b.lea_rbp(R11, src_off);
                 }
                 emit_assign_value_at(ctx, &mut em.b, val_ty, R10, R11)?;
                 return Ok(());
             }
+
+            if em.reg_of(*local).is_some() || em.reg_of(*value).is_some() {
+                if let Some(vreg) = em.reg_of(*value) {
+                    return emit_store_local_gpr(em, *local, vreg);
+                }
+                let src_off = em.local_off(*value)?;
+                let src_layout = em.local_layout(*value)?;
+                em.b.load_from_mem(RAX, RBP, src_off, src_layout);
+                return emit_store_local_gpr(em, *local, RAX);
+            }
+
+            let dst_off = em.local_off(*local)?;
+            let src_off = em.local_off(*value)?;
 
             if let Some(err_ty) = em.routine.recoverable_error_type(*local) {
                 emit_assign_recoverable_local(ctx, em, *local, dst_ty, err_ty, dst_off, src_off)?;
@@ -1042,8 +1673,6 @@ fn emit_instruction(
             let Some(res_id) = instr.result else {
                 return Ok(());
             };
-            emit_drop_local_slot(ctx, em, res_id)?;
-            let res_off = em.local_off(res_id)?;
             let base_ty = emit_load_place_base_addr(ctx, em, *base, R11)?;
             let rec = ctx.layout.record_layout(base_ty)?;
             let f = rec.field(field).ok_or_else(|| {
@@ -1052,7 +1681,17 @@ fn emit_instruction(
                     format!("field '{field}' not found on record {:?}", base_ty),
                 )
             })?;
+            if em.reg_of(res_id).is_some() {
+                if f.layout.size > 0 {
+                    em.b.load_from_mem(RAX, R11, f.offset as i64, f.layout);
+                    emit_store_local_gpr(em, res_id, RAX)?;
+                }
+                return Ok(());
+            }
+            emit_drop_local_slot(ctx, em, res_id)?;
+            let res_off = em.local_off(res_id)?;
             if f.layout.size > 0 {
+                let _ = emit_load_place_base_addr(ctx, em, *base, R11)?;
                 em.b.lea_base(R11, R11, f.offset as i64);
                 em.b.lea_rbp(R10, res_off);
                 emit_deep_clone_value_at(ctx, &mut em.b, f.type_id, R10, R11)?;
@@ -1120,11 +1759,9 @@ fn emit_instruction(
             let Some(res_id) = instr.result else {
                 return Ok(());
             };
-            let res_off = em.local_off(res_id)?;
             let leaf_ty = emit_load_place_base_addr(ctx, em, *operand, R10)?;
             emit_length_from_addr(ctx, &mut em.b, leaf_ty, R10, RAX)?;
-            em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
-            Ok(())
+            emit_store_local_gpr(em, res_id, RAX)
         }
         LoweredInstrKind::ConstructEntry {
             type_id,
@@ -1401,9 +2038,18 @@ fn emit_instruction(
             let Some(res_id) = instr.result else {
                 return Ok(());
             };
-            let res_off = em.local_off(res_id)?;
             let res_layout = em.local_layout(res_id)?;
             let res_ty = em.local_type(res_id)?;
+            if em.reg_of(res_id).is_some() {
+                let container_ty = emit_load_place_base_addr(ctx, em, *container, R10)?;
+                let _ = emit_index_step(ctx, em, container_ty, *index, proven_safe, R10)?;
+                if res_layout.size > 0 {
+                    em.b.load_from_mem(RAX, R10, 0, res_layout);
+                    emit_store_local_gpr(em, res_id, RAX)?;
+                }
+                return Ok(());
+            }
+            let res_off = em.local_off(res_id)?;
             let container_ty = emit_load_place_base_addr(ctx, em, *container, RBX)?;
             let resolved_cont = ctx.layout.resolve_type_id(container_ty)?;
             match ctx.workspace.type_table().get(resolved_cont).cloned() {
@@ -1476,8 +2122,12 @@ fn emit_instruction(
             let elem_ty = emit_index_step(ctx, em, container_ty, *index, proven_safe, R10)?;
             let elem_layout = ctx.layout.layout_of(elem_ty)?;
             if elem_layout.size > 0 {
-                let _ = emit_load_arg_of_type_addr(ctx, em, *value, elem_ty, R11)?;
-                emit_assign_value_at(ctx, &mut em.b, elem_ty, R10, R11)?;
+                if let Some(vreg) = em.value_reg_of(*value) {
+                    em.b.store_gpr_to_mem(R10, 0, vreg, elem_layout.size);
+                } else {
+                    let _ = emit_load_arg_of_type_addr(ctx, em, *value, elem_ty, R11)?;
+                    emit_assign_value_at(ctx, &mut em.b, elem_ty, R10, R11)?;
+                }
             }
             Ok(())
         }
@@ -1896,11 +2546,14 @@ fn emit_terminator(
     ctx: &mut ModuleContext<'_>,
     em: &mut RoutineEmitter<'_>,
     terminator: &LoweredTerminator,
+    next_block: Option<LoweredBlockId>,
 ) -> BackendResult<()> {
     match terminator {
         LoweredTerminator::Jump { target } => {
-            let lbl = em.block_label(*target);
-            em.b.jmp_label(lbl);
+            if next_block != Some(*target) {
+                let lbl = em.block_label(*target);
+                em.b.jmp_label(lbl);
+            }
             Ok(())
         }
         LoweredTerminator::Branch {
@@ -1912,8 +2565,14 @@ fn emit_terminator(
             em.b.emit2("test", Operand::Reg(reg8(RAX)), Operand::Reg(reg8(RAX)));
             let then_lbl = em.block_label(*then_block);
             let else_lbl = em.block_label(*else_block);
-            em.b.jcc_label("jnz", then_lbl);
-            em.b.jmp_label(else_lbl);
+            if next_block == Some(*else_block) {
+                em.b.jcc_label("jnz", then_lbl);
+            } else if next_block == Some(*then_block) {
+                em.b.jcc_label("jz", else_lbl);
+            } else {
+                em.b.jcc_label("jnz", then_lbl);
+                em.b.jmp_label(else_lbl);
+            }
             Ok(())
         }
         LoweredTerminator::Switch {
@@ -1942,13 +2601,14 @@ fn emit_terminator(
                     }
                 }
             } else if let Some(val_id) = value {
-                let val_off = em.local_off(*val_id)?;
                 let val_ty = em.local_type(*val_id)?;
                 let val_is_mutex = em.is_mutex_local(*val_id);
                 match em.frame.abi.return_loc {
                     ReturnLoc::Void => {}
                     ReturnLoc::GprRax => {
-                        if val_is_mutex {
+                        if let Some(reg) = em.reg_of(*val_id) {
+                            em.b.mov_rr(RAX, reg);
+                        } else if val_is_mutex {
                             emit_load_mutex_guard_ptr(em, *val_id, R11)?;
                             if type_needs_clone(ctx, val_ty)? {
                                 em.b.emit_sub_rsp(16);
@@ -1976,6 +2636,7 @@ fn emit_terminator(
                                 em.b.load_from_mem(RAX, R11, 0, em.frame.abi.return_layout);
                             }
                         } else if type_needs_clone(ctx, val_ty)? {
+                            let val_off = em.local_off(*val_id)?;
                             em.b.emit_sub_rsp(16);
                             em.b.mov_rr(R10, RSP);
                             em.b.lea_rbp(R11, val_off);
@@ -1987,6 +2648,7 @@ fn emit_terminator(
                             );
                             em.b.emit_add_rsp(16);
                         } else {
+                            let val_off = em.local_off(*val_id)?;
                             if type_needs_drop(ctx, val_ty)? {
                                 em.b.lea_rbp(R10, val_off);
                                 emit_rc_inc_value_at(ctx, &mut em.b, val_ty, R10)?;
@@ -2003,6 +2665,7 @@ fn emit_terminator(
                             emit_load_mutex_guard_ptr(em, *val_id, R11)?;
                             em.b.load_xmm_from_mem(0, R11, 0, bits);
                         } else {
+                            let val_off = em.local_off(*val_id)?;
                             em.b.load_xmm_from_mem(0, RBP, val_off, bits);
                         }
                     }
@@ -2011,6 +2674,7 @@ fn emit_terminator(
                             if val_is_mutex {
                                 emit_load_mutex_guard_ptr(em, *val_id, R11)?;
                             } else {
+                                let val_off = em.local_off(*val_id)?;
                                 em.b.lea_rbp(R11, val_off);
                             }
                             emit_deep_clone_value_at(ctx, &mut em.b, val_ty, R12, R11)?;
@@ -2019,8 +2683,10 @@ fn emit_terminator(
                 }
             }
             emit_drop_all_rc_locals_on_exit(ctx, em)?;
-            let epilogue = em.b.epilogue_label.clone();
-            em.b.jmp_label(epilogue);
+            if next_block.is_some() {
+                let epilogue = em.b.epilogue_label.clone();
+                em.b.jmp_label(epilogue);
+            }
             Ok(())
         }
         LoweredTerminator::Report { value } => {
@@ -4565,6 +5231,12 @@ fn emit_load_place_base_addr(
     let mut ty = em.local_type(base)?;
     if em.is_mutex_local(base) {
         emit_load_mutex_guard_ptr(em, base, dst_reg)?;
+    } else if let Some(reg) = em.borrow_reg_of(base) {
+        em.b.mov_rr(dst_reg, reg);
+        ty = ctx.layout.resolve_preserve_decl(ty)?;
+        if let Some(LoweredType::Borrowed { inner, .. }) = ctx.workspace.type_table().get(ty) {
+            ty = *inner;
+        }
     } else {
         let off = em.local_off(base)?;
         em.b.lea_rbp(dst_reg, off);
@@ -4609,6 +5281,12 @@ fn resolve_place_addr(
     let mut cur_ty = em.local_type(base)?;
     if em.is_mutex_local(base) {
         emit_load_mutex_guard_ptr(em, base, dst_reg)?;
+    } else if let Some(reg) = em.borrow_reg_of(base) {
+        em.b.mov_rr(dst_reg, reg);
+        cur_ty = ctx.layout.resolve_preserve_decl(cur_ty)?;
+        if let Some(LoweredType::Borrowed { inner, .. }) = ctx.workspace.type_table().get(cur_ty) {
+            cur_ty = *inner;
+        }
     } else {
         let base_off = em.local_off(base)?;
         em.b.lea_rbp(dst_reg, base_off);
@@ -4757,8 +5435,18 @@ fn emit_index_step(
     }
 
     if stride > 0 {
-        em.b.mov_ri(RDX, stride as i64);
-        em.b.emit2("imul", Operand::Reg(reg64(RCX)), Operand::Reg(reg64(RDX)));
+        if stride > 1 {
+            if stride.is_power_of_two() {
+                em.b.emit2(
+                    "shl",
+                    Operand::Reg(reg64(RCX)),
+                    Operand::Imm(stride.trailing_zeros() as i64),
+                );
+            } else {
+                em.b.mov_ri(RDX, stride as i64);
+                em.b.emit2("imul", Operand::Reg(reg64(RCX)), Operand::Reg(reg64(RDX)));
+            }
+        }
         em.b.emit2(
             "add",
             Operand::Reg(reg64(addr_reg)),
@@ -5821,22 +6509,24 @@ fn emit_cast(
     let Some(res_id) = result else {
         return Ok(());
     };
-    let res_off = em.local_off(res_id)?;
     let (src_ty, src_layout) = hooks::peeled_local_info(ctx, em, operand)?;
     let dst_layout = ctx.layout.layout_of(target_type)?;
     let src_128 = ctx.int128_signedness(src_ty)?;
     let dst_128 = ctx.int128_signedness(target_type)?;
     match (src_128, dst_128) {
         (Some(_), Some(_)) => {
+            let res_off = em.local_off(res_id)?;
             helpers::emit_load_128(ctx, em, operand, RAX, RDX)?;
             em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
             em.b.store_gpr_to_mem(RBP, res_off + 8, RDX, 8);
             return Ok(());
         }
         (Some(src_signed), None) => {
+            let res_off = em.local_off(res_id)?;
             return helpers::emit_cast_from_128(ctx, em, operand, src_signed, dst_layout, res_off);
         }
         (None, Some(dst_signed)) => {
+            let res_off = em.local_off(res_id)?;
             return helpers::emit_cast_to_128(ctx, em, operand, src_layout, dst_signed, res_off);
         }
         (None, None) => {}
@@ -5845,6 +6535,7 @@ fn emit_cast(
     match (src_layout.class, dst_layout.class) {
         // Float -> Float
         (ValueClass::Float { bits: sb }, ValueClass::Float { bits: db }) => {
+            let res_off = em.local_off(res_id)?;
             emit_load_value_addr(ctx, em, operand, R10)?;
             em.b.load_xmm_from_mem(0, R10, 0, sb);
             if sb == 32 && db == 64 {
@@ -5873,7 +6564,7 @@ fn emit_cast(
             em.b.emit1("setne", Operand::Reg(reg8(RAX)));
             em.b.emit1("setp", Operand::Reg(reg8(RCX)));
             em.b.emit2("or", Operand::Reg(reg8(RAX)), Operand::Reg(reg8(RCX)));
-            em.b.store_gpr_to_mem(RBP, res_off, RAX, 1);
+            emit_store_local_gpr(em, res_id, RAX)?;
         }
         // Int/Bool/Char -> Float
         (
@@ -5883,6 +6574,7 @@ fn emit_cast(
             },
             ValueClass::Float { bits: db },
         ) => {
+            let res_off = em.local_off(res_id)?;
             emit_load_scalar_peeled(ctx, em, operand, RAX)?;
             em.b.emit_u64_to_float(db);
             em.b.store_xmm_to_mem(RBP, res_off, 0, db);
@@ -5891,6 +6583,7 @@ fn emit_cast(
             ValueClass::Int { .. } | ValueClass::Bool | ValueClass::Char,
             ValueClass::Float { bits: db },
         ) => {
+            let res_off = em.local_off(res_id)?;
             emit_load_scalar_peeled(ctx, em, operand, RAX)?;
             let cvt = if db == 32 { "cvtsi2ss" } else { "cvtsi2sd" };
             em.b.emit2(cvt, Operand::Reg(reg_xmm(0)), Operand::Reg(reg64(RAX)));
@@ -5927,7 +6620,7 @@ fn emit_cast(
                 em.b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
                 em.b.emit2("cmovg", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
             }
-            em.b.store_gpr_to_mem(RBP, res_off, RAX, dst_layout.size);
+            emit_store_local_gpr(em, res_id, RAX)?;
         }
         // Float -> Unsigned Int
         (
@@ -6023,7 +6716,7 @@ fn emit_cast(
                 em.b.mov_ri(RAX, -1);
                 em.b.label(done_lbl);
             }
-            em.b.store_gpr_to_mem(RBP, res_off, RAX, dst_layout.size);
+            emit_store_local_gpr(em, res_id, RAX)?;
         }
         // Scalar Int/Bool/Char/Ptr -> Bool
         (
@@ -6033,7 +6726,7 @@ fn emit_cast(
             emit_load_scalar_peeled(ctx, em, operand, RAX)?;
             em.b.emit2("test", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RAX)));
             em.b.emit1("setne", Operand::Reg(reg8(RAX)));
-            em.b.store_gpr_to_mem(RBP, res_off, RAX, 1);
+            emit_store_local_gpr(em, res_id, RAX)?;
         }
         // Int/Bool/Char/Ptr <-> Int/Char/Ptr
         (
@@ -6041,7 +6734,7 @@ fn emit_cast(
             ValueClass::Int { .. } | ValueClass::Char | ValueClass::Ptr,
         ) => {
             emit_load_scalar_peeled(ctx, em, operand, RAX)?;
-            em.b.store_gpr_to_mem(RBP, res_off, RAX, dst_layout.size);
+            emit_store_local_gpr(em, res_id, RAX)?;
         }
         (src_cls, dst_cls) => {
             return Err(BackendError::new(
@@ -6065,7 +6758,7 @@ fn emit_binary_op(
     let Some(res_id) = result else {
         return Ok(());
     };
-    let res_off = em.local_off(res_id)?;
+    let skip_overflow = proven_safe || !ctx.overflow_checks;
 
     if matches!(
         op,
@@ -6085,11 +6778,12 @@ fn emit_binary_op(
             LoweredBinaryOp::Ge => CmpKind::Ge,
             _ => unreachable!(),
         };
-        return hooks::emit_scalar_or_str_cmp(ctx, em, left, right, cmp, res_off);
+        return hooks::emit_scalar_or_str_cmp(ctx, em, left, right, cmp, res_id);
     }
 
     let (peeled_ty, val_layout) = hooks::peeled_local_info(ctx, em, left)?;
     if let Some(signed_128) = ctx.int128_signedness(peeled_ty)? {
+        let res_off = em.local_off(res_id)?;
         return helpers::emit_binary_op_128(
             ctx,
             em,
@@ -6106,6 +6800,7 @@ fn emit_binary_op(
         Some(LoweredType::Builtin(LoweredBuiltinType::Str))
     ) {
         if op == LoweredBinaryOp::Add {
+            let res_off = em.local_off(res_id)?;
             emit_load_str_parts(ctx, em, left, RDI, RSI)?;
             emit_load_str_parts(ctx, em, right, RDX, RCX)?;
             em.b.lea_rbp(R8, res_off);
@@ -6134,10 +6829,10 @@ fn emit_binary_op(
                 }
             };
             em.b.emit2(mnem, Operand::Reg(reg8(RAX)), Operand::Reg(reg8(RCX)));
-            em.b.store_gpr_to_mem(RBP, res_off, RAX, 1);
-            Ok(())
+            emit_store_local_gpr(em, res_id, RAX)
         }
         ValueClass::Float { bits } => {
+            let res_off = em.local_off(res_id)?;
             emit_load_value_addr(ctx, em, left, R10)?;
             em.b.load_xmm_from_mem(0, R10, 0, bits);
             emit_load_value_addr(ctx, em, right, R10)?;
@@ -6200,28 +6895,83 @@ fn emit_binary_op(
         }
         ValueClass::Int { bits, signed } => {
             let bytes = (bits / 8) as u64;
-            emit_load_scalar_peeled(ctx, em, left, RAX)?;
-            emit_load_scalar_peeled(ctx, em, right, RCX)?;
             let ra = reg_of_bytes(RAX, bytes);
             let rc = reg_of_bytes(RCX, bytes);
             match op {
-                LoweredBinaryOp::Add | LoweredBinaryOp::Sub => {
-                    let mnem = if op == LoweredBinaryOp::Add {
-                        "add"
-                    } else {
-                        "sub"
+                LoweredBinaryOp::Add | LoweredBinaryOp::Sub | LoweredBinaryOp::Xor => {
+                    let mnem = match op {
+                        LoweredBinaryOp::Add => "add",
+                        LoweredBinaryOp::Sub => "sub",
+                        _ => "xor",
                     };
-                    em.b.emit2(mnem, Operand::Reg(ra), Operand::Reg(rc));
-                    if !proven_safe {
+                    let rhs_imm = em
+                        .known_int_const(right)
+                        .and_then(|v| fits_alu_imm(v, bits));
+
+                    // In-place 64-bit register update when result and left share a callee-saved reg.
+                    if bits == 64 {
+                        if let (Some(dreg), Some(lreg)) =
+                            (em.value_reg_of(res_id), em.value_reg_of(left))
+                        {
+                            if dreg == lreg && (op == LoweredBinaryOp::Xor || skip_overflow) {
+                                if let Some(imm) = rhs_imm {
+                                    em.b.emit2(mnem, Operand::Reg(reg64(dreg)), Operand::Imm(imm));
+                                    return Ok(());
+                                }
+                                if let Some(rreg) = em.value_reg_of(right) {
+                                    em.b.emit2(
+                                        mnem,
+                                        Operand::Reg(reg64(dreg)),
+                                        Operand::Reg(reg64(rreg)),
+                                    );
+                                    return Ok(());
+                                }
+                            }
+                        }
+                    }
+
+                    emit_load_scalar_peeled(ctx, em, left, RAX)?;
+                    if let Some(imm) = rhs_imm {
+                        em.b.emit2(mnem, Operand::Reg(ra), Operand::Imm(imm));
+                    } else if let Some(rreg) = em.value_reg_of(right) {
+                        em.b.emit2(
+                            mnem,
+                            Operand::Reg(ra),
+                            Operand::Reg(reg_of_bytes(rreg, bytes)),
+                        );
+                    } else {
+                        emit_load_scalar_peeled(ctx, em, right, RCX)?;
+                        em.b.emit2(mnem, Operand::Reg(ra), Operand::Reg(rc));
+                    }
+                    if op != LoweredBinaryOp::Xor && !skip_overflow {
                         let ok_lbl = em.b.fresh_label("ov_ok");
                         em.b.jcc_label(if signed { "jno" } else { "jnc" }, ok_lbl.clone());
                         em.b.call_sym("fol_rt_panic_overflow");
                         em.b.emit0("ud2");
                         em.b.label(ok_lbl);
                     }
-                    em.b.store_gpr_to_mem(RBP, res_off, RAX, bytes);
+                    emit_store_local_gpr(em, res_id, RAX)?;
                 }
                 LoweredBinaryOp::Mul => {
+                    emit_load_scalar_peeled(ctx, em, left, RAX)?;
+                    let pow2_shift = if skip_overflow {
+                        em.known_int_const(right).and_then(|v| {
+                            if v > 0 && (v as u64).is_power_of_two() {
+                                let sh = v.trailing_zeros();
+                                (sh >= 1 && sh < u32::from(bits)).then_some(sh as i64)
+                            } else {
+                                None
+                            }
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(shift) = pow2_shift {
+                        em.b.emit2("shl", Operand::Reg(ra), Operand::Imm(shift));
+                        emit_store_local_gpr(em, res_id, RAX)?;
+                        return Ok(());
+                    }
+                    emit_load_scalar_peeled(ctx, em, right, RCX)?;
                     if signed {
                         if bytes == 1 {
                             em.b.emit1("imul", Operand::Reg(reg8(RCX)));
@@ -6231,16 +6981,18 @@ fn emit_binary_op(
                     } else {
                         em.b.emit1("mul", Operand::Reg(rc));
                     }
-                    if !proven_safe {
+                    if !skip_overflow {
                         let ok_lbl = em.b.fresh_label("mul_ok");
                         em.b.jcc_label(if signed { "jno" } else { "jnc" }, ok_lbl.clone());
                         em.b.call_sym("fol_rt_panic_overflow");
                         em.b.emit0("ud2");
                         em.b.label(ok_lbl);
                     }
-                    em.b.store_gpr_to_mem(RBP, res_off, RAX, bytes);
+                    emit_store_local_gpr(em, res_id, RAX)?;
                 }
                 LoweredBinaryOp::Div | LoweredBinaryOp::Mod => {
+                    emit_load_scalar_peeled(ctx, em, left, RAX)?;
+                    emit_load_scalar_peeled(ctx, em, right, RCX)?;
                     if !proven_safe {
                         em.b.emit2("test", Operand::Reg(rc.clone()), Operand::Reg(rc.clone()));
                         let nz_lbl = em.b.fresh_label("div_nz");
@@ -6248,7 +7000,7 @@ fn emit_binary_op(
                         em.b.call_sym("fol_rt_panic_div_zero");
                         em.b.emit0("ud2");
                         em.b.label(nz_lbl);
-                        if signed {
+                        if signed && !skip_overflow {
                             let min_val = match bits {
                                 8 => i8::MIN as i64,
                                 16 => i16::MIN as i64,
@@ -6324,15 +7076,17 @@ fn emit_binary_op(
                     if op == LoweredBinaryOp::Mod {
                         if bits == 8 {
                             em.b.emit2("shr", Operand::Reg(reg16(RAX)), Operand::Imm(8));
-                            em.b.store_gpr_to_mem(RBP, res_off, RAX, 1);
+                            emit_store_local_gpr(em, res_id, RAX)?;
                         } else {
-                            em.b.store_gpr_to_mem(RBP, res_off, RDX, bytes);
+                            emit_store_local_gpr(em, res_id, RDX)?;
                         }
                     } else {
-                        em.b.store_gpr_to_mem(RBP, res_off, RAX, bytes);
+                        emit_store_local_gpr(em, res_id, RAX)?;
                     }
                 }
                 LoweredBinaryOp::Pow => {
+                    emit_load_scalar_peeled(ctx, em, left, RAX)?;
+                    emit_load_scalar_peeled(ctx, em, right, RCX)?;
                     em.b.mov_rr(RDI, RAX);
                     em.b.mov_rr(RSI, RCX);
                     em.b.call_sym(if signed {
@@ -6340,7 +7094,7 @@ fn emit_binary_op(
                     } else {
                         "fol_rt_pow_u64"
                     });
-                    if bits < 64 && !proven_safe {
+                    if bits < 64 && !skip_overflow {
                         let ok_lbl = em.b.fresh_label("pow_ok");
                         let trap_lbl = em.b.fresh_label("pow_ov");
                         if signed {
@@ -6370,11 +7124,7 @@ fn emit_binary_op(
                         em.b.emit0("ud2");
                         em.b.label(ok_lbl);
                     }
-                    em.b.store_gpr_to_mem(RBP, res_off, RAX, bytes);
-                }
-                LoweredBinaryOp::Xor => {
-                    em.b.emit2("xor", Operand::Reg(ra), Operand::Reg(rc));
-                    em.b.store_gpr_to_mem(RBP, res_off, RAX, bytes);
+                    emit_store_local_gpr(em, res_id, RAX)?;
                 }
                 _ => {
                     return Err(BackendError::new(
@@ -6403,9 +7153,10 @@ fn emit_unary_op(
     let Some(res_id) = result else {
         return Ok(());
     };
-    let res_off = em.local_off(res_id)?;
+    let skip_overflow = proven_safe || !ctx.overflow_checks;
     let (peeled_ty, val_layout) = hooks::peeled_local_info(ctx, em, operand)?;
     if let Some(signed_128) = ctx.int128_signedness(peeled_ty)? {
+        let res_off = em.local_off(res_id)?;
         return helpers::emit_unary_op_128(ctx, em, res_off, op, operand, signed_128, proven_safe);
     }
 
@@ -6415,16 +7166,17 @@ fn emit_unary_op(
             emit_load_scalar_peeled(ctx, em, operand, RAX)?;
             let ra = reg_of_bytes(RAX, bytes);
             em.b.emit1("neg", Operand::Reg(ra));
-            if !proven_safe {
+            if !skip_overflow {
                 let ok_lbl = em.b.fresh_label("neg_ok");
                 em.b.jcc_label("jno", ok_lbl.clone());
                 em.b.call_sym("fol_rt_panic_overflow");
                 em.b.emit0("ud2");
                 em.b.label(ok_lbl);
             }
-            em.b.store_gpr_to_mem(RBP, res_off, RAX, bytes);
+            emit_store_local_gpr(em, res_id, RAX)?;
         }
         (LoweredUnaryOp::Neg, ValueClass::Float { bits: 64 }) => {
+            let res_off = em.local_off(res_id)?;
             emit_load_value_addr(ctx, em, operand, R10)?;
             em.b.emit2(
                 "mov",
@@ -6435,6 +7187,7 @@ fn emit_unary_op(
             em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
         }
         (LoweredUnaryOp::Neg, ValueClass::Float { bits: 32 }) => {
+            let res_off = em.local_off(res_id)?;
             emit_load_value_addr(ctx, em, operand, R10)?;
             em.b.emit2(
                 "mov",
@@ -6447,13 +7200,13 @@ fn emit_unary_op(
         (LoweredUnaryOp::Not, ValueClass::Bool) => {
             emit_load_scalar_peeled(ctx, em, operand, RAX)?;
             em.b.emit2("xor", Operand::Reg(reg8(RAX)), Operand::Imm(1));
-            em.b.store_gpr_to_mem(RBP, res_off, RAX, 1);
+            emit_store_local_gpr(em, res_id, RAX)?;
         }
         (LoweredUnaryOp::Not, ValueClass::Int { bits, .. }) => {
             let bytes = (bits / 8) as u64;
             emit_load_scalar_peeled(ctx, em, operand, RAX)?;
             em.b.emit1("not", Operand::Reg(reg_of_bytes(RAX, bytes)));
-            em.b.store_gpr_to_mem(RBP, res_off, RAX, bytes);
+            emit_store_local_gpr(em, res_id, RAX)?;
         }
         other => {
             return Err(BackendError::new(
@@ -6596,11 +7349,11 @@ fn emit_call_with_abi(
 
     // 0. Deep-clone heap-owning args, marshal mutex handles, and rc_inc RC-bearing args.
     for (idx, (&arg_local, param)) in args.iter().zip(param_slice.iter()).enumerate() {
-        let arg_off = em.local_off(arg_local)?;
         let arg_is_mutex = em.is_mutex_local(arg_local);
         if let Some(rsp_off) = clone_offsets[idx] {
             if param.is_mutex {
                 if arg_is_mutex {
+                    let arg_off = em.local_off(arg_local)?;
                     emit_ensure_mutex_handle_initialized(ctx, em, arg_local)?;
                     em.b.emit2(
                         "mov",
@@ -6629,11 +7382,13 @@ fn emit_call_with_abi(
                 emit_load_mutex_guard_ptr(em, arg_local, R11)?;
                 emit_deep_clone_value_at(ctx, &mut em.b, param.type_id, R10, R11)?;
             } else {
+                let arg_off = em.local_off(arg_local)?;
                 em.b.lea_base(R10, RSP, rsp_off);
                 em.b.lea_rbp(R11, arg_off);
                 emit_deep_clone_value_at(ctx, &mut em.b, param.type_id, R10, R11)?;
             }
         } else if type_needs_drop(ctx, param.type_id)? {
+            let arg_off = em.local_off(arg_local)?;
             em.b.lea_rbp(R10, arg_off);
             emit_rc_inc_value_at(ctx, &mut em.b, param.type_id, R10)?;
         }
@@ -6645,7 +7400,6 @@ fn emit_call_with_abi(
             continue;
         };
         let rsp_off = callee_rbp_off - 16;
-        let arg_off = em.local_off(arg_local)?;
         if let Some(stage_off) = clone_offsets[idx] {
             if param.by_ptr {
                 em.b.lea_base(RAX, RSP, stage_off);
@@ -6666,6 +7420,7 @@ fn emit_call_with_abi(
                 );
             }
         } else if param.by_ptr {
+            let arg_off = em.local_off(arg_local)?;
             em.b.lea_rbp(RAX, arg_off);
             em.b.emit2(
                 "mov",
@@ -6673,6 +7428,7 @@ fn emit_call_with_abi(
                 Operand::Reg(reg64(RAX)),
             );
         } else if let ValueClass::Float { bits } = param.layout.class {
+            let arg_off = em.local_off(arg_local)?;
             em.b.load_xmm_from_mem(0, RBP, arg_off, bits);
             em.b.store_xmm_to_mem(RSP, rsp_off, 0, bits);
         } else {
@@ -6705,7 +7461,6 @@ fn emit_call_with_abi(
     for (idx, (&arg_local, param)) in args.iter().zip(param_slice.iter()).enumerate() {
         if let ParamLoc::RegGpr(gpr_idx) = param.loc {
             let reg = SYSV_GPR_ARGS[gpr_idx as usize];
-            let arg_off = em.local_off(arg_local)?;
             if let Some(stage_off) = clone_offsets[idx] {
                 if param.by_ptr {
                     em.b.lea_base(reg, RSP, stage_off);
@@ -6713,6 +7468,7 @@ fn emit_call_with_abi(
                     em.b.load_from_mem(reg, RSP, stage_off, param.layout);
                 }
             } else if param.by_ptr {
+                let arg_off = em.local_off(arg_local)?;
                 em.b.lea_rbp(reg, arg_off);
             } else {
                 emit_load_call_scalar_arg(ctx, em, arg_local, param.type_id, param.layout, reg)?;
@@ -6820,11 +7576,10 @@ fn emit_call_with_abi(
 
     // 6. Store scalar return value into `result` slot (if any).
     if let Some(res_id) = result {
-        let res_off = em.local_off(res_id)?;
         match abi.return_loc {
             ReturnLoc::Void | ReturnLoc::Sret => {}
             ReturnLoc::GprRax => {
-                if result_aliases_arg {
+                if result_aliases_arg && em.reg_of(res_id).is_none() {
                     em.b.emit_sub_rsp(16);
                     em.b.emit2(
                         "mov",
@@ -6839,9 +7594,10 @@ fn emit_call_with_abi(
                     );
                     em.b.emit_add_rsp(16);
                 }
-                em.b.store_gpr_to_mem(RBP, res_off, RAX, abi.return_layout.size);
+                emit_store_local_gpr(em, res_id, RAX)?;
             }
             ReturnLoc::Xmm0 => {
+                let res_off = em.local_off(res_id)?;
                 let bits = match abi.return_layout.class {
                     ValueClass::Float { bits } => bits,
                     _ => 64,
@@ -6864,7 +7620,6 @@ fn emit_load_call_scalar_arg(
     param_layout: TypeLayout,
     dst_reg: u8,
 ) -> BackendResult<()> {
-    let arg_off = em.local_off(arg_local)?;
     let resolved_param = ctx.layout.resolve_type_id(param_ty)?;
     if matches!(
         ctx.workspace.type_table().get(resolved_param),
@@ -6882,21 +7637,35 @@ fn emit_load_call_scalar_arg(
                         .get(ctx.layout.resolve_type_id(*inner)?),
                     Some(LoweredType::Vector { .. })
                 ) {
-                    em.b.emit2(
-                        "mov",
-                        Operand::Reg(reg64(dst_reg)),
-                        Operand::Mem(mem_rbp(arg_off, Some(64))),
-                    );
-                    em.b.emit2(
-                        "mov",
-                        Operand::Reg(reg64(dst_reg)),
-                        Operand::Mem(mem_base(dst_reg, 0, Some(64))),
-                    );
+                    if let Some(breg) = em.borrow_reg_of(arg_local) {
+                        em.b.emit2(
+                            "mov",
+                            Operand::Reg(reg64(dst_reg)),
+                            Operand::Mem(mem_base(breg, 0, Some(64))),
+                        );
+                    } else {
+                        let arg_off = em.local_off(arg_local)?;
+                        em.b.emit2(
+                            "mov",
+                            Operand::Reg(reg64(dst_reg)),
+                            Operand::Mem(mem_rbp(arg_off, Some(64))),
+                        );
+                        em.b.emit2(
+                            "mov",
+                            Operand::Reg(reg64(dst_reg)),
+                            Operand::Mem(mem_base(dst_reg, 0, Some(64))),
+                        );
+                    }
                     return Ok(());
                 }
             }
         }
     }
+    if let Some(reg) = em.reg_of(arg_local) {
+        em.b.mov_rr(dst_reg, reg);
+        return Ok(());
+    }
+    let arg_off = em.local_off(arg_local)?;
     em.b.load_from_mem(dst_reg, RBP, arg_off, param_layout);
     Ok(())
 }

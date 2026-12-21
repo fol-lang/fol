@@ -4078,3 +4078,929 @@ pro[] main(): int = {
         direct_out.1
     );
 }
+
+fn compile_direct_with_profile(
+    name: &str,
+    workspace: &fol_lower::LoweredWorkspace,
+    profile: BackendBuildProfile,
+    args: &[&str],
+) -> RunOutput {
+    let session = BackendSession::new(workspace.clone());
+    let fixture = fol_testkit::TempFixture::new(&format!("{name}_{}", profile.as_str()));
+    let cfg = BackendConfig {
+        target: BackendTarget::DirectDev,
+        build_profile: profile,
+        mode: BackendMode::BuildArtifact,
+        ..BackendConfig::default()
+    };
+    let artifact = emit_backend_artifact(&session, &cfg, fixture.path())
+        .unwrap_or_else(|e| panic!("DirectDev({profile:?}) build failed for '{name}': {e}"));
+    let BackendArtifact::CompiledBinary { binary_path, .. } = artifact else {
+        panic!("expected CompiledBinary from DirectDev for '{name}'");
+    };
+    run_binary(Path::new(&binary_path), args)
+}
+
+#[test]
+fn diff_phase7a_inlined_loops_and_vec_sum() {
+    let fixture = fol_testkit::TempFixture::new("phase7a_inlined_loops_src");
+    fs::create_dir_all(fixture.path()).unwrap();
+    let main_path = fixture.path().join("main.fol");
+    fs::write(
+        &main_path,
+        r#"
+fun[] step(x: int): int = {
+    return x * 3 + 1;
+};
+
+fun[] fib(n: int): int = {
+    if (n <= 1) {
+        return n;
+    };
+    return fib(n - 1) + fib(n - 2);
+};
+
+fun[] sum_manual(xs[bor]: vec[int]): int = {
+    var acc: int = 0;
+    var i: int = 0;
+    var n: int = .len(xs);
+    loop(i < n) {
+        acc = acc + xs[i];
+        i = i + 1;
+    };
+    return acc;
+};
+
+fun[] sum_each(xs[bor]: vec[int]): int = {
+    var acc: int = 0;
+    loop(x in xs) {
+        acc = acc + x;
+    };
+    return acc;
+};
+
+pro[] main(): int = {
+    var total: int = 0;
+    var i: int = 0;
+    loop(i < 200) {
+        total = total + step(i);
+        i = i + 1;
+    };
+    var xs: vec[int] = {10, 20, 30, 40, 50, 60};
+    .echo(total);
+    .echo(fib(15));
+    .echo(sum_manual([bor]xs));
+    .echo(sum_each([bor]xs));
+    return 0;
+};
+"#,
+    )
+    .unwrap();
+
+    let workspace = lowered_workspace_from_entry_path(&main_path);
+
+    // Verify IR passes inline `step`, hoist loop bounds checks, and allocate callee-saved regs.
+    let session = BackendSession::new(workspace.clone());
+    let cfg = BackendConfig {
+        target: BackendTarget::DirectDev,
+        build_profile: BackendBuildProfile::Release,
+        mode: BackendMode::BuildArtifact,
+        ..BackendConfig::default()
+    };
+    let mut plan = super::check_direct_eligibility(&session, &cfg).expect("eligible");
+    let mut opt_ws = workspace.clone();
+    super::opt::optimize_direct_workspace(&mut opt_ws, &mut plan, BackendBuildProfile::Release);
+    let step_rid = opt_ws
+        .entry_package()
+        .routine_decls
+        .values()
+        .find(|r| r.name == "step")
+        .map(|r| r.id)
+        .expect("step routine");
+    assert!(
+        !plan.reachable_routines.contains(&step_rid),
+        "small pure helper `step` should be inlined and removed from reachable_routines"
+    );
+    let main_routine = opt_ws
+        .entry_package()
+        .routine_decls
+        .values()
+        .find(|r| r.name == "main")
+        .expect("main routine");
+    let target_routine = opt_ws
+        .entry_package()
+        .routine_decls
+        .values()
+        .find(|r| r.name == "sum_manual" && plan.reachable_routines.contains(&r.id))
+        .unwrap_or(main_routine);
+    let proven_index_count = target_routine
+        .instructions
+        .iter()
+        .filter(|instr| {
+            matches!(instr.kind, fol_lower::LoweredInstrKind::IndexAccess { .. })
+                && target_routine.proven_safe_instrs.contains(&instr.id)
+        })
+        .count();
+    assert!(
+        proven_index_count >= 2,
+        "counted loop IndexAccess instructions in `sum_manual` and `sum_each` should be proven safe (got {proven_index_count})"
+    );
+    let mut ctx = super::x86_64::ModuleContext::new(&opt_ws, &plan, true);
+    let frame = ctx.layout.frame_layout(target_routine).expect("frame");
+    let regalloc = super::regalloc::allocate_routine_registers(
+        &mut ctx,
+        target_routine,
+        &frame,
+        &std::collections::HashSet::new(),
+    )
+    .expect("regalloc");
+    assert!(
+        !regalloc.used_callee_regs.is_empty() && regalloc.used_callee_regs.len() <= 3,
+        "expected 1..=3 callee-saved regs for hot loop routine, got {:?}",
+        regalloc.used_callee_regs
+    );
+
+    let (direct_dbg, rust_out) =
+        compile_workspace_direct_and_rust("phase7a_inlined_loops", workspace.clone(), &[]);
+    let direct_rel = compile_direct_with_profile(
+        "phase7a_inlined_loops",
+        &workspace,
+        BackendBuildProfile::Release,
+        &[],
+    );
+    let direct_fast = compile_direct_with_profile(
+        "phase7a_inlined_loops",
+        &workspace,
+        BackendBuildProfile::ReleaseFast,
+        &[],
+    );
+    assert_eq!(direct_dbg, rust_out);
+    assert_eq!(direct_rel, rust_out);
+    assert_eq!(direct_fast, rust_out);
+    assert_eq!(direct_dbg.0, Some(0));
+}
+
+#[test]
+fn diff_phase7a_nested_loops_reg_spill_and_narrow_widths() {
+    let fixture = fol_testkit::TempFixture::new("phase7a_nested_narrow_src");
+    fs::create_dir_all(fixture.path()).unwrap();
+    let main_path = fixture.path().join("main.fol");
+    fs::write(
+        &main_path,
+        r#"
+fun[] combine(a: int, b: int): int = {
+    return a * 2 + b;
+};
+
+fun[] nested_hot_six(n: int): int = {
+    var a: int = 1;
+    var b: int = 2;
+    var c: int = 3;
+    var d: int = 4;
+    var i: int = 0;
+    loop(i < n) {
+        var j: int = 0;
+        loop(j < 5) {
+            a = a + i + j;
+            b = b + a - j;
+            c = c + combine(i, j);
+            d = d + b - c;
+            j = j + 1;
+        };
+        i = i + 1;
+    };
+    return a + b + c + d;
+};
+
+fun[] narrow_ops(): int = {
+    var s8: i8 = -20;
+    var u8v: u8 = 10;
+    var s16: i16 = -1000;
+    var u16v: u16 = 500;
+    var s32: i32 = -50000;
+    var u32v: u32 = 40000;
+    var k: i8 = 0;
+    loop(k < 10) {
+        s8 = s8 + 3;
+        u8v = u8v + 20;
+        s16 = s16 + 150;
+        u16v = u16v + 250;
+        s32 = s32 + 1234;
+        u32v = u32v + 2345;
+        k = k + 1;
+    };
+    var w0: int = .widen(s8);
+    var w1: int = .widen(u8v);
+    var w2: int = .widen(s16);
+    var w3: int = .widen(u16v);
+    var w4: int = .widen(s32);
+    var w5: int = .widen(u32v);
+    return w0 + w1 + w2 + w3 + w4 + w5;
+};
+
+pro[] main(): int = {
+    .echo(nested_hot_six(12));
+    .echo(narrow_ops());
+    return 0;
+};
+"#,
+    )
+    .unwrap();
+
+    let workspace = lowered_workspace_from_entry_path(&main_path);
+    let (direct_dbg, rust_out) =
+        compile_workspace_direct_and_rust("phase7a_nested_narrow", workspace.clone(), &[]);
+    let direct_rel = compile_direct_with_profile(
+        "phase7a_nested_narrow",
+        &workspace,
+        BackendBuildProfile::Release,
+        &[],
+    );
+    let direct_fast = compile_direct_with_profile(
+        "phase7a_nested_narrow",
+        &workspace,
+        BackendBuildProfile::ReleaseFast,
+        &[],
+    );
+    assert_eq!(direct_dbg, rust_out);
+    assert_eq!(direct_rel, rust_out);
+    assert_eq!(direct_fast, rust_out);
+    assert_eq!(direct_dbg.0, Some(0));
+}
+
+#[test]
+fn diff_phase7a_fused_cmp_branch_all_types() {
+    let fixture = fol_testkit::TempFixture::new("phase7a_fused_cmp_src");
+    fs::create_dir_all(fixture.path()).unwrap();
+    let main_path = fixture.path().join("main.fol");
+    fs::write(
+        &main_path,
+        r#"
+fun[] score_signed(a: int, b: int): int = {
+    var s: int = 0;
+    if (a < b) { s = s + 1; };
+    if (a <= b) { s = s + 2; };
+    if (a > b) { s = s + 4; };
+    if (a >= b) { s = s + 8; };
+    if (a == b) { s = s + 16; };
+    if (a != b) { s = s + 32; };
+    return s;
+};
+
+fun[] score_unsigned(a: u8, b: u8): int = {
+    var s: int = 0;
+    if (a < b) { s = s + 1; };
+    if (a <= b) { s = s + 2; };
+    if (a > b) { s = s + 4; };
+    if (a >= b) { s = s + 8; };
+    if (a == b) { s = s + 16; };
+    if (a != b) { s = s + 32; };
+    return s;
+};
+
+fun[] score_float(a: flt[64], b: flt[64]): int = {
+    var s: int = 0;
+    if (a < b) { s = s + 1; };
+    if (a <= b) { s = s + 2; };
+    if (a > b) { s = s + 4; };
+    if (a >= b) { s = s + 8; };
+    if (a == b) { s = s + 16; };
+    if (a != b) { s = s + 32; };
+    return s;
+};
+
+fun[] score_bool(a: bol, b: bol): int = {
+    var s: int = 0;
+    if (a == b) { s = s + 1; };
+    if (a != b) { s = s + 2; };
+    return s;
+};
+
+pro[] main(): int = {
+    .echo(score_signed(-5, 3));
+    .echo(score_signed(7, 7));
+    .echo(score_signed(9, -2));
+    .echo(score_unsigned(200, 50));
+    .echo(score_unsigned(250, 250));
+    .echo(score_unsigned(10, 240));
+    var z: flt[64] = 0.0;
+    var nan: flt[64] = z / z;
+    .echo(score_float(1.5, 2.5));
+    .echo(score_float(nan, 1.0));
+    .echo(score_float(nan, nan));
+    .echo(score_bool(true, false));
+    .echo(score_bool(false, false));
+    return 0;
+};
+"#,
+    )
+    .unwrap();
+
+    let workspace = lowered_workspace_from_entry_path(&main_path);
+    let (direct_dbg, rust_out) =
+        compile_workspace_direct_and_rust("phase7a_fused_cmp", workspace.clone(), &[]);
+    let direct_rel = compile_direct_with_profile(
+        "phase7a_fused_cmp",
+        &workspace,
+        BackendBuildProfile::Release,
+        &[],
+    );
+    let direct_fast = compile_direct_with_profile(
+        "phase7a_fused_cmp",
+        &workspace,
+        BackendBuildProfile::ReleaseFast,
+        &[],
+    );
+    assert_eq!(direct_dbg, rust_out);
+    assert_eq!(direct_rel, rust_out);
+    assert_eq!(direct_fast, rust_out);
+    assert_eq!(direct_dbg.0, Some(0));
+}
+
+#[test]
+fn direct_phase7a_non_monotonic_and_mutated_loops_still_panic_oob() {
+    // 1. Mutated container (`pop`) invalidates pre-loop `.len(xs)` bound.
+    let fix1 = fol_testkit::TempFixture::new("phase7a_oob_pop");
+    fs::create_dir_all(fix1.path()).unwrap();
+    let path1 = fix1.path().join("main.fol");
+    fs::write(
+        &path1,
+        r#"
+pro[] main(): int = {
+    var xs: vec[int] = {10, 20, 30};
+    var n: int = .len(xs);
+    var i: int = 0;
+    var acc: int = 0;
+    loop(i < n) {
+        xs.pop();
+        acc = acc + xs[i];
+        i = i + 1;
+    };
+    .echo(acc);
+    return 0;
+};
+"#,
+    )
+    .unwrap();
+    let ws1 = lowered_workspace_from_entry_path(&path1);
+    let dbg1 =
+        compile_direct_with_profile("phase7a_oob_pop", &ws1, BackendBuildProfile::Debug, &[]);
+    let rel1 = compile_direct_with_profile(
+        "phase7a_oob_pop",
+        &ws1,
+        BackendBuildProfile::ReleaseFast,
+        &[],
+    );
+    assert_ne!(dbg1.0, Some(0), "mutated vec OOB must trap in Debug");
+    assert_ne!(rel1.0, Some(0), "mutated vec OOB must trap in ReleaseFast");
+
+    // 2. Negative start index must never be marked safe.
+    let fix2 = fol_testkit::TempFixture::new("phase7a_oob_neg");
+    fs::create_dir_all(fix2.path()).unwrap();
+    let path2 = fix2.path().join("main.fol");
+    fs::write(
+        &path2,
+        r#"
+pro[] main(): int = {
+    var xs: vec[int] = {10, 20, 30};
+    var n: int = .len(xs);
+    var i: int = -1;
+    var acc: int = 0;
+    loop(i < n) {
+        acc = acc + xs[i];
+        i = i + 1;
+    };
+    .echo(acc);
+    return 0;
+};
+"#,
+    )
+    .unwrap();
+    let ws2 = lowered_workspace_from_entry_path(&path2);
+    let dbg2 =
+        compile_direct_with_profile("phase7a_oob_neg", &ws2, BackendBuildProfile::Debug, &[]);
+    let rel2 = compile_direct_with_profile(
+        "phase7a_oob_neg",
+        &ws2,
+        BackendBuildProfile::ReleaseFast,
+        &[],
+    );
+    assert_ne!(
+        dbg2.0,
+        Some(0),
+        "negative start index OOB must trap in Debug"
+    );
+    assert_ne!(
+        rel2.0,
+        Some(0),
+        "negative start index OOB must trap in ReleaseFast"
+    );
+}
+
+#[test]
+fn direct_phase7a_overflow_policy_and_narrow_trap() {
+    let fixture = fol_testkit::TempFixture::new("phase7a_overflow_policy");
+    fs::create_dir_all(fixture.path()).unwrap();
+    let main_path = fixture.path().join("main.fol");
+    fs::write(
+        &main_path,
+        r#"
+fun[] bump_i8(start: int[8], steps: int): int = {
+    var x: int[8] = start;
+    var i: int = 0;
+    loop(i < steps) {
+        x = x + 1;
+        i = i + 1;
+    };
+    return .widen(x);
+};
+
+pro[] main(): int = {
+    .echo(bump_i8(120, 10));
+    return 0;
+};
+"#,
+    )
+    .unwrap();
+
+    let ws = lowered_workspace_from_entry_path(&main_path);
+    let dbg = compile_direct_with_profile("phase7a_ov", &ws, BackendBuildProfile::Debug, &[]);
+    let rel = compile_direct_with_profile("phase7a_ov", &ws, BackendBuildProfile::Release, &[]);
+    let fast =
+        compile_direct_with_profile("phase7a_ov", &ws, BackendBuildProfile::ReleaseFast, &[]);
+    assert_ne!(dbg.0, Some(0), "i8 overflow must trap in Debug");
+    assert_ne!(rel.0, Some(0), "i8 overflow must trap in Release");
+    assert_eq!(
+        fast.0,
+        Some(0),
+        "i8 overflow wraps without trap in ReleaseFast"
+    );
+    assert_eq!(fast.1.trim(), "-126");
+}
+
+#[test]
+fn direct_phase7a_reassigned_vec_and_mut_borrowed_bound_still_trap_oob() {
+    // 1. Reassigning `xs` after hoisting `n = .len(xs)` must not elide bounds checks.
+    let fix1 = fol_testkit::TempFixture::new("phase7a_oob_reassign");
+    fs::create_dir_all(fix1.path()).unwrap();
+    let path1 = fix1.path().join("main.fol");
+    fs::write(
+        &path1,
+        r#"
+pro[] main(): int = {
+    var xs: vec[int] = {10, 20, 30};
+    var n: int = .len(xs);
+    xs = {1};
+    var i: int = 0;
+    var acc: int = 0;
+    loop(i < n) {
+        acc = acc + xs[i];
+        i = i + 1;
+    };
+    .echo(acc);
+    return 0;
+};
+"#,
+    )
+    .unwrap();
+    let ws1 = lowered_workspace_from_entry_path(&path1);
+    for profile in [
+        BackendBuildProfile::Debug,
+        BackendBuildProfile::Release,
+        BackendBuildProfile::ReleaseFast,
+    ] {
+        let out = compile_direct_with_profile("phase7a_oob_reassign", &ws1, profile, &[]);
+        assert_ne!(
+            out.0,
+            Some(0),
+            "reassigned vec OOB must trap under {profile:?}"
+        );
+    }
+
+    // 2. Mutating hoisted `n` through a mutable borrow must not elide bounds checks.
+    let fix2 = fol_testkit::TempFixture::new("phase7a_oob_mut_bound");
+    fs::create_dir_all(fix2.path()).unwrap();
+    let path2 = fix2.path().join("main.fol");
+    fs::write(
+        &path2,
+        r#"
+pro[] bump(x[mut, bor]: int): int = {
+    x = x + 5;
+    return 0;
+};
+
+pro[] main(): int = {
+    var xs: vec[int] = {10, 20};
+    var n: int = .len(xs);
+    bump([mut, bor]n);
+    var i: int = 0;
+    var acc: int = 0;
+    loop(i < n) {
+        acc = acc + xs[i];
+        i = i + 1;
+    };
+    .echo(acc);
+    return 0;
+};
+"#,
+    )
+    .unwrap();
+    let ws2 = lowered_workspace_from_entry_path(&path2);
+    for profile in [
+        BackendBuildProfile::Debug,
+        BackendBuildProfile::Release,
+        BackendBuildProfile::ReleaseFast,
+    ] {
+        let out = compile_direct_with_profile("phase7a_oob_mut_bound", &ws2, profile, &[]);
+        assert_ne!(
+            out.0,
+            Some(0),
+            "mut-borrowed bound OOB must trap under {profile:?}"
+        );
+    }
+}
+
+#[test]
+fn direct_phase7a_min_mod_neg_one_traps_in_release() {
+    let fix_i8 = fol_testkit::TempFixture::new("phase7a_i8_min_mod");
+    fs::create_dir_all(fix_i8.path()).unwrap();
+    let path_i8 = fix_i8.path().join("main.fol");
+    fs::write(
+        &path_i8,
+        r#"
+pro[] main(): int = {
+    var a: i8 = -127;
+    var b: i8 = a - 1;
+    var m: i8 = -1;
+    var c: i8 = b % m;
+    .echo(c);
+    return 0;
+};
+"#,
+    )
+    .unwrap();
+    let ws_i8 = lowered_workspace_from_entry_path(&path_i8);
+    let rel_i8 = compile_direct_with_profile(
+        "phase7a_i8_min_mod",
+        &ws_i8,
+        BackendBuildProfile::Release,
+        &[],
+    );
+    assert_ne!(rel_i8.0, Some(0), "i8::MIN % -1 must trap under Release");
+
+    let fix_i64 = fol_testkit::TempFixture::new("phase7a_i64_min_mod");
+    fs::create_dir_all(fix_i64.path()).unwrap();
+    let path_i64 = fix_i64.path().join("main.fol");
+    fs::write(
+        &path_i64,
+        r#"
+pro[] main(): int = {
+    var a: int = -9223372036854775807;
+    var b: int = a - 1;
+    var c: int = b % -1;
+    .echo(c);
+    return 0;
+};
+"#,
+    )
+    .unwrap();
+    let ws_i64 = lowered_workspace_from_entry_path(&path_i64);
+    let rel_i64 = compile_direct_with_profile(
+        "phase7a_i64_min_mod",
+        &ws_i64,
+        BackendBuildProfile::Release,
+        &[],
+    );
+    assert_ne!(rel_i64.0, Some(0), "i64::MIN % -1 must trap under Release");
+}
+
+#[test]
+fn direct_phase7a_entry_switch_payload_on_const_initialized_local() {
+    use fol_lower::{
+        LoweredBlock, LoweredBlockId, LoweredBuiltinType, LoweredEntryCandidate, LoweredInstr,
+        LoweredInstrId, LoweredInstrKind, LoweredLocal, LoweredLocalId, LoweredOperand,
+        LoweredPackage, LoweredPackageId, LoweredRecoverableAbi, LoweredRoutine, LoweredRoutineId,
+        LoweredRoutineType, LoweredSourceMap, LoweredSwitchCase, LoweredTerminator, LoweredType,
+        LoweredTypeDecl, LoweredTypeDeclKind, LoweredTypeTable, LoweredVariantLayout,
+        LoweredWorkspace,
+    };
+    use fol_resolver::{PackageIdentity, PackageSourceKind, SymbolId};
+    use fol_types::IntWidth;
+    use std::collections::BTreeMap;
+
+    let mut types = LoweredTypeTable::new();
+    let i64_ty = types.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+    let mut variants_map = BTreeMap::new();
+    variants_map.insert("NUM".to_string(), Some(i64_ty));
+    let entry_runtime_ty = types.intern(LoweredType::Entry {
+        variants: variants_map,
+    });
+    let pkg_id = PackageIdentity {
+        source_kind: PackageSourceKind::Entry,
+        canonical_root: "/phase7a_switch_payload".to_string(),
+        display_name: "app".to_string(),
+    };
+    let named_entry_ty = types.intern(LoweredType::Named {
+        package: pkg_id.clone(),
+        symbol: SymbolId(1),
+        name: "Boxed".to_string(),
+    });
+    let main_sig = types.intern(LoweredType::Routine(LoweredRoutineType {
+        params: Vec::new(),
+        return_type: Some(i64_ty),
+        error_type: None,
+    }));
+
+    let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+    main.signature = Some(main_sig);
+    let l_payload_val = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(0),
+        type_id: Some(i64_ty),
+        name: None,
+    });
+    let l_entry = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(1),
+        type_id: Some(named_entry_ty),
+        name: Some("e".to_string()),
+    });
+    // Local initialized by a single Const(0) and overwritten by Switch EntryVariant payload_binding.
+    let l_bound = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(2),
+        type_id: Some(i64_ty),
+        name: Some("bound".to_string()),
+    });
+    let l_one = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(3),
+        type_id: Some(i64_ty),
+        name: None,
+    });
+    let l_sum = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(4),
+        type_id: Some(i64_ty),
+        name: None,
+    });
+
+    let i0 = main.instructions.push(LoweredInstr {
+        id: LoweredInstrId(0),
+        result: Some(l_payload_val),
+        kind: LoweredInstrKind::Const(LoweredOperand::Int(41)),
+    });
+    let i1 = main.instructions.push(LoweredInstr {
+        id: LoweredInstrId(1),
+        result: Some(l_entry),
+        kind: LoweredInstrKind::ConstructEntry {
+            type_id: named_entry_ty,
+            variant: "NUM".to_string(),
+            payload: Some(l_payload_val),
+        },
+    });
+    let i2 = main.instructions.push(LoweredInstr {
+        id: LoweredInstrId(2),
+        result: Some(l_bound),
+        kind: LoweredInstrKind::Const(LoweredOperand::Int(0)),
+    });
+    let i3 = main.instructions.push(LoweredInstr {
+        id: LoweredInstrId(3),
+        result: Some(l_one),
+        kind: LoweredInstrKind::Const(LoweredOperand::Int(1)),
+    });
+    let i4 = main.instructions.push(LoweredInstr {
+        id: LoweredInstrId(4),
+        result: Some(l_sum),
+        kind: LoweredInstrKind::BinaryOp {
+            op: fol_lower::LoweredBinaryOp::Add,
+            left: l_bound,
+            right: l_one,
+        },
+    });
+
+    main.blocks.push(LoweredBlock {
+        id: LoweredBlockId(0),
+        instructions: vec![i0, i1, i2],
+        terminator: Some(LoweredTerminator::Switch {
+            scrutinee: l_entry,
+            cases: vec![(
+                LoweredSwitchCase::EntryVariant {
+                    variant: "NUM".to_string(),
+                    payload_binding: Some(l_bound),
+                },
+                LoweredBlockId(1),
+            )],
+            default: Some(LoweredBlockId(2)),
+        }),
+    });
+    main.blocks.push(LoweredBlock {
+        id: LoweredBlockId(1),
+        instructions: vec![i3, i4],
+        terminator: Some(LoweredTerminator::Return { value: Some(l_sum) }),
+    });
+    main.blocks.push(LoweredBlock {
+        id: LoweredBlockId(2),
+        instructions: Vec::new(),
+        terminator: Some(LoweredTerminator::Return {
+            value: Some(l_bound),
+        }),
+    });
+
+    let mut pkg = LoweredPackage::new(LoweredPackageId(0), pkg_id.clone());
+    pkg.type_decls.insert(
+        SymbolId(1),
+        LoweredTypeDecl {
+            symbol_id: SymbolId(1),
+            source_unit_id: fol_resolver::SourceUnitId(0),
+            name: "Boxed".to_string(),
+            runtime_type: entry_runtime_ty,
+            kind: LoweredTypeDeclKind::Entry {
+                variants: vec![LoweredVariantLayout {
+                    name: "NUM".to_string(),
+                    discriminant: 0,
+                    explicit: false,
+                    payload_type: Some(i64_ty),
+                }],
+            },
+        },
+    );
+    pkg.routine_decls.insert(LoweredRoutineId(0), main);
+
+    let mut pkgs = BTreeMap::new();
+    pkgs.insert(pkg_id.clone(), pkg);
+    let ws = LoweredWorkspace::new(
+        pkg_id.clone(),
+        pkgs,
+        vec![LoweredEntryCandidate {
+            package_identity: pkg_id,
+            routine_id: LoweredRoutineId(0),
+            name: "main".to_string(),
+        }],
+        types,
+        LoweredSourceMap::new(),
+        LoweredRecoverableAbi::v1(i64_ty),
+    );
+
+    for profile in [BackendBuildProfile::Debug, BackendBuildProfile::Release] {
+        let out = compile_direct_with_profile("phase7a_switch_payload", &ws, profile, &[]);
+        assert_eq!(
+            out.0,
+            Some(42),
+            "switch payload binding must not fold to initial Const(0) under {profile:?}"
+        );
+    }
+}
+
+#[test]
+fn direct_phase7a_conditional_single_def_const_not_folded_across_merge() {
+    use fol_lower::{
+        LoweredBinaryOp, LoweredBlock, LoweredBlockId, LoweredBuiltinType, LoweredEntryCandidate,
+        LoweredInstr, LoweredInstrId, LoweredInstrKind, LoweredLocal, LoweredLocalId,
+        LoweredOperand, LoweredPackage, LoweredPackageId, LoweredRecoverableAbi, LoweredRoutine,
+        LoweredRoutineId, LoweredRoutineType, LoweredSourceMap, LoweredTerminator, LoweredType,
+        LoweredTypeTable, LoweredWorkspace,
+    };
+    use fol_resolver::{PackageIdentity, PackageSourceKind};
+    use fol_types::IntWidth;
+    use std::collections::BTreeMap;
+
+    let mut types = LoweredTypeTable::new();
+    let i64_ty = types.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+    let bool_ty = types.intern_builtin(LoweredBuiltinType::Bool);
+    let helper_sig = types.intern(LoweredType::Routine(LoweredRoutineType {
+        params: vec![bool_ty],
+        return_type: Some(i64_ty),
+        error_type: None,
+    }));
+    let main_sig = types.intern(LoweredType::Routine(LoweredRoutineType {
+        params: Vec::new(),
+        return_type: Some(i64_ty),
+        error_type: None,
+    }));
+
+    // helper(cond): if cond { x = Const(99); } return x + 1;
+    // `x` has a single Const(99) def that does NOT dominate the merge block.
+    let mut helper = LoweredRoutine::new(LoweredRoutineId(1), "helper", LoweredBlockId(0));
+    helper.signature = Some(helper_sig);
+    let p_cond = helper.locals.push(LoweredLocal {
+        id: LoweredLocalId(0),
+        type_id: Some(bool_ty),
+        name: Some("cond".to_string()),
+    });
+    helper.params.push(p_cond);
+    let l_x = helper.locals.push(LoweredLocal {
+        id: LoweredLocalId(1),
+        type_id: Some(i64_ty),
+        name: Some("x".to_string()),
+    });
+    let l_one = helper.locals.push(LoweredLocal {
+        id: LoweredLocalId(2),
+        type_id: Some(i64_ty),
+        name: None,
+    });
+    let l_out = helper.locals.push(LoweredLocal {
+        id: LoweredLocalId(3),
+        type_id: Some(i64_ty),
+        name: None,
+    });
+    let hi0 = helper.instructions.push(LoweredInstr {
+        id: LoweredInstrId(0),
+        result: Some(l_x),
+        kind: LoweredInstrKind::Const(LoweredOperand::Int(99)),
+    });
+    let hi1 = helper.instructions.push(LoweredInstr {
+        id: LoweredInstrId(1),
+        result: Some(l_one),
+        kind: LoweredInstrKind::Const(LoweredOperand::Int(1)),
+    });
+    let hi2 = helper.instructions.push(LoweredInstr {
+        id: LoweredInstrId(2),
+        result: Some(l_out),
+        kind: LoweredInstrKind::BinaryOp {
+            op: LoweredBinaryOp::Add,
+            left: l_x,
+            right: l_one,
+        },
+    });
+    helper.blocks.push(LoweredBlock {
+        id: LoweredBlockId(0),
+        instructions: Vec::new(),
+        terminator: Some(LoweredTerminator::Branch {
+            condition: p_cond,
+            then_block: LoweredBlockId(1),
+            else_block: LoweredBlockId(2),
+        }),
+    });
+    helper.blocks.push(LoweredBlock {
+        id: LoweredBlockId(1),
+        instructions: vec![hi0],
+        terminator: Some(LoweredTerminator::Jump {
+            target: LoweredBlockId(2),
+        }),
+    });
+    helper.blocks.push(LoweredBlock {
+        id: LoweredBlockId(2),
+        instructions: vec![hi1, hi2],
+        terminator: Some(LoweredTerminator::Return { value: Some(l_out) }),
+    });
+
+    let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+    main.signature = Some(main_sig);
+    let m_false = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(0),
+        type_id: Some(bool_ty),
+        name: None,
+    });
+    let m_res = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(1),
+        type_id: Some(i64_ty),
+        name: None,
+    });
+    let mi0 = main.instructions.push(LoweredInstr {
+        id: LoweredInstrId(0),
+        result: Some(m_false),
+        kind: LoweredInstrKind::Const(LoweredOperand::Bool(false)),
+    });
+    let mi1 = main.instructions.push(LoweredInstr {
+        id: LoweredInstrId(1),
+        result: Some(m_res),
+        kind: LoweredInstrKind::Call {
+            callee: LoweredRoutineId(1),
+            args: vec![m_false],
+            error_type: None,
+        },
+    });
+    main.blocks.push(LoweredBlock {
+        id: LoweredBlockId(0),
+        instructions: vec![mi0, mi1],
+        terminator: Some(LoweredTerminator::Return { value: Some(m_res) }),
+    });
+
+    let pkg_id = PackageIdentity {
+        source_kind: PackageSourceKind::Entry,
+        canonical_root: "/phase7a_cond_const".to_string(),
+        display_name: "app".to_string(),
+    };
+    let mut pkg = LoweredPackage::new(LoweredPackageId(0), pkg_id.clone());
+    pkg.routine_decls.insert(LoweredRoutineId(0), main);
+    pkg.routine_decls.insert(LoweredRoutineId(1), helper);
+    let mut pkgs = BTreeMap::new();
+    pkgs.insert(pkg_id.clone(), pkg);
+    let ws = LoweredWorkspace::new(
+        pkg_id.clone(),
+        pkgs,
+        vec![LoweredEntryCandidate {
+            package_identity: pkg_id,
+            routine_id: LoweredRoutineId(0),
+            name: "main".to_string(),
+        }],
+        types,
+        LoweredSourceMap::new(),
+        LoweredRecoverableAbi::v1(i64_ty),
+    );
+
+    for profile in [BackendBuildProfile::Debug, BackendBuildProfile::Release] {
+        let out = compile_direct_with_profile("phase7a_cond_const", &ws, profile, &[]);
+        assert_eq!(
+            out.0,
+            Some(1),
+            "non-dominating conditional Const(99) must not fold across merge under {profile:?}"
+        );
+    }
+}

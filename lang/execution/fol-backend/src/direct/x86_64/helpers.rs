@@ -1655,7 +1655,7 @@ pub fn emit_binary_op_128(
                 em.b.emit2("sub", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
                 em.b.emit2("sbb", Operand::Reg(reg64(RDX)), Operand::Reg(reg64(R8)));
             }
-            if !proven_safe {
+            if !proven_safe && ctx.overflow_checks {
                 let ok_lbl = em.b.fresh_label("ov128_ok");
                 em.b.jcc_label(if signed { "jno" } else { "jnc" }, ok_lbl.clone());
                 em.b.call_sym("fol_rt_panic_overflow");
@@ -1666,7 +1666,15 @@ pub fn emit_binary_op_128(
             em.b.store_gpr_to_mem(RBP, res_off + 8, RDX, 8);
             Ok(())
         }
-        LoweredBinaryOp::Mul => emit_mul_128(ctx, em, res_off, left, right, signed, proven_safe),
+        LoweredBinaryOp::Mul => emit_mul_128(
+            ctx,
+            em,
+            res_off,
+            left,
+            right,
+            signed,
+            proven_safe || !ctx.overflow_checks,
+        ),
         LoweredBinaryOp::Div | LoweredBinaryOp::Mod => {
             emit_load_128(ctx, em, left, RDI, RSI)?;
             emit_load_128(ctx, em, right, RDX, RCX)?;
@@ -1910,7 +1918,7 @@ pub fn emit_unary_op_128(
     emit_load_128(ctx, em, operand, RAX, RDX)?;
     match op {
         LoweredUnaryOp::Neg if signed => {
-            if !proven_safe {
+            if !proven_safe && ctx.overflow_checks {
                 let ok_lbl = em.b.fresh_label("neg128_ok");
                 em.b.emit2("mov", Operand::Reg(reg64(RCX)), Operand::Imm(i64::MIN));
                 em.b.emit2("cmp", Operand::Reg(reg64(RDX)), Operand::Reg(reg64(RCX)));
