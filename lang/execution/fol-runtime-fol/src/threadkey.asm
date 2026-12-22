@@ -5,7 +5,7 @@
 
 .section .rodata, align=8
 msg_key:
-    .ascii "fol runtime fault: thread state could not be registered\n\0"
+    .ascii "fol runtime fault: thread state could not be registered\0"
 
 .section .bss, align=8
 // Creation of the key: 0 not started, 1 running, 2 done.
@@ -61,7 +61,9 @@ last_serial:
     ret
 .failed:
     lea rdi, [rip + @msg_key]
-    call @__fol_rt_write_z
+    xor esi, esi
+    xor edx, edx
+    call @__fol_rt_report
     call @__fol_rt_abort
     xor eax, eax
     jmp .found

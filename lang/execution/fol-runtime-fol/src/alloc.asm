@@ -7,13 +7,13 @@ msg_align:
 msg_layout:
     .ascii "fol runtime fault: invalid allocation layout\0"
 msg_failed:
-    .ascii "fol runtime fault: allocation failed\n\0"
+    .ascii "fol runtime fault: allocation failed\0"
 msg_realloc_failed:
-    .ascii "fol runtime fault: reallocation failed\n\0"
+    .ascii "fol runtime fault: reallocation failed\0"
 msg_memory:
     .ascii "memory allocation of \0"
 msg_bytes_failed:
-    .ascii " bytes failed\n\0"
+    .ascii " bytes failed\0"
 
 // Sixteen heap shards of 1024 bytes each: +0 lock, +8 bump cursor,
 // +16 bump end, +32 one free list head per size class.
@@ -291,15 +291,6 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
     ret
 }
 
-// Ends the process after printing msg. No attempt catches it.
-fn __fol_rt_alloc_fault(msg: ptr) -> void {
-    sub rsp, 8
-    call @__fol_rt_write_z
-    call @__fol_rt_die
-    add rsp, 8
-    ret
-}
-
 // Reports that size bytes of runtime state could not be allocated and aborts.
 .export fn __fol_rt_out_of_memory(size: u64) -> void {
     push rbx
@@ -317,7 +308,9 @@ fn __fol_rt_alloc_fault(msg: ptr) -> void {
     call @__fol_rt_fmt_str
     mov byte ptr [rax], 0
     mov rdi, rsp
-    call @__fol_rt_write_z
+    xor esi, esi
+    xor edx, edx
+    call @__fol_rt_report
     call @__fol_rt_abort
     add rsp, 96
     pop rbx
@@ -350,7 +343,7 @@ fn __fol_rt_alloc_fault(msg: ptr) -> void {
     ret
 .failed:
     lea rdi, [rip + @msg_failed]
-    call @__fol_rt_alloc_fault
+    call @__fol_rt_fault
     jmp .done
 }
 
@@ -438,7 +431,7 @@ fn __fol_rt_alloc_fault(msg: ptr) -> void {
     ret
 .failed:
     lea rdi, [rip + @msg_realloc_failed]
-    call @__fol_rt_alloc_fault
+    call @__fol_rt_fault
     jmp .done
 }
 

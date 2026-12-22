@@ -10,7 +10,7 @@
 
 .section .rodata, align=8
 msg_handlers:
-    .ascii "fol runtime fault: fork handlers could not be registered\n\0"
+    .ascii "fol runtime fault: fork handlers could not be registered\0"
 
 .section .bss, align=8
 guards:
@@ -51,7 +51,9 @@ registration:
     ret
 .failed:
     lea rdi, [rip + @msg_handlers]
-    call @__fol_rt_write_z
+    xor esi, esi
+    xor edx, edx
+    call @__fol_rt_report
     call @__fol_rt_abort
     jmp .done
 }

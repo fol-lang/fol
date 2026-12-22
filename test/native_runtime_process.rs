@@ -375,20 +375,16 @@ fn exhausted_state_aborts() {
     }
 }
 
-/// A block that cannot be allocated ends the process like an uncaught fault,
-/// also inside an attempt.
+/// A block that cannot be allocated is a fault, which an attempt catches.
 #[test]
-fn exhausted_blocks_end_the_process() {
+fn exhausted_blocks_fault() {
     for (case, contained, text) in BLOCKS {
         let actual = child_run("block_child", case, Some(library::<Api>()));
-        assert_eq!(actual.code, Some(101), "{case}: {actual:?}");
-        assert_eq!(
-            actual.stderr,
-            format!("fol runtime fault: {text}\n"),
-            "{case}"
-        );
+        assert_eq!(child_run("block_child", case, None), actual, "{case}");
         if !contained {
-            assert_eq!(child_run("block_child", case, None), actual, "{case}");
+            let expected = format!("fol runtime fault: {text}\n");
+            assert_eq!(actual.code, Some(101), "{case}: {actual:?}");
+            assert_eq!(actual.stderr, expected, "{case}");
         }
     }
 }
