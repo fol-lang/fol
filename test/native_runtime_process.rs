@@ -274,6 +274,30 @@ const THREADS: &[Case<Api>] = &[
         unsafe { waitpid(child, null_mut(), 0) };
         (api.panic_div_zero)();
     }),
+    ("loan of an ended thread after a fork", |api| {
+        static LENDER: AtomicUsize = AtomicUsize::new(0);
+        extern "C" fn lender(api: *mut c_void) -> *mut c_void {
+            lend(unsafe { &*api.cast::<Api>() }, [1, 2]);
+            LENDER.store(unsafe { pthread_self() }, Ordering::SeqCst);
+            null_mut()
+        }
+        // The first use of the runtime on this thread is in the forked child.
+        extern "C" fn successor(api: *mut c_void) -> *mut c_void {
+            assert_eq!(unsafe { pthread_self() }, LENDER.load(Ordering::SeqCst));
+            let status = forked(|| {
+                begin(unsafe { &*api.cast::<Api>() });
+            });
+            eprintln!("child ended with {}", status & 127);
+            null_mut()
+        }
+        let argument = std::ptr::from_ref(api).cast_mut().cast();
+        let mut id = 0;
+        for start in [lender, successor] {
+            unsafe { pthread_create(&mut id, null(), start, argument) };
+            unsafe { pthread_join(id, null_mut()) };
+        }
+        (api.panic_div_zero)();
+    }),
     ("library that forks", |api| {
         let path = std::env::var(FORKING).unwrap();
         let path = CString::new(path).unwrap();
@@ -380,11 +404,13 @@ fn a_first_attempt_without_memory_aborts() {
 
 #[test]
 fn forked_children_drop_the_state_of_missing_threads() {
-    let case = "loan of a thread missing after a fork";
-    let expected = child_run("thread_child", case, None);
-    let actual = child_run("thread_child", case, Some(library::<Api>()));
-    assert_eq!(expected, actual, "left is Rust, right is pure FOL");
-    assert!(actual.stderr.contains("outside the call"), "{actual:?}");
+    for case in [
+        "loan of a thread missing after a fork",
+        "loan of an ended thread after a fork",
+    ] {
+        let (_, stderr) = common::child_outcome::<Api>("thread_child", case);
+        assert!(stderr.contains("outside the call"), "{case}: {stderr}");
+    }
 }
 
 #[test]
