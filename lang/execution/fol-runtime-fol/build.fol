@@ -46,6 +46,9 @@ pro[] build(): non = {
     lib.add_asm("src/closure.asm");
     lib.add_asm("src/foreign.asm");
     lib.add_asm("src/dynamic.asm");
+    lib.add_asm("src/sync.asm");
+    lib.add_asm("src/task.asm");
+    lib.add_asm("src/chan.asm");
     graph.install(lib);
     return;
 };

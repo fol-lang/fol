@@ -23,7 +23,20 @@ pub mod routines {
 }
 
 /// The C library routines the archive may import.
-const IMPORTS: [&str; 3] = ["dlopen", "dlsym", "dlerror"];
+const IMPORTS: [&str; 12] = [
+    "dlerror",
+    "dlopen",
+    "dlsym",
+    "pthread_attr_destroy",
+    "pthread_attr_init",
+    "pthread_attr_setstacksize",
+    "pthread_create",
+    "pthread_detach",
+    "pthread_getspecific",
+    "pthread_join",
+    "pthread_key_create",
+    "pthread_setspecific",
+];
 
 /// Routines without a Rust counterpart that tests call by name.
 const HELPERS: [&str; 5] = [
