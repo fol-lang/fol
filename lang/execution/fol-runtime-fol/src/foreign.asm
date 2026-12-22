@@ -52,7 +52,7 @@ fn __fol_foreign_expand(text: ptr, len: u64, value: u64, out: ptr) -> void {
     mov r13, [rsp + 8]
     lea rdi, [r13 + 24]
     mov esi, 1
-    call @fol_rt_alloc
+    call @__fol_rt_own_alloc
     mov r14, rax
     mov [r15], rax
     mov rdi, r12
@@ -265,7 +265,7 @@ fn __fol_foreign_list(count: u64, owned: u64, out: ptr) -> ptr {
     lea rdi, [rdi + rsi + 2]
     shl rdi, 3
     mov esi, 8
-    call @fol_rt_alloc
+    call @__fol_rt_own_alloc
     mov [rax], rbx
     lea rcx, [rax + 8]
     mov [r12], rcx
@@ -304,7 +304,7 @@ fn __fol_foreign_list(count: u64, owned: u64, out: ptr) -> ptr {
     mov rdi, [rsp + 8]
     inc rdi
     mov esi, 1
-    call @fol_rt_alloc
+    call @__fol_rt_own_alloc
     mov [rbp + r13*8 + 8], rax
     lea rcx, [rbp + r12*8 + 16]
     mov [rcx + r13*8], rax

@@ -41,7 +41,7 @@ msg_row_size:
     mov r12, rax
     mov edi, 24
     mov esi, 8
-    call @fol_rt_alloc
+    call @__fol_rt_own_alloc
     mov [rax], r12
     mov [rax + 8], r13
     mov [rax + 16], r14
@@ -103,16 +103,11 @@ msg_row_size:
     jz .push
     mov edi, 32
     mov esi, 8
-    call @fol_rt_alloc
+    call @__fol_rt_own_alloc
     mov [r14], rax
     mov r14, rax
     mov rcx, [rbx + 8]
     mov [r14 + 24], rcx
-    mov rdi, rcx
-    mov rsi, [rbx + 16]
-    xor edx, edx
-    mov rcx, r14
-    call @fol_rt_vec_new
     jmp .append
 .push:
     mov r14, [r14]
@@ -121,7 +116,7 @@ msg_row_size:
     mov rsi, r13
     mov rdx, [rbx + 8]
     mov rcx, [rbx + 16]
-    call @fol_rt_vec_push
+    call @__fol_rt_own_push
 .done:
     add rsp, 16
     pop r14; pop r13; pop r12; pop rbp; pop rbx

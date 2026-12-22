@@ -164,6 +164,39 @@ msg_truncate:
     jmp .done
 }
 
+// Appends a row of runtime state to a vector of rows of size bytes, aborting
+// when memory is exhausted.
+.export fn __fol_rt_own_push(vec: ptr, row: ptr, size: u64, align: u64) -> void {
+    push rbx; push r12; push r13; push r14; push r15
+    mov rbx, $vec
+    mov r12, $row
+    mov r13, $size
+    mov r14, [rbx + 16]
+    cmp [rbx + 8], r14
+    jb .has_room
+    mov rdi, [rbx]
+    mov rsi, r14
+    imul rsi, r13
+    add r14, r14
+    mov eax, 4
+    cmovz r14, rax
+    mov rdx, r14
+    imul rdx, r13
+    call @__fol_rt_own_realloc
+    mov [rbx], rax
+    mov [rbx + 16], r14
+.has_room:
+    mov rdi, [rbx + 8]
+    imul rdi, r13
+    add rdi, [rbx]
+    mov rsi, r12
+    mov rdx, r13
+    call @__fol_rt_move
+    inc qword ptr [rbx + 8]
+    pop r15; pop r14; pop r13; pop r12; pop rbx
+    ret
+}
+
 .export fn fol_rt_vec_pop(vec: ptr, out_elem: ptr, elem_size: u64) -> u8 {
     test $vec, $vec
     jz .empty

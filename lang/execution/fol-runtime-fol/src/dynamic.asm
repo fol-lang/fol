@@ -56,7 +56,7 @@ fn __fol_dyn_copy(text: ptr, len: u64) -> ptr {
     mov r12, $len
     lea rdi, [rsi + 1]
     mov esi, 1
-    call @fol_rt_alloc
+    call @__fol_rt_own_alloc
     mov rdi, rax
     mov rsi, rbx
     mov rdx, r12
@@ -137,7 +137,7 @@ fn __fol_dyn_open(alias: ptr, soname: ptr, len: u64, path: ptr, error: ptr) -> p
     jnz .registered
     mov edi, 64
     mov esi, 8
-    call @fol_rt_alloc
+    call @__fol_rt_own_alloc
     mov rbx, rax
     mov rdi, [rsp]
     mov rsi, [rsp + 8]

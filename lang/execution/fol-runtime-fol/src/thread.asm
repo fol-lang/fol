@@ -123,7 +123,7 @@ fn __fol_thread_adopt(record: ptr, tid: u64) -> void {
 .create:
     mov edi, 104
     mov esi, 8
-    call @fol_rt_alloc
+    call @__fol_rt_own_alloc
     mov rbx, rax
     mov [rbx + 8], r12
     mov rax, [r13]
@@ -193,7 +193,7 @@ fn __fol_thread_adopt(record: ptr, tid: u64) -> void {
     imul rsi, r12
     imul rdx, r12
     mov ecx, 8
-    call @fol_rt_realloc
+    call @__fol_rt_own_realloc
     mov [rbx], rax
 .has_room:
     mov rax, [rbx + 8]

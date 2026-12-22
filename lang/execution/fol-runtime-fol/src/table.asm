@@ -57,7 +57,7 @@ msg_item_align:
     mov r15, $cmp_fn
     mov edi, 96
     mov esi, 8
-    call @fol_rt_alloc
+    call @__fol_rt_own_alloc
     mov [rax + 32], rbx
     mov [rax + 40], r12
     mov [rax + 48], r13
@@ -239,7 +239,7 @@ fn __fol_tab_add_chunk(tab: ptr, at: u64) -> ptr {
     mov rdx, r13
     shl rdx, 5
     mov ecx, 8
-    call @fol_rt_realloc
+    call @__fol_rt_own_realloc
     mov [rbx + 8], rax
     mov [rbx + 24], r13
 .has_room:
@@ -275,7 +275,7 @@ fn __fol_tab_resize_chunk(tab: ptr, chunk: ptr, cap: u64) -> void {
     mov rdx, r13
     imul rdx, [rbx + 64]
     mov rcx, [rbx + 40]
-    call @fol_rt_realloc
+    call @__fol_rt_own_realloc
     mov [r12 + 16], rax
     mov rdi, [r12 + 24]
     mov rsi, [r12 + 8]
@@ -283,7 +283,7 @@ fn __fol_tab_resize_chunk(tab: ptr, chunk: ptr, cap: u64) -> void {
     mov rdx, r13
     imul rdx, [rbx + 72]
     mov rcx, [rbx + 56]
-    call @fol_rt_realloc
+    call @__fol_rt_own_realloc
     mov [r12 + 24], rax
     mov [r12 + 8], r13
     pop r13; pop r12; pop rbx
@@ -575,7 +575,7 @@ fn __fol_tab_split(tab: ptr, index: u64) -> void {
     jz .done
     shl rdi, 5
     mov esi, 8
-    call @fol_rt_alloc
+    call @__fol_rt_own_alloc
     mov [r12 + 8], rax
     mov rcx, [rbx + 16]
     mov [r12 + 24], rcx
@@ -699,7 +699,7 @@ fn __fol_tab_split(tab: ptr, index: u64) -> void {
     jz .done
     mov rdi, [rbx + 32]
     mov rsi, [rbx + 40]
-    call @fol_rt_alloc
+    call @__fol_rt_own_alloc
     mov rdi, rax
     mov rsi, r12
     mov rdx, [rbx + 32]

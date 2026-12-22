@@ -7,9 +7,13 @@ msg_align:
 msg_layout:
     .ascii "fol runtime fault: invalid allocation layout\0"
 msg_failed:
-    .ascii "fol runtime fault: allocation failed\0"
+    .ascii "fol runtime fault: allocation failed\n\0"
 msg_realloc_failed:
-    .ascii "fol runtime fault: reallocation failed\0"
+    .ascii "fol runtime fault: reallocation failed\n\0"
+msg_memory:
+    .ascii "memory allocation of \0"
+msg_bytes_failed:
+    .ascii " bytes failed\n\0"
 
 // Sixteen heap shards of 1024 bytes each: +0 lock, +8 bump cursor,
 // +16 bump end, +32 one free list head per size class.
@@ -242,6 +246,39 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
     ret
 }
 
+// Ends the process after printing msg. No attempt catches it.
+fn __fol_rt_alloc_fault(msg: ptr) -> void {
+    sub rsp, 8
+    call @__fol_rt_write_z
+    call @__fol_rt_die
+    add rsp, 8
+    ret
+}
+
+// Reports that size bytes of runtime state could not be allocated and aborts.
+.export fn __fol_rt_out_of_memory(size: u64) -> void {
+    push rbx
+    sub rsp, 96
+    mov rbx, $size
+    mov rdi, rsp
+    lea rsi, [rip + @msg_memory]
+    call @__fol_rt_fmt_str
+    mov rdi, rax
+    mov rsi, rbx
+    xor edx, edx
+    call @__fol_rt_fmt_u128
+    mov rdi, rax
+    lea rsi, [rip + @msg_bytes_failed]
+    call @__fol_rt_fmt_str
+    mov byte ptr [rax], 0
+    mov rdi, rsp
+    call @__fol_rt_write_z
+    call @__fol_rt_abort
+    add rsp, 96
+    pop rbx
+    ret
+}
+
 .export fn fol_rt_alloc(size: u64, align: u64) -> ptr {
     push rbx
     push r12
@@ -268,7 +305,33 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
     ret
 .failed:
     lea rdi, [rip + @msg_failed]
-    call @__fol_rt_fault
+    call @__fol_rt_alloc_fault
+    jmp .done
+}
+
+// Allocates zeroed runtime state for a power-of-two alignment, aborting when
+// the size is unrepresentable or memory is exhausted.
+.export fn __fol_rt_own_alloc(size: u64, align: u64) -> ptr {
+    push rbx
+    mov rbx, $size
+    mov rax, $align
+    test rbx, rbx
+    jz .done
+    mov rcx, 0x7fffffffffffffff
+    sub rcx, $align
+    cmp rbx, rcx
+    ja .failed
+    mov edx, 1
+    call @__fol_rt_heap_alloc
+    test rax, rax
+    jz .failed
+.done:
+    pop rbx
+    ret
+.failed:
+    mov rdi, rbx
+    call @__fol_rt_out_of_memory
+    xor eax, eax
     jmp .done
 }
 
@@ -289,7 +352,7 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
 }
 
 .export fn fol_rt_realloc(p: ptr, old_size: u64, new_size: u64, align: u64) -> ptr {
-    push rbx; push rbp; push r12; push r13; push r14
+    push rbx; push r12; push r13; push r14; push r15
     mov rbx, $p
     mov r12, $old_size
     mov r13, $new_size
@@ -308,6 +371,69 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
     mov rdi, r13
     mov rsi, r14
     call @__fol_rt_check_layout
+    mov rdi, rbx
+    mov rsi, r12
+    mov rdx, r13
+    mov rcx, r14
+    call @__fol_rt_heap_resize
+    test rax, rax
+    jz .failed
+    jmp .done
+.release:
+    mov rdi, rbx
+    call @__fol_rt_heap_free
+    mov rax, r14
+    jmp .done
+.fresh:
+    mov rdi, r13
+    mov rsi, r14
+    call @fol_rt_alloc
+.done:
+    pop r15; pop r14; pop r13; pop r12; pop rbx
+    ret
+.failed:
+    lea rdi, [rip + @msg_realloc_failed]
+    call @__fol_rt_alloc_fault
+    jmp .done
+}
+
+// Grows runtime state like fol_rt_realloc under the rules of
+// __fol_rt_own_alloc.
+.export fn __fol_rt_own_realloc(p: ptr, old_size: u64, new_size: u64, align: u64) -> ptr {
+    push rbx
+    mov rbx, $new_size
+    test $old_size, $old_size
+    jz .fresh
+    mov rax, 0x7fffffffffffffff
+    sub rax, $align
+    cmp rbx, rax
+    ja .failed
+    call @__fol_rt_heap_resize
+    test rax, rax
+    jz .failed
+.done:
+    pop rbx
+    ret
+.fresh:
+    mov rdi, rbx
+    mov rsi, $align
+    pop rbx
+    jmp @__fol_rt_own_alloc
+.failed:
+    mov rdi, rbx
+    call @__fol_rt_out_of_memory
+    xor eax, eax
+    jmp .done
+}
+
+// Resizes a block, zeroing what it gains. Returns null and keeps the block when
+// memory is exhausted.
+fn __fol_rt_heap_resize(p: ptr, old_size: u64, new_size: u64, align: u64) -> ptr {
+    push rbx; push rbp; push r12; push r13; push r14
+    mov rbx, $p
+    mov r12, $old_size
+    mov r13, $new_size
+    mov r14, $align
     // Resize in place while the block has room for the new size.
     mov rbp, [rbx - 16]
     mov rcx, rbp
@@ -365,7 +491,7 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
     mov rdx, 1
     call @__fol_rt_heap_alloc
     test rax, rax
-    jz .failed
+    jz .done
     mov rbp, rax
     mov rdi, rax
     mov rsi, rbx
@@ -376,21 +502,10 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
     mov rdi, rbx
     call @__fol_rt_heap_free
     mov rax, rbp
-    jmp .done
-.release:
-    mov rdi, rbx
-    call @__fol_rt_heap_free
-    mov rax, r14
-    jmp .done
-.fresh:
-    mov rdi, r13
-    mov rsi, r14
-    call @fol_rt_alloc
 .done:
     pop r14; pop r13; pop r12; pop rbp; pop rbx
     ret
 .failed:
-    lea rdi, [rip + @msg_realloc_failed]
-    call @__fol_rt_fault
+    xor eax, eax
     jmp .done
 }

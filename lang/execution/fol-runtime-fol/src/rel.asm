@@ -21,7 +21,7 @@ fn __fol_rel_wrap(kind: u64, tab: ptr) -> ptr {
     mov r12, $tab
     mov edi, 16
     mov esi, 8
-    call @fol_rt_alloc
+    call @__fol_rt_own_alloc
     mov [rax], rbx
     mov [rax + 8], r12
     add rsp, 8

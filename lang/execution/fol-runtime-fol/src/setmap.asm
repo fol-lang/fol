@@ -206,7 +206,7 @@ fn __fol_map_stash(local: ptr, val: ptr, size: u64) -> ptr {
     jbe .copy
     mov rdi, r13
     mov esi, 1
-    call @fol_rt_alloc
+    call @__fol_rt_own_alloc
 .copy:
     mov rdi, rax
     mov rsi, r12

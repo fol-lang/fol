@@ -256,7 +256,7 @@ fn __fol_pair_grow(set: ptr, additional: u64) -> void {
     shl rax, 4
     add rdi, rax
     mov esi, 16
-    call @fol_rt_alloc
+    call @__fol_rt_own_alloc
     mov [rsp], rax
     lea rcx, [r12 - 1]
     mov [rsp + 8], rcx
@@ -379,7 +379,7 @@ fn __fol_pair_push(vec: ptr) -> void {
     mov rsi, rsp
     mov edx, 16
     mov ecx, 8
-    call @fol_rt_vec_push
+    call @__fol_rt_own_push
     mov r10, [rsp]
     mov r11, [rsp + 8]
     add rsp, 24
@@ -418,7 +418,7 @@ fn __fol_pair_load(row: ptr, null_msg: ptr) -> void {
     mov r13, rax
     mov edi, 32
     mov esi, 8
-    call @fol_rt_alloc
+    call @__fol_rt_own_alloc
     mov r14, rax
     mov r15d, 1
 .table:
@@ -441,7 +441,7 @@ fn __fol_pair_load(row: ptr, null_msg: ptr) -> void {
     sub rsp, 8
     mov edi, 152
     mov esi, 8
-    call @fol_rt_alloc
+    call @__fol_rt_own_alloc
     mov qword ptr [rax], 1
     add rsp, 8
     ret
@@ -796,7 +796,7 @@ fn __fol_rec_member(rec: ptr, row: ptr, null_msg: ptr, mask: u64) -> u8 {
 .wrap:
     mov edi, 16
     mov esi, 8
-    call @fol_rt_alloc
+    call @__fol_rt_own_alloc
     mov [rax], r13
     mov [rax + 8], r12
 .done:

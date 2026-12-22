@@ -119,7 +119,7 @@ fn __fol_rt_arg_scan(index: u64, dst: ptr, cap: u64) -> i64 {
     mov r12, rax
     lea rdi, [r12 + 1]
     mov esi, 1
-    call @fol_rt_alloc
+    call @__fol_rt_own_alloc
     mov r13, rax
     mov rdi, rbx
     mov rsi, rax
