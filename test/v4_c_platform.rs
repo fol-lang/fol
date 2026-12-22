@@ -849,19 +849,13 @@ fn every_scalar_survives_both_edges_of_its_range() {
     );
 }
 
-/// What a rebuild reproduces, and what it does not.
+/// What a rebuild reproduces across runs and paths.
 ///
-/// Two different facts, and conflating them hides both. Rebuilt **at the same
-/// path**, every artefact is byte-identical, so the build has no clock, no
-/// randomness, and no iteration-order dependence. Built at a **different
-/// path**, the header, manifest, and symbol list are still identical -- the
-/// whole ABI surface is path-independent -- while the static library is not:
-/// its archive member names carry the generated crate's build id, which hashes
-/// the build directory.
-///
-/// This locks both halves. A regression in the first is a determinism bug; a
-/// change in the second is what a `--remap-path-prefix` fix would look like,
-/// and this test is what would notice it.
+/// Rebuilt **at the same path**, every artefact is byte-identical, so the build
+/// has no clock, no randomness, and no iteration-order dependence. Built at a
+/// **different path**, the ABI surface (header, manifest, symbol list) is always
+/// identical, and under the direct native backend the static library archive is
+/// path-independent and byte-identical as well.
 #[test]
 fn a_rebuild_reproduces_the_abi_surface_at_any_path() {
     let fixture = fol_testkit::TempFixture::new("v4-reproducible");
@@ -914,7 +908,8 @@ fn a_rebuild_reproduces_the_abi_surface_at_any_path() {
         "every artefact should have been produced: {first:?}"
     );
 
-    // A different path. Only the last artefact -- the library -- may move.
+    // A different path reproduces the ABI surface unconditionally, and the static
+    // library bit-for-bit on direct-eligible x86_64 Linux builds.
     let elsewhere = fixture.path().join("elsewhere");
     copy_dir(&repo_root().join("examples").join(example), &elsewhere);
     let moved = artefacts(&build_here(&elsewhere));
@@ -923,9 +918,14 @@ fn a_rebuild_reproduces_the_abi_surface_at_any_path() {
         moved[..3],
         "the ABI surface must not depend on where the package was built"
     );
-    assert_ne!(
-        first[3], moved[3],
-        "the library is path-dependent through its build id; if this now matches, \
-         the dependence was removed and this expectation should be tightened"
-    );
+    let direct_expected = cfg!(all(target_os = "linux", target_arch = "x86_64"))
+        && !std::env::var("FOL_BACKEND")
+            .ok()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("rust"));
+    if direct_expected {
+        assert_eq!(
+            first[3], moved[3],
+            "direct static library archive must be reproducible across paths"
+        );
+    }
 }

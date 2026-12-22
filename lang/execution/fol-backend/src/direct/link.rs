@@ -66,18 +66,36 @@ pub fn link_direct_dev_binary(
 ) -> BackendResult<BackendArtifact> {
     let paths = crate::emit::prepare_backend_build_paths(output_root)?;
     let direct_dir = PathBuf::from(&paths.build_root).join("direct");
-    fs::create_dir_all(&direct_dir).map_err(|error| {
-        BackendError::new(
+    let seq = LINK_STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let stage_dir = direct_dir.join(format!("stage_{}.{seq}", std::process::id()));
+    let mut created = false;
+    let mut last_err = None;
+    for _ in 0..4 {
+        match fs::create_dir_all(&stage_dir) {
+            Ok(()) => {
+                created = true;
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                last_err = Some(error);
+            }
+            Err(error) => {
+                last_err = Some(error);
+                break;
+            }
+        }
+    }
+    if !created {
+        return Err(BackendError::new(
             BackendErrorKind::BuildFailure,
             format!(
-                "failed to create direct build dir '{}': {error}",
-                direct_dir.display()
+                "failed to create direct stage dir '{}': {}",
+                stage_dir.display(),
+                last_err.expect("creation error")
             ),
-        )
-    })?;
-
-    let seq = LINK_STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let obj_path = direct_dir.join(format!("fol_direct_{}.{seq}.o", std::process::id()));
+        ));
+    }
+    let obj_path = stage_dir.join("fol_direct.o");
     let result = link_direct_dev_binary_inner(
         session,
         config,
@@ -91,6 +109,7 @@ pub fn link_direct_dev_binary(
 
     if !config.keep_build_dir {
         let _ = fs::remove_file(&obj_path);
+        let _ = fs::remove_dir(&stage_dir);
         let _ = fs::remove_dir(&direct_dir);
     }
 
@@ -244,6 +263,10 @@ fn link_direct_dev_binary_inner(
                 ),
             ));
         }
+        if let Err(error) = normalize_ar_archive_determinism(&staged_binary) {
+            let _ = fs::remove_file(&staged_binary);
+            return Err(error);
+        }
         fs::rename(&staged_binary, &final_binary).map_err(|error| {
             let _ = fs::remove_file(&staged_binary);
             BackendError::new(
@@ -261,11 +284,20 @@ fn link_direct_dev_binary_inner(
         });
     }
 
+    let use_static_runtime = product_kind == BackendProductKind::SharedLibrary
+        || config.build_profile != crate::BackendBuildProfile::Debug;
     let runtime_archive = if plan.needs_runtime_archive {
-        Some(cached_direct_runtime_archive(
-            paths,
-            &config.machine_target,
-        )?)
+        if use_static_runtime {
+            Some((
+                cached_direct_static_runtime_archive(paths, &config.machine_target)?,
+                true,
+            ))
+        } else {
+            Some((
+                cached_direct_runtime_archive(paths, &config.machine_target)?,
+                false,
+            ))
+        }
     } else {
         None
     };
@@ -297,14 +329,20 @@ fn link_direct_dev_binary_inner(
     if let Some(link_plan) = &config.native_link_plan {
         cmd.args(native_link_plan_to_cc_args(link_plan, product_kind));
     }
-    if let Some(archive) = &runtime_archive {
+    if let Some((archive, is_static)) = &runtime_archive {
         cmd.arg(archive);
-        if let Some(dir) = archive.parent() {
-            cmd.arg("-Xlinker").arg("-rpath").arg("-Xlinker").arg(dir);
+        if *is_static {
+            if product_kind == BackendProductKind::SharedLibrary {
+                cmd.arg("-Wl,--exclude-libs,ALL");
+            }
+            cmd.args(["-lpthread", "-ldl", "-lm"]);
+        } else {
+            if let Some(dir) = archive.parent() {
+                cmd.arg("-Xlinker").arg("-rpath").arg("-Xlinker").arg(dir);
+            }
+            cmd.arg("-lm");
         }
-        cmd.arg("-lm");
-    }
-    if product_kind == BackendProductKind::SharedLibrary && config.abi_exports.is_some() {
+    } else if product_kind == BackendProductKind::SharedLibrary && config.abi_exports.is_some() {
         cmd.arg("-lpthread");
     }
 
@@ -344,6 +382,73 @@ fn link_direct_dev_binary_inner(
         crate_root: direct_dir.display().to_string(),
         binary_path: final_binary.display().to_string(),
     })
+}
+
+fn normalize_ar_archive_determinism(path: &Path) -> BackendResult<()> {
+    let mut bytes = fs::read(path).map_err(|error| {
+        BackendError::new(
+            BackendErrorKind::BuildFailure,
+            format!(
+                "failed to read static archive '{}': {error}",
+                path.display()
+            ),
+        )
+    })?;
+    if !normalize_ar_bytes_in_place(&mut bytes) {
+        return Ok(());
+    }
+    fs::write(path, &bytes).map_err(|error| {
+        BackendError::new(
+            BackendErrorKind::BuildFailure,
+            format!(
+                "failed to write deterministic archive '{}': {error}",
+                path.display()
+            ),
+        )
+    })
+}
+
+fn normalize_ar_bytes_in_place(bytes: &mut [u8]) -> bool {
+    if bytes.len() < 8 || &bytes[..8] != b"!<arch>\n" {
+        return false;
+    }
+    let mut pos = 8usize;
+    while let Some(header_end) = pos.checked_add(60) {
+        if header_end > bytes.len() || &bytes[pos + 58..header_end] != b"`\n" {
+            break;
+        }
+        let size_str = std::str::from_utf8(&bytes[pos + 48..pos + 58])
+            .ok()
+            .map(str::trim)
+            .unwrap_or("");
+        let Ok(member_size) = size_str.parse::<usize>() else {
+            break;
+        };
+        let Some(payload_end) = header_end.checked_add(member_size) else {
+            break;
+        };
+        if payload_end > bytes.len() {
+            break;
+        }
+        let name = &bytes[pos..pos + 16];
+        if name == b"//              " {
+            // Preserve GNU extended-filename table header spaces untouched.
+        } else if name == b"/               " || name == b"/SYM64/         " {
+            bytes[pos + 16..pos + 28].copy_from_slice(b"0           ");
+            bytes[pos + 28..pos + 34].copy_from_slice(b"0     ");
+            bytes[pos + 34..pos + 40].copy_from_slice(b"0     ");
+        } else {
+            bytes[pos + 16..pos + 28].copy_from_slice(b"0           ");
+            bytes[pos + 28..pos + 34].copy_from_slice(b"0     ");
+            bytes[pos + 34..pos + 40].copy_from_slice(b"0     ");
+            bytes[pos + 40..pos + 48].copy_from_slice(b"644     ");
+        }
+        let Some(next) = payload_end.checked_add(member_size & 1) else {
+            break;
+        };
+        pos = next;
+    }
+    true
 }
 
 fn assemble_standalone_asm_objects(
@@ -719,4 +824,84 @@ pub fn patch_elf64_symbol_visibility(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_ar_bytes_in_place;
+
+    fn make_ar_member(
+        name: &str,
+        mtime: &str,
+        uid: &str,
+        gid: &str,
+        mode: &str,
+        payload: &[u8],
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(
+            format!(
+                "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+                name,
+                mtime,
+                uid,
+                gid,
+                mode,
+                payload.len()
+            )
+            .as_bytes(),
+        );
+        out.extend_from_slice(payload);
+        if payload.len() % 2 == 1 {
+            out.push(b'\n');
+        }
+        out
+    }
+
+    #[test]
+    fn normalize_ar_bytes_handles_symtab_strtab_odd_members_and_truncated_input() {
+        let mut archive = b"!<arch>\n".to_vec();
+        archive.extend_from_slice(&make_ar_member(
+            "/",
+            "1700000001",
+            "1000",
+            "1000",
+            "0",
+            &[0; 4],
+        ));
+        archive.extend_from_slice(&make_ar_member("//", "", "", "", "", b"long_name.o/\n"));
+        archive.extend_from_slice(&make_ar_member(
+            "fol_direct.o/",
+            "1700000099",
+            "1000",
+            "100",
+            "100664",
+            b"abc",
+        ));
+
+        assert!(normalize_ar_bytes_in_place(&mut archive));
+        assert_eq!(&archive[8 + 16..8 + 28], b"0           ");
+        assert_eq!(&archive[8 + 28..8 + 34], b"0     ");
+        assert_eq!(&archive[8 + 34..8 + 40], b"0     ");
+        let strtab_off = 8 + 60 + 4;
+        assert_eq!(&archive[strtab_off + 16..strtab_off + 48], &[b' '; 32]);
+        let obj_off = strtab_off + 60 + 14;
+        assert_eq!(&archive[obj_off + 16..obj_off + 28], b"0           ");
+        assert_eq!(&archive[obj_off + 28..obj_off + 34], b"0     ");
+        assert_eq!(&archive[obj_off + 34..obj_off + 40], b"0     ");
+        assert_eq!(&archive[obj_off + 40..obj_off + 48], b"644     ");
+        assert_eq!(&archive[obj_off + 60..obj_off + 63], b"abc");
+
+        let mut truncated = b"!<arch>\n".to_vec();
+        truncated.extend_from_slice(
+            format!(
+                "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+                "a.o/", "999", "1", "1", "600", 500
+            )
+            .as_bytes(),
+        );
+        let snap = truncated.clone();
+        assert!(normalize_ar_bytes_in_place(&mut truncated));
+        assert_eq!(truncated, snap);
+    }
 }

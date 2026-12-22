@@ -1447,31 +1447,45 @@ fn emit_backend_artifact_routing_and_direct_dev_priority() {
         "unexpected wasm rejection: {err}"
     );
 
-    // 2. Auto routing on eligible program builds via DirectDev and cleans up direct_dir when !keep_build_dir.
-    let auto_out = fol_testkit::TempFixture::new("route_auto_out");
-    let auto_cfg = BackendConfig {
-        target: BackendTarget::Rust,
-        build_profile: BackendBuildProfile::Debug,
-        mode: BackendMode::BuildArtifact,
-        keep_build_dir: false,
-        ..BackendConfig::default()
-    };
-    let auto_art =
-        emit_backend_artifact(&session, &auto_cfg, auto_out.path()).expect("Auto debug build");
-    let BackendArtifact::CompiledBinary {
-        crate_root,
-        binary_path,
-    } = auto_art
-    else {
-        panic!("expected CompiledBinary");
-    };
-    assert!(
-        !Path::new(&crate_root).exists(),
-        "build dir '{}' should be cleaned up when keep_build_dir=false",
-        crate_root
-    );
-    let (code, _, _) = run_binary(Path::new(&binary_path), &[]);
-    assert_eq!(code, Some(7));
+    // 2. Auto routing on eligible program builds via direct backend across all build profiles.
+    for profile in [
+        BackendBuildProfile::Debug,
+        BackendBuildProfile::Release,
+        BackendBuildProfile::ReleaseFast,
+        BackendBuildProfile::ReleaseSmall,
+    ] {
+        let auto_out = fol_testkit::TempFixture::new("route_auto_out");
+        let auto_cfg = BackendConfig {
+            target: BackendTarget::Rust,
+            build_profile: profile,
+            mode: BackendMode::BuildArtifact,
+            keep_build_dir: false,
+            ..BackendConfig::default()
+        };
+        let auto_art =
+            emit_backend_artifact(&session, &auto_cfg, auto_out.path()).expect("Auto direct build");
+        let BackendArtifact::CompiledBinary {
+            crate_root,
+            binary_path,
+        } = auto_art
+        else {
+            panic!("expected CompiledBinary");
+        };
+        if super::DirectBackendPreference::from_env() != super::DirectBackendPreference::Rust {
+            assert_eq!(
+                Path::new(&crate_root).file_name().and_then(|n| n.to_str()),
+                Some("direct"),
+                "Auto routing for {profile:?} must select the direct backend (got {crate_root})"
+            );
+        }
+        assert!(
+            !Path::new(&crate_root).exists(),
+            "build dir '{}' should be cleaned up when keep_build_dir=false ({profile:?})",
+            crate_root
+        );
+        let (code, _, _) = run_binary(Path::new(&binary_path), &[]);
+        assert_eq!(code, Some(7));
+    }
 
     // 3. Auto routing with keep_build_dir=true preserves rustc generated crate directory.
     let keep_out = fol_testkit::TempFixture::new("route_keep_out");

@@ -1816,9 +1816,7 @@ pub fn emit_backend_artifact(
             crate::direct::DirectBackendPreference::Direct => {
                 return crate::direct::emit_direct_dev_binary(session, config, output_root);
             }
-            crate::direct::DirectBackendPreference::Auto
-                if config.build_profile == BackendBuildProfile::Debug =>
-            {
+            crate::direct::DirectBackendPreference::Auto => {
                 if let Ok(plan) = crate::direct::check_direct_eligibility(session, config) {
                     return crate::direct::emit_direct_dev_binary_with_plan(
                         session,
@@ -1828,7 +1826,6 @@ pub fn emit_backend_artifact(
                     );
                 }
             }
-            crate::direct::DirectBackendPreference::Auto => {}
         }
     }
     if let Some(plan) = &config.auxiliary_rust_plan {
