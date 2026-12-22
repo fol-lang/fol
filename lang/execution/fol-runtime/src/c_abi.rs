@@ -3464,6 +3464,56 @@ unsafe fn fol_str_from_c_str(ptr: *const u8, len: u64) -> crate::memo::FolStr {
     crate::memo::FolStr::new(cow_str_from_c_str(ptr, len).into_owned())
 }
 
+unsafe fn fol_vec_i64_from_c_vec(vec: *const FolCVec) -> crate::memo::FolVec<i64> {
+    crate::memo::FolVec::from_items(slice_from_c_vec::<i64>(vec).to_vec())
+}
+
+unsafe fn fol_vec_u8_from_c_vec(vec: *const FolCVec) -> crate::memo::FolVec<u8> {
+    crate::memo::FolVec::from_items(slice_from_c_vec::<u8>(vec).to_vec())
+}
+
+unsafe fn fol_vec_str_from_c_vec(vec: *const FolCVec) -> crate::memo::FolVec<crate::memo::FolStr> {
+    let raw = slice_from_c_vec::<FolCStr>(vec);
+    let mut items = Vec::with_capacity(raw.len());
+    for item in raw {
+        items.push(fol_str_from_c_str(item.ptr, item.len));
+    }
+    crate::memo::FolVec::from_items(items)
+}
+
+fn write_c_str_from_fol_str(out: *mut FolCStr, value: crate::memo::FolStr) {
+    if !out.is_null() {
+        write_c_str(out, alloc_c_str_from_fol_str(value));
+    }
+}
+
+fn write_c_vec_i64(out: *mut FolCVec, vec: crate::memo::FolVec<i64>) {
+    write_c_vec_from_slice(out, vec.as_slice());
+}
+
+fn write_c_vec_u8(out: *mut FolCVec, vec: crate::memo::FolVec<u8>) {
+    write_c_vec_from_slice(out, vec.as_slice());
+}
+
+fn write_c_vec_str(out: *mut FolCVec, vec: crate::memo::FolVec<crate::memo::FolStr>) {
+    if out.is_null() {
+        return;
+    }
+    let items: Vec<FolCStr> = vec
+        .into_vec()
+        .into_iter()
+        .map(alloc_c_str_from_fol_str)
+        .collect();
+    write_c_vec_from_slice(out, &items);
+}
+
+fn run_hosted<R, F: FnOnce() -> R>(f: F) -> R {
+    catch_ffi_panic(
+        "fol runtime fault: hosted call panicked",
+        std::panic::AssertUnwindSafe(f),
+    )
+}
+
 // Strings, bytes, floats, threads, and randomness.
 
 #[no_mangle]
@@ -3804,6 +3854,843 @@ pub extern "C" fn fol_rt_write_bytes(p_ptr: *const u8, p_len: u64, data: *const 
     let path = unsafe { fol_str_from_c_str(p_ptr, p_len) };
     let bytes = unsafe { slice_from_c_vec::<u8>(data) };
     crate::std::write_bytes(path, crate::memo::FolVec::from_items(bytes.to_vec()))
+}
+
+// Hosted runtime hooks (stdin, diagnostics, atomics, FS, subprocesses, networking, POSIX/Unix).
+
+macro_rules! export_void_to_i64 {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name() -> i64 {
+                run_hosted(crate::std::$rust_fn)
+            }
+        )*
+    };
+}
+
+macro_rules! export_void_to_str {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(out: *mut FolCStr) {
+                let res = run_hosted(crate::std::$rust_fn);
+                write_c_str_from_fol_str(out, res);
+            }
+        )*
+    };
+}
+
+macro_rules! export_void_to_vec_i64 {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(out: *mut FolCVec) {
+                let res = run_hosted(crate::std::$rust_fn);
+                write_c_vec_i64(out, res);
+            }
+        )*
+    };
+}
+
+macro_rules! export_void_to_vec_str {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(out: *mut FolCVec) {
+                let res = run_hosted(crate::std::$rust_fn);
+                write_c_vec_str(out, res);
+            }
+        )*
+    };
+}
+
+macro_rules! export_i64_to_i64 {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(a: i64) -> i64 {
+                run_hosted(move || crate::std::$rust_fn(a))
+            }
+        )*
+    };
+}
+
+macro_rules! export_i64_to_str {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(a: i64, out: *mut FolCStr) {
+                let res = run_hosted(move || crate::std::$rust_fn(a));
+                write_c_str_from_fol_str(out, res);
+            }
+        )*
+    };
+}
+
+macro_rules! export_i64_to_vec_i64 {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(a: i64, out: *mut FolCVec) {
+                let res = run_hosted(move || crate::std::$rust_fn(a));
+                write_c_vec_i64(out, res);
+            }
+        )*
+    };
+}
+
+macro_rules! export_i64_to_vec_str {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(a: i64, out: *mut FolCVec) {
+                let res = run_hosted(move || crate::std::$rust_fn(a));
+                write_c_vec_str(out, res);
+            }
+        )*
+    };
+}
+
+macro_rules! export_i64_2_to_i64 {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(a: i64, b: i64) -> i64 {
+                run_hosted(move || crate::std::$rust_fn(a, b))
+            }
+        )*
+    };
+}
+
+macro_rules! export_i64_bool_to_i64 {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(a: i64, b: u8) -> i64 {
+                run_hosted(move || crate::std::$rust_fn(a, b != 0))
+            }
+        )*
+    };
+}
+
+macro_rules! export_i64_2_to_vec_u8 {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(a: i64, b: i64, out: *mut FolCVec) {
+                let res = run_hosted(move || crate::std::$rust_fn(a, b));
+                write_c_vec_u8(out, res);
+            }
+        )*
+    };
+}
+
+macro_rules! export_i64_3_to_i64 {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(a: i64, b: i64, c: i64) -> i64 {
+                run_hosted(move || crate::std::$rust_fn(a, b, c))
+            }
+        )*
+    };
+}
+
+macro_rules! export_i64_3_to_vec_i64 {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(a: i64, b: i64, c: i64, out: *mut FolCVec) {
+                let res = run_hosted(move || crate::std::$rust_fn(a, b, c));
+                write_c_vec_i64(out, res);
+            }
+        )*
+    };
+}
+
+macro_rules! export_i64_3_to_vec_u8 {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(a: i64, b: i64, c: i64, out: *mut FolCVec) {
+                let res = run_hosted(move || crate::std::$rust_fn(a, b, c));
+                write_c_vec_u8(out, res);
+            }
+        )*
+    };
+}
+
+macro_rules! export_i64_4_to_i64 {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(a: i64, b: i64, c: i64, d: i64) -> i64 {
+                run_hosted(move || crate::std::$rust_fn(a, b, c, d))
+            }
+        )*
+    };
+}
+
+macro_rules! export_str_to_i64 {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(ptr: *const u8, len: u64) -> i64 {
+                let s = unsafe { fol_str_from_c_str(ptr, len) };
+                run_hosted(move || crate::std::$rust_fn(s))
+            }
+        )*
+    };
+}
+
+macro_rules! export_str_to_str {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(ptr: *const u8, len: u64, out: *mut FolCStr) {
+                let s = unsafe { fol_str_from_c_str(ptr, len) };
+                let res = run_hosted(move || crate::std::$rust_fn(s));
+                write_c_str_from_fol_str(out, res);
+            }
+        )*
+    };
+}
+
+macro_rules! export_str_to_vec_str {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(ptr: *const u8, len: u64, out: *mut FolCVec) {
+                let s = unsafe { fol_str_from_c_str(ptr, len) };
+                let res = run_hosted(move || crate::std::$rust_fn(s));
+                write_c_vec_str(out, res);
+            }
+        )*
+    };
+}
+
+macro_rules! export_str_i64_to_i64 {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(ptr: *const u8, len: u64, a: i64) -> i64 {
+                let s = unsafe { fol_str_from_c_str(ptr, len) };
+                run_hosted(move || crate::std::$rust_fn(s, a))
+            }
+        )*
+    };
+}
+
+macro_rules! export_str_i64_2_to_i64 {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(ptr: *const u8, len: u64, a: i64, b: i64) -> i64 {
+                let s = unsafe { fol_str_from_c_str(ptr, len) };
+                run_hosted(move || crate::std::$rust_fn(s, a, b))
+            }
+        )*
+    };
+}
+
+macro_rules! export_str2_to_i64 {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(
+                a_ptr: *const u8,
+                a_len: u64,
+                b_ptr: *const u8,
+                b_len: u64,
+            ) -> i64 {
+                let a = unsafe { fol_str_from_c_str(a_ptr, a_len) };
+                let b = unsafe { fol_str_from_c_str(b_ptr, b_len) };
+                run_hosted(move || crate::std::$rust_fn(a, b))
+            }
+        )*
+    };
+}
+
+macro_rules! export_vec_i64_to_i64 {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(v: *const FolCVec) -> i64 {
+                let items = unsafe { fol_vec_i64_from_c_vec(v) };
+                run_hosted(move || crate::std::$rust_fn(items))
+            }
+        )*
+    };
+}
+
+macro_rules! export_vec_i64_i64_to_vec_i64 {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(v: *const FolCVec, a: i64, out: *mut FolCVec) {
+                let items = unsafe { fol_vec_i64_from_c_vec(v) };
+                let res = run_hosted(move || crate::std::$rust_fn(items, a));
+                write_c_vec_i64(out, res);
+            }
+        )*
+    };
+}
+
+macro_rules! export_i64_vec_u8_to_i64 {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(a: i64, bytes: *const FolCVec) -> i64 {
+                let data = unsafe { fol_vec_u8_from_c_vec(bytes) };
+                run_hosted(move || crate::std::$rust_fn(a, data))
+            }
+        )*
+    };
+}
+
+macro_rules! export_i64_2_vec_u8_to_i64 {
+    ($($c_name:ident => $rust_fn:ident),* $(,)?) => {
+        $(
+            #[no_mangle]
+            pub extern "C" fn $c_name(a: i64, b: i64, bytes: *const FolCVec) -> i64 {
+                let data = unsafe { fol_vec_u8_from_c_vec(bytes) };
+                run_hosted(move || crate::std::$rust_fn(a, b, data))
+            }
+        )*
+    };
+}
+
+export_void_to_i64!(
+    fol_rt_os_error_kind => os_error_kind,
+    fol_rt_signal_pending => signal_pending,
+    fol_rt_inotify_open => inotify_open,
+    fol_rt_epoll_open => epoll_open,
+    fol_rt_fd_ioctl_rc => fd_ioctl_rc,
+    fol_rt_process_ppid => process_ppid,
+    fol_rt_process_setsid => process_setsid,
+);
+
+export_void_to_str!(
+    fol_rt_read_line => read_line,
+    fol_rt_read_all => read_all,
+    fol_rt_backtrace => backtrace,
+    fol_rt_os_error => os_error,
+    fol_rt_sys_hostname => sys_hostname,
+);
+
+export_void_to_vec_i64!(
+    fol_rt_pipe_open => pipe_open,
+    fol_rt_process_ids => process_ids,
+);
+
+export_void_to_vec_str!(
+    fol_rt_env_vars => env_vars,
+    fol_rt_sys_uname => sys_uname,
+);
+
+export_i64_to_i64!(
+    fol_rt_tz_offset_sec => tz_offset_sec,
+    fol_rt_atomic_new => atomic_new,
+    fol_rt_atomic_load => atomic_load,
+    fol_rt_file_flush => file_flush,
+    fol_rt_file_sync => file_sync,
+    fol_rt_file_close => file_close,
+    fol_rt_file_unlock => file_unlock,
+    fol_rt_child_pid => child_pid,
+    fol_rt_child_try_wait => child_try_wait,
+    fol_rt_child_wait => child_wait,
+    fol_rt_tcp_accept => tcp_accept,
+    fol_rt_tcp_close => tcp_close,
+    fol_rt_signal_trap => signal_trap,
+    fol_rt_fs_umask => fs_umask,
+    fol_rt_fd_close => fd_close,
+    fol_rt_fd_dup => fd_dup,
+    fol_rt_fd_adopt => fd_adopt,
+    fol_rt_fd_raw => fd_raw,
+    fol_rt_timerfd_read => timerfd_read,
+    fol_rt_eventfd_open => eventfd_open,
+    fol_rt_eventfd_read => eventfd_read,
+    fol_rt_unix_accept => unix_accept,
+    fol_rt_mmap_close => mmap_close,
+    fol_rt_mmap_len => mmap_len,
+    fol_rt_mmap_sync => mmap_sync,
+    fol_rt_tty_getpgrp => tty_getpgrp,
+    fol_rt_process_getpgid => process_getpgid,
+    fol_rt_process_set_pdeathsig => process_set_pdeathsig,
+    fol_rt_sys_conf => sys_conf,
+);
+
+export_i64_to_str!(
+    fol_rt_tcp_read => tcp_read,
+    fol_rt_tcp_local_addr => tcp_local_addr,
+    fol_rt_tcp_try_read => tcp_try_read,
+    fol_rt_tcp_peer_addr => tcp_peer_addr,
+    fol_rt_tty_name => tty_name,
+);
+
+export_i64_to_vec_i64!(
+    fol_rt_time_parts => time_parts,
+    fol_rt_fd_stat => fd_stat,
+    fol_rt_signalfd_read => signalfd_read,
+    fol_rt_unix_socketpair => unix_socketpair,
+    fol_rt_unix_peer_cred => unix_peer_cred,
+    fol_rt_tty_size => tty_size,
+    fol_rt_tty_getattr => tty_getattr,
+    fol_rt_sys_getrlimit => sys_getrlimit,
+);
+
+export_i64_to_vec_str!(
+    fol_rt_udp_recv_from => udp_recv_from,
+    fol_rt_inotify_read => inotify_read,
+);
+
+export_i64_2_to_i64!(
+    fol_rt_atomic_store => atomic_store,
+    fol_rt_atomic_add => atomic_add,
+    fol_rt_child_kill => child_kill,
+    fol_rt_tcp_set_timeout => tcp_set_timeout,
+    fol_rt_tcp_shutdown => tcp_shutdown,
+    fol_rt_fd_chmod => fd_chmod,
+    fol_rt_fd_truncate => fd_truncate,
+    fol_rt_inotify_unwatch => inotify_unwatch,
+    fol_rt_fd_dup2 => fd_dup2,
+    fol_rt_eventfd_signal => eventfd_signal,
+    fol_rt_sock_get_opt => sock_get_opt,
+    fol_rt_mmap_read_u32 => mmap_read_u32,
+    fol_rt_tty_setpgrp => tty_setpgrp,
+    fol_rt_process_setpgid => process_setpgid,
+    fol_rt_kill_pid => kill_pid,
+);
+
+export_i64_bool_to_i64!(
+    fol_rt_tcp_set_nodelay => tcp_set_nodelay,
+    fol_rt_fd_set_nonblock => fd_set_nonblock,
+);
+
+export_i64_2_to_vec_u8!(
+    fol_rt_file_read => file_read,
+    fol_rt_tcp_read_bytes => tcp_read_bytes,
+    fol_rt_tcp_try_read_bytes => tcp_try_read_bytes,
+    fol_rt_udp_recv_bytes => udp_recv_bytes,
+    fol_rt_fd_read => fd_read,
+);
+
+export_i64_3_to_i64!(
+    fol_rt_atomic_cas => atomic_cas,
+    fol_rt_file_seek => file_seek,
+    fol_rt_fd_chown => fd_chown,
+    fol_rt_timerfd_arm => timerfd_arm,
+    fol_rt_fd_ioctl_int => fd_ioctl_int,
+    fol_rt_sock_set_opt => sock_set_opt,
+    fol_rt_mmap_write_u32 => mmap_write_u32,
+    fol_rt_sys_setrlimit => sys_setrlimit,
+);
+
+export_i64_3_to_vec_i64!(
+    fol_rt_epoll_wait => epoll_wait,
+    fol_rt_unix_recv_fds => unix_recv_fds,
+);
+
+export_i64_3_to_vec_u8!(
+    fol_rt_file_pread => file_pread,
+    fol_rt_mmap_read_bytes => mmap_read_bytes,
+);
+
+export_i64_4_to_i64!(
+    fol_rt_epoll_ctl => epoll_ctl,
+    fol_rt_mmap_fill_u32 => mmap_fill_u32,
+);
+
+export_str_to_i64!(
+    fol_rt_remove_dir_all => remove_dir_all,
+    fol_rt_permissions => permissions,
+    fol_rt_set_current_dir => set_current_dir,
+    fol_rt_tcp_listen => tcp_listen,
+    fol_rt_tcp_connect => tcp_connect,
+    fol_rt_udp_bind => udp_bind,
+    fol_rt_shm_unlink => shm_unlink,
+    fol_rt_process_set_name => process_set_name,
+);
+
+export_str_to_str!(
+    fol_rt_dir_list => dir_list,
+    fol_rt_read_link => read_link,
+    fol_rt_realpath => realpath,
+    fol_rt_temp_file => temp_file,
+);
+
+export_str_to_vec_str!(
+    fol_rt_dir_entries => dir_entries,
+    fol_rt_dns_resolve => dns_resolve,
+);
+
+export_str_i64_to_i64!(
+    fol_rt_set_permissions => set_permissions,
+    fol_rt_file_open => file_open,
+    fol_rt_tcp_connect_timeout => tcp_connect_timeout,
+    fol_rt_file_chmod => file_chmod,
+    fol_rt_file_truncate => file_truncate,
+    fol_rt_file_mkfifo => file_mkfifo,
+    fol_rt_unix_connect => unix_connect,
+    fol_rt_memfd_create => memfd_create,
+);
+
+export_str_i64_2_to_i64!(
+    fol_rt_file_utimens => file_utimens,
+    fol_rt_unix_listen => unix_listen,
+    fol_rt_shm_open => shm_open,
+);
+
+export_str2_to_i64!(
+    fol_rt_make_symlink => make_symlink,
+    fol_rt_create_file_new => create_file_new,
+    fol_rt_file_hard_link => file_hard_link,
+);
+
+export_vec_i64_to_i64!(
+    fol_rt_time_from_parts => time_from_parts,
+    fol_rt_signalfd_open => signalfd_open,
+);
+
+export_vec_i64_i64_to_vec_i64!(
+    fol_rt_file_poll_read => file_poll_read,
+    fol_rt_poll_read => poll_read,
+);
+
+export_i64_vec_u8_to_i64!(
+    fol_rt_file_write => file_write,
+    fol_rt_tcp_write_bytes => tcp_write_bytes,
+    fol_rt_fd_write => fd_write,
+);
+
+export_i64_2_vec_u8_to_i64!(
+    fol_rt_file_pwrite => file_pwrite,
+    fol_rt_mmap_write_bytes => mmap_write_bytes,
+);
+
+// Hosted hooks with unique parameter or return shapes.
+
+#[no_mangle]
+pub extern "C" fn fol_rt_tty_isatty(handle: i64) -> u8 {
+    u8::from(run_hosted(move || crate::std::tty_isatty(handle)))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_timerfd_open(monotonic: u8) -> i64 {
+    run_hosted(move || crate::std::timerfd_open(monotonic != 0))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_sys_getrusage(children: u8, out: *mut FolCVec) {
+    let res = run_hosted(move || crate::std::sys_getrusage(children != 0));
+    write_c_vec_i64(out, res);
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_child_wait_info(handle: i64, block: u8, out: *mut FolCVec) {
+    let res = run_hosted(move || crate::std::child_wait_info(handle, block != 0));
+    write_c_vec_i64(out, res);
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_file_lock(handle: i64, exclusive: u8, wait: u8) -> i64 {
+    run_hosted(move || crate::std::file_lock(handle, exclusive != 0, wait != 0))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_pty_open(cols: i64, rows: i64, xpix: i64, ypix: i64, out: *mut FolCVec) {
+    let res = run_hosted(move || crate::std::pty_open(cols, rows, xpix, ypix));
+    write_c_vec_i64(out, res);
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_pty_resize(
+    master: i64,
+    cols: i64,
+    rows: i64,
+    xpix: i64,
+    ypix: i64,
+) -> i64 {
+    run_hosted(move || crate::std::pty_resize(master, cols, rows, xpix, ypix))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_mmap_open(
+    handle: i64,
+    offset: i64,
+    length: i64,
+    prot: i64,
+    shared: u8,
+) -> i64 {
+    run_hosted(move || crate::std::mmap_open(handle, offset, length, prot, shared != 0))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_mmap_fill_rect_u32(
+    map: i64,
+    stride_px: i64,
+    x: i64,
+    y: i64,
+    w: i64,
+    h: i64,
+    value: i64,
+) -> i64 {
+    run_hosted(move || crate::std::mmap_fill_rect_u32(map, stride_px, x, y, w, h, value))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_file_is_link(p_ptr: *const u8, p_len: u64) -> u8 {
+    let path = unsafe { fol_str_from_c_str(p_ptr, p_len) };
+    u8::from(run_hosted(move || crate::std::file_is_link(path)))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_fs_statvfs(p_ptr: *const u8, p_len: u64, out: *mut FolCVec) {
+    let path = unsafe { fol_str_from_c_str(p_ptr, p_len) };
+    let res = run_hosted(move || crate::std::fs_statvfs(path));
+    write_c_vec_i64(out, res);
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_file_stat(
+    p_ptr: *const u8,
+    p_len: u64,
+    follow_links: u8,
+    out: *mut FolCVec,
+) {
+    let path = unsafe { fol_str_from_c_str(p_ptr, p_len) };
+    let res = run_hosted(move || crate::std::file_stat(path, follow_links != 0));
+    write_c_vec_i64(out, res);
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_file_chown(
+    p_ptr: *const u8,
+    p_len: u64,
+    uid: i64,
+    gid: i64,
+    follow: u8,
+) -> i64 {
+    let path = unsafe { fol_str_from_c_str(p_ptr, p_len) };
+    run_hosted(move || crate::std::file_chown(path, uid, gid, follow != 0))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_temp_file_in(
+    d_ptr: *const u8,
+    d_len: u64,
+    p_ptr: *const u8,
+    p_len: u64,
+    out: *mut FolCStr,
+) {
+    let dir = unsafe { fol_str_from_c_str(d_ptr, d_len) };
+    let prefix = unsafe { fol_str_from_c_str(p_ptr, p_len) };
+    let res = run_hosted(move || crate::std::temp_file_in(dir, prefix));
+    write_c_str_from_fol_str(out, res);
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_tcp_write(handle: i64, p_ptr: *const u8, p_len: u64) -> i64 {
+    let payload = unsafe { fol_str_from_c_str(p_ptr, p_len) };
+    run_hosted(move || crate::std::tcp_write(handle, payload))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_inotify_watch(
+    handle: i64,
+    p_ptr: *const u8,
+    p_len: u64,
+    mask: i64,
+) -> i64 {
+    let path = unsafe { fol_str_from_c_str(p_ptr, p_len) };
+    run_hosted(move || crate::std::inotify_watch(handle, path, mask))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_udp_send_to(
+    handle: i64,
+    a_ptr: *const u8,
+    a_len: u64,
+    p_ptr: *const u8,
+    p_len: u64,
+) -> i64 {
+    let addr = unsafe { fol_str_from_c_str(a_ptr, a_len) };
+    let payload = unsafe { fol_str_from_c_str(p_ptr, p_len) };
+    run_hosted(move || crate::std::udp_send_to(handle, addr, payload))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_udp_send_bytes(
+    handle: i64,
+    a_ptr: *const u8,
+    a_len: u64,
+    bytes: *const FolCVec,
+) -> i64 {
+    let addr = unsafe { fol_str_from_c_str(a_ptr, a_len) };
+    let data = unsafe { fol_vec_u8_from_c_vec(bytes) };
+    run_hosted(move || crate::std::udp_send_bytes(handle, addr, data))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_fd_poll(
+    handles: *const FolCVec,
+    events: *const FolCVec,
+    timeout_ms: i64,
+    out: *mut FolCVec,
+) {
+    let h = unsafe { fol_vec_i64_from_c_vec(handles) };
+    let e = unsafe { fol_vec_i64_from_c_vec(events) };
+    let res = run_hosted(move || crate::std::fd_poll(h, e, timeout_ms));
+    write_c_vec_i64(out, res);
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_tcp_try_write_bytes(
+    handle: i64,
+    bytes: *const FolCVec,
+    offset: i64,
+) -> i64 {
+    let data = unsafe { fol_vec_u8_from_c_vec(bytes) };
+    run_hosted(move || crate::std::tcp_try_write_bytes(handle, data, offset))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_fd_ioctl(
+    handle: i64,
+    request: i64,
+    bytes: *const FolCVec,
+    out: *mut FolCVec,
+) {
+    let data = unsafe { fol_vec_u8_from_c_vec(bytes) };
+    let res = run_hosted(move || crate::std::fd_ioctl(handle, request, data));
+    write_c_vec_u8(out, res);
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_unix_send_fds(
+    handle: i64,
+    bytes: *const FolCVec,
+    fds: *const FolCVec,
+) -> i64 {
+    let data = unsafe { fol_vec_u8_from_c_vec(bytes) };
+    let fd_list = unsafe { fol_vec_i64_from_c_vec(fds) };
+    run_hosted(move || crate::std::unix_send_fds(handle, data, fd_list))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_tty_setattr(handle: i64, action: i64, attrs: *const FolCVec) -> i64 {
+    let values = unsafe { fol_vec_i64_from_c_vec(attrs) };
+    run_hosted(move || crate::std::tty_setattr(handle, action, values))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_child_spawn(
+    cmd_ptr: *const u8,
+    cmd_len: u64,
+    args: *const FolCVec,
+) -> i64 {
+    let cmd = unsafe { fol_str_from_c_str(cmd_ptr, cmd_len) };
+    let argv = unsafe { fol_vec_str_from_c_vec(args) };
+    run_hosted(move || crate::std::child_spawn(cmd, argv))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_run_capture(
+    cmd_ptr: *const u8,
+    cmd_len: u64,
+    args: *const FolCVec,
+    out: *mut FolCVec,
+) {
+    let cmd = unsafe { fol_str_from_c_str(cmd_ptr, cmd_len) };
+    let argv = unsafe { fol_vec_str_from_c_vec(args) };
+    let res = run_hosted(move || crate::std::run_capture(cmd, argv));
+    write_c_vec_str(out, res);
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_run_input(
+    cmd_ptr: *const u8,
+    cmd_len: u64,
+    args: *const FolCVec,
+    in_ptr: *const u8,
+    in_len: u64,
+    out: *mut FolCVec,
+) {
+    let cmd = unsafe { fol_str_from_c_str(cmd_ptr, cmd_len) };
+    let argv = unsafe { fol_vec_str_from_c_vec(args) };
+    let input = unsafe { fol_str_from_c_str(in_ptr, in_len) };
+    let res = run_hosted(move || crate::std::run_input(cmd, argv, input));
+    write_c_vec_str(out, res);
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_child_spawn_io(
+    cmd_ptr: *const u8,
+    cmd_len: u64,
+    args: *const FolCVec,
+    streams: *const FolCVec,
+) -> i64 {
+    let cmd = unsafe { fol_str_from_c_str(cmd_ptr, cmd_len) };
+    let argv = unsafe { fol_vec_str_from_c_vec(args) };
+    let stdio = unsafe { fol_vec_i64_from_c_vec(streams) };
+    run_hosted(move || crate::std::child_spawn_io(cmd, argv, stdio))
+}
+
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub extern "C" fn fol_rt_mmap_blit_alpha(
+    map: i64,
+    stride_px: i64,
+    x: i64,
+    y: i64,
+    w: i64,
+    h: i64,
+    alpha: *const FolCVec,
+    fg_rgb: i64,
+    bg_rgb: i64,
+) -> i64 {
+    let mask = unsafe { fol_vec_u8_from_c_vec(alpha) };
+    run_hosted(move || {
+        crate::std::mmap_blit_alpha(map, stride_px, x, y, w, h, mask, fg_rgb, bg_rgb)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_pty_spawn(
+    slave: i64,
+    prog_ptr: *const u8,
+    prog_len: u64,
+    args: *const FolCVec,
+    cwd_ptr: *const u8,
+    cwd_len: u64,
+    env_overrides: *const FolCVec,
+) -> i64 {
+    let prog = unsafe { fol_str_from_c_str(prog_ptr, prog_len) };
+    let argv = unsafe { fol_vec_str_from_c_vec(args) };
+    let cwd = unsafe { fol_str_from_c_str(cwd_ptr, cwd_len) };
+    let env = unsafe { fol_vec_str_from_c_vec(env_overrides) };
+    run_hosted(move || crate::std::pty_spawn(slave, prog, argv, cwd, env))
+}
+
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub extern "C" fn fol_rt_child_spawn_ex(
+    prog_ptr: *const u8,
+    prog_len: u64,
+    args: *const FolCVec,
+    cwd_ptr: *const u8,
+    cwd_len: u64,
+    env: *const FolCVec,
+    streams: *const FolCVec,
+    flags: i64,
+) -> i64 {
+    let prog = unsafe { fol_str_from_c_str(prog_ptr, prog_len) };
+    let argv = unsafe { fol_vec_str_from_c_vec(args) };
+    let cwd = unsafe { fol_str_from_c_str(cwd_ptr, cwd_len) };
+    let env_list = unsafe { fol_vec_str_from_c_vec(env) };
+    let stdio = unsafe { fol_vec_i64_from_c_vec(streams) };
+    run_hosted(move || crate::std::child_spawn_ex(prog, argv, cwd, env_list, stdio, flags))
 }
 
 // Crypto and codec fast-paths.
@@ -6765,5 +7652,337 @@ mod tests {
             fol_rt_logic_attempt(invoke_corrupt_once, std::ptr::null_mut()),
             0
         );
+    }
+
+    fn empty_c_vec() -> FolCVec {
+        FolCVec {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        }
+    }
+
+    fn read_c_vec_i64(vec: FolCVec) -> Vec<i64> {
+        unsafe { slice_from_c_vec::<i64>(&vec).to_vec() }
+    }
+
+    fn read_c_vec_u8(vec: FolCVec) -> Vec<u8> {
+        unsafe { slice_from_c_vec::<u8>(&vec).to_vec() }
+    }
+
+    fn read_c_vec_str(vec: FolCVec) -> Vec<String> {
+        unsafe { slice_from_c_vec::<FolCStr>(&vec) }
+            .iter()
+            .map(|item| read_c_str(*item))
+            .collect()
+    }
+
+    fn make_c_vec_str(items: &[&str]) -> FolCVec {
+        let mut out = empty_c_vec();
+        let raw: Vec<FolCStr> = items
+            .iter()
+            .map(|s| FolCStr {
+                ptr: s.as_ptr(),
+                len: s.len() as u64,
+            })
+            .collect();
+        write_c_vec_from_slice(&mut out, &raw);
+        out
+    }
+
+    #[test]
+    fn hosted_atomics_time_env_and_diagnostics_roundtrip() {
+        let h = fol_rt_atomic_new(10);
+        assert!(h > 0);
+        assert_eq!(fol_rt_atomic_load(h), 10);
+        assert_eq!(fol_rt_atomic_store(h, 25), 0);
+        assert_eq!(fol_rt_atomic_load(h), 25);
+        assert_eq!(fol_rt_atomic_add(h, 5), 25);
+        assert_eq!(fol_rt_atomic_load(h), 30);
+        assert_eq!(fol_rt_atomic_cas(h, 99, 100), 30);
+        assert_eq!(fol_rt_atomic_cas(h, 30, 42), 30);
+        assert_eq!(fol_rt_atomic_load(h), 42);
+
+        let millis = 1_700_000_000_123i64;
+        let mut parts = empty_c_vec();
+        fol_rt_time_parts(millis, &mut parts);
+        let p = read_c_vec_i64(parts);
+        assert_eq!(p.len(), 9);
+        assert_eq!(p[0], 2023);
+        assert_eq!(p[6], 123);
+        assert_eq!(fol_rt_time_from_parts(&parts), millis);
+
+        let tz = fol_rt_tz_offset_sec(1_700_000_000);
+        assert!((-12 * 3600..=14 * 3600).contains(&tz));
+
+        let mut env = empty_c_vec();
+        fol_rt_env_vars(&mut env);
+        let vars = read_c_vec_str(env);
+        assert!(!vars.is_empty());
+        assert!(vars.iter().all(|entry| entry.contains('=')));
+
+        let missing = "/nonexistent/fol/c_abi/os_error_probe";
+        let mut ignored = empty_c_str();
+        assert_eq!(
+            fol_rt_read_file(missing.as_ptr(), missing.len() as u64, &mut ignored),
+            0
+        );
+        assert_eq!(fol_rt_os_error_kind(), 1);
+        let mut err_msg = empty_c_str();
+        fol_rt_os_error(&mut err_msg);
+        assert!(!read_c_str(err_msg).is_empty());
+
+        let mut bt = empty_c_str();
+        fol_rt_backtrace(&mut bt);
+        assert!(!read_c_str(bt).is_empty());
+    }
+
+    #[test]
+    fn hosted_filesystem_handles_and_posix_fs_roundtrip() {
+        let dir = std::env::temp_dir().join(format!(
+            "fol_c_abi_fs_{}_{}",
+            std::process::id(),
+            crate::std::mono_ns()
+        ));
+        let dir_str = dir.to_string_lossy().into_owned();
+        assert_eq!(fol_rt_make_dir(dir_str.as_ptr(), dir_str.len() as u64), 0);
+
+        let mut tmp_in = empty_c_str();
+        let prefix = "probe-";
+        fol_rt_temp_file_in(
+            dir_str.as_ptr(),
+            dir_str.len() as u64,
+            prefix.as_ptr(),
+            prefix.len() as u64,
+            &mut tmp_in,
+        );
+        let file_path = read_c_str(tmp_in);
+        assert!(!file_path.is_empty());
+
+        let h = fol_rt_file_open(file_path.as_ptr(), file_path.len() as u64, 3);
+        assert!(h > 0);
+        let mut payload = empty_c_vec();
+        write_c_vec_from_slice(&mut payload, b"abcdef");
+        assert_eq!(fol_rt_file_write(h, &payload), 6);
+        assert_eq!(fol_rt_file_flush(h), 0);
+        assert_eq!(fol_rt_file_seek(h, 2, 0), 2);
+        let mut read_buf = empty_c_vec();
+        fol_rt_file_read(h, 4, &mut read_buf);
+        assert_eq!(read_c_vec_u8(read_buf), b"cdef");
+
+        let mut fstat = empty_c_vec();
+        fol_rt_fd_stat(h, &mut fstat);
+        let fs_vals = read_c_vec_i64(fstat);
+        assert_eq!(fs_vals.len(), 13);
+        assert_eq!(fs_vals[7], 6);
+
+        let mut pwrite_buf = empty_c_vec();
+        write_c_vec_from_slice(&mut pwrite_buf, b"XY");
+        assert_eq!(fol_rt_file_pwrite(h, 1, &pwrite_buf), 2);
+        let mut pread_buf = empty_c_vec();
+        fol_rt_file_pread(h, 0, 6, &mut pread_buf);
+        assert_eq!(read_c_vec_u8(pread_buf), b"aXYdef");
+        assert_eq!(fol_rt_file_close(h), 0);
+
+        let mut pstat = empty_c_vec();
+        fol_rt_file_stat(file_path.as_ptr(), file_path.len() as u64, 1, &mut pstat);
+        assert_eq!(read_c_vec_i64(pstat)[7], 6);
+
+        let mut resolved = empty_c_str();
+        fol_rt_realpath(file_path.as_ptr(), file_path.len() as u64, &mut resolved);
+        assert!(!read_c_str(resolved).is_empty());
+
+        let link_path = dir.join("sym.lnk").to_string_lossy().into_owned();
+        assert_eq!(
+            fol_rt_make_symlink(
+                file_path.as_ptr(),
+                file_path.len() as u64,
+                link_path.as_ptr(),
+                link_path.len() as u64,
+            ),
+            0
+        );
+        assert_eq!(
+            fol_rt_file_is_link(link_path.as_ptr(), link_path.len() as u64),
+            1
+        );
+        let mut link_target = empty_c_str();
+        fol_rt_read_link(link_path.as_ptr(), link_path.len() as u64, &mut link_target);
+        assert_eq!(read_c_str(link_target), file_path);
+
+        let mut entries = empty_c_vec();
+        fol_rt_dir_entries(dir_str.as_ptr(), dir_str.len() as u64, &mut entries);
+        assert_eq!(read_c_vec_str(entries).len(), 2);
+
+        let mut listed = empty_c_str();
+        fol_rt_dir_list(dir_str.as_ptr(), dir_str.len() as u64, &mut listed);
+        assert!(read_c_str(listed).contains("sym.lnk"));
+
+        let mut tmp_global = empty_c_str();
+        fol_rt_temp_file(prefix.as_ptr(), prefix.len() as u64, &mut tmp_global);
+        let global_path = read_c_str(tmp_global);
+        assert!(!global_path.is_empty());
+        assert_eq!(
+            fol_rt_remove_file(global_path.as_ptr(), global_path.len() as u64),
+            0
+        );
+
+        let mut vfs = empty_c_vec();
+        fol_rt_fs_statvfs(dir_str.as_ptr(), dir_str.len() as u64, &mut vfs);
+        assert_eq!(read_c_vec_i64(vfs).len(), 8);
+
+        assert_eq!(
+            fol_rt_remove_dir_all(dir_str.as_ptr(), dir_str.len() as u64),
+            0
+        );
+    }
+
+    #[test]
+    fn hosted_pipes_subprocesses_eventfd_and_epoll_roundtrip() {
+        let mut pipe = empty_c_vec();
+        fol_rt_pipe_open(&mut pipe);
+        let fds = read_c_vec_i64(pipe);
+        assert_eq!(fds.len(), 2);
+        let (pr, pw) = (fds[0], fds[1]);
+        assert!(pr > 0 && pw > 0);
+
+        let mut msg = empty_c_vec();
+        write_c_vec_from_slice(&mut msg, b"ping");
+        assert_eq!(fol_rt_fd_write(pw, &msg), 4);
+
+        let mut poll_fds = empty_c_vec();
+        let mut poll_evs = empty_c_vec();
+        write_c_vec_from_slice(&mut poll_fds, &[pr]);
+        write_c_vec_from_slice(&mut poll_evs, &[1i64]);
+        let mut ready = empty_c_vec();
+        fol_rt_fd_poll(&poll_fds, &poll_evs, 1000, &mut ready);
+        assert_eq!(read_c_vec_i64(ready), vec![pr, 1]);
+
+        let mut out_bytes = empty_c_vec();
+        fol_rt_fd_read(pr, 4, &mut out_bytes);
+        assert_eq!(read_c_vec_u8(out_bytes), b"ping");
+        assert_eq!(fol_rt_fd_close(pr), 0);
+        assert_eq!(fol_rt_fd_close(pw), 0);
+
+        let sh = "/bin/sh";
+        let cap_args = make_c_vec_str(&["-c", "printf hello"]);
+        let mut cap_out = empty_c_vec();
+        fol_rt_run_capture(sh.as_ptr(), sh.len() as u64, &cap_args, &mut cap_out);
+        let cap_res = read_c_vec_str(cap_out);
+        assert_eq!(cap_res, vec!["0", "hello", ""]);
+
+        let cat_args = make_c_vec_str(&["-c", "IFS= read -r line; printf '%s' \"$line\""]);
+        let stdin_data = "via-stdin\n";
+        let mut input_out = empty_c_vec();
+        fol_rt_run_input(
+            sh.as_ptr(),
+            sh.len() as u64,
+            &cat_args,
+            stdin_data.as_ptr(),
+            stdin_data.len() as u64,
+            &mut input_out,
+        );
+        assert_eq!(read_c_vec_str(input_out), vec!["0", "via-stdin", ""]);
+
+        let ev = fol_rt_eventfd_open(0);
+        assert!(ev > 0);
+        assert_eq!(fol_rt_eventfd_signal(ev, 3), 0);
+        let ep = fol_rt_epoll_open();
+        assert!(ep > 0);
+        assert_eq!(fol_rt_epoll_ctl(ep, 1, ev, 1), 0);
+        let mut ep_ready = empty_c_vec();
+        fol_rt_epoll_wait(ep, 4, 1000, &mut ep_ready);
+        assert_eq!(read_c_vec_i64(ep_ready), vec![ev, 1]);
+        assert_eq!(fol_rt_eventfd_read(ev), 3);
+        assert_eq!(fol_rt_fd_close(ep), 0);
+        assert_eq!(fol_rt_fd_close(ev), 0);
+    }
+
+    #[test]
+    fn hosted_unix_socketpair_mmap_and_sys_info_roundtrip() {
+        let mut pair = empty_c_vec();
+        fol_rt_unix_socketpair(1, &mut pair);
+        let sp = read_c_vec_i64(pair);
+        assert_eq!(sp.len(), 2);
+        let (sa, sb) = (sp[0], sp[1]);
+        assert!(sa > 0 && sb > 0);
+
+        let mut payload = empty_c_vec();
+        write_c_vec_from_slice(&mut payload, b"unix!");
+        assert_eq!(fol_rt_fd_write(sa, &payload), 5);
+        let mut recv = empty_c_vec();
+        fol_rt_fd_read(sb, 5, &mut recv);
+        assert_eq!(read_c_vec_u8(recv), b"unix!");
+
+        let mut cred = empty_c_vec();
+        fol_rt_unix_peer_cred(sa, &mut cred);
+        let cred_vals = read_c_vec_i64(cred);
+        assert_eq!(cred_vals.len(), 3);
+        assert_eq!(cred_vals[0], fol_rt_process_id());
+        assert_eq!(fol_rt_fd_close(sa), 0);
+        assert_eq!(fol_rt_fd_close(sb), 0);
+
+        let name = "c_abi_mem";
+        let mem = fol_rt_memfd_create(name.as_ptr(), name.len() as u64, 64);
+        assert!(mem > 0);
+        let map = fol_rt_mmap_open(mem, 0, 64, 3, 1);
+        assert!(map > 0);
+        assert_eq!(fol_rt_mmap_len(map), 64);
+        assert_eq!(fol_rt_mmap_write_u32(map, 4, 0x1234_5678), 0);
+        assert_eq!(fol_rt_mmap_read_u32(map, 4), 0x1234_5678);
+        assert_eq!(fol_rt_mmap_close(map), 0);
+        assert_eq!(fol_rt_fd_close(mem), 0);
+
+        let mut uname = empty_c_vec();
+        fol_rt_sys_uname(&mut uname);
+        let u = read_c_vec_str(uname);
+        assert_eq!(u.len(), 5);
+        assert_eq!(u[0], "Linux");
+
+        let mut host = empty_c_str();
+        fol_rt_sys_hostname(&mut host);
+        assert!(!read_c_str(host).is_empty());
+
+        assert!(fol_rt_sys_conf(1) >= 4096);
+        assert!(fol_rt_process_ppid() > 0);
+
+        let mut ids = empty_c_vec();
+        fol_rt_process_ids(&mut ids);
+        assert_eq!(read_c_vec_i64(ids).len(), 4);
+    }
+
+    #[test]
+    fn hosted_tcp_loopback_roundtrip() {
+        let bind_addr = "127.0.0.1:0";
+        let listener = fol_rt_tcp_listen(bind_addr.as_ptr(), bind_addr.len() as u64);
+        assert!(listener > 0);
+
+        let mut local = empty_c_str();
+        fol_rt_tcp_local_addr(listener, &mut local);
+        let addr = read_c_str(local);
+        assert!(addr.starts_with("127.0.0.1:"));
+
+        let addr_for_client = addr.clone();
+        let client_thread = std::thread::spawn(move || {
+            let client = fol_rt_tcp_connect(addr_for_client.as_ptr(), addr_for_client.len() as u64);
+            assert!(client > 0);
+            let msg = "hello-tcp";
+            assert_eq!(fol_rt_tcp_write(client, msg.as_ptr(), msg.len() as u64), 0);
+            let mut reply = empty_c_str();
+            fol_rt_tcp_read(client, &mut reply);
+            assert_eq!(read_c_str(reply), "ack-tcp");
+            assert_eq!(fol_rt_tcp_close(client), 0);
+        });
+
+        let server = fol_rt_tcp_accept(listener);
+        assert!(server > 0);
+        let mut received = empty_c_str();
+        fol_rt_tcp_read(server, &mut received);
+        assert_eq!(read_c_str(received), "hello-tcp");
+        let ack = "ack-tcp";
+        assert_eq!(fol_rt_tcp_write(server, ack.as_ptr(), ack.len() as u64), 0);
+        assert_eq!(fol_rt_tcp_close(server), 0);
+        assert_eq!(fol_rt_tcp_close(listener), 0);
+        client_thread.join().expect("tcp client thread");
     }
 }
