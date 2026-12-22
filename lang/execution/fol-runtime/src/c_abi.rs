@@ -7128,6 +7128,207 @@ pub extern "C" fn fol_rt_logic_once_get_or_init(
     }
 }
 
+static NEXT_ABI_HANDLE_TOKEN: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(1);
+
+struct AbiHandleSlot {
+    hidden_address: usize,
+    size: usize,
+    align: usize,
+    drop_fn: Option<extern "C" fn(*mut u8)>,
+    loans: usize,
+    writes: bool,
+    poisoned: bool,
+}
+
+fn abi_handle_registry() -> &'static Mutex<BTreeMap<(u64, usize), AbiHandleSlot>> {
+    static REGISTRY: OnceLock<Mutex<BTreeMap<(u64, usize), AbiHandleSlot>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_abi_handle_adopt(
+    domain_id: u64,
+    src_ptr: *const u8,
+    size: u64,
+    align: u64,
+    drop_fn: Option<extern "C" fn(*mut u8)>,
+) -> *mut u8 {
+    let Ok(byte_size) = usize::try_from(size) else {
+        return std::ptr::null_mut();
+    };
+    if byte_size > 0 && src_ptr.is_null() {
+        return std::ptr::null_mut();
+    }
+    let alloc_align = if align == 0 {
+        1usize
+    } else {
+        let Ok(a) = usize::try_from(align) else {
+            return std::ptr::null_mut();
+        };
+        if !a.is_power_of_two() {
+            return std::ptr::null_mut();
+        }
+        a
+    };
+    let alloc_size = byte_size.max(1);
+    let Ok(layout) = Layout::from_size_align(alloc_size, alloc_align) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: layout has non-zero size and power-of-two alignment.
+    let raw_ptr = unsafe { std::alloc::alloc(layout) };
+    if raw_ptr.is_null() {
+        return std::ptr::null_mut();
+    }
+    if byte_size > 0 {
+        // SAFETY: src_ptr is non-null and points to `byte_size` valid bytes.
+        unsafe { std::ptr::copy_nonoverlapping(src_ptr, raw_ptr, byte_size) };
+    }
+    let token = match NEXT_ABI_HANDLE_TOKEN.fetch_update(
+        AtomicOrdering::Relaxed,
+        AtomicOrdering::Relaxed,
+        |next| next.checked_add(1),
+    ) {
+        Ok(tok) => tok,
+        Err(_) => {
+            // SAFETY: raw_ptr was allocated with this exact layout above.
+            unsafe { std::alloc::dealloc(raw_ptr, layout) };
+            return std::ptr::null_mut();
+        }
+    };
+    let hidden_address = !(raw_ptr.expose_provenance());
+    let mut slots = abi_handle_registry()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    slots.insert(
+        (domain_id, token),
+        AbiHandleSlot {
+            hidden_address,
+            size: byte_size,
+            align: alloc_align,
+            drop_fn,
+            loans: 0,
+            writes: false,
+            poisoned: false,
+        },
+    );
+    core::ptr::without_provenance_mut(token)
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_abi_handle_lend(domain_id: u64, token: *mut u8) -> *const u8 {
+    if token.is_null() {
+        return std::ptr::null();
+    }
+    let mut slots = abi_handle_registry()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(slot) = slots.get_mut(&(domain_id, token.addr())) else {
+        return std::ptr::null();
+    };
+    if slot.writes || slot.poisoned {
+        return std::ptr::null();
+    }
+    let Some(next_loans) = slot.loans.checked_add(1) else {
+        return std::ptr::null();
+    };
+    slot.loans = next_loans;
+    core::ptr::with_exposed_provenance(!slot.hidden_address)
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_abi_handle_unlend(domain_id: u64, token: *mut u8) {
+    if token.is_null() {
+        return;
+    }
+    let mut slots = abi_handle_registry()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(slot) = slots.get_mut(&(domain_id, token.addr())) {
+        slot.loans = slot.loans.saturating_sub(1);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_abi_handle_lend_mut(domain_id: u64, token: *mut u8) -> *mut u8 {
+    if token.is_null() {
+        return std::ptr::null_mut();
+    }
+    let mut slots = abi_handle_registry()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(slot) = slots.get_mut(&(domain_id, token.addr())) else {
+        return std::ptr::null_mut();
+    };
+    if slot.loans != 0 || slot.writes || slot.poisoned {
+        return std::ptr::null_mut();
+    }
+    slot.writes = true;
+    core::ptr::with_exposed_provenance_mut(!slot.hidden_address)
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_abi_handle_unlend_mut(domain_id: u64, token: *mut u8, poisoned: u8) {
+    if token.is_null() {
+        return;
+    }
+    let mut slots = abi_handle_registry()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(slot) = slots.get_mut(&(domain_id, token.addr())) {
+        slot.writes = false;
+        if poisoned != 0 {
+            slot.poisoned = true;
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_abi_handle_take(
+    domain_id: u64,
+    token: *mut u8,
+    dst_ptr: *mut u8,
+    out_poisoned: *mut u8,
+) -> i32 {
+    if token.is_null() {
+        return 0;
+    }
+    let slot = {
+        let mut slots = abi_handle_registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = (domain_id, token.addr());
+        let Some(existing) = slots.get(&key) else {
+            return 0;
+        };
+        if existing.loans != 0 || existing.writes {
+            return 0;
+        }
+        slots.remove(&key).expect("verified key")
+    };
+    if !out_poisoned.is_null() {
+        // SAFETY: caller provided a valid writable byte pointer.
+        unsafe { *out_poisoned = u8::from(slot.poisoned) };
+    }
+    let raw_ptr = core::ptr::with_exposed_provenance_mut::<u8>(!slot.hidden_address);
+    if slot.poisoned || dst_ptr.is_null() {
+        if let Some(drop_fn) = slot.drop_fn {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = fol_rt_logic_attempt(drop_fn, raw_ptr);
+            }));
+        }
+    } else if slot.size > 0 {
+        // SAFETY: dst_ptr points to at least `slot.size` writable bytes.
+        unsafe { std::ptr::copy_nonoverlapping(raw_ptr, dst_ptr, slot.size) };
+    }
+    let alloc_size = slot.size.max(1);
+    if let Ok(layout) = Layout::from_size_align(alloc_size, slot.align) {
+        // SAFETY: raw_ptr was allocated with this exact layout in fol_rt_abi_handle_adopt.
+        unsafe { std::alloc::dealloc(raw_ptr, layout) };
+    }
+    1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10204,5 +10405,51 @@ mod tests {
                 "base64_decode inp={inp:?}"
             );
         }
+    }
+
+    #[test]
+    fn abi_handle_registry_adopt_lend_poison_zst_and_validation() {
+        assert!(fol_rt_abi_handle_adopt(1, std::ptr::null(), 8, 8, None).is_null());
+        assert!(fol_rt_abi_handle_adopt(1, std::ptr::null(), 0, 3, None).is_null());
+
+        let zst_tok = fol_rt_abi_handle_adopt(77, std::ptr::null(), 0, 1, None);
+        assert!(!zst_tok.is_null());
+        assert!(!fol_rt_abi_handle_lend(77, zst_tok).is_null());
+        assert!(
+            fol_rt_abi_handle_take(77, zst_tok, std::ptr::null_mut(), std::ptr::null_mut()) == 0
+        );
+        fol_rt_abi_handle_unlend(77, zst_tok);
+        let mut poisoned = 99u8;
+        assert_eq!(
+            fol_rt_abi_handle_take(77, zst_tok, std::ptr::null_mut(), &mut poisoned),
+            1
+        );
+        assert_eq!(poisoned, 0);
+        assert_eq!(
+            fol_rt_abi_handle_take(77, zst_tok, std::ptr::null_mut(), &mut poisoned),
+            0
+        );
+
+        let val: i64 = 12345;
+        let tok = fol_rt_abi_handle_adopt(88, (&val as *const i64).cast::<u8>(), 8, 8, None);
+        assert!(!tok.is_null());
+        assert!(fol_rt_abi_handle_lend(89, tok).is_null());
+        let ptr_mut = fol_rt_abi_handle_lend_mut(88, tok);
+        assert!(!ptr_mut.is_null());
+        assert!(fol_rt_abi_handle_lend(88, tok).is_null());
+        fol_rt_abi_handle_unlend_mut(88, tok, 1);
+        assert!(fol_rt_abi_handle_lend(88, tok).is_null());
+        let mut out_val: i64 = 0;
+        assert_eq!(
+            fol_rt_abi_handle_take(
+                88,
+                tok,
+                (&mut out_val as *mut i64).cast::<u8>(),
+                &mut poisoned
+            ),
+            1
+        );
+        assert_eq!(poisoned, 1);
+        assert_eq!(out_val, 0);
     }
 }

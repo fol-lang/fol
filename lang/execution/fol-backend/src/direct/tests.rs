@@ -15512,11 +15512,61 @@ int main(void) {
         let cb_cfg = make_abi_lib_config(
             ResolvedArtifactKind::StaticLibrary,
             "v4_c_export_callback",
-            vec![export_req("fold", "fol_cb_fold")],
+            vec![export_req("fold", "fol_fold")],
         );
-        let cb_err =
-            check_direct_eligibility(&cb_session, &cb_cfg).expect_err("callback must be deferred");
-        assert_eq!(cb_err.code, "abi-exports-unsupported-type");
+        let cb_plan = check_direct_eligibility(&cb_session, &cb_cfg)
+            .expect("callback export should now be direct-eligible");
+        assert!(cb_plan.entry_routine.is_none());
+
+        let cb_out = fol_testkit::TempFixture::new("direct_abi_cb_exec");
+        let cb_artifact = emit_backend_artifact(&cb_session, &cb_cfg, cb_out.path())
+            .expect("callback static lib should emit directly");
+        let BackendArtifact::CompiledBinary {
+            binary_path: cb_lib,
+            ..
+        } = cb_artifact
+        else {
+            panic!("expected CompiledBinary for callback static lib");
+        };
+        if let Some(cc) = fol_testkit::c_compiler() {
+            let hdr_dir = cb_out.path().join("inc");
+            fs::create_dir_all(&hdr_dir).unwrap();
+            let cb_surface = crate::abi::surface::resolve_surface(
+                &cb_session,
+                "v4_c_export_callback",
+                1,
+                0,
+                &cb_cfg.abi_exports.as_ref().unwrap().exports,
+                cb_cfg.machine_target.clone(),
+            )
+            .unwrap();
+            let hdr = crate::abi::header::render_header(&cb_surface);
+            fs::write(hdr_dir.join("v4_c_export_callback.h"), hdr).unwrap();
+            let bin = cb_out.path().join("cb_consumer");
+            let link = std::process::Command::new(&cc)
+                .arg("-std=c11")
+                .arg("-I")
+                .arg(&hdr_dir)
+                .arg(cb_dir.join("consumer.c"))
+                .arg(&cb_lib)
+                .args(["-lpthread", "-ldl", "-lm", "-o"])
+                .arg(&bin)
+                .output()
+                .expect("cc should run");
+            assert!(
+                link.status.success(),
+                "callback consumer link failed:\n{}",
+                String::from_utf8_lossy(&link.stderr)
+            );
+            let run = std::process::Command::new(&bin)
+                .output()
+                .expect("callback consumer should run");
+            let stdout = String::from_utf8_lossy(&run.stdout);
+            assert!(
+                run.status.success() && stdout.contains("all callback checks passed"),
+                "callback consumer failed:\n{stdout}"
+            );
+        }
 
         let h_dir = repo_root().join("examples/v4_c_export_handle");
         let h_ws = lowered_workspace_from_entry_path(&h_dir.join("src/lib.fol"));
@@ -15545,9 +15595,9 @@ int main(void) {
                 },
             ],
         );
-        let h_err = check_direct_eligibility(&h_session, &h_cfg)
-            .expect_err("opaque handle must be deferred");
-        assert_eq!(h_err.code, "abi-exports-handle");
+        let h_plan = check_direct_eligibility(&h_session, &h_cfg)
+            .expect("opaque handle export should now be direct-eligible");
+        assert!(h_plan.needs_runtime_archive);
     }
 
     #[test]

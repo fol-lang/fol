@@ -1462,21 +1462,13 @@ fn validate_direct_abi_export_surface(
     let mut needs_runtime = false;
 
     for routine in surface.interface.facing(fol_abi::AbiFacing::Export) {
-        if routine.handle.is_some() {
-            return Err(DirectIneligibleReason::new(
-                "abi-exports-handle",
-                format!(
-                    "C ABI export '{}' uses opaque handles, deferred to standard backend",
-                    routine.symbol
-                ),
-            ));
-        }
         for param in &routine.parameters {
             validate_direct_abi_type(
                 table,
                 param.type_id,
                 false,
                 false,
+                true,
                 &mut needs_runtime,
                 &mut HashSet::new(),
             )?;
@@ -1484,6 +1476,7 @@ fn validate_direct_abi_export_surface(
         validate_direct_abi_type(
             table,
             routine.result,
+            true,
             true,
             true,
             &mut needs_runtime,
@@ -1495,6 +1488,7 @@ fn validate_direct_abi_export_surface(
                 *error_type,
                 true,
                 false,
+                true,
                 &mut needs_runtime,
                 &mut HashSet::new(),
             )?;
@@ -1542,6 +1536,7 @@ fn validate_direct_abi_type(
     id: fol_abi::AbiTypeId,
     outbound: bool,
     allow_void: bool,
+    top_level: bool,
     needs_runtime: &mut bool,
     visiting: &mut HashSet<fol_abi::AbiTypeId>,
 ) -> Result<(), DirectIneligibleReason> {
@@ -1570,6 +1565,37 @@ fn validate_direct_abi_type(
             *needs_runtime = true;
             Ok(())
         }
+        Some(fol_abi::AbiType::OpaqueHandle { .. }) if outbound || top_level => {
+            *needs_runtime = true;
+            Ok(())
+        }
+        Some(fol_abi::AbiType::Callback {
+            parameters,
+            result,
+            context,
+            keeper_record,
+        }) if !outbound
+            && top_level
+            && *context == fol_abi::CallbackContextSlot::First
+            && keeper_record.is_none() =>
+        {
+            for &cb_param in parameters {
+                if matches!(table.get(cb_param), Some(fol_abi::AbiType::BorrowedString)) {
+                    *needs_runtime = true;
+                    continue;
+                }
+                validate_direct_abi_type(
+                    table,
+                    cb_param,
+                    true,
+                    false,
+                    false,
+                    needs_runtime,
+                    visiting,
+                )?;
+            }
+            validate_direct_abi_type(table, *result, false, true, false, needs_runtime, visiting)
+        }
         Some(fol_abi::AbiType::Record { fields, align, .. }) => {
             if align.is_some_and(|a| a > 16) {
                 Err(DirectIneligibleReason::new(
@@ -1585,6 +1611,7 @@ fn validate_direct_abi_type(
                         table,
                         field.type_id,
                         outbound,
+                        false,
                         false,
                         needs_runtime,
                         visiting,
@@ -1609,6 +1636,7 @@ fn validate_direct_abi_type(
                             table,
                             payload,
                             outbound,
+                            false,
                             false,
                             needs_runtime,
                             visiting,
