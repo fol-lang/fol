@@ -226,6 +226,7 @@ fn write_err_z(z: ptr) -> void {
     mov rbx, rsi
     mov r12, rdx
     call @__fol_rt_attempt_abort
+    call @__fol_rt_exit_claim
     mov rdi, r13
     call @write_err_z
     mov edi, 2
