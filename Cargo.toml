@@ -91,6 +91,12 @@ path = "test/native_products.rs"
 name = "native_runtime_containers"
 path = "test/native_runtime_containers.rs"
 
+# The text slice of the pure-FOL runtime against the Rust runtime, routine by
+# routine through the shared C signatures.
+[[test]]
+name = "native_runtime_str"
+path = "test/native_runtime_str.rs"
+
 # M5's scalar C export slice. Builds a FOL library, installs it, and compiles a
 # C program against the installed prefix using the generated header.
 [[test]]
