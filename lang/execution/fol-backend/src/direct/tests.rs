@@ -7329,6 +7329,2112 @@ fn direct_phase5e2_global_const_operand_clone_and_nested_default_relation_global
     assert_eq!(out.0, Some(6), "unexpected run output: {out:?}");
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn direct_foreign_call_libm_scalars_handles_records_buffers_and_cstrings() {
+    use fol_build::link_plan::{NativeLinkAtom, NativeLinkPlan};
+    use fol_build::native::{NativeArtifactKind, NativeLinkMode};
+    use fol_intrinsics::intrinsic_by_canonical_name;
+    use fol_lower::{
+        ForeignCallbacks, LoweredBinaryOp, LoweredBlock, LoweredBlockId, LoweredBuiltinType,
+        LoweredEntryCandidate, LoweredForeignCall, LoweredInstr, LoweredInstrId, LoweredInstrKind,
+        LoweredLinearKind, LoweredLocal, LoweredLocalId, LoweredOperand, LoweredPackage,
+        LoweredPackageId, LoweredRecoverableAbi, LoweredRoutine, LoweredRoutineId,
+        LoweredRoutineType, LoweredSourceMap, LoweredTerminator, LoweredType, LoweredTypeId,
+        LoweredTypeTable, LoweredWorkspace,
+    };
+    use fol_types::{FloatWidth, IntWidth, ResolvedTarget};
+    use std::collections::BTreeMap;
+
+    let fixture = fol_testkit::TempFixture::new("direct_ffi_all");
+    fs::create_dir_all(fixture.path()).unwrap();
+
+    // Compile static C library (.a).
+    let static_c = fixture.path().join("ffi_static.c");
+    let static_o = fixture.path().join("ffi_static.o");
+    let static_a = fixture.path().join("libfol_ffi_static.a");
+    fs::write(
+        &static_c,
+        r#"
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+int64_t ffi_sum_10_ints(
+    int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4,
+    int64_t a5, int64_t a6, int64_t a7, int64_t a8, int64_t a9) {
+    return a0 + a1*2 + a2*3 + a3*4 + a4*5 + a5*6 + a6*7 + a7*8 + a8*9 + a9*10;
+}
+
+double ffi_sum_10_doubles(
+    double d0, double d1, double d2, double d3, double d4,
+    double d5, double d6, double d7, double d8, double d9) {
+    return d0 + d1 + d2 + d3 + d4 + d5 + d6 + d7 + d8 + d9;
+}
+
+typedef struct {
+    int32_t tag;
+    double weight;
+} SmallPair;
+
+SmallPair ffi_make_small(int32_t tag, double weight) {
+    SmallPair p;
+    p.tag = tag;
+    p.weight = weight;
+    return p;
+}
+
+double ffi_read_small_val(SmallPair p) {
+    return (double)p.tag + p.weight;
+}
+
+void ffi_mutate_small_ptr(SmallPair *p, int32_t delta) {
+    p->tag += delta;
+    p->weight *= 2.0;
+}
+
+typedef struct {
+    int64_t a;
+    double b;
+    int64_t c;
+    double d;
+} BigQuad;
+
+BigQuad ffi_make_big(int64_t a, double b, int64_t c, double d) {
+    BigQuad q = { a, b, c, d };
+    return q;
+}
+
+int64_t ffi_sum_big_val(BigQuad q) {
+    return q.a + (int64_t)q.b + q.c + (int64_t)q.d;
+}
+
+typedef struct {
+    int64_t value;
+} HandleBox;
+
+void *ffi_handle_new(int64_t v) {
+    HandleBox *b = (HandleBox *)malloc(sizeof(HandleBox));
+    b->value = v;
+    return (void *)b;
+}
+
+void *ffi_handle_try_new(int64_t v) {
+    if (v < 0) return NULL;
+    return ffi_handle_new(v);
+}
+
+int64_t ffi_handle_get(const void *h) {
+    return ((const HandleBox *)h)->value;
+}
+
+void ffi_handle_free(void *h) {
+    free(h);
+}
+
+int64_t ffi_buf_sum_and_scale(int64_t *ptr, size_t len, int64_t factor) {
+    int64_t total = 0;
+    for (size_t i = 0; i < len; ++i) {
+        ptr[i] *= factor;
+        total += ptr[i];
+    }
+    return total;
+}
+
+typedef struct {
+    uint8_t r;
+    uint8_t g;
+    uint8_t b;
+} Rgb3;
+
+Rgb3 ffi_invert_rgb3(Rgb3 c) {
+    Rgb3 out = { (uint8_t)(255 - c.r), (uint8_t)(255 - c.g), (uint8_t)(255 - c.b) };
+    return out;
+}
+
+double ffi_sum_small_pairs(const SmallPair *arr, size_t len) {
+    double acc = 0.0;
+    for (size_t i = 0; i < len; ++i) {
+        acc += (double)arr[i].tag + arr[i].weight;
+    }
+    return acc;
+}
+
+static const int64_t FFI_STATIC_INT = 1234;
+
+const int64_t *ffi_static_int_ptr(void) {
+    return &FFI_STATIC_INT;
+}
+
+int64_t ffi_read_raw_ptr(const int64_t *p) {
+    if (p == NULL) return -999;
+    return *p;
+}
+
+BigQuad ffi_transform_big_alias(const BigQuad *in) {
+    BigQuad out;
+    out.a = in->c + 1;
+    out.b = in->d + 2.0;
+    out.c = in->a + 3;
+    out.d = in->b + 4.0;
+    return out;
+}
+
+int64_t ffi_raw_bytes_check(const uint8_t *ptr, int64_t expected_first) {
+    if (ptr == NULL) return -1;
+    return ((int64_t)ptr[0] == expected_first) ? 1 : 0;
+}
+"#,
+    )
+    .unwrap();
+    let st = Command::new("cc")
+        .args(["-O2", "-c"])
+        .arg(&static_c)
+        .arg("-o")
+        .arg(&static_o)
+        .status()
+        .expect("cc static");
+    assert!(st.success(), "cc -c ffi_static.c failed");
+    let st = Command::new("ar")
+        .args(["rcs"])
+        .arg(&static_a)
+        .arg(&static_o)
+        .status()
+        .expect("ar rcs");
+    assert!(st.success(), "ar rcs failed");
+
+    // Compile shared C library (.so).
+    let shared_c = fixture.path().join("ffi_shared.c");
+    let shared_so = fixture.path().join("libfol_ffi_shared.so");
+    fs::write(
+        &shared_c,
+        r#"
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+int64_t ffi_cstr_len_and_hash(const char *s) {
+    size_t n = strlen(s);
+    int64_t acc = (int64_t)n * 1000;
+    for (size_t i = 0; i < n; ++i) {
+        acc += (unsigned char)s[i];
+    }
+    return acc;
+}
+
+const char *ffi_greeting(int64_t which) {
+    if (which == 0) return NULL;
+    return "hello-from-c";
+}
+
+const char *ffi_strchr_suffix(const char *s, int64_t ch) {
+    return strchr(s, (int)ch);
+}
+"#,
+    )
+    .unwrap();
+    let st = Command::new("cc")
+        .args(["-O2", "-shared", "-fPIC"])
+        .arg(&shared_c)
+        .arg("-o")
+        .arg(&shared_so)
+        .status()
+        .expect("cc shared");
+    assert!(st.success(), "cc -shared ffi_shared.c failed");
+
+    // Build LoweredWorkspace exercising every C-FFI marshaling mode.
+    let mut table = LoweredTypeTable::new();
+    let t_i64 = table.intern(LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::I64)));
+    let t_i32 = table.intern(LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::I32)));
+    let t_u8 = table.intern(LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::U8)));
+    let t_f64 = table.intern(LoweredType::Builtin(LoweredBuiltinType::Float(
+        FloatWidth::F64,
+    )));
+    let t_bol = table.intern(LoweredType::Builtin(LoweredBuiltinType::Bool));
+    let t_str = table.intern(LoweredType::Builtin(LoweredBuiltinType::Str));
+    let t_bor_str = table.intern(LoweredType::Borrowed {
+        inner: t_str,
+        mutable: false,
+    });
+    let t_handle = table.intern(LoweredType::ForeignHandle {
+        alias: "cffi".to_string(),
+        domain: "HandleBox".to_string(),
+    });
+    let t_bor_handle = table.intern(LoweredType::Borrowed {
+        inner: t_handle,
+        mutable: false,
+    });
+    let t_opt_handle = table.intern(LoweredType::Optional { inner: t_handle });
+    let t_small_rec = table.intern(LoweredType::ForeignRecord {
+        alias: "cffi".to_string(),
+        name: "SmallPair".to_string(),
+        fields: vec![("tag".to_string(), t_i32), ("weight".to_string(), t_f64)],
+        align: None,
+    });
+    let t_mut_bor_small = table.intern(LoweredType::Borrowed {
+        inner: t_small_rec,
+        mutable: true,
+    });
+    let t_big_rec = table.intern(LoweredType::ForeignRecord {
+        alias: "cffi".to_string(),
+        name: "BigQuad".to_string(),
+        fields: vec![
+            ("a".to_string(), t_i64),
+            ("b".to_string(), t_f64),
+            ("c".to_string(), t_i64),
+            ("d".to_string(), t_f64),
+        ],
+        align: None,
+    });
+    let t_vec_i64 = table.intern(LoweredType::Vector {
+        element_type: t_i64,
+    });
+    let t_mut_bor_vec_i64 = table.intern(LoweredType::Borrowed {
+        inner: t_vec_i64,
+        mutable: true,
+    });
+    let t_vec_u8 = table.intern(LoweredType::Vector { element_type: t_u8 });
+    let t_bor_vec_u8 = table.intern(LoweredType::Borrowed {
+        inner: t_vec_u8,
+        mutable: false,
+    });
+    let t_rgb3 = table.intern(LoweredType::ForeignRecord {
+        alias: "cffi".to_string(),
+        name: "Rgb3".to_string(),
+        fields: vec![
+            ("r".to_string(), t_u8),
+            ("g".to_string(), t_u8),
+            ("b".to_string(), t_u8),
+        ],
+        align: None,
+    });
+    let t_vec_small = table.intern(LoweredType::Vector {
+        element_type: t_small_rec,
+    });
+    let t_bor_vec_small = table.intern(LoweredType::Borrowed {
+        inner: t_vec_small,
+        mutable: false,
+    });
+    let t_bor_big = table.intern(LoweredType::Borrowed {
+        inner: t_big_rec,
+        mutable: false,
+    });
+    let t_raw_ptr_i64 = table.intern(LoweredType::Pointer {
+        target: t_i64,
+        shared: false,
+        weak: false,
+        sync: false,
+        raw: true,
+        mutable: false,
+    });
+    let t_u64 = table.intern(LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::U64)));
+    let t_main_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+        params: Vec::new(),
+        return_type: Some(t_i64),
+        error_type: None,
+    }));
+
+    let entry_id = crate::testing::package_identity(
+        "ffi_demo",
+        fol_resolver::PackageSourceKind::Entry,
+        "/tmp/ffi_demo",
+    );
+    let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+    main.signature = Some(t_main_sig);
+    let mut instrs = Vec::new();
+
+    let alloc_local = |r: &mut LoweredRoutine, ty: LoweredTypeId| -> LoweredLocalId {
+        let id = LoweredLocalId(r.locals.len());
+        r.locals.push(LoweredLocal {
+            id,
+            type_id: Some(ty),
+            name: None,
+        });
+        id
+    };
+    let push_instr = |r: &mut LoweredRoutine,
+                      instrs: &mut Vec<LoweredInstrId>,
+                      result: Option<LoweredLocalId>,
+                      kind: LoweredInstrKind| {
+        let id = LoweredInstrId(r.instructions.len());
+        r.instructions.push(LoweredInstr { id, result, kind });
+        instrs.push(id);
+    };
+    let echo_id = intrinsic_by_canonical_name("echo").expect("echo").id;
+    let push_echo =
+        |r: &mut LoweredRoutine, instrs: &mut Vec<LoweredInstrId>, val: LoweredLocalId| {
+            push_instr(
+                r,
+                instrs,
+                None,
+                LoweredInstrKind::RuntimeHook {
+                    intrinsic: echo_id,
+                    args: vec![val],
+                    error_type: None,
+                },
+            );
+        };
+
+    // 1. libm hypot(3.0, 4.0) == 5.0
+    let l_f3 = alloc_local(&mut main, t_f64);
+    let l_f4 = alloc_local(&mut main, t_f64);
+    let l_hyp = alloc_local(&mut main, t_f64);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_f3),
+        LoweredInstrKind::Const(LoweredOperand::Float(3.0f64.to_bits())),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_f4),
+        LoweredInstrKind::Const(LoweredOperand::Float(4.0f64.to_bits())),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_hyp),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "m".to_string(),
+            adapter: "hypot".to_string(),
+            symbol: "hypot".to_string(),
+            args: vec![l_f3, l_f4],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+    push_echo(&mut main, &mut instrs, l_hyp);
+
+    // 2. 10 GPR args (>6 spilling to stack): sum_{k=1..10} k*k = 385
+    let mut gpr_args = Vec::new();
+    for k in 1..=10i64 {
+        let l = alloc_local(&mut main, t_i64);
+        push_instr(
+            &mut main,
+            &mut instrs,
+            Some(l),
+            LoweredInstrKind::Const(LoweredOperand::Int(k as i128)),
+        );
+        gpr_args.push(l);
+    }
+    let l_sum10i = alloc_local(&mut main, t_i64);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_sum10i),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_sum_10_ints".to_string(),
+            symbol: "ffi_sum_10_ints".to_string(),
+            args: gpr_args,
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+    push_echo(&mut main, &mut instrs, l_sum10i);
+
+    // 3. 10 XMM args (>8 spilling to stack): 1.5+2.5+...+10.5 = 60.0
+    let mut xmm_args = Vec::new();
+    for k in 1..=10 {
+        let l = alloc_local(&mut main, t_f64);
+        let v = (k as f64) + 0.5;
+        push_instr(
+            &mut main,
+            &mut instrs,
+            Some(l),
+            LoweredInstrKind::Const(LoweredOperand::Float(v.to_bits())),
+        );
+        xmm_args.push(l);
+    }
+    let l_sum10d = alloc_local(&mut main, t_f64);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_sum10d),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_sum_10_doubles".to_string(),
+            symbol: "ffi_sum_10_doubles".to_string(),
+            args: xmm_args,
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+    push_echo(&mut main, &mut instrs, l_sum10d);
+
+    // 4. ForeignRecord <=16B mixed int+float: return, by-value arg, FieldAccess, StoreField, mut ptr
+    let l_tag7 = alloc_local(&mut main, t_i32);
+    let l_w25 = alloc_local(&mut main, t_f64);
+    let l_small = alloc_local(&mut main, t_small_rec);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_tag7),
+        LoweredInstrKind::Const(LoweredOperand::Int(7)),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_w25),
+        LoweredInstrKind::Const(LoweredOperand::Float(2.5f64.to_bits())),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_small),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_make_small".to_string(),
+            symbol: "ffi_make_small".to_string(),
+            args: vec![l_tag7, l_w25],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+    let l_small_sum = alloc_local(&mut main, t_f64);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_small_sum),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_read_small_val".to_string(),
+            symbol: "ffi_read_small_val".to_string(),
+            args: vec![l_small],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+    push_echo(&mut main, &mut instrs, l_small_sum); // 9.5
+
+    let l_small_ptr = alloc_local(&mut main, t_mut_bor_small);
+    let l_delta3 = alloc_local(&mut main, t_i32);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_small_ptr),
+        LoweredInstrKind::ConstructBorrow {
+            type_id: t_mut_bor_small,
+            owner: l_small,
+            path: Vec::new(),
+            mutable: true,
+        },
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_delta3),
+        LoweredInstrKind::Const(LoweredOperand::Int(3)),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        None,
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_mutate_small_ptr".to_string(),
+            symbol: "ffi_mutate_small_ptr".to_string(),
+            args: vec![l_small_ptr, l_delta3],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+    let l_new_tag = alloc_local(&mut main, t_i32);
+    let l_new_w = alloc_local(&mut main, t_f64);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_new_tag),
+        LoweredInstrKind::FieldAccess {
+            base: l_small,
+            field: "tag".to_string(),
+        },
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_new_w),
+        LoweredInstrKind::FieldAccess {
+            base: l_small,
+            field: "weight".to_string(),
+        },
+    );
+    push_echo(&mut main, &mut instrs, l_new_tag); // 10
+    push_echo(&mut main, &mut instrs, l_new_w); // 5
+
+    // StoreField on ForeignRecord + verify via FieldAccess
+    let l_tag99 = alloc_local(&mut main, t_i32);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_tag99),
+        LoweredInstrKind::Const(LoweredOperand::Int(99)),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        None,
+        LoweredInstrKind::StoreField {
+            base: l_small,
+            path: Vec::new(),
+            field: "tag".to_string(),
+            value: l_tag99,
+        },
+    );
+    let l_tag_chk = alloc_local(&mut main, t_i32);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_tag_chk),
+        LoweredInstrKind::FieldAccess {
+            base: l_small,
+            field: "tag".to_string(),
+        },
+    );
+    push_echo(&mut main, &mut instrs, l_tag_chk); // 99
+
+    // 5. ForeignRecord >16B (32B sret return + stack-passed struct arg)
+    let l_ba = alloc_local(&mut main, t_i64);
+    let l_bb = alloc_local(&mut main, t_f64);
+    let l_bc = alloc_local(&mut main, t_i64);
+    let l_bd = alloc_local(&mut main, t_f64);
+    let l_big = alloc_local(&mut main, t_big_rec);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_ba),
+        LoweredInstrKind::Const(LoweredOperand::Int(10)),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_bb),
+        LoweredInstrKind::Const(LoweredOperand::Float(20.0f64.to_bits())),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_bc),
+        LoweredInstrKind::Const(LoweredOperand::Int(30)),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_bd),
+        LoweredInstrKind::Const(LoweredOperand::Float(40.0f64.to_bits())),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_big),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_make_big".to_string(),
+            symbol: "ffi_make_big".to_string(),
+            args: vec![l_ba, l_bb, l_bc, l_bd],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+    let l_big_sum = alloc_local(&mut main, t_i64);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_big_sum),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_sum_big_val".to_string(),
+            symbol: "ffi_sum_big_val".to_string(),
+            args: vec![l_big],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+    push_echo(&mut main, &mut instrs, l_big_sum); // 100
+
+    // 6. ForeignHandle create / borrow-read / free + opt[ForeignHandle] (some & nil)
+    let l_42 = alloc_local(&mut main, t_i64);
+    let l_h = alloc_local(&mut main, t_handle);
+    let l_h_bor = alloc_local(&mut main, t_bor_handle);
+    let l_h_val = alloc_local(&mut main, t_i64);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_42),
+        LoweredInstrKind::Const(LoweredOperand::Int(42)),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_h),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_handle_new".to_string(),
+            symbol: "ffi_handle_new".to_string(),
+            args: vec![l_42],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_h_bor),
+        LoweredInstrKind::ConstructBorrow {
+            type_id: t_bor_handle,
+            owner: l_h,
+            path: Vec::new(),
+            mutable: false,
+        },
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_h_val),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_handle_get".to_string(),
+            symbol: "ffi_handle_get".to_string(),
+            args: vec![l_h_bor],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+    push_echo(&mut main, &mut instrs, l_h_val); // 42
+    push_instr(
+        &mut main,
+        &mut instrs,
+        None,
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_handle_free".to_string(),
+            symbol: "ffi_handle_free".to_string(),
+            args: vec![l_h],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+
+    let l_neg1 = alloc_local(&mut main, t_i64);
+    let l_opt_nil = alloc_local(&mut main, t_opt_handle);
+    let l_has_nil = alloc_local(&mut main, t_bol);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_neg1),
+        LoweredInstrKind::Const(LoweredOperand::Int(-1)),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_opt_nil),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_handle_try_new".to_string(),
+            symbol: "ffi_handle_try_new".to_string(),
+            args: vec![l_neg1],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_has_nil),
+        LoweredInstrKind::OptionalHasValue { operand: l_opt_nil },
+    );
+    push_echo(&mut main, &mut instrs, l_has_nil); // false
+
+    let l_77 = alloc_local(&mut main, t_i64);
+    let l_opt_some = alloc_local(&mut main, t_opt_handle);
+    let l_has_some = alloc_local(&mut main, t_bol);
+    let l_unwrapped = alloc_local(&mut main, t_handle);
+    let l_unw_val = alloc_local(&mut main, t_i64);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_77),
+        LoweredInstrKind::Const(LoweredOperand::Int(77)),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_opt_some),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_handle_try_new".to_string(),
+            symbol: "ffi_handle_try_new".to_string(),
+            args: vec![l_77],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_has_some),
+        LoweredInstrKind::OptionalHasValue {
+            operand: l_opt_some,
+        },
+    );
+    push_echo(&mut main, &mut instrs, l_has_some); // true
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_unwrapped),
+        LoweredInstrKind::UnwrapShell {
+            operand: l_opt_some,
+        },
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_unw_val),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_handle_get".to_string(),
+            symbol: "ffi_handle_get".to_string(),
+            args: vec![l_unwrapped],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+    push_echo(&mut main, &mut instrs, l_unw_val); // 77
+    push_instr(
+        &mut main,
+        &mut instrs,
+        None,
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_handle_free".to_string(),
+            symbol: "ffi_handle_free".to_string(),
+            args: vec![l_unwrapped],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+
+    // 7. buffer_args: in-place mutation of vec[i64] ([2, 5, 8] * 3 -> sum 45, elem[1] == 15)
+    let l_v2 = alloc_local(&mut main, t_i64);
+    let l_v5 = alloc_local(&mut main, t_i64);
+    let l_v8 = alloc_local(&mut main, t_i64);
+    let l_vec = alloc_local(&mut main, t_vec_i64);
+    let l_vec_bor = alloc_local(&mut main, t_mut_bor_vec_i64);
+    let l_fac3 = alloc_local(&mut main, t_i64);
+    let l_buf_sum = alloc_local(&mut main, t_i64);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_v2),
+        LoweredInstrKind::Const(LoweredOperand::Int(2)),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_v5),
+        LoweredInstrKind::Const(LoweredOperand::Int(5)),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_v8),
+        LoweredInstrKind::Const(LoweredOperand::Int(8)),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_vec),
+        LoweredInstrKind::ConstructLinear {
+            kind: LoweredLinearKind::Vector,
+            type_id: t_vec_i64,
+            elements: vec![l_v2, l_v5, l_v8],
+        },
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_vec_bor),
+        LoweredInstrKind::ConstructBorrow {
+            type_id: t_mut_bor_vec_i64,
+            owner: l_vec,
+            path: Vec::new(),
+            mutable: true,
+        },
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_fac3),
+        LoweredInstrKind::Const(LoweredOperand::Int(3)),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_buf_sum),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_buf_sum_and_scale".to_string(),
+            symbol: "ffi_buf_sum_and_scale".to_string(),
+            args: vec![l_vec_bor, l_fac3],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: vec![0],
+            string_args: Vec::new(),
+        })),
+    );
+    push_echo(&mut main, &mut instrs, l_buf_sum); // 45
+    let l_idx1 = alloc_local(&mut main, t_i64);
+    let l_elem1 = alloc_local(&mut main, t_i64);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_idx1),
+        LoweredInstrKind::Const(LoweredOperand::Int(1)),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_elem1),
+        LoweredInstrKind::IndexAccess {
+            container: l_vec,
+            index: l_idx1,
+        },
+    );
+    push_echo(&mut main, &mut instrs, l_elem1); // 15
+
+    // 8. raw_bytes_args: non-empty vec[u8] AND empty vec[u8] -> NULL
+    let l_b65 = alloc_local(&mut main, t_u8);
+    let l_bytes = alloc_local(&mut main, t_vec_u8);
+    let l_bytes_bor = alloc_local(&mut main, t_bor_vec_u8);
+    let l_exp65 = alloc_local(&mut main, t_i64);
+    let l_raw_ok = alloc_local(&mut main, t_i64);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_b65),
+        LoweredInstrKind::Const(LoweredOperand::UInt(65)),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_bytes),
+        LoweredInstrKind::ConstructLinear {
+            kind: LoweredLinearKind::Vector,
+            type_id: t_vec_u8,
+            elements: vec![l_b65],
+        },
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_bytes_bor),
+        LoweredInstrKind::ConstructBorrow {
+            type_id: t_bor_vec_u8,
+            owner: l_bytes,
+            path: Vec::new(),
+            mutable: false,
+        },
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_exp65),
+        LoweredInstrKind::Const(LoweredOperand::Int(65)),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_raw_ok),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_raw_bytes_check".to_string(),
+            symbol: "ffi_raw_bytes_check".to_string(),
+            args: vec![l_bytes_bor, l_exp65],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks {
+                raw_bytes_args: vec![0],
+                ..ForeignCallbacks::default()
+            }),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+    push_echo(&mut main, &mut instrs, l_raw_ok); // 1
+
+    let l_empty_bytes = alloc_local(&mut main, t_vec_u8);
+    let l_empty_bor = alloc_local(&mut main, t_bor_vec_u8);
+    let l_raw_null = alloc_local(&mut main, t_i64);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_empty_bytes),
+        LoweredInstrKind::ConstructLinear {
+            kind: LoweredLinearKind::Vector,
+            type_id: t_vec_u8,
+            elements: Vec::new(),
+        },
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_empty_bor),
+        LoweredInstrKind::ConstructBorrow {
+            type_id: t_bor_vec_u8,
+            owner: l_empty_bytes,
+            path: Vec::new(),
+            mutable: false,
+        },
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_raw_null),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_raw_bytes_check".to_string(),
+            symbol: "ffi_raw_bytes_check".to_string(),
+            args: vec![l_empty_bor, l_exp65],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks {
+                raw_bytes_args: vec![0],
+                ..ForeignCallbacks::default()
+            }),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+    push_echo(&mut main, &mut instrs, l_raw_null); // -1
+
+    // 9. Shared library string_args ("ABC": len=3, sum=65+66+67=198 -> 3198) + str return (non-null & null)
+    let l_abc = alloc_local(&mut main, t_str);
+    let l_abc_bor = alloc_local(&mut main, t_bor_str);
+    let l_hash = alloc_local(&mut main, t_i64);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_abc),
+        LoweredInstrKind::Const(LoweredOperand::Str("ABC".to_string())),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_abc_bor),
+        LoweredInstrKind::ConstructBorrow {
+            type_id: t_bor_str,
+            owner: l_abc,
+            path: Vec::new(),
+            mutable: false,
+        },
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_hash),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_cstr_len_and_hash".to_string(),
+            symbol: "ffi_cstr_len_and_hash".to_string(),
+            args: vec![l_abc_bor],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: vec![0],
+        })),
+    );
+    push_echo(&mut main, &mut instrs, l_hash); // 3198
+
+    let l_one = alloc_local(&mut main, t_i64);
+    let l_greet = alloc_local(&mut main, t_str);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_one),
+        LoweredInstrKind::Const(LoweredOperand::Int(1)),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_greet),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_greeting".to_string(),
+            symbol: "ffi_greeting".to_string(),
+            args: vec![l_one],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+    push_echo(&mut main, &mut instrs, l_greet); // hello-from-c
+
+    let l_zero = alloc_local(&mut main, t_i64);
+    let l_null_greet = alloc_local(&mut main, t_str);
+    let l_null_len = alloc_local(&mut main, t_i64);
+    let l_eq_zero = alloc_local(&mut main, t_bol);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_zero),
+        LoweredInstrKind::Const(LoweredOperand::Int(0)),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_null_greet),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_greeting".to_string(),
+            symbol: "ffi_greeting".to_string(),
+            args: vec![l_zero],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_null_len),
+        LoweredInstrKind::LengthOf {
+            operand: l_null_greet,
+        },
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_eq_zero),
+        LoweredInstrKind::BinaryOp {
+            op: LoweredBinaryOp::Eq,
+            left: l_null_len,
+            right: l_zero,
+        },
+    );
+    push_echo(&mut main, &mut instrs, l_eq_zero); // true
+
+    // 10. ConstructRecord on 3-byte ForeignRecord + odd-size by-value pass/return + vec[SmallPair] buffer
+    let l_r10 = alloc_local(&mut main, t_u8);
+    let l_g20 = alloc_local(&mut main, t_u8);
+    let l_b30 = alloc_local(&mut main, t_u8);
+    let l_rgb_in = alloc_local(&mut main, t_rgb3);
+    let l_rgb_out = alloc_local(&mut main, t_rgb3);
+    let l_rgb_g = alloc_local(&mut main, t_u8);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_r10),
+        LoweredInstrKind::Const(LoweredOperand::UInt(10)),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_g20),
+        LoweredInstrKind::Const(LoweredOperand::UInt(20)),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_b30),
+        LoweredInstrKind::Const(LoweredOperand::UInt(30)),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_rgb_in),
+        LoweredInstrKind::ConstructRecord {
+            type_id: t_rgb3,
+            fields: vec![
+                ("r".to_string(), l_r10),
+                ("g".to_string(), l_g20),
+                ("b".to_string(), l_b30),
+            ],
+        },
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_rgb_out),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_invert_rgb3".to_string(),
+            symbol: "ffi_invert_rgb3".to_string(),
+            args: vec![l_rgb_in],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_rgb_g),
+        LoweredInstrKind::FieldAccess {
+            base: l_rgb_out,
+            field: "g".to_string(),
+        },
+    );
+    push_echo(&mut main, &mut instrs, l_rgb_g); // 235
+
+    let l_vec_sp = alloc_local(&mut main, t_vec_small);
+    let l_bor_vec_sp = alloc_local(&mut main, t_bor_vec_small);
+    let l_sp_sum = alloc_local(&mut main, t_f64);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_vec_sp),
+        LoweredInstrKind::ConstructLinear {
+            kind: LoweredLinearKind::Vector,
+            type_id: t_vec_small,
+            elements: vec![l_small],
+        },
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_bor_vec_sp),
+        LoweredInstrKind::ConstructBorrow {
+            type_id: t_bor_vec_small,
+            owner: l_vec_sp,
+            path: Vec::new(),
+            mutable: false,
+        },
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_sp_sum),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_sum_small_pairs".to_string(),
+            symbol: "ffi_sum_small_pairs".to_string(),
+            args: vec![l_bor_vec_sp],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: vec![0],
+            string_args: Vec::new(),
+        })),
+    );
+    push_echo(&mut main, &mut instrs, l_sp_sum); // 99 + 5 = 104
+
+    // 11. Raw pointer args (non-null pointer & NULL pointer must NOT be double-dereferenced)
+    let l_raw_valid = alloc_local(&mut main, t_raw_ptr_i64);
+    let l_raw_read_valid = alloc_local(&mut main, t_i64);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_raw_valid),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_static_int_ptr".to_string(),
+            symbol: "ffi_static_int_ptr".to_string(),
+            args: Vec::new(),
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_raw_read_valid),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_read_raw_ptr".to_string(),
+            symbol: "ffi_read_raw_ptr".to_string(),
+            args: vec![l_raw_valid],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+    push_echo(&mut main, &mut instrs, l_raw_read_valid); // 1234
+
+    let l_u0 = alloc_local(&mut main, t_u64);
+    let l_raw_null_ptr = alloc_local(&mut main, t_raw_ptr_i64);
+    let l_raw_read_null = alloc_local(&mut main, t_i64);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_u0),
+        LoweredInstrKind::Const(LoweredOperand::UInt(0)),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_raw_null_ptr),
+        LoweredInstrKind::Cast {
+            operand: l_u0,
+            target_type: t_raw_ptr_i64,
+        },
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_raw_read_null),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_read_raw_ptr".to_string(),
+            symbol: "ffi_read_raw_ptr".to_string(),
+            args: vec![l_raw_null_ptr],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+    push_echo(&mut main, &mut instrs, l_raw_read_null); // -999
+
+    // 12. Aliasing >16B ForeignRecord sret: l_big = ffi_transform_big_alias(&l_big)
+    let l_big_bor = alloc_local(&mut main, t_bor_big);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_big_bor),
+        LoweredInstrKind::ConstructBorrow {
+            type_id: t_bor_big,
+            owner: l_big,
+            path: Vec::new(),
+            mutable: false,
+        },
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_big),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_transform_big_alias".to_string(),
+            symbol: "ffi_transform_big_alias".to_string(),
+            args: vec![l_big_bor],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+    let l_big_alias_sum = alloc_local(&mut main, t_i64);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_big_alias_sum),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_sum_big_val".to_string(),
+            symbol: "ffi_sum_big_val".to_string(),
+            args: vec![l_big],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: Vec::new(),
+        })),
+    );
+    push_echo(&mut main, &mut instrs, l_big_alias_sum); // 31 + 42 + 13 + 24 = 110
+
+    // 13. C function returning a pointer into its string_arg (strchr-style, plus aliased result local)
+    let l_hay = alloc_local(&mut main, t_str);
+    let l_hay_bor = alloc_local(&mut main, t_bor_str);
+    let l_slash = alloc_local(&mut main, t_i64);
+    let l_suf1 = alloc_local(&mut main, t_str);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_hay),
+        LoweredInstrKind::Const(LoweredOperand::Str("alpha/beta:gamma".to_string())),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_hay_bor),
+        LoweredInstrKind::ConstructBorrow {
+            type_id: t_bor_str,
+            owner: l_hay,
+            path: Vec::new(),
+            mutable: false,
+        },
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_slash),
+        LoweredInstrKind::Const(LoweredOperand::Int(b'/' as i128)),
+    );
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_suf1),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_strchr_suffix".to_string(),
+            symbol: "ffi_strchr_suffix".to_string(),
+            args: vec![l_hay_bor, l_slash],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: vec![0],
+        })),
+    );
+    push_echo(&mut main, &mut instrs, l_suf1); // /beta:gamma
+
+    let l_colon = alloc_local(&mut main, t_i64);
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_colon),
+        LoweredInstrKind::Const(LoweredOperand::Int(b':' as i128)),
+    );
+    // Aliasing result local `l_hay` directly with its own borrowed string_arg `l_hay_bor`.
+    push_instr(
+        &mut main,
+        &mut instrs,
+        Some(l_hay),
+        LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+            alias: "cffi".to_string(),
+            adapter: "ffi_strchr_suffix".to_string(),
+            symbol: "ffi_strchr_suffix".to_string(),
+            args: vec![l_hay_bor, l_colon],
+            error_type: None,
+            callbacks: Box::new(ForeignCallbacks::default()),
+            buffer_args: Vec::new(),
+            string_args: vec![0],
+        })),
+    );
+    push_echo(&mut main, &mut instrs, l_hay); // :gamma
+
+    main.blocks.push(LoweredBlock {
+        id: LoweredBlockId(0),
+        instructions: instrs,
+        terminator: Some(LoweredTerminator::Return {
+            value: Some(l_zero),
+        }),
+    });
+
+    let mut pkg = LoweredPackage::new(LoweredPackageId(0), entry_id.clone());
+    pkg.routines.push(LoweredRoutineId(0));
+    pkg.routine_decls.insert(LoweredRoutineId(0), main);
+    let mut packages = BTreeMap::new();
+    packages.insert(entry_id.clone(), pkg);
+
+    let ws = LoweredWorkspace::new(
+        entry_id.clone(),
+        packages,
+        vec![LoweredEntryCandidate {
+            package_identity: entry_id,
+            routine_id: LoweredRoutineId(0),
+            name: "main".to_string(),
+        }],
+        table,
+        LoweredSourceMap::new(),
+        LoweredRecoverableAbi::v1(t_bol),
+    );
+
+    let host_target = ResolvedTarget::host().unwrap();
+    let mut link_plan = NativeLinkPlan::new("ffi_demo", host_target.clone());
+    link_plan.push(NativeLinkAtom::local_artifact(
+        "fol_ffi_static",
+        static_a.display().to_string(),
+        NativeArtifactKind::StaticLibrary,
+        host_target.clone(),
+    ));
+    link_plan.push(NativeLinkAtom::local_artifact(
+        "fol_ffi_shared",
+        shared_so.display().to_string(),
+        NativeArtifactKind::SharedLibrary,
+        host_target,
+    ));
+    link_plan.push(NativeLinkAtom::system_library("m", NativeLinkMode::Dynamic));
+
+    let session = BackendSession::new(ws);
+    let cfg = BackendConfig {
+        target: BackendTarget::DirectDev,
+        build_profile: BackendBuildProfile::Debug,
+        mode: BackendMode::BuildArtifact,
+        native_link_plan: Some(link_plan),
+        ..BackendConfig::default()
+    };
+    let artifact = emit_backend_artifact(&session, &cfg, fixture.path())
+        .unwrap_or_else(|e| panic!("DirectDev C-FFI build failed: {e}"));
+    let BackendArtifact::CompiledBinary { binary_path, .. } = artifact else {
+        panic!("expected CompiledBinary");
+    };
+
+    let output = Command::new(&binary_path)
+        .env("LD_LIBRARY_PATH", fixture.path())
+        .output()
+        .expect("run ffi binary");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "ffi binary failed: stdout={stdout:?} stderr={stderr:?}"
+    );
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(
+        lines,
+        vec![
+            "5",
+            "385",
+            "60",
+            "9.5",
+            "10",
+            "5",
+            "99",
+            "100",
+            "42",
+            "false",
+            "true",
+            "77",
+            "45",
+            "15",
+            "1",
+            "-1",
+            "3198",
+            "hello-from-c",
+            "true",
+            "235",
+            "104",
+            "1234",
+            "-999",
+            "110",
+            "/beta:gamma",
+            ":gamma",
+        ],
+        "unexpected C-FFI output: stderr={stderr:?}"
+    );
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn direct_foreign_call_null_handle_and_interior_nul_trap() {
+    use fol_build::link_plan::{NativeLinkAtom, NativeLinkPlan};
+    use fol_build::native::NativeArtifactKind;
+    use fol_lower::{
+        ForeignCallbacks, LoweredBlock, LoweredBlockId, LoweredBuiltinType, LoweredEntryCandidate,
+        LoweredForeignCall, LoweredInstr, LoweredInstrId, LoweredInstrKind, LoweredLocal,
+        LoweredLocalId, LoweredOperand, LoweredPackage, LoweredPackageId, LoweredRecoverableAbi,
+        LoweredRoutine, LoweredRoutineId, LoweredRoutineType, LoweredSourceMap, LoweredTerminator,
+        LoweredType, LoweredTypeTable, LoweredWorkspace,
+    };
+    use fol_types::{IntWidth, ResolvedTarget};
+    use std::collections::BTreeMap;
+
+    let fixture = fol_testkit::TempFixture::new("direct_ffi_traps");
+    fs::create_dir_all(fixture.path()).unwrap();
+
+    let trap_c = fixture.path().join("ffi_trap.c");
+    let trap_o = fixture.path().join("ffi_trap.o");
+    let trap_a = fixture.path().join("libfol_ffi_trap.a");
+    fs::write(
+        &trap_c,
+        r#"
+#include <stddef.h>
+#include <stdint.h>
+
+void *ffi_always_null(void) {
+    return NULL;
+}
+
+int64_t ffi_consume_cstr(const char *s) {
+    return s ? 1 : 0;
+}
+
+int64_t ffi_pair_cstr(const char *a, const char *b) {
+    return (a ? 1 : 0) + (b ? 2 : 0);
+}
+"#,
+    )
+    .unwrap();
+    assert!(Command::new("cc")
+        .args(["-O2", "-c"])
+        .arg(&trap_c)
+        .arg("-o")
+        .arg(&trap_o)
+        .status()
+        .expect("cc trap")
+        .success());
+    assert!(Command::new("ar")
+        .args(["rcs"])
+        .arg(&trap_a)
+        .arg(&trap_o)
+        .status()
+        .expect("ar trap")
+        .success());
+
+    let host_target = ResolvedTarget::host().unwrap();
+    let make_link_plan = || {
+        let mut plan = NativeLinkPlan::new("ffi_trap", host_target.clone());
+        plan.push(NativeLinkAtom::local_artifact(
+            "fol_ffi_trap",
+            trap_a.display().to_string(),
+            NativeArtifactKind::StaticLibrary,
+            host_target.clone(),
+        ));
+        plan
+    };
+
+    // Case 1: NULL returned for non-optional ForeignHandle must trap.
+    {
+        let mut table = LoweredTypeTable::new();
+        let t_i64 = table.intern(LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::I64)));
+        let t_bol = table.intern(LoweredType::Builtin(LoweredBuiltinType::Bool));
+        let t_handle = table.intern(LoweredType::ForeignHandle {
+            alias: "trap".to_string(),
+            domain: "Obj".to_string(),
+        });
+        let t_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+            params: Vec::new(),
+            return_type: Some(t_i64),
+            error_type: None,
+        }));
+        let entry_id = crate::testing::package_identity(
+            "ffi_trap_null",
+            fol_resolver::PackageSourceKind::Entry,
+            "/tmp/ffi_trap_null",
+        );
+        let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+        main.signature = Some(t_sig);
+        let l_h = LoweredLocalId(0);
+        let l_z = LoweredLocalId(1);
+        main.locals.push(LoweredLocal {
+            id: l_h,
+            type_id: Some(t_handle),
+            name: None,
+        });
+        main.locals.push(LoweredLocal {
+            id: l_z,
+            type_id: Some(t_i64),
+            name: None,
+        });
+        main.instructions.push(LoweredInstr {
+            id: LoweredInstrId(0),
+            result: Some(l_h),
+            kind: LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+                alias: "trap".to_string(),
+                adapter: "ffi_always_null".to_string(),
+                symbol: "ffi_always_null".to_string(),
+                args: Vec::new(),
+                error_type: None,
+                callbacks: Box::new(ForeignCallbacks::default()),
+                buffer_args: Vec::new(),
+                string_args: Vec::new(),
+            })),
+        });
+        main.instructions.push(LoweredInstr {
+            id: LoweredInstrId(1),
+            result: Some(l_z),
+            kind: LoweredInstrKind::Const(LoweredOperand::Int(0)),
+        });
+        main.blocks.push(LoweredBlock {
+            id: LoweredBlockId(0),
+            instructions: vec![LoweredInstrId(0), LoweredInstrId(1)],
+            terminator: Some(LoweredTerminator::Return { value: Some(l_z) }),
+        });
+        let mut pkg = LoweredPackage::new(LoweredPackageId(0), entry_id.clone());
+        pkg.routines.push(LoweredRoutineId(0));
+        pkg.routine_decls.insert(LoweredRoutineId(0), main);
+        let mut packages = BTreeMap::new();
+        packages.insert(entry_id.clone(), pkg);
+        let ws = LoweredWorkspace::new(
+            entry_id.clone(),
+            packages,
+            vec![LoweredEntryCandidate {
+                package_identity: entry_id,
+                routine_id: LoweredRoutineId(0),
+                name: "main".to_string(),
+            }],
+            table,
+            LoweredSourceMap::new(),
+            LoweredRecoverableAbi::v1(t_bol),
+        );
+        let sess = BackendSession::new(ws);
+        let out_dir = fixture.path().join("null_handle");
+        let cfg = BackendConfig {
+            target: BackendTarget::DirectDev,
+            build_profile: BackendBuildProfile::Debug,
+            mode: BackendMode::BuildArtifact,
+            native_link_plan: Some(make_link_plan()),
+            ..BackendConfig::default()
+        };
+        let BackendArtifact::CompiledBinary { binary_path, .. } =
+            emit_backend_artifact(&sess, &cfg, &out_dir).expect("build null handle trap")
+        else {
+            panic!("expected binary");
+        };
+        let (code, _out, err) = run_binary(Path::new(&binary_path), &[]);
+        assert_ne!(code, Some(0), "expected non-zero trap exit for null handle");
+        assert!(
+            err.contains("foreign handle producer returned null"),
+            "unexpected stderr: {err:?}"
+        );
+    }
+
+    // Case 2: FOL string with interior NUL passed to string_args must trap.
+    {
+        let mut table = LoweredTypeTable::new();
+        let t_i64 = table.intern(LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::I64)));
+        let t_bol = table.intern(LoweredType::Builtin(LoweredBuiltinType::Bool));
+        let t_str = table.intern(LoweredType::Builtin(LoweredBuiltinType::Str));
+        let t_bor_str = table.intern(LoweredType::Borrowed {
+            inner: t_str,
+            mutable: false,
+        });
+        let t_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+            params: Vec::new(),
+            return_type: Some(t_i64),
+            error_type: None,
+        }));
+        let entry_id = crate::testing::package_identity(
+            "ffi_trap_nul",
+            fol_resolver::PackageSourceKind::Entry,
+            "/tmp/ffi_trap_nul",
+        );
+        let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+        main.signature = Some(t_sig);
+        let l_s = LoweredLocalId(0);
+        let l_bs = LoweredLocalId(1);
+        let l_r = LoweredLocalId(2);
+        main.locals.push(LoweredLocal {
+            id: l_s,
+            type_id: Some(t_str),
+            name: None,
+        });
+        main.locals.push(LoweredLocal {
+            id: l_bs,
+            type_id: Some(t_bor_str),
+            name: None,
+        });
+        main.locals.push(LoweredLocal {
+            id: l_r,
+            type_id: Some(t_i64),
+            name: None,
+        });
+        main.instructions.push(LoweredInstr {
+            id: LoweredInstrId(0),
+            result: Some(l_s),
+            kind: LoweredInstrKind::Const(LoweredOperand::Str("ab\0cd".to_string())),
+        });
+        main.instructions.push(LoweredInstr {
+            id: LoweredInstrId(1),
+            result: Some(l_bs),
+            kind: LoweredInstrKind::ConstructBorrow {
+                type_id: t_bor_str,
+                owner: l_s,
+                path: Vec::new(),
+                mutable: false,
+            },
+        });
+        main.instructions.push(LoweredInstr {
+            id: LoweredInstrId(2),
+            result: Some(l_r),
+            kind: LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+                alias: "trap".to_string(),
+                adapter: "ffi_consume_cstr".to_string(),
+                symbol: "ffi_consume_cstr".to_string(),
+                args: vec![l_bs],
+                error_type: None,
+                callbacks: Box::new(ForeignCallbacks::default()),
+                buffer_args: Vec::new(),
+                string_args: vec![0],
+            })),
+        });
+        main.blocks.push(LoweredBlock {
+            id: LoweredBlockId(0),
+            instructions: vec![LoweredInstrId(0), LoweredInstrId(1), LoweredInstrId(2)],
+            terminator: Some(LoweredTerminator::Return { value: Some(l_r) }),
+        });
+        let mut pkg = LoweredPackage::new(LoweredPackageId(0), entry_id.clone());
+        pkg.routines.push(LoweredRoutineId(0));
+        pkg.routine_decls.insert(LoweredRoutineId(0), main);
+        let mut packages = BTreeMap::new();
+        packages.insert(entry_id.clone(), pkg);
+        let ws = LoweredWorkspace::new(
+            entry_id.clone(),
+            packages,
+            vec![LoweredEntryCandidate {
+                package_identity: entry_id,
+                routine_id: LoweredRoutineId(0),
+                name: "main".to_string(),
+            }],
+            table,
+            LoweredSourceMap::new(),
+            LoweredRecoverableAbi::v1(t_bol),
+        );
+        let sess = BackendSession::new(ws);
+        let out_dir = fixture.path().join("interior_nul");
+        let cfg = BackendConfig {
+            target: BackendTarget::DirectDev,
+            build_profile: BackendBuildProfile::Debug,
+            mode: BackendMode::BuildArtifact,
+            native_link_plan: Some(make_link_plan()),
+            ..BackendConfig::default()
+        };
+        let BackendArtifact::CompiledBinary { binary_path, .. } =
+            emit_backend_artifact(&sess, &cfg, &out_dir).expect("build interior nul trap")
+        else {
+            panic!("expected binary");
+        };
+        let (code, _out, err) = run_binary(Path::new(&binary_path), &[]);
+        assert_ne!(
+            code,
+            Some(0),
+            "expected non-zero trap exit for interior NUL"
+        );
+        assert!(
+            err.contains("interior NUL byte"),
+            "unexpected stderr: {err:?}"
+        );
+    }
+
+    // Case 3: Eligibility cleanly rejects fallible and callback foreign calls.
+    let check_rejected = |err_ty: bool, cb_arg: bool, expected_code: &str| {
+        let mut table = LoweredTypeTable::new();
+        let t_i64 = table.intern(LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::I64)));
+        let t_bol = table.intern(LoweredType::Builtin(LoweredBuiltinType::Bool));
+        let t_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+            params: Vec::new(),
+            return_type: Some(t_i64),
+            error_type: None,
+        }));
+        let entry_id = crate::testing::package_identity(
+            "ffi_reject",
+            fol_resolver::PackageSourceKind::Entry,
+            "/tmp/ffi_reject",
+        );
+        let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+        main.signature = Some(t_sig);
+        let l_r = LoweredLocalId(0);
+        main.locals.push(LoweredLocal {
+            id: l_r,
+            type_id: Some(t_i64),
+            name: None,
+        });
+        let mut callbacks = ForeignCallbacks::default();
+        let mut args = Vec::new();
+        if cb_arg {
+            let l_a: LoweredLocalId = LoweredLocalId(1);
+            main.locals.push(LoweredLocal {
+                id: l_a,
+                type_id: Some(t_i64),
+                name: None,
+            });
+            main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: Some(l_a),
+                kind: LoweredInstrKind::Const(LoweredOperand::Int(0)),
+            });
+            args.push(l_a);
+            callbacks.callback_args.push(0);
+        }
+        let call_iid = LoweredInstrId(main.instructions.len());
+        main.instructions.push(LoweredInstr {
+            id: call_iid,
+            result: Some(l_r),
+            kind: LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+                alias: "rej".to_string(),
+                adapter: "f".to_string(),
+                symbol: "f".to_string(),
+                args,
+                error_type: err_ty.then_some(t_i64),
+                callbacks: Box::new(callbacks),
+                buffer_args: Vec::new(),
+                string_args: Vec::new(),
+            })),
+        });
+        let block_instrs: Vec<LoweredInstrId> =
+            (0..main.instructions.len()).map(LoweredInstrId).collect();
+        main.blocks.push(LoweredBlock {
+            id: LoweredBlockId(0),
+            instructions: block_instrs,
+            terminator: Some(LoweredTerminator::Return { value: Some(l_r) }),
+        });
+        let mut pkg = LoweredPackage::new(LoweredPackageId(0), entry_id.clone());
+        pkg.routines.push(LoweredRoutineId(0));
+        pkg.routine_decls.insert(LoweredRoutineId(0), main);
+        let mut packages = BTreeMap::new();
+        packages.insert(entry_id.clone(), pkg);
+        let ws = LoweredWorkspace::new(
+            entry_id.clone(),
+            packages,
+            vec![LoweredEntryCandidate {
+                package_identity: entry_id,
+                routine_id: LoweredRoutineId(0),
+                name: "main".to_string(),
+            }],
+            table,
+            LoweredSourceMap::new(),
+            LoweredRecoverableAbi::v1(t_bol),
+        );
+        let sess = BackendSession::new(ws);
+        let cfg = BackendConfig {
+            target: BackendTarget::DirectDev,
+            build_profile: BackendBuildProfile::Debug,
+            mode: BackendMode::BuildArtifact,
+            ..BackendConfig::default()
+        };
+        let reason = super::check_direct_eligibility(&sess, &cfg)
+            .expect_err("expected foreign call to be rejected");
+        assert_eq!(reason.code, expected_code, "unexpected reason: {reason}");
+    };
+    check_rejected(true, false, "instr-foreign-call-error");
+    check_rejected(false, true, "instr-foreign-call-callbacks");
+
+    // Case 4: Multi-string_args traps on 2nd arg interior NUL via pre-validation loop.
+    {
+        let mut table = LoweredTypeTable::new();
+        let t_i64 = table.intern(LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::I64)));
+        let t_bol = table.intern(LoweredType::Builtin(LoweredBuiltinType::Bool));
+        let t_str = table.intern(LoweredType::Builtin(LoweredBuiltinType::Str));
+        let t_bor_str = table.intern(LoweredType::Borrowed {
+            inner: t_str,
+            mutable: false,
+        });
+        let t_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+            params: Vec::new(),
+            return_type: Some(t_i64),
+            error_type: None,
+        }));
+        let entry_id = crate::testing::package_identity(
+            "ffi_trap_multi_nul",
+            fol_resolver::PackageSourceKind::Entry,
+            "/tmp/ffi_trap_multi_nul",
+        );
+        let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+        main.signature = Some(t_sig);
+        let l_s0 = LoweredLocalId(0);
+        let l_b0 = LoweredLocalId(1);
+        let l_s1 = LoweredLocalId(2);
+        let l_b1 = LoweredLocalId(3);
+        let l_r = LoweredLocalId(4);
+        main.locals.push(LoweredLocal {
+            id: l_s0,
+            type_id: Some(t_str),
+            name: None,
+        });
+        main.locals.push(LoweredLocal {
+            id: l_b0,
+            type_id: Some(t_bor_str),
+            name: None,
+        });
+        main.locals.push(LoweredLocal {
+            id: l_s1,
+            type_id: Some(t_str),
+            name: None,
+        });
+        main.locals.push(LoweredLocal {
+            id: l_b1,
+            type_id: Some(t_bor_str),
+            name: None,
+        });
+        main.locals.push(LoweredLocal {
+            id: l_r,
+            type_id: Some(t_i64),
+            name: None,
+        });
+        main.instructions.push(LoweredInstr {
+            id: LoweredInstrId(0),
+            result: Some(l_s0),
+            kind: LoweredInstrKind::Const(LoweredOperand::Str("clean-first".to_string())),
+        });
+        main.instructions.push(LoweredInstr {
+            id: LoweredInstrId(1),
+            result: Some(l_b0),
+            kind: LoweredInstrKind::ConstructBorrow {
+                type_id: t_bor_str,
+                owner: l_s0,
+                path: Vec::new(),
+                mutable: false,
+            },
+        });
+        main.instructions.push(LoweredInstr {
+            id: LoweredInstrId(2),
+            result: Some(l_s1),
+            kind: LoweredInstrKind::Const(LoweredOperand::Str("bad\0second".to_string())),
+        });
+        main.instructions.push(LoweredInstr {
+            id: LoweredInstrId(3),
+            result: Some(l_b1),
+            kind: LoweredInstrKind::ConstructBorrow {
+                type_id: t_bor_str,
+                owner: l_s1,
+                path: Vec::new(),
+                mutable: false,
+            },
+        });
+        main.instructions.push(LoweredInstr {
+            id: LoweredInstrId(4),
+            result: Some(l_r),
+            kind: LoweredInstrKind::ForeignCall(Box::new(LoweredForeignCall {
+                alias: "trap".to_string(),
+                adapter: "ffi_pair_cstr".to_string(),
+                symbol: "ffi_pair_cstr".to_string(),
+                args: vec![l_b0, l_b1],
+                error_type: None,
+                callbacks: Box::new(ForeignCallbacks::default()),
+                buffer_args: Vec::new(),
+                string_args: vec![0, 1],
+            })),
+        });
+        main.blocks.push(LoweredBlock {
+            id: LoweredBlockId(0),
+            instructions: (0..5).map(LoweredInstrId).collect(),
+            terminator: Some(LoweredTerminator::Return { value: Some(l_r) }),
+        });
+        let mut pkg = LoweredPackage::new(LoweredPackageId(0), entry_id.clone());
+        pkg.routines.push(LoweredRoutineId(0));
+        pkg.routine_decls.insert(LoweredRoutineId(0), main);
+        let mut packages = BTreeMap::new();
+        packages.insert(entry_id.clone(), pkg);
+        let ws = LoweredWorkspace::new(
+            entry_id.clone(),
+            packages,
+            vec![LoweredEntryCandidate {
+                package_identity: entry_id,
+                routine_id: LoweredRoutineId(0),
+                name: "main".to_string(),
+            }],
+            table,
+            LoweredSourceMap::new(),
+            LoweredRecoverableAbi::v1(t_bol),
+        );
+        let sess = BackendSession::new(ws);
+        let out_dir = fixture.path().join("multi_interior_nul");
+        let cfg = BackendConfig {
+            target: BackendTarget::DirectDev,
+            build_profile: BackendBuildProfile::Debug,
+            mode: BackendMode::BuildArtifact,
+            native_link_plan: Some(make_link_plan()),
+            ..BackendConfig::default()
+        };
+        let BackendArtifact::CompiledBinary { binary_path, .. } =
+            emit_backend_artifact(&sess, &cfg, &out_dir).expect("build multi interior nul trap")
+        else {
+            panic!("expected binary");
+        };
+        let (code, _out, err) = run_binary(Path::new(&binary_path), &[]);
+        assert_ne!(
+            code,
+            Some(0),
+            "expected non-zero trap exit for 2nd arg interior NUL"
+        );
+        assert!(
+            err.contains("interior NUL byte"),
+            "unexpected stderr: {err:?}"
+        );
+    }
+
+    // Case 5: Eligibility rejects over-aligned (>16) and non-power-of-two ForeignRecord alignments.
+    for bad_align in [32u64, 3u64] {
+        let mut table = LoweredTypeTable::new();
+        let t_i64 = table.intern(LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::I64)));
+        let t_bol = table.intern(LoweredType::Builtin(LoweredBuiltinType::Bool));
+        let t_bad_rec = table.intern(LoweredType::ForeignRecord {
+            alias: "align".to_string(),
+            name: "BadAligned".to_string(),
+            fields: vec![("x".to_string(), t_i64)],
+            align: Some(bad_align),
+        });
+        let t_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+            params: Vec::new(),
+            return_type: Some(t_i64),
+            error_type: None,
+        }));
+        let entry_id = crate::testing::package_identity(
+            "ffi_bad_align",
+            fol_resolver::PackageSourceKind::Entry,
+            "/tmp/ffi_bad_align",
+        );
+        let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+        main.signature = Some(t_sig);
+        let l_rec = LoweredLocalId(0);
+        let l_z = LoweredLocalId(1);
+        main.locals.push(LoweredLocal {
+            id: l_rec,
+            type_id: Some(t_bad_rec),
+            name: None,
+        });
+        main.locals.push(LoweredLocal {
+            id: l_z,
+            type_id: Some(t_i64),
+            name: None,
+        });
+        main.instructions.push(LoweredInstr {
+            id: LoweredInstrId(0),
+            result: Some(l_z),
+            kind: LoweredInstrKind::Const(LoweredOperand::Int(0)),
+        });
+        main.blocks.push(LoweredBlock {
+            id: LoweredBlockId(0),
+            instructions: vec![LoweredInstrId(0)],
+            terminator: Some(LoweredTerminator::Return { value: Some(l_z) }),
+        });
+        let mut pkg = LoweredPackage::new(LoweredPackageId(0), entry_id.clone());
+        pkg.routines.push(LoweredRoutineId(0));
+        pkg.routine_decls.insert(LoweredRoutineId(0), main);
+        let mut packages = BTreeMap::new();
+        packages.insert(entry_id.clone(), pkg);
+        let ws = LoweredWorkspace::new(
+            entry_id.clone(),
+            packages,
+            vec![LoweredEntryCandidate {
+                package_identity: entry_id,
+                routine_id: LoweredRoutineId(0),
+                name: "main".to_string(),
+            }],
+            table,
+            LoweredSourceMap::new(),
+            LoweredRecoverableAbi::v1(t_bol),
+        );
+        let sess = BackendSession::new(ws);
+        let cfg = BackendConfig {
+            target: BackendTarget::DirectDev,
+            build_profile: BackendBuildProfile::Debug,
+            mode: BackendMode::BuildArtifact,
+            ..BackendConfig::default()
+        };
+        let reason = super::check_direct_eligibility(&sess, &cfg)
+            .expect_err("expected bad foreign record alignment to be rejected");
+        assert_eq!(
+            reason.code, "type-foreign-record-align",
+            "unexpected reason: {reason}"
+        );
+    }
+}
+
 mod aarch64_qemu_tests {
     use super::*;
     use crate::direct::{

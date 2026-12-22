@@ -3,6 +3,7 @@
 pub mod abi_export;
 pub mod emit;
 pub mod entry;
+pub mod foreign;
 pub mod helpers;
 pub mod hooks;
 pub mod instr;

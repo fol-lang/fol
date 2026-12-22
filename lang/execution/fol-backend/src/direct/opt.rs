@@ -276,6 +276,7 @@ impl TypeInfo {
                 LoweredType::Borrowed { .. }
                 | LoweredType::Owned { .. }
                 | LoweredType::Pointer { .. }
+                | LoweredType::ForeignHandle { .. }
                 | LoweredType::Set { .. }
                 | LoweredType::Map { .. }
                 | LoweredType::Relation { .. }
@@ -328,6 +329,9 @@ impl TypeInfo {
             Some(LoweredType::Record { fields, .. }) => fields
                 .values()
                 .any(|&fty| self.needs_drop_inner(fty, visited)),
+            Some(LoweredType::ForeignRecord { fields, .. }) => fields
+                .iter()
+                .any(|(_, fty)| self.needs_drop_inner(*fty, visited)),
             Some(LoweredType::Entry { variants }) => variants
                 .values()
                 .flatten()
@@ -374,6 +378,9 @@ impl TypeInfo {
             Some(LoweredType::Record { fields, .. }) => fields
                 .values()
                 .any(|&fty| self.needs_clone_inner(fty, visited)),
+            Some(LoweredType::ForeignRecord { fields, .. }) => fields
+                .iter()
+                .any(|(_, fty)| self.needs_clone_inner(*fty, visited)),
             Some(LoweredType::Entry { variants }) => variants
                 .values()
                 .flatten()

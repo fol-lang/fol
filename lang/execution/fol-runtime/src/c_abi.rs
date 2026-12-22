@@ -423,6 +423,84 @@ pub extern "C" fn fol_rt_assert_fail(ptr: *const u8, len: u64) -> ! {
 }
 
 #[no_mangle]
+pub extern "C" fn fol_rt_panic_null_foreign_handle() -> ! {
+    abort_fault("fol runtime fault: foreign handle producer returned null");
+}
+
+fn validate_cstr_input<'a>(ptr: *const u8, len: u64) -> (&'a [u8], usize) {
+    if len > 0 && ptr.is_null() {
+        abort_fault("fol runtime fault: foreign string pointer was null");
+    }
+    let byte_len = usize::try_from(len)
+        .unwrap_or_else(|_| abort_fault("fol runtime fault: string length overflow"));
+    let alloc_size = checked_c_str_capacity(byte_len);
+    let bytes = unsafe { slice_from_c_str(ptr, len) };
+    if bytes.contains(&0) {
+        abort_fault("fol runtime fault: foreign string contains interior NUL byte");
+    }
+    (bytes, alloc_size)
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_cstr_validate(ptr: *const u8, len: u64) {
+    let _ = validate_cstr_input(ptr, len);
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_cstr_new(ptr: *const u8, len: u64) -> *mut u8 {
+    let (bytes, alloc_size) = validate_cstr_input(ptr, len);
+    let layout = Layout::from_size_align(alloc_size, 1)
+        .unwrap_or_else(|_| abort_fault("fol runtime fault: invalid C string layout"));
+    let buf = unsafe { std::alloc::alloc(layout) };
+    if buf.is_null() {
+        abort_fault("fol runtime fault: C string allocation failed");
+    }
+    unsafe {
+        if !bytes.is_empty() {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, bytes.len());
+        }
+        *buf.add(bytes.len()) = 0;
+    }
+    buf
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_cstr_free(cstr: *mut u8, len: u64) {
+    if cstr.is_null() {
+        return;
+    }
+    let Ok(byte_len) = usize::try_from(len) else {
+        return;
+    };
+    let Some(alloc_size) = byte_len.checked_add(1) else {
+        return;
+    };
+    if let Ok(layout) = Layout::from_size_align(alloc_size, 1) {
+        unsafe {
+            std::alloc::dealloc(cstr, layout);
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_str_from_cstr(cstr: *const u8, out: *mut FolCStr) {
+    if out.is_null() {
+        return;
+    }
+    if cstr.is_null() {
+        write_c_str(out, empty_c_str());
+        return;
+    }
+    let owned = unsafe { CStr::from_ptr(cstr as *const c_char) }
+        .to_string_lossy()
+        .into_owned();
+    write_c_str(
+        out,
+        alloc_c_str_from_fol_str(crate::memo::FolStr::from(owned)),
+    );
+}
+
+#[no_mangle]
 pub extern "C" fn fol_rt_alloc(size: u64, align: u64) -> *mut u8 {
     let align = normalize_align(align);
     if size == 0 {
@@ -8006,5 +8084,74 @@ mod tests {
         assert_eq!(fol_rt_tcp_close(server), 0);
         assert_eq!(fol_rt_tcp_close(listener), 0);
         client_thread.join().expect("tcp client thread");
+    }
+
+    #[test]
+    fn foreign_cstr_marshaling_roundtrip_and_traps() {
+        let src = "hello-ffi-π";
+        let cstr = fol_rt_cstr_new(src.as_ptr(), src.len() as u64);
+        assert!(!cstr.is_null());
+        unsafe {
+            assert_eq!(*cstr.add(src.len()), 0);
+            assert_eq!(CStr::from_ptr(cstr as *const c_char).to_str().unwrap(), src);
+        }
+
+        let mut out = empty_c_str();
+        fol_rt_str_from_cstr(cstr as *const u8, &mut out);
+        assert_eq!(read_c_str(out), src);
+        fol_rt_str_from_cstr(cstr as *const u8, std::ptr::null_mut());
+        fol_rt_cstr_validate(src.as_ptr(), src.len() as u64);
+        fol_rt_cstr_validate(std::ptr::null(), 0);
+        fol_rt_cstr_free(cstr, src.len() as u64);
+
+        let empty_cstr = fol_rt_cstr_new(std::ptr::null(), 0);
+        assert!(!empty_cstr.is_null());
+        unsafe {
+            assert_eq!(*empty_cstr, 0);
+        }
+        let mut empty_out = empty_c_str();
+        fol_rt_str_from_cstr(empty_cstr as *const u8, &mut empty_out);
+        assert_eq!(read_c_str(empty_out), "");
+        fol_rt_cstr_free(empty_cstr, 0);
+
+        let mut null_out = empty_c_str();
+        fol_rt_str_from_cstr(std::ptr::null(), &mut null_out);
+        assert_eq!(read_c_str(null_out), "");
+
+        let invalid_utf8: [u8; 4] = [b'a', 0xff, b'z', 0];
+        let mut lossy_out = empty_c_str();
+        fol_rt_str_from_cstr(invalid_utf8.as_ptr(), &mut lossy_out);
+        assert_eq!(read_c_str(lossy_out), "a\u{fffd}z");
+
+        extern "C" fn trigger_interior_nul(_ctx: *mut u8) {
+            let bad = b"abc\0def";
+            let _ = fol_rt_cstr_new(bad.as_ptr(), bad.len() as u64);
+        }
+        extern "C" fn trigger_validate_interior_nul(_ctx: *mut u8) {
+            let bad = b"xy\0z";
+            fol_rt_cstr_validate(bad.as_ptr(), bad.len() as u64);
+        }
+        extern "C" fn trigger_validate_null_ptr(_ctx: *mut u8) {
+            fol_rt_cstr_validate(std::ptr::null(), 3);
+        }
+        extern "C" fn trigger_null_handle(_ctx: *mut u8) {
+            fol_rt_panic_null_foreign_handle();
+        }
+        assert_eq!(
+            fol_rt_logic_attempt(trigger_interior_nul, std::ptr::null_mut()),
+            0
+        );
+        assert_eq!(
+            fol_rt_logic_attempt(trigger_validate_interior_nul, std::ptr::null_mut()),
+            0
+        );
+        assert_eq!(
+            fol_rt_logic_attempt(trigger_validate_null_ptr, std::ptr::null_mut()),
+            0
+        );
+        assert_eq!(
+            fol_rt_logic_attempt(trigger_null_handle, std::ptr::null_mut()),
+            0
+        );
     }
 }

@@ -303,7 +303,7 @@ fn emit_cmp_or_ord_fn(
             b.emit_epilogue(0);
             Ok(make_asma_function(sym, false, b.items))
         }
-        LoweredType::Pointer { .. } => {
+        LoweredType::Pointer { .. } | LoweredType::ForeignHandle { .. } => {
             let mut b = FnBuilder::new(sym.clone());
             b.emit_prologue(0);
             b.emit2(
@@ -324,7 +324,7 @@ fn emit_cmp_or_ord_fn(
             emit_cmp_shell_fn(ctx, sym, resolved, Some(inner), total_order)
         }
         LoweredType::Error { inner } => emit_cmp_shell_fn(ctx, sym, resolved, inner, total_order),
-        LoweredType::Record { .. } => {
+        LoweredType::Record { .. } | LoweredType::ForeignRecord { .. } => {
             let rec = ctx.layout.record_layout(type_id)?;
             let mut b = FnBuilder::new(sym.clone());
             b.emit_prologue(0);
@@ -1034,6 +1034,9 @@ fn type_contains_routine(
         Some(LoweredType::Record { fields, .. }) => fields
             .values()
             .any(|&fty| type_contains_routine(ctx, fty, seen)),
+        Some(LoweredType::ForeignRecord { fields, .. }) => fields
+            .iter()
+            .any(|(_, fty)| type_contains_routine(ctx, *fty, seen)),
         Some(LoweredType::Entry { variants }) => variants
             .values()
             .flatten()
@@ -1220,6 +1223,13 @@ pub fn emit_fmt_type_fn(
             b.emit_epilogue(0);
             Ok(make_asma_function(sym, false, b.items))
         }
+        LoweredType::ForeignHandle { .. } => {
+            let mut b = FnBuilder::new(sym.clone());
+            b.emit_prologue(0);
+            emit_write_lit(ctx, &mut b, "<foreign handle>");
+            b.emit_epilogue(0);
+            Ok(make_asma_function(sym, false, b.items))
+        }
         LoweredType::Routine(_) => {
             let mut b = FnBuilder::new(sym.clone());
             b.emit_prologue(0);
@@ -1238,7 +1248,7 @@ pub fn emit_fmt_type_fn(
             emit_fmt_shell_fn(ctx, sym, resolved, "some(", Some(inner))
         }
         LoweredType::Error { inner } => emit_fmt_shell_fn(ctx, sym, resolved, "err(", inner),
-        LoweredType::Record { .. } => {
+        LoweredType::Record { .. } | LoweredType::ForeignRecord { .. } => {
             let rec = ctx.layout.record_layout(type_id)?;
             let rec_name = ctx
                 .layout

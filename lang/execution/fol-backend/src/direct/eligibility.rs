@@ -5,11 +5,11 @@ use crate::{BackendConfig, BackendMode, BackendProductKind, BackendSession};
 use fol_intrinsics::{intrinsic_by_id, IntrinsicArity};
 use fol_lower::{
     ContainerMutateOp, FinalizeEachForm, LoweredAsmSpec, LoweredBinaryOp, LoweredBuiltinType,
-    LoweredGlobal, LoweredGlobalId, LoweredGlobalInit, LoweredInstr, LoweredInstrKind,
-    LoweredLinearKind, LoweredLocalId, LoweredOperand, LoweredPackage, LoweredPlaceProj,
-    LoweredQueryRelation, LoweredRoutine, LoweredRoutineId, LoweredTerminator, LoweredType,
-    LoweredTypeDeclKind, LoweredTypeId, LoweredUnaryOp, LoweredVariantLayout, LoweredWorkspace,
-    RelationOp,
+    LoweredForeignCall, LoweredGlobal, LoweredGlobalId, LoweredGlobalInit, LoweredInstr,
+    LoweredInstrKind, LoweredLinearKind, LoweredLocalId, LoweredOperand, LoweredPackage,
+    LoweredPlaceProj, LoweredQueryRelation, LoweredRoutine, LoweredRoutineId, LoweredTerminator,
+    LoweredType, LoweredTypeDeclKind, LoweredTypeId, LoweredUnaryOp, LoweredVariantLayout,
+    LoweredWorkspace, RelationOp,
 };
 use fol_resolver::{PackageIdentity, SymbolId};
 use fol_types::{FloatWidth, IntWidth, ObjectFormat, TargetArch, TargetExecution};
@@ -998,6 +998,9 @@ fn type_mentions_generic(
         Some(LoweredType::Record { fields, .. }) => fields
             .values()
             .any(|&fty| type_mentions_generic(workspace, fty, memo, active)),
+        Some(LoweredType::ForeignRecord { fields, .. }) => fields
+            .iter()
+            .any(|(_, fty)| type_mentions_generic(workspace, *fty, memo, active)),
         Some(LoweredType::Entry { variants }) => variants
             .values()
             .flatten()
@@ -1426,11 +1429,13 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
             "sanitizers require the standard build pipeline",
         ));
     }
-    if config.auxiliary_rust_plan.is_some() {
-        return Err(DirectIneligibleReason::new(
-            "auxiliary-plan",
-            "auxiliary crate compilation is not handled by the direct backend",
-        ));
+    if let Some(aux) = &config.auxiliary_rust_plan {
+        if !aux.crates().is_empty() || aux.entry_call().is_some() {
+            return Err(DirectIneligibleReason::new(
+                "auxiliary-plan",
+                "auxiliary crate compilation is not handled by the direct backend",
+            ));
+        }
     }
     if config.abi_exports.is_some() {
         if config.machine_target.arch() != TargetArch::X86_64 {
@@ -2689,6 +2694,12 @@ impl<'a> EligibilityChecker<'a> {
                     self.validate_global_storage_type(*field_ty, active)?;
                 }
             }
+            LoweredType::ForeignHandle { .. } => {}
+            LoweredType::ForeignRecord { fields, .. } => {
+                for (_, field_ty) in fields {
+                    self.validate_global_storage_type(*field_ty, active)?;
+                }
+            }
             LoweredType::Relation { columns } => {
                 for col_ty in columns {
                     self.validate_global_storage_type(*col_ty, active)?;
@@ -3371,11 +3382,8 @@ impl<'a> EligibilityChecker<'a> {
                     }
                 }
             }
-            LoweredInstrKind::ForeignCall(_) => {
-                return Err(DirectIneligibleReason::new(
-                    "instr-foreign-call",
-                    "foreign calls are unsupported in direct backend",
-                ));
+            LoweredInstrKind::ForeignCall(fc) => {
+                self.validate_foreign_call(routine, instr, fc)?;
             }
             LoweredInstrKind::SpawnCall { callee, .. } => {
                 self.enqueue_routine(*callee);
@@ -3687,16 +3695,38 @@ impl<'a> EligibilityChecker<'a> {
                 ));
             }
             LoweredType::ForeignHandle { alias, domain } => {
-                return Err(DirectIneligibleReason::new(
-                    "type-foreign-handle",
-                    format!("foreign handle '{alias}::{domain}' is unsupported"),
-                ));
+                if self.arch != TargetArch::X86_64 {
+                    return Err(DirectIneligibleReason::new(
+                        "type-foreign-handle",
+                        format!("foreign handle '{alias}::{domain}' is unsupported"),
+                    ));
+                }
             }
-            LoweredType::ForeignRecord { alias, name, .. } => {
-                return Err(DirectIneligibleReason::new(
-                    "type-foreign-record",
-                    format!("foreign record '{alias}::{name}' is unsupported"),
-                ));
+            LoweredType::ForeignRecord {
+                alias,
+                name,
+                fields,
+                align,
+            } => {
+                if self.arch != TargetArch::X86_64 {
+                    return Err(DirectIneligibleReason::new(
+                        "type-foreign-record",
+                        format!("foreign record '{alias}::{name}' is unsupported"),
+                    ));
+                }
+                if let Some(a) = align {
+                    if a > 16 || (a > 0 && !a.is_power_of_two()) {
+                        return Err(DirectIneligibleReason::new(
+                            "type-foreign-record-align",
+                            format!(
+                                "foreign record '{alias}::{name}' alignment {a} exceeds 16 or is not a power of two"
+                            ),
+                        ));
+                    }
+                }
+                for (_, field_ty) in fields {
+                    self.validate_type_inner(field_ty, active)?;
+                }
             }
             LoweredType::Channel { element_type }
             | LoweredType::ChannelSender { element_type }
@@ -3991,6 +4021,9 @@ impl<'a> EligibilityChecker<'a> {
             Some(LoweredType::Record { fields, .. }) => fields
                 .values()
                 .any(|&fty| self.type_contains_str(fty, seen)),
+            Some(LoweredType::ForeignRecord { fields, .. }) => fields
+                .iter()
+                .any(|(_, fty)| self.type_contains_str(*fty, seen)),
             Some(LoweredType::Entry { variants }) => variants
                 .values()
                 .flatten()
@@ -4051,6 +4084,9 @@ impl<'a> EligibilityChecker<'a> {
             Some(LoweredType::Record { fields, .. }) => fields
                 .values()
                 .any(|&fty| self.type_contains_unformattable_concurrency(fty, seen)),
+            Some(LoweredType::ForeignRecord { fields, .. }) => fields
+                .iter()
+                .any(|(_, fty)| self.type_contains_unformattable_concurrency(*fty, seen)),
             Some(LoweredType::Entry { variants }) => variants
                 .values()
                 .flatten()
@@ -4112,6 +4148,9 @@ impl<'a> EligibilityChecker<'a> {
             Some(LoweredType::Record { fields, .. }) => fields
                 .values()
                 .any(|&fty| self.type_contains_concurrency_handle(fty, seen)),
+            Some(LoweredType::ForeignRecord { fields, .. }) => fields
+                .iter()
+                .any(|(_, fty)| self.type_contains_concurrency_handle(*fty, seen)),
             Some(LoweredType::Entry { variants }) => variants
                 .values()
                 .flatten()
@@ -4417,6 +4456,21 @@ impl<'a> EligibilityChecker<'a> {
                     })?
                 }
                 (
+                    LoweredPlaceProj::Field(field),
+                    Some(LoweredType::ForeignRecord { fields, .. }),
+                ) => fields
+                    .iter()
+                    .find(|(name, _)| name == field)
+                    .map(|(_, ty)| *ty)
+                    .ok_or_else(|| {
+                        DirectIneligibleReason::new(
+                            "vec-sort-missing-field",
+                            format!(
+                                "field '{field}' not found on foreign record during vec.sort() check"
+                            ),
+                        )
+                    })?,
+                (
                     LoweredPlaceProj::Index(_),
                     Some(
                         LoweredType::Array { element_type, .. }
@@ -4456,6 +4510,311 @@ impl<'a> EligibilityChecker<'a> {
                 ) | LoweredBuiltinType::Float(FloatWidth::F64 | FloatWidth::Arch)
             ))
         ))
+    }
+
+    fn validate_foreign_call(
+        &mut self,
+        routine: &LoweredRoutine,
+        instr: &LoweredInstr,
+        fc: &LoweredForeignCall,
+    ) -> Result<(), DirectIneligibleReason> {
+        if self.arch != TargetArch::X86_64 {
+            return Err(DirectIneligibleReason::new(
+                "instr-foreign-call",
+                "foreign calls are supported only on x86_64 in direct backend",
+            ));
+        }
+        if fc.symbol.is_empty() {
+            return Err(DirectIneligibleReason::new(
+                "instr-foreign-call-symbol",
+                "foreign call target symbol is empty",
+            ));
+        }
+        if fc.error_type.is_some() {
+            return Err(DirectIneligibleReason::new(
+                "instr-foreign-call-error",
+                format!(
+                    "fallible foreign call '{}' requires adapter error marshaling",
+                    fc.symbol
+                ),
+            ));
+        }
+        let cb = fc.callbacks.as_ref();
+        if !cb.callback_args.is_empty()
+            || cb.callback_context
+            || cb.callback_keeper_context
+            || cb.callback_keeper_record.is_some()
+            || cb.callback_kept_by.is_some()
+            || cb.callback_kept_by_return
+            || cb.callback_table_kept
+            || cb.releases_kept.is_some()
+            || cb.written_arg.is_some()
+            || cb.callback_context_setter.is_some()
+            || !cb.string_list_args.is_empty()
+        {
+            return Err(DirectIneligibleReason::new(
+                "instr-foreign-call-callbacks",
+                format!(
+                    "foreign call '{}' uses adapter callback or out-arg protocol",
+                    fc.symbol
+                ),
+            ));
+        }
+
+        let arg_count = fc.args.len();
+        for &pos in fc
+            .buffer_args
+            .iter()
+            .chain(fc.string_args.iter())
+            .chain(cb.raw_bytes_args.iter())
+        {
+            if pos >= arg_count {
+                return Err(DirectIneligibleReason::new(
+                    "instr-foreign-call-arg-index",
+                    format!(
+                        "foreign call '{}' marshaling index {pos} out of bounds for {arg_count} args",
+                        fc.symbol
+                    ),
+                ));
+            }
+        }
+
+        for (pos, &arg_id) in fc.args.iter().enumerate() {
+            let is_str = fc.string_args.contains(&pos);
+            let is_buf = fc.buffer_args.contains(&pos);
+            let is_raw = cb.raw_bytes_args.contains(&pos);
+            if u8::from(is_str) + u8::from(is_buf) + u8::from(is_raw) > 1 {
+                return Err(DirectIneligibleReason::new(
+                    "instr-foreign-call-arg-conflict",
+                    format!(
+                        "foreign call '{}' argument {pos} has conflicting marshaling kinds",
+                        fc.symbol
+                    ),
+                ));
+            }
+            let arg_ty = routine
+                .locals
+                .get(arg_id)
+                .and_then(|l| l.type_id)
+                .ok_or_else(|| {
+                    DirectIneligibleReason::new(
+                        "instr-foreign-call-untyped-arg",
+                        format!("foreign call '{}' argument {pos} has no type", fc.symbol),
+                    )
+                })?;
+            let resolved = self.resolve_type_id(arg_ty)?;
+
+            if is_str {
+                let inner = match self.workspace.type_table().get(resolved) {
+                    Some(LoweredType::Borrowed { inner, .. }) => self.resolve_type_id(*inner)?,
+                    _ => resolved,
+                };
+                if !matches!(
+                    self.workspace.type_table().get(inner),
+                    Some(LoweredType::Builtin(LoweredBuiltinType::Str))
+                ) {
+                    return Err(DirectIneligibleReason::new(
+                        "instr-foreign-call-string-arg",
+                        format!(
+                            "foreign call '{}' string argument {pos} is not a string",
+                            fc.symbol
+                        ),
+                    ));
+                }
+                self.needs_runtime_archive = true;
+            } else if is_buf || is_raw {
+                let inner = match self.workspace.type_table().get(resolved) {
+                    Some(LoweredType::Borrowed { inner, .. }) => self.resolve_type_id(*inner)?,
+                    _ => resolved,
+                };
+                let elem_ty = match self.workspace.type_table().get(inner) {
+                    Some(LoweredType::Vector { element_type }) => *element_type,
+                    _ => {
+                        return Err(DirectIneligibleReason::new(
+                            "instr-foreign-call-buffer-arg",
+                            format!(
+                                "foreign call '{}' buffer argument {pos} is not a vector",
+                                fc.symbol
+                            ),
+                        ));
+                    }
+                };
+                if !self.is_c_ffi_buffer_elem_type(elem_ty)? {
+                    return Err(DirectIneligibleReason::new(
+                        "instr-foreign-call-buffer-elem",
+                        format!(
+                            "foreign call '{}' buffer argument {pos} has unsupported element type",
+                            fc.symbol
+                        ),
+                    ));
+                }
+            } else {
+                let ok = match self.workspace.type_table().get(resolved) {
+                    Some(LoweredType::Borrowed { inner, .. }) => {
+                        let inner_res = self.resolve_type_id(*inner)?;
+                        match self.workspace.type_table().get(inner_res) {
+                            Some(LoweredType::ForeignHandle { .. }) => true,
+                            Some(LoweredType::ForeignRecord { .. }) => {
+                                self.is_c_ffi_record_type(inner_res)?
+                            }
+                            _ => false,
+                        }
+                    }
+                    Some(LoweredType::ForeignRecord { .. }) => {
+                        self.is_c_ffi_record_type(resolved)?
+                    }
+                    _ => self.is_c_ffi_scalar_type(resolved)?,
+                };
+                if !ok {
+                    return Err(DirectIneligibleReason::new(
+                        "instr-foreign-call-arg-type",
+                        format!(
+                            "foreign call '{}' argument {pos} has unsupported C ABI type",
+                            fc.symbol
+                        ),
+                    ));
+                }
+            }
+        }
+
+        if let Some(res_id) = instr.result {
+            let res_ty = routine
+                .locals
+                .get(res_id)
+                .and_then(|l| l.type_id)
+                .ok_or_else(|| {
+                    DirectIneligibleReason::new(
+                        "instr-foreign-call-untyped-ret",
+                        format!("foreign call '{}' result has no type", fc.symbol),
+                    )
+                })?;
+            let resolved = self.resolve_type_id(res_ty)?;
+            match self.workspace.type_table().get(resolved) {
+                Some(LoweredType::Builtin(LoweredBuiltinType::Never)) => {}
+                Some(LoweredType::ForeignHandle { .. }) => {
+                    self.needs_runtime_archive = true;
+                }
+                Some(LoweredType::Optional { inner }) => {
+                    let inner_res = self.resolve_type_id(*inner)?;
+                    if !matches!(
+                        self.workspace.type_table().get(inner_res),
+                        Some(LoweredType::ForeignHandle { .. })
+                    ) {
+                        return Err(DirectIneligibleReason::new(
+                            "instr-foreign-call-ret",
+                            format!(
+                                "foreign call '{}' optional return must wrap a foreign handle",
+                                fc.symbol
+                            ),
+                        ));
+                    }
+                }
+                Some(LoweredType::Builtin(LoweredBuiltinType::Str)) => {
+                    self.needs_runtime_archive = true;
+                }
+                Some(LoweredType::ForeignRecord { .. }) => {
+                    if !self.is_c_ffi_record_type(resolved)? {
+                        return Err(DirectIneligibleReason::new(
+                            "instr-foreign-call-ret",
+                            format!(
+                                "foreign call '{}' returned foreign record has unsupported field type",
+                                fc.symbol
+                            ),
+                        ));
+                    }
+                }
+                _ => {
+                    if !self.is_c_ffi_scalar_type(resolved)? {
+                        return Err(DirectIneligibleReason::new(
+                            "instr-foreign-call-ret",
+                            format!(
+                                "foreign call '{}' has unsupported C ABI return type",
+                                fc.symbol
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn is_c_ffi_scalar_type(&self, type_id: LoweredTypeId) -> Result<bool, DirectIneligibleReason> {
+        let resolved = self.resolve_type_id(type_id)?;
+        Ok(match self.workspace.type_table().get(resolved) {
+            Some(LoweredType::Builtin(LoweredBuiltinType::Int(w))) => {
+                !matches!(w, IntWidth::I128 | IntWidth::U128)
+            }
+            Some(LoweredType::Builtin(
+                LoweredBuiltinType::Float(_)
+                | LoweredBuiltinType::Bool
+                | LoweredBuiltinType::Char(_),
+            )) => true,
+            Some(LoweredType::Pointer { raw: true, .. })
+            | Some(LoweredType::ForeignHandle { .. }) => true,
+            _ => false,
+        })
+    }
+
+    fn is_c_ffi_buffer_elem_type(
+        &self,
+        type_id: LoweredTypeId,
+    ) -> Result<bool, DirectIneligibleReason> {
+        let resolved = self.resolve_type_id(type_id)?;
+        match self.workspace.type_table().get(resolved) {
+            Some(LoweredType::ForeignRecord { .. }) => self.is_c_ffi_record_type(resolved),
+            _ => self.is_c_ffi_scalar_type(resolved),
+        }
+    }
+
+    fn is_c_ffi_record_type(&self, type_id: LoweredTypeId) -> Result<bool, DirectIneligibleReason> {
+        let mut active = HashSet::new();
+        self.is_c_ffi_record_type_inner(type_id, &mut active)
+    }
+
+    fn is_c_ffi_record_type_inner(
+        &self,
+        type_id: LoweredTypeId,
+        active: &mut HashSet<LoweredTypeId>,
+    ) -> Result<bool, DirectIneligibleReason> {
+        let resolved = self.resolve_type_id(type_id)?;
+        if !active.insert(resolved) {
+            return Ok(false);
+        }
+        let ok = match self.workspace.type_table().get(resolved) {
+            Some(LoweredType::ForeignRecord { fields, .. }) => {
+                let mut all_ok = true;
+                for (_, fty) in fields {
+                    if !self.is_c_ffi_field_type_inner(*fty, active)? {
+                        all_ok = false;
+                        break;
+                    }
+                }
+                all_ok
+            }
+            _ => false,
+        };
+        active.remove(&resolved);
+        Ok(ok)
+    }
+
+    fn is_c_ffi_field_type_inner(
+        &self,
+        type_id: LoweredTypeId,
+        active: &mut HashSet<LoweredTypeId>,
+    ) -> Result<bool, DirectIneligibleReason> {
+        let resolved = self.resolve_type_id(type_id)?;
+        match self.workspace.type_table().get(resolved) {
+            Some(LoweredType::ForeignRecord { .. }) => {
+                self.is_c_ffi_record_type_inner(resolved, active)
+            }
+            Some(LoweredType::Array {
+                element_type,
+                size: Some(_),
+            }) => self.is_c_ffi_field_type_inner(*element_type, active),
+            _ => self.is_c_ffi_scalar_type(resolved),
+        }
     }
 }
 

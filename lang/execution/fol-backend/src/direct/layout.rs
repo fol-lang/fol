@@ -469,6 +469,11 @@ impl<'a> LayoutCache<'a> {
             }
         }
         let resolved = self.resolve_type_id(target).ok()?;
+        if let Some(LoweredType::ForeignRecord { name, .. }) =
+            self.workspace.type_table().get(resolved)
+        {
+            return Some(name.as_str());
+        }
         self.record_names_by_type.get(&resolved).map(String::as_str)
     }
 
@@ -1178,9 +1183,41 @@ impl<'a> LayoutCache<'a> {
                 self.entries.insert(type_id, layout);
                 Ok(type_layout)
             }
-            LoweredType::GenericParameter { .. }
-            | LoweredType::ForeignHandle { .. }
-            | LoweredType::ForeignRecord { .. } => Err(BackendError::new(
+            LoweredType::ForeignHandle { .. } => {
+                let ptr_bytes = self.pointer_size();
+                Ok(TypeLayout {
+                    size: ptr_bytes,
+                    align: ptr_bytes,
+                    class: ValueClass::Ptr,
+                })
+            }
+            LoweredType::ForeignRecord { fields, align, .. } => {
+                let ordered: Vec<LoweredFieldLayout> = fields
+                    .into_iter()
+                    .map(|(name, field_ty)| LoweredFieldLayout {
+                        name,
+                        type_id: field_ty,
+                    })
+                    .collect();
+                let mut layout = self.compute_record_layout(&ordered, visiting)?;
+                if let Some(min_align) = align {
+                    let raised = min_align.max(1);
+                    if raised > layout.align {
+                        layout.align = raised;
+                        layout.size =
+                            checked_align_up(layout.size, layout.align).ok_or_else(|| {
+                                BackendError::new(
+                                    BackendErrorKind::InvalidInput,
+                                    "foreign record layout size overflow",
+                                )
+                            })?;
+                    }
+                }
+                let type_layout = layout.as_type_layout();
+                self.records.insert(type_id, layout);
+                Ok(type_layout)
+            }
+            LoweredType::GenericParameter { .. } => Err(BackendError::new(
                 BackendErrorKind::Unsupported,
                 format!("type {:?} is unsupported in direct backend", ty),
             )),

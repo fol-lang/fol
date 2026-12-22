@@ -3094,6 +3094,7 @@ fn emit_instruction(
             proven_safe,
         ),
         LoweredInstrKind::Query(q) => emit_query(ctx, em, instr, q),
+        LoweredInstrKind::ForeignCall(fc) => super::foreign::emit_foreign_call(ctx, em, instr, fc),
         LoweredInstrKind::IntrinsicCall { intrinsic, args } => {
             hooks::emit_intrinsic_call(ctx, em, instr, *intrinsic, args)
         }
@@ -3705,6 +3706,14 @@ fn type_needs_drop_inner(
             }
             Ok(false)
         }
+        LoweredType::ForeignRecord { fields, .. } => {
+            for (_, fty) in fields {
+                if type_needs_drop_inner(ctx, *fty, visited)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
         LoweredType::Entry { variants } => {
             for payload in variants.values().flatten() {
                 if type_needs_drop_inner(ctx, *payload, visited)? {
@@ -3753,6 +3762,14 @@ fn type_needs_clone_inner(
         LoweredType::Record { fields, .. } => {
             for &fty in fields.values() {
                 if type_needs_clone_inner(ctx, fty, visited)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        LoweredType::ForeignRecord { fields, .. } => {
+            for (_, fty) in fields {
+                if type_needs_clone_inner(ctx, *fty, visited)? {
                     return Ok(true);
                 }
             }
@@ -4427,7 +4444,7 @@ pub fn emit_deep_clone_value_at(
             emit_deep_clone_value_at(ctx, b, inner, R10, R11)?;
             b.label(nil_lbl);
         }
-        LoweredType::Record { .. } => {
+        LoweredType::Record { .. } | LoweredType::ForeignRecord { .. } => {
             let rec = ctx.layout.record_layout(type_id)?;
             b.emit2(
                 "mov",
@@ -4834,7 +4851,7 @@ pub fn emit_rc_inc_value_at(
             b.label(skip_lbl);
             Ok(())
         }
-        LoweredType::Record { .. } => {
+        LoweredType::Record { .. } | LoweredType::ForeignRecord { .. } => {
             let rec = ctx.layout.record_layout(type_id)?;
             b.emit_sub_rsp(16);
             b.emit2(
@@ -5359,7 +5376,7 @@ pub fn emit_drop_value_at(
             b.label(skip_lbl);
             Ok(())
         }
-        LoweredType::Record { .. } => {
+        LoweredType::Record { .. } | LoweredType::ForeignRecord { .. } => {
             let rec = ctx.layout.record_layout(type_id)?;
             b.emit_sub_rsp(16);
             b.emit2(
@@ -9481,7 +9498,8 @@ fn collect_sender_reads(instr: &LoweredInstr, out: &mut Vec<LoweredLocalId>) {
             out.extend_from_slice(&q.rel_args);
             out.extend_from_slice(&q.args);
         }
-        LoweredInstrKind::ForeignCall(_) | LoweredInstrKind::ConstraintCall { .. } => {}
+        LoweredInstrKind::ForeignCall(fc) => out.extend_from_slice(&fc.args),
+        LoweredInstrKind::ConstraintCall { .. } => {}
     }
 }
 
