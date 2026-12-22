@@ -1639,7 +1639,7 @@ fn emit_store_value_into_mutex_local(
     em.b.emit_sub_rsp(tmp_bytes);
     let _ = emit_load_arg_of_type_addr(ctx, em, src_val, val_ty, R11)?;
     em.b.mov_rr(R10, RSP);
-    emit_deep_clone_value_at(ctx, &mut em.b, val_ty, R10, R11)?;
+    emit_transfer_local_at(ctx, em, src_val, val_ty, R10, R11)?;
 
     let replace_lbl = em.b.fresh_label("mux_rep");
     let done_lbl = em.b.fresh_label("mux_st_d");
@@ -1999,7 +1999,7 @@ fn emit_instruction(
                 let res_ty = em.local_type(res_id)?;
                 em.b.lea_rbp(R10, dst_off);
                 em.b.lea_rbp(R11, src_off);
-                emit_assign_value_at(ctx, &mut em.b, res_ty, R10, R11)?;
+                emit_assign_local_at(ctx, em, *src_id, res_ty, R10, R11)?;
                 return Ok(());
             }
             if let Some((dst_xmm, bits)) = em.xmm_of(res_id) {
@@ -2112,11 +2112,11 @@ fn emit_instruction(
             if (src_is_borrow && !dst_is_borrow) || (src_is_owned && !dst_is_owned) {
                 let _ = emit_load_arg_of_type_addr(ctx, em, *local, dst_ty, R11)?;
                 em.b.lea_rbp(R10, dst_off);
-                emit_deep_clone_value_at(ctx, &mut em.b, dst_ty, R10, R11)?;
+                emit_transfer_local_at(ctx, em, *local, dst_ty, R10, R11)?;
             } else {
                 em.b.lea_rbp(R10, dst_off);
                 em.b.lea_rbp(R11, src_off);
-                emit_deep_clone_value_at(ctx, &mut em.b, dst_ty, R10, R11)?;
+                emit_transfer_local_at(ctx, em, *local, dst_ty, R10, R11)?;
             }
             Ok(())
         }
@@ -2176,7 +2176,7 @@ fn emit_instruction(
                     let src_off = em.local_off(*value)?;
                     em.b.lea_rbp(R11, src_off);
                 }
-                emit_assign_value_at(ctx, &mut em.b, val_ty, R10, R11)?;
+                emit_assign_local_at(ctx, em, *value, val_ty, R10, R11)?;
                 return Ok(());
             }
 
@@ -2227,7 +2227,7 @@ fn emit_instruction(
             } else {
                 em.b.lea_rbp(R11, src_off);
             }
-            emit_assign_value_at(ctx, &mut em.b, val_ty, R10, R11)
+            emit_assign_local_at(ctx, em, *value, val_ty, R10, R11)
         }
         LoweredInstrKind::DropLocal { local } => emit_drop_local_slot(ctx, em, *local),
         LoweredInstrKind::LoadGlobal { global } => {
@@ -2247,7 +2247,7 @@ fn emit_instruction(
             let sym = ModuleContext::global_symbol(*global);
             em.b.lea_sym(R10, sym);
             let _ = emit_load_arg_of_type_addr(ctx, em, *value, val_ty, R11)?;
-            emit_assign_value_at(ctx, &mut em.b, val_ty, R10, R11)
+            emit_assign_local_at(ctx, em, *value, val_ty, R10, R11)
         }
         LoweredInstrKind::CheckRecoverable { operand } => {
             let Some(res_id) = instr.result else {
@@ -2449,7 +2449,7 @@ fn emit_instruction(
                         let val_ty = em.local_type(*val_id)?;
                         em.b.lea_rbp(R10, res_off + shell.payload_offset as i64);
                         let _ = emit_load_arg_of_type_addr(ctx, em, *val_id, val_ty, R11)?;
-                        emit_deep_clone_value_at(ctx, &mut em.b, val_ty, R10, R11)?;
+                        emit_transfer_local_at(ctx, em, *val_id, val_ty, R10, R11)?;
                     }
                 }
             }
@@ -2479,7 +2479,7 @@ fn emit_instruction(
             if inner_layout.size > 0 {
                 em.b.mov_rr(R10, RAX);
                 let _ = emit_load_arg_of_type_addr(ctx, em, *value, inner_ty, R11)?;
-                emit_deep_clone_value_at(ctx, &mut em.b, inner_ty, R10, R11)?;
+                emit_transfer_local_at(ctx, em, *value, inner_ty, R10, R11)?;
             }
             Ok(())
         }
@@ -2496,7 +2496,7 @@ fn emit_instruction(
             let res_ty = em.local_type(res_id)?;
             let _ = emit_load_arg_of_type_addr(ctx, em, *value, res_ty, R11)?;
             em.b.lea_rbp(R10, res_off);
-            emit_deep_clone_value_at(ctx, &mut em.b, res_ty, R10, R11)?;
+            emit_transfer_local_at(ctx, em, *value, res_ty, R10, R11)?;
             emit_drop_local_slot(ctx, em, *value)?;
             Ok(())
         }
@@ -2519,7 +2519,7 @@ fn emit_instruction(
                 if f.layout.size > 0 {
                     em.b.lea_rbp(R10, res_off + f.offset as i64);
                     let _ = emit_load_arg_of_type_addr(ctx, em, *val_id, f.type_id, R11)?;
-                    emit_deep_clone_value_at(ctx, &mut em.b, f.type_id, R10, R11)?;
+                    emit_transfer_local_at(ctx, em, *val_id, f.type_id, R10, R11)?;
                 }
             }
             Ok(())
@@ -2571,7 +2571,7 @@ fn emit_instruction(
             if f.layout.size > 0 {
                 em.b.lea_base(R10, R10, f.offset as i64);
                 let _ = emit_load_arg_of_type_addr(ctx, em, *value, f.type_id, R11)?;
-                emit_assign_value_at(ctx, &mut em.b, f.type_id, R10, R11)?;
+                emit_assign_local_at(ctx, em, *value, f.type_id, R10, R11)?;
             }
             Ok(())
         }
@@ -2645,7 +2645,7 @@ fn emit_instruction(
                 if pl.size > 0 {
                     em.b.lea_rbp(R10, res_off + v.payload_offset as i64);
                     let _ = emit_load_arg_of_type_addr(ctx, em, *pay_id, pay_ty, R11)?;
-                    emit_deep_clone_value_at(ctx, &mut em.b, pay_ty, R10, R11)?;
+                    emit_transfer_local_at(ctx, em, *pay_id, pay_ty, R10, R11)?;
                 }
             }
             Ok(())
@@ -2685,7 +2685,7 @@ fn emit_instruction(
                         if elem_layout.size > 0 {
                             em.b.lea_rbp(R10, res_off + (idx as u64 * stride) as i64);
                             let _ = emit_load_arg_of_type_addr(ctx, em, elem_id, elem_ty, R11)?;
-                            emit_deep_clone_value_at(ctx, &mut em.b, elem_ty, R10, R11)?;
+                            emit_transfer_local_at(ctx, em, elem_id, elem_ty, R10, R11)?;
                         }
                     }
                 }
@@ -2710,7 +2710,7 @@ fn emit_instruction(
                                 );
                                 em.b.lea_base(R10, R10, (idx as u64 * stride) as i64);
                                 let _ = emit_load_arg_of_type_addr(ctx, em, elem_id, elem_ty, R11)?;
-                                emit_deep_clone_value_at(ctx, &mut em.b, elem_ty, R10, R11)?;
+                                emit_transfer_local_at(ctx, em, elem_id, elem_ty, R10, R11)?;
                             }
                         }
                     }
@@ -2766,7 +2766,7 @@ fn emit_instruction(
                     em.b.emit_sub_rsp(tmp_bytes);
                     let _ = emit_load_arg_of_type_addr(ctx, em, member_id, elem_ty, R11)?;
                     em.b.mov_rr(R10, RSP);
-                    emit_deep_clone_value_at(ctx, &mut em.b, elem_ty, R10, R11)?;
+                    emit_transfer_local_at(ctx, em, member_id, elem_ty, R10, R11)?;
                     em.b.emit2(
                         "mov",
                         Operand::Reg(reg64(RDI)),
@@ -2840,10 +2840,10 @@ fn emit_instruction(
                     em.b.emit_sub_rsp(stack);
                     let _ = emit_load_arg_of_type_addr(ctx, em, key_id, key_ty, R11)?;
                     em.b.mov_rr(R10, RSP);
-                    emit_deep_clone_value_at(ctx, &mut em.b, key_ty, R10, R11)?;
+                    emit_transfer_local_at(ctx, em, key_id, key_ty, R10, R11)?;
                     let _ = emit_load_arg_of_type_addr(ctx, em, val_id, val_ty, R11)?;
                     em.b.lea_base(R10, RSP, k_bytes as i64);
-                    emit_deep_clone_value_at(ctx, &mut em.b, val_ty, R10, R11)?;
+                    emit_transfer_local_at(ctx, em, val_id, val_ty, R10, R11)?;
                     em.b.emit2(
                         "mov",
                         Operand::Reg(reg64(RDI)),
@@ -3190,7 +3190,7 @@ fn emit_instruction(
                         return Ok(());
                     }
                     let _ = emit_load_arg_of_type_addr(ctx, em, *value, elem_ty, R11)?;
-                    emit_assign_value_at(ctx, &mut em.b, elem_ty, R10, R11)?;
+                    emit_assign_local_at(ctx, em, *value, elem_ty, R10, R11)?;
                     return Ok(());
                 }
             }
@@ -3205,7 +3205,7 @@ fn emit_instruction(
                     em.b.store_gpr_to_mem(R10, 0, vreg, elem_layout.size);
                 } else {
                     let _ = emit_load_arg_of_type_addr(ctx, em, *value, elem_ty, R11)?;
-                    emit_assign_value_at(ctx, &mut em.b, elem_ty, R10, R11)?;
+                    emit_assign_local_at(ctx, em, *value, elem_ty, R10, R11)?;
                 }
             }
             Ok(())
@@ -3360,7 +3360,7 @@ fn emit_instruction(
             if target_layout.size > 0 {
                 em.b.mov_rr(R10, RAX);
                 let _ = emit_load_arg_of_type_addr(ctx, em, *value, target_ty, R11)?;
-                emit_deep_clone_value_at(ctx, &mut em.b, target_ty, R10, R11)?;
+                emit_transfer_local_at(ctx, em, *value, target_ty, R10, R11)?;
             }
             Ok(())
         }
@@ -3425,7 +3425,7 @@ fn emit_instruction(
             let val_ty = em.local_type(*value)?;
             emit_load_scalar_peeled(ctx, em, *pointer, R10)?;
             let _ = emit_load_arg_of_type_addr(ctx, em, *value, val_ty, R11)?;
-            emit_assign_value_at(ctx, &mut em.b, val_ty, R10, R11)
+            emit_assign_local_at(ctx, em, *value, val_ty, R10, R11)
         }
         LoweredInstrKind::FinalizeEach {
             container,
@@ -3479,6 +3479,7 @@ fn emit_instruction(
                 return Ok(());
             };
             ctx.routine_thunks.insert(*routine);
+            emit_drop_local_slot(ctx, em, res_id)?;
             let res_off = em.local_off(res_id)?;
             let thunk_sym = ModuleContext::routine_thunk_symbol(*routine);
             em.b.lea_sym(RAX, thunk_sym);
@@ -3511,13 +3512,25 @@ fn emit_instruction(
                 }
             };
             let (env_size, env_align, field_offsets) = ctx.env_struct_layout(&env_types)?;
-            if env_size == 0 {
+            emit_drop_local_slot(ctx, em, res_id)?;
+            if env_types.is_empty() {
                 em.b.mov_ri(RAX, 0);
             } else {
                 em.b.mov_ri(RDI, env_size as i64);
                 em.b.mov_ri(RSI, env_align.max(1) as i64);
-                em.b.call_sym("fol_rt_alloc");
+                em.b.call_sym("fol_rt_arc_new");
                 em.b.store_gpr_to_mem(RBP, res_off + 8, RAX, 8);
+                let mut owns_captures = false;
+                for &cap_ty in &env_types {
+                    owns_captures |= type_needs_drop(ctx, cap_ty)?;
+                }
+                if owns_captures {
+                    let drop_sym = ModuleContext::closure_drop_symbol(*routine, env.len());
+                    em.b.lea_sym(RCX, drop_sym);
+                } else {
+                    em.b.mov_ri(RCX, 0);
+                }
+                em.b.store_gpr_to_mem(RAX, 0, RCX, 8);
                 for ((&cap_local, &cap_ty), (off, layout)) in
                     env.iter().zip(env_types.iter()).zip(field_offsets.iter())
                 {
@@ -3530,7 +3543,7 @@ fn emit_instruction(
                         );
                         em.b.lea_base(R10, R10, *off as i64);
                         let _ = emit_load_arg_of_type_addr(ctx, em, cap_local, cap_ty, R11)?;
-                        emit_deep_clone_value_at(ctx, &mut em.b, cap_ty, R10, R11)?;
+                        emit_transfer_local_at(ctx, em, cap_local, cap_ty, R10, R11)?;
                     }
                 }
                 em.b.emit2(
@@ -3606,7 +3619,7 @@ fn emit_instruction(
             } else {
                 em.b.lea_rbp(R11, val_off);
             }
-            emit_assign_value_at(ctx, &mut em.b, val_ty, R10, R11)
+            emit_assign_local_at(ctx, em, *value, val_ty, R10, R11)
         }
         LoweredInstrKind::ConstructRelation { type_id, tuples } => {
             emit_construct_relation(ctx, em, instr, *type_id, tuples)
@@ -3696,7 +3709,7 @@ fn emit_terminator(
                             let val_off = em.local_off(*val_id)?;
                             em.b.lea_rbp(R11, val_off);
                         }
-                        emit_deep_clone_value_at(ctx, &mut em.b, val_ty, R10, R11)?;
+                        emit_transfer_local_at(ctx, em, *val_id, val_ty, R10, R11)?;
                     }
                 }
             } else if let Some(val_id) = value {
@@ -3739,7 +3752,7 @@ fn emit_terminator(
                             em.b.emit_sub_rsp(16);
                             em.b.mov_rr(R10, RSP);
                             em.b.lea_rbp(R11, val_off);
-                            emit_deep_clone_value_at(ctx, &mut em.b, val_ty, R10, R11)?;
+                            emit_transfer_local_at(ctx, em, *val_id, val_ty, R10, R11)?;
                             em.b.emit2(
                                 "mov",
                                 Operand::Reg(reg64(RAX)),
@@ -3778,7 +3791,7 @@ fn emit_terminator(
                                 let val_off = em.local_off(*val_id)?;
                                 em.b.lea_rbp(R11, val_off);
                             }
-                            emit_deep_clone_value_at(ctx, &mut em.b, val_ty, R12, R11)?;
+                            emit_transfer_local_at(ctx, em, *val_id, val_ty, R12, R11)?;
                         }
                     }
                 }
@@ -3815,7 +3828,7 @@ fn emit_terminator(
                         let val_off = em.local_off(*val_id)?;
                         em.b.lea_rbp(R11, val_off);
                     }
-                    emit_deep_clone_value_at(ctx, &mut em.b, val_ty, R10, R11)?;
+                    emit_transfer_local_at(ctx, em, *val_id, val_ty, R10, R11)?;
                 }
             }
             emit_drop_all_rc_locals_on_exit(ctx, em)?;
@@ -4216,9 +4229,13 @@ fn type_needs_drop_inner(
         return Ok(false);
     };
     match ty {
-        LoweredType::Pointer { shared: true, .. }
-        | LoweredType::Pointer { weak: true, .. }
-        | LoweredType::Owned { .. }
+        LoweredType::Pointer { shared, weak, .. } if *shared || *weak => Ok(true),
+        // Without the runtime no routine can allocate what these would free.
+        LoweredType::Pointer { raw: false, .. }
+        | LoweredType::Routine(_)
+        | LoweredType::Vector { .. }
+        | LoweredType::Sequence { .. } => Ok(ctx.plan.needs_runtime_archive),
+        LoweredType::Owned { .. }
         | LoweredType::Set { .. }
         | LoweredType::Map { .. }
         | LoweredType::Relation { .. }
@@ -4228,9 +4245,7 @@ fn type_needs_drop_inner(
         | LoweredType::Eventual { .. } => Ok(true),
         LoweredType::Optional { inner } => type_needs_drop_inner(ctx, *inner, visited),
         LoweredType::Error { inner: Some(inner) } => type_needs_drop_inner(ctx, *inner, visited),
-        LoweredType::Array { element_type, .. }
-        | LoweredType::Vector { element_type }
-        | LoweredType::Sequence { element_type } => {
+        LoweredType::Array { element_type, .. } => {
             type_needs_drop_inner(ctx, *element_type, visited)
         }
         LoweredType::Record { fields, .. } => {
@@ -4279,6 +4294,9 @@ fn type_needs_clone_inner(
         return Ok(false);
     };
     match ty {
+        LoweredType::Pointer {
+            shared, weak, raw, ..
+        } => Ok(!shared && !weak && !raw && ctx.plan.needs_runtime_archive),
         LoweredType::Vector { .. }
         | LoweredType::Sequence { .. }
         | LoweredType::Owned { .. }
@@ -4421,7 +4439,7 @@ pub fn emit_deep_clone_value_at(
             );
             b.store_gpr_to_mem(R10, 0, RAX, 8);
         }
-        LoweredType::Owned { inner } => {
+        LoweredType::Owned { inner } | LoweredType::Pointer { target: inner, .. } => {
             let inner_layout = ctx.layout.layout_of(inner)?;
             let null_lbl = b.fresh_label("cln_own_z");
             let done_lbl = b.fresh_label("cln_own_d");
@@ -5163,6 +5181,72 @@ fn emit_free_cvec_at_rsp(b: &mut FnBuilder, vec_off: i64, elem_stride: u64, elem
     b.label(skip_lbl);
 }
 
+/// Whether moving `local` into storage of `type_id` hands over its value.
+///
+/// Move-only values leave the local empty. A borrow, a mutex guard or an owner
+/// that is read through keeps its value and is copied instead.
+fn local_transfers_ownership(
+    ctx: &ModuleContext<'_>,
+    em: &RoutineEmitter<'_>,
+    local: LoweredLocalId,
+    type_id: LoweredTypeId,
+) -> BackendResult<bool> {
+    let resolved = ctx.layout.resolve_type_id(type_id)?;
+    if em.is_mutex_local(local)
+        || ctx.layout.resolve_type_id(em.local_type(local)?)? != resolved
+        || !ctx.workspace.type_table().moves_on_transfer(resolved)
+    {
+        return Ok(false);
+    }
+    Ok(type_needs_drop(ctx, resolved)? || type_needs_clone(ctx, resolved)?)
+}
+
+/// Moves the bytes at `[src_reg]` to `[dst_reg]` and zeroes the source.
+fn emit_take_value_at(b: &mut FnBuilder, dst_reg: u8, src_reg: u8, size: u64) {
+    b.emit_sub_rsp(16);
+    b.store_gpr_to_mem(RSP, 0, src_reg, 8);
+    b.emit_copy_bytes(dst_reg, src_reg, size);
+    b.emit2(
+        "mov",
+        Operand::Reg(reg64(R10)),
+        Operand::Mem(mem_rsp(0, Some(64))),
+    );
+    b.emit_zero_bytes(R10, size);
+    b.emit_add_rsp(16);
+}
+
+/// Fills uninitialized storage at `[dst_reg]` from `local`, whose value is at
+/// `[src_reg]`: move-only values are taken, others deep-cloned.
+fn emit_transfer_local_at(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    local: LoweredLocalId,
+    type_id: LoweredTypeId,
+    dst_reg: u8,
+    src_reg: u8,
+) -> BackendResult<()> {
+    if local_transfers_ownership(ctx, em, local, type_id)? {
+        let size = ctx.layout.layout_of(type_id)?.size;
+        emit_take_value_at(&mut em.b, dst_reg, src_reg, size);
+        return Ok(());
+    }
+    emit_deep_clone_value_at(ctx, &mut em.b, type_id, dst_reg, src_reg)
+}
+
+/// Replaces the value at `[dst_reg]` with the one `local` holds at
+/// `[src_reg]`, taking move-only values and deep-cloning others.
+fn emit_assign_local_at(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    local: LoweredLocalId,
+    type_id: LoweredTypeId,
+    dst_reg: u8,
+    src_reg: u8,
+) -> BackendResult<()> {
+    let takes = local_transfers_ownership(ctx, em, local, type_id)?;
+    emit_replace_value_at(ctx, &mut em.b, type_id, dst_reg, src_reg, takes)
+}
+
 /// Alias-safe assignment of `[src_reg]` into `[dst_reg]`: clones/inc-refs source into a
 /// temporary buffer before dropping the old destination value, then copies into destination.
 fn emit_assign_value_at(
@@ -5171,6 +5255,19 @@ fn emit_assign_value_at(
     type_id: LoweredTypeId,
     dst_reg: u8,
     src_reg: u8,
+) -> BackendResult<()> {
+    emit_replace_value_at(ctx, b, type_id, dst_reg, src_reg, false)
+}
+
+/// Stages the source value, drops the destination and stores the staged value.
+/// `take` empties the source instead of cloning it.
+fn emit_replace_value_at(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    type_id: LoweredTypeId,
+    dst_reg: u8,
+    src_reg: u8,
+    take: bool,
 ) -> BackendResult<()> {
     let layout = ctx.layout.layout_of(type_id)?;
     if layout.size == 0 {
@@ -5196,14 +5293,18 @@ fn emit_assign_value_at(
         Operand::Reg(reg64(src_reg)),
     );
 
-    // 1. Deep-clone / rc_inc source into stack temp at [rsp + 16].
+    // 1. Take or deep-clone / rc_inc source into stack temp at [rsp + 16].
     b.lea_base(R10, RSP, 16);
     b.emit2(
         "mov",
         Operand::Reg(reg64(R11)),
         Operand::Mem(mem_rsp(8, Some(64))),
     );
-    emit_deep_clone_value_at(ctx, b, type_id, R10, R11)?;
+    if take {
+        emit_take_value_at(b, R10, R11, layout.size);
+    } else {
+        emit_deep_clone_value_at(ctx, b, type_id, R10, R11)?;
+    }
 
     // 2. Drop old destination value.
     if has_rc {
@@ -5339,6 +5440,15 @@ pub fn emit_rc_inc_value_at(
         return Ok(());
     };
     match ty {
+        LoweredType::Routine(_) => {
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDI)),
+                Operand::Mem(mem_base(addr_reg, 8, Some(64))),
+            );
+            b.call_sym("fol_rt_closure_retain");
+            Ok(())
+        }
         LoweredType::Pointer {
             shared: true,
             weak: false,
@@ -5641,7 +5751,25 @@ pub fn emit_drop_value_at(
         return Ok(());
     };
     match ty {
-        LoweredType::Owned { inner } => {
+        LoweredType::Routine(_) => {
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDI)),
+                Operand::Mem(mem_base(addr_reg, 8, Some(64))),
+            );
+            b.mov_ri(RAX, 0);
+            b.store_gpr_to_mem(addr_reg, 8, RAX, 8);
+            b.call_sym("fol_rt_closure_drop");
+            Ok(())
+        }
+        LoweredType::Owned { inner }
+        | LoweredType::Pointer {
+            target: inner,
+            shared: false,
+            weak: false,
+            raw: false,
+            ..
+        } => {
             let inner_layout = ctx.layout.layout_of(inner)?;
             let skip_lbl = b.fresh_label("ownd_skip");
             b.emit_sub_rsp(16);
@@ -6040,73 +6168,70 @@ pub fn emit_drop_value_at(
         LoweredType::Vector { element_type } | LoweredType::Sequence { element_type } => {
             let elem_layout = ctx.layout.layout_of(element_type)?;
             let stride = elem_layout.stride();
+            // [rsp+0]=index, [rsp+8]=len, [rsp+16]=buffer, [rsp+24]=capacity.
             b.emit_sub_rsp(32);
-            b.mov_ri(RAX, 0);
-            b.emit2(
-                "mov",
-                Operand::Mem(mem_rsp(0, Some(64))),
-                Operand::Reg(reg64(RAX)),
-            );
-            b.emit2(
-                "mov",
-                Operand::Reg(reg64(RAX)),
-                Operand::Mem(mem_base(addr_reg, 8, Some(64))),
-            );
-            b.emit2(
-                "mov",
-                Operand::Mem(mem_rsp(8, Some(64))),
-                Operand::Reg(reg64(RAX)),
-            );
-            b.emit2(
-                "mov",
-                Operand::Reg(reg64(RAX)),
-                Operand::Mem(mem_base(addr_reg, 0, Some(64))),
-            );
-            b.emit2(
-                "mov",
-                Operand::Mem(mem_rsp(16, Some(64))),
-                Operand::Reg(reg64(RAX)),
-            );
-            // Clear vector length so double-drop is a no-op.
-            b.mov_ri(RAX, 0);
-            b.store_gpr_to_mem(addr_reg, 8, RAX, 8);
-            let loop_lbl = b.fresh_label("drp_vec");
-            let done_lbl = b.fresh_label("drp_vec_done");
-            b.label(loop_lbl.clone());
-            b.emit2(
-                "mov",
-                Operand::Reg(reg64(RAX)),
-                Operand::Mem(mem_rsp(0, Some(64))),
-            );
-            b.emit2(
-                "cmp",
-                Operand::Reg(reg64(RAX)),
-                Operand::Mem(mem_rsp(8, Some(64))),
-            );
-            b.jcc_label("jae", done_lbl.clone());
-            b.mov_ri(RCX, stride as i64);
-            b.emit2("imul", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
-            b.emit2(
-                "add",
-                Operand::Reg(reg64(RAX)),
-                Operand::Mem(mem_rsp(16, Some(64))),
-            );
-            let drop_sym = ctx.queue_drop_type(element_type)?;
-            b.mov_rr(RDI, RAX);
-            b.call_sym(drop_sym);
-            b.emit2(
-                "mov",
-                Operand::Reg(reg64(RAX)),
-                Operand::Mem(mem_rsp(0, Some(64))),
-            );
-            b.emit2("add", Operand::Reg(reg64(RAX)), Operand::Imm(1));
-            b.emit2(
-                "mov",
-                Operand::Mem(mem_rsp(0, Some(64))),
-                Operand::Reg(reg64(RAX)),
-            );
-            b.jmp_label(loop_lbl);
-            b.label(done_lbl);
+            b.mov_ri(RCX, 0);
+            b.store_gpr_to_mem(RSP, 0, RCX, 8);
+            for (header_off, stack_off) in [(8, 8), (0, 16), (16, 24)] {
+                b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RAX)),
+                    Operand::Mem(mem_base(addr_reg, header_off, Some(64))),
+                );
+                b.store_gpr_to_mem(RSP, stack_off, RAX, 8);
+            }
+            // Empty the header so a second drop is a no-op.
+            b.store_gpr_to_mem(addr_reg, 8, RCX, 8);
+            b.store_gpr_to_mem(addr_reg, 16, RCX, 8);
+            if type_needs_drop(ctx, element_type)? {
+                let loop_lbl = b.fresh_label("drp_vec");
+                let done_lbl = b.fresh_label("drp_vec_done");
+                b.label(loop_lbl.clone());
+                b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RAX)),
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                );
+                b.emit2(
+                    "cmp",
+                    Operand::Reg(reg64(RAX)),
+                    Operand::Mem(mem_rsp(8, Some(64))),
+                );
+                b.jcc_label("jae", done_lbl.clone());
+                b.mov_ri(RCX, stride as i64);
+                b.emit2("imul", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+                b.emit2(
+                    "add",
+                    Operand::Reg(reg64(RAX)),
+                    Operand::Mem(mem_rsp(16, Some(64))),
+                );
+                let drop_sym = ctx.queue_drop_type(element_type)?;
+                b.mov_rr(RDI, RAX);
+                b.call_sym(drop_sym);
+                b.emit2("add", Operand::Mem(mem_rsp(0, Some(64))), Operand::Imm(1));
+                b.jmp_label(loop_lbl);
+                b.label(done_lbl);
+            }
+            if stride > 0 {
+                let empty_lbl = b.fresh_label("drp_vec_empty");
+                b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RSI)),
+                    Operand::Mem(mem_rsp(24, Some(64))),
+                );
+                b.emit2("test", Operand::Reg(reg64(RSI)), Operand::Reg(reg64(RSI)));
+                b.jcc_label("jz", empty_lbl.clone());
+                b.mov_ri(RCX, stride as i64);
+                b.emit2("imul", Operand::Reg(reg64(RSI)), Operand::Reg(reg64(RCX)));
+                b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RDI)),
+                    Operand::Mem(mem_rsp(16, Some(64))),
+                );
+                b.mov_ri(RDX, elem_layout.align.max(1) as i64);
+                b.call_sym("fol_rt_free");
+                b.label(empty_lbl);
+            }
             b.emit_add_rsp(32);
             Ok(())
         }
@@ -6785,7 +6910,7 @@ fn emit_container_mutate(
                 );
                 em.b.lea_base(R10, RSP, 16);
                 let _ = emit_load_arg_of_type_addr(ctx, em, args[0], elem_ty, R11)?;
-                emit_deep_clone_value_at(ctx, &mut em.b, elem_ty, R10, R11)?;
+                emit_transfer_local_at(ctx, em, args[0], elem_ty, R10, R11)?;
                 em.b.emit2(
                     "mov",
                     Operand::Reg(reg64(RDI)),
@@ -6859,7 +6984,7 @@ fn emit_container_mutate(
                 );
                 em.b.lea_base(R10, RSP, 16);
                 let _ = emit_load_arg_of_type_addr(ctx, em, args[1], elem_ty, R11)?;
-                emit_deep_clone_value_at(ctx, &mut em.b, elem_ty, R10, R11)?;
+                emit_transfer_local_at(ctx, em, args[1], elem_ty, R10, R11)?;
                 em.b.emit2(
                     "mov",
                     Operand::Reg(reg64(RDI)),
@@ -7136,10 +7261,10 @@ fn emit_map_mutate(
             em.b.emit_sub_rsp(stack);
             let _ = emit_load_arg_of_type_addr(ctx, em, args[0], key_ty, R11)?;
             em.b.mov_rr(R10, RSP);
-            emit_deep_clone_value_at(ctx, &mut em.b, key_ty, R10, R11)?;
+            emit_transfer_local_at(ctx, em, args[0], key_ty, R10, R11)?;
             let _ = emit_load_arg_of_type_addr(ctx, em, args[1], val_ty, R11)?;
             em.b.lea_base(R10, RSP, k_bytes as i64);
-            emit_deep_clone_value_at(ctx, &mut em.b, val_ty, R10, R11)?;
+            emit_transfer_local_at(ctx, em, args[1], val_ty, R10, R11)?;
 
             em.b.mov_rr(RDI, RBX);
             em.b.mov_rr(RSI, RSP);
@@ -9071,7 +9196,7 @@ fn emit_call_with_abi(
                     em.b.emit_sub_rsp(tmp_bytes);
                     let _ = emit_load_arg_of_type_addr(ctx, em, arg_local, param.type_id, R11)?;
                     em.b.mov_rr(R10, RSP);
-                    emit_deep_clone_value_at(ctx, &mut em.b, param.type_id, R10, R11)?;
+                    emit_transfer_local_at(ctx, em, arg_local, param.type_id, R10, R11)?;
                     em.b.mov_ri(RDI, inner_layout.size as i64);
                     em.b.mov_ri(RSI, inner_layout.align.max(1) as i64);
                     em.b.mov_rr(RDX, RSP);
@@ -9088,7 +9213,7 @@ fn emit_call_with_abi(
                 let arg_off = em.local_off(arg_local)?;
                 em.b.lea_base(R10, RSP, rsp_off);
                 em.b.lea_rbp(R11, arg_off);
-                emit_deep_clone_value_at(ctx, &mut em.b, param.type_id, R10, R11)?;
+                emit_transfer_local_at(ctx, em, arg_local, param.type_id, R10, R11)?;
             }
         } else if type_needs_drop(ctx, param.type_id)? {
             let arg_off = em.local_off(arg_local)?;
@@ -9437,7 +9562,7 @@ fn emit_pack_spawn_env(
                 em.b.emit_sub_rsp(tmp_bytes);
                 let _ = emit_load_arg_of_type_addr(ctx, em, arg_local, param.type_id, R11)?;
                 em.b.mov_rr(R10, RSP);
-                emit_deep_clone_value_at(ctx, &mut em.b, param.type_id, R10, R11)?;
+                emit_transfer_local_at(ctx, em, arg_local, param.type_id, R10, R11)?;
                 em.b.mov_ri(RDI, inner_layout.size as i64);
                 em.b.mov_ri(RSI, inner_layout.align.max(1) as i64);
                 em.b.mov_rr(RDX, RSP);
@@ -9449,7 +9574,7 @@ fn emit_pack_spawn_env(
         } else {
             let _ = emit_load_arg_of_type_addr(ctx, em, arg_local, param.type_id, R11)?;
             em.b.lea_base(R10, RBX, field_off as i64);
-            emit_deep_clone_value_at(ctx, &mut em.b, param.type_id, R10, R11)?;
+            emit_transfer_local_at(ctx, em, arg_local, param.type_id, R10, R11)?;
         }
     }
 
@@ -9745,7 +9870,7 @@ fn emit_channel_send(
     if elem_layout.size > 0 {
         let _ = emit_load_arg_of_type_addr(ctx, em, value, elem_ty, R11)?;
         em.b.lea_base(R10, RSP, 16);
-        emit_deep_clone_value_at(ctx, &mut em.b, elem_ty, R10, R11)?;
+        emit_transfer_local_at(ctx, em, value, elem_ty, R10, R11)?;
     }
 
     let _ = emit_load_value_addr(ctx, em, channel, R10)?;

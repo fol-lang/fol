@@ -1908,19 +1908,9 @@ fn late_musl_libc_args(
 /// Default linker libraries are re-enabled, which lets the driver place its
 /// sanitizer runtime first in the library list.
 pub(crate) fn sanitizer_link_args(config: &BackendConfig) -> BackendResult<Vec<OsString>> {
-    let Some(flag) = crate::BackendSanitizer::driver_flag(&config.sanitizers) else {
+    let Some(flag) = crate::config::sanitizer_driver_flag(config)? else {
         return Ok(Vec::new());
     };
-    let target = &config.machine_target;
-    if target.os() != fol_types::TargetOs::Linux || target.env() != fol_types::TargetEnv::Gnu {
-        return Err(BackendError::new(
-            BackendErrorKind::InvalidInput,
-            format!(
-                "sanitizers link only on Linux GNU targets, and '{}' is not one",
-                target.rust_target_triple()
-            ),
-        ));
-    }
     match config.product_kind() {
         crate::model::BackendProductKind::Executable
         | crate::model::BackendProductKind::TestExecutable

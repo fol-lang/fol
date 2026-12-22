@@ -57,6 +57,119 @@ pub(crate) fn native_link_plan_to_cc_args(
     args
 }
 
+/// The archives a static library carries for its statically linked system libraries.
+///
+/// Dynamic libraries and exact link inputs stay with the program that links the
+/// archive.
+fn static_system_archives(plan: &NativeLinkPlan) -> BackendResult<Vec<PathBuf>> {
+    let mut archives = Vec::new();
+    for atom in plan.atoms.iter().filter(|atom| {
+        atom.origin == LinkAtomOrigin::SystemLibrary && atom.mode == NativeLinkMode::Static
+    }) {
+        let file_name = format!("lib{}.a", atom.name);
+        let members = plan
+            .search_paths
+            .iter()
+            .map(|dir| Path::new(dir).join(&file_name))
+            .find(|path| path.is_file())
+            .or_else(|| compiler_library_path(&file_name))
+            .and_then(|path| archive_files(&path))
+            .ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::BuildFailure,
+                    format!("could not find static system library '{}'", atom.name),
+                )
+            })?;
+        archives.extend(members);
+    }
+    Ok(archives)
+}
+
+/// The archives a `lib<name>.a` file stands for: itself, or the ones named by a
+/// linker script installed in its place.
+fn archive_files(path: &Path) -> Option<Vec<PathBuf>> {
+    let bytes = fs::read(path).ok()?;
+    if bytes.starts_with(b"!<arch>\n") || bytes.starts_with(b"!<thin>\n") {
+        return Some(vec![path.to_path_buf()]);
+    }
+    let script = String::from_utf8(bytes).ok()?;
+    let base = path.parent()?;
+    let members: Vec<PathBuf> = script
+        .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ','))
+        .filter(|word| word.ends_with(".a"))
+        .map(|word| base.join(word))
+        .collect();
+    (!members.is_empty() && members.iter().all(|member| member.is_file())).then_some(members)
+}
+
+/// Writes `output` from the members of `archives` followed by `objects`.
+///
+/// An `ar` script cannot quote a path, so the inputs are linked into
+/// `bundle_dir` and named relative to it.
+fn bundle_archives(
+    ar_bin: &str,
+    bundle_dir: &Path,
+    archives: &[PathBuf],
+    objects: &[&Path],
+    output: &Path,
+) -> std::io::Result<std::process::Output> {
+    let _ = fs::remove_dir_all(bundle_dir);
+    fs::create_dir_all(bundle_dir)?;
+    let mut script = String::from("CREATE bundle.a\n");
+    for (index, archive) in archives.iter().enumerate() {
+        let name = format!("input{index}.a");
+        link_or_copy(archive, &bundle_dir.join(&name))?;
+        script.push_str(&format!("ADDLIB {name}\n"));
+    }
+    for object in objects {
+        let name = object.file_name().unwrap_or_default();
+        link_or_copy(object, &bundle_dir.join(name))?;
+        script.push_str(&format!("ADDMOD {}\n", name.to_string_lossy()));
+    }
+    script.push_str("SAVE\nEND\n");
+
+    let mut child = Command::new(ar_bin)
+        .arg("-M")
+        .current_dir(bundle_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(script.as_bytes())?;
+    }
+    let result = child.wait_with_output()?;
+    if result.status.success() {
+        fs::copy(bundle_dir.join("bundle.a"), output)?;
+    }
+    Ok(result)
+}
+
+fn link_or_copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    let from = fs::canonicalize(from)?;
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(from, to);
+    #[cfg(not(unix))]
+    return fs::copy(from, to).map(|_| ());
+}
+
+/// Where the C driver finds a library file on its own search path.
+fn compiler_library_path(file_name: &str) -> Option<PathBuf> {
+    let output = Command::new(c_driver())
+        .arg(format!("-print-file-name={file_name}"))
+        .output()
+        .ok()?;
+    let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    (path.is_absolute() && path.is_file()).then_some(path)
+}
+
+fn c_driver() -> String {
+    std::env::var("CC")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "cc".to_string())
+}
+
 pub fn link_direct_dev_binary(
     session: &BackendSession,
     config: &BackendConfig,
@@ -188,6 +301,7 @@ fn link_direct_dev_binary_inner(
     })?;
 
     let asm_objects = assemble_standalone_asm_objects(session, config, paths, plan, seq)?;
+    let sanitizer_flag = crate::config::sanitizer_driver_flag(config)?;
 
     if product_kind == BackendProductKind::StaticLibrary {
         let runtime_static_archive = if plan.needs_runtime_archive {
@@ -204,38 +318,29 @@ fn link_direct_dev_binary_inner(
         });
         let _ = fs::remove_file(&staged_binary);
         let ar_bin = resolve_archiver();
-        let output = if let Some(rt_archive) = runtime_static_archive {
-            let mut mri = String::new();
-            mri.push_str(&format!("CREATE {}\n", staged_binary.display()));
-            mri.push_str(&format!("ADDLIB {}\n", rt_archive.display()));
-            mri.push_str(&format!("ADDMOD {}\n", obj_path.display()));
-            for asm_obj in &asm_objects {
-                mri.push_str(&format!("ADDMOD {}\n", asm_obj.display()));
-            }
-            mri.push_str("SAVE\nEND\n");
-            let mut child = Command::new(&ar_bin)
-                .arg("-M")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|error| {
-                    let _ = fs::remove_file(&staged_binary);
-                    BackendError::new(
-                        BackendErrorKind::BuildFailure,
-                        format!(
-                            "failed to launch '{ar_bin} -M' for direct static archive: {error}"
-                        ),
-                    )
-                })?;
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(mri.as_bytes());
-            }
-            child.wait_with_output().map_err(|error| {
+        let mut bundled_archives: Vec<PathBuf> = runtime_static_archive.into_iter().collect();
+        if let Some(link_plan) = &config.native_link_plan {
+            bundled_archives.extend(static_system_archives(link_plan)?);
+        }
+        let output = if !bundled_archives.is_empty() {
+            let objects: Vec<&Path> = std::iter::once(obj_path)
+                .chain(asm_objects.iter().map(PathBuf::as_path))
+                .collect();
+            let bundle_dir =
+                obj_path.with_file_name(format!("bundle.{}.{seq}", std::process::id()));
+            let bundled = bundle_archives(
+                &ar_bin,
+                &bundle_dir,
+                &bundled_archives,
+                &objects,
+                &staged_binary,
+            );
+            let _ = fs::remove_dir_all(&bundle_dir);
+            bundled.map_err(|error| {
                 let _ = fs::remove_file(&staged_binary);
                 BackendError::new(
                     BackendErrorKind::BuildFailure,
-                    format!("failed waiting on '{ar_bin} -M' for direct static archive: {error}"),
+                    format!("failed to run '{ar_bin} -M' for direct static archive: {error}"),
                 )
             })?
         } else {
@@ -311,16 +416,16 @@ fn link_direct_dev_binary_inner(
         target: config.machine_target.rust_target_triple().to_string(),
     });
 
-    let cc = std::env::var("CC")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| "cc".to_string());
+    let cc = c_driver();
     let mut cmd = Command::new(&cc);
     if let Some(flag) = preferred_cc_fast_linker_flag() {
         cmd.arg(flag);
     }
     if product_kind == BackendProductKind::SharedLibrary {
         cmd.arg("-shared");
+    }
+    if let Some(flag) = sanitizer_flag {
+        cmd.arg(flag);
     }
     cmd.arg("-o").arg(&staged_binary).arg(obj_path);
     for asm_obj in &asm_objects {
@@ -353,7 +458,7 @@ fn link_direct_dev_binary_inner(
             }
             cmd.arg("-lm");
         }
-    } else if product_kind == BackendProductKind::SharedLibrary && config.abi_exports.is_some() {
+    } else if product_kind == BackendProductKind::SharedLibrary {
         cmd.arg("-lpthread");
     }
 

@@ -3980,6 +3980,395 @@ fn direct_static_and_shared_library_products() {
     );
 }
 
+/// The defined global symbols of a library, in declaration order of its routines.
+fn library_symbols(library: &str) -> Vec<String> {
+    let listing = Command::new("nm")
+        .args(["-g", "--defined-only"])
+        .arg(library)
+        .output()
+        .expect("nm should run");
+    let mut symbols: Vec<String> = String::from_utf8_lossy(&listing.stdout)
+        .lines()
+        .filter_map(|line| line.split_whitespace().last())
+        .map(str::to_string)
+        .collect();
+    symbols.sort_by_key(|symbol| {
+        symbol
+            .strip_prefix("__fol_fn_")
+            .and_then(|id| id.parse::<usize>().ok())
+            .unwrap_or(usize::MAX)
+    });
+    symbols
+}
+
+/// A plain library initializes its globals before any exported routine reads
+/// them, with every argument intact and with many threads racing to be first.
+/// A shared one keeps its routines private.
+#[test]
+fn library_globals_are_initialized_on_first_call() {
+    use fol_build::plan::{ResolvedArtifactKind, ResolvedArtifactPlan};
+
+    let fixture = fol_testkit::TempFixture::new("direct_lib_globals");
+    fs::create_dir_all(fixture.path()).unwrap();
+    let source = fixture.path().join("lib.fol");
+    fs::write(
+        &source,
+        "var base: int = 40;\nvar factor: flt = 2.5;\n\n\
+         fun[exp] ninth(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int): int = {\n\
+         \x20   return base + a + b + c + d + e + f + g + h + i;\n};\n\n\
+         fun[exp] scaled(x: flt, y: flt): flt = {\n    return factor * x + y;\n};\n",
+    )
+    .unwrap();
+    let session = BackendSession::new(lowered_workspace_from_entry_path(&source));
+    let target = fol_types::ResolvedTarget::resolve("x86_64-unknown-linux-gnu").unwrap();
+
+    for (kind, profile) in [
+        (
+            ResolvedArtifactKind::StaticLibrary,
+            BackendBuildProfile::Debug,
+        ),
+        (
+            ResolvedArtifactKind::StaticLibrary,
+            BackendBuildProfile::ReleaseFast,
+        ),
+        (
+            ResolvedArtifactKind::SharedLibrary,
+            BackendBuildProfile::Debug,
+        ),
+        (
+            ResolvedArtifactKind::SharedLibrary,
+            BackendBuildProfile::ReleaseFast,
+        ),
+    ] {
+        let config = BackendConfig {
+            target: BackendTarget::DirectDev,
+            build_profile: profile,
+            mode: BackendMode::BuildArtifact,
+            machine_target: target.clone(),
+            artifact_plan: Some(ResolvedArtifactPlan {
+                name: "globals".to_string(),
+                kind,
+                provenance: Default::default(),
+                root_source: "lib.fol".to_string(),
+                inputs: Vec::new(),
+                fol_model: Default::default(),
+                target: target.clone(),
+                optimize: fol_build::option::BuildOptimizeMode::Debug,
+                board: None,
+                abi: Default::default(),
+                link_plan: Default::default(),
+                native_attachments: Default::default(),
+                outputs: Vec::new(),
+                installs: Vec::new(),
+            }),
+            ..BackendConfig::default()
+        };
+        let label = format!("{kind:?}/{profile:?}");
+        let output = fol_testkit::TempFixture::new("direct_lib_globals_out");
+        let BackendArtifact::CompiledBinary { binary_path, .. } =
+            emit_backend_artifact(&session, &config, output.path())
+                .unwrap_or_else(|error| panic!("{label}: {error}"))
+        else {
+            panic!("{label}: expected a library");
+        };
+
+        let symbols = library_symbols(&binary_path);
+        if kind == ResolvedArtifactKind::SharedLibrary {
+            assert!(symbols.is_empty(), "{label}: {symbols:?}");
+            continue;
+        }
+        let consumer = output.path().join("consumer.c");
+        fs::write(
+            &consumer,
+            format!(
+                "#include <pthread.h>\n#include <stdio.h>\n\
+                 long ninth(long,long,long,long,long,long,long,long,long) __asm__(\"{}\");\n\
+                 double scaled(double,double) __asm__(\"{}\");\n\
+                 static void *race(void *out) {{\n\
+                   *(long *)out = ninth(1,2,3,4,5,6,7,8,9); return 0;\n}}\n\
+                 int main(void) {{\n\
+                   pthread_t t[16]; long got[16];\n\
+                   for (int i = 0; i < 16; i++) pthread_create(&t[i], 0, race, &got[i]);\n\
+                   for (int i = 0; i < 16; i++) {{ pthread_join(t[i], 0); if (got[i] != 85) return 1; }}\n\
+                   printf(\"%.2f\\n\", scaled(3.0, 0.25));\n\
+                   return 0;\n}}\n",
+                symbols[0],
+                symbols[1],
+            ),
+        )
+        .unwrap();
+        let program = output.path().join("consumer");
+        let linked = Command::new("cc")
+            .arg(&consumer)
+            .arg(&binary_path)
+            .args(["-lpthread", "-ldl", "-lm", "-o"])
+            .arg(&program)
+            .output()
+            .expect("cc should run");
+        assert!(
+            linked.status.success(),
+            "{label}: {}",
+            String::from_utf8_lossy(&linked.stderr)
+        );
+        let run = Command::new(&program).output().expect("consumer runs");
+        assert!(run.status.success(), "{label}: {:?}", run.status);
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "7.75\n", "{label}");
+    }
+}
+
+/// Vectors, unique pointers and closure environments are freed when their last
+/// owner goes away, across copies, moves, calls and early returns.
+#[test]
+fn heap_values_are_freed_when_their_owner_goes_away() {
+    let fixture = fol_testkit::TempFixture::new("direct_frees");
+    fs::create_dir_all(fixture.path()).unwrap();
+    let probe = fixture.path().join("probe.c");
+    fs::write(&probe, "int main(void) { return 0; }\n").unwrap();
+    let sanitizes = Command::new("cc")
+        .args(["-fsanitize=address", "-o"])
+        .arg(fixture.path().join("probe"))
+        .arg(&probe)
+        .output()
+        .is_ok_and(|output| output.status.success())
+        && Command::new(fixture.path().join("probe"))
+            .status()
+            .is_ok_and(|status| status.success());
+    if !sanitizes {
+        fol_testkit::skip("the C compiler cannot build a sanitized binary on this host");
+        return;
+    }
+
+    let programs = [
+        (
+            r#"typ Bag()(clone): rec = {
+    items: vec[int],
+    nested: vec[vec[int]],
+};
+
+fun[] early(stop: bol, items: vec[int]): int = {
+    var kept: vec[vec[int]] = {{1, 2}, {3}};
+    when(stop) {
+        case(true) { return items[0]; }
+        * { return kept[0][1]; }
+    };
+};
+
+fun[] consume(pointer: ptr[int]): int = {
+    return [drf]pointer;
+};
+
+pro[] adjusted(pointer: ptr[int], by: int): ptr[int] = {
+    var[mut] owned: ptr[int] = [mov]pointer;
+    var was: int = [drf]owned;
+    [drf]owned = was + by;
+    return [mov]owned;
+};
+
+fun[] twice(f: {fun (x: int): int}, n: int): int = {
+    return f(f(n));
+};
+
+fun[] captured(base: int): int = {
+    var items: vec[int] = {1, 2, 3};
+    var add: {fun (x: int): int} = fun(x: int)[base[cpy], items[cln]]: int = {
+        return x + base + items[1];
+    };
+    var again: {fun (x: int): int} = add;
+    return twice(add, 1) + twice(again, 2);
+};
+
+pro[] main(): int = {
+    var total: int = 0;
+    var bag: Bag = { items = {4, 5}, nested = {{6}, {7, 8}} };
+    var copy: Bag = [cln]bag;
+    bag.items = {9};
+    total = total + early(true, {10, 11}) + early(false, {12});
+    var first: int = 1;
+    var second: int = 2;
+    var[mut] pointer: ptr[int] = [ref]first;
+    total = total + consume([mov]pointer);
+    pointer = [ref]second;
+    pointer = adjusted([mov]pointer, 3);
+    total = total + [drf]pointer + captured(5) + copy.items[0] + bag.items[0];
+    return total;
+};
+"#,
+            62,
+        ),
+        (
+            r#"typ Node: ent = {
+    con Nil;
+    con Leaf: ptr[int];
+};
+
+fun[] peek(node[bor]: Node): int = {
+    when(node) {
+        is(Node::Nil) { return 0; }
+        is(Node::Leaf(p)) { return [drf]p; }
+    };
+};
+
+fun[] found(value: opt[ptr[int]]): int = {
+    when(value) {
+        on(p) { return [drf]p; }
+        * { return 100; }
+    };
+};
+
+pro[] main(): int = {
+    var seven: int = 7;
+    var key: ptr[int] = [ref]seven;
+    var keyed: map[ptr[int], int] = {{[mov]key, 3}};
+
+    var value: ptr[int] = [ref]seven;
+    var[mut] valued: map[int, ptr[int]] = {};
+    valued.insert(1, [mov]value);
+
+    var payload: ptr[int] = [ref]seven;
+    var node: Node = Node::Leaf([mov]payload);
+
+    return .len(keyed) + found(valued.get(1)) + found(valued.get(1)) + found(valued.get(2))
+        + peek([bor]node) + peek([bor]node);
+};
+"#,
+            129,
+        ),
+    ];
+    for (index, (program, status)) in programs.into_iter().enumerate() {
+        let source = fixture.path().join(format!("main{index}.fol"));
+        fs::write(&source, program).unwrap();
+        let session = BackendSession::new(lowered_workspace_from_entry_path(&source));
+        for profile in [BackendBuildProfile::Debug, BackendBuildProfile::ReleaseFast] {
+            let config = BackendConfig {
+                target: BackendTarget::DirectDev,
+                build_profile: profile,
+                mode: BackendMode::BuildArtifact,
+                sanitizers: vec![crate::BackendSanitizer::Address],
+                ..BackendConfig::default()
+            };
+            let output = fol_testkit::TempFixture::new("direct_frees_out");
+            let BackendArtifact::CompiledBinary { binary_path, .. } =
+                emit_backend_artifact(&session, &config, output.path())
+                    .unwrap_or_else(|error| panic!("{profile:?}: {error}"))
+            else {
+                panic!("expected an executable");
+            };
+            let run = Command::new(&binary_path)
+                .env("ASAN_OPTIONS", "detect_leaks=1:exitcode=99")
+                .output()
+                .expect("program runs");
+            let report = String::from_utf8_lossy(&run.stderr);
+            assert!(report.is_empty(), "{profile:?}:\n{report}");
+            assert_eq!(run.status.code(), Some(status), "{profile:?}");
+        }
+    }
+}
+
+/// A static library carries its statically linked system libraries and nothing
+/// else from the link plan.
+#[test]
+fn static_library_bundles_static_system_libraries() {
+    use fol_build::link_plan::{NativeLinkAtom, NativeLinkPlan};
+    use fol_build::native::NativeLinkMode;
+
+    let fixture = fol_testkit::TempFixture::new("direct_static_bundle");
+    let libraries = fixture.path().join("system libraries");
+    fs::create_dir_all(&libraries).unwrap();
+    let provider = fixture.path().join("extra.c");
+    fs::write(&provider, "int bundled_answer(void) { return 42; }\n").unwrap();
+    let object = fixture.path().join("extra.o");
+    let archive = libraries.join("libextra-1.0.a");
+    fs::write(
+        libraries.join("libextra.a"),
+        "/* GNU ld script */\nOUTPUT_FORMAT(elf64-x86-64)\nGROUP ( libextra-1.0.a )\n",
+    )
+    .unwrap();
+    for mut step in [
+        {
+            let mut cc = Command::new("cc");
+            cc.arg("-c").arg(&provider).arg("-o").arg(&object);
+            cc
+        },
+        {
+            let mut ar = Command::new("ar");
+            ar.arg("rcs").arg(&archive).arg(&object);
+            ar
+        },
+    ] {
+        assert!(step.status().expect("tool should run").success());
+    }
+
+    let source = fixture.path().join("lib.fol");
+    fs::write(
+        &source,
+        "fun[exp] triple(x: int): int = {\n    return x * 3;\n};\n",
+    )
+    .unwrap();
+    let session = BackendSession::new(lowered_workspace_from_entry_path(&source));
+    let target = fol_types::ResolvedTarget::resolve("x86_64-unknown-linux-gnu").unwrap();
+    let mut plan = NativeLinkPlan::new("bundle", target.clone());
+    plan.push_search_path(libraries.display().to_string());
+    plan.push(NativeLinkAtom::system_library(
+        "extra",
+        NativeLinkMode::Static,
+    ));
+    plan.push(NativeLinkAtom::system_library("m", NativeLinkMode::Dynamic));
+    let mut config = static_library_config(target, plan);
+
+    let output = fol_testkit::TempFixture::new("direct_static_bundle_out");
+    let output_root = output.path().join("build output");
+    let BackendArtifact::CompiledBinary { binary_path, .. } =
+        emit_backend_artifact(&session, &config, &output_root).expect("bundle should build")
+    else {
+        panic!("expected a static library");
+    };
+    let symbols = library_symbols(&binary_path);
+    assert_eq!(symbols[0], "__fol_fn_0");
+    assert!(symbols.iter().any(|symbol| symbol == "bundled_answer"));
+
+    config
+        .native_link_plan
+        .as_mut()
+        .unwrap()
+        .push(NativeLinkAtom::system_library(
+            "fol_no_such_library",
+            NativeLinkMode::Static,
+        ));
+    let error = emit_backend_artifact(&session, &config, &output_root)
+        .expect_err("a missing static library must be reported");
+    assert!(error.to_string().contains("fol_no_such_library"), "{error}");
+}
+
+fn static_library_config(
+    target: fol_types::ResolvedTarget,
+    link_plan: fol_build::link_plan::NativeLinkPlan,
+) -> BackendConfig {
+    BackendConfig {
+        target: BackendTarget::DirectDev,
+        build_profile: BackendBuildProfile::Debug,
+        mode: BackendMode::BuildArtifact,
+        machine_target: target.clone(),
+        native_link_plan: Some(link_plan),
+        artifact_plan: Some(fol_build::plan::ResolvedArtifactPlan {
+            name: "bundle".to_string(),
+            kind: fol_build::plan::ResolvedArtifactKind::StaticLibrary,
+            provenance: Default::default(),
+            root_source: "lib.fol".to_string(),
+            inputs: Vec::new(),
+            fol_model: Default::default(),
+            target,
+            optimize: fol_build::option::BuildOptimizeMode::Debug,
+            board: None,
+            abi: Default::default(),
+            link_plan: Default::default(),
+            native_attachments: Default::default(),
+            outputs: Vec::new(),
+            installs: Vec::new(),
+        }),
+        ..BackendConfig::default()
+    }
+}
+
 #[test]
 fn diff_feature_gated_asm_cpuid_dispatch() {
     let fixture = fol_testkit::TempFixture::new("diff_asm_cpuid_ext");

@@ -395,8 +395,8 @@ mod import_side {
 
     /// The GCC the C import path binds with, if it can build a sanitized binary.
     ///
-    /// rustc links through `cc`, so the provider is compiled by the GCC family
-    /// that owns the runtime the link pulls in.
+    /// The build links through the same compiler, so one sanitizer runtime
+    /// serves the provider and the program.
     fn import_compiler(scratch: &Path) -> Option<(String, PathBuf)> {
         let temp = fol_testkit::interop_temp()?;
         let candidates = [
@@ -417,6 +417,7 @@ mod import_side {
         let mut command = Command::new(env!("CARGO_BIN_EXE_folc"));
         command
             .current_dir(root)
+            .env("CC", compiler)
             .env("FOL_INTEROP_GCC", compiler)
             .env("FOL_INTEROP_TEMP", temp)
             .env_remove("FOL_SANITIZE")

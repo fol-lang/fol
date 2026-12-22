@@ -307,9 +307,11 @@ impl TypeInfo {
         }
         match self.table.get(resolved) {
             Some(
-                LoweredType::Pointer { shared: true, .. }
-                | LoweredType::Pointer { weak: true, .. }
+                LoweredType::Pointer { raw: false, .. }
+                | LoweredType::Routine(_)
                 | LoweredType::Owned { .. }
+                | LoweredType::Vector { .. }
+                | LoweredType::Sequence { .. }
                 | LoweredType::Set { .. }
                 | LoweredType::Map { .. }
                 | LoweredType::Relation { .. }
@@ -321,11 +323,9 @@ impl TypeInfo {
             Some(LoweredType::Optional { inner } | LoweredType::Error { inner: Some(inner) }) => {
                 self.needs_drop_inner(*inner, visited)
             }
-            Some(
-                LoweredType::Array { element_type, .. }
-                | LoweredType::Vector { element_type }
-                | LoweredType::Sequence { element_type },
-            ) => self.needs_drop_inner(*element_type, visited),
+            Some(LoweredType::Array { element_type, .. }) => {
+                self.needs_drop_inner(*element_type, visited)
+            }
             Some(LoweredType::Record { fields, .. }) => fields
                 .values()
                 .any(|&fty| self.needs_drop_inner(fty, visited)),
@@ -358,7 +358,13 @@ impl TypeInfo {
         }
         match self.table.get(resolved) {
             Some(
-                LoweredType::Vector { .. }
+                LoweredType::Pointer {
+                    shared: false,
+                    weak: false,
+                    raw: false,
+                    ..
+                }
+                | LoweredType::Vector { .. }
                 | LoweredType::Sequence { .. }
                 | LoweredType::Owned { .. }
                 | LoweredType::Set { .. }

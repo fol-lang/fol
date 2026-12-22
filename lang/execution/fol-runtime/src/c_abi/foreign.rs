@@ -2,7 +2,8 @@
 
 use super::{
     abort_fault, alloc_c_str_from_fol_str, cow_str_from_c_str, cstr_input, fol_rt_alloc,
-    fol_rt_free, normalize_align, write_c_str, FolCStr, FolCVec,
+    fol_rt_closure_drop, fol_rt_closure_retain, fol_rt_free, normalize_align, write_c_str, FolCStr,
+    FolCVec,
 };
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -330,7 +331,12 @@ pub extern "C" fn fol_rt_callback_keep(
     closure: *const Closure,
 ) {
     let key = (std::thread::current().id(), keeper as usize, site as usize);
-    lock(kept()).closures.insert(key, unsafe { *closure });
+    let closure = unsafe { *closure };
+    fol_rt_closure_retain(closure[1] as *mut u8);
+    let replaced = lock(kept()).closures.insert(key, closure);
+    if let Some([_, env]) = replaced {
+        fol_rt_closure_drop(env as *mut u8);
+    }
 }
 
 /// Hands a table built with `fol_rt_alloc` to `keeper`.
@@ -373,18 +379,26 @@ pub extern "C" fn fol_rt_callback_bind(keeper: *const u8, context: *const u8) {
 /// Drops every closure and table kept by `keeper`.
 #[no_mangle]
 pub extern "C" fn fol_rt_callback_release(keeper: *const u8) {
+    let mut environments = Vec::new();
     let tables: Vec<KeptTable> = {
         let mut state = lock(kept());
         let mut keys = vec![keeper as usize];
         keys.extend(state.aliases.remove(&(keeper as usize)).unwrap_or_default());
-        state
-            .closures
-            .retain(|(_, owner, _), _| !keys.contains(owner));
+        state.closures.retain(|(_, owner, _), closure| {
+            let released = keys.contains(owner);
+            if released {
+                environments.push(closure[1]);
+            }
+            !released
+        });
         keys.iter()
             .filter_map(|key| state.tables.remove(key))
             .flatten()
             .collect()
     };
+    for env in environments {
+        fol_rt_closure_drop(env as *mut u8);
+    }
     for table in tables {
         fol_rt_free(table.ptr as *mut u8, table.size, table.align);
     }

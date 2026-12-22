@@ -1113,7 +1113,8 @@ fn emit_export_wrapper_pair(
             cb_thunks.push(cb_fn);
             b.lea_sym(RAX, cb_sym);
             b.store_gpr_to_mem(RBP, fol_off, RAX, 8);
-            b.lea_rbp(RAX, c_off);
+            // The environment is lent for the call, which an odd address marks.
+            b.lea_rbp(RAX, c_off + 1);
             b.store_gpr_to_mem(RBP, fol_off + 8, RAX, 8);
             continue;
         }
@@ -1364,7 +1365,9 @@ fn emit_export_callback_thunk(
         b.store_gpr_to_mem(RBP, sret_off, RDI, 8);
     }
     if let ParamLoc::RegGpr(env_gpr) = thunk_abi.params[0].loc {
-        b.store_gpr_to_mem(RBP, env_slot, SYSV_GPR_ARGS[env_gpr as usize], 8);
+        let env_reg = SYSV_GPR_ARGS[env_gpr as usize];
+        b.lea_base(env_reg, env_reg, -1);
+        b.store_gpr_to_mem(RBP, env_slot, env_reg, 8);
     }
     for (p, slot_opt) in thunk_abi.params[1..].iter().zip(fol_param_slots.iter()) {
         let Some(slot_off) = *slot_opt else {

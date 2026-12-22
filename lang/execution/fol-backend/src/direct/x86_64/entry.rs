@@ -1,8 +1,8 @@
 //! Entry wrapper (`main`), global initializer (`__fol_init_globals`), and indirect-call thunks.
 
 use super::emit::{
-    mem_rbp, mem_rsp, reg32, reg64, reg_xmm, FnBuilder, R10, R11, R12, R8, RAX, RBP, RBX, RCX, RDI,
-    RDX, RSI, RSP, SYSV_GPR_ARGS,
+    mem_rbp, mem_rip_sym, mem_rsp, reg32, reg64, reg_xmm, FnBuilder, R10, R11, R12, R8, R9, RAX,
+    RBP, RBX, RCX, RDI, RDX, RSI, RSP, SYSV_GPR_ARGS,
 };
 use super::instr::{
     emit_deep_clone_value_at, emit_drop_value_at, emit_rc_inc_value_at, emit_store_operand_to_mem,
@@ -13,7 +13,7 @@ use crate::direct::layout::{
     align_up, checked_align_up, ParamLoc, ReturnLoc, RoutineAbi, TypeLayout, ValueClass,
 };
 use crate::{BackendError, BackendErrorKind, BackendResult};
-use asma::ir::{Function, Operand};
+use asma::ir::{DataItem, Function, Operand};
 use fol_lower::{
     LoweredBuiltinType, LoweredGlobalId, LoweredGlobalInit, LoweredOperand, LoweredRoutineId,
     LoweredRoutineType, LoweredType, LoweredTypeId,
@@ -31,6 +31,8 @@ pub fn emit_all_thunks(ctx: &mut ModuleContext<'_>) -> BackendResult<()> {
         ctx.closure_thunks.iter().copied().collect();
     for (rid, env_len) in closure_specs {
         let func = emit_closure_thunk(ctx, rid, env_len)?;
+        ctx.text.functions.push(func);
+        let func = emit_closure_drop(ctx, rid, env_len)?;
         ctx.text.functions.push(func);
     }
     let spawn_ids: Vec<LoweredRoutineId> = ctx.spawn_thunks.iter().copied().collect();
@@ -348,6 +350,41 @@ fn emit_closure_thunk(
     )
 }
 
+/// Emits the function that drops the captures of one closure environment.
+fn emit_closure_drop(
+    ctx: &mut ModuleContext<'_>,
+    routine_id: LoweredRoutineId,
+    env_len: usize,
+) -> BackendResult<Function> {
+    let routine = ctx.routine(routine_id)?;
+    let resolved = routine
+        .signature
+        .map(|signature| ctx.layout.resolve_type_id(signature))
+        .transpose()?;
+    let env_types = match resolved.and_then(|id| ctx.workspace.type_table().get(id)) {
+        Some(LoweredType::Routine(signature)) => signature.params[..env_len].to_vec(),
+        _ => {
+            return Err(BackendError::new(
+                BackendErrorKind::InvalidInput,
+                format!("closure '{}' has no routine signature", routine.name),
+            ));
+        }
+    };
+    let (_, _, env_fields) = ctx.env_struct_layout(&env_types)?;
+    let name = ModuleContext::closure_drop_symbol(routine_id, env_len);
+    let mut b = FnBuilder::new(&name);
+    b.emit_prologue(0);
+    b.mov_rr(RBX, RDI);
+    for (&env_ty, &(offset, _)) in env_types.iter().zip(&env_fields) {
+        if type_needs_drop(ctx, env_ty)? {
+            b.lea_base(R10, RBX, offset as i64);
+            emit_drop_value_at(ctx, &mut b, env_ty, R10)?;
+        }
+    }
+    b.emit_epilogue(0);
+    Ok(make_asma_function(name, false, b.items))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_forwarding_thunk(
     ctx: &mut ModuleContext<'_>,
@@ -543,6 +580,81 @@ fn emit_forwarding_thunk(
     }
     b.emit_epilogue(frame_size);
     Ok(make_asma_function(thunk_name, false, b.items))
+}
+
+/// Put an initialization guard in front of every exported routine of a library.
+///
+/// The public symbol becomes a stub that runs `__fol_init_globals` once and then
+/// jumps to the renamed body with every argument register and stack argument
+/// as the caller left it.
+pub fn guard_library_exports(ctx: &mut ModuleContext<'_>) {
+    const READY_SYM: &str = "__fol_library_ready";
+    const ONCE_SYM: &str = "__fol_library_once";
+    const SAVED_GPRS: [u8; 8] = [RAX, RCX, RDX, RSI, RDI, R8, R9, R10];
+    const SAVED_XMMS: u8 = 8;
+    let frame_size = 8 * (SAVED_GPRS.len() as u64 + u64::from(SAVED_XMMS));
+
+    for name in [READY_SYM, ONCE_SYM] {
+        ctx.bss.data.push(DataItem::Align(8));
+        ctx.bss.data.push(DataItem::Label {
+            name: name.to_string(),
+            export: false,
+        });
+        ctx.bss.data.push(DataItem::Zero(8));
+    }
+
+    let mut stubs = Vec::new();
+    for body in ctx.text.functions.iter_mut().filter(|func| func.export) {
+        let public_name = body.name.clone();
+        let body_name = format!("{public_name}__body");
+        body.name = body_name.clone();
+        body.export = false;
+
+        let mut b = FnBuilder::new(&public_name);
+        let ready = b.fresh_label("library_ready");
+        b.emit2(
+            "cmp",
+            Operand::Mem(mem_rip_sym(READY_SYM, 0, Some(8))),
+            Operand::Imm(0),
+        );
+        b.jcc_label("jne", ready.clone());
+
+        // Initialization path: spill the argument registers around pthread_once.
+        b.emit_prologue(frame_size);
+        for (slot, reg) in SAVED_GPRS.iter().enumerate() {
+            b.store_gpr_to_mem(RSP, 8 * slot as i64, *reg, 8);
+        }
+        let xmm_base = 8 * SAVED_GPRS.len() as i64;
+        for xmm in 0..SAVED_XMMS {
+            b.store_xmm_to_mem(RSP, xmm_base + 8 * i64::from(xmm), xmm, 64);
+        }
+        b.lea_sym(RDI, ONCE_SYM);
+        b.lea_sym(RSI, "__fol_init_globals");
+        b.call_sym("pthread_once");
+        b.emit2(
+            "mov",
+            Operand::Mem(mem_rip_sym(READY_SYM, 0, Some(8))),
+            Operand::Imm(1),
+        );
+        for xmm in 0..SAVED_XMMS {
+            b.load_xmm_from_mem(xmm, RSP, xmm_base + 8 * i64::from(xmm), 64);
+        }
+        for (slot, reg) in SAVED_GPRS.iter().enumerate() {
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(*reg)),
+                Operand::Mem(mem_rsp(8 * slot as i64, Some(64))),
+            );
+        }
+        b.emit_add_rsp(frame_size);
+        for reg in [R12, RBX, RBP] {
+            b.emit1("pop", Operand::Reg(reg64(reg)));
+        }
+        b.label(ready);
+        b.jmp_sym(body_name);
+        stubs.push(make_asma_function(public_name, true, b.items));
+    }
+    ctx.text.functions.extend(stubs);
 }
 
 pub fn emit_init_globals(ctx: &mut ModuleContext<'_>) -> BackendResult<Function> {

@@ -174,6 +174,10 @@ pub fn emit_x86_64_object(
         }
         public_abi_symbols =
             abi_export::emit_abi_exports(&mut ctx, session, config, has_globals_init)?;
+    } else if !opt_plan.reachable_globals.is_empty() {
+        let init_fn = entry::emit_init_globals(&mut ctx)?;
+        entry::guard_library_exports(&mut ctx);
+        ctx.text.functions.push(init_fn);
     }
     instr::emit_all_type_helpers(&mut ctx)?;
     logic::drain_logic_helpers(&mut ctx)?;
@@ -250,6 +254,9 @@ pub struct ModuleContext<'a> {
     import_resolvers: BTreeSet<String>,
     next_import_symbol: usize,
 }
+
+/// A closure environment starts with the function that drops its captures.
+pub const CLOSURE_ENV_HEADER_BYTES: u64 = 8;
 
 pub type EnvStructLayout = (u64, u64, Vec<(u64, TypeLayout)>);
 
@@ -391,6 +398,10 @@ impl<'a> ModuleContext<'a> {
 
     pub fn routine_thunk_symbol(id: LoweredRoutineId) -> String {
         format!("__fol_thunk_{}", id.0)
+    }
+
+    pub fn closure_drop_symbol(id: LoweredRoutineId, env_len: usize) -> String {
+        format!("__fol_closure_drop_{}_{env_len}", id.0)
     }
 
     pub fn closure_thunk_symbol(id: LoweredRoutineId, env_len: usize) -> String {
@@ -667,17 +678,20 @@ impl<'a> ModuleContext<'a> {
         for &ty in env_types {
             layouts.push(self.layout.layout_of(ty)?);
         }
-        Self::pack_struct_layouts(&layouts)
+        Self::pack_struct_layouts(CLOSURE_ENV_HEADER_BYTES, &layouts)
     }
 
     pub fn spawn_env_layout(&self, params: &[ParamAbi]) -> BackendResult<EnvStructLayout> {
         let layouts: Vec<TypeLayout> = params.iter().map(|p| p.layout).collect();
-        Self::pack_struct_layouts(&layouts)
+        Self::pack_struct_layouts(0, &layouts)
     }
 
-    fn pack_struct_layouts(layouts: &[TypeLayout]) -> BackendResult<EnvStructLayout> {
-        let mut offset = 0u64;
-        let mut max_align = 1u64;
+    fn pack_struct_layouts(
+        header_bytes: u64,
+        layouts: &[TypeLayout],
+    ) -> BackendResult<EnvStructLayout> {
+        let mut offset = header_bytes;
+        let mut max_align = header_bytes.max(1);
         let mut fields = Vec::with_capacity(layouts.len());
         for &layout in layouts {
             let align = layout.align.max(1);

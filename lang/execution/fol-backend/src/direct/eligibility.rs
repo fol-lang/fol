@@ -1292,7 +1292,7 @@ fn check_workspace_eligibility(
         ));
     }
 
-    if !has_entry && config.abi_exports.is_none() {
+    if !has_entry && config.abi_exports.is_none() && arch != TargetArch::X86_64 {
         let has_initialized_global = workspace.packages().any(|pkg| {
             pkg.global_decls.iter().any(|(gid, global)| {
                 plan.reachable_globals.contains(gid) && global.initializer.is_some()
@@ -1311,12 +1311,6 @@ fn check_workspace_eligibility(
         .as_ref()
         .is_some_and(|p| !p.atoms.is_empty());
 
-    if product_kind == BackendProductKind::StaticLibrary && has_native_link_atoms {
-        return Err(DirectIneligibleReason::new(
-            "staticlib-native-link-plan",
-            "static library with native link atoms is handled by the standard backend",
-        ));
-    }
     if product_kind == BackendProductKind::Object && plan.needs_runtime_archive {
         return Err(DirectIneligibleReason::new(
             "object-needs-runtime",
@@ -1416,12 +1410,6 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
         return Err(DirectIneligibleReason::new(
             "keep-build-dir",
             "keep-build-dir preserves the generated Rust crate via the standard backend",
-        ));
-    }
-    if !config.sanitizers.is_empty() {
-        return Err(DirectIneligibleReason::new(
-            "sanitizers",
-            "sanitizers require the standard build pipeline",
         ));
     }
     if let (Some(aux), None) = (&config.auxiliary_rust_plan, &config.linked_imports) {
@@ -5021,12 +5009,8 @@ mod tests {
 
         let mut san_cfg = debug_direct_config();
         san_cfg.sanitizers = vec![BackendSanitizer::Address];
-        assert_eq!(
-            check_direct_eligibility(&session, &san_cfg)
-                .unwrap_err()
-                .code,
-            "sanitizers"
-        );
+        check_direct_eligibility(&session, &san_cfg)
+            .expect("sanitizers change only the final link");
 
         let mut cross_cfg = debug_direct_config();
         cross_cfg.machine_target = ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap();

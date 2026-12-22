@@ -165,6 +165,26 @@ impl BackendSanitizer {
     }
 }
 
+/// The driver flag for the configured sanitizers, on the targets that link them.
+pub(crate) fn sanitizer_driver_flag(
+    config: &BackendConfig,
+) -> crate::BackendResult<Option<String>> {
+    let Some(flag) = BackendSanitizer::driver_flag(&config.sanitizers) else {
+        return Ok(None);
+    };
+    let target = &config.machine_target;
+    if target.os() != fol_types::TargetOs::Linux || target.env() != fol_types::TargetEnv::Gnu {
+        return Err(crate::BackendError::new(
+            crate::BackendErrorKind::InvalidInput,
+            format!(
+                "sanitizers link only on Linux GNU targets, and '{}' is not one",
+                target.rust_target_triple()
+            ),
+        ));
+    }
+    Ok(Some(flag))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendMode {
     EmitSource,

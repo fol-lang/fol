@@ -3363,6 +3363,38 @@ pub extern "C" fn fol_rt_arc_dec(payload_ptr: *mut u8) -> u8 {
     0
 }
 
+/// Whether a closure environment is reference counted.
+///
+/// A null environment has no captures, and an odd address marks one that the
+/// caller of an exported routine lends.
+fn closure_env_is_counted(env: *mut u8) -> bool {
+    !env.is_null() && env as usize & 1 == 0
+}
+
+/// Adds an owner to a closure environment.
+#[no_mangle]
+pub extern "C" fn fol_rt_closure_retain(env: *mut u8) {
+    if closure_env_is_counted(env) {
+        fol_rt_arc_inc(env);
+    }
+}
+
+/// Removes an owner from a closure environment.
+///
+/// The first word of an environment is the function that drops its captures, or
+/// zero when none of them owns anything.
+#[no_mangle]
+pub extern "C" fn fol_rt_closure_drop(env: *mut u8) {
+    if !closure_env_is_counted(env) || fol_rt_arc_dec(env) == 0 {
+        return;
+    }
+    let drop_captures = unsafe { *(env as *const Option<extern "C" fn(*mut u8)>) };
+    if let Some(drop_captures) = drop_captures {
+        drop_captures(env);
+    }
+    fol_rt_arc_weak_dec(env);
+}
+
 #[no_mangle]
 pub extern "C" fn fol_rt_arc_weak_downgrade(payload_ptr: *mut u8) -> *mut u8 {
     if payload_ptr.is_null() {
