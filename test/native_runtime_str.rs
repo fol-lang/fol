@@ -83,6 +83,14 @@ runtime_api! {
     fol_rt_chr_to_str(u32, OutStr) -> ();
     fol_rt_chr_width(u32) -> i64;
     fol_rt_chr_is_space(u32) -> u8;
+    fol_rt_chr_upper(u32) -> u32;
+    fol_rt_chr_lower(u32) -> u32;
+    fol_rt_chr_is_alpha(u32) -> u8;
+    fol_rt_chr_is_digit(u32) -> u8;
+    fol_rt_str_upper(Bytes, u64, OutStr) -> ();
+    fol_rt_str_lower(Bytes, u64, OutStr) -> ();
+    fol_rt_str_normalize(Bytes, u64, i64, OutStr) -> ();
+    fol_rt_str_is_normalized(Bytes, u64, i64) -> u8;
     fol_rt_cstr_validate(Bytes, u64) -> ();
     fol_rt_cstr_new(Bytes, u64) -> *mut u8;
     fol_rt_cstr_free(*mut u8, u64) -> ();
@@ -634,6 +642,10 @@ fn every_code_point_matches() {
     for code in (0..=0x11_0100).chain(odd) {
         same!(p, code, |a| (a.fol_rt_chr_width)(code));
         same!(p, code, |a| (a.fol_rt_chr_is_space)(code));
+        same!(p, code, |a| (a.fol_rt_chr_upper)(code));
+        same!(p, code, |a| (a.fol_rt_chr_lower)(code));
+        same!(p, code, |a| (a.fol_rt_chr_is_alpha)(code));
+        same!(p, code, |a| (a.fol_rt_chr_is_digit)(code));
         if code < 0x3100 || code % 31 == 0 || (0xd700..0xe100).contains(&code) {
             same!(p, code, |a| take_str(|out| (a.fol_rt_chr_to_str)(
                 code, out
@@ -655,6 +667,153 @@ fn every_code_point_matches() {
             byte, out
         )));
     }
+}
+
+/// Compares case mapping and every normalization form of one text.
+fn check_unicode(p: &Pair, text: &[u8]) {
+    let (t, n) = (text.as_ptr(), text.len() as u64);
+    let shown = String::from_utf8_lossy(&text[..text.len().min(120)]);
+    same!(p, shown, |a| take_str(|out| (a.fol_rt_str_upper)(
+        t, n, out
+    )));
+    same!(p, shown, |a| take_str(|out| (a.fol_rt_str_lower)(
+        t, n, out
+    )));
+    for form in 0..4 {
+        same!(p, (&shown, form), |a| take_str(|out| (a
+            .fol_rt_str_normalize)(
+            t, n, form, out
+        )));
+        same!(p, (&shown, form), |a| (a.fol_rt_str_is_normalized)(
+            t, n, form
+        ));
+    }
+}
+
+#[test]
+fn every_code_point_maps_and_normalizes() {
+    if library().is_none() {
+        return;
+    }
+    let workers: Vec<_> = (0..8u32)
+        .map(|worker| {
+            std::thread::spawn(move || {
+                let p = pair().expect("library built");
+                for code in (worker..0x11_0000).step_by(8) {
+                    let Some(value) = char::from_u32(code) else {
+                        continue;
+                    };
+                    check_unicode(&p, value.encode_utf8(&mut [0; 4]).as_bytes());
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        worker.join().expect("worker");
+    }
+}
+
+/// Picks a character that interacts with its neighbours: Hangul parts, marks of
+/// many classes, letters with compositions, sigmas and case-ignorable signs.
+fn interacting(rng: &mut Rng, marks: &[u32]) -> char {
+    let code = match rng.below(12) {
+        0 => 0x1100 + rng.below(20) as u32,
+        1 => 0x1160 + rng.below(23) as u32,
+        2 => 0x11a7 + rng.below(29) as u32,
+        3 => 0xac00 + 28 * rng.below(399) as u32,
+        4 => 0xac00 + rng.below(11_172) as u32,
+        5 | 6 => *rng.pick(marks),
+        7 => b'A' as u32 + rng.below(58) as u32,
+        8 => *rng.pick(&[
+            0x3a3, 0x3c3, 0x3c2, 0x27, 0xad, 0x345, 0x2e, 0x3a, 0x130, 0x20,
+        ]),
+        9 => 0xc0 + rng.below(0x190) as u32,
+        10 => 0x1e00 + rng.below(0x200) as u32,
+        _ => rng.below(0x11_0000) as u32,
+    };
+    char::from_u32(code).unwrap_or('\u{fdfa}')
+}
+
+#[test]
+fn interacting_characters_map_and_normalize() {
+    let Some(p) = pair() else { return };
+    let mut rng = Rng(21);
+    // Marks decompose to themselves and trade places with a mark next to them.
+    let nfd = |text: &str| {
+        take_str(|out| (p.rust.fol_rt_str_normalize)(text.as_ptr(), text.len() as u64, 1, out))
+    };
+    let marks: Vec<u32> = (0x300..0x1_f000)
+        .filter_map(char::from_u32)
+        .filter(|mark| {
+            let moves = [format!("q\u{345}{mark}"), format!("q{mark}\u{334}")]
+                .iter()
+                .any(|text| nfd(text) != text.as_bytes());
+            moves && nfd(&mark.to_string()) == mark.to_string().as_bytes()
+        })
+        .map(u32::from)
+        .collect();
+    assert!(
+        (700..1100).contains(&marks.len()),
+        "found only {} marks",
+        marks.len()
+    );
+    for round in 0..60_000 {
+        let mut text = Vec::new();
+        for _ in 0..rng.below(14) {
+            let value = interacting(&mut rng, &marks);
+            text.extend_from_slice(value.encode_utf8(&mut [0; 4]).as_bytes());
+            if round % 9 == 0 && rng.below(6) == 0 {
+                text.extend_from_slice(rng.pick::<&[u8]>(BROKEN));
+            }
+        }
+        check_unicode(&p, &text);
+    }
+    // Runs of marks on both sides of the length where sorting changes method.
+    for length in (28..40).chain([64, 300, 5000]) {
+        for _ in 0..20 {
+            let mut text = String::from("e");
+            text.extend((0..length).filter_map(|_| char::from_u32(*rng.pick(&marks))));
+            text.push_str("\u{1100}\u{1161}");
+            check_unicode(&p, text.as_bytes());
+        }
+    }
+    for text in texts() {
+        check_unicode(&p, &text);
+    }
+}
+
+#[test]
+fn normalization_forms_and_empty_text_match() {
+    let Some(p) = pair() else { return };
+    for form in [-1, 4, 5, i64::MIN, i64::MAX] {
+        for text in ["", "ascii", "e\u{301}\u{fb01}", "\u{ac00}\u{11a8}"] {
+            let (t, n) = (text.as_ptr(), text.len() as u64);
+            same!(p, (text, form), |a| take_str(|out| (a
+                .fol_rt_str_normalize)(
+                t, n, form, out
+            )));
+            same!(p, (text, form), |a| (a.fol_rt_str_is_normalized)(
+                t, n, form
+            ));
+        }
+    }
+    for len in [0, 5] {
+        let null = std::ptr::null();
+        same!(p, len, |a| take_str(|out| (a.fol_rt_str_upper)(
+            null, len, out
+        )));
+        same!(p, len, |a| take_str(|out| (a.fol_rt_str_lower)(
+            null, len, out
+        )));
+        same!(p, len, |a| take_str(|out| (a.fol_rt_str_normalize)(
+            null, len, 0, out
+        )));
+        same!(p, len, |a| (a.fol_rt_str_is_normalized)(null, len, 0));
+    }
+    let (x, none) = ("\u{e9}".as_ptr(), std::ptr::null_mut());
+    (p.fol.fol_rt_str_upper)(x, 2, none);
+    (p.fol.fol_rt_str_lower)(x, 2, none);
+    (p.fol.fol_rt_str_normalize)(x, 2, 1, none);
 }
 
 #[test]
