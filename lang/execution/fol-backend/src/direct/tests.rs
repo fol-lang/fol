@@ -3905,7 +3905,7 @@ fn direct_static_and_shared_library_products() {
     assert_eq!(u16::from_le_bytes([obj_bytes[16], obj_bytes[17]]), 1);
     assert_eq!(u16::from_le_bytes([obj_bytes[18], obj_bytes[19]]), 0x3e);
 
-    // 4. StaticLibrary requiring runtime archive falls back cleanly, while SharedLibrary builds directly.
+    // 4. StaticLibrary and SharedLibrary requiring runtime archive both build directly.
     let rt_lib = src_dir.path().join("rt_lib.fol");
     fs::write(
         &rt_lib,
@@ -3914,12 +3914,17 @@ fn direct_static_and_shared_library_products() {
     .unwrap();
     let rt_session = BackendSession::new(lowered_workspace_from_entry_path(&rt_lib));
     let rt_static_cfg = make_lib_config(ResolvedArtifactKind::StaticLibrary, "rtlib", None);
-    assert_eq!(
-        super::check_direct_eligibility(&rt_session, &rt_static_cfg)
-            .unwrap_err()
-            .code,
-        "staticlib-needs-runtime"
-    );
+    let rt_static_out = fol_testkit::TempFixture::new("direct_lib_rt_static_out");
+    let BackendArtifact::CompiledBinary {
+        binary_path: rt_static_path,
+        ..
+    } = emit_backend_artifact(&rt_session, &rt_static_cfg, rt_static_out.path())
+        .expect("static library with runtime should build directly")
+    else {
+        panic!("expected CompiledBinary for runtime static library");
+    };
+    let rt_static_bytes = fs::read(&rt_static_path).unwrap();
+    assert_eq!(&rt_static_bytes[0..8], b"!<arch>\n");
     let rt_shared_cfg = make_lib_config(ResolvedArtifactKind::SharedLibrary, "rtlib", None);
     let rt_shared_out = fol_testkit::TempFixture::new("direct_lib_rt_shared_out");
     let BackendArtifact::CompiledBinary {

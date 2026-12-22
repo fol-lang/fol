@@ -1310,12 +1310,6 @@ fn check_workspace_eligibility(
         .as_ref()
         .is_some_and(|p| !p.atoms.is_empty());
 
-    if product_kind == BackendProductKind::StaticLibrary && plan.needs_runtime_archive {
-        return Err(DirectIneligibleReason::new(
-            "staticlib-needs-runtime",
-            "static library requires runtime archive and is handled by the standard backend",
-        ));
-    }
     if product_kind == BackendProductKind::StaticLibrary && has_native_link_atoms {
         return Err(DirectIneligibleReason::new(
             "staticlib-native-link-plan",

@@ -10,17 +10,66 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 pub const DIRECT_RUNTIME_ARCHIVE_NAME: &str = "libfol_runtime_c.so";
+pub const DIRECT_RUNTIME_STATIC_ARCHIVE_NAME: &str = "libfol_runtime_c.a";
 const DIRECT_CACHE_SEGMENT: &str = "direct-c-abi";
+const DIRECT_STATIC_CACHE_SEGMENT: &str = "direct-c-abi-static";
 const LAST_USED_MARKER: &str = "last-used";
 const FAST_INDEX_FILE: &str = ".fast-index";
 static NEXT_STAGING_ID: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectRuntimeKind {
+    Shared,
+    Static,
+}
+
+impl DirectRuntimeKind {
+    pub const fn file_name(self) -> &'static str {
+        match self {
+            Self::Shared => DIRECT_RUNTIME_ARCHIVE_NAME,
+            Self::Static => DIRECT_RUNTIME_STATIC_ARCHIVE_NAME,
+        }
+    }
+
+    const fn cache_segment(self) -> &'static str {
+        match self {
+            Self::Shared => DIRECT_CACHE_SEGMENT,
+            Self::Static => DIRECT_STATIC_CACHE_SEGMENT,
+        }
+    }
+
+    const fn key_tag(self) -> &'static [u8] {
+        match self {
+            Self::Shared => b"direct-c-abi-v2\0",
+            Self::Static => b"direct-c-abi-static-v1\0",
+        }
+    }
+}
 
 pub fn cached_direct_runtime_archive(
     paths: &BackendBuildPaths,
     machine_target: &ResolvedTarget,
 ) -> BackendResult<PathBuf> {
     let runtime_source = crate::backend_runtime_source_entry();
-    cached_direct_runtime_archive_from_source(paths, machine_target, &runtime_source)
+    cached_direct_runtime_artifact(
+        paths,
+        machine_target,
+        &runtime_source,
+        DirectRuntimeKind::Shared,
+    )
+}
+
+pub fn cached_direct_static_runtime_archive(
+    paths: &BackendBuildPaths,
+    machine_target: &ResolvedTarget,
+) -> BackendResult<PathBuf> {
+    let runtime_source = crate::backend_runtime_source_entry();
+    cached_direct_runtime_artifact(
+        paths,
+        machine_target,
+        &runtime_source,
+        DirectRuntimeKind::Static,
+    )
 }
 
 pub fn cached_direct_runtime_archive_from_source(
@@ -28,14 +77,42 @@ pub fn cached_direct_runtime_archive_from_source(
     machine_target: &ResolvedTarget,
     runtime_source: &Path,
 ) -> BackendResult<PathBuf> {
-    let domain = direct_runtime_domain(paths, machine_target)?;
-    cached_direct_runtime_archive_in_domain(&domain, machine_target, runtime_source)
+    cached_direct_runtime_artifact(
+        paths,
+        machine_target,
+        runtime_source,
+        DirectRuntimeKind::Shared,
+    )
+}
+
+fn cached_direct_runtime_artifact(
+    paths: &BackendBuildPaths,
+    machine_target: &ResolvedTarget,
+    runtime_source: &Path,
+    kind: DirectRuntimeKind,
+) -> BackendResult<PathBuf> {
+    let domain = direct_runtime_domain_for_kind(paths, machine_target, kind)?;
+    cached_direct_runtime_artifact_in_domain(&domain, machine_target, runtime_source, kind)
 }
 
 pub fn cached_direct_runtime_archive_in_domain(
     domain: &Path,
     machine_target: &ResolvedTarget,
     runtime_source: &Path,
+) -> BackendResult<PathBuf> {
+    cached_direct_runtime_artifact_in_domain(
+        domain,
+        machine_target,
+        runtime_source,
+        DirectRuntimeKind::Shared,
+    )
+}
+
+fn cached_direct_runtime_artifact_in_domain(
+    domain: &Path,
+    machine_target: &ResolvedTarget,
+    runtime_source: &Path,
+    kind: DirectRuntimeKind,
 ) -> BackendResult<PathBuf> {
     let source_root = runtime_source
         .parent()
@@ -52,25 +129,25 @@ pub fn cached_direct_runtime_archive_in_domain(
             domain.display()
         ))
     })?;
-    let probe_args = direct_runtime_rustc_args(machine_target, runtime_source, None);
+    let probe_args = direct_runtime_rustc_args(machine_target, runtime_source, None, kind);
     let fast_fp = fast_cache_fingerprint(&source_root, &probe_args);
     if let Some(ref fp) = fast_fp {
-        if let Some(cached_archive) = lookup_fast_index(domain, fp) {
+        if let Some(cached_archive) = lookup_fast_index(domain, fp, kind) {
             crate::progress::notify(crate::BackendProgressEvent::RuntimeCached {
                 target: machine_target.rust_target_triple().to_string(),
             });
             return Ok(cached_archive);
         }
     }
-    let key = direct_runtime_cache_key(&source_root, &probe_args)?;
+    let key = direct_runtime_cache_key_for_kind(&source_root, &probe_args, kind)?;
     let entry = domain.join(&key);
-    let archive = entry.join(DIRECT_RUNTIME_ARCHIVE_NAME);
+    let archive = entry.join(kind.file_name());
 
     if !archive.is_file() {
         crate::progress::notify(crate::BackendProgressEvent::RuntimeCompiling {
             target: machine_target.rust_target_triple().to_string(),
         });
-        compile_direct_runtime_archive(runtime_source, domain, &key, machine_target)?;
+        compile_direct_runtime_archive(runtime_source, domain, &key, machine_target, kind)?;
     } else {
         crate::progress::notify(crate::BackendProgressEvent::RuntimeCached {
             target: machine_target.rust_target_triple().to_string(),
@@ -134,7 +211,7 @@ fn find_rustc_in_path() -> Option<PathBuf> {
     None
 }
 
-fn lookup_fast_index(domain: &Path, fingerprint: &str) -> Option<PathBuf> {
+fn lookup_fast_index(domain: &Path, fingerprint: &str, kind: DirectRuntimeKind) -> Option<PathBuf> {
     let raw = fs::read_to_string(domain.join(FAST_INDEX_FILE)).ok()?;
     let mut lines = raw.lines();
     let stored_fp = lines.next()?;
@@ -142,7 +219,7 @@ fn lookup_fast_index(domain: &Path, fingerprint: &str) -> Option<PathBuf> {
     if stored_fp != fingerprint || stored_key.is_empty() {
         return None;
     }
-    let archive = domain.join(stored_key).join(DIRECT_RUNTIME_ARCHIVE_NAME);
+    let archive = domain.join(stored_key).join(kind.file_name());
     archive.is_file().then_some(archive)
 }
 
@@ -160,6 +237,15 @@ pub fn direct_runtime_domain(
     paths: &BackendBuildPaths,
     machine_target: &ResolvedTarget,
 ) -> BackendResult<PathBuf> {
+    direct_runtime_domain_for_kind(paths, machine_target, DirectRuntimeKind::Shared)
+}
+
+fn direct_runtime_domain_for_kind(
+    paths: &BackendBuildPaths,
+    machine_target: &ResolvedTarget,
+    kind: DirectRuntimeKind,
+) -> BackendResult<PathBuf> {
+    let segment = kind.cache_segment();
     if std::env::var_os("FOL_LOCAL_RUNTIME_CACHE").is_none() {
         let base = std::env::var_os("FOL_CACHE_DIR")
             .filter(|v| !v.is_empty())
@@ -177,13 +263,13 @@ pub fn direct_runtime_domain(
         if let Some(root) = base {
             let domain = root
                 .join(machine_target.rust_target_directory_name())
-                .join(DIRECT_CACHE_SEGMENT);
+                .join(segment);
             if fs::create_dir_all(&domain).is_ok() {
                 return Ok(domain);
             }
         }
     }
-    let local_domain = PathBuf::from(&paths.runtime_root).join(DIRECT_CACHE_SEGMENT);
+    let local_domain = PathBuf::from(&paths.runtime_root).join(segment);
     fs::create_dir_all(&local_domain).map_err(|error| {
         build_failure(format!(
             "failed to create direct runtime cache dir '{}': {error}",
@@ -194,8 +280,16 @@ pub fn direct_runtime_domain(
 }
 
 pub fn direct_runtime_cache_key(source_root: &Path, args: &[OsString]) -> BackendResult<String> {
+    direct_runtime_cache_key_for_kind(source_root, args, DirectRuntimeKind::Shared)
+}
+
+fn direct_runtime_cache_key_for_kind(
+    source_root: &Path,
+    args: &[OsString],
+    kind: DirectRuntimeKind,
+) -> BackendResult<String> {
     let mut payload = Vec::with_capacity(64 * 1024);
-    payload.extend_from_slice(b"direct-c-abi-v2\0");
+    payload.extend_from_slice(kind.key_tag());
     payload.extend_from_slice(crate::identity::rustc_identity().as_bytes());
     payload.push(0);
     for arg in args {
@@ -242,22 +336,35 @@ fn direct_runtime_rustc_args(
     machine_target: &ResolvedTarget,
     runtime_source: &Path,
     output_archive: Option<&Path>,
+    kind: DirectRuntimeKind,
 ) -> Vec<OsString> {
     let mut args = vec![
         OsString::from("--crate-name"),
         OsString::from("fol_runtime"),
         OsString::from("--crate-type"),
-        OsString::from("cdylib"),
+        OsString::from(match kind {
+            DirectRuntimeKind::Shared => "cdylib",
+            DirectRuntimeKind::Static => "staticlib",
+        }),
         OsString::from("--edition=2021"),
         OsString::from("-C"),
         OsString::from("opt-level=3"),
-        OsString::from("-C"),
-        OsString::from(format!(
-            "link-arg=-Wl,-soname,{DIRECT_RUNTIME_ARCHIVE_NAME}"
-        )),
-        OsString::from("--target"),
-        OsString::from(machine_target.rust_target_triple()),
     ];
+    match kind {
+        DirectRuntimeKind::Shared => {
+            args.push(OsString::from("-C"));
+            args.push(OsString::from(format!(
+                "link-arg=-Wl,-soname,{}",
+                kind.file_name()
+            )));
+        }
+        DirectRuntimeKind::Static => {
+            args.push(OsString::from("-C"));
+            args.push(OsString::from("relocation-model=pic"));
+        }
+    }
+    args.push(OsString::from("--target"));
+    args.push(OsString::from(machine_target.rust_target_triple()));
     if let Some(output) = output_archive {
         args.push(runtime_source.as_os_str().to_os_string());
         args.push(OsString::from("-o"));
@@ -268,7 +375,7 @@ fn direct_runtime_rustc_args(
             .unwrap_or_else(|| std::ffi::OsStr::new("lib.rs"));
         args.push(entry_name.to_os_string());
         args.push(OsString::from("-o"));
-        args.push(OsString::from(DIRECT_RUNTIME_ARCHIVE_NAME));
+        args.push(OsString::from(kind.file_name()));
     }
     args
 }
@@ -278,6 +385,7 @@ fn compile_direct_runtime_archive(
     domain: &Path,
     key: &str,
     machine_target: &ResolvedTarget,
+    kind: DirectRuntimeKind,
 ) -> BackendResult<()> {
     let entry = domain.join(key);
     let nanos = SystemTime::now()
@@ -296,8 +404,9 @@ fn compile_direct_runtime_archive(
         ))
     })?;
 
-    let staged_archive = staging.join(DIRECT_RUNTIME_ARCHIVE_NAME);
-    let args = direct_runtime_rustc_args(machine_target, runtime_source, Some(&staged_archive));
+    let staged_archive = staging.join(kind.file_name());
+    let args =
+        direct_runtime_rustc_args(machine_target, runtime_source, Some(&staged_archive), kind);
     let output = Command::new("rustc")
         .args(&args)
         .output()
@@ -329,7 +438,7 @@ fn compile_direct_runtime_archive(
 
     match fs::rename(&staging, &entry) {
         Ok(()) => Ok(()),
-        Err(_) if entry.join(DIRECT_RUNTIME_ARCHIVE_NAME).is_file() => {
+        Err(_) if entry.join(kind.file_name()).is_file() => {
             let _ = fs::remove_dir_all(&staging);
             Ok(())
         }
@@ -394,7 +503,8 @@ mod tests {
         fs::write(src.join("table.dat"), "included source data").unwrap();
 
         let target = ResolvedTarget::host().unwrap();
-        let args = direct_runtime_rustc_args(&target, &entry, None);
+        let args =
+            direct_runtime_rustc_args(&target, &entry, None, super::DirectRuntimeKind::Shared);
         let first = direct_runtime_cache_key(&src, &args).unwrap();
         assert_eq!(first, direct_runtime_cache_key(&src, &args).unwrap());
         assert_eq!(first.len(), 64);

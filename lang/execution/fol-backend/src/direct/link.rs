@@ -1,7 +1,7 @@
 //! Native ELF object writing, archiving, and fast `cc` linking for the direct dev backend.
 
 use super::eligibility::DirectEligibilityPlan;
-use super::runtime_archive::cached_direct_runtime_archive;
+use super::runtime_archive::{cached_direct_runtime_archive, cached_direct_static_runtime_archive};
 use crate::{
     BackendArtifact, BackendConfig, BackendError, BackendErrorKind, BackendProductKind,
     BackendResult, BackendSession,
@@ -12,8 +12,9 @@ use fol_build::native::NativeLinkMode;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static LINK_STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -170,24 +171,68 @@ fn link_direct_dev_binary_inner(
     let asm_objects = assemble_standalone_asm_objects(session, config, paths, plan, seq)?;
 
     if product_kind == BackendProductKind::StaticLibrary {
+        let runtime_static_archive = if plan.needs_runtime_archive {
+            Some(cached_direct_static_runtime_archive(
+                paths,
+                &config.machine_target,
+            )?)
+        } else {
+            None
+        };
         crate::progress::notify(crate::BackendProgressEvent::CompileAndLink {
             product: "staticlib",
             target: config.machine_target.rust_target_triple().to_string(),
         });
         let _ = fs::remove_file(&staged_binary);
         let ar_bin = resolve_archiver();
-        let mut cmd = Command::new(&ar_bin);
-        cmd.arg("rcs").arg(&staged_binary).arg(obj_path);
-        for asm_obj in &asm_objects {
-            cmd.arg(asm_obj);
-        }
-        let output = cmd.output().map_err(|error| {
-            let _ = fs::remove_file(&staged_binary);
-            BackendError::new(
-                BackendErrorKind::BuildFailure,
-                format!("failed to launch '{ar_bin}' for direct static archive: {error}"),
-            )
-        })?;
+        let output = if let Some(rt_archive) = runtime_static_archive {
+            let mut mri = String::new();
+            mri.push_str(&format!("CREATE {}\n", staged_binary.display()));
+            mri.push_str(&format!("ADDLIB {}\n", rt_archive.display()));
+            mri.push_str(&format!("ADDMOD {}\n", obj_path.display()));
+            for asm_obj in &asm_objects {
+                mri.push_str(&format!("ADDMOD {}\n", asm_obj.display()));
+            }
+            mri.push_str("SAVE\nEND\n");
+            let mut child = Command::new(&ar_bin)
+                .arg("-M")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|error| {
+                    let _ = fs::remove_file(&staged_binary);
+                    BackendError::new(
+                        BackendErrorKind::BuildFailure,
+                        format!(
+                            "failed to launch '{ar_bin} -M' for direct static archive: {error}"
+                        ),
+                    )
+                })?;
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(mri.as_bytes());
+            }
+            child.wait_with_output().map_err(|error| {
+                let _ = fs::remove_file(&staged_binary);
+                BackendError::new(
+                    BackendErrorKind::BuildFailure,
+                    format!("failed waiting on '{ar_bin} -M' for direct static archive: {error}"),
+                )
+            })?
+        } else {
+            let mut cmd = Command::new(&ar_bin);
+            cmd.arg("rcs").arg(&staged_binary).arg(obj_path);
+            for asm_obj in &asm_objects {
+                cmd.arg(asm_obj);
+            }
+            cmd.output().map_err(|error| {
+                let _ = fs::remove_file(&staged_binary);
+                BackendError::new(
+                    BackendErrorKind::BuildFailure,
+                    format!("failed to launch '{ar_bin}' for direct static archive: {error}"),
+                )
+            })?
+        };
         if !output.status.success() {
             let _ = fs::remove_file(&staged_binary);
             return Err(BackendError::new(
