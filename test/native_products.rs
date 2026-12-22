@@ -655,6 +655,9 @@ fn pure_fol_core_runtime_compiles_without_rustc_and_runs_user_program() {
         "src/alloc.asm",
         "src/mem.asm",
         "src/vec.asm",
+        "src/table.asm",
+        "src/setmap.asm",
+        "src/rec.asm",
         "src/args.asm",
     ] {
         std::fs::copy(rt_src_dir.join(rel), rt_work.join(rel)).expect("copy runtime file");
