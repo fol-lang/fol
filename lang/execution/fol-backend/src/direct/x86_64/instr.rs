@@ -8290,16 +8290,60 @@ fn emit_binary_op(
             proven_safe,
         );
     }
-    if matches!(
+    let (rhs_peeled_ty, _) = hooks::peeled_local_info(ctx, em, right)?;
+    let lhs_is_str = matches!(
         ctx.workspace.type_table().get(peeled_ty),
         Some(LoweredType::Builtin(LoweredBuiltinType::Str))
-    ) {
+    );
+    let rhs_is_str = matches!(
+        ctx.workspace.type_table().get(rhs_peeled_ty),
+        Some(LoweredType::Builtin(LoweredBuiltinType::Str))
+    );
+    if lhs_is_str || rhs_is_str {
         if op == LoweredBinaryOp::Add {
             let res_off = em.local_off(res_id)?;
-            emit_load_str_parts(ctx, em, left, RDI, RSI)?;
-            emit_load_str_parts(ctx, em, right, RDX, RCX)?;
+            if lhs_is_str && rhs_is_str {
+                emit_load_str_parts(ctx, em, left, RDI, RSI)?;
+                emit_load_str_parts(ctx, em, right, RDX, RCX)?;
+                em.b.lea_rbp(R8, res_off);
+                em.b.call_sym("fol_rt_str_concat");
+                return Ok(());
+            }
+            em.b.emit2("sub", Operand::Reg(reg64(RSP)), Operand::Imm(16));
+            if lhs_is_str {
+                emit_load_scalar_peeled(ctx, em, right, RDI)?;
+                em.b.mov_rr(RSI, RSP);
+                em.b.call_sym("fol_rt_chr_to_str");
+                emit_load_str_parts(ctx, em, left, RDI, RSI)?;
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RDX)),
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                );
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RCX)),
+                    Operand::Mem(mem_rsp(8, Some(64))),
+                );
+            } else {
+                emit_load_scalar_peeled(ctx, em, left, RDI)?;
+                em.b.mov_rr(RSI, RSP);
+                em.b.call_sym("fol_rt_chr_to_str");
+                emit_load_str_parts(ctx, em, right, RDX, RCX)?;
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RDI)),
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                );
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RSI)),
+                    Operand::Mem(mem_rsp(8, Some(64))),
+                );
+            }
             em.b.lea_rbp(R8, res_off);
             em.b.call_sym("fol_rt_str_concat");
+            em.b.emit2("add", Operand::Reg(reg64(RSP)), Operand::Imm(16));
             return Ok(());
         }
         return Err(BackendError::new(

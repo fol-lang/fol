@@ -2050,6 +2050,9 @@ impl<'a> EligibilityChecker<'a> {
         let mut seen: HashMap<LoweredTypeId, (&str, &[LoweredVariantLayout])> = HashMap::new();
         for package in self.workspace.packages() {
             for decl in package.type_decls.values() {
+                if super::layout::is_synthetic_entry_decl(decl) {
+                    continue;
+                }
                 if let LoweredTypeDeclKind::Entry { variants } = &decl.kind {
                     if let Some((prev_name, prev_variants)) = seen.get(&decl.runtime_type) {
                         if *prev_variants != variants.as_slice() {
@@ -3281,7 +3284,12 @@ impl<'a> EligibilityChecker<'a> {
                             ) || matches!(
                                 (lhs, rhs),
                                 (ScalarOpKind::Float(a), ScalarOpKind::Float(b)) if a == b
-                            ) || matches!((lhs, rhs), (ScalarOpKind::Str, ScalarOpKind::Str))
+                            ) || matches!(
+                                (lhs, rhs),
+                                (ScalarOpKind::Str, ScalarOpKind::Str)
+                                    | (ScalarOpKind::Str, ScalarOpKind::Char)
+                                    | (ScalarOpKind::Char, ScalarOpKind::Str)
+                            )
                         }
                         LoweredBinaryOp::Sub
                         | LoweredBinaryOp::Mul
@@ -3334,8 +3342,9 @@ impl<'a> EligibilityChecker<'a> {
                                 | LoweredBinaryOp::Mod
                         )
                         && matches!(lhs, ScalarOpKind::Int(_));
+                    let has_str = lhs == ScalarOpKind::Str || rhs == ScalarOpKind::Str;
                     if is_pure_fol_arch(self.arch) {
-                        if lhs == ScalarOpKind::Str || float_mod || float_pow || int128_divmod {
+                        if has_str || float_mod || float_pow || int128_divmod {
                             return Err(DirectIneligibleReason::new(
                                 "pure-fol-unsupported-binop",
                                 format!(
@@ -3344,7 +3353,7 @@ impl<'a> EligibilityChecker<'a> {
                                 ),
                             ));
                         }
-                    } else if lhs == ScalarOpKind::Str
+                    } else if has_str
                         || *op == LoweredBinaryOp::Pow
                         || float_mod
                         || int128_divmod

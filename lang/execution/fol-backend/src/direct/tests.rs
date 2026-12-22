@@ -17506,3 +17506,34 @@ pro[] main(op, a, b, c: int): int = {
         assert_eq!(keep_err.code, "keep-build-dir");
     }
 }
+
+#[test]
+fn diff_str_char_concat_and_explicit_entry_discriminants() {
+    let source = r#"
+typ[exp] BitFlag: ent = {
+    var NONE: int = 0;
+    var READ: int = 1;
+    var WRITE: int = 2;
+    var EXEC: int = 4;
+    var ADMIN: int = 8;
+};
+
+pro[] main(): int = {
+    var base: str = "hi";
+    var ch: chr = '!';
+    var live_f: flt[64] = 3.5;
+    var s1: str = base + ch;
+    var s2: str = '>' + s1;
+    var s3: str = s2 + 'λ';
+    .echo(s3);
+    var r: int = BitFlag.READ;
+    var x: int = BitFlag.EXEC;
+    var a: int = BitFlag.ADMIN;
+    var mask: int = r + x + a;
+    .echo(mask);
+    .echo(.flt_to_int(live_f * 2.0) + mask);
+    return 0;
+};
+"#;
+    assert_direct_all_profiles_match_rust("str_chr_concat_and_entry", source);
+}

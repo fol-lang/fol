@@ -443,6 +443,10 @@ pub struct LayoutCache<'a> {
     shells: HashMap<LoweredTypeId, ShellLayout>,
 }
 
+pub(crate) fn is_synthetic_entry_decl(decl: &fol_lower::LoweredTypeDecl) -> bool {
+    decl.symbol_id.0 == usize::MAX - decl.runtime_type.0
+}
+
 impl<'a> LayoutCache<'a> {
     pub fn new(workspace: &'a LoweredWorkspace) -> Self {
         Self::new_for_arch(workspace, TargetArch::X86_64)
@@ -474,14 +478,19 @@ impl<'a> LayoutCache<'a> {
                             .insert((package.identity.clone(), symbol_id), decl.name.clone());
                     }
                     LoweredTypeDeclKind::Entry { variants } => {
-                        entry_decls_by_type
-                            .entry(decl.runtime_type)
-                            .or_insert_with(|| variants.clone());
+                        if is_synthetic_entry_decl(decl) {
+                            entry_decls_by_type
+                                .entry(decl.runtime_type)
+                                .or_insert_with(|| variants.clone());
+                            entry_names_by_type
+                                .entry(decl.runtime_type)
+                                .or_insert_with(|| decl.name.clone());
+                        } else {
+                            entry_decls_by_type.insert(decl.runtime_type, variants.clone());
+                            entry_names_by_type.insert(decl.runtime_type, decl.name.clone());
+                        }
                         entry_decls_by_symbol
                             .insert((package.identity.clone(), symbol_id), variants.clone());
-                        entry_names_by_type
-                            .entry(decl.runtime_type)
-                            .or_insert_with(|| decl.name.clone());
                         entry_names_by_symbol
                             .insert((package.identity.clone(), symbol_id), decl.name.clone());
                     }

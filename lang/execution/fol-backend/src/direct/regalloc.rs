@@ -1052,10 +1052,24 @@ fn instr_clobbers_xmm(
             if ctx.int128_signedness(peeled)?.is_some() {
                 return Ok(true);
             }
-            if matches!(
-                ctx.workspace.type_table().get(peeled),
-                Some(LoweredType::Builtin(LoweredBuiltinType::Str))
-            ) {
+            let rhs_is_str = routine
+                .locals
+                .get(*right)
+                .and_then(|l| l.type_id)
+                .map(|t| ctx.peel_owned_and_borrowed(t))
+                .transpose()?
+                .is_some_and(|rt| {
+                    matches!(
+                        ctx.workspace.type_table().get(rt),
+                        Some(LoweredType::Builtin(LoweredBuiltinType::Str))
+                    )
+                });
+            if rhs_is_str
+                || matches!(
+                    ctx.workspace.type_table().get(peeled),
+                    Some(LoweredType::Builtin(LoweredBuiltinType::Str))
+                )
+            {
                 return Ok(true);
             }
             let layout = ctx.layout.layout_of(peeled)?;
@@ -1666,14 +1680,27 @@ fn disqualify_for_instr(
                 Some(t) => ctx.int128_signedness(t)?.is_some(),
                 None => true,
             };
+            let right_is_str = routine
+                .locals
+                .get(*right)
+                .and_then(|l| l.type_id)
+                .map(|t| ctx.peel_owned_and_borrowed(t))
+                .transpose()?
+                .is_some_and(|rt| {
+                    matches!(
+                        ctx.workspace.type_table().get(rt),
+                        Some(LoweredType::Builtin(LoweredBuiltinType::Str))
+                    )
+                });
             let (is_float, is_str_or_agg) = match left_ty {
                 Some(t) => {
                     let peeled = ctx.peel_owned_and_borrowed(t)?;
                     let layout = ctx.layout.layout_of(peeled)?;
-                    let is_str = matches!(
-                        ctx.workspace.type_table().get(peeled),
-                        Some(LoweredType::Builtin(LoweredBuiltinType::Str))
-                    );
+                    let is_str = right_is_str
+                        || matches!(
+                            ctx.workspace.type_table().get(peeled),
+                            Some(LoweredType::Builtin(LoweredBuiltinType::Str))
+                        );
                     (layout.is_float(), is_str || layout.is_aggregate())
                 }
                 None => (false, true),
