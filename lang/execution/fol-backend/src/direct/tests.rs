@@ -6281,6 +6281,285 @@ pro[] main(): int = {
 }
 
 #[test]
+fn diff_phase5d3_atomics_time_env_and_diagnostics() {
+    assert_direct_matches_rust(
+        "diff_p5d3_atomics_time_env_diag",
+        r#"
+pro[] main(): int = {
+    var h: int = .atomic_new(10);
+    .echo(.atomic_load(h));
+    .echo(.atomic_store(h, 25));
+    .echo(.atomic_load(h));
+    .echo(.atomic_add(h, 17));
+    .echo(.atomic_load(h));
+    .echo(.atomic_cas(h, 99, 100));
+    .echo(.atomic_cas(h, 42, 77));
+    .echo(.atomic_load(h));
+
+    var ts: int = 1700000000000;
+    var parts: vec[int] = .time_parts(ts);
+    .echo(.len(parts));
+    .echo(parts[0]);
+    .echo(parts[1]);
+    .echo(parts[2]);
+    .echo(.time_from_parts(parts) == ts);
+    var tz: int = .tz_offset_sec(ts);
+    .echo(tz >= -64800 and tz <= 64800);
+
+    .set_env_var("FOL_P5D3_DIFF_ENV", "present_5d3");
+    var vars: vec[str] = .env_vars();
+    var[mut] found_env: bol = false;
+    var[mut] i: int = 0;
+    while (i < .len(vars)) {
+        if (vars[i] == "FOL_P5D3_DIFF_ENV=present_5d3") {
+            found_env = true;
+        }
+        i = i + 1;
+    }
+    .echo(found_env);
+    .unset_env_var("FOL_P5D3_DIFF_ENV");
+
+    var missing_rc: int = .file_open("/nonexistent_fol_p5d3_dir/missing.txt", 0);
+    .echo(missing_rc < 0);
+    .echo(.os_error_kind() > 0);
+    .echo(.len(.os_error()) > 0);
+
+    var bt: str = .backtrace();
+    .echo(.len(bt) >= 0);
+
+    // Discarded return values for str- and vec-returning hooks
+    .os_error();
+    .backtrace();
+    .env_vars();
+    .time_parts(ts);
+    return 0;
+};
+"#,
+    );
+}
+
+#[test]
+fn diff_phase5d3_fs_handles_posix_fs_and_sys() {
+    let dir_fixture = fol_testkit::TempFixture::new("diff_p5d3_fs_sandbox");
+    fs::create_dir_all(dir_fixture.path()).expect("sandbox dir");
+    let base = dir_fixture.path().to_string_lossy().into_owned();
+    assert_direct_matches_rust_with_args(
+        "diff_p5d3_fs_posix_sys",
+        r#"
+pro[] main(): int = {
+    var base: str = .arg_at(0);
+    var work: str = base + "/p5d3_work";
+    .remove_dir_all(work);
+    .echo(.make_dir(work));
+
+    var tf_global: str = .temp_file("fol_p5d3_");
+    .echo(.len(tf_global) > 0);
+    .echo(.file_exists(tf_global));
+    .echo(.remove_file(tf_global));
+
+    var tf_in: str = .temp_file_in(work, "item_");
+    .echo(.len(tf_in) > 0);
+    .echo(.file_exists(tf_in));
+    .echo(.remove_file(tf_in));
+
+    var fpath: str = work + "/data.bin";
+    var fd: int = .file_open(fpath, 3);
+    .echo(fd > 0);
+    var payload: vec[u8] = .str_bytes("abcdef0123");
+    .echo(.file_write(fd, payload));
+    .echo(.file_flush(fd));
+    .echo(.file_sync(fd));
+    .echo(.file_seek(fd, 0, 0));
+    var rd: vec[u8] = .file_read(fd, 6);
+    .echo(.str_from_bytes(rd));
+    var patch: vec[u8] = .str_bytes("XY");
+    .echo(.file_pwrite(fd, 2, patch));
+    var prd: vec[u8] = .file_pread(fd, 0, 6);
+    .echo(.str_from_bytes(prd));
+    var fdst: vec[int] = .fd_stat(fd);
+    .echo(.len(fdst) >= 4);
+    .echo(fdst[0]);
+    .echo(.fd_truncate(fd, 8));
+    .echo(.file_close(fd));
+
+    var st: vec[int] = .file_stat(fpath, true);
+    .echo(.len(st) >= 4);
+    .echo(st[0]);
+    .echo(.file_truncate(fpath, 6));
+    .echo(.file_size(fpath));
+
+    .echo(.set_permissions(fpath, 420));
+    var perms: int = .permissions(fpath);
+    .echo(perms == 420);
+    var rp: str = .realpath(fpath);
+    .echo(.len(rp) > 0);
+
+    var hlink: str = work + "/hard.bin";
+    var slink: str = work + "/sym.bin";
+    .echo(.file_hard_link(fpath, hlink));
+    .echo(.make_symlink(fpath, slink));
+    .echo(.file_is_link(slink));
+    .echo(.file_is_link(hlink));
+    .echo(.read_link(slink) == fpath);
+
+    var entries: vec[str] = .dir_entries(work);
+    .echo(.len(entries));
+    var listing: str = .dir_list(work);
+    .echo(.len(listing) > 0);
+
+    var uname: vec[str] = .sys_uname();
+    .echo(.len(uname) >= 3);
+    .echo(.len(uname[0]) > 0);
+    .echo(.len(.sys_hostname()) > 0);
+    .echo(.sys_conf(1) >= 4096);
+    .echo(.process_ppid() > 0);
+    var pids: vec[int] = .process_ids();
+    .echo(.len(pids) == 4);
+
+    // Discarded return values on str/vec hooks
+    .dir_list(work);
+    .dir_entries(work);
+    .sys_uname();
+    .process_ids();
+
+    .echo(.remove_dir_all(work));
+    .echo(.file_exists(work));
+    return 0;
+};
+"#,
+        &[base.as_str()],
+    );
+}
+
+#[test]
+fn diff_phase5d3_pipes_proc_poll_epoll_eventfd_shm_and_tcp() {
+    assert_direct_matches_rust(
+        "diff_p5d3_ipc_proc_shm_tcp",
+        r#"
+pro[] main(): int = {
+    // Pipes + fd_write / fd_poll / fd_read / fd_close
+    var pfds: vec[int] = .pipe_open();
+    .echo(.len(pfds));
+    var pr: int = pfds[0];
+    var pw: int = pfds[1];
+    var msg: vec[u8] = .str_bytes("pipe_ok");
+    .echo(.fd_write(pw, msg));
+    var ph: vec[int] = { pr };
+    var pe: vec[int] = { 1 };
+    var prdy: vec[int] = .fd_poll(ph, pe, 1000);
+    .echo(.len(prdy));
+    .echo(prdy[0] > 0);
+    var got: vec[u8] = .fd_read(pr, 32);
+    .echo(.str_from_bytes(got));
+    .echo(.tty_isatty(pr));
+    .echo(.fd_set_nonblock(pr, false));
+    .echo(.fd_close(pr));
+    .echo(.fd_close(pw));
+
+    // run_capture + run_input (6 flat GPR args)
+    var cap_args: vec[str] = { "-c", "printf cap_out" };
+    var cap: vec[str] = .run_capture("/bin/sh", cap_args);
+    .echo(.len(cap) >= 3);
+    .echo(cap[0]);
+    .echo(cap[1]);
+    var inp_args: vec[str] = { "-c", "cat" };
+    var inp: vec[str] = .run_input("/bin/sh", inp_args, "stdin_hello");
+    .echo(inp[0]);
+    .echo(inp[1]);
+    .run_input("/bin/sh", inp_args, "discarded");
+
+    // child_spawn + child_wait + child_wait_info + child_spawn_ex (8 flat GPR args -> stack spill!)
+    var sp_args: vec[str] = { "-c", "exit 5" };
+    var ch1: int = .child_spawn("/bin/sh", sp_args);
+    .echo(ch1 > 0);
+    .echo(.child_wait(ch1));
+
+    var wi_args: vec[str] = { "-c", "exit 9" };
+    var ch_wi: int = .child_spawn("/bin/sh", wi_args);
+    .echo(ch_wi > 0);
+    var winfo: vec[int] = .child_wait_info(ch_wi, true);
+    .echo(.len(winfo));
+    .echo(winfo[0]);
+    .echo(winfo[1]);
+
+    var ex_pipe: vec[int] = .pipe_open();
+    var ex_r: int = ex_pipe[0];
+    var ex_w: int = ex_pipe[1];
+    var ex_args: vec[str] = { "-c", "printf $FOL_EX_VAL" };
+    var ex_env: vec[str] = { "FOL_EX_VAL=spill8_ok" };
+    var ex_streams: vec[int] = { -1, ex_w, -1 };
+    var ch2: int = .child_spawn_ex("/bin/sh", ex_args, "/tmp", ex_env, ex_streams, 0);
+    .echo(ch2 > 0);
+    .echo(.fd_close(ex_w));
+    .echo(.child_wait(ch2));
+    var ex_out: vec[u8] = .fd_read(ex_r, 64);
+    .echo(.str_from_bytes(ex_out));
+    .echo(.fd_close(ex_r));
+
+    // eventfd + epoll
+    var efd: int = .eventfd_open(0);
+    .echo(efd > 0);
+    var ep: int = .epoll_open();
+    .echo(ep > 0);
+    .echo(.epoll_ctl(ep, 1, efd, 1));
+    .echo(.eventfd_signal(efd, 3));
+    var evs: vec[int] = .epoll_wait(ep, 4, 1000);
+    .echo(.len(evs) >= 2);
+    .echo(evs[0] == efd);
+    .echo(.eventfd_read(efd));
+    .echo(.fd_close(ep));
+    .echo(.fd_close(efd));
+
+    // unix_socketpair
+    var spair: vec[int] = .unix_socketpair(1);
+    .echo(.len(spair));
+    var umsg: vec[u8] = .str_bytes("ux");
+    .echo(.fd_write(spair[0], umsg));
+    var ugot: vec[u8] = .fd_read(spair[1], 8);
+    .echo(.str_from_bytes(ugot));
+    .echo(.fd_close(spair[0]));
+    .echo(.fd_close(spair[1]));
+
+    // memfd + mmap_open + mmap_write_u32/read_u32 + mmap_fill_rect_u32 (7 args) + mmap_blit_alpha (9 args)
+    var mfd: int = .memfd_create("fol_p5d3_shm", 4096);
+    .echo(mfd > 0);
+    var map: int = .mmap_open(mfd, 0, 4096, 3, true);
+    .echo(map > 0);
+    .echo(.mmap_write_u32(map, 0, 123456));
+    .echo(.mmap_read_u32(map, 0));
+    .echo(.mmap_fill_rect_u32(map, 16, 1, 1, 2, 2, 305419896));
+    .echo(.mmap_read_u32(map, (1 * 16 + 1) * 4));
+    .echo(.mmap_read_u32(map, (2 * 16 + 2) * 4));
+    var alpha: vec[u8] = { 255, 0, 0, 255 };
+    .echo(.mmap_blit_alpha(map, 16, 4, 1, 2, 2, alpha, 16711680, 255));
+    .echo(.mmap_read_u32(map, (1 * 16 + 4) * 4));
+    .echo(.mmap_read_u32(map, (1 * 16 + 5) * 4));
+    .echo(.mmap_read_u32(map, (2 * 16 + 5) * 4));
+    .echo(.mmap_close(map));
+    .echo(.fd_close(mfd));
+
+    // TCP loopback
+    var srv: int = .tcp_listen("127.0.0.1:0");
+    .echo(srv > 0);
+    var addr: str = .tcp_local_addr(srv);
+    .echo(.len(addr) > 0);
+    var cli: int = .tcp_connect(addr);
+    .echo(cli > 0);
+    var acc: int = .tcp_accept(srv);
+    .echo(acc > 0);
+    .echo(.tcp_set_nodelay(cli, true));
+    .echo(.tcp_write(cli, "hello_tcp"));
+    .echo(.tcp_read(acc));
+    .echo(.tcp_close(cli));
+    .echo(.tcp_close(acc));
+    .echo(.tcp_close(srv));
+    return 0;
+};
+"#,
+    );
+}
+
+#[test]
 fn diff_phase5e2_relation_values_globals_each_eq_and_clone_drop() {
     assert_direct_matches_rust(
         "diff_p5e2_rel_basics",

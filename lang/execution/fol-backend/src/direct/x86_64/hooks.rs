@@ -1,8 +1,8 @@
 //! Pure intrinsic and C-ABI runtime hook lowering for the direct x86_64 backend.
 
 use super::emit::{
-    mem_rbp, mem_rsp, reg32, reg64, reg8, reg_of_bytes, reg_xmm, FloatCmpOp, FnBuilder, R10, R11,
-    R8, R9, RAX, RBX, RCX, RDI, RDX, RSI,
+    mem_base, mem_rbp, mem_rsp, reg32, reg64, reg8, reg_of_bytes, reg_xmm, FloatCmpOp, FnBuilder,
+    R10, R11, R8, R9, RAX, RBX, RCX, RDI, RDX, RSI,
 };
 use super::helpers;
 use super::instr::{
@@ -11,6 +11,7 @@ use super::instr::{
     fits_cmp_imm, RoutineEmitter,
 };
 use super::ModuleContext;
+use crate::direct::eligibility::{hosted_hook_spec, HostedHookSpec, HostedValueType};
 use crate::direct::layout::{TypeLayout, ValueClass};
 use crate::{BackendError, BackendErrorKind, BackendResult};
 use asma::ir::Operand;
@@ -939,11 +940,147 @@ pub fn emit_runtime_hook(
         "raw_mode" => emit_gpr1_to_gpr_call(ctx, em, args[0], res, "fol_rt_raw_mode"),
         "read_key" => emit_nullary_gpr_call(em, res, "fol_rt_read_key"),
         "read_key_ms" => emit_gpr1_to_gpr_call(ctx, em, args[0], res, "fol_rt_read_key_ms"),
-        other => Err(BackendError::new(
-            BackendErrorKind::Unsupported,
-            format!("runtime hook '.{other}' is unsupported in direct backend"),
-        )),
+        other => {
+            if let Some(spec) = hosted_hook_spec(other) {
+                emit_flat_c_hook_call(ctx, em, spec, args, res)
+            } else {
+                Err(BackendError::new(
+                    BackendErrorKind::Unsupported,
+                    format!("runtime hook '.{other}' is unsupported in direct backend"),
+                ))
+            }
+        }
     }
+}
+
+#[derive(Clone, Copy)]
+enum FlatSlot {
+    Scalar(LoweredLocalId),
+    Addr(LoweredLocalId),
+    StrPtr(LoweredLocalId),
+    StrLen(LoweredLocalId),
+    OutPtr(Option<LoweredLocalId>),
+}
+
+/// Loads one flat C-ABI argument slot into `dst_reg`, clobbering at most `R10` and `dst_reg`.
+fn emit_load_flat_slot(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    slot: FlatSlot,
+    dst_reg: u8,
+) -> BackendResult<()> {
+    match slot {
+        FlatSlot::Scalar(local_id) => {
+            let _ = emit_load_scalar_peeled(ctx, em, local_id, dst_reg)?;
+        }
+        FlatSlot::Addr(local_id) => {
+            let _ = emit_load_value_addr(ctx, em, local_id, dst_reg)?;
+        }
+        FlatSlot::StrPtr(local_id) => {
+            let _ = emit_load_value_addr(ctx, em, local_id, R10)?;
+            em.b.emit2(
+                "mov",
+                Operand::Reg(reg64(dst_reg)),
+                Operand::Mem(mem_base(R10, 0, Some(64))),
+            );
+        }
+        FlatSlot::StrLen(local_id) => {
+            let _ = emit_load_value_addr(ctx, em, local_id, R10)?;
+            em.b.emit2(
+                "mov",
+                Operand::Reg(reg64(dst_reg)),
+                Operand::Mem(mem_base(R10, 8, Some(64))),
+            );
+        }
+        FlatSlot::OutPtr(Some(res_id)) => {
+            let res_off = em.local_off(res_id)?;
+            em.b.lea_rbp(dst_reg, res_off);
+        }
+        FlatSlot::OutPtr(None) => {
+            em.b.mov_ri(dst_reg, 0);
+        }
+    }
+    Ok(())
+}
+
+/// Marshals flat SysV AMD64 GPR arguments (including stack spills past 6 slots) and calls a hosted C-ABI hook.
+fn emit_flat_c_hook_call(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    spec: HostedHookSpec,
+    args: &[LoweredLocalId],
+    res: Option<LoweredLocalId>,
+) -> BackendResult<()> {
+    if args.len() != spec.params.len() {
+        return Err(BackendError::new(
+            BackendErrorKind::InvalidInput,
+            format!(
+                "runtime hook '{}' expected {} argument(s), got {}",
+                spec.symbol,
+                spec.params.len(),
+                args.len()
+            ),
+        ));
+    }
+    let mut slots = Vec::with_capacity(spec.params.len() + 2);
+    for (&kind, &arg_id) in spec.params.iter().zip(args.iter()) {
+        match kind {
+            HostedValueType::Int | HostedValueType::Bool => slots.push(FlatSlot::Scalar(arg_id)),
+            HostedValueType::Str => {
+                slots.push(FlatSlot::StrPtr(arg_id));
+                slots.push(FlatSlot::StrLen(arg_id));
+            }
+            HostedValueType::VecInt | HostedValueType::VecU8 | HostedValueType::VecStr => {
+                slots.push(FlatSlot::Addr(arg_id));
+            }
+        }
+    }
+    let uses_out_param = matches!(
+        spec.ret,
+        HostedValueType::Str
+            | HostedValueType::VecInt
+            | HostedValueType::VecU8
+            | HostedValueType::VecStr
+    );
+    if uses_out_param {
+        slots.push(FlatSlot::OutPtr(res));
+    }
+
+    let stack_slots = slots.len().saturating_sub(6);
+    let stack_bytes = if stack_slots > 0 {
+        ((stack_slots * 8 + 15) & !15) as u64
+    } else {
+        0
+    };
+    if stack_bytes > 0 {
+        em.b.emit_sub_rsp(stack_bytes);
+        for (i, &slot) in slots[6..].iter().enumerate() {
+            emit_load_flat_slot(ctx, em, slot, RAX)?;
+            em.b.emit2(
+                "mov",
+                Operand::Mem(mem_rsp((i * 8) as i64, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+        }
+    }
+
+    const ARG_REGS: [u8; 6] = [RDI, RSI, RDX, RCX, R8, R9];
+    for (&slot, &reg) in slots.iter().take(6).zip(ARG_REGS.iter()) {
+        emit_load_flat_slot(ctx, em, slot, reg)?;
+    }
+
+    em.b.call_sym(spec.symbol);
+
+    if stack_bytes > 0 {
+        em.b.emit_add_rsp(stack_bytes);
+    }
+
+    if !uses_out_param {
+        if let Some(res_id) = res {
+            store_res_gpr(em, res_id, RAX)?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]

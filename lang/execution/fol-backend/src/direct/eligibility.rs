@@ -171,7 +171,407 @@ pub const SUPPORTED_RUNTIME_HOOKS: &[&str] = &[
     "raw_mode",
     "read_key",
     "read_key_ms",
+    // Hosted stdin, diagnostics, time, env, and atomics
+    "os_error_kind",
+    "signal_pending",
+    "inotify_open",
+    "epoll_open",
+    "fd_ioctl_rc",
+    "process_ppid",
+    "process_setsid",
+    "read_line",
+    "read_all",
+    "backtrace",
+    "os_error",
+    "sys_hostname",
+    "pipe_open",
+    "process_ids",
+    "env_vars",
+    "sys_uname",
+    "tz_offset_sec",
+    "atomic_new",
+    "atomic_load",
+    "file_flush",
+    "file_sync",
+    "file_close",
+    "file_unlock",
+    "child_pid",
+    "child_try_wait",
+    "child_wait",
+    "tcp_accept",
+    "tcp_close",
+    "signal_trap",
+    "fs_umask",
+    "fd_close",
+    "fd_dup",
+    "fd_adopt",
+    "fd_raw",
+    "timerfd_read",
+    "eventfd_open",
+    "eventfd_read",
+    "unix_accept",
+    "mmap_close",
+    "mmap_len",
+    "mmap_sync",
+    "tty_getpgrp",
+    "process_getpgid",
+    "process_set_pdeathsig",
+    "sys_conf",
+    "tcp_read",
+    "tcp_local_addr",
+    "tcp_try_read",
+    "tcp_peer_addr",
+    "tty_name",
+    "time_parts",
+    "fd_stat",
+    "signalfd_read",
+    "unix_socketpair",
+    "unix_peer_cred",
+    "tty_size",
+    "tty_getattr",
+    "sys_getrlimit",
+    "udp_recv_from",
+    "inotify_read",
+    "atomic_store",
+    "atomic_add",
+    "child_kill",
+    "tcp_set_timeout",
+    "tcp_shutdown",
+    "fd_chmod",
+    "fd_truncate",
+    "inotify_unwatch",
+    "fd_dup2",
+    "eventfd_signal",
+    "sock_get_opt",
+    "mmap_read_u32",
+    "tty_setpgrp",
+    "process_setpgid",
+    "kill_pid",
+    "tcp_set_nodelay",
+    "fd_set_nonblock",
+    "file_read",
+    "tcp_read_bytes",
+    "tcp_try_read_bytes",
+    "udp_recv_bytes",
+    "fd_read",
+    "atomic_cas",
+    "file_seek",
+    "fd_chown",
+    "timerfd_arm",
+    "fd_ioctl_int",
+    "sock_set_opt",
+    "mmap_write_u32",
+    "sys_setrlimit",
+    "epoll_wait",
+    "unix_recv_fds",
+    "file_pread",
+    "mmap_read_bytes",
+    "epoll_ctl",
+    "mmap_fill_u32",
+    "remove_dir_all",
+    "permissions",
+    "set_current_dir",
+    "tcp_listen",
+    "tcp_connect",
+    "udp_bind",
+    "shm_unlink",
+    "process_set_name",
+    "dir_list",
+    "read_link",
+    "realpath",
+    "temp_file",
+    "dir_entries",
+    "dns_resolve",
+    "set_permissions",
+    "file_open",
+    "tcp_connect_timeout",
+    "file_chmod",
+    "file_truncate",
+    "file_mkfifo",
+    "unix_connect",
+    "memfd_create",
+    "file_utimens",
+    "unix_listen",
+    "shm_open",
+    "make_symlink",
+    "create_file_new",
+    "file_hard_link",
+    "time_from_parts",
+    "signalfd_open",
+    "file_poll_read",
+    "poll_read",
+    "file_write",
+    "tcp_write_bytes",
+    "fd_write",
+    "file_pwrite",
+    "mmap_write_bytes",
+    "tty_isatty",
+    "timerfd_open",
+    "sys_getrusage",
+    "child_wait_info",
+    "file_lock",
+    "pty_open",
+    "pty_resize",
+    "mmap_open",
+    "mmap_fill_rect_u32",
+    "file_is_link",
+    "fs_statvfs",
+    "file_stat",
+    "file_chown",
+    "temp_file_in",
+    "tcp_write",
+    "inotify_watch",
+    "udp_send_to",
+    "udp_send_bytes",
+    "fd_poll",
+    "tcp_try_write_bytes",
+    "fd_ioctl",
+    "unix_send_fds",
+    "tty_setattr",
+    "child_spawn",
+    "run_capture",
+    "run_input",
+    "child_spawn_io",
+    "mmap_blit_alpha",
+    "pty_spawn",
+    "child_spawn_ex",
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostedValueType {
+    Int,
+    Bool,
+    Str,
+    VecInt,
+    VecU8,
+    VecStr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HostedHookSpec {
+    pub symbol: &'static str,
+    pub params: &'static [HostedValueType],
+    pub ret: HostedValueType,
+}
+
+pub(crate) fn hosted_hook_spec(name: &str) -> Option<HostedHookSpec> {
+    use HostedValueType::{Bool, Int, Str, VecInt, VecStr, VecU8};
+    const fn spec(
+        symbol: &'static str,
+        params: &'static [HostedValueType],
+        ret: HostedValueType,
+    ) -> HostedHookSpec {
+        HostedHookSpec {
+            symbol,
+            params,
+            ret,
+        }
+    }
+    Some(match name {
+        // () -> int
+        "os_error_kind" => spec("fol_rt_os_error_kind", &[], Int),
+        "signal_pending" => spec("fol_rt_signal_pending", &[], Int),
+        "inotify_open" => spec("fol_rt_inotify_open", &[], Int),
+        "epoll_open" => spec("fol_rt_epoll_open", &[], Int),
+        "fd_ioctl_rc" => spec("fol_rt_fd_ioctl_rc", &[], Int),
+        "process_ppid" => spec("fol_rt_process_ppid", &[], Int),
+        "process_setsid" => spec("fol_rt_process_setsid", &[], Int),
+        // () -> str
+        "read_line" => spec("fol_rt_read_line", &[], Str),
+        "read_all" => spec("fol_rt_read_all", &[], Str),
+        "backtrace" => spec("fol_rt_backtrace", &[], Str),
+        "os_error" => spec("fol_rt_os_error", &[], Str),
+        "sys_hostname" => spec("fol_rt_sys_hostname", &[], Str),
+        // () -> vec[int]
+        "pipe_open" => spec("fol_rt_pipe_open", &[], VecInt),
+        "process_ids" => spec("fol_rt_process_ids", &[], VecInt),
+        // () -> vec[str]
+        "env_vars" => spec("fol_rt_env_vars", &[], VecStr),
+        "sys_uname" => spec("fol_rt_sys_uname", &[], VecStr),
+        // (int) -> int
+        "tz_offset_sec" => spec("fol_rt_tz_offset_sec", &[Int], Int),
+        "atomic_new" => spec("fol_rt_atomic_new", &[Int], Int),
+        "atomic_load" => spec("fol_rt_atomic_load", &[Int], Int),
+        "file_flush" => spec("fol_rt_file_flush", &[Int], Int),
+        "file_sync" => spec("fol_rt_file_sync", &[Int], Int),
+        "file_close" => spec("fol_rt_file_close", &[Int], Int),
+        "file_unlock" => spec("fol_rt_file_unlock", &[Int], Int),
+        "child_pid" => spec("fol_rt_child_pid", &[Int], Int),
+        "child_try_wait" => spec("fol_rt_child_try_wait", &[Int], Int),
+        "child_wait" => spec("fol_rt_child_wait", &[Int], Int),
+        "tcp_accept" => spec("fol_rt_tcp_accept", &[Int], Int),
+        "tcp_close" => spec("fol_rt_tcp_close", &[Int], Int),
+        "signal_trap" => spec("fol_rt_signal_trap", &[Int], Int),
+        "fs_umask" => spec("fol_rt_fs_umask", &[Int], Int),
+        "fd_close" => spec("fol_rt_fd_close", &[Int], Int),
+        "fd_dup" => spec("fol_rt_fd_dup", &[Int], Int),
+        "fd_adopt" => spec("fol_rt_fd_adopt", &[Int], Int),
+        "fd_raw" => spec("fol_rt_fd_raw", &[Int], Int),
+        "timerfd_read" => spec("fol_rt_timerfd_read", &[Int], Int),
+        "eventfd_open" => spec("fol_rt_eventfd_open", &[Int], Int),
+        "eventfd_read" => spec("fol_rt_eventfd_read", &[Int], Int),
+        "unix_accept" => spec("fol_rt_unix_accept", &[Int], Int),
+        "mmap_close" => spec("fol_rt_mmap_close", &[Int], Int),
+        "mmap_len" => spec("fol_rt_mmap_len", &[Int], Int),
+        "mmap_sync" => spec("fol_rt_mmap_sync", &[Int], Int),
+        "tty_getpgrp" => spec("fol_rt_tty_getpgrp", &[Int], Int),
+        "process_getpgid" => spec("fol_rt_process_getpgid", &[Int], Int),
+        "process_set_pdeathsig" => spec("fol_rt_process_set_pdeathsig", &[Int], Int),
+        "sys_conf" => spec("fol_rt_sys_conf", &[Int], Int),
+        // (int) -> str
+        "tcp_read" => spec("fol_rt_tcp_read", &[Int], Str),
+        "tcp_local_addr" => spec("fol_rt_tcp_local_addr", &[Int], Str),
+        "tcp_try_read" => spec("fol_rt_tcp_try_read", &[Int], Str),
+        "tcp_peer_addr" => spec("fol_rt_tcp_peer_addr", &[Int], Str),
+        "tty_name" => spec("fol_rt_tty_name", &[Int], Str),
+        // (int) -> vec[int]
+        "time_parts" => spec("fol_rt_time_parts", &[Int], VecInt),
+        "fd_stat" => spec("fol_rt_fd_stat", &[Int], VecInt),
+        "signalfd_read" => spec("fol_rt_signalfd_read", &[Int], VecInt),
+        "unix_socketpair" => spec("fol_rt_unix_socketpair", &[Int], VecInt),
+        "unix_peer_cred" => spec("fol_rt_unix_peer_cred", &[Int], VecInt),
+        "tty_size" => spec("fol_rt_tty_size", &[Int], VecInt),
+        "tty_getattr" => spec("fol_rt_tty_getattr", &[Int], VecInt),
+        "sys_getrlimit" => spec("fol_rt_sys_getrlimit", &[Int], VecInt),
+        // (int) -> vec[str]
+        "udp_recv_from" => spec("fol_rt_udp_recv_from", &[Int], VecStr),
+        "inotify_read" => spec("fol_rt_inotify_read", &[Int], VecStr),
+        // (int, int) -> int
+        "atomic_store" => spec("fol_rt_atomic_store", &[Int, Int], Int),
+        "atomic_add" => spec("fol_rt_atomic_add", &[Int, Int], Int),
+        "child_kill" => spec("fol_rt_child_kill", &[Int, Int], Int),
+        "tcp_set_timeout" => spec("fol_rt_tcp_set_timeout", &[Int, Int], Int),
+        "tcp_shutdown" => spec("fol_rt_tcp_shutdown", &[Int, Int], Int),
+        "fd_chmod" => spec("fol_rt_fd_chmod", &[Int, Int], Int),
+        "fd_truncate" => spec("fol_rt_fd_truncate", &[Int, Int], Int),
+        "inotify_unwatch" => spec("fol_rt_inotify_unwatch", &[Int, Int], Int),
+        "fd_dup2" => spec("fol_rt_fd_dup2", &[Int, Int], Int),
+        "eventfd_signal" => spec("fol_rt_eventfd_signal", &[Int, Int], Int),
+        "sock_get_opt" => spec("fol_rt_sock_get_opt", &[Int, Int], Int),
+        "mmap_read_u32" => spec("fol_rt_mmap_read_u32", &[Int, Int], Int),
+        "tty_setpgrp" => spec("fol_rt_tty_setpgrp", &[Int, Int], Int),
+        "process_setpgid" => spec("fol_rt_process_setpgid", &[Int, Int], Int),
+        "kill_pid" => spec("fol_rt_kill_pid", &[Int, Int], Int),
+        // (int, bol) -> int
+        "tcp_set_nodelay" => spec("fol_rt_tcp_set_nodelay", &[Int, Bool], Int),
+        "fd_set_nonblock" => spec("fol_rt_fd_set_nonblock", &[Int, Bool], Int),
+        // (int, int) -> vec[u8]
+        "file_read" => spec("fol_rt_file_read", &[Int, Int], VecU8),
+        "tcp_read_bytes" => spec("fol_rt_tcp_read_bytes", &[Int, Int], VecU8),
+        "tcp_try_read_bytes" => spec("fol_rt_tcp_try_read_bytes", &[Int, Int], VecU8),
+        "udp_recv_bytes" => spec("fol_rt_udp_recv_bytes", &[Int, Int], VecU8),
+        "fd_read" => spec("fol_rt_fd_read", &[Int, Int], VecU8),
+        // (int, int, int) -> int
+        "atomic_cas" => spec("fol_rt_atomic_cas", &[Int, Int, Int], Int),
+        "file_seek" => spec("fol_rt_file_seek", &[Int, Int, Int], Int),
+        "fd_chown" => spec("fol_rt_fd_chown", &[Int, Int, Int], Int),
+        "timerfd_arm" => spec("fol_rt_timerfd_arm", &[Int, Int, Int], Int),
+        "fd_ioctl_int" => spec("fol_rt_fd_ioctl_int", &[Int, Int, Int], Int),
+        "sock_set_opt" => spec("fol_rt_sock_set_opt", &[Int, Int, Int], Int),
+        "mmap_write_u32" => spec("fol_rt_mmap_write_u32", &[Int, Int, Int], Int),
+        "sys_setrlimit" => spec("fol_rt_sys_setrlimit", &[Int, Int, Int], Int),
+        // (int, int, int) -> vec[int]
+        "epoll_wait" => spec("fol_rt_epoll_wait", &[Int, Int, Int], VecInt),
+        "unix_recv_fds" => spec("fol_rt_unix_recv_fds", &[Int, Int, Int], VecInt),
+        // (int, int, int) -> vec[u8]
+        "file_pread" => spec("fol_rt_file_pread", &[Int, Int, Int], VecU8),
+        "mmap_read_bytes" => spec("fol_rt_mmap_read_bytes", &[Int, Int, Int], VecU8),
+        // (int, int, int, int) -> int
+        "epoll_ctl" => spec("fol_rt_epoll_ctl", &[Int, Int, Int, Int], Int),
+        "mmap_fill_u32" => spec("fol_rt_mmap_fill_u32", &[Int, Int, Int, Int], Int),
+        // (str) -> int
+        "remove_dir_all" => spec("fol_rt_remove_dir_all", &[Str], Int),
+        "permissions" => spec("fol_rt_permissions", &[Str], Int),
+        "set_current_dir" => spec("fol_rt_set_current_dir", &[Str], Int),
+        "tcp_listen" => spec("fol_rt_tcp_listen", &[Str], Int),
+        "tcp_connect" => spec("fol_rt_tcp_connect", &[Str], Int),
+        "udp_bind" => spec("fol_rt_udp_bind", &[Str], Int),
+        "shm_unlink" => spec("fol_rt_shm_unlink", &[Str], Int),
+        "process_set_name" => spec("fol_rt_process_set_name", &[Str], Int),
+        // (str) -> str
+        "dir_list" => spec("fol_rt_dir_list", &[Str], Str),
+        "read_link" => spec("fol_rt_read_link", &[Str], Str),
+        "realpath" => spec("fol_rt_realpath", &[Str], Str),
+        "temp_file" => spec("fol_rt_temp_file", &[Str], Str),
+        // (str) -> vec[str]
+        "dir_entries" => spec("fol_rt_dir_entries", &[Str], VecStr),
+        "dns_resolve" => spec("fol_rt_dns_resolve", &[Str], VecStr),
+        // (str, int) -> int
+        "set_permissions" => spec("fol_rt_set_permissions", &[Str, Int], Int),
+        "file_open" => spec("fol_rt_file_open", &[Str, Int], Int),
+        "tcp_connect_timeout" => spec("fol_rt_tcp_connect_timeout", &[Str, Int], Int),
+        "file_chmod" => spec("fol_rt_file_chmod", &[Str, Int], Int),
+        "file_truncate" => spec("fol_rt_file_truncate", &[Str, Int], Int),
+        "file_mkfifo" => spec("fol_rt_file_mkfifo", &[Str, Int], Int),
+        "unix_connect" => spec("fol_rt_unix_connect", &[Str, Int], Int),
+        "memfd_create" => spec("fol_rt_memfd_create", &[Str, Int], Int),
+        // (str, int, int) -> int
+        "file_utimens" => spec("fol_rt_file_utimens", &[Str, Int, Int], Int),
+        "unix_listen" => spec("fol_rt_unix_listen", &[Str, Int, Int], Int),
+        "shm_open" => spec("fol_rt_shm_open", &[Str, Int, Int], Int),
+        // (str, str) -> int
+        "make_symlink" => spec("fol_rt_make_symlink", &[Str, Str], Int),
+        "create_file_new" => spec("fol_rt_create_file_new", &[Str, Str], Int),
+        "file_hard_link" => spec("fol_rt_file_hard_link", &[Str, Str], Int),
+        // (vec[int]) -> int
+        "time_from_parts" => spec("fol_rt_time_from_parts", &[VecInt], Int),
+        "signalfd_open" => spec("fol_rt_signalfd_open", &[VecInt], Int),
+        // (vec[int], int) -> vec[int]
+        "file_poll_read" => spec("fol_rt_file_poll_read", &[VecInt, Int], VecInt),
+        "poll_read" => spec("fol_rt_poll_read", &[VecInt, Int], VecInt),
+        // (int, vec[u8]) -> int
+        "file_write" => spec("fol_rt_file_write", &[Int, VecU8], Int),
+        "tcp_write_bytes" => spec("fol_rt_tcp_write_bytes", &[Int, VecU8], Int),
+        "fd_write" => spec("fol_rt_fd_write", &[Int, VecU8], Int),
+        // (int, int, vec[u8]) -> int
+        "file_pwrite" => spec("fol_rt_file_pwrite", &[Int, Int, VecU8], Int),
+        "mmap_write_bytes" => spec("fol_rt_mmap_write_bytes", &[Int, Int, VecU8], Int),
+        // Unique shapes
+        "tty_isatty" => spec("fol_rt_tty_isatty", &[Int], Bool),
+        "timerfd_open" => spec("fol_rt_timerfd_open", &[Bool], Int),
+        "sys_getrusage" => spec("fol_rt_sys_getrusage", &[Bool], VecInt),
+        "child_wait_info" => spec("fol_rt_child_wait_info", &[Int, Bool], VecInt),
+        "file_lock" => spec("fol_rt_file_lock", &[Int, Bool, Bool], Int),
+        "pty_open" => spec("fol_rt_pty_open", &[Int, Int, Int, Int], VecInt),
+        "pty_resize" => spec("fol_rt_pty_resize", &[Int, Int, Int, Int, Int], Int),
+        "mmap_open" => spec("fol_rt_mmap_open", &[Int, Int, Int, Int, Bool], Int),
+        "mmap_fill_rect_u32" => spec(
+            "fol_rt_mmap_fill_rect_u32",
+            &[Int, Int, Int, Int, Int, Int, Int],
+            Int,
+        ),
+        "file_is_link" => spec("fol_rt_file_is_link", &[Str], Bool),
+        "fs_statvfs" => spec("fol_rt_fs_statvfs", &[Str], VecInt),
+        "file_stat" => spec("fol_rt_file_stat", &[Str, Bool], VecInt),
+        "file_chown" => spec("fol_rt_file_chown", &[Str, Int, Int, Bool], Int),
+        "temp_file_in" => spec("fol_rt_temp_file_in", &[Str, Str], Str),
+        "tcp_write" => spec("fol_rt_tcp_write", &[Int, Str], Int),
+        "inotify_watch" => spec("fol_rt_inotify_watch", &[Int, Str, Int], Int),
+        "udp_send_to" => spec("fol_rt_udp_send_to", &[Int, Str, Str], Int),
+        "udp_send_bytes" => spec("fol_rt_udp_send_bytes", &[Int, Str, VecU8], Int),
+        "fd_poll" => spec("fol_rt_fd_poll", &[VecInt, VecInt, Int], VecInt),
+        "tcp_try_write_bytes" => spec("fol_rt_tcp_try_write_bytes", &[Int, VecU8, Int], Int),
+        "fd_ioctl" => spec("fol_rt_fd_ioctl", &[Int, Int, VecU8], VecU8),
+        "unix_send_fds" => spec("fol_rt_unix_send_fds", &[Int, VecU8, VecInt], Int),
+        "tty_setattr" => spec("fol_rt_tty_setattr", &[Int, Int, VecInt], Int),
+        "child_spawn" => spec("fol_rt_child_spawn", &[Str, VecStr], Int),
+        "run_capture" => spec("fol_rt_run_capture", &[Str, VecStr], VecStr),
+        "run_input" => spec("fol_rt_run_input", &[Str, VecStr, Str], VecStr),
+        "child_spawn_io" => spec("fol_rt_child_spawn_io", &[Str, VecStr, VecInt], Int),
+        "mmap_blit_alpha" => spec(
+            "fol_rt_mmap_blit_alpha",
+            &[Int, Int, Int, Int, Int, Int, VecU8, Int, Int],
+            Int,
+        ),
+        "pty_spawn" => spec("fol_rt_pty_spawn", &[Int, Str, VecStr, Str, VecStr], Int),
+        "child_spawn_ex" => spec(
+            "fol_rt_child_spawn_ex",
+            &[Str, VecStr, Str, VecStr, VecInt, Int],
+            Int,
+        ),
+        _ => return None,
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StdFastPathKind {
@@ -2383,6 +2783,16 @@ impl<'a> EligibilityChecker<'a> {
                     }
                     self.validate_type(operand_ty)?;
                 }
+                if let Some(spec) = hosted_hook_spec(entry.name) {
+                    self.validate_hosted_hook_types(
+                        routine,
+                        instr,
+                        entry.name,
+                        args,
+                        *error_type,
+                        spec,
+                    )?;
+                }
                 if is_pure_fol_arch(self.arch) {
                     if !is_pure_fol_inline_hook(entry.name) {
                         return Err(DirectIneligibleReason::new(
@@ -3084,7 +3494,7 @@ impl<'a> EligibilityChecker<'a> {
         &self,
         mut type_id: LoweredTypeId,
     ) -> Result<LoweredTypeId, DirectIneligibleReason> {
-        let mut seen = HashSet::new();
+        let mut seen = std::collections::HashSet::new();
         loop {
             type_id = self.resolve_type_id(type_id)?;
             if !seen.insert(type_id) {
@@ -3106,7 +3516,7 @@ impl<'a> EligibilityChecker<'a> {
         &self,
         mut type_id: LoweredTypeId,
     ) -> Result<LoweredTypeId, DirectIneligibleReason> {
-        let mut seen = HashSet::new();
+        let mut seen = std::collections::HashSet::new();
         loop {
             type_id = self.resolve_type_id(type_id)?;
             if !seen.insert(type_id) {
@@ -3377,7 +3787,7 @@ impl<'a> EligibilityChecker<'a> {
                 format!("comparison operator '{op_name}' on concurrency handles is unsupported"),
             ));
         }
-        let mut seen = HashSet::new();
+        let mut seen = std::collections::HashSet::new();
         if self.type_contains_str(lhs_peeled, &mut seen) {
             self.needs_runtime_archive = true;
         }
@@ -3417,6 +3827,133 @@ impl<'a> EligibilityChecker<'a> {
             self.workspace.type_table().get(peeled),
             Some(LoweredType::Builtin(LoweredBuiltinType::Str))
         ))
+    }
+
+    fn matches_hosted_value_type(
+        &self,
+        type_id: LoweredTypeId,
+        expected: HostedValueType,
+        peel: bool,
+    ) -> Result<bool, DirectIneligibleReason> {
+        let resolved = if peel {
+            self.peel_wrappers(type_id)?
+        } else {
+            self.resolve_type_id(type_id)?
+        };
+        let Some(ty) = self.workspace.type_table().get(resolved) else {
+            return Ok(false);
+        };
+        Ok(match expected {
+            HostedValueType::Int => matches!(
+                ty,
+                LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::DEFAULT))
+            ),
+            HostedValueType::Bool => {
+                matches!(ty, LoweredType::Builtin(LoweredBuiltinType::Bool))
+            }
+            HostedValueType::Str => {
+                matches!(ty, LoweredType::Builtin(LoweredBuiltinType::Str))
+            }
+            HostedValueType::VecInt => match ty {
+                LoweredType::Vector { element_type } => matches!(
+                    self.workspace
+                        .type_table()
+                        .get(self.resolve_type_id(*element_type)?),
+                    Some(LoweredType::Builtin(LoweredBuiltinType::Int(
+                        IntWidth::DEFAULT
+                    )))
+                ),
+                _ => false,
+            },
+            HostedValueType::VecU8 => match ty {
+                LoweredType::Vector { element_type } => matches!(
+                    self.workspace
+                        .type_table()
+                        .get(self.resolve_type_id(*element_type)?),
+                    Some(LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::U8)))
+                ),
+                _ => false,
+            },
+            HostedValueType::VecStr => match ty {
+                LoweredType::Vector { element_type } => matches!(
+                    self.workspace
+                        .type_table()
+                        .get(self.resolve_type_id(*element_type)?),
+                    Some(LoweredType::Builtin(LoweredBuiltinType::Str))
+                ),
+                _ => false,
+            },
+        })
+    }
+
+    fn validate_hosted_hook_types(
+        &self,
+        routine: &LoweredRoutine,
+        instr: &LoweredInstr,
+        name: &str,
+        args: &[LoweredLocalId],
+        error_type: Option<LoweredTypeId>,
+        spec: HostedHookSpec,
+    ) -> Result<(), DirectIneligibleReason> {
+        if error_type.is_some() {
+            return Err(DirectIneligibleReason::new(
+                "runtime-hook-error-type",
+                format!("runtime hook '.{name}' does not support a recoverable error type"),
+            ));
+        }
+        if args.len() != spec.params.len() {
+            return Err(DirectIneligibleReason::new(
+                "runtime-hook-arity",
+                format!(
+                    "runtime hook '.{name}' expected {} argument(s), got {}",
+                    spec.params.len(),
+                    args.len()
+                ),
+            ));
+        }
+        for (idx, (&arg_id, &expected)) in args.iter().zip(spec.params.iter()).enumerate() {
+            let arg_ty = routine
+                .locals
+                .get(arg_id)
+                .and_then(|l| l.type_id)
+                .ok_or_else(|| {
+                    DirectIneligibleReason::new(
+                        "runtime-hook-untyped-arg",
+                        format!("runtime hook '.{name}' argument {idx} has no lowered type"),
+                    )
+                })?;
+            if !self.matches_hosted_value_type(arg_ty, expected, true)? {
+                return Err(DirectIneligibleReason::new(
+                    "runtime-hook-arg-type",
+                    format!(
+                        "runtime hook '.{name}' argument {idx} does not match expected type {:?}",
+                        expected
+                    ),
+                ));
+            }
+        }
+        if let Some(res_id) = instr.result {
+            let res_ty = routine
+                .locals
+                .get(res_id)
+                .and_then(|l| l.type_id)
+                .ok_or_else(|| {
+                    DirectIneligibleReason::new(
+                        "runtime-hook-untyped-result",
+                        format!("runtime hook '.{name}' result has no lowered type"),
+                    )
+                })?;
+            if !self.matches_hosted_value_type(res_ty, spec.ret, false)? {
+                return Err(DirectIneligibleReason::new(
+                    "runtime-hook-result-type",
+                    format!(
+                        "runtime hook '.{name}' result does not match expected type {:?}",
+                        spec.ret
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn is_native_asm_abi_type(
@@ -3796,9 +4333,11 @@ mod tests {
                 .unwrap();
         assert!(mutex_plan.needs_runtime_archive);
 
-        // Unsupported RuntimeHook (e.g. tcp_listen)
+        // Unsupported RuntimeHook (e.g. device-only board_uart_try_read)
         let ws_hook = synthetic_single_routine_workspace(|_, _, main| {
-            let hook = intrinsic_by_canonical_name("tcp_listen").unwrap().id;
+            let hook = intrinsic_by_canonical_name("board_uart_try_read")
+                .unwrap()
+                .id;
             let instr_id = main.instructions.push(LoweredInstr {
                 id: LoweredInstrId(0),
                 result: None,
@@ -4206,8 +4745,15 @@ mod tests {
 
     #[test]
     fn supported_runtime_hooks_match_catalog_names_modes_and_arities() {
-        use fol_intrinsics::{IntrinsicArity, IntrinsicLoweringMode};
+        use fol_intrinsics::{
+            intrinsics_for_lowering_mode, IntrinsicArity, IntrinsicCategory, IntrinsicLoweringMode,
+        };
+        let mut seen = std::collections::HashSet::new();
         for &name in super::SUPPORTED_RUNTIME_HOOKS {
+            assert!(
+                seen.insert(name),
+                "duplicate hook '{name}' in SUPPORTED_RUNTIME_HOOKS"
+            );
             let entry = intrinsic_by_canonical_name(name)
                 .unwrap_or_else(|| panic!("allowlisted hook '{name}' not found in catalog"));
             assert_eq!(
@@ -4215,7 +4761,24 @@ mod tests {
                 IntrinsicLoweringMode::RuntimeHook,
                 "hook '{name}' has unexpected lowering mode"
             );
+            if let Some(spec) = super::hosted_hook_spec(name) {
+                assert_eq!(
+                    entry.arity,
+                    IntrinsicArity::Exactly(spec.params.len() as u8),
+                    "hosted hook '{name}' spec arity mismatch with catalog"
+                );
+            }
         }
+        for entry in intrinsics_for_lowering_mode(IntrinsicLoweringMode::RuntimeHook) {
+            if entry.category != IntrinsicCategory::Device {
+                assert!(
+                    seen.contains(entry.name),
+                    "hosted catalog hook '{}' missing from SUPPORTED_RUNTIME_HOOKS",
+                    entry.name
+                );
+            }
+        }
+        assert_eq!(super::SUPPORTED_RUNTIME_HOOKS.len(), 311);
         assert_eq!(
             intrinsic_by_canonical_name("float_to_str").unwrap().arity,
             IntrinsicArity::Exactly(2)
@@ -4225,6 +4788,136 @@ mod tests {
                 .unwrap()
                 .arity,
             IntrinsicArity::Exactly(1)
+        );
+    }
+
+    #[test]
+    fn hosted_hook_type_validation_checks_params_and_return_types() {
+        // Valid child_spawn_ex call: (str, vec[str], str, vec[str], vec[int], int) -> int
+        let ws_ok = synthetic_single_routine_workspace(|table, _, main| {
+            let t_int = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::DEFAULT));
+            let t_str = table.intern_builtin(LoweredBuiltinType::Str);
+            let t_vstr = table.intern(LoweredType::Vector {
+                element_type: t_str,
+            });
+            let t_vint = table.intern(LoweredType::Vector {
+                element_type: t_int,
+            });
+            let l0 = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(0),
+                type_id: Some(t_str),
+                name: None,
+            });
+            let l1 = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(1),
+                type_id: Some(t_vstr),
+                name: None,
+            });
+            let l2 = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(2),
+                type_id: Some(t_str),
+                name: None,
+            });
+            let l3 = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(3),
+                type_id: Some(t_vstr),
+                name: None,
+            });
+            let l4 = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(4),
+                type_id: Some(t_vint),
+                name: None,
+            });
+            let l5 = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(5),
+                type_id: Some(t_int),
+                name: None,
+            });
+            let l6 = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(6),
+                type_id: Some(t_int),
+                name: None,
+            });
+            let hook = intrinsic_by_canonical_name("child_spawn_ex").unwrap().id;
+            let instr_id = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: Some(l6),
+                kind: LoweredInstrKind::RuntimeHook {
+                    intrinsic: hook,
+                    args: vec![l0, l1, l2, l3, l4, l5],
+                    error_type: None,
+                },
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(instr_id);
+        });
+        let plan =
+            check_direct_eligibility(&BackendSession::new(ws_ok), &debug_direct_config()).unwrap();
+        assert!(plan.needs_runtime_archive);
+
+        // Wrong argument type rejected
+        let ws_bad_arg = synthetic_single_routine_workspace(|table, _, main| {
+            let t_int = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::DEFAULT));
+            let l0 = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(0),
+                type_id: Some(t_int),
+                name: None,
+            });
+            let hook = intrinsic_by_canonical_name("tcp_listen").unwrap().id;
+            let instr_id = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: None,
+                kind: LoweredInstrKind::RuntimeHook {
+                    intrinsic: hook,
+                    args: vec![l0],
+                    error_type: None,
+                },
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(instr_id);
+        });
+        assert_eq!(
+            check_direct_eligibility(&BackendSession::new(ws_bad_arg), &debug_direct_config())
+                .unwrap_err()
+                .code,
+            "runtime-hook-arg-type"
+        );
+
+        // Wrong result type rejected
+        let ws_bad_res = synthetic_single_routine_workspace(|table, _, main| {
+            let t_int = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::DEFAULT));
+            let l0 = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(0),
+                type_id: Some(t_int),
+                name: None,
+            });
+            let hook = intrinsic_by_canonical_name("env_vars").unwrap().id;
+            let instr_id = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: Some(l0),
+                kind: LoweredInstrKind::RuntimeHook {
+                    intrinsic: hook,
+                    args: Vec::new(),
+                    error_type: None,
+                },
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(instr_id);
+        });
+        assert_eq!(
+            check_direct_eligibility(&BackendSession::new(ws_bad_res), &debug_direct_config())
+                .unwrap_err()
+                .code,
+            "runtime-hook-result-type"
         );
     }
 
