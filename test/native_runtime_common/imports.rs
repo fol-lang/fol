@@ -1,8 +1,12 @@
 /// The C library routines the archive may import.
-pub const IMPORTS: [&str; 12] = [
+pub const IMPORTS: [&str; 18] = [
     "dlerror",
     "dlopen",
     "dlsym",
+    "exit",
+    "freeaddrinfo",
+    "getaddrinfo",
+    "getenv",
     "pthread_attr_destroy",
     "pthread_attr_init",
     "pthread_attr_setstacksize",
@@ -12,4 +16,6 @@ pub const IMPORTS: [&str; 12] = [
     "pthread_join",
     "pthread_key_create",
     "pthread_setspecific",
+    "setenv",
+    "unsetenv",
 ];

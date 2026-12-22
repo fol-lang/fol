@@ -740,7 +740,9 @@ fn fault_strlen() -> void {
     mov rcx, [rdi + 8]
     test rcx, rcx
     jz .done
+    // Elements are aligned to their size, up to eight bytes.
     lea r8, [rsi - 1]
+    and r8, 7
     test r8, rax
     jnz .unaligned
     mov r8, rax

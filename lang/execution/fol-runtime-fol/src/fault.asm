@@ -14,11 +14,6 @@ msg_panicked:
     .ascii "and unwinding into C is undefined, so the process is ending here "
     .ascii "rather than returning a value nobody computed.\0"
 
-// Thread pointer of the thread that ends the process, or 0.
-.section .bss, align=8
-exit_owner:
-    .zero 8
-
 .section .text, align=16
 
 // Acquires a futex word: 0 free, 1 held, 2 held with waiters.
@@ -166,8 +161,7 @@ fn[naked] __fol_rt_attempt_resume(frame: ptr) -> void {
     call @__fol_rt_abort_naming
 .exit:
     mov edi, 101
-    mov eax, 231
-    syscall
+    call @__fol_rt_exit
     add rsp, 8
     ret
 }
@@ -183,6 +177,7 @@ fn[naked] __fol_rt_attempt_resume(frame: ptr) -> void {
     mov rsi, $len
     lea rdx, [rsp + 8]
     call @__fol_rt_text
+    call @__fol_rt_stderr_lock
     mov rdi, rbx
     call @__fol_rt_write_z
     mov edi, 2
@@ -195,6 +190,7 @@ fn[naked] __fol_rt_attempt_resume(frame: ptr) -> void {
     lea rsi, [rip + @newline]
     mov edx, 1
     call @__fol_rt_write_all
+    call @__fol_rt_stderr_unlock
     call @__fol_rt_abort
     add rsp, 40
     pop r12
@@ -245,35 +241,15 @@ fn[naked] __fol_rt_attempt_resume(frame: ptr) -> void {
     ret
 }
 
-// Lets the first thread report and exit; other ones sleep until the end.
-.export fn __fol_rt_exit_claim() -> void {
-    // mov rcx, fs:[0]
-    .byte 0x64, 0x48, 0x8b, 0x0c, 0x25, 0, 0, 0, 0
-    xor eax, eax
-    lock cmpxchg [rip + @exit_owner], rcx
-    jz .done
-    cmp rax, rcx
-    je .done
-.wait:
-    mov eax, 34
-    syscall
-    jmp .wait
-.done:
-    ret
-}
-
 // Reports a NUL-terminated message and ends the process, or unwinds an attempt.
 .export fn __fol_rt_fault(msg: ptr) -> void {
     push rbx
     mov rbx, $msg
     call @__fol_rt_attempt_abort
-    call @__fol_rt_exit_claim
     mov rdi, rbx
-    call @__fol_rt_write_z
-    mov edi, 2
-    lea rsi, [rip + @newline]
-    mov edx, 1
-    call @__fol_rt_write_all
+    xor esi, esi
+    xor edx, edx
+    call @__fol_rt_report
     call @__fol_rt_die
     pop rbx
     ret
@@ -296,22 +272,12 @@ fn[naked] __fol_rt_attempt_resume(frame: ptr) -> void {
 // Writes a NUL-terminated line to stderr and exits with the given status.
 .export fn __fol_rt_exit_with(msg: ptr, status: u64) -> void {
     push rbx
-    push r12
-    sub rsp, 8
-    mov r12, $msg
     mov rbx, $status
-    call @__fol_rt_exit_claim
-    mov rdi, r12
-    call @__fol_rt_write_z
-    mov edi, 2
-    lea rsi, [rip + @newline]
-    mov edx, 1
-    call @__fol_rt_write_all
+    xor esi, esi
+    xor edx, edx
+    call @__fol_rt_report
     mov rdi, rbx
-    mov eax, 231
-    syscall
-    add rsp, 8
-    pop r12
+    call @__fol_rt_exit
     pop rbx
     ret
 }

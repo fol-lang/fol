@@ -18,6 +18,8 @@ msg_colon:
     .ascii ": \0"
 backquote:
     .byte 96, 0
+line_end:
+    .byte 96, 10, 0
 type_int:
     .ascii "int\0"
 type_u64:
@@ -93,10 +95,20 @@ fn __fol_entry_load(frame: ptr, default_name: ptr) -> void {
     lea rsi, [rip + @msg_for_type]
     mov rdx, rbx
     call @__fol_entry_blame
-    lea rdi, [rip + @backquote]
-    mov esi, 2
-    call @__fol_rt_exit_with
+    call @__fol_entry_leave
     jmp .done
+}
+
+// Completes the usage line with a closing quote and exits.
+fn __fol_entry_leave() -> void {
+    sub rsp, 8
+    lea rdi, [rip + @line_end]
+    call @__fol_entry_put
+    call @__fol_rt_stderr_unlock
+    mov edi, 2
+    call @__fol_rt_exit
+    add rsp, 8
+    ret
 }
 
 fn __fol_entry_put(text: ptr) -> void {
@@ -111,13 +123,16 @@ fn __fol_entry_put(text: ptr) -> void {
     ret
 }
 
-// Writes the opening text, the argument number, the relation text and the
-// quoted type name without its closing quote.
+// Takes standard error and writes the opening text, the argument number, the
+// relation text and the quoted type name without its closing quote.
 fn __fol_entry_blame(open: ptr, relation: ptr, frame: ptr) -> void {
     push rbx; push r12
     sub rsp, 56
     mov rbx, $frame
     mov r12, $relation
+    mov [rsp + 48], rdi
+    call @__fol_rt_stderr_lock
+    mov rdi, [rsp + 48]
     call @__fol_entry_put
     mov rsi, [rbx]
     add rsi, 1
@@ -145,6 +160,9 @@ fn __fol_entry_blame(open: ptr, relation: ptr, frame: ptr) -> void {
 fn __fol_entry_invalid(frame: ptr) -> void {
     push rbx
     mov rbx, $frame
+    mov rdi, [rbx + 24]
+    lea rsi, [rbx + 40]
+    call @fol_rt_str_from_cstr
     lea rdi, [rip + @msg_argument]
     lea rsi, [rip + @msg_not_valid]
     mov rdx, rbx
@@ -155,16 +173,11 @@ fn __fol_entry_invalid(frame: ptr) -> void {
     call @__fol_entry_put
     lea rdi, [rip + @backquote]
     call @__fol_entry_put
-    mov rdi, [rbx + 24]
-    lea rsi, [rbx + 40]
-    call @fol_rt_str_from_cstr
     mov rdi, 2
     mov rsi, [rbx + 40]
     mov rdx, [rbx + 48]
     call @__fol_rt_write_all
-    lea rdi, [rip + @backquote]
-    mov esi, 2
-    call @__fol_rt_exit_with
+    call @__fol_entry_leave
     pop rbx
     ret
 }

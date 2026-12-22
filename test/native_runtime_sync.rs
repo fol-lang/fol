@@ -2045,12 +2045,11 @@ fn whole_process_scenarios_pass() {
 #[test]
 fn simultaneous_faults_report_whole_lines() {
     const WHOLE: &str = "fol runtime fault: all gave up\n";
-    for _ in 0..20 {
-        let (status, text) = outcome("faults_together", true);
-        assert_eq!((status, text.as_str()), (Some(101), WHOLE));
-        let (status, text) = outcome("faults_together", false);
+    for pure in [false, true].repeat(20) {
+        let (status, text) = outcome("faults_together", pure);
         assert_eq!(status, Some(101));
-        assert!(text.lines().all(|line| line == WHOLE.trim_end()), "{text}");
+        assert!(!text.is_empty(), "a fault must be reported (pure: {pure})");
+        assert_eq!(text.replace(WHOLE, ""), "", "(pure: {pure})");
     }
 }
 

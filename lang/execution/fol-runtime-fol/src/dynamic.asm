@@ -373,6 +373,7 @@ fn __fol_dyn_show(text: ptr, len: u64) -> void {
     call @__fol_dyn_release
     call @__fol_rt_attempt_abort
 .explain:
+    call @__fol_rt_stderr_lock
     lea rdi, [rip + @msg_load]
     call @__fol_rt_write_z
     mov rdi, r12
@@ -386,6 +387,7 @@ fn __fol_dyn_show(text: ptr, len: u64) -> void {
     jmp .end
 .missing:
     call @__fol_rt_attempt_abort
+    call @__fol_rt_stderr_lock
     lea rdi, [rip + @msg_symbol]
     call @__fol_rt_write_z
     mov rdi, rbx
@@ -405,6 +407,7 @@ fn __fol_dyn_show(text: ptr, len: u64) -> void {
 .end:
     lea rdi, [rip + @newline]
     call @__fol_rt_write_z
+    call @__fol_rt_stderr_unlock
     call @__fol_rt_die
     xor eax, eax
     jmp .done
