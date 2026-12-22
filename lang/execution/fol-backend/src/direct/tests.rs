@@ -9100,3 +9100,2106 @@ pro[] main(): int = {
         assert_eq!(Some(arm_mir_code), x64_mir_out.0);
     }
 }
+
+mod riscv64_qemu_tests {
+    use super::*;
+    use crate::direct::{
+        check_direct_eligibility, check_riscv64_object_entry_eligibility, emit_riscv64_object,
+        emit_x86_64_object,
+    };
+    use crate::ResolvedTarget;
+    use std::collections::HashMap;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::ExitStatus;
+
+    fn read_u16_le(bytes: &[u8], off: usize) -> u16 {
+        u16::from_le_bytes(bytes[off..off + 2].try_into().unwrap())
+    }
+
+    fn read_u32_le(bytes: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap())
+    }
+
+    fn read_u64_le(bytes: &[u8], off: usize) -> u64 {
+        u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap())
+    }
+
+    fn read_i64_le(bytes: &[u8], off: usize) -> i64 {
+        i64::from_le_bytes(bytes[off..off + 8].try_into().unwrap())
+    }
+
+    fn read_cstr(bytes: &[u8], off: usize) -> String {
+        let end = bytes[off..]
+            .iter()
+            .position(|&b| b == 0)
+            .map(|p| off + p)
+            .unwrap_or(bytes.len());
+        String::from_utf8_lossy(&bytes[off..end]).into_owned()
+    }
+
+    fn align_up_usize(val: usize, align: usize) -> usize {
+        (val + align - 1) & !(align - 1)
+    }
+
+    fn assemble_riscv64_start_stub() -> Vec<u8> {
+        use asma::arch::riscv64::regs::gpr;
+        use asma::ir::{
+            AbiSignature, AbiType, Function, FunctionItem, Instruction, Module, Operand, Section,
+            SymbolRef,
+        };
+        use asma::target::{Arch, CallingConv};
+
+        let mut func = Function::new(
+            "_start",
+            Arch::Riscv64,
+            AbiSignature::new(Vec::new(), AbiType::Void, CallingConv::Lp64d),
+        );
+        func.items = vec![
+            FunctionItem::Inst(Instruction::new(
+                Arch::Riscv64,
+                "call",
+                vec![Operand::Symbol(SymbolRef::plain("main"))],
+            )),
+            FunctionItem::Inst(Instruction::new(
+                Arch::Riscv64,
+                "li",
+                vec![Operand::Reg(gpr(17)), Operand::Imm(94)],
+            )),
+            FunctionItem::Inst(Instruction::new(Arch::Riscv64, "ecall", Vec::new())),
+        ];
+        let mut text = Section::text(Arch::Riscv64);
+        text.functions.push(func);
+        let mut module = Module::new(Arch::Riscv64, CallingConv::Lp64d);
+        module.sections.push(text);
+        let assembled = asma::assemble_module(&module).expect("assemble rv64 _start stub");
+        assert_eq!(assembled.sections[0].bytes.len(), 16);
+        assembled.sections[0].bytes.clone()
+    }
+
+    fn patch_riscv64_reloc(
+        buf: &mut [u8],
+        patch_off: usize,
+        pc: u64,
+        target: u64,
+        r_type: u32,
+        pcrel_hi_deltas: &HashMap<u64, i64>,
+    ) {
+        match r_type {
+            // R_RISCV_CALL_PLT (19): auipc + jalr pair
+            19 => {
+                let delta = target as i64 - pc as i64;
+                let hi20 = (((delta + 0x800) >> 12) as u32) & 0xfffff;
+                let lo12 = (delta as u32) & 0xfff;
+                let w0 = u32::from_le_bytes(buf[patch_off..patch_off + 4].try_into().unwrap());
+                let w1 = u32::from_le_bytes(buf[patch_off + 4..patch_off + 8].try_into().unwrap());
+                let nw0 = (w0 & 0x0000_0fff) | (hi20 << 12);
+                let nw1 = (w1 & 0x000f_ffff) | (lo12 << 20);
+                buf[patch_off..patch_off + 4].copy_from_slice(&nw0.to_le_bytes());
+                buf[patch_off + 4..patch_off + 8].copy_from_slice(&nw1.to_le_bytes());
+            }
+            // R_RISCV_PCREL_HI20 (23): auipc
+            23 => {
+                let delta = target as i64 - pc as i64;
+                let hi20 = (((delta + 0x800) >> 12) as u32) & 0xfffff;
+                let w0 = u32::from_le_bytes(buf[patch_off..patch_off + 4].try_into().unwrap());
+                let nw0 = (w0 & 0x0000_0fff) | (hi20 << 12);
+                buf[patch_off..patch_off + 4].copy_from_slice(&nw0.to_le_bytes());
+            }
+            // R_RISCV_PCREL_LO12_I (24): addi referencing paired auipc anchor symbol
+            24 => {
+                let delta = *pcrel_hi_deltas.get(&target).unwrap_or_else(|| {
+                    panic!(
+                        "R_RISCV_PCREL_LO12_I at 0x{pc:x} references 0x{target:x} without paired HI20"
+                    )
+                });
+                let lo12 = (delta as u32) & 0xfff;
+                let w0 = u32::from_le_bytes(buf[patch_off..patch_off + 4].try_into().unwrap());
+                let nw0 = (w0 & 0x000f_ffff) | (lo12 << 20);
+                buf[patch_off..patch_off + 4].copy_from_slice(&nw0.to_le_bytes());
+            }
+            // R_RISCV_JAL (17)
+            17 => {
+                let u = (target as i64 - pc as i64) as u32;
+                let b20 = (u >> 20) & 1;
+                let b10_1 = (u >> 1) & 0x3ff;
+                let b11 = (u >> 11) & 1;
+                let b19_12 = (u >> 12) & 0xff;
+                let w0 = u32::from_le_bytes(buf[patch_off..patch_off + 4].try_into().unwrap());
+                let nw0 =
+                    (w0 & 0x0000_0fff) | (b20 << 31) | (b10_1 << 21) | (b11 << 20) | (b19_12 << 12);
+                buf[patch_off..patch_off + 4].copy_from_slice(&nw0.to_le_bytes());
+            }
+            // R_RISCV_BRANCH (16)
+            16 => {
+                let u = (target as i64 - pc as i64) as u32;
+                let b12 = (u >> 12) & 1;
+                let b10_5 = (u >> 5) & 0x3f;
+                let b4_1 = (u >> 1) & 0xf;
+                let b11 = (u >> 11) & 1;
+                let w0 = u32::from_le_bytes(buf[patch_off..patch_off + 4].try_into().unwrap());
+                let nw0 =
+                    (w0 & 0x01ff_f07f) | (b12 << 31) | (b10_5 << 25) | (b4_1 << 8) | (b11 << 7);
+                buf[patch_off..patch_off + 4].copy_from_slice(&nw0.to_le_bytes());
+            }
+            other => panic!("unsupported RISC-V 64 ELF relocation type {other}"),
+        }
+    }
+
+    fn link_riscv64_static_elf(obj_bytes: &[u8]) -> Vec<u8> {
+        let decoded = asma::object::read_object(obj_bytes).expect("read_object on riscv64 .o");
+        assert_eq!(decoded.arch, asma::target::Arch::Riscv64);
+        assert_eq!(decoded.format, asma::target::ObjectFormat::Elf);
+        let disasm =
+            asma::object::disassemble_object(obj_bytes, None).expect("disassemble riscv64 .o");
+        assert!(
+            !disasm.sections.is_empty(),
+            "disassembled module should have sections"
+        );
+
+        let e_shoff = read_u64_le(obj_bytes, 40) as usize;
+        let e_shentsize = read_u16_le(obj_bytes, 58) as usize;
+        let e_shnum = read_u16_le(obj_bytes, 60) as usize;
+        let e_shstrndx = read_u16_le(obj_bytes, 62) as usize;
+
+        struct Shdr {
+            name: String,
+            sh_type: u32,
+            sh_offset: usize,
+            sh_size: usize,
+            sh_link: usize,
+            sh_info: usize,
+        }
+        let shstr_hdr_off = e_shoff + e_shstrndx * e_shentsize;
+        let shstr_off = read_u64_le(obj_bytes, shstr_hdr_off + 24) as usize;
+
+        let mut shdrs = Vec::with_capacity(e_shnum);
+        for i in 0..e_shnum {
+            let off = e_shoff + i * e_shentsize;
+            let name_off = read_u32_le(obj_bytes, off) as usize;
+            let sh_type = read_u32_le(obj_bytes, off + 4);
+            let sh_offset = read_u64_le(obj_bytes, off + 24) as usize;
+            let sh_size = read_u64_le(obj_bytes, off + 32) as usize;
+            let sh_link = read_u32_le(obj_bytes, off + 40) as usize;
+            let sh_info = read_u32_le(obj_bytes, off + 44) as usize;
+            shdrs.push(Shdr {
+                name: read_cstr(obj_bytes, shstr_off + name_off),
+                sh_type,
+                sh_offset,
+                sh_size,
+                sh_link,
+                sh_info,
+            });
+        }
+
+        let find_sec = |name: &str| shdrs.iter().position(|s| s.name == name);
+        let text_idx = find_sec(".text").expect("missing .text");
+        let rodata_idx = find_sec(".rodata");
+        let data_idx = find_sec(".data");
+        let bss_idx = find_sec(".bss");
+        let symtab_idx = find_sec(".symtab").expect("missing .symtab");
+        let strtab_idx = shdrs[symtab_idx].sh_link;
+        let rela_text_idx = shdrs
+            .iter()
+            .position(|s| s.sh_type == 4 && s.sh_info == text_idx);
+
+        let stub = assemble_riscv64_start_stub();
+        let obj_text = &obj_bytes
+            [shdrs[text_idx].sh_offset..shdrs[text_idx].sh_offset + shdrs[text_idx].sh_size];
+        let obj_rodata = rodata_idx
+            .map(|i| &obj_bytes[shdrs[i].sh_offset..shdrs[i].sh_offset + shdrs[i].sh_size])
+            .unwrap_or(&[]);
+        let obj_data = data_idx
+            .map(|i| &obj_bytes[shdrs[i].sh_offset..shdrs[i].sh_offset + shdrs[i].sh_size])
+            .unwrap_or(&[]);
+        let bss_size = bss_idx.map(|i| shdrs[i].sh_size).unwrap_or(0);
+
+        const BASE_VADDR: u64 = 0x40_0000;
+        const TEXT_OFF: usize = 0x1000;
+        let start_vaddr = BASE_VADDR + TEXT_OFF as u64;
+        let obj_text_vaddr = start_vaddr + stub.len() as u64;
+        let rodata_off = align_up_usize(TEXT_OFF + stub.len() + obj_text.len(), 16);
+        let rodata_vaddr = BASE_VADDR + rodata_off as u64;
+        let seg1_end = rodata_off + obj_rodata.len();
+
+        let seg2_off = align_up_usize(seg1_end, 0x1_0000);
+        let seg2_vaddr = BASE_VADDR + seg2_off as u64;
+        let data_vaddr = seg2_vaddr;
+        let bss_rel = align_up_usize(obj_data.len(), 16);
+        let bss_vaddr = seg2_vaddr + bss_rel as u64;
+        let seg2_filesz = obj_data.len();
+        let seg2_memsz = (bss_rel + bss_size).max(16);
+
+        let sec_vaddr = |idx: usize| -> Option<u64> {
+            if idx == text_idx {
+                Some(obj_text_vaddr)
+            } else if rodata_idx == Some(idx) {
+                Some(rodata_vaddr)
+            } else if data_idx == Some(idx) {
+                Some(data_vaddr)
+            } else if bss_idx == Some(idx) {
+                Some(bss_vaddr)
+            } else {
+                None
+            }
+        };
+
+        let symtab_off = shdrs[symtab_idx].sh_offset;
+        let sym_count = shdrs[symtab_idx].sh_size / 24;
+        let strtab_off = shdrs[strtab_idx].sh_offset;
+        let mut sym_addrs: Vec<Option<u64>> = vec![None; sym_count];
+        let mut main_vaddr: Option<u64> = None;
+
+        for (i, slot) in sym_addrs.iter_mut().enumerate().take(sym_count) {
+            let s_off = symtab_off + i * 24;
+            let st_name = read_u32_le(obj_bytes, s_off) as usize;
+            let st_shndx = read_u16_le(obj_bytes, s_off + 6) as usize;
+            let st_value = read_u64_le(obj_bytes, s_off + 8);
+            let name = read_cstr(obj_bytes, strtab_off + st_name);
+            if let Some(base) = sec_vaddr(st_shndx) {
+                let addr = base + st_value;
+                *slot = Some(addr);
+                if name == "main" {
+                    main_vaddr = Some(addr);
+                }
+            }
+        }
+        let main_vaddr = main_vaddr.expect("riscv64 object must export 'main'");
+
+        let total_file_len = seg2_off + seg2_filesz;
+        let mut elf = vec![0u8; total_file_len];
+
+        // ELF64 header (EM_RISCV = 243, ET_EXEC = 2, EF_RISCV_FLOAT_ABI_DOUBLE = 4)
+        elf[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
+        elf[4] = 2;
+        elf[5] = 1;
+        elf[6] = 1;
+        elf[16..18].copy_from_slice(&2u16.to_le_bytes());
+        elf[18..20].copy_from_slice(&243u16.to_le_bytes());
+        elf[20..24].copy_from_slice(&1u32.to_le_bytes());
+        elf[24..32].copy_from_slice(&start_vaddr.to_le_bytes());
+        elf[32..40].copy_from_slice(&64u64.to_le_bytes());
+        elf[48..52].copy_from_slice(&4u32.to_le_bytes());
+        elf[52..54].copy_from_slice(&64u16.to_le_bytes());
+        elf[54..56].copy_from_slice(&56u16.to_le_bytes());
+        elf[56..58].copy_from_slice(&2u16.to_le_bytes());
+
+        let write_phdr = |buf: &mut [u8],
+                          idx: usize,
+                          flags: u32,
+                          offset: u64,
+                          vaddr: u64,
+                          filesz: u64,
+                          memsz: u64| {
+            let off = 64 + idx * 56;
+            buf[off..off + 4].copy_from_slice(&1u32.to_le_bytes());
+            buf[off + 4..off + 8].copy_from_slice(&flags.to_le_bytes());
+            buf[off + 8..off + 16].copy_from_slice(&offset.to_le_bytes());
+            buf[off + 16..off + 24].copy_from_slice(&vaddr.to_le_bytes());
+            buf[off + 24..off + 32].copy_from_slice(&vaddr.to_le_bytes());
+            buf[off + 32..off + 40].copy_from_slice(&filesz.to_le_bytes());
+            buf[off + 40..off + 48].copy_from_slice(&memsz.to_le_bytes());
+            buf[off + 48..off + 56].copy_from_slice(&0x1_0000u64.to_le_bytes());
+        };
+        write_phdr(
+            &mut elf,
+            0,
+            5,
+            0,
+            BASE_VADDR,
+            seg1_end as u64,
+            seg1_end as u64,
+        );
+        write_phdr(
+            &mut elf,
+            1,
+            6,
+            seg2_off as u64,
+            seg2_vaddr,
+            seg2_filesz as u64,
+            seg2_memsz as u64,
+        );
+
+        elf[TEXT_OFF..TEXT_OFF + stub.len()].copy_from_slice(&stub);
+        elf[TEXT_OFF + stub.len()..TEXT_OFF + stub.len() + obj_text.len()]
+            .copy_from_slice(obj_text);
+        elf[rodata_off..rodata_off + obj_rodata.len()].copy_from_slice(obj_rodata);
+        elf[seg2_off..seg2_off + obj_data.len()].copy_from_slice(obj_data);
+
+        let mut pcrel_hi_deltas: HashMap<u64, i64> = HashMap::new();
+        patch_riscv64_reloc(
+            &mut elf,
+            TEXT_OFF,
+            start_vaddr,
+            main_vaddr,
+            19,
+            &pcrel_hi_deltas,
+        );
+
+        if let Some(rela_idx) = rela_text_idx {
+            let rela_off = shdrs[rela_idx].sh_offset;
+            let rela_count = shdrs[rela_idx].sh_size / 24;
+            let mut entries = Vec::with_capacity(rela_count);
+            for i in 0..rela_count {
+                let r = rela_off + i * 24;
+                let r_offset = read_u64_le(obj_bytes, r);
+                let r_info = read_u64_le(obj_bytes, r + 8);
+                let r_addend = read_i64_le(obj_bytes, r + 16);
+                let r_sym = (r_info >> 32) as usize;
+                let r_type = (r_info & 0xffff_ffff) as u32;
+                let sym_addr = sym_addrs[r_sym].unwrap_or_else(|| {
+                    let s_off = symtab_off + r_sym * 24;
+                    let st_name = read_u32_le(obj_bytes, s_off) as usize;
+                    let name = read_cstr(obj_bytes, strtab_off + st_name);
+                    panic!("unresolved RISC-V 64 symbol '{name}' in static ELF link");
+                });
+                let target = (sym_addr as i64 + r_addend) as u64;
+                let pc = obj_text_vaddr + r_offset;
+                if r_type == 23 {
+                    pcrel_hi_deltas.insert(pc, target as i64 - pc as i64);
+                }
+                entries.push((r_offset, pc, target, r_type));
+            }
+            for (r_offset, pc, target, r_type) in entries {
+                let patch_off = TEXT_OFF + stub.len() + r_offset as usize;
+                patch_riscv64_reloc(&mut elf, patch_off, pc, target, r_type, &pcrel_hi_deltas);
+            }
+        }
+
+        elf
+    }
+
+    fn run_riscv64_object_exit_status(name: &str, obj_bytes: &[u8]) -> ExitStatus {
+        let elf = link_riscv64_static_elf(obj_bytes);
+        let fixture = fol_testkit::TempFixture::new(&format!("{name}_rv_qemu"));
+        fs::create_dir_all(fixture.path()).expect("qemu temp dir");
+        let bin_path = fixture.path().join("prog_riscv64");
+        fs::write(&bin_path, &elf).expect("write riscv64 elf");
+        let mut perms = fs::metadata(&bin_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&bin_path, perms).expect("chmod riscv64 elf");
+
+        let output = Command::new("qemu-riscv64")
+            .current_dir(fixture.path())
+            .arg(&bin_path)
+            .output()
+            .expect("qemu-riscv64 must be available to run RISC-V 64 tests");
+        output.status
+    }
+
+    fn run_riscv64_object_under_qemu(name: &str, obj_bytes: &[u8]) -> i32 {
+        let status = run_riscv64_object_exit_status(name, obj_bytes);
+        status.code().unwrap_or_else(|| {
+            panic!("qemu-riscv64 terminated abnormally for '{name}': {status:?}")
+        })
+    }
+
+    fn compile_and_run_riscv64(name: &str, source: &str) -> ExitStatus {
+        let src_fixture = fol_testkit::TempFixture::new(&format!("{name}_rv_src"));
+        fs::create_dir_all(src_fixture.path()).expect("src dir");
+        let entry = src_fixture.path().join("main.fol");
+        fs::write(&entry, source).expect("write fol source");
+        let workspace = lowered_workspace_from_entry_path(&entry);
+        let session = BackendSession::new(workspace);
+        let cfg = BackendConfig {
+            target: BackendTarget::DirectDev,
+            build_profile: BackendBuildProfile::Debug,
+            mode: BackendMode::BuildArtifact,
+            machine_target: ResolvedTarget::resolve("riscv64gc-unknown-none-elf").unwrap(),
+            ..BackendConfig::default()
+        };
+        let plan = check_riscv64_object_entry_eligibility(&session, &cfg)
+            .unwrap_or_else(|e| panic!("riscv64 eligibility failed for '{name}': {e}"));
+        let obj = emit_riscv64_object(&session, &cfg, &plan)
+            .unwrap_or_else(|e| panic!("riscv64 codegen failed for '{name}': {e}"));
+        run_riscv64_object_exit_status(name, &obj)
+    }
+
+    fn compile_and_run_x86_64_code(name: &str, source: &str) -> i32 {
+        let src_fixture = fol_testkit::TempFixture::new(&format!("{name}_rvx64_src"));
+        fs::create_dir_all(src_fixture.path()).expect("src dir");
+        let entry = src_fixture.path().join("main.fol");
+        fs::write(&entry, source).expect("write fol source");
+        let workspace = lowered_workspace_from_entry_path(&entry);
+        let session = BackendSession::new(workspace);
+        let out_fixture = fol_testkit::TempFixture::new(&format!("{name}_rvx64_out"));
+        let cfg = BackendConfig {
+            target: BackendTarget::DirectDev,
+            build_profile: BackendBuildProfile::Debug,
+            mode: BackendMode::BuildArtifact,
+            ..BackendConfig::default()
+        };
+        let plan = check_direct_eligibility(&session, &cfg).expect("x86_64 eligibility");
+        let _ = emit_x86_64_object(&session, &cfg, &plan).expect("x86_64 obj");
+        let artifact = emit_backend_artifact(&session, &cfg, out_fixture.path())
+            .unwrap_or_else(|e| panic!("x86_64 direct build failed for '{name}': {e}"));
+        let BackendArtifact::CompiledBinary { binary_path, .. } = artifact else {
+            panic!("expected CompiledBinary");
+        };
+        let (code, _, _) = run_binary(Path::new(&binary_path), &[]);
+        code.expect("x86_64 process exited by signal")
+    }
+
+    #[test]
+    fn riscv64_qemu_scalar_arithmetic_widths_recursion_loops_and_traps() {
+        let src = r#"
+fun[] fib(n: int): int = {
+    if (n <= 1) {
+        return n;
+    };
+    return fib(n - 1) + fib(n - 2);
+};
+
+pro[] main(): int = {
+    var a8: i8 = -10;
+    var b8: i8 = 3;
+    var q8: i8 = a8 / b8;
+    var r8: i8 = a8 % b8;
+    var u8v: u8 = 250;
+    var u16v: u16 = 1000;
+    var i16v: i16 = -500;
+    var i32v: i32 = -100;
+    var u32v: u32 = 300;
+    var u64v: u64 = 40;
+
+    var[mut] sum: int = 0;
+    var[mut] i: int = 1;
+    loop (i <= 5) {
+        var[mut] j: int = 1;
+        loop (j <= i) {
+            sum = sum + j;
+            j = j + 1;
+        };
+        i = i + 1;
+    };
+
+    var p: int = 3 ^ 4;
+    var bits: int = .bit_or(.bit_and(255, 15), .shl(1, 4));
+    var shifted: int = .shr(-32, 2);
+    var ushifted: int = .ushr(64, 2);
+
+    var[mut] ok: int = 0;
+    var exp_q8: i8 = -3;
+    var exp_r8: i8 = -1;
+    var exp_u8: u8 = 250;
+    var exp_u16: u16 = 1000;
+    var exp_i16: i16 = -500;
+    var exp_i32: i32 = -100;
+    var exp_u32: u32 = 300;
+    var exp_u64: u64 = 40;
+    if (q8 == exp_q8 and r8 == exp_r8) { ok = ok + 1; };
+    if (u8v == exp_u8 and u16v == exp_u16 and i16v == exp_i16) { ok = ok + 1; };
+    if (i32v == exp_i32 and u32v == exp_u32 and u64v == exp_u64) { ok = ok + 1; };
+    if (fib(10) == 55) { ok = ok + 1; };
+    if (sum == 35) { ok = ok + 1; };
+    if (p == 81) { ok = ok + 1; };
+    if (bits == 31 and shifted == -8 and ushifted == 16) { ok = ok + 1; };
+    return ok * 10 + 7;
+};
+"#;
+        let rv_status = compile_and_run_riscv64("rv_scalar_arith", src);
+        let rv_code = rv_status.code().expect("expected normal exit");
+        let x64_code = compile_and_run_x86_64_code("rv_scalar_arith", src);
+        assert_eq!(rv_code, 77);
+        assert_eq!(rv_code, x64_code);
+
+        // Overflow trap (i8::MAX + 1) must abort via ebreak.
+        let ov_src = r#"
+fun[] bump(x: i8): i8 = {
+    return x + 1;
+};
+pro[] main(): int = {
+    var v: i8 = bump(127);
+    return .widen(v);
+};
+"#;
+        let ov_status = compile_and_run_riscv64("rv_trap_ov", ov_src);
+        assert!(
+            !ov_status.success(),
+            "i8 overflow must trap on riscv64, got {ov_status:?}"
+        );
+
+        // Division by zero must abort via ebreak.
+        let div0_src = r#"
+fun[] div_by(a: int, b: int): int = {
+    return a / b;
+};
+pro[] main(): int = {
+    return div_by(42, 0);
+};
+"#;
+        let div0_status = compile_and_run_riscv64("rv_trap_div0", div0_src);
+        assert!(
+            !div0_status.success(),
+            "div-by-zero must trap on riscv64, got {div0_status:?}"
+        );
+    }
+
+    #[test]
+    fn riscv64_qemu_floats_nan_comparisons_and_casts() {
+        let src = r#"
+pro[] main(): int = {
+    var a: flt = 3.5;
+    var b: flt = -2.25;
+    var f32a: f32 = 1.5;
+    var f32b: f32 = 2.5;
+    var nan: flt = 0.0 / 0.0;
+    var inf: flt = 1.0 / 0.0;
+    var neg_zero: flt = -0.0;
+
+    var[mut] score: int = 0;
+    if (a + b == 1.25) { score = score + 1; };
+    if (a - b == 5.75) { score = score + 1; };
+    if (a * 2.0 == 7.0) { score = score + 1; };
+    if (a / 2.0 == 1.75) { score = score + 1; };
+    if (-a == -3.5) { score = score + 1; };
+    if (f32a + f32b == 4.0) { score = score + 1; };
+
+    // IEEE-754 NaN comparisons.
+    if (not (nan == nan)) { score = score + 1; };
+    if (nan != nan) { score = score + 1; };
+    if (not (nan < 1.0)) { score = score + 1; };
+    if (not (nan <= 1.0)) { score = score + 1; };
+    if (not (nan > 1.0)) { score = score + 1; };
+    if (not (nan >= 1.0)) { score = score + 1; };
+    if (not (1.0 < nan)) { score = score + 1; };
+    if (not (1.0 <= nan)) { score = score + 1; };
+
+    // Float hooks and truncating float-to-int conversions.
+    if (.is_nan(nan) and not .is_nan(a)) { score = score + 1; };
+    if (.is_inf(inf) and not .is_inf(a)) { score = score + 1; };
+    if (.flt_is_finite(a) and not .flt_is_finite(inf) and not .flt_is_finite(nan)) { score = score + 1; };
+    if (.flt_abs(b) == 2.25) { score = score + 1; };
+    if (.flt_to_int(-7.8) == -7 and .flt_to_int(3.8) == 3 and .int_to_flt(42) == 42.0) { score = score + 1; };
+    var bits: int = .flt_bits(a);
+    if (.flt_from_bits(bits) == a) { score = score + 1; };
+
+    var f32_sum: f32 = f32a + f32b;
+    var f32_exp: f32 = 4.0;
+    if (f32_sum == f32_exp and not (f32a > f32b) and f32a < f32b) { score = score + 1; };
+
+    return score;
+};
+"#;
+        let rv_status = compile_and_run_riscv64("rv_floats_nan", src);
+        let rv_code = rv_status.code().expect("expected normal exit");
+        let x64_code = compile_and_run_x86_64_code("rv_floats_nan", src);
+        assert_eq!(rv_code, 21);
+        assert_eq!(rv_code, x64_code);
+
+        // Verify LoweredInstrKind::Cast (f64->bol, f32->f64, f64->i32) on qemu-riscv64.
+        use fol_lower::{
+            LoweredBinaryOp, LoweredBlock, LoweredBlockId, LoweredBuiltinType,
+            LoweredEntryCandidate, LoweredInstr, LoweredInstrId, LoweredInstrKind, LoweredLocal,
+            LoweredLocalId, LoweredOperand, LoweredPackage, LoweredPackageId,
+            LoweredRecoverableAbi, LoweredRoutine, LoweredRoutineId, LoweredRoutineType,
+            LoweredSourceMap, LoweredTerminator, LoweredType, LoweredTypeTable, LoweredWorkspace,
+        };
+        use fol_resolver::{PackageIdentity, PackageSourceKind};
+        use fol_types::{FloatWidth, IntWidth};
+        use std::collections::BTreeMap;
+
+        let entry_id = PackageIdentity {
+            source_kind: PackageSourceKind::Entry,
+            canonical_root: "/workspace/rv_cast_test".to_string(),
+            display_name: "app".to_string(),
+        };
+        let mut table = LoweredTypeTable::new();
+        let t_f64 = table.intern_builtin(LoweredBuiltinType::Float(FloatWidth::F64));
+        let t_f32 = table.intern_builtin(LoweredBuiltinType::Float(FloatWidth::F32));
+        let t_bol = table.intern_builtin(LoweredBuiltinType::Bool);
+        let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+        let t_i32 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I32));
+        let t_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+            params: Vec::new(),
+            return_type: Some(t_i64),
+            error_type: None,
+        }));
+        let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+        main.signature = Some(t_sig);
+        let l_zero = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(0),
+            type_id: Some(t_f64),
+            name: None,
+        });
+        let l_negz = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(1),
+            type_id: Some(t_f64),
+            name: None,
+        });
+        let l_nan = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(2),
+            type_id: Some(t_f64),
+            name: None,
+        });
+        let l_f32 = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(3),
+            type_id: Some(t_f32),
+            name: None,
+        });
+        let l_f64 = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(4),
+            type_id: Some(t_f64),
+            name: None,
+        });
+        let l_i32 = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(5),
+            type_id: Some(t_i32),
+            name: None,
+        });
+        let l_b1 = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(6),
+            type_id: Some(t_bol),
+            name: None,
+        });
+        let l_b2 = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(7),
+            type_id: Some(t_bol),
+            name: None,
+        });
+        let l_i1 = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(8),
+            type_id: Some(t_i64),
+            name: None,
+        });
+        let l_i2 = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(9),
+            type_id: Some(t_i64),
+            name: None,
+        });
+        let l_i3 = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(10),
+            type_id: Some(t_i64),
+            name: None,
+        });
+        let l_s1 = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(11),
+            type_id: Some(t_i64),
+            name: None,
+        });
+        let l_res = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(12),
+            type_id: Some(t_i64),
+            name: None,
+        });
+        let mut push = |res, kind| {
+            let id = LoweredInstrId(main.instructions.len());
+            main.instructions.push(LoweredInstr {
+                id,
+                result: res,
+                kind,
+            })
+        };
+        let instrs = vec![
+            push(
+                Some(l_zero),
+                LoweredInstrKind::Const(LoweredOperand::Float(0.0f64.to_bits())),
+            ),
+            push(
+                Some(l_negz),
+                LoweredInstrKind::Const(LoweredOperand::Float((-0.0f64).to_bits())),
+            ),
+            push(
+                Some(l_nan),
+                LoweredInstrKind::BinaryOp {
+                    op: LoweredBinaryOp::Div,
+                    left: l_zero,
+                    right: l_zero,
+                },
+            ),
+            push(
+                Some(l_f32),
+                LoweredInstrKind::Const(LoweredOperand::Float(12.75f64.to_bits())),
+            ),
+            push(
+                Some(l_f64),
+                LoweredInstrKind::Cast {
+                    operand: l_f32,
+                    target_type: t_f64,
+                },
+            ),
+            push(
+                Some(l_i32),
+                LoweredInstrKind::Cast {
+                    operand: l_f64,
+                    target_type: t_i32,
+                },
+            ),
+            push(
+                Some(l_b1),
+                LoweredInstrKind::Cast {
+                    operand: l_negz,
+                    target_type: t_bol,
+                },
+            ),
+            push(
+                Some(l_b2),
+                LoweredInstrKind::Cast {
+                    operand: l_nan,
+                    target_type: t_bol,
+                },
+            ),
+            push(
+                Some(l_i1),
+                LoweredInstrKind::Cast {
+                    operand: l_b1,
+                    target_type: t_i64,
+                },
+            ),
+            push(
+                Some(l_i2),
+                LoweredInstrKind::Cast {
+                    operand: l_b2,
+                    target_type: t_i64,
+                },
+            ),
+            push(
+                Some(l_i3),
+                LoweredInstrKind::Cast {
+                    operand: l_i32,
+                    target_type: t_i64,
+                },
+            ),
+            push(
+                Some(l_s1),
+                LoweredInstrKind::BinaryOp {
+                    op: LoweredBinaryOp::Add,
+                    left: l_i1,
+                    right: l_i2,
+                },
+            ),
+            push(
+                Some(l_res),
+                LoweredInstrKind::BinaryOp {
+                    op: LoweredBinaryOp::Add,
+                    left: l_s1,
+                    right: l_i3,
+                },
+            ),
+        ];
+        let _ = main.blocks.push(LoweredBlock {
+            id: LoweredBlockId(0),
+            instructions: instrs,
+            terminator: Some(LoweredTerminator::Return { value: Some(l_res) }),
+        });
+        let mut pkg = LoweredPackage::new(LoweredPackageId(0), entry_id.clone());
+        pkg.routines.push(LoweredRoutineId(0));
+        pkg.routine_decls.insert(LoweredRoutineId(0), main);
+        let mut pkgs = BTreeMap::new();
+        pkgs.insert(entry_id.clone(), pkg);
+        let cast_ws = LoweredWorkspace::new(
+            entry_id.clone(),
+            pkgs,
+            vec![LoweredEntryCandidate {
+                package_identity: entry_id,
+                routine_id: LoweredRoutineId(0),
+                name: "main".to_string(),
+            }],
+            table,
+            LoweredSourceMap::new(),
+            LoweredRecoverableAbi::v1(t_bol),
+        );
+        let cast_sess = BackendSession::new(cast_ws);
+        let cast_cfg = BackendConfig {
+            target: BackendTarget::DirectDev,
+            build_profile: BackendBuildProfile::Debug,
+            mode: BackendMode::BuildArtifact,
+            machine_target: ResolvedTarget::resolve("riscv64gc-unknown-none-elf").unwrap(),
+            ..BackendConfig::default()
+        };
+        let cast_plan =
+            check_riscv64_object_entry_eligibility(&cast_sess, &cast_cfg).expect("cast plan");
+        let cast_obj = emit_riscv64_object(&cast_sess, &cast_cfg, &cast_plan).expect("cast obj");
+        // (-0.0 as bol = 0) + (NaN as bol = 1) + (12.75f32 as f64 as i32 = 12) = 13
+        assert_eq!(
+            run_riscv64_object_under_qemu("rv_cast_flt_bol", &cast_obj),
+            13
+        );
+    }
+
+    #[test]
+    fn riscv64_qemu_records_sret_many_args_entries_shells_arrays_globals_and_hooks() {
+        let src = r#"
+con BASE: int = 10;
+var G_INIT: int = 5;
+
+typ Pair: rec = {
+    x: int;
+    y: int;
+};
+
+con G_PAIR: Pair = { x = 3, y = 4 };
+
+typ Outer: rec = {
+    p: Pair;
+    z: int;
+};
+
+typ Shape: ent = {
+    con Circle: int;
+    con Box: Pair;
+    con Empty;
+};
+
+fun[] make_outer_10(
+    a0: int, a1: int, a2: int, a3: int, a4: int,
+    a5: int, a6: int, a7: int, a8: int, a9: int
+): Outer = {
+    var s1: int = a0 + a1 + a2 + a3 + a4;
+    var s2: int = a5 + a6 + a7 + a8 * 2 + a9 * 3;
+    return { p = { x = s1, y = s2 }, z = a8 + a9 };
+};
+
+fun[] sum_fp_10(
+    f0: flt, f1: flt, f2: flt, f3: flt, f4: flt,
+    f5: flt, f6: flt, f7: flt, f8: flt, f9: flt
+): flt = {
+    return f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 * 2.0 + f9 * 3.0;
+};
+
+fun[] eval_shape(s: Shape): int = {
+    when (s) {
+        is(Shape::Circle(r)) {
+            return r * r;
+        }
+        is(Shape::Box(p)) {
+            return p.x + p.y;
+        }
+        is(Shape::Empty) {
+            return 7;
+        }
+    };
+    return 0;
+};
+
+fun[] checked_div_rec(a: int, b: int): int / int = {
+    if (b == 0) {
+        report 99;
+    };
+    return a / b;
+};
+
+fun[] add_one(v: int): int = {
+    return v + 1;
+};
+
+pro[] bump_ref(r[mut, bor]: int): non = {
+    r = r + 4;
+    return;
+};
+
+pro[] main(): int = {
+    var[mut] score: int = 0;
+
+    // 10 GPR args + a0 sret record return + nested mutation.
+    var[mut] o: Outer = make_outer_10(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+    if (o.p.x == 15 and o.p.y == 69 and o.z == 19) { score = score + 1; };
+    o.p.x = 20;
+    if (o.p.x == 20) { score = score + 1; };
+
+    // 10 FP args spilling past fa0..fa7.
+    var fsum: flt = sum_fp_10(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0);
+    if (fsum == 84.0) { score = score + 1; };
+
+    // Entry switch + payloads.
+    var s1: Shape = Shape::Circle(4);
+    var s2: Shape = Shape::Box({ x = 3, y = 8 });
+    var s3: Shape = Shape::Empty;
+    if (eval_shape(s1) == 16 and eval_shape(s2) == 11 and eval_shape(s3) == 7) {
+        score = score + 1;
+    };
+
+    // Optional shells.
+    var some_v: opt[int] = 42;
+    var none_v: opt[int] = nil;
+    when (some_v) {
+        on(x) {
+            if (x == 42) { score = score + 1; };
+        }
+        * {}
+    };
+    when (none_v) {
+        on(x) {}
+        * { score = score + 1; }
+    };
+
+    // Recoverable routine (report / ||).
+    var ok_r: int = checked_div_rec(20, 4) || on(err) { err };
+    var err_r: int = checked_div_rec(20, 0) || on(err) { err };
+    if (ok_r == 5 and err_r == 99) { score = score + 1; };
+
+    // Sized array indexing, mutation, length.
+    var[mut] arr: arr[int, 4] = { 10, 20, 30, 40 };
+    arr[2] = 99;
+    if (.len(arr) == 4 and arr[0] == 10 and arr[2] == 99 and arr[3] == 40) {
+        score = score + 1;
+    };
+
+    // Mutable borrow.
+    var[mut] local_v: int = 11;
+    bump_ref([mut, bor]local_v);
+    if (local_v == 15) { score = score + 1; };
+
+    // Const & initialized globals (scalar + record).
+    if (G_INIT + BASE + G_PAIR.x + G_PAIR.y == 22) { score = score + 1; };
+
+    // Indirect non-capturing routine reference call.
+    var fn_ref: {fun (v: int): int} = add_one;
+    if (fn_ref(41) == 42) { score = score + 1; };
+
+    // Pure inline hooks (including zero-input clz/ctz/pop_count/rotl/rotr, narrow ok/err, ult).
+    assert(true);
+    if (.clz(1) == 63 and .clz(0) == 64 and .ctz(8) == 3 and .ctz(0) == 64 and .pop_count(85) == 4 and .pop_count(0) == 0) {
+        score = score + 1;
+    };
+    if (.rotl(1, 4) == 16 and .rotr(16, 4) == 1 and .rotl(7, 0) == 7 and .rotr(7, 0) == 7) {
+        score = score + 1;
+    };
+    if (.min(-5, 3) == -5 and .max(-5, 3) == 3 and .abs(-9) == 9) { score = score + 1; };
+    if (.wrapping_add(10, 20) == 30 and .wrapping_sub(10, 3) == 7 and .wrapping_mul(6, 7) == 42) {
+        score = score + 1;
+    };
+    if (.saturating_add(9223372036854775807, 10) == 9223372036854775807) { score = score + 1; };
+    if (.saturating_sub(-9223372036854775807, 100) == -9223372036854775808) { score = score + 1; };
+    if (.checked_add(10, 5) == 15 and .checked_div(20, 4) == 5) { score = score + 1; };
+    var ch: chr = .int_to_chr(65);
+    if (.chr_to_int(ch) == 65 and .ult(1, -1)) { score = score + 1; };
+
+    var wide_bad: int = 500;
+    var zero_u8: u8 = 0;
+    var[mut] caught: int = 0;
+    var _n: u8 = .narrow(wide_bad) || on(e) {
+        caught = e;
+        zero_u8
+    };
+    var wide_ok: int = 200;
+    var ok_u8: u8 = .narrow(wide_ok) || on(_e) { zero_u8 };
+    var ok_wide: int = .widen(ok_u8);
+    if (caught == 500 and ok_wide == 200) { score = score + 1; };
+
+    return score;
+};
+"#;
+        let rv_status = compile_and_run_riscv64("rv_agg_hooks", src);
+        let rv_code = rv_status.code().expect("expected normal exit");
+        let x64_code = compile_and_run_x86_64_code("rv_agg_hooks", src);
+        assert_eq!(rv_code, 20);
+        assert_eq!(rv_code, x64_code);
+
+        // Out-of-bounds array access must trap via ebreak.
+        let oob_src = r#"
+fun[] get_at(idx: int): int = {
+    var arr: arr[int, 3] = { 1, 2, 3 };
+    return arr[idx];
+};
+pro[] main(): int = {
+    return get_at(5);
+};
+"#;
+        let oob_status = compile_and_run_riscv64("rv_trap_oob", oob_src);
+        assert!(
+            !oob_status.success(),
+            "array out-of-bounds must trap on riscv64, got {oob_status:?}"
+        );
+    }
+
+    #[test]
+    fn riscv64_qemu_inline_asm_and_object_product() {
+        let asm_src = r#"
+asm[] rv_fma_int(a: int, b: int, c: int): int = {
+    riscv64 = {
+        add a0, a0, a1
+        mul a0, a0, a2
+        ret
+    }
+    fallback = {
+        return (a + b) * c;
+    }
+};
+
+asm[] x86_only_with_fallback(x: int): int = {
+    x86_64 = {
+        lea rax, [rdi + 5]
+        ret
+    }
+    fallback = {
+        return x + 5;
+    }
+};
+
+pro[] main(): int = {
+    var r1: int = rv_fma_int(3, 4, 6);
+    var r2: int = x86_only_with_fallback(r1);
+    return r2;
+};
+"#;
+        let status = compile_and_run_riscv64("rv_inline_asm", asm_src);
+        assert_eq!(status.code(), Some(47));
+
+        // Verify BackendProductKind::Object emission via emit_backend_artifact for riscv64gc-unknown-none-elf.
+        let src_dir = fol_testkit::TempFixture::new("rv_obj_prod_src");
+        fs::create_dir_all(src_dir.path()).unwrap();
+        let lib_file = src_dir.path().join("lib.fol");
+        fs::write(
+            &lib_file,
+            "fun[exp] triple(x: int): int = {\n    return x * 3;\n};\n",
+        )
+        .unwrap();
+        let workspace = lowered_workspace_from_entry_path(&lib_file);
+        let session = BackendSession::new(workspace);
+        let rv_target = ResolvedTarget::resolve("riscv64gc-unknown-none-elf").unwrap();
+        let cfg = BackendConfig {
+            target: BackendTarget::DirectDev,
+            build_profile: BackendBuildProfile::Debug,
+            mode: BackendMode::BuildArtifact,
+            machine_target: rv_target.clone(),
+            artifact_plan: Some(fol_build::plan::ResolvedArtifactPlan {
+                name: "rv_triple".to_string(),
+                kind: fol_build::plan::ResolvedArtifactKind::Object,
+                provenance: Default::default(),
+                root_source: "lib.fol".to_string(),
+                inputs: Vec::new(),
+                fol_model: Default::default(),
+                target: rv_target,
+                optimize: fol_build::BuildOptimizeMode::Debug,
+                board: None,
+                abi: Default::default(),
+                link_plan: Default::default(),
+                native_attachments: Default::default(),
+                outputs: Vec::new(),
+                installs: Vec::new(),
+            }),
+            ..BackendConfig::default()
+        };
+        let out_dir = fol_testkit::TempFixture::new("rv_obj_prod_out");
+        let artifact = emit_backend_artifact(&session, &cfg, out_dir.path())
+            .expect("riscv64 Object product should emit via direct backend");
+        let BackendArtifact::CompiledBinary { binary_path, .. } = artifact else {
+            panic!("expected CompiledBinary artifact for riscv64 Object");
+        };
+        let obj_bytes = fs::read(&binary_path).expect("read emitted riscv64 .o");
+        let decoded = asma::object::read_object(&obj_bytes).expect("parse riscv64 .o");
+        assert_eq!(decoded.arch, asma::target::Arch::Riscv64);
+        assert_eq!(decoded.format, asma::target::ObjectFormat::Elf);
+        let disasm = asma::object::disassemble_object(&obj_bytes, None).expect("disasm .o");
+        assert!(!disasm.sections.is_empty());
+
+        // Exercise run_riscv64_object_under_qemu directly on a standalone object.
+        let main_file = src_dir.path().join("main.fol");
+        fs::write(&main_file, "pro[] main(): int = {\n    return 23;\n};\n").unwrap();
+        let main_ws = lowered_workspace_from_entry_path(&main_file);
+        let main_sess = BackendSession::new(main_ws);
+        let main_cfg = BackendConfig {
+            target: BackendTarget::DirectDev,
+            build_profile: BackendBuildProfile::Debug,
+            mode: BackendMode::BuildArtifact,
+            machine_target: ResolvedTarget::resolve("riscv64gc-unknown-none-elf").unwrap(),
+            ..BackendConfig::default()
+        };
+        let main_plan =
+            check_riscv64_object_entry_eligibility(&main_sess, &main_cfg).expect("main plan");
+        let main_obj = emit_riscv64_object(&main_sess, &main_cfg, &main_plan).expect("main obj");
+        assert_eq!(
+            run_riscv64_object_under_qemu("rv_direct_obj", &main_obj),
+            23
+        );
+    }
+
+    #[test]
+    fn riscv64_qemu_cmp_regressions_routine_nan_opt_entry_and_large_array() {
+        use fol_lower::{
+            LoweredBinaryOp, LoweredBlock, LoweredBlockId, LoweredBuiltinType,
+            LoweredEntryCandidate, LoweredFieldLayout, LoweredInstr, LoweredInstrId,
+            LoweredInstrKind, LoweredLocal, LoweredLocalId, LoweredOperand, LoweredPackage,
+            LoweredPackageId, LoweredRecoverableAbi, LoweredRoutine, LoweredRoutineId,
+            LoweredRoutineType, LoweredSourceMap, LoweredTerminator, LoweredType, LoweredTypeDecl,
+            LoweredTypeDeclKind, LoweredTypeTable, LoweredVariantLayout, LoweredWorkspace,
+        };
+        use fol_resolver::{PackageIdentity, PackageSourceKind, SourceUnitId, SymbolId};
+        use fol_types::{FloatWidth, IntWidth};
+        use std::collections::BTreeMap;
+
+        let entry_id = PackageIdentity {
+            source_kind: PackageSourceKind::Entry,
+            canonical_root: "/workspace/rv_cmp_regressions".to_string(),
+            display_name: "app".to_string(),
+        };
+        let mut table = LoweredTypeTable::new();
+        let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+        let t_f64 = table.intern_builtin(LoweredBuiltinType::Float(FloatWidth::F64));
+        let t_bol = table.intern_builtin(LoweredBuiltinType::Bool);
+        let t_fn = table.intern(LoweredType::Routine(LoweredRoutineType {
+            params: Vec::new(),
+            return_type: Some(t_i64),
+            error_type: None,
+        }));
+        let t_fbox = table.intern(LoweredType::Record {
+            fields: BTreeMap::from([("x".to_string(), t_f64)]),
+            finalized: false,
+            nominal: Some("app::FltBox".to_string()),
+        });
+        let t_opt = table.intern(LoweredType::Optional { inner: t_i64 });
+        let t_ent = table.intern(LoweredType::Entry {
+            variants: BTreeMap::from([("First".to_string(), None), ("Second".to_string(), None)]),
+        });
+        let t_arr = table.intern(LoweredType::Array {
+            element_type: t_i64,
+            size: Some(100),
+        });
+
+        let make_const_fn = |id: usize, name: &str, ret: i128| {
+            let mut r = LoweredRoutine::new(LoweredRoutineId(id), name, LoweredBlockId(0));
+            r.signature = Some(t_fn);
+            let l0 = r.locals.push(LoweredLocal {
+                id: LoweredLocalId(0),
+                type_id: Some(t_i64),
+                name: None,
+            });
+            let iid = r.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: Some(l0),
+                kind: LoweredInstrKind::Const(LoweredOperand::Int(ret)),
+            });
+            let _ = r.blocks.push(LoweredBlock {
+                id: LoweredBlockId(0),
+                instructions: vec![iid],
+                terminator: Some(LoweredTerminator::Return { value: Some(l0) }),
+            });
+            r
+        };
+
+        let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+        main.signature = Some(t_fn);
+        let mut instrs = Vec::new();
+        let new_local = |main: &mut LoweredRoutine, ty: fol_lower::LoweredTypeId| {
+            let id = LoweredLocalId(main.locals.len());
+            main.locals.push(LoweredLocal {
+                id,
+                type_id: Some(ty),
+                name: None,
+            })
+        };
+        let emit = |main: &mut LoweredRoutine,
+                    instrs: &mut Vec<LoweredInstrId>,
+                    res: Option<LoweredLocalId>,
+                    kind: LoweredInstrKind| {
+            let id = LoweredInstrId(main.instructions.len());
+            let iid = main.instructions.push(LoweredInstr {
+                id,
+                result: res,
+                kind,
+            });
+            instrs.push(iid);
+        };
+
+        let l_acc = new_local(&mut main, t_i64);
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_acc),
+            LoweredInstrKind::Const(LoweredOperand::Int(0)),
+        );
+        let check_cmp = |main: &mut LoweredRoutine,
+                         instrs: &mut Vec<LoweredInstrId>,
+                         op: LoweredBinaryOp,
+                         lhs: LoweredLocalId,
+                         rhs: LoweredLocalId,
+                         expected: bool| {
+            let l_b = new_local(main, t_bol);
+            emit(
+                main,
+                instrs,
+                Some(l_b),
+                LoweredInstrKind::BinaryOp {
+                    op,
+                    left: lhs,
+                    right: rhs,
+                },
+            );
+            let l_exp = new_local(main, t_bol);
+            emit(
+                main,
+                instrs,
+                Some(l_exp),
+                LoweredInstrKind::Const(LoweredOperand::Bool(expected)),
+            );
+            let l_ok = new_local(main, t_bol);
+            emit(
+                main,
+                instrs,
+                Some(l_ok),
+                LoweredInstrKind::BinaryOp {
+                    op: LoweredBinaryOp::Eq,
+                    left: l_b,
+                    right: l_exp,
+                },
+            );
+            let l_inc = new_local(main, t_i64);
+            emit(
+                main,
+                instrs,
+                Some(l_inc),
+                LoweredInstrKind::Cast {
+                    operand: l_ok,
+                    target_type: t_i64,
+                },
+            );
+            let l_sum = new_local(main, t_i64);
+            emit(
+                main,
+                instrs,
+                Some(l_sum),
+                LoweredInstrKind::BinaryOp {
+                    op: LoweredBinaryOp::Add,
+                    left: l_acc,
+                    right: l_inc,
+                },
+            );
+            emit(
+                main,
+                instrs,
+                None,
+                LoweredInstrKind::StoreLocal {
+                    local: l_acc,
+                    value: l_sum,
+                },
+            );
+        };
+
+        // 1. Routine equality & inequality (3 checks).
+        let l_f1 = new_local(&mut main, t_fn);
+        let l_f2 = new_local(&mut main, t_fn);
+        let l_f3 = new_local(&mut main, t_fn);
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_f1),
+            LoweredInstrKind::RoutineRef {
+                routine: LoweredRoutineId(1),
+            },
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_f2),
+            LoweredInstrKind::RoutineRef {
+                routine: LoweredRoutineId(1),
+            },
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_f3),
+            LoweredInstrKind::RoutineRef {
+                routine: LoweredRoutineId(2),
+            },
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Eq,
+            l_f1,
+            l_f2,
+            true,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Ne,
+            l_f1,
+            l_f3,
+            true,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Eq,
+            l_f1,
+            l_f3,
+            false,
+        );
+
+        // 2. Aggregate comparison with NaN floats (8 checks).
+        let l_z = new_local(&mut main, t_f64);
+        let l_nan = new_local(&mut main, t_f64);
+        let l_one = new_local(&mut main, t_f64);
+        let l_bnan = new_local(&mut main, t_fbox);
+        let l_bone = new_local(&mut main, t_fbox);
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_z),
+            LoweredInstrKind::Const(LoweredOperand::Float(0.0f64.to_bits())),
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_nan),
+            LoweredInstrKind::BinaryOp {
+                op: LoweredBinaryOp::Div,
+                left: l_z,
+                right: l_z,
+            },
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_one),
+            LoweredInstrKind::Const(LoweredOperand::Float(1.0f64.to_bits())),
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_bnan),
+            LoweredInstrKind::ConstructRecord {
+                type_id: t_fbox,
+                fields: vec![("x".to_string(), l_nan)],
+            },
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_bone),
+            LoweredInstrKind::ConstructRecord {
+                type_id: t_fbox,
+                fields: vec![("x".to_string(), l_one)],
+            },
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Eq,
+            l_bnan,
+            l_bone,
+            false,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Ne,
+            l_bnan,
+            l_bone,
+            true,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Lt,
+            l_bnan,
+            l_bone,
+            false,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Le,
+            l_bnan,
+            l_bone,
+            false,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Gt,
+            l_bnan,
+            l_bone,
+            false,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Ge,
+            l_bnan,
+            l_bone,
+            false,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Eq,
+            l_bnan,
+            l_bnan,
+            false,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Ne,
+            l_bnan,
+            l_bnan,
+            true,
+        );
+
+        // 3. Optional ordering: Some(1) < nil, Some(1) < Some(2), nil == nil (5 checks).
+        let l_c1 = new_local(&mut main, t_i64);
+        let l_c2 = new_local(&mut main, t_i64);
+        let l_o1 = new_local(&mut main, t_opt);
+        let l_o2 = new_local(&mut main, t_opt);
+        let l_onil = new_local(&mut main, t_opt);
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_c1),
+            LoweredInstrKind::Const(LoweredOperand::Int(1)),
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_c2),
+            LoweredInstrKind::Const(LoweredOperand::Int(2)),
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_o1),
+            LoweredInstrKind::ConstructOptional {
+                type_id: t_opt,
+                value: Some(l_c1),
+            },
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_o2),
+            LoweredInstrKind::ConstructOptional {
+                type_id: t_opt,
+                value: Some(l_c2),
+            },
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_onil),
+            LoweredInstrKind::ConstructOptional {
+                type_id: t_opt,
+                value: None,
+            },
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Lt,
+            l_o1,
+            l_onil,
+            true,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Gt,
+            l_onil,
+            l_o1,
+            true,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Lt,
+            l_onil,
+            l_o1,
+            false,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Lt,
+            l_o1,
+            l_o2,
+            true,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Eq,
+            l_onil,
+            l_onil,
+            true,
+        );
+
+        // 4. Non-monotonic Entry ordering by declaration index: First(10) < Second(2) (3 checks).
+        let l_e1 = new_local(&mut main, t_ent);
+        let l_e2 = new_local(&mut main, t_ent);
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_e1),
+            LoweredInstrKind::ConstructEntry {
+                type_id: t_ent,
+                variant: "First".to_string(),
+                payload: None,
+            },
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_e2),
+            LoweredInstrKind::ConstructEntry {
+                type_id: t_ent,
+                variant: "Second".to_string(),
+                payload: None,
+            },
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Lt,
+            l_e1,
+            l_e2,
+            true,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Gt,
+            l_e2,
+            l_e1,
+            true,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Lt,
+            l_e2,
+            l_e1,
+            false,
+        );
+
+        // 5. Large array comparison via counted loop: arr[int, 100] (3 checks).
+        let l_a1 = new_local(&mut main, t_arr);
+        let l_a2 = new_local(&mut main, t_arr);
+        let l_idx99 = new_local(&mut main, t_i64);
+        let l_v7 = new_local(&mut main, t_i64);
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_idx99),
+            LoweredInstrKind::Const(LoweredOperand::Int(99)),
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_v7),
+            LoweredInstrKind::Const(LoweredOperand::Int(7)),
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Eq,
+            l_a1,
+            l_a2,
+            true,
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            None,
+            LoweredInstrKind::StoreIndex {
+                base: l_a2,
+                path: Vec::new(),
+                index: l_idx99,
+                value: l_v7,
+            },
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Lt,
+            l_a1,
+            l_a2,
+            true,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Ne,
+            l_a1,
+            l_a2,
+            true,
+        );
+
+        let _ = main.blocks.push(LoweredBlock {
+            id: LoweredBlockId(0),
+            instructions: instrs,
+            terminator: Some(LoweredTerminator::Return { value: Some(l_acc) }),
+        });
+
+        let mut pkg = LoweredPackage::new(LoweredPackageId(0), entry_id.clone());
+        pkg.type_decls.insert(
+            SymbolId(1),
+            LoweredTypeDecl {
+                symbol_id: SymbolId(1),
+                source_unit_id: SourceUnitId(0),
+                name: "FltBox".to_string(),
+                runtime_type: t_fbox,
+                kind: LoweredTypeDeclKind::Record {
+                    fields: vec![LoweredFieldLayout {
+                        name: "x".to_string(),
+                        type_id: t_f64,
+                    }],
+                },
+            },
+        );
+        pkg.type_decls.insert(
+            SymbolId(2),
+            LoweredTypeDecl {
+                symbol_id: SymbolId(2),
+                source_unit_id: SourceUnitId(0),
+                name: "NonMono".to_string(),
+                runtime_type: t_ent,
+                kind: LoweredTypeDeclKind::Entry {
+                    variants: vec![
+                        LoweredVariantLayout {
+                            name: "First".to_string(),
+                            payload_type: None,
+                            discriminant: 10,
+                            explicit: true,
+                        },
+                        LoweredVariantLayout {
+                            name: "Second".to_string(),
+                            payload_type: None,
+                            discriminant: 2,
+                            explicit: true,
+                        },
+                    ],
+                },
+            },
+        );
+        pkg.routines.extend([
+            LoweredRoutineId(0),
+            LoweredRoutineId(1),
+            LoweredRoutineId(2),
+        ]);
+        pkg.routine_decls.insert(LoweredRoutineId(0), main);
+        pkg.routine_decls
+            .insert(LoweredRoutineId(1), make_const_fn(1, "fn_a", 1));
+        pkg.routine_decls
+            .insert(LoweredRoutineId(2), make_const_fn(2, "fn_b", 2));
+        let mut pkgs = BTreeMap::new();
+        pkgs.insert(entry_id.clone(), pkg);
+        let ws = LoweredWorkspace::new(
+            entry_id.clone(),
+            pkgs,
+            vec![LoweredEntryCandidate {
+                package_identity: entry_id,
+                routine_id: LoweredRoutineId(0),
+                name: "main".to_string(),
+            }],
+            table,
+            LoweredSourceMap::new(),
+            LoweredRecoverableAbi::v1(t_bol),
+        );
+
+        let sess = BackendSession::new(ws.clone());
+        let rv_cfg = BackendConfig {
+            target: BackendTarget::DirectDev,
+            build_profile: BackendBuildProfile::Debug,
+            mode: BackendMode::BuildArtifact,
+            machine_target: ResolvedTarget::resolve("riscv64gc-unknown-none-elf").unwrap(),
+            ..BackendConfig::default()
+        };
+        let rv_plan = check_riscv64_object_entry_eligibility(&sess, &rv_cfg).expect("rv cmp plan");
+        let rv_obj = emit_riscv64_object(&sess, &rv_cfg, &rv_plan).expect("rv cmp obj");
+        let rv_code = run_riscv64_object_under_qemu("rv_cmp_regressions", &rv_obj);
+
+        let x64_out = compile_direct_with_profile(
+            "rv_x64_cmp_regressions",
+            &ws,
+            BackendBuildProfile::Debug,
+            &[],
+        );
+        assert_eq!(rv_code, 22);
+        assert_eq!(Some(rv_code), x64_out.0);
+    }
+
+    #[test]
+    fn riscv64_qemu_frame_zero_opt_global_void_recover_and_bor_ptr_deref() {
+        let src = r#"
+con G_OPT_SOME: opt[int] = 42;
+con G_OPT_NIL: opt[int] = nil;
+
+fun[] dirty_stack(): int = {
+    var a: int = 123456789;
+    var b: int = 987654321;
+    var c: int = 555555555;
+    var d: int = 777777777;
+    return a + b + c + d;
+};
+
+fun[] check_zero_locals(): int = {
+    var x: int;
+    var o: opt[int];
+    var[mut] ok: int = 0;
+    if (x == 0) { ok = ok + 1; };
+    when (o) {
+        on(_v) {}
+        * { ok = ok + 1; }
+    };
+    return ok;
+};
+
+pro[] main(): int = {
+    var[mut] score: int = 0;
+
+    // Dirty stack frame first, then verify zero-initialized locals.
+    var _d: int = dirty_stack();
+    if (check_zero_locals() == 2) { score = score + 1; };
+
+    // Optional globals initialized to non-nil and nil.
+    when (G_OPT_SOME) {
+        on(v) {
+            if (v == 42) { score = score + 1; };
+        }
+        * {}
+    };
+    when (G_OPT_NIL) {
+        on(_v) {}
+        * { score = score + 1; }
+    };
+
+    return score;
+};
+"#;
+        let rv_status = compile_and_run_riscv64("rv_frame_zero_opt_rec", src);
+        let rv_code = rv_status.code().expect("expected normal exit");
+        let x64_code = compile_and_run_x86_64_code("rv_frame_zero_opt_rec", src);
+        assert_eq!(rv_code, 3);
+        assert_eq!(rv_code, x64_code);
+
+        // Synthetic MIR test: [bor]ptr[raw, int] DerefPointer/StoreDeref, empty Switch,
+        // and void-ok recoverable routine (non / int) with StoreLocal/LoadLocal.
+        use fol_lower::{
+            LoweredBinaryOp, LoweredBlock, LoweredBlockId, LoweredBuiltinType,
+            LoweredEntryCandidate, LoweredInstr, LoweredInstrId, LoweredInstrKind, LoweredLocal,
+            LoweredLocalId, LoweredOperand, LoweredPackage, LoweredPackageId,
+            LoweredRecoverableAbi, LoweredRoutine, LoweredRoutineId, LoweredRoutineType,
+            LoweredSourceMap, LoweredTerminator, LoweredType, LoweredTypeTable, LoweredWorkspace,
+        };
+        use fol_resolver::{PackageIdentity, PackageSourceKind};
+        use fol_types::IntWidth;
+        use std::collections::BTreeMap;
+
+        let entry_id = PackageIdentity {
+            source_kind: PackageSourceKind::Entry,
+            canonical_root: "/workspace/rv_bor_ptr_void_rec".to_string(),
+            display_name: "app".to_string(),
+        };
+        let mut table = LoweredTypeTable::new();
+        let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+        let t_bol = table.intern_builtin(LoweredBuiltinType::Bool);
+        let t_raw_ptr = table.intern(LoweredType::Pointer {
+            target: t_i64,
+            shared: false,
+            weak: false,
+            sync: false,
+            raw: true,
+            mutable: true,
+        });
+        let t_bor_ptr = table.intern(LoweredType::Borrowed {
+            inner: t_raw_ptr,
+            mutable: false,
+        });
+        let t_main_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+            params: Vec::new(),
+            return_type: Some(t_i64),
+            error_type: None,
+        }));
+        let t_void_rec_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+            params: vec![t_i64],
+            return_type: None,
+            error_type: Some(t_i64),
+        }));
+
+        let mut check_void =
+            LoweredRoutine::new(LoweredRoutineId(1), "check_void", LoweredBlockId(0));
+        check_void.signature = Some(t_void_rec_sig);
+        let cv_arg = check_void.locals.push(LoweredLocal {
+            id: LoweredLocalId(0),
+            type_id: Some(t_i64),
+            name: Some("v".to_string()),
+        });
+        check_void.params.push(cv_arg);
+        let cv_zero = check_void.locals.push(LoweredLocal {
+            id: LoweredLocalId(1),
+            type_id: Some(t_i64),
+            name: None,
+        });
+        let cv_is_err = check_void.locals.push(LoweredLocal {
+            id: LoweredLocalId(2),
+            type_id: Some(t_bol),
+            name: None,
+        });
+        let cv_code = check_void.locals.push(LoweredLocal {
+            id: LoweredLocalId(3),
+            type_id: Some(t_i64),
+            name: None,
+        });
+        let cv_i0 = check_void.instructions.push(LoweredInstr {
+            id: LoweredInstrId(0),
+            result: Some(cv_zero),
+            kind: LoweredInstrKind::Const(LoweredOperand::Int(0)),
+        });
+        let cv_i1 = check_void.instructions.push(LoweredInstr {
+            id: LoweredInstrId(1),
+            result: Some(cv_is_err),
+            kind: LoweredInstrKind::BinaryOp {
+                op: LoweredBinaryOp::Eq,
+                left: cv_arg,
+                right: cv_zero,
+            },
+        });
+        let cv_i2 = check_void.instructions.push(LoweredInstr {
+            id: LoweredInstrId(2),
+            result: Some(cv_code),
+            kind: LoweredInstrKind::Const(LoweredOperand::Int(17)),
+        });
+        let _ = check_void.blocks.push(LoweredBlock {
+            id: LoweredBlockId(0),
+            instructions: vec![cv_i0, cv_i1],
+            terminator: Some(LoweredTerminator::Branch {
+                condition: cv_is_err,
+                then_block: LoweredBlockId(1),
+                else_block: LoweredBlockId(2),
+            }),
+        });
+        let _ = check_void.blocks.push(LoweredBlock {
+            id: LoweredBlockId(1),
+            instructions: vec![cv_i2],
+            terminator: Some(LoweredTerminator::Report {
+                value: Some(cv_code),
+            }),
+        });
+        let _ = check_void.blocks.push(LoweredBlock {
+            id: LoweredBlockId(2),
+            instructions: Vec::new(),
+            terminator: Some(LoweredTerminator::Return { value: None }),
+        });
+
+        let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+        main.signature = Some(t_main_sig);
+        let l_val = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(0),
+            type_id: Some(t_i64),
+            name: None,
+        });
+        let l_bor_val = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(1),
+            type_id: Some(t_raw_ptr),
+            name: None,
+        });
+        let l_bor_ptr = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(2),
+            type_id: Some(t_bor_ptr),
+            name: None,
+        });
+        let l_new = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(3),
+            type_id: Some(t_i64),
+            name: None,
+        });
+        let l_read = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(4),
+            type_id: Some(t_i64),
+            name: None,
+        });
+        let l_zero = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(5),
+            type_id: Some(t_i64),
+            name: None,
+        });
+        let l_rec_raw = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(6),
+            type_id: None,
+            name: None,
+        });
+        let l_rec_copy = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(7),
+            type_id: None,
+            name: None,
+        });
+        let l_is_err = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(8),
+            type_id: Some(t_bol),
+            name: None,
+        });
+        let l_err_val = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(9),
+            type_id: Some(t_i64),
+            name: None,
+        });
+        let l_is_err_i = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(10),
+            type_id: Some(t_i64),
+            name: None,
+        });
+        let l_sum1 = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(11),
+            type_id: Some(t_i64),
+            name: None,
+        });
+        let l_total = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(12),
+            type_id: Some(t_i64),
+            name: None,
+        });
+
+        let mut push = |res, kind| {
+            let id = LoweredInstrId(main.instructions.len());
+            main.instructions.push(LoweredInstr {
+                id,
+                result: res,
+                kind,
+            })
+        };
+        let b0_instrs = vec![
+            push(
+                Some(l_val),
+                LoweredInstrKind::Const(LoweredOperand::Int(11)),
+            ),
+            push(
+                Some(l_bor_val),
+                LoweredInstrKind::ConstructBorrow {
+                    type_id: t_raw_ptr,
+                    owner: l_val,
+                    path: Vec::new(),
+                    mutable: true,
+                },
+            ),
+            push(
+                Some(l_bor_ptr),
+                LoweredInstrKind::ConstructBorrow {
+                    type_id: t_bor_ptr,
+                    owner: l_bor_val,
+                    path: Vec::new(),
+                    mutable: false,
+                },
+            ),
+            push(
+                Some(l_new),
+                LoweredInstrKind::Const(LoweredOperand::Int(55)),
+            ),
+            push(
+                None,
+                LoweredInstrKind::StoreDeref {
+                    pointer: l_bor_ptr,
+                    value: l_new,
+                },
+            ),
+            push(
+                Some(l_read),
+                LoweredInstrKind::DerefPointer {
+                    pointer: l_bor_ptr,
+                    consuming: false,
+                },
+            ),
+            push(
+                Some(l_zero),
+                LoweredInstrKind::Const(LoweredOperand::Int(0)),
+            ),
+            push(
+                Some(l_rec_raw),
+                LoweredInstrKind::Call {
+                    callee: LoweredRoutineId(1),
+                    args: vec![l_zero],
+                    error_type: Some(t_i64),
+                },
+            ),
+            push(
+                None,
+                LoweredInstrKind::StoreLocal {
+                    local: l_rec_copy,
+                    value: l_rec_raw,
+                },
+            ),
+            push(
+                Some(l_is_err),
+                LoweredInstrKind::CheckRecoverable {
+                    operand: l_rec_copy,
+                },
+            ),
+            push(
+                Some(l_err_val),
+                LoweredInstrKind::ExtractRecoverableError {
+                    operand: l_rec_copy,
+                },
+            ),
+            push(
+                Some(l_is_err_i),
+                LoweredInstrKind::Cast {
+                    operand: l_is_err,
+                    target_type: t_i64,
+                },
+            ),
+            push(
+                Some(l_sum1),
+                LoweredInstrKind::BinaryOp {
+                    op: LoweredBinaryOp::Add,
+                    left: l_read,
+                    right: l_err_val,
+                },
+            ),
+            push(
+                Some(l_total),
+                LoweredInstrKind::BinaryOp {
+                    op: LoweredBinaryOp::Add,
+                    left: l_sum1,
+                    right: l_is_err_i,
+                },
+            ),
+        ];
+        let _ = main.blocks.push(LoweredBlock {
+            id: LoweredBlockId(0),
+            instructions: b0_instrs,
+            terminator: Some(LoweredTerminator::Switch {
+                scrutinee: l_total,
+                cases: Vec::new(),
+                default: Some(LoweredBlockId(1)),
+            }),
+        });
+        let _ = main.blocks.push(LoweredBlock {
+            id: LoweredBlockId(1),
+            instructions: Vec::new(),
+            terminator: Some(LoweredTerminator::Return {
+                value: Some(l_total),
+            }),
+        });
+
+        let mut pkg = LoweredPackage::new(LoweredPackageId(0), entry_id.clone());
+        pkg.routines
+            .extend([LoweredRoutineId(0), LoweredRoutineId(1)]);
+        pkg.routine_decls.insert(LoweredRoutineId(0), main);
+        pkg.routine_decls.insert(LoweredRoutineId(1), check_void);
+        let mut pkgs = BTreeMap::new();
+        pkgs.insert(entry_id.clone(), pkg);
+        let ws = LoweredWorkspace::new(
+            entry_id.clone(),
+            pkgs,
+            vec![LoweredEntryCandidate {
+                package_identity: entry_id,
+                routine_id: LoweredRoutineId(0),
+                name: "main".to_string(),
+            }],
+            table,
+            LoweredSourceMap::new(),
+            LoweredRecoverableAbi::v1(t_bol),
+        );
+        let sess = BackendSession::new(ws.clone());
+        let cfg = BackendConfig {
+            target: BackendTarget::DirectDev,
+            build_profile: BackendBuildProfile::Debug,
+            mode: BackendMode::BuildArtifact,
+            machine_target: ResolvedTarget::resolve("riscv64gc-unknown-none-elf").unwrap(),
+            ..BackendConfig::default()
+        };
+        let plan = check_riscv64_object_entry_eligibility(&sess, &cfg).expect("bor ptr plan");
+        let obj = emit_riscv64_object(&sess, &cfg, &plan).expect("bor ptr obj");
+        // 55 (borrowed ptr StoreDeref/DerefPointer) + 17 (void-ok reported err) + 1 (is_err) = 73
+        let rv_mir_code = run_riscv64_object_under_qemu("rv_bor_ptr_void_rec", &obj);
+        let x64_mir_out = compile_direct_with_profile(
+            "rv_x64_bor_ptr_void_rec",
+            &ws,
+            BackendBuildProfile::Debug,
+            &[],
+        );
+        assert_eq!(rv_mir_code, 73);
+        assert_eq!(Some(rv_mir_code), x64_mir_out.0);
+    }
+}

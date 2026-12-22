@@ -6,6 +6,7 @@ pub mod layout;
 pub mod link;
 pub mod opt;
 pub mod regalloc;
+pub mod riscv64;
 pub mod runtime_archive;
 pub mod x86_64;
 
@@ -14,8 +15,9 @@ mod tests;
 
 pub use aarch64::emit_aarch64_object;
 pub use eligibility::{
-    check_aarch64_object_entry_eligibility, check_direct_eligibility, is_supported_runtime_hook,
-    DirectEligibilityPlan, DirectIneligibleReason, SUPPORTED_RUNTIME_HOOKS,
+    check_aarch64_object_entry_eligibility, check_direct_eligibility,
+    check_riscv64_object_entry_eligibility, is_supported_runtime_hook, DirectEligibilityPlan,
+    DirectIneligibleReason, SUPPORTED_RUNTIME_HOOKS,
 };
 pub use layout::{
     align_up, checked_align_up, EntryLayout, EntryVariantLayout, FieldOffset, FrameLayout,
@@ -23,6 +25,7 @@ pub use layout::{
     ShellLayout, TypeLayout, ValueClass,
 };
 pub use link::link_direct_dev_binary;
+pub use riscv64::emit_riscv64_object;
 pub use runtime_archive::{
     cached_direct_runtime_archive, cached_direct_runtime_archive_from_source,
     direct_runtime_cache_key, direct_runtime_domain, DIRECT_RUNTIME_ARCHIVE_NAME,
@@ -54,6 +57,7 @@ pub fn emit_direct_dev_binary_with_plan(
     let obj_bytes = match config.machine_target.arch() {
         fol_types::TargetArch::X86_64 => emit_x86_64_object(session, config, plan)?,
         fol_types::TargetArch::Aarch64 => emit_aarch64_object(session, config, plan)?,
+        fol_types::TargetArch::Riscv64Gc => emit_riscv64_object(session, config, plan)?,
         other => {
             return Err(BackendError::new(
                 BackendErrorKind::Unsupported,

@@ -695,13 +695,14 @@ impl<'a> LayoutCache<'a> {
                 (false, ReturnLoc::Void, TypeLayout::ZERO, None)
             };
 
-        let (max_gpr, sret_consumes_gpr) = match self.arch {
-            TargetArch::Aarch64 => (8u8, false),
-            _ => (6u8, true),
+        let (max_gpr, sret_consumes_gpr, stack_arg_base) = match self.arch {
+            TargetArch::Aarch64 => (8u8, false, 16i64),
+            TargetArch::Riscv64Gc => (8u8, true, 0i64),
+            _ => (6u8, true, 16i64),
         };
         let mut next_gpr: u8 = if has_sret && sret_consumes_gpr { 1 } else { 0 };
         let mut next_xmm: u8 = 0;
-        let mut next_stack_offset: i64 = 16;
+        let mut next_stack_offset: i64 = stack_arg_base;
 
         let param_types = receiver_type
             .into_iter()
@@ -781,7 +782,7 @@ impl<'a> LayoutCache<'a> {
             return_layout,
             recover_layout,
             params,
-            stack_arg_bytes: (next_stack_offset - 16) as u64,
+            stack_arg_bytes: (next_stack_offset - stack_arg_base) as u64,
         })
     }
 
@@ -790,7 +791,11 @@ impl<'a> LayoutCache<'a> {
         let mut local_offsets = HashMap::with_capacity(routine.locals.len());
         let mut local_layouts = HashMap::with_capacity(routine.locals.len());
         let mut mutex_guard_offsets = HashMap::with_capacity(routine.mutex_params.len());
-        let mut cursor = CALLEE_SAVED_BYTES;
+        let callee_saved_bytes = match self.arch {
+            TargetArch::Riscv64Gc => 32u64,
+            _ => CALLEE_SAVED_BYTES,
+        };
+        let mut cursor = callee_saved_bytes;
 
         for local in routine.locals.iter() {
             let is_mutex = routine.mutex_params.contains(&local.id)
@@ -843,7 +848,7 @@ impl<'a> LayoutCache<'a> {
             }
         }
 
-        let locals_bytes = cursor - CALLEE_SAVED_BYTES;
+        let locals_bytes = cursor - callee_saved_bytes;
         let frame_size = checked_align_up(locals_bytes, 16).ok_or_else(|| {
             BackendError::new(BackendErrorKind::InvalidInput, "stack frame size overflow")
         })?;
@@ -2073,5 +2078,91 @@ mod tests {
         let frame = cache2.frame_layout(&routine).unwrap();
         assert_eq!(frame.frame_size % 16, 0);
         assert!(frame.local_offsets[&l0] < -(CALLEE_SAVED_BYTES as i64));
+    }
+
+    #[test]
+    fn lp64d_abi_uses_a0_sret_eight_gprs_eight_fp_regs_and_16b_frame_alignment() {
+        let mut table = LoweredTypeTable::new();
+        let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+        let t_f64 = table.intern_builtin(LoweredBuiltinType::Float(FloatWidth::F64));
+        let t_bool = table.intern_builtin(LoweredBuiltinType::Bool);
+        let t_rec = table.intern(LoweredType::Record {
+            fields: BTreeMap::from([("a".to_string(), t_i64), ("b".to_string(), t_i64)]),
+            finalized: false,
+            nominal: Some("app::Pair".to_string()),
+        });
+
+        // 10 GPR args + sret: a0 holds sret, a1..a7 hold args 0..6, stack holds 7..9 at +0/+8/+16.
+        let sig_sret = LoweredRoutineType {
+            params: vec![
+                t_i64, t_i64, t_i64, t_i64, t_i64, t_i64, t_i64, t_i64, t_i64, t_i64,
+            ],
+            return_type: Some(t_rec),
+            error_type: None,
+        };
+        let ws = empty_workspace_with_table(table.clone(), BTreeMap::new());
+        let mut cache = LayoutCache::new_for_arch(&ws, fol_types::TargetArch::Riscv64Gc);
+        assert_eq!(cache.arch(), fol_types::TargetArch::Riscv64Gc);
+
+        let abi_sret = cache.signature_abi(None, &sig_sret).unwrap();
+        assert!(abi_sret.has_sret);
+        assert_eq!(abi_sret.return_loc, ReturnLoc::Sret);
+        for i in 0..7 {
+            assert_eq!(abi_sret.params[i].loc, ParamLoc::RegGpr((i + 1) as u8));
+        }
+        assert_eq!(abi_sret.params[7].loc, ParamLoc::StackArg(0));
+        assert_eq!(abi_sret.params[8].loc, ParamLoc::StackArg(8));
+        assert_eq!(abi_sret.params[9].loc, ParamLoc::StackArg(16));
+        assert_eq!(abi_sret.stack_arg_bytes, 24);
+
+        // 9 GPR args without sret: a0..a7 hold args 0..7, 9th spills to stack +0.
+        let sig_no_sret = LoweredRoutineType {
+            params: vec![
+                t_i64, t_i64, t_i64, t_i64, t_i64, t_i64, t_i64, t_i64, t_i64,
+            ],
+            return_type: Some(t_i64),
+            error_type: None,
+        };
+        let abi_no_sret = cache.signature_abi(None, &sig_no_sret).unwrap();
+        assert!(!abi_no_sret.has_sret);
+        assert_eq!(abi_no_sret.return_loc, ReturnLoc::GprRax);
+        for i in 0..8 {
+            assert_eq!(abi_no_sret.params[i].loc, ParamLoc::RegGpr(i as u8));
+        }
+        assert_eq!(abi_no_sret.params[8].loc, ParamLoc::StackArg(0));
+        assert_eq!(abi_no_sret.stack_arg_bytes, 8);
+
+        // 10 FP args: fa0..fa7 hold args 0..7, stack holds 8..9 at +0, +8.
+        let sig_fp = LoweredRoutineType {
+            params: vec![
+                t_f64, t_f64, t_f64, t_f64, t_f64, t_f64, t_f64, t_f64, t_f64, t_f64,
+            ],
+            return_type: Some(t_f64),
+            error_type: None,
+        };
+        let abi_fp = cache.signature_abi(None, &sig_fp).unwrap();
+        assert!(!abi_fp.has_sret);
+        assert_eq!(abi_fp.return_loc, ReturnLoc::Xmm0);
+        for i in 0..8 {
+            assert_eq!(abi_fp.params[i].loc, ParamLoc::RegXmm(i as u8));
+        }
+        assert_eq!(abi_fp.params[8].loc, ParamLoc::StackArg(0));
+        assert_eq!(abi_fp.params[9].loc, ParamLoc::StackArg(8));
+        assert_eq!(abi_fp.stack_arg_bytes, 16);
+
+        // Frame alignment check on RISC-V 64 (callee-saved area = 32 bytes).
+        let sig_id = table.intern(LoweredType::Routine(sig_sret));
+        let ws2 = empty_workspace_with_table(table, BTreeMap::new());
+        let mut cache2 = LayoutCache::new_for_arch(&ws2, fol_types::TargetArch::Riscv64Gc);
+        let mut routine = LoweredRoutine::new(LoweredRoutineId(0), "rv_fn", LoweredBlockId(0));
+        routine.signature = Some(sig_id);
+        let l0 = routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(0),
+            type_id: Some(t_bool),
+            name: Some("flag".to_string()),
+        });
+        let frame = cache2.frame_layout(&routine).unwrap();
+        assert_eq!(frame.frame_size % 16, 0);
+        assert!(frame.local_offsets[&l0] < -32);
     }
 }

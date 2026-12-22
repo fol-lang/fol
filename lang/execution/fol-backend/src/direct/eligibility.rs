@@ -276,7 +276,11 @@ pub fn is_supported_runtime_hook(name: &str) -> bool {
     SUPPORTED_RUNTIME_HOOKS.contains(&name)
 }
 
-fn is_aarch64_pure_inline_hook(name: &str) -> bool {
+fn is_pure_fol_arch(arch: TargetArch) -> bool {
+    matches!(arch, TargetArch::Aarch64 | TargetArch::Riscv64Gc)
+}
+
+fn is_pure_fol_inline_hook(name: &str) -> bool {
     matches!(
         name,
         "widen"
@@ -727,6 +731,22 @@ pub fn check_aarch64_object_entry_eligibility(
     session: &BackendSession,
     config: &BackendConfig,
 ) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
+    check_pure_fol_object_entry_eligibility(session, config, TargetArch::Aarch64)
+}
+
+/// Validates a pure-FOL entry workspace for standalone RISC-V 64 ELF object emission.
+pub fn check_riscv64_object_entry_eligibility(
+    session: &BackendSession,
+    config: &BackendConfig,
+) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
+    check_pure_fol_object_entry_eligibility(session, config, TargetArch::Riscv64Gc)
+}
+
+fn check_pure_fol_object_entry_eligibility(
+    session: &BackendSession,
+    config: &BackendConfig,
+    arch: TargetArch,
+) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
     let raw_workspace = session.workspace();
     if has_remaining_generics_for_mode(raw_workspace, true) {
         let mono_ws = raw_workspace
@@ -739,12 +759,12 @@ pub fn check_aarch64_object_entry_eligibility(
                     .join("; ");
                 DirectIneligibleReason::new("monomorphize", msg)
             })?;
-        let mut plan = check_workspace_eligibility(&mono_ws, config, Some(TargetArch::Aarch64))?;
+        let mut plan = check_workspace_eligibility(&mono_ws, config, Some(arch))?;
         plan.monomorphized_workspace = Some(mono_ws);
         return Ok(plan);
     }
 
-    check_workspace_eligibility(raw_workspace, config, Some(TargetArch::Aarch64))
+    check_workspace_eligibility(raw_workspace, config, Some(arch))
 }
 
 fn check_workspace_eligibility(
@@ -778,10 +798,14 @@ fn check_workspace_eligibility(
         checker.validate_library_and_walk()?
     };
 
-    if arch == TargetArch::Aarch64 && plan.needs_runtime_archive {
+    if is_pure_fol_arch(arch) && plan.needs_runtime_archive {
+        let (code, name) = match arch {
+            TargetArch::Riscv64Gc => ("riscv64-needs-runtime", "riscv64"),
+            _ => ("aarch64-needs-runtime", "aarch64"),
+        };
         return Err(DirectIneligibleReason::new(
-            "aarch64-needs-runtime",
-            "aarch64 direct backend requires a pure-FOL workspace without runtime archive",
+            code,
+            format!("{name} direct backend requires a pure-FOL workspace without runtime archive"),
         ));
     }
 
@@ -859,7 +883,14 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
             format!("mode '{}' is not build-artifact", config.mode.as_str()),
         ));
     }
-    if config.machine_target.execution() != TargetExecution::Hosted {
+    let allow_rv64_object = config.machine_target.arch() == TargetArch::Riscv64Gc
+        && config.machine_target.object_format() == ObjectFormat::Elf
+        && config.board().is_none()
+        && matches!(
+            config.product_kind(),
+            BackendProductKind::Object | BackendProductKind::StaticLibrary
+        );
+    if config.machine_target.execution() != TargetExecution::Hosted && !allow_rv64_object {
         return Err(DirectIneligibleReason::new(
             "target-execution",
             format!(
@@ -870,7 +901,7 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
     }
     if !matches!(
         config.machine_target.arch(),
-        TargetArch::X86_64 | TargetArch::Aarch64
+        TargetArch::X86_64 | TargetArch::Aarch64 | TargetArch::Riscv64Gc
     ) {
         return Err(DirectIneligibleReason::new(
             "target-arch",
@@ -889,11 +920,12 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
             ),
         ));
     }
-    let allow_cross_object = config.machine_target.arch() == TargetArch::Aarch64
-        && matches!(
-            config.product_kind(),
-            BackendProductKind::Object | BackendProductKind::StaticLibrary
-        );
+    let allow_cross_object = allow_rv64_object
+        || (config.machine_target.arch() == TargetArch::Aarch64
+            && matches!(
+                config.product_kind(),
+                BackendProductKind::Object | BackendProductKind::StaticLibrary
+            ));
     if !allow_cross_object && !config.machine_target.runs_on_host().unwrap_or(false) {
         return Err(DirectIneligibleReason::new(
             "target-cross",
@@ -1386,6 +1418,9 @@ impl<'a> EligibilityChecker<'a> {
         if self.arch == TargetArch::Aarch64 {
             return self.validate_aarch64_asm_spec(routine, spec);
         }
+        if self.arch == TargetArch::Riscv64Gc {
+            return self.validate_riscv64_asm_spec(routine, spec);
+        }
         let mut has_baseline_x86_64 = false;
         let mut has_feature_x86_64 = false;
         for arm in &spec.arms {
@@ -1631,6 +1666,115 @@ impl<'a> EligibilityChecker<'a> {
         Ok(is_external || has_baseline_aarch64)
     }
 
+    fn validate_riscv64_asm_spec(
+        &self,
+        routine: &LoweredRoutine,
+        spec: &LoweredAsmSpec,
+    ) -> Result<bool, DirectIneligibleReason> {
+        let has_baseline_riscv64 = spec.arms.iter().any(|arm| {
+            let is_rv64 = arm.arch == "riscv64"
+                || asma::target::Arch::parse(&arm.arch) == Some(asma::target::Arch::Riscv64);
+            is_rv64 && arm.features.is_empty()
+        });
+        let is_external = spec.external_file.is_some();
+        if !is_external && !has_baseline_riscv64 {
+            if spec.has_fallback {
+                return Ok(false);
+            }
+            return Err(DirectIneligibleReason::new(
+                "asm-missing-riscv64",
+                format!(
+                    "asm routine '{}' has no baseline riscv64 arm or fallback",
+                    routine.name
+                ),
+            ));
+        }
+        if !routine.mutex_params.is_empty() {
+            return Err(DirectIneligibleReason::new(
+                "asm-mutex-param",
+                format!("asm routine '{}' uses mutex parameters", routine.name),
+            ));
+        }
+        if matches!(spec.link_symbol.as_str(), "main" | "__fol_init_globals") {
+            return Err(DirectIneligibleReason::new(
+                "asm-reserved-symbol",
+                format!(
+                    "asm routine '{}' link symbol '{}' collides with a reserved entry symbol",
+                    routine.name, spec.link_symbol
+                ),
+            ));
+        }
+        if let Some(raw_abi) = spec.abi.as_deref() {
+            let cc =
+                asma::target::CallingConv::parse_for_arch(raw_abi, asma::target::Arch::Riscv64);
+            if cc != Some(asma::target::CallingConv::Lp64d) {
+                return Err(DirectIneligibleReason::new(
+                    "asm-unsupported-abi",
+                    format!(
+                        "asm routine '{}' specifies non-LP64D ABI '{}'",
+                        routine.name, raw_abi
+                    ),
+                ));
+            }
+        }
+        let sig_id = routine.signature.ok_or_else(|| {
+            DirectIneligibleReason::new(
+                "missing-signature",
+                format!("asm routine '{}' has no lowered signature", routine.name),
+            )
+        })?;
+        let resolved_sig = self.resolve_type_id(sig_id)?;
+        let Some(LoweredType::Routine(sig)) = self.workspace.type_table().get(resolved_sig) else {
+            return Err(DirectIneligibleReason::new(
+                "missing-signature",
+                format!("asm routine '{}' signature is not a routine", routine.name),
+            ));
+        };
+        if sig.error_type.is_some() {
+            return Err(DirectIneligibleReason::new(
+                "asm-recoverable",
+                format!(
+                    "asm routine '{}' declares a recoverable error channel",
+                    routine.name
+                ),
+            ));
+        }
+        if let Some(receiver_ty) = routine.receiver_type {
+            if !self.is_native_asm_abi_type(receiver_ty, false)? {
+                return Err(DirectIneligibleReason::new(
+                    "asm-param-abi",
+                    format!(
+                        "asm routine '{}' uses a non-scalar receiver type",
+                        routine.name
+                    ),
+                ));
+            }
+        }
+        for &param_ty in &sig.params {
+            if !self.is_native_asm_abi_type(param_ty, false)? {
+                return Err(DirectIneligibleReason::new(
+                    "asm-param-abi",
+                    format!(
+                        "asm routine '{}' uses a parameter type requiring C-bridge marshaling",
+                        routine.name
+                    ),
+                ));
+            }
+        }
+        if let Some(ret_ty) = sig.return_type {
+            if !self.is_native_asm_abi_type(ret_ty, true)? {
+                return Err(DirectIneligibleReason::new(
+                    "asm-return-abi",
+                    format!(
+                        "asm routine '{}' uses a non-scalar return type",
+                        routine.name
+                    ),
+                ));
+            }
+        }
+        Ok(is_external || has_baseline_riscv64)
+    }
+
     fn inspect_global(&mut self, gid: LoweredGlobalId) -> Result<(), DirectIneligibleReason> {
         let global = self.globals.get(&gid).copied().ok_or_else(|| {
             DirectIneligibleReason::new(
@@ -1763,18 +1907,18 @@ impl<'a> EligibilityChecker<'a> {
         })?;
         match ty {
             LoweredType::Builtin(b) => {
-                if self.arch == TargetArch::Aarch64 {
+                if is_pure_fol_arch(self.arch) {
                     match b {
                         LoweredBuiltinType::Int(IntWidth::I128 | IntWidth::U128) => {
                             return Err(DirectIneligibleReason::new(
-                                "aarch64-int128",
-                                "128-bit integers are unsupported on aarch64",
+                                "pure-fol-int128",
+                                "128-bit integers are unsupported in pure-FOL direct backend",
                             ));
                         }
                         LoweredBuiltinType::Str => {
                             return Err(DirectIneligibleReason::new(
-                                "aarch64-str",
-                                "strings are unsupported in aarch64 pure-FOL mode",
+                                "pure-fol-str",
+                                "strings are unsupported in pure-FOL direct backend",
                             ));
                         }
                         _ => {}
@@ -1843,10 +1987,10 @@ impl<'a> EligibilityChecker<'a> {
                 self.enqueue_global(*gid);
                 Ok(())
             }
-            LoweredOperand::Str(_) if self.arch == TargetArch::Aarch64 => {
+            LoweredOperand::Str(_) if is_pure_fol_arch(self.arch) => {
                 Err(DirectIneligibleReason::new(
-                    "aarch64-str",
-                    "string literals are unsupported in aarch64 pure-FOL mode",
+                    "pure-fol-str",
+                    "string literals are unsupported in pure-FOL direct backend",
                 ))
             }
             LoweredOperand::Int(_)
@@ -1886,18 +2030,18 @@ impl<'a> EligibilityChecker<'a> {
             | LoweredInstrKind::LengthOf { .. }
             | LoweredInstrKind::SizeOfValue { .. } => {}
             LoweredInstrKind::TypeNameOf { .. } => {
-                if self.arch == TargetArch::Aarch64 {
+                if is_pure_fol_arch(self.arch) {
                     return Err(DirectIneligibleReason::new(
-                        "aarch64-unsupported-instr",
-                        "TypeNameOf is unsupported on aarch64",
+                        "pure-fol-unsupported-instr",
+                        "TypeNameOf is unsupported in pure-FOL direct backend",
                     ));
                 }
             }
             LoweredInstrKind::ConsumeOwned { .. } => {
-                if self.arch == TargetArch::Aarch64 {
+                if is_pure_fol_arch(self.arch) {
                     return Err(DirectIneligibleReason::new(
-                        "aarch64-unsupported-instr",
-                        "ConsumeOwned is unsupported on aarch64",
+                        "pure-fol-unsupported-instr",
+                        "ConsumeOwned is unsupported in pure-FOL direct backend",
                     ));
                 }
                 self.needs_runtime_archive = true;
@@ -1905,14 +2049,14 @@ impl<'a> EligibilityChecker<'a> {
             LoweredInstrKind::UnwrapRecoverable { .. }
             | LoweredInstrKind::ExtractRecoverableError { .. }
             | LoweredInstrKind::UnwrapShell { .. } => {
-                if self.arch != TargetArch::Aarch64 {
+                if !is_pure_fol_arch(self.arch) {
                     self.needs_runtime_archive = true;
                 }
             }
             LoweredInstrKind::StoreField { path, .. }
             | LoweredInstrKind::ReadPlace { path, .. }
             | LoweredInstrKind::LengthOfPlace { path, .. } => {
-                if self.arch != TargetArch::Aarch64
+                if !is_pure_fol_arch(self.arch)
                     && !proven_safe
                     && path
                         .iter()
@@ -1922,7 +2066,7 @@ impl<'a> EligibilityChecker<'a> {
                 }
             }
             LoweredInstrKind::StoreIndex { .. } | LoweredInstrKind::IndexAccess { .. } => {
-                if self.arch != TargetArch::Aarch64 && !proven_safe {
+                if !is_pure_fol_arch(self.arch) && !proven_safe {
                     self.needs_runtime_archive = true;
                 }
             }
@@ -2053,10 +2197,10 @@ impl<'a> EligibilityChecker<'a> {
                 form,
                 ..
             } => {
-                if self.arch == TargetArch::Aarch64 {
+                if is_pure_fol_arch(self.arch) {
                     return Err(DirectIneligibleReason::new(
-                        "aarch64-unsupported-instr",
-                        "FinalizeEach is unsupported on aarch64",
+                        "pure-fol-unsupported-instr",
+                        "FinalizeEach is unsupported in pure-FOL direct backend",
                     ));
                 }
                 if matches!(
@@ -2239,20 +2383,20 @@ impl<'a> EligibilityChecker<'a> {
                     }
                     self.validate_type(operand_ty)?;
                 }
-                if self.arch == TargetArch::Aarch64 {
-                    if !is_aarch64_pure_inline_hook(entry.name) {
+                if is_pure_fol_arch(self.arch) {
+                    if !is_pure_fol_inline_hook(entry.name) {
                         return Err(DirectIneligibleReason::new(
-                            "aarch64-unsupported-hook",
+                            "pure-fol-unsupported-hook",
                             format!(
-                                "runtime hook '.{}' is unsupported in aarch64 pure-FOL mode",
+                                "runtime hook '.{}' is unsupported in pure-FOL direct backend",
                                 entry.name
                             ),
                         ));
                     }
                     if entry.name == "assert" && args.len() > 1 {
                         return Err(DirectIneligibleReason::new(
-                            "aarch64-unsupported-hook",
-                            "runtime hook '.assert' with message string is unsupported on aarch64",
+                            "pure-fol-unsupported-hook",
+                            "runtime hook '.assert' with message string is unsupported in pure-FOL direct backend",
                         ));
                     }
                 } else if !is_pure_inline_hook(entry.name) {
@@ -2295,7 +2439,7 @@ impl<'a> EligibilityChecker<'a> {
             }
             LoweredInstrKind::ConstructBorrow { type_id, path, .. } => {
                 self.validate_type(*type_id)?;
-                if self.arch != TargetArch::Aarch64
+                if !is_pure_fol_arch(self.arch)
                     && !proven_safe
                     && path
                         .iter()
@@ -2394,12 +2538,12 @@ impl<'a> EligibilityChecker<'a> {
                                 | LoweredBinaryOp::Mod
                         )
                         && matches!(lhs, ScalarOpKind::Int(_));
-                    if self.arch == TargetArch::Aarch64 {
+                    if is_pure_fol_arch(self.arch) {
                         if lhs == ScalarOpKind::Str || float_mod || float_pow || int128_divmod {
                             return Err(DirectIneligibleReason::new(
-                                "aarch64-unsupported-binop",
+                                "pure-fol-unsupported-binop",
                                 format!(
-                                    "binary op {:?} on {:?} is unsupported on aarch64",
+                                    "binary op {:?} on {:?} is unsupported in pure-FOL direct backend",
                                     op, lhs
                                 ),
                             ));
@@ -2424,8 +2568,7 @@ impl<'a> EligibilityChecker<'a> {
                                 format!("unary neg does not support operand type {:?}", kind),
                             ));
                         }
-                        if self.arch != TargetArch::Aarch64 && !proven_safe && kind.is_signed_int()
-                        {
+                        if !is_pure_fol_arch(self.arch) && !proven_safe && kind.is_signed_int() {
                             self.needs_runtime_archive = true;
                         }
                     }
@@ -2680,7 +2823,7 @@ impl<'a> EligibilityChecker<'a> {
             | LoweredTerminator::Report { .. }
             | LoweredTerminator::Unreachable => Ok(()),
             LoweredTerminator::Panic { value } => {
-                if self.arch != TargetArch::Aarch64 {
+                if !is_pure_fol_arch(self.arch) {
                     self.needs_runtime_archive = true;
                 }
                 if let Some(local_id) = value {
@@ -2730,18 +2873,18 @@ impl<'a> EligibilityChecker<'a> {
 
         match ty {
             LoweredType::Builtin(b) => {
-                if self.arch == TargetArch::Aarch64 {
+                if is_pure_fol_arch(self.arch) {
                     match b {
                         LoweredBuiltinType::Int(IntWidth::I128 | IntWidth::U128) => {
                             return Err(DirectIneligibleReason::new(
-                                "aarch64-int128",
-                                "128-bit integers are unsupported on aarch64",
+                                "pure-fol-int128",
+                                "128-bit integers are unsupported in pure-FOL direct backend",
                             ));
                         }
                         LoweredBuiltinType::Str => {
                             return Err(DirectIneligibleReason::new(
-                                "aarch64-str",
-                                "strings are unsupported in aarch64 pure-FOL mode",
+                                "pure-fol-str",
+                                "strings are unsupported in pure-FOL direct backend",
                             ));
                         }
                         _ => {}

@@ -369,6 +369,7 @@ fn assemble_standalone_asm_objects(
         let target_spec = match config.machine_target.arch() {
             fol_types::TargetArch::X86_64 => TargetSpec::X86_64_LINUX_ELF,
             fol_types::TargetArch::Aarch64 => TargetSpec::AARCH64_LINUX_ELF,
+            fol_types::TargetArch::Riscv64Gc => TargetSpec::RISCV64_ELF,
             other => {
                 return Err(BackendError::new(
                     BackendErrorKind::Unsupported,
