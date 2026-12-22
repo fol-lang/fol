@@ -111,6 +111,11 @@ path = "test/native_runtime_logic.rs"
 name = "native_runtime_foreign"
 path = "test/native_runtime_foreign.rs"
 
+# The concurrency slice of the pure-FOL runtime against the Rust runtime.
+[[test]]
+name = "native_runtime_sync"
+path = "test/native_runtime_sync.rs"
+
 # M5's scalar C export slice. Builds a FOL library, installs it, and compiles a
 # C program against the installed prefix using the generated header.
 [[test]]

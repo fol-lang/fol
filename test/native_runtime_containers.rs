@@ -167,21 +167,9 @@ fn symbol(lib: *mut c_void, name: &str) -> *mut c_void {
     getter()
 }
 
-/// The C library routines the archive may import.
-const IMPORTS: [&str; 12] = [
-    "dlerror",
-    "dlopen",
-    "dlsym",
-    "pthread_attr_destroy",
-    "pthread_attr_init",
-    "pthread_attr_setstacksize",
-    "pthread_create",
-    "pthread_detach",
-    "pthread_getspecific",
-    "pthread_join",
-    "pthread_key_create",
-    "pthread_setspecific",
-];
+#[path = "native_runtime_common/imports.rs"]
+mod imports;
+use imports::IMPORTS;
 
 /// The software path of the fused multiply-add.
 const FMA_SOFT: &str = "__fol_rt_fma_soft";

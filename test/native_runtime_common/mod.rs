@@ -22,21 +22,9 @@ pub mod routines {
     pub use fol_runtime::c_abi::*;
 }
 
-/// The C library routines the archive may import.
-const IMPORTS: [&str; 12] = [
-    "dlerror",
-    "dlopen",
-    "dlsym",
-    "pthread_attr_destroy",
-    "pthread_attr_init",
-    "pthread_attr_setstacksize",
-    "pthread_create",
-    "pthread_detach",
-    "pthread_getspecific",
-    "pthread_join",
-    "pthread_key_create",
-    "pthread_setspecific",
-];
+#[path = "imports.rs"]
+mod imports;
+use imports::IMPORTS;
 
 /// Routines without a Rust counterpart that tests call by name.
 const HELPERS: [&str; 5] = [
