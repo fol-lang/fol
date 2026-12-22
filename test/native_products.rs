@@ -644,33 +644,7 @@ fn pure_fol_core_runtime_compiles_without_rustc_and_runs_user_program() {
     // 1. Copy and compile lang/execution/fol-runtime-fol using folc with zero rustc on PATH.
     let rt_src_dir = repo_root().join("lang/execution/fol-runtime-fol");
     let rt_work = fixture.path().join("fol_runtime_fol");
-    std::fs::create_dir_all(rt_work.join("src")).expect("rt src dir");
-    for rel in [
-        "build.fol",
-        "package.yaml",
-        "src/lib.fol",
-        "src/core_rt.asm",
-        "src/fault.asm",
-        "src/panic.asm",
-        "src/alloc.asm",
-        "src/mem.asm",
-        "src/vec.asm",
-        "src/table.asm",
-        "src/setmap.asm",
-        "src/rec.asm",
-        "src/rc.asm",
-        "src/handle.asm",
-        "src/int.asm",
-        "src/math.asm",
-        "src/args.asm",
-        "src/entry.asm",
-        "src/str.asm",
-        "src/fmt.asm",
-        "src/float.asm",
-        "src/codec.asm",
-    ] {
-        std::fs::copy(rt_src_dir.join(rel), rt_work.join(rel)).expect("copy runtime file");
-    }
+    fol_testkit::copy_tree(&rt_src_dir, &rt_work);
     let empty_cache = fixture.path().join("empty_cache");
     std::fs::create_dir_all(&empty_cache).expect("empty cache");
 

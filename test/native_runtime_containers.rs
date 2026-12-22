@@ -170,24 +170,6 @@ fn symbol(lib: *mut c_void, name: &str) -> *mut c_void {
 /// The software path of the fused multiply-add.
 const FMA_SOFT: &str = "__fol_rt_fma_soft";
 
-/// Definitions of the string routines the archive expects from its sibling
-/// sources, forwarded to the Rust runtime. Archive symbols are hidden, so a
-/// generated getter per routine follows them.
-const SHIM: &str = r#"
-typedef struct { const unsigned char *ptr; unsigned long len; } Str;
-static void (*from_cstr)(const char *, Str *);
-static void (*float_to_str)(double, Str *);
-static double (*parse_flt)(const char *, unsigned long, unsigned char *);
-void shim_bind(void *a, void *b, void *c) {
-    from_cstr = a; float_to_str = b; parse_flt = c;
-}
-__attribute__((weak)) void fol_rt_str_from_cstr(const char *s, Str *out) { from_cstr(s, out); }
-__attribute__((weak)) void fol_rt_float_to_str(double v, Str *out) { float_to_str(v, out); }
-__attribute__((weak)) double fol_rt_parse_flt(const char *s, unsigned long n, unsigned char *ok) {
-    return parse_flt(s, n, ok);
-}
-"#;
-
 fn run(command: &mut Command) -> Output {
     let output = command
         .output()
@@ -201,22 +183,6 @@ fn run(command: &mut Command) -> Output {
     output
 }
 
-fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_name() == ".fol" {
-            continue;
-        }
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_tree(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), target).unwrap();
-        }
-    }
-}
-
 /// Builds the archive with folc and links it into a shared object.
 fn library() -> &'static Path {
     static BUILT: OnceLock<(fol_testkit::TempFixture, PathBuf)> = OnceLock::new();
@@ -224,7 +190,7 @@ fn library() -> &'static Path {
         let fixture = fol_testkit::TempFixture::new("fol_native_containers");
         let package = fixture.path().join("rt");
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("lang/execution/fol-runtime-fol");
-        copy_tree(&source, &package);
+        fol_testkit::copy_tree(&source, &package);
         run(Command::new(env!("CARGO_BIN_EXE_folc"))
             .args(["code", "build"])
             .current_dir(&package)
@@ -242,7 +208,7 @@ fn library() -> &'static Path {
             }
         }
         let shim = fixture.path().join("shim.c");
-        let mut code = SHIM.to_string();
+        let mut code = String::new();
         for name in Api::SYMBOLS.iter().chain([&FMA_SOFT]) {
             code.push_str(&format!(
                 "extern void {name}(void); void *get_{name}(void) {{ return {name}; }}\n"
@@ -269,13 +235,6 @@ fn open(path: &Path) -> *mut c_void {
         let error = unsafe { std::ffi::CStr::from_ptr(dlerror()) };
         panic!("dlopen: {}", error.to_string_lossy());
     }
-    type Bind = extern "C" fn(*const (), *const (), *const ());
-    let bind = unsafe { std::mem::transmute::<*mut c_void, Bind>(exported(lib, "shim_bind")) };
-    bind(
-        c_abi::fol_rt_str_from_cstr as *const (),
-        c_abi::fol_rt_float_to_str as *const (),
-        c_abi::fol_rt_parse_flt as *const (),
-    );
     lib
 }
 

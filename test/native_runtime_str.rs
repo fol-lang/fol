@@ -23,17 +23,6 @@ const CASE_ENV: &str = "FOL_RT_TEXT_CASE";
 const SIDE_ENV: &str = "FOL_RT_TEXT_SIDE";
 const LIB_ENV: &str = "FOL_RT_TEXT_LIB";
 const OUT_ENV: &str = "FOL_RT_TEXT_OUT";
-const SOURCES: &[&str] = &[
-    "build.fol",
-    "package.yaml",
-    "src/lib.fol",
-    "src/core_rt.asm",
-    "src/str.asm",
-    "src/fmt.asm",
-    "src/float.asm",
-    "src/codec.asm",
-];
-
 macro_rules! runtime_api {
     ($($name:ident($($arg:ty),*) -> $ret:ty;)*) => {
         #[derive(Clone, Copy)]
@@ -192,11 +181,8 @@ fn build_library() -> Option<PathBuf> {
         .join(format!("native_runtime_str_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let package = root.join("fol_runtime_fol");
-    std::fs::create_dir_all(package.join("src")).expect("package dir");
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lang/execution/fol-runtime-fol");
-    for file in SOURCES {
-        std::fs::copy(source.join(file), package.join(file)).expect("copy runtime source");
-    }
+    fol_testkit::copy_tree(&source, &package);
     let build = Command::new(env!("CARGO_BIN_EXE_folc"))
         .args(["code", "build"])
         .current_dir(&package)
