@@ -8,14 +8,14 @@ use fol_build::{
 use fol_types::TargetExecution;
 use std::{fs, path::Path, process::Command};
 
-const PAGE_BYTES: usize = 65536;
-const INITIAL_PAGES: u32 = 4;
-const MAX_PAGES: u32 = 512;
-const STACK_BYTES: usize = 131072;
-pub(super) const ARENA_WORDS: usize = 3 * 1024 * 1024;
+pub(crate) const PAGE_BYTES: usize = 65536;
+pub(crate) const INITIAL_PAGES: u32 = 4;
+pub(crate) const MAX_PAGES: u32 = 512;
+pub(crate) const STACK_BYTES: usize = 131072;
+pub(crate) const ARENA_WORDS: usize = 3 * 1024 * 1024;
 const HEADER: &[u8] = b"\0asm\x01\0\0\0";
-const ABI_VERSION: &str = "fol_abi_version";
-const DISPATCH: &str = "fol_dispatch";
+pub(crate) const ABI_VERSION: &str = "fol_abi_version";
+pub(crate) const DISPATCH: &str = "fol_dispatch";
 
 fn reject(message: impl std::fmt::Display) -> BackendError {
     BackendError::new(
@@ -24,7 +24,7 @@ fn reject(message: impl std::fmt::Display) -> BackendError {
     )
 }
 
-pub(super) fn validate_config(config: &BackendConfig) -> BackendResult<()> {
+pub(crate) fn validate_config(config: &BackendConfig) -> BackendResult<()> {
     let plan = config
         .artifact_plan
         .as_ref()
@@ -176,7 +176,7 @@ fn exports(
     Ok(payload)
 }
 
-fn seal_module(bytes: &[u8]) -> BackendResult<Vec<u8>> {
+pub(crate) fn seal_module(bytes: &[u8]) -> BackendResult<Vec<u8>> {
     let tail = bytes
         .strip_prefix(HEADER)
         .ok_or_else(|| reject("invalid header"))?;

@@ -6,7 +6,7 @@ mod runtime;
 mod runtime_cache;
 mod skeleton;
 mod tests;
-mod wasm;
+pub(crate) mod wasm;
 
 pub use asm_object::emit_workspace_asm_objects;
 pub use build::{

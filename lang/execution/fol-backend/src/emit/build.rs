@@ -1740,13 +1740,43 @@ pub fn emit_backend_artifact(
     }
     if config.machine_target.execution() == fol_types::TargetExecution::BrowserWasm {
         crate::progress::notify(crate::BackendProgressEvent::Codegen);
-        let source = emit_generated_crate_skeleton_for_config(session, config)?;
         if config.mode != BackendMode::BuildArtifact {
             return Err(BackendError::new(
                 BackendErrorKind::Unsupported,
                 "browser Wasm requires backend build-artifact mode",
             ));
         }
+        match crate::direct::DirectBackendPreference::from_env() {
+            crate::direct::DirectBackendPreference::Rust => {}
+            crate::direct::DirectBackendPreference::Direct => {
+                super::wasm::validate_config(config)?;
+                let plan = crate::direct::check_wasm32_direct_eligibility(session, config)
+                    .map_err(|reason| {
+                        BackendError::new(BackendErrorKind::Unsupported, reason.to_string())
+                    })?;
+                return crate::direct::emit_direct_browser_wasm_module(
+                    session,
+                    config,
+                    output_root,
+                    &plan,
+                );
+            }
+            crate::direct::DirectBackendPreference::Auto => {
+                if super::wasm::validate_config(config).is_ok() {
+                    if let Ok(plan) =
+                        crate::direct::check_wasm32_direct_eligibility(session, config)
+                    {
+                        return crate::direct::emit_direct_browser_wasm_module(
+                            session,
+                            config,
+                            output_root,
+                            &plan,
+                        );
+                    }
+                }
+            }
+        }
+        let source = emit_generated_crate_skeleton_for_config(session, config)?;
         crate::progress::notify(crate::BackendProgressEvent::WasmLink {
             target: config.machine_target.rust_target_triple().to_string(),
         });

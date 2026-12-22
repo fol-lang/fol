@@ -446,6 +446,18 @@ impl<'a> LayoutCache<'a> {
         self.arch
     }
 
+    pub fn is_32bit_ptr(&self) -> bool {
+        matches!(self.arch, TargetArch::Wasm32 | TargetArch::ThumbV7em)
+    }
+
+    pub fn pointer_size(&self) -> u64 {
+        if self.is_32bit_ptr() {
+            4
+        } else {
+            8
+        }
+    }
+
     pub fn record_name_of(&self, type_id: LoweredTypeId) -> Option<&str> {
         let target = self.resolve_preserve_decl(type_id).ok()?;
         if let Some(LoweredType::Named {
@@ -956,7 +968,7 @@ impl<'a> LayoutCache<'a> {
                             signed: false,
                         },
                     }),
-                    IntWidth::I64 | IntWidth::Arch => Ok(TypeLayout {
+                    IntWidth::I64 => Ok(TypeLayout {
                         size: 8,
                         align: 8,
                         class: ValueClass::Int {
@@ -964,7 +976,7 @@ impl<'a> LayoutCache<'a> {
                             signed: true,
                         },
                     }),
-                    IntWidth::U64 | IntWidth::UArch => Ok(TypeLayout {
+                    IntWidth::U64 => Ok(TypeLayout {
                         size: 8,
                         align: 8,
                         class: ValueClass::Int {
@@ -972,6 +984,28 @@ impl<'a> LayoutCache<'a> {
                             signed: false,
                         },
                     }),
+                    IntWidth::Arch => {
+                        let ptr_bytes = self.pointer_size();
+                        Ok(TypeLayout {
+                            size: ptr_bytes,
+                            align: ptr_bytes,
+                            class: ValueClass::Int {
+                                bits: (ptr_bytes * 8) as u16,
+                                signed: true,
+                            },
+                        })
+                    }
+                    IntWidth::UArch => {
+                        let ptr_bytes = self.pointer_size();
+                        Ok(TypeLayout {
+                            size: ptr_bytes,
+                            align: ptr_bytes,
+                            class: ValueClass::Int {
+                                bits: (ptr_bytes * 8) as u16,
+                                signed: false,
+                            },
+                        })
+                    }
                     IntWidth::I128 | IntWidth::U128 => Ok(TypeLayout {
                         size: 16,
                         align: 16,
@@ -1043,11 +1077,14 @@ impl<'a> LayoutCache<'a> {
             | LoweredType::Channel { .. }
             | LoweredType::ChannelSender { .. }
             | LoweredType::ChannelReceiver { .. }
-            | LoweredType::Eventual { .. } => Ok(TypeLayout {
-                size: 8,
-                align: 8,
-                class: ValueClass::Ptr,
-            }),
+            | LoweredType::Eventual { .. } => {
+                let ptr_bytes = self.pointer_size();
+                Ok(TypeLayout {
+                    size: ptr_bytes,
+                    align: ptr_bytes,
+                    class: ValueClass::Ptr,
+                })
+            }
             LoweredType::Array {
                 element_type,
                 size: Some(count),
@@ -1080,11 +1117,14 @@ impl<'a> LayoutCache<'a> {
                 align: 8,
                 class: ValueClass::Aggregate,
             }),
-            LoweredType::Routine(_) => Ok(TypeLayout {
-                size: 16,
-                align: 8,
-                class: ValueClass::Aggregate,
-            }),
+            LoweredType::Routine(_) => {
+                let ptr_bytes = self.pointer_size();
+                Ok(TypeLayout {
+                    size: ptr_bytes * 2,
+                    align: ptr_bytes,
+                    class: ValueClass::Aggregate,
+                })
+            }
             LoweredType::Optional { inner } => {
                 let shell = self.compute_shell_layout(Some(inner), visiting)?;
                 let type_layout = shell.as_type_layout();
@@ -2164,5 +2204,91 @@ mod tests {
         let frame = cache2.frame_layout(&routine).unwrap();
         assert_eq!(frame.frame_size % 16, 0);
         assert!(frame.local_offsets[&l0] < -32);
+    }
+
+    #[test]
+    fn wasm32_pointer_and_routine_layouts_use_32bit_addresses() {
+        let mut table = LoweredTypeTable::new();
+        let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+        let t_arch = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::Arch));
+        let t_uarch = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::UArch));
+        let t_bor = table.intern(LoweredType::Borrowed {
+            inner: t_i64,
+            mutable: false,
+        });
+        let t_ptr = table.intern(LoweredType::Pointer {
+            target: t_i64,
+            shared: false,
+            weak: false,
+            sync: false,
+            raw: true,
+            mutable: true,
+        });
+        let t_fn = table.intern(LoweredType::Routine(LoweredRoutineType {
+            params: vec![t_i64],
+            return_type: Some(t_i64),
+            error_type: None,
+        }));
+
+        let ws = empty_workspace_with_table(table, BTreeMap::new());
+        let mut cache = LayoutCache::new_for_arch(&ws, fol_types::TargetArch::Wasm32);
+        assert_eq!(cache.arch(), fol_types::TargetArch::Wasm32);
+        assert_eq!(
+            cache.layout_of(t_i64).unwrap(),
+            TypeLayout {
+                size: 8,
+                align: 8,
+                class: ValueClass::Int {
+                    bits: 64,
+                    signed: true
+                },
+            }
+        );
+        assert_eq!(
+            cache.layout_of(t_arch).unwrap(),
+            TypeLayout {
+                size: 4,
+                align: 4,
+                class: ValueClass::Int {
+                    bits: 32,
+                    signed: true
+                },
+            }
+        );
+        assert_eq!(
+            cache.layout_of(t_uarch).unwrap(),
+            TypeLayout {
+                size: 4,
+                align: 4,
+                class: ValueClass::Int {
+                    bits: 32,
+                    signed: false
+                },
+            }
+        );
+        assert_eq!(
+            cache.layout_of(t_bor).unwrap(),
+            TypeLayout {
+                size: 4,
+                align: 4,
+                class: ValueClass::Ptr,
+            }
+        );
+        assert_eq!(
+            cache.layout_of(t_ptr).unwrap(),
+            TypeLayout {
+                size: 4,
+                align: 4,
+                class: ValueClass::Ptr,
+            }
+        );
+        assert_eq!(
+            cache.layout_of(t_fn).unwrap(),
+            TypeLayout {
+                size: 8,
+                align: 4,
+                class: ValueClass::Aggregate,
+            }
+        );
     }
 }

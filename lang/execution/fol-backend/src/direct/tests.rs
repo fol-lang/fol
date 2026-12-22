@@ -12308,3 +12308,1863 @@ int main(void) {
         assert_eq!(stdout, "hybrid so ok\n");
     }
 }
+
+mod wasm32_direct_tests {
+    use super::*;
+    use crate::direct::{
+        check_wasm32_direct_eligibility, emit_direct_browser_wasm_module, emit_wasm32_module,
+    };
+    use crate::emit::wasm::seal_module;
+    use crate::testing::lowered_workspace_from_browser_wasm_entry_path;
+    use crate::BackendFolModel;
+    use fol_build::artifact::BuildArtifactFolModel;
+    use fol_build::option::BuildOptimizeMode;
+    use fol_build::plan::{OutputRole, ResolvedArtifactKind, ResolvedArtifactPlan, ResolvedOutput};
+    use fol_types::ResolvedTarget;
+
+    fn wasm32_target() -> ResolvedTarget {
+        ResolvedTarget::resolve("wasm32-unknown-unknown").expect("wasm32 target")
+    }
+
+    fn wasm32_config(artifact_name: &str) -> BackendConfig {
+        let target = wasm32_target();
+        let artifact_plan = ResolvedArtifactPlan {
+            name: artifact_name.to_string(),
+            kind: ResolvedArtifactKind::Executable,
+            provenance: Default::default(),
+            root_source: "src/main.fol".to_string(),
+            inputs: Vec::new(),
+            fol_model: BuildArtifactFolModel::Core,
+            target: target.clone(),
+            optimize: BuildOptimizeMode::Debug,
+            board: None,
+            abi: Default::default(),
+            link_plan: Default::default(),
+            native_attachments: Default::default(),
+            outputs: vec![
+                ResolvedOutput {
+                    role: OutputRole::WasmModule,
+                    relative_path: format!("{artifact_name}.wasm"),
+                },
+                ResolvedOutput {
+                    role: OutputRole::WasmAbi,
+                    relative_path: format!("{artifact_name}.wasmabi.json"),
+                },
+            ],
+            installs: Vec::new(),
+        };
+        BackendConfig {
+            target: BackendTarget::DirectDev,
+            build_profile: BackendBuildProfile::Debug,
+            mode: BackendMode::BuildArtifact,
+            machine_target: target,
+            fol_model: BackendFolModel::Core,
+            artifact_plan: Some(artifact_plan),
+            ..BackendConfig::default()
+        }
+    }
+
+    fn compile_wasm32_module(name: &str, source: &str) -> Vec<u8> {
+        let src_fixture = fol_testkit::TempFixture::new(&format!("{name}_wasm_src"));
+        fs::create_dir_all(src_fixture.path()).expect("src dir");
+        let entry = src_fixture.path().join("main.fol");
+        fs::write(&entry, source).expect("write fol source");
+        let workspace = lowered_workspace_from_browser_wasm_entry_path(&entry);
+        let session = BackendSession::new(workspace);
+        let cfg = wasm32_config("app");
+        let plan = check_wasm32_direct_eligibility(&session, &cfg)
+            .unwrap_or_else(|e| panic!("wasm32 eligibility failed for '{name}': {e}"));
+        let bytes = emit_wasm32_module(&session, &cfg, &plan)
+            .unwrap_or_else(|e| panic!("wasm32 emission failed for '{name}': {e}"));
+        let sealed =
+            seal_module(&bytes).unwrap_or_else(|e| panic!("wasm32 sealer rejected '{name}': {e}"));
+        assert_eq!(
+            sealed, bytes,
+            "wasm32 module for '{name}' must be pre-sealed"
+        );
+        bytes
+    }
+
+    fn run_wasm_js(name: &str, wasm_bytes: &[u8], body_js: &str) -> String {
+        let tmp = fol_testkit::TempFixture::new(&format!("{name}_wasm_run"));
+        fs::create_dir_all(tmp.path()).expect("tmp dir");
+        let wasm_path = tmp.path().join("mod.wasm");
+        fs::write(&wasm_path, wasm_bytes).expect("write wasm");
+
+        let script = format!(
+            r#"
+const bytes = typeof Bun !== "undefined"
+  ? new Uint8Array(await Bun.file(process.env.WASM_PATH).arrayBuffer())
+  : await Deno.readFile(Deno.env.get("WASM_PATH"));
+if (!WebAssembly.validate(bytes)) throw new Error("WebAssembly.validate failed");
+const mod = new WebAssembly.Module(bytes);
+const imports = WebAssembly.Module.imports(mod);
+if (imports.length !== 0) throw new Error("expected 0 imports, got " + imports.length);
+const exportsList = WebAssembly.Module.exports(mod).map(e => e.name + ":" + e.kind).sort();
+if (exportsList.join(",") !== "fol_abi_version:function,fol_dispatch:function") {{
+  throw new Error("unexpected exports: " + exportsList.join(","));
+}}
+const inst = new WebAssembly.Instance(mod, {{}});
+const {{ fol_abi_version, fol_dispatch }} = inst.exports;
+if (fol_abi_version() !== 1) throw new Error("abi version mismatch: " + fol_abi_version());
+const call = (op, a = 0n, b = 0n, c = 0n) => fol_dispatch(BigInt(op), BigInt(a), BigInt(b), BigInt(c));
+const expectTrap = (fn, label) => {{
+  let trapped = false;
+  try {{ fn(); }} catch (e) {{
+    if (e instanceof WebAssembly.RuntimeError) trapped = true;
+    else throw e;
+  }}
+  if (!trapped) throw new Error("expected trap for " + label);
+}};
+const assertEq = (actual, expected, label) => {{
+  if (actual !== expected) throw new Error(`${{label}}: expected ${{expected}}, got ${{actual}}`);
+}};
+{body_js}
+console.log("OK");
+"#
+        );
+
+        let bun_out = Command::new("bun")
+            .args(["-e", &script])
+            .env("WASM_PATH", &wasm_path)
+            .output();
+        let mut ran_any = false;
+        let mut last_stdout = String::new();
+        if let Ok(output) = bun_out {
+            ran_any = true;
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            assert!(
+                output.status.success(),
+                "wasm32 bun execution failed for '{name}' (len={} bytes)\nstdout:\n{stdout}\nstderr:\n{stderr}",
+                wasm_bytes.len()
+            );
+            assert_eq!(stdout.trim(), "OK");
+            last_stdout = stdout;
+        }
+        if let Ok(output) = Command::new("deno")
+            .args(["eval", &script])
+            .env("WASM_PATH", &wasm_path)
+            .output()
+        {
+            ran_any = true;
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            assert!(
+                output.status.success(),
+                "wasm32 deno execution failed for '{name}' (len={} bytes)\nstdout:\n{stdout}\nstderr:\n{stderr}",
+                wasm_bytes.len()
+            );
+            assert_eq!(stdout.trim(), "OK");
+            last_stdout = stdout;
+        }
+        assert!(
+            ran_any,
+            "neither bun nor deno available to execute wasm32 tests"
+        );
+        last_stdout
+    }
+
+    #[test]
+    fn wasm32_direct_scalar_arithmetic_recursion_loops_and_traps() {
+        let src = r#"
+fun[] fib(n: int): int = {
+    if (n <= 1) {
+        return n;
+    };
+    return fib(n - 1) + fib(n - 2);
+};
+
+fun[] add_i8(a: i8, b: i8): i8 = {
+    return a + b;
+};
+
+pro[] main(op, a, b, c: int): int = {
+    if (op == 0) {
+        var a8: i8 = -10;
+        var b8: i8 = 3;
+        var q8: i8 = a8 / b8;
+        var r8: i8 = a8 % b8;
+        var u8v: u8 = 250;
+        var u16v: u16 = 1000;
+        var i16v: i16 = -500;
+        var i32v: i32 = -100;
+        var u32v: u32 = 300;
+        var u64v: u64 = 40;
+        var archv: arch = -42;
+        var uarchv: uarch = 99;
+
+        var[mut] sum: int = 0;
+        var[mut] i: int = 1;
+        loop (i <= 5) {
+            var[mut] j: int = 1;
+            loop (j <= i) {
+                sum = sum + j;
+                j = j + 1;
+            };
+            i = i + 1;
+        };
+
+        var p: int = 3 ^ 5;
+        var bits: int = .bit_or(.bit_and(255, 15), .shl(1, 4));
+        var shifted: int = .shr(-32, 2);
+        var ushifted: int = .ushr(64, 2);
+        var bnot: int = .bit_not(0);
+
+        var[mut] ok: int = 0;
+        var exp_q8: i8 = -3;
+        var exp_r8: i8 = -1;
+        var exp_u8: u8 = 250;
+        var exp_u16: u16 = 1000;
+        var exp_i16: i16 = -500;
+        var exp_i32: i32 = -100;
+        var exp_u32: u32 = 300;
+        var exp_u64: u64 = 40;
+        if (q8 == exp_q8 and r8 == exp_r8) { ok = ok + 1; };
+        if (u8v == exp_u8 and u16v == exp_u16 and i16v == exp_i16) { ok = ok + 1; };
+        if (i32v == exp_i32 and u32v == exp_u32 and u64v == exp_u64) { ok = ok + 1; };
+        var w_arch: int = .widen(archv);
+        var w_uarch: int = .widen(uarchv);
+        if (w_arch == -42 and w_uarch == 99) { ok = ok + 1; };
+        if (fib(10) == 55) { ok = ok + 1; };
+        if (sum == 35) { ok = ok + 1; };
+        if (p == 243) { ok = ok + 1; };
+        if (bits == 31 and shifted == -8 and ushifted == 16 and bnot == -1) { ok = ok + 1; };
+        if (.clz(1) == 63 and .clz(0) == 64 and .ctz(8) == 3 and .ctz(0) == 64 and .pop_count(85) == 4 and .pop_count(0) == 0) {
+            ok = ok + 1;
+        };
+        if (.rotl(1, 4) == 16 and .rotr(16, 4) == 1 and .rotl(7, 0) == 7 and .rotr(7, 0) == 7) {
+            ok = ok + 1;
+        };
+        if (.min(-5, 3) == -5 and .max(-5, 3) == 3 and .abs(-9) == 9 and .ult(1, -1)) {
+            ok = ok + 1;
+        };
+        if (.wrapping_add(10, 20) == 30 and .wrapping_sub(10, 3) == 7 and .wrapping_mul(6, 7) == 42) {
+            ok = ok + 1;
+        };
+        if (.saturating_add(9223372036854775807, 10) == 9223372036854775807
+            and .saturating_sub(-9223372036854775807, 100) == -9223372036854775808
+            and .saturating_mul(9223372036854775807, 2) == 9223372036854775807
+            and .saturating_mul(-9223372036854775807, 2) == -9223372036854775808) {
+            ok = ok + 1;
+        };
+        if (.checked_add(10, 5) == 15 and .checked_sub(10, 4) == 6 and .checked_mul(3, 7) == 21 and .checked_div(20, 4) == 5) {
+            ok = ok + 1;
+        };
+        var ch: chr = .int_to_chr(65);
+        if (.chr_to_int(ch) == 65) { ok = ok + 1; };
+        var wide_bad: int = 500;
+        var[mut] caught: int = 0;
+        var _n: u8 = .narrow(wide_bad) || on(e) {
+            caught = e;
+            0
+        };
+        if (caught == 500) { ok = ok + 1; };
+        assert(true);
+        return ok;
+    };
+    if (op == 1) { return a + b; };
+    if (op == 2) { return a / b; };
+    if (op == 3) { return a * b; };
+    if (op == 4) {
+        var v: i8 = add_i8(127, 1);
+        return .widen(v);
+    };
+    if (op == 5) { return .shl(a, b); };
+    if (op == 6) {
+        assert(a == b);
+        return c;
+    };
+    return fib(a);
+};
+"#;
+        let bytes = compile_wasm32_module("wasm_scalar_traps", src);
+        run_wasm_js(
+            "wasm_scalar_traps",
+            &bytes,
+            r#"
+assertEq(call(0), 16n, "scalar suite score");
+assertEq(call(7, 10), 55n, "fib(10)");
+expectTrap(() => call(1, 9223372036854775807n, 1n), "i64 add overflow");
+expectTrap(() => call(2, 42n, 0n), "div by zero");
+expectTrap(() => call(2, -9223372036854775808n, -1n), "i64 MIN / -1");
+expectTrap(() => call(3, 9223372036854775807n, 2n), "i64 mul overflow");
+expectTrap(() => call(3, -9223372036854775808n, -1n), "i64 mul MIN * -1");
+expectTrap(() => call(4), "i8 overflow");
+expectTrap(() => call(5, 1n, 64n), "shift >= 64");
+expectTrap(() => call(5, 1n, -1n), "negative shift");
+expectTrap(() => call(6, 1n, 2n, 99n), "assert false");
+// Subsequent calls after traps must still work with intact shadow stack.
+assertEq(call(7, 12), 144n, "fib(12) after traps");
+assertEq(call(6, 5n, 5n, 77n), 77n, "assert true after traps");
+"#,
+        );
+    }
+
+    #[test]
+    fn wasm32_direct_floats_nan_casts_and_hooks() {
+        let src = r#"
+pro[] main(op, a, b, c: int): int = {
+    var fa: flt = 3.5;
+    var fb: flt = -2.25;
+    var f32a: f32 = 1.5;
+    var f32b: f32 = 2.5;
+    var nan: flt = 0.0 / 0.0;
+    var pos_inf: flt = 1.0 / 0.0;
+    var neg_inf: flt = -1.0 / 0.0;
+
+    if (op == 0) {
+        var[mut] score: int = 0;
+        if (fa + fb == 1.25) { score = score + 1; };
+        if (fa - fb == 5.75) { score = score + 1; };
+        if (fa * 2.0 == 7.0) { score = score + 1; };
+        if (fa / 2.0 == 1.75) { score = score + 1; };
+        if (-fa == -3.5) { score = score + 1; };
+        var f32_sum: f32 = f32a + f32b;
+        var f32_exp: f32 = 4.0;
+        if (f32_sum == f32_exp and f32a < f32b and not (f32a > f32b)) { score = score + 1; };
+
+        if (not (nan == nan)) { score = score + 1; };
+        if (nan != nan) { score = score + 1; };
+        if (not (nan < 1.0) and not (nan <= 1.0) and not (nan > 1.0) and not (nan >= 1.0)) {
+            score = score + 1;
+        };
+        if (.is_nan(nan) and not .is_nan(fa)) { score = score + 1; };
+        if (.is_inf(pos_inf) and .is_inf(neg_inf) and not .is_inf(fa) and not .is_inf(nan)) {
+            score = score + 1;
+        };
+        if (.flt_is_finite(fa) and not .flt_is_finite(pos_inf) and not .flt_is_finite(nan)) {
+            score = score + 1;
+        };
+        if (.flt_abs(fb) == 2.25) { score = score + 1; };
+        if (.flt_to_int(-7.8) == -7 and .flt_to_int(3.8) == 3 and .int_to_flt(42) == 42.0) {
+            score = score + 1;
+        };
+        var bits: int = .flt_bits(fa);
+        if (.flt_from_bits(bits) == fa) { score = score + 1; };
+        return score;
+    };
+    if (op == 1) { return .flt_to_int(nan); };
+    if (op == 2) { return .flt_to_int(pos_inf); };
+    if (op == 3) { return .flt_to_int(neg_inf); };
+    if (op == 4) { return .flt_to_int(.flt_from_bits(4890909195324358656)); };
+    if (op == 5) { return .flt_to_int(-(.flt_from_bits(4890909195324358656))); };
+    return 0;
+};
+"#;
+        let bytes = compile_wasm32_module("wasm_floats_nan", src);
+        run_wasm_js(
+            "wasm_floats_nan",
+            &bytes,
+            r#"
+assertEq(call(0), 15n, "float suite score");
+assertEq(call(1), 0n, "flt_to_int(NaN) saturates to 0");
+assertEq(call(2), 9223372036854775807n, "flt_to_int(+inf) saturates to i64::MAX");
+assertEq(call(3), -9223372036854775808n, "flt_to_int(-inf) saturates to i64::MIN");
+assertEq(call(4), 9223372036854775807n, "flt_to_int(1e30) saturates to i64::MAX");
+assertEq(call(5), -9223372036854775808n, "flt_to_int(-1e30) saturates to i64::MIN");
+"#,
+        );
+    }
+
+    #[test]
+    fn wasm32_direct_records_entries_shells_recoverable_arrays_globals_and_call_indirect() {
+        let src = r#"
+con BASE: int = 10;
+var G_INIT: int = 5;
+con G_OPT_SOME: opt[int] = 77;
+con G_OPT_NIL: opt[int] = nil;
+
+typ Pair: rec = {
+    x: int;
+    y: int;
+};
+
+con G_PAIR: Pair = { x = 3, y = 4 };
+
+typ NonMono: ent = {
+    con[tag = 50] FIRST;
+    con[tag = 10] SECOND: int;
+    con[tag = 30] THIRD: Pair;
+};
+
+fun[] make_pair(a: int, b: int): Pair = {
+    return { x = a + 1, y = b + 2 };
+};
+
+fun[] eval_entry(e: NonMono): int = {
+    when (e) {
+        is(NonMono::FIRST) { return 100; }
+        is(NonMono::SECOND(v)) { return v * 3; }
+        is(NonMono::THIRD(p)) { return p.x + p.y; }
+    };
+    return -1;
+};
+
+fun[] checked_div(a: int, b: int): int / int = {
+    if (b == 0) {
+        report 999;
+    };
+    return a / b;
+};
+
+fun[] add_one(v: int): int = {
+    return v + 1;
+};
+
+fun[] double_val(v: int): int = {
+    return v * 2;
+};
+
+fun[] apply_fn(f: {fun (v: int): int}, x: int): int = {
+    return f(x);
+};
+
+pro[] bump_ref(r[mut, bor]: int): non = {
+    r = r + 7;
+    return;
+};
+
+pro[] main(op, a, b, c: int): int = {
+    if (op == 0) {
+        var[mut] score: int = 0;
+
+        // Records + sret + field mutation.
+        var[mut] p1: Pair = make_pair(3, 5);
+        var p2: Pair = { x = 4, y = 7 };
+        if (p1.x == p2.x and p1.y == p2.y) { score = score + 1; };
+        p1.x = 10;
+        if (p1.x == 10 and p2.x == 4) { score = score + 1; };
+
+        // Non-monotonic Entry switch + payloads.
+        var e1: NonMono = NonMono::FIRST;
+        var e2: NonMono = NonMono::SECOND(9);
+        var e3: NonMono = NonMono::THIRD({ x = 6, y = 8 });
+        if (eval_entry(e1) == 100 and eval_entry(e2) == 27 and eval_entry(e3) == 14) {
+            score = score + 1;
+        };
+
+        // Optional shells.
+        var some_v: opt[int] = 42;
+        var none_v: opt[int] = nil;
+        when (some_v) {
+            on(v) {
+                if (v == 42) { score = score + 1; };
+            }
+            * {}
+        };
+        when (none_v) {
+            on(v) {}
+            * { score = score + 1; }
+        };
+
+        // Recoverable T / E (sret).
+        var ok_v: int = checked_div(40, 5) || on(e) { e };
+        var err_v: int = checked_div(40, 0) || on(e) { e };
+        if (ok_v == 8 and err_v == 999) { score = score + 1; };
+
+        // Sized arrays: indexing, mutation, .len().
+        var[mut] arr1: arr[int, 4] = { 10, 20, 30, 40 };
+        if (.len(arr1) == 4 and arr1[0] == 10 and arr1[2] == 30) { score = score + 1; };
+        arr1[2] = 35;
+        if (arr1[2] == 35 and arr1[3] == 40) { score = score + 1; };
+
+        // Mutable borrow.
+        var[mut] lv: int = 13;
+        bump_ref([mut, bor]lv);
+        if (lv == 20) { score = score + 1; };
+
+        // Globals (const scalar + const record + var global + optional globals).
+        if (BASE + G_INIT + G_PAIR.x + G_PAIR.y == 22) { score = score + 1; };
+        when (G_OPT_SOME) {
+            on(v) {
+                if (v == 77) { score = score + 1; };
+            }
+            * {}
+        };
+        when (G_OPT_NIL) {
+            on(v) {}
+            * { score = score + 1; }
+        };
+
+        // CallIndirect via Wasm Table (including sret return via indirect call!).
+        var f1: {fun (v: int): int} = add_one;
+        var f2: {fun (v: int): int} = double_val;
+        if (apply_fn(f1, 20) == 21 and apply_fn(f2, 20) == 40) { score = score + 1; };
+        var mp: {fun (x: int, y: int): Pair} = make_pair;
+        var p3: Pair = mp(9, 10);
+        if (p3.x == 10 and p3.y == 12) { score = score + 1; };
+        return score;
+    };
+    if (op == 1) {
+        return G_INIT + BASE + a;
+    };
+    if (op == 2) {
+        var arr: arr[int, 3] = { 1, 2, 3 };
+        return arr[a];
+    };
+    return 0;
+};
+"#;
+        let bytes = compile_wasm32_module("wasm_aggregates_indirect", src);
+        run_wasm_js(
+            "wasm_aggregates_indirect",
+            &bytes,
+            r#"
+assertEq(call(0), 14n, "aggregates/entries/shells/arrays/call_indirect score");
+assertEq(call(1, 10n), 25n, "globals read");
+// Array bounds check: in-bounds works, OOB positive & negative trap.
+assertEq(call(2, 1n), 2n, "arr[1]");
+expectTrap(() => call(2, 3n), "arr[3] OOB");
+expectTrap(() => call(2, -1n), "arr[-1] OOB");
+// Subsequent dispatch still intact after traps.
+assertEq(call(1, 27n), 42n, "globals read after OOB traps");
+"#,
+        );
+    }
+
+    #[test]
+    fn wasm32_direct_browser_arena_hooks_roundtrip() {
+        let src = r#"
+pro[] main(op, a, b, c: int): int = {
+    if (op == 0) { return .browser_pages(); };
+    if (op == 1) { return .browser_len(); };
+    if (op == 2) {
+        if (.browser_resize(a)) { return 1; };
+        return 0;
+    };
+    if (op == 3) {
+        if (.browser_put(a, b)) { return 1; };
+        return 0;
+    };
+    if (op == 4) { return .browser_get(a, c); };
+    return -1;
+};
+"#;
+        let bytes = compile_wasm32_module("wasm_browser_arena", src);
+        run_wasm_js(
+            "wasm_browser_arena",
+            &bytes,
+            r#"
+assertEq(call(0), 4n, "initial pages == 4");
+assertEq(call(1), 0n, "initial arena len == 0");
+// OOB get/put on empty arena.
+assertEq(call(4, 0n, 0n, -99n), -99n, "get(0) empty returns fallback");
+assertEq(call(3, 0n, 123n), 0n, "put(0) empty returns false");
+// Invalid resize counts rejected (negative and > 3*1024*1024 = 3145728).
+assertEq(call(2, -1n), 0n, "resize(-1) false");
+assertEq(call(2, 3145729n), 0n, "resize(ARENA_WORDS+1) false");
+assertEq(call(1), 0n, "len unchanged after refused resize");
+// Grow arena to 20000 words (~160 KiB, triggers memory.grow beyond 4 pages!).
+assertEq(call(2, 20000n), 1n, "resize(20000) true");
+assertEq(call(1), 20000n, "len == 20000");
+if (call(0) < 5n) throw new Error("expected memory.grow to >= 5 pages, got " + call(0));
+// Write & read back across multiple dispatch calls.
+assertEq(call(3, 0n, 111n), 1n, "put(0, 111)");
+assertEq(call(3, 19999n, -777777777777n), 1n, "put(19999)");
+assertEq(call(3, 20000n, 5n), 0n, "put(20000) OOB false");
+assertEq(call(3, -1n, 5n), 0n, "put(-1) OOB false");
+assertEq(call(4, 0n, 0n, -1n), 111n, "get(0)");
+assertEq(call(4, 19999n, 0n, -1n), -777777777777n, "get(19999)");
+assertEq(call(4, 20000n, 0n, -42n), -42n, "get(20000) fallback");
+assertEq(call(4, -5n, 0n, -43n), -43n, "get(-5) fallback");
+// Shrink to 5 words -> words 5..20000 MUST be zeroed!
+assertEq(call(2, 5n), 1n, "shrink to 5");
+assertEq(call(1), 5n, "len == 5");
+assertEq(call(4, 0n, 0n, -1n), 111n, "word 0 preserved across shrink");
+assertEq(call(4, 19999n, 0n, -88n), -88n, "word 19999 now OOB");
+// Re-grow to 20000 -> previously written word 19999 MUST read as 0!
+assertEq(call(2, 20000n), 1n, "re-grow to 20000");
+assertEq(call(4, 19999n, 0n, -1n), 0n, "word 19999 zeroed on shrink");
+assertEq(call(4, 0n, 0n, -1n), 111n, "word 0 still preserved");
+"#,
+        );
+    }
+
+    #[test]
+    fn wasm32_direct_publishes_browser_module_and_rejects_ineligible_workspaces() {
+        let src = r#"
+pro[] main(op, a, b, c: int): int = {
+    if (op == 0) { assert(.browser_resize(a)); return .browser_len(); };
+    if (op == 1) { assert(.browser_put(a, b)); return .browser_get(a, c); };
+    return .browser_pages();
+};
+"#;
+        let src_dir = fol_testkit::TempFixture::new("wasm_publish_src");
+        fs::create_dir_all(src_dir.path()).unwrap();
+        let entry = src_dir.path().join("main.fol");
+        fs::write(&entry, src).unwrap();
+        let ws = lowered_workspace_from_browser_wasm_entry_path(&entry);
+        let session = BackendSession::new(ws);
+        let cfg = wasm32_config("boot");
+        let plan = check_wasm32_direct_eligibility(&session, &cfg).expect("eligible");
+
+        let out_dir = fol_testkit::TempFixture::new("wasm_publish_out");
+        let artifact =
+            emit_direct_browser_wasm_module(&session, &cfg, out_dir.path(), &plan).expect("emit");
+        let BackendArtifact::BrowserModule {
+            module_path,
+            abi_path,
+            ..
+        } = artifact
+        else {
+            panic!("expected BrowserModule");
+        };
+        let wasm_bytes = fs::read(&module_path).expect("read published wasm");
+        let abi_text = fs::read_to_string(&abi_path).expect("read published abi");
+        let expected_sha = fol_abi::sha256_hex(&wasm_bytes);
+        assert!(abi_text.contains("\"schema_version\": 1"), "{abi_text}");
+        assert!(abi_text.contains("\"abi_version\": 1"), "{abi_text}");
+        assert!(
+            abi_text.contains("\"target\": \"wasm32-unknown-unknown\""),
+            "{abi_text}"
+        );
+        assert!(
+            abi_text.contains(&format!("\"module_sha256\": \"{expected_sha}\"")),
+            "{abi_text}"
+        );
+        assert!(abi_text.contains("\"imports\": []"), "{abi_text}");
+        assert!(
+            abi_text.contains("\"fol_abi_version\": \"()->i32\""),
+            "{abi_text}"
+        );
+        assert!(
+            abi_text.contains("\"fol_dispatch\": \"(i64,i64,i64,i64)->i64\""),
+            "{abi_text}"
+        );
+        assert!(abi_text.contains("\"exported\": false"), "{abi_text}");
+        assert!(abi_text.contains("\"shared\": false"), "{abi_text}");
+        assert!(abi_text.contains("\"initial_pages\": 4"), "{abi_text}");
+        assert!(abi_text.contains("\"maximum_pages\": 512"), "{abi_text}");
+        assert!(
+            abi_text.contains(&format!("\"maximum_arena_words\": {}", 3 * 1024 * 1024)),
+            "{abi_text}"
+        );
+
+        run_wasm_js(
+            "wasm_published_boot",
+            &wasm_bytes,
+            r#"
+assertEq(call(0, 16n), 16n, "resize 16");
+assertEq(call(1, 3n, 999n, -1n), 999n, "put+get");
+assertEq(call(2), 4n, "pages == 4");
+"#,
+        );
+
+        // Reject ineligible entry signature.
+        let bad_sig_dir = fol_testkit::TempFixture::new("wasm_bad_sig");
+        fs::create_dir_all(bad_sig_dir.path()).unwrap();
+        let bad_sig_entry = bad_sig_dir.path().join("main.fol");
+        fs::write(&bad_sig_entry, "pro[] main(): int = { return 0; };").unwrap();
+        let bad_sig_ws = lowered_workspace_from_browser_wasm_entry_path(&bad_sig_entry);
+        let bad_sig_sess = BackendSession::new(bad_sig_ws);
+        let err = check_wasm32_direct_eligibility(&bad_sig_sess, &cfg).unwrap_err();
+        assert_eq!(err.code, "wasm32-entry-signature");
+
+        // Reject i128 cleanly.
+        let bad_i128_dir = fol_testkit::TempFixture::new("wasm_bad_i128");
+        fs::create_dir_all(bad_i128_dir.path()).unwrap();
+        let bad_i128_entry = bad_i128_dir.path().join("main.fol");
+        fs::write(
+            &bad_i128_entry,
+            "pro[] main(op, a, b, c: int): int = { var x: i128 = .widen(a); return b; };",
+        )
+        .unwrap();
+        let bad_i128_ws = lowered_workspace_from_browser_wasm_entry_path(&bad_i128_entry);
+        let bad_i128_sess = BackendSession::new(bad_i128_ws);
+        let err_i128 = check_wasm32_direct_eligibility(&bad_i128_sess, &cfg).unwrap_err();
+        assert_eq!(err_i128.code, "pure-fol-int128");
+    }
+
+    #[test]
+    fn wasm32_direct_aggregate_comparisons_non_mono_entry_some_lt_nil_nan_and_routine_eq() {
+        use fol_lower::{
+            LoweredBinaryOp, LoweredBlock, LoweredBlockId, LoweredBuiltinType,
+            LoweredEntryCandidate, LoweredFieldLayout, LoweredGlobal, LoweredGlobalId,
+            LoweredGlobalInit, LoweredInstr, LoweredInstrId, LoweredInstrKind, LoweredLocal,
+            LoweredLocalId, LoweredOperand, LoweredPackage, LoweredPackageId,
+            LoweredRecoverableAbi, LoweredRoutine, LoweredRoutineId, LoweredRoutineType,
+            LoweredSourceMap, LoweredTerminator, LoweredType, LoweredTypeDecl, LoweredTypeDeclKind,
+            LoweredTypeId, LoweredTypeTable, LoweredVariantLayout, LoweredWorkspace,
+        };
+        use fol_resolver::{PackageIdentity, PackageSourceKind, SourceUnitId, SymbolId};
+        use fol_types::{FloatWidth, IntWidth};
+        use std::collections::BTreeMap;
+
+        let entry_id = PackageIdentity {
+            source_kind: PackageSourceKind::Entry,
+            canonical_root: "/workspace/wasm_cmp_test".to_string(),
+            display_name: "app".to_string(),
+        };
+        let mut table = LoweredTypeTable::new();
+        let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+        let t_f64 = table.intern_builtin(LoweredBuiltinType::Float(FloatWidth::F64));
+        let t_bol = table.intern_builtin(LoweredBuiltinType::Bool);
+        let t_opt = table.intern(LoweredType::Optional { inner: t_i64 });
+        let t_arr = table.intern(LoweredType::Array {
+            element_type: t_i64,
+            size: Some(64),
+        });
+        let t_fn = table.intern(LoweredType::Routine(LoweredRoutineType {
+            params: Vec::new(),
+            return_type: Some(t_i64),
+            error_type: None,
+        }));
+        let t_fbox = table.intern(LoweredType::Record {
+            fields: BTreeMap::from([("x".to_string(), t_f64)]),
+            finalized: false,
+            nominal: None,
+        });
+        let t_ent = table.intern(LoweredType::Entry {
+            variants: BTreeMap::from([("First".to_string(), None), ("Second".to_string(), None)]),
+        });
+        let t_main_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+            params: vec![t_i64, t_i64, t_i64, t_i64],
+            return_type: Some(t_i64),
+            error_type: None,
+        }));
+
+        let make_const_fn = |id: usize, name: &str, val: i64| -> LoweredRoutine {
+            let mut r = LoweredRoutine::new(LoweredRoutineId(id), name, LoweredBlockId(0));
+            r.signature = Some(t_fn);
+            let l0 = r.locals.push(LoweredLocal {
+                id: LoweredLocalId(0),
+                type_id: Some(t_i64),
+                name: None,
+            });
+            let i0 = r.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: Some(l0),
+                kind: LoweredInstrKind::Const(LoweredOperand::Int(val.into())),
+            });
+            let _ = r.blocks.push(LoweredBlock {
+                id: LoweredBlockId(0),
+                instructions: vec![i0],
+                terminator: Some(LoweredTerminator::Return { value: Some(l0) }),
+            });
+            r
+        };
+
+        let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+        main.signature = Some(t_main_sig);
+        for p in 0..4 {
+            let lid = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(p),
+                type_id: Some(t_i64),
+                name: None,
+            });
+            main.params.push(lid);
+        }
+        let mut instrs = Vec::new();
+        let new_local = |r: &mut LoweredRoutine, ty: LoweredTypeId| -> LoweredLocalId {
+            let id = LoweredLocalId(r.locals.len());
+            r.locals.push(LoweredLocal {
+                id,
+                type_id: Some(ty),
+                name: None,
+            })
+        };
+        let emit = |r: &mut LoweredRoutine,
+                    ins: &mut Vec<LoweredInstrId>,
+                    res: Option<LoweredLocalId>,
+                    kind: LoweredInstrKind| {
+            let id = LoweredInstrId(r.instructions.len());
+            r.instructions.push(LoweredInstr {
+                id,
+                result: res,
+                kind,
+            });
+            ins.push(id);
+        };
+
+        let l_acc = new_local(&mut main, t_i64);
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_acc),
+            LoweredInstrKind::Const(LoweredOperand::Int(0)),
+        );
+
+        let check_cmp = |r: &mut LoweredRoutine,
+                         ins: &mut Vec<LoweredInstrId>,
+                         op: LoweredBinaryOp,
+                         lhs: LoweredLocalId,
+                         rhs: LoweredLocalId,
+                         expected: bool| {
+            let b_res = new_local(r, t_bol);
+            let b_exp = new_local(r, t_bol);
+            let b_ok = new_local(r, t_bol);
+            let i_ok = new_local(r, t_i64);
+            let i_sum = new_local(r, t_i64);
+            emit(
+                r,
+                ins,
+                Some(b_res),
+                LoweredInstrKind::BinaryOp {
+                    op,
+                    left: lhs,
+                    right: rhs,
+                },
+            );
+            emit(
+                r,
+                ins,
+                Some(b_exp),
+                LoweredInstrKind::Const(LoweredOperand::Bool(expected)),
+            );
+            emit(
+                r,
+                ins,
+                Some(b_ok),
+                LoweredInstrKind::BinaryOp {
+                    op: LoweredBinaryOp::Eq,
+                    left: b_res,
+                    right: b_exp,
+                },
+            );
+            emit(
+                r,
+                ins,
+                Some(i_ok),
+                LoweredInstrKind::Cast {
+                    operand: b_ok,
+                    target_type: t_i64,
+                },
+            );
+            emit(
+                r,
+                ins,
+                Some(i_sum),
+                LoweredInstrKind::BinaryOp {
+                    op: LoweredBinaryOp::Add,
+                    left: l_acc,
+                    right: i_ok,
+                },
+            );
+            emit(
+                r,
+                ins,
+                None,
+                LoweredInstrKind::StoreLocal {
+                    local: l_acc,
+                    value: i_sum,
+                },
+            );
+        };
+
+        // 1. Float-bearing record with NaN (6 checks).
+        let l_nan = new_local(&mut main, t_f64);
+        let l_one = new_local(&mut main, t_f64);
+        let l_rnan = new_local(&mut main, t_fbox);
+        let l_rone = new_local(&mut main, t_fbox);
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_nan),
+            LoweredInstrKind::Const(LoweredOperand::Float(f64::NAN.to_bits())),
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_one),
+            LoweredInstrKind::Const(LoweredOperand::Float(1.0f64.to_bits())),
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_rnan),
+            LoweredInstrKind::ConstructRecord {
+                type_id: t_fbox,
+                fields: vec![("x".to_string(), l_nan)],
+            },
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_rone),
+            LoweredInstrKind::ConstructRecord {
+                type_id: t_fbox,
+                fields: vec![("x".to_string(), l_one)],
+            },
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Eq,
+            l_rnan,
+            l_rnan,
+            false,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Ne,
+            l_rnan,
+            l_rnan,
+            true,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Lt,
+            l_rnan,
+            l_rone,
+            false,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Le,
+            l_rnan,
+            l_rone,
+            false,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Gt,
+            l_rnan,
+            l_rone,
+            false,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Ge,
+            l_rnan,
+            l_rone,
+            false,
+        );
+
+        // 2. Optional Some < Nil ordering (4 checks).
+        let l_c5 = new_local(&mut main, t_i64);
+        let l_some = new_local(&mut main, t_opt);
+        let l_nil = new_local(&mut main, t_opt);
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_c5),
+            LoweredInstrKind::Const(LoweredOperand::Int(5)),
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_some),
+            LoweredInstrKind::ConstructOptional {
+                type_id: t_opt,
+                value: Some(l_c5),
+            },
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_nil),
+            LoweredInstrKind::ConstructOptional {
+                type_id: t_opt,
+                value: None,
+            },
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Lt,
+            l_some,
+            l_nil,
+            true,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Gt,
+            l_nil,
+            l_some,
+            true,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Ne,
+            l_some,
+            l_nil,
+            true,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Eq,
+            l_nil,
+            l_nil,
+            true,
+        );
+
+        // 3. Routine == / != via table_idx + env_ptr (3 checks).
+        let l_fa1 = new_local(&mut main, t_fn);
+        let l_fa2 = new_local(&mut main, t_fn);
+        let l_fb = new_local(&mut main, t_fn);
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_fa1),
+            LoweredInstrKind::RoutineRef {
+                routine: LoweredRoutineId(1),
+            },
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_fa2),
+            LoweredInstrKind::RoutineRef {
+                routine: LoweredRoutineId(1),
+            },
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_fb),
+            LoweredInstrKind::RoutineRef {
+                routine: LoweredRoutineId(2),
+            },
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Eq,
+            l_fa1,
+            l_fa2,
+            true,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Ne,
+            l_fa1,
+            l_fb,
+            true,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Eq,
+            l_fa1,
+            l_fb,
+            false,
+        );
+
+        // 4. Non-monotonic Entry discriminants: First(tag=10) < Second(tag=2) (3 checks).
+        let l_e1 = new_local(&mut main, t_ent);
+        let l_e2 = new_local(&mut main, t_ent);
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_e1),
+            LoweredInstrKind::ConstructEntry {
+                type_id: t_ent,
+                variant: "First".to_string(),
+                payload: None,
+            },
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_e2),
+            LoweredInstrKind::ConstructEntry {
+                type_id: t_ent,
+                variant: "Second".to_string(),
+                payload: None,
+            },
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Lt,
+            l_e1,
+            l_e2,
+            true,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Gt,
+            l_e2,
+            l_e1,
+            true,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Lt,
+            l_e2,
+            l_e1,
+            false,
+        );
+
+        // 5. Large array counted comparison loop: arr[int, 64] (3 checks).
+        let l_a1 = new_local(&mut main, t_arr);
+        let l_a2 = new_local(&mut main, t_arr);
+        let l_idx63 = new_local(&mut main, t_i64);
+        let l_v7 = new_local(&mut main, t_i64);
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_idx63),
+            LoweredInstrKind::Const(LoweredOperand::Int(63)),
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_v7),
+            LoweredInstrKind::Const(LoweredOperand::Int(7)),
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Eq,
+            l_a1,
+            l_a2,
+            true,
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            None,
+            LoweredInstrKind::StoreIndex {
+                base: l_a2,
+                path: Vec::new(),
+                index: l_idx63,
+                value: l_v7,
+            },
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Lt,
+            l_a1,
+            l_a2,
+            true,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Ne,
+            l_a1,
+            l_a2,
+            true,
+        );
+
+        let b_op = new_local(&mut main, t_bol);
+        let i_one = new_local(&mut main, t_i64);
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(i_one),
+            LoweredInstrKind::Const(LoweredOperand::Int(1)),
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(b_op),
+            LoweredInstrKind::BinaryOp {
+                op: LoweredBinaryOp::Eq,
+                left: LoweredLocalId(0),
+                right: i_one,
+            },
+        );
+        let _ = main.blocks.push(LoweredBlock {
+            id: LoweredBlockId(0),
+            instructions: instrs,
+            terminator: Some(LoweredTerminator::Branch {
+                condition: b_op,
+                then_block: LoweredBlockId(1),
+                else_block: LoweredBlockId(2),
+            }),
+        });
+
+        // Block 1 (op == 1): COUNTER = COUNTER + a; return COUNTER.
+        let mut b1_instrs = Vec::new();
+        let l_cur = new_local(&mut main, t_i64);
+        let l_next = new_local(&mut main, t_i64);
+        emit(
+            &mut main,
+            &mut b1_instrs,
+            Some(l_cur),
+            LoweredInstrKind::LoadGlobal {
+                global: LoweredGlobalId(0),
+            },
+        );
+        emit(
+            &mut main,
+            &mut b1_instrs,
+            Some(l_next),
+            LoweredInstrKind::BinaryOp {
+                op: LoweredBinaryOp::Add,
+                left: l_cur,
+                right: LoweredLocalId(1),
+            },
+        );
+        emit(
+            &mut main,
+            &mut b1_instrs,
+            None,
+            LoweredInstrKind::StoreGlobal {
+                global: LoweredGlobalId(0),
+                value: l_next,
+            },
+        );
+        let _ = main.blocks.push(LoweredBlock {
+            id: LoweredBlockId(1),
+            instructions: b1_instrs,
+            terminator: Some(LoweredTerminator::Return {
+                value: Some(l_next),
+            }),
+        });
+
+        // Block 2 (op == 0): return aggregate comparison score.
+        let _ = main.blocks.push(LoweredBlock {
+            id: LoweredBlockId(2),
+            instructions: Vec::new(),
+            terminator: Some(LoweredTerminator::Return { value: Some(l_acc) }),
+        });
+
+        let mut pkg = LoweredPackage::new(LoweredPackageId(0), entry_id.clone());
+        pkg.globals.push(LoweredGlobalId(0));
+        pkg.global_decls.insert(
+            LoweredGlobalId(0),
+            LoweredGlobal {
+                id: LoweredGlobalId(0),
+                symbol_id: SymbolId(50),
+                source_unit_id: SourceUnitId(0),
+                name: "COUNTER".to_string(),
+                type_id: t_i64,
+                mutable: true,
+                initializer: Some(LoweredGlobalInit::Operand(LoweredOperand::Int(5))),
+            },
+        );
+        pkg.type_decls.insert(
+            SymbolId(1),
+            LoweredTypeDecl {
+                symbol_id: SymbolId(1),
+                source_unit_id: SourceUnitId(0),
+                name: "FltBox".to_string(),
+                runtime_type: t_fbox,
+                kind: LoweredTypeDeclKind::Record {
+                    fields: vec![LoweredFieldLayout {
+                        name: "x".to_string(),
+                        type_id: t_f64,
+                    }],
+                },
+            },
+        );
+        pkg.type_decls.insert(
+            SymbolId(2),
+            LoweredTypeDecl {
+                symbol_id: SymbolId(2),
+                source_unit_id: SourceUnitId(0),
+                name: "NonMono".to_string(),
+                runtime_type: t_ent,
+                kind: LoweredTypeDeclKind::Entry {
+                    variants: vec![
+                        LoweredVariantLayout {
+                            name: "First".to_string(),
+                            payload_type: None,
+                            discriminant: 10,
+                            explicit: true,
+                        },
+                        LoweredVariantLayout {
+                            name: "Second".to_string(),
+                            payload_type: None,
+                            discriminant: 2,
+                            explicit: true,
+                        },
+                    ],
+                },
+            },
+        );
+        pkg.routines.extend([
+            LoweredRoutineId(0),
+            LoweredRoutineId(1),
+            LoweredRoutineId(2),
+        ]);
+        pkg.routine_decls.insert(LoweredRoutineId(0), main);
+        pkg.routine_decls
+            .insert(LoweredRoutineId(1), make_const_fn(1, "fn_a", 1));
+        pkg.routine_decls
+            .insert(LoweredRoutineId(2), make_const_fn(2, "fn_b", 2));
+        let mut pkgs = BTreeMap::new();
+        pkgs.insert(entry_id.clone(), pkg);
+        let ws = LoweredWorkspace::new(
+            entry_id.clone(),
+            pkgs,
+            vec![LoweredEntryCandidate {
+                package_identity: entry_id,
+                routine_id: LoweredRoutineId(0),
+                name: "main".to_string(),
+            }],
+            table,
+            LoweredSourceMap::new(),
+            LoweredRecoverableAbi::v1(t_bol),
+        );
+
+        let sess = BackendSession::new(ws);
+        let cfg = wasm32_config("cmp");
+        let plan = check_wasm32_direct_eligibility(&sess, &cfg).expect("cmp plan");
+        let bytes = emit_wasm32_module(&sess, &cfg, &plan).expect("cmp wasm");
+        assert_eq!(seal_module(&bytes).unwrap(), bytes);
+        run_wasm_js(
+            "wasm_agg_cmp",
+            &bytes,
+            r#"
+assertEq(call(0), 19n, "all 19 aggregate comparison checks");
+assertEq(call(1, 10n), 15n, "mutable global COUNTER += 10");
+assertEq(call(1, 27n), 42n, "mutable global COUNTER += 27");
+"#,
+        );
+    }
+
+    #[test]
+    fn wasm32_direct_call_indirect_without_routine_refs_validates_and_traps_on_null() {
+        use fol_lower::{
+            LoweredBinaryOp, LoweredBlock, LoweredBlockId, LoweredBuiltinType,
+            LoweredEntryCandidate, LoweredInstr, LoweredInstrId, LoweredInstrKind, LoweredLocal,
+            LoweredLocalId, LoweredOperand, LoweredPackage, LoweredPackageId,
+            LoweredRecoverableAbi, LoweredRoutine, LoweredRoutineId, LoweredRoutineType,
+            LoweredSourceMap, LoweredTerminator, LoweredType, LoweredTypeTable, LoweredWorkspace,
+        };
+        use fol_resolver::{PackageIdentity, PackageSourceKind};
+        use fol_types::IntWidth;
+        use std::collections::BTreeMap;
+
+        let entry_id = PackageIdentity {
+            source_kind: PackageSourceKind::Entry,
+            canonical_root: "/workspace/wasm_null_indirect".to_string(),
+            display_name: "app".to_string(),
+        };
+        let mut table = LoweredTypeTable::new();
+        let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+        let t_bol = table.intern_builtin(LoweredBuiltinType::Bool);
+        let t_fn = table.intern(LoweredType::Routine(LoweredRoutineType {
+            params: vec![t_i64],
+            return_type: Some(t_i64),
+            error_type: None,
+        }));
+        let t_main_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+            params: vec![t_i64, t_i64, t_i64, t_i64],
+            return_type: Some(t_i64),
+            error_type: None,
+        }));
+
+        let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+        main.signature = Some(t_main_sig);
+        for p in 0..4 {
+            let lid = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(p),
+                type_id: Some(t_i64),
+                name: None,
+            });
+            main.params.push(lid);
+        }
+        let l_one = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(4),
+            type_id: Some(t_i64),
+            name: None,
+        });
+        let l_cond = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(5),
+            type_id: Some(t_bol),
+            name: None,
+        });
+        let l_fn = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(6),
+            type_id: Some(t_fn),
+            name: None,
+        });
+        let l_call_res = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(7),
+            type_id: Some(t_i64),
+            name: None,
+        });
+        let l_ok = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(8),
+            type_id: Some(t_i64),
+            name: None,
+        });
+
+        let i0 = main.instructions.push(LoweredInstr {
+            id: LoweredInstrId(0),
+            result: Some(l_one),
+            kind: LoweredInstrKind::Const(LoweredOperand::Int(1)),
+        });
+        let i1 = main.instructions.push(LoweredInstr {
+            id: LoweredInstrId(1),
+            result: Some(l_cond),
+            kind: LoweredInstrKind::BinaryOp {
+                op: LoweredBinaryOp::Eq,
+                left: LoweredLocalId(0),
+                right: l_one,
+            },
+        });
+        let i2 = main.instructions.push(LoweredInstr {
+            id: LoweredInstrId(2),
+            result: Some(l_call_res),
+            kind: LoweredInstrKind::CallIndirect {
+                callee: l_fn,
+                args: vec![LoweredLocalId(1)],
+                error_type: None,
+            },
+        });
+        let i3 = main.instructions.push(LoweredInstr {
+            id: LoweredInstrId(3),
+            result: Some(l_ok),
+            kind: LoweredInstrKind::Const(LoweredOperand::Int(77)),
+        });
+
+        let _ = main.blocks.push(LoweredBlock {
+            id: LoweredBlockId(0),
+            instructions: vec![i0, i1],
+            terminator: Some(LoweredTerminator::Branch {
+                condition: l_cond,
+                then_block: LoweredBlockId(1),
+                else_block: LoweredBlockId(2),
+            }),
+        });
+        let _ = main.blocks.push(LoweredBlock {
+            id: LoweredBlockId(1),
+            instructions: vec![i2],
+            terminator: Some(LoweredTerminator::Return {
+                value: Some(l_call_res),
+            }),
+        });
+        let _ = main.blocks.push(LoweredBlock {
+            id: LoweredBlockId(2),
+            instructions: vec![i3],
+            terminator: Some(LoweredTerminator::Return { value: Some(l_ok) }),
+        });
+
+        let mut pkg = LoweredPackage::new(LoweredPackageId(0), entry_id.clone());
+        pkg.routines.push(LoweredRoutineId(0));
+        pkg.routine_decls.insert(LoweredRoutineId(0), main);
+        let mut pkgs = BTreeMap::new();
+        pkgs.insert(entry_id.clone(), pkg);
+        let ws = LoweredWorkspace::new(
+            entry_id.clone(),
+            pkgs,
+            vec![LoweredEntryCandidate {
+                package_identity: entry_id,
+                routine_id: LoweredRoutineId(0),
+                name: "main".to_string(),
+            }],
+            table,
+            LoweredSourceMap::new(),
+            LoweredRecoverableAbi::v1(t_bol),
+        );
+
+        let sess = BackendSession::new(ws);
+        let cfg = wasm32_config("null_indirect");
+        let plan = check_wasm32_direct_eligibility(&sess, &cfg).expect("eligible");
+        let bytes = emit_wasm32_module(&sess, &cfg, &plan).expect("emit wasm");
+        assert_eq!(seal_module(&bytes).unwrap(), bytes);
+        run_wasm_js(
+            "wasm_null_indirect",
+            &bytes,
+            r#"
+assertEq(call(0), 77n, "non-indirect path");
+expectTrap(() => call(1, 5n), "CallIndirect on null slot 0 traps");
+assertEq(call(0), 77n, "recovers after CallIndirect trap");
+"#,
+        );
+    }
+
+    #[test]
+    fn wasm32_direct_zero_sized_frame_empty_record_and_empty_array() {
+        use fol_lower::{
+            LoweredBinaryOp, LoweredBlock, LoweredBlockId, LoweredBuiltinType,
+            LoweredEntryCandidate, LoweredInstr, LoweredInstrId, LoweredInstrKind,
+            LoweredLinearKind, LoweredLocal, LoweredLocalId, LoweredOperand, LoweredPackage,
+            LoweredPackageId, LoweredRecoverableAbi, LoweredRoutine, LoweredRoutineId,
+            LoweredRoutineType, LoweredSourceMap, LoweredTerminator, LoweredType, LoweredTypeDecl,
+            LoweredTypeDeclKind, LoweredTypeId, LoweredTypeTable, LoweredWorkspace,
+        };
+        use fol_resolver::{PackageIdentity, PackageSourceKind, SourceUnitId, SymbolId};
+        use fol_types::IntWidth;
+        use std::collections::BTreeMap;
+
+        let entry_id = PackageIdentity {
+            source_kind: PackageSourceKind::Entry,
+            canonical_root: "/workspace/wasm_zst_test".to_string(),
+            display_name: "app".to_string(),
+        };
+        let mut table = LoweredTypeTable::new();
+        let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+        let t_bol = table.intern_builtin(LoweredBuiltinType::Bool);
+        let t_empty_rec = table.intern(LoweredType::Record {
+            fields: BTreeMap::new(),
+            finalized: false,
+            nominal: None,
+        });
+        let t_empty_arr = table.intern(LoweredType::Array {
+            element_type: t_i64,
+            size: Some(0),
+        });
+        let t_zst_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+            params: vec![t_empty_rec],
+            return_type: Some(t_empty_rec),
+            error_type: None,
+        }));
+        let t_main_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+            params: vec![t_i64, t_i64, t_i64, t_i64],
+            return_type: Some(t_i64),
+            error_type: None,
+        }));
+
+        // Helper routine with frame_size == 0 (only zero-sized locals!).
+        let mut zst_fn = LoweredRoutine::new(LoweredRoutineId(1), "zst_helper", LoweredBlockId(0));
+        zst_fn.signature = Some(t_zst_sig);
+        let z_param = zst_fn.locals.push(LoweredLocal {
+            id: LoweredLocalId(0),
+            type_id: Some(t_empty_rec),
+            name: None,
+        });
+        zst_fn.params.push(z_param);
+        let z_rec = zst_fn.locals.push(LoweredLocal {
+            id: LoweredLocalId(1),
+            type_id: Some(t_empty_rec),
+            name: None,
+        });
+        let z_arr = zst_fn.locals.push(LoweredLocal {
+            id: LoweredLocalId(2),
+            type_id: Some(t_empty_arr),
+            name: None,
+        });
+        let zi0 = zst_fn.instructions.push(LoweredInstr {
+            id: LoweredInstrId(0),
+            result: Some(z_rec),
+            kind: LoweredInstrKind::ConstructRecord {
+                type_id: t_empty_rec,
+                fields: Vec::new(),
+            },
+        });
+        let zi1 = zst_fn.instructions.push(LoweredInstr {
+            id: LoweredInstrId(1),
+            result: Some(z_arr),
+            kind: LoweredInstrKind::ConstructLinear {
+                kind: LoweredLinearKind::Array,
+                type_id: t_empty_arr,
+                elements: Vec::new(),
+            },
+        });
+        let _ = zst_fn.blocks.push(LoweredBlock {
+            id: LoweredBlockId(0),
+            instructions: vec![zi0, zi1],
+            terminator: Some(LoweredTerminator::Return { value: Some(z_rec) }),
+        });
+
+        let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+        main.signature = Some(t_main_sig);
+        for p in 0..4 {
+            let lid = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(p),
+                type_id: Some(t_i64),
+                name: None,
+            });
+            main.params.push(lid);
+        }
+        let mut instrs = Vec::new();
+        let new_local = |r: &mut LoweredRoutine, ty: LoweredTypeId| -> LoweredLocalId {
+            let id = LoweredLocalId(r.locals.len());
+            r.locals.push(LoweredLocal {
+                id,
+                type_id: Some(ty),
+                name: None,
+            })
+        };
+        let emit = |r: &mut LoweredRoutine,
+                    ins: &mut Vec<LoweredInstrId>,
+                    res: Option<LoweredLocalId>,
+                    kind: LoweredInstrKind| {
+            let id = LoweredInstrId(r.instructions.len());
+            r.instructions.push(LoweredInstr {
+                id,
+                result: res,
+                kind,
+            });
+            ins.push(id);
+        };
+
+        let l_acc = new_local(&mut main, t_i64);
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_acc),
+            LoweredInstrKind::Const(LoweredOperand::Int(0)),
+        );
+        let l_r1 = new_local(&mut main, t_empty_rec);
+        let l_r2 = new_local(&mut main, t_empty_rec);
+        let l_a1 = new_local(&mut main, t_empty_arr);
+        let l_a2 = new_local(&mut main, t_empty_arr);
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_r1),
+            LoweredInstrKind::ConstructRecord {
+                type_id: t_empty_rec,
+                fields: Vec::new(),
+            },
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_r2),
+            LoweredInstrKind::Call {
+                callee: LoweredRoutineId(1),
+                args: vec![l_r1],
+                error_type: None,
+            },
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_a1),
+            LoweredInstrKind::ConstructLinear {
+                kind: LoweredLinearKind::Array,
+                type_id: t_empty_arr,
+                elements: Vec::new(),
+            },
+        );
+        emit(
+            &mut main,
+            &mut instrs,
+            Some(l_a2),
+            LoweredInstrKind::ConstructLinear {
+                kind: LoweredLinearKind::Array,
+                type_id: t_empty_arr,
+                elements: Vec::new(),
+            },
+        );
+
+        let check_cmp = |r: &mut LoweredRoutine,
+                         ins: &mut Vec<LoweredInstrId>,
+                         op: LoweredBinaryOp,
+                         lhs: LoweredLocalId,
+                         rhs: LoweredLocalId,
+                         expected: bool| {
+            let b_res = new_local(r, t_bol);
+            let b_exp = new_local(r, t_bol);
+            let b_ok = new_local(r, t_bol);
+            let i_ok = new_local(r, t_i64);
+            let i_sum = new_local(r, t_i64);
+            emit(
+                r,
+                ins,
+                Some(b_res),
+                LoweredInstrKind::BinaryOp {
+                    op,
+                    left: lhs,
+                    right: rhs,
+                },
+            );
+            emit(
+                r,
+                ins,
+                Some(b_exp),
+                LoweredInstrKind::Const(LoweredOperand::Bool(expected)),
+            );
+            emit(
+                r,
+                ins,
+                Some(b_ok),
+                LoweredInstrKind::BinaryOp {
+                    op: LoweredBinaryOp::Eq,
+                    left: b_res,
+                    right: b_exp,
+                },
+            );
+            emit(
+                r,
+                ins,
+                Some(i_ok),
+                LoweredInstrKind::Cast {
+                    operand: b_ok,
+                    target_type: t_i64,
+                },
+            );
+            emit(
+                r,
+                ins,
+                Some(i_sum),
+                LoweredInstrKind::BinaryOp {
+                    op: LoweredBinaryOp::Add,
+                    left: l_acc,
+                    right: i_ok,
+                },
+            );
+            emit(
+                r,
+                ins,
+                None,
+                LoweredInstrKind::StoreLocal {
+                    local: l_acc,
+                    value: i_sum,
+                },
+            );
+        };
+
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Eq,
+            l_r1,
+            l_r2,
+            true,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Ne,
+            l_r1,
+            l_r2,
+            false,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Lt,
+            l_r1,
+            l_r2,
+            false,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Le,
+            l_r1,
+            l_r2,
+            true,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Eq,
+            l_a1,
+            l_a2,
+            true,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Gt,
+            l_a1,
+            l_a2,
+            false,
+        );
+        check_cmp(
+            &mut main,
+            &mut instrs,
+            LoweredBinaryOp::Ge,
+            l_a1,
+            l_a2,
+            true,
+        );
+
+        let _ = main.blocks.push(LoweredBlock {
+            id: LoweredBlockId(0),
+            instructions: instrs,
+            terminator: Some(LoweredTerminator::Return { value: Some(l_acc) }),
+        });
+
+        let mut pkg = LoweredPackage::new(LoweredPackageId(0), entry_id.clone());
+        pkg.type_decls.insert(
+            SymbolId(1),
+            LoweredTypeDecl {
+                symbol_id: SymbolId(1),
+                source_unit_id: SourceUnitId(0),
+                name: "Empty".to_string(),
+                runtime_type: t_empty_rec,
+                kind: LoweredTypeDeclKind::Record { fields: Vec::new() },
+            },
+        );
+        pkg.routines
+            .extend([LoweredRoutineId(0), LoweredRoutineId(1)]);
+        pkg.routine_decls.insert(LoweredRoutineId(0), main);
+        pkg.routine_decls.insert(LoweredRoutineId(1), zst_fn);
+        let mut pkgs = BTreeMap::new();
+        pkgs.insert(entry_id.clone(), pkg);
+        let ws = LoweredWorkspace::new(
+            entry_id.clone(),
+            pkgs,
+            vec![LoweredEntryCandidate {
+                package_identity: entry_id,
+                routine_id: LoweredRoutineId(0),
+                name: "main".to_string(),
+            }],
+            table,
+            LoweredSourceMap::new(),
+            LoweredRecoverableAbi::v1(t_bol),
+        );
+
+        let sess = BackendSession::new(ws);
+        let cfg = wasm32_config("zst");
+        let plan = check_wasm32_direct_eligibility(&sess, &cfg).expect("zst eligible");
+        let bytes = emit_wasm32_module(&sess, &cfg, &plan).expect("zst wasm");
+        assert_eq!(seal_module(&bytes).unwrap(), bytes);
+        run_wasm_js(
+            "wasm_zst",
+            &bytes,
+            r#"assertEq(call(0), 7n, "empty record & empty array ZST checks");"#,
+        );
+    }
+
+    #[test]
+    fn wasm32_direct_shadow_stack_overflow_traps_cleanly_and_oversized_frame_rejected() {
+        let src = r#"
+fun[] deep_stack(n: int): int = {
+    var[mut] buf: arr[int, 512];
+    buf[0] = n;
+    if (n <= 0) {
+        return buf[0];
+    };
+    return buf[0] + deep_stack(n - 1);
+};
+
+pro[] main(op, a, b, c: int): int = {
+    return deep_stack(a);
+};
+"#;
+        let bytes = compile_wasm32_module("wasm_stack_ov", src);
+        run_wasm_js(
+            "wasm_stack_ov",
+            &bytes,
+            r#"
+assertEq(call(0, 10n), 55n, "depth 10 fits in 128 KiB shadow stack");
+expectTrap(() => call(0, 40n), "depth 40 overflows 128 KiB shadow stack");
+assertEq(call(0, 10n), 55n, "depth 10 succeeds cleanly after shadow stack overflow");
+"#,
+        );
+
+        // Single frame > STACK_BYTES - 16 must fail emission with BackendError (not wrap u32).
+        let huge_src = r#"
+pro[] main(op, a, b, c: int): int = {
+    var buf: arr[int, 20000];
+    return buf[0];
+};
+"#;
+        let huge_dir = fol_testkit::TempFixture::new("wasm_huge_frame");
+        fs::create_dir_all(huge_dir.path()).unwrap();
+        let huge_entry = huge_dir.path().join("main.fol");
+        fs::write(&huge_entry, huge_src).unwrap();
+        let huge_ws = lowered_workspace_from_browser_wasm_entry_path(&huge_entry);
+        let huge_sess = BackendSession::new(huge_ws);
+        let cfg = wasm32_config("huge");
+        let plan = check_wasm32_direct_eligibility(&huge_sess, &cfg).expect("eligible");
+        let err = emit_wasm32_module(&huge_sess, &cfg, &plan).unwrap_err();
+        assert!(
+            err.message().contains("exceeds shadow stack capacity"),
+            "unexpected error: {err}"
+        );
+
+        // keep_build_dir on non-DirectDev target is rejected cleanly.
+        let mut keep_cfg = wasm32_config("keep");
+        keep_cfg.target = BackendTarget::Rust;
+        keep_cfg.keep_build_dir = true;
+        let keep_err = check_wasm32_direct_eligibility(&huge_sess, &keep_cfg).unwrap_err();
+        assert_eq!(keep_err.code, "keep-build-dir");
+    }
+}

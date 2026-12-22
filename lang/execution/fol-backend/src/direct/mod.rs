@@ -8,6 +8,7 @@ pub mod opt;
 pub mod regalloc;
 pub mod riscv64;
 pub mod runtime_archive;
+pub mod wasm32;
 pub mod x86_64;
 
 #[cfg(test)]
@@ -16,8 +17,9 @@ mod tests;
 pub use aarch64::emit_aarch64_object;
 pub use eligibility::{
     check_aarch64_object_entry_eligibility, check_direct_eligibility,
-    check_riscv64_object_entry_eligibility, is_supported_runtime_hook, DirectEligibilityPlan,
-    DirectIneligibleReason, SUPPORTED_RUNTIME_HOOKS,
+    check_riscv64_object_entry_eligibility, check_wasm32_direct_eligibility,
+    is_supported_runtime_hook, DirectEligibilityPlan, DirectIneligibleReason,
+    SUPPORTED_RUNTIME_HOOKS,
 };
 pub use layout::{
     align_up, checked_align_up, EntryLayout, EntryVariantLayout, FieldOffset, FrameLayout,
@@ -30,6 +32,7 @@ pub use runtime_archive::{
     cached_direct_runtime_archive, cached_direct_runtime_archive_from_source,
     direct_runtime_cache_key, direct_runtime_domain, DIRECT_RUNTIME_ARCHIVE_NAME,
 };
+pub use wasm32::{emit_direct_browser_wasm_module, emit_wasm32_module};
 pub use x86_64::emit_x86_64_object;
 
 use crate::{

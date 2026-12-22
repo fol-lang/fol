@@ -677,7 +677,17 @@ pub fn is_supported_runtime_hook(name: &str) -> bool {
 }
 
 fn is_pure_fol_arch(arch: TargetArch) -> bool {
-    matches!(arch, TargetArch::Aarch64 | TargetArch::Riscv64Gc)
+    matches!(
+        arch,
+        TargetArch::Aarch64 | TargetArch::Riscv64Gc | TargetArch::Wasm32
+    )
+}
+
+fn is_browser_wasm_hook(name: &str) -> bool {
+    matches!(
+        name,
+        "browser_resize" | "browser_len" | "browser_pages" | "browser_get" | "browser_put"
+    )
 }
 
 fn is_pure_fol_inline_hook(name: &str) -> bool {
@@ -1143,6 +1153,53 @@ pub fn check_riscv64_object_entry_eligibility(
     check_pure_fol_object_entry_eligibility(session, config, TargetArch::Riscv64Gc)
 }
 
+/// Validates a core browser-Wasm workspace for direct `wasm32` binary emission.
+pub fn check_wasm32_direct_eligibility(
+    session: &BackendSession,
+    config: &BackendConfig,
+) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
+    if config.mode != BackendMode::BuildArtifact {
+        return Err(DirectIneligibleReason::new(
+            "wasm32-mode",
+            format!("mode '{}' is not build-artifact", config.mode.as_str()),
+        ));
+    }
+    if config.machine_target.arch() != TargetArch::Wasm32
+        || config.machine_target.execution() != TargetExecution::BrowserWasm
+    {
+        return Err(DirectIneligibleReason::new(
+            "wasm32-target",
+            format!(
+                "target '{}' is not a browser wasm32 target",
+                config.machine_target.as_str()
+            ),
+        ));
+    }
+    if config.fol_model != crate::BackendFolModel::Core {
+        return Err(DirectIneligibleReason::new(
+            "wasm32-fol-model",
+            "browser Wasm direct backend requires core FOL model",
+        ));
+    }
+    if config.keep_build_dir && config.target != crate::BackendTarget::DirectDev {
+        return Err(DirectIneligibleReason::new(
+            "keep-build-dir",
+            "keep-build-dir preserves the generated Rust crate via the standard backend",
+        ));
+    }
+    if config.board().is_some()
+        || config.auxiliary_rust_plan.is_some()
+        || config.abi_exports.is_some()
+        || !config.sanitizers.is_empty()
+    {
+        return Err(DirectIneligibleReason::new(
+            "wasm32-config",
+            "browser Wasm direct backend rejects boards, auxiliary crates, C ABI exports, and sanitizers",
+        ));
+    }
+    check_pure_fol_object_entry_eligibility(session, config, TargetArch::Wasm32)
+}
+
 fn check_pure_fol_object_entry_eligibility(
     session: &BackendSession,
     config: &BackendConfig,
@@ -1222,6 +1279,7 @@ fn check_workspace_eligibility(
     if is_pure_fol_arch(arch) && plan.needs_runtime_archive {
         let (code, name) = match arch {
             TargetArch::Riscv64Gc => ("riscv64-needs-runtime", "riscv64"),
+            TargetArch::Wasm32 => ("wasm32-needs-runtime", "wasm32"),
             _ => ("aarch64-needs-runtime", "aarch64"),
         };
         return Err(DirectIneligibleReason::new(
@@ -1682,30 +1740,61 @@ impl<'a> EligibilityChecker<'a> {
             if let Some(LoweredType::Routine(sig)) =
                 self.workspace.type_table().get(resolved_sig).cloned()
             {
-                if !entry_routine.params.is_empty() {
-                    self.needs_runtime_archive = true;
-                    for &param_ty in &sig.params {
-                        if !self.is_entry_cli_param_type(param_ty)? {
+                if self.arch == TargetArch::Wasm32 {
+                    let is_i64 = |ty_id: LoweredTypeId| -> Result<bool, DirectIneligibleReason> {
+                        let resolved = self.resolve_type_id(ty_id)?;
+                        Ok(matches!(
+                            self.workspace.type_table().get(resolved),
+                            Some(LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::I64)))
+                        ))
+                    };
+                    let params_ok = sig.params.len() == 4
+                        && sig
+                            .params
+                            .iter()
+                            .copied()
+                            .try_fold(true, |acc, ty| Ok(acc && is_i64(ty)?))?;
+                    let ret_ok = match sig.return_type {
+                        Some(ret_ty) => is_i64(ret_ty)?,
+                        None => false,
+                    };
+                    if !params_ok || !ret_ok || sig.error_type.is_some() {
+                        return Err(DirectIneligibleReason::new(
+                            "wasm32-entry-signature",
+                            "browser entry must take four int parameters, return int, and not report errors",
+                        ));
+                    }
+                } else {
+                    if !entry_routine.params.is_empty() {
+                        self.needs_runtime_archive = true;
+                        for &param_ty in &sig.params {
+                            if !self.is_entry_cli_param_type(param_ty)? {
+                                return Err(DirectIneligibleReason::new(
+                                    "entry-param-type",
+                                    format!(
+                                        "entry routine '{}' parameter type {:?} is unsupported for CLI parsing",
+                                        entry_routine.name, param_ty
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    if let Some(err_ty) = sig.error_type {
+                        self.needs_runtime_archive = true;
+                        if !self.is_scalar_or_str(err_ty)? {
                             return Err(DirectIneligibleReason::new(
-                                "entry-param-type",
-                                format!(
-                                    "entry routine '{}' parameter type {:?} is unsupported for CLI parsing",
-                                    entry_routine.name, param_ty
-                                ),
+                                "entry-aggregate-error",
+                                "entry routine recoverable error type is an aggregate",
                             ));
                         }
                     }
                 }
-                if let Some(err_ty) = sig.error_type {
-                    self.needs_runtime_archive = true;
-                    if !self.is_scalar_or_str(err_ty)? {
-                        return Err(DirectIneligibleReason::new(
-                            "entry-aggregate-error",
-                            "entry routine recoverable error type is an aggregate",
-                        ));
-                    }
-                }
             }
+        } else if self.arch == TargetArch::Wasm32 {
+            return Err(DirectIneligibleReason::new(
+                "wasm32-entry-signature",
+                "browser entry must take four int parameters, return int, and not report errors",
+            ));
         }
 
         self.enqueue_routine(entry_routine_id);
@@ -2067,6 +2156,15 @@ impl<'a> EligibilityChecker<'a> {
         }
         if self.arch == TargetArch::Riscv64Gc {
             return self.validate_riscv64_asm_spec(routine, spec);
+        }
+        if self.arch == TargetArch::Wasm32 {
+            return Err(DirectIneligibleReason::new(
+                "asm-unsupported-wasm32",
+                format!(
+                    "asm routine '{}' is unsupported in wasm32 direct backend",
+                    routine.name
+                ),
+            ));
         }
         let mut has_baseline_x86_64 = false;
         let mut has_feature_x86_64 = false;
@@ -2940,7 +3038,9 @@ impl<'a> EligibilityChecker<'a> {
                         format!("unknown runtime hook intrinsic id {:?}", intrinsic),
                     )
                 })?;
-                if !is_supported_runtime_hook(entry.name) {
+                let browser_hook =
+                    self.arch == TargetArch::Wasm32 && is_browser_wasm_hook(entry.name);
+                if !browser_hook && !is_supported_runtime_hook(entry.name) {
                     return Err(DirectIneligibleReason::new(
                         "runtime-hook-unsupported",
                         format!(
@@ -3042,7 +3142,7 @@ impl<'a> EligibilityChecker<'a> {
                     )?;
                 }
                 if is_pure_fol_arch(self.arch) {
-                    if !is_pure_fol_inline_hook(entry.name) {
+                    if !is_pure_fol_inline_hook(entry.name) && !browser_hook {
                         return Err(DirectIneligibleReason::new(
                             "pure-fol-unsupported-hook",
                             format!(
@@ -3094,6 +3194,30 @@ impl<'a> EligibilityChecker<'a> {
                     return Err(DirectIneligibleReason::new(
                         "cast-non-scalar",
                         "cast requires scalar or raw-pointer operand and target types",
+                    ));
+                }
+                let src_peeled = self.peel_wrappers(src_ty)?;
+                let dst_peeled = self.peel_wrappers(*target_type)?;
+                let src_is_flt = matches!(
+                    self.workspace.type_table().get(src_peeled),
+                    Some(LoweredType::Builtin(LoweredBuiltinType::Float(_)))
+                );
+                let dst_is_flt = matches!(
+                    self.workspace.type_table().get(dst_peeled),
+                    Some(LoweredType::Builtin(LoweredBuiltinType::Float(_)))
+                );
+                let src_is_ptr = matches!(
+                    self.workspace.type_table().get(src_peeled),
+                    Some(LoweredType::Pointer { .. })
+                );
+                let dst_is_ptr = matches!(
+                    self.workspace.type_table().get(dst_peeled),
+                    Some(LoweredType::Pointer { .. })
+                );
+                if (src_is_flt && dst_is_ptr) || (src_is_ptr && dst_is_flt) {
+                    return Err(DirectIneligibleReason::new(
+                        "cast-float-ptr",
+                        "casting between float and raw pointer is unsupported",
                     ));
                 }
             }
