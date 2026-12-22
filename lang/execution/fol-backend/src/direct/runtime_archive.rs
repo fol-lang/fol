@@ -250,7 +250,7 @@ fn direct_runtime_rustc_args(
         OsString::from("cdylib"),
         OsString::from("--edition=2021"),
         OsString::from("-C"),
-        OsString::from("opt-level=2"),
+        OsString::from("opt-level=3"),
         OsString::from("-C"),
         OsString::from(format!(
             "link-arg=-Wl,-soname,{DIRECT_RUNTIME_ARCHIVE_NAME}"

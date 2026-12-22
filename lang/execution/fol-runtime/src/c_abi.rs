@@ -1632,10 +1632,19 @@ pub extern "C" fn fol_rt_env_var(k_ptr: *const u8, k_len: u64, out: *mut FolCStr
 
 // Aligned byte storage and ordered sets / maps.
 
+const INLINE_BYTES_CAP: usize = 16;
+const INLINE_BYTES_ALIGN: usize = 8;
+
+#[derive(Clone, Copy)]
+union AlignedData {
+    inline: [u64; 2],
+    heap: *mut u8,
+}
+
 struct AlignedBytes {
-    ptr: *mut u8,
-    size: usize,
-    align: usize,
+    data: AlignedData,
+    size: u32,
+    align: u32,
 }
 
 unsafe impl Send for AlignedBytes {}
@@ -1646,12 +1655,27 @@ struct SendPtr(*mut u8);
 unsafe impl Send for SendPtr {}
 
 impl AlignedBytes {
+    #[inline]
+    fn fits_inline(size: usize, align: usize) -> bool {
+        size <= INLINE_BYTES_CAP && align <= INLINE_BYTES_ALIGN
+    }
+
+    #[inline]
+    fn pack_dims(size: usize, align: usize) -> (u32, u32) {
+        let s = u32::try_from(size)
+            .unwrap_or_else(|_| abort_fault("fol runtime fault: item size exceeds u32 range"));
+        let a = u32::try_from(align)
+            .unwrap_or_else(|_| abort_fault("fol runtime fault: item alignment exceeds u32 range"));
+        (s, a)
+    }
+
     fn zeroed(size: usize, align: usize) -> Self {
-        if size == 0 {
+        let (s, a) = Self::pack_dims(size, align);
+        if size == 0 || Self::fits_inline(size, align) {
             return Self {
-                ptr: align as *mut u8,
-                size: 0,
-                align,
+                data: AlignedData { inline: [0, 0] },
+                size: s,
+                align: a,
             };
         }
         let layout = Layout::from_size_align(size, align)
@@ -1660,19 +1684,35 @@ impl AlignedBytes {
         if ptr.is_null() {
             abort_fault("fol runtime fault: allocation failed");
         }
-        Self { ptr, size, align }
+        Self {
+            data: AlignedData { heap: ptr },
+            size: s,
+            align: a,
+        }
     }
 
     fn from_raw(src: *const u8, size: usize, align: usize, null_fault: &str) -> Self {
+        let (s, a) = Self::pack_dims(size, align);
         if size == 0 {
             return Self {
-                ptr: align as *mut u8,
+                data: AlignedData { inline: [0, 0] },
                 size: 0,
-                align,
+                align: a,
             };
         }
         if src.is_null() {
             abort_fault(null_fault);
+        }
+        if Self::fits_inline(size, align) {
+            let mut inline = [0u64; 2];
+            unsafe {
+                std::ptr::copy_nonoverlapping(src, inline.as_mut_ptr() as *mut u8, size);
+            }
+            return Self {
+                data: AlignedData { inline },
+                size: s,
+                align: a,
+            };
         }
         let layout = Layout::from_size_align(size, align)
             .unwrap_or_else(|_| abort_fault("fol runtime fault: invalid allocation layout"));
@@ -1683,43 +1723,87 @@ impl AlignedBytes {
         unsafe {
             std::ptr::copy_nonoverlapping(src, ptr, size);
         }
-        Self { ptr, size, align }
+        Self {
+            data: AlignedData { heap: ptr },
+            size: s,
+            align: a,
+        }
     }
 
+    #[inline]
+    fn byte_len(&self) -> usize {
+        self.size as usize
+    }
+
+    #[inline]
+    fn is_heap(&self) -> bool {
+        let size = self.size as usize;
+        size > 0 && !Self::fits_inline(size, self.align as usize)
+    }
+
+    #[inline]
     fn as_ptr(&self) -> *const u8 {
-        self.ptr as *const u8
-    }
-
-    fn as_mut_ptr(&mut self) -> *mut u8 {
-        self.ptr
-    }
-
-    fn as_slice(&self) -> &[u8] {
         if self.size == 0 {
+            return self.align as usize as *const u8;
+        }
+        if self.is_heap() {
+            unsafe { self.data.heap as *const u8 }
+        } else {
+            unsafe { self.data.inline.as_ptr() as *const u8 }
+        }
+    }
+
+    #[inline]
+    fn as_mut_ptr(&mut self) -> *mut u8 {
+        if self.size == 0 {
+            return self.align as usize as *mut u8;
+        }
+        if self.is_heap() {
+            unsafe { self.data.heap }
+        } else {
+            unsafe { self.data.inline.as_mut_ptr() as *mut u8 }
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[u8] {
+        let size = self.size as usize;
+        if size == 0 {
             &[]
         } else {
-            unsafe { std::slice::from_raw_parts(self.ptr, self.size) }
+            unsafe { std::slice::from_raw_parts(self.as_ptr(), size) }
         }
     }
 }
 
 impl Clone for AlignedBytes {
+    #[inline]
     fn clone(&self) -> Self {
-        Self::from_raw(
-            self.as_ptr(),
-            self.size,
-            self.align,
-            "fol runtime fault: null pointer in container clone",
-        )
+        if !self.is_heap() {
+            Self {
+                data: self.data,
+                size: self.size,
+                align: self.align,
+            }
+        } else {
+            Self::from_raw(
+                self.as_ptr(),
+                self.size as usize,
+                self.align as usize,
+                "fol runtime fault: null pointer in container clone",
+            )
+        }
     }
 }
 
 impl Drop for AlignedBytes {
+    #[inline]
     fn drop(&mut self) {
-        if self.size > 0 {
-            if let Ok(layout) = Layout::from_size_align(self.size, self.align) {
+        if self.is_heap() {
+            let ptr = unsafe { self.data.heap };
+            if let Ok(layout) = Layout::from_size_align(self.size as usize, self.align as usize) {
                 unsafe {
-                    std::alloc::dealloc(self.ptr, layout);
+                    std::alloc::dealloc(ptr, layout);
                 }
             }
         }
@@ -2821,7 +2905,7 @@ impl OwnedPayload {
     }
 
     fn take_into_raw(mut self, out_ptr: *mut u8, expected_size: usize) {
-        if expected_size != self.bytes.size {
+        if expected_size != self.bytes.byte_len() {
             abort_fault("fol runtime fault: payload size mismatch");
         }
         if expected_size > 0 && !out_ptr.is_null() {
@@ -2840,7 +2924,7 @@ impl OwnedPayload {
 impl Drop for OwnedPayload {
     fn drop(&mut self) {
         if let Some(drop_fn) = self.drop_fn.take() {
-            if self.bytes.size > 0 {
+            if self.bytes.byte_len() > 0 {
                 drop_fn(self.bytes.as_mut_ptr());
             }
         }
@@ -4125,19 +4209,12 @@ pub extern "C" fn fol_rt_rec_advance(rec: *mut u8) -> u8 {
         target.stable.append(&mut old_recent);
         target.stable_dirty = true;
     }
-    let pending = std::mem::take(&mut target.next);
-    let mut new_recent = BTreeSet::new();
-    for item in pending {
-        if !target.stable.contains(&item) {
-            new_recent.insert(item);
-        }
-    }
+    target.recent = std::mem::take(&mut target.next);
     target.recent_vec.clear();
-    target.recent_vec.reserve(new_recent.len());
-    for item in &new_recent {
+    target.recent_vec.reserve(target.recent.len());
+    for item in &target.recent {
         target.recent_vec.push(item.bytes.clone());
     }
-    target.recent = new_recent;
     u8::from(!target.recent.is_empty())
 }
 
@@ -4446,7 +4523,7 @@ pub extern "C" fn fol_rt_rel_bucket_get_at(
     let item = &items[index];
     let row_size_usize = usize::try_from(row_size)
         .unwrap_or_else(|_| abort_fault("fol runtime fault: bucket row size mismatch"));
-    if item.size != row_size_usize {
+    if item.byte_len() != row_size_usize {
         abort_fault("fol runtime fault: bucket row size mismatch");
     }
     if row_size_usize > 0 && !out_row.is_null() {
