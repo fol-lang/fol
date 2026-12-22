@@ -360,6 +360,72 @@ pub struct FrameLayout {
     pub frame_size: u64,
 }
 
+impl FrameLayout {
+    /// Recomputes stack offsets and frame size excluding register-promoted and elided locals.
+    pub fn compact_excluding(
+        &mut self,
+        routine: &LoweredRoutine,
+        excluded: &HashSet<LoweredLocalId>,
+    ) -> BackendResult<()> {
+        let mut local_offsets = HashMap::with_capacity(routine.locals.len());
+        let mut mutex_guard_offsets = HashMap::with_capacity(self.mutex_guard_offsets.len());
+        let mut cursor = CALLEE_SAVED_BYTES;
+
+        for local in routine.locals.iter() {
+            let is_mutex = self.mutex_guard_offsets.contains_key(&local.id);
+            let is_rec = routine.recoverable_error_type(local.id).is_some();
+            if !is_mutex && !is_rec && excluded.contains(&local.id) {
+                continue;
+            }
+            let layout = self
+                .local_layouts
+                .get(&local.id)
+                .copied()
+                .unwrap_or(TypeLayout::ZERO);
+            let align = layout.align.max(1);
+            let raw_end = cursor.checked_add(layout.size).ok_or_else(|| {
+                BackendError::new(BackendErrorKind::InvalidInput, "stack frame size overflow")
+            })?;
+            let end = checked_align_up(raw_end, align).ok_or_else(|| {
+                BackendError::new(BackendErrorKind::InvalidInput, "stack frame size overflow")
+            })?;
+            let offset = -(i64::try_from(end).map_err(|_| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    "stack frame offset exceeded i64 range",
+                )
+            })?);
+            local_offsets.insert(local.id, offset);
+            cursor = end;
+
+            if is_mutex {
+                let guard_raw_end = cursor.checked_add(8).ok_or_else(|| {
+                    BackendError::new(BackendErrorKind::InvalidInput, "stack frame size overflow")
+                })?;
+                let guard_end = checked_align_up(guard_raw_end, 8).ok_or_else(|| {
+                    BackendError::new(BackendErrorKind::InvalidInput, "stack frame size overflow")
+                })?;
+                let guard_offset = -(i64::try_from(guard_end).map_err(|_| {
+                    BackendError::new(
+                        BackendErrorKind::InvalidInput,
+                        "stack frame offset exceeded i64 range",
+                    )
+                })?);
+                mutex_guard_offsets.insert(local.id, guard_offset);
+                cursor = guard_end;
+            }
+        }
+
+        let locals_bytes = cursor - CALLEE_SAVED_BYTES;
+        self.frame_size = checked_align_up(locals_bytes, 16).ok_or_else(|| {
+            BackendError::new(BackendErrorKind::InvalidInput, "stack frame size overflow")
+        })?;
+        self.local_offsets = local_offsets;
+        self.mutex_guard_offsets = mutex_guard_offsets;
+        Ok(())
+    }
+}
+
 pub struct LayoutCache<'a> {
     workspace: &'a LoweredWorkspace,
     arch: TargetArch,

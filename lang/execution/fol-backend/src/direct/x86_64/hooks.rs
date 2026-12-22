@@ -151,10 +151,20 @@ pub fn emit_scalar_or_str_cmp(
 
     match val_layout.class {
         ValueClass::Float { bits } => {
-            emit_load_value_addr(ctx, em, lhs_id, R10)?;
-            em.b.load_xmm_from_mem(0, R10, 0, bits);
-            emit_load_value_addr(ctx, em, rhs_id, R10)?;
-            em.b.load_xmm_from_mem(1, R10, 0, bits);
+            let lhs_xmm = if let Some((r, _)) = em.xmm_of(lhs_id) {
+                r
+            } else {
+                emit_load_value_addr(ctx, em, lhs_id, R10)?;
+                em.b.load_xmm_from_mem(0, R10, 0, bits);
+                0
+            };
+            let rhs_xmm = if let Some((r, _)) = em.xmm_of(rhs_id) {
+                r
+            } else {
+                emit_load_value_addr(ctx, em, rhs_id, R10)?;
+                em.b.load_xmm_from_mem(1, R10, 0, bits);
+                1
+            };
             let fop = match kind {
                 CmpKind::Eq => FloatCmpOp::Eq,
                 CmpKind::Ne => FloatCmpOp::Ne,
@@ -163,7 +173,7 @@ pub fn emit_scalar_or_str_cmp(
                 CmpKind::Gt => FloatCmpOp::Gt,
                 CmpKind::Ge => FloatCmpOp::Ge,
             };
-            em.b.emit_float_cmp(bits, fop);
+            em.b.emit_float_cmp_regs(bits, fop, lhs_xmm, rhs_xmm);
             store_res_gpr(em, res_id, RAX)?;
         }
         ValueClass::Int { signed, .. } => {
@@ -337,20 +347,49 @@ pub fn emit_runtime_hook(
             store_res_gpr(em, res_id, RAX)
         }
         "narrow" => emit_narrow_hook(ctx, em, args[0], res),
-        "min" => {
+        "min" | "max" => {
             let Some(res_id) = res else { return Ok(()) };
+            let (_, val_layout) = peeled_local_info(ctx, em, args[0])?;
+            let is_signed = matches!(val_layout.class, ValueClass::Int { signed: true, .. });
+            let cmov = match (name, is_signed) {
+                ("min", true) => "cmovg",
+                ("min", false) => "cmova",
+                ("max", true) => "cmovl",
+                _ => "cmovb",
+            };
+            if let (Some(dreg), Some(areg), Some(breg)) = (
+                em.value_reg_of(res_id),
+                em.value_reg_of(args[0]),
+                em.value_reg_of(args[1]),
+            ) {
+                if dreg == areg {
+                    em.b.emit2("cmp", Operand::Reg(reg64(dreg)), Operand::Reg(reg64(breg)));
+                    em.b.emit2(cmov, Operand::Reg(reg64(dreg)), Operand::Reg(reg64(breg)));
+                    return Ok(());
+                }
+                if dreg == breg {
+                    em.b.emit2("cmp", Operand::Reg(reg64(dreg)), Operand::Reg(reg64(areg)));
+                    em.b.emit2(cmov, Operand::Reg(reg64(dreg)), Operand::Reg(reg64(areg)));
+                    return Ok(());
+                }
+                em.b.mov_rr(dreg, areg);
+                em.b.emit2("cmp", Operand::Reg(reg64(dreg)), Operand::Reg(reg64(breg)));
+                em.b.emit2(cmov, Operand::Reg(reg64(dreg)), Operand::Reg(reg64(breg)));
+                return Ok(());
+            }
             emit_load_scalar_peeled(ctx, em, args[0], RAX)?;
-            emit_load_scalar_peeled(ctx, em, args[1], RCX)?;
-            em.b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
-            em.b.emit2("cmovg", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
-            store_res_gpr(em, res_id, RAX)
-        }
-        "max" => {
-            let Some(res_id) = res else { return Ok(()) };
-            emit_load_scalar_peeled(ctx, em, args[0], RAX)?;
-            emit_load_scalar_peeled(ctx, em, args[1], RCX)?;
-            em.b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
-            em.b.emit2("cmovl", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+            let rhs_reg = if let Some(breg) = em.value_reg_of(args[1]) {
+                breg
+            } else {
+                emit_load_scalar_peeled(ctx, em, args[1], RCX)?;
+                RCX
+            };
+            em.b.emit2(
+                "cmp",
+                Operand::Reg(reg64(RAX)),
+                Operand::Reg(reg64(rhs_reg)),
+            );
+            em.b.emit2(cmov, Operand::Reg(reg64(RAX)), Operand::Reg(reg64(rhs_reg)));
             store_res_gpr(em, res_id, RAX)
         }
         "abs" => {

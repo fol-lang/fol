@@ -4217,7 +4217,7 @@ pro[] main(): int = {
         opt_hints.routines.get(&target_routine.id),
     )
     .expect("regalloc");
-    let max_regs = if frame.abi.has_sret { 3 } else { 4 };
+    let max_regs = if frame.abi.has_sret { 4 } else { 5 };
     assert!(
         !regalloc.used_callee_regs.is_empty() && regalloc.used_callee_regs.len() <= max_regs,
         "expected 1..={max_regs} callee-saved regs for hot loop routine, got {:?}",
@@ -6032,6 +6032,1238 @@ fn phase7b_overwritten_header_bound_does_not_elide_bounds_check() {
         stderr.contains("fol runtime fault:"),
         "expected runtime fault message, stderr={stderr}"
     );
+}
+
+fn assert_direct_all_profiles_match_rust(name: &str, source: &str) {
+    let fixture = fol_testkit::TempFixture::new(&format!("{name}_src"));
+    fs::create_dir_all(fixture.path()).unwrap();
+    let main_path = fixture.path().join("main.fol");
+    fs::write(&main_path, source).unwrap();
+    let workspace = lowered_workspace_from_entry_path(&main_path);
+
+    let (direct_dbg, rust_out) = compile_workspace_direct_and_rust(name, workspace.clone(), &[]);
+    let direct_rel =
+        compile_direct_with_profile(name, &workspace, BackendBuildProfile::Release, &[]);
+    let direct_fast =
+        compile_direct_with_profile(name, &workspace, BackendBuildProfile::ReleaseFast, &[]);
+    assert_eq!(
+        direct_dbg, rust_out,
+        "DirectDev(Debug) parity mismatch for '{name}'"
+    );
+    assert_eq!(
+        direct_rel, rust_out,
+        "DirectDev(Release) parity mismatch for '{name}'"
+    );
+    assert_eq!(
+        direct_fast, rust_out,
+        "DirectDev(ReleaseFast) parity mismatch for '{name}'"
+    );
+    assert_eq!(direct_dbg.0, Some(0), "expected exit 0 for '{name}'");
+}
+
+#[test]
+fn diff_phase7c_liveness_reg_reuse_and_5th_reg_rbx() {
+    let source = r#"
+fun[] fib(n: int): int = {
+    when (n <= 1) {
+        case(true) { return n; }
+        * { return fib(n - 1) + fib(n - 2); }
+    };
+};
+
+fun[] multi_phase_loops(n: int): int = {
+    var a1: int = 1;
+    var a2: int = 2;
+    var a3: int = 3;
+    var a4: int = 4;
+    var i: int = 0;
+    loop(i < n) {
+        a1 = a1 + a2;
+        a2 = a2 + a3;
+        a3 = a3 + a4;
+        a4 = a4 + i;
+        i = i + 1;
+    };
+    var phase1: int = a1 + a2 + a3 + a4;
+
+    var b1: int = phase1;
+    var b2: int = 5;
+    var b3: int = 7;
+    var b4: int = 11;
+    var j: int = 0;
+    loop(j < n) {
+        var k: int = 0;
+        loop(k < 4) {
+            b1 = b1 + b2 - b3;
+            b2 = b2 + b4;
+            b3 = b3 + k;
+            k = k + 1;
+        };
+        j = j + 1;
+    };
+    var phase2: int = b1 + b2 + b3 + b4;
+
+    var c1: int = phase2;
+    var c2: int = 13;
+    var c3: int = 17;
+    var m: int = 0;
+    loop(m < n) {
+        c1 = c1 + c2;
+        c2 = c2 + c3;
+        c3 = c3 + m;
+        m = m + 1;
+    };
+    return c1 + c2 + c3;
+};
+
+pro[] main(): int = {
+    .echo(fib(0));
+    .echo(fib(1));
+    .echo(fib(10));
+    .echo(fib(20));
+    .echo(multi_phase_loops(12));
+    .echo(multi_phase_loops(25));
+    return 0;
+};
+"#;
+    let fixture = fol_testkit::TempFixture::new("phase7c_regalloc_src");
+    fs::create_dir_all(fixture.path()).unwrap();
+    let main_path = fixture.path().join("main.fol");
+    fs::write(&main_path, source).unwrap();
+    let workspace = lowered_workspace_from_entry_path(&main_path);
+
+    let session = BackendSession::new(workspace.clone());
+    let cfg = BackendConfig {
+        target: BackendTarget::DirectDev,
+        build_profile: BackendBuildProfile::Release,
+        mode: BackendMode::BuildArtifact,
+        ..BackendConfig::default()
+    };
+    let mut plan = super::check_direct_eligibility(&session, &cfg).expect("eligible");
+    let mut opt_ws = workspace.clone();
+    let hints =
+        super::opt::optimize_direct_workspace(&mut opt_ws, &mut plan, BackendBuildProfile::Release);
+
+    // Verify `multi_phase_loops` reuses registers across non-overlapping phases and allocates RBX.
+    let multi_r = opt_ws
+        .entry_package()
+        .routine_decls
+        .values()
+        .find(|r| r.name == "multi_phase_loops")
+        .expect("multi_phase_loops");
+    let mut ctx = super::x86_64::ModuleContext::new(&opt_ws, &plan, true);
+    ctx.opt_hints = hints.clone();
+    let multi_frame = ctx.layout.frame_layout(multi_r).expect("multi frame");
+    let multi_ra = super::regalloc::allocate_routine_registers(
+        &mut ctx,
+        multi_r,
+        &multi_frame,
+        multi_frame.abi.has_sret,
+        &std::collections::HashSet::new(),
+        hints.routines.get(&multi_r.id),
+    )
+    .expect("multi regalloc");
+    assert!(
+        multi_ra.bindings.len() > multi_ra.used_callee_regs.len(),
+        "expected register reuse across non-overlapping phases: bindings={} regs={:?}",
+        multi_ra.bindings.len(),
+        multi_ra.used_callee_regs
+    );
+    assert!(
+        multi_ra
+            .used_callee_regs
+            .contains(&super::x86_64::emit::RBX),
+        "expected RBX 5th callee-saved GPR allocation in multi_phase_loops, got {:?}",
+        multi_ra.used_callee_regs
+    );
+
+    // Verify `fib` uses a lean prologue (zero RBP frame) and reuses registers cleanly.
+    let fib_r = opt_ws
+        .entry_package()
+        .routine_decls
+        .values()
+        .find(|r| r.name == "fib")
+        .expect("fib");
+    let fib_fn = super::x86_64::instr::emit_routine(&mut ctx, fib_r.id).expect("emit fib");
+    let fib_uses_rbp = fib_fn.items.iter().any(|item| match item {
+        asma::ir::FunctionItem::Inst(inst) => inst.operands.iter().any(|op| match op {
+            asma::ir::Operand::Reg(r) => {
+                r.class == asma::ir::RegClass::Gpr && r.id == super::x86_64::emit::RBP
+            }
+            asma::ir::Operand::Mem(m) => m.base.as_ref().is_some_and(|r| {
+                r.class == asma::ir::RegClass::Gpr && r.id == super::x86_64::emit::RBP
+            }),
+            _ => false,
+        }),
+        _ => false,
+    });
+    assert!(
+        !fib_uses_rbp,
+        "fib should compact to frame_size == 0 and emit a lean prologue without RBP"
+    );
+
+    assert_direct_all_profiles_match_rust("phase7c_liveness_rbx", source);
+}
+
+#[test]
+fn diff_phase7c_xmm_regalloc_float_compute_loops() {
+    let source = r#"
+fun[] dot_f64(a[bor]: vec[flt[64]], b[bor]: vec[flt[64]]): flt[64] = {
+    var acc: flt[64] = 0.0;
+    var i: int = 0;
+    var n: int = .len(a);
+    loop(i < n) {
+        var prod: flt[64] = a[i] * b[i];
+        acc = acc + prod;
+        i = i + 1;
+    };
+    return acc;
+};
+
+fun[] poly_f64(x: flt[64], steps: int): flt[64] = {
+    var acc: flt[64] = 1.25;
+    var cur: flt[64] = x;
+    var i: int = 0;
+    loop(i < steps) {
+        var term: flt[64] = cur * 0.5;
+        var next: flt[64] = acc * 0.75 + term - 0.125;
+        acc = next;
+        cur = -cur * 0.9;
+        i = i + 1;
+    };
+    return acc;
+};
+
+fun[] dot_f32(a[bor]: vec[flt[32]], b[bor]: vec[flt[32]]): flt[32] = {
+    var acc: flt[32] = 0.0;
+    var i: int = 0;
+    var n: int = .len(a);
+    loop(i < n) {
+        var p: flt[32] = a[i] * b[i];
+        acc = acc + p;
+        i = i + 1;
+    };
+    return acc;
+};
+
+fun[] opaque_scale(v: flt[64]): flt[64] = {
+    var s: flt[64] = v;
+    var k: int = 0;
+    loop(k < 20) {
+        s = s * 1.01 + 0.25;
+        k = k + 1;
+    };
+    return s;
+};
+
+fun[] interleaved_float_calls(x: flt[64], y: flt[64]): flt[64] = {
+    var live_across: flt[64] = x * 3.5 + y;
+    var local_acc: flt[64] = 0.0;
+    var i: int = 0;
+    loop(i < 5) {
+        local_acc = local_acc + .int_to_flt(i) * 0.5;
+        i = i + 1;
+    };
+    var called: flt[64] = opaque_scale(local_acc);
+    return live_across + called;
+};
+
+fun[] sum_nine_floats(
+    a: flt[64], b: flt[64], c: flt[64], d: flt[64],
+    e: flt[64], f: flt[64], g: flt[64], h: flt[64], k: flt[64]
+): flt[64] = {
+    var s1: flt[64] = a + b + c + d;
+    var s2: flt[64] = e + f + g + h + k;
+    return s1 + s2;
+};
+
+pro[] main(): int = {
+    var a: vec[flt[64]] = {1.5, -2.25, 3.75, 4.125, -5.5, 6.0};
+    var b: vec[flt[64]] = {0.5, 2.0, -1.5, 3.0, 2.5, -0.75};
+    .echo(dot_f64([bor]a, [bor]b));
+    .echo(poly_f64(1.75, 16));
+
+    var fa: vec[flt[32]] = {1.5, -2.0, 3.25, 4.5};
+    var fb: vec[flt[32]] = {2.0, 0.5, -1.0, 1.5};
+    .echo(dot_f32([bor]fa, [bor]fb));
+
+    .echo(interleaved_float_calls(2.5, -1.25));
+    .echo(sum_nine_floats(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0));
+    return 0;
+};
+"#;
+    let fixture = fol_testkit::TempFixture::new("phase7c_xmm_src");
+    fs::create_dir_all(fixture.path()).unwrap();
+    let main_path = fixture.path().join("main.fol");
+    fs::write(&main_path, source).unwrap();
+    let workspace = lowered_workspace_from_entry_path(&main_path);
+
+    let session = BackendSession::new(workspace.clone());
+    let cfg = BackendConfig {
+        target: BackendTarget::DirectDev,
+        build_profile: BackendBuildProfile::Release,
+        mode: BackendMode::BuildArtifact,
+        ..BackendConfig::default()
+    };
+    let mut plan = super::check_direct_eligibility(&session, &cfg).expect("eligible");
+    let mut opt_ws = workspace.clone();
+    let hints =
+        super::opt::optimize_direct_workspace(&mut opt_ws, &mut plan, BackendBuildProfile::Release);
+    let mut ctx = super::x86_64::ModuleContext::new(&opt_ws, &plan, true);
+    ctx.opt_hints = hints.clone();
+
+    // Verify `dot_f64` allocates XMM6..=XMM15 and emits register-direct `addsd`/`mulsd`.
+    let dot_r = opt_ws
+        .entry_package()
+        .routine_decls
+        .values()
+        .find(|r| r.name == "dot_f64")
+        .expect("dot_f64");
+    let dot_frame = ctx.layout.frame_layout(dot_r).expect("dot frame");
+    let dot_ra = super::regalloc::allocate_routine_registers(
+        &mut ctx,
+        dot_r,
+        &dot_frame,
+        dot_frame.abi.has_sret,
+        &std::collections::HashSet::new(),
+        hints.routines.get(&dot_r.id),
+    )
+    .expect("dot regalloc");
+    assert!(
+        !dot_ra.xmm_bindings.is_empty(),
+        "expected XMM register allocation for dot_f64"
+    );
+    assert!(
+        dot_ra
+            .xmm_bindings
+            .values()
+            .all(|&(r, _)| (6..=15).contains(&r)),
+        "XMM allocations must stay within XMM6..=XMM15, got {:?}",
+        dot_ra.xmm_bindings
+    );
+
+    let dot_fn = super::x86_64::instr::emit_routine(&mut ctx, dot_r.id).expect("emit dot_f64");
+    let has_reg_xmm_arith = dot_fn.items.iter().any(|item| match item {
+        asma::ir::FunctionItem::Inst(inst)
+            if matches!(inst.mnemonic.as_str(), "addsd" | "mulsd") =>
+        {
+            inst.operands.iter().all(|op| {
+                matches!(
+                    op,
+                    asma::ir::Operand::Reg(r) if r.class != asma::ir::RegClass::Gpr && r.id >= 6
+                )
+            })
+        }
+        _ => false,
+    });
+    assert!(
+        has_reg_xmm_arith,
+        "expected register-direct XMM6..15 addsd/mulsd in dot_f64"
+    );
+
+    assert_direct_all_profiles_match_rust("phase7c_xmm_compute", source);
+}
+
+#[test]
+fn diff_phase7c_fused_vec_add_sub_lea_and_cmov_minmax() {
+    let source = r#"
+fun[] sum_each_vec(xs[bor]: vec[int]): int = {
+    var total: int = 0;
+    loop(x in xs) {
+        total = total + x;
+    };
+    return total;
+};
+
+fun[] diff_each_vec(xs[bor]: vec[int], init: int): int = {
+    var total: int = init;
+    loop(x in xs) {
+        total = total - x;
+    };
+    return total;
+};
+
+fun[] lea_arith_loop(n: int, seed: int): int = {
+    var a: int = seed;
+    var b: int = seed + 7;
+    var i: int = 0;
+    loop(i < n) {
+        var c: int = a + b;
+        var d: int = c + 13;
+        var e: int = d - 5;
+        a = b;
+        b = e;
+        i = i + 1;
+    };
+    return a + b;
+};
+
+fun[] minmax_signed(a: int, b: int): int = {
+    var lo: int = .min(a, b);
+    var hi: int = .max(a, b);
+    return hi - lo;
+};
+
+pro[] main(): int = {
+    var xs: vec[int] = {10, -25, 40, 100, -7, 33, 999};
+    .echo(sum_each_vec([bor]xs));
+    .echo(diff_each_vec([bor]xs, 5000));
+    .echo(lea_arith_loop(10, 3));
+    .echo(minmax_signed(-100, 42));
+    .echo(minmax_signed(42, -100));
+    .echo(.min(-9223372036854775807 - 1, 9223372036854775807));
+    .echo(.max(-9223372036854775807 - 1, 9223372036854775807));
+    .echo(.min(-9223372036854775807 - 1, -9223372036854775807 - 1));
+    .echo(.max(9223372036854775807, 9223372036854775807));
+    return 0;
+};
+"#;
+    let fixture = fol_testkit::TempFixture::new("phase7c_peepholes_src");
+    fs::create_dir_all(fixture.path()).unwrap();
+    let main_path = fixture.path().join("main.fol");
+    fs::write(&main_path, source).unwrap();
+    let workspace = lowered_workspace_from_entry_path(&main_path);
+
+    let session = BackendSession::new(workspace.clone());
+    let cfg_fast = BackendConfig {
+        target: BackendTarget::DirectDev,
+        build_profile: BackendBuildProfile::ReleaseFast,
+        mode: BackendMode::BuildArtifact,
+        ..BackendConfig::default()
+    };
+    let mut plan = super::check_direct_eligibility(&session, &cfg_fast).expect("eligible");
+    let mut opt_ws = workspace.clone();
+    let hints = super::opt::optimize_direct_workspace(
+        &mut opt_ws,
+        &mut plan,
+        BackendBuildProfile::ReleaseFast,
+    );
+    let mut ctx_fast = super::x86_64::ModuleContext::new(&opt_ws, &plan, false);
+    ctx_fast.opt_hints = hints.clone();
+
+    // 1. Verify fused `add reg, [base + idx*8]` and `sub reg, [base + idx*8]`.
+    let main_r = opt_ws
+        .entry_package()
+        .routine_decls
+        .values()
+        .find(|r| r.name == "main")
+        .expect("main");
+    for (name, expected_mnem) in [("sum_each_vec", "add"), ("diff_each_vec", "sub")] {
+        let r = opt_ws
+            .entry_package()
+            .routine_decls
+            .values()
+            .find(|r| r.name == name && plan.reachable_routines.contains(&r.id))
+            .unwrap_or(main_r);
+        let emitted = super::x86_64::instr::emit_routine(&mut ctx_fast, r.id).expect(name);
+        let has_fused_sib = emitted.items.iter().any(|item| match item {
+            asma::ir::FunctionItem::Inst(inst) if inst.mnemonic == expected_mnem => {
+                inst.operands.len() == 2
+                    && matches!(
+                        &inst.operands[1],
+                        asma::ir::Operand::Mem(m) if m.base.is_some() && m.index.is_some() && m.scale == 8
+                    )
+            }
+            _ => false,
+        });
+        assert!(
+            has_fused_sib,
+            "expected fused `{expected_mnem} reg, [base + idx*8]` in {} (for {name})\nblocks={:?}\ninstrs={:?}\nhints={:?}",
+            r.name,
+            r.blocks,
+            r.instructions,
+            hints.routines.get(&r.id),
+        );
+    }
+
+    // 2. Verify `lea` 3-op arithmetic in `lea_arith_loop` under ReleaseFast.
+    let lea_r = opt_ws
+        .entry_package()
+        .routine_decls
+        .values()
+        .find(|r| r.name == "lea_arith_loop" && plan.reachable_routines.contains(&r.id))
+        .unwrap_or(main_r);
+    let lea_fn = super::x86_64::instr::emit_routine(&mut ctx_fast, lea_r.id).expect("emit lea");
+    let has_lea_arith = lea_fn.items.iter().any(|item| match item {
+        asma::ir::FunctionItem::Inst(inst) if inst.mnemonic == "lea" => {
+            matches!(
+                inst.operands.get(1),
+                Some(asma::ir::Operand::Mem(m))
+                    if m.base.as_ref().is_some_and(|b| b.id != super::x86_64::emit::RBP)
+                        && (m.index.is_some() || m.disp != 0)
+            )
+        }
+        _ => false,
+    });
+    assert!(
+        has_lea_arith,
+        "expected 3-op `lea` arithmetic in lea_arith_loop"
+    );
+
+    // 3. Verify branchless `cmovg`/`cmovl` in `minmax_signed`.
+    let mm_r = opt_ws
+        .entry_package()
+        .routine_decls
+        .values()
+        .find(|r| r.name == "minmax_signed" && plan.reachable_routines.contains(&r.id))
+        .unwrap_or(main_r);
+    let mm_fn = super::x86_64::instr::emit_routine(&mut ctx_fast, mm_r.id).expect("emit minmax");
+    let has_cmovg = mm_fn
+        .items
+        .iter()
+        .any(|item| matches!(item, asma::ir::FunctionItem::Inst(i) if i.mnemonic == "cmovg"));
+    let has_cmovl = mm_fn
+        .items
+        .iter()
+        .any(|item| matches!(item, asma::ir::FunctionItem::Inst(i) if i.mnemonic == "cmovl"));
+    assert!(
+        has_cmovg && has_cmovl,
+        "expected branchless cmovg/cmovl in minmax_signed"
+    );
+
+    // 4. Verify fused `add reg, [base + idx*8]` still traps on i64::MAX + 1 overflow in Release.
+    let trap_src = r#"
+fun[] sum_each_trap(xs[bor]: vec[int]): int = {
+    var total: int = 0;
+    loop(x in xs) {
+        total = total + x;
+    };
+    return total;
+};
+
+pro[] main(): int = {
+    var xs: vec[int] = {9223372036854775807, 1};
+    return sum_each_trap([bor]xs);
+};
+"#;
+    let trap_fixture = fol_testkit::TempFixture::new("phase7c_fused_ov_trap_src");
+    fs::create_dir_all(trap_fixture.path()).unwrap();
+    let trap_path = trap_fixture.path().join("main.fol");
+    fs::write(&trap_path, trap_src).unwrap();
+    let trap_ws = lowered_workspace_from_entry_path(&trap_path);
+    let (code, _, stderr) = compile_direct_with_profile(
+        "phase7c_fused_ov_trap",
+        &trap_ws,
+        BackendBuildProfile::Release,
+        &[],
+    );
+    assert_eq!(
+        code,
+        Some(101),
+        "expected overflow trap exit 101 in fused vec add, stderr={stderr}"
+    );
+    assert!(
+        stderr.contains("fol runtime fault:"),
+        "expected runtime fault message on fused vec add overflow, stderr={stderr}"
+    );
+
+    // 5. Verify unsigned u64 min/max emits branchless `cmova`/`cmovb` and handles 0 vs u64::MAX.
+    {
+        use fol_intrinsics::intrinsic_by_canonical_name;
+        use fol_lower::{
+            LoweredBlock, LoweredBlockId, LoweredBuiltinType, LoweredEntryCandidate, LoweredInstr,
+            LoweredInstrId, LoweredInstrKind, LoweredLocal, LoweredLocalId, LoweredOperand,
+            LoweredPackage, LoweredPackageId, LoweredRecoverableAbi, LoweredRoutine,
+            LoweredRoutineId, LoweredRoutineType, LoweredSourceMap, LoweredTerminator, LoweredType,
+            LoweredTypeTable, LoweredWorkspace,
+        };
+        use fol_resolver::{PackageIdentity, PackageSourceKind};
+        use fol_types::IntWidth;
+        use std::collections::BTreeMap;
+
+        let min_id = intrinsic_by_canonical_name("min")
+            .expect("min intrinsic")
+            .id;
+        let max_id = intrinsic_by_canonical_name("max")
+            .expect("max intrinsic")
+            .id;
+        let mut types = LoweredTypeTable::new();
+        let u64_ty = types.intern_builtin(LoweredBuiltinType::Int(IntWidth::U64));
+        let i64_ty = types.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+        let main_sig = types.intern(LoweredType::Routine(LoweredRoutineType {
+            params: vec![],
+            return_type: Some(i64_ty),
+            error_type: None,
+        }));
+        let helper_sig = types.intern(LoweredType::Routine(LoweredRoutineType {
+            params: vec![u64_ty, u64_ty],
+            return_type: Some(u64_ty),
+            error_type: None,
+        }));
+
+        let mut u_minmax =
+            LoweredRoutine::new(LoweredRoutineId(1), "u64_minmax_diff", LoweredBlockId(0));
+        u_minmax.signature = Some(helper_sig);
+        let la = u_minmax.locals.push(LoweredLocal {
+            id: LoweredLocalId(0),
+            type_id: Some(u64_ty),
+            name: Some("a".into()),
+        });
+        let lb = u_minmax.locals.push(LoweredLocal {
+            id: LoweredLocalId(1),
+            type_id: Some(u64_ty),
+            name: Some("b".into()),
+        });
+        let lmin = u_minmax.locals.push(LoweredLocal {
+            id: LoweredLocalId(2),
+            type_id: Some(u64_ty),
+            name: None,
+        });
+        let lmax = u_minmax.locals.push(LoweredLocal {
+            id: LoweredLocalId(3),
+            type_id: Some(u64_ty),
+            name: None,
+        });
+        let ldiff = u_minmax.locals.push(LoweredLocal {
+            id: LoweredLocalId(4),
+            type_id: Some(u64_ty),
+            name: None,
+        });
+        u_minmax.params = vec![la, lb];
+        let h0 = u_minmax.instructions.push(LoweredInstr {
+            id: LoweredInstrId(0),
+            result: Some(lmin),
+            kind: LoweredInstrKind::RuntimeHook {
+                intrinsic: min_id,
+                args: vec![la, lb],
+                error_type: None,
+            },
+        });
+        let h1 = u_minmax.instructions.push(LoweredInstr {
+            id: LoweredInstrId(1),
+            result: Some(lmax),
+            kind: LoweredInstrKind::RuntimeHook {
+                intrinsic: max_id,
+                args: vec![la, lb],
+                error_type: None,
+            },
+        });
+        let h2 = u_minmax.instructions.push(LoweredInstr {
+            id: LoweredInstrId(2),
+            result: Some(ldiff),
+            kind: LoweredInstrKind::BinaryOp {
+                op: fol_lower::LoweredBinaryOp::Sub,
+                left: lmax,
+                right: lmin,
+            },
+        });
+        u_minmax.blocks.push(LoweredBlock {
+            id: LoweredBlockId(0),
+            instructions: vec![h0, h1, h2],
+            terminator: Some(LoweredTerminator::Return { value: Some(ldiff) }),
+        });
+
+        let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+        main.signature = Some(main_sig);
+        let c_hi = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(0),
+            type_id: Some(u64_ty),
+            name: None,
+        });
+        let c_lo = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(1),
+            type_id: Some(u64_ty),
+            name: None,
+        });
+        let r_u = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(2),
+            type_id: Some(u64_ty),
+            name: None,
+        });
+        let c_exp = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(3),
+            type_id: Some(u64_ty),
+            name: None,
+        });
+        let r_ok = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(4),
+            type_id: Some(u64_ty),
+            name: None,
+        });
+        let r_i = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(5),
+            type_id: Some(i64_ty),
+            name: None,
+        });
+        let m0 = main.instructions.push(LoweredInstr {
+            id: LoweredInstrId(0),
+            result: Some(c_hi),
+            kind: LoweredInstrKind::Const(LoweredOperand::UInt(u64::MAX as u128)),
+        });
+        let m1 = main.instructions.push(LoweredInstr {
+            id: LoweredInstrId(1),
+            result: Some(c_lo),
+            kind: LoweredInstrKind::Const(LoweredOperand::UInt(5)),
+        });
+        let m2 = main.instructions.push(LoweredInstr {
+            id: LoweredInstrId(2),
+            result: Some(r_u),
+            kind: LoweredInstrKind::Call {
+                callee: LoweredRoutineId(1),
+                args: vec![c_hi, c_lo],
+                error_type: None,
+            },
+        });
+        let m3 = main.instructions.push(LoweredInstr {
+            id: LoweredInstrId(3),
+            result: Some(c_exp),
+            kind: LoweredInstrKind::Const(LoweredOperand::UInt((u64::MAX - 5) as u128)),
+        });
+        let m4 = main.instructions.push(LoweredInstr {
+            id: LoweredInstrId(4),
+            result: Some(r_ok),
+            kind: LoweredInstrKind::BinaryOp {
+                op: fol_lower::LoweredBinaryOp::Sub,
+                left: r_u,
+                right: c_exp,
+            },
+        });
+        let m5 = main.instructions.push(LoweredInstr {
+            id: LoweredInstrId(5),
+            result: Some(r_i),
+            kind: LoweredInstrKind::Cast {
+                operand: r_ok,
+                target_type: i64_ty,
+            },
+        });
+        main.blocks.push(LoweredBlock {
+            id: LoweredBlockId(0),
+            instructions: vec![m0, m1, m2, m3, m4, m5],
+            terminator: Some(LoweredTerminator::Return { value: Some(r_i) }),
+        });
+
+        let pkg_id = PackageIdentity {
+            source_kind: PackageSourceKind::Entry,
+            canonical_root: "/phase7c_unsigned_minmax".to_string(),
+            display_name: "app".to_string(),
+        };
+        let mut pkg = LoweredPackage::new(LoweredPackageId(0), pkg_id.clone());
+        pkg.routine_decls.insert(LoweredRoutineId(0), main);
+        pkg.routine_decls.insert(LoweredRoutineId(1), u_minmax);
+        let mut pkgs = BTreeMap::new();
+        pkgs.insert(pkg_id.clone(), pkg);
+        let u_ws = LoweredWorkspace::new(
+            pkg_id.clone(),
+            pkgs,
+            vec![LoweredEntryCandidate {
+                package_identity: pkg_id,
+                routine_id: LoweredRoutineId(0),
+                name: "main".to_string(),
+            }],
+            types,
+            LoweredSourceMap::new(),
+            LoweredRecoverableAbi::v1(i64_ty),
+        );
+
+        let u_sess = BackendSession::new(u_ws.clone());
+        let u_plan =
+            super::check_direct_eligibility(&u_sess, &cfg_fast).expect("u64 minmax eligible");
+        let mut u_ctx = super::x86_64::ModuleContext::new(&u_ws, &u_plan, true);
+        let u_fn = super::x86_64::instr::emit_routine(&mut u_ctx, LoweredRoutineId(1))
+            .expect("emit u64 minmax");
+        let has_cmova = u_fn
+            .items
+            .iter()
+            .any(|item| matches!(item, asma::ir::FunctionItem::Inst(i) if i.mnemonic == "cmova"));
+        let has_cmovb = u_fn
+            .items
+            .iter()
+            .any(|item| matches!(item, asma::ir::FunctionItem::Inst(i) if i.mnemonic == "cmovb"));
+        assert!(
+            has_cmova && has_cmovb,
+            "expected branchless cmova/cmovb for unsigned min/max"
+        );
+
+        let (u_code, _, u_err) = compile_direct_with_profile(
+            "phase7c_u64_minmax",
+            &u_ws,
+            BackendBuildProfile::Release,
+            &[],
+        );
+        assert_eq!(
+            u_code,
+            Some(0),
+            "u64 min/max with u64::MAX must return 0, stderr={u_err}"
+        );
+    }
+
+    assert_direct_all_profiles_match_rust("phase7c_peepholes", source);
+}
+
+#[test]
+fn diff_phase7c_review_regressions() {
+    let source = r#"
+typ Payload: ent = {
+    con Items: vec[int];
+    con Empty;
+};
+
+fun[] take_vec_and_float(v: vec[int], x: flt[64]): flt[64] = {
+    var acc: flt[64] = x;
+    var i: int = 0;
+    var n: int = .len(v);
+    loop(i < n) {
+        acc = acc + .int_to_flt(v[i]) * 0.25;
+        i = i + 1;
+    };
+    return acc;
+};
+
+fun[] reg1_pre_call_clone_preserves_last_use_xmm(xs[bor]: vec[int], a: flt[64], b: flt[64]): flt[64] = {
+    var local_v: vec[int] = xs;
+    var last_x: flt[64] = a * 2.5 + b - 0.75;
+    var r1: flt[64] = take_vec_and_float(local_v, last_x);
+    var last_y: flt[64] = a - b * 1.5;
+    var r2: flt[64] = take_vec_and_float(local_v, last_y);
+    return r1 + r2;
+};
+
+fun[] reg2_hoisted_index_plus_const(xs[bor]: vec[int]): int = {
+    var acc: int = 0;
+    var i: int = 0;
+    var n: int = .len(xs);
+    loop(i < n) {
+        acc = acc + (xs[i] + 1);
+        acc = acc + (2 + xs[i]);
+        acc = acc + (xs[i] - 3);
+        i = i + 1;
+    };
+    return acc;
+};
+
+fun[] reg4_live_float_across_entry_switch_payload_clone(e: Payload, x: flt[64]): flt[64] = {
+    var live_f: flt[64] = x * 4.5 - 1.25;
+    var live_g: flt[64] = x + 7.75;
+    var extra: flt[64] = 0.0;
+    when (e) {
+        is(Payload::Items(v)) {
+            var i: int = 0;
+            var n: int = .len(v);
+            loop(i < n) {
+                extra = extra + .int_to_flt(v[i]);
+                i = i + 1;
+            };
+        }
+        is(Payload::Empty) {
+            extra = -3.5;
+        }
+    };
+    return live_f + live_g + extra;
+};
+
+pro[] main(): int = {
+    var[mut] xs: vec[int] = {10, 20, 30, 40, 50, 60, 70, 80};
+    .echo(reg1_pre_call_clone_preserves_last_use_xmm([bor]xs, 3.5, 1.25));
+    .echo(reg2_hoisted_index_plus_const([bor]xs));
+
+    var p1: Payload = Payload::Items({1, 2, 3, 4, 5, 6, 7, 8});
+    var p2: Payload = Payload::Empty;
+    .echo(reg4_live_float_across_entry_switch_payload_clone(p1, 1.5));
+    .echo(reg4_live_float_across_entry_switch_payload_clone(p2, 1.5));
+    return 0;
+};
+"#;
+    let fixture = fol_testkit::TempFixture::new("phase7c_review_reg_src");
+    fs::create_dir_all(fixture.path()).unwrap();
+    let main_path = fixture.path().join("main.fol");
+    fs::write(&main_path, source).unwrap();
+    let workspace = lowered_workspace_from_entry_path(&main_path);
+
+    let session = BackendSession::new(workspace.clone());
+    let cfg = BackendConfig {
+        target: BackendTarget::DirectDev,
+        build_profile: BackendBuildProfile::Release,
+        mode: BackendMode::BuildArtifact,
+        ..BackendConfig::default()
+    };
+    let plan = super::check_direct_eligibility(&session, &cfg).expect("eligible");
+    let mut ctx = super::x86_64::ModuleContext::new(&workspace, &plan, true);
+    for (rname, forbidden_locals) in [
+        (
+            "reg1_pre_call_clone_preserves_last_use_xmm",
+            &["last_x", "last_y"][..],
+        ),
+        (
+            "reg4_live_float_across_entry_switch_payload_clone",
+            &["live_f", "live_g"][..],
+        ),
+    ] {
+        let r = workspace
+            .entry_package()
+            .routine_decls
+            .values()
+            .find(|r| r.name == rname)
+            .expect(rname);
+        let frame = ctx.layout.frame_layout(r).expect("frame");
+        let ra = super::regalloc::allocate_routine_registers(
+            &mut ctx,
+            r,
+            &frame,
+            frame.abi.has_sret,
+            &std::collections::HashSet::new(),
+            None,
+        )
+        .expect("regalloc");
+        for &lname in forbidden_locals {
+            let lid = r
+                .locals
+                .iter()
+                .find(|l| l.name.as_deref() == Some(lname))
+                .unwrap_or_else(|| panic!("missing local {lname} in {rname}"))
+                .id;
+            assert!(
+                ra.xmm_of(lid).is_none(),
+                "local '{lname}' in '{rname}' must not be allocated to caller-saved XMM, got {:?}",
+                ra.xmm_of(lid)
+            );
+        }
+    }
+
+    assert_direct_all_profiles_match_rust("phase7c_review_regressions", source);
+
+    // Regression #3: BinaryOp::Eq on `set[int]` and IntrinsicCall::eq on `map[int, int]`
+    // must treat the comparison as clobbering XMM so live float locals stay on the stack.
+    {
+        use fol_intrinsics::intrinsic_by_canonical_name;
+        use fol_lower::{
+            LoweredBinaryOp, LoweredBlock, LoweredBlockId, LoweredBuiltinType,
+            LoweredEntryCandidate, LoweredInstr, LoweredInstrId, LoweredInstrKind, LoweredLocal,
+            LoweredLocalId, LoweredOperand, LoweredPackage, LoweredPackageId,
+            LoweredRecoverableAbi, LoweredRoutine, LoweredRoutineId, LoweredRoutineType,
+            LoweredSourceMap, LoweredSourceUnit, LoweredTerminator, LoweredType, LoweredTypeTable,
+            LoweredWorkspace,
+        };
+        use fol_resolver::{PackageIdentity, PackageSourceKind, SourceUnitId};
+        use fol_types::{FloatWidth, IntWidth};
+        use std::collections::BTreeMap;
+
+        let eq_intr = intrinsic_by_canonical_name("eq").expect("eq intrinsic").id;
+        let mut types = LoweredTypeTable::new();
+        let i64_ty = types.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+        let f64_ty = types.intern_builtin(LoweredBuiltinType::Float(FloatWidth::F64));
+        let bool_ty = types.intern_builtin(LoweredBuiltinType::Bool);
+        let set_ty = types.intern(LoweredType::Set {
+            member_types: vec![i64_ty],
+        });
+        let map_ty = types.intern(LoweredType::Map {
+            key_type: i64_ty,
+            value_type: i64_ty,
+        });
+        let main_sig = types.intern(LoweredType::Routine(LoweredRoutineType {
+            params: vec![],
+            return_type: Some(i64_ty),
+            error_type: None,
+        }));
+
+        let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+        main.signature = Some(main_sig);
+        main.source_unit_id = Some(SourceUnitId(0));
+        let l_c1 = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(0),
+            type_id: Some(i64_ty),
+            name: None,
+        });
+        let l_c2 = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(1),
+            type_id: Some(i64_ty),
+            name: None,
+        });
+        let l_s1 = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(2),
+            type_id: Some(set_ty),
+            name: Some("s1".into()),
+        });
+        let l_s2 = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(3),
+            type_id: Some(set_ty),
+            name: Some("s2".into()),
+        });
+        let l_m1 = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(4),
+            type_id: Some(map_ty),
+            name: Some("m1".into()),
+        });
+        let l_m2 = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(5),
+            type_id: Some(map_ty),
+            name: Some("m2".into()),
+        });
+        let l_f1 = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(6),
+            type_id: Some(f64_ty),
+            name: Some("live_f1".into()),
+        });
+        let l_f2 = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(7),
+            type_id: Some(f64_ty),
+            name: Some("live_f2".into()),
+        });
+        let l_eq_s = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(8),
+            type_id: Some(bool_ty),
+            name: None,
+        });
+        let l_eq_m = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(9),
+            type_id: Some(bool_ty),
+            name: None,
+        });
+        let l_fsum = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(10),
+            type_id: Some(f64_ty),
+            name: None,
+        });
+        let l_fint = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(11),
+            type_id: Some(i64_ty),
+            name: None,
+        });
+        let l_b1 = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(12),
+            type_id: Some(i64_ty),
+            name: None,
+        });
+        let l_b2 = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(13),
+            type_id: Some(i64_ty),
+            name: None,
+        });
+        let l_t1 = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(14),
+            type_id: Some(i64_ty),
+            name: None,
+        });
+        let l_t2 = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(15),
+            type_id: Some(i64_ty),
+            name: None,
+        });
+        let l_exp = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(16),
+            type_id: Some(i64_ty),
+            name: None,
+        });
+        let l_ret = main.locals.push(LoweredLocal {
+            id: LoweredLocalId(17),
+            type_id: Some(i64_ty),
+            name: None,
+        });
+
+        let instrs = vec![
+            main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: Some(l_c1),
+                kind: LoweredInstrKind::Const(LoweredOperand::Int(7)),
+            }),
+            main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(1),
+                result: Some(l_c2),
+                kind: LoweredInstrKind::Const(LoweredOperand::Int(11)),
+            }),
+            main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(2),
+                result: Some(l_s1),
+                kind: LoweredInstrKind::ConstructSet {
+                    type_id: set_ty,
+                    members: vec![l_c1],
+                },
+            }),
+            main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(3),
+                result: Some(l_s2),
+                kind: LoweredInstrKind::ConstructSet {
+                    type_id: set_ty,
+                    members: vec![l_c1],
+                },
+            }),
+            main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(4),
+                result: Some(l_m1),
+                kind: LoweredInstrKind::ConstructMap {
+                    type_id: map_ty,
+                    entries: vec![(l_c1, l_c2)],
+                },
+            }),
+            main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(5),
+                result: Some(l_m2),
+                kind: LoweredInstrKind::ConstructMap {
+                    type_id: map_ty,
+                    entries: vec![(l_c1, l_c2)],
+                },
+            }),
+            main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(6),
+                result: Some(l_f1),
+                kind: LoweredInstrKind::Const(LoweredOperand::Float(12.5f64.to_bits())),
+            }),
+            main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(7),
+                result: Some(l_f2),
+                kind: LoweredInstrKind::Const(LoweredOperand::Float(29.5f64.to_bits())),
+            }),
+            // BinaryOp::Eq on Set while l_f1, l_f2 are live.
+            main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(8),
+                result: Some(l_eq_s),
+                kind: LoweredInstrKind::BinaryOp {
+                    op: LoweredBinaryOp::Eq,
+                    left: l_s1,
+                    right: l_s2,
+                },
+            }),
+            // IntrinsicCall::eq on Map while l_f1, l_f2 are live.
+            main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(9),
+                result: Some(l_eq_m),
+                kind: LoweredInstrKind::IntrinsicCall {
+                    intrinsic: eq_intr,
+                    args: vec![l_m1, l_m2],
+                },
+            }),
+            main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(10),
+                result: Some(l_fsum),
+                kind: LoweredInstrKind::BinaryOp {
+                    op: LoweredBinaryOp::Add,
+                    left: l_f1,
+                    right: l_f2,
+                },
+            }),
+            main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(11),
+                result: Some(l_fint),
+                kind: LoweredInstrKind::Cast {
+                    operand: l_fsum,
+                    target_type: i64_ty,
+                },
+            }),
+            main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(12),
+                result: Some(l_b1),
+                kind: LoweredInstrKind::Cast {
+                    operand: l_eq_s,
+                    target_type: i64_ty,
+                },
+            }),
+            main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(13),
+                result: Some(l_b2),
+                kind: LoweredInstrKind::Cast {
+                    operand: l_eq_m,
+                    target_type: i64_ty,
+                },
+            }),
+            main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(14),
+                result: Some(l_t1),
+                kind: LoweredInstrKind::BinaryOp {
+                    op: LoweredBinaryOp::Add,
+                    left: l_fint,
+                    right: l_b1,
+                },
+            }),
+            main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(15),
+                result: Some(l_t2),
+                kind: LoweredInstrKind::BinaryOp {
+                    op: LoweredBinaryOp::Add,
+                    left: l_t1,
+                    right: l_b2,
+                },
+            }),
+            main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(16),
+                result: Some(l_exp),
+                kind: LoweredInstrKind::Const(LoweredOperand::Int(44)),
+            }),
+            main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(17),
+                result: Some(l_ret),
+                kind: LoweredInstrKind::BinaryOp {
+                    op: LoweredBinaryOp::Sub,
+                    left: l_t2,
+                    right: l_exp,
+                },
+            }),
+        ];
+        main.blocks.push(LoweredBlock {
+            id: LoweredBlockId(0),
+            instructions: instrs,
+            terminator: Some(LoweredTerminator::Return { value: Some(l_ret) }),
+        });
+
+        let pkg_id = PackageIdentity {
+            source_kind: PackageSourceKind::Entry,
+            canonical_root: "/phase7c_reg3_set_map_cmp".to_string(),
+            display_name: "app".to_string(),
+        };
+        let mut pkg = LoweredPackage::new(LoweredPackageId(0), pkg_id.clone());
+        pkg.source_units.push(LoweredSourceUnit {
+            source_unit_id: SourceUnitId(0),
+            path: "main.fol".to_string(),
+            package: "app".to_string(),
+            namespace: "app".to_string(),
+        });
+        pkg.routines.push(LoweredRoutineId(0));
+        pkg.routine_decls.insert(LoweredRoutineId(0), main);
+        let mut pkgs = BTreeMap::new();
+        pkgs.insert(pkg_id.clone(), pkg);
+        let m_ws = LoweredWorkspace::new(
+            pkg_id.clone(),
+            pkgs,
+            vec![LoweredEntryCandidate {
+                package_identity: pkg_id,
+                routine_id: LoweredRoutineId(0),
+                name: "main".to_string(),
+            }],
+            types,
+            LoweredSourceMap::new(),
+            LoweredRecoverableAbi::v1(i64_ty),
+        );
+
+        let m_sess = BackendSession::new(m_ws.clone());
+        let m_plan = super::check_direct_eligibility(&m_sess, &cfg).expect("set/map cmp eligible");
+        let mut m_ctx = super::x86_64::ModuleContext::new(&m_ws, &m_plan, true);
+        let m_r = m_ws
+            .entry_package()
+            .routine_decls
+            .get(&LoweredRoutineId(0))
+            .unwrap();
+        let m_frame = m_ctx.layout.frame_layout(m_r).expect("m_frame");
+        let m_ra = super::regalloc::allocate_routine_registers(
+            &mut m_ctx,
+            m_r,
+            &m_frame,
+            m_frame.abi.has_sret,
+            &std::collections::HashSet::new(),
+            None,
+        )
+        .expect("m_ra");
+        assert!(
+            m_ra.xmm_of(l_f1).is_none() && m_ra.xmm_of(l_f2).is_none(),
+            "float locals live across Set/Map comparison must not be allocated to caller-saved XMM"
+        );
+
+        let (dbg_out, rust_out) =
+            compile_workspace_direct_and_rust("phase7c_reg3_set_map_cmp", m_ws.clone(), &[]);
+        let rel_out = compile_direct_with_profile(
+            "phase7c_reg3_set_map_cmp",
+            &m_ws,
+            BackendBuildProfile::Release,
+            &[],
+        );
+        let fast_out = compile_direct_with_profile(
+            "phase7c_reg3_set_map_cmp",
+            &m_ws,
+            BackendBuildProfile::ReleaseFast,
+            &[],
+        );
+        assert_eq!(dbg_out, rust_out);
+        assert_eq!(rel_out, rust_out);
+        assert_eq!(fast_out, rust_out);
+        assert_eq!(dbg_out.0, Some(0));
+    }
 }
 
 #[test]

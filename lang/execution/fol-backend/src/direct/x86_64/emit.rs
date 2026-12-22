@@ -411,6 +411,17 @@ impl FnBuilder {
         }
     }
 
+    pub fn mov_xmm(&mut self, dst_xmm: u8, src_xmm: u8, bits: u16) {
+        if dst_xmm != src_xmm {
+            let op = if bits == 32 { "movss" } else { "movsd" };
+            self.emit2(
+                op,
+                Operand::Reg(reg_xmm(dst_xmm)),
+                Operand::Reg(reg_xmm(src_xmm)),
+            );
+        }
+    }
+
     pub fn load_xmm_from_mem(&mut self, dst_xmm: u8, base: u8, disp: i64, bits: u16) {
         let op = if bits == 32 { "movss" } else { "movsd" };
         self.emit2(
@@ -420,11 +431,43 @@ impl FnBuilder {
         );
     }
 
+    pub fn load_xmm_from_mem_indexed(
+        &mut self,
+        dst_xmm: u8,
+        base: u8,
+        index: u8,
+        scale: u8,
+        bits: u16,
+    ) {
+        let op = if bits == 32 { "movss" } else { "movsd" };
+        self.emit2(
+            op,
+            Operand::Reg(reg_xmm(dst_xmm)),
+            Operand::Mem(mem_base_index(base, index, scale, 0, None)),
+        );
+    }
+
     pub fn store_xmm_to_mem(&mut self, base: u8, disp: i64, src_xmm: u8, bits: u16) {
         let op = if bits == 32 { "movss" } else { "movsd" };
         self.emit2(
             op,
             Operand::Mem(mem_base(base, disp, None)),
+            Operand::Reg(reg_xmm(src_xmm)),
+        );
+    }
+
+    pub fn store_xmm_to_mem_indexed(
+        &mut self,
+        base: u8,
+        index: u8,
+        scale: u8,
+        src_xmm: u8,
+        bits: u16,
+    ) {
+        let op = if bits == 32 { "movss" } else { "movsd" };
+        self.emit2(
+            op,
+            Operand::Mem(mem_base_index(base, index, scale, 0, None)),
             Operand::Reg(reg_xmm(src_xmm)),
         );
     }
@@ -724,34 +767,63 @@ impl FnBuilder {
 
     /// Emits IEEE-754 NaN-safe float comparison of `xmm0` and `xmm1`, result 0/1 in `al`.
     pub fn emit_float_cmp(&mut self, bits: u16, op: FloatCmpOp) {
+        self.emit_float_cmp_regs(bits, op, 0, 1);
+    }
+
+    /// Emits IEEE-754 NaN-safe float comparison of `lhs_xmm` and `rhs_xmm`, result 0/1 in `al`.
+    pub fn emit_float_cmp_regs(&mut self, bits: u16, op: FloatCmpOp, lhs_xmm: u8, rhs_xmm: u8) {
         let ucomi = if bits == 32 { "ucomiss" } else { "ucomisd" };
         match op {
             FloatCmpOp::Eq => {
-                self.emit2(ucomi, Operand::Reg(reg_xmm(0)), Operand::Reg(reg_xmm(1)));
+                self.emit2(
+                    ucomi,
+                    Operand::Reg(reg_xmm(lhs_xmm)),
+                    Operand::Reg(reg_xmm(rhs_xmm)),
+                );
                 self.emit1("setnp", Operand::Reg(reg8(RAX)));
                 self.emit1("sete", Operand::Reg(reg8(RCX)));
                 self.emit2("and", Operand::Reg(reg8(RAX)), Operand::Reg(reg8(RCX)));
             }
             FloatCmpOp::Ne => {
-                self.emit2(ucomi, Operand::Reg(reg_xmm(0)), Operand::Reg(reg_xmm(1)));
+                self.emit2(
+                    ucomi,
+                    Operand::Reg(reg_xmm(lhs_xmm)),
+                    Operand::Reg(reg_xmm(rhs_xmm)),
+                );
                 self.emit1("setp", Operand::Reg(reg8(RAX)));
                 self.emit1("setne", Operand::Reg(reg8(RCX)));
                 self.emit2("or", Operand::Reg(reg8(RAX)), Operand::Reg(reg8(RCX)));
             }
             FloatCmpOp::Gt => {
-                self.emit2(ucomi, Operand::Reg(reg_xmm(0)), Operand::Reg(reg_xmm(1)));
+                self.emit2(
+                    ucomi,
+                    Operand::Reg(reg_xmm(lhs_xmm)),
+                    Operand::Reg(reg_xmm(rhs_xmm)),
+                );
                 self.emit1("seta", Operand::Reg(reg8(RAX)));
             }
             FloatCmpOp::Ge => {
-                self.emit2(ucomi, Operand::Reg(reg_xmm(0)), Operand::Reg(reg_xmm(1)));
+                self.emit2(
+                    ucomi,
+                    Operand::Reg(reg_xmm(lhs_xmm)),
+                    Operand::Reg(reg_xmm(rhs_xmm)),
+                );
                 self.emit1("setae", Operand::Reg(reg8(RAX)));
             }
             FloatCmpOp::Lt => {
-                self.emit2(ucomi, Operand::Reg(reg_xmm(1)), Operand::Reg(reg_xmm(0)));
+                self.emit2(
+                    ucomi,
+                    Operand::Reg(reg_xmm(rhs_xmm)),
+                    Operand::Reg(reg_xmm(lhs_xmm)),
+                );
                 self.emit1("seta", Operand::Reg(reg8(RAX)));
             }
             FloatCmpOp::Le => {
-                self.emit2(ucomi, Operand::Reg(reg_xmm(1)), Operand::Reg(reg_xmm(0)));
+                self.emit2(
+                    ucomi,
+                    Operand::Reg(reg_xmm(rhs_xmm)),
+                    Operand::Reg(reg_xmm(lhs_xmm)),
+                );
                 self.emit1("setae", Operand::Reg(reg8(RAX)));
             }
         }

@@ -1,9 +1,9 @@
 //! MIR instruction and terminator codegen for the direct x86_64 backend.
 
 use super::emit::{
-    mem_base, mem_rbp, mem_rip_sym, mem_rsp, reg16, reg32, reg64, reg8, reg_of_bytes, reg_xmm,
-    FnBuilder, R10, R11, R12, R13, R14, R15, R8, R9, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP,
-    SYSV_GPR_ARGS,
+    mem_base, mem_base_index, mem_rbp, mem_rip_sym, mem_rsp, reg16, reg32, reg64, reg8,
+    reg_of_bytes, reg_xmm, FnBuilder, R10, R11, R12, R13, R14, R15, R8, R9, RAX, RBP, RBX, RCX,
+    RDI, RDX, RSI, RSP, SYSV_GPR_ARGS,
 };
 use super::helpers;
 use super::hooks::{self, CmpKind};
@@ -15,7 +15,7 @@ use crate::direct::layout::{
     ValueClass,
 };
 use crate::direct::opt::{collect_instr_reads, collect_term_reads, CfgInfo};
-use crate::direct::regalloc::{allocate_routine_registers, RoutineRegAlloc};
+use crate::direct::regalloc::{allocate_routine_registers_with_drops, RoutineRegAlloc};
 use crate::{BackendError, BackendErrorKind, BackendResult};
 use asma::ir::{Function, FunctionItem, Operand, Reg, RegClass};
 use fol_intrinsics::intrinsic_by_id;
@@ -52,6 +52,14 @@ impl<'a> RoutineEmitter<'a> {
         self.regalloc.borrow_reg_of(id)
     }
 
+    pub fn xmm_of(&self, id: LoweredLocalId) -> Option<(u8, u16)> {
+        self.regalloc.xmm_of(id)
+    }
+
+    pub fn is_promoted(&self, id: LoweredLocalId) -> bool {
+        self.regalloc.is_promoted(id)
+    }
+
     pub fn hoisted_ptr_of_instr(&self, id: LoweredInstrId) -> Option<u8> {
         self.regalloc.hoisted_ptr_of_instr(id)
     }
@@ -79,7 +87,7 @@ impl<'a> RoutineEmitter<'a> {
 
     pub fn local_off(&self, id: LoweredLocalId) -> BackendResult<i64> {
         debug_assert!(
-            self.regalloc.reg_of(id).is_none(),
+            !self.regalloc.is_promoted(id),
             "took stack offset of register-promoted local {:?} in '{}'",
             id,
             self.routine.name
@@ -234,6 +242,109 @@ pub fn emit_store_local_gpr(
         em.b.store_gpr_to_mem(RBP, off, src_reg, layout.size);
     }
     Ok(())
+}
+
+pub fn emit_load_xmm_peeled(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    local_id: LoweredLocalId,
+    dst_xmm: u8,
+    bits: u16,
+) -> BackendResult<()> {
+    if let Some((src_xmm, _)) = em.xmm_of(local_id) {
+        em.b.mov_xmm(dst_xmm, src_xmm, bits);
+    } else {
+        emit_load_value_addr(ctx, em, local_id, R10)?;
+        em.b.load_xmm_from_mem(dst_xmm, R10, 0, bits);
+    }
+    Ok(())
+}
+
+pub fn emit_store_local_xmm(
+    em: &mut RoutineEmitter<'_>,
+    local_id: LoweredLocalId,
+    src_xmm: u8,
+    bits: u16,
+) -> BackendResult<()> {
+    if let Some((dst_xmm, _)) = em.xmm_of(local_id) {
+        em.b.mov_xmm(dst_xmm, src_xmm, bits);
+    } else {
+        let off = em.local_off(local_id)?;
+        em.b.store_xmm_to_mem(RBP, off, src_xmm, bits);
+    }
+    Ok(())
+}
+
+fn emit_const_float_into_xmm(b: &mut FnBuilder, dst_xmm: u8, raw_f64_bits: u64, bits: u16) {
+    if bits == 32 {
+        let f32_bits = (f64::from_bits(raw_f64_bits) as f32).to_bits();
+        if f32_bits == 0 {
+            b.emit2(
+                "xorps",
+                Operand::Reg(reg_xmm(dst_xmm)),
+                Operand::Reg(reg_xmm(dst_xmm)),
+            );
+        } else {
+            b.mov_ri(RAX, i64::from(f32_bits));
+            b.emit2(
+                "movq",
+                Operand::Reg(reg_xmm(dst_xmm)),
+                Operand::Reg(reg64(RAX)),
+            );
+        }
+    } else if raw_f64_bits == 0 {
+        b.emit2(
+            "xorpd",
+            Operand::Reg(reg_xmm(dst_xmm)),
+            Operand::Reg(reg_xmm(dst_xmm)),
+        );
+    } else {
+        b.mov_ri(RAX, raw_f64_bits as i64);
+        b.emit2(
+            "movq",
+            Operand::Reg(reg_xmm(dst_xmm)),
+            Operand::Reg(reg64(RAX)),
+        );
+    }
+}
+
+/// Emits parallel XMM-to-XMM moves where overlap is limited to `XMM6` and `XMM7`.
+/// Uses `RAX` as scratch to break a `6 <-> 7` swap without touching any other XMM register.
+fn emit_xmm_parallel_moves(b: &mut FnBuilder, moves: &[(u8, u8, u16)], non_overlap_high: bool) {
+    let mut m6: Option<(u8, u16)> = None;
+    let mut m7: Option<(u8, u16)> = None;
+    for &(dst, src, bits) in moves {
+        if dst == src {
+            continue;
+        }
+        let non_overlap = if non_overlap_high { dst >= 8 } else { dst < 6 };
+        if non_overlap {
+            b.mov_xmm(dst, src, bits);
+        } else if dst == 6 {
+            m6 = Some((src, bits));
+        } else if dst == 7 {
+            m7 = Some((src, bits));
+        }
+    }
+    match (m6, m7) {
+        (Some((7, b6)), Some((6, _))) => {
+            b.emit2("movq", Operand::Reg(reg64(RAX)), Operand::Reg(reg_xmm(6)));
+            b.mov_xmm(6, 7, b6);
+            b.emit2("movq", Operand::Reg(reg_xmm(7)), Operand::Reg(reg64(RAX)));
+        }
+        (Some((s6, b6)), Some((6, b7))) => {
+            b.mov_xmm(7, 6, b7);
+            b.mov_xmm(6, s6, b6);
+        }
+        (o6, o7) => {
+            if let Some((s6, b6)) = o6 {
+                b.mov_xmm(6, s6, b6);
+            }
+            if let Some((s7, b7)) = o7 {
+                b.mov_xmm(7, s7, b7);
+            }
+        }
+    }
 }
 
 fn analyze_routine_consts_and_reads(
@@ -505,6 +616,7 @@ fn scan_body_usage(items: &[FunctionItem]) -> BodyRegUsage {
 struct ZeroInitNeeds {
     stack_slots: Vec<(i64, u64)>,
     promoted_regs: Vec<u8>,
+    promoted_xmm_regs: Vec<(u8, u16)>,
 }
 
 fn compute_zero_init_needs(
@@ -636,6 +748,7 @@ fn compute_zero_init_needs(
 
     let mut zero_stack_slots: Vec<(i64, u64)> = Vec::new();
     let mut zero_promoted_regs: Vec<u8> = Vec::new();
+    let mut zero_promoted_xmm_regs: Vec<(u8, u16)> = Vec::new();
 
     for local in routine.locals.iter() {
         let id = local.id;
@@ -643,8 +756,16 @@ fn compute_zero_init_needs(
             continue;
         }
         if let Some(reg) = regalloc.reg_of(id) {
-            if read_before_def.contains(&id) {
+            if read_before_def.contains(&id) && !zero_promoted_regs.contains(&reg) {
                 zero_promoted_regs.push(reg);
+            }
+            continue;
+        }
+        if let Some((xreg, bits)) = regalloc.xmm_of(id) {
+            if read_before_def.contains(&id)
+                && !zero_promoted_xmm_regs.iter().any(|&(r, _)| r == xreg)
+            {
+                zero_promoted_xmm_regs.push((xreg, bits));
             }
             continue;
         }
@@ -675,6 +796,7 @@ fn compute_zero_init_needs(
     Ok(ZeroInitNeeds {
         stack_slots: zero_stack_slots,
         promoted_regs: zero_promoted_regs,
+        promoted_xmm_regs: zero_promoted_xmm_regs,
     })
 }
 
@@ -729,7 +851,7 @@ pub fn emit_routine_with_name(
         }
     }
     let opt_hints = ctx.opt_hints.routines.get(&routine_id).cloned();
-    let frame = ctx.layout.frame_layout(routine)?;
+    let mut frame = ctx.layout.frame_layout(routine)?;
     let mutex_panic_sym = if !frame.mutex_guard_offsets.is_empty() {
         Some(ctx.intern_str(b"mutex access requires .lock()"))
     } else {
@@ -737,21 +859,28 @@ pub fn emit_routine_with_name(
     };
     let (sender_drops_after, sender_block_entry_drops) =
         compute_sender_last_use_drops(ctx, routine)?;
-    let (known_int_consts, single_def_consts, read_counts) =
+    let (known_int_consts, _single_def_consts, read_counts) =
         analyze_routine_consts_and_reads(routine, &frame);
     let elided_const_locals = compute_elided_const_locals(ctx, routine, &frame, &known_int_consts);
     let has_sret = frame.abi.has_sret;
-    let regalloc = allocate_routine_registers(
+    let regalloc = allocate_routine_registers_with_drops(
         ctx,
         routine,
         &frame,
         has_sret,
-        &single_def_consts,
+        &elided_const_locals,
         opt_hints.as_ref(),
+        Some((&sender_drops_after, &sender_block_entry_drops)),
     )?;
+    let mut excluded_from_frame: HashSet<LoweredLocalId> = elided_const_locals.clone();
+    excluded_from_frame.extend(regalloc.bindings.keys().copied());
+    excluded_from_frame.extend(regalloc.xmm_bindings.keys().copied());
+    frame.compact_excluding(routine, &excluded_from_frame)?;
+
     let ZeroInitNeeds {
         stack_slots: zero_stack_slots,
         promoted_regs: zero_promoted_regs,
+        promoted_xmm_regs: zero_promoted_xmm_regs,
     } = compute_zero_init_needs(ctx, routine, &frame, &regalloc, &elided_const_locals)?;
 
     let mut em = RoutineEmitter {
@@ -787,11 +916,6 @@ pub fn emit_routine_with_name(
         em.b.mov_rr(R12, RDI);
     }
 
-    // Initialize non-parameter promoted registers that may be read before definition.
-    for reg in zero_promoted_regs {
-        em.b.mov_ri(reg, 0);
-    }
-
     // Spill incoming arguments from registers/stack into their local slots or promoted regs.
     let param_pairs: Vec<(LoweredLocalId, _)> = routine
         .params
@@ -799,10 +923,35 @@ pub fn emit_routine_with_name(
         .copied()
         .zip(em.frame.abi.params.iter().cloned())
         .collect();
+
+    // 1. Save stack-allocated incoming XMM params before moving promoted XMM params.
+    let mut xmm_param_moves: Vec<(u8, u8, u16)> = Vec::new();
+    for &(local_id, ref param_abi) in &param_pairs {
+        if let ParamLoc::RegXmm(idx) = param_abi.loc {
+            let bits = match param_abi.layout.class {
+                ValueClass::Float { bits } => bits,
+                _ => 64,
+            };
+            if let Some((dst_xmm, _)) = em.xmm_of(local_id) {
+                xmm_param_moves.push((dst_xmm, idx, bits));
+            } else {
+                let local_off = em.local_off(local_id)?;
+                em.b.store_xmm_to_mem(RBP, local_off, idx, bits);
+            }
+        }
+    }
+    if !xmm_param_moves.is_empty() {
+        emit_xmm_parallel_moves(&mut em.b, &xmm_param_moves, true);
+    }
+
+    // 2. Materialize GPR and stack-passed params.
     for (local_id, param_abi) in param_pairs {
+        if matches!(param_abi.loc, ParamLoc::RegXmm(_)) {
+            continue;
+        }
         if em.reg_of(local_id).is_some() {
             match param_abi.loc {
-                ParamLoc::None => {}
+                ParamLoc::None | ParamLoc::RegXmm(_) => {}
                 ParamLoc::RegGpr(idx) => {
                     let reg = SYSV_GPR_ARGS[idx as usize];
                     emit_store_local_gpr(&mut em, local_id, reg)?;
@@ -815,13 +964,18 @@ pub fn emit_routine_with_name(
                     );
                     emit_store_local_gpr(&mut em, local_id, RAX)?;
                 }
-                ParamLoc::RegXmm(_) => {}
+            }
+            continue;
+        }
+        if let Some((dst_xmm, bits)) = em.xmm_of(local_id) {
+            if let ParamLoc::StackArg(stack_off) = param_abi.loc {
+                em.b.load_xmm_from_mem(dst_xmm, RBP, stack_off, bits);
             }
             continue;
         }
         let local_off = em.local_off(local_id)?;
         match param_abi.loc {
-            ParamLoc::None => {}
+            ParamLoc::None | ParamLoc::RegXmm(_) => {}
             ParamLoc::RegGpr(idx) => {
                 let reg = SYSV_GPR_ARGS[idx as usize];
                 if param_abi.by_ptr {
@@ -830,13 +984,6 @@ pub fn emit_routine_with_name(
                 } else {
                     em.b.store_gpr_to_mem(RBP, local_off, reg, param_abi.layout.size);
                 }
-            }
-            ParamLoc::RegXmm(idx) => {
-                let bits = match param_abi.layout.class {
-                    ValueClass::Float { bits } => bits,
-                    _ => 64,
-                };
-                em.b.store_xmm_to_mem(RBP, local_off, idx, bits);
             }
             ParamLoc::StackArg(stack_off) => {
                 if param_abi.by_ptr {
@@ -848,8 +995,8 @@ pub fn emit_routine_with_name(
                     em.b.lea_rbp(R10, local_off);
                     em.b.emit_copy_bytes(R10, R11, param_abi.layout.size);
                 } else if let ValueClass::Float { bits } = param_abi.layout.class {
-                    em.b.load_xmm_from_mem(8, RBP, stack_off, bits);
-                    em.b.store_xmm_to_mem(RBP, local_off, 8, bits);
+                    em.b.load_xmm_from_mem(0, RBP, stack_off, bits);
+                    em.b.store_xmm_to_mem(RBP, local_off, 0, bits);
                 } else {
                     em.b.emit2(
                         "mov",
@@ -860,6 +1007,19 @@ pub fn emit_routine_with_name(
                 }
             }
         }
+    }
+
+    // Initialize non-parameter promoted registers that may be read before definition.
+    for reg in zero_promoted_regs {
+        em.b.mov_ri(reg, 0);
+    }
+    for (xreg, bits) in zero_promoted_xmm_regs {
+        let xor = if bits == 32 { "xorps" } else { "xorpd" };
+        em.b.emit2(
+            xor,
+            Operand::Reg(reg_xmm(xreg)),
+            Operand::Reg(reg_xmm(xreg)),
+        );
     }
 
     if routine.entry_block.0 != 0 {
@@ -885,7 +1045,28 @@ pub fn emit_routine_with_name(
             block.instructions.len()
         };
 
-        for &instr_id in &block.instructions[..emit_len] {
+        let mut i_idx = 0usize;
+        while i_idx < emit_len {
+            if let Some(fused_alu) = detect_fused_hoisted_index_alu(
+                ctx,
+                &em,
+                block,
+                i_idx,
+                emit_len,
+                &sender_drops_after,
+            )? {
+                let consumed = fused_alu.consumed;
+                let alu_iid = fused_alu.alu_iid;
+                emit_fused_hoisted_index_alu(ctx, &mut em, fused_alu)?;
+                if let Some(to_drop) = sender_drops_after.get(&alu_iid) {
+                    for &lid in to_drop {
+                        emit_drop_local_slot(ctx, &mut em, lid)?;
+                    }
+                }
+                i_idx += consumed;
+                continue;
+            }
+            let instr_id = block.instructions[i_idx];
             let instr = routine.instructions.get(instr_id).ok_or_else(|| {
                 BackendError::new(
                     BackendErrorKind::InvalidInput,
@@ -894,6 +1075,7 @@ pub fn emit_routine_with_name(
             })?;
             if let (Some(res_id), LoweredInstrKind::Const(_)) = (instr.result, &instr.kind) {
                 if em.elided_const_locals.contains(&res_id) {
+                    i_idx += 1;
                     continue;
                 }
             }
@@ -903,6 +1085,7 @@ pub fn emit_routine_with_name(
                     emit_drop_local_slot(ctx, &mut em, lid)?;
                 }
             }
+            i_idx += 1;
         }
 
         // Materialize loop-invariant container data pointers at the end of preheader blocks.
@@ -938,22 +1121,10 @@ pub fn emit_routine_with_name(
         let mut push_regs = Vec::with_capacity(5);
         for (reg, used) in [
             (RBX, usage.uses_rbx),
-            (
-                R12,
-                usage.uses_r12 || em.regalloc.used_callee_regs.contains(&R12),
-            ),
-            (
-                R13,
-                usage.uses_r13 || em.regalloc.used_callee_regs.contains(&R13),
-            ),
-            (
-                R14,
-                usage.uses_r14 || em.regalloc.used_callee_regs.contains(&R14),
-            ),
-            (
-                R15,
-                usage.uses_r15 || em.regalloc.used_callee_regs.contains(&R15),
-            ),
+            (R12, usage.uses_r12),
+            (R13, usage.uses_r13),
+            (R14, usage.uses_r14),
+            (R15, usage.uses_r15),
         ] {
             if used {
                 push_regs.push(reg);
@@ -968,18 +1139,245 @@ pub fn emit_routine_with_name(
         final_b.items.append(&mut em.b.items);
         final_b.emit_lean_epilogue(&push_regs, stack_pad);
     } else {
-        let extra_saved: Vec<u8> = em
-            .regalloc
-            .used_callee_regs
-            .iter()
-            .copied()
-            .filter(|&r| r != R12)
-            .collect();
+        let mut extra_saved = Vec::with_capacity(3);
+        for (reg, used) in [
+            (R13, usage.uses_r13),
+            (R14, usage.uses_r14),
+            (R15, usage.uses_r15),
+        ] {
+            if used {
+                extra_saved.push(reg);
+            }
+        }
         final_b.emit_prologue_with_saved(em.frame.frame_size, &extra_saved);
         final_b.items.append(&mut em.b.items);
         final_b.emit_epilogue_with_saved(em.frame.frame_size, &extra_saved);
     }
     Ok(make_asma_function(fn_name, false, final_b.items))
+}
+
+struct FusedHoistedIndexAlu {
+    consumed: usize,
+    mid_load: Option<LoweredInstrId>,
+    alu_iid: LoweredInstrId,
+    op: LoweredBinaryOp,
+    signed: bool,
+    base_reg: u8,
+    index: LoweredLocalId,
+    acc_id: LoweredLocalId,
+    res_id: LoweredLocalId,
+}
+
+fn detect_fused_hoisted_index_alu(
+    ctx: &mut ModuleContext<'_>,
+    em: &RoutineEmitter<'_>,
+    block: &fol_lower::LoweredBlock,
+    i_idx: usize,
+    emit_len: usize,
+    sender_drops_after: &HashMap<LoweredInstrId, Vec<LoweredLocalId>>,
+) -> BackendResult<Option<FusedHoistedIndexAlu>> {
+    if i_idx + 1 >= emit_len {
+        return Ok(None);
+    }
+    let idx_iid = block.instructions[i_idx];
+    if sender_drops_after.contains_key(&idx_iid) {
+        return Ok(None);
+    }
+    let Some(idx_instr) = em.routine.instructions.get(idx_iid) else {
+        return Ok(None);
+    };
+    let (Some(elem_id), LoweredInstrKind::IndexAccess { container, index }) =
+        (idx_instr.result, &idx_instr.kind)
+    else {
+        return Ok(None);
+    };
+    let Some(base_reg) = em.hoisted_ptr_of_instr(idx_iid) else {
+        return Ok(None);
+    };
+    if em.routine.body_result == Some(elem_id)
+        || em.read_counts.get(elem_id.0).copied().unwrap_or(0) != 1
+        || em.is_mutex_local(elem_id)
+        || em.routine.recoverable_error_type(elem_id).is_some()
+    {
+        return Ok(None);
+    }
+    let elem_layout = em.local_layout(elem_id)?;
+    let ValueClass::Int { bits: 64, signed } = elem_layout.class else {
+        return Ok(None);
+    };
+    let peeled_cont = ctx.peel_owned_and_borrowed(em.local_type(*container)?)?;
+    let elem_ty = match ctx.workspace.type_table().get(peeled_cont) {
+        Some(
+            LoweredType::Array { element_type, .. }
+            | LoweredType::Vector { element_type }
+            | LoweredType::Sequence { element_type },
+        ) => *element_type,
+        _ => return Ok(None),
+    };
+    if ctx.layout.layout_of(elem_ty)?.stride() != 8
+        || type_needs_drop(ctx, elem_ty)?
+        || type_needs_clone(ctx, elem_ty)?
+    {
+        return Ok(None);
+    }
+
+    let try_match_alu = |alu_pos: usize,
+                         mid_load: Option<LoweredInstrId>,
+                         consumed: usize,
+                         ctx: &mut ModuleContext<'_>|
+     -> BackendResult<Option<FusedHoistedIndexAlu>> {
+        let alu_iid = block.instructions[alu_pos];
+        let Some(alu_instr) = em.routine.instructions.get(alu_iid) else {
+            return Ok(None);
+        };
+        let (
+            Some(res_id),
+            LoweredInstrKind::BinaryOp {
+                op: op @ (LoweredBinaryOp::Add | LoweredBinaryOp::Sub),
+                left,
+                right,
+            },
+        ) = (alu_instr.result, &alu_instr.kind)
+        else {
+            return Ok(None);
+        };
+        let acc_id = if *right == elem_id && *left != elem_id {
+            *left
+        } else if *op == LoweredBinaryOp::Add && *left == elem_id && *right != elem_id {
+            *right
+        } else {
+            return Ok(None);
+        };
+        if em.is_mutex_local(acc_id)
+            || em.is_mutex_local(res_id)
+            || em.elided_const_locals.contains(&acc_id)
+            || em.known_int_const(acc_id).is_some()
+            || em.routine.recoverable_error_type(acc_id).is_some()
+            || em.routine.recoverable_error_type(res_id).is_some()
+        {
+            return Ok(None);
+        }
+        let (_, acc_layout) = hooks::peeled_local_info(ctx, em, acc_id)?;
+        if acc_layout.class != (ValueClass::Int { bits: 64, signed }) {
+            return Ok(None);
+        }
+        Ok(Some(FusedHoistedIndexAlu {
+            consumed,
+            mid_load,
+            alu_iid,
+            op: *op,
+            signed,
+            base_reg,
+            index: *index,
+            acc_id,
+            res_id,
+        }))
+    };
+
+    if let Some(m) = try_match_alu(i_idx + 1, None, 2, ctx)? {
+        return Ok(Some(m));
+    }
+
+    // Allow one pure scalar LoadLocal between IndexAccess and Add/Sub when it cannot clobber base/index.
+    if i_idx + 2 < emit_len && !sender_drops_after.contains_key(&block.instructions[i_idx + 1]) {
+        let mid_iid = block.instructions[i_idx + 1];
+        if let Some(mid_instr) = em.routine.instructions.get(mid_iid) {
+            if let (Some(dst), LoweredInstrKind::LoadLocal { local: src }) =
+                (mid_instr.result, &mid_instr.kind)
+            {
+                let reg_clashes = em
+                    .reg_of(dst)
+                    .is_some_and(|dr| dr == base_reg || em.reg_of(*index) == Some(dr));
+                if !reg_clashes
+                    && *src != elem_id
+                    && dst != elem_id
+                    && dst != *index
+                    && dst != *container
+                    && !em.is_mutex_local(*src)
+                    && !em.is_mutex_local(dst)
+                    && em.routine.recoverable_error_type(*src).is_none()
+                    && em.routine.recoverable_error_type(dst).is_none()
+                {
+                    let src_ty = em.local_type(*src)?;
+                    let dst_ty = em.local_type(dst)?;
+                    let pure_copy = !ctx.is_owned_type(src_ty)?
+                        && !ctx.is_borrowed_type(src_ty)?
+                        && !ctx.is_owned_type(dst_ty)?
+                        && !ctx.is_borrowed_type(dst_ty)?
+                        && !type_needs_drop(ctx, src_ty)?
+                        && !type_needs_clone(ctx, src_ty)?
+                        && !type_needs_drop(ctx, dst_ty)?
+                        && !type_needs_clone(ctx, dst_ty)?;
+                    if pure_copy {
+                        return try_match_alu(i_idx + 2, Some(mid_iid), 3, ctx);
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(None)
+}
+
+fn emit_fused_hoisted_index_alu(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    fused: FusedHoistedIndexAlu,
+) -> BackendResult<()> {
+    if let Some(mid_iid) = fused.mid_load {
+        let mid_instr = em.routine.instructions.get(mid_iid).ok_or_else(|| {
+            BackendError::new(
+                BackendErrorKind::InvalidInput,
+                format!(
+                    "missing fused LoadLocal {:?} in '{}'",
+                    mid_iid, em.routine.name
+                ),
+            )
+        })?;
+        emit_instruction(ctx, em, mid_instr)?;
+    }
+
+    let skip_overflow =
+        em.routine.proven_safe_instrs.contains(&fused.alu_iid) || !ctx.overflow_checks;
+    let mnem = if fused.op == LoweredBinaryOp::Add {
+        "add"
+    } else {
+        "sub"
+    };
+    let idx_reg = if let Some(r) = em.value_reg_of(fused.index) {
+        r
+    } else {
+        emit_load_scalar_peeled(ctx, em, fused.index, RCX)?;
+        RCX
+    };
+    let mem_op = Operand::Mem(mem_base_index(fused.base_reg, idx_reg, 8, 0, Some(64)));
+
+    if let (Some(dreg), Some(areg)) = (em.value_reg_of(fused.res_id), em.value_reg_of(fused.acc_id))
+    {
+        if dreg == areg || (dreg != fused.base_reg && dreg != idx_reg) {
+            em.b.mov_rr(dreg, areg);
+            em.b.emit2(mnem, Operand::Reg(reg64(dreg)), mem_op);
+            if !skip_overflow {
+                let ok_lbl = em.b.fresh_label("ov_ok");
+                em.b.jcc_label(if fused.signed { "jno" } else { "jnc" }, ok_lbl.clone());
+                em.b.call_sym(ctx.trap_symbol("fol_rt_panic_overflow"));
+                em.b.emit0("ud2");
+                em.b.label(ok_lbl);
+            }
+            return Ok(());
+        }
+    }
+
+    emit_load_scalar_peeled(ctx, em, fused.acc_id, RAX)?;
+    em.b.emit2(mnem, Operand::Reg(reg64(RAX)), mem_op);
+    if !skip_overflow {
+        let ok_lbl = em.b.fresh_label("ov_ok");
+        em.b.jcc_label(if fused.signed { "jno" } else { "jnc" }, ok_lbl.clone());
+        em.b.call_sym(ctx.trap_symbol("fol_rt_panic_overflow"));
+        em.b.emit0("ud2");
+        em.b.label(ok_lbl);
+    }
+    emit_store_local_gpr(em, fused.res_id, RAX)
 }
 
 struct FusedCmpBranch {
@@ -1530,6 +1928,22 @@ fn emit_instruction(
                 if res_id == *src_id {
                     return Ok(());
                 }
+                if em.xmm_of(res_id).is_some() || em.xmm_of(*src_id).is_some() {
+                    let bits = match em.local_layout(res_id)?.class {
+                        ValueClass::Float { bits } => bits,
+                        _ => 64,
+                    };
+                    if let Some((sxmm, _)) = em.xmm_of(*src_id) {
+                        return emit_store_local_xmm(em, res_id, sxmm, bits);
+                    }
+                    let src_off = em.local_off(*src_id)?;
+                    if let Some((dxmm, _)) = em.xmm_of(res_id) {
+                        em.b.load_xmm_from_mem(dxmm, RBP, src_off, bits);
+                        return Ok(());
+                    }
+                    em.b.load_xmm_from_mem(0, RBP, src_off, bits);
+                    return emit_store_local_xmm(em, res_id, 0, bits);
+                }
                 if em.reg_of(res_id).is_some() || em.reg_of(*src_id).is_some() {
                     if let Some(sreg) = em.reg_of(*src_id) {
                         return emit_store_local_gpr(em, res_id, sreg);
@@ -1568,6 +1982,12 @@ fn emit_instruction(
                 em.b.lea_rbp(R11, src_off);
                 emit_assign_value_at(ctx, &mut em.b, res_ty, R10, R11)?;
                 return Ok(());
+            }
+            if let Some((dst_xmm, bits)) = em.xmm_of(res_id) {
+                if let LoweredOperand::Float(raw_bits) = op {
+                    emit_const_float_into_xmm(&mut em.b, dst_xmm, *raw_bits, bits);
+                    return Ok(());
+                }
             }
             if let Some(dst_reg) = em.reg_of(res_id) {
                 let res_layout = em.local_layout(res_id)?;
@@ -1624,6 +2044,20 @@ fn emit_instruction(
             let dst_is_borrow = ctx.is_borrowed_type(dst_ty)?;
             let src_is_owned = ctx.is_owned_type(src_ty)?;
             let dst_is_owned = ctx.is_owned_type(dst_ty)?;
+
+            if !src_is_mutex && (em.xmm_of(res_id).is_some() || em.xmm_of(*local).is_some()) {
+                let bits = match em.local_layout(res_id)?.class {
+                    ValueClass::Float { bits } => bits,
+                    _ => 64,
+                };
+                if let Some((dxmm, _)) = em.xmm_of(res_id) {
+                    emit_load_xmm_peeled(ctx, em, *local, dxmm, bits)?;
+                    return Ok(());
+                }
+                if let Some((sxmm, _)) = em.xmm_of(*local) {
+                    return emit_store_local_xmm(em, res_id, sxmm, bits);
+                }
+            }
 
             if !src_is_mutex && (em.reg_of(res_id).is_some() || em.reg_of(*local).is_some()) {
                 if src_is_borrow && !dst_is_borrow {
@@ -1713,6 +2147,10 @@ fn emit_instruction(
                     em.b.store_gpr_to_mem(R10, 0, val_reg, val_layout.size);
                     return Ok(());
                 }
+                if let Some((val_xmm, bits)) = em.xmm_of(*value) {
+                    em.b.store_xmm_to_mem(R10, 0, val_xmm, bits);
+                    return Ok(());
+                }
                 if src_is_mutex {
                     emit_load_mutex_guard_ptr(em, *value, R11)?;
                 } else {
@@ -1721,6 +2159,23 @@ fn emit_instruction(
                 }
                 emit_assign_value_at(ctx, &mut em.b, val_ty, R10, R11)?;
                 return Ok(());
+            }
+
+            if em.xmm_of(*local).is_some() || em.xmm_of(*value).is_some() {
+                let bits = match em.local_layout(*local)?.class {
+                    ValueClass::Float { bits } => bits,
+                    _ => 64,
+                };
+                if let Some((vxmm, _)) = em.xmm_of(*value) {
+                    return emit_store_local_xmm(em, *local, vxmm, bits);
+                }
+                let src_off = em.local_off(*value)?;
+                if let Some((dxmm, _)) = em.xmm_of(*local) {
+                    em.b.load_xmm_from_mem(dxmm, RBP, src_off, bits);
+                    return Ok(());
+                }
+                em.b.load_xmm_from_mem(0, RBP, src_off, bits);
+                return emit_store_local_xmm(em, *local, 0, bits);
             }
 
             if em.reg_of(*local).is_some() || em.reg_of(*value).is_some() {
@@ -2474,17 +2929,46 @@ fn emit_instruction(
                     }
                     return Ok(());
                 }
-                if em.reg_of(res_id).is_none() {
+                if let Some((dst_xmm, bits)) = em.xmm_of(res_id) {
+                    if stride == u64::from(bits / 8)
+                        && !type_needs_drop(ctx, res_ty)?
+                        && !type_needs_clone(ctx, res_ty)?
+                    {
+                        let idx_reg = if let Some(r) = em.value_reg_of(*index) {
+                            r
+                        } else {
+                            emit_load_scalar_peeled(ctx, em, *index, RCX)?;
+                            RCX
+                        };
+                        em.b.load_xmm_from_mem_indexed(
+                            dst_xmm,
+                            base_reg,
+                            idx_reg,
+                            stride as u8,
+                            bits,
+                        );
+                        return Ok(());
+                    }
+                }
+                if !em.is_promoted(res_id) {
                     emit_drop_local_slot(ctx, em, res_id)?;
                 }
                 emit_hoisted_elem_addr(ctx, em, base_reg, *index, stride, R11)?;
-                if let Some(dst_reg) = em.reg_of(res_id) {
+                if let Some((dst_xmm, bits)) = em.xmm_of(res_id) {
+                    em.b.load_xmm_from_mem(dst_xmm, R11, 0, bits);
+                } else if let Some(dst_reg) = em.reg_of(res_id) {
                     em.b.load_from_mem(dst_reg, R11, 0, res_layout);
                 } else {
                     let res_off = em.local_off(res_id)?;
                     em.b.lea_rbp(R10, res_off);
                     emit_deep_clone_value_at(ctx, &mut em.b, res_ty, R10, R11)?;
                 }
+                return Ok(());
+            }
+            if let Some((dst_xmm, bits)) = em.xmm_of(res_id) {
+                let container_ty = emit_load_place_base_addr(ctx, em, *container, R10)?;
+                let _ = emit_index_step(ctx, em, container_ty, *index, proven_safe, R10)?;
+                em.b.load_xmm_from_mem(dst_xmm, R10, 0, bits);
                 return Ok(());
             }
             if em.reg_of(res_id).is_some() {
@@ -2497,10 +2981,11 @@ fn emit_instruction(
                 return Ok(());
             }
             let res_off = em.local_off(res_id)?;
-            let container_ty = emit_load_place_base_addr(ctx, em, *container, RBX)?;
-            let resolved_cont = ctx.layout.resolve_type_id(container_ty)?;
+            let peeled_cont = ctx.peel_owned_and_borrowed(em.local_type(*container)?)?;
+            let resolved_cont = ctx.layout.resolve_type_id(peeled_cont)?;
             match ctx.workspace.type_table().get(resolved_cont).cloned() {
                 Some(LoweredType::Set { member_types }) if member_types.len() == 1 => {
+                    let _ = emit_load_place_base_addr(ctx, em, *container, RBX)?;
                     let element_type = member_types[0];
                     let elem_layout = ctx.layout.layout_of(element_type)?;
                     let tmp_bytes = align_up(elem_layout.size.max(1), 16);
@@ -2526,6 +3011,7 @@ fn emit_instruction(
                     key_type,
                     value_type,
                 }) => {
+                    let _ = emit_load_place_base_addr(ctx, em, *container, RBX)?;
                     let val_layout = ctx.layout.layout_of(value_type)?;
                     let tmp_bytes = align_up(val_layout.size.max(1), 16);
                     em.b.emit_sub_rsp(tmp_bytes);
@@ -2547,6 +3033,7 @@ fn emit_instruction(
                     return Ok(());
                 }
                 Some(LoweredType::Relation { columns }) => {
+                    let _ = emit_load_place_base_addr(ctx, em, *container, RBX)?;
                     let row_layout = ctx.layout.relation_row_layout(&columns)?;
                     let tmp_bytes = align_up(row_layout.size.max(1), 16);
                     em.b.emit_sub_rsp(tmp_bytes);
@@ -2657,7 +3144,32 @@ fn emit_instruction(
                         );
                         return Ok(());
                     }
+                    if let Some((val_xmm, bits)) = em.xmm_of(*value) {
+                        if stride == u64::from(bits / 8)
+                            && !type_needs_drop(ctx, elem_ty)?
+                            && !type_needs_clone(ctx, elem_ty)?
+                        {
+                            let idx_reg = if let Some(r) = em.value_reg_of(*index) {
+                                r
+                            } else {
+                                emit_load_scalar_peeled(ctx, em, *index, RCX)?;
+                                RCX
+                            };
+                            em.b.store_xmm_to_mem_indexed(
+                                base_reg,
+                                idx_reg,
+                                stride as u8,
+                                val_xmm,
+                                bits,
+                            );
+                            return Ok(());
+                        }
+                    }
                     emit_hoisted_elem_addr(ctx, em, base_reg, *index, stride, R10)?;
+                    if let Some((val_xmm, bits)) = em.xmm_of(*value) {
+                        em.b.store_xmm_to_mem(R10, 0, val_xmm, bits);
+                        return Ok(());
+                    }
                     let _ = emit_load_arg_of_type_addr(ctx, em, *value, elem_ty, R11)?;
                     emit_assign_value_at(ctx, &mut em.b, elem_ty, R10, R11)?;
                     return Ok(());
@@ -2668,7 +3180,9 @@ fn emit_instruction(
             let elem_ty = emit_index_step(ctx, em, container_ty, *index, proven_safe, R10)?;
             let elem_layout = ctx.layout.layout_of(elem_ty)?;
             if elem_layout.size > 0 {
-                if let Some(vreg) = em.value_reg_of(*value) {
+                if let Some((val_xmm, bits)) = em.xmm_of(*value) {
+                    em.b.store_xmm_to_mem(R10, 0, val_xmm, bits);
+                } else if let Some(vreg) = em.value_reg_of(*value) {
                     em.b.store_gpr_to_mem(R10, 0, vreg, elem_layout.size);
                 } else {
                     let _ = emit_load_arg_of_type_addr(ctx, em, *value, elem_ty, R11)?;
@@ -3227,7 +3741,9 @@ fn emit_terminator(
                             ValueClass::Float { bits } => bits,
                             _ => 64,
                         };
-                        if val_is_mutex {
+                        if let Some((src_xmm, _)) = em.xmm_of(*val_id) {
+                            em.b.mov_xmm(0, src_xmm, bits);
+                        } else if val_is_mutex {
                             emit_load_mutex_guard_ptr(em, *val_id, R11)?;
                             em.b.load_xmm_from_mem(0, R11, 0, bits);
                         } else {
@@ -7225,32 +7741,51 @@ fn emit_cast(
     match (src_layout.class, dst_layout.class) {
         // Float -> Float
         (ValueClass::Float { bits: sb }, ValueClass::Float { bits: db }) => {
-            let res_off = em.local_off(res_id)?;
-            emit_load_value_addr(ctx, em, operand, R10)?;
-            em.b.load_xmm_from_mem(0, R10, 0, sb);
+            let src_xmm = if let Some((r, _)) = em.xmm_of(operand) {
+                r
+            } else {
+                emit_load_value_addr(ctx, em, operand, R10)?;
+                em.b.load_xmm_from_mem(0, R10, 0, sb);
+                0
+            };
+            let dst_xmm = em.xmm_of(res_id).map(|(r, _)| r).unwrap_or(0);
             if sb == 32 && db == 64 {
                 em.b.emit2(
                     "cvtss2sd",
-                    Operand::Reg(reg_xmm(0)),
-                    Operand::Reg(reg_xmm(0)),
+                    Operand::Reg(reg_xmm(dst_xmm)),
+                    Operand::Reg(reg_xmm(src_xmm)),
                 );
             } else if sb == 64 && db == 32 {
                 em.b.emit2(
                     "cvtsd2ss",
-                    Operand::Reg(reg_xmm(0)),
-                    Operand::Reg(reg_xmm(0)),
+                    Operand::Reg(reg_xmm(dst_xmm)),
+                    Operand::Reg(reg_xmm(src_xmm)),
                 );
+            } else {
+                em.b.mov_xmm(dst_xmm, src_xmm, db);
             }
-            em.b.store_xmm_to_mem(RBP, res_off, 0, db);
+            if em.xmm_of(res_id).is_none() {
+                let res_off = em.local_off(res_id)?;
+                em.b.store_xmm_to_mem(RBP, res_off, dst_xmm, db);
+            }
         }
         // Float -> Bool (`v != 0.0`, so `-0.0` is false and `NaN` is true).
         (ValueClass::Float { bits: sb }, ValueClass::Bool) => {
-            emit_load_value_addr(ctx, em, operand, R10)?;
-            em.b.load_xmm_from_mem(0, R10, 0, sb);
+            let src_xmm = if let Some((r, _)) = em.xmm_of(operand) {
+                r
+            } else {
+                emit_load_value_addr(ctx, em, operand, R10)?;
+                em.b.load_xmm_from_mem(0, R10, 0, sb);
+                0
+            };
             let xor = if sb == 32 { "xorps" } else { "xorpd" };
             let ucomi = if sb == 32 { "ucomiss" } else { "ucomisd" };
             em.b.emit2(xor, Operand::Reg(reg_xmm(1)), Operand::Reg(reg_xmm(1)));
-            em.b.emit2(ucomi, Operand::Reg(reg_xmm(0)), Operand::Reg(reg_xmm(1)));
+            em.b.emit2(
+                ucomi,
+                Operand::Reg(reg_xmm(src_xmm)),
+                Operand::Reg(reg_xmm(1)),
+            );
             em.b.emit1("setne", Operand::Reg(reg8(RAX)));
             em.b.emit1("setp", Operand::Reg(reg8(RCX)));
             em.b.emit2("or", Operand::Reg(reg8(RAX)), Operand::Reg(reg8(RCX)));
@@ -7264,20 +7799,32 @@ fn emit_cast(
             },
             ValueClass::Float { bits: db },
         ) => {
-            let res_off = em.local_off(res_id)?;
             emit_load_scalar_peeled(ctx, em, operand, RAX)?;
             em.b.emit_u64_to_float(db);
-            em.b.store_xmm_to_mem(RBP, res_off, 0, db);
+            emit_store_local_xmm(em, res_id, 0, db)?;
         }
         (
             ValueClass::Int { .. } | ValueClass::Bool | ValueClass::Char,
             ValueClass::Float { bits: db },
         ) => {
-            let res_off = em.local_off(res_id)?;
-            emit_load_scalar_peeled(ctx, em, operand, RAX)?;
+            let src_gpr = if let Some(r) = em.value_reg_of(operand) {
+                r
+            } else {
+                emit_load_scalar_peeled(ctx, em, operand, RAX)?;
+                RAX
+            };
             let cvt = if db == 32 { "cvtsi2ss" } else { "cvtsi2sd" };
-            em.b.emit2(cvt, Operand::Reg(reg_xmm(0)), Operand::Reg(reg64(RAX)));
-            em.b.store_xmm_to_mem(RBP, res_off, 0, db);
+            if let Some((dst_xmm, _)) = em.xmm_of(res_id) {
+                em.b.emit2(
+                    cvt,
+                    Operand::Reg(reg_xmm(dst_xmm)),
+                    Operand::Reg(reg64(src_gpr)),
+                );
+            } else {
+                let res_off = em.local_off(res_id)?;
+                em.b.emit2(cvt, Operand::Reg(reg_xmm(0)), Operand::Reg(reg64(src_gpr)));
+                em.b.store_xmm_to_mem(RBP, res_off, 0, db);
+            }
         }
         // Float -> Signed Int
         (
@@ -7287,8 +7834,7 @@ fn emit_cast(
                 signed: true,
             },
         ) => {
-            emit_load_value_addr(ctx, em, operand, R10)?;
-            em.b.load_xmm_from_mem(0, R10, 0, sb);
+            emit_load_xmm_peeled(ctx, em, operand, 0, sb)?;
             if sb == 32 {
                 em.b.emit2(
                     "cvtss2sd",
@@ -7320,8 +7866,7 @@ fn emit_cast(
                 signed: false,
             },
         ) => {
-            emit_load_value_addr(ctx, em, operand, R10)?;
-            em.b.load_xmm_from_mem(0, R10, 0, sb);
+            emit_load_xmm_peeled(ctx, em, operand, 0, sb)?;
             if sb == 32 {
                 em.b.emit2(
                     "cvtss2sd",
@@ -7782,11 +8327,6 @@ fn emit_binary_op(
             emit_store_local_gpr(em, res_id, RAX)
         }
         ValueClass::Float { bits } => {
-            let res_off = em.local_off(res_id)?;
-            emit_load_value_addr(ctx, em, left, R10)?;
-            em.b.load_xmm_from_mem(0, R10, 0, bits);
-            emit_load_value_addr(ctx, em, right, R10)?;
-            em.b.load_xmm_from_mem(1, R10, 0, bits);
             match op {
                 LoweredBinaryOp::Add
                 | LoweredBinaryOp::Sub
@@ -7803,10 +8343,59 @@ fn emit_binary_op(
                         (LoweredBinaryOp::Div, _) => "divsd",
                         _ => unreachable!(),
                     };
-                    em.b.emit2(mnem, Operand::Reg(reg_xmm(0)), Operand::Reg(reg_xmm(1)));
-                    em.b.store_xmm_to_mem(RBP, res_off, 0, bits);
+                    let dst_x = em.xmm_of(res_id).map(|(r, _)| r);
+                    let lhs_x = em.xmm_of(left).map(|(r, _)| r);
+                    let rhs_x = em.xmm_of(right).map(|(r, _)| r);
+                    let commutative = matches!(op, LoweredBinaryOp::Add | LoweredBinaryOp::Mul);
+
+                    if let Some(d) = dst_x {
+                        if lhs_x == Some(d) {
+                            let r = if let Some(rx) = rhs_x {
+                                rx
+                            } else {
+                                emit_load_xmm_peeled(ctx, em, right, 1, bits)?;
+                                1
+                            };
+                            em.b.emit2(mnem, Operand::Reg(reg_xmm(d)), Operand::Reg(reg_xmm(r)));
+                            return Ok(());
+                        }
+                        if commutative && rhs_x == Some(d) {
+                            let l = if let Some(lx) = lhs_x {
+                                lx
+                            } else {
+                                emit_load_xmm_peeled(ctx, em, left, 1, bits)?;
+                                1
+                            };
+                            em.b.emit2(mnem, Operand::Reg(reg_xmm(d)), Operand::Reg(reg_xmm(l)));
+                            return Ok(());
+                        }
+                        if rhs_x != Some(d) {
+                            emit_load_xmm_peeled(ctx, em, left, d, bits)?;
+                            let r = if let Some(rx) = rhs_x {
+                                rx
+                            } else {
+                                emit_load_xmm_peeled(ctx, em, right, 1, bits)?;
+                                1
+                            };
+                            em.b.emit2(mnem, Operand::Reg(reg_xmm(d)), Operand::Reg(reg_xmm(r)));
+                            return Ok(());
+                        }
+                    }
+
+                    emit_load_xmm_peeled(ctx, em, left, 0, bits)?;
+                    let r = if let Some(rx) = rhs_x {
+                        rx
+                    } else {
+                        emit_load_xmm_peeled(ctx, em, right, 1, bits)?;
+                        1
+                    };
+                    em.b.emit2(mnem, Operand::Reg(reg_xmm(0)), Operand::Reg(reg_xmm(r)));
+                    emit_store_local_xmm(em, res_id, 0, bits)?;
                 }
                 LoweredBinaryOp::Mod | LoweredBinaryOp::Pow => {
+                    let res_off = em.local_off(res_id)?;
+                    emit_load_xmm_peeled(ctx, em, left, 0, bits)?;
+                    emit_load_xmm_peeled(ctx, em, right, 1, bits)?;
                     if bits == 32 {
                         em.b.emit2(
                             "cvtss2sd",
@@ -7858,24 +8447,86 @@ fn emit_binary_op(
                         .known_int_const(right)
                         .and_then(|v| fits_alu_imm(v, bits));
 
-                    // In-place 64-bit register update when result and left share a callee-saved reg.
                     if bits == 64 {
                         if let (Some(dreg), Some(lreg)) =
                             (em.value_reg_of(res_id), em.value_reg_of(left))
                         {
-                            if dreg == lreg && (op == LoweredBinaryOp::Xor || skip_overflow) {
+                            let need_ov_check = op != LoweredBinaryOp::Xor && !skip_overflow;
+                            if dreg == lreg {
                                 if let Some(imm) = rhs_imm {
                                     em.b.emit2(mnem, Operand::Reg(reg64(dreg)), Operand::Imm(imm));
-                                    return Ok(());
-                                }
-                                if let Some(rreg) = em.value_reg_of(right) {
+                                } else if let Some(rreg) = em.value_reg_of(right) {
                                     em.b.emit2(
                                         mnem,
                                         Operand::Reg(reg64(dreg)),
                                         Operand::Reg(reg64(rreg)),
                                     );
-                                    return Ok(());
+                                } else {
+                                    emit_load_scalar_peeled(ctx, em, right, RCX)?;
+                                    em.b.emit2(
+                                        mnem,
+                                        Operand::Reg(reg64(dreg)),
+                                        Operand::Reg(reg64(RCX)),
+                                    );
                                 }
+                                if need_ov_check {
+                                    let ok_lbl = em.b.fresh_label("ov_ok");
+                                    em.b.jcc_label(
+                                        if signed { "jno" } else { "jnc" },
+                                        ok_lbl.clone(),
+                                    );
+                                    em.b.call_sym(ctx.trap_symbol("fol_rt_panic_overflow"));
+                                    em.b.emit0("ud2");
+                                    em.b.label(ok_lbl);
+                                }
+                                return Ok(());
+                            }
+
+                            // 3-op LEA for non-trapping 64-bit Add/Sub with distinct dst/src regs.
+                            if skip_overflow {
+                                if op == LoweredBinaryOp::Add {
+                                    if let Some(imm) = rhs_imm {
+                                        em.b.lea_base(dreg, lreg, imm);
+                                        return Ok(());
+                                    }
+                                    if let Some(rreg) = em.value_reg_of(right) {
+                                        em.b.lea_base_index(dreg, lreg, rreg, 1);
+                                        return Ok(());
+                                    }
+                                } else if op == LoweredBinaryOp::Sub {
+                                    if let Some(neg_imm) =
+                                        rhs_imm.and_then(|v| v.checked_neg()).and_then(fits_cmp_imm)
+                                    {
+                                        em.b.lea_base(dreg, lreg, neg_imm);
+                                        return Ok(());
+                                    }
+                                }
+                            }
+
+                            // Direct dst = lreg op rhs without RAX roundtrip when dst != rreg.
+                            let rreg_opt = em.value_reg_of(right);
+                            if rhs_imm.is_some() || rreg_opt.is_some_and(|r| r != dreg) {
+                                em.b.mov_rr(dreg, lreg);
+                                if let Some(imm) = rhs_imm {
+                                    em.b.emit2(mnem, Operand::Reg(reg64(dreg)), Operand::Imm(imm));
+                                } else if let Some(rreg) = rreg_opt {
+                                    em.b.emit2(
+                                        mnem,
+                                        Operand::Reg(reg64(dreg)),
+                                        Operand::Reg(reg64(rreg)),
+                                    );
+                                }
+                                if need_ov_check {
+                                    let ok_lbl = em.b.fresh_label("ov_ok");
+                                    em.b.jcc_label(
+                                        if signed { "jno" } else { "jnc" },
+                                        ok_lbl.clone(),
+                                    );
+                                    em.b.call_sym(ctx.trap_symbol("fol_rt_panic_overflow"));
+                                    em.b.emit0("ud2");
+                                    em.b.label(ok_lbl);
+                                }
+                                return Ok(());
                             }
                         }
                     }
@@ -8133,26 +8784,58 @@ fn emit_unary_op(
             emit_store_local_gpr(em, res_id, RAX)?;
         }
         (LoweredUnaryOp::Neg, ValueClass::Float { bits: 64 }) => {
-            let res_off = em.local_off(res_id)?;
-            emit_load_value_addr(ctx, em, operand, R10)?;
-            em.b.emit2(
-                "mov",
-                Operand::Reg(reg64(RAX)),
-                Operand::Mem(mem_base(R10, 0, Some(64))),
-            );
+            if let Some((src_xmm, _)) = em.xmm_of(operand) {
+                em.b.emit2(
+                    "movq",
+                    Operand::Reg(reg64(RAX)),
+                    Operand::Reg(reg_xmm(src_xmm)),
+                );
+            } else {
+                emit_load_value_addr(ctx, em, operand, R10)?;
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(RAX)),
+                    Operand::Mem(mem_base(R10, 0, Some(64))),
+                );
+            }
             em.b.emit2("btc", Operand::Reg(reg64(RAX)), Operand::Imm(63));
-            em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
+            if let Some((dst_xmm, _)) = em.xmm_of(res_id) {
+                em.b.emit2(
+                    "movq",
+                    Operand::Reg(reg_xmm(dst_xmm)),
+                    Operand::Reg(reg64(RAX)),
+                );
+            } else {
+                let res_off = em.local_off(res_id)?;
+                em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
+            }
         }
         (LoweredUnaryOp::Neg, ValueClass::Float { bits: 32 }) => {
-            let res_off = em.local_off(res_id)?;
-            emit_load_value_addr(ctx, em, operand, R10)?;
-            em.b.emit2(
-                "mov",
-                Operand::Reg(reg32(RAX)),
-                Operand::Mem(mem_base(R10, 0, Some(32))),
-            );
+            if let Some((src_xmm, _)) = em.xmm_of(operand) {
+                em.b.emit2(
+                    "movq",
+                    Operand::Reg(reg64(RAX)),
+                    Operand::Reg(reg_xmm(src_xmm)),
+                );
+            } else {
+                emit_load_value_addr(ctx, em, operand, R10)?;
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg32(RAX)),
+                    Operand::Mem(mem_base(R10, 0, Some(32))),
+                );
+            }
             em.b.emit2("btc", Operand::Reg(reg32(RAX)), Operand::Imm(31));
-            em.b.store_gpr_to_mem(RBP, res_off, RAX, 4);
+            if let Some((dst_xmm, _)) = em.xmm_of(res_id) {
+                em.b.emit2(
+                    "movq",
+                    Operand::Reg(reg_xmm(dst_xmm)),
+                    Operand::Reg(reg64(RAX)),
+                );
+            } else {
+                let res_off = em.local_off(res_id)?;
+                em.b.store_gpr_to_mem(RBP, res_off, RAX, 4);
+            }
         }
         (LoweredUnaryOp::Not, ValueClass::Bool) => {
             emit_load_scalar_peeled(ctx, em, operand, RAX)?;
@@ -8385,9 +9068,13 @@ fn emit_call_with_abi(
                 Operand::Reg(reg64(RAX)),
             );
         } else if let ValueClass::Float { bits } = param.layout.class {
-            let arg_off = em.local_off(arg_local)?;
-            em.b.load_xmm_from_mem(0, RBP, arg_off, bits);
-            em.b.store_xmm_to_mem(RSP, rsp_off, 0, bits);
+            if let Some((src_xmm, _)) = em.xmm_of(arg_local) {
+                em.b.store_xmm_to_mem(RSP, rsp_off, src_xmm, bits);
+            } else {
+                let arg_off = em.local_off(arg_local)?;
+                em.b.load_xmm_from_mem(0, RBP, arg_off, bits);
+                em.b.store_xmm_to_mem(RSP, rsp_off, 0, bits);
+            }
         } else {
             emit_load_call_scalar_arg(ctx, em, arg_local, param.type_id, param.layout, RAX)?;
             em.b.emit2(
@@ -8398,7 +9085,9 @@ fn emit_call_with_abi(
         }
     }
 
-    // 2. Load XMM arguments.
+    // 2. Load XMM arguments (register-to-register first via parallel moves, then memory loads).
+    let mut xmm_arg_moves: Vec<(u8, u8, u16)> = Vec::new();
+    let mut xmm_mem_loads: Vec<(u8, Option<i64>, LoweredLocalId, u16)> = Vec::new();
     for (idx, (&arg_local, param)) in args.iter().zip(param_slice.iter()).enumerate() {
         if let ParamLoc::RegXmm(xmm_idx) = param.loc {
             let bits = match param.layout.class {
@@ -8406,11 +9095,23 @@ fn emit_call_with_abi(
                 _ => 64,
             };
             if let Some(stage_off) = clone_offsets[idx] {
-                em.b.load_xmm_from_mem(xmm_idx, RSP, stage_off, bits);
+                xmm_mem_loads.push((xmm_idx, Some(stage_off), arg_local, bits));
+            } else if let Some((src_xmm, _)) = em.xmm_of(arg_local) {
+                xmm_arg_moves.push((xmm_idx, src_xmm, bits));
             } else {
-                let arg_off = em.local_off(arg_local)?;
-                em.b.load_xmm_from_mem(xmm_idx, RBP, arg_off, bits);
+                xmm_mem_loads.push((xmm_idx, None, arg_local, bits));
             }
+        }
+    }
+    if !xmm_arg_moves.is_empty() {
+        emit_xmm_parallel_moves(&mut em.b, &xmm_arg_moves, false);
+    }
+    for (xmm_idx, stage_off, arg_local, bits) in xmm_mem_loads {
+        if let Some(off) = stage_off {
+            em.b.load_xmm_from_mem(xmm_idx, RSP, off, bits);
+        } else {
+            let arg_off = em.local_off(arg_local)?;
+            em.b.load_xmm_from_mem(xmm_idx, RBP, arg_off, bits);
         }
     }
 
@@ -8554,12 +9255,11 @@ fn emit_call_with_abi(
                 emit_store_local_gpr(em, res_id, RAX)?;
             }
             ReturnLoc::Xmm0 => {
-                let res_off = em.local_off(res_id)?;
                 let bits = match abi.return_layout.class {
                     ValueClass::Float { bits } => bits,
                     _ => 64,
                 };
-                em.b.store_xmm_to_mem(RBP, res_off, 0, bits);
+                emit_store_local_xmm(em, res_id, 0, bits)?;
             }
         }
     }
