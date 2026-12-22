@@ -31,6 +31,9 @@ pro[] build(): non = {
     lib.add_asm("src/math.asm");
     lib.add_asm("src/args.asm");
     lib.add_asm("src/entry.asm");
+    lib.add_asm("src/str.asm");
+    lib.add_asm("src/fmt.asm");
+    lib.add_asm("src/float.asm");
     graph.install(lib);
     return;
 };

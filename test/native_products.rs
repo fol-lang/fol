@@ -664,6 +664,9 @@ fn pure_fol_core_runtime_compiles_without_rustc_and_runs_user_program() {
         "src/math.asm",
         "src/args.asm",
         "src/entry.asm",
+        "src/str.asm",
+        "src/fmt.asm",
+        "src/float.asm",
     ] {
         std::fs::copy(rt_src_dir.join(rel), rt_work.join(rel)).expect("copy runtime file");
     }
@@ -692,8 +695,8 @@ fn pure_fol_core_runtime_compiles_without_rustc_and_runs_user_program() {
     assert!(pure_rt_a.is_file(), "libfol_runtime_fol.a must install");
     let pure_rt_size = std::fs::metadata(&pure_rt_a).expect("rt metadata").len();
     assert!(
-        pure_rt_size < 96 * 1024,
-        "pure-FOL runtime archive should stay small (<96 KiB), got {pure_rt_size} bytes"
+        pure_rt_size < 160 * 1024,
+        "pure-FOL runtime archive should stay small (<160 KiB), got {pure_rt_size} bytes"
     );
 
     let rt_dir = fixture.path().join("pure_rt_dir");
@@ -756,6 +759,11 @@ fn pure_fol_core_runtime_compiles_without_rustc_and_runs_user_program() {
     .echo(.len(xs));
     xs.clear();
     .echo(.len(xs));
+    var greeting: str = "héllo" + ", " + "wörld";
+    .echo(greeting);
+    .echo(greeting == "héllo, wörld");
+    .echo(0.1 + 0.2);
+    .echo(1234567.125);
     return 0;
 };
 "#,
@@ -797,7 +805,7 @@ fn pure_fol_core_runtime_compiles_without_rustc_and_runs_user_program() {
     let stdout = String::from_utf8_lossy(&run.stdout);
     assert_eq!(
         stdout,
-        "pure-fol-runtime\n135\n35\n-9223372036854775808\n18446744073709551615\ntrue\nfalse\n3\n0\n"
+        "pure-fol-runtime\n135\n35\n-9223372036854775808\n18446744073709551615\ntrue\nfalse\n3\n0\nhéllo, wörld\ntrue\n0.30000000000000004\n1234567.125\n"
     );
 
     // 3. Verify division-by-zero traps cleanly via the pure-FOL panic handler (exit 101).
