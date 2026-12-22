@@ -597,3 +597,317 @@ pro[] main(): int = {
     let wasm_bytes = std::fs::read(&wasm_file).expect("wasm artifact should exist");
     assert_eq!(&wasm_bytes[0..4], b"\0asm");
 }
+
+#[cfg(all(unix, target_arch = "x86_64"))]
+#[test]
+fn pure_fol_core_runtime_compiles_without_rustc_and_runs_user_program() {
+    use std::os::unix::fs::symlink;
+
+    if c_compiler().is_none() {
+        fol_testkit::skip("no C compiler on PATH");
+        return;
+    }
+
+    let fixture = fol_testkit::TempFixture::new("fol_pure_fol_runtime");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+
+    let sterile_bin = fixture.path().join("sterile_bin");
+    std::fs::create_dir_all(&sterile_bin).expect("sterile bin");
+    if let Some(path_env) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_env) {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if matches!(
+                    name.to_str(),
+                    Some("rustc" | "cargo" | "rustup" | "rust-gdb" | "rust-lldb")
+                ) {
+                    continue;
+                }
+                let dst = sterile_bin.join(&name);
+                if !dst.exists() {
+                    let _ = symlink(entry.path(), &dst);
+                }
+            }
+        }
+    }
+    assert!(
+        Command::new("rustc")
+            .env("PATH", &sterile_bin)
+            .output()
+            .is_err(),
+        "rustc must not exist on sterile PATH"
+    );
+
+    // 1. Copy and compile lang/execution/fol-runtime-fol using folc with zero rustc on PATH.
+    let rt_src_dir = repo_root().join("lang/execution/fol-runtime-fol");
+    let rt_work = fixture.path().join("fol_runtime_fol");
+    std::fs::create_dir_all(rt_work.join("src")).expect("rt src dir");
+    for rel in [
+        "build.fol",
+        "package.yaml",
+        "src/lib.fol",
+        "src/core_rt.asm",
+    ] {
+        std::fs::copy(rt_src_dir.join(rel), rt_work.join(rel)).expect("copy runtime file");
+    }
+    let empty_cache = fixture.path().join("empty_cache");
+    std::fs::create_dir_all(&empty_cache).expect("empty cache");
+
+    let rt_build = Command::new(env!("CARGO_BIN_EXE_folc"))
+        .args(["code", "build"])
+        .current_dir(&rt_work)
+        .env("PATH", &sterile_bin)
+        .env("FOL_BACKEND", "direct")
+        .env("FOL_CACHE_DIR", &empty_cache)
+        .env_remove("FOL_RUNTIME_LIB_DIR")
+        .env_remove("FOL_FREESTANDING_RUSTC")
+        .env_remove("FOL_LOCAL_RUNTIME_CACHE")
+        .env_remove("FOL_BACKEND_RUNTIME_PATH")
+        .output()
+        .expect("build pure-FOL runtime");
+    assert!(
+        rt_build.status.success(),
+        "pure-FOL runtime build failed:\n{}{}",
+        strip_ansi(&String::from_utf8_lossy(&rt_build.stdout)),
+        strip_ansi(&String::from_utf8_lossy(&rt_build.stderr))
+    );
+    let pure_rt_a = rt_work.join(".fol/install/lib/libfol_runtime_fol.a");
+    assert!(pure_rt_a.is_file(), "libfol_runtime_fol.a must install");
+    let pure_rt_size = std::fs::metadata(&pure_rt_a).expect("rt metadata").len();
+    assert!(
+        pure_rt_size < 16 * 1024,
+        "pure-FOL runtime archive should stay tiny (<16 KiB), got {pure_rt_size} bytes"
+    );
+
+    let rt_dir = fixture.path().join("pure_rt_dir");
+    std::fs::create_dir_all(&rt_dir).expect("rt dir");
+    std::fs::copy(&pure_rt_a, rt_dir.join("libfol_runtime_c.a")).expect("stage pure runtime");
+
+    // 2. Build and run a user FOL program linked purely against libfol_runtime_fol.a.
+    let app_dir = fixture.path().join("user_app");
+    std::fs::create_dir_all(app_dir.join("src")).expect("app src");
+    std::fs::write(
+        app_dir.join("build.fol"),
+        r#"pro[] build(): non = {
+    var build = .build();
+    build.meta({
+        name = "pure_fol_app", version = "0.1.0", kind = "bin",
+        description = "user app linked against pure-FOL runtime", license = "MIT",
+    });
+    build.add_dep({ alias = "std", source = "internal", target = "standard" });
+    var graph = build.graph();
+    var target = graph.standard_target();
+    var optimize = graph.standard_optimize();
+    var exe = graph.add_exe({
+        name = "pure_fol_app", root = "src/main.fol", fol_model = "memo",
+        target = target, optimize = optimize,
+    });
+    graph.install(exe);
+    return;
+};
+"#,
+    )
+    .expect("app build.fol");
+    std::fs::write(
+        app_dir.join("src/main.fol"),
+        r#"pro[] main(): int = {
+    var[mut] xs: vec[int[64]] = { 10, 20 };
+    var[mut] i: int[64] = 0;
+    while (i < 8) {
+        xs.push(i * 5);
+        i = i + 1;
+    };
+    var popped: opt[int[64]] = xs.pop();
+    var[mut] sum: int[64] = 0;
+    var[mut] j: int[64] = 0;
+    while (j < .len(xs)) {
+        sum = sum + xs[j];
+        j = j + 1;
+    };
+    .echo("pure-fol-runtime");
+    .echo(sum);
+    when (popped) {
+        on(v) { .echo(v); }
+        * { .echo(-1); }
+    };
+    .echo(-9223372036854775807 - 1);
+    var big_u: int[u64] = 18446744073709551615;
+    .echo(big_u);
+    .echo(true);
+    .echo(false);
+    xs.truncate(3);
+    .echo(.len(xs));
+    xs.clear();
+    .echo(.len(xs));
+    return 0;
+};
+"#,
+    )
+    .expect("app main.fol");
+
+    let app_build = Command::new(env!("CARGO_BIN_EXE_folc"))
+        .args(["code", "build", "--release", "--package-store-root"])
+        .arg(store_root())
+        .current_dir(&app_dir)
+        .env("PATH", &sterile_bin)
+        .env("FOL_BACKEND", "direct")
+        .env("FOL_RUNTIME_LIB_DIR", &rt_dir)
+        .env("FOL_CACHE_DIR", &empty_cache)
+        .env_remove("FOL_FREESTANDING_RUSTC")
+        .env_remove("FOL_LOCAL_RUNTIME_CACHE")
+        .env_remove("FOL_BACKEND_RUNTIME_PATH")
+        .output()
+        .expect("build user app with pure-FOL runtime");
+    assert!(
+        app_build.status.success(),
+        "user app build against pure-FOL runtime failed:\n{}{}",
+        strip_ansi(&String::from_utf8_lossy(&app_build.stdout)),
+        strip_ansi(&String::from_utf8_lossy(&app_build.stderr))
+    );
+    let bin_path = app_dir.join(".fol/install/bin/pure_fol_app");
+    let bin_size = std::fs::metadata(&bin_path).expect("bin metadata").len();
+    assert!(
+        bin_size < 64 * 1024,
+        "pure-FOL-runtime standalone binary should stay tiny (<64 KiB), got {bin_size} bytes"
+    );
+
+    let run = Command::new(&bin_path).output().expect("run user app");
+    assert!(
+        run.status.success(),
+        "pure-FOL-runtime app failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(
+        stdout,
+        "pure-fol-runtime\n135\n35\n-9223372036854775808\n18446744073709551615\ntrue\nfalse\n3\n0\n"
+    );
+
+    // 3. Verify division-by-zero traps cleanly via the pure-FOL panic handler (exit 101).
+    let trap_dir = fixture.path().join("trap_app");
+    std::fs::create_dir_all(trap_dir.join("src")).expect("trap src");
+    std::fs::write(
+        trap_dir.join("build.fol"),
+        r#"pro[] build(): non = {
+    var build = .build();
+    build.meta({
+        name = "trap_app", version = "0.1.0", kind = "bin",
+        description = "pure-FOL runtime panic trap test", license = "MIT",
+    });
+    var graph = build.graph();
+    var target = graph.standard_target();
+    var optimize = graph.standard_optimize();
+    var exe = graph.add_exe({
+        name = "trap_app", root = "src/main.fol", fol_model = "core",
+        target = target, optimize = optimize,
+    });
+    graph.install(exe);
+    return;
+};
+"#,
+    )
+    .expect("trap build.fol");
+    std::fs::write(
+        trap_dir.join("src/main.fol"),
+        "fun[] div_pair(a: int, b: int): int = { return a / b; };\npro[] main(): int = { return div_pair(10, 0); };\n",
+    )
+    .expect("trap main.fol");
+    let trap_build = Command::new(env!("CARGO_BIN_EXE_folc"))
+        .args(["code", "build", "--release"])
+        .current_dir(&trap_dir)
+        .env("PATH", &sterile_bin)
+        .env("FOL_BACKEND", "direct")
+        .env("FOL_RUNTIME_LIB_DIR", &rt_dir)
+        .env("FOL_CACHE_DIR", &empty_cache)
+        .env_remove("FOL_FREESTANDING_RUSTC")
+        .env_remove("FOL_LOCAL_RUNTIME_CACHE")
+        .env_remove("FOL_BACKEND_RUNTIME_PATH")
+        .output()
+        .expect("build trap app");
+    assert!(trap_build.status.success(), "trap app should build");
+    let trap_run = Command::new(trap_dir.join(".fol/install/bin/trap_app"))
+        .output()
+        .expect("run trap app");
+    assert_eq!(trap_run.status.code(), Some(101));
+    assert!(
+        String::from_utf8_lossy(&trap_run.stderr).contains("division by zero"),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&trap_run.stderr)
+    );
+
+    // 4. Verify canonical C-ABI alloc/realloc (non-pow2 align > 16, zero-fill on grow) and negative truncate trap.
+    let cc = c_compiler().expect("checked cc above");
+    let c_probe = fixture.path().join("c_abi_probe.c");
+    std::fs::write(
+        &c_probe,
+        r#"#include <stdint.h>
+#include <stddef.h>
+
+extern uint8_t *fol_rt_alloc(uint64_t size, uint64_t align);
+extern uint8_t *fol_rt_realloc(uint8_t *p, uint64_t old_size, uint64_t new_size, uint64_t align);
+extern void fol_rt_free(uint8_t *p, uint64_t size, uint64_t align);
+typedef struct { uint8_t *ptr; uint64_t len; uint64_t cap; } FolCVec;
+extern void fol_rt_vec_truncate(FolCVec *v, int64_t new_len);
+
+int main(int argc, char **argv) {
+    if (argc > 1) {
+        FolCVec v = { NULL, 3, 4 };
+        fol_rt_vec_truncate(&v, -1);
+        return 0;
+    }
+    uint8_t *p = fol_rt_alloc(16, 24);
+    if (!p || ((uintptr_t)p & 31) != 0) return 1;
+    for (int i = 0; i < 16; i++) if (p[i] != 0) return 2;
+    for (int i = 0; i < 16; i++) p[i] = (uint8_t)(i + 1);
+    uint8_t *q = fol_rt_realloc(p, 16, 64, 24);
+    if (!q || ((uintptr_t)q & 31) != 0) return 3;
+    for (int i = 0; i < 16; i++) if (q[i] != (uint8_t)(i + 1)) return 4;
+    for (int i = 16; i < 64; i++) if (q[i] != 0) return 5;
+    fol_rt_free(q, 64, 24);
+    uint8_t *s = fol_rt_alloc(8, 8);
+    if (!s) return 6;
+    for (int i = 0; i < 8; i++) if (s[i] != 0) return 7;
+    s[0] = 77;
+    uint8_t *s2 = fol_rt_realloc(s, 8, 32, 8);
+    if (!s2 || s2[0] != 77) return 8;
+    for (int i = 8; i < 32; i++) if (s2[i] != 0) return 9;
+    fol_rt_free(s2, 32, 8);
+    return 0;
+}
+"#,
+    )
+    .expect("write c probe");
+    let c_probe_bin = fixture.path().join("c_abi_probe");
+    let probe_link = Command::new(&cc)
+        .arg(&c_probe)
+        .arg(&pure_rt_a)
+        .arg("-o")
+        .arg(&c_probe_bin)
+        .output()
+        .expect("link c probe");
+    assert!(
+        probe_link.status.success(),
+        "c probe link failed:\n{}",
+        String::from_utf8_lossy(&probe_link.stderr)
+    );
+    assert!(
+        Command::new(&c_probe_bin)
+            .status()
+            .expect("run c probe")
+            .success(),
+        "pure-FOL C-ABI alloc/realloc check failed"
+    );
+    let neg_trunc = Command::new(&c_probe_bin)
+        .arg("neg")
+        .output()
+        .expect("run neg truncate");
+    assert_eq!(neg_trunc.status.code(), Some(101));
+    assert!(
+        String::from_utf8_lossy(&neg_trunc.stderr).contains("negative"),
+        "unexpected neg truncate stderr: {}",
+        String::from_utf8_lossy(&neg_trunc.stderr)
+    );
+}

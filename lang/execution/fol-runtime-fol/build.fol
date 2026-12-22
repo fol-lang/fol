@@ -1,0 +1,22 @@
+pro[] build(): non = {
+    var build = .build();
+    build.meta({
+        name = "fol_runtime_fol",
+        version = "0.1.0",
+        kind = "lib",
+        description = "Pure-FOL and asma core runtime archive",
+        license = "MIT",
+    });
+    var graph = build.graph();
+    var target = graph.standard_target();
+    var lib = graph.add_static_lib({
+        name = "fol_runtime_fol",
+        root = "src/lib.fol",
+        fol_model = "core",
+        target = target,
+        optimize = "release-fast",
+    });
+    lib.add_asm("src/core_rt.asm");
+    graph.install(lib);
+    return;
+};
