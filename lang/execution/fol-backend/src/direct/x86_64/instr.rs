@@ -7,10 +7,12 @@ use super::emit::{
 };
 use super::helpers;
 use super::hooks::{self, CmpKind};
+use super::logic;
 use super::{make_asma_function, ModuleContext};
 use crate::direct::eligibility::{classify_hosted_std_fast_path, StdFastPathKind};
 use crate::direct::layout::{
-    align_up, FrameLayout, ParamLoc, ReturnLoc, RoutineAbi, TypeLayout, ValueClass,
+    align_up, column_row_layout, FrameLayout, ParamLoc, ReturnLoc, RoutineAbi, TypeLayout,
+    ValueClass,
 };
 use crate::direct::opt::{collect_instr_reads, collect_term_reads, CfgInfo};
 use crate::direct::regalloc::{allocate_routine_registers, RoutineRegAlloc};
@@ -20,8 +22,9 @@ use fol_intrinsics::intrinsic_by_id;
 use fol_lower::{
     ContainerMutateOp, FinalizeEachForm, LoweredBinaryOp, LoweredBlockId, LoweredBuiltinType,
     LoweredInstr, LoweredInstrId, LoweredInstrKind, LoweredLinearKind, LoweredLocalId,
-    LoweredOperand, LoweredPlaceProj, LoweredRoutine, LoweredRoutineId, LoweredSwitchCase,
-    LoweredTerminator, LoweredType, LoweredTypeId, LoweredUnaryOp,
+    LoweredOperand, LoweredPlaceProj, LoweredQuery, LoweredQueryRelation, LoweredRoutine,
+    LoweredRoutineId, LoweredSwitchCase, LoweredTerminator, LoweredType, LoweredTypeId,
+    LoweredUnaryOp, RelationOp,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -1580,6 +1583,15 @@ fn emit_instruction(
             }
             emit_drop_local_slot(ctx, em, res_id)?;
             let res_off = em.local_off(res_id)?;
+            if let LoweredOperand::Global(gid) = op {
+                let res_ty = em.local_type(res_id)?;
+                if type_needs_clone(ctx, res_ty)? {
+                    let sym = ModuleContext::global_symbol(*gid);
+                    em.b.lea_rbp(R10, res_off);
+                    em.b.lea_sym(R11, sym);
+                    return emit_deep_clone_value_at(ctx, &mut em.b, res_ty, R10, R11);
+                }
+            }
             let res_layout = em.local_layout(res_id)?;
             emit_store_operand_to_mem(
                 ctx,
@@ -2534,6 +2546,50 @@ fn emit_instruction(
                     em.b.emit_add_rsp(tmp_bytes);
                     return Ok(());
                 }
+                Some(LoweredType::Relation { columns }) => {
+                    let row_layout = ctx.layout.relation_row_layout(&columns)?;
+                    let tmp_bytes = align_up(row_layout.size.max(1), 16);
+                    em.b.emit_sub_rsp(tmp_bytes);
+                    em.b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(RDI)),
+                        Operand::Mem(mem_base(RBX, 0, Some(64))),
+                    );
+                    emit_load_scalar_peeled(ctx, em, *index, RSI)?;
+                    em.b.mov_rr(RDX, RSP);
+                    em.b.call_sym("fol_rt_rel_get_at");
+                    emit_drop_local_slot(ctx, em, res_id)?;
+                    if columns.is_empty() {
+                    } else if columns.len() == 1 {
+                        if res_layout.size > 0 {
+                            em.b.mov_rr(R11, RSP);
+                            em.b.lea_rbp(R10, res_off);
+                            em.b.emit_copy_bytes(R10, R11, res_layout.size);
+                        }
+                    } else {
+                        let rec_layout = ctx.layout.record_layout(res_ty)?;
+                        if rec_layout.size > 0 {
+                            em.b.lea_rbp(R10, res_off);
+                            em.b.emit_zero_bytes(R10, rec_layout.size);
+                        }
+                        for (col_idx, &col_layout) in row_layout.col_layouts.iter().enumerate() {
+                            let field_name = format!("c{col_idx}");
+                            let field = rec_layout.field(&field_name).ok_or_else(|| {
+                                BackendError::new(
+                                    BackendErrorKind::InvalidInput,
+                                    format!(
+                                        "relation row record missing positional field '{field_name}'"
+                                    ),
+                                )
+                            })?;
+                            em.b.lea_base(R11, RSP, row_layout.offsets[col_idx] as i64);
+                            em.b.lea_rbp(R10, res_off + field.offset as i64);
+                            em.b.emit_copy_bytes(R10, R11, col_layout.size);
+                        }
+                    }
+                    em.b.emit_add_rsp(tmp_bytes);
+                    return Ok(());
+                }
                 _ => {}
             }
             emit_drop_local_slot(ctx, em, res_id)?;
@@ -3019,6 +3075,25 @@ fn emit_instruction(
             }
             emit_assign_value_at(ctx, &mut em.b, val_ty, R10, R11)
         }
+        LoweredInstrKind::ConstructRelation { type_id, tuples } => {
+            emit_construct_relation(ctx, em, instr, *type_id, tuples)
+        }
+        LoweredInstrKind::RelationOp {
+            base,
+            field,
+            op,
+            values,
+        } => emit_relation_op(
+            ctx,
+            em,
+            instr,
+            *base,
+            field.as_deref(),
+            *op,
+            values,
+            proven_safe,
+        ),
+        LoweredInstrKind::Query(q) => emit_query(ctx, em, instr, q),
         LoweredInstrKind::IntrinsicCall { intrinsic, args } => {
             hooks::emit_intrinsic_call(ctx, em, instr, *intrinsic, args)
         }
@@ -3607,6 +3682,7 @@ fn type_needs_drop_inner(
         | LoweredType::Owned { .. }
         | LoweredType::Set { .. }
         | LoweredType::Map { .. }
+        | LoweredType::Relation { .. }
         | LoweredType::Channel { .. }
         | LoweredType::ChannelSender { .. }
         | LoweredType::ChannelReceiver { .. }
@@ -3661,6 +3737,7 @@ fn type_needs_clone_inner(
         | LoweredType::Owned { .. }
         | LoweredType::Set { .. }
         | LoweredType::Map { .. }
+        | LoweredType::Relation { .. }
         | LoweredType::Channel { .. }
         | LoweredType::ChannelSender { .. }
         | LoweredType::ChannelReceiver { .. }
@@ -4119,6 +4196,40 @@ pub fn emit_deep_clone_value_at(
                 );
                 b.store_gpr_to_mem(R10, 0, RAX, 8);
             }
+            b.jmp_label(done_lbl.clone());
+
+            b.label(null_lbl);
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(R10)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.mov_ri(RAX, 0);
+            b.store_gpr_to_mem(R10, 0, RAX, 8);
+            b.label(done_lbl);
+        }
+        LoweredType::Relation { .. } => {
+            let null_lbl = b.fresh_label("cln_rel_z");
+            let done_lbl = b.fresh_label("cln_rel_d");
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(R11)),
+                Operand::Mem(mem_rsp(8, Some(64))),
+            );
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDI)),
+                Operand::Mem(mem_base(R11, 0, Some(64))),
+            );
+            b.emit2("test", Operand::Reg(reg64(RDI)), Operand::Reg(reg64(RDI)));
+            b.jcc_label("jz", null_lbl.clone());
+            b.call_sym("fol_rt_rel_clone");
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(R10)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.store_gpr_to_mem(R10, 0, RAX, 8);
             b.jmp_label(done_lbl.clone());
 
             b.label(null_lbl);
@@ -5110,6 +5221,21 @@ pub fn emit_drop_value_at(
             b.emit_add_rsp(16);
             Ok(())
         }
+        LoweredType::Relation { .. } => {
+            let skip_lbl = b.fresh_label("reld_skip");
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDI)),
+                Operand::Mem(mem_base(addr_reg, 0, Some(64))),
+            );
+            b.emit2("test", Operand::Reg(reg64(RDI)), Operand::Reg(reg64(RDI)));
+            b.jcc_label("jz", skip_lbl.clone());
+            b.mov_ri(RAX, 0);
+            b.store_gpr_to_mem(addr_reg, 0, RAX, 8);
+            b.call_sym("fol_rt_rel_drop");
+            b.label(skip_lbl);
+            Ok(())
+        }
         LoweredType::Pointer {
             target,
             shared: true,
@@ -6032,6 +6158,16 @@ fn emit_length_from_addr(
                 Operand::Mem(mem_base(addr_reg, 0, Some(64))),
             );
             b.call_sym("fol_rt_map_len");
+            b.mov_rr(dst_reg, RAX);
+            Ok(())
+        }
+        Some(LoweredType::Relation { .. }) => {
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDI)),
+                Operand::Mem(mem_base(addr_reg, 0, Some(64))),
+            );
+            b.call_sym("fol_rt_rel_len");
             b.mov_rr(dst_reg, RAX);
             Ok(())
         }
@@ -9326,12 +9462,523 @@ fn collect_sender_reads(instr: &LoweredInstr, out: &mut Vec<LoweredLocalId>) {
         | LoweredInstrKind::LengthOf { operand }
         | LoweredInstrKind::TypeNameOf { operand }
         | LoweredInstrKind::SizeOfValue { operand } => out.push(*operand),
-        LoweredInstrKind::ForeignCall(_)
-        | LoweredInstrKind::ConstructRelation { .. }
-        | LoweredInstrKind::RelationOp { .. }
-        | LoweredInstrKind::Query(_)
-        | LoweredInstrKind::ConstraintCall { .. } => {}
+        LoweredInstrKind::ConstructRelation { tuples, .. } => {
+            for tuple in tuples {
+                out.extend_from_slice(tuple);
+            }
+        }
+        LoweredInstrKind::RelationOp { base, values, .. } => {
+            out.push(*base);
+            out.extend_from_slice(values);
+        }
+        LoweredInstrKind::Query(q) => {
+            if let LoweredQueryRelation::Value(local) = q.relation {
+                out.push(local);
+            }
+            out.extend_from_slice(&q.rel_args);
+            out.extend_from_slice(&q.args);
+        }
+        LoweredInstrKind::ForeignCall(_) | LoweredInstrKind::ConstraintCall { .. } => {}
     }
+}
+
+fn emit_construct_relation(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    instr: &LoweredInstr,
+    type_id: LoweredTypeId,
+    tuples: &[Vec<LoweredLocalId>],
+) -> BackendResult<()> {
+    let Some(res_id) = instr.result else {
+        return Ok(());
+    };
+    emit_drop_local_slot(ctx, em, res_id)?;
+    let res_off = em.local_off(res_id)?;
+    let resolved = ctx.layout.resolve_type_id(type_id)?;
+    let columns = match ctx.workspace.type_table().get(resolved).cloned() {
+        Some(LoweredType::Relation { columns }) => columns,
+        other => {
+            return Err(BackendError::new(
+                BackendErrorKind::InvalidInput,
+                format!("ConstructRelation expected Relation type, got {other:?}"),
+            ));
+        }
+    };
+    let col_types = ctx.layout.lowered_columns_to_logic(&columns)?;
+    let row_layout = column_row_layout(&col_types)?;
+    let cmp_sym = ctx.queue_logic_row_cmp(&col_types);
+
+    em.b.mov_ri(RDI, row_layout.size as i64);
+    em.b.mov_ri(RSI, row_layout.align.max(1) as i64);
+    em.b.lea_sym(RDX, cmp_sym);
+    em.b.call_sym("fol_rt_rel_new");
+    em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
+
+    if !tuples.is_empty() {
+        let tmp_bytes = align_up(row_layout.size.max(1), 16);
+        em.b.emit_sub_rsp(tmp_bytes);
+        for tuple in tuples {
+            if row_layout.size > 0 {
+                em.b.mov_rr(R10, RSP);
+                em.b.emit_zero_bytes(R10, row_layout.size);
+            }
+            for (col_idx, &val_id) in tuple.iter().enumerate() {
+                let _ = emit_load_arg_of_type_addr(ctx, em, val_id, columns[col_idx], R11)?;
+                em.b.lea_base(R10, RSP, row_layout.offsets[col_idx] as i64);
+                em.b.emit_copy_bytes(R10, R11, row_layout.col_layouts[col_idx].size);
+            }
+            em.b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDI)),
+                Operand::Mem(mem_rbp(res_off, Some(64))),
+            );
+            em.b.mov_rr(RSI, RSP);
+            em.b.call_sym("fol_rt_rel_add");
+        }
+        em.b.emit_add_rsp(tmp_bytes);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_relation_op(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    instr: &LoweredInstr,
+    base: LoweredLocalId,
+    field: Option<&str>,
+    op: RelationOp,
+    values: &[LoweredLocalId],
+    proven_safe: bool,
+) -> BackendResult<()> {
+    let path: Vec<LoweredPlaceProj> = field
+        .into_iter()
+        .map(|name| LoweredPlaceProj::Field(name.to_string()))
+        .collect();
+    let cont_ty = resolve_place_addr(ctx, em, base, &path, FinalDeref::All, proven_safe, RBX)?;
+    let resolved = ctx.layout.resolve_type_id(cont_ty)?;
+    let columns = match ctx.workspace.type_table().get(resolved).cloned() {
+        Some(LoweredType::Relation { columns }) => columns,
+        other => {
+            return Err(BackendError::new(
+                BackendErrorKind::InvalidInput,
+                format!("RelationOp expected Relation type, got {other:?}"),
+            ));
+        }
+    };
+
+    if op == RelationOp::Len {
+        em.b.emit2(
+            "mov",
+            Operand::Reg(reg64(RDI)),
+            Operand::Mem(mem_base(RBX, 0, Some(64))),
+        );
+        em.b.call_sym("fol_rt_rel_len");
+        if let Some(res_id) = instr.result {
+            emit_store_local_gpr(em, res_id, RAX)?;
+        }
+        return Ok(());
+    }
+
+    let col_types = ctx.layout.lowered_columns_to_logic(&columns)?;
+    let row_layout = column_row_layout(&col_types)?;
+    let tmp_bytes = align_up(row_layout.size.max(1), 16);
+    let stack = tmp_bytes + 16;
+    em.b.emit_sub_rsp(stack);
+    em.b.emit2(
+        "mov",
+        Operand::Reg(reg64(RAX)),
+        Operand::Mem(mem_base(RBX, 0, Some(64))),
+    );
+    em.b.store_gpr_to_mem(RSP, tmp_bytes as i64, RAX, 8);
+    if row_layout.size > 0 {
+        em.b.mov_rr(R10, RSP);
+        em.b.emit_zero_bytes(R10, row_layout.size);
+    }
+    for (col_idx, &val_id) in values.iter().enumerate() {
+        let _ = emit_load_arg_of_type_addr(ctx, em, val_id, columns[col_idx], R11)?;
+        em.b.lea_base(R10, RSP, row_layout.offsets[col_idx] as i64);
+        em.b.emit_copy_bytes(R10, R11, row_layout.col_layouts[col_idx].size);
+    }
+    em.b.emit2(
+        "mov",
+        Operand::Reg(reg64(RDI)),
+        Operand::Mem(mem_rsp(tmp_bytes as i64, Some(64))),
+    );
+    em.b.mov_rr(RSI, RSP);
+    let sym = match op {
+        RelationOp::Add => "fol_rt_rel_add",
+        RelationOp::Remove => "fol_rt_rel_remove",
+        RelationOp::Has => "fol_rt_rel_has",
+        RelationOp::Len => unreachable!(),
+    };
+    em.b.call_sym(sym);
+    em.b.emit_add_rsp(stack);
+    if let Some(res_id) = instr.result {
+        emit_store_local_gpr(em, res_id, RAX)?;
+    }
+    Ok(())
+}
+
+fn emit_query(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    instr: &LoweredInstr,
+    q: &LoweredQuery,
+) -> BackendResult<()> {
+    let (col_types, drop_rel_after) = match &q.relation {
+        LoweredQueryRelation::Value(local) => {
+            let cont_ty = emit_load_place_base_addr(ctx, em, *local, RBX)?;
+            let resolved = ctx.layout.resolve_type_id(cont_ty)?;
+            let columns = match ctx.workspace.type_table().get(resolved).cloned() {
+                Some(LoweredType::Relation { columns }) => columns,
+                other => {
+                    return Err(BackendError::new(
+                        BackendErrorKind::InvalidInput,
+                        format!("value query expected Relation type, got {other:?}"),
+                    ));
+                }
+            };
+            let col_types = ctx.layout.lowered_columns_to_logic(&columns)?;
+            em.b.emit2(
+                "mov",
+                Operand::Reg(reg64(RBX)),
+                Operand::Mem(mem_base(RBX, 0, Some(64))),
+            );
+            (col_types, false)
+        }
+        LoweredQueryRelation::Rules { package, relation } => {
+            let pkg = ctx.workspace.package(package).ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    format!("query package '{}' not found", package.display_name),
+                )
+            })?;
+            let logic_tbl = pkg.logic.as_ref().ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    format!(
+                        "query package '{}' missing logic table",
+                        package.display_name
+                    ),
+                )
+            })?;
+            let col_types = logic_tbl
+                .program
+                .program()
+                .relation(*relation)
+                .column_types();
+            let cached = crate::logic::stratum_of(logic_tbl, *relation)
+                .is_some_and(|stratum| stratum.cached);
+            let rel_sym = logic::logic_relation_symbol(pkg.id.0, *relation);
+
+            if !q.rel_args.is_empty() {
+                let arg_spill = align_up((q.rel_args.len() as u64) * 8, 16);
+                let out_stack = align_up((q.rel_args.len().saturating_sub(6) as u64) * 8, 16);
+                let total = arg_spill + out_stack;
+                em.b.emit_sub_rsp(total);
+                for (idx, &arg_local) in q.rel_args.iter().enumerate() {
+                    let _ = emit_load_place_base_addr(ctx, em, arg_local, R10)?;
+                    em.b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(RAX)),
+                        Operand::Mem(mem_base(R10, 0, Some(64))),
+                    );
+                    em.b.store_gpr_to_mem(RSP, (out_stack + (idx as u64) * 8) as i64, RAX, 8);
+                }
+                for idx in 6..q.rel_args.len() {
+                    em.b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(RAX)),
+                        Operand::Mem(mem_rsp((out_stack + (idx as u64) * 8) as i64, Some(64))),
+                    );
+                    em.b.store_gpr_to_mem(RSP, ((idx - 6) as i64) * 8, RAX, 8);
+                }
+                for (idx, &reg) in SYSV_GPR_ARGS
+                    .iter()
+                    .enumerate()
+                    .take(q.rel_args.len().min(6))
+                {
+                    em.b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(reg)),
+                        Operand::Mem(mem_rsp((out_stack + (idx as u64) * 8) as i64, Some(64))),
+                    );
+                }
+                em.b.call_sym(rel_sym);
+                em.b.emit_add_rsp(total);
+            } else {
+                em.b.call_sym(rel_sym);
+            }
+            em.b.mov_rr(RBX, RAX);
+            (col_types, !cached)
+        }
+    };
+
+    let arity = col_types.len();
+    let row_layout = column_row_layout(&col_types)?;
+    let free_count = q.free_mask.count_ones() as usize;
+
+    // 0 free columns: membership test returning bool.
+    if free_count == 0 {
+        let probe_bytes = align_up(row_layout.size.max(1), 16);
+        let total = probe_bytes + 16;
+        em.b.emit_sub_rsp(total);
+        em.b.store_gpr_to_mem(RSP, probe_bytes as i64, RBX, 8);
+        if row_layout.size > 0 {
+            em.b.mov_rr(R10, RSP);
+            em.b.emit_zero_bytes(R10, row_layout.size);
+        }
+        for (col_idx, &arg_local) in q.args.iter().enumerate() {
+            let _ = emit_load_value_addr(ctx, em, arg_local, R11)?;
+            em.b.lea_base(R10, RSP, row_layout.offsets[col_idx] as i64);
+            em.b.emit_copy_bytes(R10, R11, row_layout.col_layouts[col_idx].size);
+        }
+        em.b.emit2(
+            "mov",
+            Operand::Reg(reg64(RDI)),
+            Operand::Mem(mem_rsp(probe_bytes as i64, Some(64))),
+        );
+        em.b.mov_rr(RSI, RSP);
+        em.b.call_sym("fol_rt_rel_has");
+        em.b.store_gpr_to_mem(RSP, (probe_bytes + 8) as i64, RAX, 8);
+        if drop_rel_after {
+            em.b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDI)),
+                Operand::Mem(mem_rsp(probe_bytes as i64, Some(64))),
+            );
+            em.b.call_sym("fol_rt_rel_drop");
+        }
+        em.b.emit2(
+            "mov",
+            Operand::Reg(reg64(RAX)),
+            Operand::Mem(mem_rsp((probe_bytes + 8) as i64, Some(64))),
+        );
+        em.b.emit_add_rsp(total);
+        if let Some(res_id) = instr.result {
+            emit_store_local_gpr(em, res_id, RAX)?;
+        }
+        return Ok(());
+    }
+
+    let Some(res_id) = instr.result else {
+        if drop_rel_after {
+            em.b.mov_rr(RDI, RBX);
+            em.b.call_sym("fol_rt_rel_drop");
+        }
+        return Ok(());
+    };
+
+    let mut free_cols = Vec::with_capacity(free_count);
+    let mut bound_cols = Vec::with_capacity(q.args.len());
+    let mut bound_arg_idx = 0usize;
+    for col in 0..arity {
+        if q.free_mask & (1 << col) != 0 {
+            free_cols.push(col);
+        } else {
+            bound_cols.push((col, q.args[bound_arg_idx]));
+            bound_arg_idx += 1;
+        }
+    }
+
+    // Fast path: all columns free and result is a relation.
+    if free_count >= 2 && bound_cols.is_empty() {
+        if !drop_rel_after {
+            em.b.mov_rr(RDI, RBX);
+            em.b.call_sym("fol_rt_rel_clone");
+            em.b.mov_rr(RBX, RAX);
+        }
+        em.b.emit_sub_rsp(16);
+        em.b.store_gpr_to_mem(RSP, 0, RBX, 8);
+        emit_drop_local_slot(ctx, em, res_id)?;
+        em.b.emit2(
+            "mov",
+            Operand::Reg(reg64(RAX)),
+            Operand::Mem(mem_rsp(0, Some(64))),
+        );
+        em.b.emit_add_rsp(16);
+        let res_off = em.local_off(res_id)?;
+        em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
+        return Ok(());
+    }
+
+    let out_col_types: Vec<fol_logic::ColumnType> =
+        free_cols.iter().map(|&c| col_types[c]).collect();
+    let out_row_layout = if free_count >= 2 {
+        Some(column_row_layout(&out_col_types)?)
+    } else {
+        None
+    };
+
+    // Layout [rsp + ...]: 0=rel_ptr, 8=out_handle, 16=idx, 24=len, row_buf, out_row_buf?, bound_vals...
+    let mut cursor = 32u64;
+    let row_buf_off = align_up(cursor, row_layout.align.max(1));
+    cursor = row_buf_off + row_layout.size.max(1);
+    let out_row_buf_off = if let Some(orl) = &out_row_layout {
+        let off = align_up(cursor, orl.align.max(1));
+        cursor = off + orl.size.max(1);
+        off
+    } else {
+        0
+    };
+    let mut bound_offs = Vec::with_capacity(bound_cols.len());
+    for &(col_idx, _) in &bound_cols {
+        let cl = row_layout.col_layouts[col_idx];
+        let off = align_up(cursor, cl.align.max(1));
+        bound_offs.push(off);
+        cursor = off + cl.size.max(1);
+    }
+    let total_stack = align_up(cursor, 16);
+
+    em.b.emit_sub_rsp(total_stack);
+    em.b.store_gpr_to_mem(RSP, 0, RBX, 8);
+
+    for (k, &(col_idx, arg_local)) in bound_cols.iter().enumerate() {
+        let _ = emit_load_value_addr(ctx, em, arg_local, R11)?;
+        em.b.lea_base(R10, RSP, bound_offs[k] as i64);
+        em.b.emit_copy_bytes(R10, R11, row_layout.col_layouts[col_idx].size);
+    }
+
+    if free_count == 1 {
+        let res_ty = em.local_type(res_id)?;
+        let resolved_res = ctx.layout.resolve_type_id(res_ty)?;
+        let elem_ty = match ctx.workspace.type_table().get(resolved_res) {
+            Some(LoweredType::Set { member_types }) if member_types.len() == 1 => member_types[0],
+            other => {
+                return Err(BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    format!("1-free-col query expected Set result type, got {other:?}"),
+                ));
+            }
+        };
+        let elem_layout = ctx.layout.layout_of(elem_ty)?;
+        let ord_sym = ctx.queue_ord_type(elem_ty)?;
+        em.b.mov_ri(RDI, elem_layout.stride() as i64);
+        em.b.mov_ri(RSI, elem_layout.align.max(1) as i64);
+        em.b.lea_sym(RDX, ord_sym);
+        em.b.call_sym("fol_rt_set_new");
+    } else {
+        let orl = out_row_layout.as_ref().unwrap();
+        let cmp_sym = ctx.queue_logic_row_cmp(&out_col_types);
+        em.b.mov_ri(RDI, orl.size as i64);
+        em.b.mov_ri(RSI, orl.align.max(1) as i64);
+        em.b.lea_sym(RDX, cmp_sym);
+        em.b.call_sym("fol_rt_rel_new");
+    }
+    em.b.store_gpr_to_mem(RSP, 8, RAX, 8);
+
+    em.b.emit2(
+        "mov",
+        Operand::Reg(reg64(RDI)),
+        Operand::Mem(mem_rsp(0, Some(64))),
+    );
+    em.b.call_sym("fol_rt_rel_len");
+    em.b.store_gpr_to_mem(RSP, 24, RAX, 8);
+    em.b.mov_ri(RAX, 0);
+    em.b.store_gpr_to_mem(RSP, 16, RAX, 8);
+
+    let lp = em.b.fresh_label("qry_lp");
+    let cont = em.b.fresh_label("qry_ct");
+    let dn = em.b.fresh_label("qry_dn");
+    em.b.label(lp.clone());
+    em.b.emit2(
+        "mov",
+        Operand::Reg(reg64(RAX)),
+        Operand::Mem(mem_rsp(16, Some(64))),
+    );
+    em.b.emit2(
+        "cmp",
+        Operand::Reg(reg64(RAX)),
+        Operand::Mem(mem_rsp(24, Some(64))),
+    );
+    em.b.jcc_label("jae", dn.clone());
+
+    em.b.emit2(
+        "mov",
+        Operand::Reg(reg64(RDI)),
+        Operand::Mem(mem_rsp(0, Some(64))),
+    );
+    em.b.mov_rr(RSI, RAX);
+    em.b.lea_base(RDX, RSP, row_buf_off as i64);
+    em.b.call_sym("fol_rt_rel_get_at");
+
+    for (k, &(col_idx, _)) in bound_cols.iter().enumerate() {
+        logic::emit_logic_col_cmp_jump_if_false(
+            ctx,
+            &mut em.b,
+            col_types[col_idx],
+            fol_logic::CmpOp::Eq,
+            RSP,
+            (row_buf_off + row_layout.offsets[col_idx]) as i64,
+            RSP,
+            bound_offs[k] as i64,
+            &cont,
+        );
+    }
+
+    if free_count == 1 {
+        let free_col = free_cols[0];
+        em.b.emit2(
+            "mov",
+            Operand::Reg(reg64(RDI)),
+            Operand::Mem(mem_rsp(8, Some(64))),
+        );
+        em.b.lea_base(
+            RSI,
+            RSP,
+            (row_buf_off + row_layout.offsets[free_col]) as i64,
+        );
+        em.b.call_sym("fol_rt_set_insert");
+    } else {
+        let orl = out_row_layout.as_ref().unwrap();
+        if orl.size > 0 {
+            em.b.lea_base(R10, RSP, out_row_buf_off as i64);
+            em.b.emit_zero_bytes(R10, orl.size);
+        }
+        for (out_c, &src_c) in free_cols.iter().enumerate() {
+            em.b.lea_base(R10, RSP, (out_row_buf_off + orl.offsets[out_c]) as i64);
+            em.b.lea_base(R11, RSP, (row_buf_off + row_layout.offsets[src_c]) as i64);
+            em.b.emit_copy_bytes(R10, R11, orl.col_layouts[out_c].size);
+        }
+        em.b.emit2(
+            "mov",
+            Operand::Reg(reg64(RDI)),
+            Operand::Mem(mem_rsp(8, Some(64))),
+        );
+        em.b.lea_base(RSI, RSP, out_row_buf_off as i64);
+        em.b.call_sym("fol_rt_rel_add");
+    }
+
+    em.b.label(cont);
+    em.b.emit2(
+        "mov",
+        Operand::Reg(reg64(RAX)),
+        Operand::Mem(mem_rsp(16, Some(64))),
+    );
+    em.b.emit2("add", Operand::Reg(reg64(RAX)), Operand::Imm(1));
+    em.b.store_gpr_to_mem(RSP, 16, RAX, 8);
+    em.b.jmp_label(lp);
+    em.b.label(dn);
+
+    if drop_rel_after {
+        em.b.emit2(
+            "mov",
+            Operand::Reg(reg64(RDI)),
+            Operand::Mem(mem_rsp(0, Some(64))),
+        );
+        em.b.call_sym("fol_rt_rel_drop");
+    }
+    emit_drop_local_slot(ctx, em, res_id)?;
+    em.b.emit2(
+        "mov",
+        Operand::Reg(reg64(RAX)),
+        Operand::Mem(mem_rsp(8, Some(64))),
+    );
+    em.b.emit_add_rsp(total_stack);
+    let res_off = em.local_off(res_id)?;
+    em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
+    Ok(())
 }
 
 fn collect_terminator_reads(term: &LoweredTerminator, out: &mut Vec<LoweredLocalId>) {

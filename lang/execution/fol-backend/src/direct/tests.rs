@@ -6279,3 +6279,773 @@ pro[] main(): int = {
     );
     assert_eq!(rel_out, rust_out);
 }
+
+#[test]
+fn diff_phase5e2_relation_values_globals_each_eq_and_clone_drop() {
+    assert_direct_matches_rust(
+        "diff_p5e2_rel_basics",
+        r#"
+con BASE_NUMS: rel[int] = { 30, 10, 20, 10 };
+con BASE_PAIRS: rel[str, int] = {
+    { "bob", 2 },
+    { "ann", 1 },
+    { "bob", 2 },
+    { "cid", 3 },
+};
+
+fun[] count_copy(r: rel[int]): int = {
+    return r.len();
+};
+
+pro[] main(): int = {
+    var[mut] a: rel[int] = BASE_NUMS;
+    a.add(40);
+    a.remove(20);
+    .echo(BASE_NUMS.len());
+    .echo(a.len());
+    .echo(.len(a));
+    .echo(BASE_NUMS.has(20));
+    .echo(a.has(20));
+    .echo(a.has(40));
+    .echo(count_copy(a));
+
+    var[mut] b: rel[int] = { 10, 30, 40 };
+    .echo(a.len() == b.len());
+    .echo(b.has(10) and b.has(30) and b.has(40));
+    b.add(50);
+    .echo(a.has(50));
+    .echo(b.has(50));
+    .echo(a.len());
+    .echo(b.len());
+
+    loop (v in a) {
+        .echo(v);
+    };
+
+    var[mut] pairs: rel[str, int] = BASE_PAIRS;
+    pairs.add("dan", 4);
+    pairs.remove("bob", 2);
+    .echo(BASE_PAIRS.len());
+    .echo(pairs.len());
+    loop (row in pairs) {
+        .echo(row.c0);
+        .echo(row.c1);
+    };
+
+    var[mut] edges: rel[int, int] = { { 1, 2 }, { 2, 3 } };
+    edges.add(3, 4);
+    .echo(edges.len());
+    .echo(edges.has(3, 4));
+    edges.remove(1, 2);
+    .echo(edges.len());
+    return 0;
+};
+"#,
+    );
+}
+
+#[test]
+fn diff_phase5e2_stratified_recursive_cyclic_negation_and_repeated_vars() {
+    assert_direct_matches_rust(
+        "diff_p5e2_recursive_and_negation",
+        r#"
+con edge: rel[str, str] = {
+    { "a", "b" },
+    { "b", "c" },
+    { "c", "a" },
+    { "c", "d" },
+    { "d", "d" },
+    { "e", "f" },
+};
+
+con node: rel[str] = { "a", "b", "c", "d", "e", "f", "z" };
+
+log reach(x, y: str) = {
+    edge(x, y);
+    exi m: str, edge(x, m) and reach(m, y);
+};
+
+log self_loop(x: str) = {
+    edge(x, x);
+};
+
+log in_cycle(x: str) = {
+    reach(x, x);
+};
+
+log isolated(x: str) = {
+    node(x) and not edge(x, _) and not edge(_, x);
+};
+
+log even_hop(x, y: str) = {
+    exi m: str, edge(x, m) and odd_hop(m, y);
+};
+
+log odd_hop(x, y: str) = {
+    edge(x, y);
+    exi m: str, edge(x, m) and even_hop(m, y);
+};
+
+pro[] main(): int = {
+    .echo(reach("a", "d"));
+    .echo(reach("d", "a"));
+    .echo(reach("a", "a"));
+    .echo(self_loop("d"));
+    .echo(self_loop("a"));
+
+    var from_a: set[str] = reach("a", _);
+    .echo(.len(from_a));
+    .echo(from_a);
+
+    var cyc: set[str] = in_cycle(_);
+    .echo(cyc);
+
+    var iso: set[str] = isolated(_);
+    .echo(iso);
+
+    var all_reach1: rel[str, str] = reach(_, _);
+    var all_reach2: rel[str, str] = reach(_, _);
+    .echo(all_reach1.len());
+    .echo(all_reach2.len());
+    loop (row in all_reach1) {
+        .echo(row.c0);
+        .echo(row.c1);
+        .echo(all_reach2.has(row.c0, row.c1));
+    };
+
+    var evens: set[str] = even_hop("a", _);
+    var odds: set[str] = odd_hop("a", _);
+    .echo(evens);
+    .echo(odds);
+    return 0;
+};
+"#,
+    );
+}
+
+#[test]
+fn diff_phase5e2_clause_arithmetic_and_overflow_skipping() {
+    assert_direct_matches_rust(
+        "diff_p5e2_clause_arith",
+        r#"
+con nums: rel[int] = { -7, -1, 0, 2, 5, 9223372036854775807, -9223372036854775808 };
+
+log sums(a, b, s: int) = {
+    nums(a) and nums(b) and s == a + b;
+};
+
+log diffs(a, b, d: int) = {
+    nums(a) and nums(b) and d == a - b;
+};
+
+log prods(a, b, p: int) = {
+    nums(a) and nums(b) and p == a * b;
+};
+
+log quots(a, b, q: int) = {
+    nums(a) and nums(b) and q == a / b;
+};
+
+log rems(a, b, r: int) = {
+    nums(a) and nums(b) and r == a % b;
+};
+
+log negs(a, n: int) = {
+    nums(a) and n == -a;
+};
+
+pro[] main(): int = {
+    var s_all: rel[int, int, int] = sums(_, _, _);
+    var d_all: rel[int, int, int] = diffs(_, _, _);
+    var p_all: rel[int, int, int] = prods(_, _, _);
+    var q_all: rel[int, int, int] = quots(_, _, _);
+    var r_all: rel[int, int, int] = rems(_, _, _);
+    var n_all: rel[int, int] = negs(_, _);
+
+    .echo(s_all.len());
+    .echo(d_all.len());
+    .echo(p_all.len());
+    .echo(q_all.len());
+    .echo(r_all.len());
+    .echo(n_all.len());
+
+    .echo(quots(-9223372036854775808, -1, 0));
+    .echo(rems(-9223372036854775808, -1, 0));
+    .echo(rems(-7, 2, -1));
+    .echo(negs(-9223372036854775808, 0));
+    .echo(negs(-7, 7));
+
+    var part: rel[int, int] = sums(2, _, _);
+    .echo(part.len());
+    loop (row in part) {
+        .echo(row.c0);
+        .echo(row.c1);
+    };
+    return 0;
+};
+"#,
+    );
+}
+
+#[test]
+fn diff_phase5e2_clause_calls_breaking_opt_and_release_inlining() {
+    let source = r#"
+fun[] bump(x: int): int = {
+    return x + 1;
+};
+
+fun[] risky_div(n: int): int = {
+    return 100 / (n - 2);
+};
+
+fun[] risky_mul(n: int): int = {
+    return n * 4;
+};
+
+fun[] maybe_label(n: int): opt[str] = {
+    if (n == 1) {
+        return "one";
+    };
+    if (n == 3) {
+        return "three";
+    };
+    return nil;
+};
+
+con xs: rel[int] = { 1, 2, 3, 4611686018427387904 };
+
+log bumped(a, b: int) = {
+    xs(a) and b == bump(a);
+};
+
+log divided(a, b: int) = {
+    xs(a) and b == risky_div(a);
+};
+
+log scaled(a, b: int) = {
+    xs(a) and b == risky_mul(a);
+};
+
+log labeled(a: int; s: str) = {
+    xs(a) and s == maybe_label(a);
+};
+
+pro[] main(): int = {
+    var b: rel[int, int] = bumped(_, _);
+    var d: rel[int, int] = divided(_, _);
+    var sc: rel[int, int] = scaled(_, _);
+    var lb: rel[int, str] = labeled(_, _);
+    .echo(b.len());
+    .echo(d.len());
+    .echo(sc.len());
+    .echo(lb.len());
+    loop (row in lb) {
+        .echo(row.c0);
+        .echo(row.c1);
+    };
+    .echo(divided(1, -100));
+    .echo(divided(3, 100));
+    .echo(scaled(3, 12));
+    return 0;
+};
+"#;
+    assert_direct_matches_rust("diff_p5e2_calls_debug", source);
+
+    // Also verify Release profile keeps clause-called small functions alive after inlining.
+    let fixture = fol_testkit::TempFixture::new("diff_p5e2_calls_rel_src");
+    fs::create_dir_all(fixture.path()).expect("src dir");
+    let entry = fixture.path().join("main.fol");
+    fs::write(&entry, source).expect("write source");
+    let ws = lowered_workspace_from_entry_path(&entry);
+    let (_, rust_out) = compile_workspace_direct_and_rust("diff_p5e2_calls_cmp", ws.clone(), &[]);
+    let rel_out = compile_direct_with_profile(
+        "diff_p5e2_calls_release",
+        &ws,
+        BackendBuildProfile::Release,
+        &[],
+    );
+    assert_eq!(rel_out, rust_out);
+}
+
+#[test]
+fn diff_phase5e2_parameterized_instantiated_and_fixture_suite() {
+    assert_direct_matches_rust(
+        "diff_p5e2_param_and_instance",
+        r#"
+log reach(g: rel[int, int]; a, b: int) = {
+    g(a, b);
+    exi m: int, g(a, m) and reach(g, m, b);
+};
+
+log unreachable_pair(nodes: rel[int]; g: rel[int, int]; a, b: int) = {
+    nodes(a) and nodes(b) and a != b and not reach(g, a, b);
+};
+
+pro[] main(): int = {
+    var nodes: rel[int] = { 1, 2, 3, 4 };
+    var[mut] g: rel[int, int] = { { 1, 2 }, { 2, 3 } };
+    var miss1: rel[int, int] = unreachable_pair(nodes, g, _, _);
+    .echo(miss1.len());
+    .echo(unreachable_pair(nodes, g, 1, 4));
+    .echo(unreachable_pair(nodes, g, 1, 3));
+
+    g.add(3, 4);
+    g.add(4, 1);
+    var miss2: rel[int, int] = unreachable_pair(nodes, g, _, _);
+    .echo(miss2.len());
+    var r_from_1: set[int] = reach(g, 1, _);
+    .echo(r_from_1);
+    return 0;
+};
+"#,
+    );
+
+    assert_example_matches_rust("diff_p5e2_family_tree", "test/logic/accept/family_tree.fol");
+    assert_example_matches_rust(
+        "diff_p5e2_reachability",
+        "test/logic/accept/reachability.fol",
+    );
+    assert_example_matches_rust("diff_p5e2_lonely", "test/logic/accept/lonely.fol");
+    assert_example_matches_rust(
+        "diff_p5e2_breaking_call",
+        "test/logic/accept/breaking_call.fol",
+    );
+    assert_example_matches_rust("diff_p5e2_opt_call", "test/logic/accept/opt_call.fol");
+    assert_example_matches_rust(
+        "diff_p5e2_split_labels",
+        "test/logic/accept/split_labels.fol",
+    );
+
+    // Cross-package logic imports with graph (facts + recursive log) and towns (facts only).
+    let import_fixture = fol_testkit::TempFixture::new("diff_p5e2_imported_relations_src");
+    let root = import_fixture.path();
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let src_dir = repo_root.join("test/logic/accept/imported_relations");
+    fs::create_dir_all(root.join("graph")).unwrap();
+    fs::create_dir_all(root.join("towns")).unwrap();
+    fs::create_dir_all(root.join("app/src")).unwrap();
+    fs::copy(src_dir.join("graph/lib.fol"), root.join("graph/lib.fol")).unwrap();
+    fs::copy(src_dir.join("towns/lib.fol"), root.join("towns/lib.fol")).unwrap();
+    let entry = root.join("app/src/main.fol");
+    fs::copy(src_dir.join("main.fol"), &entry).unwrap();
+    let (direct_out, rust_out) =
+        compile_direct_and_rust("diff_p5e2_imported_relations", &entry, &[]);
+    assert_eq!(direct_out, rust_out);
+    assert_eq!(direct_out.0, Some(0));
+
+    assert_example_matches_rust(
+        "diff_p5e2_proven_logic_showcase",
+        "test/apps/showcases/proven_logic/src/main.fol",
+    );
+}
+
+#[test]
+fn diff_phase5e2_column_types_and_narrow_widths() {
+    assert_direct_matches_rust(
+        "diff_p5e2_col_types_widths",
+        r#"
+con flags: rel[bol, chr] = {
+    { true, 'a' },
+    { false, 'z' },
+    { true, 'b' },
+};
+
+con bytes: rel[u8] = { 0, 10, 200, 255 };
+con signed8: rel[i8] = { -128, -1, 0, 10, 127 };
+
+log flag_true(c: chr) = {
+    flags(true, c);
+};
+
+log byte_add(a, b, s: u8) = {
+    bytes(a) and bytes(b) and s == a + b;
+};
+
+log byte_sub(a, b, d: u8) = {
+    bytes(a) and bytes(b) and d == a - b;
+};
+
+log byte_mul(a, b, p: u8) = {
+    bytes(a) and bytes(b) and p == a * b;
+};
+
+log s8_add(a, b, s: i8) = {
+    signed8(a) and signed8(b) and s == a + b;
+};
+
+log s8_div(a, b, q: i8) = {
+    signed8(a) and signed8(b) and q == a / b;
+};
+
+log s8_rem(a, b, r: i8) = {
+    signed8(a) and signed8(b) and r == a % b;
+};
+
+log s8_neg(a, n: i8) = {
+    signed8(a) and n == -a;
+};
+
+pro[] main(): int = {
+    var cs: set[chr] = flag_true(_);
+    .echo(cs);
+    var ba: rel[u8, u8, u8] = byte_add(_, _, _);
+    var bs: rel[u8, u8, u8] = byte_sub(_, _, _);
+    var bm: rel[u8, u8, u8] = byte_mul(_, _, _);
+    var sa: rel[i8, i8, i8] = s8_add(_, _, _);
+    var sd: rel[i8, i8, i8] = s8_div(_, _, _);
+    var sr: rel[i8, i8, i8] = s8_rem(_, _, _);
+    var sn: rel[i8, i8] = s8_neg(_, _);
+    .echo(ba.len());
+    .echo(bs.len());
+    .echo(bm.len());
+    .echo(sa.len());
+    .echo(sd.len());
+    .echo(sr.len());
+    .echo(sn.len());
+    .echo(s8_rem(-128, -1, 0));
+    .echo(s8_div(-128, -1, 0));
+    .echo(byte_mul(10, 10, 100));
+    .echo(byte_mul(200, 10, 0));
+    return 0;
+};
+"#,
+    );
+}
+
+#[test]
+fn direct_phase5e2_global_const_operand_clone_and_nested_default_relation_globals() {
+    use fol_lower::{
+        LoweredBlock, LoweredBlockId, LoweredBuiltinType, LoweredEntryCandidate,
+        LoweredFieldLayout, LoweredGlobal, LoweredGlobalId, LoweredGlobalInit, LoweredInstr,
+        LoweredInstrId, LoweredInstrKind, LoweredLocal, LoweredLocalId, LoweredOperand,
+        LoweredPackage, LoweredPackageId, LoweredRecoverableAbi, LoweredRoutine, LoweredRoutineId,
+        LoweredRoutineType, LoweredSourceMap, LoweredTerminator, LoweredType, LoweredTypeDecl,
+        LoweredTypeDeclKind, LoweredTypeTable, LoweredWorkspace, RelationOp,
+    };
+    use fol_resolver::{PackageSourceKind, SourceUnitId, SymbolId};
+    use fol_types::IntWidth;
+    use std::collections::BTreeMap;
+
+    let entry_id = crate::testing::package_identity("app", PackageSourceKind::Entry, "/app");
+    let mut table = LoweredTypeTable::new();
+    let t_bool = table.intern_builtin(LoweredBuiltinType::Bool);
+    let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+    let t_rel = table.intern(LoweredType::Relation {
+        columns: vec![t_i64],
+    });
+    let t_arr_rel = table.intern(LoweredType::Array {
+        element_type: t_rel,
+        size: Some(2),
+    });
+    let t_rec = table.intern(LoweredType::Record {
+        fields: BTreeMap::from([("r".to_string(), t_rel), ("arr".to_string(), t_arr_rel)]),
+        finalized: false,
+        nominal: Some("app::Holder".to_string()),
+    });
+    let main_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+        params: Vec::new(),
+        return_type: Some(t_i64),
+        error_type: None,
+    }));
+
+    let mut pkg = LoweredPackage::new(LoweredPackageId(0), entry_id.clone());
+    pkg.type_decls.insert(
+        SymbolId(1),
+        LoweredTypeDecl {
+            symbol_id: SymbolId(1),
+            source_unit_id: SourceUnitId(0),
+            name: "Holder".to_string(),
+            runtime_type: t_rec,
+            kind: LoweredTypeDeclKind::Record {
+                fields: vec![
+                    LoweredFieldLayout {
+                        name: "r".to_string(),
+                        type_id: t_rel,
+                    },
+                    LoweredFieldLayout {
+                        name: "arr".to_string(),
+                        type_id: t_arr_rel,
+                    },
+                ],
+            },
+        },
+    );
+
+    // g0 = { 10, 20 }; g1 = Operand(Global(g0)); g2 = uninitialized Holder { r, arr: [rel; 2] }
+    let g0 = LoweredGlobalId(0);
+    let g1 = LoweredGlobalId(1);
+    let g2 = LoweredGlobalId(2);
+    pkg.globals.extend([g0, g1, g2]);
+    pkg.global_decls.insert(
+        g0,
+        LoweredGlobal {
+            id: g0,
+            symbol_id: SymbolId(10),
+            source_unit_id: SourceUnitId(0),
+            name: "G0".to_string(),
+            type_id: t_rel,
+            mutable: false,
+            initializer: Some(LoweredGlobalInit::Relation {
+                tuples: vec![vec![LoweredOperand::Int(10)], vec![LoweredOperand::Int(20)]],
+            }),
+        },
+    );
+    pkg.global_decls.insert(
+        g1,
+        LoweredGlobal {
+            id: g1,
+            symbol_id: SymbolId(11),
+            source_unit_id: SourceUnitId(0),
+            name: "G1".to_string(),
+            type_id: t_rel,
+            mutable: false,
+            initializer: Some(LoweredGlobalInit::Operand(LoweredOperand::Global(g0))),
+        },
+    );
+    pkg.global_decls.insert(
+        g2,
+        LoweredGlobal {
+            id: g2,
+            symbol_id: SymbolId(12),
+            source_unit_id: SourceUnitId(0),
+            name: "G2".to_string(),
+            type_id: t_rec,
+            mutable: true,
+            initializer: None,
+        },
+    );
+
+    let mut main = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+    main.signature = Some(main_sig);
+    let l_c0 = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(0),
+        type_id: Some(t_rel),
+        name: Some("c0".to_string()),
+    });
+    let l_c1 = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(1),
+        type_id: Some(t_rel),
+        name: Some("c1".to_string()),
+    });
+    let l_val = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(2),
+        type_id: Some(t_i64),
+        name: Some("val".to_string()),
+    });
+    let l_g0_again = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(3),
+        type_id: Some(t_rel),
+        name: Some("g0_again".to_string()),
+    });
+    let l_holder = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(4),
+        type_id: Some(t_rec),
+        name: Some("holder".to_string()),
+    });
+    let l_len0 = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(5),
+        type_id: Some(t_i64),
+        name: Some("len0".to_string()),
+    });
+    let l_len1 = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(6),
+        type_id: Some(t_i64),
+        name: Some("len1".to_string()),
+    });
+    let l_len2 = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(7),
+        type_id: Some(t_i64),
+        name: Some("len2".to_string()),
+    });
+    let l_len3 = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(8),
+        type_id: Some(t_i64),
+        name: Some("len3".to_string()),
+    });
+    let l_sum1 = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(9),
+        type_id: Some(t_i64),
+        name: None,
+    });
+    let l_sum2 = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(10),
+        type_id: Some(t_i64),
+        name: None,
+    });
+    let l_total = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(11),
+        type_id: Some(t_i64),
+        name: None,
+    });
+    let l_idx1 = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(12),
+        type_id: Some(t_i64),
+        name: None,
+    });
+    let l_arr_elem = main.locals.push(LoweredLocal {
+        id: LoweredLocalId(13),
+        type_id: Some(t_rel),
+        name: None,
+    });
+
+    let mut next_id = 0usize;
+    let mut push = |res: Option<LoweredLocalId>, kind: LoweredInstrKind| -> LoweredInstrId {
+        let id = LoweredInstrId(next_id);
+        next_id += 1;
+        main.instructions.push(LoweredInstr {
+            id,
+            result: res,
+            kind,
+        })
+    };
+
+    let instrs = vec![
+        // Const(Global(g0)) -> l_c0, mutate l_c0 by adding 30 (len becomes 3).
+        push(
+            Some(l_c0),
+            LoweredInstrKind::Const(LoweredOperand::Global(g0)),
+        ),
+        push(
+            Some(l_val),
+            LoweredInstrKind::Const(LoweredOperand::Int(30)),
+        ),
+        push(
+            None,
+            LoweredInstrKind::RelationOp {
+                base: l_c0,
+                field: None,
+                op: RelationOp::Add,
+                values: vec![l_val],
+            },
+        ),
+        // LoadGlobal(g1) -> l_c1 (must still have 2 elements, independent of g0 and l_c0).
+        push(Some(l_c1), LoweredInstrKind::LoadGlobal { global: g1 }),
+        // Drop l_c0 early; reading g0 again must not UAF or double-free.
+        push(None, LoweredInstrKind::DropLocal { local: l_c0 }),
+        push(
+            Some(l_g0_again),
+            LoweredInstrKind::LoadGlobal { global: g0 },
+        ),
+        // Load uninitialized record global g2; holder.r and holder.arr[1] are non-null empty relations.
+        push(Some(l_holder), LoweredInstrKind::LoadGlobal { global: g2 }),
+        push(
+            None,
+            LoweredInstrKind::RelationOp {
+                base: l_holder,
+                field: Some("r".to_string()),
+                op: RelationOp::Add,
+                values: vec![l_val],
+            },
+        ),
+        push(
+            Some(l_idx1),
+            LoweredInstrKind::Const(LoweredOperand::Int(1)),
+        ),
+        push(
+            Some(l_arr_elem),
+            LoweredInstrKind::ReadPlace {
+                base: l_holder,
+                path: vec![
+                    fol_lower::LoweredPlaceProj::Field("arr".to_string()),
+                    fol_lower::LoweredPlaceProj::Index(l_idx1),
+                ],
+            },
+        ),
+        push(
+            None,
+            LoweredInstrKind::RelationOp {
+                base: l_arr_elem,
+                field: None,
+                op: RelationOp::Add,
+                values: vec![l_val],
+            },
+        ),
+        // Return len(g0_again) + len(c1) + len(holder.r) + len(arr_elem) == 2 + 2 + 1 + 1 == 6.
+        push(
+            Some(l_len0),
+            LoweredInstrKind::LengthOf {
+                operand: l_g0_again,
+            },
+        ),
+        push(Some(l_len1), LoweredInstrKind::LengthOf { operand: l_c1 }),
+        push(
+            Some(l_len2),
+            LoweredInstrKind::RelationOp {
+                base: l_holder,
+                field: Some("r".to_string()),
+                op: RelationOp::Len,
+                values: Vec::new(),
+            },
+        ),
+        push(
+            Some(l_len3),
+            LoweredInstrKind::LengthOf {
+                operand: l_arr_elem,
+            },
+        ),
+        push(
+            Some(l_sum1),
+            LoweredInstrKind::BinaryOp {
+                op: fol_lower::LoweredBinaryOp::Add,
+                left: l_len0,
+                right: l_len1,
+            },
+        ),
+        push(
+            Some(l_sum2),
+            LoweredInstrKind::BinaryOp {
+                op: fol_lower::LoweredBinaryOp::Add,
+                left: l_len2,
+                right: l_len3,
+            },
+        ),
+        push(
+            Some(l_total),
+            LoweredInstrKind::BinaryOp {
+                op: fol_lower::LoweredBinaryOp::Add,
+                left: l_sum1,
+                right: l_sum2,
+            },
+        ),
+    ];
+
+    let _ = main.blocks.push(LoweredBlock {
+        id: LoweredBlockId(0),
+        instructions: instrs,
+        terminator: Some(LoweredTerminator::Return {
+            value: Some(l_total),
+        }),
+    });
+
+    pkg.routines.push(LoweredRoutineId(0));
+    pkg.routine_decls.insert(LoweredRoutineId(0), main);
+    let mut packages = BTreeMap::new();
+    packages.insert(entry_id.clone(), pkg);
+
+    let ws = LoweredWorkspace::new(
+        entry_id.clone(),
+        packages,
+        vec![LoweredEntryCandidate {
+            package_identity: entry_id,
+            routine_id: LoweredRoutineId(0),
+            name: "main".to_string(),
+        }],
+        table,
+        LoweredSourceMap::new(),
+        LoweredRecoverableAbi::v1(t_bool),
+    );
+    let out = compile_direct_with_profile(
+        "direct_p5e2_global_const_and_default_rel",
+        &ws,
+        BackendBuildProfile::Debug,
+        &[],
+    );
+    assert_eq!(out.0, Some(6), "unexpected run output: {out:?}");
+}

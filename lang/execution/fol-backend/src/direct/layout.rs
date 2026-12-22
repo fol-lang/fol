@@ -80,6 +80,153 @@ pub struct FieldOffset {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowLayout {
+    pub size: u64,
+    pub align: u64,
+    pub offsets: Vec<u64>,
+    pub col_layouts: Vec<TypeLayout>,
+}
+
+pub fn column_type_layout(ty: fol_logic::ColumnType) -> TypeLayout {
+    match ty {
+        fol_logic::ColumnType::Int(int) => match int {
+            fol_logic::IntType::I8 => TypeLayout {
+                size: 1,
+                align: 1,
+                class: ValueClass::Int {
+                    bits: 8,
+                    signed: true,
+                },
+            },
+            fol_logic::IntType::U8 => TypeLayout {
+                size: 1,
+                align: 1,
+                class: ValueClass::Int {
+                    bits: 8,
+                    signed: false,
+                },
+            },
+            fol_logic::IntType::I16 => TypeLayout {
+                size: 2,
+                align: 2,
+                class: ValueClass::Int {
+                    bits: 16,
+                    signed: true,
+                },
+            },
+            fol_logic::IntType::U16 => TypeLayout {
+                size: 2,
+                align: 2,
+                class: ValueClass::Int {
+                    bits: 16,
+                    signed: false,
+                },
+            },
+            fol_logic::IntType::I32 => TypeLayout {
+                size: 4,
+                align: 4,
+                class: ValueClass::Int {
+                    bits: 32,
+                    signed: true,
+                },
+            },
+            fol_logic::IntType::U32 => TypeLayout {
+                size: 4,
+                align: 4,
+                class: ValueClass::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            },
+            fol_logic::IntType::I64 => TypeLayout {
+                size: 8,
+                align: 8,
+                class: ValueClass::Int {
+                    bits: 64,
+                    signed: true,
+                },
+            },
+            fol_logic::IntType::U64 => TypeLayout {
+                size: 8,
+                align: 8,
+                class: ValueClass::Int {
+                    bits: 64,
+                    signed: false,
+                },
+            },
+            fol_logic::IntType::I128 => TypeLayout {
+                size: 16,
+                align: 16,
+                class: ValueClass::Aggregate,
+            },
+        },
+        fol_logic::ColumnType::Bol => TypeLayout {
+            size: 1,
+            align: 1,
+            class: ValueClass::Bool,
+        },
+        fol_logic::ColumnType::Chr => TypeLayout {
+            size: 4,
+            align: 4,
+            class: ValueClass::Char,
+        },
+        fol_logic::ColumnType::Str => TypeLayout {
+            size: 16,
+            align: 8,
+            class: ValueClass::Aggregate,
+        },
+    }
+}
+
+pub fn row_layout_from_type_layouts(col_layouts: Vec<TypeLayout>) -> BackendResult<RowLayout> {
+    if col_layouts.is_empty() {
+        return Ok(RowLayout {
+            size: 0,
+            align: 1,
+            offsets: Vec::new(),
+            col_layouts,
+        });
+    }
+    if col_layouts.len() == 1 {
+        let single = col_layouts[0];
+        return Ok(RowLayout {
+            size: single.size,
+            align: single.align.max(1),
+            offsets: vec![0],
+            col_layouts,
+        });
+    }
+    let mut offset = 0u64;
+    let mut max_align = 1u64;
+    let mut offsets = Vec::with_capacity(col_layouts.len());
+    for layout in &col_layouts {
+        let align = layout.align.max(1);
+        offset = checked_align_up(offset, align).ok_or_else(|| {
+            BackendError::new(BackendErrorKind::InvalidInput, "row layout offset overflow")
+        })?;
+        max_align = max_align.max(align);
+        offsets.push(offset);
+        offset = offset.checked_add(layout.size).ok_or_else(|| {
+            BackendError::new(BackendErrorKind::InvalidInput, "row layout size overflow")
+        })?;
+    }
+    let size = checked_align_up(offset, max_align).ok_or_else(|| {
+        BackendError::new(BackendErrorKind::InvalidInput, "row layout size overflow")
+    })?;
+    Ok(RowLayout {
+        size,
+        align: max_align,
+        offsets,
+        col_layouts,
+    })
+}
+
+pub fn column_row_layout(columns: &[fol_logic::ColumnType]) -> BackendResult<RowLayout> {
+    let col_layouts = columns.iter().map(|&c| column_type_layout(c)).collect();
+    row_layout_from_type_layouts(col_layouts)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordLayout {
     pub size: u64,
     pub align: u64,
@@ -378,6 +525,62 @@ impl<'a> LayoutCache<'a> {
     pub fn shell_layout(&mut self, type_id: LoweredTypeId) -> BackendResult<ShellLayout> {
         let mut visiting = HashSet::new();
         self.shell_layout_inner(type_id, &mut visiting)
+    }
+
+    pub fn relation_row_layout(&mut self, columns: &[LoweredTypeId]) -> BackendResult<RowLayout> {
+        let mut col_layouts = Vec::with_capacity(columns.len());
+        for &ty in columns {
+            col_layouts.push(self.layout_of(ty)?);
+        }
+        row_layout_from_type_layouts(col_layouts)
+    }
+
+    pub fn lowered_type_to_column_type(
+        &self,
+        type_id: LoweredTypeId,
+    ) -> BackendResult<fol_logic::ColumnType> {
+        let resolved = self.resolve_type_id(type_id)?;
+        match self.workspace.type_table().get(resolved) {
+            Some(LoweredType::Builtin(LoweredBuiltinType::Int(width))) => {
+                let int_ty = match width {
+                    IntWidth::I8 => fol_logic::IntType::I8,
+                    IntWidth::I16 => fol_logic::IntType::I16,
+                    IntWidth::I32 => fol_logic::IntType::I32,
+                    IntWidth::I64 | IntWidth::Arch => fol_logic::IntType::I64,
+                    IntWidth::I128 => fol_logic::IntType::I128,
+                    IntWidth::U8 => fol_logic::IntType::U8,
+                    IntWidth::U16 => fol_logic::IntType::U16,
+                    IntWidth::U32 => fol_logic::IntType::U32,
+                    IntWidth::U64 | IntWidth::UArch => fol_logic::IntType::U64,
+                    IntWidth::U128 => {
+                        return Err(BackendError::new(
+                            BackendErrorKind::Unsupported,
+                            "u128 relation column is unsupported",
+                        ));
+                    }
+                };
+                Ok(fol_logic::ColumnType::Int(int_ty))
+            }
+            Some(LoweredType::Builtin(LoweredBuiltinType::Bool)) => Ok(fol_logic::ColumnType::Bol),
+            Some(LoweredType::Builtin(LoweredBuiltinType::Char(_))) => {
+                Ok(fol_logic::ColumnType::Chr)
+            }
+            Some(LoweredType::Builtin(LoweredBuiltinType::Str)) => Ok(fol_logic::ColumnType::Str),
+            other => Err(BackendError::new(
+                BackendErrorKind::Unsupported,
+                format!("unsupported relation column type {other:?}"),
+            )),
+        }
+    }
+
+    pub fn lowered_columns_to_logic(
+        &self,
+        columns: &[LoweredTypeId],
+    ) -> BackendResult<Vec<fol_logic::ColumnType>> {
+        columns
+            .iter()
+            .map(|&col| self.lowered_type_to_column_type(col))
+            .collect()
     }
 
     pub fn recover_layout(
@@ -817,6 +1020,7 @@ impl<'a> LayoutCache<'a> {
             | LoweredType::Pointer { .. }
             | LoweredType::Set { .. }
             | LoweredType::Map { .. }
+            | LoweredType::Relation { .. }
             | LoweredType::Channel { .. }
             | LoweredType::ChannelSender { .. }
             | LoweredType::ChannelReceiver { .. }
@@ -917,8 +1121,7 @@ impl<'a> LayoutCache<'a> {
             }
             LoweredType::GenericParameter { .. }
             | LoweredType::ForeignHandle { .. }
-            | LoweredType::ForeignRecord { .. }
-            | LoweredType::Relation { .. } => Err(BackendError::new(
+            | LoweredType::ForeignRecord { .. } => Err(BackendError::new(
                 BackendErrorKind::Unsupported,
                 format!("type {:?} is unsupported in direct backend", ty),
             )),

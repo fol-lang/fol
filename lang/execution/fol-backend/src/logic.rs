@@ -56,7 +56,7 @@ pub fn logic_module_path(package: &PackageIdentity) -> String {
 
 /// The `con` global a fact base is declared as: the immutable relation global
 /// with the fact base's name, in its namespace.
-fn facts_global<'w>(
+pub(crate) fn facts_global<'w>(
     workspace: &'w LoweredWorkspace,
     package: &PackageIdentity,
     logic: &LoweredLogic,

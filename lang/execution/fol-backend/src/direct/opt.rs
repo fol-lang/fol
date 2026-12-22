@@ -278,6 +278,7 @@ impl TypeInfo {
                 | LoweredType::Pointer { .. }
                 | LoweredType::Set { .. }
                 | LoweredType::Map { .. }
+                | LoweredType::Relation { .. }
                 | LoweredType::Channel { .. }
                 | LoweredType::ChannelSender { .. }
                 | LoweredType::ChannelReceiver { .. }
@@ -310,6 +311,7 @@ impl TypeInfo {
                 | LoweredType::Owned { .. }
                 | LoweredType::Set { .. }
                 | LoweredType::Map { .. }
+                | LoweredType::Relation { .. }
                 | LoweredType::Channel { .. }
                 | LoweredType::ChannelSender { .. }
                 | LoweredType::ChannelReceiver { .. }
@@ -357,6 +359,7 @@ impl TypeInfo {
                 | LoweredType::Owned { .. }
                 | LoweredType::Set { .. }
                 | LoweredType::Map { .. }
+                | LoweredType::Relation { .. }
                 | LoweredType::Channel { .. }
                 | LoweredType::ChannelSender { .. }
                 | LoweredType::ChannelReceiver { .. }
@@ -1179,6 +1182,35 @@ fn recompute_reachable_routines(workspace: &LoweredWorkspace, plan: &mut DirectE
         }
     }
 
+    for (pkg_id, comp_idx) in &plan.reachable_logic_components {
+        if let Some(logic) = workspace.package(pkg_id).and_then(|pkg| pkg.logic.as_ref()) {
+            if let Some(stratum) = logic.strata.iter().find(|s| s.component == *comp_idx) {
+                for &rel_id in &stratum.relations {
+                    if let Some(rules) = logic.program.program().relation(rel_id).rules() {
+                        for clause in &rules.clauses {
+                            for lit in &clause.body {
+                                if let fol_logic::Literal::Compare(cmp) = lit {
+                                    collect_logic_expr_routines(
+                                        &cmp.lhs,
+                                        &logic.functions,
+                                        &mut visited,
+                                        &mut queue,
+                                    );
+                                    collect_logic_expr_routines(
+                                        &cmp.rhs,
+                                        &logic.functions,
+                                        &mut visited,
+                                        &mut queue,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     while let Some(rid) = queue.pop_front() {
         let Some(&(pkg_identity, routine)) = by_id.get(&rid) else {
             continue;
@@ -1228,6 +1260,34 @@ fn recompute_reachable_routines(workspace: &LoweredWorkspace, plan: &mut DirectE
     }
 
     plan.reachable_routines = visited;
+}
+
+fn collect_logic_expr_routines(
+    expr: &fol_logic::Expr,
+    functions: &[LoweredRoutineId],
+    visited: &mut BTreeSet<LoweredRoutineId>,
+    queue: &mut VecDeque<LoweredRoutineId>,
+) {
+    match expr {
+        fol_logic::Expr::Var(_) | fol_logic::Expr::Const(_) => {}
+        fol_logic::Expr::Neg { operand, .. } => {
+            collect_logic_expr_routines(operand, functions, visited, queue);
+        }
+        fol_logic::Expr::Arith { lhs, rhs, .. } => {
+            collect_logic_expr_routines(lhs, functions, visited, queue);
+            collect_logic_expr_routines(rhs, functions, visited, queue);
+        }
+        fol_logic::Expr::Call { function, args } => {
+            if let Some(&rid) = functions.get(function.index()) {
+                if visited.insert(rid) {
+                    queue.push_back(rid);
+                }
+            }
+            for arg in args {
+                collect_logic_expr_routines(arg, functions, visited, queue);
+            }
+        }
+    }
 }
 
 /// Merges single-predecessor jump chains and compacts unreachable blocks and dead instructions.
@@ -1894,7 +1954,9 @@ fn invalidate_aliases_for_instr(
         | LoweredInstrKind::ForeignCall(_)
         | LoweredInstrKind::RuntimeHook { .. }
         | LoweredInstrKind::StoreDeref { .. }
-        | LoweredInstrKind::FinalizeEach { .. } => {
+        | LoweredInstrKind::FinalizeEach { .. }
+        | LoweredInstrKind::ConstructRelation { .. }
+        | LoweredInstrKind::Query(_) => {
             may_mutate_memory = true;
         }
         _ => {}

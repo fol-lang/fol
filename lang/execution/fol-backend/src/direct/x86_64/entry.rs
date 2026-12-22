@@ -555,7 +555,12 @@ pub fn emit_init_globals(ctx: &mut ModuleContext<'_>) -> BackendResult<Function>
         let layout = ctx.layout.layout_of(global.type_id)?;
         let glob_sym = ModuleContext::global_symbol(gid);
         match &global.initializer {
-            None => {}
+            None => {
+                if type_needs_default_relation_init(ctx, global.type_id, &mut HashSet::new())? {
+                    b.lea_sym(RBX, glob_sym);
+                    emit_default_init_global_value(ctx, &mut b, global.type_id, RBX, 0)?;
+                }
+            }
             Some(LoweredGlobalInit::Operand(op)) => {
                 b.lea_sym(RBX, glob_sym);
                 emit_init_global_operand(ctx, &mut b, global.type_id, op, RBX, 0)?;
@@ -577,11 +582,34 @@ pub fn emit_init_globals(ctx: &mut ModuleContext<'_>) -> BackendResult<Function>
                 let target_sym = ModuleContext::global_symbol(target_gid);
                 b.lea_sym(R10, glob_sym);
                 b.lea_sym(R11, target_sym);
-                b.emit_copy_bytes(R10, R11, layout.size);
+                if type_needs_clone(ctx, global.type_id)? {
+                    emit_deep_clone_value_at(ctx, &mut b, global.type_id, R10, R11)?;
+                } else {
+                    b.emit_copy_bytes(R10, R11, layout.size);
+                }
             }
             Some(LoweredGlobalInit::Record { fields }) => {
                 let rec = ctx.layout.record_layout(global.type_id)?;
                 b.lea_sym(RBX, glob_sym);
+                let initialized_fields: HashSet<&str> =
+                    fields.iter().map(|(name, _)| name.as_str()).collect();
+                for field in &rec.fields {
+                    if !initialized_fields.contains(field.name.as_str())
+                        && type_needs_default_relation_init(
+                            ctx,
+                            field.type_id,
+                            &mut HashSet::new(),
+                        )?
+                    {
+                        emit_default_init_global_value(
+                            ctx,
+                            &mut b,
+                            field.type_id,
+                            RBX,
+                            field.offset as i64,
+                        )?;
+                    }
+                }
                 for (field_name, op) in fields {
                     let f = rec.field(field_name).ok_or_else(|| {
                         BackendError::new(
@@ -595,11 +623,55 @@ pub fn emit_init_globals(ctx: &mut ModuleContext<'_>) -> BackendResult<Function>
                     emit_init_global_operand(ctx, &mut b, f.type_id, op, RBX, f.offset as i64)?;
                 }
             }
-            Some(LoweredGlobalInit::Relation { .. }) => {
-                return Err(BackendError::new(
-                    BackendErrorKind::Unsupported,
-                    "relation global initializer is unsupported in direct backend",
-                ));
+            Some(LoweredGlobalInit::Relation { tuples }) => {
+                let resolved_ty = ctx.layout.resolve_type_id(global.type_id)?;
+                let columns = match ctx.workspace.type_table().get(resolved_ty).cloned() {
+                    Some(LoweredType::Relation { columns }) => columns,
+                    other => {
+                        return Err(BackendError::new(
+                            BackendErrorKind::InvalidInput,
+                            format!(
+                                "relation global '{}' has non-relation type {other:?}",
+                                global.name
+                            ),
+                        ));
+                    }
+                };
+                let col_types = ctx.layout.lowered_columns_to_logic(&columns)?;
+                let row_layout = crate::direct::layout::column_row_layout(&col_types)?;
+                let cmp_sym = ctx.queue_logic_row_cmp(&col_types);
+                b.mov_ri(RDI, row_layout.size as i64);
+                b.mov_ri(RSI, row_layout.align.max(1) as i64);
+                b.lea_sym(RDX, cmp_sym);
+                b.call_sym("fol_rt_rel_new");
+                b.mov_rr(RBX, RAX);
+                b.lea_sym(R10, glob_sym);
+                b.store_gpr_to_mem(R10, 0, RBX, 8);
+
+                if !tuples.is_empty() {
+                    let tmp_bytes = align_up(row_layout.size.max(1), 16);
+                    b.emit_sub_rsp(tmp_bytes);
+                    for tuple in tuples {
+                        if row_layout.size > 0 {
+                            b.mov_rr(R10, RSP);
+                            b.emit_zero_bytes(R10, row_layout.size);
+                        }
+                        for (col_idx, op) in tuple.iter().enumerate() {
+                            emit_init_global_operand(
+                                ctx,
+                                &mut b,
+                                columns[col_idx],
+                                op,
+                                RSP,
+                                row_layout.offsets[col_idx] as i64,
+                            )?;
+                        }
+                        b.mov_rr(RDI, RBX);
+                        b.mov_rr(RSI, RSP);
+                        b.call_sym("fol_rt_rel_add");
+                    }
+                    b.emit_add_rsp(tmp_bytes);
+                }
             }
         }
     }
@@ -610,6 +682,137 @@ pub fn emit_init_globals(ctx: &mut ModuleContext<'_>) -> BackendResult<Function>
         false,
         b.items,
     ))
+}
+
+fn type_needs_default_relation_init(
+    ctx: &ModuleContext<'_>,
+    type_id: LoweredTypeId,
+    seen: &mut HashSet<LoweredTypeId>,
+) -> BackendResult<bool> {
+    let resolved = ctx.layout.resolve_type_id(type_id)?;
+    if !seen.insert(resolved) {
+        return Ok(false);
+    }
+    let result = match ctx.workspace.type_table().get(resolved) {
+        Some(LoweredType::Relation { .. }) => true,
+        Some(LoweredType::Record { fields, .. }) => {
+            let mut found = false;
+            for &fty in fields.values() {
+                if type_needs_default_relation_init(ctx, fty, seen)? {
+                    found = true;
+                    break;
+                }
+            }
+            found
+        }
+        Some(LoweredType::Array {
+            element_type,
+            size: Some(n),
+        }) if *n > 0 => type_needs_default_relation_init(ctx, *element_type, seen)?,
+        _ => false,
+    };
+    seen.remove(&resolved);
+    Ok(result)
+}
+
+fn emit_default_init_global_value(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    type_id: LoweredTypeId,
+    base_reg: u8,
+    disp: i64,
+) -> BackendResult<()> {
+    if !type_needs_default_relation_init(ctx, type_id, &mut HashSet::new())? {
+        return Ok(());
+    }
+    let resolved = ctx.layout.resolve_type_id(type_id)?;
+    match ctx.workspace.type_table().get(resolved).cloned() {
+        Some(LoweredType::Relation { columns }) => {
+            let col_types = ctx.layout.lowered_columns_to_logic(&columns)?;
+            let row_layout = crate::direct::layout::column_row_layout(&col_types)?;
+            let cmp_sym = ctx.queue_logic_row_cmp(&col_types);
+            b.emit_sub_rsp(16);
+            b.lea_base(R10, base_reg, disp);
+            b.store_gpr_to_mem(RSP, 0, R10, 8);
+            b.mov_ri(RDI, row_layout.size as i64);
+            b.mov_ri(RSI, row_layout.align.max(1) as i64);
+            b.lea_sym(RDX, cmp_sym);
+            b.call_sym("fol_rt_rel_new");
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(R10)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.store_gpr_to_mem(R10, 0, RAX, 8);
+            b.emit_add_rsp(16);
+        }
+        Some(LoweredType::Record { .. }) => {
+            let rec = ctx.layout.record_layout(type_id)?;
+            b.emit_sub_rsp(16);
+            b.lea_base(R10, base_reg, disp);
+            b.store_gpr_to_mem(RSP, 0, R10, 8);
+            for field in &rec.fields {
+                if type_needs_default_relation_init(ctx, field.type_id, &mut HashSet::new())? {
+                    b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(R11)),
+                        Operand::Mem(mem_rsp(0, Some(64))),
+                    );
+                    emit_default_init_global_value(
+                        ctx,
+                        b,
+                        field.type_id,
+                        R11,
+                        field.offset as i64,
+                    )?;
+                }
+            }
+            b.emit_add_rsp(16);
+        }
+        Some(LoweredType::Array {
+            element_type,
+            size: Some(n),
+        }) => {
+            let elem_layout = ctx.layout.layout_of(element_type)?;
+            let stride = elem_layout.stride();
+            b.emit_sub_rsp(16);
+            b.lea_base(R10, base_reg, disp);
+            b.store_gpr_to_mem(RSP, 0, R10, 8);
+            b.mov_ri(RAX, n as i64);
+            b.store_gpr_to_mem(RSP, 8, RAX, 8);
+            let lp = b.fresh_label("gdef_arr_lp");
+            let dn = b.fresh_label("gdef_arr_dn");
+            b.label(lp.clone());
+            b.emit2("cmp", Operand::Mem(mem_rsp(8, Some(64))), Operand::Imm(0));
+            b.jcc_label("je", dn.clone());
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(R11)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            emit_default_init_global_value(ctx, b, element_type, R11, 0)?;
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(0, Some(64))),
+            );
+            b.mov_ri(RCX, stride as i64);
+            b.emit2("add", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+            b.store_gpr_to_mem(RSP, 0, RAX, 8);
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(8, Some(64))),
+            );
+            b.emit2("sub", Operand::Reg(reg64(RAX)), Operand::Imm(1));
+            b.store_gpr_to_mem(RSP, 8, RAX, 8);
+            b.jmp_label(lp);
+            b.label(dn);
+            b.emit_add_rsp(16);
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn emit_init_global_operand(
@@ -633,7 +836,13 @@ fn emit_init_global_operand(
             b.emit_zero_bytes(R10, shell.size);
             return Ok(());
         }
-        if matches!(op, LoweredOperand::Global(_)) {
+        if let LoweredOperand::Global(gid) = op {
+            if type_needs_clone(ctx, type_id)? {
+                let target_sym = ModuleContext::global_symbol(*gid);
+                b.lea_base(R10, base, disp);
+                b.lea_sym(R11, target_sym);
+                return emit_deep_clone_value_at(ctx, b, type_id, R10, R11);
+            }
             let layout = shell.as_type_layout();
             return emit_store_operand_to_mem(ctx, b, op, base, disp, layout, None);
         }
@@ -650,6 +859,14 @@ fn emit_init_global_operand(
             )?;
         }
         return Ok(());
+    }
+    if let LoweredOperand::Global(gid) = op {
+        if type_needs_clone(ctx, type_id)? {
+            let target_sym = ModuleContext::global_symbol(*gid);
+            b.lea_base(R10, base, disp);
+            b.lea_sym(R11, target_sym);
+            return emit_deep_clone_value_at(ctx, b, type_id, R10, R11);
+        }
     }
     let layout = ctx.layout.layout_of(type_id)?;
     emit_store_operand_to_mem(ctx, b, op, base, disp, layout, None)

@@ -826,6 +826,23 @@ fn emit_cmp_or_ord_fn(
             b.emit_epilogue(frame_size);
             Ok(make_asma_function(sym, false, b.items))
         }
+        LoweredType::Relation { .. } => {
+            let mut b = FnBuilder::new(sym.clone());
+            b.emit_prologue(0);
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDI)),
+                Operand::Mem(mem_base(RDI, 0, Some(64))),
+            );
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RSI)),
+                Operand::Mem(mem_base(RSI, 0, Some(64))),
+            );
+            b.call_sym("fol_rt_rel_cmp");
+            b.emit_epilogue(0);
+            Ok(make_asma_function(sym, false, b.items))
+        }
         LoweredType::Routine(_) => {
             let mut b = FnBuilder::new(sym.clone());
             b.emit_prologue(0);
@@ -1511,6 +1528,67 @@ pub fn emit_fmt_type_fn(
             b.label(done_lbl);
             emit_free_cvec_at_rbp(&mut b, -40, key_stride, key_layout.align.max(1));
             emit_free_cvec_at_rbp(&mut b, -64, val_stride, val_layout.align.max(1));
+            emit_write_lit(ctx, &mut b, "}");
+            b.emit_epilogue(frame_size);
+            Ok(make_asma_function(sym, false, b.items))
+        }
+        LoweredType::Relation { columns } => {
+            let row_layout = ctx.layout.relation_row_layout(&columns)?;
+            let buf_size = align_up(row_layout.size.max(1), 16);
+            let mut col_fmt_syms = Vec::with_capacity(columns.len());
+            for &col_ty in &columns {
+                col_fmt_syms.push(ctx.queue_fmt_type(col_ty)?);
+            }
+            let buf_off = -32 - (buf_size as i64);
+            let frame_size = align_up(16 + buf_size, 16);
+            let mut b = FnBuilder::new(sym.clone());
+            b.emit_prologue(frame_size);
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RBX)),
+                Operand::Mem(mem_base(RDI, 0, Some(64))),
+            );
+            emit_write_lit(ctx, &mut b, "rel{");
+            b.mov_rr(RDI, RBX);
+            b.call_sym("fol_rt_rel_len");
+            b.store_gpr_to_mem(RBP, -24, RAX, 8);
+            b.mov_ri(R12, 0);
+
+            let loop_lbl = b.fresh_label("frel_lp");
+            let done_lbl = b.fresh_label("frel_dn");
+            let nosep_lbl = b.fresh_label("frel_ns");
+            b.label(loop_lbl.clone());
+            b.emit2(
+                "cmp",
+                Operand::Reg(reg64(R12)),
+                Operand::Mem(mem_rbp(-24, Some(64))),
+            );
+            b.jcc_label("jae", done_lbl.clone());
+            b.emit2("test", Operand::Reg(reg64(R12)), Operand::Reg(reg64(R12)));
+            b.jcc_label("jz", nosep_lbl.clone());
+            emit_write_lit(ctx, &mut b, ", ");
+            b.label(nosep_lbl.clone());
+            b.mov_rr(RDI, RBX);
+            b.mov_rr(RSI, R12);
+            b.lea_rbp(RDX, buf_off);
+            b.call_sym("fol_rt_rel_get_at");
+            if columns.len() == 1 {
+                b.lea_rbp(RDI, buf_off);
+                b.call_sym(col_fmt_syms[0].clone());
+            } else {
+                emit_write_lit(ctx, &mut b, "(");
+                for (c_idx, col_sym) in col_fmt_syms.iter().enumerate() {
+                    if c_idx > 0 {
+                        emit_write_lit(ctx, &mut b, ", ");
+                    }
+                    b.lea_rbp(RDI, buf_off + row_layout.offsets[c_idx] as i64);
+                    b.call_sym(col_sym.clone());
+                }
+                emit_write_lit(ctx, &mut b, ")");
+            }
+            b.emit2("add", Operand::Reg(reg64(R12)), Operand::Imm(1));
+            b.jmp_label(loop_lbl);
+            b.label(done_lbl);
             emit_write_lit(ctx, &mut b, "}");
             b.emit_epilogue(frame_size);
             Ok(make_asma_function(sym, false, b.items))

@@ -7,8 +7,9 @@ use fol_lower::{
     ContainerMutateOp, FinalizeEachForm, LoweredAsmSpec, LoweredBinaryOp, LoweredBuiltinType,
     LoweredGlobal, LoweredGlobalId, LoweredGlobalInit, LoweredInstr, LoweredInstrKind,
     LoweredLinearKind, LoweredLocalId, LoweredOperand, LoweredPackage, LoweredPlaceProj,
-    LoweredRoutine, LoweredRoutineId, LoweredTerminator, LoweredType, LoweredTypeDeclKind,
-    LoweredTypeId, LoweredUnaryOp, LoweredVariantLayout, LoweredWorkspace,
+    LoweredQueryRelation, LoweredRoutine, LoweredRoutineId, LoweredTerminator, LoweredType,
+    LoweredTypeDeclKind, LoweredTypeId, LoweredUnaryOp, LoweredVariantLayout, LoweredWorkspace,
+    RelationOp,
 };
 use fol_resolver::{PackageIdentity, SymbolId};
 use fol_types::{FloatWidth, IntWidth, ObjectFormat, TargetArch, TargetExecution};
@@ -339,6 +340,9 @@ pub struct DirectEligibilityPlan {
     pub entry_routine: Option<LoweredRoutineId>,
     pub reachable_routines: BTreeSet<LoweredRoutineId>,
     pub reachable_globals: BTreeSet<LoweredGlobalId>,
+    pub reachable_logic_facts: BTreeSet<(PackageIdentity, fol_logic::RelId)>,
+    pub reachable_logic_components: BTreeSet<(PackageIdentity, usize)>,
+    pub reachable_logic_relations: BTreeSet<(PackageIdentity, fol_logic::RelId)>,
     pub needs_runtime_archive: bool,
     pub uses_tasks: bool,
     pub monomorphized_workspace: Option<LoweredWorkspace>,
@@ -518,6 +522,9 @@ fn type_mentions_generic(
         Some(LoweredType::Set { member_types }) => member_types
             .iter()
             .any(|&m| type_mentions_generic(workspace, m, memo, active)),
+        Some(LoweredType::Relation { columns }) => columns
+            .iter()
+            .any(|&c| type_mentions_generic(workspace, c, memo, active)),
         Some(LoweredType::Error { inner: Some(inner) }) => {
             type_mentions_generic(workspace, *inner, memo, active)
         }
@@ -627,6 +634,7 @@ fn routine_mentions_generic(
             | LoweredInstrKind::ConstructLinear { type_id: ty, .. }
             | LoweredInstrKind::ConstructSet { type_id: ty, .. }
             | LoweredInstrKind::ConstructMap { type_id: ty, .. }
+            | LoweredInstrKind::ConstructRelation { type_id: ty, .. }
             | LoweredInstrKind::ConstructPointer { type_id: ty, .. }
             | LoweredInstrKind::WeakDowngrade { type_id: ty, .. }
             | LoweredInstrKind::WeakUpgrade { type_id: ty, .. }
@@ -844,8 +852,13 @@ struct EligibilityChecker<'a> {
     global_ref_checked: HashSet<LoweredGlobalId>,
     reachable_routines: BTreeSet<LoweredRoutineId>,
     reachable_globals: BTreeSet<LoweredGlobalId>,
+    reachable_logic_facts: BTreeSet<(PackageIdentity, fol_logic::RelId)>,
+    reachable_logic_components: BTreeSet<(PackageIdentity, usize)>,
+    reachable_logic_relations: BTreeSet<(PackageIdentity, fol_logic::RelId)>,
     pending_routines: VecDeque<LoweredRoutineId>,
     pending_globals: VecDeque<LoweredGlobalId>,
+    pending_logic_relations: VecDeque<(PackageIdentity, fol_logic::RelId)>,
+    seen_logic_relations: HashSet<(PackageIdentity, fol_logic::RelId)>,
     needs_runtime_archive: bool,
     uses_tasks: bool,
 }
@@ -876,8 +889,13 @@ impl<'a> EligibilityChecker<'a> {
             global_ref_checked: HashSet::new(),
             reachable_routines: BTreeSet::new(),
             reachable_globals: BTreeSet::new(),
+            reachable_logic_facts: BTreeSet::new(),
+            reachable_logic_components: BTreeSet::new(),
+            reachable_logic_relations: BTreeSet::new(),
             pending_routines: VecDeque::new(),
             pending_globals: VecDeque::new(),
+            pending_logic_relations: VecDeque::new(),
+            seen_logic_relations: HashSet::new(),
             needs_runtime_archive: false,
             uses_tasks: false,
         }
@@ -958,6 +976,9 @@ impl<'a> EligibilityChecker<'a> {
             entry_routine: Some(entry_routine_id),
             reachable_routines: self.reachable_routines,
             reachable_globals: self.reachable_globals,
+            reachable_logic_facts: self.reachable_logic_facts,
+            reachable_logic_components: self.reachable_logic_components,
+            reachable_logic_relations: self.reachable_logic_relations,
             needs_runtime_archive: self.needs_runtime_archive,
             uses_tasks: self.uses_tasks,
             monomorphized_workspace: None,
@@ -985,6 +1006,9 @@ impl<'a> EligibilityChecker<'a> {
             entry_routine: None,
             reachable_routines: self.reachable_routines,
             reachable_globals: self.reachable_globals,
+            reachable_logic_facts: self.reachable_logic_facts,
+            reachable_logic_components: self.reachable_logic_components,
+            reachable_logic_relations: self.reachable_logic_relations,
             needs_runtime_archive: self.needs_runtime_archive,
             uses_tasks: self.uses_tasks,
             monomorphized_workspace: None,
@@ -992,15 +1016,171 @@ impl<'a> EligibilityChecker<'a> {
     }
 
     fn walk_pending(&mut self) -> Result<(), DirectIneligibleReason> {
-        while !self.pending_routines.is_empty() || !self.pending_globals.is_empty() {
+        while !self.pending_routines.is_empty()
+            || !self.pending_globals.is_empty()
+            || !self.pending_logic_relations.is_empty()
+        {
             while let Some(rid) = self.pending_routines.pop_front() {
                 self.inspect_routine(rid)?;
             }
             while let Some(gid) = self.pending_globals.pop_front() {
                 self.inspect_global(gid)?;
             }
+            while let Some((pkg_id, rel_id)) = self.pending_logic_relations.pop_front() {
+                self.inspect_logic_relation(&pkg_id, rel_id)?;
+            }
         }
         Ok(())
+    }
+
+    fn enqueue_logic_relation(&mut self, package: PackageIdentity, relation: fol_logic::RelId) {
+        let key = (package, relation);
+        if self.seen_logic_relations.insert(key.clone()) {
+            self.pending_logic_relations.push_back(key);
+        }
+    }
+
+    fn inspect_logic_relation(
+        &mut self,
+        package: &PackageIdentity,
+        rel_id: fol_logic::RelId,
+    ) -> Result<(), DirectIneligibleReason> {
+        let pkg = self.workspace.package(package).ok_or_else(|| {
+            DirectIneligibleReason::new(
+                "logic-missing-package",
+                format!(
+                    "logic relation references unknown package '{}'",
+                    package.display_name
+                ),
+            )
+        })?;
+        let logic = pkg.logic.as_ref().ok_or_else(|| {
+            DirectIneligibleReason::new(
+                "logic-missing-table",
+                format!(
+                    "package '{}' has no lowered logic table",
+                    package.display_name
+                ),
+            )
+        })?;
+        let program = logic.program.program();
+        if rel_id.index() >= program.relations.len() {
+            return Err(DirectIneligibleReason::new(
+                "logic-invalid-rel",
+                format!("logic relation id {:?} out of range", rel_id),
+            ));
+        }
+        self.needs_runtime_archive = true;
+        let relation = program.relation(rel_id);
+        match &relation.kind {
+            fol_logic::RelationKind::Facts(_) => {
+                self.reachable_logic_facts.insert((package.clone(), rel_id));
+                if let Some(global) =
+                    crate::logic::facts_global(self.workspace, package, logic, rel_id)
+                {
+                    self.enqueue_global(global.id);
+                }
+            }
+            fol_logic::RelationKind::Import => {
+                let import = logic.imports.get(&rel_id).ok_or_else(|| {
+                    DirectIneligibleReason::new(
+                        "logic-missing-import",
+                        format!(
+                            "imported relation '{}' has no import mapping",
+                            relation.name
+                        ),
+                    )
+                })?;
+                self.enqueue_logic_relation(import.package.clone(), import.relation);
+            }
+            fol_logic::RelationKind::Rules(_) => {
+                self.reachable_logic_relations
+                    .insert((package.clone(), rel_id));
+                let stratum = crate::logic::stratum_of(logic, rel_id).ok_or_else(|| {
+                    DirectIneligibleReason::new(
+                        "logic-missing-stratum",
+                        format!("rule relation '{}' has no lowered stratum", relation.name),
+                    )
+                })?;
+                if self
+                    .reachable_logic_components
+                    .insert((package.clone(), stratum.component))
+                {
+                    for &member in &stratum.relations {
+                        self.reachable_logic_relations
+                            .insert((package.clone(), member));
+                        if let Some(rules) = program.relation(member).rules() {
+                            for clause in &rules.clauses {
+                                for lit in &clause.body {
+                                    match lit {
+                                        fol_logic::Literal::Goal(goal)
+                                        | fol_logic::Literal::Not(goal) => {
+                                            self.enqueue_logic_goal_deps(package, program, goal);
+                                        }
+                                        fol_logic::Literal::Compare(cmp) => {
+                                            self.inspect_logic_expr(logic, &cmp.lhs)?;
+                                            self.inspect_logic_expr(logic, &cmp.rhs)?;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            fol_logic::RelationKind::Param { .. } => {}
+        }
+        Ok(())
+    }
+
+    fn enqueue_logic_goal_deps(
+        &mut self,
+        package: &PackageIdentity,
+        program: &fol_logic::Program,
+        goal: &fol_logic::Goal,
+    ) {
+        if !matches!(
+            program.relation(goal.relation).kind,
+            fol_logic::RelationKind::Param { .. }
+        ) {
+            self.enqueue_logic_relation(package.clone(), goal.relation);
+        }
+        for &arg in &goal.rel_args {
+            if !matches!(
+                program.relation(arg).kind,
+                fol_logic::RelationKind::Param { .. }
+            ) {
+                self.enqueue_logic_relation(package.clone(), arg);
+            }
+        }
+    }
+
+    fn inspect_logic_expr(
+        &mut self,
+        logic: &fol_lower::LoweredLogic,
+        expr: &fol_logic::Expr,
+    ) -> Result<(), DirectIneligibleReason> {
+        match expr {
+            fol_logic::Expr::Var(_) | fol_logic::Expr::Const(_) => Ok(()),
+            fol_logic::Expr::Neg { operand, .. } => self.inspect_logic_expr(logic, operand),
+            fol_logic::Expr::Arith { lhs, rhs, .. } => {
+                self.inspect_logic_expr(logic, lhs)?;
+                self.inspect_logic_expr(logic, rhs)
+            }
+            fol_logic::Expr::Call { function, args } => {
+                let &rid = logic.functions.get(function.index()).ok_or_else(|| {
+                    DirectIneligibleReason::new(
+                        "logic-missing-function",
+                        format!("logic clause references missing function {:?}", function),
+                    )
+                })?;
+                self.enqueue_routine(rid);
+                for arg in args {
+                    self.inspect_logic_expr(logic, arg)?;
+                }
+                Ok(())
+            }
+        }
     }
 
     fn check_entry_discriminant_conflicts(&self) -> Result<(), DirectIneligibleReason> {
@@ -1287,11 +1467,37 @@ impl<'a> EligibilityChecker<'a> {
                     })?;
                 self.enqueue_global(target);
             }
-            Some(LoweredGlobalInit::Relation { .. }) => {
-                return Err(DirectIneligibleReason::new(
-                    "global-init-relation",
-                    format!("global '{}' uses a relation initializer", global.name),
-                ));
+            Some(LoweredGlobalInit::Relation { tuples }) => {
+                let resolved = self.resolve_type_id(global.type_id)?;
+                let columns = match self.workspace.type_table().get(resolved) {
+                    Some(LoweredType::Relation { columns }) => columns.clone(),
+                    _ => {
+                        return Err(DirectIneligibleReason::new(
+                            "global-init-relation",
+                            format!(
+                                "global '{}' uses a relation initializer for a non-relation type",
+                                global.name
+                            ),
+                        ));
+                    }
+                };
+                self.needs_runtime_archive = true;
+                for tuple in tuples {
+                    if tuple.len() != columns.len() {
+                        return Err(DirectIneligibleReason::new(
+                            "global-init-relation-arity",
+                            format!(
+                                "relation global '{}' tuple arity {} does not match {} columns",
+                                global.name,
+                                tuple.len(),
+                                columns.len()
+                            ),
+                        ));
+                    }
+                    for op in tuple {
+                        self.inspect_global_init_operand(op, true)?;
+                    }
+                }
             }
         }
 
@@ -1372,6 +1578,11 @@ impl<'a> EligibilityChecker<'a> {
             LoweredType::Record { fields, .. } => {
                 for field_ty in fields.values() {
                     self.validate_global_storage_type(*field_ty, active)?;
+                }
+            }
+            LoweredType::Relation { columns } => {
+                for col_ty in columns {
+                    self.validate_global_storage_type(*col_ty, active)?;
                 }
             }
             _ => {
@@ -1988,23 +2199,182 @@ impl<'a> EligibilityChecker<'a> {
             | LoweredInstrKind::StoreMutexValue { .. } => {
                 self.needs_runtime_archive = true;
             }
-            LoweredInstrKind::ConstructRelation { .. } => {
-                return Err(DirectIneligibleReason::new(
-                    "instr-construct-relation",
-                    "relation construction is unsupported in direct backend",
-                ));
+            LoweredInstrKind::ConstructRelation { type_id, tuples } => {
+                self.validate_type(*type_id)?;
+                let resolved = self.resolve_type_id(*type_id)?;
+                let columns = match self.workspace.type_table().get(resolved) {
+                    Some(LoweredType::Relation { columns }) => columns.clone(),
+                    _ => {
+                        return Err(DirectIneligibleReason::new(
+                            "instr-construct-relation",
+                            "ConstructRelation target type is not a relation",
+                        ));
+                    }
+                };
+                for tuple in tuples {
+                    if tuple.len() != columns.len() {
+                        return Err(DirectIneligibleReason::new(
+                            "instr-construct-relation",
+                            "ConstructRelation tuple arity does not match column count",
+                        ));
+                    }
+                }
+                self.needs_runtime_archive = true;
             }
-            LoweredInstrKind::RelationOp { .. } => {
-                return Err(DirectIneligibleReason::new(
-                    "instr-relation-op",
-                    "relation operations are unsupported in direct backend",
-                ));
+            LoweredInstrKind::RelationOp {
+                base,
+                field,
+                op,
+                values,
+            } => {
+                let mut current = routine
+                    .locals
+                    .get(*base)
+                    .and_then(|l| l.type_id)
+                    .ok_or_else(|| {
+                        DirectIneligibleReason::new(
+                            "instr-relation-op",
+                            "RelationOp base local has no lowered type",
+                        )
+                    })?;
+                if let Some(field_name) = field {
+                    current = self.peel_place_wrappers(current)?;
+                    current = match self.workspace.type_table().get(current) {
+                        Some(LoweredType::Record { fields, .. }) => {
+                            fields.get(field_name).copied().ok_or_else(|| {
+                                DirectIneligibleReason::new(
+                                    "instr-relation-op",
+                                    format!("RelationOp field '{field_name}' not found"),
+                                )
+                            })?
+                        }
+                        _ => {
+                            return Err(DirectIneligibleReason::new(
+                                "instr-relation-op",
+                                "RelationOp field projection requires a record base",
+                            ));
+                        }
+                    };
+                }
+                current = self.peel_place_wrappers(current)?;
+                let columns = match self.workspace.type_table().get(current) {
+                    Some(LoweredType::Relation { columns }) => columns.clone(),
+                    _ => {
+                        return Err(DirectIneligibleReason::new(
+                            "instr-relation-op",
+                            "RelationOp target is not a relation",
+                        ));
+                    }
+                };
+                match op {
+                    RelationOp::Add | RelationOp::Remove | RelationOp::Has => {
+                        if values.len() != columns.len() {
+                            return Err(DirectIneligibleReason::new(
+                                "instr-relation-op",
+                                "RelationOp value count does not match relation arity",
+                            ));
+                        }
+                    }
+                    RelationOp::Len => {
+                        if !values.is_empty() {
+                            return Err(DirectIneligibleReason::new(
+                                "instr-relation-op",
+                                "RelationOp::Len takes no value arguments",
+                            ));
+                        }
+                    }
+                }
+                self.needs_runtime_archive = true;
             }
-            LoweredInstrKind::Query(_) => {
-                return Err(DirectIneligibleReason::new(
-                    "instr-query",
-                    "logic queries are unsupported in direct backend",
-                ));
+            LoweredInstrKind::Query(q) => {
+                let arity = match &q.relation {
+                    LoweredQueryRelation::Value(local) => {
+                        if !q.rel_args.is_empty() {
+                            return Err(DirectIneligibleReason::new(
+                                "instr-query",
+                                "value relation query cannot take relation arguments",
+                            ));
+                        }
+                        let ty = routine
+                            .locals
+                            .get(*local)
+                            .and_then(|l| l.type_id)
+                            .ok_or_else(|| {
+                                DirectIneligibleReason::new(
+                                    "instr-query",
+                                    "query value local has no lowered type",
+                                )
+                            })?;
+                        let peeled = self.peel_place_wrappers(ty)?;
+                        match self.workspace.type_table().get(peeled) {
+                            Some(LoweredType::Relation { columns }) => columns.len(),
+                            _ => {
+                                return Err(DirectIneligibleReason::new(
+                                    "instr-query",
+                                    "value query target is not a relation",
+                                ));
+                            }
+                        }
+                    }
+                    LoweredQueryRelation::Rules { package, relation } => {
+                        let logic = self
+                            .workspace
+                            .package(package)
+                            .and_then(|pkg| pkg.logic.as_ref())
+                            .ok_or_else(|| {
+                                DirectIneligibleReason::new(
+                                    "instr-query",
+                                    "rule-set query targets a package without a logic table",
+                                )
+                            })?;
+                        let program = logic.program.program();
+                        if relation.index() >= program.relations.len() {
+                            return Err(DirectIneligibleReason::new(
+                                "instr-query",
+                                "rule-set query relation id out of range",
+                            ));
+                        }
+                        let rel = program.relation(*relation);
+                        if rel.rules().is_none() {
+                            return Err(DirectIneligibleReason::new(
+                                "instr-query",
+                                format!("rule-set query targets non-rule relation '{}'", rel.name),
+                            ));
+                        }
+                        if q.rel_args.len() != rel.params().len() {
+                            return Err(DirectIneligibleReason::new(
+                                "instr-query",
+                                "rule-set query relation argument count mismatch",
+                            ));
+                        }
+                        self.enqueue_logic_relation(package.clone(), *relation);
+                        rel.arity()
+                    }
+                };
+                if arity > fol_logic::plan::MAX_ARITY {
+                    return Err(DirectIneligibleReason::new(
+                        "instr-query",
+                        format!(
+                            "query relation arity {} exceeds maximum supported arity {}",
+                            arity,
+                            fol_logic::plan::MAX_ARITY
+                        ),
+                    ));
+                }
+                if (q.free_mask & !fol_logic::plan::full_mask(arity)) != 0 {
+                    return Err(DirectIneligibleReason::new(
+                        "instr-query",
+                        "query free_mask has bits set beyond relation arity",
+                    ));
+                }
+                let expected = q.args.len() + q.free_mask.count_ones() as usize;
+                if expected != arity {
+                    return Err(DirectIneligibleReason::new(
+                        "instr-query",
+                        "query bound + free column count does not match relation arity",
+                    ));
+                }
+                self.needs_runtime_archive = true;
             }
             LoweredInstrKind::ConstraintCall { .. } => {
                 return Err(DirectIneligibleReason::new(
@@ -2112,11 +2482,26 @@ impl<'a> EligibilityChecker<'a> {
                     self.validate_type_inner(err_ty, active)?;
                 }
             }
-            LoweredType::Relation { .. } => {
-                return Err(DirectIneligibleReason::new(
-                    "type-relation",
-                    "relation types are unsupported in direct backend",
-                ));
+            LoweredType::Relation { columns } => {
+                if columns.len() > fol_logic::plan::MAX_ARITY {
+                    return Err(DirectIneligibleReason::new(
+                        "type-relation-arity",
+                        format!(
+                            "relation arity {} exceeds maximum supported arity {}",
+                            columns.len(),
+                            fol_logic::plan::MAX_ARITY
+                        ),
+                    ));
+                }
+                self.needs_runtime_archive = true;
+                for col_ty in columns {
+                    self.validate_type_inner(col_ty, active)?;
+                    self.layout_cache
+                        .lowered_type_to_column_type(col_ty)
+                        .map_err(|e| {
+                            DirectIneligibleReason::new("type-relation-col", e.to_string())
+                        })?;
+                }
             }
             LoweredType::Array { size: None, .. } => {
                 return Err(DirectIneligibleReason::new(
@@ -2361,6 +2746,9 @@ impl<'a> EligibilityChecker<'a> {
             Some(LoweredType::Set { member_types }) => member_types
                 .iter()
                 .any(|&m| self.type_contains_str(m, seen)),
+            Some(LoweredType::Relation { columns }) => {
+                columns.iter().any(|&c| self.type_contains_str(c, seen))
+            }
             Some(LoweredType::Error { inner: Some(inner) }) => self.type_contains_str(*inner, seen),
             Some(LoweredType::Map {
                 key_type,
@@ -2415,6 +2803,9 @@ impl<'a> EligibilityChecker<'a> {
             Some(LoweredType::Set { member_types }) => member_types
                 .iter()
                 .any(|&m| self.type_contains_unformattable_concurrency(m, seen)),
+            Some(LoweredType::Relation { columns }) => columns
+                .iter()
+                .any(|&c| self.type_contains_unformattable_concurrency(c, seen)),
             Some(LoweredType::Error { inner: Some(inner) }) => {
                 self.type_contains_unformattable_concurrency(*inner, seen)
             }
@@ -2473,6 +2864,9 @@ impl<'a> EligibilityChecker<'a> {
             Some(LoweredType::Set { member_types }) => member_types
                 .iter()
                 .any(|&m| self.type_contains_concurrency_handle(m, seen)),
+            Some(LoweredType::Relation { columns }) => columns
+                .iter()
+                .any(|&c| self.type_contains_concurrency_handle(c, seen)),
             Some(LoweredType::Error { inner: Some(inner) }) => {
                 self.type_contains_concurrency_handle(*inner, seen)
             }
@@ -3189,7 +3583,47 @@ mod tests {
         assert!(plan.reachable_globals.contains(&LoweredGlobalId(0)));
         assert!(plan.reachable_globals.contains(&LoweredGlobalId(1)));
 
-        let ws_rel_global = synthetic_single_routine_workspace(|table, pkg, main| {
+        let ws_rel_global_ok = synthetic_single_routine_workspace(|table, pkg, main| {
+            let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+            let t_rel = table.intern(LoweredType::Relation {
+                columns: vec![t_i64],
+            });
+            let g0 = LoweredGlobalId(0);
+            pkg.globals.push(g0);
+            pkg.global_decls.insert(
+                g0,
+                LoweredGlobal {
+                    id: g0,
+                    symbol_id: SymbolId(100),
+                    source_unit_id: SourceUnitId(0),
+                    name: "R".to_string(),
+                    type_id: t_rel,
+                    mutable: false,
+                    initializer: Some(LoweredGlobalInit::Relation {
+                        tuples: vec![vec![LoweredOperand::Int(1)]],
+                    }),
+                },
+            );
+            let instr_id = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: None,
+                kind: LoweredInstrKind::LoadGlobal { global: g0 },
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(instr_id);
+        });
+        let rel_plan = check_direct_eligibility(
+            &BackendSession::new(ws_rel_global_ok),
+            &debug_direct_config(),
+        )
+        .expect("relation global initializer should be eligible");
+        assert!(rel_plan.needs_runtime_archive);
+        assert!(rel_plan.reachable_globals.contains(&LoweredGlobalId(0)));
+
+        let ws_rel_global_mismatch = synthetic_single_routine_workspace(|table, pkg, main| {
             let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
             let g0 = LoweredGlobalId(0);
             pkg.globals.push(g0);
@@ -3217,9 +3651,12 @@ mod tests {
                 .push(instr_id);
         });
         assert_eq!(
-            check_direct_eligibility(&BackendSession::new(ws_rel_global), &debug_direct_config())
-                .unwrap_err()
-                .code,
+            check_direct_eligibility(
+                &BackendSession::new(ws_rel_global_mismatch),
+                &debug_direct_config()
+            )
+            .unwrap_err()
+            .code,
             "global-init-relation"
         );
     }
@@ -3854,5 +4291,128 @@ mod tests {
             &debug_direct_config()
         )
         .is_ok());
+    }
+
+    #[test]
+    fn relation_arity_free_mask_and_non_rule_query_guards_reject_invalid_ir() {
+        let ws_over_arity = synthetic_single_routine_workspace(|table, _pkg, main| {
+            let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+            let t_rel = table.intern(LoweredType::Relation {
+                columns: vec![t_i64; fol_logic::plan::MAX_ARITY + 1],
+            });
+            let _ = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(0),
+                type_id: Some(t_rel),
+                name: Some("wide".to_string()),
+            });
+        });
+        assert_eq!(
+            check_direct_eligibility(&BackendSession::new(ws_over_arity), &debug_direct_config())
+                .unwrap_err()
+                .code,
+            "type-relation-arity"
+        );
+
+        let ws_bad_mask = synthetic_single_routine_workspace(|table, _pkg, main| {
+            let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+            let t_rel = table.intern(LoweredType::Relation {
+                columns: vec![t_i64, t_i64],
+            });
+            let t_set = table.intern(LoweredType::Set {
+                member_types: vec![t_i64],
+            });
+            let l_rel = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(0),
+                type_id: Some(t_rel),
+                name: Some("r".to_string()),
+            });
+            let l_arg = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(1),
+                type_id: Some(t_i64),
+                name: Some("k".to_string()),
+            });
+            let l_res = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(2),
+                type_id: Some(t_set),
+                name: Some("out".to_string()),
+            });
+            let iid = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: Some(l_res),
+                kind: LoweredInstrKind::Query(Box::new(fol_lower::LoweredQuery {
+                    relation: fol_lower::LoweredQueryRelation::Value(l_rel),
+                    rel_args: Vec::new(),
+                    args: vec![l_arg],
+                    free_mask: 0b100,
+                })),
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(iid);
+        });
+        assert_eq!(
+            check_direct_eligibility(&BackendSession::new(ws_bad_mask), &debug_direct_config())
+                .unwrap_err()
+                .code,
+            "instr-query"
+        );
+
+        let ws_non_rule_query = synthetic_single_routine_workspace(|table, pkg, main| {
+            let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+            let t_bool = table.intern_builtin(LoweredBuiltinType::Bool);
+            let mut builder = fol_logic::ProgramBuilder::new();
+            let facts_id = builder.facts(
+                "edge",
+                &[("a", fol_logic::ColumnType::INT)],
+                [vec![fol_logic::Value::int(1)]],
+            );
+            let checked = fol_logic::check(&builder.finish()).expect("checked logic");
+            pkg.logic = Some(fol_lower::LoweredLogic {
+                strata: Vec::new(),
+                namespaces: vec![String::new(); checked.program().relations.len()],
+                program: checked,
+                functions: Vec::new(),
+                imports: BTreeMap::new(),
+            });
+            let l_arg = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(0),
+                type_id: Some(t_i64),
+                name: Some("x".to_string()),
+            });
+            let l_res = main.locals.push(LoweredLocal {
+                id: LoweredLocalId(1),
+                type_id: Some(t_bool),
+                name: Some("ok".to_string()),
+            });
+            let iid = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: Some(l_res),
+                kind: LoweredInstrKind::Query(Box::new(fol_lower::LoweredQuery {
+                    relation: fol_lower::LoweredQueryRelation::Rules {
+                        package: pkg.identity.clone(),
+                        relation: facts_id,
+                    },
+                    rel_args: Vec::new(),
+                    args: vec![l_arg],
+                    free_mask: 0,
+                })),
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(iid);
+        });
+        assert_eq!(
+            check_direct_eligibility(
+                &BackendSession::new(ws_non_rule_query),
+                &debug_direct_config()
+            )
+            .unwrap_err()
+            .code,
+            "instr-query"
+        );
     }
 }

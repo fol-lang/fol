@@ -5,6 +5,7 @@ pub mod entry;
 pub mod helpers;
 pub mod hooks;
 pub mod instr;
+pub mod logic;
 
 use super::eligibility::DirectEligibilityPlan;
 use super::layout::{
@@ -105,6 +106,7 @@ pub fn emit_x86_64_object(
     }
 
     entry::emit_all_thunks(&mut ctx)?;
+    logic::emit_all_logic(&mut ctx)?;
     if opt_plan.entry_routine.is_some() {
         let init_fn = entry::emit_init_globals(&mut ctx)?;
         ctx.text.functions.push(init_fn);
@@ -112,6 +114,7 @@ pub fn emit_x86_64_object(
         ctx.text.functions.push(main_fn);
     }
     instr::emit_all_type_helpers(&mut ctx)?;
+    logic::drain_logic_helpers(&mut ctx)?;
 
     let mut module = Module::new(Arch::X86_64, CallingConv::SysV64);
     module.sections.push(ctx.text);
@@ -170,6 +173,10 @@ pub struct ModuleContext<'a> {
     queued_ord_types: BTreeSet<LoweredTypeId>,
     pub pending_fmt_types: Vec<LoweredTypeId>,
     queued_fmt_types: BTreeSet<LoweredTypeId>,
+    pub pending_logic_row_cmps: Vec<Vec<fol_logic::ColumnType>>,
+    queued_logic_row_cmps: BTreeSet<Vec<fol_logic::ColumnType>>,
+    pub pending_logic_call_thunks: Vec<LoweredRoutineId>,
+    queued_logic_call_thunks: BTreeSet<LoweredRoutineId>,
 }
 
 pub type EnvStructLayout = (u64, u64, Vec<(u64, TypeLayout)>);
@@ -228,6 +235,10 @@ impl<'a> ModuleContext<'a> {
             queued_ord_types: BTreeSet::new(),
             pending_fmt_types: Vec::new(),
             queued_fmt_types: BTreeSet::new(),
+            pending_logic_row_cmps: Vec::new(),
+            queued_logic_row_cmps: BTreeSet::new(),
+            pending_logic_call_thunks: Vec::new(),
+            queued_logic_call_thunks: BTreeSet::new(),
         }
     }
 
@@ -379,6 +390,21 @@ impl<'a> ModuleContext<'a> {
             self.pending_fmt_types.push(key);
         }
         Ok(Self::fmt_type_symbol(key))
+    }
+
+    pub fn queue_logic_row_cmp(&mut self, columns: &[fol_logic::ColumnType]) -> String {
+        let key = columns.to_vec();
+        if self.queued_logic_row_cmps.insert(key.clone()) {
+            self.pending_logic_row_cmps.push(key);
+        }
+        logic::logic_row_cmp_symbol(columns)
+    }
+
+    pub fn queue_logic_call_thunk(&mut self, routine_id: LoweredRoutineId) -> String {
+        if self.queued_logic_call_thunks.insert(routine_id) {
+            self.pending_logic_call_thunks.push(routine_id);
+        }
+        logic::logic_call_thunk_symbol(routine_id)
     }
 
     pub fn intern_str(&mut self, bytes: &[u8]) -> String {
