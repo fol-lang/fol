@@ -13,7 +13,10 @@ extern "C" {
     fn dlopen(path: *const c_char, flags: i32) -> *mut c_void;
     fn dlsym(lib: *mut c_void, name: *const c_char) -> *mut c_void;
     fn dlerror() -> *const c_char;
+    fn prctl(option: i32, argument: u64) -> i32;
 }
+
+const PR_SET_DUMPABLE: i32 = 4;
 
 /// The Rust runtime's routines.
 #[allow(unused_imports)]
@@ -65,6 +68,7 @@ macro_rules! api {
 
         /// Runs an operation on both runtimes, requires equal results and
         /// returns them.
+        #[allow(dead_code)]
         fn both<T: PartialEq + std::fmt::Debug>(operation: impl FnMut(&Api, usize) -> T) -> T {
             $crate::common::compare(sides(), operation)
         }
@@ -81,6 +85,7 @@ pub fn load<T: Table>() -> [T; 2] {
     [T::rust(), T::pure(open(library::<T>()))]
 }
 
+#[allow(dead_code)]
 pub fn compare<A, T: PartialEq + Debug>(
     [rust, pure]: &[A; 2],
     mut operation: impl FnMut(&A, usize) -> T,
@@ -173,6 +178,7 @@ pub fn library<T: Table>() -> &'static Path {
 }
 
 /// Requires a step repeated many times to leave resident memory about level.
+#[allow(dead_code)]
 pub fn assert_no_leak(rounds: usize, mut step: impl FnMut(usize)) {
     let resident = || {
         let status = std::fs::read_to_string("/proc/self/status").unwrap();
@@ -196,8 +202,10 @@ pub fn open(path: &Path) -> *mut c_void {
     lib
 }
 
+#[allow(dead_code)]
 pub struct Rng(pub u64);
 
+#[allow(dead_code)]
 impl Rng {
     pub fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -246,38 +254,55 @@ pub fn run_child_case<T: Table>(cases: &[Case<T>]) {
         Some(path) => T::pure(open(Path::new(&path))),
         None => T::rust(),
     };
+    // Expected aborts leave no core dumps.
+    unsafe { prctl(PR_SET_DUMPABLE, 0) };
     let (_, case) = cases.iter().find(|(name, _)| *name == wanted).unwrap();
     case(&api);
     eprintln!("case returned");
 }
 
+/// How a child process ended.
+#[derive(Debug, PartialEq)]
+pub struct Outcome {
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+    pub stderr: String,
+}
+
+/// Runs a case of the test named child on the runtime in lib, or on the Rust
+/// runtime.
+#[allow(dead_code)]
+pub fn child_run(child: &str, case: &str, lib: Option<&Path>) -> Outcome {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args([child, "--exact", "--nocapture"])
+        .env(CASE, case)
+        .env_remove(LIBRARY)
+        .env_remove("RUST_BACKTRACE");
+    if let Some(lib) = lib {
+        command.env(LIBRARY, lib);
+    }
+    let output = command.output().unwrap();
+    Outcome {
+        code: output.status.code(),
+        signal: output.status.signal(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
 /// Runs a case of the test named child in a process per runtime and requires
 /// the same exit status, signal and stderr. Returns the last two.
+#[allow(dead_code)]
 pub fn child_outcome<T: Table>(child: &str, case: &str) -> (Option<i32>, String) {
-    let [expected, actual] = [None, Some(library::<T>())].map(|lib| {
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command
-            .args([child, "--exact", "--nocapture"])
-            .env(CASE, case)
-            .env_remove(LIBRARY)
-            .env_remove("RUST_BACKTRACE");
-        if let Some(lib) = lib {
-            command.env(LIBRARY, lib);
-        }
-        let output = command.output().unwrap();
-        (
-            output.status.code(),
-            output.status.signal(),
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        )
-    });
+    let expected = child_run(child, case, None);
+    let actual = child_run(child, case, Some(library::<T>()));
     assert_eq!(
         expected, actual,
         "case {case}: left is Rust, right is pure FOL"
     );
     assert!(
-        actual.0 == Some(101) || actual.1 == Some(6),
+        actual.code == Some(101) || actual.signal == Some(6),
         "case {case} did not fault: {actual:?}"
     );
-    (actual.1, actual.2)
+    (actual.signal, actual.stderr)
 }

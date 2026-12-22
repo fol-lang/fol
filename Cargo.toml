@@ -122,6 +122,10 @@ path = "test/native_runtime_sync.rs"
 name = "native_runtime_posix"
 path = "test/native_runtime_posix.rs"
 
+[[test]]
+name = "native_runtime_process"
+path = "test/native_runtime_process.rs"
+
 # M5's scalar C export slice. Builds a FOL library, installs it, and compiles a
 # C program against the installed prefix using the generated header.
 [[test]]

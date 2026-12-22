@@ -1,5 +1,5 @@
 /// The C library routines the archive may import.
-pub const IMPORTS: [&str; 18] = [
+pub const IMPORTS: [&str; 19] = [
     "dlerror",
     "dlopen",
     "dlsym",
@@ -7,6 +7,7 @@ pub const IMPORTS: [&str; 18] = [
     "freeaddrinfo",
     "getaddrinfo",
     "getenv",
+    "pthread_atfork",
     "pthread_attr_destroy",
     "pthread_attr_init",
     "pthread_attr_setstacksize",
