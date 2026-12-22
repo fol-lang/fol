@@ -63,6 +63,21 @@ pub fn ensure_target_toolchain_available(
     if target.runs_on_host().unwrap_or(false) {
         return Ok(());
     }
+    if target.execution() == fol_types::TargetExecution::BrowserWasm
+        && crate::direct::DirectBackendPreference::from_env()
+            != crate::direct::DirectBackendPreference::Rust
+    {
+        return Ok(());
+    }
+    ensure_rust_target_toolchain_available(target)
+}
+
+pub fn ensure_rust_target_toolchain_available(
+    target: &fol_types::ResolvedTarget,
+) -> Result<(), TargetToolchainError> {
+    if target.runs_on_host().unwrap_or(false) {
+        return Ok(());
+    }
     let triple = target.rust_target_triple();
 
     let bare = target.execution().is_portable();
