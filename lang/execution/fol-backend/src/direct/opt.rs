@@ -1231,6 +1231,19 @@ fn recompute_reachable_routines(workspace: &LoweredWorkspace, plan: &mut DirectE
         if classify_hosted_std_fast_path(pkg_identity, routine, workspace.type_table()).is_some() {
             continue;
         }
+        if matches!(
+            super::x86_64::classify_native_x86_64_asm(routine),
+            Some(
+                super::x86_64::NativeX86AsmPlan::External(_)
+                    | super::x86_64::NativeX86AsmPlan::BaselineOnly(_, _)
+                    | super::x86_64::NativeX86AsmPlan::Dispatched {
+                        baseline_arm: Some(_),
+                        ..
+                    }
+            )
+        ) {
+            continue;
+        }
         for block in routine.blocks.iter() {
             for &iid in &block.instructions {
                 let Some(instr) = routine.instructions.get(iid) else {

@@ -17,7 +17,9 @@ use crate::{BackendConfig, BackendError, BackendErrorKind, BackendResult, Backen
 use asma::ir::{AbiParam, AbiSignature, AbiType, DataItem, Function, Module, Operand, Section};
 use asma::syntax::BodyParseContext;
 use asma::target::{Arch, CallingConv, TargetSpec};
-use emit::{mem_rsp, reg32, reg64, FnBuilder, R10, R11, RAX, RBX, RCX, RDX};
+use emit::{
+    mem_base, mem_rsp, reg32, reg64, FnBuilder, R10, R11, RAX, RBX, RCX, RDX, SYSV_GPR_ARGS,
+};
 use fol_lower::{
     LoweredAsmArm, LoweredAsmSpec, LoweredBuiltinType, LoweredGlobal, LoweredGlobalId,
     LoweredRoutine, LoweredRoutineId, LoweredRoutineType, LoweredType, LoweredTypeId,
@@ -55,7 +57,17 @@ pub fn emit_x86_64_object(
         let routine = ctx.routine(rid)?;
         let export_fn = is_library && !has_abi_exports && entry_pkg_routines.contains_key(&rid);
         match classify_native_x86_64_asm(routine) {
-            Some(NativeX86AsmPlan::External(_)) => {}
+            Some(NativeX86AsmPlan::External(spec)) => {
+                let vec_bor_locs = collect_borrowed_vec_param_locs(&mut ctx, routine)?;
+                if !vec_bor_locs.is_empty() {
+                    let bridge = build_asm_vec_bridge(
+                        &ModuleContext::asm_bridge_symbol(rid),
+                        &spec.link_symbol,
+                        &vec_bor_locs,
+                    );
+                    ctx.text.functions.push(bridge);
+                }
+            }
             Some(NativeX86AsmPlan::BaselineOnly(spec, arm)) => {
                 let func = build_native_asm_function(
                     &ctx,
@@ -66,12 +78,22 @@ pub fn emit_x86_64_object(
                     export_fn,
                 )?;
                 ctx.text.functions.push(func);
+                let vec_bor_locs = collect_borrowed_vec_param_locs(&mut ctx, routine)?;
+                if !vec_bor_locs.is_empty() {
+                    let bridge = build_asm_vec_bridge(
+                        &ModuleContext::asm_bridge_symbol(rid),
+                        &spec.link_symbol,
+                        &vec_bor_locs,
+                    );
+                    ctx.text.functions.push(bridge);
+                }
             }
             Some(NativeX86AsmPlan::Dispatched {
                 spec,
                 feature_arms,
                 baseline_arm,
             }) => {
+                let vec_bor_locs = collect_borrowed_vec_param_locs(&mut ctx, routine)?;
                 let mut tier_entries = Vec::with_capacity(feature_arms.len());
                 for (idx, arm) in feature_arms.iter().enumerate() {
                     let tier_sym = format!("{}__tier_{idx}", spec.link_symbol);
@@ -80,26 +102,47 @@ pub fn emit_x86_64_object(
                     ctx.text.functions.push(func);
                     tier_entries.push((tier_sym, *arm));
                 }
-                let fallback_sym = if let Some(base_arm) = baseline_arm {
-                    let sym = format!("{}__base", spec.link_symbol);
+                if let Some(base_arm) = baseline_arm {
+                    let base_sym = format!("{}__base", spec.link_symbol);
                     let func =
-                        build_native_asm_function(&ctx, routine, spec, base_arm, &sym, false)?;
+                        build_native_asm_function(&ctx, routine, spec, base_arm, &base_sym, false)?;
                     ctx.text.functions.push(func);
-                    sym
+                    let dispatcher = build_asm_feature_dispatcher(
+                        &spec.link_symbol,
+                        export_fn,
+                        &tier_entries,
+                        &base_sym,
+                        &[],
+                    )?;
+                    ctx.text.functions.push(dispatcher);
+                    if !vec_bor_locs.is_empty() {
+                        let bridge = build_asm_vec_bridge(
+                            &ModuleContext::asm_bridge_symbol(rid),
+                            &spec.link_symbol,
+                            &vec_bor_locs,
+                        );
+                        ctx.text.functions.push(bridge);
+                    }
                 } else {
-                    let sym = format!("{}__fallback", spec.link_symbol);
-                    let mut func = instr::emit_routine_with_name(&mut ctx, rid, sym.clone())?;
+                    let fallback_sym = format!("{}__fallback", spec.link_symbol);
+                    let mut func =
+                        instr::emit_routine_with_name(&mut ctx, rid, fallback_sym.clone())?;
                     func.export = false;
                     ctx.text.functions.push(func);
-                    sym
-                };
-                let dispatcher = build_asm_feature_dispatcher(
-                    &spec.link_symbol,
-                    export_fn,
-                    &tier_entries,
-                    &fallback_sym,
-                )?;
-                ctx.text.functions.push(dispatcher);
+                    let (dispatcher_sym, dispatcher_export) = if vec_bor_locs.is_empty() {
+                        (spec.link_symbol.clone(), export_fn)
+                    } else {
+                        (ModuleContext::asm_bridge_symbol(rid), false)
+                    };
+                    let dispatcher = build_asm_feature_dispatcher(
+                        &dispatcher_sym,
+                        dispatcher_export,
+                        &tier_entries,
+                        &fallback_sym,
+                        &vec_bor_locs,
+                    )?;
+                    ctx.text.functions.push(dispatcher);
+                }
             }
             None => {
                 let mut func = instr::emit_routine(&mut ctx, rid)?;
@@ -295,6 +338,9 @@ impl<'a> ModuleContext<'a> {
     pub fn routine_symbol(&self, id: LoweredRoutineId) -> BackendResult<String> {
         let routine = self.routine(id)?;
         if let Some(plan) = classify_native_x86_64_asm(routine) {
+            if asm_routine_has_borrowed_vec_param(self, routine)? {
+                return Ok(Self::asm_bridge_symbol(id));
+            }
             let spec = match plan {
                 NativeX86AsmPlan::External(spec)
                 | NativeX86AsmPlan::BaselineOnly(spec, _)
@@ -303,6 +349,10 @@ impl<'a> ModuleContext<'a> {
             return Ok(spec.link_symbol.clone());
         }
         Ok(format!("__fol_fn_{}", id.0))
+    }
+
+    pub fn asm_bridge_symbol(id: LoweredRoutineId) -> String {
+        format!("__fol_asm_bridge_{}", id.0)
     }
 
     pub fn global_symbol(id: LoweredGlobalId) -> String {
@@ -902,11 +952,112 @@ fn arm_feature_mask(arm: &LoweredAsmArm) -> BackendResult<X86FeatureMask> {
     Ok(mask)
 }
 
+fn is_borrowed_vec_type(ctx: &ModuleContext<'_>, type_id: LoweredTypeId) -> BackendResult<bool> {
+    let resolved = ctx.layout.resolve_type_id(type_id)?;
+    let Some(LoweredType::Borrowed { inner, .. }) = ctx.workspace.type_table().get(resolved) else {
+        return Ok(false);
+    };
+    let resolved_inner = ctx.layout.resolve_type_id(*inner)?;
+    Ok(matches!(
+        ctx.workspace.type_table().get(resolved_inner),
+        Some(LoweredType::Vector { .. })
+    ))
+}
+
+fn asm_routine_has_borrowed_vec_param(
+    ctx: &ModuleContext<'_>,
+    routine: &LoweredRoutine,
+) -> BackendResult<bool> {
+    if let Some(receiver_ty) = routine.receiver_type {
+        if is_borrowed_vec_type(ctx, receiver_ty)? {
+            return Ok(true);
+        }
+    }
+    let Some(sig_id) = routine.signature else {
+        return Ok(false);
+    };
+    let resolved_sig = ctx.layout.resolve_type_id(sig_id)?;
+    let Some(LoweredType::Routine(sig)) = ctx.workspace.type_table().get(resolved_sig) else {
+        return Ok(false);
+    };
+    for &param_ty in &sig.params {
+        if is_borrowed_vec_type(ctx, param_ty)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn collect_borrowed_vec_param_locs(
+    ctx: &mut ModuleContext<'_>,
+    routine: &LoweredRoutine,
+) -> BackendResult<Vec<ParamLoc>> {
+    if !asm_routine_has_borrowed_vec_param(ctx, routine)? {
+        return Ok(Vec::new());
+    }
+    let abi = ctx.layout.routine_abi(routine)?;
+    if abi.has_sret {
+        return Err(BackendError::new(
+            BackendErrorKind::InvalidInput,
+            format!("asm routine '{}' cannot use hidden sret", routine.name),
+        ));
+    }
+    let mut locs = Vec::new();
+    for param in &abi.params {
+        if is_borrowed_vec_type(ctx, param.type_id)? {
+            locs.push(param.loc);
+        }
+    }
+    Ok(locs)
+}
+
+fn emit_unwrap_borrowed_vec_params(b: &mut FnBuilder, locs: &[ParamLoc]) {
+    for &loc in locs {
+        match loc {
+            ParamLoc::RegGpr(gpr_idx) => {
+                let reg = SYSV_GPR_ARGS[gpr_idx as usize];
+                b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(reg)),
+                    Operand::Mem(mem_base(reg, 0, Some(64))),
+                );
+            }
+            ParamLoc::StackArg(callee_rbp_off) => {
+                let rsp_off = callee_rbp_off - 8;
+                b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(R10)),
+                    Operand::Mem(mem_rsp(rsp_off, Some(64))),
+                );
+                b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(R10)),
+                    Operand::Mem(mem_base(R10, 0, Some(64))),
+                );
+                b.emit2(
+                    "mov",
+                    Operand::Mem(mem_rsp(rsp_off, Some(64))),
+                    Operand::Reg(reg64(R10)),
+                );
+            }
+            ParamLoc::RegXmm(_) | ParamLoc::None => {}
+        }
+    }
+}
+
+fn build_asm_vec_bridge(bridge_sym: &str, target_sym: &str, locs: &[ParamLoc]) -> Function {
+    let mut b = FnBuilder::new(bridge_sym);
+    emit_unwrap_borrowed_vec_params(&mut b, locs);
+    b.jmp_sym(target_sym);
+    make_asma_function(bridge_sym.to_string(), false, b.items)
+}
+
 fn build_asm_feature_dispatcher(
     link_symbol: &str,
     export: bool,
     tiers: &[(String, &LoweredAsmArm)],
     fallback_sym: &str,
+    unwrap_on_tier_locs: &[ParamLoc],
 ) -> BackendResult<Function> {
     let mut tier_masks = Vec::with_capacity(tiers.len());
     let mut combined = X86FeatureMask::default();
@@ -1059,19 +1210,41 @@ fn build_asm_feature_dispatcher(
         b.label(next_lbl);
     }
 
-    b.lea_sym(R11, fallback_sym);
-    b.label(dispatch_lbl);
-    b.emit_add_rsp(32);
-    b.emit1("pop", Operand::Reg(reg64(RAX)));
-    b.emit1("pop", Operand::Reg(reg64(RDX)));
-    b.emit1("pop", Operand::Reg(reg64(RCX)));
-    b.emit1("pop", Operand::Reg(reg64(RBX)));
-    b.emit1("jmp", Operand::Reg(reg64(R11)));
+    if unwrap_on_tier_locs.is_empty() {
+        b.lea_sym(R11, fallback_sym);
+        b.label(dispatch_lbl);
+        b.emit_add_rsp(32);
+        b.emit1("pop", Operand::Reg(reg64(RAX)));
+        b.emit1("pop", Operand::Reg(reg64(RDX)));
+        b.emit1("pop", Operand::Reg(reg64(RCX)));
+        b.emit1("pop", Operand::Reg(reg64(RBX)));
+        b.emit1("jmp", Operand::Reg(reg64(R11)));
+    } else {
+        b.emit_add_rsp(32);
+        b.emit1("pop", Operand::Reg(reg64(RAX)));
+        b.emit1("pop", Operand::Reg(reg64(RDX)));
+        b.emit1("pop", Operand::Reg(reg64(RCX)));
+        b.emit1("pop", Operand::Reg(reg64(RBX)));
+        b.jmp_sym(fallback_sym);
+
+        b.label(dispatch_lbl);
+        b.emit_add_rsp(32);
+        b.emit1("pop", Operand::Reg(reg64(RAX)));
+        b.emit1("pop", Operand::Reg(reg64(RDX)));
+        b.emit1("pop", Operand::Reg(reg64(RCX)));
+        b.emit1("pop", Operand::Reg(reg64(RBX)));
+        emit_unwrap_borrowed_vec_params(&mut b, unwrap_on_tier_locs);
+        b.emit1("jmp", Operand::Reg(reg64(R11)));
+    }
 
     Ok(make_asma_function(link_symbol.to_string(), export, b.items))
 }
 
-fn lowered_type_to_asma_abi(workspace: &LoweredWorkspace, id: LoweredTypeId) -> Option<AbiType> {
+fn lowered_type_to_asma_abi(
+    workspace: &LoweredWorkspace,
+    id: LoweredTypeId,
+    allow_borrowed: bool,
+) -> Option<AbiType> {
     match workspace.type_table().get(id)? {
         LoweredType::Builtin(LoweredBuiltinType::Never) => Some(AbiType::Void),
         LoweredType::Builtin(LoweredBuiltinType::Bool) => Some(AbiType::Bool),
@@ -1092,6 +1265,7 @@ fn lowered_type_to_asma_abi(workspace: &LoweredWorkspace, id: LoweredTypeId) -> 
             FloatWidth::F64 | FloatWidth::Arch => AbiType::F64,
         }),
         LoweredType::Pointer { raw: true, .. } => Some(AbiType::Ptr),
+        LoweredType::Borrowed { .. } if allow_borrowed => Some(AbiType::Ptr),
         _ => None,
     }
 }
@@ -1125,15 +1299,16 @@ fn build_native_asm_function(
     let mut abi_params = Vec::with_capacity(full_params.len());
     for (idx, &pty) in full_params.iter().enumerate() {
         let resolved_pty = ctx.layout.resolve_type_id(pty)?;
-        let abi_ty = lowered_type_to_asma_abi(ctx.workspace, resolved_pty).ok_or_else(|| {
-            BackendError::new(
-                BackendErrorKind::InvalidInput,
-                format!(
-                    "asm routine '{}' param {idx} has unsupported ABI type",
-                    routine.name
-                ),
-            )
-        })?;
+        let abi_ty =
+            lowered_type_to_asma_abi(ctx.workspace, resolved_pty, true).ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    format!(
+                        "asm routine '{}' param {idx} has unsupported ABI type",
+                        routine.name
+                    ),
+                )
+            })?;
         let name = spec
             .param_names
             .get(idx)
@@ -1145,7 +1320,7 @@ fn build_native_asm_function(
         None => AbiType::Void,
         Some(rt) => {
             let resolved_rt = ctx.layout.resolve_type_id(rt)?;
-            lowered_type_to_asma_abi(ctx.workspace, resolved_rt).ok_or_else(|| {
+            lowered_type_to_asma_abi(ctx.workspace, resolved_rt, false).ok_or_else(|| {
                 BackendError::new(
                     BackendErrorKind::InvalidInput,
                     format!(

@@ -17537,3 +17537,212 @@ pro[] main(): int = {
 "#;
     assert_direct_all_profiles_match_rust("str_chr_concat_and_entry", source);
 }
+
+#[test]
+fn diff_asm_borrowed_vec_arr_rec_stack_dispatch_and_indirect() {
+    let source = r#"
+typ MixedItem: rec = {
+    tag: int[8];
+    val: int[64];
+    flag: int[16];
+};
+
+asm[] sum_vec_i64(xs[bor]: vec[int[64]], n: int[64]): int[64] = {
+    x86_64 = {
+        xor $ret, $ret
+        xor rcx, rcx
+    .loop:
+        cmp rcx, $n
+        jge .done
+        add $ret, [$xs + rcx * 8]
+        inc rcx
+        jmp .loop
+    .done:
+        ret
+    };
+};
+
+asm[] bump_vec_elem(xs[mut, bor]: vec[int[64]], idx: int[64], delta: int[64]): non = {
+    x86_64 = {
+        add [$xs + $idx * 8], $delta
+        ret
+    };
+};
+
+asm[] sum_and_bump_arr(a[mut, bor]: arr[int[64], 4], delta: int[64]): int[64] = {
+    x86_64 = {
+        add [$a], $delta
+        add [$a + 8], $delta
+        mov $ret, [$a]
+        add $ret, [$a + 8]
+        add $ret, [$a + 16]
+        add $ret, [$a + 24]
+        ret
+    };
+};
+
+asm[] bump_mixed_rec(p[mut, bor]: MixedItem, delta: int[64]): int[64] = {
+    x86_64 = {
+        add [$p + .offsetof(MixedItem, val)], $delta
+        movsx rax, byte ptr [$p + .offsetof(MixedItem, tag)]
+        add rax, [$p + .offsetof(MixedItem, val)]
+        movsx rcx, word ptr [$p + .offsetof(MixedItem, flag)]
+        add $ret, rcx
+        ret
+    };
+};
+
+asm[] bump_scalar_bor(x[mut, bor]: int[64], delta: int[64]): non = {
+    x86_64 = {
+        add [$x], $delta
+        ret
+    };
+};
+
+asm[] stack_bor_vecs(
+    a: int[64],
+    b: int[64],
+    c: int[64],
+    d: int[64],
+    e: int[64],
+    f: int[64],
+    xs[bor]: vec[int[64]],
+    ys[mut, bor]: vec[int[64]]
+): int[64] = {
+    x86_64 = {
+        mov r10, [rsp + 8]
+        mov r11, [rsp + 16]
+        mov rax, [r10]
+        add rax, [r10 + 8]
+        add [r11], rax
+        mov $ret, $a
+        add $ret, $b
+        add $ret, $c
+        add $ret, $d
+        add $ret, $e
+        add $ret, $f
+        add $ret, [r11]
+        ret
+    };
+};
+
+asm[] dispatch_base_vec(xs[bor]: vec[int[64]], n: int[64]): int[64] = {
+    x86_64+sse3 = {
+        xor $ret, $ret
+        xor rcx, rcx
+    .loop_s:
+        cmp rcx, $n
+        jge .done_s
+        add $ret, [$xs + rcx * 8]
+        inc rcx
+        jmp .loop_s
+    .done_s:
+        add $ret, 100
+        ret
+    };
+    x86_64 = {
+        xor $ret, $ret
+        xor rcx, rcx
+    .loop_b:
+        cmp rcx, $n
+        jge .done_b
+        add $ret, [$xs + rcx * 8]
+        inc rcx
+        jmp .loop_b
+    .done_b:
+        add $ret, 100
+        ret
+    };
+};
+
+asm[] dispatch_fallback_hit(xs[bor]: vec[int[64]], n: int[64]): int[64] = {
+    x86_64+sse3 = {
+        xor $ret, $ret
+        xor rcx, rcx
+    .loop:
+        cmp rcx, $n
+        jge .done
+        add $ret, [$xs + rcx * 8]
+        inc rcx
+        jmp .loop
+    .done:
+        ret
+    };
+    fallback = {
+        var[mut] total: int[64] = 0;
+        var[mut] i: int[64] = 0;
+        while (i < n) {
+            total = total + xs[i];
+            i = i + 1;
+        };
+        return total;
+    };
+};
+
+asm[] dispatch_fallback_miss(xs[bor]: vec[int[64]], n: int[64]): int[64] = {
+    x86_64+avx512bw+avx512vl+vaes = {
+        xor $ret, $ret
+        xor rcx, rcx
+    .loop:
+        cmp rcx, $n
+        jge .done
+        add $ret, [$xs + rcx * 8]
+        inc rcx
+        jmp .loop
+    .done:
+        ret
+    };
+    fallback = {
+        var[mut] total: int[64] = 0;
+        var[mut] i: int[64] = 0;
+        while (i < n) {
+            total = total + xs[i];
+            i = i + 1;
+        };
+        return total;
+    };
+};
+
+fun[] apply_vec_fn(f: { fun (xs[bor]: vec[int[64]], n: int[64]): int[64] }, xs[bor]: vec[int[64]], n: int[64]): int[64] = {
+    return f(xs, n);
+};
+
+pro[] main(): int = {
+    var empty: vec[int[64]] = {};
+    .echo(sum_vec_i64([bor]empty, 0));
+
+    var[mut] xs: vec[int[64]] = { 10, 20, 30 };
+    var[mut] i: int[64] = 0;
+    while (i < 3) {
+        bump_vec_elem([mut, bor]xs, i, i + 1);
+        i = i + 1;
+    };
+    .echo(sum_vec_i64([bor]xs, 3));
+
+    var[mut] a: arr[int[64], 4] = { 1, 2, 3, 4 };
+    .echo(sum_and_bump_arr([mut, bor]a, 5));
+    .echo(a[0]);
+    .echo(a[1]);
+
+    var[mut] rec: MixedItem = { tag = -3, val = 40, flag = 7 };
+    .echo(bump_mixed_rec([mut, bor]rec, 12));
+    .echo(rec.val);
+
+    var[mut] sc: int[64] = 19;
+    bump_scalar_bor([mut, bor]sc, 23);
+    .echo(sc);
+
+    var[mut] ys: vec[int[64]] = { 100 };
+    .echo(stack_bor_vecs(1, 2, 3, 4, 5, 6, [bor]xs, [mut, bor]ys));
+    .echo(ys[0]);
+
+    .echo(dispatch_base_vec([bor]xs, 3));
+    .echo(dispatch_fallback_hit([bor]xs, 3));
+    .echo(dispatch_fallback_miss([bor]xs, 3));
+    .echo(apply_vec_fn(sum_vec_i64, [bor]xs, 3));
+    .echo(apply_vec_fn(dispatch_fallback_miss, [bor]xs, 3));
+    return 0;
+};
+"#;
+    assert_direct_all_profiles_match_rust("asm_borrowed_abi", source);
+}

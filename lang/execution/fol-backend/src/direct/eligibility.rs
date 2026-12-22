@@ -2273,18 +2273,18 @@ impl<'a> EligibilityChecker<'a> {
             ));
         }
         if let Some(receiver_ty) = routine.receiver_type {
-            if !self.is_native_asm_abi_type(receiver_ty, false)? {
+            if !self.is_native_asm_abi_type(receiver_ty, false, true)? {
                 return Err(DirectIneligibleReason::new(
                     "asm-param-abi",
                     format!(
-                        "asm routine '{}' uses a non-scalar receiver type",
+                        "asm routine '{}' uses an unsupported receiver ABI type",
                         routine.name
                     ),
                 ));
             }
         }
         for &param_ty in &sig.params {
-            if !self.is_native_asm_abi_type(param_ty, false)? {
+            if !self.is_native_asm_abi_type(param_ty, false, true)? {
                 return Err(DirectIneligibleReason::new(
                     "asm-param-abi",
                     format!(
@@ -2295,7 +2295,7 @@ impl<'a> EligibilityChecker<'a> {
             }
         }
         if let Some(ret_ty) = sig.return_type {
-            if !self.is_native_asm_abi_type(ret_ty, true)? {
+            if !self.is_native_asm_abi_type(ret_ty, true, false)? {
                 return Err(DirectIneligibleReason::new(
                     "asm-return-abi",
                     format!(
@@ -2384,7 +2384,7 @@ impl<'a> EligibilityChecker<'a> {
             ));
         }
         if let Some(receiver_ty) = routine.receiver_type {
-            if !self.is_native_asm_abi_type(receiver_ty, false)? {
+            if !self.is_native_asm_abi_type(receiver_ty, false, false)? {
                 return Err(DirectIneligibleReason::new(
                     "asm-param-abi",
                     format!(
@@ -2395,7 +2395,7 @@ impl<'a> EligibilityChecker<'a> {
             }
         }
         for &param_ty in &sig.params {
-            if !self.is_native_asm_abi_type(param_ty, false)? {
+            if !self.is_native_asm_abi_type(param_ty, false, false)? {
                 return Err(DirectIneligibleReason::new(
                     "asm-param-abi",
                     format!(
@@ -2406,7 +2406,7 @@ impl<'a> EligibilityChecker<'a> {
             }
         }
         if let Some(ret_ty) = sig.return_type {
-            if !self.is_native_asm_abi_type(ret_ty, true)? {
+            if !self.is_native_asm_abi_type(ret_ty, true, false)? {
                 return Err(DirectIneligibleReason::new(
                     "asm-return-abi",
                     format!(
@@ -2493,7 +2493,7 @@ impl<'a> EligibilityChecker<'a> {
             ));
         }
         if let Some(receiver_ty) = routine.receiver_type {
-            if !self.is_native_asm_abi_type(receiver_ty, false)? {
+            if !self.is_native_asm_abi_type(receiver_ty, false, false)? {
                 return Err(DirectIneligibleReason::new(
                     "asm-param-abi",
                     format!(
@@ -2504,7 +2504,7 @@ impl<'a> EligibilityChecker<'a> {
             }
         }
         for &param_ty in &sig.params {
-            if !self.is_native_asm_abi_type(param_ty, false)? {
+            if !self.is_native_asm_abi_type(param_ty, false, false)? {
                 return Err(DirectIneligibleReason::new(
                     "asm-param-abi",
                     format!(
@@ -2515,7 +2515,7 @@ impl<'a> EligibilityChecker<'a> {
             }
         }
         if let Some(ret_ty) = sig.return_type {
-            if !self.is_native_asm_abi_type(ret_ty, true)? {
+            if !self.is_native_asm_abi_type(ret_ty, true, false)? {
                 return Err(DirectIneligibleReason::new(
                     "asm-return-abi",
                     format!(
@@ -4387,6 +4387,7 @@ impl<'a> EligibilityChecker<'a> {
         &self,
         type_id: LoweredTypeId,
         allow_void: bool,
+        allow_borrowed: bool,
     ) -> Result<bool, DirectIneligibleReason> {
         let resolved = self.resolve_type_id(type_id)?;
         Ok(match self.workspace.type_table().get(resolved) {
@@ -4400,8 +4401,58 @@ impl<'a> EligibilityChecker<'a> {
                 | LoweredBuiltinType::Char(_),
             )) => true,
             Some(LoweredType::Pointer { raw: true, .. }) => true,
+            Some(LoweredType::Borrowed { inner, .. }) if allow_borrowed && !allow_void => {
+                let mut visiting = HashSet::new();
+                self.is_native_asm_borrowed_pointee(*inner, &mut visiting)?
+            }
             _ => false,
         })
+    }
+
+    fn is_native_asm_borrowed_pointee(
+        &self,
+        type_id: LoweredTypeId,
+        visiting: &mut HashSet<LoweredTypeId>,
+    ) -> Result<bool, DirectIneligibleReason> {
+        let resolved = self.resolve_type_id(type_id)?;
+        match self.workspace.type_table().get(resolved) {
+            Some(LoweredType::Vector { element_type })
+            | Some(LoweredType::Array { element_type, .. }) => {
+                Ok(self.is_native_asm_abi_type(*element_type, false, false)?
+                    || self.is_native_asm_record(*element_type, visiting)?)
+            }
+            Some(LoweredType::Record { .. }) => self.is_native_asm_record(resolved, visiting),
+            _ => self.is_native_asm_abi_type(resolved, false, false),
+        }
+    }
+
+    fn is_native_asm_record(
+        &self,
+        type_id: LoweredTypeId,
+        visiting: &mut HashSet<LoweredTypeId>,
+    ) -> Result<bool, DirectIneligibleReason> {
+        let resolved = self.resolve_type_id(type_id)?;
+        if !visiting.insert(resolved) {
+            return Ok(false);
+        }
+        let field_tys: Vec<LoweredTypeId> = match self.workspace.type_table().get(resolved) {
+            Some(LoweredType::Record { fields, .. }) => fields.values().copied().collect(),
+            _ => {
+                visiting.remove(&resolved);
+                return Ok(false);
+            }
+        };
+        for ft in field_tys {
+            if self.is_native_asm_abi_type(ft, false, false)? {
+                continue;
+            }
+            if !self.is_native_asm_record(ft, visiting)? {
+                visiting.remove(&resolved);
+                return Ok(false);
+            }
+        }
+        visiting.remove(&resolved);
+        Ok(true)
     }
 
     fn local_scalar_kind(
@@ -6091,10 +6142,71 @@ mod tests {
                 .instructions
                 .push(instr_id);
         });
-        assert_eq!(
+        assert!(
             check_direct_eligibility(&BackendSession::new(ws_asm_bor_vec), &debug_direct_config())
-                .unwrap_err()
-                .code,
+                .is_ok(),
+            "borrowed vec[int[64]] param on x86_64 asm routine should be eligible"
+        );
+
+        let ws_asm_non_abi_param = synthetic_single_routine_workspace(|table, pkg, main| {
+            let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+            let t_str = table.intern_builtin(LoweredBuiltinType::Str);
+            let t_vec_str = table.intern(LoweredType::Vector {
+                element_type: t_str,
+            });
+            let t_bor_vec_str = table.intern(LoweredType::Borrowed {
+                inner: t_vec_str,
+                mutable: false,
+            });
+            let helper_sig = table.intern(LoweredType::Routine(LoweredRoutineType {
+                params: vec![t_bor_vec_str],
+                return_type: Some(t_i64),
+                error_type: None,
+            }));
+            let mut helper =
+                LoweredRoutine::new(LoweredRoutineId(1), "asm_bad_vec", LoweredBlockId(0));
+            helper.signature = Some(helper_sig);
+            helper.asm_spec = Some(LoweredAsmSpec {
+                link_symbol: "asm_bad_vec".to_string(),
+                abi: None,
+                allow_unsaved: false,
+                inline_hint: false,
+                param_names: vec!["xs".to_string()],
+                arms: vec![LoweredAsmArm {
+                    arch: "x86_64".to_string(),
+                    features: Vec::new(),
+                    body: "xor rax, rax\nret".to_string(),
+                    body_line: 1,
+                    body_col: 1,
+                }],
+                layout_consts: BTreeMap::new(),
+                has_fallback: false,
+                external_file: None,
+            });
+            pkg.routines.push(LoweredRoutineId(1));
+            pkg.routine_decls.insert(LoweredRoutineId(1), helper);
+            let instr_id = main.instructions.push(LoweredInstr {
+                id: LoweredInstrId(0),
+                result: None,
+                kind: LoweredInstrKind::Call {
+                    callee: LoweredRoutineId(1),
+                    args: Vec::new(),
+                    error_type: None,
+                },
+            });
+            main.blocks
+                .get_mut(LoweredBlockId(0))
+                .unwrap()
+                .instructions
+                .push(instr_id);
+        });
+        assert_eq!(
+            check_direct_eligibility(
+                &BackendSession::new(ws_asm_non_abi_param),
+                &debug_direct_config()
+            )
+            .unwrap_err()
+            .code,
             "asm-param-abi"
         );
     }

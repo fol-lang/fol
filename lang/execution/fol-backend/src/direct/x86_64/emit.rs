@@ -332,6 +332,10 @@ impl FnBuilder {
         self.emit1("jmp", Operand::Label(lbl.into()));
     }
 
+    pub fn jmp_sym(&mut self, sym: impl Into<String>) {
+        self.emit1("jmp", Operand::Symbol(SymbolRef::plain(sym)));
+    }
+
     pub fn jcc_label(&mut self, jcc: &str, lbl: impl Into<String>) {
         self.emit1(jcc, Operand::Label(lbl.into()));
     }
