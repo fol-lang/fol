@@ -10227,12 +10227,8 @@ fn emit_construct_relation(
     };
     let col_types = ctx.layout.lowered_columns_to_logic(&columns)?;
     let row_layout = column_row_layout(&col_types)?;
-    let cmp_sym = ctx.queue_logic_row_cmp(&col_types);
 
-    em.b.mov_ri(RDI, row_layout.size as i64);
-    em.b.mov_ri(RSI, row_layout.align.max(1) as i64);
-    em.b.lea_sym(RDX, cmp_sym);
-    em.b.call_sym("fol_rt_rel_new");
+    logic::emit_rel_new(ctx, &mut em.b, &col_types, &row_layout);
     em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
 
     if !tuples.is_empty() {
@@ -10581,11 +10577,7 @@ fn emit_query(
         em.b.call_sym("fol_rt_set_new");
     } else {
         let orl = out_row_layout.as_ref().unwrap();
-        let cmp_sym = ctx.queue_logic_row_cmp(&out_col_types);
-        em.b.mov_ri(RDI, orl.size as i64);
-        em.b.mov_ri(RSI, orl.align.max(1) as i64);
-        em.b.lea_sym(RDX, cmp_sym);
-        em.b.call_sym("fol_rt_rel_new");
+        logic::emit_rel_new(ctx, &mut em.b, &out_col_types, orl);
     }
     em.b.store_gpr_to_mem(RSP, 8, RAX, 8);
 

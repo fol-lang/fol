@@ -639,11 +639,7 @@ pub fn emit_init_globals(ctx: &mut ModuleContext<'_>) -> BackendResult<Function>
                 };
                 let col_types = ctx.layout.lowered_columns_to_logic(&columns)?;
                 let row_layout = crate::direct::layout::column_row_layout(&col_types)?;
-                let cmp_sym = ctx.queue_logic_row_cmp(&col_types);
-                b.mov_ri(RDI, row_layout.size as i64);
-                b.mov_ri(RSI, row_layout.align.max(1) as i64);
-                b.lea_sym(RDX, cmp_sym);
-                b.call_sym("fol_rt_rel_new");
+                super::logic::emit_rel_new(ctx, &mut b, &col_types, &row_layout);
                 b.mov_rr(RBX, RAX);
                 b.lea_sym(R10, glob_sym);
                 b.store_gpr_to_mem(R10, 0, RBX, 8);
@@ -730,14 +726,10 @@ fn emit_default_init_global_value(
         Some(LoweredType::Relation { columns }) => {
             let col_types = ctx.layout.lowered_columns_to_logic(&columns)?;
             let row_layout = crate::direct::layout::column_row_layout(&col_types)?;
-            let cmp_sym = ctx.queue_logic_row_cmp(&col_types);
             b.emit_sub_rsp(16);
             b.lea_base(R10, base_reg, disp);
             b.store_gpr_to_mem(RSP, 0, R10, 8);
-            b.mov_ri(RDI, row_layout.size as i64);
-            b.mov_ri(RSI, row_layout.align.max(1) as i64);
-            b.lea_sym(RDX, cmp_sym);
-            b.call_sym("fol_rt_rel_new");
+            super::logic::emit_rel_new(ctx, b, &col_types, &row_layout);
             b.emit2(
                 "mov",
                 Operand::Reg(reg64(R10)),

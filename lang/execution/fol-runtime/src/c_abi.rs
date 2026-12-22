@@ -7,8 +7,9 @@ use std::alloc::Layout;
 use std::borrow::Cow;
 use std::cell::{RefCell, UnsafeCell};
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{c_char, CStr};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::io::Write as _;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
@@ -5823,23 +5824,138 @@ pub extern "C" fn fol_rt_logic_attempt(func: extern "C" fn(*mut u8), ctx: *mut u
     u8::from(result.is_ok())
 }
 
+// Fast non-cryptographic hasher for integer relation and index keys.
+
+#[derive(Default)]
+struct FxHasher {
+    hash: u64,
+}
+
+impl FxHasher {
+    const K: u64 = 0x517cc1b727220a95;
+
+    #[inline]
+    fn mix(&mut self, value: u64) {
+        self.hash = (self.hash.rotate_left(5) ^ value).wrapping_mul(Self::K);
+    }
+}
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for chunk in &mut chunks {
+            self.mix(u64::from_ne_bytes(chunk.try_into().unwrap()));
+        }
+        let rem = chunks.remainder();
+        if !rem.is_empty() {
+            let mut tail = 0u64;
+            for (i, &b) in rem.iter().enumerate() {
+                tail |= (b as u64) << (i * 8);
+            }
+            self.mix(tail);
+        }
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.mix(i);
+    }
+
+    #[inline]
+    fn write_i64(&mut self, i: i64) {
+        self.mix(i as u64);
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+}
+
+type FxBuildHasher = BuildHasherDefault<FxHasher>;
+
+#[inline]
+fn read_i64_pair(ptr: *const u8, null_fault: &str) -> (i64, i64) {
+    if ptr.is_null() {
+        abort_fault(null_fault);
+    }
+    unsafe {
+        let a = std::ptr::read_unaligned(ptr as *const i64);
+        let b = std::ptr::read_unaligned(ptr.add(8) as *const i64);
+        (a, b)
+    }
+}
+
+#[inline]
+fn write_i64_pair(out: *mut u8, pair: (i64, i64)) {
+    if !out.is_null() {
+        unsafe {
+            std::ptr::write_unaligned(out as *mut i64, pair.0);
+            std::ptr::write_unaligned(out.add(8) as *mut i64, pair.1);
+        }
+    }
+}
+
+#[inline]
+fn read_i64_key(ptr: *const u8, null_fault: &str) -> i64 {
+    if ptr.is_null() {
+        abort_fault(null_fault);
+    }
+    unsafe { std::ptr::read_unaligned(ptr as *const i64) }
+}
+
+fn sorted_i64_pair_snapshot<'a>(
+    inner: &HashSet<(i64, i64), FxBuildHasher>,
+    snapshot: &'a OnceLock<Vec<(i64, i64)>>,
+) -> &'a [(i64, i64)] {
+    snapshot.get_or_init(|| {
+        let mut rows: Vec<(i64, i64)> = inner.iter().copied().collect();
+        rows.sort_unstable();
+        rows
+    })
+}
+
+enum RelStorage {
+    Generic {
+        inner: BTreeSet<CmpBytes>,
+        snapshot: OnceLock<Vec<AlignedBytes>>,
+        row_size: usize,
+        row_align: usize,
+        cmp_fn: Option<FolCmpFn>,
+    },
+    I64Pair {
+        inner: HashSet<(i64, i64), FxBuildHasher>,
+        snapshot: OnceLock<Vec<(i64, i64)>>,
+    },
+}
+
 struct FolCRel {
-    inner: BTreeSet<CmpBytes>,
-    snapshot: OnceLock<Vec<AlignedBytes>>,
-    row_size: usize,
-    row_align: usize,
-    cmp_fn: Option<FolCmpFn>,
+    storage: RelStorage,
 }
 
 impl Clone for FolCRel {
     fn clone(&self) -> Self {
-        Self {
-            inner: self.inner.clone(),
-            snapshot: OnceLock::new(),
-            row_size: self.row_size,
-            row_align: self.row_align,
-            cmp_fn: self.cmp_fn,
-        }
+        let storage = match &self.storage {
+            RelStorage::Generic {
+                inner,
+                row_size,
+                row_align,
+                cmp_fn,
+                ..
+            } => RelStorage::Generic {
+                inner: inner.clone(),
+                snapshot: OnceLock::new(),
+                row_size: *row_size,
+                row_align: *row_align,
+                cmp_fn: *cmp_fn,
+            },
+            RelStorage::I64Pair { inner, .. } => RelStorage::I64Pair {
+                inner: inner.clone(),
+                snapshot: OnceLock::new(),
+            },
+        };
+        Self { storage }
     }
 }
 
@@ -5851,11 +5967,24 @@ pub extern "C" fn fol_rt_rel_new(
 ) -> *mut u8 {
     let (row_size, row_align) = validate_item_layout(row_size, row_align);
     let rel = Box::new(FolCRel {
-        inner: BTreeSet::new(),
-        snapshot: OnceLock::new(),
-        row_size,
-        row_align,
-        cmp_fn,
+        storage: RelStorage::Generic {
+            inner: BTreeSet::new(),
+            snapshot: OnceLock::new(),
+            row_size,
+            row_align,
+            cmp_fn,
+        },
+    });
+    Box::into_raw(rel) as *mut u8
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_rel_new_i64_pair() -> *mut u8 {
+    let rel = Box::new(FolCRel {
+        storage: RelStorage::I64Pair {
+            inner: HashSet::with_hasher(FxBuildHasher::default()),
+            snapshot: OnceLock::new(),
+        },
     });
     Box::into_raw(rel) as *mut u8
 }
@@ -5885,20 +6014,38 @@ pub extern "C" fn fol_rt_rel_add(rel: *mut u8, row: *const u8) -> u8 {
         return 0;
     }
     let target = unsafe { &mut *(rel as *mut FolCRel) };
-    let item = CmpBytes {
-        bytes: AlignedBytes::from_raw(
-            row,
-            target.row_size,
-            target.row_align,
-            "fol runtime fault: null row pointer in rel_add",
-        ),
-        cmp_fn: target.cmp_fn,
-    };
-    let inserted = target.inner.insert(item);
-    if inserted {
-        let _ = target.snapshot.take();
+    match &mut target.storage {
+        RelStorage::Generic {
+            inner,
+            snapshot,
+            row_size,
+            row_align,
+            cmp_fn,
+        } => {
+            let item = CmpBytes {
+                bytes: AlignedBytes::from_raw(
+                    row,
+                    *row_size,
+                    *row_align,
+                    "fol runtime fault: null row pointer in rel_add",
+                ),
+                cmp_fn: *cmp_fn,
+            };
+            let inserted = inner.insert(item);
+            if inserted {
+                let _ = snapshot.take();
+            }
+            u8::from(inserted)
+        }
+        RelStorage::I64Pair { inner, snapshot } => {
+            let pair = read_i64_pair(row, "fol runtime fault: null row pointer in rel_add");
+            let inserted = inner.insert(pair);
+            if inserted {
+                let _ = snapshot.take();
+            }
+            u8::from(inserted)
+        }
     }
-    u8::from(inserted)
 }
 
 #[no_mangle]
@@ -5907,20 +6054,38 @@ pub extern "C" fn fol_rt_rel_remove(rel: *mut u8, row: *const u8) -> u8 {
         return 0;
     }
     let target = unsafe { &mut *(rel as *mut FolCRel) };
-    let probe = CmpBytes {
-        bytes: AlignedBytes::from_raw(
-            row,
-            target.row_size,
-            target.row_align,
-            "fol runtime fault: null row pointer in rel_remove",
-        ),
-        cmp_fn: target.cmp_fn,
-    };
-    let removed = target.inner.remove(&probe);
-    if removed {
-        let _ = target.snapshot.take();
+    match &mut target.storage {
+        RelStorage::Generic {
+            inner,
+            snapshot,
+            row_size,
+            row_align,
+            cmp_fn,
+        } => {
+            let probe = CmpBytes {
+                bytes: AlignedBytes::from_raw(
+                    row,
+                    *row_size,
+                    *row_align,
+                    "fol runtime fault: null row pointer in rel_remove",
+                ),
+                cmp_fn: *cmp_fn,
+            };
+            let removed = inner.remove(&probe);
+            if removed {
+                let _ = snapshot.take();
+            }
+            u8::from(removed)
+        }
+        RelStorage::I64Pair { inner, snapshot } => {
+            let pair = read_i64_pair(row, "fol runtime fault: null row pointer in rel_remove");
+            let removed = inner.remove(&pair);
+            if removed {
+                let _ = snapshot.take();
+            }
+            u8::from(removed)
+        }
     }
-    u8::from(removed)
 }
 
 #[no_mangle]
@@ -5929,16 +6094,30 @@ pub extern "C" fn fol_rt_rel_has(rel: *mut u8, row: *const u8) -> u8 {
         return 0;
     }
     let target = unsafe { &*(rel as *const FolCRel) };
-    let probe = CmpBytes {
-        bytes: AlignedBytes::from_raw(
-            row,
-            target.row_size,
-            target.row_align,
-            "fol runtime fault: null row pointer in rel_has",
-        ),
-        cmp_fn: target.cmp_fn,
-    };
-    u8::from(target.inner.contains(&probe))
+    match &target.storage {
+        RelStorage::Generic {
+            inner,
+            row_size,
+            row_align,
+            cmp_fn,
+            ..
+        } => {
+            let probe = CmpBytes {
+                bytes: AlignedBytes::from_raw(
+                    row,
+                    *row_size,
+                    *row_align,
+                    "fol runtime fault: null row pointer in rel_has",
+                ),
+                cmp_fn: *cmp_fn,
+            };
+            u8::from(inner.contains(&probe))
+        }
+        RelStorage::I64Pair { inner, .. } => {
+            let pair = read_i64_pair(row, "fol runtime fault: null row pointer in rel_has");
+            u8::from(inner.contains(&pair))
+        }
+    }
 }
 
 #[no_mangle]
@@ -5947,7 +6126,11 @@ pub extern "C" fn fol_rt_rel_len(rel: *mut u8) -> i64 {
         return 0;
     }
     let target = unsafe { &*(rel as *const FolCRel) };
-    i64::try_from(target.inner.len())
+    let len = match &target.storage {
+        RelStorage::Generic { inner, .. } => inner.len(),
+        RelStorage::I64Pair { inner, .. } => inner.len(),
+    };
+    i64::try_from(len)
         .unwrap_or_else(|_| abort_fault("fol runtime fault: relation length overflow"))
 }
 
@@ -5957,7 +6140,11 @@ pub extern "C" fn fol_rt_rel_is_empty(rel: *mut u8) -> u8 {
         return 1;
     }
     let target = unsafe { &*(rel as *const FolCRel) };
-    u8::from(target.inner.is_empty())
+    let empty = match &target.storage {
+        RelStorage::Generic { inner, .. } => inner.is_empty(),
+        RelStorage::I64Pair { inner, .. } => inner.is_empty(),
+    };
+    u8::from(empty)
 }
 
 #[no_mangle]
@@ -5970,14 +6157,39 @@ pub extern "C" fn fol_rt_rel_eq(a: *mut u8, b: *mut u8) -> u8 {
     }
     let lhs = unsafe { &*(a as *const FolCRel) };
     let rhs = unsafe { &*(b as *const FolCRel) };
-    if lhs.row_size != rhs.row_size
-        || lhs.row_align != rhs.row_align
-        || lhs.cmp_fn.map(|f| f as usize) != rhs.cmp_fn.map(|f| f as usize)
-        || lhs.inner.len() != rhs.inner.len()
-    {
-        return 0;
+    match (&lhs.storage, &rhs.storage) {
+        (
+            RelStorage::Generic {
+                inner: l_inner,
+                row_size: l_size,
+                row_align: l_align,
+                cmp_fn: l_cmp,
+                ..
+            },
+            RelStorage::Generic {
+                inner: r_inner,
+                row_size: r_size,
+                row_align: r_align,
+                cmp_fn: r_cmp,
+                ..
+            },
+        ) => {
+            if l_size != r_size
+                || l_align != r_align
+                || l_cmp.map(|f| f as usize) != r_cmp.map(|f| f as usize)
+                || l_inner.len() != r_inner.len()
+            {
+                return 0;
+            }
+            u8::from(l_inner.iter().eq(r_inner.iter()))
+        }
+        (
+            RelStorage::I64Pair { inner: l_inner, .. },
+            RelStorage::I64Pair { inner: r_inner, .. },
+        ) => u8::from(l_inner.len() == r_inner.len() && l_inner == r_inner),
+        (RelStorage::Generic { .. }, RelStorage::I64Pair { .. })
+        | (RelStorage::I64Pair { .. }, RelStorage::Generic { .. }) => 0,
     }
-    u8::from(lhs.inner.iter().eq(rhs.inner.iter()))
 }
 
 #[no_mangle]
@@ -5993,9 +6205,42 @@ pub extern "C" fn fol_rt_rel_cmp(a: *mut u8, b: *mut u8) -> i32 {
     }
     let lhs = unsafe { &*(a as *const FolCRel) };
     let rhs = unsafe { &*(b as *const FolCRel) };
-    let ord = (lhs.row_size, lhs.row_align, lhs.cmp_fn.map(|f| f as usize))
-        .cmp(&(rhs.row_size, rhs.row_align, rhs.cmp_fn.map(|f| f as usize)))
-        .then_with(|| lhs.inner.iter().cmp(rhs.inner.iter()));
+    let ord = match (&lhs.storage, &rhs.storage) {
+        (
+            RelStorage::Generic {
+                inner: l_inner,
+                row_size: l_size,
+                row_align: l_align,
+                cmp_fn: l_cmp,
+                ..
+            },
+            RelStorage::Generic {
+                inner: r_inner,
+                row_size: r_size,
+                row_align: r_align,
+                cmp_fn: r_cmp,
+                ..
+            },
+        ) => (*l_size, *l_align, l_cmp.map(|f| f as usize))
+            .cmp(&(*r_size, *r_align, r_cmp.map(|f| f as usize)))
+            .then_with(|| l_inner.iter().cmp(r_inner.iter())),
+        (
+            RelStorage::I64Pair {
+                inner: l_inner,
+                snapshot: l_snap,
+            },
+            RelStorage::I64Pair {
+                inner: r_inner,
+                snapshot: r_snap,
+            },
+        ) => {
+            let ls = sorted_i64_pair_snapshot(l_inner, l_snap);
+            let rs = sorted_i64_pair_snapshot(r_inner, r_snap);
+            ls.cmp(rs)
+        }
+        (RelStorage::Generic { .. }, RelStorage::I64Pair { .. }) => Ordering::Less,
+        (RelStorage::I64Pair { .. }, RelStorage::Generic { .. }) => Ordering::Greater,
+    };
     match ord {
         Ordering::Less => -1,
         Ordering::Equal => 0,
@@ -6009,37 +6254,72 @@ pub extern "C" fn fol_rt_rel_get_at(rel: *mut u8, idx: i64, out_row: *mut u8) {
         fol_rt_panic_bounds(idx, 0);
     }
     let target = unsafe { &*(rel as *const FolCRel) };
-    let len = target.inner.len();
-    let len_i64 = i64::try_from(len)
-        .unwrap_or_else(|_| abort_fault("fol runtime fault: relation length overflow"));
-    let Some(pos) = usize::try_from(idx).ok().filter(|&i| i < len) else {
-        fol_rt_panic_bounds(idx, len_i64);
-    };
-    let snap = target
-        .snapshot
-        .get_or_init(|| target.inner.iter().map(|item| item.bytes.clone()).collect());
-    let Some(item) = snap.get(pos) else {
-        fol_rt_panic_bounds(idx, len_i64);
-    };
-    if target.row_size > 0 && !out_row.is_null() {
-        unsafe {
-            std::ptr::copy(item.as_ptr(), out_row, target.row_size);
+    match &target.storage {
+        RelStorage::Generic {
+            inner,
+            snapshot,
+            row_size,
+            ..
+        } => {
+            let len = inner.len();
+            let len_i64 = i64::try_from(len)
+                .unwrap_or_else(|_| abort_fault("fol runtime fault: relation length overflow"));
+            let Some(pos) = usize::try_from(idx).ok().filter(|&i| i < len) else {
+                fol_rt_panic_bounds(idx, len_i64);
+            };
+            let snap =
+                snapshot.get_or_init(|| inner.iter().map(|item| item.bytes.clone()).collect());
+            let Some(item) = snap.get(pos) else {
+                fol_rt_panic_bounds(idx, len_i64);
+            };
+            if *row_size > 0 && !out_row.is_null() {
+                unsafe {
+                    std::ptr::copy(item.as_ptr(), out_row, *row_size);
+                }
+            }
+        }
+        RelStorage::I64Pair { inner, snapshot } => {
+            let len = inner.len();
+            let len_i64 = i64::try_from(len)
+                .unwrap_or_else(|_| abort_fault("fol runtime fault: relation length overflow"));
+            let Some(pos) = usize::try_from(idx).ok().filter(|&i| i < len) else {
+                fol_rt_panic_bounds(idx, len_i64);
+            };
+            let snap = sorted_i64_pair_snapshot(inner, snapshot);
+            let Some(&pair) = snap.get(pos) else {
+                fol_rt_panic_bounds(idx, len_i64);
+            };
+            write_i64_pair(out_row, pair);
         }
     }
 }
 
 // Semi-naive recursive relations for fixpoint logic components.
 
+enum RecStorage {
+    Generic {
+        stable: BTreeSet<CmpBytes>,
+        recent: BTreeSet<CmpBytes>,
+        next: BTreeSet<CmpBytes>,
+        stable_vec: Vec<AlignedBytes>,
+        recent_vec: Vec<AlignedBytes>,
+        stable_dirty: bool,
+        row_size: usize,
+        row_align: usize,
+        cmp_fn: Option<FolCmpFn>,
+    },
+    I64Pair {
+        stable: HashSet<(i64, i64), FxBuildHasher>,
+        recent: HashSet<(i64, i64), FxBuildHasher>,
+        next: Vec<(i64, i64)>,
+        stable_vec: Vec<(i64, i64)>,
+        recent_vec: Vec<(i64, i64)>,
+        stable_dirty: bool,
+    },
+}
+
 struct FolCRecRel {
-    stable: BTreeSet<CmpBytes>,
-    recent: BTreeSet<CmpBytes>,
-    next: BTreeSet<CmpBytes>,
-    stable_vec: Vec<AlignedBytes>,
-    recent_vec: Vec<AlignedBytes>,
-    stable_dirty: bool,
-    row_size: usize,
-    row_align: usize,
-    cmp_fn: Option<FolCmpFn>,
+    storage: RecStorage,
 }
 
 #[no_mangle]
@@ -6050,15 +6330,32 @@ pub extern "C" fn fol_rt_rec_new(
 ) -> *mut u8 {
     let (row_size, row_align) = validate_item_layout(row_size, row_align);
     let rec = Box::new(FolCRecRel {
-        stable: BTreeSet::new(),
-        recent: BTreeSet::new(),
-        next: BTreeSet::new(),
-        stable_vec: Vec::new(),
-        recent_vec: Vec::new(),
-        stable_dirty: false,
-        row_size,
-        row_align,
-        cmp_fn,
+        storage: RecStorage::Generic {
+            stable: BTreeSet::new(),
+            recent: BTreeSet::new(),
+            next: BTreeSet::new(),
+            stable_vec: Vec::new(),
+            recent_vec: Vec::new(),
+            stable_dirty: false,
+            row_size,
+            row_align,
+            cmp_fn,
+        },
+    });
+    Box::into_raw(rec) as *mut u8
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_rec_new_i64_pair() -> *mut u8 {
+    let rec = Box::new(FolCRecRel {
+        storage: RecStorage::I64Pair {
+            stable: HashSet::with_hasher(FxBuildHasher::default()),
+            recent: HashSet::with_hasher(FxBuildHasher::default()),
+            next: Vec::new(),
+            stable_vec: Vec::new(),
+            recent_vec: Vec::new(),
+            stable_dirty: false,
+        },
     });
     Box::into_raw(rec) as *mut u8
 }
@@ -6069,17 +6366,40 @@ pub extern "C" fn fol_rt_rec_insert(rec: *mut u8, row: *const u8) {
         return;
     }
     let target = unsafe { &mut *(rec as *mut FolCRecRel) };
-    let item = CmpBytes {
-        bytes: AlignedBytes::from_raw(
-            row,
-            target.row_size,
-            target.row_align,
-            "fol runtime fault: null row pointer in rec_insert",
-        ),
-        cmp_fn: target.cmp_fn,
-    };
-    if !target.stable.contains(&item) && !target.recent.contains(&item) {
-        target.next.insert(item);
+    match &mut target.storage {
+        RecStorage::Generic {
+            stable,
+            recent,
+            next,
+            row_size,
+            row_align,
+            cmp_fn,
+            ..
+        } => {
+            let item = CmpBytes {
+                bytes: AlignedBytes::from_raw(
+                    row,
+                    *row_size,
+                    *row_align,
+                    "fol runtime fault: null row pointer in rec_insert",
+                ),
+                cmp_fn: *cmp_fn,
+            };
+            if !stable.contains(&item) && !recent.contains(&item) {
+                next.insert(item);
+            }
+        }
+        RecStorage::I64Pair {
+            stable,
+            recent,
+            next,
+            ..
+        } => {
+            let pair = read_i64_pair(row, "fol runtime fault: null row pointer in rec_insert");
+            if !stable.contains(&pair) && !recent.contains(&pair) {
+                next.push(pair);
+            }
+        }
     }
 }
 
@@ -6089,21 +6409,55 @@ pub extern "C" fn fol_rt_rec_advance(rec: *mut u8) -> u8 {
         return 0;
     }
     let target = unsafe { &mut *(rec as *mut FolCRecRel) };
-    if !target.recent.is_empty() {
-        let mut old_recent = std::mem::take(&mut target.recent);
-        if target.stable.len() < old_recent.len() {
-            std::mem::swap(&mut target.stable, &mut old_recent);
+    match &mut target.storage {
+        RecStorage::Generic {
+            stable,
+            recent,
+            next,
+            recent_vec,
+            stable_dirty,
+            ..
+        } => {
+            if !recent.is_empty() {
+                let mut old_recent = std::mem::take(recent);
+                if stable.len() < old_recent.len() {
+                    std::mem::swap(stable, &mut old_recent);
+                }
+                stable.append(&mut old_recent);
+                *stable_dirty = true;
+            }
+            *recent = std::mem::take(next);
+            recent_vec.clear();
+            recent_vec.reserve(recent.len());
+            for item in recent.iter() {
+                recent_vec.push(item.bytes.clone());
+            }
+            u8::from(!recent.is_empty())
         }
-        target.stable.append(&mut old_recent);
-        target.stable_dirty = true;
+        RecStorage::I64Pair {
+            stable,
+            recent,
+            next,
+            recent_vec,
+            stable_dirty,
+            ..
+        } => {
+            if !recent.is_empty() {
+                if stable.len() < recent.len() {
+                    std::mem::swap(stable, recent);
+                }
+                stable.extend(recent.drain());
+                *stable_dirty = true;
+            }
+            recent_vec.clear();
+            for pair in next.drain(..) {
+                if !stable.contains(&pair) && recent.insert(pair) {
+                    recent_vec.push(pair);
+                }
+            }
+            u8::from(!recent.is_empty())
+        }
     }
-    target.recent = std::mem::take(&mut target.next);
-    target.recent_vec.clear();
-    target.recent_vec.reserve(target.recent.len());
-    for item in &target.recent {
-        target.recent_vec.push(item.bytes.clone());
-    }
-    u8::from(!target.recent.is_empty())
 }
 
 #[no_mangle]
@@ -6112,16 +6466,31 @@ pub extern "C" fn fol_rt_rec_contains(rec: *mut u8, row: *const u8) -> u8 {
         return 0;
     }
     let target = unsafe { &*(rec as *const FolCRecRel) };
-    let probe = CmpBytes {
-        bytes: AlignedBytes::from_raw(
-            row,
-            target.row_size,
-            target.row_align,
-            "fol runtime fault: null row pointer in rec_contains",
-        ),
-        cmp_fn: target.cmp_fn,
-    };
-    u8::from(target.stable.contains(&probe) || target.recent.contains(&probe))
+    match &target.storage {
+        RecStorage::Generic {
+            stable,
+            recent,
+            row_size,
+            row_align,
+            cmp_fn,
+            ..
+        } => {
+            let probe = CmpBytes {
+                bytes: AlignedBytes::from_raw(
+                    row,
+                    *row_size,
+                    *row_align,
+                    "fol runtime fault: null row pointer in rec_contains",
+                ),
+                cmp_fn: *cmp_fn,
+            };
+            u8::from(stable.contains(&probe) || recent.contains(&probe))
+        }
+        RecStorage::I64Pair { stable, recent, .. } => {
+            let pair = read_i64_pair(row, "fol runtime fault: null row pointer in rec_contains");
+            u8::from(stable.contains(&pair) || recent.contains(&pair))
+        }
+    }
 }
 
 #[no_mangle]
@@ -6130,16 +6499,30 @@ pub extern "C" fn fol_rt_rec_stable_has(rec: *mut u8, row: *const u8) -> u8 {
         return 0;
     }
     let target = unsafe { &*(rec as *const FolCRecRel) };
-    let probe = CmpBytes {
-        bytes: AlignedBytes::from_raw(
-            row,
-            target.row_size,
-            target.row_align,
-            "fol runtime fault: null row pointer in rec_stable_has",
-        ),
-        cmp_fn: target.cmp_fn,
-    };
-    u8::from(target.stable.contains(&probe))
+    match &target.storage {
+        RecStorage::Generic {
+            stable,
+            row_size,
+            row_align,
+            cmp_fn,
+            ..
+        } => {
+            let probe = CmpBytes {
+                bytes: AlignedBytes::from_raw(
+                    row,
+                    *row_size,
+                    *row_align,
+                    "fol runtime fault: null row pointer in rec_stable_has",
+                ),
+                cmp_fn: *cmp_fn,
+            };
+            u8::from(stable.contains(&probe))
+        }
+        RecStorage::I64Pair { stable, .. } => {
+            let pair = read_i64_pair(row, "fol runtime fault: null row pointer in rec_stable_has");
+            u8::from(stable.contains(&pair))
+        }
+    }
 }
 
 #[no_mangle]
@@ -6148,16 +6531,30 @@ pub extern "C" fn fol_rt_rec_recent_has(rec: *mut u8, row: *const u8) -> u8 {
         return 0;
     }
     let target = unsafe { &*(rec as *const FolCRecRel) };
-    let probe = CmpBytes {
-        bytes: AlignedBytes::from_raw(
-            row,
-            target.row_size,
-            target.row_align,
-            "fol runtime fault: null row pointer in rec_recent_has",
-        ),
-        cmp_fn: target.cmp_fn,
-    };
-    u8::from(target.recent.contains(&probe))
+    match &target.storage {
+        RecStorage::Generic {
+            recent,
+            row_size,
+            row_align,
+            cmp_fn,
+            ..
+        } => {
+            let probe = CmpBytes {
+                bytes: AlignedBytes::from_raw(
+                    row,
+                    *row_size,
+                    *row_align,
+                    "fol runtime fault: null row pointer in rec_recent_has",
+                ),
+                cmp_fn: *cmp_fn,
+            };
+            u8::from(recent.contains(&probe))
+        }
+        RecStorage::I64Pair { recent, .. } => {
+            let pair = read_i64_pair(row, "fol runtime fault: null row pointer in rec_recent_has");
+            u8::from(recent.contains(&pair))
+        }
+    }
 }
 
 #[no_mangle]
@@ -6166,7 +6563,11 @@ pub extern "C" fn fol_rt_rec_stable_len(rec: *mut u8) -> i64 {
         return 0;
     }
     let target = unsafe { &*(rec as *const FolCRecRel) };
-    i64::try_from(target.stable.len())
+    let len = match &target.storage {
+        RecStorage::Generic { stable, .. } => stable.len(),
+        RecStorage::I64Pair { stable, .. } => stable.len(),
+    };
+    i64::try_from(len)
         .unwrap_or_else(|_| abort_fault("fol runtime fault: recursive relation length overflow"))
 }
 
@@ -6176,7 +6577,11 @@ pub extern "C" fn fol_rt_rec_recent_len(rec: *mut u8) -> i64 {
         return 0;
     }
     let target = unsafe { &*(rec as *const FolCRecRel) };
-    i64::try_from(target.recent.len())
+    let len = match &target.storage {
+        RecStorage::Generic { recent, .. } => recent.len(),
+        RecStorage::I64Pair { recent, .. } => recent.len(),
+    };
+    i64::try_from(len)
         .unwrap_or_else(|_| abort_fault("fol runtime fault: recursive relation length overflow"))
 }
 
@@ -6186,26 +6591,57 @@ pub extern "C" fn fol_rt_rec_stable_get_at(rec: *mut u8, idx: i64, out_row: *mut
         fol_rt_panic_bounds(idx, 0);
     }
     let target = unsafe { &mut *(rec as *mut FolCRecRel) };
-    let len = target.stable.len();
-    let len_i64 = i64::try_from(len)
-        .unwrap_or_else(|_| abort_fault("fol runtime fault: recursive relation length overflow"));
-    let Some(pos) = usize::try_from(idx).ok().filter(|&i| i < len) else {
-        fol_rt_panic_bounds(idx, len_i64);
-    };
-    if target.stable_dirty {
-        target.stable_vec = target
-            .stable
-            .iter()
-            .map(|item| item.bytes.clone())
-            .collect();
-        target.stable_dirty = false;
-    }
-    let Some(item) = target.stable_vec.get(pos) else {
-        fol_rt_panic_bounds(idx, len_i64);
-    };
-    if target.row_size > 0 && !out_row.is_null() {
-        unsafe {
-            std::ptr::copy(item.as_ptr(), out_row, target.row_size);
+    match &mut target.storage {
+        RecStorage::Generic {
+            stable,
+            stable_vec,
+            stable_dirty,
+            row_size,
+            ..
+        } => {
+            let len = stable.len();
+            let len_i64 = i64::try_from(len).unwrap_or_else(|_| {
+                abort_fault("fol runtime fault: recursive relation length overflow")
+            });
+            let Some(pos) = usize::try_from(idx).ok().filter(|&i| i < len) else {
+                fol_rt_panic_bounds(idx, len_i64);
+            };
+            if *stable_dirty {
+                *stable_vec = stable.iter().map(|item| item.bytes.clone()).collect();
+                *stable_dirty = false;
+            }
+            let Some(item) = stable_vec.get(pos) else {
+                fol_rt_panic_bounds(idx, len_i64);
+            };
+            if *row_size > 0 && !out_row.is_null() {
+                unsafe {
+                    std::ptr::copy(item.as_ptr(), out_row, *row_size);
+                }
+            }
+        }
+        RecStorage::I64Pair {
+            stable,
+            stable_vec,
+            stable_dirty,
+            ..
+        } => {
+            let len = stable.len();
+            let len_i64 = i64::try_from(len).unwrap_or_else(|_| {
+                abort_fault("fol runtime fault: recursive relation length overflow")
+            });
+            let Some(pos) = usize::try_from(idx).ok().filter(|&i| i < len) else {
+                fol_rt_panic_bounds(idx, len_i64);
+            };
+            if *stable_dirty {
+                stable_vec.clear();
+                stable_vec.reserve(stable.len());
+                stable_vec.extend(stable.iter().copied());
+                *stable_dirty = false;
+            }
+            let Some(&pair) = stable_vec.get(pos) else {
+                fol_rt_panic_bounds(idx, len_i64);
+            };
+            write_i64_pair(out_row, pair);
         }
     }
 }
@@ -6216,16 +6652,35 @@ pub extern "C" fn fol_rt_rec_recent_get_at(rec: *mut u8, idx: i64, out_row: *mut
         fol_rt_panic_bounds(idx, 0);
     }
     let target = unsafe { &*(rec as *const FolCRecRel) };
-    let len = target.recent_vec.len();
-    let len_i64 = i64::try_from(len)
-        .unwrap_or_else(|_| abort_fault("fol runtime fault: recursive relation length overflow"));
-    let Some(pos) = usize::try_from(idx).ok().filter(|&i| i < len) else {
-        fol_rt_panic_bounds(idx, len_i64);
-    };
-    let item = &target.recent_vec[pos];
-    if target.row_size > 0 && !out_row.is_null() {
-        unsafe {
-            std::ptr::copy(item.as_ptr(), out_row, target.row_size);
+    match &target.storage {
+        RecStorage::Generic {
+            recent_vec,
+            row_size,
+            ..
+        } => {
+            let len = recent_vec.len();
+            let len_i64 = i64::try_from(len).unwrap_or_else(|_| {
+                abort_fault("fol runtime fault: recursive relation length overflow")
+            });
+            let Some(pos) = usize::try_from(idx).ok().filter(|&i| i < len) else {
+                fol_rt_panic_bounds(idx, len_i64);
+            };
+            let item = &recent_vec[pos];
+            if *row_size > 0 && !out_row.is_null() {
+                unsafe {
+                    std::ptr::copy(item.as_ptr(), out_row, *row_size);
+                }
+            }
+        }
+        RecStorage::I64Pair { recent_vec, .. } => {
+            let len = recent_vec.len();
+            let len_i64 = i64::try_from(len).unwrap_or_else(|_| {
+                abort_fault("fol runtime fault: recursive relation length overflow")
+            });
+            let Some(pos) = usize::try_from(idx).ok().filter(|&i| i < len) else {
+                fol_rt_panic_bounds(idx, len_i64);
+            };
+            write_i64_pair(out_row, recent_vec[pos]);
         }
     }
 }
@@ -6235,23 +6690,59 @@ pub extern "C" fn fol_rt_rec_complete(rec: *mut u8) -> *mut u8 {
     if rec.is_null() {
         return std::ptr::null_mut();
     }
-    let mut target = unsafe { Box::from_raw(rec as *mut FolCRecRel) };
-    if !target.recent.is_empty() {
-        if target.stable.len() < target.recent.len() {
-            std::mem::swap(&mut target.stable, &mut target.recent);
+    let target = unsafe { Box::from_raw(rec as *mut FolCRecRel) };
+    let rel = match target.storage {
+        RecStorage::Generic {
+            mut stable,
+            mut recent,
+            mut next,
+            row_size,
+            row_align,
+            cmp_fn,
+            ..
+        } => {
+            if !recent.is_empty() {
+                if stable.len() < recent.len() {
+                    std::mem::swap(&mut stable, &mut recent);
+                }
+                stable.append(&mut recent);
+            }
+            if !next.is_empty() {
+                stable.append(&mut next);
+            }
+            Box::new(FolCRel {
+                storage: RelStorage::Generic {
+                    inner: stable,
+                    snapshot: OnceLock::new(),
+                    row_size,
+                    row_align,
+                    cmp_fn,
+                },
+            })
         }
-        target.stable.append(&mut target.recent);
-    }
-    if !target.next.is_empty() {
-        target.stable.append(&mut target.next);
-    }
-    let rel = Box::new(FolCRel {
-        inner: target.stable,
-        snapshot: OnceLock::new(),
-        row_size: target.row_size,
-        row_align: target.row_align,
-        cmp_fn: target.cmp_fn,
-    });
+        RecStorage::I64Pair {
+            mut stable,
+            mut recent,
+            next,
+            ..
+        } => {
+            if !recent.is_empty() {
+                if stable.len() < recent.len() {
+                    std::mem::swap(&mut stable, &mut recent);
+                }
+                stable.extend(recent);
+            }
+            if !next.is_empty() {
+                stable.extend(next);
+            }
+            Box::new(FolCRel {
+                storage: RelStorage::I64Pair {
+                    inner: stable,
+                    snapshot: OnceLock::new(),
+                },
+            })
+        }
+    };
     Box::into_raw(rel) as *mut u8
 }
 
@@ -6265,15 +6756,26 @@ pub extern "C" fn fol_rt_rec_drop(rec: *mut u8) {
     }
 }
 
-// Indexed relation multimap for O(log N) joins and antijoins.
+// Indexed relation multimap for joins and antijoins.
+
+enum IndexStorage {
+    Generic {
+        map: BTreeMap<CmpBytes, Vec<AlignedBytes>>,
+        key_size: usize,
+        key_align: usize,
+        key_cmp_fn: Option<FolCmpFn>,
+        row_size: usize,
+        row_align: usize,
+    },
+    I64Key {
+        map: HashMap<i64, Vec<AlignedBytes>, FxBuildHasher>,
+        row_size: usize,
+        row_align: usize,
+    },
+}
 
 struct FolCIndex {
-    map: BTreeMap<CmpBytes, Vec<AlignedBytes>>,
-    key_size: usize,
-    key_align: usize,
-    key_cmp_fn: Option<FolCmpFn>,
-    row_size: usize,
-    row_align: usize,
+    storage: IndexStorage,
 }
 
 #[no_mangle]
@@ -6287,12 +6789,27 @@ pub extern "C" fn fol_rt_rel_index_new(
     let (key_size, key_align) = validate_item_layout(key_size, key_align);
     let (row_size, row_align) = validate_item_layout(row_size, row_align);
     let index = Box::new(FolCIndex {
-        map: BTreeMap::new(),
-        key_size,
-        key_align,
-        key_cmp_fn,
-        row_size,
-        row_align,
+        storage: IndexStorage::Generic {
+            map: BTreeMap::new(),
+            key_size,
+            key_align,
+            key_cmp_fn,
+            row_size,
+            row_align,
+        },
+    });
+    Box::into_raw(index) as *mut u8
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_rel_index_new_i64_key(row_size: u64, row_align: u64) -> *mut u8 {
+    let (row_size, row_align) = validate_item_layout(row_size, row_align);
+    let index = Box::new(FolCIndex {
+        storage: IndexStorage::I64Key {
+            map: HashMap::with_hasher(FxBuildHasher::default()),
+            row_size,
+            row_align,
+        },
     });
     Box::into_raw(index) as *mut u8
 }
@@ -6303,28 +6820,62 @@ pub extern "C" fn fol_rt_rel_index_insert(idx: *mut u8, key: *const u8, row: *co
         return;
     }
     let target = unsafe { &mut *(idx as *mut FolCIndex) };
-    if target.key_size > 0 && key.is_null() {
-        abort_fault("fol runtime fault: null key pointer in rel_index_insert");
+    match &mut target.storage {
+        IndexStorage::Generic {
+            map,
+            key_size,
+            key_align,
+            key_cmp_fn,
+            row_size,
+            row_align,
+        } => {
+            if *key_size > 0 && key.is_null() {
+                abort_fault("fol runtime fault: null key pointer in rel_index_insert");
+            }
+            if *row_size > 0 && row.is_null() {
+                abort_fault("fol runtime fault: null row pointer in rel_index_insert");
+            }
+            let key_item = CmpBytes {
+                bytes: AlignedBytes::from_raw(
+                    key,
+                    *key_size,
+                    *key_align,
+                    "fol runtime fault: null key pointer in rel_index_insert",
+                ),
+                cmp_fn: *key_cmp_fn,
+            };
+            let row_item = AlignedBytes::from_raw(
+                row,
+                *row_size,
+                *row_align,
+                "fol runtime fault: null row pointer in rel_index_insert",
+            );
+            map.entry(key_item).or_default().push(row_item);
+        }
+        IndexStorage::I64Key {
+            map,
+            row_size,
+            row_align,
+        } => {
+            if key.is_null() {
+                abort_fault("fol runtime fault: null key pointer in rel_index_insert");
+            }
+            if *row_size > 0 && row.is_null() {
+                abort_fault("fol runtime fault: null row pointer in rel_index_insert");
+            }
+            let key_val = read_i64_key(
+                key,
+                "fol runtime fault: null key pointer in rel_index_insert",
+            );
+            let row_item = AlignedBytes::from_raw(
+                row,
+                *row_size,
+                *row_align,
+                "fol runtime fault: null row pointer in rel_index_insert",
+            );
+            map.entry(key_val).or_default().push(row_item);
+        }
     }
-    if target.row_size > 0 && row.is_null() {
-        abort_fault("fol runtime fault: null row pointer in rel_index_insert");
-    }
-    let key_item = CmpBytes {
-        bytes: AlignedBytes::from_raw(
-            key,
-            target.key_size,
-            target.key_align,
-            "fol runtime fault: null key pointer in rel_index_insert",
-        ),
-        cmp_fn: target.key_cmp_fn,
-    };
-    let row_item = AlignedBytes::from_raw(
-        row,
-        target.row_size,
-        target.row_align,
-        "fol runtime fault: null row pointer in rel_index_insert",
-    );
-    target.map.entry(key_item).or_default().push(row_item);
 }
 
 #[no_mangle]
@@ -6333,16 +6884,33 @@ pub extern "C" fn fol_rt_rel_index_contains(idx: *mut u8, key: *const u8) -> u8 
         return 0;
     }
     let target = unsafe { &*(idx as *const FolCIndex) };
-    let probe = CmpBytes {
-        bytes: AlignedBytes::from_raw(
-            key,
-            target.key_size,
-            target.key_align,
-            "fol runtime fault: null key pointer in rel_index_contains",
-        ),
-        cmp_fn: target.key_cmp_fn,
-    };
-    u8::from(target.map.contains_key(&probe))
+    match &target.storage {
+        IndexStorage::Generic {
+            map,
+            key_size,
+            key_align,
+            key_cmp_fn,
+            ..
+        } => {
+            let probe = CmpBytes {
+                bytes: AlignedBytes::from_raw(
+                    key,
+                    *key_size,
+                    *key_align,
+                    "fol runtime fault: null key pointer in rel_index_contains",
+                ),
+                cmp_fn: *key_cmp_fn,
+            };
+            u8::from(map.contains_key(&probe))
+        }
+        IndexStorage::I64Key { map, .. } => {
+            let key_val = read_i64_key(
+                key,
+                "fol runtime fault: null key pointer in rel_index_contains",
+            );
+            u8::from(map.contains_key(&key_val))
+        }
+    }
 }
 
 #[no_mangle]
@@ -6360,16 +6928,34 @@ pub extern "C" fn fol_rt_rel_index_lookup(
         return std::ptr::null();
     }
     let target = unsafe { &*(idx as *const FolCIndex) };
-    let probe = CmpBytes {
-        bytes: AlignedBytes::from_raw(
-            key,
-            target.key_size,
-            target.key_align,
-            "fol runtime fault: null key pointer in rel_index_lookup",
-        ),
-        cmp_fn: target.key_cmp_fn,
+    let bucket = match &target.storage {
+        IndexStorage::Generic {
+            map,
+            key_size,
+            key_align,
+            key_cmp_fn,
+            ..
+        } => {
+            let probe = CmpBytes {
+                bytes: AlignedBytes::from_raw(
+                    key,
+                    *key_size,
+                    *key_align,
+                    "fol runtime fault: null key pointer in rel_index_lookup",
+                ),
+                cmp_fn: *key_cmp_fn,
+            };
+            map.get(&probe)
+        }
+        IndexStorage::I64Key { map, .. } => {
+            let key_val = read_i64_key(
+                key,
+                "fol runtime fault: null key pointer in rel_index_lookup",
+            );
+            map.get(&key_val)
+        }
     };
-    match target.map.get(&probe) {
+    match bucket {
         Some(bucket) => {
             let len_i64 = i64::try_from(bucket.len())
                 .unwrap_or_else(|_| abort_fault("fol runtime fault: index bucket length overflow"));
@@ -6427,7 +7013,10 @@ pub extern "C" fn fol_rt_rel_index_clear(idx: *mut u8) {
         return;
     }
     let target = unsafe { &mut *(idx as *mut FolCIndex) };
-    target.map.clear();
+    match &mut target.storage {
+        IndexStorage::Generic { map, .. } => map.clear(),
+        IndexStorage::I64Key { map, .. } => map.clear(),
+    }
 }
 
 #[no_mangle]
@@ -8545,6 +9134,274 @@ mod tests {
         fol_rt_rel_index_insert(std::ptr::null_mut(), std::ptr::null(), std::ptr::null());
         fol_rt_rel_index_clear(std::ptr::null_mut());
         fol_rt_rel_index_drop(std::ptr::null_mut());
+    }
+
+    #[test]
+    fn logic_relation_i64_pair_specialized_storage_and_mixed_cmp() {
+        let a = fol_rt_rel_new_i64_pair();
+        let b = fol_rt_rel_new_i64_pair();
+        assert_eq!(fol_rt_rel_len(a), 0);
+        assert_eq!(fol_rt_rel_is_empty(a), 1);
+        assert_eq!(fol_rt_rel_eq(a, b), 1);
+        assert_eq!(fol_rt_rel_cmp(a, b), 0);
+
+        let rows: [[i64; 2]; 5] = [[2, 10], [-1, 5], [2, -3], [0, 0], [-1, -2]];
+        for row in &rows {
+            assert_eq!(fol_rt_rel_add(a, row.as_ptr() as *const u8), 1);
+        }
+        assert_eq!(fol_rt_rel_add(a, rows[0].as_ptr() as *const u8), 0);
+        assert_eq!(fol_rt_rel_len(a), 5);
+        assert_eq!(fol_rt_rel_is_empty(a), 0);
+        assert_eq!(fol_rt_rel_has(a, rows[2].as_ptr() as *const u8), 1);
+        let absent = [99i64, -99];
+        assert_eq!(fol_rt_rel_has(a, absent.as_ptr() as *const u8), 0);
+
+        let read_all = |rel: *mut u8| -> Vec<[i64; 2]> {
+            let n = fol_rt_rel_len(rel);
+            (0..n)
+                .map(|i| {
+                    let mut out = [0i64; 2];
+                    fol_rt_rel_get_at(rel, i, out.as_mut_ptr() as *mut u8);
+                    out
+                })
+                .collect()
+        };
+
+        assert_eq!(
+            read_all(a),
+            vec![[-1, -2], [-1, 5], [0, 0], [2, -3], [2, 10]]
+        );
+
+        let extra = [1i64, 1];
+        assert_eq!(fol_rt_rel_add(a, extra.as_ptr() as *const u8), 1);
+        assert_eq!(
+            read_all(a),
+            vec![[-1, -2], [-1, 5], [0, 0], [1, 1], [2, -3], [2, 10]]
+        );
+
+        assert_eq!(fol_rt_rel_remove(a, extra.as_ptr() as *const u8), 1);
+        assert_eq!(fol_rt_rel_remove(a, extra.as_ptr() as *const u8), 0);
+        assert_eq!(
+            read_all(a),
+            vec![[-1, -2], [-1, 5], [0, 0], [2, -3], [2, 10]]
+        );
+
+        let cloned = fol_rt_rel_clone(a);
+        assert_eq!(fol_rt_rel_eq(a, cloned), 1);
+        assert_eq!(fol_rt_rel_cmp(a, cloned), 0);
+
+        for row in rows.iter().rev() {
+            assert_eq!(fol_rt_rel_add(b, row.as_ptr() as *const u8), 1);
+        }
+        assert_eq!(fol_rt_rel_eq(a, b), 1);
+        assert_eq!(fol_rt_rel_cmp(a, b), 0);
+
+        assert_eq!(fol_rt_rel_add(b, extra.as_ptr() as *const u8), 1);
+        assert_eq!(fol_rt_rel_eq(a, b), 0);
+        assert_eq!(fol_rt_rel_eq(b, a), 0);
+        assert_eq!(fol_rt_rel_cmp(a, b), 1);
+        assert_eq!(fol_rt_rel_cmp(b, a), -1);
+
+        let generic = fol_rt_rel_new(
+            std::mem::size_of::<[i64; 2]>() as u64,
+            std::mem::align_of::<[i64; 2]>() as u64,
+            Some(cmp_pair_i64),
+        );
+        for row in &rows {
+            assert_eq!(fol_rt_rel_add(generic, row.as_ptr() as *const u8), 1);
+        }
+        assert_eq!(fol_rt_rel_eq(generic, a), 0);
+        assert_eq!(fol_rt_rel_eq(a, generic), 0);
+        assert_eq!(fol_rt_rel_cmp(generic, a), -1);
+        assert_eq!(fol_rt_rel_cmp(a, generic), 1);
+
+        extern "C" fn i64_pair_oob_pos(ctx: *mut u8) {
+            let mut out = [0i64; 2];
+            fol_rt_rel_get_at(ctx, 5, out.as_mut_ptr() as *mut u8);
+        }
+        extern "C" fn i64_pair_oob_neg(ctx: *mut u8) {
+            let mut out = [0i64; 2];
+            fol_rt_rel_get_at(ctx, -1, out.as_mut_ptr() as *mut u8);
+        }
+        extern "C" fn i64_pair_null_add(ctx: *mut u8) {
+            fol_rt_rel_add(ctx, std::ptr::null());
+        }
+        assert_eq!(fol_rt_logic_attempt(i64_pair_oob_pos, a), 0);
+        assert_eq!(fol_rt_logic_attempt(i64_pair_oob_neg, a), 0);
+        assert_eq!(fol_rt_logic_attempt(i64_pair_null_add, a), 0);
+
+        fol_rt_rel_drop(generic);
+        fol_rt_rel_drop(cloned);
+        fol_rt_rel_drop(b);
+        fol_rt_rel_drop(a);
+    }
+
+    #[test]
+    fn logic_recursive_i64_pair_transitive_closure_and_complete() {
+        let edges: [[i64; 2]; 4] = [[1, 2], [2, 3], [3, 4], [4, 1]];
+        let rec = fol_rt_rec_new_i64_pair();
+        for edge in &edges {
+            fol_rt_rec_insert(rec, edge.as_ptr() as *const u8);
+            fol_rt_rec_insert(rec, edge.as_ptr() as *const u8);
+        }
+        assert_eq!(fol_rt_rec_stable_len(rec), 0);
+        assert_eq!(fol_rt_rec_recent_len(rec), 0);
+        assert_eq!(fol_rt_rec_contains(rec, edges[0].as_ptr() as *const u8), 0);
+
+        let mut rounds = 0usize;
+        while fol_rt_rec_advance(rec) != 0 {
+            rounds += 1;
+            let stable_len = fol_rt_rec_stable_len(rec);
+            let recent_len = fol_rt_rec_recent_len(rec);
+            assert_eq!(stable_len, ((rounds - 1) * 4) as i64);
+            assert_eq!(recent_len, 4);
+
+            for i in 0..stable_len {
+                let mut row = [0i64; 2];
+                fol_rt_rec_stable_get_at(rec, i, row.as_mut_ptr() as *mut u8);
+                assert_eq!(fol_rt_rec_stable_has(rec, row.as_ptr() as *const u8), 1);
+                assert_eq!(fol_rt_rec_recent_has(rec, row.as_ptr() as *const u8), 0);
+                assert_eq!(fol_rt_rec_contains(rec, row.as_ptr() as *const u8), 1);
+            }
+
+            for i in 0..recent_len {
+                let mut row = [0i64; 2];
+                fol_rt_rec_recent_get_at(rec, i, row.as_mut_ptr() as *mut u8);
+                assert_eq!(fol_rt_rec_recent_has(rec, row.as_ptr() as *const u8), 1);
+                assert_eq!(fol_rt_rec_stable_has(rec, row.as_ptr() as *const u8), 0);
+                assert_eq!(fol_rt_rec_contains(rec, row.as_ptr() as *const u8), 1);
+                fol_rt_rec_insert(rec, row.as_ptr() as *const u8);
+                for edge in &edges {
+                    if row[1] == edge[0] {
+                        let derived = [row[0], edge[1]];
+                        fol_rt_rec_insert(rec, derived.as_ptr() as *const u8);
+                    }
+                }
+            }
+        }
+        assert_eq!(rounds, 4);
+        assert_eq!(fol_rt_rec_stable_len(rec), 16);
+        assert_eq!(fol_rt_rec_recent_len(rec), 0);
+
+        let completed = fol_rt_rec_complete(rec);
+        assert_eq!(fol_rt_rel_len(completed), 16);
+
+        let expected_rel = fol_rt_rel_new_i64_pair();
+        let mut expected = Vec::new();
+        for x in 1..=4 {
+            for y in 1..=4 {
+                let row = [x, y];
+                expected.push(row);
+                fol_rt_rel_add(expected_rel, row.as_ptr() as *const u8);
+            }
+        }
+        assert_eq!(fol_rt_rel_eq(completed, expected_rel), 1);
+        assert_eq!(fol_rt_rel_cmp(completed, expected_rel), 0);
+
+        let mut actual = Vec::new();
+        for i in 0..fol_rt_rel_len(completed) {
+            let mut row = [0i64; 2];
+            fol_rt_rel_get_at(completed, i, row.as_mut_ptr() as *mut u8);
+            actual.push(row);
+        }
+        assert_eq!(actual, expected);
+        fol_rt_rel_drop(expected_rel);
+        fol_rt_rel_drop(completed);
+
+        let early = fol_rt_rec_new_i64_pair();
+        fol_rt_rec_insert(early, edges[0].as_ptr() as *const u8);
+        assert_eq!(fol_rt_rec_advance(early), 1);
+        fol_rt_rec_insert(early, edges[1].as_ptr() as *const u8);
+        let merged = fol_rt_rec_complete(early);
+        assert_eq!(fol_rt_rel_len(merged), 2);
+        fol_rt_rel_drop(merged);
+
+        let dropped = fol_rt_rec_new_i64_pair();
+        fol_rt_rec_insert(dropped, edges[0].as_ptr() as *const u8);
+        fol_rt_rec_drop(dropped);
+    }
+
+    #[test]
+    fn logic_relation_index_i64_key_lookup_clear_and_null_checks() {
+        let rs = std::mem::size_of::<[i64; 2]>() as u64;
+        let ra = std::mem::align_of::<[i64; 2]>() as u64;
+        let idx = fol_rt_rel_index_new_i64_key(rs, ra);
+
+        let rows: [[i64; 2]; 4] = [[1, 10], [1, 20], [1, 30], [-2, 40]];
+        for row in &rows {
+            fol_rt_rel_index_insert(
+                idx,
+                &row[0] as *const i64 as *const u8,
+                row.as_ptr() as *const u8,
+            );
+        }
+
+        let k1 = 1i64;
+        let k2 = -2i64;
+        let k9 = 9i64;
+        assert_eq!(
+            fol_rt_rel_index_contains(idx, &k1 as *const i64 as *const u8),
+            1
+        );
+        assert_eq!(
+            fol_rt_rel_index_contains(idx, &k2 as *const i64 as *const u8),
+            1
+        );
+        assert_eq!(
+            fol_rt_rel_index_contains(idx, &k9 as *const i64 as *const u8),
+            0
+        );
+
+        let mut bucket_len = -1i64;
+        let bucket = fol_rt_rel_index_lookup(idx, &k1 as *const i64 as *const u8, &mut bucket_len);
+        assert!(!bucket.is_null());
+        assert_eq!(bucket_len, 3);
+
+        let mut found = Vec::new();
+        for pos in 0..bucket_len {
+            let mut row = [0i64; 2];
+            fol_rt_rel_bucket_get_at(bucket, pos, rs, row.as_mut_ptr() as *mut u8);
+            found.push(row);
+        }
+        assert_eq!(found, vec![[1, 10], [1, 20], [1, 30]]);
+
+        extern "C" fn insert_null_row_i64(ctx: *mut u8) {
+            let k = 7i64;
+            fol_rt_rel_index_insert(ctx, &k as *const i64 as *const u8, std::ptr::null());
+        }
+        extern "C" fn insert_null_key_i64(ctx: *mut u8) {
+            let row = [7i64, 70];
+            fol_rt_rel_index_insert(ctx, std::ptr::null(), row.as_ptr() as *const u8);
+        }
+        assert_eq!(fol_rt_logic_attempt(insert_null_row_i64, idx), 0);
+        assert_eq!(fol_rt_logic_attempt(insert_null_key_i64, idx), 0);
+        let k7 = 7i64;
+        assert_eq!(
+            fol_rt_rel_index_contains(idx, &k7 as *const i64 as *const u8),
+            0
+        );
+
+        fol_rt_rel_index_clear(idx);
+        assert_eq!(
+            fol_rt_rel_index_contains(idx, &k1 as *const i64 as *const u8),
+            0
+        );
+        assert!(
+            fol_rt_rel_index_lookup(idx, &k1 as *const i64 as *const u8, &mut bucket_len).is_null()
+        );
+        assert_eq!(bucket_len, 0);
+
+        fol_rt_rel_index_insert(
+            idx,
+            &k9 as *const i64 as *const u8,
+            [9i64, 90].as_ptr() as *const u8,
+        );
+        assert_eq!(
+            fol_rt_rel_index_contains(idx, &k9 as *const i64 as *const u8),
+            1
+        );
+
+        fol_rt_rel_index_drop(idx);
     }
 
     #[test]

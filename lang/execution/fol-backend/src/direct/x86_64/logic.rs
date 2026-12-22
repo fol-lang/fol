@@ -61,6 +61,73 @@ pub fn logic_call_thunk_symbol(routine_id: LoweredRoutineId) -> String {
     format!("__fol_logic_call_thunk_{}", routine_id.0)
 }
 
+fn is_i64_pair_columns(columns: &[ColumnType]) -> bool {
+    matches!(
+        columns,
+        [ColumnType::Int(IntType::I64), ColumnType::Int(IntType::I64)]
+    )
+}
+
+fn is_i64_key_columns(columns: &[ColumnType]) -> bool {
+    matches!(columns, [ColumnType::Int(IntType::I64)])
+}
+
+pub fn emit_rel_new(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    columns: &[ColumnType],
+    row_layout: &RowLayout,
+) {
+    if is_i64_pair_columns(columns) {
+        b.call_sym("fol_rt_rel_new_i64_pair");
+    } else {
+        let cmp_sym = ctx.queue_logic_row_cmp(columns);
+        b.mov_ri(RDI, row_layout.size as i64);
+        b.mov_ri(RSI, row_layout.align.max(1) as i64);
+        b.lea_sym(RDX, cmp_sym);
+        b.call_sym("fol_rt_rel_new");
+    }
+}
+
+fn emit_rec_new(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    columns: &[ColumnType],
+    row_layout: &RowLayout,
+) {
+    if is_i64_pair_columns(columns) {
+        b.call_sym("fol_rt_rec_new_i64_pair");
+    } else {
+        let cmp_sym = ctx.queue_logic_row_cmp(columns);
+        b.mov_ri(RDI, row_layout.size as i64);
+        b.mov_ri(RSI, row_layout.align.max(1) as i64);
+        b.lea_sym(RDX, cmp_sym);
+        b.call_sym("fol_rt_rec_new");
+    }
+}
+
+fn emit_rel_index_new(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    key_cols: &[ColumnType],
+    key_layout: &RowLayout,
+    row_layout: &RowLayout,
+) {
+    if is_i64_key_columns(key_cols) {
+        b.mov_ri(RDI, row_layout.size as i64);
+        b.mov_ri(RSI, row_layout.align.max(1) as i64);
+        b.call_sym("fol_rt_rel_index_new_i64_key");
+    } else {
+        let key_cmp = ctx.queue_logic_row_cmp(key_cols);
+        b.mov_ri(RDI, key_layout.size as i64);
+        b.mov_ri(RSI, key_layout.align.max(1) as i64);
+        b.lea_sym(RDX, key_cmp);
+        b.mov_ri(RCX, row_layout.size as i64);
+        b.mov_ri(R8, row_layout.align.max(1) as i64);
+        b.call_sym("fol_rt_rel_index_new");
+    }
+}
+
 fn emit_once_slot(ctx: &mut ModuleContext<'_>, sym: &str) {
     ctx.bss.data.push(DataItem::Align(8));
     ctx.bss.data.push(DataItem::Label {
@@ -271,7 +338,6 @@ fn emit_facts_fn(
 
     let columns = rel.column_types();
     let row_layout = column_row_layout(&columns)?;
-    let cmp_sym = ctx.queue_logic_row_cmp(&columns);
     let slot_sym = format!("__fol_logic_facts_once_{}_{}", pkg_num, rel_id.0);
     let init_sym = format!("__fol_logic_facts_init_{}_{}", pkg_num, rel_id.0);
     emit_once_slot(ctx, &slot_sym);
@@ -282,10 +348,7 @@ fn emit_facts_fn(
 
     let mut ib = FnBuilder::new(init_sym.clone());
     ib.emit_prologue(frame_size);
-    ib.mov_ri(RDI, row_layout.size as i64);
-    ib.mov_ri(RSI, row_layout.align.max(1) as i64);
-    ib.lea_sym(RDX, cmp_sym);
-    ib.call_sym("fol_rt_rel_new");
+    emit_rel_new(ctx, &mut ib, &columns, &row_layout);
     ib.mov_rr(RBX, RAX);
 
     for tuple in tuples {
@@ -654,17 +717,13 @@ fn emit_component_body<'m>(
     for &member in &stratum.relations {
         let cols = program.relation(member).column_types();
         let row_layout = column_row_layout(&cols)?;
-        let cmp_sym = g.ctx.queue_logic_row_cmp(&cols);
         let slot = g.frame.alloc(8, 8)?;
         g.member_slots.insert(member, slot);
-        g.b.mov_ri(RDI, row_layout.size as i64);
-        g.b.mov_ri(RSI, row_layout.align.max(1) as i64);
-        g.b.lea_sym(RDX, cmp_sym);
-        g.b.call_sym(if stratum.recursive {
-            "fol_rt_rec_new"
+        if stratum.recursive {
+            emit_rec_new(g.ctx, &mut g.b, &cols, &row_layout);
         } else {
-            "fol_rt_rel_new"
-        });
+            emit_rel_new(g.ctx, &mut g.b, &cols, &row_layout);
+        }
         g.b.store_gpr_to_mem(RBP, slot, RAX, 8);
     }
 
@@ -1053,16 +1112,10 @@ impl<'a, 'm> CompGen<'a, 'm> {
         }
         let key_cols = key_column_types(columns, mask);
         let key_layout = column_row_layout(&key_cols)?;
-        let key_cmp = self.ctx.queue_logic_row_cmp(&key_cols);
         let row_layout = column_row_layout(columns)?;
 
         let ix_slot = self.frame.alloc(8, 8)?;
-        self.b.mov_ri(RDI, key_layout.size as i64);
-        self.b.mov_ri(RSI, key_layout.align.max(1) as i64);
-        self.b.lea_sym(RDX, key_cmp);
-        self.b.mov_ri(RCX, row_layout.size as i64);
-        self.b.mov_ri(R8, row_layout.align.max(1) as i64);
-        self.b.call_sym("fol_rt_rel_index_new");
+        emit_rel_index_new(self.ctx, &mut self.b, &key_cols, &key_layout, &row_layout);
         self.b.store_gpr_to_mem(RBP, ix_slot, RAX, 8);
 
         self.emit_populate_index(
@@ -1093,18 +1146,12 @@ impl<'a, 'm> CompGen<'a, 'm> {
         }
         let key_cols = key_column_types(columns, mask);
         let key_layout = column_row_layout(&key_cols)?;
-        let key_cmp = self.ctx.queue_logic_row_cmp(&key_cols);
         let row_layout = column_row_layout(columns)?;
 
         let old_slot = self.frame.alloc(8, 8)?;
         let delta_slot = self.frame.alloc(8, 8)?;
         for &slot in &[old_slot, delta_slot] {
-            self.b.mov_ri(RDI, key_layout.size as i64);
-            self.b.mov_ri(RSI, key_layout.align.max(1) as i64);
-            self.b.lea_sym(RDX, key_cmp.clone());
-            self.b.mov_ri(RCX, row_layout.size as i64);
-            self.b.mov_ri(R8, row_layout.align.max(1) as i64);
-            self.b.call_sym("fol_rt_rel_index_new");
+            emit_rel_index_new(self.ctx, &mut self.b, &key_cols, &key_layout, &row_layout);
             self.b.store_gpr_to_mem(RBP, slot, RAX, 8);
             self.owned_indexes.push(slot);
         }
