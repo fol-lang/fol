@@ -366,13 +366,22 @@ fn assemble_standalone_asm_objects(
                 ),
             )
         })?;
-        let obj_bytes = asma::assemble_source_to_object(&src, TargetSpec::X86_64_LINUX_ELF)
-            .map_err(|e| {
-                BackendError::new(
-                    BackendErrorKind::EmissionFailure,
-                    format!("failed to assemble '{}': {e}", asm_path.display()),
-                )
-            })?;
+        let target_spec = match config.machine_target.arch() {
+            fol_types::TargetArch::X86_64 => TargetSpec::X86_64_LINUX_ELF,
+            fol_types::TargetArch::Aarch64 => TargetSpec::AARCH64_LINUX_ELF,
+            other => {
+                return Err(BackendError::new(
+                    BackendErrorKind::Unsupported,
+                    format!("standalone .asm assembly is unsupported for {:?}", other),
+                ));
+            }
+        };
+        let obj_bytes = asma::assemble_source_to_object(&src, target_spec).map_err(|e| {
+            BackendError::new(
+                BackendErrorKind::EmissionFailure,
+                format!("failed to assemble '{}': {e}", asm_path.display()),
+            )
+        })?;
         let digest = asma::content_digest_hex(&obj_bytes);
         let obj_path = asm_dir.join(format!("fol_asm_mod_{}.o", &digest[..16]));
         if !obj_path.exists() {

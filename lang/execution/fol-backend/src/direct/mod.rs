@@ -1,5 +1,6 @@
 //! Direct native development backend modules.
 
+pub mod aarch64;
 pub mod eligibility;
 pub mod layout;
 pub mod link;
@@ -11,9 +12,10 @@ pub mod x86_64;
 #[cfg(test)]
 mod tests;
 
+pub use aarch64::emit_aarch64_object;
 pub use eligibility::{
-    check_direct_eligibility, is_supported_runtime_hook, DirectEligibilityPlan,
-    DirectIneligibleReason, SUPPORTED_RUNTIME_HOOKS,
+    check_aarch64_object_entry_eligibility, check_direct_eligibility, is_supported_runtime_hook,
+    DirectEligibilityPlan, DirectIneligibleReason, SUPPORTED_RUNTIME_HOOKS,
 };
 pub use layout::{
     align_up, checked_align_up, EntryLayout, EntryVariantLayout, FieldOffset, FrameLayout,
@@ -49,7 +51,16 @@ pub fn emit_direct_dev_binary_with_plan(
     plan: &DirectEligibilityPlan,
 ) -> BackendResult<BackendArtifact> {
     crate::progress::notify(crate::BackendProgressEvent::Codegen);
-    let obj_bytes = emit_x86_64_object(session, config, plan)?;
+    let obj_bytes = match config.machine_target.arch() {
+        fol_types::TargetArch::X86_64 => emit_x86_64_object(session, config, plan)?,
+        fol_types::TargetArch::Aarch64 => emit_aarch64_object(session, config, plan)?,
+        other => {
+            return Err(BackendError::new(
+                BackendErrorKind::Unsupported,
+                format!("direct backend does not support architecture {:?}", other),
+            ));
+        }
+    };
     link_direct_dev_binary(session, config, output_root, plan, &obj_bytes)
 }
 

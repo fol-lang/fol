@@ -1,4 +1,4 @@
-//! Deterministic type, ABI, and stack-frame layout calculations for the direct x86_64 backend.
+//! Deterministic type, ABI, and stack-frame layout calculations for the direct backend.
 
 use crate::{BackendError, BackendErrorKind, BackendResult};
 use fol_lower::{
@@ -6,7 +6,7 @@ use fol_lower::{
     LoweredType, LoweredTypeDeclKind, LoweredTypeId, LoweredVariantLayout, LoweredWorkspace,
 };
 use fol_resolver::{PackageIdentity, SymbolId};
-use fol_types::{FloatWidth, IntWidth};
+use fol_types::{FloatWidth, IntWidth, TargetArch};
 use std::collections::{HashMap, HashSet};
 
 const CALLEE_SAVED_BYTES: u64 = 16;
@@ -362,6 +362,7 @@ pub struct FrameLayout {
 
 pub struct LayoutCache<'a> {
     workspace: &'a LoweredWorkspace,
+    arch: TargetArch,
     record_decls_by_type: HashMap<LoweredTypeId, Vec<LoweredFieldLayout>>,
     entry_decls_by_type: HashMap<LoweredTypeId, Vec<LoweredVariantLayout>>,
     record_decls_by_symbol: HashMap<(PackageIdentity, SymbolId), Vec<LoweredFieldLayout>>,
@@ -378,6 +379,10 @@ pub struct LayoutCache<'a> {
 
 impl<'a> LayoutCache<'a> {
     pub fn new(workspace: &'a LoweredWorkspace) -> Self {
+        Self::new_for_arch(workspace, TargetArch::X86_64)
+    }
+
+    pub fn new_for_arch(workspace: &'a LoweredWorkspace, arch: TargetArch) -> Self {
         let mut record_decls_by_type = HashMap::new();
         let mut entry_decls_by_type = HashMap::new();
         let mut record_decls_by_symbol = HashMap::new();
@@ -421,6 +426,7 @@ impl<'a> LayoutCache<'a> {
 
         Self {
             workspace,
+            arch,
             record_decls_by_type,
             entry_decls_by_type,
             record_decls_by_symbol,
@@ -434,6 +440,10 @@ impl<'a> LayoutCache<'a> {
             entries: HashMap::new(),
             shells: HashMap::new(),
         }
+    }
+
+    pub fn arch(&self) -> TargetArch {
+        self.arch
     }
 
     pub fn record_name_of(&self, type_id: LoweredTypeId) -> Option<&str> {
@@ -685,7 +695,11 @@ impl<'a> LayoutCache<'a> {
                 (false, ReturnLoc::Void, TypeLayout::ZERO, None)
             };
 
-        let mut next_gpr: u8 = if has_sret { 1 } else { 0 };
+        let (max_gpr, sret_consumes_gpr) = match self.arch {
+            TargetArch::Aarch64 => (8u8, false),
+            _ => (6u8, true),
+        };
+        let mut next_gpr: u8 = if has_sret && sret_consumes_gpr { 1 } else { 0 };
         let mut next_xmm: u8 = 0;
         let mut next_stack_offset: i64 = 16;
 
@@ -723,7 +737,7 @@ impl<'a> LayoutCache<'a> {
                         (loc, false)
                     }
                     ValueClass::Aggregate => {
-                        let loc = if next_gpr < 6 {
+                        let loc = if next_gpr < max_gpr {
                             let reg = ParamLoc::RegGpr(next_gpr);
                             next_gpr += 1;
                             reg
@@ -739,7 +753,7 @@ impl<'a> LayoutCache<'a> {
                     | ValueClass::Bool
                     | ValueClass::Char
                     | ValueClass::Ptr => {
-                        let loc = if next_gpr < 6 {
+                        let loc = if next_gpr < max_gpr {
                             let reg = ParamLoc::RegGpr(next_gpr);
                             next_gpr += 1;
                             reg
@@ -1991,5 +2005,73 @@ mod tests {
         assert_eq!(abi.params[2].loc, ParamLoc::None);
         assert_eq!(abi.params[3].loc, ParamLoc::RegGpr(1));
         assert_eq!(abi.stack_arg_bytes, 0);
+    }
+
+    #[test]
+    fn aapcs64_abi_uses_eight_gprs_x8_sret_eight_fp_regs_and_16b_frame_alignment() {
+        let mut table = LoweredTypeTable::new();
+        let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+        let t_f64 = table.intern_builtin(LoweredBuiltinType::Float(FloatWidth::F64));
+        let t_bool = table.intern_builtin(LoweredBuiltinType::Bool);
+        let t_rec = table.intern(LoweredType::Record {
+            fields: BTreeMap::from([("a".to_string(), t_i64), ("b".to_string(), t_i64)]),
+            finalized: false,
+            nominal: Some("app::Pair".to_string()),
+        });
+
+        // 10 GPR args + sret return: x8 holds sret, so x0..x7 hold args 0..7 and stack holds 8..9.
+        let sig_gpr = LoweredRoutineType {
+            params: vec![
+                t_i64, t_i64, t_i64, t_i64, t_i64, t_i64, t_i64, t_i64, t_i64, t_i64,
+            ],
+            return_type: Some(t_rec),
+            error_type: None,
+        };
+        let ws = empty_workspace_with_table(table.clone(), BTreeMap::new());
+        let mut cache = LayoutCache::new_for_arch(&ws, fol_types::TargetArch::Aarch64);
+        assert_eq!(cache.arch(), fol_types::TargetArch::Aarch64);
+
+        let abi_gpr = cache.signature_abi(None, &sig_gpr).unwrap();
+        assert!(abi_gpr.has_sret);
+        assert_eq!(abi_gpr.return_loc, ReturnLoc::Sret);
+        for i in 0..8 {
+            assert_eq!(abi_gpr.params[i].loc, ParamLoc::RegGpr(i as u8));
+        }
+        assert_eq!(abi_gpr.params[8].loc, ParamLoc::StackArg(16));
+        assert_eq!(abi_gpr.params[9].loc, ParamLoc::StackArg(24));
+        assert_eq!(abi_gpr.stack_arg_bytes, 16);
+
+        // 10 FP args: d0..d7 hold args 0..7 and stack holds 8..9 at +16, +24.
+        let sig_fp = LoweredRoutineType {
+            params: vec![
+                t_f64, t_f64, t_f64, t_f64, t_f64, t_f64, t_f64, t_f64, t_f64, t_f64,
+            ],
+            return_type: Some(t_f64),
+            error_type: None,
+        };
+        let abi_fp = cache.signature_abi(None, &sig_fp).unwrap();
+        assert!(!abi_fp.has_sret);
+        assert_eq!(abi_fp.return_loc, ReturnLoc::Xmm0);
+        for i in 0..8 {
+            assert_eq!(abi_fp.params[i].loc, ParamLoc::RegXmm(i as u8));
+        }
+        assert_eq!(abi_fp.params[8].loc, ParamLoc::StackArg(16));
+        assert_eq!(abi_fp.params[9].loc, ParamLoc::StackArg(24));
+        assert_eq!(abi_fp.stack_arg_bytes, 16);
+
+        // Frame alignment check on AArch64.
+        let sig_id = table.intern(LoweredType::Routine(sig_gpr));
+        let ws2 = empty_workspace_with_table(table, BTreeMap::new());
+        let mut cache2 = LayoutCache::new_for_arch(&ws2, fol_types::TargetArch::Aarch64);
+        let mut routine = LoweredRoutine::new(LoweredRoutineId(0), "arm_fn", LoweredBlockId(0));
+        routine.signature = Some(sig_id);
+        let l0 = routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(0),
+            type_id: Some(t_bool),
+            name: Some("flag".to_string()),
+        });
+        let frame = cache2.frame_layout(&routine).unwrap();
+        assert_eq!(frame.frame_size % 16, 0);
+        assert!(frame.local_offsets[&l0] < -(CALLEE_SAVED_BYTES as i64));
     }
 }
