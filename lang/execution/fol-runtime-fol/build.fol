@@ -27,7 +27,10 @@ pro[] build(): non = {
     lib.add_asm("src/rec.asm");
     lib.add_asm("src/rc.asm");
     lib.add_asm("src/handle.asm");
+    lib.add_asm("src/int.asm");
+    lib.add_asm("src/math.asm");
     lib.add_asm("src/args.asm");
+    lib.add_asm("src/entry.asm");
     graph.install(lib);
     return;
 };
