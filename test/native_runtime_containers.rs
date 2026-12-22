@@ -167,6 +167,9 @@ fn symbol(lib: *mut c_void, name: &str) -> *mut c_void {
     getter()
 }
 
+/// The C library routines the archive may import.
+const IMPORTS: [&str; 3] = ["dlopen", "dlsym", "dlerror"];
+
 /// The software path of the fused multiply-add.
 const FMA_SOFT: &str = "__fol_rt_fma_soft";
 
@@ -202,7 +205,7 @@ fn library() -> &'static Path {
         for line in String::from_utf8_lossy(&undefined.stdout).lines() {
             if let Some(name) = line.trim().strip_prefix("U ") {
                 assert!(
-                    name.contains("fol_"),
+                    name.contains("fol_") || IMPORTS.contains(&name),
                     "the archive depends on the foreign symbol {name}"
                 );
             }
@@ -217,7 +220,7 @@ fn library() -> &'static Path {
         std::fs::write(&shim, code).unwrap();
         let shared = fixture.path().join("libpure.so");
         run(Command::new("cc")
-            .args(["-shared", "-fPIC", "-nostdlib", "-o"])
+            .args(["-shared", "-fPIC", "-o"])
             .arg(&shared)
             .arg(&shim)
             .arg("-Wl,--whole-archive")

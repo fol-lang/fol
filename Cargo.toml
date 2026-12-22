@@ -103,6 +103,14 @@ path = "test/native_runtime_str.rs"
 name = "native_runtime_math"
 path = "test/native_runtime_math.rs"
 
+[[test]]
+name = "native_runtime_logic"
+path = "test/native_runtime_logic.rs"
+
+[[test]]
+name = "native_runtime_foreign"
+path = "test/native_runtime_foreign.rs"
+
 # M5's scalar C export slice. Builds a FOL library, installs it, and compiles a
 # C program against the installed prefix using the generated header.
 [[test]]
