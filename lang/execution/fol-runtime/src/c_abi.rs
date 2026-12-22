@@ -242,10 +242,104 @@ fn normalize_align(align: u64) -> usize {
         .unwrap_or_else(|| abort_fault("fol runtime fault: invalid alignment"))
 }
 
+const STR_BUMP_CHUNK_SIZE: usize = 64 * 1024;
+const STR_BUMP_MAX_INLINE: usize = 4096;
+
+const fn build_ascii_single_bytes() -> [u8; 128] {
+    let mut table = [0u8; 128];
+    let mut i = 0;
+    while i < 128 {
+        table[i] = i as u8;
+        i += 1;
+    }
+    table
+}
+
+static ASCII_SINGLE_BYTE: [u8; 128] = build_ascii_single_bytes();
+
+const DEC_DIGITS_LUT: &[u8; 200] = b"\
+0001020304050607080910111213141516171819\
+2021222324252627282930313233343536373839\
+4041424344454647484950515253545556575859\
+6061626364656667686970717273747576777879\
+8081828384858687888990919293949596979899";
+
+// Thread-local bump allocator for immutable FolCStr payloads.
+struct StrBump {
+    ptr: *mut u8,
+    pos: usize,
+    cap: usize,
+}
+
+impl StrBump {
+    const fn new() -> Self {
+        Self {
+            ptr: std::ptr::null_mut(),
+            pos: 0,
+            cap: 0,
+        }
+    }
+
+    #[inline]
+    fn alloc_zeroed(&mut self, len: usize) -> *mut u8 {
+        if len == 0 {
+            return EMPTY_C_STR_BUF.as_ptr() as *mut u8;
+        }
+        if len > STR_BUMP_MAX_INLINE {
+            let layout = Layout::from_size_align(len, 1)
+                .unwrap_or_else(|_| abort_fault("fol runtime fault: string length overflow"));
+            let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
+            if ptr.is_null() {
+                abort_fault("fol runtime fault: string allocation failed");
+            }
+            return ptr;
+        }
+        let Some(next) = self.pos.checked_add(len) else {
+            return self.alloc_new_chunk(len);
+        };
+        if next <= self.cap {
+            let out = unsafe { self.ptr.add(self.pos) };
+            self.pos = next;
+            return out;
+        }
+        self.alloc_new_chunk(len)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn alloc_new_chunk(&mut self, len: usize) -> *mut u8 {
+        let cap = STR_BUMP_CHUNK_SIZE.max(len);
+        let layout = Layout::from_size_align(cap, 16)
+            .unwrap_or_else(|_| abort_fault("fol runtime fault: string allocation failed"));
+        let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
+        if ptr.is_null() {
+            abort_fault("fol runtime fault: string allocation failed");
+        }
+        self.ptr = ptr;
+        self.pos = len;
+        self.cap = cap;
+        ptr
+    }
+}
+
+thread_local! {
+    static STR_BUMP: UnsafeCell<StrBump> = const { UnsafeCell::new(StrBump::new()) };
+}
+
+#[inline]
 fn empty_c_str() -> FolCStr {
     FolCStr {
         ptr: EMPTY_C_STR_BUF.as_ptr(),
         len: 0,
+    }
+}
+
+#[inline]
+fn ascii_byte_c_str(byte: u8) -> FolCStr {
+    debug_assert!(byte < 128);
+    FolCStr {
+        ptr: unsafe { ASCII_SINGLE_BYTE.as_ptr().add(byte as usize) },
+        len: 1,
     }
 }
 
@@ -255,34 +349,115 @@ fn checked_c_str_capacity(len: usize) -> usize {
         .unwrap_or_else(|| abort_fault("fol runtime fault: string length overflow"))
 }
 
+#[inline]
+fn alloc_c_str_zeroed(len: usize) -> *mut u8 {
+    debug_assert!(len > 0);
+    if len > isize::MAX as usize {
+        abort_fault("fol runtime fault: string length overflow");
+    }
+    STR_BUMP.with(|cell| unsafe { (*cell.get()).alloc_zeroed(len) })
+}
+
+#[inline]
+fn alloc_c_str_try_write<F>(len: usize, f: F) -> FolCStr
+where
+    F: FnOnce(&mut [u8]) -> bool,
+{
+    if len == 0 {
+        return empty_c_str();
+    }
+    if len > isize::MAX as usize {
+        abort_fault("fol runtime fault: string length overflow");
+    }
+    if len <= STR_BUMP_MAX_INLINE {
+        let (dst_ptr, chunk_ptr, end_pos) = STR_BUMP.with(|cell| unsafe {
+            let bump = &mut *cell.get();
+            let dst_ptr = bump.alloc_zeroed(len);
+            (dst_ptr, bump.ptr, bump.pos)
+        });
+        let dst = unsafe { std::slice::from_raw_parts_mut(dst_ptr, len) };
+        if f(dst) {
+            return FolCStr {
+                ptr: dst_ptr as *const u8,
+                len: len as u64,
+            };
+        }
+        dst.fill(0);
+        STR_BUMP.with(|cell| unsafe {
+            let bump = &mut *cell.get();
+            if bump.ptr == chunk_ptr && bump.pos == end_pos {
+                bump.pos -= len;
+            }
+        });
+        return empty_c_str();
+    }
+    let mut buf = vec![0u8; len];
+    if !f(&mut buf) {
+        return empty_c_str();
+    }
+    let ptr = buf.as_ptr();
+    std::mem::forget(buf);
+    FolCStr {
+        ptr,
+        len: len as u64,
+    }
+}
+
+#[inline]
 fn alloc_c_str_from_bytes(bytes: &[u8]) -> FolCStr {
     if bytes.is_empty() {
         return empty_c_str();
     }
-    let cap = checked_c_str_capacity(bytes.len());
-    let len = bytes.len() as u64;
-    let mut owned = Vec::with_capacity(cap);
-    owned.extend_from_slice(bytes);
-    owned.push(0);
-    let ptr = Box::into_raw(owned.into_boxed_slice()) as *const u8;
-    FolCStr { ptr, len }
+    let len = bytes.len();
+    let ptr = alloc_c_str_zeroed(len);
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, len);
+    }
+    FolCStr {
+        ptr: ptr as *const u8,
+        len: len as u64,
+    }
 }
 
-fn alloc_c_str_from_string(mut value: String) -> FolCStr {
+#[inline]
+fn alloc_c_str_from_string(value: String) -> FolCStr {
     if value.is_empty() {
         return empty_c_str();
     }
-    let _ = checked_c_str_capacity(value.len());
-    let len = value.len() as u64;
-    value.push('\0');
-    let ptr = Box::into_raw(value.into_bytes().into_boxed_slice()) as *const u8;
-    FolCStr { ptr, len }
+    let len = value.len();
+    if len <= STR_BUMP_MAX_INLINE {
+        return alloc_c_str_from_bytes(value.as_bytes());
+    }
+    if len > isize::MAX as usize {
+        abort_fault("fol runtime fault: string length overflow");
+    }
+    let bytes = value.into_bytes();
+    let ptr = bytes.as_ptr();
+    std::mem::forget(bytes);
+    FolCStr {
+        ptr,
+        len: len as u64,
+    }
 }
 
+#[inline]
 fn alloc_c_str_from_fol_str(value: crate::memo::FolStr) -> FolCStr {
+    let bytes = value.as_str().as_bytes();
+    if bytes.is_empty() {
+        return empty_c_str();
+    }
+    if bytes.len() <= STR_BUMP_MAX_INLINE {
+        return alloc_c_str_from_bytes(bytes);
+    }
     alloc_c_str_from_string(value.into_inner())
 }
 
+#[inline]
+fn is_ascii_unicode_whitespace(b: u8) -> bool {
+    b == b' ' || (0x09..=0x0d).contains(&b)
+}
+
+#[inline]
 fn write_c_str(out: *mut FolCStr, value: FolCStr) {
     if !out.is_null() {
         unsafe {
@@ -291,6 +466,7 @@ fn write_c_str(out: *mut FolCStr, value: FolCStr) {
     }
 }
 
+#[inline]
 unsafe fn slice_from_c_str<'a>(ptr: *const u8, len: u64) -> &'a [u8] {
     if ptr.is_null() || len == 0 {
         return &[];
@@ -302,8 +478,13 @@ unsafe fn slice_from_c_str<'a>(ptr: *const u8, len: u64) -> &'a [u8] {
     std::slice::from_raw_parts(ptr, byte_len)
 }
 
+#[inline]
 unsafe fn cow_str_from_c_str<'a>(ptr: *const u8, len: u64) -> Cow<'a, str> {
-    String::from_utf8_lossy(slice_from_c_str(ptr, len))
+    let bytes = slice_from_c_str(ptr, len);
+    if crate::simd::utf8_valid_prefix_len(bytes) == bytes.len() {
+        return Cow::Borrowed(std::str::from_utf8_unchecked(bytes));
+    }
+    String::from_utf8_lossy(bytes)
 }
 
 fn decode_char(code: u32) -> char {
@@ -716,6 +897,9 @@ pub extern "C" fn fol_rt_str_concat(
     b_len: u64,
     out: *mut FolCStr,
 ) {
+    if out.is_null() {
+        return;
+    }
     let a = unsafe { slice_from_c_str(a_ptr, a_len) };
     let b = unsafe { slice_from_c_str(b_ptr, b_len) };
     let total = a
@@ -726,16 +910,19 @@ pub extern "C" fn fol_rt_str_concat(
         write_c_str(out, empty_c_str());
         return;
     }
-    let cap = checked_c_str_capacity(total);
-    let mut buf = Vec::with_capacity(cap);
-    buf.extend_from_slice(a);
-    buf.extend_from_slice(b);
-    buf.push(0);
-    let ptr = Box::into_raw(buf.into_boxed_slice()) as *const u8;
+    let dst = alloc_c_str_zeroed(total);
+    unsafe {
+        if !a.is_empty() {
+            std::ptr::copy_nonoverlapping(a.as_ptr(), dst, a.len());
+        }
+        if !b.is_empty() {
+            std::ptr::copy_nonoverlapping(b.as_ptr(), dst.add(a.len()), b.len());
+        }
+    }
     write_c_str(
         out,
         FolCStr {
-            ptr,
+            ptr: dst as *const u8,
             len: total as u64,
         },
     );
@@ -766,12 +953,23 @@ pub extern "C" fn fol_rt_str_eq(a_ptr: *const u8, a_len: u64, b_ptr: *const u8, 
 
 #[no_mangle]
 pub extern "C" fn fol_rt_str_char_len(ptr: *const u8, len: u64) -> i64 {
-    let text = unsafe { cow_str_from_c_str(ptr, len) };
+    let bytes = unsafe { slice_from_c_str(ptr, len) };
+    if crate::simd::is_ascii_simd(bytes) {
+        return bytes.len() as i64;
+    }
+    if crate::simd::utf8_valid_prefix_len(bytes) == bytes.len() {
+        return crate::simd::count_utf8_chars(bytes) as i64;
+    }
+    let text = String::from_utf8_lossy(bytes);
     crate::std::str_char_len(text.as_ref())
 }
 
 #[no_mangle]
 pub extern "C" fn fol_rt_str_width(ptr: *const u8, len: u64) -> i64 {
+    let bytes = unsafe { slice_from_c_str(ptr, len) };
+    if crate::simd::is_ascii_simd(bytes) {
+        return crate::simd::ascii_printable_count(bytes) as i64;
+    }
     let text = unsafe { cow_str_from_c_str(ptr, len) };
     crate::std::str_width(text.as_ref())
 }
@@ -789,13 +987,53 @@ pub extern "C" fn fol_rt_str_sub(
     count: i64,
     out: *mut FolCStr,
 ) {
+    if out.is_null() {
+        return;
+    }
+    let bytes = unsafe { slice_from_c_str(ptr, len) };
+    if crate::simd::is_ascii_simd(bytes) {
+        let total = bytes.len();
+        let from = start.clamp(0, total as i64) as usize;
+        let until = (start.max(0) as usize)
+            .saturating_add(count.max(0) as usize)
+            .min(total)
+            .max(from);
+        write_c_str(out, alloc_c_str_from_bytes(&bytes[from..until]));
+        return;
+    }
     let text = unsafe { cow_str_from_c_str(ptr, len) };
-    let result = crate::std::str_sub(text.as_ref(), start, count);
-    write_c_str(out, alloc_c_str_from_fol_str(result));
+    let source = text.as_ref();
+    let total = source.len();
+    let mut from = start.clamp(0, total as i64) as usize;
+    while from < total && !source.is_char_boundary(from) {
+        from += 1;
+    }
+    let mut until = (start.max(0) as usize)
+        .saturating_add(count.max(0) as usize)
+        .min(total)
+        .max(from);
+    while until < total && !source.is_char_boundary(until) {
+        until += 1;
+    }
+    write_c_str(out, alloc_c_str_from_bytes(&source.as_bytes()[from..until]));
 }
 
 #[no_mangle]
 pub extern "C" fn fol_rt_str_char(ptr: *const u8, len: u64, idx: i64) -> u32 {
+    let bytes = unsafe { slice_from_c_str(ptr, len) };
+    if crate::simd::is_ascii_simd(bytes) {
+        if let Some(&b) = usize::try_from(idx).ok().and_then(|i| bytes.get(i)) {
+            return u32::from(b);
+        }
+        if has_active_attempt() {
+            try_abort_active_attempt();
+            abort_fault("fol runtime fault: char index out of bounds");
+        }
+        let char_len = bytes.len();
+        abort_fault(&format!(
+            "fol runtime fault: char index out of bounds: the char len is {char_len} but the index is {idx}"
+        ));
+    }
     let text = unsafe { cow_str_from_c_str(ptr, len) };
     match usize::try_from(idx).ok().and_then(|i| text.chars().nth(i)) {
         Some(ch) => ch as u32,
@@ -825,14 +1063,30 @@ pub extern "C" fn fol_rt_str_byte(ptr: *const u8, len: u64, idx: i64) -> i64 {
 
 #[no_mangle]
 pub extern "C" fn fol_rt_byte_to_str(b: i64, out: *mut FolCStr) {
-    let result = crate::std::byte_to_str(b);
-    write_c_str(out, alloc_c_str_from_bytes(result.as_str().as_bytes()));
+    if out.is_null() {
+        return;
+    }
+    if (0..=127).contains(&b) {
+        write_c_str(out, ascii_byte_c_str(b as u8));
+    } else {
+        write_c_str(out, empty_c_str());
+    }
 }
 
 #[no_mangle]
 pub extern "C" fn fol_rt_chr_to_str(c: u32, out: *mut FolCStr) {
-    let result = crate::builtins::chr_to_str(decode_char(c));
-    write_c_str(out, alloc_c_str_from_bytes(result.as_str().as_bytes()));
+    if out.is_null() {
+        return;
+    }
+    let ch = decode_char(c);
+    let code = ch as u32;
+    if code < 128 {
+        write_c_str(out, ascii_byte_c_str(code as u8));
+        return;
+    }
+    let mut buf = [0u8; 4];
+    let encoded = ch.encode_utf8(&mut buf);
+    write_c_str(out, alloc_c_str_from_bytes(encoded.as_bytes()));
 }
 
 #[no_mangle]
@@ -842,8 +1096,15 @@ pub extern "C" fn fol_rt_str_find(
     n_ptr: *const u8,
     n_len: u64,
 ) -> i64 {
-    let haystack = unsafe { cow_str_from_c_str(h_ptr, h_len) };
-    let needle = unsafe { cow_str_from_c_str(n_ptr, n_len) };
+    let h_bytes = unsafe { slice_from_c_str(h_ptr, h_len) };
+    let n_bytes = unsafe { slice_from_c_str(n_ptr, n_len) };
+    if crate::simd::utf8_valid_prefix_len(h_bytes) == h_bytes.len()
+        && crate::simd::utf8_valid_prefix_len(n_bytes) == n_bytes.len()
+    {
+        return crate::simd::find_subslice(h_bytes, n_bytes).map_or(-1, |idx| idx as i64);
+    }
+    let haystack = String::from_utf8_lossy(h_bytes);
+    let needle = String::from_utf8_lossy(n_bytes);
     crate::std::str_find(haystack.as_ref(), needle.as_ref())
 }
 
@@ -855,6 +1116,18 @@ pub extern "C" fn fol_rt_str_find_from(
     n_len: u64,
     start: i64,
 ) -> i64 {
+    let Ok(start_idx) = usize::try_from(start) else {
+        return -1;
+    };
+    let h_bytes = unsafe { slice_from_c_str(h_ptr, h_len) };
+    let n_bytes = unsafe { slice_from_c_str(n_ptr, n_len) };
+    if crate::simd::is_ascii_simd(h_bytes) && crate::simd::is_ascii_simd(n_bytes) {
+        if start_idx > h_bytes.len() {
+            return -1;
+        }
+        return crate::simd::find_subslice(&h_bytes[start_idx..], n_bytes)
+            .map_or(-1, |hit| (start_idx + hit) as i64);
+    }
     let haystack = unsafe { cow_str_from_c_str(h_ptr, h_len) };
     let needle = unsafe { cow_str_from_c_str(n_ptr, n_len) };
     crate::std::str_find_from(haystack.as_ref(), needle.as_ref(), start)
@@ -870,6 +1143,71 @@ pub extern "C" fn fol_rt_str_replace(
     t_len: u64,
     out: *mut FolCStr,
 ) {
+    if out.is_null() {
+        return;
+    }
+    let s_bytes = unsafe { slice_from_c_str(s_ptr, s_len) };
+    let f_bytes = unsafe { slice_from_c_str(f_ptr, f_len) };
+    let t_bytes = unsafe { slice_from_c_str(t_ptr, t_len) };
+    if crate::simd::is_ascii_simd(s_bytes)
+        && crate::simd::is_ascii_simd(f_bytes)
+        && crate::simd::is_ascii_simd(t_bytes)
+    {
+        if f_bytes.is_empty() {
+            write_c_str(out, alloc_c_str_from_bytes(s_bytes));
+            return;
+        }
+        let Some(first) = crate::simd::find_subslice(s_bytes, f_bytes) else {
+            write_c_str(out, alloc_c_str_from_bytes(s_bytes));
+            return;
+        };
+        let flen = f_bytes.len();
+        if flen == t_bytes.len() {
+            let dst_ptr = alloc_c_str_zeroed(s_bytes.len());
+            let dst = unsafe { std::slice::from_raw_parts_mut(dst_ptr, s_bytes.len()) };
+            dst.copy_from_slice(s_bytes);
+            let mut pos = first;
+            loop {
+                dst[pos..pos + flen].copy_from_slice(t_bytes);
+                let next_start = pos + flen;
+                let Some(rel) = crate::simd::find_subslice(&s_bytes[next_start..], f_bytes) else {
+                    break;
+                };
+                pos = next_start + rel;
+            }
+            write_c_str(
+                out,
+                FolCStr {
+                    ptr: dst_ptr as *const u8,
+                    len: s_bytes.len() as u64,
+                },
+            );
+            return;
+        }
+        let mut buf = Vec::with_capacity(s_bytes.len());
+        let mut cursor = 0usize;
+        let mut hit = first;
+        loop {
+            buf.extend_from_slice(&s_bytes[cursor..hit]);
+            buf.extend_from_slice(t_bytes);
+            cursor = hit + flen;
+            let Some(rel) = crate::simd::find_subslice(&s_bytes[cursor..], f_bytes) else {
+                break;
+            };
+            hit = cursor + rel;
+        }
+        buf.extend_from_slice(&s_bytes[cursor..]);
+        let res = if buf.len() <= STR_BUMP_MAX_INLINE {
+            alloc_c_str_from_bytes(&buf)
+        } else {
+            let len = buf.len() as u64;
+            let ptr = buf.as_ptr();
+            std::mem::forget(buf);
+            FolCStr { ptr, len }
+        };
+        write_c_str(out, res);
+        return;
+    }
     let text = unsafe { cow_str_from_c_str(s_ptr, s_len) };
     let from = unsafe { cow_str_from_c_str(f_ptr, f_len) };
     let to = unsafe { cow_str_from_c_str(t_ptr, t_len) };
@@ -879,23 +1217,82 @@ pub extern "C" fn fol_rt_str_replace(
 
 #[no_mangle]
 pub extern "C" fn fol_rt_str_trim(ptr: *const u8, len: u64, out: *mut FolCStr) {
+    if out.is_null() {
+        return;
+    }
+    let bytes = unsafe { slice_from_c_str(ptr, len) };
+    if bytes.is_empty() {
+        write_c_str(out, empty_c_str());
+        return;
+    }
+    if crate::simd::is_ascii_simd(bytes) {
+        let mut start = 0usize;
+        let mut end = bytes.len();
+        while start < end && is_ascii_unicode_whitespace(bytes[start]) {
+            start += 1;
+        }
+        while end > start && is_ascii_unicode_whitespace(bytes[end - 1]) {
+            end -= 1;
+        }
+        write_c_str(out, alloc_c_str_from_bytes(&bytes[start..end]));
+        return;
+    }
     let text = unsafe { cow_str_from_c_str(ptr, len) };
-    let result = crate::std::str_trim(text.as_ref());
-    write_c_str(out, alloc_c_str_from_fol_str(result));
+    write_c_str(out, alloc_c_str_from_bytes(text.trim().as_bytes()));
 }
 
 #[no_mangle]
 pub extern "C" fn fol_rt_str_upper(ptr: *const u8, len: u64, out: *mut FolCStr) {
+    if out.is_null() {
+        return;
+    }
+    let bytes = unsafe { slice_from_c_str(ptr, len) };
+    if bytes.is_empty() {
+        write_c_str(out, empty_c_str());
+        return;
+    }
+    if crate::simd::is_ascii_simd(bytes) {
+        let dst_ptr = alloc_c_str_zeroed(bytes.len());
+        let dst = unsafe { std::slice::from_raw_parts_mut(dst_ptr, bytes.len()) };
+        crate::simd::ascii_change_case(bytes, dst, true);
+        write_c_str(
+            out,
+            FolCStr {
+                ptr: dst_ptr as *const u8,
+                len: bytes.len() as u64,
+            },
+        );
+        return;
+    }
     let text = unsafe { cow_str_from_c_str(ptr, len) };
-    let result = crate::std::str_upper(text.as_ref());
-    write_c_str(out, alloc_c_str_from_fol_str(result));
+    write_c_str(out, alloc_c_str_from_string(text.to_uppercase()));
 }
 
 #[no_mangle]
 pub extern "C" fn fol_rt_str_lower(ptr: *const u8, len: u64, out: *mut FolCStr) {
+    if out.is_null() {
+        return;
+    }
+    let bytes = unsafe { slice_from_c_str(ptr, len) };
+    if bytes.is_empty() {
+        write_c_str(out, empty_c_str());
+        return;
+    }
+    if crate::simd::is_ascii_simd(bytes) {
+        let dst_ptr = alloc_c_str_zeroed(bytes.len());
+        let dst = unsafe { std::slice::from_raw_parts_mut(dst_ptr, bytes.len()) };
+        crate::simd::ascii_change_case(bytes, dst, false);
+        write_c_str(
+            out,
+            FolCStr {
+                ptr: dst_ptr as *const u8,
+                len: bytes.len() as u64,
+            },
+        );
+        return;
+    }
     let text = unsafe { cow_str_from_c_str(ptr, len) };
-    let result = crate::std::str_lower(text.as_ref());
-    write_c_str(out, alloc_c_str_from_fol_str(result));
+    write_c_str(out, alloc_c_str_from_string(text.to_lowercase()));
 }
 
 #[no_mangle]
@@ -906,21 +1303,70 @@ pub extern "C" fn fol_rt_str_valid_utf8(ptr: *const u8, len: u64) -> u8 {
 
 #[no_mangle]
 pub extern "C" fn fol_rt_str_normalize(ptr: *const u8, len: u64, form: i64, out: *mut FolCStr) {
+    if out.is_null() {
+        return;
+    }
+    let bytes = unsafe { slice_from_c_str(ptr, len) };
+    if bytes.is_empty() {
+        write_c_str(out, empty_c_str());
+        return;
+    }
+    if crate::simd::is_ascii_simd(bytes) {
+        write_c_str(out, alloc_c_str_from_bytes(bytes));
+        return;
+    }
     let text = unsafe { cow_str_from_c_str(ptr, len) };
-    let result = crate::std::str_normalize(text.as_ref(), form);
-    write_c_str(out, alloc_c_str_from_fol_str(result));
+    if let Some(norm_form) = crate::normalize::Form::from_selector(form) {
+        let normalized = crate::normalize::normalize(text.as_ref(), norm_form);
+        write_c_str(out, alloc_c_str_from_string(normalized));
+    } else {
+        write_c_str(out, alloc_c_str_from_bytes(text.as_bytes()));
+    }
 }
 
 #[no_mangle]
 pub extern "C" fn fol_rt_str_is_normalized(ptr: *const u8, len: u64, form: i64) -> u8 {
+    if !(0..=3).contains(&form) {
+        return 0;
+    }
+    let bytes = unsafe { slice_from_c_str(ptr, len) };
+    if crate::simd::is_ascii_simd(bytes) {
+        return 1;
+    }
     let text = unsafe { cow_str_from_c_str(ptr, len) };
     u8::from(crate::std::str_is_normalized(text.as_ref(), form))
 }
 
 #[no_mangle]
 pub extern "C" fn fol_rt_int_to_str(v: i64, out: *mut FolCStr) {
-    let result = crate::std::int_to_str(v);
-    write_c_str(out, alloc_c_str_from_fol_str(result));
+    if out.is_null() {
+        return;
+    }
+    let mut buf = [0u8; 20];
+    let mut pos = buf.len();
+    let neg = v < 0;
+    let mut n = v.unsigned_abs();
+    while n >= 100 {
+        let idx = ((n % 100) as usize) * 2;
+        n /= 100;
+        pos -= 2;
+        buf[pos] = DEC_DIGITS_LUT[idx];
+        buf[pos + 1] = DEC_DIGITS_LUT[idx + 1];
+    }
+    if n >= 10 {
+        let idx = (n as usize) * 2;
+        pos -= 2;
+        buf[pos] = DEC_DIGITS_LUT[idx];
+        buf[pos + 1] = DEC_DIGITS_LUT[idx + 1];
+    } else {
+        pos -= 1;
+        buf[pos] = b'0' + (n as u8);
+    }
+    if neg {
+        pos -= 1;
+        buf[pos] = b'-';
+    }
+    write_c_str(out, alloc_c_str_from_bytes(&buf[pos..]));
 }
 
 #[no_mangle]
@@ -3610,6 +4056,13 @@ fn run_hosted<R, F: FnOnce() -> R>(f: F) -> R {
 
 #[no_mangle]
 pub extern "C" fn fol_rt_str_char_index(ptr: *const u8, len: u64, char_idx: i64) -> i64 {
+    let bytes = unsafe { slice_from_c_str(ptr, len) };
+    if crate::simd::is_ascii_simd(bytes) {
+        return match usize::try_from(char_idx) {
+            Ok(idx) if idx <= bytes.len() => idx as i64,
+            _ => -1,
+        };
+    }
     let text = unsafe { cow_str_from_c_str(ptr, len) };
     crate::std::str_char_index(text.as_ref(), char_idx)
 }
@@ -4787,6 +5240,280 @@ pub extern "C" fn fol_rt_child_spawn_ex(
 
 // Crypto and codec fast-paths.
 
+const HEX_LOWER_LUT: &[u8; 16] = b"0123456789abcdef";
+const B64_ENC_LUT: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+const fn build_c_abi_hex_decode_table() -> [u8; 256] {
+    let mut t = [0xffu8; 256];
+    let mut i = 0;
+    while i < 10 {
+        t[(b'0' as usize) + i] = i as u8;
+        i += 1;
+    }
+    let mut j = 0;
+    while j < 6 {
+        t[(b'a' as usize) + j] = (10 + j) as u8;
+        t[(b'A' as usize) + j] = (10 + j) as u8;
+        j += 1;
+    }
+    t
+}
+
+const fn build_c_abi_b64_decode_table() -> [u8; 256] {
+    let mut t = [0xffu8; 256];
+    let mut i = 0;
+    while i < 26 {
+        t[(b'A' as usize) + i] = i as u8;
+        t[(b'a' as usize) + i] = (26 + i) as u8;
+        i += 1;
+    }
+    let mut d = 0;
+    while d < 10 {
+        t[(b'0' as usize) + d] = (52 + d) as u8;
+        d += 1;
+    }
+    t[b'+' as usize] = 62;
+    t[b'/' as usize] = 63;
+    t
+}
+
+static HEX_DEC_LUT: [u8; 256] = build_c_abi_hex_decode_table();
+static B64_DEC_LUT: [u8; 256] = build_c_abi_b64_decode_table();
+
+const SHA256_K_FAST: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+const SHA256_IV_FAST: [u32; 8] = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
+
+#[inline]
+fn sha256_compress_blocks_fast(state: &mut [u32; 8], blocks: &[u8]) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("sha")
+            && std::arch::is_x86_feature_detected!("sse4.1")
+        {
+            unsafe { sha256_compress_x86_shani_fast(state, blocks) };
+            return;
+        }
+    }
+    for block in blocks.chunks_exact(64) {
+        sha256_compress_scalar_fast(state, block);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sha", enable = "sse4.1")]
+unsafe fn sha256_compress_x86_shani_fast(state: &mut [u32; 8], blocks: &[u8]) {
+    use core::arch::x86_64::*;
+
+    let shuf_mask = _mm_set_epi64x(0x0c0d_0e0f_0809_0a0b, 0x0405_0607_0001_0203);
+    let tmp0 = _mm_loadu_si128(state.as_ptr() as *const __m128i);
+    let tmp1 = _mm_loadu_si128(state.as_ptr().add(4) as *const __m128i);
+    let mut state0 = _mm_shuffle_epi32::<0xB1>(tmp0);
+    let mut state1 = _mm_shuffle_epi32::<0x1B>(tmp1);
+    let mut abef = _mm_alignr_epi8::<8>(state0, state1);
+    let mut cdgh = _mm_blend_epi16::<0xF0>(state1, state0);
+
+    macro_rules! load_msg {
+        ($ptr:expr, $off:expr) => {
+            _mm_shuffle_epi8(_mm_loadu_si128($ptr.add($off) as *const __m128i), shuf_mask)
+        };
+    }
+
+    macro_rules! round4 {
+        ($k:expr, $m:expr) => {{
+            let msg = _mm_add_epi32(
+                $m,
+                _mm_loadu_si128(SHA256_K_FAST.as_ptr().add($k) as *const __m128i),
+            );
+            cdgh = _mm_sha256rnds2_epu32(cdgh, abef, msg);
+            let msg = _mm_shuffle_epi32::<0x0E>(msg);
+            abef = _mm_sha256rnds2_epu32(abef, cdgh, msg);
+        }};
+    }
+
+    macro_rules! schedule {
+        ($m0:expr, $m1:expr, $m2:expr, $m3:expr) => {{
+            let t = _mm_alignr_epi8::<4>($m3, $m2);
+            $m0 = _mm_add_epi32(_mm_sha256msg1_epu32($m0, $m1), t);
+            $m0 = _mm_sha256msg2_epu32($m0, $m3);
+        }};
+    }
+
+    for block in blocks.chunks_exact(64) {
+        let ptr = block.as_ptr();
+        let abef_save = abef;
+        let cdgh_save = cdgh;
+
+        let mut msg0 = load_msg!(ptr, 0);
+        let mut msg1 = load_msg!(ptr, 16);
+        let mut msg2 = load_msg!(ptr, 32);
+        let mut msg3 = load_msg!(ptr, 48);
+
+        round4!(0, msg0);
+        round4!(4, msg1);
+        schedule!(msg0, msg1, msg2, msg3);
+        round4!(8, msg2);
+        schedule!(msg1, msg2, msg3, msg0);
+        round4!(12, msg3);
+        schedule!(msg2, msg3, msg0, msg1);
+
+        round4!(16, msg0);
+        schedule!(msg3, msg0, msg1, msg2);
+        round4!(20, msg1);
+        schedule!(msg0, msg1, msg2, msg3);
+        round4!(24, msg2);
+        schedule!(msg1, msg2, msg3, msg0);
+        round4!(28, msg3);
+        schedule!(msg2, msg3, msg0, msg1);
+
+        round4!(32, msg0);
+        schedule!(msg3, msg0, msg1, msg2);
+        round4!(36, msg1);
+        schedule!(msg0, msg1, msg2, msg3);
+        round4!(40, msg2);
+        schedule!(msg1, msg2, msg3, msg0);
+        round4!(44, msg3);
+        schedule!(msg2, msg3, msg0, msg1);
+
+        round4!(48, msg0);
+        schedule!(msg3, msg0, msg1, msg2);
+        round4!(52, msg1);
+        round4!(56, msg2);
+        round4!(60, msg3);
+
+        abef = _mm_add_epi32(abef, abef_save);
+        cdgh = _mm_add_epi32(cdgh, cdgh_save);
+    }
+
+    state0 = _mm_shuffle_epi32::<0x1B>(abef);
+    state1 = _mm_shuffle_epi32::<0xB1>(cdgh);
+    let out0 = _mm_blend_epi16::<0xF0>(state0, state1);
+    let out1 = _mm_alignr_epi8::<8>(state1, state0);
+    _mm_storeu_si128(state.as_mut_ptr() as *mut __m128i, out0);
+    _mm_storeu_si128(state.as_mut_ptr().add(4) as *mut __m128i, out1);
+}
+
+#[inline]
+fn sha256_compress_scalar_fast(state: &mut [u32; 8], block: &[u8]) {
+    let mut w = [0u32; 64];
+    for (i, chunk) in block.chunks_exact(4).enumerate() {
+        w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    }
+    for i in 16..64 {
+        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16]
+            .wrapping_add(s0)
+            .wrapping_add(w[i - 7])
+            .wrapping_add(s1);
+    }
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+    for i in 0..64 {
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let ch = (e & f) ^ ((!e) & g);
+        let t1 = h
+            .wrapping_add(s1)
+            .wrapping_add(ch)
+            .wrapping_add(SHA256_K_FAST[i])
+            .wrapping_add(w[i]);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let t2 = s0.wrapping_add(maj);
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(t1);
+        d = c;
+        c = b;
+        b = a;
+        a = t1.wrapping_add(t2);
+    }
+    state[0] = state[0].wrapping_add(a);
+    state[1] = state[1].wrapping_add(b);
+    state[2] = state[2].wrapping_add(c);
+    state[3] = state[3].wrapping_add(d);
+    state[4] = state[4].wrapping_add(e);
+    state[5] = state[5].wrapping_add(f);
+    state[6] = state[6].wrapping_add(g);
+    state[7] = state[7].wrapping_add(h);
+}
+
+#[inline]
+fn hex_encode_into_fast(src: &[u8], dst: &mut [u8]) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if src.len() >= 16 && std::arch::is_x86_feature_detected!("avx2") {
+            unsafe { hex_encode_avx2_fast(src, dst) };
+            return;
+        }
+        if src.len() >= 16 && std::arch::is_x86_feature_detected!("ssse3") {
+            unsafe { hex_encode_ssse3_fast(src, dst) };
+            return;
+        }
+    }
+    hex_encode_scalar_fast(src, dst);
+}
+
+#[inline]
+fn hex_encode_scalar_fast(src: &[u8], dst: &mut [u8]) {
+    for (i, &b) in src.iter().enumerate() {
+        dst[i * 2] = HEX_LOWER_LUT[(b >> 4) as usize];
+        dst[i * 2 + 1] = HEX_LOWER_LUT[(b & 0xf) as usize];
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn hex_encode_avx2_fast(src: &[u8], dst: &mut [u8]) {
+    use core::arch::x86_64::*;
+    let lut =
+        _mm256_broadcastsi128_si256(_mm_loadu_si128(HEX_LOWER_LUT.as_ptr() as *const __m128i));
+    let mask = _mm256_set1_epi8(0x0f);
+    let mut i = 0usize;
+    while i + 16 <= src.len() {
+        let inp = _mm_loadu_si128(src.as_ptr().add(i) as *const __m128i);
+        let wide = _mm256_cvtepu8_epi16(inp);
+        let lo_nib = _mm256_and_si256(wide, mask);
+        let hi_nib = _mm256_and_si256(_mm256_srli_epi16::<4>(wide), mask);
+        let interleaved = _mm256_or_si256(hi_nib, _mm256_slli_epi16::<8>(lo_nib));
+        let ascii = _mm256_shuffle_epi8(lut, interleaved);
+        _mm256_storeu_si256(dst.as_mut_ptr().add(i * 2) as *mut __m256i, ascii);
+        i += 16;
+    }
+    hex_encode_scalar_fast(&src[i..], &mut dst[i * 2..]);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+unsafe fn hex_encode_ssse3_fast(src: &[u8], dst: &mut [u8]) {
+    use core::arch::x86_64::*;
+    let lut = _mm_loadu_si128(HEX_LOWER_LUT.as_ptr() as *const __m128i);
+    let mask = _mm_set1_epi8(0x0f);
+    let mut i = 0usize;
+    while i + 16 <= src.len() {
+        let inp = _mm_loadu_si128(src.as_ptr().add(i) as *const __m128i);
+        let hi = _mm_and_si128(_mm_srli_epi16::<4>(inp), mask);
+        let lo = _mm_and_si128(inp, mask);
+        let first = _mm_shuffle_epi8(lut, _mm_unpacklo_epi8(hi, lo));
+        let second = _mm_shuffle_epi8(lut, _mm_unpackhi_epi8(hi, lo));
+        _mm_storeu_si128(dst.as_mut_ptr().add(i * 2) as *mut __m128i, first);
+        _mm_storeu_si128(dst.as_mut_ptr().add(i * 2 + 16) as *mut __m128i, second);
+        i += 16;
+    }
+    hex_encode_scalar_fast(&src[i..], &mut dst[i * 2..]);
+}
+
 #[no_mangle]
 pub extern "C" fn fol_rt_fast_fnv1a_32(ptr: *const u8, len: u64) -> i64 {
     let bytes = unsafe { slice_from_c_str(ptr, len) };
@@ -4805,8 +5532,24 @@ pub extern "C" fn fol_rt_fast_crc32_hex(ptr: *const u8, len: u64, out_str: *mut 
         return;
     }
     let bytes = unsafe { slice_from_c_str(ptr, len) };
-    let result = crate::crypto_codec::fast_crc32_hex(bytes);
-    write_c_str(out_str, alloc_c_str_from_fol_str(result));
+    let v = crate::crypto_codec::fast_crc32(bytes) as u32;
+    let dst_ptr = alloc_c_str_zeroed(8);
+    let dst = unsafe { std::slice::from_raw_parts_mut(dst_ptr, 8) };
+    dst[0] = HEX_LOWER_LUT[((v >> 28) & 0xf) as usize];
+    dst[1] = HEX_LOWER_LUT[((v >> 24) & 0xf) as usize];
+    dst[2] = HEX_LOWER_LUT[((v >> 20) & 0xf) as usize];
+    dst[3] = HEX_LOWER_LUT[((v >> 16) & 0xf) as usize];
+    dst[4] = HEX_LOWER_LUT[((v >> 12) & 0xf) as usize];
+    dst[5] = HEX_LOWER_LUT[((v >> 8) & 0xf) as usize];
+    dst[6] = HEX_LOWER_LUT[((v >> 4) & 0xf) as usize];
+    dst[7] = HEX_LOWER_LUT[(v & 0xf) as usize];
+    write_c_str(
+        out_str,
+        FolCStr {
+            ptr: dst_ptr as *const u8,
+            len: 8,
+        },
+    );
 }
 
 #[no_mangle]
@@ -4815,8 +5558,40 @@ pub extern "C" fn fol_rt_fast_sha256_bytes_hex(ptr: *const u8, len: u64, out_str
         return;
     }
     let bytes = unsafe { slice_from_c_str(ptr, len) };
-    let result = crate::crypto_codec::fast_sha256_bytes_hex(bytes);
-    write_c_str(out_str, alloc_c_str_from_fol_str(result));
+    let mut state = SHA256_IV_FAST;
+    let full_len = bytes.len() & !63;
+    if full_len > 0 {
+        sha256_compress_blocks_fast(&mut state, &bytes[..full_len]);
+    }
+    let rem = &bytes[full_len..];
+    let mut tail = [0u8; 128];
+    tail[..rem.len()].copy_from_slice(rem);
+    tail[rem.len()] = 0x80;
+    let pad_len = if rem.len() < 56 { 64 } else { 128 };
+    let bit_len = (bytes.len() as u64).wrapping_mul(8);
+    tail[pad_len - 8..pad_len].copy_from_slice(&bit_len.to_be_bytes());
+    sha256_compress_blocks_fast(&mut state, &tail[..pad_len]);
+
+    let dst_ptr = alloc_c_str_zeroed(64);
+    let dst = unsafe { std::slice::from_raw_parts_mut(dst_ptr, 64) };
+    for (i, &word) in state.iter().enumerate() {
+        let base = i * 8;
+        dst[base] = HEX_LOWER_LUT[((word >> 28) & 0xf) as usize];
+        dst[base + 1] = HEX_LOWER_LUT[((word >> 24) & 0xf) as usize];
+        dst[base + 2] = HEX_LOWER_LUT[((word >> 20) & 0xf) as usize];
+        dst[base + 3] = HEX_LOWER_LUT[((word >> 16) & 0xf) as usize];
+        dst[base + 4] = HEX_LOWER_LUT[((word >> 12) & 0xf) as usize];
+        dst[base + 5] = HEX_LOWER_LUT[((word >> 8) & 0xf) as usize];
+        dst[base + 6] = HEX_LOWER_LUT[((word >> 4) & 0xf) as usize];
+        dst[base + 7] = HEX_LOWER_LUT[(word & 0xf) as usize];
+    }
+    write_c_str(
+        out_str,
+        FolCStr {
+            ptr: dst_ptr as *const u8,
+            len: 64,
+        },
+    );
 }
 
 #[no_mangle]
@@ -4825,8 +5600,24 @@ pub extern "C" fn fol_rt_fast_hex_encode(ptr: *const u8, len: u64, out_str: *mut
         return;
     }
     let bytes = unsafe { slice_from_c_str(ptr, len) };
-    let result = crate::crypto_codec::fast_hex_encode(bytes);
-    write_c_str(out_str, alloc_c_str_from_fol_str(result));
+    if bytes.is_empty() {
+        write_c_str(out_str, empty_c_str());
+        return;
+    }
+    let out_len = bytes
+        .len()
+        .checked_mul(2)
+        .unwrap_or_else(|| abort_fault("fol runtime fault: string length overflow"));
+    let dst_ptr = alloc_c_str_zeroed(out_len);
+    let dst = unsafe { std::slice::from_raw_parts_mut(dst_ptr, out_len) };
+    hex_encode_into_fast(bytes, dst);
+    write_c_str(
+        out_str,
+        FolCStr {
+            ptr: dst_ptr as *const u8,
+            len: out_len as u64,
+        },
+    );
 }
 
 #[no_mangle]
@@ -4835,8 +5626,23 @@ pub extern "C" fn fol_rt_fast_hex_decode(ptr: *const u8, len: u64, out_str: *mut
         return;
     }
     let bytes = unsafe { slice_from_c_str(ptr, len) };
-    let result = crate::crypto_codec::fast_hex_decode(bytes);
-    write_c_str(out_str, alloc_c_str_from_fol_str(result));
+    if bytes.is_empty() || (bytes.len() & 1) != 0 {
+        write_c_str(out_str, empty_c_str());
+        return;
+    }
+    let out_len = bytes.len() / 2;
+    let res = alloc_c_str_try_write(out_len, |dst| {
+        for (d, pair) in dst.iter_mut().zip(bytes.chunks_exact(2)) {
+            let hi = HEX_DEC_LUT[pair[0] as usize];
+            let lo = HEX_DEC_LUT[pair[1] as usize];
+            if (hi | lo) >= 16 {
+                return false;
+            }
+            *d = (hi << 4) | lo;
+        }
+        crate::simd::utf8_valid_prefix_len(dst) == dst.len()
+    });
+    write_c_str(out_str, res);
 }
 
 #[no_mangle]
@@ -4845,8 +5651,49 @@ pub extern "C" fn fol_rt_fast_base64_encode(ptr: *const u8, len: u64, out_str: *
         return;
     }
     let bytes = unsafe { slice_from_c_str(ptr, len) };
-    let result = crate::crypto_codec::fast_base64_encode(bytes);
-    write_c_str(out_str, alloc_c_str_from_fol_str(result));
+    if bytes.is_empty() {
+        write_c_str(out_str, empty_c_str());
+        return;
+    }
+    let out_len = bytes
+        .len()
+        .div_ceil(3)
+        .checked_mul(4)
+        .unwrap_or_else(|| abort_fault("fol runtime fault: string length overflow"));
+    let dst_ptr = alloc_c_str_zeroed(out_len);
+    let dst = unsafe { std::slice::from_raw_parts_mut(dst_ptr, out_len) };
+    let mut si = 0usize;
+    let mut di = 0usize;
+    while si + 3 <= bytes.len() {
+        let v = ((bytes[si] as u32) << 16) | ((bytes[si + 1] as u32) << 8) | (bytes[si + 2] as u32);
+        dst[di] = B64_ENC_LUT[((v >> 18) & 63) as usize];
+        dst[di + 1] = B64_ENC_LUT[((v >> 12) & 63) as usize];
+        dst[di + 2] = B64_ENC_LUT[((v >> 6) & 63) as usize];
+        dst[di + 3] = B64_ENC_LUT[(v & 63) as usize];
+        si += 3;
+        di += 4;
+    }
+    let rem = bytes.len() - si;
+    if rem == 1 {
+        let v = (bytes[si] as u32) << 16;
+        dst[di] = B64_ENC_LUT[((v >> 18) & 63) as usize];
+        dst[di + 1] = B64_ENC_LUT[((v >> 12) & 63) as usize];
+        dst[di + 2] = b'=';
+        dst[di + 3] = b'=';
+    } else if rem == 2 {
+        let v = ((bytes[si] as u32) << 16) | ((bytes[si + 1] as u32) << 8);
+        dst[di] = B64_ENC_LUT[((v >> 18) & 63) as usize];
+        dst[di + 1] = B64_ENC_LUT[((v >> 12) & 63) as usize];
+        dst[di + 2] = B64_ENC_LUT[((v >> 6) & 63) as usize];
+        dst[di + 3] = b'=';
+    }
+    write_c_str(
+        out_str,
+        FolCStr {
+            ptr: dst_ptr as *const u8,
+            len: out_len as u64,
+        },
+    );
 }
 
 #[no_mangle]
@@ -4855,8 +5702,70 @@ pub extern "C" fn fol_rt_fast_base64_decode(ptr: *const u8, len: u64, out_str: *
         return;
     }
     let bytes = unsafe { slice_from_c_str(ptr, len) };
-    let result = crate::crypto_codec::fast_base64_decode(bytes);
-    write_c_str(out_str, alloc_c_str_from_fol_str(result));
+    let total = bytes.len();
+    if total == 0 || (total & 3) != 0 {
+        write_c_str(out_str, empty_c_str());
+        return;
+    }
+    let mut pad = 0usize;
+    if bytes[total - 1] == b'=' {
+        pad = 1;
+        if bytes[total - 2] == b'=' {
+            pad = 2;
+        }
+    }
+    let out_len = (total / 4) * 3 - pad;
+    let res = alloc_c_str_try_write(out_len, |dst| {
+        let full_in = total - 4;
+        let mut si = 0usize;
+        let mut di = 0usize;
+        while si < full_in {
+            let v0 = B64_DEC_LUT[bytes[si] as usize];
+            let v1 = B64_DEC_LUT[bytes[si + 1] as usize];
+            let v2 = B64_DEC_LUT[bytes[si + 2] as usize];
+            let v3 = B64_DEC_LUT[bytes[si + 3] as usize];
+            if (v0 | v1 | v2 | v3) >= 64 {
+                return false;
+            }
+            let packed =
+                ((v0 as u32) << 18) | ((v1 as u32) << 12) | ((v2 as u32) << 6) | (v3 as u32);
+            dst[di] = ((packed >> 16) & 0xff) as u8;
+            dst[di + 1] = ((packed >> 8) & 0xff) as u8;
+            dst[di + 2] = (packed & 0xff) as u8;
+            si += 4;
+            di += 3;
+        }
+        let v0 = B64_DEC_LUT[bytes[si] as usize];
+        let v1 = B64_DEC_LUT[bytes[si + 1] as usize];
+        if (v0 | v1) >= 64 {
+            return false;
+        }
+        if pad == 2 {
+            let packed = ((v0 as u32) << 18) | ((v1 as u32) << 12);
+            dst[di] = ((packed >> 16) & 0xff) as u8;
+        } else if pad == 1 {
+            let v2 = B64_DEC_LUT[bytes[si + 2] as usize];
+            if v2 >= 64 {
+                return false;
+            }
+            let packed = ((v0 as u32) << 18) | ((v1 as u32) << 12) | ((v2 as u32) << 6);
+            dst[di] = ((packed >> 16) & 0xff) as u8;
+            dst[di + 1] = ((packed >> 8) & 0xff) as u8;
+        } else {
+            let v2 = B64_DEC_LUT[bytes[si + 2] as usize];
+            let v3 = B64_DEC_LUT[bytes[si + 3] as usize];
+            if (v2 | v3) >= 64 {
+                return false;
+            }
+            let packed =
+                ((v0 as u32) << 18) | ((v1 as u32) << 12) | ((v2 as u32) << 6) | (v3 as u32);
+            dst[di] = ((packed >> 16) & 0xff) as u8;
+            dst[di + 1] = ((packed >> 8) & 0xff) as u8;
+            dst[di + 2] = (packed & 0xff) as u8;
+        }
+        crate::simd::utf8_valid_prefix_len(dst) == dst.len()
+    });
+    write_c_str(out_str, res);
 }
 
 // Logic fault containment and type-erased relations.
@@ -8153,5 +9062,290 @@ mod tests {
             fol_rt_logic_attempt(trigger_null_handle, std::ptr::null_mut()),
             0
         );
+    }
+
+    #[test]
+    fn fast_string_paths_match_runtime_across_edge_cases() {
+        let ascii_long =
+            "  \t\n\x0b\x0c\rThe Quick Brown Fox Jumps Over 1234567890 Lazy Dogs! \x0b\t\n ";
+        let ascii_controls: Vec<u8> = (0u8..=127u8).collect();
+        let invalid_utf8: &[u8] = &[b' ', b'a', 0xff, b'B', 0xfe, b' '];
+        let unicode_cases: &[&[u8]] = &[
+            b"",
+            b"a",
+            b"hello world",
+            ascii_long.as_bytes(),
+            &ascii_controls,
+            "   \u{00a0}héllo ß İ 日本\u{2003}\t".as_bytes(),
+            "e\u{0301} ﬁle Ａ \u{AC01}".as_bytes(),
+            invalid_utf8,
+        ];
+
+        for b in 0u8..128u8 {
+            assert_eq!(
+                is_ascii_unicode_whitespace(b),
+                char::from(b).is_whitespace(),
+                "ascii byte {b:#x}"
+            );
+        }
+
+        for &raw in unicode_cases {
+            let lossy = String::from_utf8_lossy(raw);
+            let ref_s = lossy.as_ref();
+
+            assert_eq!(
+                fol_rt_str_char_len(raw.as_ptr(), raw.len() as u64),
+                crate::std::str_char_len(ref_s)
+            );
+            assert_eq!(
+                fol_rt_str_width(raw.as_ptr(), raw.len() as u64),
+                crate::std::str_width(ref_s)
+            );
+
+            let mut out = empty_c_str();
+            fol_rt_str_trim(raw.as_ptr(), raw.len() as u64, &mut out);
+            assert_eq!(read_c_str(out), crate::std::str_trim(ref_s).as_str());
+
+            fol_rt_str_upper(raw.as_ptr(), raw.len() as u64, &mut out);
+            assert_eq!(read_c_str(out), crate::std::str_upper(ref_s).as_str());
+
+            fol_rt_str_lower(raw.as_ptr(), raw.len() as u64, &mut out);
+            assert_eq!(read_c_str(out), crate::std::str_lower(ref_s).as_str());
+
+            for form in -1..=4 {
+                fol_rt_str_normalize(raw.as_ptr(), raw.len() as u64, form, &mut out);
+                assert_eq!(
+                    read_c_str(out),
+                    crate::std::str_normalize(ref_s, form).as_str(),
+                    "normalize form={form}"
+                );
+                assert_eq!(
+                    fol_rt_str_is_normalized(raw.as_ptr(), raw.len() as u64, form),
+                    u8::from(crate::std::str_is_normalized(ref_s, form)),
+                    "is_normalized form={form}"
+                );
+            }
+
+            for start in [-2, 0, 1, 3, 10, 999] {
+                for count in [-1, 0, 1, 5, 999] {
+                    fol_rt_str_sub(raw.as_ptr(), raw.len() as u64, start, count, &mut out);
+                    assert_eq!(
+                        read_c_str(out),
+                        crate::std::str_sub(ref_s, start, count).as_str()
+                    );
+                }
+            }
+
+            for idx in [-1, 0, 1, 2, ref_s.len() as i64, ref_s.len() as i64 + 1] {
+                assert_eq!(
+                    fol_rt_str_char_index(raw.as_ptr(), raw.len() as u64, idx),
+                    crate::std::str_char_index(ref_s, idx)
+                );
+            }
+        }
+
+        // Verify str_find, str_find_from, and str_replace edge cases.
+        let hay = "alpha-beta-gamma-beta-delta-0123456789abcdefghijklmnopqrstuvwxyz";
+        for needle in ["", "a", "beta", "xyz", "0123456789abcdef"] {
+            assert_eq!(
+                fol_rt_str_find(
+                    hay.as_ptr(),
+                    hay.len() as u64,
+                    needle.as_ptr(),
+                    needle.len() as u64
+                ),
+                crate::std::str_find(hay, needle)
+            );
+            for start in [-1, 0, 6, 7, 17, hay.len() as i64, hay.len() as i64 + 1] {
+                assert_eq!(
+                    fol_rt_str_find_from(
+                        hay.as_ptr(),
+                        hay.len() as u64,
+                        needle.as_ptr(),
+                        needle.len() as u64,
+                        start
+                    ),
+                    crate::std::str_find_from(hay, needle, start)
+                );
+            }
+            for repl in ["", "Z", "BETA", "LONGER_REPLACEMENT"] {
+                let mut out = empty_c_str();
+                fol_rt_str_replace(
+                    hay.as_ptr(),
+                    hay.len() as u64,
+                    needle.as_ptr(),
+                    needle.len() as u64,
+                    repl.as_ptr(),
+                    repl.len() as u64,
+                    &mut out,
+                );
+                assert_eq!(
+                    read_c_str(out),
+                    crate::std::str_replace(hay, needle, repl).as_str()
+                );
+            }
+        }
+
+        // Verify int_to_str across boundary and multi-digit values.
+        for v in [
+            i64::MIN,
+            i64::MIN + 1,
+            -100_000,
+            -100,
+            -99,
+            -10,
+            -9,
+            -1,
+            0,
+            1,
+            9,
+            10,
+            99,
+            100,
+            100_000,
+            i64::MAX - 1,
+            i64::MAX,
+        ] {
+            let mut out = empty_c_str();
+            fol_rt_int_to_str(v, &mut out);
+            assert_eq!(read_c_str(out), crate::std::int_to_str(v).as_str());
+        }
+
+        // Verify bump chunk rollover, large (>4096B) allocations, and cross-thread survival.
+        let large = "AbCdEfGh".repeat(700);
+        let mut large_up = empty_c_str();
+        fol_rt_str_upper(large.as_ptr(), large.len() as u64, &mut large_up);
+        assert_eq!(read_c_str(large_up), large.to_ascii_uppercase());
+
+        let mut bumped = Vec::new();
+        for i in 0..1000i64 {
+            let mut s = empty_c_str();
+            let base = "hello world 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+            fol_rt_str_upper(base.as_ptr(), base.len() as u64, &mut s);
+            bumped.push(s);
+            let mut n = empty_c_str();
+            fol_rt_int_to_str(i, &mut n);
+            bumped.push(n);
+        }
+        assert_eq!(
+            read_c_str(bumped[0]),
+            "HELLO WORLD 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        );
+        assert_eq!(read_c_str(bumped[1]), "0");
+        assert_eq!(read_c_str(*bumped.last().unwrap()), "999");
+
+        let from_worker = std::thread::spawn(|| {
+            let mut out = empty_c_str();
+            fol_rt_int_to_str(42_4242, &mut out);
+            (out.ptr as usize, out.len)
+        })
+        .join()
+        .expect("worker thread");
+        let survived = FolCStr {
+            ptr: from_worker.0 as *const u8,
+            len: from_worker.1,
+        };
+        assert_eq!(read_c_str(survived), "424242");
+    }
+
+    #[test]
+    fn fast_crypto_codec_paths_match_runtime_across_lengths_and_errors() {
+        for len in [
+            0usize, 1, 2, 3, 15, 16, 31, 32, 55, 56, 63, 64, 65, 119, 120, 128, 257, 5000,
+        ] {
+            let data: Vec<u8> = (0..len).map(|i| b'a' + ((i * 7 + 3) % 26) as u8).collect();
+            let mut out = empty_c_str();
+
+            fol_rt_fast_sha256_bytes_hex(data.as_ptr(), data.len() as u64, &mut out);
+            assert_eq!(
+                read_c_str(out),
+                crate::crypto_codec::fast_sha256_bytes_hex(&data).as_str(),
+                "sha256 len={len}"
+            );
+
+            fol_rt_fast_crc32_hex(data.as_ptr(), data.len() as u64, &mut out);
+            assert_eq!(
+                read_c_str(out),
+                crate::crypto_codec::fast_crc32_hex(&data).as_str(),
+                "crc32_hex len={len}"
+            );
+
+            fol_rt_fast_hex_encode(data.as_ptr(), data.len() as u64, &mut out);
+            let hex = read_c_str(out);
+            assert_eq!(
+                hex,
+                crate::crypto_codec::fast_hex_encode(&data).as_str(),
+                "hex_encode len={len}"
+            );
+
+            fol_rt_fast_hex_decode(hex.as_ptr(), hex.len() as u64, &mut out);
+            assert_eq!(
+                read_c_str(out),
+                crate::crypto_codec::fast_hex_decode(hex.as_bytes()).as_str(),
+                "hex_decode len={len}"
+            );
+
+            fol_rt_fast_base64_encode(data.as_ptr(), data.len() as u64, &mut out);
+            let b64 = read_c_str(out);
+            assert_eq!(
+                b64,
+                crate::crypto_codec::fast_base64_encode(&data).as_str(),
+                "base64_encode len={len}"
+            );
+
+            fol_rt_fast_base64_decode(b64.as_ptr(), b64.len() as u64, &mut out);
+            assert_eq!(
+                read_c_str(out),
+                crate::crypto_codec::fast_base64_decode(b64.as_bytes()).as_str(),
+                "base64_decode len={len}"
+            );
+        }
+
+        // Verify invalid hex, invalid base64, padding, and non-UTF-8 decoded payloads.
+        let bad_hex: &[&[u8]] = &[
+            b"",
+            b"a",
+            b"zz",
+            b"486g",
+            b"fffe",
+            b"4869",
+            b"4869c3a9",
+            b"4869ff",
+        ];
+        for &inp in bad_hex {
+            let mut out = empty_c_str();
+            fol_rt_fast_hex_decode(inp.as_ptr(), inp.len() as u64, &mut out);
+            assert_eq!(
+                read_c_str(out),
+                crate::crypto_codec::fast_hex_decode(inp).as_str(),
+                "hex_decode inp={inp:?}"
+            );
+        }
+
+        let b64_cases: &[&[u8]] = &[
+            b"",
+            b"a",
+            b"ab",
+            b"abc",
+            b"====",
+            b"A===",
+            b"AA=A",
+            b"Zg==",
+            b"Zm8=",
+            b"Zm9v",
+            b"Zg==Zg==",
+            b"//8=",
+            b"Y2Fmw6k=",
+            b"!!!!",
+        ];
+        for &inp in b64_cases {
+            let mut out = empty_c_str();
+            fol_rt_fast_base64_decode(inp.as_ptr(), inp.len() as u64, &mut out);
+            assert_eq!(
+                read_c_str(out),
+                crate::crypto_codec::fast_base64_decode(inp).as_str(),
+                "base64_decode inp={inp:?}"
+            );
+        }
     }
 }
