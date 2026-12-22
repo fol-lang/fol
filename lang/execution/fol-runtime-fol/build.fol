@@ -37,6 +37,8 @@ pro[] build(): non = {
     lib.add_asm("src/codec.asm");
     lib.add_asm("src/unicode.asm");
     lib.add_asm("src/unicode_tables.asm");
+    lib.add_asm("src/libm.asm");
+    lib.add_asm("src/libm_tables.asm");
     graph.install(lib);
     return;
 };

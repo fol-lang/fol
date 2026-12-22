@@ -97,6 +97,12 @@ path = "test/native_runtime_containers.rs"
 name = "native_runtime_str"
 path = "test/native_runtime_str.rs"
 
+# The elementary functions of the pure-FOL runtime against the Rust runtime by
+# distance in units in the last place, and its generated tables.
+[[test]]
+name = "native_runtime_math"
+path = "test/native_runtime_math.rs"
+
 # M5's scalar C export slice. Builds a FOL library, installs it, and compiles a
 # C program against the installed prefix using the generated header.
 [[test]]
