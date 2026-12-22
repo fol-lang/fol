@@ -39,7 +39,10 @@ pro[] build(): non = {
     lib.add_asm("src/unicode_tables.asm");
     lib.add_asm("src/libm.asm");
     lib.add_asm("src/libm_tables.asm");
+    lib.add_asm("src/fork.asm");
     lib.add_asm("src/thread.asm");
+    lib.add_asm("src/threadkey.asm");
+    lib.add_asm("src/attempt.asm");
     lib.add_asm("src/once.asm");
     lib.add_asm("src/rel.asm");
     lib.add_asm("src/relindex.asm");

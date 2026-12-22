@@ -20,6 +20,9 @@ msg_bytes_failed:
 .section .bss, align=64
 heap_shards:
     .zero 16384
+// One once fork takes the shard locks.
+fork_ready:
+    .zero 8
 
 .section .text, align=16
 
@@ -88,6 +91,11 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
     mov rbx, $size
     mov r12, $align
     mov [rsp], $zero
+    cmp qword ptr [rip + @fork_ready], 0
+    jne .guarded
+    call @__fol_rt_fork_register
+    mov qword ptr [rip + @fork_ready], 1
+.guarded:
     // Block length: header, payload and slack for over-aligned payloads.
     lea r13, [rbx + 16]
     cmp r12, 16
@@ -243,6 +251,43 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
     syscall
 .done:
     pop r13; pop r12; pop rbx
+    ret
+}
+
+// Takes every shard's lock in order.
+.export fn __fol_rt_heap_lock_all() -> void {
+    push rbx
+    push r12
+    sub rsp, 8
+    lea rbx, [rip + @heap_shards]
+    mov r12d, 16
+.next:
+    mov rdi, rbx
+    call @__fol_rt_lock
+    add rbx, 1024
+    dec r12d
+    jnz .next
+    add rsp, 8
+    pop r12
+    pop rbx
+    ret
+}
+
+.export fn __fol_rt_heap_unlock_all() -> void {
+    push rbx
+    push r12
+    sub rsp, 8
+    lea rbx, [rip + @heap_shards]
+    mov r12d, 16
+.next:
+    mov rdi, rbx
+    call @__fol_rt_unlock
+    add rbx, 1024
+    dec r12d
+    jnz .next
+    add rsp, 8
+    pop r12
+    pop rbx
     ret
 }
 

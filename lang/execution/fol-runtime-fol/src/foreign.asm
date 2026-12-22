@@ -453,6 +453,18 @@ fn __fol_foreign_list(count: u64, owned: u64, out: ptr) -> ptr {
     ret
 }
 
+// Takes the lock of the kept state, which fork guards at rank 2.
+fn __fol_kept_lock() -> void {
+    sub rsp, 8
+    mov edi, 2
+    lea rsi, [rip + @kept_lock]
+    xor edx, edx
+    call @__fol_rt_fork_guard
+    lea rdi, [rip + @kept_lock]
+    add rsp, 8
+    jmp @__fol_rt_lock
+}
+
 // Returns a kept table, creating it in its slot on first use.
 fn __fol_kept_open(slot: ptr, key_size: u64, val_size: u64) -> ptr {
     mov rax, [$slot]
@@ -484,8 +496,7 @@ fn __fol_kept_open(slot: ptr, key_size: u64, val_size: u64) -> ptr {
     call @__fol_rt_thread
     mov rax, [rax + 24]
     mov [rsp + 8], rax
-    lea rdi, [rip + @kept_lock]
-    call @__fol_rt_lock
+    call @__fol_kept_lock
     lea rdi, [rip + @kept_closures]
     mov esi, 24
     mov edx, 16
@@ -517,8 +528,7 @@ fn __fol_kept_add(slot: ptr, keeper: ptr, val: ptr, val_size: u64) -> void {
     mov r12, $val
     mov r13, $val_size
     mov [rsp], $keeper
-    lea rdi, [rip + @kept_lock]
-    call @__fol_rt_lock
+    call @__fol_kept_lock
     inc qword ptr [rip + @kept_sequence]
     mov rax, [rip + @kept_sequence]
     mov [rsp + 8], rax
@@ -694,8 +704,7 @@ fn __fol_kept_collect(keeper: ptr, lists: ptr) -> void {
     movdqu [rsp], xmm0
     movdqu [rsp + 16], xmm0
     movdqu [rsp + 32], xmm0
-    lea rdi, [rip + @kept_lock]
-    call @__fol_rt_lock
+    call @__fol_kept_lock
 .alias:
     mov rdi, [rip + @kept_aliases]
     mov rsi, rbx
@@ -792,8 +801,7 @@ fn __fol_kept_collect(keeper: ptr, lists: ptr) -> void {
     mov rcx, [rax + 24]
     mov [rsp + 8], rcx
     mov [rsp + 16], r12
-    lea rdi, [rip + @kept_lock]
-    call @__fol_rt_lock
+    call @__fol_kept_lock
     mov rdi, [rip + @kept_closures]
     xor ecx, ecx
     test rdi, rdi

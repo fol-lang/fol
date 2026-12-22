@@ -14,6 +14,18 @@ next_token:
 
 .section .text, align=16
 
+// Takes the registry lock, which fork guards at rank 1.
+fn __fol_handle_lock() -> void {
+    sub rsp, 8
+    mov edi, 1
+    lea rsi, [rip + @registry_lock]
+    xor edx, edx
+    call @__fol_rt_fork_guard
+    lea rdi, [rip + @registry_lock]
+    add rsp, 8
+    jmp @__fol_rt_lock
+}
+
 // Orders two (domain, token) keys as unsigned pairs.
 fn __fol_cmp_u64_pair(a: ptr, b: ptr) -> i32 {
     mov rcx, [rdi]
@@ -35,8 +47,7 @@ fn __fol_handle_enter(domain: u64, token: u64) -> ptr {
     sub rsp, 24
     mov [rsp], $domain
     mov [rsp + 8], $token
-    lea rdi, [rip + @registry_lock]
-    call @__fol_rt_lock
+    call @__fol_handle_lock
     mov rdi, [rip + @registry]
     xor eax, eax
     test rdi, rdi
@@ -122,8 +133,7 @@ fn __fol_handle_leave() -> void {
     mov qword ptr [rsp + 48], 0
     mov qword ptr [rsp + 56], 0
     mov qword ptr [rsp + 64], 0
-    lea rdi, [rip + @registry_lock]
-    call @__fol_rt_lock
+    call @__fol_handle_lock
     mov rdi, [rip + @registry]
     test rdi, rdi
     jnz .registered
