@@ -217,7 +217,7 @@ fn write_err_z(z: ptr) -> void {
 }
 
 // Reports prefix (NUL-terminated) followed by p[0..len] on stderr and ends the
-// process with status 101. Every fault in the runtime leaves through here.
+// process, or unwinds an attempt. Every fault in the runtime leaves through here.
 .export fn __fol_rt_fault_text(prefix: ptr, p: ptr, len: u64) -> void {
     push rbx
     push r12
@@ -232,9 +232,7 @@ fn write_err_z(z: ptr) -> void {
     mov rsi, rbx
     mov rdx, r12
     call @__fol_rt_write_line
-    mov edi, 101
-    mov eax, 231
-    syscall
+    call @__fol_rt_die
     pop r13
     pop r12
     pop rbx

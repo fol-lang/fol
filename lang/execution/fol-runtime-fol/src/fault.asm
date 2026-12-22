@@ -7,12 +7,12 @@ newline:
 msg_but_index:
     .ascii " but the index is \0"
 
-// Head and lock of the list of active attempt frames across all threads.
-.section .data, align=8
-attempt_head:
-    .quad 0
-attempt_lock:
-    .quad 0
+msg_callback:
+    .ascii "fol runtime fault: a FOL callback passed to '\0"
+msg_panicked:
+    .ascii "' panicked. A callback has no channel to report a failure through, "
+    .ascii "and unwinding into C is undefined, so the process is ending here "
+    .ascii "rather than returning a value nobody computed.\0"
 
 .section .text, align=16
 
@@ -59,88 +59,57 @@ attempt_lock:
 }
 
 // Runs func(ctx) and returns 1, or 0 when a runtime fault unwound it.
-// Frame on the stack: +0 next frame, +8 thread pointer, +16 aborted flag.
+// Frame on the stack: +0 enclosing frame, +8 closures lent and +24 callbacks
+// running when the attempt began, +16 aborted flag.
 .export fn fol_rt_logic_attempt(func: ptr, ctx: ptr) -> u8 {
     push rbx; push rbp; push r12; push r13; push r14; push r15
-    sub rsp, 24
+    sub rsp, 40
     mov rbx, $func
     mov r12, $ctx
-    // mov rax, fs:[0]
-    .byte 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0
-    mov [rsp + 8], rax
+    call @__fol_rt_thread
+    mov r13, rax
+    mov rcx, [r13 + 32]
+    mov [rsp], rcx
+    mov rcx, [r13 + 48]
+    mov [rsp + 8], rcx
     mov qword ptr [rsp + 16], 0
-    lea rdi, [rip + @attempt_lock]
-    call @__fol_rt_lock
-    mov rax, [rip + @attempt_head]
-    mov [rsp], rax
-    mov [rip + @attempt_head], rsp
-    lea rdi, [rip + @attempt_lock]
-    call @__fol_rt_unlock
+    mov rcx, [r13 + 72]
+    mov [rsp + 24], rcx
+    mov [r13 + 32], rsp
     mov rdi, r12
     call rbx
     cmp qword ptr [rsp + 16], 0
     jne .aborted
-    mov rdi, rsp
-    call @__fol_rt_attempt_unlink
+    mov rcx, [rsp]
+    mov [r13 + 32], rcx
     mov eax, 1
     jmp .done
 .aborted:
     xor eax, eax
 .done:
-    add rsp, 24
+    add rsp, 40
     pop r15; pop r14; pop r13; pop r12; pop rbp; pop rbx
     ret
 }
 
-// Removes one frame from the active attempt list.
-fn __fol_rt_attempt_unlink(frame: ptr) -> void {
-    push rbx
-    mov rbx, $frame
-    lea rdi, [rip + @attempt_lock]
-    call @__fol_rt_lock
-    lea rax, [rip + @attempt_head]
-.scan:
-    mov rcx, [rax]
-    test rcx, rcx
-    jz .unlock
-    cmp rcx, rbx
-    je .found
-    mov rax, rcx
-    jmp .scan
-.found:
-    mov rdx, [rbx]
-    mov [rax], rdx
-.unlock:
-    lea rdi, [rip + @attempt_lock]
-    call @__fol_rt_unlock
-    pop rbx
-    ret
-}
-
-// Finds the innermost attempt frame of the calling thread, or null.
-fn __fol_rt_attempt_current() -> ptr {
-    push rbx
-    xor ebx, ebx
-    cmp qword ptr [rip + @attempt_head], 0
-    je .done
-    lea rdi, [rip + @attempt_lock]
-    call @__fol_rt_lock
-    // mov rcx, fs:[0]
-    .byte 0x64, 0x48, 0x8b, 0x0c, 0x25, 0, 0, 0, 0
-    mov rbx, [rip + @attempt_head]
-.scan:
-    test rbx, rbx
-    jz .unlock
-    cmp [rbx + 8], rcx
-    je .unlock
-    mov rbx, [rbx]
-    jmp .scan
-.unlock:
-    lea rdi, [rip + @attempt_lock]
-    call @__fol_rt_unlock
+// Returns the frame of the attempt that would catch a fault here, or null, with
+// the thread record in rdx. No attempt catches a fault raised inside a callback
+// that was entered after it began.
+.export fn __fol_rt_attempt_active() -> ptr {
+    sub rsp, 8
+    call @__fol_rt_thread_find
+    mov rdx, rax
+    test rax, rax
+    jz .done
+    mov rax, [rdx + 32]
+    test rax, rax
+    jz .done
+    mov rcx, [rdx + 72]
+    cmp rcx, [rax + 24]
+    jbe .done
+    xor eax, eax
 .done:
-    mov rax, rbx
-    pop rbx
+    add rsp, 8
     ret
 }
 
@@ -152,60 +121,167 @@ fn[naked] __fol_rt_attempt_resume(frame: ptr) -> void {
     jmp rax
 }
 
-// Unwinds to the calling thread's innermost attempt; returns when none is active.
+// Unwinds to the attempt that catches a fault here, ending the closure loans
+// made since it began; returns when there is none.
 .export fn __fol_rt_attempt_abort() -> void {
-    push rbx
-    call @__fol_rt_attempt_current
+    sub rsp, 8
+    call @__fol_rt_attempt_active
     test rax, rax
     jz .done
-    mov rbx, rax
+    mov rcx, [rax]
+    mov [rdx + 32], rcx
+    mov rcx, [rax + 8]
+    cmp rcx, [rdx + 48]
+    jae .resume
+    mov [rdx + 48], rcx
+.resume:
     mov rdi, rax
-    call @__fol_rt_attempt_unlink
-    mov rdi, rbx
     call @__fol_rt_attempt_resume
 .done:
+    add rsp, 8
+    ret
+}
+
+// Ends the process after its fault was printed: by SIGABRT, naming the provider
+// symbol, when a callback is running on this thread, else with status 101.
+.export fn __fol_rt_die() -> void {
+    sub rsp, 8
+    call @__fol_rt_thread_find
+    test rax, rax
+    jz .exit
+    mov rcx, [rax + 72]
+    test rcx, rcx
+    jz .exit
+    shl rcx, 4
+    add rcx, [rax + 64]
+    mov rdx, [rcx - 16]
+    mov rcx, [rcx - 8]
+    lea rdi, [rip + @msg_callback]
+    lea rsi, [rip + @msg_panicked]
+    call @__fol_rt_abort_naming
+.exit:
+    mov edi, 101
+    mov eax, 231
+    syscall
+    add rsp, 8
+    ret
+}
+
+// Prints prefix, the text name[0..len] and suffix as one line, then aborts.
+.export fn __fol_rt_abort_naming(prefix: ptr, suffix: ptr, name: ptr, len: u64) -> void {
+    push rbx
+    push r12
+    sub rsp, 40
+    mov rbx, $prefix
+    mov r12, $suffix
+    mov rdi, $name
+    mov rsi, $len
+    lea rdx, [rsp + 8]
+    call @__fol_rt_text
+    mov rdi, rbx
+    call @__fol_rt_write_z
+    mov edi, 2
+    mov rsi, [rsp + 8]
+    mov rdx, [rsp + 16]
+    call @__fol_rt_write_all
+    mov rdi, r12
+    call @__fol_rt_write_z
+    mov edi, 2
+    lea rsi, [rip + @newline]
+    mov edx, 1
+    call @__fol_rt_write_all
+    call @__fol_rt_abort
+    add rsp, 40
+    pop r12
     pop rbx
     ret
 }
 
-// Reports a NUL-terminated message and exits 101, or unwinds an active attempt.
+// Raises SIGABRT, first through any installed handler and then by default.
+.export fn __fol_rt_abort() -> void {
+    push rbx
+    sub rsp, 32
+    // rt_sigprocmask(SIG_UNBLOCK, {SIGABRT})
+    mov qword ptr [rsp], 32
+    mov edi, 1
+    mov rsi, rsp
+    xor edx, edx
+    mov r10d, 8
+    mov eax, 14
+    syscall
+    mov ebx, 2
+.raise:
+    mov eax, 39
+    syscall
+    mov rdi, rax
+    mov eax, 186
+    syscall
+    mov rsi, rax
+    mov edx, 6
+    mov eax, 234
+    syscall
+    // rt_sigaction(SIGABRT, SIG_DFL)
+    pxor xmm0, xmm0
+    movdqu [rsp], xmm0
+    movdqu [rsp + 16], xmm0
+    mov edi, 6
+    mov rsi, rsp
+    xor edx, edx
+    mov r10d, 8
+    mov eax, 13
+    syscall
+    dec ebx
+    jnz .raise
+    mov edi, 127
+    mov eax, 231
+    syscall
+    add rsp, 32
+    pop rbx
+    ret
+}
+
+// Reports a NUL-terminated message and ends the process, or unwinds an attempt.
 .export fn __fol_rt_fault(msg: ptr) -> void {
     push rbx
     mov rbx, $msg
     call @__fol_rt_attempt_abort
     mov rdi, rbx
-    mov rsi, 101
-    call @__fol_rt_exit_with
+    call @__fol_rt_write_z
+    mov edi, 2
+    lea rsi, [rip + @newline]
+    mov edx, 1
+    call @__fol_rt_write_all
+    call @__fol_rt_die
     pop rbx
     ret
+}
+
+// Writes a NUL-terminated text to stderr.
+.export fn __fol_rt_write_z(text: ptr) -> void {
+    mov rsi, $text
+    xor edx, edx
+.measure:
+    cmp byte ptr [rsi + rdx], 0
+    je .write
+    inc rdx
+    jmp .measure
+.write:
+    mov edi, 2
+    jmp @__fol_rt_write_all
 }
 
 // Writes a NUL-terminated line to stderr and exits with the given status.
 .export fn __fol_rt_exit_with(msg: ptr, status: u64) -> void {
     push rbx
-    push r12
-    sub rsp, 8
-    mov rbx, $msg
-    mov r12, $status
-    xor edx, edx
-.measure:
-    cmp byte ptr [rbx + rdx], 0
-    je .write
-    inc rdx
-    jmp .measure
-.write:
-    mov rdi, 2
-    mov rsi, rbx
-    call @__fol_rt_write_all
-    mov rdi, 2
+    mov rbx, $status
+    call @__fol_rt_write_z
+    mov edi, 2
     lea rsi, [rip + @newline]
-    mov rdx, 1
+    mov edx, 1
     call @__fol_rt_write_all
-    mov rdi, r12
-    mov rax, 231
+    mov rdi, rbx
+    mov eax, 231
     syscall
-    add rsp, 8
-    pop r12
     pop rbx
     ret
 }
