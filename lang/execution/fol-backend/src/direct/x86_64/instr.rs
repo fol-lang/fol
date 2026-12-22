@@ -1807,7 +1807,7 @@ fn emit_instruction(
             );
             let ok_lbl = em.b.fresh_label("unw_rec_ok");
             em.b.jcc_label("je", ok_lbl.clone());
-            em.b.call_sym("fol_rt_panic_unwrap");
+            em.b.call_sym(ctx.trap_symbol("fol_rt_panic_unwrap"));
             em.b.emit0("ud2");
             em.b.label(ok_lbl);
             if let Some(res_id) = instr.result {
@@ -1840,7 +1840,7 @@ fn emit_instruction(
             );
             let err_lbl = em.b.fresh_label("ext_rec_ok");
             em.b.jcc_label("jne", err_lbl.clone());
-            em.b.call_sym("fol_rt_panic_unwrap");
+            em.b.call_sym(ctx.trap_symbol("fol_rt_panic_unwrap"));
             em.b.emit0("ud2");
             em.b.label(err_lbl);
             if let Some(res_id) = instr.result {
@@ -1886,11 +1886,11 @@ fn emit_instruction(
             );
             let ok_lbl = em.b.fresh_label("unw_sh_ok");
             em.b.jcc_label("jne", ok_lbl.clone());
-            em.b.call_sym(if is_error {
+            em.b.call_sym(ctx.trap_symbol(if is_error {
                 "fol_rt_panic_unwrap_err"
             } else {
                 "fol_rt_panic_unwrap_opt"
-            });
+            }));
             em.b.emit0("ud2");
             em.b.label(ok_lbl);
             if let Some(res_id) = instr.result {
@@ -3436,6 +3436,11 @@ fn emit_panic_terminator(
     em: &mut RoutineEmitter<'_>,
     value: Option<LoweredLocalId>,
 ) -> BackendResult<()> {
+    if ctx.abi_trap_containment {
+        em.b.call_sym(super::abi_export::ABI_TRAP_OR_ABORT_SYM);
+        em.b.emit0("ud2");
+        return Ok(());
+    }
     let Some(val_id) = value else {
         em.b.mov_ri(RDI, 0);
         em.b.mov_ri(RSI, 0);
@@ -3456,12 +3461,10 @@ fn emit_panic_terminator(
     if let Some(signed_128) = ctx.int128_signedness(peeled_ty)? {
         helpers::emit_load_128(ctx, em, val_id, RDI, RSI)?;
         em.b.call_sym(if signed_128 {
-            "fol_rt_eprintln_i128"
+            "fol_rt_panic_i128"
         } else {
-            "fol_rt_eprintln_u128"
+            "fol_rt_panic_u128"
         });
-        em.b.mov_ri(RDI, 101);
-        em.b.call_sym("fol_rt_exit_process");
         em.b.emit0("ud2");
         return Ok(());
     }
@@ -6032,7 +6035,7 @@ fn emit_index_step(
             em.b.jcc_label("jb", ok_lbl.clone());
             em.b.mov_rr(RDI, RCX);
             em.b.mov_rr(RSI, RDX);
-            em.b.call_sym("fol_rt_panic_bounds");
+            em.b.call_sym(ctx.trap_symbol("fol_rt_panic_bounds"));
             em.b.emit0("ud2");
             em.b.label(ok_lbl);
         }
@@ -6050,7 +6053,7 @@ fn emit_index_step(
             em.b.jcc_label("jb", ok_lbl.clone());
             em.b.mov_rr(RDI, RCX);
             em.b.mov_rr(RSI, RDX);
-            em.b.call_sym("fol_rt_panic_bounds");
+            em.b.call_sym(ctx.trap_symbol("fol_rt_panic_bounds"));
             em.b.emit0("ud2");
             em.b.label(ok_lbl);
         }
@@ -7876,7 +7879,7 @@ fn emit_binary_op(
                     if op != LoweredBinaryOp::Xor && !skip_overflow {
                         let ok_lbl = em.b.fresh_label("ov_ok");
                         em.b.jcc_label(if signed { "jno" } else { "jnc" }, ok_lbl.clone());
-                        em.b.call_sym("fol_rt_panic_overflow");
+                        em.b.call_sym(ctx.trap_symbol("fol_rt_panic_overflow"));
                         em.b.emit0("ud2");
                         em.b.label(ok_lbl);
                     }
@@ -7914,7 +7917,7 @@ fn emit_binary_op(
                     if !skip_overflow {
                         let ok_lbl = em.b.fresh_label("mul_ok");
                         em.b.jcc_label(if signed { "jno" } else { "jnc" }, ok_lbl.clone());
-                        em.b.call_sym("fol_rt_panic_overflow");
+                        em.b.call_sym(ctx.trap_symbol("fol_rt_panic_overflow"));
                         em.b.emit0("ud2");
                         em.b.label(ok_lbl);
                     }
@@ -7934,7 +7937,7 @@ fn emit_binary_op(
                         em.b.emit2("test", Operand::Reg(rc.clone()), Operand::Reg(rc.clone()));
                         let nz_lbl = em.b.fresh_label("div_nz");
                         em.b.jcc_label("jnz", nz_lbl.clone());
-                        em.b.call_sym("fol_rt_panic_div_zero");
+                        em.b.call_sym(ctx.trap_symbol("fol_rt_panic_div_zero"));
                         em.b.emit0("ud2");
                         em.b.label(nz_lbl);
                         if signed && !skip_overflow {
@@ -7950,7 +7953,7 @@ fn emit_binary_op(
                             em.b.emit2("mov", Operand::Reg(reg64(RDX)), Operand::Imm(min_val));
                             em.b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RDX)));
                             em.b.jcc_label("jne", ok_lbl.clone());
-                            em.b.call_sym("fol_rt_panic_overflow");
+                            em.b.call_sym(ctx.trap_symbol("fol_rt_panic_overflow"));
                             em.b.emit0("ud2");
                             em.b.label(ok_lbl);
                         }
@@ -8057,7 +8060,7 @@ fn emit_binary_op(
                             em.b.jcc_label("jbe", ok_lbl.clone());
                         }
                         em.b.label(trap_lbl);
-                        em.b.call_sym("fol_rt_panic_overflow");
+                        em.b.call_sym(ctx.trap_symbol("fol_rt_panic_overflow"));
                         em.b.emit0("ud2");
                         em.b.label(ok_lbl);
                     }
@@ -8106,7 +8109,7 @@ fn emit_unary_op(
             if !skip_overflow {
                 let ok_lbl = em.b.fresh_label("neg_ok");
                 em.b.jcc_label("jno", ok_lbl.clone());
-                em.b.call_sym("fol_rt_panic_overflow");
+                em.b.call_sym(ctx.trap_symbol("fol_rt_panic_overflow"));
                 em.b.emit0("ud2");
                 em.b.label(ok_lbl);
             }

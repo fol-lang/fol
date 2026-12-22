@@ -304,7 +304,7 @@ pub fn emit_runtime_hook(
                 em.b.mov_ri(RDI, 0);
                 em.b.mov_ri(RSI, 0);
             }
-            em.b.call_sym("fol_rt_assert_fail");
+            em.b.call_sym(ctx.trap_symbol("fol_rt_assert_fail"));
             em.b.emit0("ud2");
             em.b.label(ok_lbl);
             if let Some(res_id) = res {
@@ -359,7 +359,7 @@ pub fn emit_runtime_hook(
             em.b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
             let ok_lbl = em.b.fresh_label("abs_ok");
             em.b.jcc_label("jne", ok_lbl.clone());
-            em.b.call_sym("fol_rt_panic_overflow");
+            em.b.call_sym(ctx.trap_symbol("fol_rt_panic_overflow"));
             em.b.emit0("ud2");
             em.b.label(ok_lbl);
             if let Some(res_id) = res {
@@ -388,7 +388,7 @@ pub fn emit_runtime_hook(
             let msg_sym = ctx.intern_str(b"shift out of range");
             em.b.lea_sym(RDI, msg_sym);
             em.b.mov_ri(RSI, 18);
-            em.b.call_sym("fol_rt_panic_msg");
+            em.b.call_sym(ctx.trap_symbol("fol_rt_panic_msg"));
             em.b.emit0("ud2");
             em.b.label(ok_lbl);
             if let Some(res_id) = res {
@@ -466,7 +466,7 @@ pub fn emit_runtime_hook(
             em.b.emit2(op, Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
             let ok_lbl = em.b.fresh_label("chk_ok");
             em.b.jcc_label("jno", ok_lbl.clone());
-            em.b.call_sym("fol_rt_panic_overflow");
+            em.b.call_sym(ctx.trap_symbol("fol_rt_panic_overflow"));
             em.b.emit0("ud2");
             em.b.label(ok_lbl);
             if let Some(res_id) = res {
@@ -480,7 +480,7 @@ pub fn emit_runtime_hook(
             em.b.emit2("test", Operand::Reg(reg64(RCX)), Operand::Reg(reg64(RCX)));
             let nz_lbl = em.b.fresh_label("cdiv_nz");
             em.b.jcc_label("jnz", nz_lbl.clone());
-            em.b.call_sym("fol_rt_panic_div_zero");
+            em.b.call_sym(ctx.trap_symbol("fol_rt_panic_div_zero"));
             em.b.emit0("ud2");
             em.b.label(nz_lbl);
             let ok_lbl = em.b.fresh_label("cdiv_ok");
@@ -489,7 +489,7 @@ pub fn emit_runtime_hook(
             em.b.emit2("mov", Operand::Reg(reg64(RDX)), Operand::Imm(i64::MIN));
             em.b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RDX)));
             em.b.jcc_label("jne", ok_lbl.clone());
-            em.b.call_sym("fol_rt_panic_overflow");
+            em.b.call_sym(ctx.trap_symbol("fol_rt_panic_overflow"));
             em.b.emit0("ud2");
             em.b.label(ok_lbl);
             em.b.emit0("cqo");
@@ -620,7 +620,7 @@ pub fn emit_runtime_hook(
             let msg_sym = ctx.intern_str(b"invalid Unicode code point");
             em.b.lea_sym(RDI, msg_sym);
             em.b.mov_ri(RSI, 26);
-            em.b.call_sym("fol_rt_panic_msg");
+            em.b.call_sym(ctx.trap_symbol("fol_rt_panic_msg"));
             em.b.emit0("ud2");
             em.b.label(ok_lbl);
             if let Some(res_id) = res {

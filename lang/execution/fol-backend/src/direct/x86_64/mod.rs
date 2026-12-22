@@ -1,5 +1,6 @@
 //! Direct x86_64 ELF object emitter built on `asma`.
 
+pub mod abi_export;
 pub mod emit;
 pub mod entry;
 pub mod helpers;
@@ -39,7 +40,9 @@ pub fn emit_x86_64_object(
     let opt_hints =
         super::opt::optimize_direct_workspace(&mut workspace, &mut opt_plan, config.build_profile);
     let overflow_checks = config.build_profile != crate::BackendBuildProfile::ReleaseFast;
+    let has_abi_exports = config.abi_exports.is_some();
     let mut ctx = ModuleContext::new(&workspace, &opt_plan, overflow_checks);
+    ctx.abi_trap_containment = has_abi_exports && !opt_plan.needs_runtime_archive;
     ctx.opt_hints = opt_hints;
 
     ctx.emit_global_bss_slots()?;
@@ -49,7 +52,7 @@ pub fn emit_x86_64_object(
     let reachable: Vec<LoweredRoutineId> = opt_plan.reachable_routines.iter().copied().collect();
     for rid in reachable {
         let routine = ctx.routine(rid)?;
-        let export_fn = is_library && entry_pkg_routines.contains_key(&rid);
+        let export_fn = is_library && !has_abi_exports && entry_pkg_routines.contains_key(&rid);
         match classify_native_x86_64_asm(routine) {
             Some(NativeX86AsmPlan::External(_)) => {}
             Some(NativeX86AsmPlan::BaselineOnly(spec, arm)) => {
@@ -107,11 +110,20 @@ pub fn emit_x86_64_object(
 
     entry::emit_all_thunks(&mut ctx)?;
     logic::emit_all_logic(&mut ctx)?;
+    let mut public_abi_symbols = BTreeSet::new();
     if opt_plan.entry_routine.is_some() {
         let init_fn = entry::emit_init_globals(&mut ctx)?;
         ctx.text.functions.push(init_fn);
         let main_fn = entry::emit_c_main(&mut ctx)?;
         ctx.text.functions.push(main_fn);
+    } else if has_abi_exports {
+        let has_globals_init = !opt_plan.reachable_globals.is_empty();
+        if has_globals_init {
+            let init_fn = entry::emit_init_globals(&mut ctx)?;
+            ctx.text.functions.push(init_fn);
+        }
+        public_abi_symbols =
+            abi_export::emit_abi_exports(&mut ctx, session, config, has_globals_init)?;
     }
     instr::emit_all_type_helpers(&mut ctx)?;
     logic::drain_logic_helpers(&mut ctx)?;
@@ -131,12 +143,17 @@ pub fn emit_x86_64_object(
             format!("direct backend x86_64 assembly failed: {error}"),
         )
     })?;
-    asma::object::emit_object(&assembled, TargetSpec::X86_64_LINUX_ELF).map_err(|error| {
-        BackendError::new(
-            BackendErrorKind::EmissionFailure,
-            format!("direct backend ELF emission failed: {error}"),
-        )
-    })
+    let mut obj_bytes = asma::object::emit_object(&assembled, TargetSpec::X86_64_LINUX_ELF)
+        .map_err(|error| {
+            BackendError::new(
+                BackendErrorKind::EmissionFailure,
+                format!("direct backend ELF emission failed: {error}"),
+            )
+        })?;
+    if !public_abi_symbols.is_empty() {
+        super::link::patch_elf64_symbol_visibility(&mut obj_bytes, &public_abi_symbols)?;
+    }
+    Ok(obj_bytes)
 }
 
 pub struct ModuleContext<'a> {
@@ -144,6 +161,7 @@ pub struct ModuleContext<'a> {
     pub plan: &'a DirectEligibilityPlan,
     pub opt_hints: super::opt::DirectOptHints,
     pub overflow_checks: bool,
+    pub abi_trap_containment: bool,
     pub layout: LayoutCache<'a>,
     pub routines: HashMap<LoweredRoutineId, &'a LoweredRoutine>,
     pub routine_packages: HashMap<LoweredRoutineId, &'a PackageIdentity>,
@@ -206,6 +224,7 @@ impl<'a> ModuleContext<'a> {
             plan,
             opt_hints: super::opt::DirectOptHints::default(),
             overflow_checks,
+            abi_trap_containment: false,
             layout: LayoutCache::new(workspace),
             routines,
             routine_packages,
@@ -239,6 +258,14 @@ impl<'a> ModuleContext<'a> {
             queued_logic_row_cmps: BTreeSet::new(),
             pending_logic_call_thunks: Vec::new(),
             queued_logic_call_thunks: BTreeSet::new(),
+        }
+    }
+
+    pub fn trap_symbol(&self, runtime_sym: &'static str) -> &'static str {
+        if self.abi_trap_containment {
+            abi_export::ABI_TRAP_OR_ABORT_SYM
+        } else {
+            runtime_sym
         }
     }
 

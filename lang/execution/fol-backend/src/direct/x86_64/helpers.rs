@@ -1736,7 +1736,7 @@ pub fn emit_binary_op_128(
             if !proven_safe && ctx.overflow_checks {
                 let ok_lbl = em.b.fresh_label("ov128_ok");
                 em.b.jcc_label(if signed { "jno" } else { "jnc" }, ok_lbl.clone());
-                em.b.call_sym("fol_rt_panic_overflow");
+                em.b.call_sym(ctx.trap_symbol("fol_rt_panic_overflow"));
                 em.b.emit0("ud2");
                 em.b.label(ok_lbl);
             }
@@ -1974,7 +1974,7 @@ fn emit_mul_128(
 
     em.b.jmp_label(done_lbl.clone());
     em.b.label(ov_lbl);
-    em.b.call_sym("fol_rt_panic_overflow");
+    em.b.call_sym(ctx.trap_symbol("fol_rt_panic_overflow"));
     em.b.emit0("ud2");
 
     em.b.label(done_lbl);
@@ -2003,7 +2003,7 @@ pub fn emit_unary_op_128(
                 em.b.jcc_label("jne", ok_lbl.clone());
                 em.b.emit2("test", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RAX)));
                 em.b.jcc_label("jnz", ok_lbl.clone());
-                em.b.call_sym("fol_rt_panic_overflow");
+                em.b.call_sym(ctx.trap_symbol("fol_rt_panic_overflow"));
                 em.b.emit0("ud2");
                 em.b.label(ok_lbl);
             }

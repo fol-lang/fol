@@ -11482,3 +11482,829 @@ pro[] main(): int = {
         assert_eq!(Some(rv_mir_code), x64_mir_out.0);
     }
 }
+
+#[cfg(all(unix, target_arch = "x86_64"))]
+mod abi_export_tests {
+    use super::*;
+    use crate::abi::surface::resolve_surface;
+    use crate::direct::link::patch_elf64_symbol_visibility;
+    use crate::direct::x86_64::make_asma_function;
+    use crate::direct::{check_direct_eligibility, emit_x86_64_object};
+    use crate::{AbiExportRequestSet, BackendConfig, BackendProductKind, ResolvedTarget};
+    use fol_build::option::BuildOptimizeMode;
+    use fol_build::plan::{ResolvedArtifactKind, ResolvedArtifactPlan};
+    use fol_lower::abi::AbiExportRequest;
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+
+    fn repo_root() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("execution dir")
+            .parent()
+            .expect("lang dir")
+            .parent()
+            .expect("repo root")
+            .to_path_buf()
+    }
+
+    fn export_req(routine: &str, symbol: &str) -> AbiExportRequest {
+        AbiExportRequest {
+            routine: routine.to_string(),
+            symbol: symbol.to_string(),
+            handle: None,
+        }
+    }
+
+    fn make_abi_lib_config(
+        kind: ResolvedArtifactKind,
+        name: &str,
+        exports: Vec<AbiExportRequest>,
+    ) -> BackendConfig {
+        let target = ResolvedTarget::resolve("x86_64-unknown-linux-gnu").unwrap();
+        BackendConfig {
+            target: BackendTarget::DirectDev,
+            build_profile: BackendBuildProfile::Debug,
+            mode: BackendMode::BuildArtifact,
+            machine_target: target.clone(),
+            artifact_plan: Some(ResolvedArtifactPlan {
+                name: name.to_string(),
+                kind,
+                provenance: Default::default(),
+                root_source: "src/lib.fol".to_string(),
+                inputs: Vec::new(),
+                fol_model: Default::default(),
+                target,
+                optimize: BuildOptimizeMode::Debug,
+                board: None,
+                abi: Default::default(),
+                link_plan: Default::default(),
+                native_attachments: Default::default(),
+                outputs: Vec::new(),
+                installs: Vec::new(),
+            }),
+            abi_exports: Some(AbiExportRequestSet {
+                major: 1,
+                minor: 0,
+                exports,
+            }),
+            ..BackendConfig::default()
+        }
+    }
+
+    fn parse_elf64_symtab(obj: &[u8]) -> Vec<(String, u8, u8)> {
+        let read_u16 = |off: usize| u16::from_le_bytes([obj[off], obj[off + 1]]);
+        let read_u32 =
+            |off: usize| u32::from_le_bytes([obj[off], obj[off + 1], obj[off + 2], obj[off + 3]]);
+        let read_u64 = |off: usize| {
+            u64::from_le_bytes([
+                obj[off],
+                obj[off + 1],
+                obj[off + 2],
+                obj[off + 3],
+                obj[off + 4],
+                obj[off + 5],
+                obj[off + 6],
+                obj[off + 7],
+            ])
+        };
+        let e_shoff = read_u64(40) as usize;
+        let e_shentsize = read_u16(58) as usize;
+        let e_shnum = read_u16(60) as usize;
+        let mut symtab = None;
+        for i in 0..e_shnum {
+            let sh = e_shoff + i * e_shentsize;
+            if read_u32(sh + 4) == 2 {
+                symtab = Some((
+                    read_u64(sh + 24) as usize,
+                    read_u64(sh + 32) as usize,
+                    read_u32(sh + 40) as usize,
+                ));
+                break;
+            }
+        }
+        let (sym_off, sym_size, str_idx) = symtab.expect("SHT_SYMTAB");
+        let str_sh = e_shoff + str_idx * e_shentsize;
+        let str_off = read_u64(str_sh + 24) as usize;
+        let str_size = read_u64(str_sh + 32) as usize;
+        let str_end = str_off + str_size;
+        let mut out = Vec::new();
+        for i in 0..(sym_size / 24) {
+            let ent = sym_off + i * 24;
+            let st_name = read_u32(ent) as usize;
+            let bind = obj[ent + 4] >> 4;
+            let vis = obj[ent + 5] & 0x3;
+            let name = if st_name < str_size {
+                let start = str_off + st_name;
+                let end = obj[start..str_end]
+                    .iter()
+                    .position(|&b| b == 0)
+                    .map(|p| start + p)
+                    .unwrap_or(str_end);
+                String::from_utf8_lossy(&obj[start..end]).to_string()
+            } else {
+                String::new()
+            };
+            out.push((name, bind, vis));
+        }
+        out
+    }
+
+    fn emit_header_for_config(
+        session: &BackendSession,
+        config: &BackendConfig,
+        include_dir: &Path,
+    ) {
+        let req = config.abi_exports.as_ref().expect("abi exports");
+        let artifact = config
+            .artifact_plan
+            .as_ref()
+            .map(|p| p.name.as_str())
+            .expect("artifact plan name");
+        let surface = resolve_surface(
+            session,
+            artifact,
+            req.major,
+            req.minor,
+            &req.exports,
+            config.machine_target.clone(),
+        )
+        .expect("resolve surface");
+        let outputs = crate::abi::render_surface_outputs(
+            &surface,
+            fol_abi::BuildProvenance {
+                compiler: "test".to_string(),
+                runtime: "fol-runtime".to_string(),
+                profile: "Debug".to_string(),
+                native_inputs: Vec::new(),
+            },
+        );
+        fs::create_dir_all(include_dir).expect("include dir");
+        fs::write(include_dir.join(format!("{artifact}.h")), outputs.header).expect("write header");
+    }
+
+    fn compile_and_run_c_consumer(
+        include_dir: &Path,
+        c_source: &Path,
+        library_path: &Path,
+        shared: bool,
+        bin_path: &Path,
+    ) -> (i32, String) {
+        let mut cmd = Command::new("cc");
+        cmd.args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-I"])
+            .arg(include_dir)
+            .arg(c_source)
+            .arg(library_path);
+        if shared {
+            let lib_dir = library_path.parent().expect("lib parent");
+            cmd.arg(format!("-Wl,-rpath,{}", lib_dir.display()));
+            cmd.arg("-lpthread");
+        } else {
+            cmd.args(["-lpthread", "-ldl", "-lm"]);
+        }
+        let link = cmd.arg("-o").arg(bin_path).output().expect("invoke cc");
+        assert!(
+            link.status.success(),
+            "C11 consumer link failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&link.stdout),
+            String::from_utf8_lossy(&link.stderr)
+        );
+        let run = Command::new(bin_path).output().expect("run C11 consumer");
+        let stdout = String::from_utf8_lossy(&run.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&run.stderr).to_string();
+        assert!(
+            run.status.success(),
+            "C11 consumer failed (status {:?}):\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            run.status.code()
+        );
+        (run.status.code().unwrap_or(-1), stdout)
+    }
+
+    #[test]
+    fn elf64_visibility_patch_sets_stv_default_for_public_symbols() {
+        let src_dir = fol_testkit::TempFixture::new("direct_abi_vis_patch_src");
+        fs::create_dir_all(src_dir.path()).unwrap();
+        let entry = src_dir.path().join("lib.fol");
+        fs::write(
+            &entry,
+            "fun[exp] add(a: int, b: int): int = { return a + b; };\n\
+             fun[] helper(x: int): int = { return x + 1; };\n",
+        )
+        .unwrap();
+        let ws = lowered_workspace_from_entry_path(&entry);
+        let session = BackendSession::new(ws);
+        let cfg = make_abi_lib_config(
+            ResolvedArtifactKind::Object,
+            "vis_demo",
+            vec![export_req("add", "fol_vis_add")],
+        );
+        let plan = check_direct_eligibility(&session, &cfg).expect("eligible");
+        let obj = emit_x86_64_object(&session, &cfg, &plan).expect("emit object");
+        let syms = parse_elf64_symtab(&obj);
+
+        let exported = syms
+            .iter()
+            .find(|(name, _, _)| name == "fol_vis_add")
+            .expect("fol_vis_add in symtab");
+        assert_eq!(exported.1, 1, "fol_vis_add must be STB_GLOBAL");
+        assert_eq!(exported.2, 0, "fol_vis_add must be STV_DEFAULT");
+
+        for (name, bind, _) in &syms {
+            if name.starts_with("__fol_fn_") || name.starts_with("__fol_abi_") {
+                assert_eq!(*bind, 0, "internal symbol '{name}' must be STB_LOCAL");
+            }
+        }
+
+        // Verify raw asma STV_HIDDEN -> STV_DEFAULT patching leaves unlisted globals STV_HIDDEN.
+        let mut module = asma::ir::Module::new(
+            asma::target::Arch::X86_64,
+            asma::target::CallingConv::SysV64,
+        );
+        let mut text = asma::ir::Section::text(asma::target::Arch::X86_64);
+        for name in ["pub_sym", "hidden_sym"] {
+            text.functions.push(make_asma_function(
+                name.to_string(),
+                true,
+                vec![asma::ir::FunctionItem::Inst(asma::ir::Instruction::new(
+                    asma::target::Arch::X86_64,
+                    "ret",
+                    Vec::new(),
+                ))],
+            ));
+        }
+        module.sections.push(text);
+        let assembled = asma::assemble_module(&module).expect("assemble");
+        let mut raw_obj =
+            asma::object::emit_object(&assembled, asma::target::TargetSpec::X86_64_LINUX_ELF)
+                .expect("emit");
+        let mut public = BTreeSet::new();
+        public.insert("pub_sym".to_string());
+        patch_elf64_symbol_visibility(&mut raw_obj, &public).expect("patch");
+        let raw_syms = parse_elf64_symtab(&raw_obj);
+        let pub_ent = raw_syms
+            .iter()
+            .find(|(n, _, _)| n == "pub_sym")
+            .expect("pub_sym");
+        let hid_ent = raw_syms
+            .iter()
+            .find(|(n, _, _)| n == "hidden_sym")
+            .expect("hidden_sym");
+        assert_eq!((pub_ent.1, pub_ent.2), (1, 0), "pub_sym -> GLOBAL DEFAULT");
+        assert_eq!(
+            (hid_ent.1, hid_ent.2),
+            (1, 2),
+            "hidden_sym stays GLOBAL HIDDEN"
+        );
+    }
+
+    #[test]
+    fn direct_abi_export_v4_c_export_scalar_static_and_shared_c_consumer() {
+        let example_dir = repo_root().join("examples/v4_c_export_scalar");
+        let lib_fol = example_dir.join("src/lib.fol");
+        let consumer_c = example_dir.join("consumer.c");
+        let ws = lowered_workspace_from_entry_path(&lib_fol);
+        let session = BackendSession::new(ws);
+
+        let exports = vec![
+            export_req("add_i8", "fol_slice_add_i8"),
+            export_req("add_i16", "fol_slice_add_i16"),
+            export_req("add_i32", "fol_slice_add_i32"),
+            export_req("add_i64", "fol_slice_add_i64"),
+            export_req("add_u8", "fol_slice_add_u8"),
+            export_req("add_u16", "fol_slice_add_u16"),
+            export_req("add_u32", "fol_slice_add_u32"),
+            export_req("add_u64", "fol_slice_add_u64"),
+            export_req("scale_f32", "fol_slice_scale_f32"),
+            export_req("scale_f64", "fol_slice_scale_f64"),
+            export_req("negate", "fol_slice_negate"),
+            export_req("code_point", "fol_slice_code_point"),
+            export_req("touch", "fol_slice_touch"),
+            export_req("checked_div", "fol_slice_checked_div"),
+            export_req("always_panics", "fol_slice_always_panics"),
+        ];
+
+        for (kind, label, shared) in [
+            (ResolvedArtifactKind::StaticLibrary, "static", false),
+            (ResolvedArtifactKind::SharedLibrary, "shared", true),
+        ] {
+            let cfg = make_abi_lib_config(kind, "v4_c_export_scalar", exports.clone());
+            let plan = check_direct_eligibility(&session, &cfg)
+                .unwrap_or_else(|e| panic!("v4_c_export_scalar ({label}) ineligible: {e}"));
+            assert!(
+                !plan.needs_runtime_archive,
+                "v4_c_export_scalar ({label}) must be self-contained without runtime archive"
+            );
+            assert_eq!(plan.abi_exported_routines.len(), 15);
+
+            let out = fol_testkit::TempFixture::new(&format!("direct_v4_scalar_{label}"));
+            let BackendArtifact::CompiledBinary { binary_path, .. } =
+                emit_backend_artifact(&session, &cfg, out.path())
+                    .unwrap_or_else(|e| panic!("v4_c_export_scalar ({label}) build failed: {e}"))
+            else {
+                panic!("expected CompiledBinary");
+            };
+
+            let inc_dir = out.path().join("include");
+            emit_header_for_config(&session, &cfg, &inc_dir);
+
+            let bin_path = out.path().join(format!("consumer_{label}"));
+            let (code, stdout) = compile_and_run_c_consumer(
+                &inc_dir,
+                &consumer_c,
+                Path::new(&binary_path),
+                shared,
+                &bin_path,
+            );
+            assert_eq!(code, 0);
+            assert_eq!(stdout, "all scalar exports ok\n");
+
+            if shared {
+                let nm = Command::new("nm")
+                    .args(["-D", "--defined-only"])
+                    .arg(&binary_path)
+                    .output()
+                    .expect("run nm -D");
+                assert!(nm.status.success(), "nm -D failed");
+                let nm_text = String::from_utf8_lossy(&nm.stdout);
+                for req in &exports {
+                    assert!(
+                        nm_text
+                            .lines()
+                            .any(|line| line.split_whitespace().last() == Some(req.symbol.as_str())),
+                        "shared library missing dynamic symbol '{}':\n{nm_text}",
+                        req.symbol
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn direct_abi_export_v4_contract_and_records_c_consumer() {
+        // 1. examples/v4_contract_abi_export (`api::add` -> `fol_demo_add`)
+        let contract_dir = repo_root().join("examples/v4_contract_abi_export");
+        let contract_ws = lowered_workspace_from_entry_path(&contract_dir.join("src/lib.fol"));
+        let contract_session = BackendSession::new(contract_ws);
+        let contract_cfg = make_abi_lib_config(
+            ResolvedArtifactKind::StaticLibrary,
+            "v4_contract_abi_export",
+            vec![export_req("api::add", "fol_demo_add")],
+        );
+        let contract_plan =
+            check_direct_eligibility(&contract_session, &contract_cfg).expect("contract eligible");
+        assert!(!contract_plan.needs_runtime_archive);
+        let contract_out = fol_testkit::TempFixture::new("direct_v4_contract_out");
+        let BackendArtifact::CompiledBinary {
+            binary_path: contract_lib,
+            ..
+        } = emit_backend_artifact(&contract_session, &contract_cfg, contract_out.path())
+            .expect("contract build")
+        else {
+            panic!("expected CompiledBinary");
+        };
+        let contract_inc = contract_out.path().join("include");
+        emit_header_for_config(&contract_session, &contract_cfg, &contract_inc);
+        let contract_c = contract_out.path().join("consumer.c");
+        fs::write(
+            &contract_c,
+            r#"
+#include <stdio.h>
+#include "v4_contract_abi_export.h"
+int main(void) {
+    int64_t out = 0;
+    if (fol_demo_add(19, 23, &out) != FOL_STATUS_OK || out != 42) return 1;
+    if (fol_demo_add(1, 2, NULL) != FOL_STATUS_INVALID_ARGUMENT) return 2;
+    if (fol_demo_add(INT64_MAX, 1, &out) != FOL_STATUS_PANIC) return 3;
+    if (fol_demo_add(10, 5, &out) != FOL_STATUS_OK || out != 15) return 4;
+    printf("contract ok\n");
+    return 0;
+}
+"#,
+        )
+        .unwrap();
+        let (_, contract_stdout) = compile_and_run_c_consumer(
+            &contract_inc,
+            &contract_c,
+            Path::new(&contract_lib),
+            false,
+            &contract_out.path().join("contract_bin"),
+        );
+        assert_eq!(contract_stdout, "contract ok\n");
+
+        // 2. examples/v4_c_record (`consumer.c`) as both static and shared
+        let rec_dir = repo_root().join("examples/v4_c_record");
+        let rec_ws = lowered_workspace_from_entry_path(&rec_dir.join("src/lib.fol"));
+        let rec_session = BackendSession::new(rec_ws);
+        let rec_exports = vec![
+            export_req("point_x", "fol_rec_point_x"),
+            export_req("point_sum", "fol_rec_point_sum"),
+            export_req("make_point", "fol_rec_make_point"),
+        ];
+        for (kind, label, shared) in [
+            (ResolvedArtifactKind::StaticLibrary, "static", false),
+            (ResolvedArtifactKind::SharedLibrary, "shared", true),
+        ] {
+            let cfg = make_abi_lib_config(kind, "v4_c_record", rec_exports.clone());
+            let out = fol_testkit::TempFixture::new(&format!("direct_v4_rec_{label}"));
+            let BackendArtifact::CompiledBinary { binary_path, .. } =
+                emit_backend_artifact(&rec_session, &cfg, out.path()).expect("record build")
+            else {
+                panic!("expected CompiledBinary");
+            };
+            let inc = out.path().join("include");
+            emit_header_for_config(&rec_session, &cfg, &inc);
+            let (_, stdout) = compile_and_run_c_consumer(
+                &inc,
+                &rec_dir.join("consumer.c"),
+                Path::new(&binary_path),
+                shared,
+                &out.path().join(format!("rec_bin_{label}")),
+            );
+            assert!(stdout.contains("all record checks passed"), "got: {stdout}");
+        }
+
+        // 3. examples/v4_c_export_entry (`consumer.c`) as static library
+        let ent_dir = repo_root().join("examples/v4_c_export_entry");
+        let ent_ws = lowered_workspace_from_entry_path(&ent_dir.join("src/lib.fol"));
+        let ent_session = BackendSession::new(ent_ws);
+        let ent_cfg = make_abi_lib_config(
+            ResolvedArtifactKind::StaticLibrary,
+            "v4_c_export_entry",
+            vec![
+                export_req("classify", "fol_classify"),
+                export_req("weight", "fol_weight"),
+            ],
+        );
+        let ent_out = fol_testkit::TempFixture::new("direct_v4_entry_static");
+        let BackendArtifact::CompiledBinary {
+            binary_path: ent_lib,
+            ..
+        } = emit_backend_artifact(&ent_session, &ent_cfg, ent_out.path()).expect("entry build")
+        else {
+            panic!("expected CompiledBinary");
+        };
+        let ent_inc = ent_out.path().join("include");
+        emit_header_for_config(&ent_session, &ent_cfg, &ent_inc);
+        let (_, ent_stdout) = compile_and_run_c_consumer(
+            &ent_inc,
+            &ent_dir.join("consumer.c"),
+            Path::new(&ent_lib),
+            false,
+            &ent_out.path().join("entry_bin"),
+        );
+        assert!(
+            ent_stdout.contains("all entry checks passed"),
+            "got: {ent_stdout}"
+        );
+
+        // 4. examples/v4_c_string_view (`consumer.c`) as shared library (BorrowedString)
+        let str_dir = repo_root().join("examples/v4_c_string_view");
+        let str_ws = lowered_workspace_from_entry_path(&str_dir.join("src/lib.fol"));
+        let str_session = BackendSession::new(str_ws);
+        let str_cfg = make_abi_lib_config(
+            ResolvedArtifactKind::SharedLibrary,
+            "v4_c_string_view",
+            vec![
+                export_req("text_length", "fol_view_text_length"),
+                export_req("is_empty", "fol_view_is_empty"),
+            ],
+        );
+        let str_plan = check_direct_eligibility(&str_session, &str_cfg).expect("str_view eligible");
+        assert!(str_plan.needs_runtime_archive);
+        let str_out = fol_testkit::TempFixture::new("direct_v4_str_view_shared");
+        let BackendArtifact::CompiledBinary {
+            binary_path: str_lib,
+            ..
+        } = emit_backend_artifact(&str_session, &str_cfg, str_out.path()).expect("str_view build")
+        else {
+            panic!("expected CompiledBinary");
+        };
+        let str_inc = str_out.path().join("include");
+        emit_header_for_config(&str_session, &str_cfg, &str_inc);
+        let (_, str_stdout) = compile_and_run_c_consumer(
+            &str_inc,
+            &str_dir.join("consumer.c"),
+            Path::new(&str_lib),
+            true,
+            &str_out.path().join("str_view_bin"),
+        );
+        assert!(
+            str_stdout.contains("all string view checks passed"),
+            "got: {str_stdout}"
+        );
+
+        // 5. Custom library: Record + payload Entry + recoverable T/E + overflow trap + alignment + threads
+        let custom_dir = fol_testkit::TempFixture::new("direct_v4_custom_abi");
+        fs::create_dir_all(custom_dir.path()).unwrap();
+        let custom_fol = custom_dir.path().join("lib.fol");
+        fs::write(
+            &custom_fol,
+            r#"
+var[mut] BASE_BIAS: int[32] = 10;
+
+typ[exp] Vec2: rec = {
+    x: f64;
+    y: f64;
+    active: bol;
+    tag_ch: chr
+};
+
+typ[exp] Fault: ent = {
+    con[tag = 3] ZERO;
+    con[tag = 7] NEG: int[32];
+};
+
+fun[exp] eval_vec(v: Vec2, denom: int[32]): Vec2 / Fault = {
+    if (denom == 0) {
+        report Fault::ZERO;
+    };
+    if (denom < 0) {
+        report Fault::NEG(denom);
+    };
+    var scaled_x: f64 = v.x * 2.0;
+    var scaled_y: f64 = v.y + 1.0;
+    return { x = scaled_x, y = scaled_y, active = not v.active, tag_ch = v.tag_ch };
+};
+
+fun[exp] biased_add_i8(a: i8, b: i8): i8 = {
+    return a + b;
+};
+
+fun[exp] read_bias(): int[32] = {
+    return BASE_BIAS;
+};
+
+fun[exp] fault_code(f: Fault): int[32] = {
+    when (f) {
+        is(Fault::ZERO) { return 0; }
+        is(Fault::NEG(n)) { return n; }
+    };
+    return -999;
+};
+"#,
+        )
+        .unwrap();
+        let custom_ws = lowered_workspace_from_entry_path(&custom_fol);
+        let custom_session = BackendSession::new(custom_ws);
+        let custom_cfg = make_abi_lib_config(
+            ResolvedArtifactKind::StaticLibrary,
+            "custom_abi",
+            vec![
+                export_req("eval_vec", "fol_custom_eval_vec"),
+                export_req("biased_add_i8", "fol_custom_add_i8"),
+                export_req("read_bias", "fol_custom_read_bias"),
+                export_req("fault_code", "fol_custom_fault_code"),
+            ],
+        );
+        let custom_plan =
+            check_direct_eligibility(&custom_session, &custom_cfg).expect("custom eligible");
+        assert!(!custom_plan.needs_runtime_archive);
+        assert_eq!(custom_cfg.product_kind(), BackendProductKind::StaticLibrary);
+        let BackendArtifact::CompiledBinary {
+            binary_path: custom_lib,
+            ..
+        } = emit_backend_artifact(&custom_session, &custom_cfg, custom_dir.path())
+            .expect("custom build")
+        else {
+            panic!("expected CompiledBinary");
+        };
+        let custom_inc = custom_dir.path().join("include");
+        emit_header_for_config(&custom_session, &custom_cfg, &custom_inc);
+        let custom_c = custom_dir.path().join("driver.c");
+        fs::write(
+            &custom_c,
+            r#"
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "custom_abi.h"
+
+#define CHECK(cond) do { if (!(cond)) { printf("FAIL: %s\n", #cond); return 1; } } while (0)
+
+static void *thread_panic_worker(void *arg) {
+    (void)arg;
+    for (int i = 0; i < 32; ++i) {
+        int8_t out = 0;
+        if (fol_custom_add_i8(100, 100, &out) != FOL_STATUS_PANIC) return (void *)1;
+        if (fol_custom_add_i8(10, 20, &out) != FOL_STATUS_OK || out != 30) return (void *)2;
+    }
+    return NULL;
+}
+
+int main(void) {
+    /* Initialized global via pthread_once. */
+    int32_t bias = 0;
+    CHECK(fol_custom_read_bias(&bias) == FOL_STATUS_OK && bias == 10);
+
+    /* Record (>16 bytes, passed on stack) + recoverable OK path. */
+    fol_vec2_t in = { 3.5, 4.0, 1, 'Z' };
+    fol_vec2_t out = { -99.0, -99.0, 0, 0 };
+    fol_fault_t err;
+    err.tag = 0;
+    CHECK(fol_custom_eval_vec(in, 2, &out, &err) == FOL_STATUS_OK);
+    CHECK(out.x == 7.0 && out.y == 5.0 && out.active == 0 && out.tag_ch == 'Z');
+
+    /* Recoverable REPORT (tag-only variant): out_result MUST stay untouched! */
+    out.x = -123.0;
+    out.y = -456.0;
+    CHECK(fol_custom_eval_vec(in, 0, &out, &err) == FOL_STATUS_REPORT);
+    CHECK(err.tag == FOL_FAULT_ZERO);
+    CHECK(out.x == -123.0 && out.y == -456.0);
+
+    /* Recoverable REPORT (payload variant): out_result MUST stay untouched! */
+    CHECK(fol_custom_eval_vec(in, -42, &out, &err) == FOL_STATUS_REPORT);
+    CHECK(err.tag == FOL_FAULT_NEG && err.payload.NEG == -42);
+    CHECK(out.x == -123.0 && out.y == -456.0);
+
+    /* Inbound payload Entry round-trip + bogus tag rejection. */
+    int32_t code = 999;
+    CHECK(fol_custom_fault_code(err, &code) == FOL_STATUS_OK && code == -42);
+    fol_fault_t bogus;
+    bogus.tag = 99;
+    bogus.payload.NEG = 0;
+    CHECK(fol_custom_fault_code(bogus, &code) == FOL_STATUS_INVALID_ARGUMENT);
+
+    /* Nested invalid bool and surrogate char inside Record rejected upfront. */
+    fol_vec2_t bad_bool = { 1.0, 2.0, 2, 'A' };
+    CHECK(fol_custom_eval_vec(bad_bool, 1, &out, &err) == FOL_STATUS_INVALID_ARGUMENT);
+    fol_vec2_t bad_chr = { 1.0, 2.0, 1, 0xD800 };
+    CHECK(fol_custom_eval_vec(bad_chr, 1, &out, &err) == FOL_STATUS_INVALID_ARGUMENT);
+
+    /* Unaligned out_result / out_error rejected with INVALID_ARGUMENT. */
+    unsigned char raw[64];
+    uintptr_t unaligned = ((uintptr_t)raw) | 1u;
+    CHECK(fol_custom_read_bias((int32_t *)unaligned) == FOL_STATUS_INVALID_ARGUMENT);
+    CHECK(fol_custom_eval_vec(in, 1, (fol_vec2_t *)unaligned, &err) == FOL_STATUS_INVALID_ARGUMENT);
+    CHECK(fol_custom_eval_vec(in, 1, &out, (fol_fault_t *)unaligned) == FOL_STATUS_INVALID_ARGUMENT);
+
+    /* Checked overflow trap contained as FOL_STATUS_PANIC across concurrent threads. */
+    pthread_t t1, t2;
+    void *r1 = NULL, *r2 = NULL;
+    CHECK(pthread_create(&t1, NULL, thread_panic_worker, NULL) == 0);
+    CHECK(pthread_create(&t2, NULL, thread_panic_worker, NULL) == 0);
+    CHECK(pthread_join(t1, &r1) == 0 && r1 == NULL);
+    CHECK(pthread_join(t2, &r2) == 0 && r2 == NULL);
+
+    printf("custom abi ok\n");
+    return 0;
+}
+"#,
+        )
+        .unwrap();
+        let (_, custom_stdout) = compile_and_run_c_consumer(
+            &custom_inc,
+            &custom_c,
+            Path::new(&custom_lib),
+            false,
+            &custom_dir.path().join("custom_bin"),
+        );
+        assert_eq!(custom_stdout, "custom abi ok\n");
+    }
+
+    #[test]
+    fn direct_abi_export_rejects_callback_and_opaque_handle_cleanly() {
+        let cb_dir = repo_root().join("examples/v4_c_export_callback");
+        let cb_ws = lowered_workspace_from_entry_path(&cb_dir.join("src/lib.fol"));
+        let cb_session = BackendSession::new(cb_ws);
+        let cb_cfg = make_abi_lib_config(
+            ResolvedArtifactKind::StaticLibrary,
+            "v4_c_export_callback",
+            vec![export_req("fold", "fol_cb_fold")],
+        );
+        let cb_err =
+            check_direct_eligibility(&cb_session, &cb_cfg).expect_err("callback must be deferred");
+        assert_eq!(cb_err.code, "abi-exports-unsupported-type");
+
+        let h_dir = repo_root().join("examples/v4_c_export_handle");
+        let h_ws = lowered_workspace_from_entry_path(&h_dir.join("src/lib.fol"));
+        let h_session = BackendSession::new(h_ws);
+        let h_cfg = make_abi_lib_config(
+            ResolvedArtifactKind::StaticLibrary,
+            "v4_c_export_handle",
+            vec![
+                AbiExportRequest {
+                    routine: "open".to_string(),
+                    symbol: "fol_session_open".to_string(),
+                    handle: Some(fol_lower::abi::AbiExportHandle {
+                        domain: "Session".to_string(),
+                        role: fol_lower::abi::AbiExportHandleRole::Produces,
+                        destroy: Some("fol_session_close".to_string()),
+                    }),
+                },
+                AbiExportRequest {
+                    routine: "close".to_string(),
+                    symbol: "fol_session_close".to_string(),
+                    handle: Some(fol_lower::abi::AbiExportHandle {
+                        domain: "Session".to_string(),
+                        role: fol_lower::abi::AbiExportHandleRole::Consumes,
+                        destroy: None,
+                    }),
+                },
+            ],
+        );
+        let h_err = check_direct_eligibility(&h_session, &h_cfg)
+            .expect_err("opaque handle must be deferred");
+        assert_eq!(h_err.code, "abi-exports-handle");
+    }
+
+    #[test]
+    fn direct_abi_export_hybrid_shared_validates_before_copy_and_contains_i128_panics() {
+        let dir = fol_testkit::TempFixture::new("direct_abi_hybrid_so_regress");
+        fs::create_dir_all(dir.path()).unwrap();
+        let lib_fol = dir.path().join("lib.fol");
+        fs::write(
+            &lib_fol,
+            r#"
+var[mut] BONUS: int[64] = 5;
+
+fun[exp] measure_if(text: str, flag: bol): int[64] = {
+    if (flag) {
+        return .len(text) + BONUS;
+    };
+    return .len(text);
+};
+
+fun[exp] panic_i128(x: int[64]): int[64] = {
+    var big: i128 = .widen(x);
+    panic big;
+    return x;
+};
+
+fun[exp] panic_u128(x: u64): u64 = {
+    var big: u128 = .widen(x);
+    panic big;
+    return x;
+};
+"#,
+        )
+        .unwrap();
+        let ws = lowered_workspace_from_entry_path(&lib_fol);
+        let session = BackendSession::new(ws);
+        let cfg = make_abi_lib_config(
+            ResolvedArtifactKind::SharedLibrary,
+            "hybrid_so",
+            vec![
+                export_req("measure_if", "fol_hyb_measure_if"),
+                export_req("panic_i128", "fol_hyb_panic_i128"),
+                export_req("panic_u128", "fol_hyb_panic_u128"),
+            ],
+        );
+        let plan = check_direct_eligibility(&session, &cfg).expect("hybrid .so eligible");
+        assert!(plan.needs_runtime_archive);
+        let BackendArtifact::CompiledBinary {
+            binary_path: so_path,
+            ..
+        } = emit_backend_artifact(&session, &cfg, dir.path()).expect("hybrid .so build")
+        else {
+            panic!("expected CompiledBinary");
+        };
+        let inc_dir = dir.path().join("include");
+        emit_header_for_config(&session, &cfg, &inc_dir);
+
+        let c_src = dir.path().join("consumer.c");
+        fs::write(
+            &c_src,
+            r#"
+#include <stdint.h>
+#include <stdio.h>
+#include "hybrid_so.h"
+
+#define CHECK(cond) do { if (!(cond)) { printf("FAIL: %s\n", #cond); return 1; } } while (0)
+
+int main(void) {
+    fol_str_view_t ok_str = { (const uint8_t *)"hello", 5 };
+    int64_t out = -1;
+
+    /* Valid str + invalid second param (bol=2) rejected upfront with zero copy. */
+    CHECK(fol_hyb_measure_if(ok_str, 2, &out) == FOL_STATUS_INVALID_ARGUMENT);
+    CHECK(out == -1);
+
+    /* Valid call initializes global BONUS=5 via pthread_once and returns 10. */
+    CHECK(fol_hyb_measure_if(ok_str, 1, &out) == FOL_STATUS_OK && out == 10);
+    CHECK(fol_hyb_measure_if(ok_str, 0, &out) == FOL_STATUS_OK && out == 5);
+
+    /* i128 and u128 panics are contained by fol_rt_logic_attempt as FOL_STATUS_PANIC. */
+    int64_t i_out = 99;
+    uint64_t u_out = 99;
+    CHECK(fol_hyb_panic_i128(-7, &i_out) == FOL_STATUS_PANIC);
+    CHECK(fol_hyb_panic_u128(42, &u_out) == FOL_STATUS_PANIC);
+
+    /* Execution continues cleanly after contained 128-bit panics. */
+    CHECK(fol_hyb_measure_if(ok_str, 1, &out) == FOL_STATUS_OK && out == 10);
+    printf("hybrid so ok\n");
+    return 0;
+}
+"#,
+        )
+        .unwrap();
+        let (code, stdout) = compile_and_run_c_consumer(
+            &inc_dir,
+            &c_src,
+            Path::new(&so_path),
+            true,
+            &dir.path().join("hybrid_bin"),
+        );
+        assert_eq!(code, 0);
+        assert_eq!(stdout, "hybrid so ok\n");
+    }
+}

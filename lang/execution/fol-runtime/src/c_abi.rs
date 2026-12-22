@@ -366,6 +366,20 @@ pub extern "C" fn fol_rt_panic_u64(v: u64) -> ! {
 }
 
 #[no_mangle]
+pub extern "C" fn fol_rt_panic_i128(lo: u64, hi: u64) -> ! {
+    try_abort_active_attempt();
+    let value = i128_from_lo_hi(lo, hi);
+    abort_fault(&format!("fol runtime fault: {value}"));
+}
+
+#[no_mangle]
+pub extern "C" fn fol_rt_panic_u128(lo: u64, hi: u64) -> ! {
+    try_abort_active_attempt();
+    let value = u128_from_lo_hi(lo, hi);
+    abort_fault(&format!("fol runtime fault: {value}"));
+}
+
+#[no_mangle]
 pub extern "C" fn fol_rt_panic_overflow() -> ! {
     abort_fault("fol runtime fault: integer arithmetic overflowed");
 }
@@ -7028,6 +7042,12 @@ mod tests {
         extern "C" fn fault_u64(_ctx: *mut u8) {
             fol_rt_panic_u64(77);
         }
+        extern "C" fn fault_i128(_ctx: *mut u8) {
+            fol_rt_panic_i128(1, u64::MAX);
+        }
+        extern "C" fn fault_u128(_ctx: *mut u8) {
+            fol_rt_panic_u128(9, 2);
+        }
         extern "C" fn fault_assert(_ctx: *mut u8) {
             let msg = "bad state";
             fol_rt_assert_fail(msg.as_ptr(), msg.len() as u64);
@@ -7066,6 +7086,8 @@ mod tests {
         );
         assert_eq!(fol_rt_logic_attempt(fault_msg, std::ptr::null_mut()), 0);
         assert_eq!(fol_rt_logic_attempt(fault_u64, std::ptr::null_mut()), 0);
+        assert_eq!(fol_rt_logic_attempt(fault_i128, std::ptr::null_mut()), 0);
+        assert_eq!(fol_rt_logic_attempt(fault_u128, std::ptr::null_mut()), 0);
         assert_eq!(fol_rt_logic_attempt(fault_assert, std::ptr::null_mut()), 0);
         assert_eq!(
             fol_rt_logic_attempt(fault_str_char, std::ptr::null_mut()),

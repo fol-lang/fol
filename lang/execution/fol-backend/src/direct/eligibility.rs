@@ -787,6 +787,7 @@ impl ScalarOpKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectEligibilityPlan {
     pub entry_routine: Option<LoweredRoutineId>,
+    pub abi_exported_routines: BTreeSet<LoweredRoutineId>,
     pub reachable_routines: BTreeSet<LoweredRoutineId>,
     pub reachable_globals: BTreeSet<LoweredGlobalId>,
     pub reachable_logic_facts: BTreeSet<(PackageIdentity, fol_logic::RelId)>,
@@ -1118,12 +1119,12 @@ pub fn check_direct_eligibility(
                     .join("; ");
                 DirectIneligibleReason::new("monomorphize", msg)
             })?;
-        let mut plan = check_workspace_eligibility(&mono_ws, config, None)?;
+        let mut plan = check_workspace_eligibility(session, &mono_ws, config, None)?;
         plan.monomorphized_workspace = Some(mono_ws);
         return Ok(plan);
     }
 
-    check_workspace_eligibility(raw_workspace, config, None)
+    check_workspace_eligibility(session, raw_workspace, config, None)
 }
 
 /// Validates a pure-FOL entry workspace for standalone AArch64 ELF object emission.
@@ -1159,15 +1160,16 @@ fn check_pure_fol_object_entry_eligibility(
                     .join("; ");
                 DirectIneligibleReason::new("monomorphize", msg)
             })?;
-        let mut plan = check_workspace_eligibility(&mono_ws, config, Some(arch))?;
+        let mut plan = check_workspace_eligibility(session, &mono_ws, config, Some(arch))?;
         plan.monomorphized_workspace = Some(mono_ws);
         return Ok(plan);
     }
 
-    check_workspace_eligibility(raw_workspace, config, Some(arch))
+    check_workspace_eligibility(session, raw_workspace, config, Some(arch))
 }
 
 fn check_workspace_eligibility(
+    session: &BackendSession,
     workspace: &LoweredWorkspace,
     config: &BackendConfig,
     forced_entry_arch: Option<TargetArch>,
@@ -1191,10 +1193,29 @@ fn check_workspace_eligibility(
                 ));
             }
         };
-        let checker = EligibilityChecker::new(workspace, arch);
+        let checker = EligibilityChecker::new(workspace, arch, false);
         checker.validate_entry_and_walk(entry_candidate.routine_id)?
+    } else if let Some(export_set) = &config.abi_exports {
+        let artifact_name = config
+            .artifact_plan
+            .as_ref()
+            .map(|p| p.name.as_str())
+            .unwrap_or_else(|| workspace.entry_identity().display_name.as_str());
+        let surface = crate::abi::surface::resolve_surface(
+            session,
+            artifact_name,
+            export_set.major,
+            export_set.minor,
+            &export_set.exports,
+            config.machine_target.clone(),
+        )
+        .map_err(|error| DirectIneligibleReason::new("abi-exports-surface", error.to_string()))?;
+        let (exported_routines, surface_needs_runtime) =
+            validate_direct_abi_export_surface(workspace, &surface)?;
+        let checker = EligibilityChecker::new(workspace, arch, arch == TargetArch::X86_64);
+        checker.validate_abi_exports_and_walk(exported_routines, surface_needs_runtime)?
     } else {
-        let checker = EligibilityChecker::new(workspace, arch);
+        let checker = EligibilityChecker::new(workspace, arch, false);
         checker.validate_library_and_walk()?
     };
 
@@ -1209,7 +1230,7 @@ fn check_workspace_eligibility(
         ));
     }
 
-    if !has_entry {
+    if !has_entry && config.abi_exports.is_none() {
         let has_initialized_global = workspace.packages().any(|pkg| {
             pkg.global_decls.iter().any(|(gid, global)| {
                 plan.reachable_globals.contains(gid) && global.initializer.is_some()
@@ -1354,17 +1375,212 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
         ));
     }
     if config.abi_exports.is_some() {
-        return Err(DirectIneligibleReason::new(
-            "abi-exports",
-            "C ABI export surfaces are not handled by the direct backend",
-        ));
+        if config.machine_target.arch() != TargetArch::X86_64 {
+            return Err(DirectIneligibleReason::new(
+                "abi-exports-arch",
+                "C ABI export surfaces in the direct backend require x86_64",
+            ));
+        }
+        if !matches!(
+            config.product_kind(),
+            BackendProductKind::StaticLibrary
+                | BackendProductKind::SharedLibrary
+                | BackendProductKind::Object
+        ) {
+            return Err(DirectIneligibleReason::new(
+                "abi-exports-product",
+                "C ABI export surfaces require a library or object product",
+            ));
+        }
     }
     Ok(())
+}
+
+fn validate_direct_abi_export_surface(
+    workspace: &LoweredWorkspace,
+    surface: &fol_abi::ResolvedAbiSurface,
+) -> Result<(BTreeSet<LoweredRoutineId>, bool), DirectIneligibleReason> {
+    let table = &surface.interface.types;
+    let mut exported_routines = BTreeSet::new();
+    let mut needs_runtime = false;
+
+    for routine in surface.interface.facing(fol_abi::AbiFacing::Export) {
+        if routine.handle.is_some() {
+            return Err(DirectIneligibleReason::new(
+                "abi-exports-handle",
+                format!(
+                    "C ABI export '{}' uses opaque handles, deferred to standard backend",
+                    routine.symbol
+                ),
+            ));
+        }
+        for param in &routine.parameters {
+            validate_direct_abi_type(
+                table,
+                param.type_id,
+                false,
+                false,
+                &mut needs_runtime,
+                &mut HashSet::new(),
+            )?;
+        }
+        validate_direct_abi_type(
+            table,
+            routine.result,
+            true,
+            true,
+            &mut needs_runtime,
+            &mut HashSet::new(),
+        )?;
+        if let fol_abi::AbiErrorContract::Recoverable { error_type } = &routine.error {
+            validate_direct_abi_type(
+                table,
+                *error_type,
+                true,
+                false,
+                &mut needs_runtime,
+                &mut HashSet::new(),
+            )?;
+        }
+        let (_, fol_routine) =
+            crate::abi::surface::find_exported_routine_in_workspace(workspace, &routine.fol_path)
+                .ok_or_else(|| {
+                DirectIneligibleReason::new(
+                    "abi-exports-missing-routine",
+                    format!("exported routine '{}' not found", routine.fol_path),
+                )
+            })?;
+        if !fol_routine.mutex_params.is_empty() {
+            return Err(DirectIneligibleReason::new(
+                "abi-exports-mutex-param",
+                format!(
+                    "exported routine '{}' declares mutex parameters",
+                    routine.fol_path
+                ),
+            ));
+        }
+        if fol_routine.params.len() != routine.parameters.len() {
+            return Err(DirectIneligibleReason::new(
+                "abi-exports-arity",
+                format!(
+                    "exported routine '{}' parameter count mismatch",
+                    routine.fol_path
+                ),
+            ));
+        }
+        exported_routines.insert(fol_routine.id);
+    }
+
+    if exported_routines.is_empty() {
+        return Err(DirectIneligibleReason::new(
+            "abi-exports-empty",
+            "C ABI export surface has no exported routines",
+        ));
+    }
+    Ok((exported_routines, needs_runtime))
+}
+
+fn validate_direct_abi_type(
+    table: &fol_abi::AbiTypeTable,
+    id: fol_abi::AbiTypeId,
+    outbound: bool,
+    allow_void: bool,
+    needs_runtime: &mut bool,
+    visiting: &mut HashSet<fol_abi::AbiTypeId>,
+) -> Result<(), DirectIneligibleReason> {
+    if !visiting.insert(id) {
+        return Err(DirectIneligibleReason::new(
+            "abi-exports-cycle",
+            "cyclic ABI type is unsupported",
+        ));
+    }
+    let result = match table.get(id) {
+        Some(fol_abi::AbiType::Scalar(fol_abi::AbiScalar::Int(width))) => {
+            if width.bits().is_some_and(|b| b <= 64) {
+                Ok(())
+            } else {
+                Err(DirectIneligibleReason::new(
+                    "abi-exports-int-width",
+                    format!("unsupported ABI integer width {:?}", width),
+                ))
+            }
+        }
+        Some(fol_abi::AbiType::Scalar(
+            fol_abi::AbiScalar::Float(_) | fol_abi::AbiScalar::Bool | fol_abi::AbiScalar::Char,
+        )) => Ok(()),
+        Some(fol_abi::AbiType::Void) if allow_void => Ok(()),
+        Some(fol_abi::AbiType::BorrowedString) if !outbound => {
+            *needs_runtime = true;
+            Ok(())
+        }
+        Some(fol_abi::AbiType::Record { fields, align, .. }) => {
+            if align.is_some_and(|a| a > 16) {
+                Err(DirectIneligibleReason::new(
+                    "abi-exports-record-align",
+                    "over-aligned C ABI record (> 16 bytes) is deferred to standard backend",
+                ))
+            } else {
+                fol_abi::record_layout(table, id).map_err(|e| {
+                    DirectIneligibleReason::new("abi-exports-record-layout", e.to_string())
+                })?;
+                for field in fields {
+                    validate_direct_abi_type(
+                        table,
+                        field.type_id,
+                        outbound,
+                        false,
+                        needs_runtime,
+                        visiting,
+                    )?;
+                }
+                Ok(())
+            }
+        }
+        Some(fol_abi::AbiType::Entry { tag, variants, .. }) => {
+            if tag.bits().is_none_or(|b| b > 64) {
+                Err(DirectIneligibleReason::new(
+                    "abi-exports-entry-tag",
+                    format!("unsupported ABI entry tag width {:?}", tag),
+                ))
+            } else {
+                fol_abi::size_and_align(table, id).map_err(|e| {
+                    DirectIneligibleReason::new("abi-exports-entry-layout", e.to_string())
+                })?;
+                for variant in variants {
+                    if let Some(payload) = variant.payload {
+                        validate_direct_abi_type(
+                            table,
+                            payload,
+                            outbound,
+                            false,
+                            needs_runtime,
+                            visiting,
+                        )?;
+                    }
+                }
+                Ok(())
+            }
+        }
+        Some(other) => Err(DirectIneligibleReason::new(
+            "abi-exports-unsupported-type",
+            format!(
+                "C ABI type '{}' is deferred to standard backend",
+                other.kind_name()
+            ),
+        )),
+        None => Err(DirectIneligibleReason::new(
+            "abi-exports-missing-type",
+            "ABI type id missing from type table",
+        )),
+    };
+    visiting.remove(&id);
+    result
 }
 
 struct EligibilityChecker<'a> {
     workspace: &'a LoweredWorkspace,
     arch: TargetArch,
+    abi_trap_containment: bool,
     layout_cache: LayoutCache<'a>,
     routines: HashMap<LoweredRoutineId, (&'a LoweredPackage, &'a LoweredRoutine)>,
     globals: HashMap<LoweredGlobalId, &'a LoweredGlobal>,
@@ -1385,7 +1601,7 @@ struct EligibilityChecker<'a> {
 }
 
 impl<'a> EligibilityChecker<'a> {
-    fn new(workspace: &'a LoweredWorkspace, arch: TargetArch) -> Self {
+    fn new(workspace: &'a LoweredWorkspace, arch: TargetArch, abi_trap_containment: bool) -> Self {
         let mut routines = HashMap::new();
         let mut globals = HashMap::new();
         let mut globals_by_symbol = HashMap::new();
@@ -1403,6 +1619,7 @@ impl<'a> EligibilityChecker<'a> {
         Self {
             workspace,
             arch,
+            abi_trap_containment,
             layout_cache: LayoutCache::new_for_arch(workspace, arch),
             routines,
             globals,
@@ -1496,6 +1713,7 @@ impl<'a> EligibilityChecker<'a> {
 
         Ok(DirectEligibilityPlan {
             entry_routine: Some(entry_routine_id),
+            abi_exported_routines: BTreeSet::new(),
             reachable_routines: self.reachable_routines,
             reachable_globals: self.reachable_globals,
             reachable_logic_facts: self.reachable_logic_facts,
@@ -1526,6 +1744,35 @@ impl<'a> EligibilityChecker<'a> {
 
         Ok(DirectEligibilityPlan {
             entry_routine: None,
+            abi_exported_routines: BTreeSet::new(),
+            reachable_routines: self.reachable_routines,
+            reachable_globals: self.reachable_globals,
+            reachable_logic_facts: self.reachable_logic_facts,
+            reachable_logic_components: self.reachable_logic_components,
+            reachable_logic_relations: self.reachable_logic_relations,
+            needs_runtime_archive: self.needs_runtime_archive,
+            uses_tasks: self.uses_tasks,
+            monomorphized_workspace: None,
+        })
+    }
+
+    fn validate_abi_exports_and_walk(
+        mut self,
+        exported_routines: BTreeSet<LoweredRoutineId>,
+        surface_needs_runtime: bool,
+    ) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
+        self.check_entry_discriminant_conflicts()?;
+        if surface_needs_runtime {
+            self.needs_runtime_archive = true;
+        }
+        for &rid in &exported_routines {
+            self.enqueue_routine(rid);
+        }
+        self.walk_pending()?;
+
+        Ok(DirectEligibilityPlan {
+            entry_routine: None,
+            abi_exported_routines: exported_routines,
             reachable_routines: self.reachable_routines,
             reachable_globals: self.reachable_globals,
             reachable_logic_facts: self.reachable_logic_facts,
@@ -2449,7 +2696,7 @@ impl<'a> EligibilityChecker<'a> {
             LoweredInstrKind::UnwrapRecoverable { .. }
             | LoweredInstrKind::ExtractRecoverableError { .. }
             | LoweredInstrKind::UnwrapShell { .. } => {
-                if !is_pure_fol_arch(self.arch) {
+                if !is_pure_fol_arch(self.arch) && !self.abi_trap_containment {
                     self.needs_runtime_archive = true;
                 }
             }
@@ -2457,6 +2704,7 @@ impl<'a> EligibilityChecker<'a> {
             | LoweredInstrKind::ReadPlace { path, .. }
             | LoweredInstrKind::LengthOfPlace { path, .. } => {
                 if !is_pure_fol_arch(self.arch)
+                    && !self.abi_trap_containment
                     && !proven_safe
                     && path
                         .iter()
@@ -2466,7 +2714,7 @@ impl<'a> EligibilityChecker<'a> {
                 }
             }
             LoweredInstrKind::StoreIndex { .. } | LoweredInstrKind::IndexAccess { .. } => {
-                if !is_pure_fol_arch(self.arch) && !proven_safe {
+                if !is_pure_fol_arch(self.arch) && !self.abi_trap_containment && !proven_safe {
                     self.needs_runtime_archive = true;
                 }
             }
@@ -2809,7 +3057,9 @@ impl<'a> EligibilityChecker<'a> {
                             "runtime hook '.assert' with message string is unsupported in pure-FOL direct backend",
                         ));
                     }
-                } else if !is_pure_inline_hook(entry.name) {
+                } else if !(is_pure_inline_hook(entry.name)
+                    || (self.abi_trap_containment && is_pure_fol_inline_hook(entry.name)))
+                {
                     self.needs_runtime_archive = true;
                 }
             }
@@ -2850,6 +3100,7 @@ impl<'a> EligibilityChecker<'a> {
             LoweredInstrKind::ConstructBorrow { type_id, path, .. } => {
                 self.validate_type(*type_id)?;
                 if !is_pure_fol_arch(self.arch)
+                    && !self.abi_trap_containment
                     && !proven_safe
                     && path
                         .iter()
@@ -2962,7 +3213,7 @@ impl<'a> EligibilityChecker<'a> {
                         || *op == LoweredBinaryOp::Pow
                         || float_mod
                         || int128_divmod
-                        || traps_int
+                        || (traps_int && !self.abi_trap_containment)
                     {
                         self.needs_runtime_archive = true;
                     }
@@ -2978,7 +3229,11 @@ impl<'a> EligibilityChecker<'a> {
                                 format!("unary neg does not support operand type {:?}", kind),
                             ));
                         }
-                        if !is_pure_fol_arch(self.arch) && !proven_safe && kind.is_signed_int() {
+                        if !is_pure_fol_arch(self.arch)
+                            && !self.abi_trap_containment
+                            && !proven_safe
+                            && kind.is_signed_int()
+                        {
                             self.needs_runtime_archive = true;
                         }
                     }
@@ -3233,7 +3488,7 @@ impl<'a> EligibilityChecker<'a> {
             | LoweredTerminator::Report { .. }
             | LoweredTerminator::Unreachable => Ok(()),
             LoweredTerminator::Panic { value } => {
-                if !is_pure_fol_arch(self.arch) {
+                if !is_pure_fol_arch(self.arch) && !self.abi_trap_containment {
                     self.needs_runtime_archive = true;
                 }
                 if let Some(local_id) = value {

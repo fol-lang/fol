@@ -259,6 +259,9 @@ fn link_direct_dev_binary_inner(
         }
         cmd.arg("-lm");
     }
+    if product_kind == BackendProductKind::SharedLibrary && config.abi_exports.is_some() {
+        cmd.arg("-lpthread");
+    }
 
     let output = cmd.output().map_err(|error| {
         let _ = fs::remove_file(&staged_binary);
@@ -459,4 +462,216 @@ fn preferred_cc_fast_linker_flag() -> Option<String> {
         }
     });
     detected.map(|linker| format!("-fuse-ld={linker}"))
+}
+
+/// Sets ELF64 `STV_DEFAULT` visibility on global symbols listed in `public_symbols`.
+pub fn patch_elf64_symbol_visibility(
+    obj_bytes: &mut [u8],
+    public_symbols: &BTreeSet<String>,
+) -> BackendResult<()> {
+    const ELF_MAGIC: [u8; 4] = [0x7f, b'E', b'L', b'F'];
+    const ELFCLASS64: u8 = 2;
+    const ELFDATA2LSB: u8 = 1;
+    const SHT_SYMTAB: u32 = 2;
+    const SHT_STRTAB: u32 = 3;
+    const STB_GLOBAL: u8 = 1;
+    const SYM_ENTSIZE: usize = 24;
+    const SHDR_MIN_SIZE: usize = 64;
+
+    if obj_bytes.len() < SHDR_MIN_SIZE
+        || obj_bytes[0..4] != ELF_MAGIC
+        || obj_bytes[4] != ELFCLASS64
+        || obj_bytes[5] != ELFDATA2LSB
+    {
+        return Err(BackendError::new(
+            BackendErrorKind::EmissionFailure,
+            "direct backend visibility patch requires a valid little-endian ELF64 object",
+        ));
+    }
+
+    if public_symbols.is_empty() {
+        return Ok(());
+    }
+
+    let read_u16 = |buf: &[u8], off: usize| -> u16 { u16::from_le_bytes([buf[off], buf[off + 1]]) };
+    let read_u32 = |buf: &[u8], off: usize| -> u32 {
+        u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+    };
+    let read_u64 = |buf: &[u8], off: usize| -> u64 {
+        u64::from_le_bytes([
+            buf[off],
+            buf[off + 1],
+            buf[off + 2],
+            buf[off + 3],
+            buf[off + 4],
+            buf[off + 5],
+            buf[off + 6],
+            buf[off + 7],
+        ])
+    };
+
+    let e_shoff = usize::try_from(read_u64(obj_bytes, 40)).map_err(|_| {
+        BackendError::new(BackendErrorKind::EmissionFailure, "ELF64 e_shoff overflow")
+    })?;
+    let e_shentsize = usize::from(read_u16(obj_bytes, 58));
+    let e_shnum = usize::from(read_u16(obj_bytes, 60));
+
+    if e_shoff == 0 || e_shnum == 0 || e_shentsize < SHDR_MIN_SIZE {
+        return Err(BackendError::new(
+            BackendErrorKind::EmissionFailure,
+            "ELF64 object has no valid section header table",
+        ));
+    }
+    let sh_table_bytes = e_shnum
+        .checked_mul(e_shentsize)
+        .and_then(|total| e_shoff.checked_add(total))
+        .ok_or_else(|| {
+            BackendError::new(
+                BackendErrorKind::EmissionFailure,
+                "ELF64 section table size overflow",
+            )
+        })?;
+    if sh_table_bytes > obj_bytes.len() {
+        return Err(BackendError::new(
+            BackendErrorKind::EmissionFailure,
+            "ELF64 section header table extends past object end",
+        ));
+    }
+
+    let mut symtab_info: Option<(usize, usize, usize)> = None;
+    for idx in 0..e_shnum {
+        let sh_off = e_shoff + idx * e_shentsize;
+        let sh_type = read_u32(obj_bytes, sh_off + 4);
+        if sh_type == SHT_SYMTAB {
+            let offset = usize::try_from(read_u64(obj_bytes, sh_off + 24)).map_err(|_| {
+                BackendError::new(
+                    BackendErrorKind::EmissionFailure,
+                    "ELF64 symtab offset overflow",
+                )
+            })?;
+            let size = usize::try_from(read_u64(obj_bytes, sh_off + 32)).map_err(|_| {
+                BackendError::new(
+                    BackendErrorKind::EmissionFailure,
+                    "ELF64 symtab size overflow",
+                )
+            })?;
+            let link = read_u32(obj_bytes, sh_off + 40) as usize;
+            let entsize = usize::try_from(read_u64(obj_bytes, sh_off + 56)).map_err(|_| {
+                BackendError::new(
+                    BackendErrorKind::EmissionFailure,
+                    "ELF64 symtab entsize overflow",
+                )
+            })?;
+            if entsize != SYM_ENTSIZE || !size.is_multiple_of(SYM_ENTSIZE) {
+                return Err(BackendError::new(
+                    BackendErrorKind::EmissionFailure,
+                    "ELF64 symtab has unexpected entry size",
+                ));
+            }
+            symtab_info = Some((offset, size, link));
+            break;
+        }
+    }
+
+    let (sym_off, sym_size, strtab_idx) = symtab_info.ok_or_else(|| {
+        BackendError::new(
+            BackendErrorKind::EmissionFailure,
+            "ELF64 object has no SHT_SYMTAB section",
+        )
+    })?;
+    let sym_end = sym_off.checked_add(sym_size).ok_or_else(|| {
+        BackendError::new(
+            BackendErrorKind::EmissionFailure,
+            "ELF64 symtab end overflow",
+        )
+    })?;
+    if sym_end > obj_bytes.len() {
+        return Err(BackendError::new(
+            BackendErrorKind::EmissionFailure,
+            "ELF64 symtab extends past object end",
+        ));
+    }
+
+    if strtab_idx >= e_shnum {
+        return Err(BackendError::new(
+            BackendErrorKind::EmissionFailure,
+            "ELF64 symtab sh_link out of range",
+        ));
+    }
+    let str_sh_off = e_shoff + strtab_idx * e_shentsize;
+    if read_u32(obj_bytes, str_sh_off + 4) != SHT_STRTAB {
+        return Err(BackendError::new(
+            BackendErrorKind::EmissionFailure,
+            "ELF64 symtab linked section is not SHT_STRTAB",
+        ));
+    }
+    let str_off = usize::try_from(read_u64(obj_bytes, str_sh_off + 24)).map_err(|_| {
+        BackendError::new(
+            BackendErrorKind::EmissionFailure,
+            "ELF64 strtab offset overflow",
+        )
+    })?;
+    let str_size = usize::try_from(read_u64(obj_bytes, str_sh_off + 32)).map_err(|_| {
+        BackendError::new(
+            BackendErrorKind::EmissionFailure,
+            "ELF64 strtab size overflow",
+        )
+    })?;
+    let str_end = str_off.checked_add(str_size).ok_or_else(|| {
+        BackendError::new(
+            BackendErrorKind::EmissionFailure,
+            "ELF64 strtab end overflow",
+        )
+    })?;
+    if str_end > obj_bytes.len() {
+        return Err(BackendError::new(
+            BackendErrorKind::EmissionFailure,
+            "ELF64 strtab extends past object end",
+        ));
+    }
+
+    let mut matched = BTreeSet::new();
+    let count = sym_size / SYM_ENTSIZE;
+    for idx in 0..count {
+        let ent = sym_off + idx * SYM_ENTSIZE;
+        let st_info = obj_bytes[ent + 4];
+        if (st_info >> 4) != STB_GLOBAL {
+            continue;
+        }
+        if read_u16(obj_bytes, ent + 6) == 0 {
+            continue;
+        }
+        let st_name = read_u32(obj_bytes, ent) as usize;
+        if st_name >= str_size {
+            continue;
+        }
+        let name_start = str_off + st_name;
+        let Some(rel_nul) = obj_bytes[name_start..str_end].iter().position(|&b| b == 0) else {
+            continue;
+        };
+        let Ok(name) = std::str::from_utf8(&obj_bytes[name_start..name_start + rel_nul]) else {
+            continue;
+        };
+        if public_symbols.contains(name) {
+            matched.insert(name.to_string());
+            obj_bytes[ent + 5] &= !0x3;
+        }
+    }
+
+    if matched.len() != public_symbols.len() {
+        let missing: Vec<&str> = public_symbols
+            .iter()
+            .filter(|sym| !matched.contains(sym.as_str()))
+            .map(String::as_str)
+            .collect();
+        return Err(BackendError::new(
+            BackendErrorKind::EmissionFailure,
+            format!(
+                "ELF64 visibility patch missing exported symbol(s): {}",
+                missing.join(", ")
+            ),
+        ));
+    }
+
+    Ok(())
 }

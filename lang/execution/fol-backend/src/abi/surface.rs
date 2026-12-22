@@ -25,11 +25,10 @@ fn namespace_module_path(plan: &crate::layout::NamespaceLayoutPlan) -> String {
         .replace('/', "::")
 }
 
-fn find_exported_routine<'a>(
-    session: &'a BackendSession,
+pub(crate) fn find_exported_routine_in_workspace<'a>(
+    workspace: &'a fol_lower::LoweredWorkspace,
     path: &str,
 ) -> Option<(&'a fol_lower::LoweredPackage, &'a fol_lower::LoweredRoutine)> {
-    let workspace = session.workspace();
     if path.contains("::") {
         let mut qualified_found = None;
         for package in workspace.packages() {
@@ -78,6 +77,13 @@ fn find_exported_routine<'a>(
         }
     }
     found
+}
+
+fn find_exported_routine<'a>(
+    session: &'a BackendSession,
+    path: &str,
+) -> Option<(&'a fol_lower::LoweredPackage, &'a fol_lower::LoweredRoutine)> {
+    find_exported_routine_in_workspace(session.workspace(), path)
 }
 
 fn resolve_signature(session: &BackendSession, path: &str) -> Option<LoweredSignature> {
