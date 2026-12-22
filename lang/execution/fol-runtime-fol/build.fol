@@ -43,6 +43,9 @@ pro[] build(): non = {
     lib.add_asm("src/once.asm");
     lib.add_asm("src/rel.asm");
     lib.add_asm("src/relindex.asm");
+    lib.add_asm("src/closure.asm");
+    lib.add_asm("src/foreign.asm");
+    lib.add_asm("src/dynamic.asm");
     graph.install(lib);
     return;
 };
