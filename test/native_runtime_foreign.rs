@@ -545,10 +545,11 @@ struct Captures {
 
 impl Environments {
     fn load() -> Self {
+        type Create = extern "C" fn(u64, u64) -> *mut u8;
         type Unary = extern "C" fn(*mut u8);
         let unary = |name| unsafe { std::mem::transmute::<*mut c_void, Unary>(helper(name)) };
         Self {
-            new: unsafe { std::mem::transmute(helper("fol_rt_arc_new")) },
+            new: unsafe { std::mem::transmute::<*mut c_void, Create>(helper("fol_rt_arc_new")) },
             share: unary("fol_rt_arc_inc"),
             retain: unary("fol_rt_closure_retain"),
             drop: unary("fol_rt_closure_drop"),
@@ -586,7 +587,7 @@ fn environments_count_their_owners() {
     // Null and lent environments are left alone, whatever they point at.
     let words = [0x5555_u64; 8];
     let lent = words.as_ptr().cast::<u8>().wrapping_add(33).cast_mut();
-    for env in [null_mut(), 1 as *mut u8, lent] {
+    for env in [null_mut(), std::ptr::without_provenance_mut(1), lent] {
         (environments.retain)(env);
         (environments.drop)(env);
         (environments.drop)(env);
@@ -670,7 +671,7 @@ fn kept_environments_are_owned() {
     // The registry holds the last owner of the first environment.
     (environments.drop)(first);
     assert_eq!((owners(first), dropped()), (1, 0));
-    keep(keeper, 1, 1 as *mut u8);
+    keep(keeper, 1, std::ptr::without_provenance_mut(1));
     assert_eq!(dropped(), 1);
     keep(keeper, 1, null_mut());
     // A bound context and another thread's closure are released too.
@@ -686,6 +687,33 @@ fn kept_environments_are_owned() {
     (api.release)(keeper);
     (environments.drop)(second);
     assert_eq!(dropped(), 2);
+}
+
+/// Every one of many keepers gives up exactly what it kept.
+#[test]
+fn many_keepers_release_their_own_closures() {
+    let api = &sides()[1];
+    let environments = Environments::load();
+    let drops = AtomicU64::new(0);
+    let env = environments.create(&drops, Some(count_drop), null_mut());
+    for sites in 1..4 {
+        let keepers: Vec<*const u8> = (1..=1500)
+            .map(|number| std::ptr::without_provenance(number * 0x1001))
+            .collect();
+        for keeper in &keepers {
+            for site in 0..sites {
+                (api.keep)(*keeper, place(site), &[site, env as usize]);
+            }
+        }
+        for (released, keeper) in keepers.iter().enumerate() {
+            let left = (keepers.len() - released) * sites;
+            assert_eq!(owners(env), left as u64 + 1);
+            (api.release)(*keeper);
+        }
+    }
+    assert_eq!(owners(env), 1);
+    (environments.drop)(env);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
 }
 
 /// Counts a drop, then uses the registry again under the keeper
