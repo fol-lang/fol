@@ -17,6 +17,12 @@ pro[] build(): non = {
         optimize = "release-fast",
     });
     lib.add_asm("src/core_rt.asm");
+    lib.add_asm("src/fault.asm");
+    lib.add_asm("src/panic.asm");
+    lib.add_asm("src/alloc.asm");
+    lib.add_asm("src/mem.asm");
+    lib.add_asm("src/vec.asm");
+    lib.add_asm("src/args.asm");
     graph.install(lib);
     return;
 };

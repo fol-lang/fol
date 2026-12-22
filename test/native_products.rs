@@ -650,6 +650,12 @@ fn pure_fol_core_runtime_compiles_without_rustc_and_runs_user_program() {
         "package.yaml",
         "src/lib.fol",
         "src/core_rt.asm",
+        "src/fault.asm",
+        "src/panic.asm",
+        "src/alloc.asm",
+        "src/mem.asm",
+        "src/vec.asm",
+        "src/args.asm",
     ] {
         std::fs::copy(rt_src_dir.join(rel), rt_work.join(rel)).expect("copy runtime file");
     }
@@ -678,8 +684,8 @@ fn pure_fol_core_runtime_compiles_without_rustc_and_runs_user_program() {
     assert!(pure_rt_a.is_file(), "libfol_runtime_fol.a must install");
     let pure_rt_size = std::fs::metadata(&pure_rt_a).expect("rt metadata").len();
     assert!(
-        pure_rt_size < 16 * 1024,
-        "pure-FOL runtime archive should stay tiny (<16 KiB), got {pure_rt_size} bytes"
+        pure_rt_size < 96 * 1024,
+        "pure-FOL runtime archive should stay small (<96 KiB), got {pure_rt_size} bytes"
     );
 
     let rt_dir = fixture.path().join("pure_rt_dir");
