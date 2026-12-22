@@ -329,6 +329,17 @@ fn link_direct_dev_binary_inner(
     if let Some(link_plan) = &config.native_link_plan {
         cmd.args(native_link_plan_to_cc_args(link_plan, product_kind));
     }
+    if let Some(linked) = &config.linked_imports {
+        let mut inputs = linked.link_inputs().peekable();
+        if inputs.peek().is_some() {
+            // Providers follow every input that may reference them. The toolchain's
+            // own libc precedes them, so a libc among their recorded dependencies
+            // is linked only when something still needs it.
+            cmd.args(["-Wl,--push-state,--as-needed", "-lc"]);
+            cmd.args(inputs);
+            cmd.arg("-Wl,--pop-state");
+        }
+    }
     if let Some((archive, is_static)) = &runtime_archive {
         cmd.arg(archive);
         if *is_static {
@@ -356,13 +367,18 @@ fn link_direct_dev_binary_inner(
 
     if !output.status.success() {
         let _ = fs::remove_file(&staged_binary);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let summary = crate::link_failure::summarize(&stderr)
+            .unwrap_or_else(|| format!("direct backend link via '{cc}' failed"));
+        let recorded = crate::link_failure::record_output(
+            &direct_dir.join("link-error.log"),
+            &stdout,
+            &stderr,
+        );
         return Err(BackendError::new(
             BackendErrorKind::BuildFailure,
-            format!(
-                "direct backend link via '{cc}' failed:\nstdout:\n{}\nstderr:\n{}",
-                String::from_utf8_lossy(&output.stdout).trim(),
-                String::from_utf8_lossy(&output.stderr).trim()
-            ),
+            format!("{summary}{recorded}"),
         ));
     }
 

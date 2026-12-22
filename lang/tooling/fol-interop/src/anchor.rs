@@ -25,9 +25,14 @@ pub(crate) fn raw_crate_name_for_alias(alias: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct H7InteropAnchor {
     source: Vec<u8>,
+    symbol: String,
 }
 
 impl H7InteropAnchor {
+    pub fn symbol(&self) -> &str {
+        &self.symbol
+    }
+
     pub fn source(&self) -> &[u8] {
         &self.source
     }
@@ -64,7 +69,10 @@ pub(crate) fn h7_c_int_function_anchor(
          }}\n"
     )
     .into_bytes();
-    Ok(H7InteropAnchor { source })
+    Ok(H7InteropAnchor {
+        source,
+        symbol: function.link_name().to_string(),
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

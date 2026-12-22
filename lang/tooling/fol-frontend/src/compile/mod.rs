@@ -991,8 +991,10 @@ fn build_selected_artifacts_inner(
                 selection.target.clone(),
                 selection.optimize,
             );
-            selected_backend_config.auxiliary_rust_plan =
-                prepared_interop.map(|prepared| prepared.backend_plan);
+            if let Some(prepared) = prepared_interop {
+                selected_backend_config.linked_imports = Some(prepared.linked_imports);
+                selected_backend_config.auxiliary_rust_plan = Some(prepared.backend_plan);
+            }
             selected_backend_config.sanitizers = requested_sanitizers(config)?;
             // The plan reaches the backend whole, rather than as the three fields
             // `backend_config` copies out of it.

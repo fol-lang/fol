@@ -876,50 +876,11 @@ fn built_binary_output_path(
 }
 
 /// One line naming what actually failed, with the full output kept beside it.
-///
-/// A link failure used to arrive as the whole of rustc's stderr -- the entire
-/// `cc` invocation, every omitted-argument note, and the one line that matters
-/// somewhere in the middle. The fact a reader needs is which symbols are
-/// referenced and defined nowhere, so that is what is reported; the rest is
-/// written to a file and named, because a linker's own output is still the
-/// place to look when the summary is not enough.
 fn summarize_rustc_failure(main_rs: &Path, stdout: &str, stderr: &str) -> String {
     let log = main_rs.with_file_name("link-error.log");
-    let full = format!("stdout:\n{}\nstderr:\n{}\n", stdout.trim(), stderr.trim());
-    let recorded = match std::fs::write(&log, &full) {
-        Ok(()) => format!("\n  = note: the full output is at {}", log.display()),
-        // Nothing is lost when the log cannot be written: the whole output
-        // goes into the message instead, which is what used to happen always.
-        Err(_) => format!("\n  = note: the full output could not be written:\n{full}"),
-    };
-
-    // Checked before undefined symbols, because an input the linker never
-    // opened produces both: everything that input defined is then undefined
-    // too, and the missing file is the cause rather than a consequence.
-    let unopened = unopened_inputs(stderr);
-    if !unopened.is_empty() {
-        return format!(
-            "the native link failed: {} linked input(s) could not be opened\n  = missing: \
-             {}{recorded}",
-            unopened.len(),
-            unopened.join(", "),
-        );
-    }
-
-    let undefined = undefined_symbols(stderr);
-    if !undefined.is_empty() {
-        let sources = referencing_inputs(stderr);
-        let referenced = if sources.is_empty() {
-            String::new()
-        } else {
-            format!("\n  = referenced by: {}", sources.join(", "))
-        };
-        return format!(
-            "the native link failed: {} symbol(s) referenced but defined by no linked \
-             provider\n  = missing: {}{referenced}{recorded}",
-            undefined.len(),
-            undefined.join(", "),
-        );
+    let recorded = crate::link_failure::record_output(&log, stdout, stderr);
+    if let Some(summary) = crate::link_failure::summarize(stderr) {
+        return format!("{summary}{recorded}");
     }
 
     // Not a link failure. rustc's own errors are the summary then, without
@@ -940,82 +901,6 @@ fn summarize_rustc_failure(main_rs: &Path, stdout: &str, stderr: &str) -> String
         main_rs.display(),
         errors.join("\n  ")
     )
-}
-
-/// The inputs a linker was given and could not open.
-///
-/// A path that does not exist is a different failure from a symbol that is not
-/// defined, and reporting it as the latter sends a reader looking for the
-/// wrong thing.
-fn unopened_inputs(stderr: &str) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    for line in stderr.lines() {
-        // GNU ld: `ld: cannot find -lfoo` and `ld: cannot find /path/lib.a`.
-        // Apple's: `ld: library not found for -lfoo`.
-        let input = line
-            .split("cannot find ")
-            .nth(1)
-            .and_then(|rest| rest.split(':').next())
-            .or_else(|| line.split("library not found for ").nth(1))
-            .map(str::trim);
-        if let Some(input) = input {
-            let input = input.trim_end_matches(['\'', '"']);
-            if !input.is_empty() && !found.iter().any(|seen| seen == input) {
-                found.push(input.to_string());
-            }
-        }
-    }
-    found
-}
-
-/// The symbols a linker reported as undefined, deduplicated and in order.
-///
-/// Both spellings are read: GNU ld says ``undefined reference to `sym'`` and
-/// Apple's says ``"_sym", referenced from:``.
-fn undefined_symbols(stderr: &str) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    for line in stderr.lines() {
-        let symbol = if let Some(rest) = line.split("undefined reference to `").nth(1) {
-            rest.split('\'').next().map(str::to_string)
-        } else if line.trim_start().starts_with('"') && line.contains("\", referenced from:") {
-            line.trim_start()
-                .trim_start_matches('"')
-                .split('"')
-                .next()
-                .map(|symbol| symbol.trim_start_matches('_').to_string())
-        } else {
-            None
-        };
-        if let Some(symbol) = symbol {
-            if !symbol.is_empty() && !found.contains(&symbol) {
-                found.push(symbol);
-            }
-        }
-    }
-    found
-}
-
-/// The archives and objects a linker named as referencing something undefined.
-fn referencing_inputs(stderr: &str) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    for line in stderr.lines() {
-        let Some(prefix) = line.split(": in function").next() else {
-            continue;
-        };
-        if prefix == line {
-            continue;
-        }
-        // `ld: /path/lib.a(member.o)` -- the last colon-separated field is the
-        // input, and the ones before it are the linker naming itself.
-        let Some(input) = prefix.rsplit(": ").next() else {
-            continue;
-        };
-        let input = input.trim();
-        if !input.is_empty() && !found.contains(&input.to_string()) {
-            found.push(input.to_string());
-        }
-    }
-    found
 }
 
 /// Wait for rustc's output to become visible, and say how long we waited.
@@ -2084,51 +1969,8 @@ pub fn summarize_emitted_artifact(artifact: &BackendArtifact) -> String {
 }
 
 #[cfg(test)]
-mod link_failure_tests {
+mod compile_failure_tests {
     use super::*;
-
-    /// Both linkers' spellings of an undefined symbol, read the same way.
-    #[test]
-    fn undefined_symbols_are_read_from_either_linker() {
-        let gnu = "ld: lib.a(o.o): in function `f':\n\
-                   c.c:(.text+0x8): undefined reference to `helper'\n\
-                   collect2: error: ld returned 1 exit status";
-        assert_eq!(undefined_symbols(gnu), vec!["helper".to_string()]);
-
-        let apple = "Undefined symbols for architecture arm64:\n  \
-                     \"_helper\", referenced from:\n      _f in lib.a(o.o)";
-        assert_eq!(undefined_symbols(apple), vec!["helper".to_string()]);
-    }
-
-    /// A symbol reported at several call sites is one missing symbol.
-    #[test]
-    fn a_repeated_symbol_is_reported_once() {
-        let stderr = "c.c:(.text+0x8): undefined reference to `helper'\n\
-                      c.c:(.text+0x20): undefined reference to `helper'";
-        assert_eq!(undefined_symbols(stderr), vec!["helper".to_string()]);
-    }
-
-    /// An input that could not be opened is a different failure.
-    #[test]
-    fn an_unopened_input_is_not_read_as_a_missing_symbol() {
-        let stderr = "ld: cannot find -lnosuch\nld: cannot find /store/lib.a";
-        assert_eq!(
-            unopened_inputs(stderr),
-            vec!["-lnosuch".to_string(), "/store/lib.a".to_string()]
-        );
-        assert!(undefined_symbols(stderr).is_empty());
-    }
-
-    /// The archive a linker blamed, so the report names where to look.
-    #[test]
-    fn the_referencing_input_is_recovered() {
-        let stderr = "/nix/store/bin/ld: /pkg/native/libdigest.a(digest.o): in function `sum':\n\
-                      digest.c:(.text+0x28): undefined reference to `helper'";
-        assert_eq!(
-            referencing_inputs(stderr),
-            vec!["/pkg/native/libdigest.a(digest.o)".to_string()]
-        );
-    }
 
     /// A failure that is not a link failure keeps rustc's own errors, and
     /// leaves its notes and command lines in the log.

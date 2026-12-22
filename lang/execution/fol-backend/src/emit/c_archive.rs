@@ -122,7 +122,7 @@ pub(super) fn build_library(
     {
         return Err(refuse("requires a safe artifact-scoped archive name"));
     }
-    crate::preflight::ensure_target_toolchain_available(&plan.target)
+    crate::preflight::ensure_rust_target_toolchain_available(&plan.target)
         .map_err(|error| BackendError::new(BackendErrorKind::BuildFailure, error.to_string()))?;
     let compiler = crate::preflight::freestanding_rustc();
     let stage = Staging::new(&output_root.join("fol-backend"), config.keep_build_dir)?;

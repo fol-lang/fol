@@ -467,6 +467,30 @@ pro[] main(): int = {
 }
 
 #[test]
+fn diff_containers_and_records_of_loans() {
+    assert_direct_matches_rust(
+        "diff_loan_containers",
+        r#"
+typ wide: rec = {
+    a: int;
+    b: int;
+    c: int;
+};
+
+pro[] main(): int = {
+    var one: wide = { a = 1, b = 2, c = 3 };
+    var two: wide = { a = 10, b = 20, c = 30 };
+    var lent: vec[wide[bor]] = {[bor]one, [bor]two};
+    .echo(lent[0].b);
+    .echo(lent[1].b);
+    .echo(lent[1].c);
+    return 0;
+};
+"#,
+    );
+}
+
+#[test]
 fn diff_closures_and_routine_refs() {
     assert_direct_matches_rust(
         "diff_closures",

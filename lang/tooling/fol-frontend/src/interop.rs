@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 pub(crate) struct PreparedH7Interop {
     pub backend_plan: fol_backend::BackendAuxiliaryRustPlan,
     pub reports: Vec<fol_interop::H7InteropReport>,
+    pub linked_imports: std::sync::Arc<fol_abi::LinkedImportSet>,
 }
 
 pub(crate) fn prepare_h7_interop_for_selection(
@@ -184,6 +185,7 @@ pub(crate) fn prepare_h7_interop_for_selection(
     Ok(Some(PreparedH7Interop {
         backend_plan,
         reports: build.reports().to_vec(),
+        linked_imports: std::sync::Arc::new(build.linked_imports().clone()),
     }))
 }
 

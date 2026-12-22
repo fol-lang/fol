@@ -3292,9 +3292,7 @@ fn opaque_token(types: &mut AbiTypeTable, mutable: bool) -> AbiType {
     }
 }
 
-pub const DYNAMIC_LOAD_SYMBOL: &str = "__fol_dl_load";
-pub const DYNAMIC_AVAILABLE_SYMBOL: &str = "__fol_dl_available";
-pub const DYNAMIC_ERROR_SYMBOL: &str = "__fol_dl_error";
+pub use fol_abi::{DYNAMIC_AVAILABLE_SYMBOL, DYNAMIC_ERROR_SYMBOL, DYNAMIC_LOAD_SYMBOL};
 
 /// Mounts synthetic `load(path)`, `available()`, and `load_error()` routines on
 /// a `provider_kind = "dynamic"` import unless the C library already uses those names.

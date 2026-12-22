@@ -17,6 +17,7 @@ mod error;
 mod identity;
 mod instructions;
 mod layout;
+mod link_failure;
 mod logic;
 mod mangle;
 mod model;

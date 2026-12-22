@@ -536,6 +536,7 @@ fn translate_checked_type(
                 let alias = binding.alias.clone();
                 let record_name = binding.name.clone();
                 let align = binding.align;
+                let field_order = binding.field_order.clone();
                 let mut fields = Vec::new();
                 if let Some(CheckedType::Record { fields: declared }) = program
                     .typed_symbol(symbol)
@@ -543,6 +544,13 @@ fn translate_checked_type(
                     .and_then(|id| program.type_table().get(id))
                     .cloned()
                 {
+                    let mut declared: Vec<_> = declared.into_iter().collect();
+                    declared.sort_by_key(|(name, _)| {
+                        field_order
+                            .iter()
+                            .position(|ordered| ordered == name)
+                            .unwrap_or(usize::MAX)
+                    });
                     for (field_name, field_type) in declared {
                         let lowered = translate_checked_type(
                             lowered_types,

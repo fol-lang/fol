@@ -191,6 +191,8 @@ pub struct BackendConfig {
     /// Optional validated auxiliary `no_std` Rust compilation. The default
     /// backend route leaves this absent and is byte-for-byte unchanged.
     pub auxiliary_rust_plan: Option<crate::auxiliary::BackendAuxiliaryRustPlan>,
+    /// The measured C imports native code generation calls directly.
+    pub linked_imports: Option<std::sync::Arc<fol_abi::LinkedImportSet>>,
     /// The resolved artifact plan this compilation is for.
     ///
     /// Present whenever the build came from an evaluated graph. It is the whole
@@ -226,6 +228,7 @@ impl Default for BackendConfig {
             mode: BackendMode::BuildArtifact,
             keep_build_dir: false,
             auxiliary_rust_plan: None,
+            linked_imports: None,
             artifact_plan: None,
             native_link_plan: None,
             abi_exports: None,

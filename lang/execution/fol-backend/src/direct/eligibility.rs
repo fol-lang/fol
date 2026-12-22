@@ -1253,7 +1253,8 @@ fn check_workspace_eligibility(
                 ));
             }
         };
-        let checker = EligibilityChecker::new(workspace, arch, false);
+        let checker = EligibilityChecker::new(workspace, arch, false)
+            .with_linked_imports(config.linked_imports.as_deref());
         checker.validate_entry_and_walk(entry_candidate.routine_id)?
     } else if let Some(export_set) = &config.abi_exports {
         let artifact_name = config
@@ -1423,7 +1424,7 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
             "sanitizers require the standard build pipeline",
         ));
     }
-    if let Some(aux) = &config.auxiliary_rust_plan {
+    if let (Some(aux), None) = (&config.auxiliary_rust_plan, &config.linked_imports) {
         if !aux.crates().is_empty() || aux.entry_call().is_some() {
             return Err(DirectIneligibleReason::new(
                 "auxiliary-plan",
@@ -1683,6 +1684,8 @@ struct EligibilityChecker<'a> {
     seen_logic_relations: HashSet<(PackageIdentity, fol_logic::RelId)>,
     needs_runtime_archive: bool,
     uses_tasks: bool,
+    /// Aliases of the C imports whose interfaces were measured.
+    linked_imports: HashSet<String>,
 }
 
 impl<'a> EligibilityChecker<'a> {
@@ -1722,7 +1725,20 @@ impl<'a> EligibilityChecker<'a> {
             seen_logic_relations: HashSet::new(),
             needs_runtime_archive: false,
             uses_tasks: false,
+            linked_imports: HashSet::new(),
         }
+    }
+
+    fn with_linked_imports(mut self, linked: Option<&fol_abi::LinkedImportSet>) -> Self {
+        if let Some(linked) = linked {
+            self.needs_runtime_archive |= linked.smoke_symbol.is_some();
+            self.linked_imports = linked
+                .imports
+                .iter()
+                .map(|import| import.interface.alias.clone())
+                .collect();
+        }
+        self
     }
 
     fn validate_entry_and_walk(
@@ -3746,7 +3762,8 @@ impl<'a> EligibilityChecker<'a> {
                     ));
                 }
                 if let Some(a) = align {
-                    if a > 16 || (a > 0 && !a.is_power_of_two()) {
+                    let restaged = self.linked_imports.contains(&alias);
+                    if (a > 16 && !restaged) || (a > 0 && !a.is_power_of_two()) {
                         return Err(DirectIneligibleReason::new(
                             "type-foreign-record-align",
                             format!(
@@ -4611,6 +4628,10 @@ impl<'a> EligibilityChecker<'a> {
                 "instr-foreign-call-symbol",
                 "foreign call target symbol is empty",
             ));
+        }
+        if self.linked_imports.contains(&fc.alias) {
+            self.needs_runtime_archive = true;
+            return Ok(());
         }
         if fc.error_type.is_some() {
             return Err(DirectIneligibleReason::new(

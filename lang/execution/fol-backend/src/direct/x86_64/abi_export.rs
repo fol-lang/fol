@@ -281,7 +281,7 @@ fn emit_trap_or_abort_fn() -> Function {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EightbyteClass {
+pub(super) enum EightbyteClass {
     NoClass,
     Integer,
     Sse,
@@ -306,13 +306,13 @@ fn merge_eightbyte(a: EightbyteClass, b: EightbyteClass) -> EightbyteClass {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CRegKind {
+pub(super) enum CRegKind {
     Gpr(u8),
     Xmm(u8),
 }
 
 #[derive(Debug, Clone)]
-enum CParamLoc {
+pub(super) enum CParamLoc {
     Empty,
     Regs(Vec<CRegKind>),
     Stack(i64),
@@ -380,7 +380,10 @@ fn abi_entry_info(table: &AbiTypeTable, id: AbiTypeId) -> BackendResult<EntryCIn
     }
 }
 
-fn abi_type_size_align(table: &AbiTypeTable, id: AbiTypeId) -> BackendResult<(u64, u64)> {
+pub(super) fn abi_type_size_align(
+    table: &AbiTypeTable,
+    id: AbiTypeId,
+) -> BackendResult<(u64, u64)> {
     match table.get(id) {
         Some(AbiType::Void) => Ok((0, 1)),
         Some(AbiType::BorrowedString) => Ok((16, 8)),
@@ -398,7 +401,7 @@ fn abi_type_size_align(table: &AbiTypeTable, id: AbiTypeId) -> BackendResult<(u6
     }
 }
 
-fn classify_abi_type_eightbytes(
+pub(super) fn classify_abi_type_eightbytes(
     table: &AbiTypeTable,
     id: AbiTypeId,
     base_off: u64,
@@ -453,6 +456,14 @@ fn classify_abi_type_eightbytes(
             }
             Ok(())
         }
+        Some(AbiType::Array { element, len }) => {
+            let (size, align) = abi_type_size_align(table, *element)?;
+            let stride = align_up(size, align.max(1));
+            for index in 0..*len {
+                classify_abi_type_eightbytes(table, *element, base_off + index * stride, classes)?;
+            }
+            Ok(())
+        }
         Some(AbiType::Void) => Ok(()),
         other => Err(BackendError::new(
             BackendErrorKind::Unsupported,
@@ -461,14 +472,14 @@ fn classify_abi_type_eightbytes(
     }
 }
 
-struct SysVArgAllocator {
+pub(super) struct SysVArgAllocator {
     next_gpr: u8,
-    next_xmm: u8,
-    next_stack_off: i64,
+    pub(super) next_xmm: u8,
+    pub(super) next_stack_off: i64,
 }
 
 impl SysVArgAllocator {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             next_gpr: 0,
             next_xmm: 0,
@@ -476,7 +487,7 @@ impl SysVArgAllocator {
         }
     }
 
-    fn alloc_ptr(&mut self) -> CParamLoc {
+    pub(super) fn alloc_ptr(&mut self) -> CParamLoc {
         if self.next_gpr < 6 {
             let r = self.next_gpr;
             self.next_gpr += 1;
@@ -488,7 +499,19 @@ impl SysVArgAllocator {
         }
     }
 
-    fn alloc_type(&mut self, table: &AbiTypeTable, id: AbiTypeId) -> BackendResult<CParamLoc> {
+    /// Places an argument in the area that starts 16 bytes above `rbp`.
+    fn alloc_stack(&mut self, size: u64, align: u64) -> CParamLoc {
+        let used = align_up((self.next_stack_off - 16) as u64, align.max(8));
+        let off = used as i64 + 16;
+        self.next_stack_off = off + align_up(size, 8) as i64;
+        CParamLoc::Stack(off)
+    }
+
+    pub(super) fn alloc_type(
+        &mut self,
+        table: &AbiTypeTable,
+        id: AbiTypeId,
+    ) -> BackendResult<CParamLoc> {
         if matches!(table.get(id), Some(AbiType::Callback { .. })) {
             let fn_loc = self.alloc_ptr();
             let ctx_loc = self.alloc_ptr();
@@ -502,10 +525,7 @@ impl SysVArgAllocator {
             return Ok(CParamLoc::Empty);
         }
         if size > 16 {
-            self.next_stack_off = align_up(self.next_stack_off as u64, align.max(8)) as i64;
-            let off = self.next_stack_off;
-            self.next_stack_off += align_up(size, 8) as i64;
-            return Ok(CParamLoc::Stack(off));
+            return Ok(self.alloc_stack(size, align));
         }
         let mut classes = [EightbyteClass::NoClass; 2];
         classify_abi_type_eightbytes(table, id, 0, &mut classes)?;
@@ -538,10 +558,7 @@ impl SysVArgAllocator {
             }
             Ok(CParamLoc::Regs(regs))
         } else {
-            self.next_stack_off = align_up(self.next_stack_off as u64, align.max(8)) as i64;
-            let off = self.next_stack_off;
-            self.next_stack_off += align_up(size, 8) as i64;
-            Ok(CParamLoc::Stack(off))
+            Ok(self.alloc_stack(size, align))
         }
     }
 }
@@ -594,7 +611,7 @@ fn compute_call_ctx_layout(fol_abi: &RoutineAbi) -> BackendResult<CallCtxLayout>
     })
 }
 
-fn alloc_frame_slot(cursor: &mut u64, size: u64, align: u64) -> BackendResult<i64> {
+pub(super) fn alloc_frame_slot(cursor: &mut u64, size: u64, align: u64) -> BackendResult<i64> {
     let align = align.max(1);
     let raw = cursor.checked_add(size.max(1)).ok_or_else(|| {
         BackendError::new(BackendErrorKind::InvalidInput, "wrapper frame overflow")

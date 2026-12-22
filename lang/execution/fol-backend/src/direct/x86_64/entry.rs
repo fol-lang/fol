@@ -1,8 +1,8 @@
 //! Entry wrapper (`main`), global initializer (`__fol_init_globals`), and indirect-call thunks.
 
 use super::emit::{
-    mem_rbp, mem_rsp, reg64, reg_xmm, FnBuilder, R10, R11, R12, R8, RAX, RBP, RBX, RCX, RDI, RDX,
-    RSI, RSP, SYSV_GPR_ARGS,
+    mem_rbp, mem_rsp, reg32, reg64, reg_xmm, FnBuilder, R10, R11, R12, R8, RAX, RBP, RBX, RCX, RDI,
+    RDX, RSI, RSP, SYSV_GPR_ARGS,
 };
 use super::instr::{
     emit_deep_clone_value_at, emit_drop_value_at, emit_rc_inc_value_at, emit_store_operand_to_mem,
@@ -959,6 +959,12 @@ pub fn emit_c_main(ctx: &mut ModuleContext<'_>) -> BackendResult<Function> {
         b.call_sym("fol_rt_init_args");
     }
     b.call_sym("__fol_init_globals");
+    if let Some(symbol) = ctx.smoke_symbol.clone() {
+        b.mov_ri(RAX, 0);
+        b.call_sym(symbol);
+        b.emit2("movsxd", Operand::Reg(reg64(RDI)), Operand::Reg(reg32(RAX)));
+        b.call_sym("fol_rt_echo_i64");
+    }
 
     // Parse CLI arguments for parameterized entry routines.
     for (idx, (param, &slot_off)) in entry_abi

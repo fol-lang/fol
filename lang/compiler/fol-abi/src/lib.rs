@@ -12,6 +12,7 @@ pub mod import_manifest;
 pub mod interface;
 pub mod json;
 pub mod layout;
+pub mod linked_import;
 pub mod manifest;
 pub mod metadata;
 pub mod sha256;
@@ -45,6 +46,10 @@ pub use interface::{
 };
 pub use json::{JsonError, JsonValue};
 pub use layout::{record_layout, size_and_align, FieldPlacement, LayoutError, RecordLayout};
+pub use linked_import::{
+    LinkedImport, LinkedImportSet, MeasuredField, MeasuredRecord, DYNAMIC_AVAILABLE_SYMBOL,
+    DYNAMIC_ERROR_SYMBOL, DYNAMIC_LOAD_SYMBOL,
+};
 pub use manifest::{
     canonical_interface_json, canonical_type_table_json, compare_surfaces, digest,
     AbiCompatibility, AbiManifest, BuildProvenance, ManifestError, MANIFEST_SCHEMA,

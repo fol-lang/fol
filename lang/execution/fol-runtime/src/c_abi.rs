@@ -2,6 +2,8 @@
 
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+pub mod foreign;
+
 use crate::aggregate::FolEchoDisplay;
 use std::alloc::Layout;
 use std::borrow::Cow;
@@ -161,9 +163,26 @@ extern "C" {
 #[repr(C, align(16))]
 struct AttemptBuf([u64; 64]);
 
+/// A running attempt and the foreign-call state it began with.
+#[cfg(unix)]
+struct Attempt {
+    buf: *mut u64,
+    foreign: foreign::Marks,
+}
+
+#[cfg(unix)]
+impl Attempt {
+    fn begin(buf: *mut u64) -> Self {
+        Self {
+            buf,
+            foreign: foreign::Marks::now(),
+        }
+    }
+}
+
 #[cfg(unix)]
 thread_local! {
-    static LOGIC_ATTEMPT_STACK: RefCell<Vec<*mut u64>> = const { RefCell::new(Vec::new()) };
+    static LOGIC_ATTEMPT_STACK: RefCell<Vec<Attempt>> = const { RefCell::new(Vec::new()) };
 }
 
 #[cfg(unix)]
@@ -179,12 +198,19 @@ fn install_attempt_panic_hook() {
     });
 }
 
+/// Whether a fault here is caught by an attempt. A callback entered since the
+/// attempt began has provider frames below it, which a fault never jumps over.
 #[inline]
 fn has_active_attempt() -> bool {
     #[cfg(unix)]
     {
         LOGIC_ATTEMPT_STACK
-            .try_with(|stack| !stack.borrow().is_empty())
+            .try_with(|stack| {
+                stack
+                    .borrow()
+                    .last()
+                    .is_some_and(|attempt| !attempt.foreign.callback_entered_since())
+            })
             .unwrap_or(false)
     }
     #[cfg(not(unix))]
@@ -197,11 +223,15 @@ fn has_active_attempt() -> bool {
 fn try_abort_active_attempt() {
     #[cfg(unix)]
     {
-        let buf = LOGIC_ATTEMPT_STACK
+        if !has_active_attempt() {
+            return;
+        }
+        let attempt = LOGIC_ATTEMPT_STACK
             .try_with(|stack| stack.borrow_mut().pop())
             .ok()
             .flatten();
-        if let Some(buf) = buf {
+        if let Some(Attempt { buf, foreign }) = attempt {
+            foreign.restore();
             #[cfg(all(
                 not(target_os = "macos"),
                 any(target_arch = "x86_64", target_arch = "aarch64")
@@ -225,6 +255,10 @@ fn abort_fault(msg: &str) -> ! {
     let mut err = std::io::stderr().lock();
     let _ = writeln!(err, "{msg}");
     let _ = err.flush();
+    drop(err);
+    if let Some(symbol) = foreign::active_callback() {
+        crate::abi::callback_panicked(&symbol);
+    }
     std::process::exit(101);
 }
 
@@ -609,14 +643,18 @@ pub extern "C" fn fol_rt_panic_null_foreign_handle() -> ! {
     abort_fault("fol runtime fault: foreign handle producer returned null");
 }
 
-fn validate_cstr_input<'a>(ptr: *const u8, len: u64) -> (&'a [u8], usize) {
+fn cstr_input<'a>(ptr: *const u8, len: u64) -> (&'a [u8], usize) {
     if len > 0 && ptr.is_null() {
         abort_fault("fol runtime fault: foreign string pointer was null");
     }
     let byte_len = usize::try_from(len)
         .unwrap_or_else(|_| abort_fault("fol runtime fault: string length overflow"));
     let alloc_size = checked_c_str_capacity(byte_len);
-    let bytes = unsafe { slice_from_c_str(ptr, len) };
+    (unsafe { slice_from_c_str(ptr, len) }, alloc_size)
+}
+
+fn validate_cstr_input<'a>(ptr: *const u8, len: u64) -> (&'a [u8], usize) {
+    let (bytes, alloc_size) = cstr_input(ptr, len);
     if bytes.contains(&0) {
         abort_fault("fol runtime fault: foreign string contains interior NUL byte");
     }
@@ -5781,7 +5819,7 @@ pub extern "C" fn fol_rt_logic_attempt(func: extern "C" fn(*mut u8), ctx: *mut u
     install_attempt_panic_hook();
     let mut jmp_buf = AttemptBuf([0u64; 64]);
     let buf_ptr = jmp_buf.0.as_mut_ptr();
-    LOGIC_ATTEMPT_STACK.with(|stack| stack.borrow_mut().push(buf_ptr));
+    LOGIC_ATTEMPT_STACK.with(|stack| stack.borrow_mut().push(Attempt::begin(buf_ptr)));
     let ok = unsafe { fol_rt_attempt_enter_asm(buf_ptr, func, ctx) };
     if ok != 0 {
         LOGIC_ATTEMPT_STACK.with(|stack| {
@@ -5804,7 +5842,7 @@ pub extern "C" fn fol_rt_logic_attempt(func: extern "C" fn(*mut u8), ctx: *mut u
     install_attempt_panic_hook();
     let mut jmp_buf = AttemptBuf([0u64; 64]);
     let buf_ptr = jmp_buf.0.as_mut_ptr();
-    LOGIC_ATTEMPT_STACK.with(|stack| stack.borrow_mut().push(buf_ptr));
+    LOGIC_ATTEMPT_STACK.with(|stack| stack.borrow_mut().push(Attempt::begin(buf_ptr)));
     if unsafe { _setjmp(buf_ptr) } == 0 {
         func(ctx);
         LOGIC_ATTEMPT_STACK.with(|stack| {

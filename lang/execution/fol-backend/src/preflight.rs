@@ -22,6 +22,10 @@ pub enum TargetToolchainError {
         target: String,
         libdir: String,
     },
+    /// `rustc` is not on `PATH`.
+    CompilerMissing {
+        target: String,
+    },
     /// `rustc` could not be run or did not report a library directory.
     ProbeFailed {
         target: String,
@@ -42,6 +46,10 @@ impl std::fmt::Display for TargetToolchainError {
                 f,
                 "Rust core/compiler_builtins for '{target}' are missing at {libdir}; use the pinned toolchain from 'nix develop'"
             ),
+            Self::CompilerMissing { target } => write!(
+                f,
+                "building for '{target}' needs rustc, and it is not on PATH"
+            ),
             Self::ProbeFailed { target, detail } => write!(
                 f,
                 "could not determine whether the Rust standard library for '{target}' \
@@ -56,20 +64,23 @@ impl std::error::Error for TargetToolchainError {}
 /// Verify that the selected target can actually be compiled for.
 ///
 /// A host build is always fine and skips the probe, so the cost falls only on
-/// cross builds.
+/// cross builds. Without `rustc` only the direct backend can run, and it
+/// reports its own unsupported targets.
 pub fn ensure_target_toolchain_available(
     target: &fol_types::ResolvedTarget,
 ) -> Result<(), TargetToolchainError> {
     if target.runs_on_host().unwrap_or(false) {
         return Ok(());
     }
-    if target.execution() == fol_types::TargetExecution::BrowserWasm
-        && crate::direct::DirectBackendPreference::from_env()
-            != crate::direct::DirectBackendPreference::Rust
-    {
+    let direct = crate::direct::DirectBackendPreference::from_env()
+        != crate::direct::DirectBackendPreference::Rust;
+    if direct && target.execution() == fol_types::TargetExecution::BrowserWasm {
         return Ok(());
     }
-    ensure_rust_target_toolchain_available(target)
+    match ensure_rust_target_toolchain_available(target) {
+        Err(TargetToolchainError::CompilerMissing { .. }) if direct => Ok(()),
+        outcome => outcome,
+    }
 }
 
 pub fn ensure_rust_target_toolchain_available(
@@ -89,9 +100,14 @@ pub fn ensure_rust_target_toolchain_available(
     let output = Command::new(compiler)
         .args(["--print", "target-libdir", "--target", triple])
         .output()
-        .map_err(|error| TargetToolchainError::ProbeFailed {
-            target: triple.to_string(),
-            detail: error.to_string(),
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => TargetToolchainError::CompilerMissing {
+                target: triple.to_string(),
+            },
+            _ => TargetToolchainError::ProbeFailed {
+                target: triple.to_string(),
+                detail: error.to_string(),
+            },
         })?;
     if !output.status.success() {
         return Err(TargetToolchainError::ProbeFailed {

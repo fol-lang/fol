@@ -4,6 +4,7 @@ pub mod abi_export;
 pub mod emit;
 pub mod entry;
 pub mod foreign;
+pub mod foreign_import;
 pub mod helpers;
 pub mod hooks;
 pub mod instr;
@@ -20,6 +21,7 @@ use asma::target::{Arch, CallingConv, TargetSpec};
 use emit::{
     mem_base, mem_rsp, reg32, reg64, FnBuilder, R10, R11, RAX, RBX, RCX, RDX, SYSV_GPR_ARGS,
 };
+use fol_abi::{LinkedImport, LinkedImportSet};
 use fol_lower::{
     LoweredAsmArm, LoweredAsmSpec, LoweredBuiltinType, LoweredGlobal, LoweredGlobalId,
     LoweredRoutine, LoweredRoutineId, LoweredRoutineType, LoweredType, LoweredTypeId,
@@ -28,6 +30,7 @@ use fol_lower::{
 use fol_resolver::{PackageIdentity, SymbolId};
 use fol_types::{FloatWidth, IntWidth};
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 pub fn emit_x86_64_object(
     session: &BackendSession,
@@ -47,6 +50,9 @@ pub fn emit_x86_64_object(
     let mut ctx = ModuleContext::new(&workspace, &opt_plan, overflow_checks);
     ctx.abi_trap_containment = has_abi_exports && !opt_plan.needs_runtime_archive;
     ctx.opt_hints = opt_hints;
+    if let Some(linked) = &config.linked_imports {
+        ctx.link_imports(linked);
+    }
 
     ctx.emit_global_bss_slots()?;
 
@@ -239,6 +245,10 @@ pub struct ModuleContext<'a> {
     queued_logic_row_cmps: BTreeSet<Vec<fol_logic::ColumnType>>,
     pub pending_logic_call_thunks: Vec<LoweredRoutineId>,
     queued_logic_call_thunks: BTreeSet<LoweredRoutineId>,
+    imports: HashMap<String, Arc<LinkedImport>>,
+    smoke_symbol: Option<String>,
+    import_resolvers: BTreeSet<String>,
+    next_import_symbol: usize,
 }
 
 pub type EnvStructLayout = (u64, u64, Vec<(u64, TypeLayout)>);
@@ -302,7 +312,27 @@ impl<'a> ModuleContext<'a> {
             queued_logic_row_cmps: BTreeSet::new(),
             pending_logic_call_thunks: Vec::new(),
             queued_logic_call_thunks: BTreeSet::new(),
+            imports: HashMap::new(),
+            smoke_symbol: None,
+            import_resolvers: BTreeSet::new(),
+            next_import_symbol: 0,
         }
+    }
+
+    /// Makes the measured C imports available to foreign calls.
+    pub fn link_imports(&mut self, linked: &LinkedImportSet) {
+        self.imports = linked
+            .imports
+            .iter()
+            .map(|import| (import.interface.alias.clone(), Arc::new(import.clone())))
+            .collect();
+        self.smoke_symbol = linked.smoke_symbol.clone();
+    }
+
+    fn fresh_import_symbol(&mut self, kind: &str) -> String {
+        let id = self.next_import_symbol;
+        self.next_import_symbol += 1;
+        format!("__fol_import_{kind}_{id}")
     }
 
     pub fn trap_symbol(&self, runtime_sym: &'static str) -> &'static str {
@@ -718,6 +748,19 @@ impl<'a> ModuleContext<'a> {
             self.workspace.type_table().get(resolved),
             Some(LoweredType::Borrowed { mutable: true, .. })
         ))
+    }
+
+    /// How many loans wrap the value of `type_id`.
+    pub fn borrow_depth(&self, type_id: LoweredTypeId) -> BackendResult<usize> {
+        let mut depth = 0;
+        let mut current = self.layout.resolve_type_id(type_id)?;
+        while let Some(LoweredType::Borrowed { inner, .. }) =
+            self.workspace.type_table().get(current)
+        {
+            depth += 1;
+            current = self.layout.resolve_type_id(*inner)?;
+        }
+        Ok(depth)
     }
 
     pub fn is_owned_type(&self, type_id: LoweredTypeId) -> BackendResult<bool> {

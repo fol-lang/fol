@@ -307,6 +307,9 @@ pub fn emit_foreign_call(
     instr: &LoweredInstr,
     fc: &LoweredForeignCall,
 ) -> BackendResult<()> {
+    if let Some(import) = ctx.imports.get(&fc.alias).cloned() {
+        return super::foreign_import::emit_imported_call(ctx, em, instr, fc, import);
+    }
     let ret_kind = classify_foreign_return(ctx, em, instr.result)?;
     let sret_size = match ret_kind {
         ForeignReturnKind::RecordSret { size } => Some(size),

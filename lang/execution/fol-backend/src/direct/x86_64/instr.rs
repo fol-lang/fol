@@ -1747,8 +1747,9 @@ pub fn emit_load_value_addr(
     }
 }
 
-/// Computes the address of `local_id` matching `expected_ty`: dereferences `Borrowed`, and
-/// dereferences `Owned` only when `expected_ty` itself is not `Owned`. Clobbers ONLY `dst_reg`.
+/// Computes the address of `local_id` matching `expected_ty`: dereferences `Borrowed` down to the
+/// depth a borrowed `expected_ty` has, or fully otherwise, and dereferences `Owned` only when `expected_ty` itself is not
+/// `Owned`. Clobbers ONLY `dst_reg`.
 pub(super) fn emit_load_arg_of_type_addr(
     ctx: &ModuleContext<'_>,
     em: &mut RoutineEmitter<'_>,
@@ -1758,6 +1759,21 @@ pub(super) fn emit_load_arg_of_type_addr(
 ) -> BackendResult<LoweredTypeId> {
     let mut ty = em.local_type(local_id)?;
     let expected_is_owned = ctx.is_owned_type(expected_ty)?;
+    let expected_loans = ctx.borrow_depth(expected_ty)?;
+    if expected_loans > 0 && ctx.borrow_depth(ty)? == expected_loans {
+        if em.is_mutex_local(local_id) {
+            emit_load_mutex_guard_ptr(em, local_id, dst_reg)?;
+        } else if em.is_promoted(local_id) {
+            return Err(BackendError::new(
+                BackendErrorKind::InvalidInput,
+                format!("loan {local_id:?} is stored by value but has no stack slot"),
+            ));
+        } else {
+            let off = em.local_off(local_id)?;
+            em.b.lea_rbp(dst_reg, off);
+        }
+        return Ok(ty);
+    }
     if em.is_mutex_local(local_id) {
         emit_load_mutex_guard_ptr(em, local_id, dst_reg)?;
     } else if let Some(reg) = em.borrow_reg_of(local_id) {
@@ -1772,6 +1788,9 @@ pub(super) fn emit_load_arg_of_type_addr(
     }
     loop {
         ty = ctx.layout.resolve_preserve_decl(ty)?;
+        if expected_loans > 0 && ctx.borrow_depth(ty)? == expected_loans {
+            return Ok(ty);
+        }
         match ctx.workspace.type_table().get(ty) {
             Some(LoweredType::Borrowed { inner, .. }) => {
                 em.b.emit2(

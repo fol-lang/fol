@@ -13,6 +13,7 @@ mod bind;
 mod generation;
 mod identity;
 mod interface;
+mod linked;
 mod lock;
 mod materialization;
 mod pipeline;

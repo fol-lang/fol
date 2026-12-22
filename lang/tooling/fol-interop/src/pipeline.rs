@@ -260,6 +260,7 @@ pub struct H7InteropBuild {
     rustc_link_arguments: Vec<OsString>,
     bundled_archive: Option<(PathBuf, [u8; 32])>,
     reports: Vec<H7InteropReport>,
+    linked: fol_abi::LinkedImportSet,
 }
 
 impl H7InteropBuild {
@@ -297,6 +298,11 @@ impl H7InteropBuild {
         self.has_late_native_objects
     }
 
+    /// The measured imports native code generation calls directly.
+    pub fn linked_imports(&self) -> &fol_abi::LinkedImportSet {
+        &self.linked
+    }
+
     pub fn report(&self) -> H7InteropReport {
         self.reports[0]
     }
@@ -331,6 +337,8 @@ struct AnalyzedCImport {
     late_native_objects: bool,
     bundled_archive: Option<(PathBuf, [u8; 32])>,
     report: H7InteropReport,
+    linked: Option<fol_abi::LinkedImport>,
+    smoke: Option<(String, Vec<PathBuf>)>,
 }
 
 /// Run the sole FOL production path from concrete build-graph inputs through
@@ -680,6 +688,8 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
 
             let mut adapter_section = None;
             let mut anchor_smoke = None;
+            let mut linked = None;
+            let mut smoke = None;
             match overlay.as_ref() {
                 Some(overlay) => {
                     let (mut interface, pointees) =
@@ -738,9 +748,26 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
                     )
                     .map_err(H7InteropError::Adapter)?;
                     adapter_section = Some(rendered);
+                    let dynamic_soname = match dispatch {
+                        crate::adapter::AdapterDispatch::Dynamic { default_soname } => {
+                            Some(default_soname)
+                        }
+                        crate::adapter::AdapterDispatch::Linked => None,
+                    };
+                    linked = Some(crate::linked::link_import(
+                        interface,
+                        pointees,
+                        &bundle,
+                        dynamic_soname,
+                    ));
                 }
                 None => {
-                    anchor_smoke = Some(h7_c_int_function_anchor(&bundle)?.source().to_vec());
+                    let anchor = h7_c_int_function_anchor(&bundle)?;
+                    anchor_smoke = Some(anchor.source().to_vec());
+                    smoke = Some((
+                        anchor.symbol().to_string(),
+                        crate::linked::artifact_paths(&bundle),
+                    ));
                 }
             }
 
@@ -829,6 +856,8 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
                 late_native_objects,
                 bundled_archive: import_bundled_archive,
                 report,
+                linked,
+                smoke,
             })
         };
 
@@ -857,7 +886,13 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
         vec![analyze_one(c_imports[0])?]
     };
 
+    let mut linked = fol_abi::LinkedImportSet::default();
     for item in analyzed {
+        linked.imports.extend(item.linked);
+        if let Some((symbol, link_inputs)) = item.smoke {
+            linked.smoke_symbol = Some(symbol);
+            linked.smoke_link_inputs = link_inputs;
+        }
         if let Some(section) = item.adapter_section {
             adapter_sections.push(section);
         }
@@ -930,6 +965,7 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
         rustc_link_arguments,
         bundled_archive,
         reports,
+        linked,
     })
 }
 
