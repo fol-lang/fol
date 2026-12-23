@@ -135,6 +135,10 @@ test-interop: interop-locked
 test-musl-import-libc:
 	@FOL_H7_REQUIRED=1 cargo test -p fol-frontend --test interop_h7 musl_static_c_import_resolves_provider_libc_calls -- --nocapture
 
+.PHONY: test-socket-bytes
+test-socket-bytes:
+	@timeout --kill-after=2s 60s cargo test -p fol --test native_runtime_posix -- sockets:: _sockets unread_peers datagrams streams_match
+
 .PHONY: test-field-width
 test-field-width:
 	@cargo test -p fol --test integration field_assignment_preserves_expected_integer_width
@@ -143,6 +147,11 @@ test-field-width:
 test-target-facts:
 	@cargo test -p fol-types --lib target::
 	@cargo test -p fol-interop --lib toolchain::
+
+.PHONY: test-freestanding-runtime
+test-freestanding-runtime:
+	@cargo test -p fol-backend --lib direct::runtime_archive
+	@cargo test -p fol-frontend --test board_image
 
 .PHONY: test-board-image
 test-board-image:
@@ -231,6 +240,8 @@ test-v4-c-import:
 test-logic:
 	@set -eu; \
 		FOL_LOGIC_CASES=10000 FOL_LOGIC_CASE_OFFSET=0 cargo test --release -p fol-logic; \
+		cargo test --release -p fol --test native_runtime_logic -- --nocapture; \
+		cargo test --release -p fol --test native_runtime_containers -- recursions; \
 		FOL_LOGIC_E2E_CASES=40 cargo test --release -p fol --test v5_logic -- --nocapture
 
 .PHONY: test-logic-campaign test-logic-rule-shard
@@ -262,19 +273,35 @@ test-proof:
 test-proof-cache:
 	@cargo test -p fol-proof --test cache_binding --test api
 
-.PHONY: test-process-pipes test-process-pipe-purity
+.PHONY: test-process-input
+test-process-input:
+	@cargo test -p fol --test native_runtime_posix -- runs_match denied_children long_pipelines input_lines
+
+.PHONY: test-file-stream-errors
+test-file-stream-errors:
+	@cargo test -p fol --test native_runtime_posix -- file_ files:: descriptors_match
+
+.PHONY: test-process-pipes-runtime test-process-pipes test-process-pipe-purity
 test-process-pipe-purity:
 	@cargo test -p fol-typecheck process_pipe_intrinsics_are_procedural_not_pure
 
-test-process-pipes:
+test-process-pipes-runtime:
+	@cargo test -p fol --test native_runtime_posix -- _pipelines failed_starts extended_children descriptors_match
+
+test-process-pipes: test-process-pipes-runtime
 	@cargo test -p fol-intrinsics
 	@cargo test -p fol-typecheck process_pipe
 	@cargo test --test integration process_pipes_compile_and_preserve_binary_data
+
+.PHONY: test-child-lifecycle
+test-child-lifecycle:
+	@cargo test -p fol --test native_runtime_posix -- child_races child_states children_match _groups
 
 .PHONY: test-string-byte
 test-string-byte:
 	@cargo test -p fol-lower string_byte_observation
 	@cargo test -p fol-backend string_byte_observation
+	@cargo test -p fol --test native_runtime_str indexed_text_routines_match
 	@cargo test --test integration -- string_byte_observation_preserves_order_and_large_scans
 
 .PHONY: test-mutex-scope
@@ -452,6 +479,7 @@ help:
 	@echo "  interop-check Verify the sibling lock and compile the H7 integration"
 	@echo "  interop-locked Require exact clean sibling revisions and remotes"
 	@echo "  test-interop Run the required Linux/GCC H7 link-and-run smoke"
+	@echo "  test-freestanding-runtime Check the runtime archive and the board programs"
 	@echo "  test-logic   Run the logicals differential, end-to-end, and closure-budget suites"
 	@echo "  test-kernel  Run the proof-kernel corpus, negative, and fuzz gate"
 	@echo "  test-proof   Run the prover's core, automation, lia, and negative corpora"
