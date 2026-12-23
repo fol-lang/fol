@@ -167,9 +167,20 @@ impl AstParser {
 
         if matches!(token.key(), KEYWORD::Symbol(SYMBOL::At)) {
             let _ = tokens.bump();
-            let inner = self.parse_type_reference_tokens(tokens)?;
-            return Ok(FolType::Owned {
-                inner: Box::new(inner),
+            // A borrow suffix covers the whole owned type.
+            return Ok(match self.parse_type_reference_tokens(tokens)? {
+                FolType::Borrowed {
+                    inner,
+                    lifetime,
+                    mutable,
+                } => FolType::Borrowed {
+                    inner: Box::new(FolType::Owned { inner }),
+                    lifetime,
+                    mutable,
+                },
+                inner => FolType::Owned {
+                    inner: Box::new(inner),
+                },
             });
         }
 

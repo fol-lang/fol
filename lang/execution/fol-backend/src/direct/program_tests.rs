@@ -49,6 +49,30 @@ fn write_files(root: &Path, files: &[(&str, &str)]) {
 fn programs_print_and_return_what_they_compute() {
     let programs: &[(&str, &str, i32, &str, &str)] = &[
         (
+            "lends a heap value through a borrow suffix",
+            r#"
+typ In: rec = { v: int, w: int };
+
+fun[] sum(p: @In[bor]): int = {
+    return p.v + p.w;
+};
+
+pro[] raise(p: @In[mut, bor]): non = {
+    p.v = p.v + 30;
+    return;
+};
+
+pro[] main(): int = {
+    var[mut] p: @In = { v = 3, w = 9 };
+    raise([mut, bor]p);
+    return sum([bor]p);
+};
+"#,
+            42,
+            "",
+            "",
+        ),
+        (
             "reports an error to standard error",
             r#"
 fun[] main(): int / str = {
