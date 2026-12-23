@@ -1606,6 +1606,204 @@ int main(void) {
     );
 }
 
+/// What a callback is lent is released when C returns, and an answer of C that
+/// is refused leaves the library usable.
+#[test]
+fn arguments_lent_to_a_callback_are_released_after_the_call() {
+    let Some(cc) = c_compiler() else {
+        fol_testkit::skip("no C compiler on PATH");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_c_callback_release");
+    let root = fixture.path().join("lender");
+    std::fs::create_dir_all(root.join("src")).expect("package tree");
+    std::fs::write(
+        root.join("build.fol"),
+        r#"pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "lender", version = "0.1.0", kind = "lib" });
+    var graph = build.graph();
+    var target = graph.standard_target();
+    var optimize = graph.standard_optimize();
+    var lib = graph.add_static_lib({
+        name = "lender", root = "src/lib.fol", fol_model = "memo",
+        target = target, optimize = optimize,
+    });
+    lib.set_abi_version({ major = 1, minor = 0 });
+    lib.add_abi_export({ routine = "lend_note", symbol = "lend_note" });
+    lib.add_abi_export({ routine = "lend_text", symbol = "lend_text" });
+    lib.add_abi_export({ routine = "lend_shape", symbol = "lend_shape" });
+    lib.add_abi_export({ routine = "lend_many", symbol = "lend_many" });
+    lib.add_abi_export({ routine = "ask", symbol = "lend_ask" });
+    graph.install(lib);
+    return;
+};
+"#,
+    )
+    .expect("build.fol should be writable");
+    std::fs::write(
+        root.join("src/lib.fol"),
+        r#"typ[exp] Note: rec = { count: int, text: str };
+typ[exp] Shape: ent = { con[tag = 4] DOT: int; con[tag = 0] MEMO: Note; };
+
+pro[] grown(): str = {
+    var[mut] text: str = "0123456789abcdef";
+    var[mut] turn: int = 0;
+    loop (turn < 6) { text = text + text; turn = turn + 1; };
+    return text;
+};
+
+pro[exp] lend_note(reader: {fun (note: Note): int}, n: int): int = {
+    var note: Note = { count = n, text = grown() };
+    return reader([mov]note);
+};
+
+pro[exp] lend_text(reader: {fun (text: str): int}, t: str): int = {
+    var text: str = t + "x";
+    return reader([mov]text);
+};
+
+pro[exp] lend_shape(reader: {fun (shape: Shape): int}, n: int): int = {
+    var note: Note = { count = n, text = grown() };
+    var shape: Shape = Shape::MEMO([mov]note);
+    return reader([mov]shape);
+};
+
+pro[exp] lend_many(reader: {fun (a: int, first: Note, b: int, second: str, c: int, third: Note): flt}): flt = {
+    var first: Note = { count = 1, text = grown() };
+    var third: Note = { count = 3, text = grown() };
+    var second: str = grown();
+    return reader(1, [mov]first, 2, [mov]second, 3, [mov]third);
+};
+
+pro[exp] ask(reader: {fun (note: Note): bol}): bol = {
+    var note: Note = { count = 1, text = grown() };
+    return reader([mov]note);
+};
+"#,
+    )
+    .expect("lib.fol should be writable");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_folc"))
+        .args(["code", "build", "--package-store-root"])
+        .arg(store_root())
+        .current_dir(&root)
+        .output()
+        .expect("the build should run");
+    assert!(
+        output.status.success(),
+        "the library should build:\n{}{}",
+        strip_ansi(&String::from_utf8_lossy(&output.stdout)),
+        strip_ansi(&String::from_utf8_lossy(&output.stderr))
+    );
+    let prefix = root.join(".fol/install");
+
+    let consumer = fixture.path().join("consumer.c");
+    std::fs::write(
+        &consumer,
+        r#"#include "lender.h"
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int64_t read_note(void *context, fol_note_t note) {
+    (void)context;
+    return note.count + (int64_t)note.text.len + note.text.ptr[1023];
+}
+
+static int64_t read_text(void *context, fol_str_view_t text) {
+    (void)context;
+    return (int64_t)text.len + text.ptr[text.len - 1];
+}
+
+static int64_t read_shape(void *context, fol_shape_t shape) {
+    (void)context;
+    return shape.tag == 0 ? read_note(context, shape.payload.MEMO) : -1;
+}
+
+static double read_many(void *context, int64_t a, fol_note_t first, int64_t b,
+                        fol_str_view_t second, int64_t c, fol_note_t third) {
+    (void)context;
+    return 0.5 + (double)(a + first.count + b + (int64_t)second.len + c + third.count);
+}
+
+static fol_bool_t answer(void *context, fol_note_t note) {
+    (void)note;
+    return *(fol_bool_t *)context;
+}
+
+static long resident(void) {
+    long total = 0, pages = 0;
+    FILE *file = fopen("/proc/self/statm", "r");
+    if (!file || fscanf(file, "%ld %ld", &total, &pages) != 2) return -1;
+    fclose(file);
+    return pages * (sysconf(_SC_PAGESIZE) / 1024);
+}
+
+static int round_trip(int form) {
+    static char bytes[999];
+    int64_t number = 0;
+    double real = 0;
+    fol_bool_t flag = 1;
+    memset(bytes, 'a', sizeof bytes);
+    fol_str_view_t text = { (const uint8_t *)bytes, sizeof bytes };
+    switch (form) {
+    case 0: return lend_note(read_note, NULL, 2, &number) == FOL_STATUS_OK && number == 1026 + 'f';
+    case 1: return lend_text(read_text, NULL, text, &number) == FOL_STATUS_OK && number == 1000 + 'x';
+    case 2: return lend_shape(read_shape, NULL, 3, &number) == FOL_STATUS_OK && number == 1027 + 'f';
+    case 3: return lend_many(read_many, NULL, &real) == FOL_STATUS_OK && real == 1034.5;
+    case 4: return lend_ask(answer, &flag, &flag) == FOL_STATUS_OK && flag == 1;
+    default: flag = 7; return lend_ask(answer, &flag, &flag) == FOL_STATUS_PANIC;
+    }
+}
+
+int main(void) {
+    for (int form = 0; form < 5; form++) {
+        for (int i = 0; i < 500; i++)
+            if (!round_trip(form)) { printf("form %d failed\n", form); return 1; }
+        long before = resident();
+        for (int i = 0; i < 20000; i++)
+            if (!round_trip(form)) { printf("form %d failed\n", form); return 1; }
+        long grown = resident() - before;
+        if (grown > 4096) { printf("form %d kept %ld KiB\n", form, grown); return 1; }
+    }
+    for (int i = 0; i < 500; i++)
+        if (!round_trip(5) || !round_trip(0)) { puts("a refused answer failed"); return 1; }
+    puts("all lent arguments were released");
+    return 0;
+}
+"#,
+    )
+    .expect("the consumer should be writable");
+
+    let binary = fixture.path().join("lender_consumer");
+    let link = Command::new(&cc)
+        .args(["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-I"])
+        .arg(prefix.join("include"))
+        .arg(&consumer)
+        .arg(prefix.join("lib/liblender.a"))
+        .args(["-lpthread", "-ldl", "-lm", "-o"])
+        .arg(&binary)
+        .output()
+        .expect("the C compiler should run");
+    assert!(
+        link.status.success(),
+        "the consumer failed to link:\n{}\n{}",
+        String::from_utf8_lossy(&link.stderr),
+        std::fs::read_to_string(prefix.join("include/lender.h")).unwrap_or_default()
+    );
+    let run = Command::new(&binary)
+        .output()
+        .expect("the consumer should run");
+    assert_eq!(
+        (
+            run.status.code(),
+            String::from_utf8_lossy(&run.stdout).trim()
+        ),
+        (Some(0), "all lent arguments were released")
+    );
+}
+
 /// A program linked with a shared library it never calls starts without it.
 #[test]
 fn an_unused_shared_library_is_not_a_load_dependency() {

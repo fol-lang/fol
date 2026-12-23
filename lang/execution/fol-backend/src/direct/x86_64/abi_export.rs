@@ -1,8 +1,8 @@
 //! Direct x86_64 C ABI export wrapper emission and self-contained panic containment.
 
 use super::emit::{
-    mem_base, mem_rbp, mem_rsp, reg32, reg64, reg8, FnBuilder, R12, R13, R14, R15, R8, RAX, RBP,
-    RBX, RCX, RDI, RDX, RSI, RSP, SYSV_GPR_ARGS,
+    mem_base, mem_rbp, mem_rsp, reg32, reg64, reg8, FnBuilder, R10, R11, R12, R13, R14, R15, R8,
+    RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP, SYSV_GPR_ARGS,
 };
 use super::instr::type_needs_drop;
 use super::{make_asma_function, ModuleContext};
@@ -1418,6 +1418,25 @@ fn emit_export_callback_thunk(
             )?));
         }
     }
+    // The arguments to drop after the call, with the storage they are kept in.
+    let mut owned_params: Vec<(usize, i64, LoweredTypeId)> = Vec::new();
+    for (idx, (p, slot)) in thunk_abi.params[1..]
+        .iter()
+        .zip(&fol_param_slots)
+        .enumerate()
+    {
+        let Some(slot) = *slot else {
+            continue;
+        };
+        if type_needs_drop(ctx, p.type_id)? {
+            let own_slot = if p.by_ptr {
+                alloc_frame_slot(&mut cursor, p.layout.size.max(8), p.layout.align.max(8))?
+            } else {
+                slot
+            };
+            owned_params.push((idx, own_slot, p.type_id));
+        }
+    }
     let mut c_arg_slots: Vec<Option<i64>> = Vec::with_capacity(c_params.len());
     for &c_pty in c_params {
         let (sz, al) = abi_type_size_align(table, c_pty)?;
@@ -1486,6 +1505,19 @@ fn emit_export_callback_thunk(
         }
     }
 
+    for &(idx, own_slot, _) in &owned_params {
+        let p = &thunk_abi.params[idx + 1];
+        if let (true, Some(slot)) = (p.by_ptr, fol_param_slots[idx]) {
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(R11)),
+                Operand::Mem(mem_rbp(slot, Some(64))),
+            );
+            b.lea_rbp(R10, own_slot);
+            b.emit_copy_bytes(R10, R11, p.layout.size);
+        }
+    }
+
     for (idx, (&c_pty, &fol_pty)) in c_params.iter().zip(fol_sig.params.iter()).enumerate() {
         let Some(c_off) = c_arg_slots[idx] else {
             continue;
@@ -1493,7 +1525,9 @@ fn emit_export_callback_thunk(
         let (c_sz, _) = abi_type_size_align(table, c_pty)?;
         b.lea_rbp(R12, c_off);
         b.emit_zero_bytes(R12, c_sz.max(8));
-        if let Some(fol_off) = fol_param_slots[idx] {
+        if let Some(&(_, own_slot, _)) = owned_params.iter().find(|owned| owned.0 == idx) {
+            b.lea_rbp(RBX, own_slot);
+        } else if let Some(fol_off) = fol_param_slots[idx] {
             if thunk_abi.params[idx + 1].by_ptr {
                 b.emit2(
                     "mov",
@@ -1620,29 +1654,46 @@ fn emit_export_callback_thunk(
             b.lea_rbp(R12, ret_off);
         }
         emit_inbound_convert(ctx, &mut b, table, c_ret, fol_ret_ty)?;
-        if let Some(ret_off) = fol_ret_slot {
-            match thunk_abi.return_loc {
-                ReturnLoc::GprRax => {
-                    b.load_from_mem(RAX, RBP, ret_off, thunk_abi.return_layout);
-                }
-                ReturnLoc::Xmm0 => {
-                    let bits = match thunk_abi.return_layout.class {
-                        ValueClass::Float { bits } => bits,
-                        _ => 64,
-                    };
-                    b.load_xmm_from_mem(0, RBP, ret_off, bits);
-                }
-                ReturnLoc::Void | ReturnLoc::Sret => {}
+    }
+    emit_drop_callback_params(ctx, &mut b, &owned_params)?;
+    if let (Some(ret_off), Some(_)) = (fol_ret_slot, c_ret_slot) {
+        match thunk_abi.return_loc {
+            ReturnLoc::GprRax => {
+                b.load_from_mem(RAX, RBP, ret_off, thunk_abi.return_layout);
             }
+            ReturnLoc::Xmm0 => {
+                let bits = match thunk_abi.return_layout.class {
+                    ValueClass::Float { bits } => bits,
+                    _ => 64,
+                };
+                b.load_xmm_from_mem(0, RBP, ret_off, bits);
+            }
+            ReturnLoc::Void | ReturnLoc::Sret => {}
         }
     }
 
     b.jmp_label(b.epilogue_label.clone());
     b.label(trap_lbl);
+    emit_drop_callback_params(ctx, &mut b, &owned_params)?;
     let trap_sym = ctx.trap_symbol("fol_rt_panic_overflow");
     b.call_sym(trap_sym);
     b.emit_epilogue(frame_size);
     Ok(make_asma_function(cb_sym.to_string(), false, b.items))
+}
+
+/// Drops the arguments a callback received. A handle that C adopted left empty
+/// storage behind.
+fn emit_drop_callback_params(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    owned_params: &[(usize, i64, LoweredTypeId)],
+) -> BackendResult<()> {
+    for &(_, slot, type_id) in owned_params {
+        let drop_sym = ctx.queue_drop_type(type_id)?;
+        b.lea_rbp(RDI, slot);
+        b.call_sym(drop_sym);
+    }
+    Ok(())
 }
 
 fn emit_release_active_loans(b: &mut FnBuilder, loans: &[(u64, i64, bool)], panicked: bool) {
@@ -2157,6 +2208,9 @@ fn emit_outbound_convert(
             b.emit2("test", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RAX)));
             b.jcc_label("jz", internal_lbl);
             b.store_gpr_to_mem(R12, 0, RAX, 8);
+            if type_needs_drop(ctx, fol_ty_id)? {
+                b.emit_zero_bytes(RBX, fol_layout.size);
+            }
             Ok(())
         }
         Some(AbiType::BorrowedString) => {
