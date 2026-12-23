@@ -69,6 +69,7 @@ pub(crate) const V3_MEM_M2_POSITIVES: &[V3PositiveExample] = &[
     ("examples/mem_named_lifetime_m2", None),
     ("examples/mem_temp_borrow_m2", None),
     ("examples/mem_place_borrow_m2", None),
+    ("examples/mem_held_borrow_m2", Some("74\n5\n")),
     ("examples/mem_edf_m2", Some("1\n1\n2\n")),
     ("examples/mem_dfr_capture_m2", Some("42\n")),
     ("examples/mem_dfr_capture_mut_m2", Some("5\n42\n")),
@@ -469,6 +470,20 @@ pub(crate) const V3_MEM_M2_FAILURES: &[V3FailureExample] = &[
         "cannot return a borrow of the owned local 'job'",
         false,
         false
+    ),
+    v3_failure!(
+        "examples/fail_mem_loan_escape_container_m2",
+        "O1001",
+        "cannot return a borrow of the owned local 'job'",
+        false,
+        true
+    ),
+    v3_failure!(
+        "examples/fail_mem_loan_field_owner_m2",
+        "O2001",
+        "owner 'job' is inaccessible while borrowed",
+        false,
+        true
     ),
 ];
 
@@ -917,6 +932,7 @@ pub(crate) const V3_NAVIGATION_PROBES: &[V3NavigationProbe] = &[
     ("examples/mem_named_lifetime_m2", "left", 2, Some(6)),
     ("examples/mem_temp_borrow_m2", "seen", 2, Some(11)),
     ("examples/mem_place_borrow_m2", "part", 2, Some(9)),
+    ("examples/mem_held_borrow_m2", "total", 2, Some(26)),
     ("examples/mem_edf_m2", "probe", 2, Some(2)),
     ("examples/mem_dfr_capture_m2", "seen", 3, Some(11)),
     ("examples/mem_dfr_capture_mut_m2", "total", 5, Some(7)),

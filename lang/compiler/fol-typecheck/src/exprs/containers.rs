@@ -498,6 +498,32 @@ pub(crate) fn type_container_method_call(
     Ok(Some(TypedExpr::value(result_type)))
 }
 
+/// The type each argument of a container method fills, for one container type.
+pub(crate) fn container_method_params(
+    container: &CheckedType,
+    method: &str,
+) -> Vec<Option<crate::CheckedTypeId>> {
+    let (shapes, key, element) = match container {
+        CheckedType::Vector { element_type } => (vector_method(method), None, *element_type),
+        CheckedType::Map {
+            key_type,
+            value_type,
+        } => (map_method(method), Some(*key_type), *value_type),
+        _ => return Vec::new(),
+    };
+    let Some((shapes, _)) = shapes else {
+        return Vec::new();
+    };
+    shapes
+        .iter()
+        .map(|shape| match shape {
+            ArgShape::Element | ArgShape::Value => Some(element),
+            ArgShape::Key => key,
+            ArgShape::Index => None,
+        })
+        .collect()
+}
+
 /// Whether a container method mutates its receiver, so a read-only loan rules
 /// it out. `get`/`contains`/`keys`/`values` only observe.
 pub(crate) fn mutating_container_method(method: &str) -> bool {

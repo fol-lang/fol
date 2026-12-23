@@ -181,6 +181,10 @@ pub fn type_program(typed: &mut TypedProgram) -> TypecheckResult<()> {
     }
 
     if errors.is_empty() {
+        errors.extend(crate::loan_analysis::validate_loans(typed));
+    }
+
+    if errors.is_empty() {
         errors.extend(crate::effect_analysis::validate_routine_purity(typed));
     }
 
@@ -891,6 +895,12 @@ fn type_node_with_expectation_inner(
                 .as_ref()
                 .map(|ty| decls::lower_type(typed, resolved, routine_scope, ty))
                 .transpose()?;
+            if let Some(syntax_id) = syntax_id {
+                typed.record_routine_exit_types(
+                    *syntax_id,
+                    (expected_return_type, expected_error_type),
+                );
+            }
             let routine_context = TypeContext {
                 source_unit_id: context.source_unit_id,
                 scope_id: routine_scope,
@@ -1540,6 +1550,12 @@ fn type_node_with_expectation_inner(
                 .as_ref()
                 .map(|ty| decls::lower_type(typed, resolved, routine_scope, ty))
                 .transpose()?;
+            if let Some(syntax_id) = syntax_id {
+                typed.record_routine_exit_types(
+                    *syntax_id,
+                    (expected_return_type, expected_error_type),
+                );
+            }
             let routine_context = TypeContext {
                 source_unit_id: context.source_unit_id,
                 scope_id: routine_scope,

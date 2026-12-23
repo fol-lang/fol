@@ -315,6 +315,9 @@ impl TypeQueryCache {
     }
 }
 
+/// A routine's declared return type, then its declared error type.
+pub(crate) type RoutineExitTypes = (Option<CheckedTypeId>, Option<CheckedTypeId>);
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypedProgram {
     capability_model: TypecheckCapabilityModel,
@@ -337,6 +340,8 @@ pub struct TypedProgram {
     /// validation needs the concrete parameter types after generic inference,
     /// including parameters filled by omitted defaults.
     call_signatures: BTreeMap<SyntaxNodeId, RoutineType>,
+    /// The declared return and error types of each routine body.
+    routine_exit_types: BTreeMap<SyntaxNodeId, RoutineExitTypes>,
     constraint_call_sites: std::collections::BTreeSet<SyntaxNodeId>,
     procedure_invokes: std::collections::BTreeSet<SyntaxNodeId>,
     record_layouts: BTreeMap<CheckedTypeId, Vec<RecordFieldLayout>>,
@@ -1347,6 +1352,7 @@ impl TypedProgram {
             active_instantiations: std::collections::BTreeSet::new(),
             method_call_targets: BTreeMap::new(),
             call_signatures: BTreeMap::new(),
+            routine_exit_types: BTreeMap::new(),
             constraint_call_sites: std::collections::BTreeSet::new(),
             procedure_invokes: std::collections::BTreeSet::new(),
             record_layouts: BTreeMap::new(),
@@ -1517,6 +1523,18 @@ impl TypedProgram {
         signature: RoutineType,
     ) {
         self.call_signatures.insert(syntax_id, signature);
+    }
+
+    pub(crate) fn record_routine_exit_types(
+        &mut self,
+        syntax_id: SyntaxNodeId,
+        exits: RoutineExitTypes,
+    ) {
+        self.routine_exit_types.insert(syntax_id, exits);
+    }
+
+    pub(crate) fn routine_exit_types(&self, syntax_id: SyntaxNodeId) -> Option<RoutineExitTypes> {
+        self.routine_exit_types.get(&syntax_id).copied()
     }
 
     pub(crate) fn call_signature(&self, syntax_id: SyntaxNodeId) -> Option<&RoutineType> {

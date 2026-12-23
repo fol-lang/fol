@@ -15,6 +15,7 @@ mod effect_analysis;
 pub mod errors;
 pub mod exprs;
 mod linear_analysis;
+mod loan_analysis;
 pub mod logic;
 mod logic_analysis;
 pub mod model;

@@ -334,6 +334,10 @@ mod typecheck_workspace_imports;
 #[path = "test_typecheck_operators.rs"]
 mod typecheck_operators;
 
+#[cfg(test)]
+#[path = "test_typecheck_loans.rs"]
+mod typecheck_loans;
+
 #[path = "test_typecheck_generic_types_v2.rs"]
 mod typecheck_generic_types_v2;
 #[cfg(test)]

@@ -262,6 +262,48 @@ move unique data out of it. Attempting a mutable borrow from `var[imu]`, or
 creating another borrow while a mutable borrow is active, is an `O####`
 ownership diagnostic.
 
+## Borrows inside other values
+
+A record field, an entry payload, a container element, an `opt` or `err` shell,
+and a closure capture can all hold a borrow:
+
+```fol
+typ View: rec = { node: Node[bor] };
+
+var owner: Node = { value = 7, next = nil };
+var view: View = { node = [bor]owner };
+var[mut] lent: vec[Node[bor]] = {};
+lent.push([bor]owner);
+```
+
+A value that holds a borrow follows the same rules as the borrow itself. Copying
+the value, storing it in another one, passing it through a call, or reading a
+field out of it carries the borrow along.
+
+While such a value is still used:
+
+- its owner cannot be moved, reassigned, written, finalized, or mutably
+  borrowed (`O2001`, `O2002`); it can still be read, unless the held borrow is
+  mutable
+- its owner must stay in scope, so the value cannot be stored in a binding that
+  outlives the owner (`O1001`)
+
+A value that holds a borrow of a local cannot leave the routine at all. It cannot
+be returned, reported, sent into a channel parameter, or stored through a
+`[mut, bor]` parameter (`O1001`):
+
+```fol
+fun[] views(): vec[Node[bor]] = {
+    var owner: Node = { value = 7, next = nil };
+    var lent: vec[Node[bor]] = { [bor]owner };
+    return lent;                              // rejected: `owner` ends here
+};
+```
+
+A borrow that came in through a borrowed parameter may leave again, because its
+owner belongs to the caller. A temporary value has no owner to outlive, so a
+borrow of one cannot be stored: bind the value to a name first.
+
 ## Borrow parameters
 
 Routine parameters use the same explicit option position:
