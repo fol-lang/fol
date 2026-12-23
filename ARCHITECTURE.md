@@ -110,9 +110,9 @@ default, list, remove, which, update) and execs the right versioned `folc` for e
 other command, selected via `+<toolchain>`, `FOL_TOOLCHAIN`, the `//fol X.Y.Z`
 pin on the first comment line of `build.fol`, or the configured default.
 `folc` (the root package's binary, built from `fol-frontend/src/main.rs`) is
-the self-contained engine; installed toolchains ship it alongside `std/` and
-`runtime/`, which it resolves relative to its own binary. See the book's
-Toolchain Management chapter for the full contract.
+the self-contained engine; installed toolchains ship it alongside `std/`,
+which it resolves relative to its own binary. See the book's Toolchain
+Management chapter for the full contract.
 
 ## Dependency graph
 

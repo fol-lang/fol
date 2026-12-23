@@ -125,14 +125,9 @@ jobs:
           STAGE="$(mktemp -d)"
           cp "target/${{ matrix.triple }}/release/folc" "$STAGE/folc"
           cp -R lang/library/std "$STAGE/std"
-          # folc compiles emitted Rust against the runtime crate sources, so
-          # the toolchain ships them beside the binary.
-          mkdir "$STAGE/runtime"
-          cp lang/execution/fol-runtime/Cargo.toml "$STAGE/runtime/Cargo.toml"
-          cp -R lang/execution/fol-runtime/src "$STAGE/runtime/src"
-          # Archive root must hold exactly {folc, std/, runtime/} — `fol self
-          # install` unpacks it straight into $FOL_HOME/toolchains/v$VERSION/.
-          tar -czf "fol-compiler-and-lib-v${VERSION}-${{ matrix.target }}.tar.gz" -C "$STAGE" folc std runtime
+          # Archive root must hold exactly {folc, std/} — `fol self install`
+          # unpacks it straight into $FOL_HOME/toolchains/v$VERSION/.
+          tar -czf "fol-compiler-and-lib-v${VERSION}-${{ matrix.target }}.tar.gz" -C "$STAGE" folc std
           # fol itself, ready to drop on PATH.
           cp "target/${{ matrix.triple }}/release/fol" "fol-v${VERSION}-${{ matrix.target }}"
 
@@ -179,7 +174,6 @@ jobs:
             echo "target: ${TARGET}"
             echo "contains: folc"
             echo "contains: std"
-            echo "contains: runtime"
             # Read pinned companion crate revisions from Cargo.lock.
             awk '/^name = "follang-(asma|parc|linc|gerc)"/{n=$3}
                  /^source = /{if(n!=""){gsub(/.*#/,"",$3); gsub(/"/,"",$3);

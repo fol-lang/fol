@@ -94,8 +94,8 @@ fn test_release_workflow_ships_fetchable_toolchain_artifacts() {
         );
     }
     assert!(
-        release_workflow.contains("-C \"$STAGE\" folc std runtime"),
-        "release tarballs must hold exactly {{folc, std/, runtime/}} at the archive root for `fol self install`"
+        release_workflow.contains("-C \"$STAGE\" folc std\n"),
+        "release tarballs must hold exactly {{folc, std/}} at the archive root for `fol self install`"
     );
     for target in ["x86_64-linux", "aarch64-linux"] {
         assert!(

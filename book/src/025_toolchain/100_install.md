@@ -28,9 +28,9 @@ Every download is verified before it is unpacked: `fol` fetches the release's
 mismatch or when no checksums are published. There is no opt-out.
 
 An install is also atomic. The new toolchain is staged beside its destination
-and swapped into place only after all three payloads (`folc`, `std/`,
-`runtime/`) are present, so a failed or interrupted install leaves the previous
-toolchain exactly as it was.
+and swapped into place only after both payloads (`folc` and `std/`) are
+present, so a failed or interrupted install leaves the previous toolchain
+exactly as it was.
 
 Prefer keeping everything project-local? Skip `FOL_HOME` entirely — inside a
 project the manager uses `<project>/.fol/toolchain` as its home, so the
@@ -49,7 +49,7 @@ $ fol self default dev
 
 A linked toolchain resolves its `folc` from the checkout's
 `target/release/folc` or `target/debug/folc` — whichever was **built most
-recently** — and its `std` and `runtime` straight from the live source tree.
+recently** — and its `std` straight from the live source tree.
 Rebuild the compiler, and every `fol` invocation immediately uses it.
 
 `fol self link` also accepts `--bin <path>` and `--std <path>` when the binary
@@ -67,7 +67,7 @@ installed fol 0.2.2 -> ~/.fol/toolchains/v0.2.2 (from /home/you/code/fol)
 ## Releasing
 
 Pushing a `v*` tag runs the `release` workflow, which builds `folc` and `fol`
-on every supported Linux target, stages `{folc, std/, runtime/}`, and uploads:
+on every supported Linux target, stages `{folc, std/}`, and uploads:
 
 - `fol-compiler-and-lib-v<version>-<target>.tar.gz`
 - `fol-v<version>-<target>`

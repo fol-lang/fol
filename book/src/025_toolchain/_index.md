@@ -36,8 +36,7 @@ $FOL_HOME/
 ├── toolchains/
 │   ├── v0.2.1/            ← one immutable toolchain per version
 │   │   ├── folc           ← the engine binary
-│   │   ├── std/           ← the standard library, exactly as released
-│   │   └── runtime/       ← the runtime crate sources folc compiles against
+│   │   └── std/           ← the standard library, exactly as released
 │   └── dev.toml           ← a *linked* toolchain (see below)
 ├── pkg/                   ← third-party packages, shared by all versions
 │   ├── cache/git/         ← one clone per git repository
@@ -45,10 +44,10 @@ $FOL_HOME/
 └── config                 ← the default toolchain (`default = 0.2.1`)
 ```
 
-A toolchain directory is **self-contained**: `folc` resolves `std/` and
-`runtime/` relative to its own binary, so nothing else on the machine — no
-environment variables, no source checkout — is needed for it to compile and
-run programs.
+A toolchain directory is **self-contained**: `folc` carries its runtime and
+resolves `std/` relative to its own binary, so it needs no environment
+variables, no source checkout and no Rust toolchain to compile and run
+programs. Linking uses the C compiler (`cc`) and `ar` on `PATH`.
 
 ## Where packages are read from and written to
 
@@ -127,7 +126,7 @@ Releases carry exactly two kinds of assets per target
 (FOL is Linux-only — `x86_64-linux` and `aarch64-linux`):
 
 - `fol-compiler-and-lib-v<version>-<target>.tar.gz` — the toolchain:
-  `folc` + `std/` + `runtime/`, unpacked verbatim into
+  `folc` + `std/`, unpacked verbatim into
   `$FOL_HOME/toolchains/v<version>/`
 - `fol-v<version>-<target>` — the `fol` binary itself, ready to drop on `PATH`
 
@@ -144,8 +143,8 @@ cannot write, is refused with a pointer to that package manager.
 
 A distribution can ship complete toolchains read-only in
 `/usr/lib/fol/toolchains/` (or the absolute directory `FOL_SYSTEM_TOOLCHAINS`
-names), laid out exactly like `$FOL_HOME/toolchains/` — `v<version>/folc`,
-`std/`, `runtime/`. `fol self list` shows them as `(system, read-only)`, they
+names), laid out exactly like `$FOL_HOME/toolchains/` — `v<version>/folc`
+and `std/`. `fol self list` shows them as `(system, read-only)`, they
 take part in selection and can be the default, and `fol self remove` refuses
 them. A version installed in `FOL_HOME` takes precedence over the system copy
 of the same version.

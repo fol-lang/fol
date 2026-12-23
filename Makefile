@@ -135,10 +135,6 @@ test-interop: interop-locked
 test-musl-import-libc:
 	@FOL_H7_REQUIRED=1 cargo test -p fol-frontend --test interop_h7 musl_static_c_import_resolves_provider_libc_calls -- --nocapture
 
-.PHONY: test-socket-bytes
-test-socket-bytes:
-	@timeout --kill-after=2s 60s cargo test -p fol-runtime --test socket_bytes
-
 .PHONY: test-field-width
 test-field-width:
 	@cargo test -p fol --test integration field_assignment_preserves_expected_integer_width
@@ -147,11 +143,6 @@ test-field-width:
 test-target-facts:
 	@cargo test -p fol-types --lib target::
 	@cargo test -p fol-interop --lib toolchain::
-
-.PHONY: test-freestanding-runtime
-test-freestanding-runtime:
-	@bash tools/test-freestanding-runtime.sh
-	@cargo test -p fol-runtime --lib
 
 .PHONY: test-board-image
 test-board-image:
@@ -233,14 +224,13 @@ test-v4-c-import:
 	@cargo test -p fol --test v4_c_import -- --nocapture
 
 # The logicals gate: the 60,000-case differential suite (semi-naive against the
-# naive reference), the runtime cross-checks, and the end-to-end suite --
-# generated rule sets compiled by folc and answered against the reference --
-# with the compiled 10,000-edge transitive-closure budget, all in release. The
-# acceptance programs under test/logic run with `make test`.
+# naive reference) and the end-to-end suite -- generated rule sets compiled by
+# folc and answered against the reference -- with the compiled 10,000-edge
+# transitive-closure budget, all in release. The acceptance programs under
+# test/logic run with `make test`.
 test-logic:
 	@set -eu; \
 		FOL_LOGIC_CASES=10000 FOL_LOGIC_CASE_OFFSET=0 cargo test --release -p fol-logic; \
-		cargo test --release -p fol-runtime --test logic -- --nocapture; \
 		FOL_LOGIC_E2E_CASES=40 cargo test --release -p fol --test v5_logic -- --nocapture
 
 .PHONY: test-logic-campaign test-logic-rule-shard
@@ -272,46 +262,19 @@ test-proof:
 test-proof-cache:
 	@cargo test -p fol-proof --test cache_binding --test api
 
-.PHONY: test-process-input
-test-process-input:
-	@cargo test -p fol-runtime --test process_input
-
-.PHONY: test-process-input-musl
-test-process-input-musl:
-	@cargo test -p fol-runtime --test process_input --target x86_64-unknown-linux-musl
-
-.PHONY: test-child-lifecycle test-child-lifecycle-musl
-.PHONY: test-file-stream-errors
-test-file-stream-errors:
-	@cargo test -p fol-runtime --test file_stream_errors
-
-.PHONY: test-process-pipes-runtime test-process-pipes-musl test-process-pipes test-process-pipe-purity
+.PHONY: test-process-pipes test-process-pipe-purity
 test-process-pipe-purity:
 	@cargo test -p fol-typecheck process_pipe_intrinsics_are_procedural_not_pure
 
-test-process-pipes-runtime:
-	@cargo test -p fol-runtime --test process_pipes --test file_stream_errors -- --test-threads=1
-
-test-process-pipes-musl:
-	@cargo test -p fol-runtime --test process_pipes --test file_stream_errors --target x86_64-unknown-linux-musl -- --test-threads=1
-
-test-process-pipes: test-process-pipes-runtime
-	@cargo test -p fol-runtime --lib process_pipe
+test-process-pipes:
 	@cargo test -p fol-intrinsics
 	@cargo test -p fol-typecheck process_pipe
 	@cargo test --test integration process_pipes_compile_and_preserve_binary_data
-
-test-child-lifecycle:
-	@cargo test -p fol-runtime --test child_lifecycle -- --test-threads=1
-
-test-child-lifecycle-musl:
-	@cargo test -p fol-runtime --test child_lifecycle --target x86_64-unknown-linux-musl -- --test-threads=1
 
 .PHONY: test-string-byte
 test-string-byte:
 	@cargo test -p fol-lower string_byte_observation
 	@cargo test -p fol-backend string_byte_observation
-	@cargo test -p fol-runtime string_byte_observation
 	@cargo test --test integration -- string_byte_observation_preserves_order_and_large_scans
 
 .PHONY: test-mutex-scope
@@ -461,7 +424,7 @@ print-version:
 t: test
 
 # Every gate once: `test`, plus the lanes whose binaries `test` does not run.
-verify: fmt-check lint test test-logic test-v4-sanitize interop-check test-interop tree-check book-check test-freestanding-runtime
+verify: fmt-check lint test test-logic test-v4-sanitize interop-check test-interop tree-check book-check
 
 verify-all: verify test-network test-kernel-corpus
 
@@ -489,7 +452,6 @@ help:
 	@echo "  interop-check Verify the sibling lock and compile the H7 integration"
 	@echo "  interop-locked Require exact clean sibling revisions and remotes"
 	@echo "  test-interop Run the required Linux/GCC H7 link-and-run smoke"
-	@echo "  test-freestanding-runtime Check freestanding runtime compilation without std"
 	@echo "  test-logic   Run the logicals differential, end-to-end, and closure-budget suites"
 	@echo "  test-kernel  Run the proof-kernel corpus, negative, and fuzz gate"
 	@echo "  test-proof   Run the prover's core, automation, lia, and negative corpora"

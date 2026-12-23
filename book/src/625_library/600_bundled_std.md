@@ -122,7 +122,7 @@ The **std root** (where the `standard` package's sources live):
 1. an explicit `--std-root` flag or `FOL_STD_ROOT`
 2. a `std_root` declared in `fol.work.yaml`
 3. **`std/` next to the running `folc` binary** — the installed toolchain
-   layout (`$FOL_HOME/toolchains/vX.X.X/{folc, std/, runtime/}`) managed by
+   layout (`$FOL_HOME/toolchains/vX.X.X/{folc, std/}`) managed by
    `fol self`, which makes a released toolchain fully self-contained
 4. the source-tree path compiled into dev builds (`lang/library/std`)
 
@@ -132,8 +132,7 @@ through, has its own chain — explicit → declared → `<project>/.fol/pkg` �
 unless they actually contain packages. `.fol/pkg` belongs to *that* chain, not
 to std-root resolution.
 
-The `runtime/` crate sources the backend compiles emitted Rust against follow
-the same binary-relative rule as std. See the book's Toolchain Management
+The runtime is part of the `folc` binary. See the book's Toolchain Management
 chapter for the full `fol` / `folc` split and the release asset contract.
 
 ## Shipped Modules

@@ -42,7 +42,7 @@ instructions.
 
 ```
 $FOL_HOME/
-├── toolchains/v0.7.17/{folc, std/, runtime/}  ← immutable, self-contained units
+├── toolchains/v0.7.17/{folc, std/}            ← immutable, self-contained units
 ├── toolchains/dev.toml                        ← a linked source checkout
 ├── pkg/                                       ← shared package store (read-only to builds)
 └── config                                     ← default toolchain
@@ -51,8 +51,8 @@ $FOL_HOME/
 ### Nix
 
 The repository is a flake, so using the compiler needs no checkout, no
-`FOL_HOME`, and no separately installed Rust or C toolchain — `rustc` and a
-linker are wrapped into the binaries, because a FOL build shells out to both.
+`FOL_HOME`, and no separately installed C toolchain — a C compiler and
+binutils are wrapped into the binaries, because a FOL build links with them.
 
 ```console
 $ nix run github:fol-lang/fol -- code run   # compile and run a package
@@ -105,7 +105,7 @@ fol.url = "git+file:///home/you/src/fol?ref=develop";
 #### Outputs
 
 ```text
-packages.default   the toolchain: folc, fol, std/, runtime/   (= packages.fol)
+packages.default   the toolchain: folc, fol, std/             (= packages.fol)
 apps.default       fol                                        (= apps.fol)
 apps.folc          the compiler engine binary directly
 checks.fol         builds and verifies the toolchain
@@ -118,10 +118,9 @@ Linux only (`x86_64-linux`, `aarch64-linux`).
 #### What the derivation contains
 
 ```text
-$out/bin/folc      the compiler, wrapped with rustc, gcc, clang, binutils, pkg-config, tree-sitter
+$out/bin/folc      the compiler, wrapped with gcc, clang, binutils, pkg-config, tree-sitter
 $out/bin/fol       the toolchain manager, wrapped the same way
 $out/bin/std/      the standard library, as FOL source
-$out/bin/runtime/  the fol-runtime crate source, compiled on every FOL build
 ```
 
 That is the layout `fol self install` produces, so a nix-installed compiler
@@ -134,7 +133,7 @@ One pin is deliberate and load-bearing. The package is built through
 interop crates require 1.89 and nixpkgs' default is older — a package built by
 a different compiler than `make verify` proves would not be the same build.
 The package builds with `--features tree-sitter` and wraps the pinned
-`tree-sitter` CLI alongside the Rust and C toolchains.
+`tree-sitter` CLI alongside the C toolchain.
 
 `doCheck` is off: the suite drives `rustc`, a C toolchain, `tree-sitter`, and
 real filesystem fixtures. `make verify` inside `nix develop` is that gate.
@@ -150,7 +149,7 @@ Selection order is `+<toolchain>` argument → `FOL_TOOLCHAIN` env → the
 is exactly one. A pinned version that is not installed
 is **fetched automatically** from the GitHub release
 (`fol-compiler-and-lib-v<version>-<target>.tar.gz`, containing exactly
-`folc` + `std/` + `runtime/`; Linux-only: `x86_64-linux`, `aarch64-linux`).
+`folc` + `std/`; Linux-only: `x86_64-linux`, `aarch64-linux`).
 Downloads are checksum-verified against the release's `SHA256SUMS-<target>`
 before they are unpacked, and installs are atomic:
 
