@@ -1175,47 +1175,6 @@ fn test_backend_cli_build_mode_reports_compiled_binary_path() {
 }
 
 #[test]
-fn test_backend_cli_emit_rust_mode_reports_generated_crate_root() {
-    use std::fs;
-
-    let temp_root = unique_temp_root("backend_cli_emit");
-    fs::create_dir_all(&temp_root).expect("Should create backend emit fixture dir");
-    let fixture = write_backend_scalar_fixture(&temp_root);
-
-    let output = run_fol(&[
-        "--emit-rust",
-        "--keep-build-dir",
-        fixture
-            .to_str()
-            .expect("Backend emit fixture path should be valid utf-8"),
-    ]);
-
-    assert!(
-        output.status.success(),
-        "Backend emit mode should succeed: stdout=\n{}\nstderr=\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let root_marker = "root=";
-    let root_path = stdout
-        .lines()
-        .find_map(|line| line.split(root_marker).nth(1))
-        .and_then(|line| line.split(" files=").next())
-        .expect("Emit mode should report a generated crate root")
-        .trim();
-
-    assert!(
-        Path::new(root_path).exists(),
-        "Reported generated Rust crate root should exist at '{}'",
-        root_path
-    );
-
-    fs::remove_dir_all(&temp_root).ok();
-}
-
-#[test]
 fn test_backend_cli_surfaces_build_failures_as_backend_diagnostics() {
     use std::fs;
 

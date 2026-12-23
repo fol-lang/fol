@@ -228,7 +228,7 @@ pub fn link_direct_dev_binary(
     plan: &DirectEligibilityPlan,
     object_bytes: &[u8],
 ) -> BackendResult<BackendArtifact> {
-    let paths = crate::emit::prepare_backend_build_paths(output_root)?;
+    let paths = crate::BackendBuildPaths::prepare(output_root)?;
     let direct_dir = PathBuf::from(&paths.build_root).join("direct");
     let seq = LINK_STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
     let stage_dir = direct_dir.join(format!("stage_{}.{seq}", std::process::id()));
@@ -292,7 +292,7 @@ fn link_direct_dev_binary_inner(
     object_bytes: &[u8],
 ) -> BackendResult<BackendArtifact> {
     let product_kind = config.product_kind();
-    let package_name = &session.workspace_identity().crate_dir_name;
+    let package_name = &session.workspace_identity().artifact_name;
     let output_name = product_kind.output_file_name(package_name, &config.machine_target);
     let target_dir = config.machine_target.rust_target_directory_name();
     let final_binary_dir = PathBuf::from(&paths.bin_root).join(target_dir);
@@ -367,7 +367,9 @@ fn link_direct_dev_binary_inner(
             return Err(error);
         }
         return Ok(BackendArtifact::CompiledBinary {
-            crate_root: direct_dir.display().to_string(),
+            build_dir: config
+                .keep_build_dir
+                .then(|| direct_dir.display().to_string()),
             binary_path: final_binary.display().to_string(),
         });
     }
@@ -454,7 +456,9 @@ fn link_direct_dev_binary_inner(
             )
         })?;
         return Ok(BackendArtifact::CompiledBinary {
-            crate_root: direct_dir.display().to_string(),
+            build_dir: config
+                .keep_build_dir
+                .then(|| direct_dir.display().to_string()),
             binary_path: final_binary.display().to_string(),
         });
     }
@@ -560,7 +564,9 @@ fn link_direct_dev_binary_inner(
     })?;
 
     Ok(BackendArtifact::CompiledBinary {
-        crate_root: direct_dir.display().to_string(),
+        build_dir: config
+            .keep_build_dir
+            .then(|| direct_dir.display().to_string()),
         binary_path: final_binary.display().to_string(),
     })
 }

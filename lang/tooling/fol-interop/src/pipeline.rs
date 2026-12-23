@@ -1,12 +1,11 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::OsString,
     path::{Component, Path, PathBuf},
 };
 
 use fol_build::{
-    materialize_generated_action_plan, BuildArtifactId, BuildArtifactInput, BuildArtifactKind,
-    BuildCImportProviderKind, BuildGraph, BuildOptimizeMode, GeneratedFileMaterializationError,
+    BuildArtifactId, BuildArtifactInput, BuildArtifactKind, BuildCImportProviderKind, BuildGraph,
+    BuildOptimizeMode,
 };
 use gerc::{GenerationError, GenerationFingerprint, RustLinkArtifactKind, RustLinkAtom};
 use linc::{
@@ -24,15 +23,9 @@ use crate::{
     analysis::{
         preflight_temporary_parent, strict_compile_only_policy, InteropAnalysisPolicyError,
     },
-    anchor::{
-        h7_c_int_function_anchor, raw_crate_name_for_alias, H7InteropAnchorError,
-        H7_ANCHOR_CRATE_NAME, H7_ANCHOR_FUNCTION_NAME, H7_RAW_CRATE_NAME,
-    },
     generation::generate_raw_bindings,
     identity::compiled_component_revisions,
-    materialization::{
-        attach_generated_bindings_into, InteropGeneratedPlan, InteropMaterializationPlanError,
-    },
+    smoke::{smoke_symbol, InteropSmokeError},
     source::{scan_complete_header_with_loaders, InteropSourceError},
     toolchain::{CertifiedCToolchain, InteropToolchainError},
 };
@@ -114,7 +107,6 @@ pub struct H7InteropRequest<'a> {
     package_root: &'a Path,
     compiler: &'a Path,
     temporary_parent: &'a Path,
-    generated_output_root: &'a Path,
     resolved_provider: Option<&'a Path>,
     resolved_providers: BTreeMap<String, &'a Path>,
     resolved_imports: BTreeMap<String, H7ResolvedCImport>,
@@ -122,14 +114,12 @@ pub struct H7InteropRequest<'a> {
 }
 
 impl<'a> H7InteropRequest<'a> {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         graph: &'a BuildGraph,
         artifact: BuildArtifactId,
         package_root: &'a Path,
         compiler: &'a Path,
         temporary_parent: &'a Path,
-        generated_output_root: &'a Path,
     ) -> Self {
         Self {
             graph,
@@ -137,7 +127,6 @@ impl<'a> H7InteropRequest<'a> {
             package_root,
             compiler,
             temporary_parent,
-            generated_output_root,
             resolved_provider: None,
             resolved_providers: BTreeMap::new(),
             resolved_imports: BTreeMap::new(),
@@ -231,73 +220,14 @@ impl H7InteropReport {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct H7RawCrate {
-    name: String,
-    root: PathBuf,
-}
-
-impl H7RawCrate {
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-}
-
-/// Fully checked and already materialized auxiliary Rust inputs for the
-/// backend. Arguments remain exact `OsString` process arguments.
+/// The checked C imports of one artifact.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct H7InteropBuild {
-    graph: BuildGraph,
-    artifact: BuildArtifactId,
-    raw_crates: Vec<H7RawCrate>,
-    anchor_crate_root: PathBuf,
-    is_anchor_smoke: bool,
-    has_late_native_objects: bool,
-    rustc_link_arguments: Vec<OsString>,
-    bundled_archive: Option<(PathBuf, [u8; 32])>,
     reports: Vec<H7InteropReport>,
     linked: fol_abi::LinkedImportSet,
 }
 
 impl H7InteropBuild {
-    pub fn graph(&self) -> &BuildGraph {
-        &self.graph
-    }
-
-    pub const fn artifact(&self) -> BuildArtifactId {
-        self.artifact
-    }
-
-    pub fn raw_crates(&self) -> &[H7RawCrate] {
-        &self.raw_crates
-    }
-
-    pub fn raw_crate_root(&self) -> &Path {
-        self.raw_crates[0].root.as_path()
-    }
-
-    pub fn anchor_crate_root(&self) -> &Path {
-        &self.anchor_crate_root
-    }
-
-    pub fn rustc_link_arguments(&self) -> &[OsString] {
-        &self.rustc_link_arguments
-    }
-
-    pub fn bundled_archive(&self) -> Option<(&Path, [u8; 32])> {
-        self.bundled_archive
-            .as_ref()
-            .map(|(path, sha256)| (path.as_path(), *sha256))
-    }
-
-    pub const fn has_late_native_objects(&self) -> bool {
-        self.has_late_native_objects
-    }
-
     /// The measured imports native code generation calls directly.
     pub fn linked_imports(&self) -> &fol_abi::LinkedImportSet {
         &self.linked
@@ -310,31 +240,9 @@ impl H7InteropBuild {
     pub fn reports(&self) -> &[H7InteropReport] {
         &self.reports
     }
-
-    pub fn raw_crate_name(&self) -> &str {
-        self.raw_crates[0].name.as_str()
-    }
-
-    pub const fn anchor_crate_name(&self) -> &'static str {
-        H7_ANCHOR_CRATE_NAME
-    }
-
-    pub const fn is_anchor_smoke(&self) -> bool {
-        self.is_anchor_smoke
-    }
-
-    pub const fn anchor_function_name(&self) -> &'static str {
-        H7_ANCHOR_FUNCTION_NAME
-    }
 }
 
 struct AnalyzedCImport {
-    raw_crate_name: String,
-    bundle: gerc::GenerationBundle,
-    adapter_section: Option<String>,
-    anchor_smoke: Option<Vec<u8>>,
-    link_args: Vec<OsString>,
-    late_native_objects: bool,
     bundled_archive: Option<(PathBuf, [u8; 32])>,
     report: H7InteropReport,
     linked: Option<fol_abi::LinkedImport>,
@@ -342,12 +250,11 @@ struct AnalyzedCImport {
 }
 
 /// Run the sole FOL production path from concrete build-graph inputs through
-/// PARC, LINC, and GERC, then attach and materialize exact generated actions.
+/// PARC, LINC, and GERC.
 ///
 /// All target, graph, path, profile, and policy checks happen before any
 /// external process. The locked sibling identities are observed before their
-/// APIs execute. Generated output is written only after all sibling stages and
-/// fingerprint checks succeed.
+/// APIs execute.
 pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuild, H7InteropError> {
     let artifact = request
         .graph
@@ -409,21 +316,10 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
     }
 
     let package_root = canonical_directory(request.package_root, "package root")?;
-    let generated_output_root = preflight_generated_output_root(request.generated_output_root)?;
     let temporary_parent = preflight_temporary_parent(request.temporary_parent)?;
     let default_compiler = canonical_regular_file(request.compiler, "compiler")?;
     let revisions = compiled_component_revisions();
     let policy = strict_compile_only_policy(temporary_parent)?;
-
-    let mut graph = request.graph.clone();
-    let mut generated = InteropGeneratedPlan::new(request.artifact);
-    let mut raw_crates = Vec::with_capacity(c_imports.len());
-    let mut reports = Vec::with_capacity(c_imports.len());
-    let mut rustc_link_arguments = Vec::new();
-    let mut has_late_native_objects = false;
-    let mut bundled_archive = None;
-    let mut adapter_sections = Vec::with_capacity(c_imports.len());
-    let mut anchor_smoke_source: Option<Vec<u8>> = None;
 
     let analyze_one =
         |c_import: &fol_build::BuildCImportAttachment| -> Result<AnalyzedCImport, H7InteropError> {
@@ -680,14 +576,6 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
                 .certify(&analysis_request, toolchain.certification())?;
             let bundle = generate_raw_bindings(&source, &evidence)?;
 
-            let raw_crate_name = if is_multi {
-                raw_crate_name_for_alias(&c_import.alias)
-            } else {
-                H7_RAW_CRATE_NAME.to_owned()
-            };
-
-            let mut adapter_section = None;
-            let mut anchor_smoke = None;
             let mut linked = None;
             let mut smoke = None;
             match overlay.as_ref() {
@@ -704,18 +592,19 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
                             &loader_ctx,
                         )
                         .map_err(H7InteropError::ImportRejected)?;
-                    let dispatch = if provider_kind == BuildCImportProviderKind::Dynamic {
+                    let dynamic_soname = if provider_kind == BuildCImportProviderKind::Dynamic {
                         crate::interface::attach_dynamic_loader_routines(&mut interface);
-                        let default_soname = crate::pkg_config::read_elf_soname(&provider)
-                            .or_else(|| {
-                                provider
-                                    .file_name()
-                                    .map(|n| n.to_string_lossy().into_owned())
-                            })
-                            .unwrap_or_default();
-                        crate::adapter::AdapterDispatch::Dynamic { default_soname }
+                        Some(
+                            crate::pkg_config::read_elf_soname(&provider)
+                                .or_else(|| {
+                                    provider
+                                        .file_name()
+                                        .map(|name| name.to_string_lossy().into_owned())
+                                })
+                                .unwrap_or_default(),
+                        )
                     } else {
-                        crate::adapter::AdapterDispatch::Linked
+                        None
                     };
                     if bound_manifest
                         .as_ref()
@@ -725,35 +614,6 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
                             "bound and measured interfaces",
                         ));
                     }
-                    let raw_sigs = if provider_kind == BuildCImportProviderKind::Dynamic
-                        || interface.routines.iter().any(|r| r.loader.is_some())
-                    {
-                        crate::interface::collect_raw_fn_signatures_with_loaders(
-                            &bundle,
-                            overlay,
-                            &raw_crate_name,
-                            &loader_decls,
-                            &loader_ctx,
-                        )
-                        .map_err(H7InteropError::ImportRejected)?
-                    } else {
-                        crate::interface::RawFnSignatures::new()
-                    };
-                    let rendered = crate::adapter::render_adapter_module_with_dispatch(
-                        &interface,
-                        &raw_crate_name,
-                        &pointees,
-                        &raw_sigs,
-                        &dispatch,
-                    )
-                    .map_err(H7InteropError::Adapter)?;
-                    adapter_section = Some(rendered);
-                    let dynamic_soname = match dispatch {
-                        crate::adapter::AdapterDispatch::Dynamic { default_soname } => {
-                            Some(default_soname)
-                        }
-                        crate::adapter::AdapterDispatch::Linked => None,
-                    };
                     linked = Some(crate::linked::link_import(
                         interface,
                         pointees,
@@ -762,10 +622,8 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
                     ));
                 }
                 None => {
-                    let anchor = h7_c_int_function_anchor(&bundle)?;
-                    anchor_smoke = Some(anchor.source().to_vec());
                     smoke = Some((
-                        anchor.symbol().to_string(),
+                        smoke_symbol(&bundle)?,
                         crate::linked::artifact_paths(&bundle),
                     ));
                 }
@@ -803,18 +661,6 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
             {
                 return Err(H7InteropError::UnexpectedLinkPlan);
             }
-            let late_native_objects = !cortex_m
-                && atoms.iter().any(|atom| {
-                    matches!(
-                        atom,
-                        RustLinkAtom::Artifact(artifact)
-                            if matches!(
-                                artifact.kind(),
-                                RustLinkArtifactKind::Object | RustLinkArtifactKind::StaticLibrary
-                            )
-                    )
-                });
-            let mut link_args = Vec::new();
             let mut import_bundled_archive = None;
             if cortex_m {
                 let bytes = std::fs::read(&provider).map_err(|source| H7InteropError::Io {
@@ -832,8 +678,6 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
                     return Err(H7InteropError::FingerprintMismatch("provider bytes"));
                 }
                 import_bundled_archive = Some((provider, digest));
-            } else if provider_kind != BuildCImportProviderKind::Dynamic {
-                link_args.extend(bundle.link_plan().rustc_arguments()?.into_arguments());
             }
 
             let report = H7InteropReport {
@@ -848,12 +692,6 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
                 provider: linked_provider.artifact_fingerprint(),
             };
             Ok(AnalyzedCImport {
-                raw_crate_name,
-                bundle,
-                adapter_section,
-                anchor_smoke,
-                link_args,
-                late_native_objects,
                 bundled_archive: import_bundled_archive,
                 report,
                 linked,
@@ -887,212 +725,20 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
     };
 
     let mut linked = fol_abi::LinkedImportSet::default();
+    let mut reports = Vec::with_capacity(analyzed.len());
     for item in analyzed {
         linked.imports.extend(item.linked);
         if let Some((symbol, link_inputs)) = item.smoke {
             linked.smoke_symbol = Some(symbol);
             linked.smoke_link_inputs = link_inputs;
         }
-        if let Some(section) = item.adapter_section {
-            adapter_sections.push(section);
-        }
-        if let Some(smoke) = item.anchor_smoke {
-            anchor_smoke_source = Some(smoke);
-        }
-        if item.late_native_objects {
-            has_late_native_objects = true;
-        }
         if let Some(archive) = item.bundled_archive {
-            linked.bundled_archive = Some(archive.clone());
-            bundled_archive = Some(archive);
+            linked.bundled_archive = Some(archive);
         }
-        rustc_link_arguments.extend(item.link_args);
-        let rel_root = attach_generated_bindings_into(
-            &mut graph,
-            request.artifact,
-            &mut generated,
-            is_multi.then_some(item.raw_crate_name.as_str()),
-            &item.bundle,
-        )?;
-        raw_crates.push(H7RawCrate {
-            name: item.raw_crate_name,
-            root: generated_output_root.join(rel_root),
-        });
         reports.push(item.report);
     }
 
-    let (safe_source, is_anchor_smoke) = if let Some(smoke) = anchor_smoke_source {
-        (smoke, true)
-    } else {
-        let crate_attributes = if cortex_m { "#![no_std]\n" } else { "" };
-        let body = if is_multi {
-            format!("{crate_attributes}{}", adapter_sections.join("\n"))
-        } else {
-            format!(
-                "{crate_attributes}pub use {H7_RAW_CRATE_NAME} as _raw;\n{}",
-                adapter_sections[0]
-            )
-        };
-        (body.into_bytes(), false)
-    };
-
-    crate::materialization::attach_safe_layer(
-        &mut graph,
-        request.artifact,
-        &mut generated,
-        &safe_source,
-    )?;
-    let anchor_crate_root = generated_output_root.join(
-        generated
-            .anchor_crate_root()
-            .ok_or(H7InteropError::MissingAnchor)?,
-    );
-    materialize_with_output_root(&generated_output_root, |output_root| {
-        materialize_generated_action_plan(
-            &graph,
-            request.artifact,
-            output_root,
-            generated.materialization(),
-        )
-    })?;
-
-    Ok(H7InteropBuild {
-        graph,
-        artifact: request.artifact,
-        raw_crates,
-        anchor_crate_root,
-        is_anchor_smoke,
-        has_late_native_objects,
-        rustc_link_arguments,
-        bundled_archive,
-        reports,
-        linked,
-    })
-}
-
-/// Validate the caller-selected output without creating it. Existing roots
-/// must be real directories rather than symlinks. A missing root is accepted
-/// only as one normalized leaf below an existing directory; its parent is
-/// canonicalized now so later creation cannot follow the caller's unresolved
-/// parent spelling.
-fn preflight_generated_output_root(path: &Path) -> Result<PathBuf, H7InteropError> {
-    if !normalized_absolute(path) {
-        return Err(H7InteropError::InvalidPath {
-            role: "generated output root",
-            path: path.to_owned(),
-        });
-    }
-
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) => canonical_existing_output_root(path, metadata),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let Some(parent) = path.parent() else {
-                return Err(H7InteropError::InvalidPath {
-                    role: "generated output root",
-                    path: path.to_owned(),
-                });
-            };
-            let Some(leaf) = path.file_name() else {
-                return Err(H7InteropError::InvalidPath {
-                    role: "generated output root",
-                    path: path.to_owned(),
-                });
-            };
-            let parent = canonical_directory(parent, "generated output parent")?;
-            let canonical_candidate = parent.join(leaf);
-            match std::fs::symlink_metadata(&canonical_candidate) {
-                Ok(metadata) => canonical_existing_output_root(&canonical_candidate, metadata),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    Ok(canonical_candidate)
-                }
-                Err(source) => Err(H7InteropError::OutputIo {
-                    operation: "inspect",
-                    path: canonical_candidate,
-                    source,
-                }),
-            }
-        }
-        Err(source) => Err(H7InteropError::OutputIo {
-            operation: "inspect",
-            path: path.to_owned(),
-            source,
-        }),
-    }
-}
-
-fn canonical_existing_output_root(
-    path: &Path,
-    metadata: std::fs::Metadata,
-) -> Result<PathBuf, H7InteropError> {
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err(H7InteropError::InvalidPath {
-            role: "generated output root",
-            path: path.to_owned(),
-        });
-    }
-    let canonical = std::fs::canonicalize(path).map_err(|source| H7InteropError::OutputIo {
-        operation: "canonicalize",
-        path: path.to_owned(),
-        source,
-    })?;
-    if !canonical.is_dir() {
-        return Err(H7InteropError::InvalidPath {
-            role: "generated output root",
-            path: canonical,
-        });
-    }
-    Ok(canonical)
-}
-
-/// Create a previously preflighted leaf immediately before materialization.
-/// If this call owns that leaf, any materialization failure removes the whole
-/// partial tree. Pre-existing caller-owned roots are never removed.
-fn materialize_with_output_root<T>(
-    output_root: &Path,
-    materialize: impl FnOnce(&Path) -> Result<T, GeneratedFileMaterializationError>,
-) -> Result<T, H7InteropError> {
-    let created = match std::fs::create_dir(output_root) {
-        Ok(()) => true,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            let metadata = std::fs::symlink_metadata(output_root).map_err(|source| {
-                H7InteropError::OutputIo {
-                    operation: "inspect",
-                    path: output_root.to_owned(),
-                    source,
-                }
-            })?;
-            let canonical = canonical_existing_output_root(output_root, metadata)?;
-            if canonical != output_root {
-                return Err(H7InteropError::InvalidPath {
-                    role: "generated output root",
-                    path: output_root.to_owned(),
-                });
-            }
-            false
-        }
-        Err(source) => {
-            return Err(H7InteropError::OutputIo {
-                operation: "create",
-                path: output_root.to_owned(),
-                source,
-            })
-        }
-    };
-
-    match materialize(output_root) {
-        Ok(value) => Ok(value),
-        Err(materialization) if created => {
-            if let Err(source) = std::fs::remove_dir_all(output_root) {
-                return Err(H7InteropError::MaterializationCleanup {
-                    path: output_root.to_owned(),
-                    materialization: Box::new(materialization),
-                    source,
-                });
-            }
-            Err(H7InteropError::Materialization(materialization))
-        }
-        Err(materialization) => Err(H7InteropError::Materialization(materialization)),
-    }
+    Ok(H7InteropBuild { reports, linked })
 }
 
 fn canonical_directory(path: &Path, role: &'static str) -> Result<PathBuf, H7InteropError> {
@@ -1204,17 +850,10 @@ pub enum H7InteropError {
         path: PathBuf,
         source: std::io::Error,
     },
-    OutputIo {
-        operation: &'static str,
-        path: PathBuf,
-        source: std::io::Error,
-    },
     FingerprintMismatch(&'static str),
     UnexpectedLinkPlan,
-    MissingAnchor,
     /// Selected declarations that cannot become callable FOL routines.
     ImportRejected(Vec<fol_abi::ImportRejection>),
-    Adapter(crate::adapter::AdapterError),
     Toolchain(InteropToolchainError),
     PkgConfig(crate::pkg_config::PkgConfigError),
     Source(InteropSourceError),
@@ -1222,14 +861,7 @@ pub enum H7InteropError {
     Contract(ContractError),
     Native(NativeError),
     Generation(GenerationError),
-    Anchor(H7InteropAnchorError),
-    Attachment(InteropMaterializationPlanError),
-    Materialization(GeneratedFileMaterializationError),
-    MaterializationCleanup {
-        path: PathBuf,
-        materialization: Box<GeneratedFileMaterializationError>,
-        source: std::io::Error,
-    },
+    Smoke(InteropSmokeError),
 }
 
 impl std::fmt::Display for H7InteropError {
@@ -1283,7 +915,7 @@ impl std::fmt::Display for H7InteropError {
                 "artifact declares duplicate C import alias '{alias}'"
             ),
             Self::ExistingGeneratedInputs => formatter.write_str(
-                "H7 interop artifact already has generated inputs outside the exact smoke plan",
+                "an artifact with a C import cannot have generated inputs",
             ),
             Self::InvalidPath { role, path } => write!(
                 formatter,
@@ -1295,24 +927,12 @@ impl std::fmt::Display for H7InteropError {
                 "could not canonicalize H7 interop {role} {}: {source}",
                 path.display()
             ),
-            Self::OutputIo {
-                operation,
-                path,
-                source,
-            } => write!(
-                formatter,
-                "could not {operation} H7 interop generated output root {}: {source}",
-                path.display()
-            ),
             Self::FingerprintMismatch(layer) => {
                 write!(formatter, "H7 interop {layer} fingerprint did not survive the pipeline")
             }
             Self::UnexpectedLinkPlan => formatter.write_str(
                 "H7 interop expected exactly the selected object provider in the GERC link plan",
             ),
-            Self::MissingAnchor => {
-                formatter.write_str("H7 interop materialization omitted its mandatory anchor")
-            }
             Self::ImportRejected(rejections) => {
                 writeln!(
                     formatter,
@@ -1324,7 +944,6 @@ impl std::fmt::Display for H7InteropError {
                 }
                 Ok(())
             }
-            Self::Adapter(error) => write!(formatter, "{error}"),
             Self::Toolchain(error) => write!(formatter, "{error}"),
             Self::PkgConfig(error) => write!(formatter, "{error}"),
             Self::Source(error) => write!(formatter, "{error}"),
@@ -1332,18 +951,7 @@ impl std::fmt::Display for H7InteropError {
             Self::Contract(error) => write!(formatter, "invalid LINC request: {error}"),
             Self::Native(error) => write!(formatter, "LINC certification failed: {error}"),
             Self::Generation(error) => write!(formatter, "GERC generation failed: {error}"),
-            Self::Anchor(error) => write!(formatter, "{error}"),
-            Self::Attachment(error) => write!(formatter, "{error}"),
-            Self::Materialization(error) => write!(formatter, "{error}"),
-            Self::MaterializationCleanup {
-                path,
-                materialization,
-                source,
-            } => write!(
-                formatter,
-                "{materialization}; could not remove newly created H7 interop generated output root {}: {source}",
-                path.display()
-            ),
+            Self::Smoke(error) => write!(formatter, "{error}"),
         }
     }
 }
@@ -1352,17 +960,13 @@ impl std::error::Error for H7InteropError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io { source, .. } => Some(source),
-            Self::OutputIo { source, .. } => Some(source),
             Self::Toolchain(error) => Some(error),
             Self::Source(error) => Some(error),
             Self::Policy(error) => Some(error),
             Self::Contract(error) => Some(error),
             Self::Native(error) => Some(error),
             Self::Generation(error) => Some(error),
-            Self::Anchor(error) => Some(error),
-            Self::Attachment(error) => Some(error),
-            Self::Materialization(error) => Some(error),
-            Self::MaterializationCleanup { source, .. } => Some(source),
+            Self::Smoke(error) => Some(error),
             _ => None,
         }
     }
@@ -1384,9 +988,7 @@ from_error!(InteropAnalysisPolicyError, Policy);
 from_error!(ContractError, Contract);
 from_error!(NativeError, Native);
 from_error!(GenerationError, Generation);
-from_error!(H7InteropAnchorError, Anchor);
-from_error!(InteropMaterializationPlanError, Attachment);
-from_error!(GeneratedFileMaterializationError, Materialization);
+from_error!(InteropSmokeError, Smoke);
 
 #[cfg(test)]
 mod tests {
@@ -1399,13 +1001,10 @@ mod tests {
 
     use fol_build::{
         BuildArtifactFolModel, BuildArtifactId, BuildArtifactKind, BuildCImportProviderKind,
-        BuildGraph, BuildOptimizeMode, GeneratedFileMaterializationError,
+        BuildGraph, BuildOptimizeMode,
     };
 
-    use super::{
-        materialize_with_output_root, preflight_generated_output_root, prepare_h7_interop,
-        H7InteropError, H7InteropRequest,
-    };
+    use super::{prepare_h7_interop, H7InteropError, H7InteropRequest};
 
     static NEXT_SCRATCH: AtomicU64 = AtomicU64::new(0);
 
@@ -1438,7 +1037,6 @@ mod tests {
         _scratch: Scratch,
         package: PathBuf,
         temporary_parent: PathBuf,
-        output_root: PathBuf,
     }
 
     impl H7Fixture {
@@ -1447,7 +1045,6 @@ mod tests {
             let package = scratch.path().join("package");
             let native = package.join("native");
             let temporary_parent = scratch.path().join("probes");
-            let output_root = scratch.path().join("interop-generated");
             fs::create_dir_all(&native).expect("create interop native fixture directory");
             fs::create_dir_all(&temporary_parent).expect("create LINC temporary parent");
             fs::write(native.join("provider.h"), header).expect("write interop fixture header");
@@ -1457,7 +1054,6 @@ mod tests {
                 _scratch: scratch,
                 package,
                 temporary_parent,
-                output_root,
             }
         }
 
@@ -1534,7 +1130,7 @@ mod tests {
             BuildOptimizeMode::Debug,
         );
         let missing = Path::new("/definitely/missing/fol-h7-input");
-        let request = H7InteropRequest::new(&graph, artifact, missing, missing, missing, missing);
+        let request = H7InteropRequest::new(&graph, artifact, missing, missing, missing);
 
         let error = prepare_h7_interop(request).unwrap_err();
 
@@ -1553,7 +1149,7 @@ mod tests {
             BuildOptimizeMode::ReleaseFast,
         );
         let missing = Path::new("/definitely/missing/fol-h7-input");
-        let request = H7InteropRequest::new(&graph, artifact, missing, missing, missing, missing);
+        let request = H7InteropRequest::new(&graph, artifact, missing, missing, missing);
 
         let error = prepare_h7_interop(request).unwrap_err();
 
@@ -1561,13 +1157,12 @@ mod tests {
     }
 
     #[test]
-    fn missing_package_leaves_output_root_uncreated() {
+    fn missing_package_is_reported() {
         let scratch = Scratch::new("missing-package");
         let (graph, artifact) = h7_graph(crate::CERTIFIED_INTEROP_TARGETS[0]);
         let missing_package = scratch.path().join("missing-package");
         let missing_compiler = scratch.path().join("missing-gcc");
         let missing_temporary_parent = scratch.path().join("missing-probes");
-        let output_root = scratch.path().join("interop-generated");
 
         let error = prepare_h7_interop(H7InteropRequest::new(
             &graph,
@@ -1575,7 +1170,6 @@ mod tests {
             &missing_package,
             &missing_compiler,
             &missing_temporary_parent,
-            &output_root,
         ))
         .unwrap_err();
 
@@ -1586,11 +1180,10 @@ mod tests {
                 ..
             }
         ));
-        assert!(!output_root.exists());
     }
 
     #[test]
-    fn missing_compiler_leaves_output_root_uncreated() {
+    fn missing_compiler_is_reported() {
         let fixture = H7Fixture::new(
             "missing-compiler",
             "int fol_h7_value(void);\n",
@@ -1607,7 +1200,6 @@ mod tests {
             &fixture.package,
             &missing_compiler,
             &fixture.temporary_parent,
-            &fixture.output_root,
         ))
         .unwrap_err();
 
@@ -1618,11 +1210,10 @@ mod tests {
                 ..
             }
         ));
-        assert!(!fixture.output_root.exists());
     }
 
     #[test]
-    fn missing_temporary_parent_leaves_output_root_uncreated() {
+    fn missing_temporary_parent_is_reported() {
         let fixture = H7Fixture::new(
             "missing-temp",
             "int fol_h7_value(void);\n",
@@ -1640,37 +1231,28 @@ mod tests {
             &fixture.package,
             &missing_compiler,
             &missing_temporary_parent,
-            &fixture.output_root,
         ))
         .unwrap_err();
 
         assert!(matches!(error, H7InteropError::Policy(_)));
-        assert!(!fixture.output_root.exists());
     }
 
     #[test]
-    fn target_failure_leaves_output_root_uncreated() {
+    fn target_failure_is_reported() {
         let scratch = Scratch::new("target");
         let (graph, artifact) = h7_graph("aarch64-unknown-linux-gnu");
         let missing = scratch.path().join("not-reached");
-        let output_root = scratch.path().join("interop-generated");
 
         let error = prepare_h7_interop(H7InteropRequest::new(
-            &graph,
-            artifact,
-            &missing,
-            &missing,
-            &missing,
-            &output_root,
+            &graph, artifact, &missing, &missing, &missing,
         ))
         .unwrap_err();
 
         assert!(matches!(error, H7InteropError::UnsupportedTarget(_)));
-        assert!(!output_root.exists());
     }
 
     #[test]
-    fn parc_failure_leaves_output_root_uncreated() {
+    fn parc_failure_is_reported() {
         let Some(gcc) = explicit_gcc() else {
             return;
         };
@@ -1688,16 +1270,14 @@ mod tests {
             &fixture.package,
             &gcc,
             &fixture.temporary_parent,
-            &fixture.output_root,
         ))
         .unwrap_err();
 
         assert!(matches!(error, H7InteropError::Source(_)), "{error}");
-        assert!(!fixture.output_root.exists());
     }
 
     #[test]
-    fn linc_failure_leaves_output_root_uncreated() {
+    fn linc_failure_is_reported() {
         let Some(gcc) = explicit_gcc() else {
             return;
         };
@@ -1715,16 +1295,14 @@ mod tests {
             &fixture.package,
             &gcc,
             &fixture.temporary_parent,
-            &fixture.output_root,
         ))
         .unwrap_err();
 
         assert!(matches!(error, H7InteropError::Native(_)), "{error}");
-        assert!(!fixture.output_root.exists());
     }
 
     #[test]
-    fn gerc_failure_leaves_output_root_uncreated() {
+    fn gerc_failure_is_reported() {
         let Some(gcc) = explicit_gcc() else {
             return;
         };
@@ -1742,16 +1320,14 @@ mod tests {
             &fixture.package,
             &gcc,
             &fixture.temporary_parent,
-            &fixture.output_root,
         ))
         .unwrap_err();
 
         assert!(matches!(error, H7InteropError::Generation(_)), "{error}");
-        assert!(!fixture.output_root.exists());
     }
 
     #[test]
-    fn successful_pipeline_creates_missing_output_leaf_only_at_materialization() {
+    fn a_successful_pipeline_names_the_symbol_and_its_object() {
         let Some(gcc) = explicit_gcc() else {
             return;
         };
@@ -1762,7 +1338,6 @@ mod tests {
         );
         fixture.compile_provider(&gcc);
         let (graph, artifact) = h7_graph(crate::CERTIFIED_INTEROP_TARGETS[0]);
-        assert!(!fixture.output_root.exists());
 
         let build = prepare_h7_interop(H7InteropRequest::new(
             &graph,
@@ -1770,90 +1345,15 @@ mod tests {
             &fixture.package,
             &gcc,
             &fixture.temporary_parent,
-            &fixture.output_root,
         ))
-        .expect("checked pipeline should create and materialize the missing leaf");
+        .expect("the pipeline succeeds");
 
-        assert!(fixture.output_root.is_dir());
-        assert!(build.raw_crate_root().join("src/lib.rs").is_file());
-        assert!(build.anchor_crate_root().join("src/lib.rs").is_file());
-    }
-
-    #[test]
-    fn materialization_failure_removes_only_a_root_created_by_this_call() {
-        let scratch = Scratch::new("cleanup-created");
-        let requested = scratch.path().join("interop-generated");
-        let output_root = preflight_generated_output_root(&requested).unwrap();
-
-        let error = materialize_with_output_root(&output_root, |created_root| {
-            fs::write(created_root.join("partial"), b"partial")
-                .expect("simulate a partial materialization");
-            Err::<(), _>(GeneratedFileMaterializationError::Io {
-                path: created_root.join("failed"),
-                source: std::io::Error::other("injected materialization failure"),
-            })
-        })
-        .unwrap_err();
-
-        assert!(matches!(error, H7InteropError::Materialization(_)));
-        assert!(!requested.exists());
-    }
-
-    #[test]
-    fn materialization_failure_preserves_a_preexisting_output_root() {
-        let scratch = Scratch::new("cleanup-existing");
-        let requested = scratch.path().join("interop-generated");
-        fs::create_dir(&requested).unwrap();
-        fs::write(requested.join("caller-owned"), b"keep").unwrap();
-        let output_root = preflight_generated_output_root(&requested).unwrap();
-
-        let error = materialize_with_output_root(&output_root, |existing_root| {
-            Err::<(), _>(GeneratedFileMaterializationError::Io {
-                path: existing_root.join("failed"),
-                source: std::io::Error::other("injected materialization failure"),
-            })
-        })
-        .unwrap_err();
-
-        assert!(matches!(error, H7InteropError::Materialization(_)));
-        assert_eq!(fs::read(requested.join("caller-owned")).unwrap(), b"keep");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn symlinked_output_root_is_rejected_before_creation_or_tool_io() {
-        use std::os::unix::fs::symlink;
-
-        let fixture = H7Fixture::new(
-            "output-symlink",
-            "int fol_h7_value(void);\n",
-            "int fol_h7_value(void) { return 42; }\n",
+        let linked = build.linked_imports();
+        assert_eq!(linked.smoke_symbol.as_deref(), Some("fol_h7_value"));
+        assert_eq!(
+            linked.smoke_link_inputs,
+            [fixture.package.join("native/provider.o")]
         );
-        fs::write(fixture.package.join("native/provider.o"), b"not reached").unwrap();
-        let target = fixture._scratch.path().join("output-target");
-        fs::create_dir(&target).unwrap();
-        symlink(&target, &fixture.output_root).unwrap();
-        let missing_compiler = fixture.package.join("missing-gcc");
-        let (graph, artifact) = h7_graph(crate::CERTIFIED_INTEROP_TARGETS[0]);
-
-        let error = prepare_h7_interop(H7InteropRequest::new(
-            &graph,
-            artifact,
-            &fixture.package,
-            &missing_compiler,
-            &fixture.temporary_parent,
-            &fixture.output_root,
-        ))
-        .unwrap_err();
-
-        assert!(matches!(
-            error,
-            H7InteropError::InvalidPath {
-                role: "generated output root",
-                ..
-            }
-        ));
-        assert!(fs::read_dir(&target).unwrap().next().is_none());
     }
 
     #[test]

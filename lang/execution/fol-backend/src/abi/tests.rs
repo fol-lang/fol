@@ -1,13 +1,8 @@
-use super::{header, status, wrapper};
+use super::header;
 use fol_abi::*;
 
 fn target() -> fol_types::ResolvedTarget {
     fol_types::ResolvedTarget::resolve("x86_64-unknown-linux-gnu").unwrap()
-}
-
-/// A surface with no records needs no internal record paths.
-fn no_records() -> std::collections::BTreeMap<String, String> {
-    std::collections::BTreeMap::new()
 }
 
 fn scalar_routine(
@@ -59,248 +54,8 @@ fn surface(routines: Vec<ForeignRoutine>, types: AbiTypeTable) -> ResolvedAbiSur
     }
 }
 
-/// A scalar export becomes a public wrapper calling a private FOL routine.
 #[test]
-fn a_scalar_export_renders_a_wrapper() {
-    let mut table = AbiTypeTable::new();
-    let routine = scalar_routine(
-        &mut table,
-        "fol_demo_double",
-        AbiScalar::Int(fol_types::IntWidth::I64),
-        Some(AbiScalar::Int(fol_types::IntWidth::I64)),
-        None,
-    );
-    let rendered = wrapper::render_wrapper(
-        &table,
-        &routine,
-        "packages::api::fn__double__r7",
-        &no_records(),
-    );
-
-    assert!(rendered.contains("#[unsafe(no_mangle)]"));
-    assert!(rendered.contains("pub unsafe extern \"C\" fn fol_demo_double("));
-    assert!(rendered.contains("value: i64"));
-    assert!(rendered.contains("out_result: *mut i64"));
-    assert!(rendered.contains("-> i32"));
-    // The public symbol carries no internal ID; the private call does.
-    assert!(rendered.contains("packages::api::fn__double__r7"));
-    assert!(!rendered.contains("fn fol_demo_double__r7"));
-    assert!(rendered.contains("out_result.is_null() || !out_result.is_aligned()"));
-}
-
-#[test]
-fn hosted_wrapper_checks_alignment_and_uses_assert_unwind_safe_for_callbacks() {
-    let mut table = AbiTypeTable::new();
-    let bool_id = table.intern(AbiType::Scalar(AbiScalar::Bool));
-    let char_id = table.intern(AbiType::Scalar(AbiScalar::Char));
-    let cb_id = table.intern(AbiType::Callback {
-        parameters: vec![bool_id],
-        result: char_id,
-        context: CallbackContextSlot::First,
-        keeper_record: None,
-    });
-    let err_id = table.intern(AbiType::Scalar(AbiScalar::Int(fol_types::IntWidth::I32)));
-    let routine = ForeignRoutine {
-        handle: None,
-        fol_path: "api::apply".to_string(),
-        symbol: "fol_demo_apply".to_string(),
-        facing: AbiFacing::Export,
-        convention: AbiCallingConvention::C,
-        parameters: vec![AbiParameter {
-            name: "cb".to_string(),
-            type_id: cb_id,
-            direction: AbiDirection::In,
-        }],
-        result: char_id,
-        error: AbiErrorContract::Recoverable { error_type: err_id },
-        selection: ExportSelection {
-            package_visible: true,
-            abi_selected: true,
-        },
-        effects: AbiEffects::default(),
-        origin: AbiSourceOrigin::default(),
-    };
-
-    let rendered = wrapper::render_wrapper(&table, &routine, "internal", &no_records());
-    assert!(rendered.contains("out_result.is_null() || !out_result.is_aligned()"));
-    assert!(rendered.contains("out_error.is_null() || !out_error.is_aligned()"));
-    assert!(rendered.contains("std::panic::AssertUnwindSafe"));
-    assert!(rendered.contains("move |__fol_a0: bool| -> char"));
-    assert!(rendered.contains("if __fol_a0 { 1u8 } else { 0u8 }"));
-    assert!(rendered.contains("char::from_u32(__fol_raw_ret)"));
-}
-
-#[test]
-fn multi_handle_consumes_validates_atomically_before_taking() {
-    let mut table = AbiTypeTable::new();
-    let handle_id = table.intern(AbiType::OpaqueHandle {
-        name: "Session".to_string(),
-    });
-    let void_id = table.intern(AbiType::Void);
-    let routine = ForeignRoutine {
-        handle: Some(HandleUse {
-            domain: "Session".to_string(),
-            role: HandleRole::Consumes,
-        }),
-        fol_path: "api::merge_destroy".to_string(),
-        symbol: "fol_demo_merge_destroy".to_string(),
-        facing: AbiFacing::Export,
-        convention: AbiCallingConvention::C,
-        parameters: vec![
-            AbiParameter {
-                name: "first".to_string(),
-                type_id: handle_id,
-                direction: AbiDirection::In,
-            },
-            AbiParameter {
-                name: "second".to_string(),
-                type_id: handle_id,
-                direction: AbiDirection::In,
-            },
-        ],
-        result: void_id,
-        error: AbiErrorContract::Infallible,
-        selection: ExportSelection {
-            package_visible: true,
-            abi_selected: true,
-        },
-        effects: AbiEffects::default(),
-        origin: AbiSourceOrigin::default(),
-    };
-    let mut records = std::collections::BTreeMap::new();
-    records.insert("Session".to_string(), "crate::Session".to_string());
-
-    let rendered = wrapper::render_wrapper(&table, &routine, "internal", &records);
-    let dup_pos = rendered
-        .find("if first == second")
-        .expect("duplicate handle check");
-    let lend_first = rendered
-        .find("FOL_HANDLES_Session.lend_mut(first)")
-        .expect("atomic pre-validation of first handle");
-    let lend_second = rendered
-        .find("FOL_HANDLES_Session.lend_mut(second)")
-        .expect("atomic pre-validation of second handle");
-    let take_first = rendered
-        .find("FOL_HANDLES_Session.take_with_health(first)")
-        .expect("take first handle");
-    assert!(dup_pos < lend_first);
-    assert!(lend_first < lend_second);
-    assert!(lend_second < take_first);
-    assert!(
-        rendered.contains("__fol_any_poisoned")
-            && rendered.contains(&format!("return {};", super::status::PANIC)),
-        "multi-handle consumes must reclaim poisoned handles and return PANIC:\n{rendered}"
-    );
-    let drop_first = rendered
-        .find("drop(__fol_valid_first);")
-        .expect("drop first guard right before take");
-    let drop_second = rendered
-        .find("drop(__fol_valid_second);")
-        .expect("drop second guard right before take");
-    assert!(drop_first < drop_second);
-}
-
-#[test]
-fn callback_param_outbound_handles_nested_strings_and_opaque_handles() {
-    let mut table = AbiTypeTable::new();
-    let str_id = table.intern(AbiType::BorrowedString);
-    let bool_id = table.intern(AbiType::Scalar(AbiScalar::Bool));
-    let i32_id = table.intern(AbiType::Scalar(AbiScalar::Int(fol_types::IntWidth::I32)));
-    let handle_id = table.intern(AbiType::OpaqueHandle {
-        name: "Session".to_string(),
-    });
-    let record_id = table.intern(AbiType::Record {
-        name: "Msg".to_string(),
-        fields: vec![
-            AbiField {
-                name: "text".to_string(),
-                type_id: str_id,
-            },
-            AbiField {
-                name: "ok".to_string(),
-                type_id: bool_id,
-            },
-        ],
-        align: None,
-    });
-    let entry_id = table.intern(AbiType::Entry {
-        name: "Event".to_string(),
-        tag: fol_types::IntWidth::I32,
-        variants: vec![
-            AbiVariant {
-                name: "Text".to_string(),
-                discriminant: 0,
-                payload: Some(str_id),
-            },
-            AbiVariant {
-                name: "Code".to_string(),
-                discriminant: 1,
-                payload: Some(i32_id),
-            },
-            AbiVariant {
-                name: "Done".to_string(),
-                discriminant: 2,
-                payload: None,
-            },
-        ],
-    });
-    let void_id = table.intern(AbiType::Void);
-    let cb_id = table.intern(AbiType::Callback {
-        parameters: vec![record_id, entry_id, handle_id],
-        result: bool_id,
-        context: CallbackContextSlot::First,
-        keeper_record: None,
-    });
-    let routine = ForeignRoutine {
-        handle: None,
-        fol_path: "api::notify".to_string(),
-        symbol: "fol_demo_notify".to_string(),
-        facing: AbiFacing::Export,
-        convention: AbiCallingConvention::C,
-        parameters: vec![AbiParameter {
-            name: "cb".to_string(),
-            type_id: cb_id,
-            direction: AbiDirection::In,
-        }],
-        result: void_id,
-        error: AbiErrorContract::Infallible,
-        selection: ExportSelection {
-            package_visible: true,
-            abi_selected: true,
-        },
-        effects: AbiEffects::default(),
-        origin: AbiSourceOrigin::default(),
-    };
-    let mut records = std::collections::BTreeMap::new();
-    records.insert("Msg".to_string(), "crate::Msg".to_string());
-    records.insert("Event".to_string(), "crate::Event".to_string());
-    records.insert("Session".to_string(), "crate::Session".to_string());
-
-    let rendered = wrapper::render_wrapper(&table, &routine, "internal", &records);
-    assert!(
-        rendered.contains("let __fol_record = &__fol_a0;")
-            && rendered.contains(
-                "FolAbiStrView { ptr: __fol_record.text.as_str().as_ptr(), len: __fol_record.text.as_str().len() }"
-            ),
-        "record callback param must borrow and convert nested BorrowedString:\n{rendered}"
-    );
-    assert!(
-        rendered.contains("match &__fol_a1")
-            && rendered.contains(
-                "FolAbiStrView { ptr: __fol_payload.as_str().as_ptr(), len: __fol_payload.as_str().len() }"
-            )
-            && rendered.contains("Code: *__fol_payload"),
-        "entry callback param must borrow and convert nested BorrowedString:\n{rendered}"
-    );
-    assert!(
-        rendered.contains("None => panic!(\"failed to adopt opaque handle 'Session'\")")
-            && !rendered.contains(&format!("return {};", super::status::INTERNAL)),
-        "opaque handle adopt failure inside callback must panic, not return INTERNAL:\n{rendered}"
-    );
-}
-
-#[test]
-fn arch_entry_tag_and_cpp_keyword_fields_render_valid_rust_and_c() {
+fn arch_entry_tag_and_cpp_keyword_fields_render_valid_c() {
     let mut table = AbiTypeTable::new();
     let i32_id = table.intern(AbiType::Scalar(AbiScalar::Int(fol_types::IntWidth::I32)));
     let entry_id = table.intern(AbiType::Entry {
@@ -335,10 +90,6 @@ fn arch_entry_tag_and_cpp_keyword_fields_render_valid_rust_and_c() {
     });
     let _ = (entry_id, record_id);
 
-    let rust_structs = wrapper::render_record_structs(&table);
-    assert!(rust_structs.contains("pub tag: isize,"));
-    assert!(!rust_structs.contains("pub tag: arch,"));
-
     let hdr = header::render_header(&surface(Vec::new(), table));
     assert!(hdr.contains("sizeof(((fol_kind_t *)0)->tag) == 8"));
     assert!(hdr.contains("int32_t default_;"));
@@ -348,7 +99,7 @@ fn arch_entry_tag_and_cpp_keyword_fields_render_valid_rust_and_c() {
 }
 
 #[test]
-fn nested_namespace_abi_export_uses_full_module_path() {
+fn nested_namespace_abi_export_names_one_routine() {
     let fixture = fol_testkit::TempFixture::new("fol_backend_nested_abi_export");
     let app_root = fixture.path().join("app");
     std::fs::create_dir_all(app_root.join("fmt/math")).expect("nested dir");
@@ -375,138 +126,36 @@ fn nested_namespace_abi_export_uses_full_module_path() {
         symbol: "fol_fmt_math_answer".to_string(),
         handle: None,
     };
-    let resolved = super::surface::resolve_surface(&session, "nested", 1, 0, &[export], target())
+    super::surface::resolve_surface(&session, "nested", 1, 0, &[export], target())
         .expect("nested namespace export resolves");
-    let wrappers =
-        super::surface::emit_wrapper_module(&session, &resolved).expect("wrapper module");
-    assert!(
-        wrappers.contents.contains("::fmt::math::r__"),
-        "expected full nested module path in:\n{}",
-        wrappers.contents
-    );
+    let (package, routine) = super::surface::find_exported_routine_in_workspace(
+        session.workspace(),
+        "fmt::math::answer",
+    )
+    .expect("the routine is found");
+    let unit = package
+        .source_units
+        .iter()
+        .find(|unit| Some(unit.source_unit_id) == routine.source_unit_id)
+        .expect("the routine has a source unit");
+    assert!(unit.namespace.ends_with("fmt::math"), "{}", unit.namespace);
 }
 
-/// A null required out pointer is refused before any work runs.
+/// The header defines every status value.
 #[test]
-fn a_null_out_pointer_returns_invalid_argument() {
-    let mut table = AbiTypeTable::new();
-    let routine = scalar_routine(
-        &mut table,
-        "fol_demo_id",
-        AbiScalar::Int(fol_types::IntWidth::I32),
-        Some(AbiScalar::Int(fol_types::IntWidth::I32)),
-        None,
-    );
-    let rendered = wrapper::render_wrapper(&table, &routine, "internal", &no_records());
-
-    let guard = rendered
-        .find("out_result.is_null()")
-        .expect("a required out pointer must be checked");
-    let call = rendered.find("catch_unwind").expect("the call is wrapped");
-    assert!(
-        guard < call,
-        "the null check must run before the call, so a failing call has no side effects"
-    );
-    assert!(rendered.contains(status::INVALID_ARGUMENT));
-}
-
-/// Inbound booleans and characters are validated, not transmuted.
-#[test]
-fn inbound_scalars_are_validated() {
-    let mut table = AbiTypeTable::new();
-    let boolean = scalar_routine(
-        &mut table,
-        "fol_demo_not",
-        AbiScalar::Bool,
-        Some(AbiScalar::Bool),
-        None,
-    );
-    let rendered = wrapper::render_wrapper(&table, &boolean, "internal", &no_records());
-    assert!(
-        rendered.contains("value: u8"),
-        "a C boolean crosses as uint8_t"
-    );
-    assert!(rendered.contains("0 => false"));
-    assert!(rendered.contains("1 => true"));
-    assert!(
-        rendered.contains(&format!("_ => return {}", status::INVALID_ARGUMENT)),
-        "any other bit pattern must be refused"
-    );
-
-    let mut table = AbiTypeTable::new();
-    let character = scalar_routine(
-        &mut table,
-        "fol_demo_upper",
-        AbiScalar::Char,
-        Some(AbiScalar::Char),
-        None,
-    );
-    let rendered = wrapper::render_wrapper(&table, &character, "internal", &no_records());
-    assert!(rendered.contains("value: u32"));
-    assert!(
-        rendered.contains("char::from_u32"),
-        "a surrogate or out-of-range code point is not a Unicode scalar value"
-    );
-}
-
-/// A panic is contained and reported, never unwound into C.
-#[test]
-fn a_panic_is_contained() {
-    let mut table = AbiTypeTable::new();
-    let routine = scalar_routine(
-        &mut table,
-        "fol_demo_boom",
-        AbiScalar::Int(fol_types::IntWidth::I64),
-        None,
-        None,
-    );
-    let rendered = wrapper::render_wrapper(&table, &routine, "internal", &no_records());
-    assert!(rendered.contains("catch_unwind"));
-    assert!(rendered.contains(&format!("Err(_) => {}", status::PANIC)));
-}
-
-/// A report writes only the error out; the success out stays uninitialized.
-#[test]
-fn a_report_initializes_only_the_error_out() {
-    let mut table = AbiTypeTable::new();
-    let routine = scalar_routine(
-        &mut table,
-        "fol_demo_checked",
-        AbiScalar::Int(fol_types::IntWidth::I64),
-        Some(AbiScalar::Int(fol_types::IntWidth::I64)),
-        Some(AbiScalar::Int(fol_types::IntWidth::I64)),
-    );
-    let rendered = wrapper::render_wrapper(&table, &routine, "internal", &no_records());
-
-    assert!(rendered.contains("out_error: *mut i64"));
-    assert!(rendered.contains("rt::abi::split_recoverable"));
-    let error_arm = rendered
-        .split("Err(__fol_error)")
-        .nth(1)
-        .expect("the error arm should exist");
-    assert!(error_arm.contains("*out_error"));
-    assert!(
-        !error_arm.contains("*out_result"),
-        "a report must not write the success out"
-    );
-    assert!(error_arm.contains(status::REPORT));
-}
-
-/// A no-value routine still returns a status.
-#[test]
-fn a_no_value_routine_still_returns_a_status() {
-    let mut table = AbiTypeTable::new();
-    let routine = scalar_routine(
-        &mut table,
-        "fol_demo_ping",
-        AbiScalar::Int(fol_types::IntWidth::I32),
-        None,
-        None,
-    );
-    let rendered = wrapper::render_wrapper(&table, &routine, "internal", &no_records());
-    assert!(!rendered.contains("out_result"));
-    assert!(rendered.contains("-> i32"));
-    assert!(rendered.contains(&format!("Ok(_) => {}", status::OK)));
+fn the_header_defines_every_status() {
+    let rendered = header::render_header(&surface(Vec::new(), AbiTypeTable::new()));
+    for (name, value, _) in fol_abi::STATUS_VALUES {
+        let spelled = if *value < 0 {
+            format!("({value})")
+        } else {
+            value.to_string()
+        };
+        assert!(
+            rendered.contains(&format!("#define {name} {spelled}")),
+            "{name}"
+        );
+    }
 }
 
 /// The header matches the frozen section 4.16 shape.
@@ -577,35 +226,9 @@ fn the_header_is_deterministic_and_order_independent() {
     assert_eq!(build(false), build(true));
 }
 
-/// The status values agree across all three places they appear.
+/// A borrowed `str` parameter is declared as a view struct.
 #[test]
-fn status_values_agree_across_rust_c_and_metadata() {
-    let expected = [
-        ("FOL_STATUS_OK", 0, status::OK),
-        ("FOL_STATUS_REPORT", 1, status::REPORT),
-        ("FOL_STATUS_INVALID_ARGUMENT", -1, status::INVALID_ARGUMENT),
-        ("FOL_STATUS_PANIC", -2, status::PANIC),
-        ("FOL_STATUS_INTERNAL", -3, status::INTERNAL),
-    ];
-    for (name, value, rust) in expected {
-        assert_eq!(rust, format!("{value}i32"), "{name} rust literal");
-        let listed = fol_abi::STATUS_VALUES
-            .iter()
-            .find(|(listed, _, _)| *listed == name)
-            .unwrap_or_else(|| panic!("{name} missing from the metadata API"));
-        assert_eq!(listed.1, value, "{name} metadata value");
-    }
-}
-
-/// A borrowed `str` parameter renders a view struct and validates it.
-///
-/// The three checks are the whole safety argument for the inbound direction:
-/// a null pointer is only legal when the length is zero, a length no
-/// allocation could have is refused before it can become a slice, and the
-/// bytes are decoded rather than trusted. Each refusal is a status, not a
-/// panic, because a caller passing bad text is not a FOL fault.
-#[test]
-fn a_borrowed_string_parameter_is_validated_on_entry() {
+fn a_borrowed_string_parameter_is_a_view() {
     let mut table = AbiTypeTable::new();
     let view = table.intern(AbiType::BorrowedString);
     let result = table.intern(AbiType::Scalar(AbiScalar::Int(fol_types::IntWidth::I64)));
@@ -630,22 +253,6 @@ fn a_borrowed_string_parameter_is_validated_on_entry() {
         origin: AbiSourceOrigin::default(),
     };
 
-    let structs = wrapper::render_record_structs(&table);
-    assert!(structs.contains("pub struct FolAbiStrView"));
-    assert!(structs.contains("pub ptr: *const u8"));
-    assert!(structs.contains("pub len: usize"));
-
-    let rendered = wrapper::render_wrapper(&table, &routine, "internal", &no_records());
-    assert!(rendered.contains("text: FolAbiStrView"));
-    assert!(rendered.contains("text.ptr.is_null() && text.len != 0"));
-    assert!(rendered.contains("text.len > isize::MAX as usize"));
-    assert!(rendered.contains("core::str::from_utf8"));
-    assert!(
-        rendered.matches(status::INVALID_ARGUMENT).count() >= 3,
-        "each rejection must return a status rather than panic:\n{rendered}"
-    );
-
-    // The header side of the same contract.
     let header = header::render_header(&surface(vec![routine], table));
     assert!(header.contains("} fol_str_view_t;"));
     assert!(header.contains("fol_str_view_t text"));

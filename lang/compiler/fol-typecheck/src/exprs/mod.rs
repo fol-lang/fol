@@ -646,7 +646,7 @@ pub(crate) fn type_node_with_expectation(
 ) -> Result<TypedExpr, TypecheckError> {
     // Expression typing recurses with the AST; debug frames here are large
     // enough that ~18 nesting levels exhaust a 2 MB worker-thread stack.
-    // Grow the stack in segments (rustc's ensure_sufficient_stack pattern).
+    // Grow the stack in segments.
     // Every error leaving this node without a syntax origin is located at the
     // node itself, so diagnostics about origin-less operands (bare literals,
     // ranges, container literals) still carry a file, line and column.
@@ -1264,9 +1264,7 @@ fn type_node_with_expectation_inner(
                                 &format!("moved capture '{}[mov]'", capture.name),
                             ));
                         }
-                        // Same obligation for a generic owner: without the
-                        // promise the emitted task fails rustc with "cannot be
-                        // sent between threads safely".
+                        // Same obligation for a generic owner.
                         if !value_position
                             && decls::checked_type_contains_unsendable_generic_param(
                                 typed,
@@ -1414,9 +1412,7 @@ fn type_node_with_expectation_inner(
                         }
                         // The loan is carried into the task as a clone, so the
                         // owner crosses the boundary by value and a generic one
-                        // has to promise it may. Without this the routine
-                        // typechecks and rustc rejects the emitted task with
-                        // "cannot be sent between threads safely".
+                        // has to promise it may.
                         if !value_position
                             && decls::checked_type_contains_unsendable_generic_param(
                                 typed,

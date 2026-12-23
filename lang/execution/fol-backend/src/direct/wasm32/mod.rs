@@ -3,13 +3,10 @@
 mod c_abi;
 pub mod encode;
 pub mod instr;
+pub(crate) mod module;
 
 use super::eligibility::DirectEligibilityPlan;
 use super::layout::{align_up, LayoutCache, RecoverLayout, TypeLayout, ValueClass};
-use crate::emit::wasm::{
-    seal_module, ABI_VERSION, ARENA_WORDS, DISPATCH, INITIAL_PAGES, MAX_PAGES, PAGE_BYTES,
-    STACK_BYTES,
-};
 use crate::{
     BackendArtifact, BackendConfig, BackendError, BackendErrorKind, BackendResult, BackendSession,
 };
@@ -21,6 +18,10 @@ use fol_lower::{
 };
 use fol_resolver::{PackageIdentity, SymbolId};
 use fol_types::TargetArch;
+use module::{
+    seal_module, ABI_VERSION, ARENA_WORDS, DISPATCH, INITIAL_PAGES, MAX_PAGES, PAGE_BYTES,
+    STACK_BYTES,
+};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -337,7 +338,6 @@ pub fn emit_direct_browser_wasm_module(
     }
 
     Ok(BackendArtifact::BrowserModule {
-        crate_root: String::new(),
         module_path: published.join(module_name).display().to_string(),
         abi_path: published.join(abi_name).display().to_string(),
     })

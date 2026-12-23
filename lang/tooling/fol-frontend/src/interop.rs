@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 pub(crate) struct PreparedH7Interop {
-    pub backend_plan: fol_backend::BackendAuxiliaryRustPlan,
     pub reports: Vec<fol_interop::H7InteropReport>,
     pub linked_imports: std::sync::Arc<fol_abi::LinkedImportSet>,
 }
@@ -14,7 +13,6 @@ pub(crate) struct PreparedH7Interop {
 pub(crate) fn prepare_h7_interop_for_selection(
     selection: &FrontendArtifactExecutionSelection,
     config: &FrontendConfig,
-    output_root: &Path,
     resolved_imports: &BTreeMap<String, fol_interop::H7ResolvedCImport>,
 ) -> FrontendResult<Option<PreparedH7Interop>> {
     let Some(binding) = selection.graph_binding.as_ref() else {
@@ -93,22 +91,12 @@ pub(crate) fn prepare_h7_interop_for_selection(
         }
     }
     let temporary_parent = resolve_interop_temporary_parent(&selection.package_root, config)?;
-    if !normalized_absolute(&selection.package_root) || !normalized_absolute(output_root) {
+    if !normalized_absolute(&selection.package_root) {
         return Err(invalid_input(
-            "C import package and build roots must be normalized absolute paths",
+            "C import package roots must be normalized absolute paths",
         ));
     }
-    std::fs::create_dir_all(output_root).map_err(|error| {
-        FrontendError::new(
-            FrontendErrorKind::CommandFailed,
-            format!(
-                "failed to establish C import build root '{}': {error}",
-                output_root.display()
-            ),
-        )
-    })?;
 
-    let generated_output_root = output_root.join("interop-generated");
     let compiler_refs: BTreeMap<String, &Path> = per_alias_compilers
         .iter()
         .map(|(alias, path)| (alias.clone(), path.as_path()))
@@ -119,7 +107,6 @@ pub(crate) fn prepare_h7_interop_for_selection(
         &selection.package_root,
         &compiler,
         &temporary_parent,
-        &generated_output_root,
     );
     if !resolved_imports.is_empty() {
         request = request.with_resolved_imports(resolved_imports.clone());
@@ -134,56 +121,7 @@ pub(crate) fn prepare_h7_interop_for_selection(
         )
     })?;
 
-    let profile = selection.backend_build_profile();
-    let mut crates = Vec::with_capacity(build.raw_crates().len() + 1);
-    let mut raw_crate_names = Vec::with_capacity(build.raw_crates().len());
-    for raw in build.raw_crates() {
-        crates.push(
-            fol_backend::BackendAuxiliaryRustCrate::try_new(
-                raw.name(),
-                raw.root().join("src/lib.rs"),
-                Vec::new(),
-            )
-            .map_err(backend_plan_error)?,
-        );
-        raw_crate_names.push(raw.name().to_owned());
-    }
-    let anchor_crate = fol_backend::BackendAuxiliaryRustCrate::try_new(
-        build.anchor_crate_name(),
-        build.anchor_crate_root().join("src/lib.rs"),
-        raw_crate_names,
-    )
-    .map_err(backend_plan_error)?;
-    crates.push(anchor_crate);
-    let entry_call = if build.is_anchor_smoke() {
-        Some(
-            fol_backend::BackendMainEntryCall::try_new_with_result_observation(
-                build.anchor_crate_name(),
-                vec![build.anchor_function_name().to_owned()],
-                fol_backend::BackendMainEntryResultObservation::StdoutI32,
-            )
-            .map_err(backend_plan_error)?,
-        )
-    } else {
-        None
-    };
-    let mut backend_plan = fol_backend::BackendAuxiliaryRustPlan::try_new(
-        selection.target.clone(),
-        profile,
-        crates,
-        entry_call,
-        build.rustc_link_arguments().to_vec(),
-    )
-    .map_err(backend_plan_error)?
-    .with_late_native_objects(build.has_late_native_objects());
-    if let Some((provider, sha256)) = build.bundled_archive() {
-        backend_plan = backend_plan
-            .with_bundled_static_archive(provider.to_path_buf(), sha256)
-            .map_err(backend_plan_error)?;
-    }
-
     Ok(Some(PreparedH7Interop {
-        backend_plan,
         reports: build.reports().to_vec(),
         linked_imports: std::sync::Arc::new(build.linked_imports().clone()),
     }))
@@ -291,13 +229,6 @@ fn normalized_absolute(path: &Path) -> bool {
         && path.as_os_str() == path.components().collect::<PathBuf>().as_os_str()
 }
 
-fn backend_plan_error(error: fol_backend::BackendError) -> FrontendError {
-    FrontendError::new(
-        FrontendErrorKind::CommandFailed,
-        format!("could not construct checked C import backend plan: {error}"),
-    )
-}
-
 fn invalid_input(message: impl Into<String>) -> FrontendError {
     FrontendError::new(FrontendErrorKind::InvalidInput, message)
 }
@@ -328,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn target_mismatch_fails_before_output_or_tool_io() {
+    fn target_mismatch_fails_before_tool_io() {
         let mut graph = fol_package::BuildGraph::new();
         let target = fol_types::ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap();
         let artifact_id = graph.add_configured_artifact(
@@ -356,25 +287,19 @@ mod tests {
             graph_binding: Some(FrontendArtifactGraphBinding { graph, artifact_id }),
             linked: Vec::new(),
         };
-        let output =
-            std::env::temp_dir().join(format!("fol-h7-target-reject-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&output);
-
         let error = prepare_h7_interop_for_selection(
             &selection,
             &FrontendConfig::default(),
-            &output,
             &std::collections::BTreeMap::new(),
         )
         .err()
         .expect("unsupported target must fail");
 
         assert!(error.message().contains("is not certified"));
-        assert!(!output.exists());
     }
 
     #[test]
-    fn graph_model_and_label_mismatches_fail_before_output_or_tool_io() {
+    fn graph_model_and_label_mismatches_fail_before_tool_io() {
         for (case, label, capability_model) in [
             ("label", "different-app", fol_backend::BackendFolModel::Core),
             ("model", "app", fol_backend::BackendFolModel::Memo),
@@ -408,16 +333,9 @@ mod tests {
                 graph_binding: Some(FrontendArtifactGraphBinding { graph, artifact_id }),
                 linked: Vec::new(),
             };
-            let output = std::env::temp_dir().join(format!(
-                "fol-h7-{case}-identity-reject-{}",
-                std::process::id()
-            ));
-            let _ = std::fs::remove_dir_all(&output);
-
             let error = prepare_h7_interop_for_selection(
                 &selection,
                 &FrontendConfig::default(),
-                &output,
                 &std::collections::BTreeMap::new(),
             )
             .err()
@@ -429,7 +347,6 @@ mod tests {
                     .contains("artifact identity drifted from its authoritative graph"),
                 "{case} mismatch failed at the wrong boundary: {error}"
             );
-            assert!(!output.exists(), "{case} mismatch performed output I/O");
         }
     }
 }

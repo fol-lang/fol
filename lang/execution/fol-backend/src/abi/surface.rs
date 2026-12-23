@@ -5,7 +5,6 @@
 //! manifest, and the wrappers are all generated from. Generating any of the
 //! three from a different source is how a header and a library come to disagree.
 
-use crate::model::EmittedRustFile;
 use crate::session::BackendSession;
 use crate::{BackendError, BackendErrorKind, BackendResult};
 use fol_abi::ResolvedAbiSurface;
@@ -18,11 +17,30 @@ type LoweredSignature = (
     Option<fol_lower::LoweredTypeId>,
 );
 
-fn namespace_module_path(plan: &crate::layout::NamespaceLayoutPlan) -> String {
-    plan.relative_file
-        .trim_end_matches(".rs")
-        .trim_end_matches("/mod")
-        .replace('/', "::")
+/// The namespace of a source unit inside its package, as part of a C name.
+fn namespace_name(package: &fol_lower::LoweredPackage, unit: fol_resolver::SourceUnitId) -> String {
+    let namespace = package
+        .source_units
+        .iter()
+        .find(|source| source.source_unit_id == unit)
+        .map_or("", |source| source.namespace.as_str());
+    let mut segments: Vec<&str> = namespace
+        .split("::")
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    if segments.first() == Some(&package.identity.display_name.as_str()) {
+        segments.remove(0);
+    }
+    if segments.is_empty() {
+        "root".to_string()
+    } else {
+        c_name_part(&segments.join("_"))
+    }
+}
+
+/// Replaces what a C identifier cannot contain.
+fn c_name_part(raw: &str) -> String {
+    raw.replace(|ch: char| !ch.is_ascii_alphanumeric(), "_")
 }
 
 pub(crate) fn find_exported_routine_in_workspace<'a>(
@@ -103,25 +121,9 @@ fn resolve_signature(session: &BackendSession, path: &str) -> Option<LoweredSign
     Some((params, signature.return_type, signature.error_type))
 }
 
-fn internal_path(session: &BackendSession, path: &str) -> Option<String> {
-    let namespaces = crate::layout::plan_namespace_layouts(session);
-    let (package, routine) = find_exported_routine(session, path)?;
-    let source_unit_id = routine.source_unit_id?;
-    let namespace = namespaces.iter().find(|plan| {
-        plan.package_identity == package.identity && plan.source_unit_ids.contains(&source_unit_id)
-    })?;
-    Some(format!(
-        "crate::packages::{}::{}::{}",
-        crate::mangle_package_module_name(&package.identity),
-        namespace_module_path(namespace),
-        crate::mangle_routine_name(&package.identity, routine.id, &routine.name)
-    ))
-}
-
 fn abi_aggregate_names(
     session: &BackendSession,
 ) -> std::collections::BTreeMap<(fol_resolver::PackageIdentity, fol_lower::LoweredTypeId), String> {
-    let namespaces = crate::layout::plan_namespace_layouts(session);
     let mut short_counts: std::collections::BTreeMap<&str, usize> =
         std::collections::BTreeMap::new();
     for package in session.workspace().packages() {
@@ -157,15 +159,8 @@ fn abi_aggregate_names(
             {
                 declaration.name.clone()
             } else {
-                let ns_prefix = namespaces
-                    .iter()
-                    .find(|plan| {
-                        plan.package_identity == package.identity
-                            && plan.source_unit_ids.contains(&declaration.source_unit_id)
-                    })
-                    .map(|plan| namespace_module_path(plan).replace("::", "_"))
-                    .unwrap_or_else(|| "root".to_string());
-                format!("{ns_prefix}_{}", declaration.name)
+                let namespace = namespace_name(package, declaration.source_unit_id);
+                format!("{namespace}_{}", declaration.name)
             };
             *ns_counts.entry(base_name.clone()).or_insert(0) += 1;
             preliminary.push((package, declaration, base_name));
@@ -177,7 +172,7 @@ fn abi_aggregate_names(
         } else {
             format!(
                 "{}_{base_name}",
-                crate::sanitize_backend_ident(&package.identity.display_name)
+                c_name_part(&package.identity.display_name)
             )
         };
         names.insert(
@@ -236,63 +231,6 @@ fn record_declarations(session: &BackendSession) -> fol_lower::abi::AbiRecordMap
         }
     }
     records
-}
-
-fn internal_record_paths(
-    session: &BackendSession,
-    surface: &ResolvedAbiSurface,
-) -> std::collections::BTreeMap<String, String> {
-    let mut wanted = std::collections::BTreeSet::new();
-    for (_, ty) in surface.interface.types.iter() {
-        match ty {
-            fol_abi::AbiType::Record { name, .. }
-            | fol_abi::AbiType::Entry { name, .. }
-            | fol_abi::AbiType::OpaqueHandle { name } => {
-                wanted.insert(name.clone());
-            }
-            _ => {}
-        }
-    }
-
-    let abi_names = abi_aggregate_names(session);
-    let mut paths = std::collections::BTreeMap::new();
-    let namespaces = crate::layout::plan_namespace_layouts(session);
-    for package in session.workspace().packages() {
-        for declaration in package.type_decls.values() {
-            let abi_name = abi_names
-                .get(&(package.identity.clone(), declaration.runtime_type))
-                .cloned()
-                .unwrap_or_else(|| declaration.name.clone());
-            let matches_abi = wanted.contains(&abi_name);
-            let matches_short = wanted.contains(&declaration.name);
-            if !matches_abi && !matches_short {
-                continue;
-            }
-            let Some(namespace) = namespaces.iter().find(|plan| {
-                plan.package_identity == package.identity
-                    && plan.source_unit_ids.contains(&declaration.source_unit_id)
-            }) else {
-                continue;
-            };
-            let rust_path = format!(
-                "crate::packages::{}::{}::{}",
-                crate::mangle_package_module_name(&package.identity),
-                namespace_module_path(namespace),
-                crate::mangle_type_name(
-                    &package.identity,
-                    declaration.runtime_type,
-                    &declaration.name
-                )
-            );
-            if matches_abi {
-                paths.insert(abi_name, rust_path.clone());
-            }
-            if matches_short {
-                paths.entry(declaration.name.clone()).or_insert(rust_path);
-            }
-        }
-    }
-    paths
 }
 
 /// Build the surface for one artifact's allowlist.
@@ -362,64 +300,4 @@ fn validate_freestanding_surface(surface: &ResolvedAbiSurface) -> BackendResult<
         }
     }
     Ok(())
-}
-
-/// The generated Rust module holding every exported wrapper.
-///
-/// Emitted as its own file so the wrappers are visibly separate from the FOL
-/// code they call, and so a reader can see the whole C surface in one place.
-pub fn emit_wrapper_module(
-    session: &BackendSession,
-    surface: &ResolvedAbiSurface,
-) -> BackendResult<EmittedRustFile> {
-    let freestanding = surface.interface.target.supports_freestanding_c_archive();
-    let mut contents = String::new();
-    contents.push_str(
-        "// Generated C ABI wrappers. Do not edit.\n\
-         //\n\
-         // Each wrapper owns the uniform status return, inbound scalar validation,\n\
-         // panic containment, and the out-parameter rules. The FOL routines they call\n\
-         // stay private and ID-mangled: a public symbol carries no internal ID.\n\n",
-    );
-    if !freestanding {
-        contents.push_str("use fol_runtime as rt;\n");
-        contents.push_str("use fol_runtime::memo as rt_model;\n\n");
-    }
-    // The `repr(C)` twins come first: every wrapper below converts through
-    // them, and a reader sees the whole struct surface in one place.
-    contents.push_str(&super::wrapper::render_record_structs(
-        &surface.interface.types,
-    ));
-
-    let record_paths = internal_record_paths(session, surface);
-    contents.push_str(&super::wrapper::render_handle_registries(
-        &surface.interface.types,
-        &record_paths,
-    ));
-
-    for routine in surface.interface.facing(fol_abi::AbiFacing::Export) {
-        let path = internal_path(session, &routine.fol_path).ok_or_else(|| {
-            BackendError::new(
-                BackendErrorKind::InvalidInput,
-                format!(
-                    "export '{}' names no routine in this artifact",
-                    routine.fol_path
-                ),
-            )
-        })?;
-        contents.push_str(&super::wrapper::render_wrapper_with_policy(
-            &surface.interface.types,
-            routine,
-            &path,
-            &record_paths,
-            freestanding,
-        ));
-        contents.push('\n');
-    }
-
-    Ok(EmittedRustFile {
-        path: "src/abi_exports.rs".to_string(),
-        module_name: "abi_exports".to_string(),
-        contents,
-    })
 }

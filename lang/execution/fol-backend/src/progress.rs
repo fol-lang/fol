@@ -9,14 +9,8 @@ pub enum BackendProgressEvent {
     RuntimeCached {
         target: String,
     },
-    AuxCrateCompiling {
-        name: String,
-    },
     CompileAndLink {
         product: &'static str,
-        target: String,
-    },
-    WasmLink {
         target: String,
     },
     FirmwareLink {

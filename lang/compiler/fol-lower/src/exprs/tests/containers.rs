@@ -704,7 +704,7 @@ fn indexed_assignment_stores_into_the_bindings_own_local() {
 #[test]
 fn indexed_assignment_lowers_its_value_against_the_element_type() {
     // A bare `1` in a `vec[flt]` has to lower as a float. Without the element
-    // type as its expectation it would lower as an int and fail in rustc.
+    // type as its expectation it would lower as an int.
     let workspace = super::lower_fixture_workspace(
         "fun[] main(): int = {\n\
              var[mut] ratios: vec[flt] = { 0.5, 1.5 };\n\

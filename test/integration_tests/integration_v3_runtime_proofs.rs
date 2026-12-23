@@ -1226,11 +1226,8 @@ fn deferred_blocks_run_inside_when_and_select_arms() {
 
 #[test]
 fn mux_guard_binding_reads_a_non_record_payload_through_the_lock() {
-    // A named guard binding aliases the mutex local, so reading it whole was
-    // rendered as a clone of the `FolMutex<T>` handle -- assigned into a
-    // `&mut T` slot. Records hid it (every access went through a field path);
-    // an `int` or `str` payload has no fields to hide behind, and rustc
-    // rejected the generated crate.
+    // A named guard binding aliases the mutex local. An `int` or `str` payload
+    // has no field path, so the whole value is read through the lock.
     let root = write_hosted_app(
         "v3_mux_guard_scalar_payload",
         "use std: pkg = {\"std\"};\n\
@@ -1265,10 +1262,7 @@ fn mux_guard_binding_reads_a_non_record_payload_through_the_lock() {
 
 #[test]
 fn borrowed_scalars_read_by_value_at_operators() {
-    // An operator result took the left operand's lowered type verbatim, so a
-    // borrowed operand produced a `&T` result slot that no arithmetic can fill,
-    // and the operands themselves were emitted as raw references. Both sides
-    // failed rustc on the generated crate.
+    // Operators read through borrowed operands and produce an owned result.
     let root = write_hosted_app(
         "v3_borrowed_operands",
         "use std: pkg = {\"std\"};\n\
@@ -1296,11 +1290,8 @@ fn borrowed_scalars_read_by_value_at_operators() {
 
 #[test]
 fn aggregates_holding_routine_values_build_and_run() {
-    // Routine values are `Rc<dyn Fn(..)>` handles, which implement no `Default`
-    // and no echo formatting. Zero-initializing a vec, array or record holding
-    // one used to reach for `Default::default()`, and the record's echo impl
-    // formatted the closure, so all three typechecked and then failed rustc on
-    // the generated crate.
+    // A vec, an array and a record each hold routine values, which have no
+    // default value and no echo form.
     let root = write_hosted_app(
         "v3_routine_value_aggregates",
         "use std: pkg = {\"std\"};\n\
@@ -1632,8 +1623,7 @@ fn index_faults_present_as_branded_fol_runtime_faults() {
 #[test]
 fn negative_literals_reach_the_backend_at_their_declared_width() {
     // Typecheck and lowering both have to carry the width to the operand.
-    // Fixing only the first left `-1: int[32]` lowered 64 bits wide and rustc
-    // refused the assignment, so the proof is that it runs, not that it checks.
+    // The program runs, which covers both.
     let root = write_hosted_app(
         "v3_negative_width_literals",
         "use std: pkg = {\"std\"};\n\

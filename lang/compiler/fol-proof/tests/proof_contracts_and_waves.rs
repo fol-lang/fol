@@ -295,49 +295,37 @@ pro[] main(): int = {
         out.verified_call_sites
     );
 
-    // 2. Apply release proof optimization and emit Rust:
-    //    `_fol_verified` clones must exist and use `arr_get_ref_unchecked` / `div_int_unchecked`,
-    //    while the exported `get4` entry point stays checked.
+    // 2. Apply release proof optimization: the verified clones run unchecked, the
+    //    exported routines stay checked, and verified callers call the clones.
     lowered.mark_proven_safe_workspace(
         &out.verified_total_routines,
         &out.verified_guarded_routines,
         &out.verified_call_sites,
     );
-    let session = fol_backend::BackendSession::new(lowered.clone());
-    let artifact = fol_backend::emit_backend_artifact(
-        &session,
-        &fol_backend::BackendConfig {
-            mode: fol_backend::BackendMode::EmitSource,
-            keep_build_dir: true,
-            ..fol_backend::BackendConfig::default()
-        },
-        &dir.join("out"),
-    )
-    .expect("emit rust");
-    let rust = match artifact {
-        fol_backend::BackendArtifact::RustSourceCrate { files, .. } => files
-            .into_iter()
-            .map(|f| f.contents)
-            .collect::<Vec<_>>()
-            .join("\n"),
-        other => panic!("expected RustSourceCrate, got {other:?}"),
+    let routines = &lowered.entry_package().routine_decls;
+    let named = |name: &str| {
+        let found = routines.values().find(|it| it.name == name);
+        found.unwrap_or_else(|| panic!("routine {name}"))
     };
-    assert!(
-        rust.contains("_fol_verified"),
-        "expected _fol_verified fast-path clone in emitted Rust:\n{rust}"
-    );
-    assert!(
-        rust.contains("rt::arr_get_ref_unchecked("),
-        "expected unchecked arr read inside get4_fol_verified:\n{rust}"
-    );
-    assert!(
-        rust.contains("rt::div_int_unchecked("),
-        "expected unchecked div inside safe_div_fol_verified:\n{rust}"
-    );
-    assert!(
-        rust.contains("rt::arr_get_ref("),
-        "checked get4 must stay intact for external callers:\n{rust}"
-    );
+    for name in ["get4", "safe_div"] {
+        assert!(named(name).proven_safe_instrs.is_empty(), "{name}");
+        let clone = named(&format!("{name}__fol_verified"));
+        assert!(!clone.proven_safe_instrs.is_empty(), "{name}");
+    }
+    for (caller, callee) in [
+        ("verified_caller", "get4"),
+        ("const_caller", "safe_div"),
+        ("guarded_in_pro", "get4"),
+    ] {
+        let clone = named(&format!("{callee}__fol_verified")).id;
+        let calls_clone = named(caller).instructions.iter().any(|instr| {
+            matches!(&instr.kind, fol_lower::LoweredInstrKind::Call { callee, .. } if *callee == clone)
+        });
+        assert!(calls_clone, "{caller} calls the verified {callee}");
+    }
+    let config = fol_backend::BackendConfig::default();
+    let names = rsupport::object_names(&lowered, &config, "fol_rt_");
+    assert!(!names.is_empty(), "the marked workspace compiles");
 
     // 3. Default check (no flags) rejects unverified call sites with V1008.
     let unverified_src = r#"

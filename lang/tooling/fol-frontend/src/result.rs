@@ -30,7 +30,8 @@ pub enum FrontendArtifactKind {
     /// The exported-symbol allowlist.
     SymbolAllowlist,
     Installed,
-    EmittedRust,
+    /// The intermediate files a build was asked to keep.
+    BuildDirectory,
     LoweredSnapshot,
     InteropEvidence,
     /// A packed release archive of an installed prefix.
@@ -59,7 +60,7 @@ impl FrontendArtifactKind {
             Self::AbiManifest => "abi-manifest",
             Self::SymbolAllowlist => "symbol-allowlist",
             Self::Installed => "installed",
-            Self::EmittedRust => "emitted-rust",
+            Self::BuildDirectory => "build-directory",
             Self::LoweredSnapshot => "lowered-snapshot",
             Self::InteropEvidence => "interop-evidence",
         }

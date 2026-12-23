@@ -1058,10 +1058,22 @@ pub enum NativeAsmPlan<'a> {
 }
 
 fn x86_arm_priority_score(arm: &LoweredAsmArm) -> u32 {
-    arm.features
-        .iter()
-        .map(|f| crate::emit::asm_object::feature_tier_weight(Arch::X86_64, f))
-        .sum()
+    arm.features.iter().map(|f| feature_tier_weight(f)).sum()
+}
+
+/// Ranks an instruction set feature: wider vectors count more.
+fn feature_tier_weight(feature: &str) -> u32 {
+    match feature {
+        f if f.starts_with("avx512") => 500,
+        "vaes" | "vpclmulqdq" => 350,
+        "avx2" => 300,
+        "fma" => 250,
+        "avx" => 200,
+        "bmi2" | "bmi1" | "aes" | "pclmulqdq" | "sha" | "adx" | "f16c" => 120,
+        "sse4.2" | "sse4.1" | "popcnt" | "lzcnt" => 50,
+        "ssse3" | "sse3" => 20,
+        _ => 10,
+    }
 }
 
 pub fn classify_native_asm(

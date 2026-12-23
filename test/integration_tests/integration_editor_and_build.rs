@@ -5466,26 +5466,6 @@ fn test_v2_runtime_strategy_note_freezes_monomorphization() {
 }
 
 #[test]
-fn test_runtime_crate_docs_align_with_the_v2_monomorphization_boundary() {
-    let runtime_docs =
-        std::fs::read_to_string(repo_root().join("lang/execution/fol-runtime/src/lib.rs"))
-            .expect("runtime crate docs should load");
-    let strategy = std::fs::read_to_string(
-        repo_root().join("book/src/990_records/200_v2_runtime_strategy.md"),
-    )
-    .expect("V2 runtime strategy note should load");
-
-    assert!(runtime_docs.contains("a runtime-owned generic reification model"));
-    assert!(runtime_docs.contains("object-style standards/dispatch machinery"));
-    assert!(runtime_docs
-        .contains("The shipped `V2` generic-routine, generic-type, and procedural-standard"));
-    assert!(runtime_docs.contains("subset executes through the current backend strategy"));
-    assert!(runtime_docs.contains("does not define a second"));
-    assert!(runtime_docs.contains("witness/dictionary system"));
-    assert!(strategy.contains("`fol-runtime` remains a runtime support crate"));
-}
-
-#[test]
 fn test_v2_standards_docs_keep_execution_semantics_procedural() {
     let standards_note =
         std::fs::read_to_string(repo_root().join("book/src/990_records/500_v2_standards_m2.md"))
@@ -6282,7 +6262,7 @@ fn test_active_repo_surface_keeps_runtime_memo_name_and_no_stale_alloc_refs() {
         "book",
         "examples",
         "lang/library/std",
-        "lang/execution/fol-runtime/src",
+        "lang/execution/fol-runtime-fol",
         "lang/execution/fol-backend/src",
         "lang/tooling/fol-frontend/src",
         "lang/tooling/fol-editor/src",

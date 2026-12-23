@@ -403,7 +403,7 @@ fn borrowed_text_crosses_through_a_shared_library() {
 /// An install prefix holds exactly the declared roles and nothing else.
 ///
 /// "Nothing else" is the part worth testing. The build tree beside it is full
-/// of generated Rust, Cargo manifests, and intermediate objects, and an install
+/// of intermediate files, and an install
 /// step that copied a directory rather than the declared roles would publish
 /// them. Both linkage forms are checked, because they install different library
 /// roles through the same code.
@@ -918,11 +918,7 @@ fn a_rebuild_reproduces_the_abi_surface_at_any_path() {
         moved[..3],
         "the ABI surface must not depend on where the package was built"
     );
-    let direct_expected = cfg!(all(target_os = "linux", target_arch = "x86_64"))
-        && !std::env::var("FOL_BACKEND")
-            .ok()
-            .is_some_and(|v| v.trim().eq_ignore_ascii_case("rust"));
-    if direct_expected {
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         assert_eq!(
             first[3], moved[3],
             "direct static library archive must be reproducible across paths"

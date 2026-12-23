@@ -1,13 +1,10 @@
-use super::freestanding::{run_rustc, write_portable_runtime};
-use crate::direct::portable::{io_failure, Staging};
-use crate::{BackendArtifact, BackendConfig, BackendError, BackendErrorKind, BackendResult};
+//! The limits and public interface of a browser module.
+
+use crate::{BackendConfig, BackendError, BackendErrorKind, BackendResult};
 use fol_build::{
-    artifact::BuildArtifactFolModel,
-    option::BuildOptimizeMode,
-    plan::{OutputRole, ResolvedArtifactKind},
+    artifact::BuildArtifactFolModel, option::BuildOptimizeMode, plan::ResolvedArtifactKind,
 };
 use fol_types::TargetExecution;
-use std::{fs, path::Path, process::Command};
 
 pub(crate) const PAGE_BYTES: usize = 65536;
 pub(crate) const INITIAL_PAGES: u32 = 4;
@@ -25,6 +22,7 @@ fn reject(message: impl std::fmt::Display) -> BackendError {
     )
 }
 
+/// Checks that the build plan asks for nothing a browser module cannot have.
 pub(crate) fn validate_config(config: &BackendConfig) -> BackendResult<()> {
     let plan = config
         .artifact_plan
@@ -47,8 +45,7 @@ pub(crate) fn validate_config(config: &BackendConfig) -> BackendResult<()> {
             "requires a matching executable, core model and checked profile",
         ));
     }
-    if config.auxiliary_rust_plan.is_some()
-        || config.abi_exports.is_some()
+    if config.abi_exports.is_some()
         || !config.sanitizers.is_empty()
         || !plan.installs.is_empty()
         || !plan.link_plan.linked_artifacts.is_empty()
@@ -177,6 +174,7 @@ fn exports(
     Ok(payload)
 }
 
+/// Checks a module and leaves only its two public functions exported.
 pub(crate) fn seal_module(bytes: &[u8]) -> BackendResult<Vec<u8>> {
     let tail = bytes
         .strip_prefix(HEADER)
@@ -250,144 +248,6 @@ pub(crate) fn seal_module(bytes: &[u8]) -> BackendResult<Vec<u8>> {
         return Err(reject("module is missing required sections"));
     }
     Ok(result)
-}
-
-pub(super) fn build_module(
-    source: &BackendArtifact,
-    config: &BackendConfig,
-    output_root: &Path,
-) -> BackendResult<BackendArtifact> {
-    let plan = config
-        .artifact_plan
-        .as_ref()
-        .ok_or_else(|| reject("requires a build graph"))?;
-    let module_name = &plan
-        .output_for(OutputRole::WasmModule)
-        .ok_or_else(|| reject("missing module output role"))?
-        .relative_path;
-    let abi_name = &plan
-        .output_for(OutputRole::WasmAbi)
-        .ok_or_else(|| reject("missing ABI output role"))?
-        .relative_path;
-    if module_name != &format!("{}.wasm", plan.name)
-        || abi_name != &format!("{}.wasmabi.json", plan.name)
-        || !plan.name.bytes().all(|ch| {
-            ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, b'-' | b'_' | b'.')
-        })
-        || matches!(plan.name.as_str(), "" | "." | "..")
-    {
-        return Err(reject("requires safe artifact-scoped output names"));
-    }
-    crate::preflight::ensure_rust_target_toolchain_available(&plan.target)
-        .map_err(|error| BackendError::new(BackendErrorKind::BuildFailure, error.to_string()))?;
-    let compiler = crate::preflight::freestanding_rustc();
-    let mut identity = run_rustc(Command::new(&compiler).arg("-vV"), "Wasm toolchain probe")?;
-    identity
-        .extend(fol_build::plan::identity::canonical_rendering(plan, &Default::default()).bytes());
-    let stage = Staging::new(&output_root.join("fol-backend"), config.keep_build_dir)?;
-    let crate_root = super::build::write_generated_crate(&stage.path, source)?;
-    let crate_root = crate_root
-        .canonicalize()
-        .map_err(|e| io_failure("resolve", &crate_root, e))?;
-    let BackendArtifact::RustSourceCrate { files, .. } = source else {
-        return Err(reject("requires a generated source tree"));
-    };
-    for file in files {
-        identity.extend(fol_abi::sha256(file.path.as_bytes()));
-        identity.extend(fol_abi::sha256(file.contents.as_bytes()));
-    }
-    write_portable_runtime(&crate_root, &mut identity)?;
-    let rustc = || {
-        let mut command = Command::new(&compiler);
-        command.current_dir(&crate_root).args([
-            "--edition=2021",
-            "--cap-lints",
-            "allow",
-            "--target",
-            plan.target.as_str(),
-            "-Cpanic=abort",
-            "-Coverflow-checks=yes",
-            "-Ccodegen-units=1",
-            if plan.optimize == BuildOptimizeMode::Debug {
-                "-Copt-level=0"
-            } else {
-                "-Copt-level=2"
-            },
-        ]);
-        command
-    };
-    run_rustc(
-        rustc().args([
-            "--crate-name",
-            "fol_runtime",
-            "--crate-type",
-            "rlib",
-            "runtime/freestanding.rs",
-            "-o",
-            "runtime/libfol_runtime.rlib",
-        ]),
-        "Wasm runtime compilation",
-    )?;
-    run_rustc(
-        rustc().args([
-            "--crate-name",
-            "fol_browser_module",
-            "--crate-type",
-            "cdylib",
-            "--extern",
-            "fol_runtime=runtime/libfol_runtime.rlib",
-            "-Clink-arg=--stack-first",
-            "-Clink-arg=-z",
-            &format!("-Clink-arg=stack-size={STACK_BYTES}"),
-            &format!(
-                "-Clink-arg=--initial-memory={}",
-                INITIAL_PAGES as usize * PAGE_BYTES
-            ),
-            &format!(
-                "-Clink-arg=--max-memory={}",
-                MAX_PAGES as usize * PAGE_BYTES
-            ),
-            "src/main.rs",
-            "-o",
-            "linked.wasm",
-        ]),
-        "Wasm link",
-    )?;
-    let linked = crate_root.join("linked.wasm");
-    let bytes = fs::read(&linked).map_err(|e| io_failure("read", &linked, e))?;
-    let module = seal_module(&bytes)?;
-    if seal_module(&module)? != module {
-        return Err(reject("public ABI sealing is not idempotent"));
-    }
-    let abi = format!(
-        "{{\n  \"schema_version\": 1,\n  \"abi_version\": 1,\n  \"target\": \"{}\",\n  \"module_sha256\": \"{}\",\n  \"imports\": [],\n  \"exports\": {{\"{ABI_VERSION}\": \"()->i32\", \"{DISPATCH}\": \"(i64,i64,i64,i64)->i64\"}},\n  \"memory\": {{\"exported\": false, \"shared\": false, \"initial_pages\": {INITIAL_PAGES}, \"maximum_pages\": {MAX_PAGES}, \"maximum_arena_words\": {ARENA_WORDS}}},\n  \"panic\": \"trap\"\n}}\n",
-        plan.target.as_str(), fol_abi::sha256_hex(&module),
-    );
-    identity.extend(fol_abi::sha256(&module));
-    identity.extend(fol_abi::sha256(abi.as_bytes()));
-    let product = crate_root.join("module");
-    fs::create_dir(&product).map_err(|e| io_failure("create", &product, e))?;
-    fs::write(product.join(module_name), &module).map_err(|e| io_failure("write", &product, e))?;
-    fs::write(product.join(abi_name), &abi).map_err(|e| io_failure("write", &product, e))?;
-    let public = output_root
-        .join("browser")
-        .join(plan.target.as_str())
-        .join(plan.optimize.as_str())
-        .join(&plan.name);
-    fs::create_dir_all(&public).map_err(|e| io_failure("create", &public, e))?;
-    let published = public.join(fol_abi::sha256_hex(&identity));
-    if let Err(error) = fs::rename(&product, &published) {
-        if fs::read(published.join(module_name)).ok().as_deref() != Some(module.as_slice())
-            || fs::read(published.join(abi_name)).ok().as_deref() != Some(abi.as_bytes())
-        {
-            return Err(io_failure("publish", &published, error));
-        }
-    }
-    Ok(BackendArtifact::BrowserModule {
-        crate_root: crate_root.display().to_string(),
-        module_path: published.join(module_name).display().to_string(),
-        abi_path: published.join(abi_name).display().to_string(),
-    })
 }
 
 #[cfg(test)]

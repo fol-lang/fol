@@ -465,9 +465,7 @@ fn frozen_build_api_spellings_keep_their_exact_names() {
 /// M1 positive regression: an unsupported target is refused before anything is
 /// created.
 ///
-/// Letting one through used to mean an output tree, a launched `rustc`, and a
-/// raw `E0463` advising `rustup target add` -- advice this project does not
-/// follow, since `flake.nix` is the only toolchain source.
+/// The refusal names the target tier and leaves no output tree behind.
 #[test]
 fn an_experimental_target_is_refused_before_any_output_exists() {
     let fixture = unique_temp_root("v4_experimental_target");
@@ -523,10 +521,6 @@ fn an_experimental_target_is_refused_before_any_output_exists() {
     assert!(
         text.contains("is experimental and is not built by V4"),
         "expected the tier diagnostic, got:\n{text}"
-    );
-    assert!(
-        !text.contains("rustup") && !text.contains("E0463"),
-        "rustc's own error leaked through, so the check ran too late:\n{text}"
     );
     assert!(
         !root.join(".fol").exists(),

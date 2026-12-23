@@ -1,18 +1,3 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BackendTarget {
-    Rust,
-    DirectDev,
-}
-
-impl BackendTarget {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Rust => "rust",
-            Self::DirectDev => "direct-dev",
-        }
-    }
-}
-
 /// Backend-internal effective model selected after build evaluation.
 ///
 /// Public `fol_model` accepts only `core` and `memo`. `Std` represents the
@@ -49,14 +34,6 @@ impl BackendRuntimeTier {
             Self::Core => "core",
             Self::Memo => "memo",
             Self::Std => "std",
-        }
-    }
-
-    pub fn runtime_module_path(self) -> &'static str {
-        match self {
-            Self::Core => "fol_runtime::core",
-            Self::Memo => "fol_runtime::memo",
-            Self::Std => "fol_runtime::std",
         }
     }
 }
@@ -97,21 +74,12 @@ impl BackendBuildProfile {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum BackendPanicStrategy {
-    #[default]
-    Unwind,
-    Abort,
-}
-
 /// A C sanitizer runtime the final link carries.
 ///
-/// The pinned stable rustc has no sanitizer instrumentation (`-Zsanitizer` is
-/// nightly-only), so generated Rust is never instrumented. What a sanitizer
-/// changes is the link: the executable or shared library is linked with the C
-/// driver's `-fsanitize=` runtime, so a C provider compiled with the same flag
-/// links and reports, and every `malloc`/`free` in the process, Rust's
-/// included, goes through the sanitizer's allocator.
+/// FOL code is not instrumented. The executable or shared library is linked with
+/// the C driver's `-fsanitize=` runtime and allocates through `malloc`, so C code
+/// compiled with the same flag links and reports, and the sanitizer sees every
+/// allocation of the process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BackendSanitizer {
     Address,
@@ -185,32 +153,12 @@ pub(crate) fn sanitizer_driver_flag(
     Ok(Some(flag))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BackendMode {
-    EmitSource,
-    BuildArtifact,
-}
-
-impl BackendMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::EmitSource => "emit-source",
-            Self::BuildArtifact => "build-artifact",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendConfig {
-    pub target: BackendTarget,
     pub fol_model: BackendFolModel,
     pub machine_target: ResolvedTarget,
     pub build_profile: BackendBuildProfile,
-    pub mode: BackendMode,
     pub keep_build_dir: bool,
-    /// Optional validated auxiliary `no_std` Rust compilation. The default
-    /// backend route leaves this absent and is byte-for-byte unchanged.
-    pub auxiliary_rust_plan: Option<crate::auxiliary::BackendAuxiliaryRustPlan>,
     /// The measured C imports native code generation calls directly.
     pub linked_imports: Option<std::sync::Arc<fol_abi::LinkedImportSet>>,
     /// The resolved artifact plan this compilation is for.
@@ -222,10 +170,8 @@ pub struct BackendConfig {
     /// filename. `fol_model`, `machine_target`, and `build_profile` above stay
     /// for the routes that have no graph.
     pub artifact_plan: Option<fol_build::plan::ResolvedArtifactPlan>,
-    /// The ordered native link plan for this artifact.
-    ///
-    /// Rendered to structured `rustc` arguments; never concatenated into a raw
-    /// flag string. Absent on routes with no native inputs.
+    /// The ordered native link plan for this artifact, absent on routes with no
+    /// native inputs.
     pub native_link_plan: Option<fol_build::link_plan::NativeLinkPlan>,
     /// The artifact's declared ABI version and export allowlist.
     ///
@@ -240,14 +186,11 @@ pub struct BackendConfig {
 impl Default for BackendConfig {
     fn default() -> Self {
         Self {
-            target: BackendTarget::Rust,
             fol_model: BackendFolModel::Std,
             machine_target: ResolvedTarget::host()
                 .expect("fol-backend requires a supported concrete host target"),
             build_profile: BackendBuildProfile::Release,
-            mode: BackendMode::BuildArtifact,
             keep_build_dir: false,
-            auxiliary_rust_plan: None,
             linked_imports: None,
             artifact_plan: None,
             native_link_plan: None,
@@ -303,9 +246,6 @@ mod tests {
 
     #[test]
     fn backend_config_defaults_to_effective_std_runtime_tier() {
-        assert_eq!(BackendConfig::default().target, super::BackendTarget::Rust);
-        assert_eq!(super::BackendTarget::Rust.as_str(), "rust");
-        assert_eq!(super::BackendTarget::DirectDev.as_str(), "direct-dev");
         assert_eq!(BackendConfig::default().fol_model, BackendFolModel::Std);
         assert_eq!(BackendFolModel::Core.as_str(), "core");
         assert_eq!(BackendFolModel::Memo.as_str(), "memo");
@@ -317,7 +257,7 @@ mod tests {
     }
 
     #[test]
-    fn backend_runtime_tier_tracks_internal_effective_model_and_module_paths() {
+    fn backend_runtime_tier_tracks_internal_effective_model() {
         assert_eq!(
             BackendRuntimeTier::from(BackendFolModel::Core).as_str(),
             "core"
@@ -330,17 +270,42 @@ mod tests {
             BackendRuntimeTier::from(BackendFolModel::Std).as_str(),
             "std"
         );
+    }
+}
+
+#[cfg(test)]
+mod sanitizer_tests {
+    use super::{sanitizer_driver_flag, BackendConfig, BackendSanitizer, ResolvedTarget};
+
+    #[test]
+    fn a_sanitizer_list_is_sorted_deduplicated_and_closed() {
         assert_eq!(
-            BackendRuntimeTier::from(BackendFolModel::Core).runtime_module_path(),
-            "fol_runtime::core"
+            BackendSanitizer::parse_list("undefined,address,undefined").unwrap(),
+            vec![BackendSanitizer::Address, BackendSanitizer::Undefined]
         );
+        let error = BackendSanitizer::parse_list("address,thread").unwrap_err();
+        assert!(error.contains("unknown sanitizer 'thread'"), "{error}");
+        assert!(error.contains("address, undefined"), "{error}");
+    }
+
+    #[test]
+    fn only_linux_gnu_targets_link_a_sanitizer() {
+        let flag = |triple: &str, list: &str| {
+            sanitizer_driver_flag(&BackendConfig {
+                machine_target: ResolvedTarget::resolve(triple).unwrap(),
+                sanitizers: BackendSanitizer::parse_list(list).unwrap(),
+                ..BackendConfig::default()
+            })
+        };
         assert_eq!(
-            BackendRuntimeTier::from(BackendFolModel::Memo).runtime_module_path(),
-            "fol_runtime::memo"
+            flag("x86_64-unknown-linux-gnu", "undefined,address").unwrap(),
+            Some("-fsanitize=address,undefined".to_string())
         );
-        assert_eq!(
-            BackendRuntimeTier::from(BackendFolModel::Std).runtime_module_path(),
-            "fol_runtime::std"
+        let error = flag("x86_64-unknown-linux-musl", "address").unwrap_err();
+        assert!(
+            error.to_string().contains("only on Linux GNU targets")
+                && error.to_string().contains("x86_64-unknown-linux-musl"),
+            "{error}"
         );
     }
 }

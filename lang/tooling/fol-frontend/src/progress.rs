@@ -21,7 +21,6 @@ pub enum StageKind {
     Prove,
     Codegen,
     Runtime,
-    Compile,
     Link,
     Install,
     Test,
@@ -41,7 +40,6 @@ impl StageKind {
             Self::Prove => "Proving",
             Self::Codegen => "Codegen",
             Self::Runtime => "Runtime",
-            Self::Compile => "Compiling",
             Self::Link => "Linking",
             Self::Install => "Installing",
             Self::Test => "Testing",
@@ -61,7 +59,6 @@ impl StageKind {
             Self::Prove => "prove",
             Self::Codegen => "codegen",
             Self::Runtime => "runtime",
-            Self::Compile => "compile",
             Self::Link => "link",
             Self::Install => "install",
             Self::Test => "test",
@@ -79,7 +76,7 @@ impl StageKind {
             Self::Lower | Self::Codegen | Self::Emit => s.cyan().bold(),
             Self::Bind | Self::Prove => s.magenta().bold(),
             Self::Runtime | Self::Fetch | Self::Clean => s.yellow().bold(),
-            Self::Compile | Self::Link => s.bright_cyan().bold(),
+            Self::Link => s.bright_cyan().bold(),
             Self::Install | Self::Test => s.green().bold(),
         }
     }
@@ -534,22 +531,11 @@ where
                 );
                 handle.mark_cached();
             }
-            fol_backend::BackendProgressEvent::AuxCrateCompiling { name } => {
-                handle.set_stage(StageKind::Compile, name.clone(), None, false);
-            }
             fol_backend::BackendProgressEvent::CompileAndLink { product, target } => {
                 handle.set_stage(
                     StageKind::Link,
                     subject.clone(),
                     Some(format!("{product} · {target}")),
-                    true,
-                );
-            }
-            fol_backend::BackendProgressEvent::WasmLink { target } => {
-                handle.set_stage(
-                    StageKind::Link,
-                    subject.clone(),
-                    Some(format!("wasm · {target}")),
                     true,
                 );
             }

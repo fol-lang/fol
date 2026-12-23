@@ -7,13 +7,8 @@
 //! verify -- and it must not carry what the prefix happens to have lying
 //! around.
 //!
-//! The exclusion is the load-bearing part. FOL compiles through generated
-//! Rust, so a build tree contains `Cargo.toml` files, a `.rs` facade, and the
-//! GERC raw module. None of that is part of the C surface, and shipping it
-//! would publish an implementation detail as though it were an interface.
-//! Section 14's STOP names a public backend-Rust artifact as a reason V4
-//! cannot close, so this refuses rather than filters: a prefix that contains
-//! backend source is a bug upstream of packaging.
+//! A build tree also holds assembly and object files. They are not part of the
+//! C surface, so a prefix that contains one is refused.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -27,9 +22,8 @@ use crate::{
 /// What a release archive is allowed to contain, as top-level directories.
 const PUBLISHED_ROOTS: &[&str] = &["include", "lib", "share"];
 
-/// File names and extensions that mean backend source escaped into the prefix.
-const REFUSED_EXTENSIONS: &[&str] = &["rs"];
-const REFUSED_NAMES: &[&str] = &["Cargo.toml", "Cargo.lock"];
+/// File extensions of the build's intermediate files.
+const REFUSED_EXTENSIONS: &[&str] = &["s", "o"];
 
 pub fn abi_package_command(
     command: &AbiPackageCommand,
@@ -58,7 +52,7 @@ pub fn abi_package_command(
             PUBLISHED_ROOTS.join(", ")
         )));
     }
-    refuse_backend_source(&files)?;
+    refuse_intermediates(&files)?;
 
     // The manifest is what makes the archive self-describing: the target and
     // the two fingerprints come from it rather than from the packaging
@@ -348,21 +342,16 @@ fn collect_inner(
     Ok(())
 }
 
-/// Refuse a prefix carrying backend source.
-fn refuse_backend_source(files: &[PathBuf]) -> FrontendResult<()> {
+/// Refuse a prefix carrying intermediate files of a build.
+fn refuse_intermediates(files: &[PathBuf]) -> FrontendResult<()> {
     let offenders: Vec<String> = files
         .iter()
         .filter(|relative| {
-            let name = relative
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
             let extension = relative
                 .extension()
                 .map(|ext| ext.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            REFUSED_NAMES.contains(&name.as_str())
-                || REFUSED_EXTENSIONS.contains(&extension.as_str())
+            REFUSED_EXTENSIONS.contains(&extension.as_str())
         })
         .map(|relative| relative.display().to_string())
         .collect();
@@ -370,14 +359,10 @@ fn refuse_backend_source(files: &[PathBuf]) -> FrontendResult<()> {
         return Ok(());
     }
     Err(invalid(format!(
-        "the prefix contains backend source, which a release archive must not publish: {}",
+        "the prefix contains build intermediates, which a release archive must not publish: {}",
         offenders.join(", ")
     ))
-    .with_note(
-        "a C release archive carries headers, libraries, and manifests; the generated Rust \
-         facade and its Cargo files are implementation, not interface"
-            .to_string(),
-    ))
+    .with_note("a C release archive carries headers, libraries, and manifests".to_string()))
 }
 
 /// The one export manifest in the prefix.

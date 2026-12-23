@@ -319,7 +319,9 @@ fn emit_facts_fn(
     };
     let fn_sym = logic_facts_symbol(pkg_num, rel_id);
 
-    if let Some(global) = crate::logic::facts_global(ctx.workspace, package_id, logic, rel_id) {
+    if let Some(global) =
+        crate::direct::relations::facts_global(ctx.workspace, package_id, logic, rel_id)
+    {
         let glob_sym = ModuleContext::global_symbol(global.id);
         let mut b = FnBuilder::new(fn_sym.clone());
         b.emit_prologue(0);

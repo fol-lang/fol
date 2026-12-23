@@ -17,7 +17,6 @@ pub struct FrontendCli {
     pub std_root: Option<String>,
     pub package_store_root: Option<String>,
     pub dump_lowered: bool,
-    pub emit_rust: bool,
     pub keep_build_dir: bool,
     pub command: Option<FrontendCommand>,
 }
@@ -417,16 +416,14 @@ fn emit_help() -> String {
 {usage} fol code emit <COMMAND>
 
 {cmds}
-  {c0}  Emit generated Rust code
-  {c1}  Emit lowered IR
+  {c0}  Emit lowered IR
 
 {opts}
   {o0}, {o1}  Print help",
         usage = s("Usage:"),
         cmds = s("Commands:"),
         opts = s("Options:"),
-        c0 = cmd("rust", 7),
-        c1 = cmd("lowered", 7),
+        c0 = cmd("lowered", 7),
         o0 = opt("-h", 2),
         o1 = opt("--help", 6),
     )
@@ -476,7 +473,7 @@ fn code_subcommand_usage(sub: &str) -> String {
         "run" | "r" => "Usage: fol code run [OPTIONS] [PATH] [-- PROGRAM_ARGS...]",
         "test" | "t" => "Usage: fol code test [OPTIONS]",
         "check" | "c" | "verify" => "Usage: fol code check [OPTIONS] [PATH]",
-        "emit" | "e" | "gen" => "Usage: fol code emit <rust|lowered> [OPTIONS] [PATH]",
+        "emit" | "e" | "gen" => "Usage: fol code emit lowered [OPTIONS] [PATH]",
         "explain" => "Usage: fol code explain <CODE>",
         _ => "Usage: fol code <COMMAND> [OPTIONS]",
     }
@@ -556,7 +553,6 @@ fn parse_root(args: Vec<String>) -> Result<FrontendCli, ParseError> {
         std_root: None,
         package_store_root: None,
         dump_lowered: false,
-        emit_rust: false,
         keep_build_dir: false,
         command: None,
     };
@@ -660,7 +656,6 @@ fn parse_root_flag(
             cli.package_store_root = Some(cursor.take_value(token, "package-store-root")?)
         }
         "--dump-lowered" => cli.dump_lowered = true,
-        "--emit-rust" => cli.emit_rust = true,
         "--keep-build-dir" => cli.keep_build_dir = true,
         _ => return Err(ParseError::invalid(format!("unknown flag: {key}"))),
     }
@@ -1272,7 +1267,6 @@ fn parse_emit_command(cursor: &mut ArgCursor) -> Result<EmitCommand, ParseError>
         .advance()
         .ok_or_else(|| ParseError::help(emit_help()))?;
     let subcommand = match sub {
-        "rust" => EmitSubcommand::Rust(parse_emit_rust_command(cursor)?),
         "lowered" => EmitSubcommand::Lowered(parse_emit_lowered_command(cursor)?),
         _ => {
             return Err(ParseError::invalid_subcommand(format!(
@@ -1283,50 +1277,6 @@ fn parse_emit_command(cursor: &mut ArgCursor) -> Result<EmitCommand, ParseError>
     Ok(EmitCommand {
         command: subcommand,
     })
-}
-
-fn parse_emit_rust_command(cursor: &mut ArgCursor) -> Result<EmitRustCommand, ParseError> {
-    let mut cmd = EmitRustCommand::default();
-    while let Some(token) = cursor.peek() {
-        if is_flag(token) {
-            let token = cursor.advance().unwrap().to_string();
-            let (key, _) = split_eq(&token);
-            match key {
-                "--output" => {
-                    cmd.output.output =
-                        Some(parse_output_mode(&cursor.take_value(&token, "output")?)?)
-                }
-                "--profile" => {
-                    cmd.profile.profile =
-                        Some(parse_profile(&cursor.take_value(&token, "profile")?)?)
-                }
-                "--debug" => cmd.profile.debug = true,
-                "--release" => cmd.profile.release = true,
-                "--std-root" => cmd.roots.std_root = Some(cursor.take_value(&token, "std-root")?),
-                "--package-store-root" => {
-                    cmd.roots.package_store_root =
-                        Some(cursor.take_value(&token, "package-store-root")?)
-                }
-                "--keep-build-dir" => cmd.keep_build_dir = true,
-                "-h" | "--help" => {
-                    return Err(ParseError::help(
-                        "Usage: fol code emit rust [OPTIONS] [PATH]".to_string(),
-                    ))
-                }
-                _ => {
-                    return Err(ParseError::invalid(format!(
-                        "unknown flag for emit rust: {key}"
-                    )))
-                }
-            }
-        } else if cmd.target.input.is_none() {
-            cmd.target.input = Some(cursor.advance().unwrap().to_string());
-        } else {
-            break;
-        }
-    }
-    check_profile_conflicts(&cmd.profile)?;
-    Ok(cmd)
 }
 
 fn parse_emit_lowered_command(cursor: &mut ArgCursor) -> Result<EmitLoweredCommand, ParseError> {

@@ -1378,7 +1378,7 @@ mod escape_and_concurrency_tests {
         struct Failing;
         impl ActionExecutor for Failing {
             fn compile(&mut self, _artifact: &str, _staging: &Path) -> Result<(), String> {
-                Err("rustc said no".to_string())
+                Err("the compiler said no".to_string())
             }
             fn codegen(
                 &mut self,
@@ -1414,7 +1414,7 @@ mod escape_and_concurrency_tests {
             matches!(error, MaterializeError::DelegatedActionFailed { .. }),
             "expected a delegated failure, got: {error}"
         );
-        assert!(error.to_string().contains("rustc said no"));
+        assert!(error.to_string().contains("the compiler said no"));
         assert!(!published.exists(), "nothing may be published");
     }
 

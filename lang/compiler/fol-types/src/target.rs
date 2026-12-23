@@ -105,9 +105,7 @@ pub enum Endianness {
 
 /// How much of the pipeline is proven for a target.
 ///
-/// A tier is not a promise that
-/// `rustc` accepts the triple — it records whether FOL's own gate builds,
-/// links, and runs there.
+/// A tier records whether FOL's own gate builds, links, and runs there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TargetTier {
     /// Release-blocking: the interop gate refuses to run without it.
@@ -596,10 +594,7 @@ impl ResolvedTarget {
     /// Whether V4 builds for this target at all.
     ///
     /// An experimental target resolves so that a diagnostic can name it, and
-    /// stops there. Letting one through means creating output directories and
-    /// launching `rustc`, which then fails with its own error about a missing
-    /// standard library and advice to run `rustup` -- advice this project does
-    /// not follow.
+    /// stops there.
     pub fn is_buildable(&self) -> bool {
         !matches!(self.facts.tier, TargetTier::Experimental)
     }

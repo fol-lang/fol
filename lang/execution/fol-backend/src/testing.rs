@@ -8,7 +8,7 @@ use fol_package::{PackageConfig, PackageSession};
 use fol_parser::ast::SyntaxOrigin;
 use fol_resolver::{PackageIdentity, PackageSourceKind, SourceUnitId, SymbolId};
 use fol_typecheck::Typechecker;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 pub(crate) fn sample_lowered_workspace() -> LoweredWorkspace {
@@ -229,29 +229,6 @@ pub(crate) fn package_identity(name: &str, kind: PackageSourceKind, root: &str) 
         canonical_root: root.to_string(),
         display_name: name.to_string(),
     }
-}
-
-/// The module name the sample workspace's local package mangles to. Local
-/// module names carry a digest of the package root, so tests name it this way
-/// rather than spelling the digest out.
-pub(crate) fn sample_local_module_name() -> String {
-    crate::mangle_package_module_name(&package_identity(
-        "shared",
-        PackageSourceKind::Local,
-        "/workspace/shared",
-    ))
-}
-
-pub(crate) fn distinct_namespaces(workspace: &LoweredWorkspace) -> BTreeSet<String> {
-    workspace
-        .packages()
-        .flat_map(|package| {
-            package
-                .source_units
-                .iter()
-                .map(|unit| unit.namespace.clone())
-        })
-        .collect()
 }
 
 pub(crate) fn lowered_workspace_from_entry_path(path: &Path) -> LoweredWorkspace {

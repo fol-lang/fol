@@ -124,20 +124,12 @@ static COMMAND_TREE: &[CmdEntry] = &[
                 name: "emit",
                 aliases: &["e", "gen"],
                 hidden: false,
-                subcommands: &[
-                    CmdEntry {
-                        name: "rust",
-                        aliases: &[],
-                        hidden: false,
-                        subcommands: &[],
-                    },
-                    CmdEntry {
-                        name: "lowered",
-                        aliases: &[],
-                        hidden: false,
-                        subcommands: &[],
-                    },
-                ],
+                subcommands: &[CmdEntry {
+                    name: "lowered",
+                    aliases: &[],
+                    hidden: false,
+                    subcommands: &[],
+                }],
             },
             CmdEntry {
                 name: "explain",
@@ -836,10 +828,10 @@ mod tests {
     #[test]
     fn internal_complete_matches_follow_subcommand_context() {
         let code_emit =
-            internal_complete_matches(&["code".to_string(), "emit".to_string(), "r".to_string()]);
+            internal_complete_matches(&["code".to_string(), "emit".to_string(), "l".to_string()]);
         let work = internal_complete_matches(&["work".to_string(), "i".to_string()]);
 
-        assert!(code_emit.contains(&"rust".to_string()));
+        assert!(code_emit.contains(&"lowered".to_string()));
         assert!(work.contains(&"info".to_string()));
     }
 

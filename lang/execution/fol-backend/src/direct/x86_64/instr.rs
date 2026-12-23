@@ -3484,7 +3484,7 @@ fn emit_instruction(
             };
             let res_off = em.local_off(res_id)?;
             let op_ty = em.local_type(*operand)?;
-            // Preserve Named aliases so .type_name matches the Rust backend spelling.
+            // A type alias keeps its own name in .type_name.
             let peeled = ctx.peel_owned_and_borrowed_preserve_named(op_ty);
             let spelling = ctx.workspace.type_table().render_type(peeled);
             let sym = ctx.intern_str(spelling.as_bytes());
@@ -10706,7 +10706,7 @@ fn emit_query(
                 .program()
                 .relation(*relation)
                 .column_types();
-            let cached = crate::logic::stratum_of(logic_tbl, *relation)
+            let cached = crate::direct::relations::stratum_of(logic_tbl, *relation)
                 .is_some_and(|stratum| stratum.cached);
             let rel_sym = logic::logic_relation_symbol(pkg.id.0, *relation);
 

@@ -500,8 +500,7 @@ pub(crate) fn type_linear_container_literal(
         _ => None,
     });
     let element_nodes = container_elements(elements);
-    // Fixed-size arrays must match their declared size exactly; letting a
-    // mismatch through leaks a raw rustc failure at emission.
+    // Fixed-size arrays must match their declared size exactly.
     if let Some(ExpectedContainerShape::Array {
         size: Some(expected_size),
         ..

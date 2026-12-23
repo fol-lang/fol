@@ -19,7 +19,6 @@ pub fn dispatch_cli(
                 package_store_root: cli.package_store_root.clone(),
                 mode: DirectCompileMode::Auto {
                     dump_lowered: cli.dump_lowered,
-                    emit_rust: cli.emit_rust,
                     keep_build_dir: cli.keep_build_dir,
                 },
             },
@@ -195,21 +194,6 @@ pub fn dispatch_direct_grouped_command(
                 )
             }
             CodeSubcommand::Emit(command) => match &command.command {
-                EmitSubcommand::Rust(emit) => {
-                    let routed =
-                        config_for_roots_keep_build(config, &emit.roots, emit.keep_build_dir);
-                    crate::run_direct_compile(
-                        &DirectCompileConfig {
-                            input: emit.target.input.clone().unwrap_or_default(),
-                            std_root: emit.roots.std_root.clone(),
-                            package_store_root: emit.roots.package_store_root.clone(),
-                            mode: DirectCompileMode::EmitRust {
-                                keep_build_dir: routed.keep_build_dir,
-                            },
-                        },
-                        &routed,
-                    )
-                }
                 EmitSubcommand::Lowered(emit) => crate::run_direct_compile(
                     &DirectCompileConfig {
                         input: emit.target.input.clone().unwrap_or_default(),
@@ -308,10 +292,6 @@ pub fn dispatch_workspace_command(
                 )
             }
             CodeSubcommand::Emit(command) => match &command.command {
-                EmitSubcommand::Rust(emit) => compile::emit_rust_with_config(
-                    workspace,
-                    &config_for_roots_keep_build(config, &emit.roots, emit.keep_build_dir),
-                ),
                 EmitSubcommand::Lowered(emit) => compile::emit_lowered_with_config(
                     workspace,
                     &config_for_roots(config, &emit.roots),
@@ -383,7 +363,6 @@ fn dispatch_workspace_code_route(
 
 fn emit_has_direct_target(command: &EmitCommand) -> bool {
     match &command.command {
-        EmitSubcommand::Rust(emit) => emit.target.input.is_some(),
         EmitSubcommand::Lowered(emit) => emit.target.input.is_some(),
     }
 }
@@ -438,9 +417,7 @@ pub fn discovered_root_for_command(
         _ => None,
     };
     match explicit {
-        // Absolute, because the generated crate is addressed from this root
-        // while the process keeps its own current directory — a relative root
-        // makes rustc look for the crate beside the caller instead.
+        // Absolute, because the process keeps its own current directory.
         Some(path) => crate::require_discovered_root(
             &path
                 .canonicalize()
@@ -463,7 +440,6 @@ pub(crate) fn package_directory_target(command: &cli::CodeCommand) -> Option<std
         CodeSubcommand::Run(command) => command.target.input.as_deref(),
         CodeSubcommand::Check(command) => command.target.input.as_deref(),
         CodeSubcommand::Emit(command) => match &command.command {
-            EmitSubcommand::Rust(emit) => emit.target.input.as_deref(),
             EmitSubcommand::Lowered(emit) => emit.target.input.as_deref(),
         },
         _ => None,
@@ -559,7 +535,6 @@ where
                     package_store_root: cli.package_store_root.clone(),
                     mode: DirectCompileMode::Auto {
                         dump_lowered: cli.dump_lowered,
-                        emit_rust: cli.emit_rust,
                         keep_build_dir: cli.keep_build_dir,
                     },
                 },

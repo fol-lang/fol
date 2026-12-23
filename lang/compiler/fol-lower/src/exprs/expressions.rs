@@ -3445,8 +3445,7 @@ fn lower_binary_op(
         right,
     );
     // Typecheck shaped a literal operand from the other side, so lowering emits
-    // it in that shape too; otherwise the literal reached rustc as a `char`
-    // against a `FolStr`.
+    // it in that shape too.
     let literal_left = is_literal_operand(left);
     let is_comparison = matches!(
         op,

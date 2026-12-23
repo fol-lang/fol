@@ -1,18 +1,17 @@
 //! The part of FOL that programs without an operating system may use, and the
 //! checks on their build plans and images.
 
-use crate::{
-    instructions::portable_callback, BackendConfig, BackendError, BackendErrorKind, BackendResult,
-    BackendSession,
-};
+use crate::{BackendConfig, BackendError, BackendErrorKind, BackendResult, BackendSession};
+use asma::target::Arch;
 use fol_build::{
     artifact::BuildArtifactFolModel, option::BuildOptimizeMode, plan::ResolvedArtifactKind,
 };
 use fol_intrinsics::{intrinsic_by_id, is_rv64_user_device, IntrinsicId};
 use fol_lower::{
     control::{LoweredBinaryOp, LoweredLinearKind, LoweredOperand},
-    LoweredBuiltinType, LoweredGlobal, LoweredInstrKind, LoweredRoutine, LoweredTerminator,
-    LoweredType, LoweredTypeId, LoweredWorkspace,
+    ForeignCallbacks, LoweredBuiltinType, LoweredGlobal, LoweredInstrKind, LoweredRoutine,
+    LoweredRoutineType, LoweredTerminator, LoweredType, LoweredTypeId, LoweredTypeTable,
+    LoweredWorkspace,
 };
 use fol_types::TargetBoard;
 use std::collections::BTreeSet;
@@ -41,8 +40,7 @@ pub(crate) fn validate_config(config: &BackendConfig, board: TargetBoard) -> Bac
             "requires an executable with matching board target, core model and checked profile",
         ));
     }
-    if config.auxiliary_rust_plan.is_some()
-        || config.abi_exports.is_some()
+    if config.abi_exports.is_some()
         || !config.sanitizers.is_empty()
         || !plan.installs.is_empty()
         || !plan.link_plan.linked_artifacts.is_empty()
@@ -198,17 +196,41 @@ fn validate_type(
     }
 }
 
-#[cfg(test)]
-pub(crate) fn validate_routine_for_test(
-    workspace: &LoweredWorkspace,
-    environment: PortableEnvironment,
-    routine: &LoweredRoutine,
-    seen: &mut BTreeSet<LoweredTypeId>,
-) -> BackendResult<()> {
-    validate_routine(workspace, environment, routine, seen)
+/// Whether a call lends one callback whose context is its own argument.
+fn has_plain_context(callbacks: &ForeignCallbacks) -> bool {
+    callbacks.callback_args.len() == 1
+        && callbacks.callback_context
+        && callbacks.callback_keeper_record.is_none()
+        && callbacks.releases_kept.is_none()
+        && callbacks.written_arg.is_none()
+        && !callbacks.callback_keeper_context
+        && callbacks.callback_context_setter.is_none()
+        && !callbacks.callback_kept_by_return
+        && !callbacks.callback_table_kept
 }
 
-fn validate_routine(
+/// Whether a routine takes and returns only scalars and cannot report.
+fn scalar_signature(table: &LoweredTypeTable, signature: &LoweredRoutineType) -> bool {
+    signature.error_type.is_none()
+        && signature
+            .params
+            .iter()
+            .copied()
+            .chain(signature.return_type)
+            .all(|id| {
+                matches!(
+                    table.get(id),
+                    Some(LoweredType::Builtin(
+                        LoweredBuiltinType::Int(_)
+                            | LoweredBuiltinType::Float(_)
+                            | LoweredBuiltinType::Bool
+                            | LoweredBuiltinType::Char(_)
+                    ))
+                )
+            })
+}
+
+pub(super) fn validate_routine(
     workspace: &LoweredWorkspace,
     environment: PortableEnvironment,
     routine: &LoweredRoutine,
@@ -236,48 +258,24 @@ fn validate_routine(
                 routine.name
             )));
         }
-        let target_arch = match environment {
-            PortableEnvironment::Board(TargetBoard::Mps2An386)
-            | PortableEnvironment::CArchive { .. } => fol_types::TargetArch::ThumbV7em,
-            PortableEnvironment::Board(TargetBoard::QemuVirtRv64) => {
-                fol_types::TargetArch::Riscv64Gc
-            }
-            PortableEnvironment::Browser => fol_types::TargetArch::Wasm32,
-        };
-        let (feature_arms, baseline_arm) =
-            crate::emit::asm_object::matching_asm_arms(spec, target_arch);
-        if !feature_arms.is_empty() {
+        let on_riscv = matches!(
+            environment,
+            PortableEnvironment::Board(TargetBoard::QemuVirtRv64)
+        );
+        let mut arms = spec
+            .arms
+            .iter()
+            .filter(|arm| on_riscv && Arch::parse(&arm.arch) == Some(Arch::Riscv64))
+            .peekable();
+        if arms.peek().is_none() && !spec.has_fallback {
             return Err(reject(format!(
-                "does not support out-of-line feature-dispatched asm in '{}'",
+                "does not support asm routine '{}' without a compatible fallback",
                 routine.name
             )));
         }
-        if let Some(arm) = baseline_arm {
-            let full_params: Vec<LoweredTypeId> = routine
-                .receiver_type
-                .into_iter()
-                .chain(signature.params.iter().copied())
-                .collect();
-            let inlinable = spec.inline_hint
-                && signature.error_type.is_none()
-                && crate::emit::asm_object::can_inline_asm_body(
-                    spec,
-                    arm,
-                    &full_params,
-                    signature.return_type,
-                    workspace.type_table(),
-                    target_arch,
-                )
-                .is_some();
-            if !inlinable {
-                return Err(reject(format!(
-                    "does not support out-of-line asm routine '{}'",
-                    routine.name
-                )));
-            }
-        } else if !spec.has_fallback {
+        if arms.any(|arm| !arm.features.is_empty()) {
             return Err(reject(format!(
-                "does not support asm routine '{}' without a compatible fallback",
+                "does not support feature-dispatched asm in '{}'",
                 routine.name
             )));
         }
@@ -302,7 +300,7 @@ fn validate_routine(
         let Some(id) = local.type_id else { continue };
         if managed_archive(environment) && routine.recoverable_error_type(local.id).is_none() {
             if let Some(LoweredType::Routine(signature)) = workspace.type_table().get(id) {
-                if portable_callback::scalar_signature(workspace.type_table(), signature) {
+                if scalar_signature(workspace.type_table(), signature) {
                     continue;
                 }
             }
@@ -390,9 +388,7 @@ fn portable_operation(kind: &LoweredInstrKind, environment: PortableEnvironment)
                 ..
             } = fc.as_ref();
             managed_archive(environment)
-                && (callbacks.as_ref() == &Default::default()
-                    || portable_callback::scoped_context(callbacks)
-                    || portable_callback::retained_context(callbacks))
+                && (callbacks.as_ref() == &Default::default() || has_plain_context(callbacks))
                 && buffer_args.is_empty()
                 && string_args.is_empty()
                 && callbacks.raw_bytes_args.is_empty()

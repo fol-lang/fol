@@ -5,7 +5,7 @@ use super::portable::{io_failure, validate_workspace, PortableEnvironment, Stagi
 use super::thumb;
 use crate::{
     BackendArtifact, BackendBuildProfile, BackendConfig, BackendError, BackendErrorKind,
-    BackendFolModel, BackendMode, BackendResult, BackendSession,
+    BackendFolModel, BackendResult, BackendSession,
 };
 use fol_build::{
     artifact::BuildArtifactFolModel,
@@ -94,9 +94,6 @@ pub(crate) fn emit_c_archive(
     config: &BackendConfig,
     output_root: &Path,
 ) -> BackendResult<BackendArtifact> {
-    if config.mode != BackendMode::BuildArtifact {
-        return Err(refuse("requires backend build-artifact mode"));
-    }
     let plan = validate_config(config)?;
     let archive_name = archive_name(plan)?;
     let imports = config.linked_imports.as_deref();
@@ -167,7 +164,7 @@ pub(crate) fn emit_c_archive(
         }
     }
     Ok(BackendArtifact::CompiledBinary {
-        crate_root: String::new(),
+        build_dir: None,
         binary_path: binary.display().to_string(),
     })
 }

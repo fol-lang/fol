@@ -300,7 +300,7 @@ fun[] main(): int = {
         &fol_backend::BackendConfig::default(),
         &build_dir,
     )
-    .expect("build generated crate");
+    .expect("build program");
     let bin = match built {
         fol_backend::BackendArtifact::CompiledBinary { binary_path, .. } => binary_path,
         other => panic!("expected CompiledBinary, got {other:?}"),

@@ -2,11 +2,11 @@ use super::args::{
     BuildCommand, BuildOptionArgs, BuildStepArgs, CheckCommand, CodeCommand, CodeSubcommand,
     CompileRootArgs, CompleteCommand, CompletionCommand, CompletionShellArg, DirectTargetArg,
     EditorFormatCommand, EditorPathCommand, EditorReferenceCommand, EditorRenameCommand,
-    EmitCommand, EmitLoweredCommand, EmitRustCommand, EmitSubcommand, ExplainCommand, FetchCommand,
-    FrontendCommand, FrontendOutputArgs, FrontendProfile, FrontendProfileArgs, InitCommand,
-    NewCommand, PackCommand, PackSubcommand, ProofSubcommand, RunCommand, TestCommand, ToolCommand,
-    ToolSubcommand, TreeCommand, TreeGenerateCommand, TreeSubcommand, UnitCommand, UpdateCommand,
-    WorkCommand, WorkSubcommand,
+    EmitCommand, EmitLoweredCommand, EmitSubcommand, ExplainCommand, FetchCommand, FrontendCommand,
+    FrontendOutputArgs, FrontendProfile, FrontendProfileArgs, InitCommand, NewCommand, PackCommand,
+    PackSubcommand, ProofSubcommand, RunCommand, TestCommand, ToolCommand, ToolSubcommand,
+    TreeCommand, TreeGenerateCommand, TreeSubcommand, UnitCommand, UpdateCommand, WorkCommand,
+    WorkSubcommand,
 };
 use super::parser::{FrontendCli, ParseErrorKind};
 use crate::test_env::EnvironmentGuard;
@@ -91,19 +91,8 @@ fn run_command_preserves_passthrough_args() {
 
 #[test]
 fn emit_subcommands_parse_through_derive_tree() {
-    let rust = parse_clean(&["fol", "code", "emit", "rust"]);
     let lowered = parse_clean(&["fol", "code", "emit", "lowered"]);
 
-    assert_eq!(
-        rust.command,
-        Some(FrontendCommand::Code(CodeCommand {
-            output: default_output_args(),
-            profile: default_profile_args(),
-            command: CodeSubcommand::Emit(EmitCommand {
-                command: EmitSubcommand::Rust(EmitRustCommand::default()),
-            }),
-        }))
-    );
     assert_eq!(
         lowered.command,
         Some(FrontendCommand::Code(CodeCommand {
@@ -398,12 +387,12 @@ fn top_level_explain_command_is_removed() {
 
 #[test]
 fn internal_complete_command_parses_optional_current_token() {
-    let cli = parse_clean(&["fol", "_complete", "code", "emit", "ru"]);
+    let cli = parse_clean(&["fol", "_complete", "code", "emit", "lo"]);
 
     assert_eq!(
         cli.command,
         Some(FrontendCommand::Complete(CompleteCommand {
-            tokens: vec!["code".to_string(), "emit".to_string(), "ru".to_string()],
+            tokens: vec!["code".to_string(), "emit".to_string(), "lo".to_string()],
         }))
     );
 }
@@ -419,7 +408,7 @@ fn visible_aliases_parse_to_the_same_root_commands() {
     let tool = parse_clean(&["fol", "t", "clean"]);
     let fetch = parse_clean(&["fol", "pack", "sync"]);
     let update = parse_clean(&["fol", "pack", "upgrade"]);
-    let emit = parse_clean(&["fol", "code", "gen", "rust"]);
+    let emit = parse_clean(&["fol", "code", "gen", "lowered"]);
     let clean = parse_clean(&["fol", "tool", "purge"]);
 
     assert_eq!(
@@ -458,7 +447,7 @@ fn visible_aliases_parse_to_the_same_root_commands() {
             output: default_output_args(),
             profile: default_profile_args(),
             command: CodeSubcommand::Emit(EmitCommand {
-                command: EmitSubcommand::Rust(EmitRustCommand::default()),
+                command: EmitSubcommand::Lowered(EmitLoweredCommand::default()),
             }),
         }))
     );
@@ -626,7 +615,7 @@ fn conflicting_profile_flags_are_rejected_in_every_position() {
         &["fol", "code", "run", "--debug", "--release"],
         &["fol", "code", "check", "--debug", "--release"],
         &["fol", "code", "test", "--debug", "--release"],
-        &["fol", "code", "emit", "rust", "--debug", "--release"],
+        &["fol", "code", "emit", "lowered", "--debug", "--release"],
     ];
 
     for args in cases {
@@ -815,7 +804,6 @@ fn help_output_keeps_global_mode_flags_hidden() {
 
     // Root help should not show internal flags
     assert!(!help.contains("--dump-lowered"));
-    assert!(!help.contains("--emit-rust"));
     assert!(!help.contains("--build-option"));
     assert!(!help.contains("FILE_OR_FOLDER"));
 }
@@ -1118,7 +1106,6 @@ fn fetch_and_locked_workflow_flags_parse_on_commands() {
 
 #[test]
 fn emit_subcommands_own_their_specific_flags() {
-    let rust = parse_clean(&["fol", "code", "emit", "rust", "--keep-build-dir", "demo"]);
     let lowered = parse_clean(&[
         "fol",
         "code",
@@ -1129,24 +1116,6 @@ fn emit_subcommands_own_their_specific_flags() {
         "demo",
     ]);
 
-    assert_eq!(
-        rust.command,
-        Some(FrontendCommand::Code(CodeCommand {
-            output: default_output_args(),
-            profile: default_profile_args(),
-            command: CodeSubcommand::Emit(EmitCommand {
-                command: EmitSubcommand::Rust(EmitRustCommand {
-                    output: default_output_args(),
-                    profile: default_profile_args(),
-                    target: DirectTargetArg {
-                        input: Some("demo".to_string()),
-                    },
-                    roots: CompileRootArgs::default(),
-                    keep_build_dir: true,
-                }),
-            }),
-        }))
-    );
     assert_eq!(
         lowered.command,
         Some(FrontendCommand::Code(CodeCommand {
@@ -1201,10 +1170,6 @@ fn a_stray_positional_is_rejected_by_every_subcommand() {
         ),
         (vec!["fol", "code", "test", "stray"], "stray"),
         (vec!["fol", "code", "explain", "T1003", "R1003"], "R1003"),
-        (
-            vec!["fol", "code", "emit", "rust", "good.fol", "stray"],
-            "stray",
-        ),
         (
             vec!["fol", "code", "emit", "lowered", "good.fol", "stray"],
             "stray",
@@ -1280,8 +1245,8 @@ fn help_flags_print_usage_instead_of_running_the_command() {
         (vec!["fol", "code", "run", "--help"], "fol code run"),
         (vec!["fol", "code", "test", "--help"], "fol code test"),
         (
-            vec!["fol", "code", "emit", "rust", "-h"],
-            "fol code emit rust",
+            vec!["fol", "code", "emit", "lowered", "-h"],
+            "fol code emit lowered",
         ),
         (vec!["fol", "work", "info", "--help"], "fol work info"),
         (vec!["fol", "work", "list", "-h"], "fol work list"),

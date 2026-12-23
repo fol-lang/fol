@@ -208,7 +208,7 @@ fn build_wasm_frame(
     let frame_size = u32::try_from(align_up(cursor, 16)).map_err(|_| {
         BackendError::new(BackendErrorKind::InvalidInput, "wasm32 frame size overflow")
     })?;
-    let max_frame = (crate::emit::wasm::STACK_BYTES as u32) - 16;
+    let max_frame = (super::module::STACK_BYTES as u32) - 16;
     if frame_size > max_frame {
         return Err(BackendError::new(
             BackendErrorKind::InvalidInput,

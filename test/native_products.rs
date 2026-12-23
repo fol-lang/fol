@@ -421,11 +421,9 @@ pro[] main(): int = {
             .arg(store_root())
             .current_dir(&exe_pkg)
             .env("PATH", &sterile_bin)
-            .env("FOL_BACKEND", "direct")
             .env("FOL_CACHE_DIR", &empty_cache)
             .env_remove("FOL_FREESTANDING_RUSTC")
-            .env_remove("FOL_LOCAL_RUNTIME_CACHE")
-            .env_remove("FOL_BACKEND_RUNTIME_PATH");
+            .env_remove("FOL_LOCAL_RUNTIME_CACHE");
         if release {
             cmd.arg("--release");
         }
@@ -452,11 +450,9 @@ pro[] main(): int = {
             .arg(store_root())
             .current_dir(&lib_pkg)
             .env("PATH", &sterile_bin)
-            .env("FOL_BACKEND", "direct")
             .env("FOL_CACHE_DIR", &empty_cache)
             .env_remove("FOL_FREESTANDING_RUSTC")
             .env_remove("FOL_LOCAL_RUNTIME_CACHE")
-            .env_remove("FOL_BACKEND_RUNTIME_PATH")
             .output()
             .expect("folc lib build");
         assert!(
@@ -528,11 +524,9 @@ pro[] main(): int = {
         .arg(store_root())
         .current_dir(&wasm_pkg)
         .env("PATH", &sterile_bin)
-        .env("FOL_BACKEND", "direct")
         .env("FOL_CACHE_DIR", &empty_cache)
         .env_remove("FOL_FREESTANDING_RUSTC")
         .env_remove("FOL_LOCAL_RUNTIME_CACHE")
-        .env_remove("FOL_BACKEND_RUNTIME_PATH")
         .output()
         .expect("folc wasm build");
     assert!(
@@ -613,11 +607,9 @@ fn pure_fol_core_runtime_compiles_without_rustc_and_runs_user_program() {
         .args(["code", "build"])
         .current_dir(&rt_work)
         .env("PATH", &sterile_bin)
-        .env("FOL_BACKEND", "direct")
         .env("FOL_CACHE_DIR", &empty_cache)
         .env_remove("FOL_FREESTANDING_RUSTC")
         .env_remove("FOL_LOCAL_RUNTIME_CACHE")
-        .env_remove("FOL_BACKEND_RUNTIME_PATH")
         .output()
         .expect("build pure-FOL runtime");
     assert!(
@@ -706,11 +698,9 @@ fn pure_fol_core_runtime_compiles_without_rustc_and_runs_user_program() {
         .arg(store_root())
         .current_dir(&app_dir)
         .env("PATH", &sterile_bin)
-        .env("FOL_BACKEND", "direct")
         .env("FOL_CACHE_DIR", &empty_cache)
         .env_remove("FOL_FREESTANDING_RUSTC")
         .env_remove("FOL_LOCAL_RUNTIME_CACHE")
-        .env_remove("FOL_BACKEND_RUNTIME_PATH")
         .output()
         .expect("build user app with pure-FOL runtime");
     assert!(
@@ -771,11 +761,9 @@ fn pure_fol_core_runtime_compiles_without_rustc_and_runs_user_program() {
         .args(["code", "build", "--release"])
         .current_dir(&trap_dir)
         .env("PATH", &sterile_bin)
-        .env("FOL_BACKEND", "direct")
         .env("FOL_CACHE_DIR", &empty_cache)
         .env_remove("FOL_FREESTANDING_RUSTC")
         .env_remove("FOL_LOCAL_RUNTIME_CACHE")
-        .env_remove("FOL_BACKEND_RUNTIME_PATH")
         .output()
         .expect("build trap app");
     assert!(trap_build.status.success(), "trap app should build");
@@ -905,7 +893,6 @@ fn assert_prints(name: &str, source: &str, expected: &str) {
             .arg(store_root())
             .args(profile)
             .current_dir(&package)
-            .env("FOL_BACKEND", "direct")
             .env("FOL_CACHE_DIR", fixture.path().join("cache"))
             .output()
             .expect("folc runs");

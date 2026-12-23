@@ -4581,10 +4581,7 @@ pub(crate) fn checked_type_blocks_ordering(
             .values()
             .filter_map(|variant| *variant)
             .any(|variant| blocks(variant, visited)),
-        // A generic parameter is orderable only if it promises to be. Without
-        // the bound the routine may be instantiated with a `flt` and the
-        // `BTreeSet`/`BTreeMap` requirement surfaces as a rustc error against
-        // generated code the author never wrote.
+        // A generic parameter is orderable only if it promises to be.
         CheckedType::Declared {
             symbol,
             kind: crate::DeclaredTypeKind::GenericParameter,

@@ -5,8 +5,7 @@
 //! now because a sanitizer lane added *after* those slices would only ever
 //! confirm what was already believed; added before, it can contradict them.
 //!
-//! What is instrumented is the **C side**, in both directions. Generated Rust
-//! is not: the pinned stable rustc refuses `-Zsanitizer`.
+//! What is instrumented is the **C side**, in both directions. FOL code is not.
 //!
 //! - Export: the consumer is compiled with `-fsanitize=address,undefined` and
 //!   linked against the FOL static library.

@@ -1,7 +1,7 @@
 //! Conservative eligibility analysis and transitive reachability planner for the direct backend.
 
 use super::layout::LayoutCache;
-use crate::{BackendConfig, BackendMode, BackendProductKind, BackendSession};
+use crate::{BackendConfig, BackendProductKind, BackendSession};
 use fol_intrinsics::{intrinsic_by_id, IntrinsicArity};
 use fol_lower::{
     FinalizeEachForm, LoweredAsmSpec, LoweredBinaryOp, LoweredBuiltinType, LoweredForeignCall,
@@ -1151,12 +1151,6 @@ pub fn check_wasm32_direct_eligibility(
     session: &BackendSession,
     config: &BackendConfig,
 ) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
-    if config.mode != BackendMode::BuildArtifact {
-        return Err(DirectIneligibleReason::new(
-            "wasm32-mode",
-            format!("mode '{}' is not build-artifact", config.mode.as_str()),
-        ));
-    }
     if config.machine_target.arch() != TargetArch::Wasm32
         || config.machine_target.execution() != TargetExecution::BrowserWasm
     {
@@ -1174,14 +1168,10 @@ pub fn check_wasm32_direct_eligibility(
             "browser Wasm direct backend requires core FOL model",
         ));
     }
-    if config.board().is_some()
-        || config.auxiliary_rust_plan.is_some()
-        || config.abi_exports.is_some()
-        || !config.sanitizers.is_empty()
-    {
+    if config.board().is_some() || config.abi_exports.is_some() || !config.sanitizers.is_empty() {
         return Err(DirectIneligibleReason::new(
             "wasm32-config",
-            "browser Wasm direct backend rejects boards, auxiliary crates, C ABI exports, and sanitizers",
+            "browser Wasm direct backend rejects boards, C ABI exports, and sanitizers",
         ));
     }
     check_pure_fol_object_entry_eligibility(session, config, TargetArch::Wasm32)
@@ -1359,12 +1349,6 @@ fn check_workspace_eligibility(
 }
 
 fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectIneligibleReason> {
-    if config.mode != BackendMode::BuildArtifact {
-        return Err(DirectIneligibleReason::new(
-            "mode",
-            format!("mode '{}' is not build-artifact", config.mode.as_str()),
-        ));
-    }
     let allow_rv64_object = config.machine_target.arch() == TargetArch::Riscv64Gc
         && config.machine_target.object_format() == ObjectFormat::Elf
         && config.board().is_none()
@@ -1401,14 +1385,6 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
                 config.machine_target.as_str()
             ),
         ));
-    }
-    if let (Some(aux), None) = (&config.auxiliary_rust_plan, &config.linked_imports) {
-        if !aux.crates().is_empty() || aux.entry_call().is_some() {
-            return Err(DirectIneligibleReason::new(
-                "auxiliary-plan",
-                "auxiliary crate compilation is not handled by the direct backend",
-            ));
-        }
     }
     if config.abi_exports.is_some() {
         if is_pure_fol_arch(config.machine_target.arch()) {
@@ -1980,7 +1956,7 @@ impl<'a> EligibilityChecker<'a> {
             fol_logic::RelationKind::Facts(_) => {
                 self.reachable_logic_facts.insert((package.clone(), rel_id));
                 if let Some(global) =
-                    crate::logic::facts_global(self.workspace, package, logic, rel_id)
+                    super::relations::facts_global(self.workspace, package, logic, rel_id)
                 {
                     self.enqueue_global(global.id);
                 }
@@ -2000,7 +1976,7 @@ impl<'a> EligibilityChecker<'a> {
             fol_logic::RelationKind::Rules(_) => {
                 self.reachable_logic_relations
                     .insert((package.clone(), rel_id));
-                let stratum = crate::logic::stratum_of(logic, rel_id).ok_or_else(|| {
+                let stratum = super::relations::stratum_of(logic, rel_id).ok_or_else(|| {
                     DirectIneligibleReason::new(
                         "logic-missing-stratum",
                         format!("rule relation '{}' has no lowered stratum", relation.name),
@@ -4785,8 +4761,7 @@ mod tests {
     use super::check_direct_eligibility;
     use crate::testing::{lowered_workspace_from_entry_path, package_identity};
     use crate::{
-        BackendBuildProfile, BackendConfig, BackendMode, BackendSanitizer, BackendSession,
-        BackendTarget, ResolvedTarget,
+        BackendBuildProfile, BackendConfig, BackendSanitizer, BackendSession, ResolvedTarget,
     };
     use fol_intrinsics::intrinsic_by_canonical_name;
     use fol_lower::{
@@ -4804,9 +4779,7 @@ mod tests {
 
     fn debug_direct_config() -> BackendConfig {
         BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             ..BackendConfig::default()
         }
     }
@@ -4868,15 +4841,6 @@ mod tests {
     fn config_preconditions_name_what_they_refuse() {
         let session =
             session_from_fol("elig_precond", "fun[] main(): int = {\n    return 0;\n};\n");
-
-        let mut emit_cfg = debug_direct_config();
-        emit_cfg.mode = BackendMode::EmitSource;
-        assert_eq!(
-            check_direct_eligibility(&session, &emit_cfg)
-                .unwrap_err()
-                .code,
-            "mode"
-        );
 
         let mut san_cfg = debug_direct_config();
         san_cfg.sanitizers = vec![BackendSanitizer::Address];

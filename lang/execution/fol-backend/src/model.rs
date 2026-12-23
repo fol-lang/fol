@@ -1,10 +1,7 @@
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EmittedRustFile {
-    pub path: String,
-    pub module_name: String,
-    pub contents: String,
-}
+use crate::{BackendError, BackendErrorKind, BackendResult};
+use std::path::Path;
 
+/// The directories below an output root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendBuildPaths {
     pub output_root: String,
@@ -13,36 +10,74 @@ pub struct BackendBuildPaths {
     pub runtime_root: String,
 }
 
+impl BackendBuildPaths {
+    /// Creates the directories.
+    pub fn prepare(output_root: &Path) -> BackendResult<Self> {
+        let build_root = output_root.join("fol-backend");
+        let bin_root = output_root.join("bin");
+        let runtime_root = build_root.join("runtime");
+        for directory in [&build_root, &bin_root, &runtime_root] {
+            std::fs::create_dir_all(directory).map_err(|error| {
+                BackendError::new(
+                    BackendErrorKind::EmissionFailure,
+                    format!(
+                        "failed to create backend output dir '{}': {error}",
+                        directory.display()
+                    ),
+                )
+            })?;
+        }
+        Ok(Self {
+            output_root: output_root.display().to_string(),
+            build_root: build_root.display().to_string(),
+            bin_root: bin_root.display().to_string(),
+            runtime_root: runtime_root.display().to_string(),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendArtifact {
-    RustSourceCrate {
-        root: String,
-        files: Vec<EmittedRustFile>,
-    },
     CompiledBinary {
-        crate_root: String,
+        /// The directory with the intermediate files, when the build keeps it.
+        build_dir: Option<String>,
         binary_path: String,
     },
     FirmwareImage {
-        crate_root: String,
         image_path: String,
         link_map_path: String,
         board: fol_types::TargetBoard,
     },
     BrowserModule {
-        crate_root: String,
         module_path: String,
         abi_path: String,
     },
 }
 
+impl BackendArtifact {
+    /// One line naming the files of the artifact.
+    pub fn summary(&self) -> String {
+        match self {
+            Self::CompiledBinary { binary_path, .. } => {
+                format!("compiled binary {binary_path}")
+            }
+            Self::FirmwareImage {
+                board,
+                image_path,
+                link_map_path,
+            } => format!(
+                "compiled firmware for {} image={image_path} map={link_map_path}",
+                board.as_str()
+            ),
+            Self::BrowserModule {
+                module_path,
+                abi_path,
+            } => format!("compiled browser module wasm={module_path} abi={abi_path}"),
+        }
+    }
+}
+
 /// What the backend is asked to produce.
-///
-/// Distinct from `fol_build::plan::ResolvedArtifactKind`, which is the *build
-/// graph's* view. This one decides emitter and `rustc` behaviour: which entry
-/// file to write, which `--crate-type` to pass, and what the output is called.
-/// They are deliberately separate types so a build-graph kind cannot leak into
-/// a rustc flag without a translation that has to be written down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum BackendProductKind {
     Executable,
@@ -64,35 +99,8 @@ impl BackendProductKind {
     }
 
     /// Whether the product has a `main` and can be executed.
-    ///
-    /// A library must not be searched for an entry routine: an artifact with no
-    /// `main` is correct, not broken.
     pub const fn has_entry_point(self) -> bool {
         matches!(self, Self::Executable | Self::TestExecutable)
-    }
-
-    /// The crate root file name the emitter writes.
-    pub const fn crate_root_file_name(self) -> &'static str {
-        if self.has_entry_point() {
-            "main.rs"
-        } else {
-            "lib.rs"
-        }
-    }
-
-    /// The `--crate-type` argument, or `None` when the product is not produced
-    /// by a single `rustc` crate-type.
-    ///
-    /// `Object` returns `None`: emitting a relocatable object is only correct
-    /// alongside a complete link-interface sidecar enumerating what the final
-    /// link still needs, and V4 refuses to fake that.
-    pub const fn rustc_crate_type(self) -> Option<&'static str> {
-        match self {
-            Self::Executable | Self::TestExecutable => Some("bin"),
-            Self::StaticLibrary => Some("staticlib"),
-            Self::SharedLibrary => Some("cdylib"),
-            Self::Object => None,
-        }
     }
 
     /// The file name this product takes on `target`.
@@ -106,51 +114,9 @@ impl BackendProductKind {
     }
 }
 
-/// A role-tagged file the backend produced.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct ProducedOutput {
-    pub role: fol_build::plan::OutputRole,
-    pub path: String,
-}
-
-/// Everything one backend invocation produced.
-///
-/// An artifact is a set of role-tagged outputs, not one path. The generated
-/// Rust crate is deliberately **not** in `outputs`: it is a private
-/// materializer input, and section 4.3 forbids it becoming an installable or
-/// released role.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProducedArtifact {
-    pub kind: BackendProductKind,
-    pub name: String,
-    pub target: fol_types::ResolvedTarget,
-    /// Private build directory holding the generated Rust crate.
-    pub crate_root: String,
-    pub outputs: Vec<ProducedOutput>,
-}
-
-impl ProducedArtifact {
-    pub fn output_for(&self, role: fol_build::plan::OutputRole) -> Option<&ProducedOutput> {
-        self.outputs.iter().find(|output| output.role == role)
-    }
-
-    /// The role this product's main file carries.
-    pub const fn primary_role(&self) -> fol_build::plan::OutputRole {
-        use fol_build::plan::OutputRole;
-        match self.kind {
-            BackendProductKind::Executable => OutputRole::Executable,
-            BackendProductKind::TestExecutable => OutputRole::TestExecutable,
-            BackendProductKind::StaticLibrary => OutputRole::StaticArchive,
-            BackendProductKind::SharedLibrary => OutputRole::SharedLibrary,
-            BackendProductKind::Object => OutputRole::Object,
-        }
-    }
-}
-
 #[cfg(test)]
 mod product_kind_tests {
-    use super::{BackendProductKind, ProducedArtifact, ProducedOutput};
-    use fol_build::plan::OutputRole;
+    use super::BackendProductKind;
 
     #[test]
     fn only_executables_have_an_entry_point() {
@@ -161,39 +127,8 @@ mod product_kind_tests {
             BackendProductKind::SharedLibrary,
             BackendProductKind::Object,
         ] {
-            assert!(
-                !kind.has_entry_point(),
-                "{kind:?} must not be searched for a main routine"
-            );
-            assert_eq!(kind.crate_root_file_name(), "lib.rs");
+            assert!(!kind.has_entry_point(), "{kind:?}");
         }
-        assert_eq!(
-            BackendProductKind::Executable.crate_root_file_name(),
-            "main.rs"
-        );
-    }
-
-    #[test]
-    fn crate_types_match_the_product() {
-        assert_eq!(
-            BackendProductKind::Executable.rustc_crate_type(),
-            Some("bin")
-        );
-        assert_eq!(
-            BackendProductKind::TestExecutable.rustc_crate_type(),
-            Some("bin")
-        );
-        assert_eq!(
-            BackendProductKind::StaticLibrary.rustc_crate_type(),
-            Some("staticlib")
-        );
-        assert_eq!(
-            BackendProductKind::SharedLibrary.rustc_crate_type(),
-            Some("cdylib")
-        );
-        // An object needs a link-interface sidecar; there is no single
-        // crate-type that produces a correct one.
-        assert_eq!(BackendProductKind::Object.rustc_crate_type(), None);
     }
 
     #[test]
@@ -220,31 +155,6 @@ mod product_kind_tests {
         assert_eq!(
             BackendProductKind::StaticLibrary.output_file_name("core", &msvc),
             "core.lib"
-        );
-    }
-
-    /// The generated Rust crate is a private input, never a produced role.
-    #[test]
-    fn a_produced_artifact_never_lists_its_rust_crate_as_an_output() {
-        let artifact = ProducedArtifact {
-            kind: BackendProductKind::StaticLibrary,
-            name: "core".to_string(),
-            target: fol_types::ResolvedTarget::resolve("x86_64-unknown-linux-gnu").unwrap(),
-            crate_root: "/build/fol-build-core-abc".to_string(),
-            outputs: vec![ProducedOutput {
-                role: OutputRole::StaticArchive,
-                path: "/build/lib/libcore.a".to_string(),
-            }],
-        };
-
-        assert_eq!(artifact.primary_role(), OutputRole::StaticArchive);
-        assert!(artifact.output_for(OutputRole::StaticArchive).is_some());
-        assert!(
-            !artifact
-                .outputs
-                .iter()
-                .any(|output| output.path.contains("fol-build-core-abc")),
-            "the private crate directory leaked into the produced roles"
         );
     }
 }

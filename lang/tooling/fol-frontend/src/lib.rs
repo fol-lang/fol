@@ -49,15 +49,15 @@ pub use clean::{clean_workspace, clean_workspace_with_config};
 pub use cli::{
     BuildCommand, CheckCommand, CodeCommand, CodeSubcommand, CompleteCommand, CompletionCommand,
     CompletionShellArg, EditorFormatCommand, EditorPathCommand, EditorReferenceCommand,
-    EditorRenameCommand, EditorSetupCommand, EmitCommand, EmitLoweredCommand, EmitRustCommand,
-    EmitSubcommand, ExplainCommand, FetchCommand, FrontendCli, FrontendCommand, FrontendProfile,
-    InitCommand, NewCommand, PackCommand, PackSubcommand, ParseError, ParseErrorKind, RunCommand,
-    TestCommand, ToolCommand, ToolSubcommand, UnitCommand, UpdateCommand,
+    EditorRenameCommand, EditorSetupCommand, EmitCommand, EmitLoweredCommand, EmitSubcommand,
+    ExplainCommand, FetchCommand, FrontendCli, FrontendCommand, FrontendProfile, InitCommand,
+    NewCommand, PackCommand, PackSubcommand, ParseError, ParseErrorKind, RunCommand, TestCommand,
+    ToolCommand, ToolSubcommand, UnitCommand, UpdateCommand,
 };
 pub use compile::{
     build_workspace, build_workspace_for_profile_with_config, build_workspace_with_config,
     check_workspace, check_workspace_with_config, compile_member_workspace, emit_lowered,
-    emit_lowered_with_config, emit_rust, emit_rust_with_config, profile_build_root, run_workspace,
+    emit_lowered_with_config, profile_build_root, run_workspace,
     run_workspace_with_args_and_config, run_workspace_with_config, test_package,
     test_package_with_config, test_workspace, test_workspace_with_config,
 };
@@ -335,7 +335,6 @@ fn command_output_mode(cli: &FrontendCli) -> Option<OutputMode> {
                 CodeSubcommand::Test(test) => test.output.output,
                 CodeSubcommand::Check(check) => check.output.output,
                 CodeSubcommand::Emit(emit) => match &emit.command {
-                    cli::EmitSubcommand::Rust(rust) => rust.output.output,
                     cli::EmitSubcommand::Lowered(lowered) => lowered.output.output,
                 },
                 CodeSubcommand::Explain(explain) => explain.output,
@@ -365,7 +364,6 @@ fn command_profile(cli: &FrontendCli) -> Option<FrontendProfile> {
                 CodeSubcommand::Test(test) => test.profile.explicit_profile(),
                 CodeSubcommand::Check(check) => check.profile.explicit_profile(),
                 CodeSubcommand::Emit(emit) => match &emit.command {
-                    cli::EmitSubcommand::Rust(rust) => rust.profile.explicit_profile(),
                     cli::EmitSubcommand::Lowered(lowered) => lowered.profile.explicit_profile(),
                 },
                 CodeSubcommand::Explain(_) => None,
@@ -544,7 +542,6 @@ mod tests {
         assert_eq!(code, 0);
         assert!(stderr.is_empty());
         assert!(rendered.contains("Usage: fol code emit"));
-        assert!(rendered.contains("rust"));
         assert!(rendered.contains("lowered"));
     }
 
@@ -664,7 +661,7 @@ mod tests {
             ),
             (
                 vec![
-                    "fol", "--output", "json", "code", "--output", "plain", "emit", "rust",
+                    "fol", "--output", "json", "code", "--output", "plain", "emit", "lowered",
                     "--output", "human",
                 ],
                 OutputMode::Human,
@@ -742,7 +739,7 @@ mod tests {
                 FrontendProfile::Release,
             ),
             (
-                vec!["fol", "code", "emit", "rust", "--release"],
+                vec!["fol", "code", "emit", "lowered", "--release"],
                 FrontendProfile::Release,
             ),
             (

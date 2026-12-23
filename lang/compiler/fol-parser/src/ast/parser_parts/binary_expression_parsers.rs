@@ -7,7 +7,7 @@ impl AstParser {
     ) -> Result<AstNode, ParseError> {
         let _nesting = self.enter_nesting(tokens)?;
         // Recursive descent follows user nesting; grow the stack in
-        // segments (rustc's ensure_sufficient_stack pattern) so legal
+        // segments so legal
         // nesting never overflows small worker-thread stacks. The nesting
         // guard above still bounds pathological depth semantically.
         fol_stack::maybe_grow(256 * 1024, 4 * 1024 * 1024, || {

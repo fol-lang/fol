@@ -15,7 +15,6 @@
 
 use crate::native::{NativeArtifactKind, NativeLinkMode};
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 
 /// Where a link input came from.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -431,60 +430,6 @@ impl NativeLinkPlan {
             providers.insert(atom.name.as_str(), descriptor);
         }
         errors
-    }
-
-    /// The plan as structured compiler arguments.
-    ///
-    /// Every element is its own argv item. Nothing is concatenated into a flag
-    /// string, so a path containing a space or a comma cannot split itself into
-    /// two arguments -- which is how raw-flag concatenation goes wrong.
-    pub fn to_rustc_args(&self) -> Vec<OsString> {
-        let mut args: Vec<OsString> = Vec::new();
-        // The flag and its value stay two `-Wl` items rather than one comma
-        // list, so a name is never split on a comma it contains.
-        if let Some(soname) = &self.soname {
-            let flag = match self.target.object_format() {
-                fol_types::ObjectFormat::Elf => Some("-Wl,-soname"),
-                fol_types::ObjectFormat::MachO => Some("-Wl,-install_name"),
-                // PE has no equivalent: a DLL's identity is its file name.
-                fol_types::ObjectFormat::Pe | fol_types::ObjectFormat::Wasm => None,
-            };
-            if let Some(flag) = flag {
-                args.push(OsString::from("-C"));
-                args.push(OsString::from(format!("link-arg={flag}")));
-                args.push(OsString::from("-C"));
-                args.push(OsString::from(format!("link-arg=-Wl,{soname}")));
-            }
-        }
-        for path in &self.search_paths {
-            args.push(OsString::from("-L"));
-            args.push(OsString::from(format!("native={path}")));
-        }
-        for atom in &self.atoms {
-            match (&atom.origin, &atom.path) {
-                // An exact file is passed to the linker as a path, because
-                // `-l` would resolve by name and could find a different file.
-                (LinkAtomOrigin::SystemLibrary, _) => {
-                    let kind = match atom.mode {
-                        NativeLinkMode::Static => "static",
-                        NativeLinkMode::Dynamic => "dylib",
-                    };
-                    args.push(OsString::from("-l"));
-                    args.push(OsString::from(format!("{kind}={}", atom.name)));
-                }
-                (_, Some(path)) => {
-                    args.push(OsString::from("-C"));
-                    let mut arg = OsString::from("link-arg=");
-                    arg.push(path);
-                    args.push(arg);
-                }
-                (_, None) => {
-                    args.push(OsString::from("-l"));
-                    args.push(OsString::from(atom.name.clone()));
-                }
-            }
-        }
-        args
     }
 
     /// The fingerprint contribution of this plan.
@@ -1215,68 +1160,6 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
     }
 
-    /// A shared library names itself; nothing else does.
-    ///
-    /// Without this a consumer records whatever spelling it linked through, so
-    /// linking by absolute path bakes a build-machine path into the consumer.
-    #[test]
-    fn a_shared_library_plan_sets_its_soname() {
-        let mut plan = plan();
-        plan.set_soname("libapp.so");
-        let args = plan.to_rustc_args();
-
-        let position = args
-            .iter()
-            .position(|arg| arg == &OsString::from("link-arg=-Wl,-soname"))
-            .expect("the soname flag should be present");
-        assert_eq!(args[position - 1], OsString::from("-C"));
-        assert_eq!(args[position + 1], OsString::from("-C"));
-        assert_eq!(args[position + 2], OsString::from("link-arg=-Wl,libapp.so"));
-    }
-
-    /// Runtime lookup is not bought with an rpath nobody was told about.
-    #[test]
-    fn no_plan_injects_an_rpath() {
-        let mut plan = plan();
-        plan.set_soname("libapp.so");
-        plan.push_search_path("/build/lib");
-        plan.push(NativeLinkAtom::local_artifact(
-            "core".to_string(),
-            "libcore.a".to_string(),
-            NativeArtifactKind::StaticLibrary,
-            target("x86_64-unknown-linux-gnu"),
-        ));
-
-        for arg in plan.to_rustc_args() {
-            let rendered = arg.to_string_lossy().into_owned();
-            assert!(
-                !rendered.contains("rpath"),
-                "the link plan injected an rpath: {rendered}"
-            );
-        }
-    }
-
-    /// An executable or a static archive has no self-identity to record.
-    #[test]
-    fn only_a_shared_library_gets_a_soname() {
-        assert!(plan()
-            .to_rustc_args()
-            .iter()
-            .all(|arg| !arg.to_string_lossy().contains("soname")));
-    }
-
-    /// PE has no SONAME equivalent: a DLL's identity is its file name, so
-    /// asking the linker for one would be an error rather than a no-op.
-    #[test]
-    fn a_windows_target_gets_no_soname_flag() {
-        let mut plan = NativeLinkPlan::new("app", target("x86_64-pc-windows-gnu"));
-        plan.set_soname("app.dll");
-        assert!(plan
-            .to_rustc_args()
-            .iter()
-            .all(|arg| !arg.to_string_lossy().contains("soname")));
-    }
-
     /// The soname changes the produced file, so it must change the fingerprint.
     #[test]
     fn the_soname_is_part_of_the_fingerprint() {
@@ -1447,47 +1330,6 @@ mod tests {
         assert_eq!(first, vec!["app", "alpha", "beta"]);
     }
 
-    /// Arguments are separate argv items. A concatenated flag string would let
-    /// a path containing a space split itself into two arguments.
-    #[test]
-    fn arguments_are_structured_never_concatenated() {
-        let mut plan = plan();
-        plan.push_search_path("/opt/lib with space");
-        plan.push(NativeLinkAtom::system_library(
-            "ssl",
-            NativeLinkMode::Dynamic,
-        ));
-        plan.push(NativeLinkAtom::local_artifact(
-            "core",
-            "/build/lib with space/libcore.a",
-            NativeArtifactKind::StaticLibrary,
-            target("x86_64-unknown-linux-gnu"),
-        ));
-
-        let args = plan.to_rustc_args();
-        assert_eq!(args[0], OsString::from("-L"));
-        assert_eq!(args[1], OsString::from("native=/opt/lib with space"));
-        assert_eq!(args[2], OsString::from("-l"));
-        assert_eq!(args[3], OsString::from("dylib=ssl"));
-        assert_eq!(args[4], OsString::from("-C"));
-        assert_eq!(
-            args[5],
-            OsString::from("link-arg=/build/lib with space/libcore.a")
-        );
-        // The space stayed inside one argument rather than splitting it.
-        assert_eq!(args.len(), 6);
-    }
-
-    #[test]
-    fn a_static_system_library_asks_for_static_linkage() {
-        let mut plan = plan();
-        plan.push(NativeLinkAtom::system_library("z", NativeLinkMode::Static));
-        assert_eq!(
-            plan.to_rustc_args(),
-            vec![OsString::from("-l"), OsString::from("static=z")]
-        );
-    }
-
     /// Link order reaches the fingerprint: two plans with the same atoms in a
     /// different order can produce different binaries.
     #[test]
@@ -1548,10 +1390,9 @@ mod tests {
         assert_eq!(export.transitive_interface.len(), 1);
     }
 
-    /// A dependency-exported archive reaches the link command as its exact
-    /// path, not as a `-l` name that could resolve to a different file.
+    /// A dependency-exported archive enters the plan as its exact path.
     #[test]
-    fn a_dependency_export_reaches_the_link_command_by_exact_path() {
+    fn a_dependency_export_enters_the_plan_by_exact_path() {
         let export = DependencyArtifactExport {
             package: "logtiny".to_string(),
             artifact: "logtiny".to_string(),
@@ -1567,9 +1408,10 @@ mod tests {
         plan.push(export.as_atom());
 
         assert!(plan.validate().is_empty());
-        assert!(plan
-            .to_rustc_args()
-            .contains(&OsString::from("link-arg=/store/logtiny/lib/liblogtiny.a")));
+        assert_eq!(
+            plan.atoms[0].path.as_deref(),
+            Some("/store/logtiny/lib/liblogtiny.a")
+        );
     }
 }
 
@@ -1875,11 +1717,8 @@ mod resolve_tests {
             .expect("the plan should resolve");
         let names: Vec<&str> = plan.atoms.iter().map(|atom| atom.name.as_str()).collect();
         assert_eq!(names, vec!["logtiny", "m"]);
-        let exact = format!(
-            "link-arg={}",
-            producer.path().join("lib/liblogtiny.a").display()
-        );
-        assert!(plan.to_rustc_args().contains(&OsString::from(exact)));
+        let exact = producer.path().join("lib/liblogtiny.a");
+        assert_eq!(plan.atoms[0].path, Some(exact.display().to_string()));
     }
 
     /// A role path that is absolute, leaves its producer, or names no file is

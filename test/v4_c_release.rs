@@ -7,10 +7,7 @@
 //! build against nothing but what came out of the tarball.
 //!
 //! Two things get proven that no earlier lane can. The archive must not carry
-//! backend source -- FOL compiles through generated Rust, and a `Cargo.toml`
-//! or a `.rs` facade in a published archive would present an implementation
-//! detail as an interface, which Section 14's STOP names as a reason V4 cannot
-//! close. And its checksums must be verifiable by the tool a consumer already
+//! the build's intermediate files. And its checksums must be verifiable by the tool a consumer already
 //! has, which is why they are SHA-256 and why the test shells out to
 //! `sha256sum -c` rather than re-hashing with the same code that wrote them.
 //!
@@ -148,16 +145,10 @@ fn a_release_archive_publishes_no_backend_source() {
     assert!(!files.is_empty(), "the archive is empty");
 
     for path in &files {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
         let extension = path.extension().unwrap_or_default().to_string_lossy();
         assert!(
-            extension != "rs",
-            "the archive publishes generated Rust: {}",
-            path.display()
-        );
-        assert!(
-            name != "Cargo.toml" && name != "Cargo.lock",
-            "the archive publishes a Cargo manifest: {}",
+            extension != "s" && extension != "o",
+            "the archive publishes an intermediate file: {}",
             path.display()
         );
     }
@@ -360,15 +351,15 @@ fn a_c_consumer_builds_from_the_extracted_shared_archive() {
     );
 }
 
-/// Packaging a prefix that carries backend source is refused, not filtered.
+/// Packaging a prefix that carries build intermediates is refused, not filtered.
 ///
 /// Filtering would make the command succeed on a prefix that should never have
 /// existed, and the next person would find out when something else shipped.
 #[test]
-fn a_prefix_carrying_backend_source_is_refused() {
+fn a_prefix_carrying_build_intermediates_is_refused() {
     let fixture = fol_testkit::TempFixture::new("v4-release-refusal");
     let prefix = build_library(fixture.path(), "add_static_lib");
-    std::fs::write(prefix.join("lib/facade.rs"), b"pub fn leaked() {}\n")
+    std::fs::write(prefix.join("lib/leaked.o"), b"object")
         .expect("the intruding file should write");
 
     let output = Command::new(folc())
@@ -389,11 +380,11 @@ fn a_prefix_carrying_backend_source_is_refused() {
         "packaging should have failed:\n{text}"
     );
     assert!(
-        text.contains("backend source"),
+        text.contains("build intermediates"),
         "the refusal should say what is wrong:\n{text}"
     );
     assert!(
-        text.contains("facade.rs"),
+        text.contains("leaked.o"),
         "the refusal should name the file:\n{text}"
     );
     assert!(

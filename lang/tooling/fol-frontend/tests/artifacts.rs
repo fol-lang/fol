@@ -31,8 +31,8 @@ fn build_and_emit_commands_report_explicit_root_artifacts() {
 
     let (_, build) =
         run_command_from_args_in_dir(["fol", "code", "build"], &root).expect("build should pass");
-    let (_, emit) = run_command_from_args_in_dir(["fol", "code", "emit", "rust"], &root)
-        .expect("emit rust should pass");
+    let (_, emit) = run_command_from_args_in_dir(["fol", "code", "emit", "lowered"], &root)
+        .expect("emit lowered should pass");
 
     assert!(build
         .artifacts
@@ -43,7 +43,7 @@ fn build_and_emit_commands_report_explicit_root_artifacts() {
         .iter()
         .any(|artifact| artifact.kind == FrontendArtifactKind::BuildRoot));
     assert!(build.summary.contains(".fol/build/debug"));
-    assert!(emit.summary.contains(".fol/build/emit/rust"));
+    assert!(emit.summary.contains(".fol/build/emit/lowered"));
 
     fs::remove_dir_all(root).ok();
 }

@@ -1,12 +1,11 @@
 //! End-to-end tests that run programs and compare them with recorded output.
 
-use crate::emit::emit_backend_artifact;
+use crate::emit_backend_artifact;
 use crate::testing::{
     lowered_workspace_from_entry_path, lowered_workspace_from_entry_path_with_config,
 };
 use crate::{
-    BackendArtifact, BackendBuildProfile, BackendConfig, BackendMode, BackendProductKind,
-    BackendSession, BackendTarget,
+    BackendArtifact, BackendBuildProfile, BackendConfig, BackendProductKind, BackendSession,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -96,9 +95,7 @@ fn run_workspace_and_expected(
 
     let direct_fixture = fol_testkit::TempFixture::new(&format!("{name}_direct"));
     let direct_cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::Debug,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let direct_artifact = emit_backend_artifact(&session, &direct_cfg, direct_fixture.path())
@@ -128,9 +125,7 @@ fn run_on_aarch64(name: &str, session: &BackendSession, args: &[&str]) -> Option
     }
     let fixture = fol_testkit::TempFixture::new(&format!("{name}_aarch64"));
     let cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::Debug,
-        mode: BackendMode::BuildArtifact,
         machine_target: crate::ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap(),
         ..BackendConfig::default()
     };
@@ -187,8 +182,6 @@ pro[] main(): int = {
     };
     let fixture = fol_testkit::TempFixture::new("backtrace_frames_out");
     let cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let artifact = emit_backend_artifact(&session, &cfg, fixture.path()).unwrap();
@@ -889,9 +882,7 @@ fn direct_dev_traps_overflow_div_zero_and_bounds() {
         let session = BackendSession::new(workspace);
         let out_fixture = fol_testkit::TempFixture::new(&format!("{name}_out"));
         let cfg = BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             ..BackendConfig::default()
         };
         let artifact = emit_backend_artifact(&session, &cfg, out_fixture.path())
@@ -926,9 +917,7 @@ fn direct_dev_target_rejects_ineligible_without_fallback() {
     let session = BackendSession::new(workspace);
     let out_fixture = fol_testkit::TempFixture::new("direct_reject_out");
     let cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::Debug,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let err = emit_backend_artifact(&session, &cfg, out_fixture.path())
@@ -1128,9 +1117,7 @@ pro[] main(): int = {
     let sess_u = BackendSession::new(ws_u);
     let out_u = fol_testkit::TempFixture::new("direct_unsigned_pow_out");
     let cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::Debug,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let art_u = emit_backend_artifact(&sess_u, &cfg, out_u.path()).expect("unsigned pow build");
@@ -1153,9 +1140,7 @@ pro[] main(): int = {
     let session = BackendSession::new(workspace);
     let out_fixture = fol_testkit::TempFixture::new("trap_narrow_pow_out");
     let cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::Debug,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let artifact =
@@ -1430,9 +1415,7 @@ fn direct_dev_float_to_bool_cast_handles_zero_neg_zero_nonzero_and_nan() {
     let session = BackendSession::new(workspace);
     let out_fixture = fol_testkit::TempFixture::new("cast_flt_bol_out");
     let cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::Debug,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let artifact = emit_backend_artifact(&session, &cfg, out_fixture.path())
@@ -1517,9 +1500,7 @@ pro[] main(): int = {
     let session = BackendSession::new(workspace);
     let out_fixture = fol_testkit::TempFixture::new("direct_global_opt_out");
     let cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::Debug,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let artifact =
@@ -1556,9 +1537,7 @@ pro[] main(): int = {
     let session = BackendSession::new(workspace);
     let out_fixture = fol_testkit::TempFixture::new("trap_discarded_shl_out");
     let cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::Debug,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let artifact = emit_backend_artifact(&session, &cfg, out_fixture.path())
@@ -1576,7 +1555,7 @@ pro[] main(): int = {
 }
 
 #[test]
-fn emit_backend_artifact_routing_and_direct_dev_priority() {
+fn every_profile_compiles_and_a_browser_module_needs_a_build_plan() {
     let src_fixture = fol_testkit::TempFixture::new("route_priority_src");
     fs::create_dir_all(src_fixture.path()).expect("src dir");
     let entry = src_fixture.path().join("main.fol");
@@ -1584,60 +1563,44 @@ fn emit_backend_artifact_routing_and_direct_dev_priority() {
     let workspace = lowered_workspace_from_entry_path(&entry);
     let session = BackendSession::new(workspace);
 
-    // 1. Explicit DirectDev must reject non-host/wasm targets instead of routing to rustc.
+    // 1. A browser module without a build plan is refused.
     let wasm_out = fol_testkit::TempFixture::new("route_direct_wasm_out");
     let wasm_cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         machine_target: crate::ResolvedTarget::resolve("wasm32-unknown-unknown")
             .expect("resolve wasm32-unknown-unknown"),
         build_profile: BackendBuildProfile::Debug,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let err = emit_backend_artifact(&session, &wasm_cfg, wasm_out.path())
-        .expect_err("DirectDev must reject wasm32-unknown-unknown");
-    assert!(
-        err.to_string().contains("target-execution")
-            || err.to_string().contains("target-arch")
-            || err.to_string().contains("target-os"),
-        "unexpected wasm rejection: {err}"
-    );
+        .expect_err("a browser module needs a build plan");
+    assert!(err.to_string().contains("requires a build graph"), "{err}");
 
-    // 2. Auto routing on eligible program builds via direct backend across all build profiles.
+    // 2. Every build profile compiles the program.
     for profile in [
         BackendBuildProfile::Debug,
         BackendBuildProfile::Release,
         BackendBuildProfile::ReleaseFast,
         BackendBuildProfile::ReleaseSmall,
     ] {
-        let auto_out = fol_testkit::TempFixture::new("route_auto_out");
-        let auto_cfg = BackendConfig {
-            target: BackendTarget::Rust,
+        let profile_out = fol_testkit::TempFixture::new("route_profile_out");
+        let profile_cfg = BackendConfig {
             build_profile: profile,
-            mode: BackendMode::BuildArtifact,
             keep_build_dir: false,
             ..BackendConfig::default()
         };
-        let auto_art =
-            emit_backend_artifact(&session, &auto_cfg, auto_out.path()).expect("Auto direct build");
+        let profile_art =
+            emit_backend_artifact(&session, &profile_cfg, profile_out.path()).expect("build");
         let BackendArtifact::CompiledBinary {
-            crate_root,
+            build_dir,
             binary_path,
-        } = auto_art
+        } = profile_art
         else {
             panic!("expected CompiledBinary");
         };
-        if super::DirectBackendPreference::from_env() != super::DirectBackendPreference::Rust {
-            assert_eq!(
-                Path::new(&crate_root).file_name().and_then(|n| n.to_str()),
-                Some("direct"),
-                "Auto routing for {profile:?} must select the direct backend (got {crate_root})"
-            );
-        }
+        assert_eq!(build_dir, None);
         assert!(
-            !Path::new(&crate_root).exists(),
-            "build dir '{}' should be cleaned up when keep_build_dir=false ({profile:?})",
-            crate_root
+            !profile_out.path().join("fol-backend/direct").exists(),
+            "the intermediate files of {profile:?} are removed"
         );
         let (code, _, _) = run_binary(Path::new(&binary_path), &[]);
         assert_eq!(code, Some(7));
@@ -1646,22 +1609,23 @@ fn emit_backend_artifact_routing_and_direct_dev_priority() {
     // 3. A kept build directory holds the object of the program.
     let keep_out = fol_testkit::TempFixture::new("route_keep_out");
     let keep_cfg = BackendConfig {
-        target: BackendTarget::Rust,
         build_profile: BackendBuildProfile::Debug,
-        mode: BackendMode::BuildArtifact,
         keep_build_dir: true,
         ..BackendConfig::default()
     };
-    let keep_art = emit_backend_artifact(&session, &keep_cfg, keep_out.path())
-        .expect("Auto keep_build_dir build");
-    let BackendArtifact::CompiledBinary { crate_root, .. } = keep_art else {
-        panic!("expected CompiledBinary");
+    let keep_art = emit_backend_artifact(&session, &keep_cfg, keep_out.path()).expect("kept build");
+    let BackendArtifact::CompiledBinary {
+        build_dir: Some(build_dir),
+        ..
+    } = keep_art
+    else {
+        panic!("expected a kept build directory");
     };
-    let kept = fs::read_dir(&crate_root)
+    let kept = fs::read_dir(&build_dir)
         .expect("kept build dir")
         .filter_map(Result::ok)
         .any(|stage| stage.path().join("fol_direct.o").is_file());
-    assert!(kept, "no object is kept at {crate_root}");
+    assert!(kept, "no object is kept at {build_dir}");
 }
 
 #[test]
@@ -2093,9 +2057,7 @@ pro[] main(): int = {
     let pow_art = emit_backend_artifact(
         &pow_session,
         &BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             ..BackendConfig::default()
         },
         pow_out.path(),
@@ -2895,9 +2857,7 @@ fn direct_dev_array_slice_access_matches_slice_bound_semantics() {
     let session = BackendSession::new(ws);
     let out_fixture = fol_testkit::TempFixture::new("arr_slice_out");
     let cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::Debug,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let artifact = emit_backend_artifact(&session, &cfg, out_fixture.path())
@@ -3186,9 +3146,7 @@ pro[] main(): int = {
     let session = BackendSession::new(ws);
     let out_fixture = fol_testkit::TempFixture::new("echo_bor_owned_mir_out");
     let cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::Debug,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let artifact = emit_backend_artifact(&session, &cfg, out_fixture.path())
@@ -3415,9 +3373,7 @@ pro[] main(): int = {
     let session = BackendSession::new(ws);
     let out_fixture = fol_testkit::TempFixture::new("flt_set_ord_out");
     let cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::Debug,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let artifact = emit_backend_artifact(&session, &cfg, out_fixture.path())
@@ -3528,9 +3484,7 @@ fn diff_proc_channel_and_select_examples_match_expected() {
     let session = BackendSession::new(ws);
     let fixture = fol_testkit::TempFixture::new("proc_receiver_loop_m3_direct");
     let cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::Debug,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let artifact = emit_backend_artifact(&session, &cfg, fixture.path())
@@ -3728,9 +3682,7 @@ pro[] main(): int = {
         let session = BackendSession::new(ws);
         let out_fixture = fol_testkit::TempFixture::new("direct_sender_cfg_edges_out");
         let cfg = BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             ..BackendConfig::default()
         };
         let artifact =
@@ -3926,9 +3878,7 @@ fn direct_native_link_plan_and_build_system_lib_eligibility() {
     ));
 
     let cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::Debug,
-        mode: BackendMode::BuildArtifact,
         native_link_plan: Some(ssl_plan),
         ..BackendConfig::default()
     };
@@ -3952,9 +3902,7 @@ fn direct_static_and_shared_library_products() {
                 lp
             });
             BackendConfig {
-                target: BackendTarget::DirectDev,
                 build_profile: BackendBuildProfile::Debug,
-                mode: BackendMode::BuildArtifact,
                 machine_target: target.clone(),
                 native_link_plan,
                 artifact_plan: Some(ResolvedArtifactPlan {
@@ -4208,9 +4156,7 @@ fn library_globals_are_initialized_on_first_call() {
         ),
     ] {
         let config = BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: profile,
-            mode: BackendMode::BuildArtifact,
             machine_target: target.clone(),
             artifact_plan: Some(ResolvedArtifactPlan {
                 name: "globals".to_string(),
@@ -4407,9 +4353,7 @@ pro[] main(): int = {
         let session = BackendSession::new(lowered_workspace_from_entry_path(&source));
         for profile in [BackendBuildProfile::Debug, BackendBuildProfile::ReleaseFast] {
             let config = BackendConfig {
-                target: BackendTarget::DirectDev,
                 build_profile: profile,
-                mode: BackendMode::BuildArtifact,
                 sanitizers: vec![crate::BackendSanitizer::Address],
                 ..BackendConfig::default()
             };
@@ -4511,9 +4455,7 @@ fn static_library_config(
     link_plan: fol_build::link_plan::NativeLinkPlan,
 ) -> BackendConfig {
     BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::Debug,
-        mode: BackendMode::BuildArtifact,
         machine_target: target.clone(),
         native_link_plan: Some(link_plan),
         artifact_plan: Some(fol_build::plan::ResolvedArtifactPlan {
@@ -4687,9 +4629,7 @@ fn compile_direct_with_profile(
     let session = BackendSession::new(workspace.clone());
     let fixture = fol_testkit::TempFixture::new(&format!("{name}_{}", profile.as_str()));
     let cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: profile,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let artifact = emit_backend_artifact(&session, &cfg, fixture.path())
@@ -4761,9 +4701,7 @@ pro[] main(): int = {
     // Verify IR passes inline `step`, hoist loop bounds checks, and allocate callee-saved regs.
     let session = BackendSession::new(workspace.clone());
     let cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::Release,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let mut plan = super::check_direct_eligibility(&session, &cfg).expect("eligible");
@@ -5915,9 +5853,7 @@ pro[] main(): int = {
         let session = BackendSession::new(workspace);
         let out_fixture = fol_testkit::TempFixture::new(&format!("{name}_out"));
         let cfg = BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Release,
-            mode: BackendMode::BuildArtifact,
             ..BackendConfig::default()
         };
         let artifact = emit_backend_artifact(&session, &cfg, out_fixture.path())
@@ -5976,9 +5912,7 @@ pro[] main(): int = {
     // Verify self-calls in `gcd`, `swap_countdown`, and `sum_tail` were eliminated in IR.
     let session = BackendSession::new(workspace.clone());
     let cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::Release,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let mut plan = super::check_direct_eligibility(&session, &cfg).expect("eligible");
@@ -6091,9 +6025,7 @@ pro[] main(): int = {
 
     let session = BackendSession::new(workspace.clone());
     let cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::Release,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let mut plan = super::check_direct_eligibility(&session, &cfg).expect("eligible");
@@ -6594,9 +6526,7 @@ fn phase7b_overwritten_header_bound_does_not_elide_bounds_check() {
     // Verify IR pass does NOT mark IndexAccess as proven_safe.
     let session = BackendSession::new(ws.clone());
     let cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::Release,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let mut plan = super::check_direct_eligibility(&session, &cfg).expect("eligible");
@@ -6733,9 +6663,7 @@ pro[] main(): int = {
 
     let session = BackendSession::new(workspace.clone());
     let cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::Release,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let mut plan = super::check_direct_eligibility(&session, &cfg).expect("eligible");
@@ -6899,9 +6827,7 @@ pro[] main(): int = {
 
     let session = BackendSession::new(workspace.clone());
     let cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::Release,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let mut plan = super::check_direct_eligibility(&session, &cfg).expect("eligible");
@@ -7025,9 +6951,7 @@ pro[] main(): int = {
 
     let session = BackendSession::new(workspace.clone());
     let cfg_fast = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::ReleaseFast,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let mut plan = super::check_direct_eligibility(&session, &cfg_fast).expect("eligible");
@@ -7470,9 +7394,7 @@ pro[] main(): int = {
 
     let session = BackendSession::new(workspace.clone());
     let cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::Release,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let plan = super::check_direct_eligibility(&session, &cfg).expect("eligible");
@@ -8085,9 +8007,7 @@ pro[] main(): int = {
     let ws = lowered_workspace_from_entry_path_with_config(&entry, pkg_cfg, res_cfg);
     let session = BackendSession::new(ws.clone());
     let rel_cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::Release,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let plan = super::check_direct_eligibility(&session, &rel_cfg).expect("eligible");
@@ -10609,9 +10529,7 @@ const char *ffi_strchr_suffix(const char *s, int64_t ch) {
 
     let session = BackendSession::new(ws);
     let cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
         build_profile: BackendBuildProfile::Debug,
-        mode: BackendMode::BuildArtifact,
         native_link_plan: Some(link_plan),
         ..BackendConfig::default()
     };
@@ -10813,9 +10731,7 @@ int64_t ffi_pair_cstr(const char *a, const char *b) {
         let sess = BackendSession::new(ws);
         let out_dir = fixture.path().join("null_handle");
         let cfg = BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             native_link_plan: Some(make_link_plan()),
             ..BackendConfig::default()
         };
@@ -10926,9 +10842,7 @@ int64_t ffi_pair_cstr(const char *a, const char *b) {
         let sess = BackendSession::new(ws);
         let out_dir = fixture.path().join("interior_nul");
         let cfg = BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             native_link_plan: Some(make_link_plan()),
             ..BackendConfig::default()
         };
@@ -11030,9 +10944,7 @@ int64_t ffi_pair_cstr(const char *a, const char *b) {
         );
         let sess = BackendSession::new(ws);
         let cfg = BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             ..BackendConfig::default()
         };
         let reason = super::check_direct_eligibility(&sess, &cfg)
@@ -11163,9 +11075,7 @@ int64_t ffi_pair_cstr(const char *a, const char *b) {
         let sess = BackendSession::new(ws);
         let out_dir = fixture.path().join("multi_interior_nul");
         let cfg = BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             native_link_plan: Some(make_link_plan()),
             ..BackendConfig::default()
         };
@@ -11250,9 +11160,7 @@ int64_t ffi_pair_cstr(const char *a, const char *b) {
         );
         let sess = BackendSession::new(ws);
         let cfg = BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             ..BackendConfig::default()
         };
         let reason = super::check_direct_eligibility(&sess, &cfg)
@@ -11308,9 +11216,7 @@ mod aarch64_qemu_tests {
         let workspace = lowered_workspace_from_entry_path(&entry);
         let session = BackendSession::new(workspace);
         let cfg = BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             machine_target: ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap(),
             ..BackendConfig::default()
         };
@@ -11326,9 +11232,7 @@ mod aarch64_qemu_tests {
         let session = BackendSession::new(workspace);
         let out_fixture = fol_testkit::TempFixture::new(&format!("{name}_x64_out"));
         let cfg = BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             ..BackendConfig::default()
         };
         let plan = check_direct_eligibility(&session, &cfg).expect("x86_64 eligibility");
@@ -11709,9 +11613,7 @@ pro[] main(): int = {
         );
         let cast_sess = BackendSession::new(cast_ws);
         let cast_cfg = BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             machine_target: ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap(),
             ..BackendConfig::default()
         };
@@ -11957,9 +11859,7 @@ pro[] main(): int = {
         let session = BackendSession::new(workspace);
         let aarch64_target = ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap();
         let cfg = BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             machine_target: aarch64_target.clone(),
             artifact_plan: Some(fol_build::plan::ResolvedArtifactPlan {
                 name: "arm_triple".to_string(),
@@ -12039,9 +11939,7 @@ pro[] main(): int = {
         let main_ws = lowered_workspace_from_entry_path(&main_file);
         let main_sess = BackendSession::new(main_ws);
         let main_cfg = BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             machine_target: ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap(),
             ..BackendConfig::default()
         };
@@ -12637,9 +12535,7 @@ pro[] main(): int = {
 
         let sess = BackendSession::new(ws.clone());
         let arm_cfg = BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             machine_target: ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap(),
             ..BackendConfig::default()
         };
@@ -13032,9 +12928,7 @@ pro[] main(): int = {
         );
         let sess = BackendSession::new(ws.clone());
         let cfg = BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             machine_target: ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap(),
             ..BackendConfig::default()
         };
@@ -13451,9 +13345,7 @@ mod riscv64_qemu_tests {
         let workspace = lowered_workspace_from_entry_path(&entry);
         let session = BackendSession::new(workspace);
         let cfg = BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             machine_target: ResolvedTarget::resolve("riscv64gc-unknown-none-elf").unwrap(),
             ..BackendConfig::default()
         };
@@ -13473,9 +13365,7 @@ mod riscv64_qemu_tests {
         let session = BackendSession::new(workspace);
         let out_fixture = fol_testkit::TempFixture::new(&format!("{name}_rvx64_out"));
         let cfg = BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             ..BackendConfig::default()
         };
         let plan = check_direct_eligibility(&session, &cfg).expect("x86_64 eligibility");
@@ -13850,9 +13740,7 @@ pro[] main(): int = {
         );
         let cast_sess = BackendSession::new(cast_ws);
         let cast_cfg = BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             machine_target: ResolvedTarget::resolve("riscv64gc-unknown-none-elf").unwrap(),
             ..BackendConfig::default()
         };
@@ -14098,9 +13986,7 @@ pro[] main(): int = {
         let session = BackendSession::new(workspace);
         let rv_target = ResolvedTarget::resolve("riscv64gc-unknown-none-elf").unwrap();
         let cfg = BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             machine_target: rv_target.clone(),
             artifact_plan: Some(fol_build::plan::ResolvedArtifactPlan {
                 name: "rv_triple".to_string(),
@@ -14139,9 +14025,7 @@ pro[] main(): int = {
         let main_ws = lowered_workspace_from_entry_path(&main_file);
         let main_sess = BackendSession::new(main_ws);
         let main_cfg = BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             machine_target: ResolvedTarget::resolve("riscv64gc-unknown-none-elf").unwrap(),
             ..BackendConfig::default()
         };
@@ -14740,9 +14624,7 @@ pro[] main(): int = {
 
         let sess = BackendSession::new(ws.clone());
         let rv_cfg = BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             machine_target: ResolvedTarget::resolve("riscv64gc-unknown-none-elf").unwrap(),
             ..BackendConfig::default()
         };
@@ -15133,9 +15015,7 @@ pro[] main(): int = {
         );
         let sess = BackendSession::new(ws.clone());
         let cfg = BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             machine_target: ResolvedTarget::resolve("riscv64gc-unknown-none-elf").unwrap(),
             ..BackendConfig::default()
         };
@@ -15194,9 +15074,7 @@ mod abi_export_tests {
     ) -> BackendConfig {
         let target = ResolvedTarget::resolve("x86_64-unknown-linux-gnu").unwrap();
         BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             machine_target: target.clone(),
             artifact_plan: Some(ResolvedArtifactPlan {
                 name: name.to_string(),
@@ -16032,11 +15910,11 @@ int main(void) {
 
 mod wasm32_direct_tests {
     use super::*;
+    use crate::direct::wasm32::module::seal_module;
     use crate::direct::{
         check_wasm32_direct_eligibility, emit_direct_browser_wasm_module, emit_wasm32_module,
         thumb::tests::agrees_with_webassembly,
     };
-    use crate::emit::wasm::seal_module;
     use crate::testing::lowered_workspace_from_browser_wasm_entry_path;
     use crate::BackendFolModel;
     use fol_build::artifact::BuildArtifactFolModel;
@@ -16076,9 +15954,7 @@ mod wasm32_direct_tests {
             installs: Vec::new(),
         };
         BackendConfig {
-            target: BackendTarget::DirectDev,
             build_profile: BackendBuildProfile::Debug,
-            mode: BackendMode::BuildArtifact,
             machine_target: target,
             fol_model: BackendFolModel::Core,
             artifact_plan: Some(artifact_plan),

@@ -338,8 +338,9 @@ thm zz_erasure_swap(p, q: prp): p and q -> q and p = prf {
 };
 ";
 
-/// The emitted Rust of the package at `root`, or the error that stopped it.
-fn emitted_in_process(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
+/// The products of the package at `root` by file name, or the error that
+/// stopped the build.
+fn built_in_process(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let discovered = fol_frontend::require_discovered_root(root).map_err(|e| format!("{e:?}"))?;
     let mut config = fol_frontend::FrontendConfig {
         working_directory: root.to_path_buf(),
@@ -350,37 +351,18 @@ fn emitted_in_process(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> 
     config.package_store_root_override = Some(repo_root().join("lang/library"));
     let workspace = fol_frontend::load_frontend_workspace(&discovered, &config)
         .map_err(|e| format!("{e:?}"))?;
-    let result =
-        fol_frontend::emit_rust_with_config(&workspace, &config).map_err(|e| format!("{e:?}"))?;
-    let mut sources = BTreeMap::new();
-    for artifact in &result.artifacts {
-        if artifact.kind != fol_frontend::FrontendArtifactKind::EmittedRust {
-            continue;
-        }
-        let Some(crate_root) = artifact.path.clone() else {
-            continue;
-        };
-        let mut pending = vec![crate_root.join("src")];
-        while let Some(dir) = pending.pop() {
-            for entry in std::fs::read_dir(&dir)
-                .expect("emitted crate reads")
-                .flatten()
-            {
-                let path = entry.path();
-                if path.is_dir() {
-                    pending.push(path);
-                } else if path.extension().is_some_and(|ext| ext == "rs") {
-                    let relative = path
-                        .strip_prefix(&crate_root)
-                        .expect("emitted file sits under its crate")
-                        .display()
-                        .to_string();
-                    sources.insert(relative, std::fs::read(&path).expect("emitted file reads"));
-                }
-            }
+    let result = fol_frontend::build_workspace_with_config(&workspace, &config)
+        .map_err(|e| format!("{e:?}"))?;
+    let mut products = BTreeMap::new();
+    for path in result.artifacts.iter().filter_map(|it| it.path.as_ref()) {
+        if path.is_file() {
+            products.insert(
+                path.display().to_string(),
+                std::fs::read(path).expect("product reads"),
+            );
         }
     }
-    Ok(sources)
+    Ok(products)
 }
 
 /// The source file of `package` the gate appends its ghost declarations to.
@@ -400,14 +382,14 @@ fn injection_target(package: &Path) -> Option<PathBuf> {
     found.into_iter().next()
 }
 
-/// Definition of done item 2: for every example package, the emitted Rust is
+/// Definition of done item 2: for every example package, the built products are
 /// byte-identical with and without ghost and proof declarations. Each example
-/// is emitted as written and again with `INJECTED_GHOSTS` appended, at the
-/// same path, so nothing but the ghosts differs. An example that does not emit
+/// is built as written and again with `INJECTED_GHOSTS` appended, at the
+/// same path, so nothing but the ghosts differs. An example that does not build
 /// on its own (a `fail_*` program, a library without an entry, a C import
 /// whose native artifacts are built elsewhere) must fail identically.
 #[test]
-fn test_every_example_emits_byte_identical_rust_with_ghost_declarations() {
+fn test_every_example_builds_identically_with_ghost_declarations() {
     let mut examples: Vec<PathBuf> = std::fs::read_dir(repo_root().join("examples"))
         .expect("examples should be readable")
         .flatten()
@@ -429,37 +411,35 @@ fn test_every_example_emits_byte_identical_rust_with_ghost_declarations() {
             .map(|(w, chunk)| {
                 scope.spawn(move || {
                     let temp = unique_temp_root(&format!("v5_erasure_gate_{w}"));
-                    let (mut emitted, mut refused) = (0, 0);
+                    let (mut built, mut refused) = (0, 0);
                     let mut failures = Vec::new();
                     for example in chunk {
                         let name = example.file_name().unwrap().to_string_lossy().to_string();
                         let root = temp.join(&name);
                         copy_tree(&example, &root);
                         std::fs::create_dir_all(root.join(".git")).expect("marker");
-                        let plain = emitted_in_process(&root);
+                        let plain = built_in_process(&root);
                         let _ = std::fs::remove_dir_all(root.join(".fol"));
                         let target = injection_target(&root).expect("a source file");
                         let mut source = std::fs::read_to_string(&target).expect("source reads");
                         source.push_str(INJECTED_GHOSTS);
                         std::fs::write(&target, source).expect("source writes");
-                        match (plain, emitted_in_process(&root)) {
-                            (Ok(a), Ok(b)) if a == b && !a.is_empty() => emitted += 1,
-                            (Ok(_), Ok(_)) => {
-                                failures.push(format!("{name}: emitted Rust differs"))
-                            }
+                        match (plain, built_in_process(&root)) {
+                            (Ok(a), Ok(b)) if a == b && !a.is_empty() => built += 1,
+                            (Ok(_), Ok(_)) => failures.push(format!("{name}: a product differs")),
                             (Err(a), Err(b)) if a == b => refused += 1,
                             (Err(a), Err(b)) => {
                                 failures.push(format!("{name}: the failure changed:\n{a}\n{b}"))
                             }
                             (Ok(_), Err(e)) => {
-                                failures.push(format!("{name}: no longer emits with ghosts: {e}"))
+                                failures.push(format!("{name}: no longer builds with ghosts: {e}"))
                             }
                             (Err(e), Ok(_)) => {
-                                failures.push(format!("{name}: emits only with ghosts: {e}"))
+                                failures.push(format!("{name}: builds only with ghosts: {e}"))
                             }
                         }
                     }
-                    (emitted, refused, failures)
+                    (built, refused, failures)
                 })
             })
             .collect();
@@ -468,7 +448,7 @@ fn test_every_example_emits_byte_identical_rust_with_ghost_declarations() {
             .map(|h| h.join().expect("worker"))
             .collect()
     });
-    let emitted: usize = results.iter().map(|r| r.0).sum();
+    let built: usize = results.iter().map(|r| r.0).sum();
     let refused: usize = results.iter().map(|r| r.1).sum();
     let failures: Vec<String> = results.into_iter().flat_map(|r| r.2).collect();
     assert!(
@@ -476,14 +456,10 @@ fn test_every_example_emits_byte_identical_rust_with_ghost_declarations() {
         "erasure gate failures:\n{}",
         failures.join("\n")
     );
-    assert_eq!(
-        emitted + refused,
-        examples.len(),
-        "every example is compared"
-    );
+    assert_eq!(built + refused, examples.len(), "every example is compared");
     assert!(
-        emitted >= 120,
-        "only {emitted} of {} examples emitted Rust to compare",
+        built >= 120,
+        "only {built} of {} examples built products to compare",
         examples.len()
     );
 }

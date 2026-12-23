@@ -290,7 +290,6 @@ fn test_workspace_crates_keep_authors_metadata() {
         "lang/compiler/fol-typecheck/Cargo.toml",
         "lang/compiler/fol-lower/Cargo.toml",
         "lang/execution/fol-backend/Cargo.toml",
-        "lang/execution/fol-runtime/Cargo.toml",
         "lang/tooling/fol-editor/Cargo.toml",
         "lang/tooling/fol-frontend/Cargo.toml",
     ];

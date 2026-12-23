@@ -238,11 +238,11 @@ pub enum AbiType {
     },
     /// A `const void *` parameter carrying an integer byte offset (e.g. OpenGL VBO offsets).
     OffsetPointer,
-    /// A C array copied out into an owned FOL `vec[T]` at the adapter boundary.
+    /// A C array copied out into an owned FOL `vec[T]` at the call boundary.
     CopiedSlice {
         element: AbiTypeId,
     },
-    /// A NUL-terminated C string the adapter copies out of.
+    /// A NUL-terminated C string the generated call copies out of.
     ///
     /// The result position, where `CString` cannot stand: a returned
     /// `const char *` points into memory the provider owns and may reuse on
@@ -429,56 +429,4 @@ impl AbiTypeTable {
     pub fn intern_int(&mut self, width: fol_types::IntWidth) -> AbiTypeId {
         self.intern(AbiType::Scalar(AbiScalar::Int(width)))
     }
-}
-
-/// The type name a handle domain's provider-side pointee is re-exported under.
-///
-/// One address, three Rust types: `rt::FolHandle` in the generated crate,
-/// `*mut c_void` in the adapter, `*mut T` in GERC's raw crate. Values convert
-/// across those freely, and that is enough everywhere except inside a function
-/// pointer, where the two signatures must be the *same* type or neither
-/// compiles -- `as` does not convert function pointers, and this tree contains
-/// no `transmute`.
-///
-/// So the adapter, the only crate that can name GERC's type, re-exports it
-/// under this name, and the generated crate spells the same thing. Both derive
-/// it from the domain alone, which is why it lives here: the two callers are in
-/// different crates and a second spelling would be a second thing to disagree.
-pub fn handle_pointee_alias(domain: &str) -> String {
-    let sanitized: String = domain
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || character == '_' {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    format!("__fol_pointee__{sanitized}")
-}
-
-/// The name a mounted C record is re-exported under, inside the adapter.
-///
-/// A record crosses by address now, so FOL's own struct has to have the
-/// provider's layout -- and a promise like that is worth checking rather than
-/// reasoning about. Re-exporting the provider's type gives the generated crate
-/// something to compare its own against, at compile time, without this crate
-/// or that one naming the other's spelling.
-///
-/// A field named with [`OPAQUE_FIELD_PREFIX`] has no counterpart in that type:
-/// it is filler FOL lays out to reproduce a union's size and alignment, so only
-/// the whole record's layout is compared for it.
-pub fn record_layout_alias(name: &str) -> String {
-    let sanitized: String = name
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || character == '_' {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    format!("__fol_record__{sanitized}")
 }

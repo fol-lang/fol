@@ -1,4 +1,4 @@
-//! Direct native development backend modules.
+//! Machine code generation and linking.
 
 mod ar;
 pub(crate) mod board;
@@ -10,6 +10,7 @@ pub mod opt;
 pub(crate) mod portable;
 mod postfix;
 pub mod regalloc;
+mod relations;
 pub mod riscv64;
 pub mod routine_driver;
 pub mod runtime_archive;
@@ -20,6 +21,8 @@ pub mod wasm32;
 mod wide;
 pub mod x86_64;
 
+#[cfg(test)]
+mod program_tests;
 #[cfg(test)]
 mod tests;
 
@@ -44,13 +47,43 @@ use crate::{
 };
 use std::path::Path;
 
+const _: () = assert!(
+    asma::contract::ASMA_SCHEMA_VERSION == 1,
+    "fol-backend expects asma contract schema version 1"
+);
+
+/// Compiles a workspace into the product its configuration asks for.
+pub fn emit_backend_artifact(
+    session: &BackendSession,
+    config: &BackendConfig,
+    output_root: &Path,
+) -> BackendResult<BackendArtifact> {
+    if let Some(board) = config.board() {
+        crate::progress::notify(crate::BackendProgressEvent::Codegen);
+        return board::emit_board_image(session, config, board, output_root);
+    }
+    if config.machine_target.execution() == fol_types::TargetExecution::BrowserWasm {
+        crate::progress::notify(crate::BackendProgressEvent::Codegen);
+        wasm32::module::validate_config(config)?;
+        let plan = check_wasm32_direct_eligibility(session, config).map_err(refusal)?;
+        return emit_direct_browser_wasm_module(session, config, output_root, &plan);
+    }
+    if config.machine_target.supports_freestanding_c_archive() {
+        return c_archive::emit_c_archive(session, config, output_root);
+    }
+    emit_direct_dev_binary(session, config, output_root)
+}
+
+fn refusal(reason: DirectIneligibleReason) -> BackendError {
+    BackendError::new(BackendErrorKind::Unsupported, reason.to_string())
+}
+
 pub fn emit_direct_dev_binary(
     session: &BackendSession,
     config: &BackendConfig,
     output_root: &Path,
 ) -> BackendResult<BackendArtifact> {
-    let plan = check_direct_eligibility(session, config)
-        .map_err(|reason| BackendError::new(BackendErrorKind::Unsupported, reason.to_string()))?;
+    let plan = check_direct_eligibility(session, config).map_err(refusal)?;
     emit_direct_dev_binary_with_plan(session, config, output_root, &plan)
 }
 
@@ -74,67 +107,4 @@ pub fn emit_direct_dev_binary_with_plan(
         }
     };
     link_direct_dev_binary(session, config, output_root, plan, &obj_bytes)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DirectBackendPreference {
-    Auto,
-    Direct,
-    Rust,
-}
-
-impl DirectBackendPreference {
-    pub fn from_env() -> Self {
-        let raw = std::env::var("FOL_BACKEND").ok();
-        Self::parse(raw.as_deref())
-    }
-
-    pub fn parse(raw: Option<&str>) -> Self {
-        let Some(value) = raw else {
-            return Self::Auto;
-        };
-        match value.trim().to_ascii_lowercase().as_str() {
-            "direct" => Self::Direct,
-            "rust" => Self::Rust,
-            "" | "auto" => Self::Auto,
-            _ => Self::Auto,
-        }
-    }
-}
-
-#[cfg(test)]
-mod preference_tests {
-    use super::DirectBackendPreference;
-
-    #[test]
-    fn backend_preference_parses_env_values() {
-        assert_eq!(
-            DirectBackendPreference::parse(None),
-            DirectBackendPreference::Auto
-        );
-        assert_eq!(
-            DirectBackendPreference::parse(Some("")),
-            DirectBackendPreference::Auto
-        );
-        assert_eq!(
-            DirectBackendPreference::parse(Some("auto")),
-            DirectBackendPreference::Auto
-        );
-        assert_eq!(
-            DirectBackendPreference::parse(Some("direct")),
-            DirectBackendPreference::Direct
-        );
-        assert_eq!(
-            DirectBackendPreference::parse(Some("  DIRECT  ")),
-            DirectBackendPreference::Direct
-        );
-        assert_eq!(
-            DirectBackendPreference::parse(Some("rust")),
-            DirectBackendPreference::Rust
-        );
-        assert_eq!(
-            DirectBackendPreference::parse(Some("unknown")),
-            DirectBackendPreference::Auto
-        );
-    }
 }

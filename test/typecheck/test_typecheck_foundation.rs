@@ -3636,8 +3636,7 @@ fn value_binding_does_not_shadow_type_name_in_type_position() {
 #[test]
 fn set_and_map_reject_non_orderable_members_and_keys() {
     // A float (and a record transitively containing one) cannot be a set member
-    // or map key: sets/maps are BTreeSet/BTreeMap-backed and need `Ord`.
-    // Regression for a gate-2 gap where these typechecked but failed rustc.
+    // or map key: sets and maps are kept in order.
     for source in [
         "fun[] main(): int = { var s: set[flt] = {}; return 0; };\n",
         "typ P: rec = { x: flt };\nfun[] main(): int = { var s: set[P] = {}; return 0; };\n",
@@ -7305,7 +7304,7 @@ fn pathological_nesting_is_rejected_with_a_clean_diagnostic() {
 fn composite_mutable_captures_stay_deferred_block_only() {
     // `[mut, bor]` is an in-frame dfr/edf capture form; tasks and routine
     // values run outside the owner's frame and must reject it BEFORE the
-    // backend (the pre-fix path died at rustc).
+    // backend.
     for (surface, source) in [
         (
             "routine value",

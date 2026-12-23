@@ -9,7 +9,7 @@ use super::portable::{
     io_failure, reject, validate_config, validate_virt_elf, validate_workspace,
     PortableEnvironment, Staging,
 };
-use crate::{BackendArtifact, BackendConfig, BackendMode, BackendResult, BackendSession};
+use crate::{BackendArtifact, BackendConfig, BackendResult, BackendSession};
 use fol_build::plan::OutputRole;
 use fol_lower::LoweredType;
 use fol_types::TargetBoard;
@@ -23,9 +23,6 @@ pub(crate) fn emit_board_image(
     board: TargetBoard,
     output_root: &Path,
 ) -> BackendResult<BackendArtifact> {
-    if config.mode != BackendMode::BuildArtifact {
-        return Err(reject("requires backend build-artifact mode"));
-    }
     validate_config(config, board)?;
     validate_workspace(session, PortableEnvironment::Board(board))?;
     validate_entry(session)?;
@@ -129,7 +126,6 @@ fn publish(
         }
     }
     Ok(BackendArtifact::FirmwareImage {
-        crate_root: String::new(),
         image_path: published.join(&image_name).display().to_string(),
         link_map_path: published.join(&map_name).display().to_string(),
         board,

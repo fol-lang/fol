@@ -483,14 +483,14 @@ fn assert_routed_profile_case(
         });
     assert!(
         local_runtime.is_dir() || shared_runtime.as_ref().is_some_and(|p| p.is_dir()),
-        "rustc runtime output identity must match the effective backend profile"
+        "runtime output identity must match the effective backend profile"
     );
 
     fs::remove_dir_all(root).ok();
 }
 
 #[test]
-fn requested_release_profiles_semantic_graph_and_rustc_consistently() {
+fn requested_release_profiles_semantic_graph_and_backend_consistently() {
     assert_routed_profile_case(
         "release_default",
         FrontendConfig::default(),

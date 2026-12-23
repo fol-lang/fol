@@ -527,9 +527,8 @@ pub(crate) fn lower_dot_intrinsic_call(
                 scope_id,
                 // The parameter type typecheck recorded on this call node. A
                 // literal argument was shaped by it during checking, so lowering
-                // has to emit it in that shape too — otherwise `"a"` for a `str`
-                // parameter reaches rustc as a `char`. The comparison narrowing
-                // still wins where it applies.
+                // emits it in that shape too. The comparison narrowing still
+                // wins where it applies.
                 comparison_expectations
                     .get(index)
                     .copied()

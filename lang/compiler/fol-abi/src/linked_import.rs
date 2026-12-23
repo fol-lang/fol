@@ -38,7 +38,7 @@ pub struct LinkedImport {
     pub interface: ImportedInterface,
     /// Provider records by generated name.
     pub records: BTreeMap<String, MeasuredRecord>,
-    /// Provider record name behind each handle domain, or `core::ffi::c_void`.
+    /// The measured record each handle domain points at.
     pub pointees: BTreeMap<String, String>,
     /// The library opened at run time; `None` when symbols are linked.
     pub dynamic_soname: Option<String>,
