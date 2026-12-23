@@ -272,7 +272,7 @@ fn add_input(block: &mut Block, like: u32, more: u32) {
 }
 
 /// Removes some of the ways into a block.
-fn drop_inputs(block: &mut Block, gone: &[usize]) {
+pub fn drop_inputs(block: &mut Block, gone: &[usize]) {
     let mut input = 0;
     block.preds.retain(|_| {
         input += 1;

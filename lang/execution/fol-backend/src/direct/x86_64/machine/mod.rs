@@ -15,6 +15,7 @@ mod passes;
 mod place;
 mod select;
 mod shape;
+mod sieve;
 mod split;
 mod ssa;
 
@@ -198,6 +199,7 @@ pub fn optimize(
     select::choose(&mut code);
     passes::merge(&mut code);
     tidy(&mut code);
+    sieve::sieve(&mut code);
     select::share_constants(&mut code);
     shape::search(&mut code);
     pack::pack(&mut code);
