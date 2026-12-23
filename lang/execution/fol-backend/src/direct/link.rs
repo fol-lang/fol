@@ -500,7 +500,8 @@ fn link_direct_dev_binary_inner(
         cmd.arg(asm_obj);
     }
     // A shared library the product never calls does not become a load dependency.
-    cmd.arg("-Wl,--as-needed");
+    // The linker searches the group until no library in it adds a new reference.
+    cmd.args(["-Wl,--as-needed", "-Wl,--start-group"]);
     if let Some(link_plan) = &config.native_link_plan {
         cmd.args(native_link_plan_to_cc_args(link_plan, product_kind));
     }
@@ -515,6 +516,7 @@ fn link_direct_dev_binary_inner(
             cmd.arg("-Wl,--pop-state");
         }
     }
+    cmd.arg("-Wl,--end-group");
     if let Some(archive) = &runtime_archive {
         cmd.arg(archive);
         if product_kind == BackendProductKind::SharedLibrary {

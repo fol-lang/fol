@@ -266,6 +266,115 @@ fn a_dependency_package_provides_the_archive_a_program_links() {
     );
 }
 
+/// A provider archive calls into a shared library and into archives of the link
+/// plan, which call each other and the provider. A shared library that nothing
+/// calls is not loaded.
+#[test]
+fn a_static_provider_uses_the_libraries_of_the_link_plan() {
+    let Some((compiler, ar, temp)) = toolchain() else {
+        fol_testkit::skip("no C toolchain for the provider link lane");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_provider_links");
+    let root = fixture.path().join("v4_provider_links");
+    write_import_package(
+        &root,
+        b"use prov: pkg = {\"prov\"};\n\n\
+          pro[] main(): int = {\n    .echo(prov::prov_add(2));\n    return 0;\n};\n",
+    );
+    let native = root.join("native");
+    let sources = [
+        (
+            "prov.h",
+            "#include <stdint.h>\nint32_t prov_add(int32_t v);\n",
+        ),
+        (
+            "prov.c",
+            "#include \"prov.h\"\nint32_t helper_base(void);\nint32_t near_step(int32_t v);\n\
+             int32_t prov_add(int32_t v){ return v + helper_base() + near_step(3); }\n",
+        ),
+        ("zero.c", "int prov_zero(void){ return 0; }\n"),
+        (
+            "near.c",
+            "int far_step(int v);\nint near_step(int v){ return far_step(v); }\n",
+        ),
+        (
+            "far.c",
+            "int near_step(int v);\nint prov_zero(void);\n\
+             int far_step(int v){ return v ? near_step(v - 1) : prov_zero(); }\n",
+        ),
+        ("helper.c", "int helper_base(void){ return 40; }\n"),
+        ("idle.c", "int idle_base(void){ return 1; }\n"),
+    ];
+    for (name, text) in sources {
+        std::fs::write(native.join(name), text).expect("C source");
+    }
+    for (archive, members) in [
+        ("libprov.a", &["prov", "zero"][..]),
+        ("libnear.a", &["near"]),
+        ("libfar.a", &["far"]),
+    ] {
+        for member in members {
+            let (source, object) = (format!("{member}.c"), format!("{member}.o"));
+            run_in(&native, &compiler, &["-c", "-fPIC", "-o", &object, &source]);
+            run_in(&native, &ar, &["rcs", archive, &object]);
+        }
+    }
+    // The loader finds the helper by its recorded path and cannot find the idle library.
+    let helper = native.join("libhelper.so");
+    for (library, source, soname) in [
+        (
+            "libhelper.so",
+            "helper.c",
+            helper.to_str().expect("utf-8 path"),
+        ),
+        ("libidle.so", "idle.c", "libidle-absent.so"),
+    ] {
+        let soname = format!("-Wl,-soname,{soname}");
+        run_in(
+            &native,
+            &compiler,
+            &["-shared", "-fPIC", &soname, "-o", library, source],
+        );
+    }
+
+    let import = import_build(
+        "v4_provider_links",
+        None,
+        "graph.file_from_root(\"native/libprov.a\")",
+        ", routines = { prov_add = { error = \"infallible\" } }",
+    );
+    let libraries: String = [
+        ("near", "static"),
+        ("far", "static"),
+        ("idle", "dynamic"),
+        ("helper", "dynamic"),
+    ]
+    .iter()
+    .map(|(name, mode)| {
+        format!(
+            "    var {name} = graph.add_system_lib({{ name = \"{name}\", mode = \"{mode}\", search_path = \"{}\" }});\n    app.link({name});\n",
+            native.display()
+        )
+    })
+    .collect();
+    std::fs::write(
+        root.join("build.fol"),
+        import.replace(
+            "    graph.install(app);\n",
+            &format!("{libraries}    graph.install(app);\n"),
+        ),
+    )
+    .expect("build.fol");
+
+    let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
+    assert!(ok, "the program should link and run:\n{output}");
+    assert!(
+        output.lines().any(|line| line.trim() == "42"),
+        "2 + 40 should reach FOL through the provider:\n{output}"
+    );
+}
+
 /// A provider declared for one target is used for that target, and selecting
 /// another target reports the missing provider under F2010.
 #[test]
