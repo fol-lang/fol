@@ -1,4 +1,4 @@
-//! Tests of the pure-FOL runtime against process-wide events: exhausted memory,
+//! Tests of the runtime against process-wide events: exhausted memory,
 //! forks and ending threads.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
@@ -6,8 +6,8 @@
 #[path = "native_runtime_common/mod.rs"]
 mod common;
 
+use common::layout::{FolCStr, FolCVec};
 use common::{child_run, contained, library, run_child_case, Case, Visit};
-use fol_runtime::c_abi::{FolCStr, FolCVec};
 use std::ffi::{c_char, c_void, CString};
 use std::path::PathBuf;
 use std::process::Command;
@@ -19,6 +19,7 @@ type Closure = [usize; 2];
 type Cmp = extern "C" fn(*const u8, *const u8) -> i32;
 
 api! {
+    [unmodelled]
     adopt = fol_rt_abi_handle_adopt(u64, *const u8, u64, u64, Option<Visit>) -> *mut u8;
     alloc = fol_rt_alloc(u64, u64) -> *mut u8;
     attempt = fol_rt_logic_attempt(Visit, *mut u8) -> u8;
@@ -217,7 +218,7 @@ fn grow_block(api: &Api) {
     (api.realloc)(block, 64, 1 << 60, 8);
 }
 
-/// Events only the pure runtime's own state can get wrong.
+/// Events the runtime's state for a thread must follow.
 const THREADS: &[Case<Api>] = &[
     ("first attempt without memory", |api| {
         let ready = Barrier::new(2);
@@ -359,20 +360,17 @@ fn without_size(stderr: &str) -> String {
         .replace("##", "#")
 }
 
-/// State that cannot grow aborts the process on both runtimes, with an attempt
-/// around it or not.
+/// State that cannot grow aborts the process, with an attempt around it or not.
 #[test]
 fn exhausted_state_aborts() {
     for (case, _) in EXHAUSTED {
-        for lib in [None, Some(library::<Api>())] {
-            let outcome = child_run("exhausted_child", case, lib);
-            assert_eq!(outcome.signal, Some(6), "{case} {lib:?}: {outcome:?}");
-            assert_eq!(
-                without_size(&outcome.stderr),
-                "memory allocation of # bytes failed\n",
-                "{case} {lib:?}"
-            );
-        }
+        let outcome = child_run::<Api>("exhausted_child", case);
+        assert_eq!(outcome.signal, Some(6), "{case}: {outcome:?}");
+        assert_eq!(
+            without_size(&outcome.stderr),
+            "memory allocation of # bytes failed\n",
+            "{case}"
+        );
     }
 }
 
@@ -380,20 +378,20 @@ fn exhausted_state_aborts() {
 #[test]
 fn exhausted_blocks_fault() {
     for (case, contained, text) in BLOCKS {
-        let actual = child_run("block_child", case, Some(library::<Api>()));
-        assert_eq!(child_run("block_child", case, None), actual, "{case}");
-        if !contained {
-            let expected = format!("fol runtime fault: {text}\n");
-            assert_eq!(actual.code, Some(101), "{case}: {actual:?}");
-            assert_eq!(actual.stderr, expected, "{case}");
-        }
+        let actual = child_run::<Api>("block_child", case);
+        let (code, expected) = match contained {
+            true => (0, "caught: true\ncase returned\n".to_string()),
+            false => (101, format!("fol runtime fault: {text}\n")),
+        };
+        assert_eq!(actual.code, Some(code), "{case}: {actual:?}");
+        assert_eq!(actual.stderr, expected, "{case}");
     }
 }
 
 #[test]
 fn a_first_attempt_without_memory_aborts() {
     let case = "first attempt without memory";
-    let outcome = child_run("thread_child", case, Some(library::<Api>()));
+    let outcome = child_run::<Api>("thread_child", case);
     assert_eq!(outcome.signal, Some(6), "{outcome:?}");
     let text = without_size(&outcome.stderr);
     assert_eq!(text, "memory allocation of # bytes failed\n");
@@ -405,18 +403,14 @@ fn forked_children_drop_the_state_of_missing_threads() {
         "loan of a thread missing after a fork",
         "loan of an ended thread after a fork",
     ] {
-        let (_, stderr) = common::child_outcome::<Api>("thread_child", case);
+        let (_, stderr) = common::child_outcome::<Api>("process_faults", "thread_child", case);
         assert!(stderr.contains("outside the call"), "{case}: {stderr}");
     }
 }
 
 #[test]
 fn destructors_leave_no_loans() {
-    let outcome = child_run(
-        "thread_child",
-        "loan of a destructor",
-        Some(library::<Api>()),
-    );
+    let outcome = child_run::<Api>("thread_child", "loan of a destructor");
     assert_eq!(outcome.signal, Some(6), "{outcome:?}");
     assert!(outcome.stderr.contains("outside the call"), "{outcome:?}");
 }
@@ -581,7 +575,7 @@ fn library_initializers_may_fork() {
     );
     std::env::set_var(FORKING, forking_library());
     let case = "library that forks";
-    let outcome = child_run("thread_child", case, Some(library::<Api>()));
+    let outcome = child_run::<Api>("thread_child", case);
     assert_eq!(outcome.code, Some(0), "{outcome:?}");
 }
 

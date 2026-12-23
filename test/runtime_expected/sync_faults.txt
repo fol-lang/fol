@@ -1,0 +1,117 @@
+[acquire_receiver_null]
+fol runtime fault: channel receiver must be transferred before it is received on again
+
+[acquire_receiver_twice]
+fol runtime fault: channel receiver must be transferred before it is received on again
+
+[acquire_sender_late]
+fol runtime fault: channel transmitter must be acquired before receiver use
+
+[acquire_sender_null]
+fol runtime fault: channel transmitter must be acquired before receiver use
+
+[chan_new_align]
+fol runtime fault: invalid alignment
+
+[chan_new_layout]
+fol runtime fault: invalid allocation layout
+
+[chan_new_size]
+fol runtime fault: allocation size overflow
+
+[chan_recv_size]
+fol runtime fault: channel element size mismatch
+
+[chan_send_aligned]
+fol runtime fault: item alignment exceeds u32 range
+
+[chan_send_null]
+fol runtime fault: null element pointer in chan_send
+
+[chan_send_size]
+fol runtime fault: channel element size mismatch
+
+[chan_send_wide]
+fol runtime fault: item size exceeds u32 range
+
+[chan_try_recv_size]
+fol runtime fault: channel element size mismatch
+
+[drop_fault]
+fol runtime fault: the element resists
+
+[eventual_await_null]
+fol runtime fault: null eventual handle
+
+[eventual_await_size]
+fol runtime fault: eventual result size mismatch
+
+[eventual_fault_in_await]
+fol runtime fault: no value today
+
+[eventual_fault_past_an_attempt]
+fol runtime fault: beyond the attempt
+
+[eventual_layout]
+fol runtime fault: allocation size overflow
+
+[eventual_refused]
+failed to spawn thread: Os { code: 11, kind: WouldBlock, message: "Resource temporarily unavailable" }
+
+[eventual_wide]
+fol runtime fault: item size exceeds u32 range
+
+[join_itself]
+failed to join thread: Resource deadlock avoided (os error 35)
+
+[mutex_lock_null]
+fol runtime fault: null mutex handle
+
+[mutex_new_aligned]
+fol runtime fault: item alignment exceeds u32 range
+
+[mutex_new_size]
+fol runtime fault: allocation size overflow
+
+[mutex_new_wide]
+fol runtime fault: item size exceeds u32 range
+
+[mutex_replace_no_mutex]
+fol runtime fault: null mutex handle
+
+[mutex_replace_null]
+fol runtime fault: null value pointer in mutex_replace
+
+[mutex_replace_size]
+fol runtime fault: mutex element size mismatch
+
+[receiver_recv_size]
+fol runtime fault: channel element size mismatch
+
+[receiver_try_recv_size]
+fol runtime fault: channel element size mismatch
+
+[sender_send_null]
+fol runtime fault: null element pointer in sender_send
+
+[sender_send_size]
+fol runtime fault: channel element size mismatch
+
+[spawn_detached_refused]
+failed to spawn thread: Os { code: 11, kind: WouldBlock, message: "Resource temporarily unavailable" }
+
+[spawn_refused]
+failed to spawn thread: Os { code: 11, kind: WouldBlock, message: "Resource temporarily unavailable" }
+
+[task_fault_in_join]
+fol runtime fault: a task gave up
+
+[task_fault_in_nested_task]
+fol runtime fault: index out of bounds: the len is 9 but the index is 3
+
+[task_fault_under_a_lock]
+fol runtime fault: the owner gave up
+
+[task_fault_while_receiving]
+fol runtime fault: the sender gave up
+

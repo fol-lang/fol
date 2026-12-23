@@ -1,0 +1,128 @@
+[blocked_signals]
+mask: 65536
+open: (([], 100), 0, Some(''))
+mask: 65536
+none: ([], 0, Some(''))
+close: (0, 0, Some(''))
+open: (([0], -1), 13, Some('invalid signal number'))
+mask: 65536
+none: ([], 13, Some('unknown file descriptor handle'))
+close: (-1, 13, Some('unknown file descriptor handle'))
+open: (([-1], -1), 13, Some('invalid signal number'))
+mask: 65536
+none: ([], 13, Some('unknown file descriptor handle'))
+close: (-1, 13, Some('unknown file descriptor handle'))
+open: (([4294967306], -1), 13, Some('invalid signal'))
+mask: 65536
+none: ([], 13, Some('unknown file descriptor handle'))
+close: (-1, 13, Some('unknown file descriptor handle'))
+open: (([1025], -1), 13, Some('invalid signal number'))
+mask: 65536
+none: ([], 13, Some('unknown file descriptor handle'))
+close: (-1, 13, Some('unknown file descriptor handle'))
+open: (([10, 0], -1), 13, Some('invalid signal number'))
+mask: 65536
+none: ([], 13, Some('unknown file descriptor handle'))
+close: (-1, 13, Some('unknown file descriptor handle'))
+open: (([10, 1024, 65], 101), 0, Some(''))
+mask: 66048
+none: ([], 0, Some(''))
+close: (0, 0, Some(''))
+open: (([32, 33, 34, 64], 102), 0, Some(''))
+mask: 9223372045444776448
+none: ([], 0, Some(''))
+close: (0, 0, Some(''))
+open: (([9, 19], 103), 0, Some(''))
+mask: 9223372045444776448
+none: ([], 0, Some(''))
+close: (0, 0, Some(''))
+flags: (1, 2050)
+signal: ((Some(10), true, Some(0)), 0, Some(''))
+signal: ((Some(12), true, Some(0)), 0, Some(''))
+signal: ((None, false, None), 0, Some(''))
+child ended: ([104, 1], 0, Some(''))
+child: ((Some(17), true, Some(5)), 0, Some(''))
+wait: (5, 0, Some(''))
+short: ([], 15, Some('short signalfd read'))
+bad: ([], 99, Some('Bad file descriptor (os error 9)'))
+bad: ([], 13, Some('unknown file descriptor handle'))
+descriptors kept: 0
+children kept: 0
+[blocked_signals output]
+exit 0
+[counters]
+102 lines
+1 753ecf752c98aee6 open: ((-1, -1), 13, Some('invalid eventfd initial'))
+51 e2ca3537c0218ce6 signal: ((-1, -1), 13, Some('invalid eventfd delta'))
+101 c0c0965301e402f3 descriptors kept: 0
+[counters output]
+exit 0
+[event_queues]
+87 lines
+1 1202506510a3d66b open: (100, 0, Some(''))
+51 5858aeb873949f96 control: ((1, 0), 0, Some(''))
+[event_queues output]
+exit 0
+[file_waits]
+wait: ((90, []), 0, Some(''))
+waited: true
+wait: ((0, []), 0, Some(''))
+wait: ((30, []), 0, Some(''))
+wait: ((1000, [100]), 0, Some(''))
+wait: ((1000, [100, 100, 104]), 0, Some(''))
+wait: ((0, []), 0, Some(''))
+wait: ((5000, [102]), 0, Some(''))
+wait: ((0, [100]), 0, Some(''))
+wait: ((0, []), 13, Some('unknown file handle'))
+wait: ((0, []), 13, Some('unknown file handle'))
+wait: ((0, []), 13, Some('unknown file handle'))
+wait: ((0, []), 13, Some('unknown file handle'))
+wait: ((0, []), 13, Some('unknown file handle'))
+wait: ((0, []), 13, Some('unknown file handle'))
+wait: ((-1, []), 13, Some('invalid file poll timeout'))
+wait: ((-1, []), 13, Some('invalid file poll timeout'))
+wait: ((-9223372036854775808, []), 13, Some('invalid file poll timeout'))
+wait: ((-9223372036854775808, []), 13, Some('invalid file poll timeout'))
+wait: ((2147483648, []), 13, Some('invalid file poll timeout'))
+wait: ((2147483648, []), 13, Some('invalid file poll timeout'))
+wait: ((9223372036854775807, []), 13, Some('invalid file poll timeout'))
+wait: ((9223372036854775807, []), 13, Some('invalid file poll timeout'))
+wait: ((20000, []), 0, Some(''))
+closed soon: true
+descriptors kept: 0
+children kept: 0
+[file_waits output]
+exit 0
+[interrupted_waits]
+queue: ([], 0, Some(''))
+files: ([], 0, Some(''))
+sockets: ([], 0, Some(''))
+waited: true
+child: (0, 0, Some(''))
+received: ([4, 108, 97, 116, 101, 0], 0, Some(''))
+line: (Some('first line'), 0, Some(''))
+line: (Some('second line'), 0, Some(''))
+rest: (Some('rest'), 0, Some(''))
+descriptors kept: 0
+children kept: 0
+[interrupted_waits output]
+exit 0
+[socket_waits]
+wait: ((90, []), 0, Some(''))
+waited: true
+wait: ((-1, []), 0, Some(''))
+wait: ((-1, []), 0, Some(''))
+wait: ((5000, [100]), 0, Some(''))
+wait: ((-1, [100, 100]), 0, Some(''))
+wait: ((0, []), 0, Some(''))
+wait: ((5000, [103]), 0, Some(''))
+wait: ((5000, [103]), 0, Some(''))
+wait: ((-9223372036854775808, [103]), 0, Some(''))
+wait: ((9223372036854775807, [103]), 0, Some(''))
+wait: ((1099511627776, [103]), 0, Some(''))
+wait: ((-1, []), 0, Some(''))
+closed soon: true
+descriptors kept: 0
+children kept: 0
+[socket_waits output]
+exit 0

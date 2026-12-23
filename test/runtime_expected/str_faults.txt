@@ -1,0 +1,151 @@
+[assert_empty]
+printed ""
+fol runtime fault: assertion failed
+
+[assert_message]
+printed ""
+fol runtime fault: assertion failed: x > � 0
+
+[char_ascii]
+printed ""
+fol runtime fault: char index out of bounds: the char len is 3 but the index is 3
+
+[char_broken]
+printed ""
+fol runtime fault: char index out of bounds: the char len is 3 but the index is 3
+
+[char_empty]
+printed ""
+fol runtime fault: char index out of bounds: the char len is 0 but the index is 0
+
+[char_negative]
+printed ""
+fol runtime fault: char index out of bounds: the char len is 3 but the index is -1
+
+[char_wide]
+printed ""
+fol runtime fault: char index out of bounds: the char len is 3 but the index is 40
+
+[cstr_interior]
+printed ""
+fol runtime fault: foreign string contains interior NUL byte
+
+[cstr_new_interior]
+printed ""
+fol runtime fault: foreign string contains interior NUL byte
+
+[cstr_null]
+printed ""
+fol runtime fault: foreign string pointer was null
+
+[cstr_overflow]
+printed ""
+fol runtime fault: string length overflow
+
+[length_overflow]
+printed ""
+fol runtime fault: string length overflow
+
+[panic_bare_prefix]
+printed ""
+fol runtime fault:
+
+[panic_bounds]
+printed ""
+fol runtime fault: index out of bounds: the len is 3 but the index is 7
+
+[panic_bounds_negative]
+printed ""
+fol runtime fault: index out of bounds: the len is 0 but the index is -9223372036854775808
+
+[panic_broken]
+printed ""
+fol runtime fault: a��b
+
+[panic_div_zero]
+printed ""
+fol runtime fault: division by zero
+
+[panic_empty]
+printed ""
+fol runtime fault: panic
+
+[panic_i128_min]
+printed ""
+fol runtime fault: -170141183460469231731687303715884105728
+
+[panic_i128_small]
+printed ""
+fol runtime fault: -1
+
+[panic_null]
+printed ""
+fol runtime fault: panic
+
+[panic_null_handle]
+printed ""
+fol runtime fault: foreign handle producer returned null
+
+[panic_overflow]
+printed ""
+fol runtime fault: integer arithmetic overflowed
+
+[panic_oversized]
+printed ""
+fol runtime fault: string length overflow
+
+[panic_plain]
+printed ""
+fol runtime fault: boom
+
+[panic_prefixed]
+printed ""
+fol runtime fault: x
+
+[panic_short_prefix]
+printed ""
+fol runtime fault: fol runtime fault
+
+[panic_u128]
+printed ""
+fol runtime fault: 340282366920938463463374607431768211455
+
+[panic_u64]
+printed ""
+fol runtime fault: 18446744073709551615
+
+[panic_unwrap]
+printed ""
+fol runtime fault: attempted to unwrap nil shell
+
+[panic_unwrap_err]
+printed ""
+fol runtime fault: attempted to unwrap nil error shell
+
+[panic_unwrap_opt]
+printed ""
+fol runtime fault: attempted to unwrap nil optional shell
+
+[panic_wide]
+printed ""
+fol runtime fault: é日😀
+
+[unwritable_closed_stderr]
+printed "5\nx"
+
+[unwritable_closed_stdout]
+printed ""
+5
+
+[unwritable_full_stdout]
+printed ""
+5
+
+[vec_oversized]
+printed ""
+fol runtime fault: vector length overflow
+
+[vec_unaligned]
+printed ""
+fol runtime fault: unaligned vector pointer
+

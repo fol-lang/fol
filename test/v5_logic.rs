@@ -1045,7 +1045,7 @@ fn closure_edges() -> Vec<(i64, i64)> {
     edges.into_iter().collect()
 }
 
-/// The hand-written semi-naive loop of `fol-runtime/tests/logic.rs`.
+/// The closure's pair count by a hand-written semi-naive loop.
 fn reach_baseline(edges: &[(i64, i64)], nodes: usize) -> usize {
     let mut predecessors: Vec<Vec<i64>> = vec![Vec::new(); nodes];
     for &(a, m) in edges {

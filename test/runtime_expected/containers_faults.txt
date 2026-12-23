@@ -1,0 +1,502 @@
+[alloc_align]
+exit 101
+fol runtime fault: invalid alignment
+
+[alloc_huge]
+exit 101
+fol runtime fault: allocation failed
+
+[alloc_layout]
+exit 101
+fol runtime fault: invalid allocation layout
+
+[arc_dec_underflow]
+exit 101
+fol runtime fault: reference count underflow
+
+[arc_inc_dead]
+exit 101
+fol runtime fault: reference count overflow
+
+[arc_inc_overflow]
+exit 101
+fol runtime fault: reference count overflow
+
+[arc_new_overflow]
+exit 101
+fol runtime fault: arc allocation size overflow
+
+[arc_weak_overflow]
+exit 101
+fol runtime fault: weak reference count overflow
+
+[arc_weak_underflow]
+exit 101
+fol runtime fault: weak reference count underflow
+
+[arg:bool]
+exit 2
+fol: missing command-line argument #1 for entry parameter of type `bol`
+
+[arg:bool ""]
+exit 2
+fol: command-line argument #1 is not a valid `bol`: ``
+
+[arg:bool "TRUE"]
+exit 2
+fol: command-line argument #1 is not a valid `bol`: `TRUE`
+
+[arg:bool "falsehood"]
+exit 2
+fol: command-line argument #1 is not a valid `bol`: `falsehood`
+
+[arg:char]
+exit 2
+fol: missing command-line argument #1 for entry parameter of type `chr`
+
+[arg:char ""]
+exit 2
+fol: command-line argument #1 is not a valid `chr`: ``
+
+[arg:char "\xff\xff"]
+exit 2
+fol: command-line argument #1 is not a valid `chr`: `��`
+
+[arg:char "ab"]
+exit 2
+fol: command-line argument #1 is not a valid `chr`: `ab`
+
+[arg:f32]
+exit 2
+fol: missing command-line argument #1 for entry parameter of type `f32`
+
+[arg:f32 "0x1"]
+exit 2
+fol: command-line argument #1 is not a valid `f32`: `0x1`
+
+[arg:f64]
+exit 2
+fol: missing command-line argument #1 for entry parameter of type `flt`
+
+[arg:f64 ""]
+exit 2
+fol: command-line argument #1 is not a valid `flt`: ``
+
+[arg:f64 "."]
+exit 2
+fol: command-line argument #1 is not a valid `flt`: `.`
+
+[arg:f64 "1.5 "]
+exit 2
+fol: command-line argument #1 is not a valid `flt`: `1.5 `
+
+[arg:f64 "1e"]
+exit 2
+fol: command-line argument #1 is not a valid `flt`: `1e`
+
+[arg:i128]
+exit 2
+fol: missing command-line argument #1 for entry parameter of type `i128`
+
+[arg:i128 "-"]
+exit 2
+fol: command-line argument #1 is not a valid `i128`: `-`
+
+[arg:i128 "170141183460469231731687303715884105728"]
+exit 2
+fol: command-line argument #1 is not a valid `i128`: `170141183460469231731687303715884105728`
+
+[arg:i64]
+exit 2
+fol: missing command-line argument #1 for entry parameter of type `int`
+
+[arg:i64 " 1"]
+exit 2
+fol: command-line argument #1 is not a valid `int`: ` 1`
+
+[arg:i64 ""]
+exit 2
+fol: command-line argument #1 is not a valid `int`: ``
+
+[arg:i64 "+"]
+exit 2
+fol: command-line argument #1 is not a valid `int`: `+`
+
+[arg:i64 "+-1"]
+exit 2
+fol: command-line argument #1 is not a valid `int`: `+-1`
+
+[arg:i64 "-"]
+exit 2
+fol: command-line argument #1 is not a valid `int`: `-`
+
+[arg:i64 "1x"]
+exit 2
+fol: command-line argument #1 is not a valid `int`: `1x`
+
+[arg:i64 "9223372036854775808"]
+exit 2
+fol: command-line argument #1 is not a valid `int`: `9223372036854775808`
+
+[arg:i64 "999999999999999999999999999999999999999999999"]
+exit 2
+fol: command-line argument #1 is not a valid `int`: `999999999999999999999999999999999999999999999`
+
+[arg:i64 "bad\xff"]
+exit 2
+fol: command-line argument #1 is not a valid `int`: `bad�`
+
+[arg:i8]
+exit 2
+fol: missing command-line argument #1 for entry parameter of type `wanted`
+
+[arg:i8 "-129"]
+exit 2
+fol: command-line argument #1 is not a valid `wanted`: `-129`
+
+[arg:i8 "128"]
+exit 2
+fol: command-line argument #1 is not a valid `wanted`: `128`
+
+[arg:u128]
+exit 2
+fol: missing command-line argument #1 for entry parameter of type `u128`
+
+[arg:u128 "-0"]
+exit 2
+fol: command-line argument #1 is not a valid `u128`: `-0`
+
+[arg:u128 "340282366920938463463374607431768211456"]
+exit 2
+fol: command-line argument #1 is not a valid `u128`: `340282366920938463463374607431768211456`
+
+[arg:u64]
+exit 2
+fol: missing command-line argument #1 for entry parameter of type `u64`
+
+[arg:u64 "-1"]
+exit 2
+fol: command-line argument #1 is not a valid `u64`: `-1`
+
+[arg:u64 "18446744073709551616"]
+exit 2
+fol: command-line argument #1 is not a valid `u64`: `18446744073709551616`
+
+[arg:u8 "256"]
+exit 2
+fol: command-line argument #1 is not a valid `wanted`: `256`
+
+[arg_missing_last]
+exit 2
+fol: missing command-line argument #18446744073709551615 for entry parameter of type `bol`
+
+[bounds]
+exit 101
+fol runtime fault: index out of bounds: the len is 5 but the index is -1
+
+[bounds_extreme]
+exit 101
+fol runtime fault: index out of bounds: the len is 9223372036854775807 but the index is -9223372036854775808
+
+[div_zero]
+exit 101
+fol runtime fault: division by zero
+
+[i128_div_over]
+exit 101
+fol runtime fault: integer division overflowed
+
+[i128_div_zero]
+exit 101
+fol runtime fault: division by zero
+
+[i128_mod_over]
+exit 101
+fol runtime fault: integer remainder overflowed
+
+[i128_mod_zero]
+exit 101
+fol runtime fault: modulo by zero
+
+[i128_pow_negative]
+exit 101
+fol runtime fault: negative integer exponent: -170141183460469231731687303715884105728
+
+[i128_pow_over]
+exit 101
+fol runtime fault: integer exponentiation overflowed
+
+[map_contains_null]
+exit 101
+fol runtime fault: null key pointer in map_contains
+
+[map_get_null]
+exit 101
+fol runtime fault: null key pointer in map_get
+
+[map_get_offset]
+exit 101
+fol runtime fault: invalid optional payload offset
+
+[map_get_offset_end]
+exit 101
+fol runtime fault: invalid optional payload offset
+
+[map_insert_null_key]
+exit 101
+fol runtime fault: null key pointer in map_insert
+
+[map_insert_null_value]
+exit 101
+fol runtime fault: null value pointer in map_insert
+
+[map_insert_offset]
+exit 101
+fol runtime fault: invalid optional payload offset
+
+[map_lookup_missing]
+exit 101
+fol runtime fault: map key not found
+
+[map_lookup_no_map]
+exit 101
+fol runtime fault: map key not found
+
+[map_lookup_null]
+exit 101
+fol runtime fault: null key pointer in map_lookup
+
+[map_new_value]
+exit 101
+fol runtime fault: allocation size overflow
+
+[map_remove_entry_null]
+exit 101
+fol runtime fault: null key pointer in map_remove_entry
+
+[map_remove_null]
+exit 101
+fol runtime fault: null key pointer in map_remove
+
+[message]
+exit 101
+fol runtime fault: it broke
+
+[message_branded]
+exit 101
+fol runtime fault: x
+
+[message_empty]
+exit 101
+fol runtime fault: panic
+
+[message_nearly_branded]
+exit 101
+fol runtime fault: fol runtime fault
+
+[message_nul]
+exit 101
+fol runtime fault: a\u{0}b
+
+[message_null]
+exit 101
+fol runtime fault: panic
+
+[overflow]
+exit 101
+fol runtime fault: integer arithmetic overflowed
+
+[pow_i64_negative]
+exit 101
+fol runtime fault: negative integer exponent: -3
+
+[pow_i64_over]
+exit 101
+fol runtime fault: integer exponentiation overflowed
+
+[pow_u64_over]
+exit 101
+fol runtime fault: integer exponentiation overflowed
+
+[process_arguments]
+exit 2
+argument fault_child
+argument --exact
+fol: missing command-line argument #51 for entry parameter of type `str`
+
+[rc_inc_overflow]
+exit 101
+fol runtime fault: reference count overflow
+
+[rc_new_overflow]
+exit 101
+fol runtime fault: rc allocation size overflow
+
+[rc_weak_overflow]
+exit 101
+fol runtime fault: weak reference count overflow
+
+[realloc_huge]
+exit 101
+fol runtime fault: reallocation failed
+
+[rec_contains_null]
+exit 101
+fol runtime fault: null row pointer in rec_contains
+
+[rec_get_no_rec]
+exit 101
+fol runtime fault: index out of bounds: the len is 0 but the index is -1
+
+[rec_insert_null]
+exit 101
+fol runtime fault: null row pointer in rec_insert
+
+[rec_pair_insert_null]
+exit 101
+fol runtime fault: null row pointer in rec_insert
+
+[rec_recent_get_past]
+exit 101
+fol runtime fault: index out of bounds: the len is 0 but the index is 1
+
+[rec_recent_has_null]
+exit 101
+fol runtime fault: null row pointer in rec_recent_has
+
+[rec_stable_get_past]
+exit 101
+fol runtime fault: index out of bounds: the len is 0 but the index is 0
+
+[rec_stable_has_null]
+exit 101
+fol runtime fault: null row pointer in rec_stable_has
+
+[rel_has_null]
+exit 101
+fol runtime fault: null row pointer in rel_has
+
+[set_contains_null]
+exit 101
+fol runtime fault: null element pointer in set_contains
+
+[set_get_negative]
+exit 101
+fol runtime fault: index out of bounds: the len is 0 but the index is -4
+
+[set_get_no_set]
+exit 101
+fol runtime fault: index out of bounds: the len is 0 but the index is 2
+
+[set_get_past]
+exit 101
+fol runtime fault: index out of bounds: the len is 0 but the index is 0
+
+[set_insert_aligned]
+exit 101
+fol runtime fault: item alignment exceeds u32 range
+
+[set_insert_null]
+exit 101
+fol runtime fault: null element pointer in set_insert
+
+[set_insert_wide]
+exit 101
+fol runtime fault: item size exceeds u32 range
+
+[set_new_align]
+exit 101
+fol runtime fault: invalid alignment
+
+[set_new_layout]
+exit 101
+fol runtime fault: invalid allocation layout
+
+[set_new_size]
+exit 101
+fol runtime fault: allocation size overflow
+
+[sqrt_infinite]
+exit 101
+fol runtime fault: sqrt of a negative number: -inf
+
+[sqrt_negative]
+exit 101
+fol runtime fault: sqrt of a negative number: -2.5
+
+[sqrt_smallest]
+exit 101
+fol runtime fault: sqrt of a negative number: -0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005
+
+[u128_div_null]
+exit 101
+fol runtime fault: null output pointer for 128-bit integer
+
+[u128_div_zero]
+exit 101
+fol runtime fault: division by zero
+
+[u128_mod_zero]
+exit 101
+fol runtime fault: modulo by zero
+
+[u128_pow_over]
+exit 101
+fol runtime fault: integer exponentiation overflowed
+
+[unwrap]
+exit 101
+fol runtime fault: attempted to unwrap nil shell
+
+[unwrap_err]
+exit 101
+fol runtime fault: attempted to unwrap nil error shell
+
+[unwrap_opt]
+exit 101
+fol runtime fault: attempted to unwrap nil optional shell
+
+[vec_insert_negative]
+exit 101
+fol runtime fault: insert index out of bounds: the len is 3 but the index is -1
+
+[vec_insert_null]
+exit 101
+fol runtime fault: null element pointer in vec_insert
+
+[vec_insert_past]
+exit 101
+fol runtime fault: insert index out of bounds: the len is 3 but the index is 4
+
+[vec_new_overflow]
+exit 101
+fol runtime fault: vector capacity overflow
+
+[vec_push_null]
+exit 101
+fol runtime fault: null element pointer in vec_push
+
+[vec_remove_negative]
+exit 101
+fol runtime fault: index out of bounds: the len is 3 but the index is -2
+
+[vec_remove_past]
+exit 101
+fol runtime fault: index out of bounds: the len is 3 but the index is 3
+
+[vec_reserve_overflow]
+exit 101
+fol runtime fault: vector capacity overflow
+
+[vec_swap_first]
+exit 101
+fol runtime fault: index out of bounds: the len is 3 but the index is 9
+
+[vec_swap_second]
+exit 101
+fol runtime fault: index out of bounds: the len is 3 but the index is -9
+
+[vec_truncate_negative]
+exit 101
+fol runtime fault: truncate count cannot be negative: -1
+

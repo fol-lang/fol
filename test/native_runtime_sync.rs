@@ -1,8 +1,10 @@
-//! Differential tests of the pure-FOL runtime's channels, mutexes, tasks,
-//! eventuals and thread identities against the Rust runtime.
+//! Tests of the runtime's channels, mutexes, tasks, eventuals and thread
+//! identities.
+//!
+//! Random operations of one thread are compared with a model on standard
+//! collections; faults with recorded reports.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
-use fol_runtime::c_abi;
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void, CString};
 use std::fmt::Debug;
@@ -35,18 +37,38 @@ extern "C" {
     fn strtol(text: *const c_char, end: *mut *mut c_char, base: i32) -> i64;
 }
 
+/// Declares the table of routines. Those listed under `unmodelled` have no
+/// counterpart in the `model` module.
 macro_rules! api {
+    (
+        $($known:ident = $known_symbol:ident($($known_arg:ty),*) $(-> $known_ret:ty)?;)*
+        [unmodelled]
+        $($plain:ident = $plain_symbol:ident($($plain_arg:ty),*) $(-> $plain_ret:ty)?;)*
+    ) => {
+        table! {
+            $($known = $known_symbol($($known_arg),*) $(-> $known_ret)?;)*
+            $($plain = $plain_symbol($($plain_arg),*) $(-> $plain_ret)?;)*
+        }
+
+        impl Api {
+            fn model() -> Self {
+                $(extern "C" fn $plain($(_: $plain_arg),*) $(-> $plain_ret)? {
+                    panic!(concat!(stringify!($plain), " has no model"));
+                })*
+                Self { $($known: model::$known_symbol,)* $($plain,)* }
+            }
+        }
+    };
+}
+
+macro_rules! table {
     ($($field:ident = $symbol:ident($($arg:ty),*) $(-> $ret:ty)?;)*) => {
         struct Api { $($field: extern "C" fn($($arg),*) $(-> $ret)?),* }
 
         impl Api {
             const SYMBOLS: &'static [&'static str] = &[$(stringify!($symbol)),*];
 
-            fn rust() -> Self {
-                Self { $($field: c_abi::$symbol),* }
-            }
-
-            fn pure(lib: *mut c_void) -> Self {
+            fn runtime(lib: *mut c_void) -> Self {
                 Self { $($field: unsafe {
                     std::mem::transmute::<*mut c_void, extern "C" fn($($arg),*) $(-> $ret)?>(
                         symbol(lib, stringify!($symbol)),
@@ -66,10 +88,6 @@ api! {
     chan_recv = fol_rt_chan_recv(*mut u8, *mut u8, u64) -> u8;
     chan_send = fol_rt_chan_send(*mut u8, *const u8, u64) -> u8;
     chan_try_recv = fol_rt_chan_try_recv(*mut u8, *mut u8, u64) -> u8;
-    eventual_await = fol_rt_eventual_await(*mut u8, *mut u8, u64);
-    eventual_drop = fol_rt_eventual_drop(*mut u8);
-    eventual_spawn = fol_rt_eventual_spawn(Produce, *mut u8, u64, u64, Option<Visit>) -> *mut u8;
-    join_all_tasks = fol_rt_join_all_tasks();
     logic_attempt = fol_rt_logic_attempt(Visit, *mut u8) -> u8;
     mutex_clone = fol_rt_mutex_clone(*mut u8) -> *mut u8;
     mutex_drop = fol_rt_mutex_drop(*mut u8);
@@ -77,8 +95,6 @@ api! {
     mutex_new = fol_rt_mutex_new(u64, u64, *const u8, Option<Visit>) -> *mut u8;
     mutex_replace = fol_rt_mutex_replace(*mut u8, *const u8, u64);
     mutex_unlock = fol_rt_mutex_unlock(*mut u8);
-    panic_bounds = fol_rt_panic_bounds(i64, i64) -> !;
-    panic_msg = fol_rt_panic_msg(*const u8, u64) -> !;
     receiver_drop = fol_rt_receiver_drop(*mut u8);
     receiver_is_closed = fol_rt_receiver_is_closed(*mut u8) -> u8;
     receiver_recv = fol_rt_receiver_recv(*mut u8, *mut u8, u64) -> u8;
@@ -86,14 +102,28 @@ api! {
     sender_clone = fol_rt_sender_clone(*mut u8) -> *mut u8;
     sender_drop = fol_rt_sender_drop(*mut u8);
     sender_send = fol_rt_sender_send(*mut u8, *const u8, u64) -> u8;
+    [unmodelled]
+    eventual_await = fol_rt_eventual_await(*mut u8, *mut u8, u64);
+    eventual_drop = fol_rt_eventual_drop(*mut u8);
+    eventual_spawn = fol_rt_eventual_spawn(Produce, *mut u8, u64, u64, Option<Visit>) -> *mut u8;
+    join_all_tasks = fol_rt_join_all_tasks();
+    panic_bounds = fol_rt_panic_bounds(i64, i64) -> !;
+    panic_msg = fol_rt_panic_msg(*const u8, u64) -> !;
     spawn_task = fol_rt_spawn_task(Visit, *mut u8, u8);
     thread_id = fol_rt_thread_id() -> i64;
     thread_yield = fol_rt_thread_yield() -> i64;
     yield_now = fol_rt_yield();
 }
 
+#[path = "native_runtime_common/expected.rs"]
+mod expected;
+
 #[path = "native_runtime_common/imports.rs"]
 mod imports;
+
+#[path = "native_runtime_sync/model.rs"]
+mod model;
+
 use imports::IMPORTS;
 
 /// Counts the heap blocks the concurrency routines hold, overwrites freed ones
@@ -199,7 +229,7 @@ fn library() -> &'static Path {
             ));
         }
         std::fs::write(&shim, code).unwrap();
-        let shared = fixture.path().join("libpure.so");
+        let shared = fixture.path().join("libruntime.so");
         run(Command::new("cc")
             .args(["-shared", "-fPIC", "-O1", "-o"])
             .arg(&shared)
@@ -225,8 +255,8 @@ fn open(path: &Path) -> *mut c_void {
     lib
 }
 
-/// The pure shared object, prebuilt by the parent in a child process.
-fn pure_library() -> *mut c_void {
+/// The shared object, prebuilt by the parent in a child process.
+fn runtime_library() -> *mut c_void {
     static LIB: OnceLock<usize> = OnceLock::new();
     *LIB.get_or_init(|| match std::env::var_os("FOL_SYNC_LIB") {
         Some(path) => open(Path::new(&path)) as usize,
@@ -234,23 +264,27 @@ fn pure_library() -> *mut c_void {
     }) as *mut c_void
 }
 
-/// The Rust runtime at index 0 and the pure one at index 1.
+/// The model at index 0 and the runtime at index 1.
 fn sides() -> &'static [Api; 2] {
     static SIDES: OnceLock<[Api; 2]> = OnceLock::new();
-    SIDES.get_or_init(|| [Api::rust(), Api::pure(pure_library())])
+    SIDES.get_or_init(|| [Api::model(), Api::runtime(runtime_library())])
 }
 
-/// Runs an operation on both runtimes, requires equal results and returns them.
+fn runtime() -> &'static Api {
+    &sides()[1]
+}
+
+/// Runs an operation on both sides, requires equal results and returns them.
 fn both<T: PartialEq + Debug>(mut operation: impl FnMut(&'static Api, usize) -> T) -> T {
-    let [rust, pure] = sides();
-    let expected = operation(rust, 0);
-    let actual = operation(pure, 1);
-    assert_eq!(expected, actual, "left is Rust, right is pure FOL");
+    let [model, runtime] = sides();
+    let expected = operation(model, 0);
+    let actual = operation(runtime, 1);
+    assert_eq!(expected, actual, "left is the model, right is the runtime");
     actual
 }
 
 fn read_probe(name: &str) -> i64 {
-    let probe = exported(pure_library(), name);
+    let probe = exported(runtime_library(), name);
     let probe = unsafe { std::mem::transmute::<*mut c_void, extern "C" fn() -> i64>(probe) };
     probe()
 }
@@ -261,7 +295,7 @@ fn live_blocks() -> i64 {
 
 /// Switches a probe of the shared object for the calling thread.
 fn set_probe(name: &str, state: bool) {
-    let probe = exported(pure_library(), name);
+    let probe = exported(runtime_library(), name);
     let probe = unsafe { std::mem::transmute::<*mut c_void, extern "C" fn(i32)>(probe) };
     probe(i32::from(state));
 }
@@ -289,13 +323,9 @@ fn watched<T: Send + 'static>(label: &str, work: impl FnOnce() -> T + Send + 'st
     }
 }
 
-/// Runs a watched test body against each runtime.
-fn on_each(label: &str, body: fn(&'static Api, usize)) {
-    for (side, name) in ["Rust", "pure FOL"].into_iter().enumerate() {
-        watched(&format!("{label} on {name}"), move || {
-            body(&sides()[side], side)
-        });
-    }
+/// Runs a watched test body on the runtime.
+fn on_runtime(label: &str, body: fn(&'static Api)) {
+    watched(label, move || body(runtime()));
 }
 
 /// An opaque runtime handle shared between threads.
@@ -421,7 +451,10 @@ fn contained<T>(api: &Api, mut call: impl FnMut() -> T) -> Option<T> {
     struct Context<'a, T>(&'a mut dyn FnMut() -> T, Option<T>);
     extern "C" fn enter<T>(context: *mut u8) {
         let context = unsafe { &mut *context.cast::<Context<T>>() };
-        context.1 = Some((context.0)());
+        let result = (context.0)();
+        if !model::FAULTED.get() {
+            context.1 = Some(result);
+        }
     }
     let mut context = Context(&mut call, None);
     let pointer: *mut Context<T> = &mut context;
@@ -593,34 +626,32 @@ fn compare_channels() {
 }
 
 #[test]
-fn null_handles_match() {
-    both(|api, _| {
-        let none = null_mut::<u8>();
-        let mut out = Slot::new();
-        let target = out.mut_ptr();
-        (api.chan_drop)(none);
-        (api.sender_drop)(none);
-        (api.receiver_drop)(none);
-        (api.mutex_drop)(none);
-        (api.mutex_unlock)(none);
-        (api.eventual_drop)(none);
-        let states = [
-            (api.chan_send)(none, target, 8),
-            (api.sender_send)(none, target, 8),
-            (api.chan_recv)(none, target, 8),
-            (api.chan_try_recv)(none, target, 8),
-            (api.receiver_recv)(none, target, 8),
-            (api.receiver_try_recv)(none, target, 8),
-            (api.chan_is_closed)(none),
-            (api.receiver_is_closed)(none),
-        ];
-        (
-            states,
-            (api.sender_clone)(none).is_null(),
-            (api.mutex_clone)(none).is_null(),
-            out.head(64),
-        )
-    });
+fn null_handles_do_nothing() {
+    let api = runtime();
+    let none = null_mut::<u8>();
+    let mut out = Slot::new();
+    let target = out.mut_ptr();
+    (api.chan_drop)(none);
+    (api.sender_drop)(none);
+    (api.receiver_drop)(none);
+    (api.mutex_drop)(none);
+    (api.mutex_unlock)(none);
+    (api.eventual_drop)(none);
+    assert_eq!((api.chan_send)(none, target, 8), 1);
+    assert_eq!((api.sender_send)(none, target, 8), 1);
+    for receive in [
+        api.chan_recv,
+        api.chan_try_recv,
+        api.receiver_recv,
+        api.receiver_try_recv,
+    ] {
+        assert_eq!(receive(none, target, 8), 0);
+    }
+    assert_eq!((api.chan_is_closed)(none), 1);
+    assert_eq!((api.receiver_is_closed)(none), 1);
+    assert!((api.sender_clone)(none).is_null());
+    assert!((api.mutex_clone)(none).is_null());
+    assert!(out.0 == Slot::new().0);
 }
 
 /// Runs work on another thread and requires it to stay blocked until released.
@@ -639,7 +670,7 @@ fn stays_blocked(work: impl FnOnce() + Send + 'static, release: impl FnOnce()) {
 
 #[test]
 fn receivers_sleep_until_a_value_or_the_end() {
-    on_each("a sleeping receiver", |api, _| {
+    on_runtime("a sleeping receiver", |api| {
         // A value wakes the channel's own receiver.
         let channel = Handle((api.chan_new)(8, 8, None));
         let sender = Handle((api.chan_acquire_sender)(channel.get()));
@@ -684,7 +715,7 @@ fn receivers_sleep_until_a_value_or_the_end() {
 
 #[test]
 fn a_receiving_channel_keeps_its_receiver_locked() {
-    on_each("a second receive", |api, _| {
+    on_runtime("a second receive", |api| {
         let receives: [fn(&'static Api, Handle); 2] = [
             |api, channel| assert_eq!(recv_number(api.chan_try_recv, channel), None),
             |api, channel| {
@@ -717,7 +748,7 @@ fn a_receiving_channel_keeps_its_receiver_locked() {
 
 #[test]
 fn values_bounce_between_two_threads() {
-    on_each("ping-pong", |api, _| {
+    on_runtime("ping-pong", |api| {
         let [ping, pong] = [(); 2].map(|()| Handle((api.chan_new)(8, 8, None)));
         let [to_echo, to_main] =
             [ping, pong].map(|channel| Handle((api.chan_acquire_sender)(channel.get())));
@@ -743,7 +774,7 @@ fn values_bounce_between_two_threads() {
 fn a_wake_up_reaches_a_thread_about_to_sleep() {
     let _turn = task_turn();
     watched("falling asleep", || {
-        let api = &sides()[1];
+        let api = runtime();
         let meet = |wait: Box<dyn FnOnce() + Send>, wake: &dyn Fn()| {
             let before = read_probe("probe_pauses");
             let sleeper = std::thread::spawn(move || {
@@ -783,7 +814,7 @@ fn a_wake_up_reaches_a_thread_about_to_sleep() {
 
 #[test]
 fn every_single_value_wakes_the_receiver() {
-    on_each("a lone value", |api, _| {
+    on_runtime("a lone value", |api| {
         let channel = Handle((api.chan_new)(8, 8, None));
         let sender = Handle((api.chan_acquire_sender)(channel.get()));
         let received = Arc::new(AtomicU64::new(0));
@@ -815,8 +846,8 @@ fn every_single_value_wakes_the_receiver() {
 
 #[test]
 fn the_last_sender_always_wakes_the_receiver() {
-    on_each("closing", |api, side| {
-        let mut rng = Rng(side as u64);
+    on_runtime("closing", |api| {
+        let mut rng = Rng(1);
         for round in 0..3000 {
             let channel = Handle((api.chan_new)(8, 8, None));
             let senders = 1 + round % 3;
@@ -860,7 +891,7 @@ fn the_last_sender_always_wakes_the_receiver() {
 fn many_producers_and_consumers_lose_nothing() {
     const PRODUCERS: u64 = 8;
     const EACH: u64 = 6000;
-    on_each("many producers and consumers", |api, _| {
+    on_runtime("many producers and consumers", |api| {
         for round in 0..12 {
             let channel = Handle((api.chan_new)(8, 8, None));
             // Consumers wait on the channel itself or directly on the receiver.
@@ -928,7 +959,7 @@ fn many_producers_and_consumers_lose_nothing() {
 
 #[test]
 fn concurrent_clones_keep_the_sender_count() {
-    on_each("cloning senders", |api, _| {
+    on_runtime("cloning senders", |api| {
         for _ in 0..20 {
             let channel = Handle((api.chan_new)(8, 8, None));
             let last = Handle((api.chan_acquire_sender)(channel.get()));
@@ -959,17 +990,16 @@ fn concurrent_clones_keep_the_sender_count() {
 
 #[test]
 fn closing_races_drop_every_element_once() {
-    static COUNT: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
-    static SUM: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
-    extern "C" fn tally<const SIDE: usize>(value: *mut u8) {
-        COUNT[SIDE].fetch_add(1, SeqCst);
-        SUM[SIDE].fetch_add(unsafe { value.cast::<u64>().read() }, SeqCst);
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    static SUM: AtomicU64 = AtomicU64::new(0);
+    extern "C" fn tally(value: *mut u8) {
+        COUNT.fetch_add(1, SeqCst);
+        SUM.fetch_add(unsafe { value.cast::<u64>().read() }, SeqCst);
     }
-    on_each("a closing race", |api, side| {
-        let tally: Visit = [tally::<0>, tally::<1>][side];
+    on_runtime("a closing race", |api| {
         let mut rng = Rng(5);
         for round in 0..1500 {
-            let (count, sum) = (COUNT[side].load(SeqCst), SUM[side].load(SeqCst));
+            let (count, sum) = (COUNT.load(SeqCst), SUM.load(SeqCst));
             let channel = Handle((api.chan_new)(8, 8, Some(tally)));
             let start = Arc::new(Barrier::new(4));
             let producers: Vec<_> = (0..3)
@@ -1016,8 +1046,8 @@ fn closing_races_drop_every_element_once() {
                 accepted += count;
                 sent += total;
             }
-            assert_eq!(accepted, taken + COUNT[side].load(SeqCst) - count);
-            assert_eq!(sent, total + SUM[side].load(SeqCst) - sum);
+            assert_eq!(accepted, taken + COUNT.load(SeqCst) - count);
+            assert_eq!(sent, total + SUM.load(SeqCst) - sum);
         }
     });
 }
@@ -1085,7 +1115,7 @@ fn compare_mutexes() {
 
 #[test]
 fn a_held_mutex_blocks_every_other_lock() {
-    on_each("a held mutex", |api, _| {
+    on_runtime("a held mutex", |api| {
         let mutex = Handle((api.mutex_new)(8, 8, null(), None));
         // Any thread may unlock, and locking twice waits for that.
         let relock = move || {
@@ -1119,15 +1149,14 @@ fn a_held_mutex_blocks_every_other_lock() {
 
 #[test]
 fn mutexes_exclude_under_contention() {
-    static DROPS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
-    extern "C" fn count<const SIDE: usize>(_: *mut u8) {
-        DROPS[SIDE].fetch_add(1, SeqCst);
+    static DROPS: AtomicU64 = AtomicU64::new(0);
+    extern "C" fn count(_: *mut u8) {
+        DROPS.fetch_add(1, SeqCst);
     }
-    on_each("a contended mutex", |api, side| {
-        let count: Visit = [count::<0>, count::<1>][side];
+    on_runtime("a contended mutex", |api| {
         for _ in 0..40 {
             let zero = [0_u64; 2];
-            let before = DROPS[side].load(SeqCst);
+            let before = DROPS.load(SeqCst);
             let mutex = Handle((api.mutex_new)(16, 8, zero.as_ptr().cast(), Some(count)));
             let threads: Vec<_> = (0..8)
                 .map(|thread| {
@@ -1155,7 +1184,7 @@ fn mutexes_exclude_under_contention() {
             for thread in threads {
                 thread.join().unwrap();
             }
-            assert_eq!(DROPS[side].load(SeqCst), before);
+            assert_eq!(DROPS.load(SeqCst), before);
             let place = (api.mutex_lock)(mutex.get()).cast::<[u64; 2]>();
             assert_eq!(unsafe { place.read() }, [12_000; 2]);
             (api.mutex_unlock)(mutex.get());
@@ -1175,7 +1204,7 @@ fn mutexes_exclude_under_contention() {
             for thread in threads {
                 thread.join().unwrap();
             }
-            assert_eq!(DROPS[side].load(SeqCst), before + 1);
+            assert_eq!(DROPS.load(SeqCst), before + 1);
         }
     });
 }
@@ -1229,7 +1258,7 @@ fn wait_for(flag: &AtomicBool) {
 #[test]
 fn joining_waits_for_nested_tasks() {
     let _turn = task_turn();
-    on_each("joining tasks", |api, _| {
+    on_runtime("joining tasks", |api| {
         for round in 0..15 {
             let finished = Arc::new(AtomicU64::new(0));
             for index in 0..100_u64 {
@@ -1257,7 +1286,7 @@ fn joining_waits_for_nested_tasks() {
 fn a_task_is_listed_before_its_effects_can_show() {
     let _turn = task_turn();
     watched("listing tasks", || {
-        let api = &sides()[1];
+        let api = runtime();
         // Tasks that end before their spawner looks are all reaped at once.
         set_probe("probe_linger", true);
         for _ in 0..70 {
@@ -1297,7 +1326,7 @@ fn signals_do_not_end_a_wait() {
         siginterrupt(10, 1);
     }
     let _turn = task_turn();
-    on_each("a signalled wait", |api, _| {
+    on_runtime("a signalled wait", |api| {
         let interrupted = |work: Box<dyn FnOnce() + Send>, release: &dyn Fn()| {
             let (tell, told) = mpsc::channel();
             let waiter = move || {
@@ -1362,7 +1391,7 @@ fn signals_do_not_end_a_wait() {
 #[test]
 fn detached_tasks_are_not_joined() {
     let _turn = task_turn();
-    on_each("a detached task", |api, _| {
+    on_runtime("a detached task", |api| {
         let (go, done) = (
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
@@ -1382,7 +1411,7 @@ fn detached_tasks_are_not_joined() {
 #[test]
 fn a_second_joiner_does_not_wait_for_the_first() {
     let _turn = task_turn();
-    on_each("two joiners", |api, _| {
+    on_runtime("two joiners", |api| {
         let go = Arc::new(AtomicBool::new(false));
         let gate = go.clone();
         spawn(api, false, move || wait_for(&gate));
@@ -1398,7 +1427,7 @@ fn a_second_joiner_does_not_wait_for_the_first() {
 #[test]
 fn joiners_race_with_reaping_spawners() {
     let _turn = task_turn();
-    on_each("joining while spawning", |api, _| {
+    on_runtime("joining while spawning", |api| {
         for _ in 0..3 {
             let finished = Arc::new(AtomicU64::new(0));
             let spawning = Arc::new(AtomicU64::new(3));
@@ -1451,7 +1480,7 @@ fn mapped_stacks() -> usize {
 #[test]
 fn finished_tasks_are_reaped_without_a_join() {
     let _turn = task_turn();
-    on_each("reaping", |api, _| {
+    on_runtime("reaping", |api| {
         for index in 0..3000 {
             let done = Arc::new(AtomicBool::new(false));
             let flag = done.clone();
@@ -1478,65 +1507,69 @@ fn stack_size() -> usize {
 #[test]
 fn eventuals_deliver_or_drop_their_value() {
     let _turn = task_turn();
-    watched("comparing eventuals", compare_eventuals);
+    watched("eventuals", check_eventuals);
 }
 
-fn compare_eventuals() {
+fn check_eventuals() {
+    let api = runtime();
     for (size, align) in SHAPES {
         let layout = (size, align);
         let aligned = align.next_power_of_two();
         SHAPE.set((size as usize, aligned as usize));
         for early in [false, true] {
             for discard in [false, true] {
-                both(|api, _| {
-                    let go = Arc::new(AtomicBool::new(early));
-                    let gate = go.clone();
-                    let made = eventual(api, layout, Some(record_drop), move |out| {
-                        wait_for(&gate);
-                        assert_eq!(out as u64 % aligned, 0);
-                        let place = unsafe { std::slice::from_raw_parts_mut(out, size as usize) };
-                        assert!(place.iter().all(|&byte| byte == 0));
-                        place
-                            .copy_from_slice(&Slot::of(size + 3, size as usize).0[..size as usize]);
-                    });
-                    if early {
-                        (api.join_all_tasks)();
-                    } else {
-                        std::thread::spawn(move || {
-                            std::thread::sleep(Duration::from_millis(3));
-                            go.store(true, SeqCst);
-                        });
-                    }
-                    let mut out = Slot::new();
-                    let target = if discard { null_mut() } else { out.mut_ptr() };
-                    (api.eventual_await)(made.get(), target, size);
-                    (api.join_all_tasks)();
-                    (out.head(size), drops())
+                let go = Arc::new(AtomicBool::new(early));
+                let gate = go.clone();
+                let made = eventual(api, layout, Some(record_drop), move |out| {
+                    wait_for(&gate);
+                    assert_eq!(out as u64 % aligned, 0);
+                    let place = unsafe { std::slice::from_raw_parts_mut(out, size as usize) };
+                    assert!(place.iter().all(|&byte| byte == 0));
+                    place.copy_from_slice(&Slot::of(size + 3, size as usize).0[..size as usize]);
                 });
+                if early {
+                    (api.join_all_tasks)();
+                } else {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(3));
+                        go.store(true, SeqCst);
+                    });
+                }
+                let mut out = Slot::new();
+                let target = if discard { null_mut() } else { out.mut_ptr() };
+                (api.eventual_await)(made.get(), target, size);
+                (api.join_all_tasks)();
+                let expected = if discard {
+                    Slot::new()
+                } else {
+                    Slot::of(size + 3, size as usize)
+                };
+                assert!(out.0 == expected.0, "size {size}, discard {discard}");
+                assert!(drops().is_empty(), "an awaited value was dropped");
             }
         }
-        // Dropping the handle of a finished eventual drops the value here.
-        both(|api, _| {
-            let made = eventual(api, layout, Some(record_drop), move |out| {
-                let value = Slot::of(size, size as usize);
-                unsafe { out.copy_from_nonoverlapping(value.ptr(), size as usize) };
-            });
-            (api.join_all_tasks)();
-            (api.eventual_drop)(made.get());
-            drops()
+        // Dropping the handle of a finished eventual drops the value here,
+        // unless it has no bytes.
+        let made = eventual(api, layout, Some(record_drop), move |out| {
+            let value = Slot::of(size, size as usize);
+            unsafe { out.copy_from_nonoverlapping(value.ptr(), size as usize) };
         });
+        (api.join_all_tasks)();
+        (api.eventual_drop)(made.get());
+        let value = Slot::of(size, size as usize).0[..size as usize].to_vec();
+        let dropped = (size > 0).then_some(value);
+        assert_eq!(drops(), Vec::from_iter(dropped));
     }
 }
 
 #[test]
 fn eventual_races_drop_each_value_once() {
-    static DROPS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
-    extern "C" fn count<const SIDE: usize>(value: *mut u8) {
-        DROPS[SIDE].fetch_add(unsafe { value.cast::<u64>().read() }, SeqCst);
+    static DROPS: AtomicU64 = AtomicU64::new(0);
+    extern "C" fn count(value: *mut u8) {
+        DROPS.fetch_add(unsafe { value.cast::<u64>().read() }, SeqCst);
     }
     let _turn = task_turn();
-    on_each("eventual races", |api, side| {
-        let count: Visit = [count::<0>, count::<1>][side];
+    on_runtime("eventual races", |api| {
         let mut rng = Rng(3);
         let mut expected = 0;
         for index in 1..2000_u64 {
@@ -1560,29 +1593,25 @@ fn eventual_races_drop_each_value_once() {
             }
         }
         (api.join_all_tasks)();
-        assert_eq!(DROPS[side].load(SeqCst), expected);
+        assert_eq!(DROPS.load(SeqCst), expected);
     });
 }
 
 #[test]
-fn thread_identities_match() {
-    let identities = both(|api, _| {
-        let mut identities = Vec::new();
-        for _ in 0..6 {
-            let thread = std::thread::spawn(move || [(); 3].map(|()| (api.thread_id)()));
-            identities.push(thread.join().unwrap());
-        }
-        assert_eq!((api.thread_yield)(), 0);
-        (api.yield_now)();
-        identities
-    });
-    assert_eq!(identities, [1, 2, 3, 4, 5, 6].map(|id| [id; 3]));
+fn thread_identities_count_up() {
+    let api = runtime();
+    for expected in 1..=6 {
+        let thread = std::thread::spawn(move || [(); 3].map(|()| (api.thread_id)()));
+        assert_eq!(thread.join().unwrap(), [expected; 3]);
+    }
+    assert_eq!((api.thread_yield)(), 0);
+    (api.yield_now)();
 }
 
 #[test]
 fn contained_faults_leave_the_state_usable() {
     let _turn = task_turn();
-    on_each("contained faults", |api, side| {
+    on_runtime("contained faults", |api| {
         let channel = Handle((api.chan_new)(8, 8, None));
         assert!(contained(api, || (api.chan_send)(channel.get(), null(), 8)).is_none());
         assert!(contained(api, || (api.chan_send)(channel.get(), null(), 4)).is_none());
@@ -1603,24 +1632,22 @@ fn contained_faults_leave_the_state_usable() {
         (api.mutex_lock)(mutex.get());
         (api.mutex_unlock)(mutex.get());
 
-        if side == 1 {
-            // Exhausted memory faults with every lock released.
-            let channel = Handle((api.chan_new)(8, 8, None));
-            let exhausted = |call: &mut dyn FnMut()| {
-                set_probe("probe_refuse", true);
-                let outcome = contained(api, call);
-                set_probe("probe_refuse", false);
-                assert!(outcome.is_none());
-            };
-            exhausted(&mut || _ = chan_number(api, channel, 1));
-            exhausted(&mut || _ = (api.chan_new)(8, 8, None));
-            exhausted(&mut || _ = (api.mutex_new)(8, 8, null(), None));
-            exhausted(&mut || (api.spawn_task)(noop, null_mut(), 0));
-            assert_eq!(chan_number(api, channel, 4), 0);
-            assert_eq!(recv_number(api.chan_recv, channel), Some(4));
-            (api.chan_drop)(channel.get());
-            (api.join_all_tasks)();
-        }
+        // Exhausted memory faults with every lock released.
+        let channel = Handle((api.chan_new)(8, 8, None));
+        let exhausted = |call: &mut dyn FnMut()| {
+            set_probe("probe_refuse", true);
+            let outcome = contained(api, call);
+            set_probe("probe_refuse", false);
+            assert!(outcome.is_none());
+        };
+        exhausted(&mut || _ = chan_number(api, channel, 1));
+        exhausted(&mut || _ = (api.chan_new)(8, 8, None));
+        exhausted(&mut || _ = (api.mutex_new)(8, 8, null(), None));
+        exhausted(&mut || (api.spawn_task)(noop, null_mut(), 0));
+        assert_eq!(chan_number(api, channel, 4), 0);
+        assert_eq!(recv_number(api.chan_recv, channel), Some(4));
+        (api.chan_drop)(channel.get());
+        (api.join_all_tasks)();
         (api.mutex_drop)(mutex.get());
     });
 }
@@ -1646,7 +1673,7 @@ fn say(api: &Api, text: &str) -> ! {
 
 type Case = (&'static str, fn(&'static Api));
 
-/// Calls that end the process, each run in a child on both runtimes.
+/// Calls that end the process, each run in a child.
 const FAULTS: &[Case] = &[
     ("chan_new_size", |api| {
         (api.chan_new)(u64::MAX, 8, None);
@@ -1783,8 +1810,7 @@ const FAULTS: &[Case] = &[
     }),
     ("drop_fault", |api| {
         extern "C" fn refuse(_: *mut u8) {
-            let side = usize::from(std::env::var_os("FOL_SYNC_PURE").is_some());
-            say(&sides()[side], "the element resists")
+            say(runtime(), "the element resists")
         }
         let channel = Handle((api.chan_new)(8, 8, Some(refuse)));
         chan_number(api, channel, 1);
@@ -1849,7 +1875,7 @@ fn touch(api: &'static Api, element: (u64, u64), turn: u64) {
     spawn(api, turn.is_multiple_of(5), || {});
 }
 
-/// Whole-process checks, each run in a child on both runtimes.
+/// Whole-process checks, each run in a child.
 const SCENARIOS: &[Case] = &[
     ("nothing_leaks", |api| {
         let before = live_blocks();
@@ -1986,84 +2012,68 @@ fn child() {
         return;
     };
     let case = case.to_str().unwrap();
-    let side = usize::from(std::env::var_os("FOL_SYNC_PURE").is_some());
     let (_, body) = FAULTS
         .iter()
         .chain(SCENARIOS)
         .find(|(name, _)| *name == case)
         .expect("known case");
-    body(&sides()[side]);
+    body(runtime());
     eprintln!("case {case} returned");
 }
 
-/// The exit status and stderr of a case, with Rust panic reports removed.
-fn outcome(case: &str, pure: bool) -> (Option<i32>, String) {
-    let mut command = Command::new(std::env::current_exe().unwrap());
-    command
+/// The exit status and stderr of a case.
+fn outcome(case: &str) -> (Option<i32>, String) {
+    let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["child", "--exact", "--nocapture"])
         .env("FOL_SYNC_CASE", case)
         .env("FOL_SYNC_LIB", library())
         .env_remove("RUST_BACKTRACE")
-        .env_remove("FOL_SYNC_PURE")
         .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    if pure {
-        command.env("FOL_SYNC_PURE", "1");
-    }
-    let mut child = command.spawn().unwrap();
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     let start = Instant::now();
     while child.try_wait().unwrap().is_none() {
         if start.elapsed() > LIMIT {
             child.kill().unwrap();
-            panic!("case {case} is stuck (pure: {pure})");
+            panic!("case {case} is stuck");
         }
         std::thread::sleep(Duration::from_millis(2));
     }
     let output = child.wait_with_output().unwrap();
-    let mut text = String::new();
-    let mut report = false;
-    for line in String::from_utf8_lossy(&output.stderr).lines() {
-        report |= line.starts_with("thread '");
-        if !report && !line.is_empty() {
-            text.push_str(line);
-            text.push('\n');
-        }
-        report &= !line.starts_with("note: run with");
-    }
+    let text = String::from_utf8_lossy(&output.stderr).into_owned();
     (output.status.code(), text)
 }
 
 #[test]
-fn faults_match_in_subprocesses() {
+fn faults_are_reported_as_recorded() {
     for (case, _) in FAULTS {
-        let [rust, pure] = [false, true].map(|pure| outcome(case, pure));
-        assert_eq!(rust, pure, "case {case}: left is Rust, right is pure FOL");
-        assert_eq!(rust.0, Some(101), "case {case} did not fault: {rust:?}");
-        assert_eq!(rust.1.lines().count(), 1, "case {case}: {rust:?}");
+        let (status, text) = outcome(case);
+        assert_eq!(status, Some(101), "case {case} did not fault: {text}");
+        assert_eq!(text.lines().count(), 1, "case {case}: {text}");
+        expected::expect("sync_faults", case, &text);
     }
 }
 
 #[test]
 fn whole_process_scenarios_pass() {
     // The first call can only race once in a process.
-    let first_calls = ["identities_race"; 40];
+    let first_calls = ["identities_race"; 80];
     for case in SCENARIOS.iter().map(|(case, _)| *case).chain(first_calls) {
-        for pure in [false, true] {
-            let (status, text) = outcome(case, pure);
-            let expected = if case == "faults_together" { 101 } else { 0 };
-            assert_eq!(status, Some(expected), "case {case} (pure: {pure}): {text}");
-        }
+        let (status, text) = outcome(case);
+        let expected = if case == "faults_together" { 101 } else { 0 };
+        assert_eq!(status, Some(expected), "case {case}: {text}");
     }
 }
 
 #[test]
 fn simultaneous_faults_report_whole_lines() {
     const WHOLE: &str = "fol runtime fault: all gave up\n";
-    for pure in [false, true].repeat(20) {
-        let (status, text) = outcome("faults_together", pure);
+    for _ in 0..40 {
+        let (status, text) = outcome("faults_together");
         assert_eq!(status, Some(101));
-        assert!(!text.is_empty(), "a fault must be reported (pure: {pure})");
-        assert_eq!(text.replace(WHOLE, ""), "", "(pure: {pure})");
+        assert!(!text.is_empty(), "a fault must be reported");
+        assert_eq!(text.replace(WHOLE, ""), "");
     }
 }
 

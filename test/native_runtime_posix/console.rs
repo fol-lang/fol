@@ -7,7 +7,7 @@ use std::os::fd::AsRawFd;
 use std::sync::{Barrier, OnceLock};
 use std::time::Duration;
 
-scenarios! { crowded_output caught_faults }
+scenarios! { "posix_console": crowded_output caught_faults }
 
 extern "C" {
     fn atexit(handler: extern "C" fn()) -> c_int;

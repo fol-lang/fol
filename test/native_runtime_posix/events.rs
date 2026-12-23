@@ -1,10 +1,10 @@
 //! Event queues, counters, timers, signals and waiting for input.
 
-use crate::{c_abi, header, ints, on, Case};
+use crate::{header, ints, on, Case};
 use std::os::fd::{AsRawFd, IntoRawFd};
 use std::time::{Duration, Instant};
 
-scenarios! { event_queues counters blocked_signals file_waits socket_waits interrupted_waits }
+scenarios! { "posix_events": event_queues counters blocked_signals file_waits socket_waits interrupted_waits }
 
 extern "C" {
     fn getpid() -> i32;
@@ -373,7 +373,7 @@ fn interrupted_waits(c: &Case) {
         c.note("waited", start.elapsed() >= Duration::from_millis(240));
         scope.spawn(move || {
             std::thread::sleep(Duration::from_millis(50));
-            c_abi::fol_rt_sleep_ms(1);
+            (a.fol_rt_sleep_ms)(1);
         });
         let child = c.spawn("sleep", &[b"0.1"]);
         c.seen("child", (a.fol_rt_child_wait)(child));

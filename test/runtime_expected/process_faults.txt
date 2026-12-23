@@ -1,0 +1,11 @@
+[loan of a thread missing after a fork]
+exit 101
+fol runtime fault: a FOL callback passed to 'qsort' was invoked outside the call that passed it -- either after that call returned, or from another thread. A callback is valid for the duration of one call and nothing else.
+fol runtime fault: division by zero
+
+[loan of an ended thread after a fork]
+exit 101
+fol runtime fault: a FOL callback passed to 'qsort' was invoked outside the call that passed it -- either after that call returned, or from another thread. A callback is valid for the duration of one call and nothing else.
+child ended with 6
+fol runtime fault: division by zero
+

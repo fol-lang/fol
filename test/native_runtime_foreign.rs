@@ -1,55 +1,310 @@
-//! Differential tests of the pure-FOL runtime's hooks behind C imports against
-//! the Rust runtime.
+//! Tests of the runtime's hooks behind C imports: buffers, lists and libraries
+//! against models on the standard library, callbacks against what was lent.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
 #[macro_use]
 #[path = "native_runtime_common/mod.rs"]
 mod common;
 
+use common::layout::{FolCForeignList, FolCStr, FolCVec};
 use common::{
-    assert_no_leak, child_outcome, contained, run, run_child_case, scratch, Case, Rng, Visit,
+    assert_no_leak, child_run, contained, run, run_child_case, scratch, Case, Rng, Visit,
 };
-use fol_runtime::c_abi::foreign::FolCForeignList;
-use fol_runtime::c_abi::{FolCStr, FolCVec};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Barrier, Mutex, MutexGuard, OnceLock};
+use std::sync::{mpsc, Barrier, Mutex, MutexGuard, OnceLock, RwLock};
 
 type Closure = [usize; 2];
 
 api! {
     alloc = fol_rt_alloc(u64, u64) -> *mut u8;
-    attempt = fol_rt_logic_attempt(Visit, *mut u8) -> u8;
-    begin = fol_rt_callback_begin(u64, *const u8, *const u8, *const u8, u64, *mut Closure);
-    bind = fol_rt_callback_bind(*const u8, *const u8);
     buffer_check = fol_rt_foreign_buffer_check(*const u8, i64, i64, u8, u64, u64) -> u64;
     buffer_copy = fol_rt_foreign_buffer_copy(*const u8, u64, u64, u64, *mut FolCVec);
-    context_new = fol_rt_callback_context_new() -> *mut u8;
     dynamic_available = fol_rt_dynamic_available(*const c_char, *const u8, u64) -> u8;
     dynamic_error = fol_rt_dynamic_error(*const c_char, *mut FolCStr);
     dynamic_generation = fol_rt_dynamic_generation() -> u64;
     dynamic_load = fol_rt_dynamic_load(*const c_char, *const u8, u64, *const c_char) -> u8;
     dynamic_publish = fol_rt_dynamic_publish(*mut u64, u64, *mut c_void) -> *mut c_void;
     dynamic_symbol = fol_rt_dynamic_symbol(*const c_char, *const u8, u64, *const c_char) -> *mut c_void;
+    free = fol_rt_free(*mut u8, u64, u64);
+    handles_new = fol_rt_foreign_handles_new(*const FolCVec, u8, *mut FolCForeignList);
+    list_free = fol_rt_foreign_list_free(*mut c_void);
+    strings_new = fol_rt_foreign_strings_new(*const FolCVec, u8, *const u8, u64, *mut FolCForeignList);
+    text_list = fol_rt_foreign_text_list(*const *const c_char, *mut FolCVec);
+    [unmodelled]
+    attempt = fol_rt_logic_attempt(Visit, *mut u8) -> u8;
+    begin = fol_rt_callback_begin(u64, *const u8, *const u8, *const u8, u64, *mut Closure);
+    bind = fol_rt_callback_bind(*const u8, *const u8);
+    context_new = fol_rt_callback_context_new() -> *mut u8;
     end = fol_rt_callback_end();
     enter = fol_rt_callback_enter(*const u8, *const Closure);
     foreign_abort = fol_rt_foreign_abort(*const u8, u64, u64) -> !;
     foreign_fault = fol_rt_foreign_fault(*const u8, u64, u64) -> !;
-    free = fol_rt_free(*mut u8, u64, u64);
-    handles_new = fol_rt_foreign_handles_new(*const FolCVec, u8, *mut FolCForeignList);
     keep = fol_rt_callback_keep(*const u8, *const u8, *const Closure);
     keep_table = fol_rt_callback_keep_table(*const u8, *mut u8, u64, u64);
     leave = fol_rt_callback_leave(u64);
-    list_free = fol_rt_foreign_list_free(*mut c_void);
     panic_div_zero = fol_rt_panic_div_zero() -> !;
     panic_msg = fol_rt_panic_msg(*const u8, u64) -> !;
     release = fol_rt_callback_release(*const u8);
-    strings_new = fol_rt_foreign_strings_new(*const FolCVec, u8, *const u8, u64, *mut FolCForeignList);
     text_check = fol_rt_foreign_text_check(*const u8, u64, *const u8, u64);
-    text_list = fol_rt_foreign_text_list(*const *const c_char, *mut FolCVec);
+}
+
+/// The hooks that copy buffers and lists and open libraries.
+mod model {
+    use super::*;
+    use std::alloc::{alloc_zeroed, dealloc, Layout};
+    use std::collections::HashMap;
+
+    fn layout(size: u64, align: u64) -> Layout {
+        Layout::from_size_align(size as usize, align as usize).unwrap()
+    }
+
+    pub extern "C" fn fol_rt_alloc(size: u64, align: u64) -> *mut u8 {
+        match size {
+            0 => std::ptr::without_provenance_mut(align as usize),
+            _ => unsafe { alloc_zeroed(layout(size, align)) },
+        }
+    }
+
+    pub extern "C" fn fol_rt_free(block: *mut u8, size: u64, align: u64) {
+        if size > 0 {
+            unsafe { dealloc(block, layout(size, align)) };
+        }
+    }
+
+    pub extern "C" fn fol_rt_foreign_buffer_check(
+        pointer: *const u8,
+        len: i64,
+        capacity: i64,
+        has_capacity: u8,
+        size: u64,
+        align: u64,
+    ) -> u64 {
+        let capacity = (has_capacity == 1).then_some(capacity);
+        // An impossible alignment is taken for the next power of two.
+        let align = align.max(1).next_power_of_two();
+        let bytes = i128::from(len) * i128::from(size);
+        match capacity {
+            _ if pointer.is_null() => 1 + u64::from(len != 0),
+            Some(..0) => 3,
+            _ if len < 0 || bytes > i128::from(i64::MAX) => 4,
+            Some(capacity) if len > capacity => 5,
+            _ if pointer as u64 % align != 0 => 6,
+            _ => 0,
+        }
+    }
+
+    /// Publishes a copy of a sequence whose capacity is its length.
+    fn publish<T: Copy>(items: &[T], count: u64, align: u64, out: *mut FolCVec) {
+        let ptr = fol_rt_alloc(size_of_val(items) as u64, align);
+        unsafe { ptr.cast::<T>().copy_from(items.as_ptr(), items.len()) };
+        let vec = FolCVec {
+            ptr,
+            len: count,
+            cap: count,
+        };
+        unsafe { out.write(vec) };
+    }
+
+    fn items<'a, T>(ptr: *const T, len: u64) -> &'a [T] {
+        match len {
+            0 => &[],
+            _ => unsafe { std::slice::from_raw_parts(ptr, len as usize) },
+        }
+    }
+
+    fn lossy(ptr: *const u8, len: u64) -> String {
+        String::from_utf8_lossy(items(ptr, len)).into_owned()
+    }
+
+    pub extern "C" fn fol_rt_foreign_buffer_copy(
+        pointer: *const u8,
+        count: u64,
+        size: u64,
+        align: u64,
+        out: *mut FolCVec,
+    ) {
+        let count = if pointer.is_null() { 0 } else { count };
+        publish(items(pointer, count * size), count, align, out);
+    }
+
+    /// The addresses of a list and the strings behind them.
+    type List = (Vec<*const u8>, Vec<CString>);
+
+    fn publish_list(list: List, out: *mut FolCForeignList) {
+        let owner = Box::into_raw(Box::new(list));
+        let list = FolCForeignList {
+            addresses: unsafe { (*owner).0.as_ptr() },
+            owner: owner.cast(),
+        };
+        unsafe { out.write(list) };
+    }
+
+    pub extern "C" fn fol_rt_foreign_strings_new(
+        texts: *const FolCVec,
+        terminated: u8,
+        _fault: *const u8,
+        _fault_len: u64,
+        out: *mut FolCForeignList,
+    ) {
+        let texts = unsafe { &*texts };
+        let strings: Vec<CString> = items(texts.ptr.cast::<FolCStr>(), texts.len)
+            .iter()
+            .map(|text| CString::new(lossy(text.ptr, text.len)).unwrap())
+            .collect();
+        let mut addresses: Vec<*const u8> =
+            strings.iter().map(|text| text.as_ptr().cast()).collect();
+        addresses.extend((terminated == 1).then_some(null()));
+        publish_list((addresses, strings), out);
+    }
+
+    pub extern "C" fn fol_rt_foreign_handles_new(
+        handles: *const FolCVec,
+        indirect: u8,
+        out: *mut FolCForeignList,
+    ) {
+        let handles = unsafe { &*handles };
+        let mut addresses = items(handles.ptr.cast::<*const u8>(), handles.len).to_vec();
+        if indirect != 0 {
+            for address in &mut addresses {
+                *address = unsafe { *address.cast::<*const u8>() };
+            }
+        }
+        publish_list((addresses, Vec::new()), out);
+    }
+
+    pub extern "C" fn fol_rt_foreign_list_free(owner: *mut c_void) {
+        if !owner.is_null() {
+            drop(unsafe { Box::from_raw(owner.cast::<List>()) });
+        }
+    }
+
+    fn leaked_text(text: String) -> FolCStr {
+        let text = Box::leak(text.into_bytes().into_boxed_slice());
+        FolCStr {
+            ptr: text.as_ptr(),
+            len: text.len() as u64,
+        }
+    }
+
+    pub extern "C" fn fol_rt_foreign_text_list(list: *const *const c_char, out: *mut FolCVec) {
+        let texts: Vec<FolCStr> = (0..)
+            .take_while(|_| !list.is_null())
+            .map(|index| unsafe { *list.add(index) })
+            .take_while(|text| !text.is_null())
+            .map(|text| unsafe { CStr::from_ptr(text) }.to_string_lossy())
+            .map(|text| leaked_text(text.into_owned()))
+            .collect();
+        publish(&texts, texts.len() as u64, 8, out);
+    }
+
+    extern "C" {
+        fn dlopen(path: *const c_char, flags: i32) -> *mut c_void;
+        fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
+        fn dlerror() -> *const c_char;
+    }
+
+    /// The message of a library that does not open.
+    pub fn open_error(path: &CStr) -> String {
+        assert!(unsafe { dlopen(path.as_ptr(), 2) }.is_null());
+        let message = unsafe { CStr::from_ptr(dlerror()) };
+        message.to_string_lossy().into_owned()
+    }
+
+    /// The path and address of an import's library, and its last open error.
+    type Import = (Option<(String, usize)>, String);
+
+    /// The imports by alias, and the number of libraries opened so far.
+    static OPENED: OnceLock<Mutex<(HashMap<String, Import>, u64)>> = OnceLock::new();
+
+    fn opened() -> MutexGuard<'static, (HashMap<String, Import>, u64)> {
+        OPENED.get_or_init(Mutex::default).lock().unwrap()
+    }
+
+    /// The library an import has open, after opening the path if it is another.
+    fn open(alias: *const c_char, default: String, path: Option<String>) -> Option<usize> {
+        let (imports, generation) = &mut *opened();
+        let alias = unsafe { CStr::from_ptr(alias) }.to_string_lossy();
+        let (open, error) = imports.entry(alias.into_owned()).or_default();
+        match open {
+            Some((known, library)) if path.as_ref().is_none_or(|path| path == known) => {
+                return Some(*library);
+            }
+            _ => {}
+        }
+        let path = path.unwrap_or(default);
+        let name = CString::new(path.clone()).ok()?;
+        let library = unsafe { dlopen(name.as_ptr(), 2) };
+        if library.is_null() {
+            *error = open_error(&name);
+            return None;
+        }
+        error.clear();
+        *open = Some((path, library as usize));
+        *generation += 1;
+        Some(library as usize)
+    }
+
+    pub extern "C" fn fol_rt_dynamic_generation() -> u64 {
+        opened().1
+    }
+
+    pub extern "C" fn fol_rt_dynamic_load(
+        alias: *const c_char,
+        default: *const u8,
+        len: u64,
+        path: *const c_char,
+    ) -> u8 {
+        if path.is_null() {
+            return 0;
+        }
+        let path = unsafe { CStr::from_ptr(path) }
+            .to_str()
+            .unwrap()
+            .to_string();
+        u8::from(open(alias, lossy(default, len), Some(path)).is_some())
+    }
+
+    pub extern "C" fn fol_rt_dynamic_available(
+        alias: *const c_char,
+        default: *const u8,
+        len: u64,
+    ) -> u8 {
+        u8::from(open(alias, lossy(default, len), None).is_some())
+    }
+
+    pub extern "C" fn fol_rt_dynamic_error(alias: *const c_char, out: *mut FolCStr) {
+        let alias = unsafe { CStr::from_ptr(alias) }.to_string_lossy();
+        let error = opened().0.get(&*alias).map(|import| import.1.clone());
+        unsafe { out.write(leaked_text(error.unwrap_or_default())) };
+    }
+
+    pub extern "C" fn fol_rt_dynamic_publish(
+        cache: *mut u64,
+        generation: u64,
+        address: *mut c_void,
+    ) -> *mut c_void {
+        if opened().1 == generation {
+            unsafe { cache.cast::<[u64; 2]>().write([generation, address as u64]) };
+        }
+        address
+    }
+
+    /// The address of a symbol, or null where the runtime faults.
+    pub extern "C" fn fol_rt_dynamic_symbol(
+        alias: *const c_char,
+        default: *const u8,
+        len: u64,
+        symbol: *const c_char,
+    ) -> *mut c_void {
+        let library = open(alias, lossy(default, len), None);
+        library.map_or(null_mut(), |library| unsafe {
+            dlsym(library as *mut c_void, symbol)
+        })
+    }
 }
 
 const EMPTY_VEC: FolCVec = FolCVec {
@@ -78,7 +333,7 @@ fn begin(api: &Api, kind: u64, context: *const u8, site: usize, symbol: &[u8]) -
     found
 }
 
-/// A routine of the pure runtime that the compared table does not hold.
+/// A routine of the runtime that the table does not hold.
 fn helper(name: &str) -> *mut c_void {
     common::symbol(common::open(common::library::<Api>()), name)
 }
@@ -319,133 +574,123 @@ fn exercise_loans(api: &Api, seed: u64, steps: usize) {
 
 #[test]
 fn loans_follow_a_stack_per_thread() {
-    for side in [0, 1] {
-        std::thread::scope(|scope| {
-            for thread in 0..8 {
-                scope.spawn(move || {
-                    for round in 0..20 {
-                        exercise_loans(&sides()[side], thread * 100 + round, 2000);
-                    }
-                });
-            }
-        });
-    }
+    std::thread::scope(|scope| {
+        for thread in 0..8 {
+            scope.spawn(move || {
+                for round in 0..20 {
+                    exercise_loans(&sides()[1], thread * 100 + round, 2000);
+                }
+            });
+        }
+    });
 }
 
 /// Short threads reuse the state ended threads left behind, starting empty.
 #[test]
 fn ended_threads_leave_nothing_behind() {
-    both(|api, _| {
-        let mut most = 0;
-        for round in 0..400 {
-            let found = std::thread::scope(|scope| {
-                scope
-                    .spawn(move || {
-                        // An outer loan must be the one found, never an older thread's.
-                        (api.leave)(1);
-                        lend(api, 1, [round, 1]);
-                        let found = called(api, LENT, null(), 1);
-                        lend(api, 2, [round, 2]);
-                        begin(api, LENT, null(), 2, SYMBOL);
-                        (api.keep)(place(20), place(2), &[round, 3]);
-                        found
-                    })
-                    .join()
-                    .unwrap()
-            });
-            assert_eq!(found, [round, 1]);
-            most += found[0];
-        }
-        (api.release)(place(20));
-        most
-    });
+    let api = &sides()[1];
+    for round in 0..400 {
+        let found = std::thread::scope(|scope| {
+            scope
+                .spawn(move || {
+                    // An outer loan must be the one found, never an older thread's.
+                    (api.leave)(1);
+                    lend(api, 1, [round, 1]);
+                    let found = called(api, LENT, null(), 1);
+                    lend(api, 2, [round, 2]);
+                    begin(api, LENT, null(), 2, SYMBOL);
+                    (api.keep)(place(20), place(2), &[round, 3]);
+                    found
+                })
+                .join()
+                .unwrap()
+        });
+        assert_eq!(found, [round, 1]);
+    }
+    (api.release)(place(20));
 }
 
 /// An attempt started inside a callback catches the faults of that callback.
 #[test]
 fn attempts_inside_callbacks_catch() {
-    both(|api, _| {
-        lend(api, 3, [1, 2]);
-        let outer = contained(api.attempt, || {
+    let api = &sides()[1];
+    lend(api, 3, [1, 2]);
+    let outer = contained(api.attempt, || {
+        begin(api, LENT, null(), 3, SYMBOL);
+        let inner = contained(api.attempt, || {
+            lend(api, 3, [5, 6]);
             begin(api, LENT, null(), 3, SYMBOL);
-            let inner = contained(api.attempt, || {
-                lend(api, 3, [5, 6]);
-                begin(api, LENT, null(), 3, SYMBOL);
-                (api.end)();
-                (api.panic_div_zero)();
-            });
-            assert!(inner.is_none());
-            let found = called(api, LENT, null(), 3);
             (api.end)();
-            found
+            (api.panic_div_zero)();
         });
-        assert_eq!(outer, Some([1, 2]));
-        let again = contained(api.attempt, || (api.panic_div_zero)());
-        assert!(again.is_none());
-        (api.leave)(1);
-        outer
+        assert!(inner.is_none());
+        let found = called(api, LENT, null(), 3);
+        (api.end)();
+        found
     });
+    assert_eq!(outer, Some([1, 2]));
+    let again = contained(api.attempt, || (api.panic_div_zero)());
+    assert!(again.is_none());
+    (api.leave)(1);
 }
 
 #[test]
 fn kept_closures_are_found_until_released() {
-    both(|api, _| {
-        let context = (api.context_new)();
-        let shared = (api.context_new)();
-        let mut seen = Vec::new();
-        for site in 0..200 {
-            (api.keep)(context, place(site % 50), &[site, 1]);
-            (api.keep)(shared, place(site % 50), &[site, 3]);
-        }
-        for site in 0..50 {
-            seen.push(called(api, KEPT, context, site));
-            seen.push(called(api, KEPT, shared, site));
-        }
-        // Releasing one keeper leaves the other's closures.
-        (api.release)(context);
-        (api.release)(context);
-        for site in 0..50 {
-            seen.push(called(api, KEPT, shared, site));
-        }
-        (api.bind)(place(40), shared);
-        (api.bind)(place(40), place(41));
-        (api.keep)(place(41), place(0), &[7, 7]);
-        (api.keep)(place(40), place(0), &[8, 9]);
-        seen.push(called(api, KEPT, place(41), 0));
-        seen.push(called(api, KEPT, place(40), 0));
-        (api.release)(place(40));
-        seen
-    });
+    let _contexts = CONTEXTS.read().unwrap();
+    let api = &sides()[1];
+    let context = (api.context_new)();
+    let shared = (api.context_new)();
+    for site in 0..200 {
+        (api.keep)(context, place(site % 50), &[site, 1]);
+        (api.keep)(shared, place(site % 50), &[site, 3]);
+    }
+    for site in 0..50 {
+        assert_eq!(called(api, KEPT, context, site), [site + 150, 1]);
+        assert_eq!(called(api, KEPT, shared, site), [site + 150, 3]);
+    }
+    // Releasing one keeper leaves the other's closures.
+    (api.release)(context);
+    (api.release)(context);
+    for site in 0..50 {
+        assert_eq!(called(api, KEPT, shared, site), [site + 150, 3]);
+    }
+    (api.bind)(place(40), shared);
+    (api.bind)(place(40), place(41));
+    (api.keep)(place(41), place(0), &[7, 7]);
+    (api.keep)(place(40), place(0), &[8, 9]);
+    assert_eq!(called(api, KEPT, place(41), 0), [7, 7]);
+    assert_eq!(called(api, KEPT, place(40), 0), [8, 9]);
+    (api.release)(place(40));
 }
 
 /// Each thread finds the closure it kept itself, whoever else used the keeper.
 #[test]
 fn kept_closures_belong_to_their_thread() {
-    both(|api, _| {
-        let barrier = Barrier::new(8);
-        std::thread::scope(|scope| {
-            for thread in 0..8 {
-                let barrier = &barrier;
-                scope.spawn(move || {
-                    for round in 0..200 {
-                        (api.keep)(place(30), place(1), &[thread, round * 2 + 1]);
-                        barrier.wait();
-                        assert_eq!(called(api, KEPT, place(30), 1), [thread, round * 2 + 1]);
-                        barrier.wait();
-                        if round % 8 == thread {
-                            (api.release)(place(30));
-                        }
-                        barrier.wait();
+    let api = &sides()[1];
+    let barrier = Barrier::new(8);
+    std::thread::scope(|scope| {
+        for thread in 0..8 {
+            let barrier = &barrier;
+            scope.spawn(move || {
+                for round in 0..200 {
+                    (api.keep)(place(30), place(1), &[thread, round * 2 + 1]);
+                    barrier.wait();
+                    assert_eq!(called(api, KEPT, place(30), 1), [thread, round * 2 + 1]);
+                    barrier.wait();
+                    if round % 8 == thread {
+                        (api.release)(place(30));
                     }
-                });
-            }
-        });
+                    barrier.wait();
+                }
+            });
+        }
     });
 }
 
 /// Contexts created, used and released on many threads stay apart.
 #[test]
 fn threads_keep_and_release_contexts() {
+    let _contexts = CONTEXTS.read().unwrap();
     std::thread::scope(|scope| {
         for thread in 0..8 {
             scope.spawn(move || {
@@ -476,6 +721,7 @@ fn threads_keep_and_release_contexts() {
 /// Released keepers give their tables back, directly and through a binding.
 #[test]
 fn released_tables_are_freed() {
+    let _contexts = CONTEXTS.read().unwrap();
     let api = &sides()[1];
     assert_no_leak(20_000, |round| {
         let keeper = place(50 + round % 2);
@@ -527,7 +773,7 @@ fn ended_state_is_freed_and_reusable() {
     });
 }
 
-/// The pure runtime's owners of closure environments.
+/// The runtime's owners of closure environments.
 struct Environments {
     new: extern "C" fn(u64, u64) -> *mut u8,
     share: extern "C" fn(*mut u8),
@@ -650,6 +896,7 @@ fn threads_share_environments() {
 /// The registry owns what it keeps: replacing and releasing give it up.
 #[test]
 fn kept_environments_are_owned() {
+    let _contexts = CONTEXTS.read().unwrap();
     let api = &sides()[1];
     let environments = Environments::load();
     let drops = AtomicU64::new(0);
@@ -732,6 +979,7 @@ extern "C" fn reenter(env: *mut u8) {
 
 #[test]
 fn dropped_captures_may_use_the_registry() {
+    let _contexts = CONTEXTS.write().unwrap();
     let api = &sides()[1];
     let environments = Environments::load();
     let drops = AtomicU64::new(0);
@@ -786,6 +1034,10 @@ fn threads_keep_shared_environments() {
     }
 }
 
+/// Held for reading by tests that create contexts, and for writing by the one
+/// that uses the address of a released context.
+static CONTEXTS: RwLock<()> = RwLock::new(());
+
 /// Serializes the tests that open libraries, whose count is process-wide.
 fn dynamic_turn() -> MutexGuard<'static, ()> {
     static TURN: Mutex<()> = Mutex::new(());
@@ -823,6 +1075,22 @@ fn error_text(api: &Api, alias: &CStr) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
+/// The address of a symbol, or None where the lookup faults.
+fn resolve(
+    api: &Api,
+    side: usize,
+    alias: *const c_char,
+    default: &[u8],
+    symbol: &CStr,
+) -> Option<u64> {
+    let len = default.len() as u64;
+    let find = || (api.dynamic_symbol)(alias, default.as_ptr(), len, symbol.as_ptr()) as u64;
+    match side {
+        0 => Some(find()).filter(|&address| address != 0),
+        _ => contained(api.attempt, find),
+    }
+}
+
 #[test]
 fn libraries_open_alike() {
     let _turn = dynamic_turn();
@@ -831,8 +1099,6 @@ fn libraries_open_alike() {
     let default = one.as_bytes();
     let aliases = [c"first", c"second", c"\xff\xfe"];
     let mut rng = Rng(5);
-    let start = both(|api, _| api.dynamic_generation as usize != 0);
-    assert!(start);
     let base = sides().each_ref().map(|api| (api.dynamic_generation)());
     for step in 0..3000 {
         let alias = aliases[rng.below(3) as usize].as_ptr();
@@ -854,15 +1120,9 @@ fn libraries_open_alike() {
                 3 => load(missing.as_ptr()),
                 4 => load(null()),
                 5 | 6 => u64::from((api.dynamic_available)(alias, soname_ptr, soname_len)),
-                _ => contained(api.attempt, || {
-                    (api.dynamic_symbol)(alias, soname_ptr, soname_len, c"pick".as_ptr()) as u64
-                })
-                .unwrap_or(0),
+                _ => resolve(api, side, alias, soname, c"pick").unwrap_or(0),
             };
-            let absent = contained(api.attempt, || {
-                (api.dynamic_symbol)(alias, soname_ptr, soname_len, c"absent".as_ptr()) as u64
-            });
-            assert_eq!(absent, None);
+            assert_eq!(resolve(api, side, alias, soname, c"absent"), None);
             let error = error_text(api, unsafe { CStr::from_ptr(alias) });
             (result, error, (api.dynamic_generation)() - base[side])
         });
@@ -908,55 +1168,54 @@ fn stale_addresses_are_not_published() {
 fn published_addresses_match_their_generation() {
     let _turn = dynamic_turn();
     let [one, two, _] = samples().each_ref().map(|path| c_path(path));
-    for api in sides() {
-        let alias = c"switched".as_ptr() as usize;
-        let resolve = || {
-            let alias = alias as *const c_char;
-            (api.dynamic_symbol)(alias, null(), 0, c"pick".as_ptr())
-        };
-        let load = |path: &CString| {
-            let alias = alias as *const c_char;
-            assert_eq!((api.dynamic_load)(alias, null(), 0, path.as_ptr()), 1);
-        };
-        load(&one);
-        let first = resolve();
-        let base = (api.dynamic_generation)();
-        load(&two);
-        let second = resolve();
-        assert_eq!((api.dynamic_generation)(), base + 1);
-        assert_ne!(first, second);
-        let expected = [first as u64, second as u64];
-        let (stop, published) = (AtomicBool::new(false), AtomicU64::new(0));
-        std::thread::scope(|scope| {
-            for _ in 0..6 {
-                scope.spawn(|| {
-                    while !stop.load(Ordering::Relaxed) {
-                        let mut cache = [0; 2];
-                        let generation = (api.dynamic_generation)();
-                        (api.dynamic_publish)(cache.as_mut_ptr(), generation, resolve());
-                        if cache[0] != 0 {
-                            assert_eq!(cache[0], generation);
-                            assert_eq!(cache[1], expected[((generation - base) % 2) as usize]);
-                            published.fetch_add(1, Ordering::Relaxed);
-                        }
+    let api = &sides()[1];
+    let alias = c"switched".as_ptr() as usize;
+    let resolve = || {
+        let alias = alias as *const c_char;
+        (api.dynamic_symbol)(alias, null(), 0, c"pick".as_ptr())
+    };
+    let load = |path: &CString| {
+        let alias = alias as *const c_char;
+        assert_eq!((api.dynamic_load)(alias, null(), 0, path.as_ptr()), 1);
+    };
+    load(&one);
+    let first = resolve();
+    let base = (api.dynamic_generation)();
+    load(&two);
+    let second = resolve();
+    assert_eq!((api.dynamic_generation)(), base + 1);
+    assert_ne!(first, second);
+    let expected = [first as u64, second as u64];
+    let (stop, published) = (AtomicBool::new(false), AtomicU64::new(0));
+    std::thread::scope(|scope| {
+        for _ in 0..6 {
+            scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    let mut cache = [0; 2];
+                    let generation = (api.dynamic_generation)();
+                    (api.dynamic_publish)(cache.as_mut_ptr(), generation, resolve());
+                    if cache[0] != 0 {
+                        assert_eq!(cache[0], generation);
+                        assert_eq!(cache[1], expected[((generation - base) % 2) as usize]);
+                        published.fetch_add(1, Ordering::Relaxed);
                     }
-                });
-            }
-            for step in 0..3000 {
-                load([&one, &two][step % 2]);
-                // Usually wait for a publication before switching again.
-                let before = published.load(Ordering::Relaxed);
-                for _ in 0..(step % 4) * 1000 {
-                    if published.load(Ordering::Relaxed) > before {
-                        break;
-                    }
-                    std::thread::yield_now();
                 }
+            });
+        }
+        for step in 0..3000 {
+            load([&one, &two][step % 2]);
+            // Usually wait for a publication before switching again.
+            let before = published.load(Ordering::Relaxed);
+            for _ in 0..(step % 4) * 1000 {
+                if published.load(Ordering::Relaxed) > before {
+                    break;
+                }
+                std::thread::yield_now();
             }
-            stop.store(true, Ordering::Relaxed);
-        });
-        assert!(published.load(Ordering::Relaxed) > 100);
-    }
+        }
+        stop.store(true, Ordering::Relaxed);
+    });
+    assert!(published.load(Ordering::Relaxed) > 100);
 }
 
 extern "C" {
@@ -1168,14 +1427,25 @@ fn abort_child() {
 #[test]
 fn faults_match_in_subprocesses() {
     for (case, _) in FAULTS {
-        assert_eq!(child_outcome::<Api>("fault_child", case).0, None, "{case}");
+        let (signal, _) = foreign_outcome("fault_child", case);
+        assert_eq!(signal, None, "{case}");
     }
+}
+
+/// Runs a case with the C library's words about a missing library left out.
+fn foreign_outcome(child: &str, case: &str) -> (Option<i32>, String) {
+    let mut outcome = child_run::<Api>(child, case);
+    for missing in [c"libnothing\u{fffd}.so", c"libno.so"] {
+        let words = model::open_error(missing);
+        outcome.stderr = outcome.stderr.replace(&words, "<dlerror>");
+    }
+    outcome.expect_fault("foreign_faults", case)
 }
 
 #[test]
 fn aborts_match_in_subprocesses() {
     for (case, _) in ABORTS {
-        let (signal, stderr) = child_outcome::<Api>("abort_child", case);
+        let (signal, stderr) = foreign_outcome("abort_child", case);
         assert_eq!(signal, Some(6), "{case}: {stderr}");
     }
 }
@@ -1183,22 +1453,21 @@ fn aborts_match_in_subprocesses() {
 /// A waiting thread keeps its loans while others come and go.
 #[test]
 fn a_waiting_thread_keeps_its_state() {
-    both(|api, _| {
-        let (wake, asleep) = mpsc::channel::<()>();
-        std::thread::scope(|scope| {
-            let waiting = scope.spawn(move || {
-                lend(api, 7, [11, 12]);
-                asleep.recv().unwrap();
-                let found = called(api, LENT, null(), 7);
-                (api.leave)(1);
-                found
-            });
-            for number in 0..200 {
-                scope.spawn(move || lend(api, 7, [number, 0]));
-            }
-            std::thread::sleep(std::time::Duration::from_millis(30));
-            wake.send(()).unwrap();
-            waiting.join().unwrap()
-        })
+    let api = &sides()[1];
+    let (wake, asleep) = mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(move || {
+            lend(api, 7, [11, 12]);
+            asleep.recv().unwrap();
+            let found = called(api, LENT, null(), 7);
+            (api.leave)(1);
+            found
+        });
+        for number in 0..200 {
+            scope.spawn(move || lend(api, 7, [number, 0]));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        wake.send(()).unwrap();
+        assert_eq!(waiting.join().unwrap(), [11, 12]);
     });
 }

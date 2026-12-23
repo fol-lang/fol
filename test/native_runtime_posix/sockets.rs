@@ -5,13 +5,29 @@ use std::io::{Read, Write};
 use std::os::fd::{FromRawFd, IntoRawFd};
 use std::time::{Duration, Instant};
 
-scenarios! {
+scenarios! { "posix_sockets":
     stream_transfers stream_settings connection_limits datagram_reads local_sockets
     received_descriptors socket_options host_names
 }
 
 extern "C" {
     fn listen(fd: i32, backlog: i32) -> i32;
+    fn getsockopt(fd: i32, level: i32, name: i32, value: *mut [i64; 2], len: *mut u32) -> i32;
+}
+
+/// The kernel's value of a buffer size or a timeout in milliseconds, which it
+/// rounds in its own way.
+fn known_option(fd: i32, option: i64) -> i64 {
+    let mut value = [0i64; 2];
+    let (name, mut len) = [(8, 4), (7, 4), (20, 16), (21, 16)][option as usize - 5];
+    if unsafe { getsockopt(fd, 1, name, &mut value, &mut len) } < 0 {
+        return -1;
+    }
+    if len == 4 {
+        value[0]
+    } else {
+        value[0] * 1000 + value[1] / 1000
+    }
 }
 
 /// The own and the peer's address of a socket as the runtime shows them.
@@ -396,7 +412,7 @@ fn received_descriptors(c: &Case) {
         );
     };
     let receive = |handle, most, fds| {
-        let mut got = ints(|out| (a.fol_rt_unix_recv_fds)(handle, most, fds, out));
+        let got = ints(|out| (a.fol_rt_unix_recv_fds)(handle, most, fds, out));
         let count = got.first().map_or(0, |count| *count as usize);
         let handles = got.get(count + 2..).unwrap_or_default().to_vec();
         let shown: Vec<_> = handles
@@ -409,9 +425,6 @@ fn received_descriptors(c: &Case) {
             .collect();
         for handle in &handles {
             (a.fol_rt_fd_close)(*handle);
-        }
-        if got.len() > 50 {
-            got = vec![got.len() as i64, got.iter().sum()];
         }
         c.seen("received", (got, shown));
     };
@@ -427,7 +440,21 @@ fn received_descriptors(c: &Case) {
     send(pair[0], b"unwanted", &files[..2]);
     receive(pair[1], 100, 0);
     send(pair[0], &noise(100_000), &files[..3]);
-    receive(pair[1], 1 << 24, 253);
+    // The kernel divides a long message into parts of its own choice.
+    let (mut bytes, mut handles) = (Vec::new(), 0);
+    while bytes.len() < 100_000 {
+        let got = ints(|out| (a.fol_rt_unix_recv_fds)(pair[1], 1 << 24, 253, out));
+        let count = got.first().map_or(0, |count| *count as usize);
+        if count == 0 {
+            break;
+        }
+        bytes.extend(got[1..=count].iter().map(|byte| *byte as u8));
+        handles += got[count + 1];
+        for handle in &got[count + 2..] {
+            (a.fol_rt_fd_close)(*handle);
+        }
+    }
+    c.note("long message", (bytes == noise(100_000), handles));
     send(packets[0], b"\x00\xff packet", &files[..2]);
     receive(packets[1], 4, 253);
     c.seen("options", (a.fol_rt_sock_set_opt)(pair[1], 9, 1));
@@ -477,7 +504,15 @@ fn socket_options(c: &Case) {
             i64::MIN,
             1 << 32 | 1,
         ] {
-            c.seen("get", (option, (a.fol_rt_sock_get_opt)(handle, option)));
+            let get = || {
+                let value = (a.fol_rt_sock_get_opt)(handle, option);
+                if (5..=8).contains(&option) {
+                    c.same("get", value, known_option(c.raw(handle), option));
+                } else {
+                    c.seen("get", (option, value));
+                }
+            };
+            get();
             for value in [
                 1,
                 0,
@@ -491,7 +526,7 @@ fn socket_options(c: &Case) {
             ] {
                 let set = (a.fol_rt_sock_set_opt)(handle, option, value);
                 c.seen("set", (option, value, set));
-                c.seen("get", (option, (a.fol_rt_sock_get_opt)(handle, option)));
+                get();
             }
         }
     }
@@ -500,11 +535,35 @@ fn socket_options(c: &Case) {
     }
 }
 
+/// The addresses the standard library finds for a name, or its error.
+fn known_addresses(name: &str) -> Result<Vec<Option<Text>>, String> {
+    use std::net::{IpAddr, ToSocketAddrs};
+    if let Ok(address) = name.parse::<IpAddr>() {
+        return Ok(vec![Some(Text(address.to_string().into_bytes()))]);
+    }
+    let bracketed = name.starts_with('[') && name.ends_with(']');
+    let query = if name.contains(':') && !bracketed {
+        format!("[{name}]:0")
+    } else {
+        format!("{name}:0")
+    };
+    let found = query.to_socket_addrs().map_err(|error| error.to_string())?;
+    Ok(found
+        .map(|address| Some(Text(address.ip().to_string().into_bytes())))
+        .collect())
+}
+
 fn host_names(c: &Case) {
     let a = &c.api;
-    let mut names: Vec<String> = [
-        "localhost",
-        "LOCALHOST",
+    let resolve = |name: &str| {
+        let found = texts(|out| (a.fol_rt_dns_resolve)(name.as_ptr(), name.len() as u64, out));
+        let error = take_str(|out| (a.fol_rt_os_error)(out)).1;
+        match known_addresses(name) {
+            Ok(known) => found == known && error == Some(Text(Vec::new())),
+            Err(known) => found.is_empty() && error == Some(Text(known.into_bytes())),
+        }
+    };
+    for name in [
         "127.0.0.1",
         "127.1",
         "0x7f.1",
@@ -513,8 +572,6 @@ fn host_names(c: &Case) {
         "2130706433",
         "::1",
         "[::1]",
-        "[::1",
-        "::1]",
         "::1%1",
         "[::1%1]",
         "::",
@@ -530,10 +587,19 @@ fn host_names(c: &Case) {
         "1:2:3:4:5:6:7:8",
         "0:2:3:4:5:6:7:0",
         "64:ff9b::1.2.3.4",
+        "a\0b",
+    ] {
+        let found = texts(|out| (a.fol_rt_dns_resolve)(name.as_ptr(), name.len() as u64, out));
+        c.seen("resolve", (name, found, resolve(name)));
+    }
+    let mut names: Vec<String> = [
+        "localhost",
+        "LOCALHOST",
+        "[::1",
+        "::1]",
         "",
         "[]",
         "a:b",
-        "a\0b",
         "1.2.3.4.5",
         "256.1.1.1",
         "bad host name",
@@ -549,16 +615,16 @@ fn host_names(c: &Case) {
     for line in hosts.lines().filter(|line| !line.starts_with('#')) {
         names.extend(line.split_whitespace().skip(1).take(4).map(String::from));
     }
-    for name in names {
-        let found = texts(|out| (a.fol_rt_dns_resolve)(name.as_ptr(), name.len() as u64, out));
-        c.seen("resolve", (&name, found));
-    }
+    names.retain(|name| !resolve(name));
+    c.note("resolved otherwise", names);
     // The socket routines take the same names.
     let server = on(a.fol_rt_tcp_listen, "localhost:0");
     c.seen("listen", server);
     let [address, _] = addresses(a, server);
     let (host, port) = address.rsplit_once(':').expect("port");
-    c.note("host", host);
+    let known = std::net::TcpListener::bind("localhost:0").expect("listener");
+    let known = known.local_addr().expect("address").to_string();
+    c.note("host", known.starts_with(host));
     for name in [
         "localhost",
         "127.1",
@@ -566,11 +632,13 @@ fn host_names(c: &Case) {
         "[::1]",
         "[::ffff:127.0.0.1]",
     ] {
+        let known = std::net::TcpStream::connect(format!("{name}:{port}"));
         let stream = on(a.fol_rt_tcp_connect, format!("{name}:{port}"));
-        c.seen("connect", (name, stream));
+        let agrees = known.map_or_else(|error| c.failed_like(&error), |_| stream > 0);
+        c.note("connect", (name, agrees));
         (a.fol_rt_tcp_close)(stream);
         let socket = on(a.fol_rt_udp_bind, format!("{name}:0"));
-        c.seen("bind", (name, socket));
+        c.note("bind", (name, socket > 0));
         (a.fol_rt_tcp_close)(socket);
     }
     c.seen("close", (a.fol_rt_tcp_close)(server));

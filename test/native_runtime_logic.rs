@@ -1,5 +1,5 @@
-//! Differential tests of the pure-FOL runtime's relations, indexes and one-time
-//! caches against the Rust runtime.
+//! Tests of the runtime's relations, indexes and one-time caches against models
+//! that keep sorted rows in a `Vec`.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
 #[macro_use]
@@ -14,7 +14,6 @@ type Cmp = extern "C" fn(*const u8, *const u8) -> i32;
 type Init = extern "C" fn() -> *mut u8;
 
 api! {
-    attempt = fol_rt_logic_attempt(Visit, *mut u8) -> u8;
     bucket_get_at = fol_rt_rel_bucket_get_at(*const u8, i64, u64, *mut u8);
     index_clear = fol_rt_rel_index_clear(*mut u8);
     index_contains = fol_rt_rel_index_contains(*mut u8, *const u8) -> u8;
@@ -23,8 +22,6 @@ api! {
     index_lookup = fol_rt_rel_index_lookup(*mut u8, *const u8, *mut i64) -> *const u8;
     index_new = fol_rt_rel_index_new(u64, u64, Option<Cmp>, u64, u64) -> *mut u8;
     index_new_i64_key = fol_rt_rel_index_new_i64_key(u64, u64) -> *mut u8;
-    once = fol_rt_logic_once_get_or_init(*mut u8, Init) -> *mut u8;
-    panic_div_zero = fol_rt_panic_div_zero() -> !;
     rel_add = fol_rt_rel_add(*mut u8, *const u8) -> u8;
     rel_clone = fol_rt_rel_clone(*mut u8) -> *mut u8;
     rel_cmp = fol_rt_rel_cmp(*mut u8, *mut u8) -> i32;
@@ -37,6 +34,256 @@ api! {
     rel_new = fol_rt_rel_new(u64, u64, Option<Cmp>) -> *mut u8;
     rel_new_i64_pair = fol_rt_rel_new_i64_pair() -> *mut u8;
     rel_remove = fol_rt_rel_remove(*mut u8, *const u8) -> u8;
+    [unmodelled]
+    attempt = fol_rt_logic_attempt(Visit, *mut u8) -> u8;
+    once = fol_rt_logic_once_get_or_init(*mut u8, Init) -> *mut u8;
+    panic_div_zero = fol_rt_panic_div_zero() -> !;
+}
+
+/// Relations and indexes as vectors kept in order.
+mod model {
+    use super::{Cmp, Row};
+    use std::cmp::Ordering;
+
+    #[derive(Clone, Copy)]
+    enum Order {
+        Pair,
+        Bytes,
+        By(Cmp),
+    }
+
+    #[derive(Clone)]
+    pub struct Relation {
+        size: usize,
+        align: u64,
+        order: Order,
+        rows: Vec<Row>,
+    }
+
+    struct Index {
+        size: usize,
+        order: Order,
+        row_size: usize,
+        buckets: Vec<(Row, Vec<Row>)>,
+    }
+
+    fn load(from: *const u8, size: usize) -> Row {
+        let mut row = Row([0; 8]);
+        if size > 0 {
+            unsafe { from.copy_to(row.mut_ptr(), size) };
+        }
+        row
+    }
+
+    fn store(row: &Row, out: *mut u8, size: usize) {
+        if !out.is_null() {
+            unsafe { row.ptr().copy_to(out, size) };
+        }
+    }
+
+    impl Order {
+        fn compare(self, size: usize, a: &Row, b: &Row) -> Ordering {
+            let bytes = |row: &Row| row.0.map(u64::to_ne_bytes).concat()[..size].to_vec();
+            let pair = |row: &Row| [row.0[0] as i64, row.0[1] as i64];
+            match self {
+                Order::Pair => pair(a).cmp(&pair(b)),
+                Order::Bytes => bytes(a).cmp(&bytes(b)),
+                Order::By(cmp) => cmp(a.ptr(), b.ptr()).cmp(&0),
+            }
+        }
+    }
+
+    impl Relation {
+        /// Relations of different layouts are ordered by layout, pairs last.
+        fn layout(&self) -> (bool, usize, u64, Option<usize>) {
+            let cmp = match self.order {
+                Order::By(cmp) => Some(cmp as usize),
+                _ => None,
+            };
+            (
+                matches!(self.order, Order::Pair),
+                self.size,
+                self.align,
+                cmp,
+            )
+        }
+
+        fn find(&self, row: *const u8) -> (Row, Result<usize, usize>) {
+            let row = load(row, self.size);
+            let compare = |known: &Row| self.order.compare(self.size, known, &row);
+            (row, self.rows.binary_search_by(compare))
+        }
+
+        fn compare(&self, other: &Self) -> Ordering {
+            let rows = self.rows.iter().zip(&other.rows);
+            let differing = rows
+                .map(|(a, b)| self.order.compare(self.size, a, b))
+                .find(|order| order.is_ne());
+            self.layout()
+                .cmp(&other.layout())
+                .then(differing.unwrap_or(self.rows.len().cmp(&other.rows.len())))
+        }
+    }
+
+    fn relation<'a>(rel: *mut u8) -> Option<&'a mut Relation> {
+        unsafe { rel.cast::<Relation>().as_mut() }
+    }
+
+    fn index<'a>(index: *mut u8) -> Option<&'a mut Index> {
+        unsafe { index.cast::<Index>().as_mut() }
+    }
+
+    fn leak<T>(value: T) -> *mut u8 {
+        Box::into_raw(Box::new(value)).cast()
+    }
+
+    fn order(cmp: Option<Cmp>) -> Order {
+        cmp.map_or(Order::Bytes, Order::By)
+    }
+
+    pub extern "C" fn fol_rt_rel_new(size: u64, align: u64, cmp: Option<Cmp>) -> *mut u8 {
+        leak(Relation {
+            size: size as usize,
+            align,
+            order: order(cmp),
+            rows: Vec::new(),
+        })
+    }
+
+    pub extern "C" fn fol_rt_rel_new_i64_pair() -> *mut u8 {
+        leak(Relation {
+            size: 16,
+            align: 8,
+            order: Order::Pair,
+            rows: Vec::new(),
+        })
+    }
+
+    pub extern "C" fn fol_rt_rel_clone(rel: *mut u8) -> *mut u8 {
+        relation(rel).map_or(std::ptr::null_mut(), |rel| leak(rel.clone()))
+    }
+
+    pub extern "C" fn fol_rt_rel_drop(rel: *mut u8) {
+        if !rel.is_null() {
+            drop(unsafe { Box::from_raw(rel.cast::<Relation>()) });
+        }
+    }
+
+    pub extern "C" fn fol_rt_rel_add(rel: *mut u8, row: *const u8) -> u8 {
+        let Some(rel) = relation(rel) else { return 0 };
+        let (row, place) = rel.find(row);
+        u8::from(place.map_err(|at| rel.rows.insert(at, row)).is_err())
+    }
+
+    pub extern "C" fn fol_rt_rel_remove(rel: *mut u8, row: *const u8) -> u8 {
+        let Some(rel) = relation(rel) else { return 0 };
+        u8::from(rel.find(row).1.map(|at| rel.rows.remove(at)).is_ok())
+    }
+
+    pub extern "C" fn fol_rt_rel_has(rel: *mut u8, row: *const u8) -> u8 {
+        u8::from(relation(rel).is_some_and(|rel| rel.find(row).1.is_ok()))
+    }
+
+    pub extern "C" fn fol_rt_rel_len(rel: *mut u8) -> i64 {
+        relation(rel).map_or(0, |rel| rel.rows.len() as i64)
+    }
+
+    pub extern "C" fn fol_rt_rel_is_empty(rel: *mut u8) -> u8 {
+        u8::from(relation(rel).is_none_or(|rel| rel.rows.is_empty()))
+    }
+
+    pub extern "C" fn fol_rt_rel_get_at(rel: *mut u8, at: i64, out: *mut u8) {
+        let rel = relation(rel).unwrap();
+        store(&rel.rows[at as usize], out, rel.size);
+    }
+
+    pub extern "C" fn fol_rt_rel_cmp(a: *mut u8, b: *mut u8) -> i32 {
+        match (relation(a), relation(b)) {
+            (Some(a), Some(b)) => a.compare(b) as i32,
+            (a, b) => a.is_some().cmp(&b.is_some()) as i32,
+        }
+    }
+
+    pub extern "C" fn fol_rt_rel_eq(a: *mut u8, b: *mut u8) -> u8 {
+        u8::from(fol_rt_rel_cmp(a, b) == 0)
+    }
+
+    pub extern "C" fn fol_rt_rel_index_new(
+        size: u64,
+        _align: u64,
+        cmp: Option<Cmp>,
+        row_size: u64,
+        _row_align: u64,
+    ) -> *mut u8 {
+        leak(Index {
+            size: size as usize,
+            order: order(cmp),
+            row_size: row_size as usize,
+            buckets: Vec::new(),
+        })
+    }
+
+    pub extern "C" fn fol_rt_rel_index_new_i64_key(row_size: u64, row_align: u64) -> *mut u8 {
+        fol_rt_rel_index_new(8, 8, None, row_size, row_align)
+    }
+
+    impl Index {
+        fn find(&self, key: *const u8) -> (Row, Result<usize, usize>) {
+            let key = load(key, self.size);
+            let compare = |known: &(Row, _)| self.order.compare(self.size, &known.0, &key);
+            (key, self.buckets.binary_search_by(compare))
+        }
+    }
+
+    pub extern "C" fn fol_rt_rel_index_insert(at: *mut u8, key: *const u8, row: *const u8) {
+        let Some(index) = index(at) else { return };
+        let row = load(row, index.row_size);
+        match index.find(key) {
+            (_, Ok(place)) => index.buckets[place].1.push(row),
+            (key, Err(place)) => index.buckets.insert(place, (key, vec![row])),
+        }
+    }
+
+    pub extern "C" fn fol_rt_rel_index_contains(at: *mut u8, key: *const u8) -> u8 {
+        u8::from(index(at).is_some_and(|index| index.find(key).1.is_ok()))
+    }
+
+    pub extern "C" fn fol_rt_rel_index_lookup(
+        at: *mut u8,
+        key: *const u8,
+        len: *mut i64,
+    ) -> *const u8 {
+        let found = index(at).and_then(|index| {
+            let place = index.find(key).1.ok()?;
+            Some(&index.buckets[place].1)
+        });
+        if let Some(len) = unsafe { len.as_mut() } {
+            *len = found.map_or(0, |rows| rows.len() as i64);
+        }
+        found.map_or(std::ptr::null(), |rows| std::ptr::from_ref(rows).cast())
+    }
+
+    pub extern "C" fn fol_rt_rel_bucket_get_at(
+        bucket: *const u8,
+        at: i64,
+        size: u64,
+        out: *mut u8,
+    ) {
+        let rows = unsafe { &*bucket.cast::<Vec<Row>>() };
+        store(&rows[at as usize], out, size as usize);
+    }
+
+    pub extern "C" fn fol_rt_rel_index_clear(at: *mut u8) {
+        if let Some(index) = index(at) {
+            index.buckets.clear();
+        }
+    }
+
+    pub extern "C" fn fol_rt_rel_index_drop(at: *mut u8) {
+        if !at.is_null() {
+            drop(unsafe { Box::from_raw(at.cast::<Index>()) });
+        }
+    }
 }
 
 #[repr(C, align(64))]
@@ -339,15 +586,15 @@ fn threads_build_relations_and_indexes() {
     });
 }
 
-static CALLS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+static CALLS: AtomicU64 = AtomicU64::new(0);
 
-extern "C" fn counted<const SIDE: usize>() -> *mut u8 {
+extern "C" fn counted() -> *mut u8 {
     std::thread::sleep(std::time::Duration::from_micros(200));
-    (CALLS[SIDE].fetch_add(1, Ordering::SeqCst) + 10) as *mut u8
+    (CALLS.fetch_add(1, Ordering::SeqCst) + 10) as *mut u8
 }
 
-extern "C" fn faulting<const SIDE: usize>() -> *mut u8 {
-    (sides()[SIDE].panic_div_zero)()
+extern "C" fn faulting() -> *mut u8 {
+    (sides()[1].panic_div_zero)()
 }
 
 #[repr(C, align(16))]
@@ -370,31 +617,51 @@ impl Slot {
 /// A slot is computed once however many threads ask for it.
 #[test]
 fn slots_initialize_once_across_threads() {
-    let inits: [Init; 2] = [counted::<0>, counted::<1>];
-    both(|api, side| {
-        for round in 0..100 {
-            let slot = Slot::new();
-            let barrier = std::sync::Barrier::new(8);
-            std::thread::scope(|scope| {
-                for thread in 0..8 {
-                    let (slot, barrier) = (&slot, &barrier);
-                    scope.spawn(move || {
-                        barrier.wait();
-                        let read = || (api.once)(slot.ptr(), inits[side]) as u64;
-                        // Half of the threads ask from inside an attempt.
-                        let value = if thread % 2 == 0 {
-                            read()
-                        } else {
-                            contained(api.attempt, read).unwrap()
-                        };
-                        assert_eq!(value, round + 10);
-                    });
-                }
-            });
-            assert_eq!(slot.words(), [2, round + 10]);
-            assert_eq!(CALLS[side].load(Ordering::SeqCst), round + 1);
-        }
-    });
+    let api = &sides()[1];
+    for round in 0..100 {
+        let slot = Slot::new();
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for thread in 0..8 {
+                let (slot, barrier) = (&slot, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    let read = || (api.once)(slot.ptr(), counted) as u64;
+                    // Half of the threads ask from inside an attempt.
+                    let value = if thread % 2 == 0 {
+                        read()
+                    } else {
+                        contained(api.attempt, read).unwrap()
+                    };
+                    assert_eq!(value, round + 10);
+                });
+            }
+        });
+        assert_eq!(slot.words(), [2, round + 10]);
+        assert_eq!(CALLS.load(Ordering::SeqCst), round + 1);
+    }
+}
+
+/// An initializer may ask for the value of another slot.
+#[test]
+fn slots_may_depend_on_each_other() {
+    static INNER: Slot = Slot::new();
+    static RUNS: AtomicU64 = AtomicU64::new(0);
+    extern "C" fn seven() -> *mut u8 {
+        RUNS.fetch_add(1, Ordering::SeqCst);
+        7 as *mut u8
+    }
+    extern "C" fn multiple() -> *mut u8 {
+        RUNS.fetch_add(1, Ordering::SeqCst);
+        ((sides()[1].once)(INNER.ptr(), seven) as u64 * 6) as *mut u8
+    }
+    let api = &sides()[1];
+    let outer = Slot::new();
+    for _ in 0..3 {
+        assert_eq!((api.once)(outer.ptr(), multiple) as u64, 42);
+        assert_eq!((api.once)(INNER.ptr(), seven) as u64, 7);
+    }
+    assert_eq!(RUNS.load(Ordering::SeqCst), 2);
 }
 
 /// A failed initializer empties the slot, and the next request runs it again.
@@ -403,22 +670,20 @@ fn a_failed_slot_can_be_initialized_again() {
     extern "C" fn seven() -> *mut u8 {
         7 as *mut u8
     }
-    let faults: [Init; 2] = [faulting::<0>, faulting::<1>];
-    both(|api, side| {
-        let slot = Slot::new();
-        for _ in 0..50 {
-            let caught = contained(api.attempt, || {
-                let inner = contained(api.attempt, || (api.once)(slot.ptr(), faults[side]));
-                assert!(inner.is_none());
-                assert_eq!(slot.words(), [0, 0]);
-                (api.once)(slot.ptr(), faults[side])
-            });
-            assert!(caught.is_none());
-        }
-        let value = contained(api.attempt, || (api.once)(slot.ptr(), seven) as u64);
-        let again = (api.once)(slot.ptr(), faults[side]) as u64;
-        (value, again, slot.words())
-    });
+    let api = &sides()[1];
+    let slot = Slot::new();
+    for _ in 0..50 {
+        let caught = contained(api.attempt, || {
+            let inner = contained(api.attempt, || (api.once)(slot.ptr(), faulting));
+            assert!(inner.is_none());
+            assert_eq!(slot.words(), [0, 0]);
+            (api.once)(slot.ptr(), faulting)
+        });
+        assert!(caught.is_none());
+    }
+    let value = contained(api.attempt, || (api.once)(slot.ptr(), seven) as u64);
+    let again = (api.once)(slot.ptr(), faulting) as u64;
+    assert_eq!((value, again, slot.words()), (Some(7), 7, [2, 7]));
 }
 
 /// Threads racing on slots whose initializer sometimes fails all get a value.
@@ -504,16 +769,16 @@ const FAULTS: &[Case<Api>] = &[
     ("bucket negative", |api| read_bucket(api, -1, 8)),
     ("bucket row size", |api| read_bucket(api, 0, 16)),
     ("null slot", |api| {
-        (api.once)(null_mut(), counted::<0>);
+        (api.once)(null_mut(), counted);
     }),
     ("unaligned slot", |api| {
         let slot = Slot::new();
-        (api.once)(slot.ptr().wrapping_add(4), counted::<0>);
+        (api.once)(slot.ptr().wrapping_add(4), counted);
     }),
     ("corrupted slot", |api| {
         let slot = Slot::new();
         slot.0[0].store(3, Ordering::SeqCst);
-        (api.once)(slot.ptr(), counted::<0>);
+        (api.once)(slot.ptr(), counted);
     }),
 ];
 
@@ -533,7 +798,7 @@ fn fault_child() {
 #[test]
 fn faults_match_in_subprocesses() {
     for (case, _) in FAULTS {
-        let (signal, stderr) = child_outcome::<Api>("fault_child", case);
+        let (signal, stderr) = child_outcome::<Api>("logic_faults", "fault_child", case);
         assert_eq!(signal, None, "{case}");
         assert!(stderr.contains("fol runtime fault: "), "{case}: {stderr}");
     }

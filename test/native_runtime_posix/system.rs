@@ -7,7 +7,7 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-scenarios! {
+scenarios! { "posix_system":
     child_states process_groups process_names limits system_facts terminal_facts input_lines
     keys_and_lines calendar zones shared_cells variables active_functions retained_output
 }
@@ -136,7 +136,8 @@ fn process_groups(c: &Case) {
     let a = &c.api;
     c.seen("fault", on(a.fol_rt_remove_file, c.path("missing")));
     let ids = ints(|out| (a.fol_rt_process_ids)(out));
-    c.seen("ids", ids);
+    let known = unsafe { [getuid(), crate::geteuid(), getgid(), getegid()] };
+    c.same("ids", ids, known.map(i64::from).to_vec());
     let parent = i64::from(std::os::unix::process::parent_id());
     c.seen("parent", (a.fol_rt_process_ppid)() == parent);
     let me = i64::from(std::process::id());
@@ -191,6 +192,12 @@ fn process_groups(c: &Case) {
 
 extern "C" {
     fn prctl(option: i32, ...) -> i32;
+    fn getuid() -> u32;
+    fn getgid() -> u32;
+    fn getegid() -> u32;
+    fn sysconf(name: i32) -> i64;
+    fn tzset();
+    fn localtime_r(time: *const i64, parts: *mut [i64; 8]) -> *mut [i64; 8];
 }
 
 fn process_names(c: &Case) {
@@ -218,38 +225,73 @@ fn process_names(c: &Case) {
     }
 }
 
+/// Choices relative to a bounded hard limit, so every machine answers alike.
 fn limits(c: &Case) {
     let a = &c.api;
     let get = |resource| ints(|out| (a.fol_rt_sys_getrlimit)(resource, out));
-    for resource in [1, 2, 3, 4, 5, 0, 6, -1, i64::MIN, 1 << 32 | 1] {
-        let before = get(resource);
-        c.seen("limit", (resource, &before));
-        let hard = before.get(1).copied().unwrap_or(0);
-        let small = if resource == 1 { 200 } else { 1 << 33 };
-        for (soft, hard) in [
-            (small, hard),
-            (-2, hard),
-            (small, -2),
-            (small, small - 1),
-            (i64::MIN, i64::MAX),
-            (small, small),
-            (small, -1),
+    let set = |resource, soft, hard| (a.fol_rt_sys_setrlimit)(resource, soft, hard);
+    let known = |number| {
+        let mut limit = [0u64; 2];
+        unsafe { crate::getrlimit(number, &mut limit) };
+        limit.map(|bound| bound as i64).to_vec()
+    };
+    for (resource, number, most) in [
+        (1, 7, 400),
+        (2, 9, 1 << 40),
+        (3, 4, 1 << 34),
+        (4, 3, 1 << 34),
+        (5, 6, 4000),
+    ] {
+        let before = known(number);
+        c.note("resource", resource);
+        c.same("limit", get(resource), before.clone());
+        let hard = (before[1] as u64).min(most) as i64;
+        let half = hard / 2;
+        unsafe { crate::setrlimit(number, &[half as u64, hard as u64]) };
+        for (label, soft, bound) in [
+            ("half", half, hard),
+            ("negative", -2, hard),
+            ("negative bound", half, -2),
+            ("above the bound", hard + 1, hard),
+            ("far apart", i64::MIN, i64::MAX),
+            ("equal", half, half),
+            ("no bound", half, -1),
         ] {
-            c.seen(
-                "set",
-                (soft, hard, (a.fol_rt_sys_setrlimit)(resource, soft, hard)),
-            );
-            c.seen("limit", get(resource));
+            c.seen(label, set(resource, soft, bound));
+            c.note("kept", known(number) == [soft, bound]);
+            c.same("limit", get(resource), known(number));
         }
+    }
+    for resource in [0, 6, -1, i64::MIN, 1 << 32 | 1] {
+        c.seen("unknown", (resource, get(resource)));
+        c.seen("unknown", (resource, set(resource, 5, 6)));
+        c.seen("unknown", (resource, set(resource, -2, 6)));
     }
 }
 
 fn system_facts(c: &Case) {
     let a = &c.api;
     c.seen("fault", on(a.fol_rt_remove_file, c.path("missing")));
-    c.seen("uname", texts(|out| (a.fol_rt_sys_uname)(out)));
-    c.seen("host", take_str(|out| (a.fol_rt_sys_hostname)(out)).1);
-    for name in [1, 2, 3, 4, 0, 5, -1, i64::MIN, 1 << 32 | 1] {
+    let kernel = |fact: &str| {
+        let text = std::fs::read(format!("/proc/sys/kernel/{fact}")).expect("kernel fact");
+        Some(Text(text.trim_ascii_end().to_vec()))
+    };
+    let mut known = ["ostype", "hostname", "osrelease", "version"]
+        .map(kernel)
+        .to_vec();
+    known.push(Some(Text(std::env::consts::ARCH.into())));
+    c.same("uname", texts(|out| (a.fol_rt_sys_uname)(out)), known);
+    c.same(
+        "host",
+        take_str(|out| (a.fol_rt_sys_hostname)(out)).1,
+        kernel("hostname"),
+    );
+    // The page size, open files, clock ticks and processors
+    for (name, key) in [(1, 30), (2, 4), (3, 2), (4, 84)] {
+        c.seen("fault", on(a.fol_rt_remove_file, c.path("missing")));
+        c.same("fact", (a.fol_rt_sys_conf)(name), unsafe { sysconf(key) });
+    }
+    for name in [0, 5, -1, i64::MIN, 1 << 32 | 1] {
         c.seen("fault", on(a.fol_rt_remove_file, c.path("missing")));
         c.seen("fact", (name, (a.fol_rt_sys_conf)(name)));
     }
@@ -484,6 +526,19 @@ fn zone_files(directory: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
+/// The C library's offset from universal time in the current zone.
+fn known_offset(time: i64) -> i64 {
+    let mut parts = [0i64; 8];
+    unsafe { tzset() };
+    let filled = unsafe { localtime_r(&time, &mut parts) };
+    if filled.is_null() {
+        0
+    } else {
+        parts[5]
+    }
+}
+
+/// Every offset must be the C library's; the log names the zones that differ.
 fn zones(c: &Case) {
     let a = &c.api;
     c.seen("fault", on(a.fol_rt_remove_file, c.path("missing")));
@@ -504,19 +559,26 @@ fn zones(c: &Case) {
     // Hours around the changes of three years
     times.extend((0..1100).map(|step| 2_050_000_000 + step * 86_400 + (step % 24) * 3600));
     let offsets = |label: &str, times: &[i64]| {
-        let all: Vec<i64> = times
-            .iter()
-            .map(|time| (a.fol_rt_tz_offset_sec)(*time))
-            .collect();
-        let few: Vec<i64> = all.iter().step_by(all.len() / 40 + 1).copied().collect();
-        let bytes: Vec<u8> = all.iter().flat_map(|offset| offset.to_le_bytes()).collect();
-        c.note(label, (few, crate::digest(&bytes)));
+        for time in times {
+            let (offset, known) = ((a.fol_rt_tz_offset_sec)(*time), known_offset(*time));
+            if offset != known {
+                return c.note("differs", (label, time, offset, known));
+            }
+        }
     };
+    let plain = |zone: &str, time| {
+        put_env("TZ", Some(zone.as_bytes()));
+        c.note(zone, (time, (a.fol_rt_tz_offset_sec)(time)));
+    };
+    for time in [0, 1_700_000_000, 1_720_000_000] {
+        plain("UTC0", time);
+        plain("CET-1CEST,M3.5.0,M10.5.0/3", time);
+        plain("EST+5EDT+4:30:15,M3.2.0/2:30:10,M11.1.0", time);
+    }
     let directory = std::env::var("TZDIR").unwrap_or("/usr/share/zoneinfo".into());
     let mut files = Vec::new();
     zone_files(Path::new(&directory), &mut files);
     files.sort();
-    c.note("files", files.len());
     for file in files.iter() {
         let name = file
             .strip_prefix(&directory)
@@ -763,8 +825,7 @@ extern "C" fn fol_trace_outer(api: &Api, depth: i64) -> *mut Text {
     std::hint::black_box(text)
 }
 
-/// Both runtimes name the active functions from the innermost outwards; the
-/// frames inside a runtime differ.
+/// The active functions are named from the innermost outwards.
 fn active_functions(c: &Case) {
     let a = &c.api;
     c.seen("fault", on(a.fol_rt_remove_file, c.path("missing")));

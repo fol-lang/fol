@@ -1,12 +1,11 @@
 //! Accuracy tests of the pure-FOL runtime's elementary functions, and a check
 //! that its generated tables are current.
 //!
-//! Every function is compared with the Rust runtime by distance in units in the
+//! Every function is compared with the standard library by distance in units in the
 //! last place, with exact integer powers, and with results of a 113-bit
 //! reference at arguments the system library rounds the other way.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
-use fol_runtime::c_abi;
 use fol_testkit::TempFixture;
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::path::{Path, PathBuf};
@@ -23,27 +22,31 @@ extern "C" {
 type One = extern "C" fn(f64) -> f64;
 type Two = extern "C" fn(f64, f64) -> f64;
 
-const ONE: &[(&str, One)] = &[
-    ("exp", c_abi::fol_rt_exp_f64),
-    ("ln", c_abi::fol_rt_ln_f64),
-    ("log2", c_abi::fol_rt_log2_f64),
-    ("log10", c_abi::fol_rt_log10_f64),
-    ("sin", c_abi::fol_rt_sin_f64),
-    ("cos", c_abi::fol_rt_cos_f64),
-    ("tan", c_abi::fol_rt_tan_f64),
-    ("asin", c_abi::fol_rt_asin_f64),
-    ("acos", c_abi::fol_rt_acos_f64),
-    ("atan", c_abi::fol_rt_atan_f64),
+type NamedOne = (&'static str, fn(f64) -> f64);
+type NamedTwo = (&'static str, fn(f64, f64) -> f64);
+
+/// The functions of one argument with their standard counterparts.
+const ONE: &[NamedOne] = &[
+    ("exp", f64::exp),
+    ("ln", f64::ln),
+    ("log2", f64::log2),
+    ("log10", f64::log10),
+    ("sin", f64::sin),
+    ("cos", f64::cos),
+    ("tan", f64::tan),
+    ("asin", f64::asin),
+    ("acos", f64::acos),
+    ("atan", f64::atan),
 ];
 
-const TWO: &[(&str, Two)] = &[
-    ("pow", c_abi::fol_rt_pow_f64),
-    ("atan2", c_abi::fol_rt_atan2_f64),
-    ("hypot", c_abi::fol_rt_hypot_f64),
+const TWO: &[NamedTwo] = &[
+    ("pow", f64::powf),
+    ("atan2", f64::atan2),
+    ("hypot", f64::hypot),
 ];
 
-/// Largest accepted distance from the Rust runtime. Its log10 lies up to two
-/// units from the correctly rounded value.
+/// Largest accepted distance from the standard library. Its log10 lies up to
+/// two units from the correctly rounded value.
 fn bound(name: &str) -> u64 {
     if name == "log10" {
         2
@@ -205,16 +208,16 @@ impl Worst {
         }
     }
 
-    fn record(&mut self, at: (f64, f64), pure: f64, rust: f64) {
-        let units = distance(pure, rust);
+    fn record(&mut self, at: (f64, f64), pure: f64, standard: f64) {
+        let units = distance(pure, standard);
         self.total += 1;
         self.differing += u64::from(units > 0);
         if units > self.distance {
             (self.distance, self.at) = (units, at);
         }
         assert!(
-            pure.is_nan() || pure.is_sign_negative() == rust.is_sign_negative(),
-            "{} at {at:?}: {pure:e} and {rust:e} differ in sign",
+            pure.is_nan() || pure.is_sign_negative() == standard.is_sign_negative(),
+            "{} at {at:?}: {pure:e} and {standard:e} differ in sign",
             self.name
         );
     }
@@ -347,11 +350,11 @@ fn functions_of_one_argument_stay_within_an_ulp() {
         return;
     };
     let arguments = arguments(&mut Rng(1), 400_000);
-    for &(name, rust) in ONE {
+    for &(name, standard) in ONE {
         let pure = library.one(name);
         let mut worst = Worst::new(name);
         for &x in &arguments {
-            worst.record((x, 0.0), pure(x), rust(x));
+            worst.record((x, 0.0), pure(x), standard(x));
         }
         worst.finish();
     }
@@ -363,11 +366,11 @@ fn functions_of_two_arguments_stay_within_an_ulp() {
         return;
     };
     let arguments = argument_pairs(&mut Rng(2), 600_000);
-    for &(name, rust) in TWO {
+    for &(name, standard) in TWO {
         let pure = library.two(name);
         let mut worst = Worst::new(name);
         for &(x, y) in &arguments {
-            worst.record((x, y), pure(x, y), rust(x, y));
+            worst.record((x, y), pure(x, y), standard(x, y));
         }
         worst.finish();
     }

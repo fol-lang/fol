@@ -1,0 +1,120 @@
+[pairs below 1099511627776, 300 a round, seed 0]
+94772fd1b34cb8fe
+[pairs below 1099511627776, 300 a round, seed 1]
+1278534e4bab5c85
+[pairs below 1099511627776, 300 a round, seed 10]
+fd171e6e72d6448e
+[pairs below 1099511627776, 300 a round, seed 11]
+6c8c3996a0cf6422
+[pairs below 1099511627776, 300 a round, seed 2]
+5e8189ee620dedd8
+[pairs below 1099511627776, 300 a round, seed 3]
+08c3d7f9b5ea5741
+[pairs below 1099511627776, 300 a round, seed 4]
+d8ebb82b135adf21
+[pairs below 1099511627776, 300 a round, seed 5]
+e4ca85a5a8ac1772
+[pairs below 1099511627776, 300 a round, seed 6]
+b493987ff756322d
+[pairs below 1099511627776, 300 a round, seed 7]
+eca12095a7948982
+[pairs below 1099511627776, 300 a round, seed 8]
+dc3fd92450d14888
+[pairs below 1099511627776, 300 a round, seed 9]
+f61347acad019440
+[pairs below 2, 4 a round, seed 0]
+4df61469cdc0c625
+[pairs below 2, 4 a round, seed 1]
+4df61469cdc0c625
+[pairs below 2, 4 a round, seed 10]
+4df61469cdc0c625
+[pairs below 2, 4 a round, seed 11]
+4df61469cdc0c625
+[pairs below 2, 4 a round, seed 2]
+3f7d4663e446b27d
+[pairs below 2, 4 a round, seed 3]
+4df61469cdc0c625
+[pairs below 2, 4 a round, seed 4]
+4df61469cdc0c625
+[pairs below 2, 4 a round, seed 5]
+4df61469cdc0c625
+[pairs below 2, 4 a round, seed 6]
+6cc81600f8f0ee9c
+[pairs below 2, 4 a round, seed 7]
+3f7d4663e446b27d
+[pairs below 2, 4 a round, seed 8]
+4df61469cdc0c625
+[pairs below 2, 4 a round, seed 9]
+4df61469cdc0c625
+[pairs below 30, 100 a round, seed 0]
+ee410dde61927d6d
+[pairs below 30, 100 a round, seed 1]
+d22be7dad7f21ebe
+[pairs below 30, 100 a round, seed 10]
+960e65b47ad6a8b3
+[pairs below 30, 100 a round, seed 11]
+d029adef20dc75e3
+[pairs below 30, 100 a round, seed 2]
+5b0269d341ff06e2
+[pairs below 30, 100 a round, seed 3]
+3c74aa24112b5429
+[pairs below 30, 100 a round, seed 4]
+fd9becb8556484cd
+[pairs below 30, 100 a round, seed 5]
+d788b6c4e8a0bc08
+[pairs below 30, 100 a round, seed 6]
+718e247fbf3fe2cc
+[pairs below 30, 100 a round, seed 7]
+03665e43d185cbc0
+[pairs below 30, 100 a round, seed 8]
+c818a5c5a2faebb7
+[pairs below 30, 100 a round, seed 9]
+f7b17fb4f78af66b
+[pairs below 300, 2000 a round, seed 0]
+91376b8f61790f35
+[pairs below 300, 2000 a round, seed 1]
+25c9e09ddfe8ce66
+[pairs below 300, 2000 a round, seed 10]
+616d933939242308
+[pairs below 300, 2000 a round, seed 11]
+4ed86a68813185d0
+[pairs below 300, 2000 a round, seed 2]
+6bf1f3cd7434198b
+[pairs below 300, 2000 a round, seed 3]
+3b456f4317ca8707
+[pairs below 300, 2000 a round, seed 4]
+6168c65584209eeb
+[pairs below 300, 2000 a round, seed 5]
+2cb78e2256f72334
+[pairs below 300, 2000 a round, seed 6]
+5cf7393360936ccf
+[pairs below 300, 2000 a round, seed 7]
+5026db16d5c21d15
+[pairs below 300, 2000 a round, seed 8]
+ab0b6dd85eff114a
+[pairs below 300, 2000 a round, seed 9]
+f55aeed8df9bd548
+[pairs below 4, 10 a round, seed 0]
+a285edc705cf0349
+[pairs below 4, 10 a round, seed 1]
+1e8c85b6a6a8514c
+[pairs below 4, 10 a round, seed 10]
+2442625123b51aa6
+[pairs below 4, 10 a round, seed 11]
+5d161dc52a21cfe5
+[pairs below 4, 10 a round, seed 2]
+71dc1f86a86c6834
+[pairs below 4, 10 a round, seed 3]
+fce53846df0698d5
+[pairs below 4, 10 a round, seed 4]
+99eb988209889fa7
+[pairs below 4, 10 a round, seed 5]
+6bf643e419fad294
+[pairs below 4, 10 a round, seed 6]
+739102bd31977814
+[pairs below 4, 10 a round, seed 7]
+8d331c0c42feb06a
+[pairs below 4, 10 a round, seed 8]
+f36585e1f69aceb2
+[pairs below 4, 10 a round, seed 9]
+9a8fa28c382b8aa2

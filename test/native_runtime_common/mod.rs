@@ -1,6 +1,9 @@
-//! Builds the pure-FOL runtime once per test binary and compares its routines
-//! with the Rust runtime's, in process and in child processes.
+//! Builds the runtime once per test binary and compares its routines with models
+//! written on the standard library, and its faults with recorded ones.
+#![allow(dead_code)]
 
+use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::fmt::Debug;
 use std::os::unix::ffi::OsStrExt;
@@ -18,18 +21,17 @@ extern "C" {
 
 const PR_SET_DUMPABLE: i32 = 4;
 
-/// The Rust runtime's routines.
-#[allow(unused_imports)]
-pub mod routines {
-    pub use fol_runtime::c_abi::foreign::*;
-    pub use fol_runtime::c_abi::*;
-}
-
 #[path = "imports.rs"]
 mod imports;
 use imports::IMPORTS;
 
-/// Routines without a Rust counterpart that tests call by name.
+#[path = "expected.rs"]
+pub mod expected;
+
+#[path = "layout.rs"]
+pub mod layout;
+
+/// Routines outside the tables that tests call by name.
 const HELPERS: [&str; 6] = [
     "__fol_rt_thread_end",
     "fol_rt_arc_inc",
@@ -39,36 +41,56 @@ const HELPERS: [&str; 6] = [
     "fol_rt_str_release",
 ];
 
-/// Declares the table of compared routines and its two instances.
+/// Declares the table of routines and its two instances. Those listed under
+/// `unmodelled` have no counterpart in the test's `model` module.
 macro_rules! api {
-    ($($field:ident = $symbol:ident($($arg:ty),*) $(-> $ret:ty)?;)*) => {
-        pub struct Api { $(pub $field: extern "C" fn($($arg),*) $(-> $ret)?),* }
+    (
+        $($modelled:ident = $known:ident($($known_arg:ty),*) $(-> $known_ret:ty)?;)*
+        [unmodelled]
+        $($plain:ident = $symbol:ident($($arg:ty),*) $(-> $ret:ty)?;)*
+    ) => {
+        pub struct Api {
+            $(pub $modelled: extern "C" fn($($known_arg),*) $(-> $known_ret)?,)*
+            $(pub $plain: extern "C" fn($($arg),*) $(-> $ret)?),*
+        }
 
         impl $crate::common::Table for Api {
-            const SYMBOLS: &'static [&'static str] = &[$(stringify!($symbol)),*];
+            const SYMBOLS: &'static [&'static str] =
+                &[$(stringify!($known),)* $(stringify!($symbol)),*];
 
-            fn rust() -> Self {
-                Self { $($field: $crate::common::routines::$symbol),* }
+            fn model() -> Self {
+                $(extern "C" fn $plain($(_: $arg),*) $(-> $ret)? {
+                    panic!(concat!(stringify!($symbol), " has no model"));
+                })*
+                Self { $($modelled: model::$known,)* $($plain),* }
             }
 
-            fn pure(lib: *mut std::ffi::c_void) -> Self {
-                Self { $($field: unsafe {
-                    std::mem::transmute::<
-                        *mut std::ffi::c_void,
-                        extern "C" fn($($arg),*) $(-> $ret)?,
-                    >($crate::common::symbol(lib, stringify!($symbol)))
-                }),* }
+            fn runtime(lib: *mut std::ffi::c_void) -> Self {
+                Self {
+                    $($modelled: unsafe {
+                        std::mem::transmute::<
+                            *mut std::ffi::c_void,
+                            extern "C" fn($($known_arg),*) $(-> $known_ret)?,
+                        >($crate::common::symbol(lib, stringify!($known)))
+                    },)*
+                    $($plain: unsafe {
+                        std::mem::transmute::<
+                            *mut std::ffi::c_void,
+                            extern "C" fn($($arg),*) $(-> $ret)?,
+                        >($crate::common::symbol(lib, stringify!($symbol)))
+                    }),*
+                }
             }
         }
 
-        /// The Rust runtime at index 0 and the pure one at index 1.
+        /// The model at index 0 and the runtime at index 1.
         fn sides() -> &'static [Api; 2] {
             static SIDES: std::sync::OnceLock<[Api; 2]> = std::sync::OnceLock::new();
             SIDES.get_or_init($crate::common::load)
         }
 
-        /// Runs an operation on both runtimes, requires equal results and
-        /// returns them.
+        /// Runs an operation on the model and the runtime, requires equal
+        /// results and returns them.
         #[allow(dead_code)]
         fn both<T: PartialEq + std::fmt::Debug>(operation: impl FnMut(&Api, usize) -> T) -> T {
             $crate::common::compare(sides(), operation)
@@ -78,22 +100,21 @@ macro_rules! api {
 
 pub trait Table: Sized {
     const SYMBOLS: &'static [&'static str];
-    fn rust() -> Self;
-    fn pure(lib: *mut c_void) -> Self;
+    fn model() -> Self;
+    fn runtime(lib: *mut c_void) -> Self;
 }
 
 pub fn load<T: Table>() -> [T; 2] {
-    [T::rust(), T::pure(open(library::<T>()))]
+    [T::model(), T::runtime(open(library::<T>()))]
 }
 
-#[allow(dead_code)]
 pub fn compare<A, T: PartialEq + Debug>(
-    [rust, pure]: &[A; 2],
+    [model, runtime]: &[A; 2],
     mut operation: impl FnMut(&A, usize) -> T,
 ) -> T {
-    let expected = operation(rust, 0);
-    let actual = operation(pure, 1);
-    assert_eq!(expected, actual, "left is Rust, right is pure FOL");
+    let expected = operation(model, 0);
+    let actual = operation(runtime, 1);
+    assert_eq!(expected, actual, "left is the model, right is the runtime");
     actual
 }
 
@@ -159,7 +180,8 @@ pub fn library<T: Table>() -> &'static Path {
             }
         }
         let mut code = String::new();
-        for name in T::SYMBOLS.iter().chain(&HELPERS) {
+        let names: BTreeSet<_> = T::SYMBOLS.iter().chain(&HELPERS).collect();
+        for name in names {
             code.push_str(&format!(
                 "extern void {name}(void); void *get_{name}(void) {{ return {name}; }}\n"
             ));
@@ -179,7 +201,6 @@ pub fn library<T: Table>() -> &'static Path {
 }
 
 /// Requires a step repeated many times to leave resident memory about level.
-#[allow(dead_code)]
 pub fn assert_no_leak(rounds: usize, mut step: impl FnMut(usize)) {
     let resident = || {
         let status = std::fs::read_to_string("/proc/self/status").unwrap();
@@ -203,10 +224,8 @@ pub fn open(path: &Path) -> *mut c_void {
     lib
 }
 
-#[allow(dead_code)]
 pub struct Rng(pub u64);
 
-#[allow(dead_code)]
 impl Rng {
     pub fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -223,6 +242,11 @@ impl Rng {
 
 pub type Visit = extern "C" fn(*mut u8);
 
+thread_local! {
+    /// Set by a model's routine where the runtime's would fault.
+    pub static MODEL_FAULT: Cell<bool> = const { Cell::new(false) };
+}
+
 /// Calls a routine that may fault inside an attempt, returning None when it did.
 pub fn contained<T>(
     attempt: extern "C" fn(Visit, *mut u8) -> u8,
@@ -236,6 +260,9 @@ pub fn contained<T>(
     let mut context = Context(&mut call, None);
     let pointer: *mut Context<T> = &mut context;
     let finished = attempt(enter::<T>, pointer.cast());
+    if MODEL_FAULT.take() {
+        context.1 = None;
+    }
     assert_eq!(finished == 1, context.1.is_some());
     context.1
 }
@@ -251,10 +278,7 @@ pub fn run_child_case<T: Table>(cases: &[Case<T>]) {
     let Some(wanted) = std::env::var_os(CASE) else {
         return;
     };
-    let api = match std::env::var_os(LIBRARY) {
-        Some(path) => T::pure(open(Path::new(&path))),
-        None => T::rust(),
-    };
+    let api = T::runtime(open(Path::new(&std::env::var_os(LIBRARY).unwrap())));
     // Expected aborts leave no core dumps.
     unsafe { prctl(PR_SET_DUMPABLE, 0) };
     let (_, case) = cases.iter().find(|(name, _)| *name == wanted).unwrap();
@@ -270,20 +294,32 @@ pub struct Outcome {
     pub stderr: String,
 }
 
-/// Runs a case of the test named child on the runtime in lib, or on the Rust
-/// runtime.
-#[allow(dead_code)]
-pub fn child_run(child: &str, case: &str, lib: Option<&Path>) -> Outcome {
-    let mut command = Command::new(std::env::current_exe().unwrap());
-    command
+impl Outcome {
+    /// Requires a fault with the recorded status, signal and stderr. Returns
+    /// the last two.
+    pub fn expect_fault(self, file: &str, case: &str) -> (Option<i32>, String) {
+        assert!(
+            self.code == Some(101) || self.signal == Some(6),
+            "case {case} did not fault: {self:?}"
+        );
+        let end = match self.signal {
+            Some(signal) => format!("signal {signal}"),
+            None => format!("exit {}", self.code.unwrap()),
+        };
+        expected::expect(file, case, &format!("{end}\n{}", self.stderr));
+        (self.signal, self.stderr)
+    }
+}
+
+/// Runs a case of the test named child in its own process.
+pub fn child_run<T: Table>(child: &str, case: &str) -> Outcome {
+    let output = Command::new(std::env::current_exe().unwrap())
         .args([child, "--exact", "--nocapture"])
         .env(CASE, case)
-        .env_remove(LIBRARY)
-        .env_remove("RUST_BACKTRACE");
-    if let Some(lib) = lib {
-        command.env(LIBRARY, lib);
-    }
-    let output = command.output().unwrap();
+        .env(LIBRARY, library::<T>())
+        .env_remove("RUST_BACKTRACE")
+        .output()
+        .unwrap();
     Outcome {
         code: output.status.code(),
         signal: output.status.signal(),
@@ -291,19 +327,8 @@ pub fn child_run(child: &str, case: &str, lib: Option<&Path>) -> Outcome {
     }
 }
 
-/// Runs a case of the test named child in a process per runtime and requires
-/// the same exit status, signal and stderr. Returns the last two.
-#[allow(dead_code)]
-pub fn child_outcome<T: Table>(child: &str, case: &str) -> (Option<i32>, String) {
-    let expected = child_run(child, case, None);
-    let actual = child_run(child, case, Some(library::<T>()));
-    assert_eq!(
-        expected, actual,
-        "case {case}: left is Rust, right is pure FOL"
-    );
-    assert!(
-        actual.code == Some(101) || actual.signal == Some(6),
-        "case {case} did not fault: {actual:?}"
-    );
-    (actual.signal, actual.stderr)
+/// Runs a case of the test named child in its own process and requires the
+/// recorded exit status, signal and stderr. Returns the last two.
+pub fn child_outcome<T: Table>(file: &str, child: &str, case: &str) -> (Option<i32>, String) {
+    child_run::<T>(child, case).expect_fault(file, case)
 }

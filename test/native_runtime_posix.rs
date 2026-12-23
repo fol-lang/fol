@@ -1,16 +1,23 @@
-//! Differential test of the operating-system slice of the pure-FOL runtime.
+//! Tests of the runtime's operating-system routines.
 //!
-//! Every scenario runs in one child process per runtime. A child works in its
-//! own copy of a fixture and logs each result with the error it recorded; the
-//! logs, printed output and exit status of the two runtimes must be equal.
+//! Every scenario runs in a child process, which works in its own copy of a
+//! fixture and logs each result with the error it recorded. The log, printed
+//! output and exit status must equal the recorded ones. A scenario compares
+//! facts of the machine with those that the C or standard library report and
+//! logs only whether they agree.
 
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
-use fol_runtime::c_abi::{self, FolCStr, FolCVec};
+#[path = "native_runtime_common/expected.rs"]
+mod expected;
+#[path = "native_runtime_common/layout.rs"]
+mod layout;
+
 use fol_testkit::TempFixture;
+use layout::{FolCStr, FolCVec};
 use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_long, c_void, CStr, CString, OsStr};
-use std::fmt::{Debug, Write as _};
+use std::fmt::Debug;
 use std::io::{Read, Write as _};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -44,26 +51,43 @@ extern "C" {
     fn setrlimit(resource: c_int, limit: *const [u64; 2]) -> c_int;
     fn getrlimit(resource: c_int, limit: *mut [u64; 2]) -> c_int;
     fn tcgetattr(fd: c_int, attributes: *mut c_void) -> c_int;
+    fn tcsetattr(fd: c_int, action: c_int, attributes: *const c_void) -> c_int;
+    fn openpty(
+        master: *mut c_int,
+        slave: *mut c_int,
+        name: *mut c_char,
+        attributes: *const c_void,
+        size: *const [u16; 4],
+    ) -> c_int;
+    fn statvfs(path: *const c_char, facts: *mut [u64; 16]) -> c_int;
+    fn truncate(path: *const c_char, size: i64) -> c_int;
+    fn getrusage(who: c_int, usage: *mut [i64; 18]) -> c_int;
+    fn recvmsg(fd: c_int, message: *mut Message, flags: c_int) -> isize;
+    fn geteuid() -> u32;
+    fn umask(mask: u32) -> u32;
     fn inotify_init1(flags: c_int) -> c_int;
     fn timerfd_settime(fd: c_int, flags: c_int, new: *const [c_long; 4], old: *mut c_void)
         -> c_int;
 }
 
-/// Names the scenarios of a module and tests each of them.
+/// Names the scenarios of a module and tests each of them against a file of
+/// recorded results.
 macro_rules! scenarios {
-    ($($name:ident)*) => {
+    ($file:literal: $($name:ident)*) => {
         pub const SCENARIOS: &[(&str, crate::Scenario)] = &[$((stringify!($name), $name)),*];
 
-        mod runtimes_match {
+        mod results_are_as_recorded {
             $(#[test]
             fn $name() {
-                crate::compare(stringify!($name), 6);
+                crate::compare($file, stringify!($name), 6);
             })*
         }
     };
 }
 #[path = "native_runtime_posix/console.rs"]
 mod console;
+#[path = "native_runtime_posix/contention.rs"]
+mod contention;
 #[path = "native_runtime_posix/events.rs"]
 mod events;
 #[path = "native_runtime_posix/files.rs"]
@@ -75,7 +99,6 @@ mod system;
 
 const RTLD_NOW: c_int = 2;
 const CASE_ENV: &str = "FOL_RT_POSIX_CASE";
-const SIDE_ENV: &str = "FOL_RT_POSIX_SIDE";
 const LIB_ENV: &str = "FOL_RT_POSIX_LIB";
 const ROOT_ENV: &str = "FOL_RT_POSIX_ROOT";
 const SHARED_ENV: &str = "FOL_RT_POSIX_SHARED";
@@ -90,10 +113,6 @@ macro_rules! runtime_api {
         const NAMES: &[&str] = &[$(stringify!($name),)*];
 
         impl Api {
-            fn reference() -> Self {
-                Self { $($name: c_abi::$name,)* }
-            }
-
             fn loaded(handle: *mut c_void) -> Self {
                 Self {
                     $($name: unsafe {
@@ -604,9 +623,10 @@ impl Case {
     fn note(&self, label: &str, value: impl Debug) {
         let line = format!("{label}: {value:?}\n");
         let root = self.root.to_str().expect("utf-8 root");
+        let above = root.trim_end_matches("/root");
         self.log
             .borrow_mut()
-            .push_str(&line.replace(root, "<root>"));
+            .push_str(&line.replace(root, "<root>").replace(above, "<above>"));
     }
 
     /// Logs a result together with the error recorded for this thread.
@@ -614,6 +634,22 @@ impl Case {
         let kind = (self.api.fol_rt_os_error_kind)();
         let text = take_str(|out| (self.api.fol_rt_os_error)(out)).1;
         self.note(label, (value, kind, text));
+    }
+
+    /// Logs whether a fact of the machine is the expected one, with the error
+    /// recorded for this thread.
+    fn same<T: PartialEq + Debug>(&self, label: &str, actual: T, expected: T) {
+        if actual == expected {
+            self.seen(label, "as expected");
+        } else {
+            self.seen(label, (actual, expected));
+        }
+    }
+
+    /// Whether the last call failed as the C library's own call did.
+    fn failed_like(&self, error: &std::io::Error) -> bool {
+        let text = take_str(|out| (self.api.fol_rt_os_error)(out)).1;
+        text == Some(Text(error.to_string().into_bytes()))
     }
 
     fn path(&self, name: impl AsRef<[u8]>) -> Vec<u8> {
@@ -704,7 +740,8 @@ impl Case {
         (result, (self.api.fol_rt_fd_ioctl_rc)())
     }
 
-    /// Every entry below the root with its type, mode, size and contents.
+    /// Every entry below the root with its type, mode, size and contents. A
+    /// link counts by the text it holds.
     fn tree(&self, label: &str) {
         let mut lines = Vec::new();
         list_tree(&self.root, &self.root, &mut lines);
@@ -725,10 +762,19 @@ fn list_tree(root: &Path, directory: &Path, lines: &mut Vec<String>) {
         let name = path.strip_prefix(root).expect("entry below root");
         let contents = if meta.is_file() {
             std::fs::read(&path).map_or(1, |bytes| digest(&bytes))
+        } else if meta.is_symlink() {
+            let target = std::fs::read_link(&path).expect("link target");
+            digest(
+                target
+                    .strip_prefix(root)
+                    .unwrap_or(&target)
+                    .as_os_str()
+                    .as_bytes(),
+            )
         } else {
             0
         };
-        let size = if meta.is_dir() { 0 } else { meta.len() };
+        let size = if meta.is_file() { meta.len() } else { 0 };
         lines.push(format!(
             "{} {:o} {size} {contents:x}",
             name.as_os_str().as_bytes().escape_ascii(),
@@ -759,6 +805,10 @@ fn populate(root: &Path) {
         std::fs::create_dir_all(root.join(directory)).expect("fixture directory");
     }
     std::fs::create_dir(root.join(OsStr::from_bytes(b"dir\xff"))).expect("fixture directory");
+    for directory in [&b"dir"[..], b"dir/sub", b"gone", b"bin", b"dir\xff"] {
+        let path = root.join(OsStr::from_bytes(directory));
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    }
     file(b"plain", "plain text é\n".as_bytes(), 0o640);
     file(b"empty", b"", 0o644);
     file(
@@ -832,15 +882,19 @@ fn file_queries(c: &Case) {
         c.path("fifo"),
     ]);
     for path in &paths {
-        c.note(
-            "path",
-            (path.len(), Text(path[..path.len().min(300)].to_vec())),
-        );
+        let name = path.strip_prefix(c.root.as_os_str().as_bytes());
+        let name = name.unwrap_or(path);
+        c.note("path", (name.len(), Text(name.to_vec())));
         c.seen("exists", on(a.fol_rt_file_exists, path));
         c.seen("is_dir", on(a.fol_rt_is_dir, path));
         c.seen("is_file", on(a.fol_rt_is_file, path));
         c.seen("is_link", on(a.fol_rt_file_is_link, path));
-        if !path.ends_with(b"dir") && !path.ends_with(b"dir/") {
+        if path == b"/" {
+            let meta = std::fs::metadata("/").expect("root directory");
+            let time = meta.mtime() * 1000 + meta.mtime_nsec() / 1_000_000;
+            c.same("size", on(a.fol_rt_file_size, path), meta.size() as i64);
+            c.same("mtime", on(a.fol_rt_file_mtime, path), time);
+        } else if !path.ends_with(b"dir") && !path.ends_with(b"dir/") {
             c.seen("size", on(a.fol_rt_file_size, path));
             c.seen(
                 "mtime",
@@ -857,9 +911,11 @@ fn file_queries(c: &Case) {
             take_vec::<u8, _>(|out| (a.fol_rt_read_bytes)(path.as_ptr(), path.len() as u64, out));
         c.seen("read_bytes", (ok, Text(bytes)));
     }
-    c.seen(
+    let version = std::fs::read("/proc/version").expect("kernel version");
+    c.same(
         "proc",
         take_str(|out| (a.fol_rt_read_file)(b"/proc/version".as_ptr(), 13, out)),
+        (1, Some(Text(version))),
     );
     c.seen("null", (a.fol_rt_file_exists)(std::ptr::null(), 0));
     c.seen("null", (a.fol_rt_file_size)(std::ptr::null(), 9));
@@ -927,6 +983,10 @@ fn file_changes(c: &Case) {
         "copy proc",
         on2(a.fol_rt_copy_file, "/proc/version", c.path("version")),
     );
+    let copied = std::fs::read(c.root.join("version")).expect("copied version");
+    let version = std::fs::read("/proc/version").expect("kernel version");
+    c.note("copied", copied == version);
+    std::fs::remove_file(c.root.join("version")).expect("remove copy");
     c.seen("full device", on2(a.fol_rt_append_file, "/dev/full", "x"));
     c.seen("full device", on2(a.fol_rt_write_file, "/dev/full", "x"));
     c.seen(
@@ -938,44 +998,88 @@ fn file_changes(c: &Case) {
     c.tree("end");
 }
 
-/// Metadata of files that both runtimes look at in the same place.
+/// What the standard library knows of a file, in the runtime's order.
+fn facts(meta: &std::fs::Metadata) -> Vec<i64> {
+    let nanoseconds = |seconds: i64, rest: i64| seconds * 1_000_000_000 + rest;
+    vec![
+        meta.dev() as i64,
+        meta.ino() as i64,
+        meta.mode().into(),
+        meta.nlink() as i64,
+        meta.uid().into(),
+        meta.gid().into(),
+        meta.rdev() as i64,
+        meta.size() as i64,
+        meta.blksize() as i64,
+        meta.blocks() as i64,
+        nanoseconds(meta.atime(), meta.atime_nsec()),
+        nanoseconds(meta.mtime(), meta.mtime_nsec()),
+        nanoseconds(meta.ctime(), meta.ctime_nsec()),
+    ]
+}
+
+/// The C library's facts of the file system that holds a path.
+fn volume(path: &[u8]) -> Vec<i64> {
+    let mut facts = [0u64; 16];
+    let path = CString::new(path).ok();
+    let found = path.is_some_and(|path| unsafe { statvfs(path.as_ptr(), &mut facts) } == 0);
+    facts[..if found { 8 } else { 0 }]
+        .iter()
+        .map(|fact| *fact as i64)
+        .collect()
+}
+
 fn file_metadata(c: &Case) {
     let a = &c.api;
     for name in odd_names() {
         let path = c.shared.join(OsStr::from_bytes(&name));
         let path = path.as_os_str().as_bytes();
+        let real = String::from_utf8_lossy(path);
+        let real = real.as_ref();
         for follow in [0, 1, 2] {
             let stat =
                 ints(|out| (a.fol_rt_file_stat)(path.as_ptr(), path.len() as u64, follow, out));
-            c.seen("stat", stat);
+            let meta = if follow == 0 {
+                std::fs::symlink_metadata(real)
+            } else {
+                std::fs::metadata(real)
+            };
+            c.same("stat", stat, meta.map_or(Vec::new(), |meta| facts(&meta)));
         }
-        c.seen("size", on(a.fol_rt_file_size, path));
-        c.seen("mtime", on(a.fol_rt_file_mtime, path));
-        let volume = ints(|out| (a.fol_rt_fs_statvfs)(path.as_ptr(), path.len() as u64, out));
-        let fixed: Vec<i64> = volume.iter().take(3).copied().collect();
-        c.seen("statvfs", (volume.len(), fixed));
+        let meta = std::fs::metadata(real).ok();
+        let size = meta.as_ref().map_or(-1, |meta| meta.size() as i64);
+        c.same("size", on(a.fol_rt_file_size, path), size);
+        let time = meta.map_or(-1, |meta| {
+            meta.mtime() * 1000 + meta.mtime_nsec() / 1_000_000
+        });
+        c.same("mtime", on(a.fol_rt_file_mtime, path), time);
+        // Free space moves, unlike the first facts.
+        let found = ints(|out| (a.fol_rt_fs_statvfs)(path.as_ptr(), path.len() as u64, out));
+        let (mut found, mut known) = (found, volume(real.as_bytes()));
+        c.note("statvfs", (found.len(), known.len()));
+        found.truncate(3);
+        known.truncate(3);
+        c.same("statvfs", found, known);
     }
     // Free space moves, so it only has to agree in one of many attempts.
-    let agrees = (0..500).any(|_| {
-        ints(|out| (a.fol_rt_fs_statvfs)(b"/tmp".as_ptr(), 4, out))
-            == ints(|out| c_abi::fol_rt_fs_statvfs(b"/tmp".as_ptr(), 4, out))
-    });
+    let agrees = (0..500)
+        .any(|_| ints(|out| (a.fol_rt_fs_statvfs)(b"/tmp".as_ptr(), 4, out)) == volume(b"/tmp"));
     c.note("free space agrees", agrees);
     let me = std::fs::metadata(c.root.join("plain")).expect("metadata");
-    for (uid, gid) in [
-        (-1, -1),
-        (i64::from(me.uid()), i64::from(me.gid())),
-        (0, 0),
-        (-2, 0),
-        (0, 1 << 32),
-        (i64::from(u32::MAX), -1),
+    for (owner, uid, gid) in [
+        ("none", -1, -1),
+        ("own", i64::from(me.uid()), i64::from(me.gid())),
+        ("root", 0, 0),
+        ("negative", -2, 0),
+        ("large group", 0, 1 << 32),
+        ("largest", i64::from(u32::MAX), -1),
     ] {
         for name in ["plain", "link", "dangling", "missing"] {
             for follow in [0, 1] {
                 let path = c.path(name);
                 let result =
                     (a.fol_rt_file_chown)(path.as_ptr(), path.len() as u64, uid, gid, follow);
-                c.seen("chown", (uid, gid, name, follow, result));
+                c.seen("chown", (owner, name, follow, result));
             }
         }
     }
@@ -1292,7 +1396,12 @@ fn environment(c: &Case) {
 fn arguments(c: &Case) {
     let a = &c.api;
     c.seen("count", (a.fol_rt_arg_count)());
-    c.seen("program", take_str(|out| (a.fol_rt_arg_program)(out)).1);
+    let program = std::env::args_os().next().expect("program");
+    c.same(
+        "program",
+        take_str(|out| (a.fol_rt_arg_program)(out)).1,
+        Some(Text(program.as_bytes().to_vec())),
+    );
     for index in [0, 1, 2, 3, 4, 5, 99, -1, i64::MIN, i64::MAX] {
         c.seen("argument", take_str(|out| (a.fol_rt_arg_at)(index, out)));
     }
@@ -1300,11 +1409,24 @@ fn arguments(c: &Case) {
         "process",
         (a.fol_rt_process_id)() == i64::from(std::process::id()),
     );
-    c.seen("processors", (a.fol_rt_cpu_count)());
+    let processors = std::thread::available_parallelism().expect("processors");
+    c.same(
+        "processors",
+        (a.fol_rt_cpu_count)(),
+        processors.get() as i64,
+    );
     for children in [0, 1, 2] {
         c.status("true", &[]);
         let ours = ints(|out| (a.fol_rt_sys_getrusage)(children, out));
-        let theirs = ints(|out| c_abi::fol_rt_sys_getrusage(children, out));
+        let mut usage = [0i64; 18];
+        unsafe { getrusage(-c_int::from(children != 0), &mut usage) };
+        let theirs = [
+            usage[0] * 1_000_000 + usage[1],
+            usage[2] * 1_000_000 + usage[3],
+            usage[4],
+            usage[8],
+            usage[9],
+        ];
         let close: Vec<bool> = ours
             .iter()
             .zip(&theirs)
@@ -1378,20 +1500,24 @@ fn runs(c: &Case) {
         c.seen("shell", on(a.fol_rt_shell, "exit 3"));
     }
     on2(a.fol_rt_set_env_var, "PATH", &old);
+    let mut limit = [0u64; 2];
+    unsafe { getrlimit(7, &mut limit) };
+    put_env("FOL_LIMIT", Some(limit[0].to_string().as_bytes()));
     for script in [
         &b"exit 0"[..],
         b"exit 255",
         b"kill -KILL $$",
         b"kill -TERM $$",
         b"echo out; echo err >&2; exit 7",
-        b"no-such-command-here",
+        b"no-such-command-here 2>message; code=$?; test -s message && echo complaint >&2; exit $code",
         b"",
-        b"syntax ( error",
+        b"sh -c 'syntax ( error' 2>message; code=$?; test -s message && echo complaint >&2; exit $code",
         b"printf 'a\\377b\\000c'",
         b"echo n\0l",
         b"printf '%s' '\xc3\xa9 \xff'",
         b"head -c 3000000 /dev/zero | tr '\\0' x",
-        b"grep -E '^Sig(Blk|Ign|Cgt)' /proc/self/status; ls /proc/self/fd | wc -l; ulimit -n",
+        b"grep -E '^Sig(Blk|Ign|Cgt)' /proc/self/status; ls /proc/self/fd | wc -l; \
+          test \"$(ulimit -n)\" = \"$FOL_LIMIT\" && echo same limit",
     ] {
         c.note("script", Text(script.to_vec()));
         c.seen("shell", on(a.fol_rt_shell, script));
@@ -1475,8 +1601,11 @@ fn children(c: &Case) {
     c.seen("again", info(slow, 1));
     c.seen("again", info(slow, 0));
     let quick = c.spawn("sh", &[b"-c", b"kill -HUP $$"]);
-    std::thread::sleep(Duration::from_millis(150));
-    c.seen("signalled", info(quick, 0));
+    let ended = (0..2000).find_map(|_| {
+        std::thread::sleep(Duration::from_millis(5));
+        Some(info(quick, 0)).filter(|state| state[0] != 0)
+    });
+    c.seen("signalled", ended);
     for handle in [0, -1, 999, i64::MIN, i64::MAX] {
         c.seen("unknown", info(handle, 1));
     }
@@ -1627,6 +1756,8 @@ fn extended_children(c: &Case) {
             ..base
         },
         Launch {
+            program: b"printenv",
+            args: &["FOL_\u{e9}".as_bytes()],
             env: &["FOL_\u{e9}=\u{65e5}".as_bytes()],
             ..base
         },
@@ -1989,12 +2120,26 @@ fn terminal_children(c: &Case) {
 }
 
 /// Puts a new terminal on standard input and returns its other end.
-fn terminal_on_stdin(cols: i64, rows: i64) -> c_int {
-    let ends = ints(|out| c_abi::fol_rt_pty_open(cols, rows, 0, 0, out));
-    let slave = c_abi::fol_rt_fd_raw(ends[1]) as c_int;
+fn terminal_on_stdin(cols: u16, rows: u16) -> c_int {
+    let (mut master, mut slave) = (0, 0);
+    let size = [rows, cols, 0, 0];
+    let (name, attributes) = (std::ptr::null_mut(), std::ptr::null());
+    let made = unsafe { openpty(&mut master, &mut slave, name, attributes, &size) };
+    assert_eq!(made, 0);
     assert_eq!(unsafe { dup2(slave, 0) }, 0);
-    c_abi::fol_rt_fd_close(ends[1]);
-    c_abi::fol_rt_fd_raw(ends[0]) as c_int
+    unsafe { close(slave) };
+    master
+}
+
+/// Sets the flag words of a terminal, its least count and its time.
+fn set_attributes(fd: c_int, flags: [u32; 4], [least, time]: [u8; 2]) {
+    let mut state = [0u8; 128];
+    assert_eq!(unsafe { tcgetattr(fd, state.as_mut_ptr().cast()) }, 0);
+    for (word, flags) in state.chunks_exact_mut(4).zip(flags) {
+        word.copy_from_slice(&flags.to_ne_bytes());
+    }
+    [state[17 + 6], state[17 + 5]] = [least, time];
+    assert_eq!(unsafe { tcsetattr(fd, 0, state.as_ptr().cast()) }, 0);
 }
 
 fn keyboard(c: &Case) {
@@ -2014,8 +2159,7 @@ fn keyboard(c: &Case) {
     }
     let master = terminal_on_stdin(80, 24);
     // Every input flag and most local ones are on before raw mode.
-    let unusual = [0x7fffi64, 5, 0x1bf, 0x8a3b | 0x1c0, 7, 3];
-    c_abi::fol_rt_tty_setattr(0, 0, &header(&unusual));
+    set_attributes(0, [0x7fff, 5, 0x1bf, 0x8a3b | 0x1c0], [7, 3]);
     let before = attributes(0);
     c.note("cooked", before);
     for enable in [0, 1, 1, 0, 0, 1] {
@@ -2275,26 +2419,59 @@ fn datagrams(c: &Case) {
     c.seen("close", (a.fol_rt_tcp_close)(socket));
 }
 
+/// The C library's description of a message with descriptors.
+#[repr(C)]
+struct Message {
+    name: *mut c_void,
+    name_len: u32,
+    parts: *mut [usize; 2],
+    part_count: usize,
+    control: *mut c_void,
+    control_len: usize,
+    flags: c_int,
+}
+
+/// Receives a message; returns its length and its descriptors, if any came.
+fn receive_message(fd: c_int) -> Option<(usize, Vec<c_int>)> {
+    let mut bytes = vec![0u8; 65536];
+    let mut control = [0usize; 200];
+    let mut part = [bytes.as_mut_ptr() as usize, bytes.len()];
+    let mut message = Message {
+        name: std::ptr::null_mut(),
+        name_len: 0,
+        parts: &mut part,
+        part_count: 1,
+        control: control.as_mut_ptr().cast(),
+        control_len: std::mem::size_of_val(&control),
+        flags: 0,
+    };
+    let count = unsafe { recvmsg(fd, &mut message, 0) };
+    // A header holds its own length, the level and the kind.
+    let length = if message.control_len > 0 {
+        control[0]
+    } else {
+        16
+    };
+    let first = unsafe { control.as_ptr().cast::<c_int>().add(4) };
+    let fds = unsafe { std::slice::from_raw_parts(first, (length - 16) / 4) };
+    Some((usize::try_from(count).ok()?, fds.to_vec()))
+}
+
 fn passed_descriptors(c: &Case) {
     let a = &c.api;
     unsafe { signal(13, 0) };
-    let (near, far_end) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+    let (near, far) = std::os::unix::net::UnixStream::pair().expect("socket pair");
     let near = c.adopt(near.into_raw_fd());
-    let far = c_abi::fol_rt_fd_adopt(i64::from(far_end.as_raw_fd()));
-    drop(far_end);
     let receive = || {
-        let got = ints(|out| c_abi::fol_rt_unix_recv_fds(far, 65536, 200, out));
-        let shown: Vec<_> = got
+        let (count, fds) = receive_message(far.as_raw_fd()).expect("message");
+        let targets: Vec<_> = fds
             .iter()
-            .skip(2 + got[0] as usize)
-            .map(|item| c_abi::fol_rt_fd_raw(*item))
-            .collect();
-        let targets: Vec<_> = shown
-            .iter()
-            .filter(|fd| **fd > 2)
             .map(|fd| std::fs::read_link(format!("/proc/self/fd/{fd}")).ok())
             .collect();
-        (got.len(), targets)
+        for fd in fds {
+            unsafe { close(fd) };
+        }
+        (count, targets)
     };
     let send = |handle, bytes: &[u8], fds: &[i64]| {
         (a.fol_rt_unix_send_fds)(handle, &header(bytes), &header(fds))
@@ -2321,7 +2498,7 @@ fn passed_descriptors(c: &Case) {
     for file in files {
         (a.fol_rt_file_close)(file);
     }
-    c_abi::fol_rt_fd_close(far);
+    drop(far);
     c.seen("peer gone", send(near, b"x", &[]));
     c.seen("close", (a.fol_rt_fd_close)(near));
 }
@@ -2685,6 +2862,38 @@ const ENDINGS: &[(&str, Scenario)] = &[
     }),
 ];
 
+/// Scenarios that meet files and calls which only the superuser may use.
+const ORDINARY_USER: &[&str] = &[
+    "any_handles",
+    "denied_children",
+    "extended_children",
+    "file_changes",
+    "file_handles",
+    "file_metadata",
+    "file_queries",
+    "inotify",
+    "limits",
+    "links",
+    "listings",
+    "locks",
+    "mapped_bytes",
+    "path_modes",
+    "path_times",
+    "places",
+    "removal",
+    "runs",
+];
+
+/// Scenarios that use the IPv6 loopback address.
+const IPV6: &[&str] = &[
+    "connection_limits",
+    "datagram_reads",
+    "datagrams",
+    "host_names",
+    "socket_options",
+    "stream_settings",
+];
+
 fn open_descriptors() -> usize {
     std::fs::read_dir("/proc/self/fd").map_or(0, |entries| entries.count())
 }
@@ -2718,13 +2927,8 @@ fn child_case() {
         return;
     };
     let path = |key| PathBuf::from(std::env::var_os(key).expect("child path"));
-    let api = if std::env::var(SIDE_ENV).as_deref() == Ok("rust") {
-        Api::reference()
-    } else {
-        Api::loaded(open_library(&path(LIB_ENV)))
-    };
     let case = Case {
-        api,
+        api: Api::loaded(open_library(&path(LIB_ENV))),
         root: path(ROOT_ENV),
         shared: path(SHARED_ENV),
         log: RefCell::default(),
@@ -2732,6 +2936,13 @@ fn child_case() {
     for (suffix, fd) in [("out", 1), ("err", 2)] {
         let file = std::fs::File::create(case.root.with_extension(suffix)).expect("capture file");
         assert_eq!(unsafe { dup2(file.as_raw_fd(), fd) }, fd);
+    }
+    // Neither the caller's ignored signals nor its descriptors reach a program.
+    for number in [1, 2, 3, 15, 17, 20, 21, 22] {
+        unsafe { signal(number, 0) };
+    }
+    for fd in 3..1024 {
+        unsafe { fcntl(fd, 2, 1) };
     }
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(120));
@@ -2743,6 +2954,7 @@ fn child_case() {
         .chain(ENDINGS)
         .chain(files::SCENARIOS)
         .chain(events::SCENARIOS)
+        .chain(contention::SCENARIOS)
         .chain(sockets::SCENARIOS)
         .chain(system::SCENARIOS)
         .chain(system::ENDINGS)
@@ -2750,6 +2962,7 @@ fn child_case() {
         .chain(console::ENDINGS)
         .find(|(known, _)| *known == name)
         .expect("a known scenario");
+    unsafe { umask(0o022) };
     let before = open_descriptors();
     scenario(&case);
     case.note(
@@ -2761,27 +2974,33 @@ fn child_case() {
     std::process::exit(0);
 }
 
-#[derive(PartialEq)]
 struct Outcome {
     status: Option<i32>,
-    log: Vec<u8>,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+    log: String,
+    stdout: String,
+    stderr: String,
 }
 
-fn run_child(library: &Path, name: &str, side: &str, fixture: &Path, shared: &Path) -> Outcome {
-    let root = fixture.join(format!("{side:_<4}"));
+fn run_child(library: &Path, name: &str, fixture: &Path, shared: &Path) -> Outcome {
+    let root = fixture.join("root");
     std::fs::create_dir_all(&root).expect("fixture root");
+    let root = root.canonicalize().expect("fixture root");
     populate(&root);
     let mut command = Command::new(std::env::current_exe().expect("test binary"));
+    for (name, _) in std::env::vars_os() {
+        if name.as_bytes().starts_with(b"FOL_") {
+            command.env_remove(name);
+        }
+    }
     if name == "blocked_signals" {
         // Every thread of the child holds back SIGCHLD, so none discards it.
         unsafe { command.pre_exec(events::hold_child_signal) };
     }
     let status = command
         .args(["child_case", "--exact", "--nocapture", "--test-threads=1"])
+        .env_remove("TZ")
+        .env("LC_ALL", "C")
         .env(CASE_ENV, name)
-        .env(SIDE_ENV, side)
         .env(LIB_ENV, library)
         .env(ROOT_ENV, &root)
         .env(SHARED_ENV, shared)
@@ -2790,31 +3009,15 @@ fn run_child(library: &Path, name: &str, side: &str, fixture: &Path, shared: &Pa
         .expect("run child")
         .status;
     let text = |suffix| {
-        let mut text = std::fs::read(root.with_extension(suffix)).unwrap_or_default();
-        // The Rust runtime reports a panic before the fault text itself.
-        let panics = name.starts_with("entropy_") || name.starts_with("variable_");
-        if suffix == "err" && side == "rust" && panics {
-            assert!(text.starts_with(b"\nthread '"), "no panic report");
-            text = text
-                .split_inclusive(|byte| *byte == b'\n')
-                .next_back()
-                .unwrap_or(b"")
-                .to_vec();
-        }
+        let text = std::fs::read(root.with_extension(suffix)).unwrap_or_default();
         let mut shown = String::from_utf8_lossy(&text).into_owned();
         if name.starts_with("crowd_") {
             // Threads report in any order.
             let mut lines: Vec<&str> = shown.split_inclusive('\n').collect();
             lines.sort_unstable();
-            if name.starts_with("crowd_usage_") {
-                // In Rust the first thread keeps the others from reporting.
-                lines.dedup();
-            }
             shown = lines.concat();
         }
-        shown
-            .replace(root.to_str().expect("utf-8 root"), "<root>")
-            .into_bytes()
+        shown.replace(root.to_str().expect("utf-8 root"), "<root>")
     };
     Outcome {
         status: status.code(),
@@ -2824,194 +3027,185 @@ fn run_child(library: &Path, name: &str, side: &str, fixture: &Path, shared: &Pa
     }
 }
 
-/// The first lines on which two texts differ, each cut to a readable length.
-fn difference(rust: &[u8], fol: &[u8]) -> String {
-    let lines = |text: &[u8]| -> Vec<String> {
-        String::from_utf8_lossy(text)
-            .lines()
-            .map(|line| line.chars().take(400).collect())
-            .collect()
-    };
-    let (rust, fol) = (lines(rust), lines(fol));
-    let mut report = String::new();
-    let differs = |line: &usize| rust.get(*line) != fol.get(*line);
-    for line in (0..rust.len().max(fol.len())).filter(differs).take(8) {
-        let _ = writeln!(
-            report,
-            "line {line} after {:?}\n  rust {:?}\n  fol  {:?}",
-            line.checked_sub(1).and_then(|line| rust.get(line)),
-            rust.get(line),
-            fol.get(line)
-        );
+/// Runs a scenario and compares its output and its log with the recorded ones.
+fn compare(file: &str, name: &str, least: usize) {
+    if ORDINARY_USER.contains(&name) && unsafe { geteuid() } == 0 {
+        return fol_testkit::skip("the scenario is about an ordinary user's rights");
     }
-    report
-}
-
-fn compare(name: &str, least: usize) {
+    if IPV6.contains(&name) && std::net::UdpSocket::bind("[::1]:0").is_err() {
+        return fol_testkit::skip("no IPv6 loopback address");
+    }
     let Some(library) = library() else { return };
     let fixture = TempFixture::new(&format!("native_posix_{name}"));
     let shared = fixture.path().join("shared");
     std::fs::create_dir_all(&shared).expect("fixture");
     populate(&shared);
-    let rust = run_child(library, name, "rust", fixture.path(), &shared);
-    let fol = run_child(library, name, "fol", fixture.path(), &shared);
-    let differences = format!(
-        "{name}: status {:?} and {:?}\n{}{}{}",
-        rust.status,
-        fol.status,
-        difference(&rust.log, &fol.log),
-        difference(&rust.stdout, &fol.stdout),
-        difference(&rust.stderr, &fol.stderr)
-    );
-    let shown = rust.log.split(|byte| *byte == b'\n').count();
-    let printed = String::from_utf8_lossy(&rust.stderr);
+    let outcome = run_child(library, name, fixture.path(), &shared);
+    let lines: Vec<String> = outcome.log.lines().map(String::from).collect();
     assert!(
-        shown > least,
-        "{name} logged only {shown} lines\n{differences}{printed}"
+        lines.len() >= least,
+        "{name} logged only {} lines\n{}",
+        lines.len(),
+        outcome.stderr
     );
-    assert!(rust == fol, "{differences}");
+    let status = outcome
+        .status
+        .map_or("signal".to_string(), |code| code.to_string());
+    let printed = [("out", &outcome.stdout), ("err", &outcome.stderr)];
+    let printed = printed
+        .into_iter()
+        .flat_map(|(stream, text)| text.split_inclusive('\n').map(move |line| (stream, line)))
+        .map(|(stream, line)| format!("{stream} {line:?}"));
+    let printed: Vec<String> = [format!("exit {status}")]
+        .into_iter()
+        .chain(printed)
+        .collect();
+    expected::expect_lines(file, &format!("{name} output"), &printed);
+    if !lines.is_empty() {
+        expected::expect_lines(file, name, &lines);
+    }
 }
 
 #[test]
 fn endings_match() {
     for (name, _) in ENDINGS.iter().chain(system::ENDINGS) {
-        compare(name, 0);
+        compare("posix_endings", name, 0);
     }
 }
 
 #[test]
 fn exit_handlers_match() {
     for (name, _) in console::ENDINGS {
-        compare(name, 0);
+        compare("posix_endings", name, 0);
     }
 }
 
 #[test]
 fn file_queries_match() {
-    compare("file_queries", 6);
+    compare("posix", "file_queries", 6);
 }
 
 #[test]
 fn file_changes_match() {
-    compare("file_changes", 6);
+    compare("posix", "file_changes", 6);
 }
 
 #[test]
 fn file_metadata_match() {
-    compare("file_metadata", 6);
+    compare("posix", "file_metadata", 6);
 }
 
 #[test]
 fn directories_match() {
-    compare("directories", 6);
+    compare("posix", "directories", 6);
 }
 
 #[test]
 fn locks_match() {
-    compare("locks", 6);
+    compare("posix", "locks", 6);
 }
 
 #[test]
 fn inotify_match() {
-    compare("inotify", 6);
+    compare("posix", "inotify", 6);
 }
 
 #[test]
 fn mappings_match() {
-    compare("mappings", 6);
+    compare("posix", "mappings", 6);
 }
 
 #[test]
 fn environment_match() {
-    compare("environment", 6);
+    compare("posix", "environment", 6);
 }
 
 #[test]
 fn arguments_match() {
-    compare("arguments", 6);
+    compare("posix", "arguments", 6);
 }
 
 #[test]
 fn runs_match() {
-    compare("runs", 6);
+    compare("posix", "runs", 6);
 }
 
 #[test]
 fn feeds_match() {
-    compare("feeds", 6);
+    compare("posix", "feeds", 6);
 }
 
 #[test]
 fn children_match() {
-    compare("children", 6);
+    compare("posix", "children", 6);
 }
 
 #[test]
 fn extended_children_match() {
-    compare("extended_children", 6);
+    compare("posix", "extended_children", 6);
 }
 
 #[test]
 fn descriptors_match() {
-    compare("descriptors", 6);
+    compare("posix", "descriptors", 6);
 }
 
 #[test]
 fn terminals_match() {
-    compare("terminals", 6);
+    compare("posix", "terminals", 6);
 }
 
 #[test]
 fn terminal_children_match() {
-    compare("terminal_children", 6);
+    compare("posix", "terminal_children", 6);
 }
 
 #[test]
 fn keyboard_match() {
-    compare("keyboard", 6);
+    compare("posix", "keyboard", 6);
 }
 
 #[test]
 fn piped_keys_match() {
-    compare("piped_keys", 6);
+    compare("posix", "piped_keys", 6);
 }
 
 #[test]
 fn streams_match() {
-    compare("streams", 6);
+    compare("posix", "streams", 6);
 }
 
 #[test]
 fn datagrams_match() {
-    compare("datagrams", 6);
+    compare("posix", "datagrams", 6);
 }
 
 #[test]
 fn passed_descriptors_match() {
-    compare("passed_descriptors", 6);
+    compare("posix", "passed_descriptors", 6);
 }
 
 #[test]
 fn clocks_match() {
-    compare("clocks", 6);
+    compare("posix", "clocks", 6);
 }
 
 #[test]
 fn randomness_match() {
-    compare("randomness", 6);
+    compare("posix", "randomness", 6);
 }
 
 #[test]
 fn interrupted_match() {
-    compare("interrupted", 6);
+    compare("posix", "interrupted", 6);
 }
 
 #[test]
 fn thread_errors_match() {
-    compare("thread_errors", 6);
+    compare("posix", "thread_errors", 6);
 }
 
 #[test]
 fn no_descriptors_match() {
-    compare("no_descriptors", 6);
+    compare("posix", "no_descriptors", 6);
 }

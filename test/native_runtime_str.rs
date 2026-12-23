@@ -1,12 +1,22 @@
-//! Differential test of the text slice of the pure-FOL runtime.
+//! Tests of the runtime's text routines.
 //!
-//! The archive is compiled by folc, linked into a shared object and loaded next
-//! to the Rust runtime. Every routine is called through the same C signature on
-//! both sides and must agree on results, output bytes and exit status.
+//! The archive is compiled by folc, linked into a shared object and called
+//! through its C signatures. Results must agree with a model on the standard
+//! library; Unicode mappings, faults and exit statuses with recorded ones.
 
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
-use fol_runtime::c_abi::{self, FolCStr, FolCVec};
+#[path = "native_runtime_common/expected.rs"]
+mod expected;
+
+#[path = "native_runtime_common/layout.rs"]
+mod layout;
+
+#[path = "native_runtime_str/model.rs"]
+mod model;
+
+use expected::{expect, Digest};
+use layout::{FolCStr, FolCVec};
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -20,10 +30,34 @@ extern "C" {
 
 const RTLD_NOW: c_int = 2;
 const CASE_ENV: &str = "FOL_RT_TEXT_CASE";
-const SIDE_ENV: &str = "FOL_RT_TEXT_SIDE";
 const LIB_ENV: &str = "FOL_RT_TEXT_LIB";
 const OUT_ENV: &str = "FOL_RT_TEXT_OUT";
+
+/// Declares the table of routines. Those listed under `unmodelled` have no
+/// counterpart in the `model` module.
 macro_rules! runtime_api {
+    (
+        $($known:ident($($known_arg:ty),*) -> $known_ret:ty;)*
+        [unmodelled]
+        $($plain:ident($($plain_arg:ty),*) -> $plain_ret:ty;)*
+    ) => {
+        runtime_table! {
+            $($known($($known_arg),*) -> $known_ret;)*
+            $($plain($($plain_arg),*) -> $plain_ret;)*
+        }
+
+        impl Api {
+            fn model() -> Self {
+                $(extern "C" fn $plain($(_: $plain_arg),*) -> $plain_ret {
+                    panic!(concat!(stringify!($plain), " has no model"));
+                })*
+                Self { $($known: model::$known,)* $($plain,)* }
+            }
+        }
+    };
+}
+
+macro_rules! runtime_table {
     ($($name:ident($($arg:ty),*) -> $ret:ty;)*) => {
         #[derive(Clone, Copy)]
         struct Api {
@@ -33,10 +67,6 @@ macro_rules! runtime_api {
         const NAMES: &[&str] = &[$(stringify!($name),)*];
 
         impl Api {
-            fn reference() -> Self {
-                Self { $($name: c_abi::$name,)* }
-            }
-
             fn loaded(handle: *mut c_void) -> Self {
                 Self {
                     $($name: unsafe {
@@ -60,7 +90,6 @@ runtime_api! {
     fol_rt_str_cmp(Bytes, u64, Bytes, u64) -> i64;
     fol_rt_str_eq(Bytes, u64, Bytes, u64) -> u8;
     fol_rt_str_char_len(Bytes, u64) -> i64;
-    fol_rt_str_width(Bytes, u64) -> i64;
     fol_rt_str_sub(Bytes, u64, i64, i64, OutStr) -> ();
     fol_rt_str_char(Bytes, u64, i64) -> u32;
     fol_rt_str_byte(Bytes, u64, i64) -> i64;
@@ -81,16 +110,7 @@ runtime_api! {
     fol_rt_hash_bytes(Bytes, u64) -> i64;
     fol_rt_byte_to_str(i64, OutStr) -> ();
     fol_rt_chr_to_str(u32, OutStr) -> ();
-    fol_rt_chr_width(u32) -> i64;
     fol_rt_chr_is_space(u32) -> u8;
-    fol_rt_chr_upper(u32) -> u32;
-    fol_rt_chr_lower(u32) -> u32;
-    fol_rt_chr_is_alpha(u32) -> u8;
-    fol_rt_chr_is_digit(u32) -> u8;
-    fol_rt_str_upper(Bytes, u64, OutStr) -> ();
-    fol_rt_str_lower(Bytes, u64, OutStr) -> ();
-    fol_rt_str_normalize(Bytes, u64, i64, OutStr) -> ();
-    fol_rt_str_is_normalized(Bytes, u64, i64) -> u8;
     fol_rt_cstr_validate(Bytes, u64) -> ();
     fol_rt_cstr_new(Bytes, u64) -> *mut u8;
     fol_rt_cstr_free(*mut u8, u64) -> ();
@@ -140,6 +160,17 @@ runtime_api! {
     fol_rt_eprintln_str(Bytes, u64) -> ();
     fol_rt_eprintln_i128(u64, u64) -> ();
     fol_rt_eprintln_u128(u64, u64) -> ();
+    [unmodelled]
+    fol_rt_str_width(Bytes, u64) -> i64;
+    fol_rt_chr_width(u32) -> i64;
+    fol_rt_chr_upper(u32) -> u32;
+    fol_rt_chr_lower(u32) -> u32;
+    fol_rt_chr_is_alpha(u32) -> u8;
+    fol_rt_chr_is_digit(u32) -> u8;
+    fol_rt_str_upper(Bytes, u64, OutStr) -> ();
+    fol_rt_str_lower(Bytes, u64, OutStr) -> ();
+    fol_rt_str_normalize(Bytes, u64, i64, OutStr) -> ();
+    fol_rt_str_is_normalized(Bytes, u64, i64) -> u8;
     fol_rt_panic_msg(Bytes, u64) -> !;
     fol_rt_panic_u64(u64) -> !;
     fol_rt_panic_i128(u64, u64) -> !;
@@ -229,7 +260,7 @@ fn library() -> Option<&'static PathBuf> {
 }
 
 struct Pair {
-    rust: Api,
+    model: Api,
     fol: Api,
 }
 
@@ -238,9 +269,10 @@ fn pair() -> Option<Pair> {
         fol_testkit::skip("no C compiler on PATH");
         return None;
     };
-    let (rust, fol) = (Api::reference(), Api::loaded(open_library(path)));
-    assert_ne!(rust.fol_rt_str_eq as usize, fol.fol_rt_str_eq as usize);
-    Some(Pair { rust, fol })
+    Some(Pair {
+        model: Api::model(),
+        fol: Api::loaded(open_library(path)),
+    })
 }
 
 struct Rng(u64);
@@ -395,9 +427,9 @@ fn header<T>(items: &[T]) -> FolCVec {
 macro_rules! same {
     ($pair:expr, $input:expr, |$api:ident| $call:expr) => {{
         let run = |$api: &Api| $call;
-        let (rust, fol) = (run(&$pair.rust), run(&$pair.fol));
-        assert_eq!(rust, fol, "{} for {:?}", stringify!($call), $input);
-        rust
+        let (model, fol) = (run(&$pair.model), run(&$pair.fol));
+        assert_eq!(model, fol, "{} for {:?}", stringify!($call), $input);
+        model
     }};
 }
 
@@ -409,7 +441,15 @@ fn unary_text_routines_match() {
         let shown = String::from_utf8_lossy(&text[..text.len().min(80)]).into_owned();
         let bytes = header(&text);
         same!(p, shown, |a| (a.fol_rt_str_char_len)(t, n));
-        same!(p, shown, |a| (a.fol_rt_str_width)(t, n));
+        let columns = String::from_utf8_lossy(&text)
+            .chars()
+            .map(|letter| (p.fol.fol_rt_chr_width)(letter.into()))
+            .sum::<i64>();
+        assert_eq!(
+            (p.fol.fol_rt_str_width)(t, n),
+            columns,
+            "width of {shown:?}"
+        );
         same!(p, shown, |a| (a.fol_rt_str_valid_utf8)(t, n));
         same!(p, shown, |a| (a.fol_rt_utf8_prefix_len)(&bytes));
         same!(p, shown, |a| (a.fol_rt_bytes_valid_utf8)(&bytes));
@@ -457,7 +497,7 @@ fn indexed_text_routines_match() {
     let mut rng = Rng(12);
     for text in texts() {
         let (t, n) = (text.as_ptr(), text.len() as u64);
-        let chars = (p.rust.fol_rt_str_char_len)(t, n);
+        let chars = (p.model.fol_rt_str_char_len)(t, n);
         let mut picks = vec![
             0,
             1,
@@ -560,7 +600,7 @@ fn null_and_empty_arguments_match() {
     let x = b"x".as_ptr();
     for len in [0u64, 5] {
         same!(p, len, |a| (a.fol_rt_str_char_len)(null, len));
-        same!(p, len, |a| (a.fol_rt_str_width)(null, len));
+        assert_eq!((p.fol.fol_rt_str_width)(null, len), 0);
         same!(p, len, |a| (a.fol_rt_str_valid_utf8)(null, len));
         same!(p, len, |a| (a.fol_rt_str_cmp)(null, len, x, 1));
         same!(p, len, |a| (a.fol_rt_str_eq)(null, len, x, 0));
@@ -640,12 +680,7 @@ fn every_code_point_matches() {
     let Some(p) = pair() else { return };
     let odd = [0x11_0000, 0x20_0000, 0x7fff_ffff, 0x8000_0000, u32::MAX];
     for code in (0..=0x11_0100).chain(odd) {
-        same!(p, code, |a| (a.fol_rt_chr_width)(code));
         same!(p, code, |a| (a.fol_rt_chr_is_space)(code));
-        same!(p, code, |a| (a.fol_rt_chr_upper)(code));
-        same!(p, code, |a| (a.fol_rt_chr_lower)(code));
-        same!(p, code, |a| (a.fol_rt_chr_is_alpha)(code));
-        same!(p, code, |a| (a.fol_rt_chr_is_digit)(code));
         if code < 0x3100 || code % 31 == 0 || (0xd700..0xe100).contains(&code) {
             same!(p, code, |a| take_str(|out| (a.fol_rt_chr_to_str)(
                 code, out
@@ -669,24 +704,82 @@ fn every_code_point_matches() {
     }
 }
 
-/// Compares case mapping and every normalization form of one text.
-fn check_unicode(p: &Pair, text: &[u8]) {
+/// The code points above a bound of the largest block, as one block.
+const ODD_CODES: [u32; 5] = [0x11_0000, 0x20_0000, 0x7fff_ffff, 0x8000_0000, u32::MAX];
+
+/// Records the ranges of code points on which a property has the same value,
+/// without those of the value `usual`, eight ranges to a line.
+fn expect_ranges(property: &str, usual: i64, value: impl Fn(u32) -> i64) {
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    for code in 0..=0x11_0000 {
+        let held = value(start);
+        if code == 0x11_0000 || value(code) != held {
+            if held != usual {
+                ranges.push(format!("{start:x}..{:x} {held}", code - 1));
+            }
+            start = code;
+        }
+    }
+    let lines: Vec<String> = ranges.chunks(8).map(|line| line.join(", ")).collect();
+    expect("str_unicode", property, &lines.join("\n"));
+    for code in ODD_CODES {
+        assert_eq!(value(code), value(0xfffd), "{property} of {code:#x}");
+    }
+}
+
+#[test]
+fn code_point_properties_are_as_recorded() {
+    let Some(p) = pair() else { return };
+    let api = p.fol;
+    expect_ranges("width", 1, |code| (api.fol_rt_chr_width)(code));
+    expect_ranges("digits", 0, |code| (api.fol_rt_chr_is_digit)(code).into());
+    expect_ranges("letters", 0, |code| (api.fol_rt_chr_is_alpha)(code).into());
+}
+
+#[test]
+fn code_point_mappings_are_as_recorded() {
+    let Some(p) = pair() else { return };
+    let mappings = [
+        ("upper", p.fol.fol_rt_chr_upper),
+        ("lower", p.fol.fol_rt_chr_lower),
+    ];
+    for (name, map) in mappings {
+        let mut blocks = Vec::new();
+        for block in 0..0x1100_u32 {
+            let codes = block << 8..(block + 1) << 8;
+            let changed: Vec<String> = codes
+                .map(|code| (code, map(code)))
+                .filter(|&(code, mapped)| code != mapped)
+                .map(|(code, mapped)| format!("{code:x}>{mapped:x}"))
+                .collect();
+            if let Some(first) = changed.first() {
+                let digest = Digest::of(changed.iter().map(String::as_bytes));
+                blocks.push(format!("{digest} {} from {first}", changed.len()));
+            }
+        }
+        expect("str_unicode", name, &blocks.join("\n"));
+        for code in ODD_CODES {
+            assert_eq!(map(code), map(0xfffd), "{name} of {code:#x}");
+        }
+    }
+}
+
+/// Digests case mapping and every normalization form of one text.
+fn digest_unicode(p: &Pair, text: &[u8], digest: &mut Digest) {
     let (t, n) = (text.as_ptr(), text.len() as u64);
-    let shown = String::from_utf8_lossy(&text[..text.len().min(120)]);
-    same!(p, shown, |a| take_str(|out| (a.fol_rt_str_upper)(
-        t, n, out
-    )));
-    same!(p, shown, |a| take_str(|out| (a.fol_rt_str_lower)(
-        t, n, out
-    )));
+    digest.add(&take_str(|out| (p.fol.fol_rt_str_upper)(t, n, out)));
+    digest.add(&take_str(|out| (p.fol.fol_rt_str_lower)(t, n, out)));
+    let read = String::from_utf8_lossy(text);
     for form in 0..4 {
-        same!(p, (&shown, form), |a| take_str(|out| (a
-            .fol_rt_str_normalize)(
-            t, n, form, out
-        )));
-        same!(p, (&shown, form), |a| (a.fol_rt_str_is_normalized)(
-            t, n, form
-        ));
+        let normal = take_str(|out| (p.fol.fol_rt_str_normalize)(t, n, form, out));
+        let kept = (p.fol.fol_rt_str_is_normalized)(t, n, form);
+        assert_eq!(
+            kept == 1,
+            normal == read.as_bytes(),
+            "form {form} of {read:?}"
+        );
+        digest.add(&normal);
     }
 }
 
@@ -695,22 +788,38 @@ fn every_code_point_maps_and_normalizes() {
     if library().is_none() {
         return;
     }
-    let workers: Vec<_> = (0..8u32)
-        .map(|worker| {
-            std::thread::spawn(move || {
-                let p = pair().expect("library built");
-                for code in (worker..0x11_0000).step_by(8) {
-                    let Some(value) = char::from_u32(code) else {
-                        continue;
-                    };
-                    check_unicode(&p, value.encode_utf8(&mut [0; 4]).as_bytes());
-                }
-            })
-        })
+    // Every worker takes every eighth block of 4096 code points.
+    let digests = |worker: usize| {
+        let p = pair().expect("library built");
+        let blocks = (0..0x110_u32).skip(worker).step_by(8);
+        let digest = |block: u32| {
+            let mut digest = Digest::new();
+            for value in (block << 12..(block + 1) << 12).filter_map(char::from_u32) {
+                digest_unicode(&p, value.encode_utf8(&mut [0; 4]).as_bytes(), &mut digest);
+            }
+            (block, digest)
+        };
+        blocks.map(digest).collect::<Vec<_>>()
+    };
+    let mut blocks: Vec<(u32, Digest)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..8)
+            .map(|worker| scope.spawn(move || digests(worker)))
+            .collect();
+        let results = workers
+            .into_iter()
+            .map(|worker| worker.join().expect("worker"));
+        results.flatten().collect()
+    });
+    blocks.sort_by_key(|(block, _)| *block);
+    let lines: Vec<String> = blocks
+        .iter()
+        .map(|(block, digest)| format!("{:x} {digest}", block << 12))
         .collect();
-    for worker in workers {
-        worker.join().expect("worker");
-    }
+    expect(
+        "str_unicode",
+        "mapping and normalization by block",
+        &lines.join("\n"),
+    );
 }
 
 /// Picks a character that interacts with its neighbours: Hangul parts, marks of
@@ -740,7 +849,7 @@ fn interacting_characters_map_and_normalize() {
     let mut rng = Rng(21);
     // Marks decompose to themselves and trade places with a mark next to them.
     let nfd = |text: &str| {
-        take_str(|out| (p.rust.fol_rt_str_normalize)(text.as_ptr(), text.len() as u64, 1, out))
+        take_str(|out| (p.fol.fol_rt_str_normalize)(text.as_ptr(), text.len() as u64, 1, out))
     };
     let marks: Vec<u32> = (0x300..0x1_f000)
         .filter_map(char::from_u32)
@@ -757,6 +866,8 @@ fn interacting_characters_map_and_normalize() {
         "found only {} marks",
         marks.len()
     );
+    let mut digests = Vec::new();
+    let mut digest = Digest::new();
     for round in 0..60_000 {
         let mut text = Vec::new();
         for _ in 0..rng.below(14) {
@@ -766,7 +877,11 @@ fn interacting_characters_map_and_normalize() {
                 text.extend_from_slice(rng.pick::<&[u8]>(BROKEN));
             }
         }
-        check_unicode(&p, &text);
+        digest_unicode(&p, &text, &mut digest);
+        if round % 1000 == 999 {
+            digests.push(format!("mixed {:02} {digest}", round / 1000));
+            digest = Digest::new();
+        }
     }
     // Runs of marks on both sides of the length where sorting changes method.
     for length in (28..40).chain([64, 300, 5000]) {
@@ -774,46 +889,95 @@ fn interacting_characters_map_and_normalize() {
             let mut text = String::from("e");
             text.extend((0..length).filter_map(|_| char::from_u32(*rng.pick(&marks))));
             text.push_str("\u{1100}\u{1161}");
-            check_unicode(&p, text.as_bytes());
+            digest_unicode(&p, text.as_bytes(), &mut digest);
         }
+        digests.push(format!("marks {length} {digest}"));
+        digest = Digest::new();
     }
     for text in texts() {
-        check_unicode(&p, &text);
+        digest_unicode(&p, &text, &mut digest);
     }
+    digests.push(format!("texts {digest}"));
+    expect("str_unicode", "interacting characters", &digests.join("\n"));
 }
 
 #[test]
 fn normalization_forms_and_empty_text_match() {
     let Some(p) = pair() else { return };
+    let api = p.fol;
+    // Unknown forms leave a text as it is and hold for none.
     for form in [-1, 4, 5, i64::MIN, i64::MAX] {
         for text in ["", "ascii", "e\u{301}\u{fb01}", "\u{ac00}\u{11a8}"] {
             let (t, n) = (text.as_ptr(), text.len() as u64);
-            same!(p, (text, form), |a| take_str(|out| (a
-                .fol_rt_str_normalize)(
-                t, n, form, out
-            )));
-            same!(p, (text, form), |a| (a.fol_rt_str_is_normalized)(
-                t, n, form
-            ));
+            let normal = take_str(|out| (api.fol_rt_str_normalize)(t, n, form, out));
+            assert_eq!(normal, text.as_bytes(), "form {form}");
+            assert_eq!((api.fol_rt_str_is_normalized)(t, n, form), 0, "form {form}");
         }
     }
     for len in [0, 5] {
         let null = std::ptr::null();
-        same!(p, len, |a| take_str(|out| (a.fol_rt_str_upper)(
-            null, len, out
-        )));
-        same!(p, len, |a| take_str(|out| (a.fol_rt_str_lower)(
-            null, len, out
-        )));
-        same!(p, len, |a| take_str(|out| (a.fol_rt_str_normalize)(
-            null, len, 0, out
-        )));
-        same!(p, len, |a| (a.fol_rt_str_is_normalized)(null, len, 0));
+        let texts = [
+            take_str(|out| (api.fol_rt_str_upper)(null, len, out)),
+            take_str(|out| (api.fol_rt_str_lower)(null, len, out)),
+            take_str(|out| (api.fol_rt_str_normalize)(null, len, 0, out)),
+        ];
+        assert_eq!(texts, [const { Vec::new() }; 3]);
+        assert_eq!((api.fol_rt_str_is_normalized)(null, len, 0), 1);
     }
     let (x, none) = ("\u{e9}".as_ptr(), std::ptr::null_mut());
     (p.fol.fol_rt_str_upper)(x, 2, none);
     (p.fol.fol_rt_str_lower)(x, 2, none);
     (p.fol.fol_rt_str_normalize)(x, 2, 1, none);
+}
+
+/// Examples of the Unicode standard, and for every code point that a form
+/// changes nothing when applied again.
+#[test]
+fn normalization_follows_the_standard() {
+    let Some(p) = pair() else { return };
+    let form = |text: &str, form| {
+        let (t, n) = (text.as_ptr(), text.len() as u64);
+        let bytes = take_str(|out| (p.fol.fol_rt_str_normalize)(t, n, form, out));
+        String::from_utf8(bytes).expect("utf-8 text")
+    };
+    const NFC: i64 = 0;
+    const NFD: i64 = 1;
+    const NFKC: i64 = 2;
+    const NFKD: i64 = 3;
+    for (kind, text, expected) in [
+        (NFC, "e\u{301}llo", "\u{e9}llo"),
+        (NFD, "\u{e9}llo", "e\u{301}llo"),
+        (NFKC, "\u{fb01}le", "file"),
+        (NFKC, "\u{ff21}", "A"),
+        (NFC, "\u{fb01}le", "\u{fb01}le"),
+        (NFD, "\u{ac01}", "\u{1100}\u{1161}\u{11a8}"),
+        (NFC, "\u{1100}\u{1161}\u{11a8}", "\u{ac01}"),
+        (NFD, "\u{ac00}", "\u{1100}\u{1161}"),
+        (NFC, "\u{1100}\u{1161}", "\u{ac00}"),
+        (NFC, "o\u{31b}\u{301}", "\u{1edb}"),
+        (NFC, "o\u{301}\u{31b}", "\u{1edb}"),
+        (NFD, "\u{1edb}", "o\u{31b}\u{301}"),
+        (NFD, "q\u{301}\u{323}", "q\u{323}\u{301}"),
+        (NFD, "q\u{323}\u{301}", "q\u{323}\u{301}"),
+        (NFC, "e\u{304}\u{301}", "\u{1e17}"),
+        (NFC, "a\u{345}\u{301}", "\u{e1}\u{345}"),
+        (NFC, "q\u{301}\u{300}", "q\u{301}\u{300}"),
+    ] {
+        assert_eq!(form(text, kind), expected, "form {kind} of {text:?}");
+    }
+    for code in '\u{80}'..=char::MAX {
+        let text = code.to_string();
+        let [composed, parted] = [NFC, NFD].map(|kind| form(&text, kind));
+        assert_eq!(form(&parted, NFC), composed, "{code:?}");
+        for (kind, once) in [
+            (NFC, composed),
+            (NFD, parted),
+            (NFKC, form(&text, NFKC)),
+            (NFKD, form(&text, NFKD)),
+        ] {
+            assert_eq!(form(&once, kind), once, "form {kind} of {code:?}");
+        }
+    }
 }
 
 #[test]
@@ -1379,13 +1543,8 @@ fn child_case() {
         return;
     };
     let out = PathBuf::from(std::env::var_os(OUT_ENV).expect("output path"));
-    let api = if std::env::var(SIDE_ENV).as_deref() == Ok("rust") {
-        Api::reference()
-    } else {
-        Api::loaded(open_library(Path::new(
-            &std::env::var_os(LIB_ENV).expect("library"),
-        )))
-    };
+    let library = std::env::var_os(LIB_ENV).expect("library");
+    let api = Api::loaded(open_library(Path::new(&library)));
     for (suffix, fd) in [("out", 1), ("err", 2)] {
         let file = std::fs::File::create(out.with_extension(suffix)).expect("capture file");
         assert_eq!(unsafe { dup2(file.as_raw_fd(), fd) }, fd);
@@ -1400,12 +1559,11 @@ fn child_case() {
     std::process::exit(0);
 }
 
-fn run_child(library: &Path, case: &str, side: &str) -> (Option<i32>, Vec<u8>, Vec<u8>) {
-    let out = library.with_file_name(format!("{case}_{side}"));
+fn run_child(library: &Path, case: &str) -> (Option<i32>, Vec<u8>, Vec<u8>) {
+    let out = library.with_file_name(case);
     let status = Command::new(std::env::current_exe().expect("test binary"))
         .args(["child_case", "--exact", "--nocapture"])
         .env(CASE_ENV, case)
-        .env(SIDE_ENV, side)
         .env(LIB_ENV, library)
         .env(OUT_ENV, &out)
         .output()
@@ -1415,20 +1573,23 @@ fn run_child(library: &Path, case: &str, side: &str) -> (Option<i32>, Vec<u8>, V
     (status.code(), read("out"), read("err"))
 }
 
+/// Checks the exit status of a case and its recorded output.
+fn expect_child(library: &Path, case: &str, status: i32) {
+    let (code, out, err) = run_child(library, case);
+    assert_eq!(code, Some(status), "{case}");
+    let [out, err] = [out, err].map(|text| String::from_utf8_lossy(&text).into_owned());
+    expect("str_faults", case, &format!("printed {out:?}\n{err}"));
+}
+
 #[test]
 fn printed_output_matches() {
     let Some(library) = library() else { return };
     for case in ["echo", "write", "eprintln"] {
-        let (rust, fol) = (
-            run_child(library, case, "rust"),
-            run_child(library, case, "fol"),
-        );
-        assert_eq!(rust.0, Some(0), "{case}");
-        assert!(
-            rust.1.len() + rust.2.len() > 100_000,
-            "{case} printed too little"
-        );
-        assert!(rust == fol, "{case} output differs");
+        show_all(&Api::model(), case);
+        let [out, err] = model::PRINTED.take();
+        assert!(out.len() + err.len() > 100_000, "{case} printed too little");
+        let printed = run_child(library, case);
+        assert!(printed == (Some(0), out, err), "{case} output differs");
     }
 }
 
@@ -1440,12 +1601,7 @@ fn unwritable_streams_match() {
         ("unwritable_closed_stderr", 3),
         ("unwritable_full_stdout", 3),
     ] {
-        let (rust, fol) = (
-            run_child(library, case, "rust"),
-            run_child(library, case, "fol"),
-        );
-        assert_eq!(rust.0, Some(status), "{case}");
-        assert!(rust == fol, "{case} differs: {:?} and {:?}", rust.0, fol.0);
+        expect_child(library, case, status);
     }
 }
 
@@ -1453,19 +1609,7 @@ fn unwritable_streams_match() {
 fn faults_match() {
     let Some(library) = library() else { return };
     for (case, _) in FAULTS {
-        let (rust, fol) = (
-            run_child(library, case, "rust"),
-            run_child(library, case, "fol"),
-        );
-        let shown = |r: &(Option<i32>, Vec<u8>, Vec<u8>)| {
-            (
-                r.0,
-                String::from_utf8_lossy(&r.1).into_owned(),
-                String::from_utf8_lossy(&r.2).into_owned(),
-            )
-        };
-        assert_eq!(rust.0, Some(101), "{case}: {:?}", shown(&rust));
-        assert_eq!(shown(&rust), shown(&fol), "{case}");
+        expect_child(library, case, 101);
     }
 }
 
@@ -1514,18 +1658,18 @@ fn stored_files_match() {
             (Vec::new(), -1),
             (b"/dev/full".to_vec(), -1),
         ] {
-            let rust = store(&p.rust, &name, b"data", raw);
+            let expected = store(&p.model, &name, b"data", raw);
             if name.starts_with(base) {
                 let _ = std::fs::remove_file(String::from_utf8_lossy(&name).as_ref());
             }
             let fol = store(&p.fol, &name, b"data", raw);
             assert_eq!(
-                rust,
+                expected,
                 fol,
                 "{}",
                 String::from_utf8_lossy(&name[..name.len().min(120)])
             );
-            assert_eq!(rust.0, status);
+            assert_eq!(expected.0, status);
         }
     }
 }

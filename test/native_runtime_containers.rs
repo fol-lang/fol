@@ -1,47 +1,28 @@
-//! Differential tests of the pure-FOL runtime's containers, reference counts,
-//! handles, integers and entry arguments against the Rust runtime.
+//! Tests of the runtime's containers, reference counts, handles, integers and
+//! entry arguments against a model on the standard library, and of its faults
+//! against recorded ones.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
-use fol_runtime::c_abi::{self, FolCStr, FolCVec};
-use std::ffi::{c_char, c_void, CString, OsStr, OsString};
-use std::fmt::Debug;
+#[macro_use]
+#[path = "native_runtime_common/mod.rs"]
+mod common;
+
+#[path = "native_runtime_containers/model.rs"]
+mod model;
+
+use common::expected::{expect, Digest};
+use common::layout::{FolCStr, FolCVec};
+use common::{contained, library, Case, Rng, Table, Visit};
+use std::ffi::{c_char, CString, OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
+use std::process::Command;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 type Cmp = extern "C" fn(*const u8, *const u8) -> i32;
-type Visit = extern "C" fn(*mut u8);
-
-extern "C" {
-    fn dlopen(path: *const c_char, flags: i32) -> *mut c_void;
-    fn dlsym(lib: *mut c_void, name: *const c_char) -> *mut c_void;
-    fn dlerror() -> *const c_char;
-}
-
-macro_rules! api {
-    ($($field:ident = $symbol:ident($($arg:ty),*) $(-> $ret:ty)?;)*) => {
-        struct Api { $($field: extern "C" fn($($arg),*) $(-> $ret)?),* }
-
-        impl Api {
-            const SYMBOLS: &'static [&'static str] = &[$(stringify!($symbol)),*];
-
-            fn rust() -> Self {
-                Self { $($field: c_abi::$symbol),* }
-            }
-
-            fn pure(lib: *mut c_void) -> Self {
-                Self { $($field: unsafe {
-                    std::mem::transmute::<*mut c_void, extern "C" fn($($arg),*) $(-> $ret)?>(
-                        symbol(lib, stringify!($symbol)),
-                    )
-                }),* }
-            }
-        }
-    };
-}
 
 api! {
     abi_handle_adopt = fol_rt_abi_handle_adopt(u64, *const u8, u64, u64, Option<Visit>) -> *mut u8;
@@ -90,13 +71,6 @@ api! {
     map_values = fol_rt_map_values(*const u8, *mut FolCVec);
     mul_add_f64 = fol_rt_mul_add_f64(f64, f64, f64) -> f64;
     next_after_f64 = fol_rt_next_after_f64(f64, f64) -> f64;
-    panic_bounds = fol_rt_panic_bounds(i64, i64) -> !;
-    panic_div_zero = fol_rt_panic_div_zero() -> !;
-    panic_msg = fol_rt_panic_msg(*const u8, u64) -> !;
-    panic_overflow = fol_rt_panic_overflow() -> !;
-    panic_unwrap = fol_rt_panic_unwrap() -> !;
-    panic_unwrap_err = fol_rt_panic_unwrap_err() -> !;
-    panic_unwrap_opt = fol_rt_panic_unwrap_opt() -> !;
     pow_i64 = fol_rt_pow_i64(i64, i64) -> i64;
     pow_u64 = fol_rt_pow_u64(u64, u64) -> u64;
     rc_dec = fol_rt_rc_dec(*mut u8) -> u8;
@@ -150,133 +124,15 @@ api! {
     vec_sort_u64 = fol_rt_vec_sort_u64(*mut FolCVec);
     vec_swap = fol_rt_vec_swap(*mut FolCVec, i64, i64, u64);
     vec_truncate = fol_rt_vec_truncate(*mut FolCVec, i64);
-}
-
-fn exported(lib: *mut c_void, name: &str) -> *mut c_void {
-    let name_c = CString::new(name).unwrap();
-    let found = unsafe { dlsym(lib, name_c.as_ptr()) };
-    assert!(!found.is_null(), "{name} is missing from the shared object");
-    found
-}
-
-/// The address of a runtime routine, read through its shim getter.
-fn symbol(lib: *mut c_void, name: &str) -> *mut c_void {
-    let getter = exported(lib, &format!("get_{name}"));
-    let getter =
-        unsafe { std::mem::transmute::<*mut c_void, extern "C" fn() -> *mut c_void>(getter) };
-    getter()
-}
-
-#[path = "native_runtime_common/imports.rs"]
-mod imports;
-use imports::IMPORTS;
-
-/// The software path of the fused multiply-add.
-const FMA_SOFT: &str = "__fol_rt_fma_soft";
-
-fn run(command: &mut Command) -> Output {
-    let output = command
-        .output()
-        .unwrap_or_else(|error| panic!("{command:?}: {error}"));
-    assert!(
-        output.status.success(),
-        "{command:?} failed:\n{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output
-}
-
-/// Builds the archive with folc and links it into a shared object.
-fn library() -> &'static Path {
-    static BUILT: OnceLock<(fol_testkit::TempFixture, PathBuf)> = OnceLock::new();
-    let (_, path) = BUILT.get_or_init(|| {
-        let fixture = fol_testkit::TempFixture::new("fol_native_containers");
-        let package = fixture.path().join("rt");
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("lang/execution/fol-runtime-fol");
-        fol_testkit::copy_tree(&source, &package);
-        run(Command::new(env!("CARGO_BIN_EXE_folc"))
-            .args(["code", "build"])
-            .current_dir(&package)
-            .env("NO_COLOR", "1")
-            .env("FOL_BACKEND", "direct")
-            .env("FOL_CACHE_DIR", fixture.path().join("cache")));
-        let archive = package.join(".fol/install/lib/libfol_runtime_fol.a");
-        let undefined = run(Command::new("nm").arg("-u").arg(&archive));
-        for line in String::from_utf8_lossy(&undefined.stdout).lines() {
-            if let Some(name) = line.trim().strip_prefix("U ") {
-                assert!(
-                    name.contains("fol_") || IMPORTS.contains(&name),
-                    "the archive depends on the foreign symbol {name}"
-                );
-            }
-        }
-        let shim = fixture.path().join("shim.c");
-        let mut code = String::new();
-        for name in Api::SYMBOLS.iter().chain([&FMA_SOFT]) {
-            code.push_str(&format!(
-                "extern void {name}(void); void *get_{name}(void) {{ return {name}; }}\n"
-            ));
-        }
-        std::fs::write(&shim, code).unwrap();
-        let shared = fixture.path().join("libpure.so");
-        run(Command::new("cc")
-            .args(["-shared", "-fPIC", "-o"])
-            .arg(&shared)
-            .arg(&shim)
-            .arg("-Wl,--whole-archive")
-            .arg(&archive)
-            .args(["-Wl,--no-whole-archive", "-Wl,-Bsymbolic", "-Wl,-z,defs"])
-            .args(["-lpthread", "-lc"]));
-        (fixture, shared)
-    });
-    path
-}
-
-fn open(path: &Path) -> *mut c_void {
-    let path_c = CString::new(path.as_os_str().as_bytes()).unwrap();
-    let lib = unsafe { dlopen(path_c.as_ptr(), 2) };
-    if lib.is_null() {
-        let error = unsafe { std::ffi::CStr::from_ptr(dlerror()) };
-        panic!("dlopen: {}", error.to_string_lossy());
-    }
-    lib
-}
-
-fn pure_library() -> *mut c_void {
-    static LIB: OnceLock<usize> = OnceLock::new();
-    *LIB.get_or_init(|| open(library()) as usize) as *mut c_void
-}
-
-/// The Rust runtime at index 0 and the pure one at index 1.
-fn sides() -> &'static [Api; 2] {
-    static SIDES: OnceLock<[Api; 2]> = OnceLock::new();
-    SIDES.get_or_init(|| [Api::rust(), Api::pure(pure_library())])
-}
-
-/// Runs an operation on both runtimes, requires equal results and returns them.
-fn both<T: PartialEq + Debug>(mut operation: impl FnMut(&Api, usize) -> T) -> T {
-    let [rust, pure] = sides();
-    let expected = operation(rust, 0);
-    let actual = operation(pure, 1);
-    assert_eq!(expected, actual, "left is Rust, right is pure FOL");
-    actual
-}
-
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-
-    fn below(&mut self, bound: u64) -> u64 {
-        self.next() % bound
-    }
+    [unmodelled]
+    fma_soft = __fol_rt_fma_soft(f64, f64, f64) -> f64;
+    panic_bounds = fol_rt_panic_bounds(i64, i64) -> !;
+    panic_div_zero = fol_rt_panic_div_zero() -> !;
+    panic_msg = fol_rt_panic_msg(*const u8, u64) -> !;
+    panic_overflow = fol_rt_panic_overflow() -> !;
+    panic_unwrap = fol_rt_panic_unwrap() -> !;
+    panic_unwrap_err = fol_rt_panic_unwrap_err() -> !;
+    panic_unwrap_opt = fol_rt_panic_unwrap_opt() -> !;
 }
 
 #[repr(C, align(256))]
@@ -734,7 +590,17 @@ fn rec_content(api: &Api, rec: *mut u8) -> [Vec<Row>; 2] {
     ]
 }
 
-fn drive_recursion(seed: u64, range: u64, batch: u64, size: usize, new: impl Fn(&Api) -> *mut u8) {
+/// Inserts random rows over many rounds. The stable rows of a pair recursion
+/// have no natural order; the order the runtime lists them in is recorded.
+fn drive_recursion(
+    seed: u64,
+    range: u64,
+    batch: u64,
+    size: usize,
+    pairs: bool,
+    new: impl Fn(&Api) -> *mut u8,
+) {
+    let mut listed = Digest::new();
     let mut rng = Rng(seed);
     let mut recs = [null_mut(); 2];
     both(|api, side| recs[side] = new(api));
@@ -765,7 +631,21 @@ fn drive_recursion(seed: u64, range: u64, batch: u64, size: usize, new: impl Fn(
                     .map(|has| has(rec, probe))
             });
         }
-        both(|api, side| rec_content(api, recs[side]));
+        both(|api, side| {
+            let mut content = rec_content(api, recs[side]);
+            if pairs {
+                if side == 1 && generation % 5 == 4 {
+                    let rows: Vec<&[u8]> = content[0].iter().map(|row| &row[..size]).collect();
+                    listed.add(&rows.concat());
+                }
+                content[0].sort_unstable();
+            }
+            content
+        });
+    }
+    if pairs {
+        let key = format!("pairs below {range}, {batch} a round, seed {seed}");
+        expect("containers_order", &key, &listed.to_string());
     }
     for _ in 0..batch {
         let cell = row(&mut rng);
@@ -792,7 +672,7 @@ fn drive_recursion(seed: u64, range: u64, batch: u64, size: usize, new: impl Fn(
 fn recursions_match_on_random_rows() {
     for seed in 0..12 {
         for (range, batch) in [(2, 4), (4, 10), (30, 100), (300, 2000), (1 << 40, 300)] {
-            drive_recursion(seed, range, batch, 16, |api| (api.rec_new_i64_pair)());
+            drive_recursion(seed, range, batch, 16, true, |api| (api.rec_new_i64_pair)());
         }
     }
     let shapes = [
@@ -803,7 +683,7 @@ fn recursions_match_on_random_rows() {
     ];
     for (size, align, cmp) in shapes {
         for (range, batch) in [(5, 10), (500, 300)] {
-            drive_recursion(size, range, batch, size as usize, |api| {
+            drive_recursion(size, range, batch, size as usize, false, |api| {
                 (api.rec_new)(size, align, cmp)
             });
         }
@@ -825,6 +705,107 @@ fn recursions_match_on_random_rows() {
             (api.rec_complete)(rec).is_null(),
         )
     });
+}
+
+type Pairs = std::collections::BTreeSet<[i64; 2]>;
+
+/// The rows a recursion reads or holds, as pairs.
+fn pairs(rows: &[Row]) -> Vec<[i64; 2]> {
+    let word = |row: &Row, at: usize| i64::from_le_bytes(row[at..at + 8].try_into().unwrap());
+    rows.iter()
+        .map(|row| [word(row, 0), word(row, 8)])
+        .collect()
+}
+
+fn insert(api: &Api, rec: *mut u8, pair: [i64; 2]) {
+    (api.rec_insert)(rec, pair.as_ptr().cast());
+}
+
+/// The rows of the relation a recursion ends in.
+fn completed(api: &Api, rec: *mut u8) -> Pairs {
+    let relation = (api.rec_complete)(rec);
+    let rows = (0..(api.rel_len)(relation)).map(|index| {
+        let mut pair = [0i64; 2];
+        (api.rel_get_at)(relation, index, pair.as_mut_ptr().cast());
+        pair
+    });
+    let rows = rows.collect();
+    (api.rel_drop)(relation);
+    rows
+}
+
+/// The pairs joined by an odd and by an even number of steps, by trying every
+/// step until nothing new appears.
+fn steps(edges: &Pairs) -> [Pairs; 2] {
+    let mut found = [edges.clone(), Pairs::new()];
+    loop {
+        let before = found.clone();
+        for side in 0..2 {
+            for [from, middle] in edges {
+                let rest = before[1 - side].range([*middle, i64::MIN]..=[*middle, i64::MAX]);
+                found[side].extend(rest.map(|[_, to]| [*from, *to]));
+            }
+        }
+        if found == before {
+            return found;
+        }
+    }
+}
+
+/// Recursions close random graphs as generated clauses do: linearly, by
+/// joining paths with paths, and as two relations that need each other.
+#[test]
+fn recursions_close_graphs() {
+    let api = &sides()[1];
+    let mut rng = Rng(77);
+    for (nodes, count) in [(4, 4), (5, 25), (12, 20), (30, 45), (40, 70)] {
+        let mut edges = Pairs::new();
+        while (edges.len() as u64) < count {
+            edges.insert([rng.below(nodes) as i64, rng.below(nodes) as i64]);
+        }
+        let expected = steps(&edges);
+        let recursion = || {
+            let rec = (api.rec_new_i64_pair)();
+            edges.iter().for_each(|edge| insert(api, rec, *edge));
+            rec
+        };
+        let extend = |rec, [middle, to]: [i64; 2]| {
+            let steps = edges.iter().filter(|edge| edge[1] == middle);
+            steps.for_each(|edge| insert(api, rec, [edge[0], to]));
+        };
+        let reach = recursion();
+        while (api.rec_advance)(reach) != 0 {
+            for pair in pairs(&rec_content(api, reach)[1]) {
+                extend(reach, pair);
+            }
+        }
+        let path = recursion();
+        while (api.rec_advance)(path) != 0 {
+            let [old, new] = rec_content(api, path).map(|rows| pairs(&rows));
+            for left in old.iter().chain(&new) {
+                for right in old.iter().chain(&new) {
+                    let fresh = new.contains(left) || new.contains(right);
+                    if fresh && left[1] == right[0] {
+                        insert(api, path, [left[0], right[1]]);
+                    }
+                }
+            }
+        }
+        let (odd, even) = (recursion(), (api.rec_new_i64_pair)());
+        while (api.rec_advance)(odd) | (api.rec_advance)(even) != 0 {
+            for (rec, other) in [(odd, even), (even, odd)] {
+                for pair in pairs(&rec_content(api, other)[1]) {
+                    extend(rec, pair);
+                }
+            }
+        }
+        let all: Pairs = expected[0].union(&expected[1]).copied().collect();
+        assert_eq!(
+            [reach, path].map(|rec| completed(api, rec)),
+            [all.clone(), all]
+        );
+        assert_eq!([odd, even].map(|rec| completed(api, rec)), expected);
+    }
 }
 
 #[test]
@@ -1044,21 +1025,12 @@ fn atomic_counts_survive_contention() {
 
 static DROPS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
-extern "C" fn drop_rust(value: *mut u8) {
-    DROPS[0].fetch_add(unsafe { value.cast::<u64>().read() }, Ordering::SeqCst);
+extern "C" fn drop_counted<const SIDE: usize>(value: *mut u8) {
+    DROPS[SIDE].fetch_add(unsafe { value.cast::<u64>().read() }, Ordering::SeqCst);
 }
 
-extern "C" fn drop_pure(value: *mut u8) {
-    DROPS[1].fetch_add(unsafe { value.cast::<u64>().read() }, Ordering::SeqCst);
-}
-
-extern "C" fn drop_faulting_rust(value: *mut u8) {
-    drop_rust(value);
-    (sides()[0].panic_bounds)(3, 2);
-}
-
-extern "C" fn drop_faulting_pure(value: *mut u8) {
-    drop_pure(value);
+extern "C" fn drop_faulting(value: *mut u8) {
+    drop_counted::<1>(value);
     (sides()[1].panic_bounds)(3, 2);
 }
 
@@ -1077,10 +1049,9 @@ fn handles_match_on_random_operations() {
             both(|api, side| {
                 let drop_fn = match (kind, side) {
                     (0, _) => None,
-                    (1, 0) => Some(drop_faulting_rust as Visit),
-                    (1, _) => Some(drop_faulting_pure as Visit),
-                    (_, 0) => Some(drop_rust as Visit),
-                    _ => Some(drop_pure as Visit),
+                    (_, 0) => Some(drop_counted::<0> as Visit),
+                    (1, _) => Some(drop_faulting as Visit),
+                    _ => Some(drop_counted::<1> as Visit),
                 };
                 tokens[side] = (api.abi_handle_adopt)(domain, cell.ptr(), size, align, drop_fn);
                 tokens[side].is_null()
@@ -1179,20 +1150,6 @@ fn handles_are_exclusive_across_threads() {
     assert_eq!(DROPPED.load(Ordering::SeqCst), 8 * 3000);
 }
 
-/// Calls a routine that may fault, returning None when it did.
-fn contained<T>(api: &Api, mut call: impl FnMut() -> T) -> Option<T> {
-    struct Context<'a, T>(&'a mut dyn FnMut() -> T, Option<T>);
-    extern "C" fn enter<T>(context: *mut u8) {
-        let context = unsafe { &mut *context.cast::<Context<T>>() };
-        context.1 = Some((context.0)());
-    }
-    let mut context = Context(&mut call, None);
-    let pointer: *mut Context<T> = &mut context;
-    let finished = (api.logic_attempt)(enter::<T>, pointer.cast());
-    assert_eq!(finished == 1, context.1.is_some());
-    context.1
-}
-
 fn wide(rng: &mut Rng) -> u128 {
     let value = u128::from(rng.next()) << 64 | u128::from(rng.next());
     match rng.below(8) {
@@ -1217,7 +1174,7 @@ fn wide_integers_match() {
         let which = rng.below(4) as usize;
         let result = both(|api, _| {
             let routine = [api.i128_div, api.i128_mod, api.u128_div, api.u128_mod][which];
-            contained(api, || {
+            contained(api.logic_attempt, || {
                 let mut out = 0_u128;
                 let target: *mut u128 = &mut out;
                 routine(
@@ -1253,12 +1210,12 @@ fn powers_match() {
             0 => wide(&mut rng),
             _ => u128::from(rng.below(130)),
         };
-        both(|api, _| contained(api, || (api.pow_i64)(base as i64, exp as i64)));
-        both(|api, _| contained(api, || (api.pow_u64)(base as u64, exp as u64)));
+        both(|api, _| contained(api.logic_attempt, || (api.pow_i64)(base as i64, exp as i64)));
+        both(|api, _| contained(api.logic_attempt, || (api.pow_u64)(base as u64, exp as u64)));
         for which in 0..2 {
             let result = both(|api, _| {
                 let routine = [api.i128_pow, api.u128_pow][which];
-                contained(api, || {
+                contained(api.logic_attempt, || {
                     let mut out = 0_u128;
                     let target: *mut u128 = &mut out;
                     routine(
@@ -1313,9 +1270,7 @@ fn float(rng: &mut Rng) -> f64 {
 
 #[test]
 fn float_operations_match() {
-    type Ternary = extern "C" fn(f64, f64, f64) -> f64;
-    let soft = symbol(pure_library(), FMA_SOFT);
-    let soft = unsafe { std::mem::transmute::<*mut c_void, Ternary>(soft) };
+    let soft = sides()[1].fma_soft;
     let mut rng = Rng(51);
     for _ in 0..400_000 {
         let (a, b, c) = (float(&mut rng), float(&mut rng), float(&mut rng));
@@ -1565,8 +1520,6 @@ fn entry_arguments_match() {
     }
 }
 
-type Case = (&'static str, fn(&Api));
-
 fn vec_of(api: &Api, count: u64) -> FolCVec {
     let mut vec = EMPTY_VEC;
     (api.vec_new)(8, 8, 4, &mut vec);
@@ -1587,7 +1540,7 @@ fn set_count(payload: *mut u8, slot: usize, count: i64) {
 }
 
 /// Operations that end the process, named for the child that runs them.
-const FAULTS: &[Case] = &[
+const FAULTS: &[Case<Api>] = &[
     ("overflow", |api| (api.panic_overflow)()),
     ("div_zero", |api| (api.panic_div_zero)()),
     ("bounds", |api| (api.panic_bounds)(-1, 5)),
@@ -1927,10 +1880,8 @@ fn fault_child() {
     let Some(case) = std::env::var_os("FOL_CONTAINERS_CASE") else {
         return;
     };
-    let api = match std::env::var_os("FOL_CONTAINERS_LIB") {
-        Some(path) => Api::pure(open(Path::new(&path))),
-        None => Api::rust(),
-    };
+    let library = std::env::var_os("FOL_CONTAINERS_LIB").unwrap();
+    let api = Api::runtime(common::open(Path::new(&library)));
     let case = case.to_str().unwrap();
     if let Some(kind) = case.strip_prefix("arg:") {
         let argument = std::env::var_os("FOL_CONTAINERS_ARG");
@@ -1947,51 +1898,45 @@ fn fault_child() {
     eprintln!("case {case} returned");
 }
 
-fn assert_same_exit(case: &str, argument: Option<&OsStr>) {
-    let outputs = [None, Some(library())].map(|lib| {
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command.args(["fault_child", "--exact", "--nocapture"]);
-        command
-            .env("FOL_CONTAINERS_CASE", case)
-            .env_remove("RUST_BACKTRACE");
-        command
-            .env_remove("FOL_CONTAINERS_LIB")
-            .env_remove("FOL_CONTAINERS_ARG");
-        if let Some(lib) = lib {
-            command.env("FOL_CONTAINERS_LIB", lib);
-        }
-        if let Some(argument) = argument {
-            command.env("FOL_CONTAINERS_ARG", argument);
-        }
-        let output = command.output().unwrap();
-        (
-            output.status.code(),
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        )
-    });
-    assert_eq!(
-        outputs[0], outputs[1],
-        "case {case} {argument:?}: left is Rust, right is pure FOL"
-    );
-    let status = outputs[0].0;
-    assert!(
-        matches!(status, Some(101 | 2)),
-        "case {case} did not fault: {outputs:?}"
+/// Runs a case in a child process and requires the recorded end.
+fn assert_exit(case: &str, argument: Option<&OsStr>) {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["fault_child", "--exact", "--nocapture"])
+        .env("FOL_CONTAINERS_CASE", case)
+        .env("FOL_CONTAINERS_LIB", library::<Api>())
+        .env_remove("FOL_CONTAINERS_ARG")
+        .env_remove("RUST_BACKTRACE");
+    let mut key = case.to_string();
+    if let Some(argument) = argument {
+        command.env("FOL_CONTAINERS_ARG", argument);
+        key.push_str(&format!(" \"{}\"", argument.as_bytes().escape_ascii()));
+    }
+    let output = command.output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let Some(status @ (101 | 2)) = output.status.code() else {
+        let signal = output.status.signal();
+        panic!("case {key} did not fault: signal {signal:?}\n{stderr}");
+    };
+    expect(
+        "containers_faults",
+        &key,
+        &format!("exit {status}\n{stderr}"),
     );
 }
 
 #[test]
 fn faults_match_in_subprocesses() {
     for (case, _) in FAULTS {
-        assert_same_exit(case, None);
+        assert_exit(case, None);
     }
     for (kind, text) in REJECTED {
-        assert_same_exit(&format!("arg:{kind}"), Some(OsStr::from_bytes(text)));
+        assert_exit(&format!("arg:{kind}"), Some(OsStr::from_bytes(text)));
     }
     for kind in [
         "i64", "i8", "u64", "i128", "u128", "bool", "char", "f64", "f32",
     ] {
-        assert_same_exit(&format!("arg:{kind}"), None);
+        assert_exit(&format!("arg:{kind}"), None);
     }
 }
 
@@ -2002,9 +1947,10 @@ fn attempts_nest_and_stay_on_their_thread() {
             scope.spawn(move || {
                 for step in 0..2000_i64 {
                     let api = &sides()[1];
-                    let outer = contained(api, || {
-                        let inner = contained(api, || {
-                            let first = contained(api, || (api.pow_i64)(10, step % 25));
+                    let outer = contained(api.logic_attempt, || {
+                        let inner = contained(api.logic_attempt, || {
+                            let first =
+                                contained(api.logic_attempt, || (api.pow_i64)(10, step % 25));
                             assert_eq!(first, 10_i64.checked_pow((step % 25) as u32));
                             (api.panic_bounds)(thread, step);
                         });

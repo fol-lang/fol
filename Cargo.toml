@@ -91,13 +91,13 @@ path = "test/native_products.rs"
 name = "native_runtime_containers"
 path = "test/native_runtime_containers.rs"
 
-# The text slice of the pure-FOL runtime against the Rust runtime, routine by
-# routine through the shared C signatures.
+# The text slice of the runtime against the standard library, routine by routine
+# through the C signatures.
 [[test]]
 name = "native_runtime_str"
 path = "test/native_runtime_str.rs"
 
-# The elementary functions of the pure-FOL runtime against the Rust runtime by
+# The elementary functions of the runtime against the standard library by
 # distance in units in the last place, and its generated tables.
 [[test]]
 name = "native_runtime_math"
@@ -111,13 +111,13 @@ path = "test/native_runtime_logic.rs"
 name = "native_runtime_foreign"
 path = "test/native_runtime_foreign.rs"
 
-# The concurrency slice of the pure-FOL runtime against the Rust runtime.
+# The concurrency slice of the runtime against a model of its handles.
 [[test]]
 name = "native_runtime_sync"
 path = "test/native_runtime_sync.rs"
 
-# The operating-system slice of the pure-FOL runtime against the Rust runtime,
-# scenario by scenario in separate processes.
+# The operating-system slice of the runtime against recorded results, scenario
+# by scenario in separate processes.
 [[test]]
 name = "native_runtime_posix"
 path = "test/native_runtime_posix.rs"
@@ -286,7 +286,6 @@ fol-resolver = { path = "lang/compiler/fol-resolver" }
 fol-typecheck = { path = "lang/compiler/fol-typecheck" }
 fol-intrinsics = { path = "lang/compiler/fol-intrinsics" }
 fol-editor = { path = "lang/tooling/fol-editor", features = ["tree-sitter"] }
-fol-runtime = { path = "lang/execution/fol-runtime" }
 fol-logic = { path = "lang/compiler/fol-logic" }
 fol-testkit = { path = "lang/tooling/fol-testkit" }
 fol-json = { path = "lang/compiler/fol-json" }

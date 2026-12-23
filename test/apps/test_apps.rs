@@ -1825,9 +1825,64 @@ fn unix_std_roundtrip_fixture_compiles_and_runs() {
     );
 }
 
+/// The C library's description of a message with descriptors.
+#[repr(C)]
+struct Message {
+    name: *mut std::ffi::c_void,
+    name_len: u32,
+    parts: *mut [usize; 2],
+    part_count: usize,
+    control: *mut u64,
+    control_len: usize,
+    flags: i32,
+}
+
+extern "C" {
+    fn recvmsg(fd: i32, message: *mut Message, flags: i32) -> isize;
+}
+
+/// One message of a local socket with the files that came along.
+fn receive_with_files(
+    stream: &std::os::unix::net::UnixStream,
+) -> std::io::Result<(Vec<u8>, Vec<std::fs::File>)> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    const CLOSE_ON_EXEC: i32 = 0x4000_0000;
+    let mut bytes = vec![0u8; 4096];
+    let mut control = [0u64; 8];
+    let mut part = [bytes.as_mut_ptr() as usize, bytes.len()];
+    let mut message = Message {
+        name: std::ptr::null_mut(),
+        name_len: 0,
+        parts: &mut part,
+        part_count: 1,
+        control: control.as_mut_ptr(),
+        control_len: std::mem::size_of_val(&control),
+        flags: 0,
+    };
+    let count = unsafe { recvmsg(stream.as_raw_fd(), &mut message, CLOSE_ON_EXEC) };
+    if count < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    bytes.truncate(count as usize);
+    // A header of sixteen bytes starts with its own length.
+    let end = if message.control_len > 0 {
+        control[0] as usize
+    } else {
+        16
+    };
+    let files = (16..end).step_by(4).map(|at| {
+        let word = control[at / 8] >> (at % 8 * 8);
+        unsafe { std::fs::File::from_raw_fd(word as u32 as i32) }
+    });
+    Ok((bytes, files.collect()))
+}
+
 #[test]
 fn unix_wayland_term_showcase_runs_end_to_end_against_mock_compositor() {
-    use fol_runtime::std as rt;
+    use std::io::Write;
+    use std::os::unix::fs::FileExt;
+
     let showcase =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test/apps/showcases/unix_wayland_term");
     let temp = fol_testkit::TempFixture::new("unix_wayland_term");
@@ -1861,12 +1916,8 @@ fn unix_wayland_term_showcase_runs_end_to_end_against_mock_compositor() {
         binary.display()
     );
 
-    let listener = rt::unix_listen(
-        rt::FolStr::new(sock_path.to_string_lossy().into_owned()),
-        1,
-        4,
-    );
-    assert!(listener >= 100, "mock wayland listener should bind");
+    let listener = std::os::unix::net::UnixListener::bind(&sock_path)
+        .expect("mock wayland listener should bind");
 
     fn push_u32(out: &mut Vec<u8>, v: u32) {
         out.extend_from_slice(&v.to_le_bytes());
@@ -1896,10 +1947,11 @@ fn unix_wayland_term_showcase_runs_end_to_end_against_mock_compositor() {
     }
 
     let server = std::thread::spawn(move || {
-        let conn = rt::unix_accept(listener);
-        assert!(conn >= 100);
+        let (mut conn, _) = listener.accept().expect("client should connect");
+        conn.set_read_timeout(Some(std::time::Duration::from_millis(100)))
+            .expect("read timeout");
         let mut rx: Vec<u8> = Vec::new();
-        let mut received_fds: Vec<i64> = Vec::new();
+        let mut received_files: Vec<std::fs::File> = Vec::new();
         let mut sent_globals = false;
         let mut sent_configure = false;
         let mut saw_pong = false;
@@ -1909,30 +1961,16 @@ fn unix_wayland_term_showcase_runs_end_to_end_against_mock_compositor() {
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
-            let ready = rt::fd_poll(
-                rt::FolVec::from_items(vec![conn]),
-                rt::FolVec::from_items(vec![1]),
-                100,
-            );
-            if ready.as_slice().is_empty() {
-                continue;
-            }
-            let pkt = rt::unix_recv_fds(conn, 4096, 8);
-            if pkt.as_slice().is_empty() {
+            let (bytes, files) = match receive_with_files(&conn) {
+                Ok(message) => message,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(_) => break,
+            };
+            if bytes.is_empty() && files.is_empty() {
                 break;
             }
-            let nbytes = pkt.as_slice()[0] as usize;
-            for &b in &pkt.as_slice()[1..1 + nbytes] {
-                rx.push(b as u8);
-            }
-            let fd_idx = 1 + nbytes;
-            let nfds = pkt.as_slice()[fd_idx] as usize;
-            for &h in &pkt.as_slice()[fd_idx + 1..fd_idx + 1 + nfds] {
-                received_fds.push(h);
-            }
-            if nbytes == 0 && nfds == 0 {
-                break;
-            }
+            rx.extend(bytes);
+            received_files.extend(files);
 
             let mut pos = 0;
             while pos + 8 <= rx.len() {
@@ -1960,7 +1998,7 @@ fn unix_wayland_term_showcase_runs_end_to_end_against_mock_compositor() {
                     let mut done_pl = Vec::new();
                     push_u32(&mut done_pl, 1);
                     reply.extend(wl_msg(cb_id, 0, &done_pl));
-                    assert!(rt::fd_write(conn, rt::FolVec::from_items(reply)) > 0);
+                    conn.write_all(&reply).expect("reply should be sent");
                     sent_globals = true;
                 } else if obj == 7 && mop == 6 && !sent_configure {
                     let mut reply = Vec::new();
@@ -1970,7 +2008,7 @@ fn unix_wayland_term_showcase_runs_end_to_end_against_mock_compositor() {
                     let mut cfg_pl = Vec::new();
                     push_u32(&mut cfg_pl, 77);
                     reply.extend(wl_msg(8, 0, &cfg_pl));
-                    assert!(rt::fd_write(conn, rt::FolVec::from_items(reply)) > 0);
+                    conn.write_all(&reply).expect("reply should be sent");
                     sent_configure = true;
                 } else if obj == 6 && mop == 3 {
                     assert_eq!(read_u32(&rx, pos + 8), 42);
@@ -1981,26 +2019,22 @@ fn unix_wayland_term_showcase_runs_end_to_end_against_mock_compositor() {
                 } else if obj == 5 && mop == 0 {
                     let pool_size = read_u32(&rx, pos + 12) as i64;
                     assert_eq!(pool_size, 320 * 200 * 4);
-                    if let Some(mfd) = received_fds.pop() {
+                    if let Some(pool) = received_files.pop() {
                         saw_pool_fd = true;
-                        let map = rt::mmap_open(mfd, 0, pool_size, 1, true);
-                        assert!(map > 0);
-                        assert_eq!(rt::mmap_read_u32(map, 0) as u32, 0xFF1E1E2E);
-                        assert_eq!(
-                            rt::mmap_read_u32(map, (16 * 320 + 16) * 4) as u32,
-                            0xFF89B4FA
-                        );
-                        assert_eq!(rt::mmap_read_u32(map, (4 * 320 + 4) * 4) as u32, 0xFFFFFFFF);
+                        let mut pixels = vec![0u8; pool_size as usize];
+                        pool.read_exact_at(&mut pixels, 0)
+                            .expect("pool should hold every pixel");
+                        assert_eq!(read_u32(&pixels, 0), 0xFF1E1E2E);
+                        assert_eq!(read_u32(&pixels, (16 * 320 + 16) * 4), 0xFF89B4FA);
+                        assert_eq!(read_u32(&pixels, (4 * 320 + 4) * 4), 0xFFFFFFFF);
                         verified_pixels = true;
-                        assert_eq!(rt::mmap_close(map), 0);
-                        assert_eq!(rt::fd_close(mfd), 0);
                     }
                 } else if obj == 1 && mop == 0 && sent_configure {
                     let cb_id = read_u32(&rx, pos + 8);
                     let mut done_pl = Vec::new();
                     push_u32(&mut done_pl, 2);
-                    let reply = wl_msg(cb_id, 0, &done_pl);
-                    assert!(rt::fd_write(conn, rt::FolVec::from_items(reply)) > 0);
+                    conn.write_all(&wl_msg(cb_id, 0, &done_pl))
+                        .expect("reply should be sent");
                     break;
                 }
                 pos += msize;
@@ -2009,11 +2043,6 @@ fn unix_wayland_term_showcase_runs_end_to_end_against_mock_compositor() {
                 rx.drain(..pos);
             }
         }
-        for leftover in received_fds {
-            let _ = rt::fd_close(leftover);
-        }
-        let _ = rt::fd_close(conn);
-        let _ = rt::fd_close(listener);
         (saw_pong, saw_ack, saw_pool_fd, verified_pixels)
     });
 

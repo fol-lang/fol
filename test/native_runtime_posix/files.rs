@@ -1,7 +1,7 @@
 //! Paths, directories, file handles and mappings.
 
 use crate::{
-    c_abi, cstring, header, ints, noise, odd_names, on, on2, raw_bytes, take_str, texts, Case, Text,
+    cstring, header, ints, noise, odd_names, on, on2, raw_bytes, take_str, texts, Case, Text,
 };
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -9,7 +9,7 @@ use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::time::Duration;
 
-scenarios! {
+scenarios! { "posix_files":
     path_modes path_times links listings removal places file_handles any_handles watched_changes
     mapped_bytes shared_memory
 }
@@ -35,9 +35,18 @@ fn path_modes(c: &Case) {
             c.seen("set", with(a.fol_rt_set_permissions, &path, mode ^ 0o11));
             c.seen("permissions", on(a.fol_rt_permissions, &path));
         }
-        for size in [5, 0, 70_000, -1, i64::MIN, i64::MAX] {
+        for size in [5, 0, 70_000, -1, i64::MIN] {
             c.seen("truncate", with(a.fol_rt_file_truncate, &path, size));
             c.seen("size", on(a.fol_rt_file_size, &path));
+        }
+        if let Ok(raw) = std::ffi::CString::new(&path[..]) {
+            // The largest size a file may have belongs to its file system.
+            let known = unsafe { crate::truncate(raw.as_ptr(), i64::MAX) };
+            let error = std::io::Error::last_os_error();
+            let result = with(a.fol_rt_file_truncate, &path, i64::MAX);
+            let agrees = known == 0 || c.failed_like(&error);
+            c.note("huge", (result == i64::from(known), agrees));
+            unsafe { crate::truncate(raw.as_ptr(), 3) };
         }
         for mode in [0o600, 0o7777, -1, 1 << 32] {
             c.seen("mkfifo", with(a.fol_rt_file_mkfifo, &path, mode));
@@ -192,10 +201,22 @@ fn listings(c: &Case) {
         list(&c.path(name));
     }
     std::env::set_current_dir(c.root.join("dir")).expect("enter");
-    for path in [".", "..", "", "sub", "/proc/self/ns", "/dev/null"] {
+    for path in [".", "..", "", "sub", "/dev/null"] {
         c.note("path", path);
         list(path.as_bytes());
     }
+    let spaces = "/proc/self/ns";
+    let known = std::fs::read_dir(spaces).expect("name spaces").flatten();
+    let mut known: Vec<_> = known.map(|entry| entry.file_name()).collect();
+    known.sort();
+    c.same(
+        "name spaces",
+        texts(|out| (a.fol_rt_dir_entries)(spaces.as_ptr(), spaces.len() as u64, out)),
+        known
+            .iter()
+            .map(|name| Some(Text(name.as_bytes().to_vec())))
+            .collect(),
+    );
 }
 
 fn removal(c: &Case) {
@@ -250,6 +271,7 @@ fn removal(c: &Case) {
 fn places(c: &Case) {
     let a = &c.api;
     let current = || std::env::current_dir().map(|path| Text(path.as_os_str().as_bytes().to_vec()));
+    std::env::set_current_dir(&c.root).expect("enter root");
     for name in odd_names() {
         c.note("path", Text(name.clone()));
         c.seen("enter", on(a.fol_rt_set_current_dir, c.path(&name)));
@@ -273,8 +295,12 @@ fn places(c: &Case) {
         let name = name.expect("temporary name").0;
         let end = name.len() - name.iter().rev().take_while(|b| b.is_ascii_digit()).count();
         let process = std::process::id().to_string();
-        let start = String::from_utf8_lossy(&name[..end]).replace(&process, "<process>");
-        c.seen("temp file", start);
+        let start = name[..end].strip_prefix(&c.path("")[..]);
+        let start = start.map(|start| String::from_utf8_lossy(start).into_owned());
+        c.seen(
+            "temp file",
+            start.map(|start| start.replace(&process, "<process>")),
+        );
     }
 }
 
@@ -370,6 +396,10 @@ fn open(path: &str) -> i32 {
     file.expect("open").into_raw_fd()
 }
 
+extern "C" {
+    fn ftruncate(fd: i32, size: i64) -> i32;
+}
+
 fn any_handles(c: &Case) {
     let a = &c.api;
     let me = std::fs::metadata(c.root.join("plain")).expect("metadata");
@@ -377,16 +407,27 @@ fn any_handles(c: &Case) {
     let [reader, writer] = c.pipe();
     let (file, directory) = (c.open("big", 3), c.open("dir", 0));
     let shared = c.shared.join("plain");
-    let fixed = on(c_abi::fol_rt_file_exists, shared.as_os_str().as_bytes());
     let shared = std::fs::File::open(shared).expect("shared file");
     let shared = c.adopt(std::os::fd::IntoRawFd::into_raw_fd(shared));
-    c.seen("stat", (fixed, ints(|out| (a.fol_rt_fd_stat)(shared, out))));
-    for handle in [file, directory, reader, writer, 999, -1, i64::MIN, 101] {
+    for handle in [
+        shared,
+        file,
+        directory,
+        reader,
+        writer,
+        999,
+        -1,
+        i64::MIN,
+        101,
+    ] {
+        let known = std::fs::metadata(format!("/proc/self/fd/{}", c.raw(handle)));
         let stat = ints(|out| (a.fol_rt_fd_stat)(handle, out));
-        c.seen(
-            "stat",
-            (stat.len(), stat.first().copied(), stat.get(2).copied()),
-        );
+        c.note("facts", stat.len());
+        let known = known.map_or(Vec::new(), |meta| crate::facts(&meta));
+        c.same("stat", stat, known);
+        if handle == shared {
+            continue;
+        }
         for on in [1, 1, 0, 7, 0] {
             c.seen("nonblock", (a.fol_rt_fd_set_nonblock)(handle, on));
             let fd = c.raw(handle);
@@ -398,8 +439,15 @@ fn any_handles(c: &Case) {
         for mode in [0o600, 0o751, -1, 1 << 32] {
             c.seen("chmod", (a.fol_rt_fd_chmod)(handle, mode));
         }
-        for size in [100, 9000, 0, -1, i64::MAX] {
+        for size in [100, 9000, 0, -1] {
             c.seen("truncate", (a.fol_rt_fd_truncate)(handle, size));
+        }
+        if handle == file {
+            let known = unsafe { ftruncate(c.raw(file), i64::MAX) };
+            let error = std::io::Error::last_os_error();
+            let result = (a.fol_rt_fd_truncate)(file, i64::MAX);
+            let agrees = known == 0 || c.failed_like(&error);
+            c.note("huge", (result == i64::from(known), agrees));
         }
         let twin = (a.fol_rt_fd_dup)(handle);
         c.seen("dup", twin);
@@ -489,7 +537,6 @@ fn watched_changes(c: &Case) {
     });
     let read = |handle| {
         let mut shown = texts(|out| (a.fol_rt_inotify_read)(handle, out));
-        // The two runtimes give their watches the same numbers.
         shown.truncate(3000);
         c.seen("changes", shown);
     };
@@ -622,7 +669,7 @@ fn shared_memory(c: &Case) {
         c.seen("memfd", (name.len(), size, handle));
         c.note("close on exec", unsafe { crate::fcntl(c.raw(handle), 1) });
         let stat = ints(|out| (a.fol_rt_fd_stat)(handle, out));
-        c.note("size", (stat.first().copied(), stat.get(7).copied()));
+        c.note("size", stat.get(7).copied());
         c.seen("write", (a.fol_rt_fd_write)(handle, &header(b"in memory")));
         c.seen("close", (a.fol_rt_fd_close)(handle));
     }
