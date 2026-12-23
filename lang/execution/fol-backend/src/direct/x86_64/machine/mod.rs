@@ -13,6 +13,7 @@ mod inline;
 mod pack;
 mod passes;
 mod place;
+mod region;
 mod select;
 mod shape;
 mod sieve;
@@ -25,6 +26,7 @@ use asma::ir::FunctionItem;
 use code::{decode, Class};
 pub use code::{CallShape, Frame};
 pub use inline::InlineBody;
+pub use region::{Kind, Region, Shape};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 

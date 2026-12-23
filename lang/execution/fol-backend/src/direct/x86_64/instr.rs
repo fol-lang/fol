@@ -9,7 +9,7 @@ use super::emit::{
 use super::helpers;
 use super::hooks::{self, CmpKind};
 use super::logic;
-use super::machine::{known_shape, optimize, shape_of, CallNote, Frame};
+use super::machine::{known_shape, optimize, shape_of, CallNote, Frame, Kind, Region, Shape};
 use super::owned::{bound_locals, local_owns, Bits, Facts, OwnedPlan};
 use super::{make_asma_function, ModuleContext};
 use crate::direct::eligibility::{classify_hosted_std_fast_path, StdFastPathKind};
@@ -1301,11 +1301,13 @@ pub fn emit_routine_with_name(
                 .chain(guards.map(|&off| (off, 8)))
                 .collect(),
             notes: &em.b.call_notes,
+            kinds: &em.b.kinds,
             calls: &known_shape,
             inlines: &ctx.inlines,
             entry: shape,
             returns: shape.returns,
-            lent: lent_registers(ctx, &em.frame.abi)?,
+            lent: lent_registers(ctx, &em.frame.abi, |_| Ok(true))?,
+            records: lent_registers(ctx, &em.frame.abi, |ty| leads_to_record(ctx, ty))?,
             returns_into: em.frame.abi.has_sret,
             epilogue: &em.b.epilogue_label,
         };
@@ -7085,13 +7087,57 @@ fn holds_handle(
     ))
 }
 
-/// The registers that hold the addresses of lent parameters.
-fn lent_registers(ctx: &ModuleContext<'_>, abi: &RoutineAbi) -> BackendResult<u32> {
+/// What the elements of a vector are.
+fn shape_of_elements(ctx: &mut ModuleContext<'_>, elem_ty: LoweredTypeId) -> BackendResult<Shape> {
+    let resolved = ctx.layout.resolve_type_id(elem_ty)?;
+    let is_number = matches!(
+        ctx.workspace.type_table().get(resolved),
+        Some(LoweredType::Builtin(
+            LoweredBuiltinType::Int(_)
+                | LoweredBuiltinType::Float(_)
+                | LoweredBuiltinType::Bool
+                | LoweredBuiltinType::Char(_)
+        ))
+    );
+    let region = if is_number {
+        Region::Numbers
+    } else if type_needs_clone(ctx, elem_ty)? || type_needs_drop(ctx, elem_ty)? {
+        Region::Records
+    } else {
+        Region::Plain
+    };
+    Ok(Shape(region, ctx.layout.layout_of(elem_ty)?.stride()))
+}
+
+/// Whether a borrow is one of a record or container.
+fn leads_to_record(ctx: &ModuleContext<'_>, ty: LoweredTypeId) -> BackendResult<bool> {
+    let table = ctx.workspace.type_table();
+    let Some(LoweredType::Borrowed { inner, .. }) = table.get(ctx.layout.resolve_type_id(ty)?)
+    else {
+        return Ok(false);
+    };
+    Ok(matches!(
+        table.get(ctx.layout.resolve_type_id(*inner)?),
+        Some(
+            LoweredType::Record { .. }
+                | LoweredType::Vector { .. }
+                | LoweredType::Sequence { .. }
+                | LoweredType::Builtin(LoweredBuiltinType::Str)
+        )
+    ))
+}
+
+/// The registers that hold the addresses of lent parameters that fit.
+fn lent_registers(
+    ctx: &ModuleContext<'_>,
+    abi: &RoutineAbi,
+    fits: impl Fn(LoweredTypeId) -> BackendResult<bool>,
+) -> BackendResult<u32> {
     const ARG_REGS: [u8; 6] = [RDI, RSI, RDX, RCX, R8, R9];
     let mut lent = 0;
     for param in &abi.params {
         if let ParamLoc::RegGpr(at) = param.loc {
-            if !param.is_mutex && ctx.is_borrowed_type(param.type_id)? {
+            if !param.is_mutex && ctx.is_borrowed_type(param.type_id)? && fits(param.type_id)? {
                 lent |= 1 << ARG_REGS[at as usize];
             }
         }
@@ -7378,6 +7424,7 @@ fn emit_index_step(
 
     if is_heap {
         if !proven_safe {
+            em.b.note(Kind::Head(shape_of_elements(ctx, elem_ty)?));
             em.b.emit2(
                 "mov",
                 Operand::Reg(reg64(RDX)),
@@ -7392,6 +7439,7 @@ fn emit_index_step(
             em.b.emit0("ud2");
             em.b.label(ok_lbl);
         }
+        em.b.note(Kind::Leads(shape_of_elements(ctx, elem_ty)?));
         em.b.emit2(
             "mov",
             Operand::Reg(reg64(addr_reg)),
@@ -7473,23 +7521,30 @@ fn emit_hoisted_elem_addr(
 }
 
 fn emit_length_from_addr(
-    ctx: &ModuleContext<'_>,
+    ctx: &mut ModuleContext<'_>,
     b: &mut FnBuilder,
     leaf_ty: LoweredTypeId,
     addr_reg: u8,
     dst_reg: u8,
 ) -> BackendResult<()> {
     let resolved = ctx.layout.resolve_type_id(leaf_ty)?;
-    match ctx.workspace.type_table().get(resolved) {
+    let table = ctx.workspace.type_table();
+    match table.get(resolved) {
         Some(LoweredType::Array { size: Some(n), .. }) => {
             b.mov_ri(dst_reg, *n as i64);
             Ok(())
         }
         Some(
-            LoweredType::Builtin(LoweredBuiltinType::Str)
+            vector @ (LoweredType::Builtin(LoweredBuiltinType::Str)
             | LoweredType::Vector { .. }
-            | LoweredType::Sequence { .. },
+            | LoweredType::Sequence { .. }),
         ) => {
+            b.note(Kind::Head(match vector {
+                LoweredType::Vector { element_type } | LoweredType::Sequence { element_type } => {
+                    shape_of_elements(ctx, *element_type)?
+                }
+                _ => Shape(Region::Numbers, 1),
+            }));
             b.emit2(
                 "mov",
                 Operand::Reg(reg64(dst_reg)),
@@ -7534,9 +7589,10 @@ fn emit_length_from_addr(
     }
 }
 
-/// Appends the bytes at RSI to the vector at RDI.
-fn emit_vec_push(ctx: &ModuleContext<'_>, b: &mut FnBuilder, stride: u64, align: u64) {
+/// Appends the bytes at RSI to the vector at RDI, whose elements have the `shape`.
+fn emit_vec_push(ctx: &ModuleContext<'_>, b: &mut FnBuilder, align: u64, shape: Shape) {
     const MOST_INLINE: u64 = 256;
+    let Shape(_, stride) = shape;
     if !ctx.optimizes || stride == 0 || stride > MOST_INLINE {
         b.mov_ri(RDX, stride as i64);
         b.mov_ri(RCX, align as i64);
@@ -7547,7 +7603,9 @@ fn emit_vec_push(ctx: &ModuleContext<'_>, b: &mut FnBuilder, stride: u64, align:
     let kept = |off| Operand::Mem(mem_rsp(off, Some(64)));
     let reg = |reg| Operand::Reg(reg64(reg));
     let room = b.fresh_label("room");
+    b.note(Kind::Head(shape));
     b.emit2("mov", reg(RAX), field(8));
+    b.note(Kind::Head(shape));
     b.emit2("cmp", reg(RAX), field(16));
     b.jcc_label("jb", room.clone());
     b.emit_sub_rsp(16);
@@ -7556,17 +7614,22 @@ fn emit_vec_push(ctx: &ModuleContext<'_>, b: &mut FnBuilder, stride: u64, align:
     b.mov_ri(RSI, 1);
     b.mov_ri(RDX, stride as i64);
     b.mov_ri(RCX, align as i64);
+    b.note(Kind::Moves(shape));
     b.call_sym("__fol_rt_vec_grow");
     b.emit2("mov", reg(RDI), kept(0));
     b.emit2("mov", reg(RSI), kept(8));
     b.emit_add_rsp(16);
     b.label(room);
+    b.note(Kind::Head(shape));
     b.emit2("mov", reg(R8), field(8));
     b.emit2("lea", reg(RAX), Operand::Mem(mem_base(R8, 1, Some(64))));
+    b.note(Kind::Head(shape));
     b.emit2("mov", field(8), reg(RAX));
     b.mov_ri(RAX, stride as i64);
     b.emit2("imul", reg(R8), reg(RAX));
-    b.emit2("add", reg(R8), field(0));
+    b.note(Kind::Leads(shape));
+    b.emit2("mov", reg(RAX), field(0));
+    b.emit2("add", reg(R8), reg(RAX));
     b.emit_copy_bytes(R8, RSI, stride);
 }
 
@@ -7609,6 +7672,7 @@ fn emit_container_mutate(
     let stride = elem_layout.stride();
     let align = elem_layout.align.max(1);
     let elem_needs_clone = type_needs_clone(ctx, elem_ty)? || type_needs_drop(ctx, elem_ty)?;
+    let shape = shape_of_elements(ctx, elem_ty)?;
 
     match op {
         ContainerMutateOp::VecPush => {
@@ -7629,12 +7693,12 @@ fn emit_container_mutate(
                     Operand::Mem(mem_rsp(0, Some(64))),
                 );
                 em.b.lea_base(RSI, RSP, 16);
-                emit_vec_push(ctx, &mut em.b, stride, align);
+                emit_vec_push(ctx, &mut em.b, align, shape);
                 em.b.emit_add_rsp(16 + tmp_bytes);
             } else {
                 em.b.mov_rr(RDI, RBX);
                 let _ = emit_load_arg_of_type_addr(ctx, em, args[0], elem_ty, RSI)?;
-                emit_vec_push(ctx, &mut em.b, stride, align);
+                emit_vec_push(ctx, &mut em.b, align, shape);
             }
         }
         ContainerMutateOp::VecPop => {

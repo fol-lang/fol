@@ -54,7 +54,8 @@ impl Carrier<'_> {
         }
         let ins = &self.code.blocks[block as usize].ins[event.at as usize];
         if ins.op == Op::Call {
-            return !self.places.outlives(self.code, ins, &given(ins), &key.0);
+            return !self.places.is_spared(ins, (&key.0, key.1))
+                && !self.places.outlives(self.code, ins, &given(ins), &key.0);
         }
         written(ins).is_some_and(|(mem, bits)| {
             super::passes::may_alias(&self.places, (&mem, bits), (&key.0, key.1))

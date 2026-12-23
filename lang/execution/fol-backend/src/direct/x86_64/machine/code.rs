@@ -2,6 +2,7 @@
 //! numbered values.
 
 use super::inline::InlineBody;
+use super::region::Kind;
 use super::CallNote;
 use asma::ir::{FunctionItem, Instruction, MemAddr, Operand, Reg, RegClass};
 use std::collections::HashMap;
@@ -173,6 +174,7 @@ pub struct Fixed {
 #[derive(Clone, Debug)]
 pub struct Ins {
     pub op: Op,
+    pub kind: Kind,
     pub bits: u16,
     /// The width of the operand of an extension.
     pub from: u16,
@@ -185,6 +187,7 @@ impl Ins {
     pub fn new(op: Op, bits: u16, def: Val, args: [Arg; 3]) -> Self {
         Self {
             op,
+            kind: Kind::Unknown,
             bits,
             from: bits,
             def,
@@ -393,6 +396,8 @@ pub struct Code {
     pub blocks: Vec<Block>,
     /// The registers that hold the addresses of lent parameters at the start.
     pub lent: u32,
+    /// Those of them that lead to a record or container.
+    pub records: u32,
     /// Whether `rdi` holds the address for the result at the start.
     pub returns_into: bool,
     pub objects: Vec<Object>,
@@ -472,10 +477,14 @@ pub struct Frame<'a> {
     pub inlines: &'a HashMap<String, InlineBody>,
     /// What is known about calls, by their position.
     pub notes: &'a HashMap<usize, CallNote>,
+    /// What is known about accesses to the memory, by their position.
+    pub kinds: &'a HashMap<usize, Kind>,
     pub entry: CallShape,
     pub returns: Option<Class>,
     /// The registers with addresses that nothing else leads to.
     pub lent: u32,
+    /// Those of them that lead to a record or container.
+    pub records: u32,
     /// Whether `rdi` holds the address for the result at the start.
     pub returns_into: bool,
     pub epilogue: &'a str,
@@ -511,6 +520,7 @@ pub fn decode(items: &[FunctionItem], frame: &Frame<'_>) -> Result<Code, String>
         code: Code {
             blocks: Vec::new(),
             lent: frame.lent,
+            records: frame.records,
             returns_into: frame.returns_into,
             objects: Vec::new(),
             symbols: Vec::new(),
@@ -682,7 +692,11 @@ impl Decoder<'_> {
             } else {
                 for at in starts[block as usize]..starts[block as usize + 1] {
                     if let FunctionItem::Inst(inst) = &self.items[at] {
+                        let known = ins.len();
                         self.decode(at, inst, &mut scope, &mut ins)?;
+                        if let Some(&kind) = self.frame.kinds.get(&at) {
+                            ins[known..].iter_mut().for_each(|ins| ins.kind = kind);
+                        }
                     }
                 }
                 terms[block as usize]

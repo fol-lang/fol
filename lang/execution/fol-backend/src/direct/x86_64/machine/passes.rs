@@ -1,6 +1,7 @@
 //! Simplifies the values of a routine.
 
 use super::code::{Alu, Arg, Base, Block, Class, Code, Cond, Ins, Mem, Op, Term, Val, NO_VAL};
+use super::region::{Kind, Regions};
 use super::ssa::{loops, prune, rename, Order};
 use crate::direct::x86_64::emit::RDI;
 use std::collections::{HashMap, HashSet};
@@ -1013,6 +1014,7 @@ pub struct Places {
     /// For each value the lent parameter it comes from, if it comes from one.
     /// `MIXED` may come from any.
     from: Vec<Val>,
+    regions: Regions,
 }
 
 const MIXED: Val = NO_VAL - 1;
@@ -1048,7 +1050,12 @@ impl Places {
         let (points, kept) = Self::pieces(code);
         let slots = Slots::new(code, &points, &kept);
         while !lent.is_empty() && Self::follow(code, &slots, &points, &mut from) {}
-        let places = Self { kept, points, from };
+        let places = Self {
+            kept,
+            points,
+            from,
+            regions: Regions::new(code),
+        };
         places.without_leaks(code, &slots, &lent)
     }
 
@@ -1135,6 +1142,15 @@ impl Places {
             Base::Symbol(id) => code.symbols[id as usize].starts_with("__fol_ro_"),
             _ => false,
         }
+    }
+
+    /// Whether a call that only moves the elements of a vector leaves the memory
+    /// as it is.
+    pub fn is_spared(&self, call: &Ins, (mem, bits): (&Mem, u16)) -> bool {
+        const HEAD_BITS: u16 = 192;
+        self.regions.moved(call).is_some_and(|(head, shape)| {
+            self.regions.is_beside(mem, shape) || !may_alias(self, (&head, HEAD_BITS), (mem, bits))
+        })
     }
 
     /// Whether one call leaves the memory as it is.
@@ -1339,6 +1355,9 @@ pub fn may_alias(places: &Places, one: (&Mem, u16), two: (&Mem, u16)) -> bool {
     let apart =
         || a.disp + i64::from(a_bits / 8) <= b.disp || b.disp + i64::from(b_bits / 8) <= a.disp;
     let same_index = a.index == b.index && a.scale == b.scale;
+    if places.regions.are_apart(a, b) {
+        return false;
+    }
     match (a.base, b.base) {
         (Base::Object(x), Base::Object(y)) => x == y && !(same_index && apart()),
         (Base::Object(object), Base::Val(val)) | (Base::Val(val), Base::Object(object)) => {
@@ -1365,19 +1384,27 @@ struct Writes {
     calls: bool,
     /// What the calls get.
     given: Vec<Val>,
+    /// The calls that only move the elements of a vector.
+    moves: Vec<Ins>,
 }
 
 impl Writes {
     fn of(ins: &[Ins]) -> Self {
+        let calls = || ins.iter().filter(|ins| ins.op == Op::Call);
+        let moves = |ins: &&Ins| matches!(ins.kind, Kind::Moves(_));
         Self {
             places: ins.iter().filter_map(written).collect(),
-            calls: ins.iter().any(|ins| ins.op == Op::Call),
-            given: ins.iter().flat_map(given).collect(),
+            calls: calls().any(|ins| !moves(&ins)),
+            given: calls().filter(|ins| !moves(ins)).flat_map(given).collect(),
+            moves: calls().filter(moves).cloned().collect(),
         }
     }
 
     fn touch(&self, code: &Code, places: &Places, mem: &Mem, bits: u16) -> bool {
         self.calls && !places.survives(code, &self.given, mem)
+            || self.moves.iter().any(|call| {
+                !places.is_spared(call, (mem, bits)) && !places.survives(code, &given(call), mem)
+            })
             || self
                 .places
                 .iter()
@@ -1494,7 +1521,9 @@ pub fn reuse(code: &mut Code) -> bool {
             }
             if ins.op == Op::Call {
                 let given = given(ins);
-                known.retain(|(mem, ..)| places.survives(code, &given, mem));
+                known.retain(|(mem, bits, _)| {
+                    places.is_spared(ins, (mem, *bits)) || places.survives(code, &given, mem)
+                });
             }
             if let Some((place, width)) = stores {
                 known.retain(|(mem, bits, _)| !may_alias(&places, (&place, width), (mem, *bits)));
@@ -1579,6 +1608,7 @@ pub fn hoist(code: &mut Code) -> bool {
             writes.places.extend(more.places);
             writes.calls |= more.calls;
             writes.given.extend(more.given);
+            writes.moves.extend(more.moves);
         }
         // Blocks that every round runs before it can leave.
         let leaves: Vec<u32> = found

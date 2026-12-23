@@ -1,7 +1,7 @@
 //! Low-level x86_64 `asma` instruction builders and emission helpers.
 
 use super::super::layout::{TypeLayout, ValueClass};
-use super::machine::CallNote;
+use super::machine::{CallNote, Kind};
 use asma::arch::x86_64::regs::{gpr16, gpr32, gpr64, gpr8, xmm};
 use asma::ir::{FunctionItem, Instruction, MemAddr, Operand, Reg, SymbolRef};
 use asma::target::Arch;
@@ -130,6 +130,8 @@ pub struct FnBuilder {
     pub epilogue_label: String,
     /// What is known about calls, by their position in `items`.
     pub call_notes: HashMap<usize, CallNote>,
+    /// What is known about accesses to the memory, by their position in `items`.
+    pub kinds: HashMap<usize, Kind>,
     /// Whether records of some size are copied and cleared without a loop.
     pub straight: bool,
     next_lbl: usize,
@@ -144,9 +146,15 @@ impl FnBuilder {
             fn_name,
             epilogue_label,
             call_notes: HashMap::new(),
+            kinds: HashMap::new(),
             straight: false,
             next_lbl: 0,
         }
+    }
+
+    /// Tells what the next instruction does with the memory.
+    pub fn note(&mut self, kind: Kind) {
+        self.kinds.insert(self.items.len(), kind);
     }
 
     pub fn fresh_label(&mut self, prefix: &str) -> String {
