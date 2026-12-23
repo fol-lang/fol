@@ -216,6 +216,35 @@ fn __fol_libm_poly(x_hi: u64, x_lo: u64, table: ptr, count: u64, mask: u64) -> u
     ret
 }
 
+// The same in one limb, in rax, for terms that fade quickly.
+fn __fol_libm_poly_short(x: u64, table: ptr, count: u64, mask: u64) -> u64 {
+    mov r8, rcx
+    mov rcx, rdx
+    mov rax, [rsi + 8]
+.term:
+    dec rcx
+    jz .done
+    add rsi, 16
+    mul rdi
+    mov rax, rdx
+    xor rax, r8
+    add rax, [rsi + 8]
+    jmp .term
+.done:
+    ret
+}
+
+// Tells whether a quick significand with its top bit set could round to either
+// side: whether what is cut off lies next to one half.
+fn __fol_libm_in_doubt(hi: u64) -> u64 {
+    and edi, 0x7ff
+    sub rdi, 1008
+    xor eax, eax
+    cmp rdi, 33
+    adc eax, 0
+    ret
+}
+
 // Quotient of two significands as a fraction with its top bit set in rax:rdx.
 // rcx is 1 when the dividend was halved first.
 fn __fol_libm_div(n_hi: u64, n_lo: u64, d_hi: u64, d_lo: u64) -> u64 {
@@ -330,8 +359,9 @@ fn __fol_libm_root(hi: u64, lo: u64) -> u64 {
 }
 
 // Base-2 logarithm of positive finite bits as a wide number in rax:rdx and rcx,
-// with a sign mask in r8. The significand is zero for an argument of one.
-fn __fol_libm_log2(bits: u64) -> u64 {
+// with a sign mask in r8. The significand is zero for an argument of one. The
+// quick way is off by up to 2^-70, or by 2^-61 of a result below 2^-11.
+fn __fol_libm_log2(bits: u64, quick: u64) -> u64 {
     push rbx
     push rbp
     push r12
@@ -339,6 +369,7 @@ fn __fol_libm_log2(bits: u64) -> u64 {
     push r14
     push r15
     sub rsp, 8
+    mov rbp, rsi
     call @__fol_libm_unpack
     // Argument = 2^r12 * m with m in [45/64, 90/64) held over 2^53.
     mov r12, rdx
@@ -375,6 +406,16 @@ fn __fol_libm_log2(bits: u64) -> u64 {
     // log2(1 + z) = 2 z H(z) with H evaluated at the fraction |z|.
     mov rdi, rax
     shr rdi, 11
+    test rbp, rbp
+    jz .long
+    lea rsi, [rip + @__fol_libm_log_poly + 80]
+    mov edx, 7
+    mov rcx, r15
+    not rcx
+    call @__fol_libm_poly_short
+    xor edx, edx
+    jmp .series
+.long:
     mov rsi, rax
     shl rsi, 53
     lea rdx, [rip + @__fol_libm_log_poly]
@@ -382,6 +423,7 @@ fn __fol_libm_log2(bits: u64) -> u64 {
     mov r8, r15
     not r8
     call @__fol_libm_poly
+.series:
     mov rcx, [r13 + 16]
     or rcx, [r14 + 16]
     or rcx, r12
@@ -483,8 +525,12 @@ fn __fol_libm_log2(bits: u64) -> u64 {
 
 // 2 to the power hi:lo * y, where y is a single-limb significand, exp <= 11 the
 // product's exponent and mask all ones for a negative power. Returns a
-// significand in rax:rdx and its exponent in rcx.
-fn __fol_libm_exp2(hi: u64, lo: u64, y: u64, exp: i64, mask: i64) -> u64 {
+// significand in rax:rdx and its exponent in rcx. The quick way is off by up to
+// 2^-60 of the result.
+fn __fol_libm_exp2(hi: u64, lo: u64, y: u64, exp: i64, mask: i64, quick: u64) -> u64 {
+    push rbp
+    sub rsp, 8
+    mov rbp, r9
     push rbx
     push r12
     push r13
@@ -552,6 +598,18 @@ fn __fol_libm_exp2(hi: u64, lo: u64, y: u64, exp: i64, mask: i64) -> u64 {
     mov r14, rdx
     // e^t - 1 = t + t^2 P(t).
     mov rdi, rax
+    test rbp, rbp
+    jz .long
+    lea rsi, [rip + @__fol_libm_exp_poly + 48]
+    mov edx, 6
+    xor ecx, ecx
+    call @__fol_libm_poly_short
+    mul r13
+    mov rax, rdx
+    mul r13
+    add r13, rdx
+    jmp .powers
+.long:
     mov rsi, rdx
     lea rdx, [rip + @__fol_libm_exp_poly]
     mov ecx, 9
@@ -569,6 +627,7 @@ fn __fol_libm_exp2(hi: u64, lo: u64, y: u64, exp: i64, mask: i64) -> u64 {
     call @__fol_libm_mul
     add r14, rdx
     adc r13, rax
+.powers:
     lea r8, [rip + @__fol_libm_exp_coarse]
     mov rsi, [r8 + rbx]
     mov rdi, [r8 + rbx + 8]
@@ -593,6 +652,8 @@ fn __fol_libm_exp2(hi: u64, lo: u64, y: u64, exp: i64, mask: i64) -> u64 {
     pop r13
     pop r12
     pop rbx
+    add rsp, 8
+    pop rbp
     ret
 }
 
@@ -985,7 +1046,7 @@ fn __fol_libm_circular(x: f64, shift: u64) -> f64 {
 fn __fol_libm_log(x: f64, factor: ptr, exp: i64) -> f64 {
     push rbx
     push r12
-    sub rsp, 8
+    sub rsp, 40
     mov rbx, rdi
     mov r12, rsi
     movq rdi, xmm0
@@ -994,24 +1055,52 @@ fn __fol_libm_log(x: f64, factor: ptr, exp: i64) -> f64 {
     jae .special
     test rdi, rdi
     jz .special
+    mov [rsp], rdi
+    mov esi, 1
+.again:
+    mov [rsp + 8], rsi
     call @__fol_libm_log2
     test rax, rax
     jz .zero
-    add r12, rcx
+    // Small logarithms are too coarse the quick way.
+    cmp rcx, -6
+    jge .scale
+    cmp qword ptr [rsp + 8], 0
+    jne .long
+.scale:
+    add rcx, r12
+    mov [rsp + 16], rcx
+    mov [rsp + 24], r8
     test rbx, rbx
-    jz .round
+    jz .check
     mov rdi, rax
     mov rsi, rdx
     mov rdx, [rbx + 8]
     mov rcx, [rbx]
-    mov rbx, r8
     call @__fol_libm_mul
-    mov r8, rbx
+.check:
+    cmp qword ptr [rsp + 8], 0
+    je .round
+    mov rdi, rax
+    mov rsi, rdx
+    mov rdx, [rsp + 16]
+    call @__fol_libm_norm
+    mov [rsp + 16], rcx
+    mov [rsp + 32], rax
+    mov rdi, rax
+    call @__fol_libm_in_doubt
+    test eax, eax
+    mov rax, [rsp + 32]
+    jz .round
+.long:
+    mov rdi, [rsp]
+    xor esi, esi
+    jmp .again
 .round:
     mov rdi, rax
     mov rsi, rdx
-    mov rdx, r12
-    mov rcx, r8
+    mov rdx, [rsp + 16]
+    mov rcx, [rsp + 24]
     shl rcx, 63
     call @__fol_libm_round
     jmp .done
@@ -1037,7 +1126,7 @@ fn __fol_libm_log(x: f64, factor: ptr, exp: i64) -> f64 {
     mov rax, 0xfff0000000000000
     movq xmm0, rax
 .done:
-    add rsp, 8
+    add rsp, 40
     pop r12
     pop rbx
     ret
@@ -1084,6 +1173,11 @@ fn __fol_libm_log(x: f64, factor: ptr, exp: i64) -> f64 {
     mov rdx, 0x4090000000000000
     cmp rax, rdx
     jae .huge
+    push r12
+    sub rsp, 8
+    mov r12d, 1
+.again:
+    mov rdi, rbx
     call @__fol_libm_unpack
     mov rcx, rdx
     mov rdx, rax
@@ -1091,12 +1185,30 @@ fn __fol_libm_log(x: f64, factor: ptr, exp: i64) -> f64 {
     mov rsi, [rip + @__fol_libm_log2e]
     mov r8, rbx
     sar r8, 63
+    mov r9, r12
     call @__fol_libm_exp2
+    test r12, r12
+    jz .round
+    mov [rsp], rax
+    mov rdi, rax
+    call @__fol_libm_in_doubt
+    // Results without a full significand round elsewhere.
+    xor r12d, r12d
+    test eax, eax
+    jnz .again
+    cmp rcx, -1022
+    jl .again
+    mov rax, [rsp]
+    test rax, rax
+    jns .again
+.round:
     mov rdi, rax
     mov rsi, rdx
     mov rdx, rcx
     xor ecx, ecx
     call @__fol_libm_round
+    add rsp, 8
+    pop r12
     pop rbx
     ret
 .huge:
@@ -1149,7 +1261,7 @@ fn __fol_libm_parity(y: u64) -> u64 {
     push r13
     push r14
     push r15
-    sub rsp, 16
+    sub rsp, 32
     movq rbx, xmm0
     movq r12, xmm1
     mov r13, rbx
@@ -1199,7 +1311,15 @@ fn __fol_libm_parity(y: u64) -> u64 {
     test eax, eax
     jz .undefined
 .finite:
-    mov rdi, r13
+    // The quick way is for exponents below 32.
+    mov [rsp + 16], r13
+    mov rax, 0x4040000000000000
+    xor esi, esi
+    cmp r14, rax
+    adc esi, 0
+.again:
+    mov [rsp + 24], rsi
+    mov rdi, [rsp + 16]
     call @__fol_libm_log2
     test rax, rax
     jz .unit
@@ -1221,7 +1341,24 @@ fn __fol_libm_parity(y: u64) -> u64 {
     mov rsi, [rsp + 8]
     mov rdx, rax
     mov r8, r13
+    mov r9, [rsp + 24]
     call @__fol_libm_exp2
+    cmp qword ptr [rsp + 24], 0
+    je .settle
+    mov [rsp], rax
+    mov rdi, rax
+    call @__fol_libm_in_doubt
+    xor esi, esi
+    test eax, eax
+    jnz .again
+    // Results without a full significand round elsewhere.
+    cmp rcx, -1022
+    jl .again
+    mov rax, [rsp]
+    test rax, rax
+    jns .again
+    jmp .round
+.settle:
     // Exact powers and exact ties arise only for |y| below 128: settle the
     // significand onto its leading 113 bits there.
     cmp r14, 7
@@ -1289,7 +1426,7 @@ fn __fol_libm_parity(y: u64) -> u64 {
 .one:
     movq xmm0, r10
 .done:
-    add rsp, 16
+    add rsp, 32
     pop r15
     pop r14
     pop r13
