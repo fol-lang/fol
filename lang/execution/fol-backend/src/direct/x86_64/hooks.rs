@@ -1691,13 +1691,17 @@ pub(super) fn emit_out_str_call(
 ) -> BackendResult<()> {
     em.b.emit_sub_rsp(16);
     body(em, super::emit::RSP)?;
+    let mut replaces = true;
     if let Some(res_id) = res {
         let res_off = em.local_off(res_id)?;
-        em.b.emit2(
-            "mov",
-            Operand::Reg(reg64(RDI)),
-            Operand::Mem(mem_rbp(res_off, Some(64))),
-        );
+        replaces = !em.is_empty_slot(res_id);
+        if replaces {
+            em.b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDI)),
+                Operand::Mem(mem_rbp(res_off, Some(64))),
+            );
+        }
         for word in [0, 8] {
             em.b.emit2(
                 "mov",
@@ -1713,7 +1717,9 @@ pub(super) fn emit_out_str_call(
             Operand::Mem(mem_rsp(0, Some(64))),
         );
     }
-    em.b.call_sym("fol_rt_str_release");
+    if replaces {
+        em.b.call_sym("fol_rt_str_release");
+    }
     em.b.emit_add_rsp(16);
     Ok(())
 }

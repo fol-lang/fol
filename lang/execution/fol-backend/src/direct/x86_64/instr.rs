@@ -9,6 +9,7 @@ use super::emit::{
 use super::helpers;
 use super::hooks::{self, CmpKind};
 use super::logic;
+use super::owned::{local_owns, Bits, Facts, OwnedPlan};
 use super::{make_asma_function, ModuleContext};
 use crate::direct::eligibility::{classify_hosted_std_fast_path, StdFastPathKind};
 use crate::direct::layout::{
@@ -44,6 +45,13 @@ pub struct RoutineEmitter<'a> {
     pub emptied: Vec<LoweredLocalId>,
     /// Frame offset of the record that lets an attempt clean this routine up.
     pub cleanup_off: Option<i64>,
+    owned: OwnedPlan,
+    /// The planned locals that may hold a value at this point.
+    full: Bits,
+    /// The locals whose value the current instruction may take.
+    ending: Vec<LoweredLocalId>,
+    /// The locals of `ending` whose value was taken.
+    taken: Vec<LoweredLocalId>,
 }
 
 /// Bytes of a cleanup record, laid out as in the runtime's `cleanup.asm`.
@@ -89,6 +97,11 @@ impl<'a> RoutineEmitter<'a> {
         if self.unset_owners.contains_key(&id) {
             self.emptied.push(id);
         }
+    }
+
+    /// Whether the slot of the local has nothing to release here.
+    pub(super) fn is_empty_slot(&self, id: LoweredLocalId) -> bool {
+        self.taken.contains(&id) || self.owned.index_of(id).is_some_and(|at| !self.full.has(at))
     }
 
     pub fn is_mutex_local(&self, id: LoweredLocalId) -> bool {
@@ -751,14 +764,13 @@ pub(crate) fn locals_read_unset(
     Ok(read_before_def)
 }
 
-fn compute_zero_init_needs(
-    ctx: &mut ModuleContext<'_>,
+/// Finds the locals that are read before they are set and plans the release of
+/// what the others own.
+fn plan_owned_locals(
+    ctx: &ModuleContext<'_>,
     routine: &LoweredRoutine,
     frame: &FrameLayout,
-    regalloc: &RoutineRegAlloc,
-    elided_const_locals: &HashSet<LoweredLocalId>,
-) -> BackendResult<ZeroInitNeeds> {
-    let param_set: HashSet<LoweredLocalId> = routine.params.iter().copied().collect();
+) -> BackendResult<(HashSet<LoweredLocalId>, OwnedPlan)> {
     let is_full_store_local =
         |local: LoweredLocalId, value: LoweredLocalId| -> BackendResult<bool> {
             let dst_is_mut_bor = routine
@@ -781,6 +793,42 @@ fn compute_zero_init_needs(
             Ok(src_is_bor)
         };
     let read_before_def = locals_read_unset(routine, is_full_store_local)?;
+    let mut apart = read_before_def.clone();
+    apart.extend(frame.mutex_guard_offsets.keys());
+    for local in routine.locals.iter() {
+        if holds_handle(ctx, routine, local.id)? {
+            apart.insert(local.id);
+        }
+    }
+    for block in routine.blocks.iter() {
+        if let Some(LoweredTerminator::Switch { cases, .. }) = &block.terminator {
+            apart.extend(cases.iter().filter_map(|(case, _)| match case {
+                LoweredSwitchCase::EntryVariant {
+                    payload_binding, ..
+                } => *payload_binding,
+                _ => None,
+            }));
+        }
+    }
+    let facts = Facts {
+        params: routine.params.iter().copied().collect(),
+        apart: &apart,
+        interrupted: ctx.contained_cleanup,
+    };
+    let owned = OwnedPlan::build(ctx, routine, facts)?;
+    Ok((read_before_def, owned))
+}
+
+fn compute_zero_init_needs(
+    ctx: &mut ModuleContext<'_>,
+    routine: &LoweredRoutine,
+    frame: &FrameLayout,
+    regalloc: &RoutineRegAlloc,
+    elided_const_locals: &HashSet<LoweredLocalId>,
+    read_before_def: &HashSet<LoweredLocalId>,
+    owned: &OwnedPlan,
+) -> BackendResult<ZeroInitNeeds> {
+    let param_set: HashSet<LoweredLocalId> = routine.params.iter().copied().collect();
     let mut zero_stack_slots: Vec<(i64, u64)> = Vec::new();
     let mut zero_promoted_regs: Vec<u8> = Vec::new();
     let mut zero_promoted_xmm_regs: Vec<(u8, u16)> = Vec::new();
@@ -813,11 +861,11 @@ fn compute_zero_init_needs(
         }
         let is_mutex = frame.mutex_guard_offsets.contains_key(&id);
         let is_rec = routine.recoverable_error_type(id).is_some();
-        let needs_drop = match local.type_id {
-            Some(ty) => type_needs_drop(ctx, ty)?,
-            None => false,
+        let released_unset = match owned.index_of(id) {
+            Some(_) => owned.zeroed.contains(&id),
+            None => local_owns(ctx, routine, id)?,
         };
-        if is_mutex || is_rec || needs_drop || read_before_def.contains(&id) {
+        if is_mutex || released_unset || read_before_def.contains(&id) {
             if let Some(&off) = frame.local_offsets.get(&id) {
                 zero_stack_slots.push((off, layout.size));
             }
@@ -946,6 +994,15 @@ pub fn emit_routine_with_name(
     };
     let (sender_drops_after, sender_block_entry_drops) =
         compute_sender_last_use_drops(ctx, routine)?;
+    let (read_unset, owned) = plan_owned_locals(ctx, routine, &frame)?;
+    let mut drops_after = sender_drops_after;
+    for (&id, locals) in &owned.ends_after {
+        drops_after.entry(id).or_default().extend(locals);
+    }
+    let mut entry_drops = sender_block_entry_drops;
+    for (&id, locals) in &owned.ends_at {
+        entry_drops.entry(id).or_default().extend(locals);
+    }
     let (known_int_consts, _single_def_consts, read_counts) =
         analyze_routine_consts_and_reads(routine, &frame);
     let elided_const_locals = compute_elided_const_locals(ctx, routine, &frame, &known_int_consts);
@@ -957,7 +1014,7 @@ pub fn emit_routine_with_name(
         has_sret,
         &elided_const_locals,
         opt_hints.as_ref(),
-        Some((&sender_drops_after, &sender_block_entry_drops)),
+        Some((&drops_after, &entry_drops)),
     )?;
     let mut excluded_from_frame: HashSet<LoweredLocalId> = elided_const_locals.clone();
     excluded_from_frame.extend(regalloc.bindings.keys().copied());
@@ -969,7 +1026,15 @@ pub fn emit_routine_with_name(
         promoted_regs: zero_promoted_regs,
         promoted_xmm_regs: zero_promoted_xmm_regs,
         unset_owners,
-    } = compute_zero_init_needs(ctx, routine, &frame, &regalloc, &elided_const_locals)?;
+    } = compute_zero_init_needs(
+        ctx,
+        routine,
+        &frame,
+        &regalloc,
+        &elided_const_locals,
+        &read_unset,
+        &owned,
+    )?;
 
     let mut em = RoutineEmitter {
         routine,
@@ -983,23 +1048,31 @@ pub fn emit_routine_with_name(
         unset_owners,
         emptied: Vec::new(),
         cleanup_off: None,
+        owned,
+        full: Bits::default(),
+        ending: Vec::new(),
+        taken: Vec::new(),
     };
 
     // Zero only stack slots that may be read or dropped before initialization.
     if !zero_stack_slots.is_empty() && em.frame.frame_size > 0 {
-        let total_zero_bytes: u64 = zero_stack_slots.iter().map(|&(_, sz)| sz).sum();
-        if zero_stack_slots.len() > 6 || total_zero_bytes * 2 >= em.frame.frame_size {
-            em.b.lea_rbp(R10, -(16 + em.frame.frame_size as i64));
-            em.b.emit_zero_bytes(R10, em.frame.frame_size);
-        } else {
-            for (off, sz) in zero_stack_slots {
-                if sz <= 8 && matches!(sz, 1 | 2 | 4 | 8) {
-                    em.b.mov_ri(RAX, 0);
-                    em.b.store_gpr_to_mem(RBP, off, RAX, sz);
-                } else {
-                    em.b.lea_rbp(R10, off);
-                    em.b.emit_zero_bytes(R10, sz);
-                }
+        // Slots that lie close together are zeroed as one.
+        let mut spans: Vec<(i64, i64)> = Vec::new();
+        for (off, sz) in zero_stack_slots {
+            let end = off + sz as i64;
+            match spans.last_mut() {
+                Some((_, last)) if off <= *last + 16 => *last = end.max(*last),
+                _ => spans.push((off, end)),
+            }
+        }
+        for (off, end) in spans {
+            let sz = (end - off) as u64;
+            if matches!(sz, 1 | 2 | 4 | 8) {
+                em.b.mov_ri(RAX, 0);
+                em.b.store_gpr_to_mem(RBP, off, RAX, sz);
+            } else {
+                em.b.lea_rbp(R10, off);
+                em.b.emit_zero_bytes(R10, sz);
             }
         }
     }
@@ -1129,13 +1202,12 @@ pub fn emit_routine_with_name(
         let next_block = (b_idx + 1 < n_blocks).then_some(LoweredBlockId(b_idx + 1));
         let lbl = em.block_label(block.id);
         em.b.label(lbl);
-        if let Some(entry_drops) = sender_block_entry_drops.get(&block.id) {
-            for &lid in entry_drops {
-                emit_drop_local_slot(ctx, &mut em, lid)?;
-            }
+        em.full = em.owned.full_at(block.id);
+        for &lid in entry_drops.get(&block.id).into_iter().flatten() {
+            emit_end_local(ctx, &mut em, lid)?;
         }
 
-        let fused_cmp = detect_fused_cmp_branch(ctx, &em, block, &sender_drops_after)?;
+        let fused_cmp = detect_fused_cmp_branch(ctx, &em, block, &drops_after)?;
         let emit_len = if fused_cmp.is_some() {
             block.instructions.len() - 1
         } else {
@@ -1144,21 +1216,14 @@ pub fn emit_routine_with_name(
 
         let mut i_idx = 0usize;
         while i_idx < emit_len {
-            if let Some(fused_alu) = detect_fused_hoisted_index_alu(
-                ctx,
-                &em,
-                block,
-                i_idx,
-                emit_len,
-                &sender_drops_after,
-            )? {
+            if let Some(fused_alu) =
+                detect_fused_hoisted_index_alu(ctx, &em, block, i_idx, emit_len, &drops_after)?
+            {
                 let consumed = fused_alu.consumed;
                 let alu_iid = fused_alu.alu_iid;
                 emit_fused_hoisted_index_alu(ctx, &mut em, fused_alu)?;
-                if let Some(to_drop) = sender_drops_after.get(&alu_iid) {
-                    for &lid in to_drop {
-                        emit_drop_local_slot(ctx, &mut em, lid)?;
-                    }
+                for &lid in drops_after.get(&alu_iid).into_iter().flatten() {
+                    emit_end_local(ctx, &mut em, lid)?;
                 }
                 i_idx += consumed;
                 continue;
@@ -1176,13 +1241,14 @@ pub fn emit_routine_with_name(
                     continue;
                 }
             }
+            em.ending = em.owned.takeable(instr);
             emit_instruction(ctx, &mut em, instr)?;
             emit_default_emptied(ctx, &mut em)?;
-            if let Some(to_drop) = sender_drops_after.get(&instr_id) {
-                for &lid in to_drop {
-                    emit_drop_local_slot(ctx, &mut em, lid)?;
-                }
+            em.owned.follow(instr, &mut em.full);
+            for &lid in drops_after.get(&instr_id).into_iter().flatten() {
+                emit_end_local(ctx, &mut em, lid)?;
             }
+            em.taken.clear();
             i_idx += 1;
         }
 
@@ -1208,7 +1274,9 @@ pub fn emit_routine_with_name(
         if let Some(fused) = fused_cmp {
             emit_fused_cmp_branch(ctx, &mut em, fused, next_block)?;
         } else if let Some(term) = &block.terminator {
+            em.ending = em.owned.returned(block.id).into_iter().collect();
             emit_terminator(ctx, &mut em, term, next_block)?;
+            em.taken.clear();
         }
     }
 
@@ -1267,6 +1335,19 @@ fn emit_default_emptied(
     for local in std::mem::take(&mut em.emptied) {
         let off = em.local_off(local)?;
         emit_default_local_at(ctx, em, em.unset_owners[&local], RBP, off)?;
+    }
+    Ok(())
+}
+
+/// Releases what a local holds, if anything, for the last time.
+fn emit_end_local(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    local: LoweredLocalId,
+) -> BackendResult<()> {
+    emit_drop_local_slot(ctx, em, local)?;
+    if let Some(at) = em.owned.index_of(local) {
+        em.full.cut(at);
     }
     Ok(())
 }
@@ -2014,6 +2095,9 @@ pub fn emit_drop_local_slot(
     em: &mut RoutineEmitter<'_>,
     local_id: LoweredLocalId,
 ) -> BackendResult<()> {
+    if em.is_empty_slot(local_id) {
+        return Ok(());
+    }
     if em.is_mutex_local(local_id) {
         emit_unlock_mutex_local(em, local_id)?;
         let off = em.local_off(local_id)?;
@@ -2139,10 +2223,7 @@ fn emit_instruction(
                     return Ok(());
                 }
                 let res_ty = em.local_type(res_id)?;
-                em.b.lea_rbp(R10, dst_off);
-                em.b.lea_rbp(R11, src_off);
-                emit_assign_local_at(ctx, em, *src_id, res_ty, R10, R11)?;
-                return Ok(());
+                return emit_assign_slot(ctx, em, res_id, *src_id, res_ty);
             }
             if let Some((dst_xmm, bits)) = em.xmm_of(res_id) {
                 if let LoweredOperand::Float(raw_bits) = op {
@@ -2378,13 +2459,12 @@ fn emit_instruction(
                     "StoreLocal missing lowered type",
                 )
             })?;
-            em.b.lea_rbp(R10, dst_off);
             if src_is_mutex {
+                em.b.lea_rbp(R10, dst_off);
                 emit_load_mutex_guard_ptr(em, *value, R11)?;
-            } else {
-                em.b.lea_rbp(R11, src_off);
+                return emit_assign_local_at(ctx, em, *value, val_ty, R10, R11);
             }
-            emit_assign_local_at(ctx, em, *value, val_ty, R10, R11)
+            emit_assign_slot(ctx, em, *local, *value, val_ty)
         }
         LoweredInstrKind::DropLocal { local } => {
             emit_drop_local_slot(ctx, em, *local)?;
@@ -2457,7 +2537,7 @@ fn emit_instruction(
                         let res_off = em.local_off(res_id)?;
                         em.b.lea_rbp(R10, res_off);
                         em.b.lea_rbp(R11, op_off + rec.payload_offset as i64);
-                        emit_deep_clone_value_at(ctx, &mut em.b, ot, R10, R11)?;
+                        emit_unwrap_payload(ctx, em, *operand, ot, rec.ok_layout.size)?;
                     }
                 }
             }
@@ -2489,7 +2569,7 @@ fn emit_instruction(
                     let res_off = em.local_off(res_id)?;
                     em.b.lea_rbp(R10, res_off);
                     em.b.lea_rbp(R11, op_off + rec.payload_offset as i64);
-                    emit_deep_clone_value_at(ctx, &mut em.b, err_ty, R10, R11)?;
+                    emit_unwrap_payload(ctx, em, *operand, err_ty, rec.err_layout.size)?;
                 }
             }
             Ok(())
@@ -2587,7 +2667,14 @@ fn emit_instruction(
                                 );
                             }
                             em.b.lea_rbp(R10, res_off);
-                            emit_deep_clone_value_at(ctx, &mut em.b, res_ty, R10, R11)?;
+                            if em.ending.contains(operand)
+                                && resolved_shell == ctx.layout.resolve_type_id(op_ty)?
+                                && payload_is_owned == res_is_owned
+                            {
+                                emit_unwrap_payload(ctx, em, *operand, res_ty, pl.size)?;
+                            } else {
+                                emit_deep_clone_value_at(ctx, &mut em.b, res_ty, R10, R11)?;
+                            }
                         }
                     }
                 }
@@ -2716,7 +2803,15 @@ fn emit_instruction(
                 let _ = emit_load_place_base_addr(ctx, em, *base, R11)?;
                 em.b.lea_base(R11, R11, f.offset as i64);
                 em.b.lea_rbp(R10, res_off);
-                emit_deep_clone_value_at(ctx, &mut em.b, f.type_id, R10, R11)?;
+                let base_id = ctx.layout.resolve_type_id(em.local_type(*base)?)?;
+                if em.ending.contains(base)
+                    && base_id == ctx.layout.resolve_type_id(base_ty)?
+                    && type_needs_drop(ctx, f.type_id)?
+                {
+                    emit_take_value_at(&mut em.b, R10, R11, f.layout.size);
+                } else {
+                    emit_deep_clone_value_at(ctx, &mut em.b, f.type_id, R10, R11)?;
+                }
             }
             Ok(())
         }
@@ -5345,6 +5440,53 @@ fn local_transfers_ownership(
     Ok(type_needs_drop(ctx, resolved)? || type_needs_clone(ctx, resolved)?)
 }
 
+/// Whether the current instruction is the last use of `local` and may take its
+/// value into storage of `type_id`.
+fn takes_last_use(
+    ctx: &ModuleContext<'_>,
+    em: &RoutineEmitter<'_>,
+    local: LoweredLocalId,
+    type_id: LoweredTypeId,
+) -> BackendResult<bool> {
+    Ok(em.ending.contains(&local)
+        && !em.taken.contains(&local)
+        && em.routine.recoverable_error_type(local).is_none()
+        && ctx.layout.resolve_type_id(em.local_type(local)?)?
+            == ctx.layout.resolve_type_id(type_id)?)
+}
+
+/// Moves the value of a local that ends here from `[src_reg]` to `[dst_reg]`.
+fn emit_take_ending_at(
+    em: &mut RoutineEmitter<'_>,
+    local: LoweredLocalId,
+    dst_reg: u8,
+    src_reg: u8,
+    size: u64,
+) {
+    if em.owned.zeroed.contains(&local) {
+        emit_take_value_at(&mut em.b, dst_reg, src_reg, size);
+    } else {
+        em.b.emit_copy_bytes(dst_reg, src_reg, size);
+    }
+    em.taken.push(local);
+}
+
+/// Fills uninitialized storage at `[R10]` with the payload at `[R11]` of the
+/// carrier `operand`, which is taken if the carrier ends here.
+fn emit_unwrap_payload(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    operand: LoweredLocalId,
+    type_id: LoweredTypeId,
+    size: u64,
+) -> BackendResult<()> {
+    if em.ending.contains(&operand) {
+        emit_take_ending_at(em, operand, R10, R11, size);
+        return Ok(());
+    }
+    emit_deep_clone_value_at(ctx, &mut em.b, type_id, R10, R11)
+}
+
 /// Moves the bytes at `[src_reg]` to `[dst_reg]` and zeroes the source.
 fn emit_take_value_at(b: &mut FnBuilder, dst_reg: u8, src_reg: u8, size: u64) {
     b.emit_sub_rsp(16);
@@ -5369,13 +5511,41 @@ fn emit_transfer_local_at(
     dst_reg: u8,
     src_reg: u8,
 ) -> BackendResult<()> {
+    let size = ctx.layout.layout_of(type_id)?.size;
+    if takes_last_use(ctx, em, local, type_id)? {
+        emit_take_ending_at(em, local, dst_reg, src_reg, size);
+        return Ok(());
+    }
     if local_transfers_ownership(ctx, em, local, type_id)? {
         em.note_emptied(local);
-        let size = ctx.layout.layout_of(type_id)?.size;
         emit_take_value_at(&mut em.b, dst_reg, src_reg, size);
         return Ok(());
     }
     emit_deep_clone_value_at(ctx, &mut em.b, type_id, dst_reg, src_reg)
+}
+
+/// Replaces the value in the slot of `dst` with the one in the slot of `src`.
+fn emit_assign_slot(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    dst: LoweredLocalId,
+    src: LoweredLocalId,
+    type_id: LoweredTypeId,
+) -> BackendResult<()> {
+    let (dst_off, src_off) = (em.local_off(dst)?, em.local_off(src)?);
+    let resolved = ctx.layout.resolve_type_id(type_id)?;
+    let same = ctx.layout.resolve_type_id(em.local_type(dst)?)? == resolved
+        && ctx.layout.resolve_type_id(em.local_type(src)?)? == resolved;
+    if same {
+        emit_drop_local_slot(ctx, em, dst)?;
+    }
+    em.b.lea_rbp(R10, dst_off);
+    em.b.lea_rbp(R11, src_off);
+    if same {
+        emit_transfer_local_at(ctx, em, src, type_id, R10, R11)
+    } else {
+        emit_assign_local_at(ctx, em, src, type_id, R10, R11)
+    }
 }
 
 /// Replaces the value at `[dst_reg]` with the one `local` holds at
@@ -5388,6 +5558,27 @@ fn emit_assign_local_at(
     dst_reg: u8,
     src_reg: u8,
 ) -> BackendResult<()> {
+    if takes_last_use(ctx, em, local, type_id)? {
+        let size = ctx.layout.layout_of(type_id)?.size;
+        if type_needs_drop(ctx, type_id)? {
+            em.b.emit_sub_rsp(16);
+            em.b.store_gpr_to_mem(RSP, 0, dst_reg, 8);
+            em.b.store_gpr_to_mem(RSP, 8, src_reg, 8);
+            emit_drop_value_at(ctx, &mut em.b, type_id, dst_reg)?;
+            for (reg, off) in [(R10, 0), (R11, 8)] {
+                em.b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(reg)),
+                    Operand::Mem(mem_rsp(off, Some(64))),
+                );
+            }
+            em.b.emit_add_rsp(16);
+            emit_take_ending_at(em, local, R10, R11, size);
+        } else {
+            emit_take_ending_at(em, local, dst_reg, src_reg, size);
+        }
+        return Ok(());
+    }
     let takes = local_transfers_ownership(ctx, em, local, type_id)?;
     if takes {
         em.note_emptied(local);
@@ -6728,7 +6919,16 @@ fn is_handle_local(
     if em.routine.recoverable_error_type(local).is_some() {
         return Ok(false);
     }
-    let Some(ty) = em.routine.locals.get(local).and_then(|l| l.type_id) else {
+    holds_handle(ctx, em.routine, local)
+}
+
+/// Whether the type of the local is an end of a task or channel.
+fn holds_handle(
+    ctx: &ModuleContext<'_>,
+    routine: &LoweredRoutine,
+    local: LoweredLocalId,
+) -> BackendResult<bool> {
+    let Some(ty) = routine.locals.get(local).and_then(|l| l.type_id) else {
         return Ok(false);
     };
     Ok(matches!(
@@ -6756,6 +6956,7 @@ fn emit_routine_cleanup(
     let body = std::mem::replace(&mut em.b, FnBuilder::new(name.clone()));
     em.b.emit_prologue(0);
     em.b.lea_base(RBP, RDI, -record_off);
+    em.owned = OwnedPlan::default();
     let mut handles = Vec::new();
     let mut values = Vec::new();
     for local in em.routine.locals.iter() {
@@ -6794,10 +6995,17 @@ fn emit_drop_all_rc_locals_on_exit(
     ctx: &mut ModuleContext<'_>,
     em: &mut RoutineEmitter<'_>,
 ) -> BackendResult<()> {
-    if em.cleanup_off.is_none() && !routine_owns_values(ctx, em)? {
+    let mut local_ids = Vec::new();
+    for local in em.routine.locals.iter() {
+        if !em.is_empty_slot(local.id)
+            && (em.is_mutex_local(local.id) || local_owns(ctx, em.routine, local.id)?)
+        {
+            local_ids.push(local.id);
+        }
+    }
+    if em.cleanup_off.is_none() && local_ids.is_empty() {
         return Ok(());
     }
-    let local_ids: Vec<LoweredLocalId> = em.routine.locals.iter().map(|l| l.id).collect();
     let save_ret = matches!(em.frame.abi.return_loc, ReturnLoc::GprRax | ReturnLoc::Xmm0);
     if save_ret {
         em.b.emit_sub_rsp(16);
