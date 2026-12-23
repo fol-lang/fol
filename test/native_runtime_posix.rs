@@ -384,7 +384,6 @@ fn build_library() -> Option<PathBuf> {
         .args(["code", "build"])
         .current_dir(&package)
         .env("NO_COLOR", "1")
-        .env("FOL_BACKEND", "direct")
         .env("FOL_CACHE_DIR", root.join("cache"))
         .output()
         .expect("run folc");

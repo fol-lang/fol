@@ -167,7 +167,6 @@ pub fn library<T: Table>() -> &'static Path {
             .args(["code", "build"])
             .current_dir(&package)
             .env("NO_COLOR", "1")
-            .env("FOL_BACKEND", "direct")
             .env("FOL_CACHE_DIR", scratch().join("cache")));
         let archive = package.join(".fol/install/lib/libfol_runtime_fol.a");
         let undefined = run(Command::new("nm").arg("-u").arg(&archive));

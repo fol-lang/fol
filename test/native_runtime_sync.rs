@@ -209,7 +209,6 @@ fn library() -> &'static Path {
             .args(["code", "build"])
             .current_dir(&package)
             .env("NO_COLOR", "1")
-            .env("FOL_BACKEND", "direct")
             .env("FOL_CACHE_DIR", fixture.path().join("cache")));
         let archive = package.join(".fol/install/lib/libfol_runtime_fol.a");
         let undefined = run(Command::new("nm").arg("-u").arg(&archive));
@@ -2097,7 +2096,6 @@ fn example_programs_run() {
             .arg(root.join("lang/library"))
             .current_dir(&package)
             .env("NO_COLOR", "1")
-            .env("FOL_BACKEND", "direct")
             .env("FOL_CACHE_DIR", fixture.path().join("cache")));
         let mut programs = std::fs::read_dir(package.join(".fol/install/bin")).unwrap();
         let program = programs.next().expect("an installed program").unwrap();
