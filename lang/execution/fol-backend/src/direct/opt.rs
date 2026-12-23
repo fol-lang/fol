@@ -4,11 +4,11 @@ use super::eligibility::{classify_hosted_std_fast_path, DirectEligibilityPlan};
 use crate::BackendBuildProfile;
 use fol_intrinsics::intrinsic_by_id;
 use fol_lower::{
-    IdTable, LoweredBinaryOp, LoweredBlock, LoweredBlockId, LoweredBuiltinType, LoweredInstr,
-    LoweredInstrId, LoweredInstrKind, LoweredLinearKind, LoweredLocal, LoweredLocalId,
-    LoweredOperand, LoweredPlaceProj, LoweredQueryRelation, LoweredRoutine, LoweredRoutineId,
-    LoweredSwitchCase, LoweredTerminator, LoweredType, LoweredTypeDeclKind, LoweredTypeId,
-    LoweredTypeTable, LoweredUnaryOp, LoweredWorkspace,
+    IdTable, LoweredBinaryOp, LoweredBlock, LoweredBlockId, LoweredBuiltinType, LoweredGlobalId,
+    LoweredGlobalInit, LoweredInstr, LoweredInstrId, LoweredInstrKind, LoweredLinearKind,
+    LoweredLocal, LoweredLocalId, LoweredOperand, LoweredPlaceProj, LoweredQueryRelation,
+    LoweredRoutine, LoweredRoutineId, LoweredSwitchCase, LoweredTerminator, LoweredType,
+    LoweredTypeDeclKind, LoweredTypeId, LoweredTypeTable, LoweredUnaryOp, LoweredWorkspace,
 };
 use fol_resolver::{PackageIdentity, SymbolId};
 use fol_types::IntWidth;
@@ -42,6 +42,7 @@ pub fn optimize_direct_workspace(
     let type_info = TypeInfo::from_workspace(workspace);
     let pointer_width = workspace.pointer_width();
 
+    write_out_constants(workspace, &type_info);
     let inlined_any = inline_small_routines(workspace, plan, &type_info, profile);
     if inlined_any {
         recompute_reachable_routines(workspace, plan);
@@ -81,6 +82,73 @@ pub fn optimize_direct_workspace(
         }
     }
     hints
+}
+
+/// Replaces the loads of globals that always hold the same number by the number.
+fn write_out_constants(workspace: &mut LoweredWorkspace, type_info: &TypeInfo) {
+    let mut known: HashMap<LoweredGlobalId, (LoweredTypeId, LoweredOperand)> = HashMap::new();
+    let mut names = HashMap::new();
+    let mut links = Vec::new();
+    for package in workspace.packages() {
+        for global in package.global_decls.values() {
+            names.insert((package.identity.clone(), global.symbol_id), global.id);
+            let is_number = matches!(
+                type_info.table.get(global.type_id),
+                Some(LoweredType::Builtin(
+                    LoweredBuiltinType::Int(_)
+                        | LoweredBuiltinType::Float(_)
+                        | LoweredBuiltinType::Bool
+                        | LoweredBuiltinType::Char(_)
+                ))
+            );
+            if global.mutable || !is_number {
+                continue;
+            }
+            match &global.initializer {
+                Some(LoweredGlobalInit::Operand(
+                    operand @ (LoweredOperand::Int(_)
+                    | LoweredOperand::UInt(_)
+                    | LoweredOperand::Float(_)
+                    | LoweredOperand::Bool(_)
+                    | LoweredOperand::Char(_)),
+                )) => {
+                    known.insert(global.id, (global.type_id, operand.clone()));
+                }
+                Some(LoweredGlobalInit::GlobalRef { package, symbol }) => {
+                    links.push((global.id, global.type_id, (package.clone(), *symbol)));
+                }
+                _ => {}
+            }
+        }
+    }
+    for _ in 0..links.len() {
+        let before = known.len();
+        for (id, type_id, target) in &links {
+            let found = names.get(target).and_then(|target| known.get(target));
+            if let Some(same) = found.filter(|(other, _)| other == type_id) {
+                known.insert(*id, same.clone());
+            }
+        }
+        if known.len() == before {
+            break;
+        }
+    }
+    for package in workspace.packages_mut() {
+        for routine in package.routine_decls.values_mut() {
+            let locals = &routine.locals;
+            for instr in routine.instructions.iter_mut() {
+                let LoweredInstrKind::LoadGlobal { global } = &instr.kind else {
+                    continue;
+                };
+                let result = instr.result.and_then(|result| locals.get(result)?.type_id);
+                if let Some((type_id, operand)) = known.get(global) {
+                    if result == Some(*type_id) {
+                        instr.kind = LoweredInstrKind::Const(operand.clone());
+                    }
+                }
+            }
+        }
+    }
 }
 
 struct TypeInfo {
@@ -687,7 +755,7 @@ fn mark_instr_written(instr: &LoweredInstr, defined: &mut HashSet<LoweredLocalId
 }
 
 /// The most instructions of a routine that is written out in callers of any size.
-const ALWAYS_SMALL: usize = 12;
+const ALWAYS_SMALL: usize = 24;
 
 /// The most instructions of a routine that is written out at its only call.
 const MOST_CALLED_ONCE: usize = 200;
