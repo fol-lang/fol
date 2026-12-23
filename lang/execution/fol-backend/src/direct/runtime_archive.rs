@@ -132,6 +132,11 @@ const C_ENTRIES: &[&str] = &[
     "signal_record",
 ];
 
+/// The modules of the runtime with their sources.
+pub fn runtime_sources() -> &'static [(&'static str, &'static str)] {
+    LINUX_MODULES
+}
+
 /// This crate's manifest, which pins the assembler revision.
 const ASSEMBLER_PIN: &str = include_str!("../../Cargo.toml");
 

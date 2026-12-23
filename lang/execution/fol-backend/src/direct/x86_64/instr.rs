@@ -9,7 +9,8 @@ use super::emit::{
 use super::helpers;
 use super::hooks::{self, CmpKind};
 use super::logic;
-use super::owned::{local_owns, Bits, Facts, OwnedPlan};
+use super::machine::{known_shape, optimize, shape_of, CallNote, Frame};
+use super::owned::{bound_locals, local_owns, Bits, Facts, OwnedPlan};
 use super::{make_asma_function, ModuleContext};
 use crate::direct::eligibility::{classify_hosted_std_fast_path, StdFastPathKind};
 use crate::direct::layout::{
@@ -665,6 +666,7 @@ pub(crate) fn locals_read_unset(
     let param_set: HashSet<LoweredLocalId> = routine.params.iter().copied().collect();
     let n_blocks = routine.blocks.len();
     let cfg = CfgInfo::build(routine);
+    let bound = bound_locals(routine, &cfg);
 
     // Forward must-def analysis from entry_block.
     let mut def_in: Vec<Option<HashSet<LoweredLocalId>>> = vec![None; n_blocks];
@@ -689,9 +691,10 @@ pub(crate) fn locals_read_unset(
                         });
                     }
                 }
-                let Some(m) = merged else {
+                let Some(mut m) = merged else {
                     continue;
                 };
+                m.extend(bound.get(&LoweredBlockId(b_idx)));
                 def_in[b_idx] = Some(m.clone());
                 m
             };
@@ -800,12 +803,13 @@ fn plan_owned_locals(
             apart.insert(local.id);
         }
     }
+    let bound = bound_locals(routine, &CfgInfo::build(routine));
     for block in routine.blocks.iter() {
         if let Some(LoweredTerminator::Switch { cases, .. }) = &block.terminator {
-            apart.extend(cases.iter().filter_map(|(case, _)| match case {
+            apart.extend(cases.iter().filter_map(|(case, target)| match case {
                 LoweredSwitchCase::EntryVariant {
                     payload_binding, ..
-                } => *payload_binding,
+                } if !bound.contains_key(target) => *payload_binding,
                 _ => None,
             }));
         }
@@ -1053,6 +1057,7 @@ pub fn emit_routine_with_name(
         ending: Vec::new(),
         taken: Vec::new(),
     };
+    em.b.straight = ctx.optimizes;
 
     // Zero only stack slots that may be read or dropped before initialization.
     if !zero_stack_slots.is_empty() && em.frame.frame_size > 0 {
@@ -1061,7 +1066,7 @@ pub fn emit_routine_with_name(
         for (off, sz) in zero_stack_slots {
             let end = off + sz as i64;
             match spans.last_mut() {
-                Some((_, last)) if off <= *last + 16 => *last = end.max(*last),
+                Some((_, last)) if off <= *last + 16 && !ctx.optimizes => *last = end.max(*last),
                 _ => spans.push((off, end)),
             }
         }
@@ -1283,6 +1288,30 @@ pub fn emit_routine_with_name(
     if let Some(record_off) = em.cleanup_off {
         let cleanup = emit_routine_cleanup(ctx, &mut em, record_off)?;
         ctx.text.functions.push(cleanup);
+    }
+
+    if ctx.optimizes && em.cleanup_off.is_none() {
+        let slots = &em.frame.local_layouts;
+        let locals = em.frame.local_offsets.iter();
+        let guards = em.frame.mutex_guard_offsets.values();
+        let shape = shape_of(&em.frame.abi);
+        let frame = Frame {
+            locals: locals
+                .map(|(id, &off)| (off, slots.get(id).map_or(8, |slot| slot.size)))
+                .chain(guards.map(|&off| (off, 8)))
+                .collect(),
+            notes: &em.b.call_notes,
+            calls: &known_shape,
+            inlines: &ctx.inlines,
+            entry: shape,
+            returns: shape.returns,
+            lent: lent_registers(ctx, &em.frame.abi)?,
+            returns_into: em.frame.abi.has_sret,
+            epilogue: &em.b.epilogue_label,
+        };
+        if let Ok(items) = optimize(&fn_name, &em.b.items, &frame) {
+            return Ok(make_asma_function(fn_name, false, items));
+        }
     }
 
     // Wrap body with lean prologue/epilogue when RBP is unused, else standard frame.
@@ -2953,12 +2982,18 @@ fn emit_instruction(
                 }
                 LoweredLinearKind::Vector | LoweredLinearKind::Sequence => {
                     let count = elements.len() as u64;
-                    em.b.mov_ri(RDI, stride as i64);
-                    em.b.mov_ri(RSI, elem_layout.align.max(1) as i64);
-                    em.b.mov_ri(RDX, count as i64);
-                    em.b.lea_rbp(RCX, res_off);
-                    em.b.call_sym("fol_rt_vec_new");
-                    if count > 0 {
+                    let align = elem_layout.align.max(1) as i64;
+                    if count == 0 {
+                        for (at, word) in [(0, align), (8, 0), (16, 0)] {
+                            em.b.mov_ri(RAX, word);
+                            em.b.store_gpr_to_mem(RBP, res_off + at, RAX, 8);
+                        }
+                    } else {
+                        em.b.mov_ri(RDI, stride as i64);
+                        em.b.mov_ri(RSI, align);
+                        em.b.mov_ri(RDX, count as i64);
+                        em.b.lea_rbp(RCX, res_off);
+                        em.b.call_sym("fol_rt_vec_new");
                         em.b.mov_ri(RAX, count as i64);
                         em.b.store_gpr_to_mem(RBP, res_off + 8, RAX, 8);
                         if elem_layout.size > 0 {
@@ -7050,6 +7085,20 @@ fn holds_handle(
     ))
 }
 
+/// The registers that hold the addresses of lent parameters.
+fn lent_registers(ctx: &ModuleContext<'_>, abi: &RoutineAbi) -> BackendResult<u32> {
+    const ARG_REGS: [u8; 6] = [RDI, RSI, RDX, RCX, R8, R9];
+    let mut lent = 0;
+    for param in &abi.params {
+        if let ParamLoc::RegGpr(at) = param.loc {
+            if !param.is_mutex && ctx.is_borrowed_type(param.type_id)? {
+                lent |= 1 << ARG_REGS[at as usize];
+            }
+        }
+    }
+    Ok(lent)
+}
+
 /// Emits the function that drops what the routine owns when an attempt gives it
 /// up. It gets the record and works in the routine's frame. Once memory was
 /// exhausted it drops only handles, which are never half built.
@@ -7485,6 +7534,42 @@ fn emit_length_from_addr(
     }
 }
 
+/// Appends the bytes at RSI to the vector at RDI.
+fn emit_vec_push(ctx: &ModuleContext<'_>, b: &mut FnBuilder, stride: u64, align: u64) {
+    const MOST_INLINE: u64 = 256;
+    if !ctx.optimizes || stride == 0 || stride > MOST_INLINE {
+        b.mov_ri(RDX, stride as i64);
+        b.mov_ri(RCX, align as i64);
+        b.call_sym("fol_rt_vec_push");
+        return;
+    }
+    let field = |off| Operand::Mem(mem_base(RDI, off, Some(64)));
+    let kept = |off| Operand::Mem(mem_rsp(off, Some(64)));
+    let reg = |reg| Operand::Reg(reg64(reg));
+    let room = b.fresh_label("room");
+    b.emit2("mov", reg(RAX), field(8));
+    b.emit2("cmp", reg(RAX), field(16));
+    b.jcc_label("jb", room.clone());
+    b.emit_sub_rsp(16);
+    b.emit2("mov", kept(0), reg(RDI));
+    b.emit2("mov", kept(8), reg(RSI));
+    b.mov_ri(RSI, 1);
+    b.mov_ri(RDX, stride as i64);
+    b.mov_ri(RCX, align as i64);
+    b.call_sym("__fol_rt_vec_grow");
+    b.emit2("mov", reg(RDI), kept(0));
+    b.emit2("mov", reg(RSI), kept(8));
+    b.emit_add_rsp(16);
+    b.label(room);
+    b.emit2("mov", reg(R8), field(8));
+    b.emit2("lea", reg(RAX), Operand::Mem(mem_base(R8, 1, Some(64))));
+    b.emit2("mov", field(8), reg(RAX));
+    b.mov_ri(RAX, stride as i64);
+    b.emit2("imul", reg(R8), reg(RAX));
+    b.emit2("add", reg(R8), field(0));
+    b.emit_copy_bytes(R8, RSI, stride);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_container_mutate(
     ctx: &mut ModuleContext<'_>,
@@ -7544,16 +7629,12 @@ fn emit_container_mutate(
                     Operand::Mem(mem_rsp(0, Some(64))),
                 );
                 em.b.lea_base(RSI, RSP, 16);
-                em.b.mov_ri(RDX, stride as i64);
-                em.b.mov_ri(RCX, align as i64);
-                em.b.call_sym("fol_rt_vec_push");
+                emit_vec_push(ctx, &mut em.b, stride, align);
                 em.b.emit_add_rsp(16 + tmp_bytes);
             } else {
                 em.b.mov_rr(RDI, RBX);
                 let _ = emit_load_arg_of_type_addr(ctx, em, args[0], elem_ty, RSI)?;
-                em.b.mov_ri(RDX, stride as i64);
-                em.b.mov_ri(RCX, align as i64);
-                em.b.call_sym("fol_rt_vec_push");
+                emit_vec_push(ctx, &mut em.b, stride, align);
             }
         }
         ContainerMutateOp::VecPop => {
@@ -10042,8 +10123,14 @@ fn emit_call_with_abi(
     }
 
     // 5. Invoke target.
+    let note = CallNote {
+        shape: shape_of(abi),
+        stack: abi.stack_arg_bytes,
+        forgets: ctx.optimizes && super::owned::forgets_addresses(ctx, abi, [ret_ty, err_ty])?,
+    };
     match target {
         CallTarget::Symbol(sym) => {
+            em.b.call_notes.insert(em.b.items.len(), note);
             em.b.call_sym(sym);
         }
         CallTarget::Indirect(callee_local) => {
@@ -10059,6 +10146,7 @@ fn emit_call_with_abi(
                 Operand::Reg(reg64(R10)),
                 Operand::Mem(mem_base(R11, 0, Some(64))),
             );
+            em.b.call_notes.insert(em.b.items.len(), note);
             em.b.call_reg(R10);
         }
     }

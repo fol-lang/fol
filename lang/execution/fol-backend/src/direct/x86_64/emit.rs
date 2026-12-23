@@ -1,9 +1,11 @@
 //! Low-level x86_64 `asma` instruction builders and emission helpers.
 
 use super::super::layout::{TypeLayout, ValueClass};
+use super::machine::CallNote;
 use asma::arch::x86_64::regs::{gpr16, gpr32, gpr64, gpr8, xmm};
 use asma::ir::{FunctionItem, Instruction, MemAddr, Operand, Reg, SymbolRef};
 use asma::target::Arch;
+use std::collections::HashMap;
 
 pub const RAX: u8 = 0;
 pub const RCX: u8 = 1;
@@ -126,6 +128,10 @@ pub struct FnBuilder {
     pub items: Vec<FunctionItem>,
     pub fn_name: String,
     pub epilogue_label: String,
+    /// What is known about calls, by their position in `items`.
+    pub call_notes: HashMap<usize, CallNote>,
+    /// Whether records of some size are copied and cleared without a loop.
+    pub straight: bool,
     next_lbl: usize,
 }
 
@@ -137,6 +143,8 @@ impl FnBuilder {
             items: Vec::with_capacity(64),
             fn_name,
             epilogue_label,
+            call_notes: HashMap::new(),
+            straight: false,
             next_lbl: 0,
         }
     }
@@ -528,6 +536,15 @@ impl FnBuilder {
         );
     }
 
+    /// The most bytes that are copied or cleared without a loop.
+    fn most_straight(&self) -> u64 {
+        if self.straight {
+            256
+        } else {
+            64
+        }
+    }
+
     /// Copies `size` bytes from `[src_reg]` to `[dst_reg]`.
     /// Clobbers only `rax`, `r10`, `r11`.
     /// Preserves `rbx, rdi, rsi, rdx, rcx, r8, r9, r12, xmm0..xmm7`.
@@ -545,9 +562,25 @@ impl FnBuilder {
             self.mov_rr(R10, dst_reg);
         }
 
-        if size <= 64 {
+        if size <= self.most_straight() {
             let mut off = 0i64;
             let mut rem = size;
+            if self.straight && rem >= 16 {
+                self.emit1("push", Operand::Reg(reg64(RBX)));
+                while rem >= 16 {
+                    for (reg, at) in [(RAX, off), (RBX, off + 8)] {
+                        let from = Operand::Mem(mem_base(R11, at, Some(64)));
+                        self.emit2("mov", Operand::Reg(reg64(reg)), from);
+                    }
+                    for (reg, at) in [(RAX, off), (RBX, off + 8)] {
+                        let to = Operand::Mem(mem_base(R10, at, Some(64)));
+                        self.emit2("mov", to, Operand::Reg(reg64(reg)));
+                    }
+                    off += 16;
+                    rem -= 16;
+                }
+                self.emit1("pop", Operand::Reg(reg64(RBX)));
+            }
             while rem >= 8 {
                 self.emit2(
                     "mov",
@@ -678,7 +711,7 @@ impl FnBuilder {
         }
         self.mov_rr(R10, dst_reg);
         self.mov_ri(RAX, 0);
-        if size <= 64 {
+        if size <= self.most_straight() {
             let mut off = 0i64;
             let mut rem = size;
             while rem >= 8 {

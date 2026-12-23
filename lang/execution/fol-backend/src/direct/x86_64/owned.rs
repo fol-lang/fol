@@ -2,11 +2,12 @@
 
 use super::instr::type_needs_drop;
 use super::ModuleContext;
+use crate::direct::layout::RoutineAbi;
 use crate::direct::opt::{collect_instr_reads, collect_term_reads, CfgInfo};
 use crate::BackendResult;
 use fol_lower::{
     LoweredBlockId, LoweredInstr, LoweredInstrId, LoweredInstrKind, LoweredLocalId, LoweredRoutine,
-    LoweredTerminator, LoweredType, LoweredTypeId,
+    LoweredSwitchCase, LoweredTerminator, LoweredType, LoweredTypeId,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -69,6 +70,31 @@ pub(super) struct OwnedPlan {
     ends_in_return: HashMap<LoweredBlockId, LoweredLocalId>,
     /// The locals whose slots must be empty until they get a value.
     pub zeroed: HashSet<LoweredLocalId>,
+}
+
+/// The local that a block gets from the one switch case that leads to it.
+pub(super) fn bound_locals(
+    routine: &LoweredRoutine,
+    cfg: &CfgInfo,
+) -> HashMap<LoweredBlockId, LoweredLocalId> {
+    let mut bound = HashMap::new();
+    for block in routine.blocks.iter() {
+        let Some(LoweredTerminator::Switch { cases, .. }) = &block.terminator else {
+            continue;
+        };
+        for (case, target) in cases {
+            if let LoweredSwitchCase::EntryVariant {
+                payload_binding: Some(local),
+                ..
+            } = case
+            {
+                if cfg.preds[target.0].len() == 1 && *target != routine.entry_block {
+                    bound.insert(*target, *local);
+                }
+            }
+        }
+    }
+    bound
 }
 
 /// The facts about a routine that the emitter has found.
@@ -189,11 +215,19 @@ impl OwnedPlan {
             }
         }
 
-        let live_in = plan.live_in(routine, &holders, &cfg, count);
+        let mut bound: Vec<Option<usize>> = vec![None; blocks];
+        for (block, local) in bound_locals(routine, &cfg) {
+            bound[block.0] = plan.index_of(local);
+        }
+        let live_in = plan.live_in(routine, &holders, &cfg, &bound, count);
         let live_out = |block: usize| {
             let mut live = Bits::new(count);
             for next in &cfg.succs[block] {
-                live.join(&live_in[next.0]);
+                let mut wanted = live_in[next.0].clone();
+                if let Some(at) = bound[next.0] {
+                    wanted.cut(at);
+                }
+                live.join(&wanted);
             }
             live
         };
@@ -265,6 +299,10 @@ impl OwnedPlan {
                 let Some((mut full, mut valid)) = state else {
                     continue;
                 };
+                if let Some(at) = bound[b] {
+                    full.put(at);
+                    valid.put(at);
+                }
                 plan.full_in[b] = full.clone();
                 let unused: Vec<usize> = full
                     .iter()
@@ -323,6 +361,11 @@ impl OwnedPlan {
                         }
                     }
                 }
+                for at in cfg.succs[b].iter().filter_map(|next| bound[next.0]) {
+                    if full.has(at) && !valid.has(at) {
+                        needs.put(at);
+                    }
+                }
                 let out = Some((full, valid));
                 if full_out[b] != out {
                     full_out[b] = out;
@@ -354,6 +397,7 @@ impl OwnedPlan {
         routine: &LoweredRoutine,
         holders: &Holders,
         cfg: &CfgInfo,
+        bound: &[Option<usize>],
         count: usize,
     ) -> Vec<Bits> {
         let blocks = routine.blocks.len();
@@ -389,7 +433,11 @@ impl OwnedPlan {
             queued[b] = false;
             let mut live = Bits::new(count);
             for next in &cfg.succs[b] {
-                live.join(&live_in[next.0]);
+                let mut wanted = live_in[next.0].clone();
+                if let Some(at) = bound[next.0] {
+                    wanted.cut(at);
+                }
+                live.join(&wanted);
             }
             for (word, gone) in live.0.iter_mut().zip(&set[b].0) {
                 *word &= !gone;
@@ -481,6 +529,26 @@ impl Holders {
             };
             if outlives {
                 escaping.extend(&reads);
+            }
+        }
+
+        for block in routine.blocks.iter() {
+            let Some(LoweredTerminator::Switch {
+                scrutinee, cases, ..
+            }) = &block.terminator
+            else {
+                continue;
+            };
+            for (case, _) in cases {
+                if let LoweredSwitchCase::EntryVariant {
+                    payload_binding: Some(local),
+                    ..
+                } = case
+                {
+                    if holding.contains(local) {
+                        flows.push((*scrutinee, *local));
+                    }
+                }
             }
         }
 
@@ -583,6 +651,30 @@ pub(super) fn local_owns(
     Ok(false)
 }
 
+/// Whether a routine cannot leave a copy of an address that it is lent.
+pub(super) fn forgets_addresses(
+    ctx: &ModuleContext<'_>,
+    abi: &RoutineAbi,
+    results: [Option<LoweredTypeId>; 2],
+) -> BackendResult<bool> {
+    let mut types = TypeFacts::default();
+    for ty in results.into_iter().flatten() {
+        if types.of(ctx, ty)?.holds_address {
+            return Ok(false);
+        }
+    }
+    for param in &abi.params {
+        let mut ty = ctx.layout.resolve_type_id(param.type_id)?;
+        if let Some(LoweredType::Borrowed { inner, .. }) = ctx.workspace.type_table().get(ty) {
+            ty = *inner;
+        }
+        if param.is_mutex || types.of(ctx, ty)?.holds_address {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 #[derive(Clone, Copy, Default)]
 struct TypeFact {
     /// No program can tell when a value is released.
@@ -606,6 +698,7 @@ impl TypeFacts {
             ..TypeFact::default()
         };
         let mut seen = HashSet::new();
+        let whole = ctx.layout.resolve_type_id(ty)?;
         let mut open = vec![(ty, false)];
         while let Some((ty, written)) = open.pop() {
             let ty = ctx.layout.resolve_type_id(ty)?;
@@ -657,6 +750,11 @@ impl TypeFacts {
                 }
                 Some(LoweredType::Entry { variants }) => {
                     variants.values().flatten().copied().for_each(part);
+                }
+                // A routine with borrowed captures stays in a local of its own.
+                Some(LoweredType::Routine(_)) => {
+                    fact.plain = false;
+                    address = ty == whole;
                 }
                 _ => {
                     fact.plain = false;

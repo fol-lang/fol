@@ -10,6 +10,7 @@ pub mod helpers;
 pub mod hooks;
 pub mod instr;
 pub mod logic;
+mod machine;
 mod owned;
 
 use super::eligibility::DirectEligibilityPlan;
@@ -54,6 +55,7 @@ pub fn emit_native_object(
     let overflow_checks = config.build_profile != crate::BackendBuildProfile::ReleaseFast;
     let has_abi_exports = config.abi_exports.is_some();
     let mut ctx = ModuleContext::new(&workspace, &opt_plan, overflow_checks);
+    ctx.optimizes = config.build_profile.is_release() && opt_plan.arch == TargetArch::X86_64;
     if opt_plan.arch == TargetArch::Aarch64 {
         ctx.arch = Arch::Aarch64;
     }
@@ -69,6 +71,9 @@ pub fn emit_native_object(
     let is_library = opt_plan.entry_routine.is_none();
     let entry_pkg_routines = &workspace.entry_package().routine_decls;
     let reachable: Vec<LoweredRoutineId> = opt_plan.reachable_routines.iter().copied().collect();
+    if ctx.optimizes {
+        ctx.inlines = inline_asm(&ctx, &reachable)?;
+    }
     for rid in reachable {
         let routine = ctx.routine(rid)?;
         let export_fn = is_library
@@ -212,6 +217,17 @@ pub fn emit_native_object(
         ctx.c_boundary.add_entry(init, CShape::registers(), false);
     }
     let mut module = Module::new(Arch::X86_64, CallingConv::SysV64);
+    // Every routine ends where the next may start, for loops that are aligned.
+    if ctx.optimizes {
+        const WAY: u64 = 32;
+        ctx.text.align = ctx.text.align.max(WAY);
+        for function in &mut ctx.text.functions {
+            function.items.push(asma::ir::FunctionItem::Align {
+                bytes: WAY,
+                span: None,
+            });
+        }
+    }
     module.sections.push(ctx.text);
     if !ctx.rodata.data.is_empty() {
         module.sections.push(ctx.rodata);
@@ -311,6 +327,10 @@ pub struct ModuleContext<'a> {
     pub plan: &'a DirectEligibilityPlan,
     pub opt_hints: super::opt::DirectOptHints,
     pub overflow_checks: bool,
+    /// Whether routines are optimized after they were emitted.
+    pub optimizes: bool,
+    /// The assembly routines that are written into their callers, by symbol.
+    pub inlines: HashMap<String, machine::InlineBody>,
     pub abi_trap_containment: bool,
     /// Whether routines link cleanup records to the attempt they run in.
     pub contained_cleanup: bool,
@@ -394,6 +414,8 @@ impl<'a> ModuleContext<'a> {
             overflow_checks,
             abi_trap_containment: false,
             contained_cleanup: false,
+            optimizes: false,
+            inlines: HashMap::new(),
             layout: LayoutCache::new(workspace),
             routines,
             routine_packages,
@@ -1481,6 +1503,27 @@ fn lowered_type_to_asma_abi(
         LoweredType::Borrowed { .. } if allow_borrowed => Some(AbiType::Ptr),
         _ => None,
     }
+}
+
+/// The assembly routines that ask to be written into their callers and can be.
+fn inline_asm(
+    ctx: &ModuleContext<'_>,
+    routines: &[LoweredRoutineId],
+) -> BackendResult<HashMap<String, machine::InlineBody>> {
+    let mut found = HashMap::new();
+    for &id in routines {
+        let routine = ctx.routine(id)?;
+        let plan = classify_native_asm(routine, ctx.plan.arch);
+        if let Some(NativeAsmPlan::BaselineOnly(spec, arm)) = plan {
+            if spec.inline_hint {
+                let name = &spec.link_symbol;
+                let function = build_native_asm_function(ctx, routine, spec, arm, name, false)?;
+                let body = machine::InlineBody::new(&function);
+                found.extend(body.map(|body| (name.clone(), body)));
+            }
+        }
+    }
+    Ok(found)
 }
 
 fn build_native_asm_function(
