@@ -28,6 +28,25 @@ arg_values:
     ret
 }
 
+// Makes writes to a closed pipe fail instead of ending the process.
+.export fn fol_rt_ignore_sigpipe() -> void {
+    sub rsp, 40
+    // rt_sigaction(SIGPIPE, SIG_IGN)
+    xor eax, eax
+    mov qword ptr [rsp], 1
+    mov [rsp + 8], rax
+    mov [rsp + 16], rax
+    mov [rsp + 24], rax
+    mov edi, 13
+    mov rsi, rsp
+    xor edx, edx
+    mov r10d, 8
+    mov eax, 13
+    syscall
+    add rsp, 40
+    ret
+}
+
 // Copies process argument number index to dst when it fits in cap bytes.
 // Returns its length, or -1 when there is no such argument. The arguments come
 // from the kernel's record of the command line.

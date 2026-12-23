@@ -50,6 +50,23 @@ pro[] main(): int = {
     assert_successful_stdout(&root, "pipes-ok\n");
 }
 
+#[test]
+fn writes_to_a_closed_pipe_report_an_error() {
+    let source = r#"
+pro[] main(): int = {
+    var ends: vec[int] = .pipe_open();
+    var bytes: vec[u8] = { 1, 2, 3 };
+    assert .file_close(ends[0]) == 0;
+    assert .file_write(ends[1], bytes) < 0;
+    assert .os_error_kind() != 0;
+    .write("still-running\n");
+    return 0;
+};
+"#;
+    let root = write_hosted_app("closed_pipe_write", source);
+    assert_successful_stdout(&root, "still-running\n");
+}
+
 fn strip_ansi(value: &str) -> String {
     let mut stripped = String::with_capacity(value.len());
     let mut chars = value.chars().peekable();
