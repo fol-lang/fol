@@ -399,6 +399,28 @@ pub(crate) fn lower_expression_expected(
     {
         return Ok(sender);
     }
+    if let Some(inner) = borrowed_shell_content(
+        typed_package,
+        type_table,
+        decl_index,
+        cursor,
+        expected_type,
+        node,
+    ) {
+        let lent = lower_expression_expected(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            Some(inner),
+            node,
+        )?;
+        return apply_expected_shell_wrap(type_table, decl_index, cursor, expected_type, lent);
+    }
     let lowered = lower_expression_observed(
         typed_package,
         type_table,
@@ -421,6 +443,40 @@ pub(crate) fn lower_expression_expected(
         ));
     }
     apply_expected_shell_wrap(type_table, decl_index, cursor, expected_type, lowered)
+}
+
+/// The borrowed type inside an optional or error shell that `node` fills with
+/// a loan: `[bor]place`, or a place of the pointed-to type.
+fn borrowed_shell_content(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &RoutineCursor<'_>,
+    expected_type: Option<LoweredTypeId>,
+    node: &AstNode,
+) -> Option<LoweredTypeId> {
+    let content = match type_table.get(expected_type?)? {
+        LoweredType::Optional { inner } | LoweredType::Error { inner: Some(inner) } => *inner,
+        _ => return None,
+    };
+    let Some(LoweredType::Borrowed { inner, .. }) = type_table.get(content) else {
+        return None;
+    };
+    let mut place = node;
+    while let AstNode::Commented { node, .. } = place {
+        place = node;
+    }
+    let explicit = matches!(place, AstNode::OwnershipOp { options, .. }
+        if options.contains(&fol_parser::ast::OwnershipOption::Borrow));
+    let implicit = || {
+        validate_local_place_path(typed_package, type_table, decl_index, cursor, place).is_some_and(
+            |(_, _, place_type)| {
+                decl_index.resolve_named(type_table, place_type)
+                    == decl_index.resolve_named(type_table, *inner)
+            },
+        )
+    };
+    (explicit || implicit()).then_some(content)
 }
 
 fn lower_direct_channel_sender(
