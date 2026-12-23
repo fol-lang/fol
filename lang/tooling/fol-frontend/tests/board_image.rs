@@ -384,6 +384,44 @@ fn both_boards_run_the_same_program_and_report_a_fault() {
     both_boards_print(|_| PORTABLE_PROGRAM.to_string(), "714285714 30 3412\n");
 }
 
+const ASM_PROGRAM: &str = r#"
+asm[] fused(a: i64, b: i64, c: i64): i64 = {
+    riscv64 = {
+        mul t0, $a, $b
+        add $ret, t0, $c
+        ret
+    };
+    fallback = {
+        return a * b + c;
+    };
+};
+pro put(byte: int): non = {
+    var[mut] sent: bol = false;
+    loop (not sent) { sent = .board_uart_try_write(byte); };
+    return;
+};
+pro digits(value: i64): non = {
+    if (value >= 10) { digits(value / 10); };
+    put(value % 10 + 48);
+    return;
+};
+pro[] main(): non = {
+    var[mut] turn: i64 = 0;
+    loop (turn < 3) {
+        digits(fused(turn + 5, fused(turn, 10, 2), -7));
+        put(32);
+        turn = turn + 1;
+    };
+    put(10);
+    digits(100 / (fused(3, 4, -12)));
+    return;
+};"#;
+
+#[test]
+fn both_boards_run_assembly_routines() {
+    both_boards_print(|_| ASM_PROGRAM.to_string(), "3 65 147 \n");
+}
+
 const WIDE_PROGRAM: &str = r#"
 pro put(byte: int): non = {
     var[mut] sent: bol = false;
