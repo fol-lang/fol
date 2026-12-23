@@ -659,7 +659,16 @@ fn target_precedence_prefers_cli_then_artifact_then_host() {
         let mut argv = vec!["code", "build"];
         argv.extend_from_slice(args);
         argv.extend_from_slice(&["--package-store-root", store]);
-        let output = run_fol_in_dir(root, &argv);
+        // Only the selected target matters, so the host's compiler links both.
+        let output = Command::new(env!("CARGO_BIN_EXE_folc"))
+            .args(&argv)
+            .current_dir(root)
+            .env(
+                format!("CC_{}", cross.rust_triple.replace('-', "_")),
+                std::env::var("CC").unwrap_or_else(|_| "cc".to_string()),
+            )
+            .output()
+            .expect("folc should run");
         let text = strip_ansi(&format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),

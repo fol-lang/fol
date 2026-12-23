@@ -49,38 +49,6 @@ fn assert_ran_to_its_own_end(output: &std::process::Output, context: &str) {
     );
 }
 
-fn find_file_by_name(root: &std::path::Path, target_name: &str) -> Option<std::path::PathBuf> {
-    let entries = std::fs::read_dir(root).ok()?;
-    for entry in entries {
-        let entry = entry.ok()?;
-        let path = entry.path();
-        if path.is_dir() {
-            if let Some(found) = find_file_by_name(&path, target_name) {
-                return Some(found);
-            }
-        } else if path.file_name().and_then(|name| name.to_str()) == Some(target_name) {
-            return Some(path);
-        }
-    }
-    None
-}
-
-fn collect_rust_source_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let mut found = Vec::new();
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return found;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            found.extend(collect_rust_source_files(&path));
-        } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
-            found.push(path);
-        }
-    }
-    found
-}
-
 fn collect_text_matches(
     path: &std::path::Path,
     excluded: &std::path::Path,
@@ -127,28 +95,6 @@ fn collect_text_matches(
     Ok(())
 }
 
-fn emitted_crate_root(output: &std::process::Output) -> std::path::PathBuf {
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let root = stdout
-        .lines()
-        .find_map(|line| {
-            let plain = strip_ansi(line);
-            if let Some(tail) = plain.split("crate_root=").nth(1) {
-                return tail
-                    .split(" binary=")
-                    .next()
-                    .map(str::trim)
-                    .map(str::to_string);
-            }
-            if plain.contains("emitted-rust") {
-                return plain.split_whitespace().last().map(str::to_string);
-            }
-            None
-        })
-        .expect("compile success should report a crate root");
-    std::path::PathBuf::from(root)
-}
-
 fn built_binary_path(output: &std::process::Output) -> std::path::PathBuf {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let binary = stdout
@@ -175,19 +121,9 @@ fn example_declares_bundled_std(root: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
-fn run_example_compile(root: &std::path::Path, keep_build_dir: bool) -> std::process::Output {
+fn run_example_compile(root: &std::path::Path) -> std::process::Output {
     if example_declares_bundled_std(root) {
-        if keep_build_dir {
-            run_fol_with_store_in_dir(
-                root,
-                &repo_root().join("lang/library"),
-                &["code", "build", "--keep-build-dir"],
-            )
-        } else {
-            run_fol_with_store_in_dir(root, &repo_root().join("lang/library"), &["code", "build"])
-        }
-    } else if keep_build_dir {
-        run_fol_in_dir(root, &["code", "build", "--keep-build-dir"])
+        run_fol_with_store_in_dir(root, &repo_root().join("lang/library"), &["code", "build"])
     } else {
         run_fol_in_dir(root, &["code", "build"])
     }
@@ -245,8 +181,18 @@ fn materialize_local_bundled_std_alias(root: &std::path::Path) {
     materialize_local_bundled_std_alias_as(root, "std");
 }
 
-fn expected_runtime_import_for_model(model: &str) -> String {
-    format!("use fol_runtime::{model} as rt;")
+fn assert_build_tier(output: &std::process::Output, tier: &str, label: &str) {
+    let text = strip_ansi(&format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    ));
+    let suffix = format!("({tier})");
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("building ") && line.ends_with(&suffix)),
+        "'{label}' should build for the '{tier}' tier: {text}"
+    );
 }
 
 fn positive_runtime_model_examples() -> &'static [(&'static str, &'static str)] {
@@ -418,7 +364,7 @@ fn test_generic_routine_cross_file_m1_example_opens_cleanly_and_dumps_lowered() 
 #[test]
 fn test_generic_routine_m1_example_builds_and_executes_backend_binary() {
     let root = temp_example_root("examples/generic_routine_m1");
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "generic routine M1 example should build: stdout=\n{}\nstderr=\n{}",
@@ -434,7 +380,7 @@ fn test_generic_routine_m1_example_builds_and_executes_backend_binary() {
 #[test]
 fn test_generic_routine_pair_m1_example_builds_and_executes_backend_binary() {
     let root = temp_example_root("examples/generic_routine_pair_m1");
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "generic pair M1 example should build: stdout=\n{}\nstderr=\n{}",
@@ -450,7 +396,7 @@ fn test_generic_routine_pair_m1_example_builds_and_executes_backend_binary() {
 #[test]
 fn test_generic_routine_cross_file_m1_builds_and_executes_backend_binary() {
     let root = temp_example_root("examples/generic_routine_cross_file_m1");
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "cross-file generic M1 example should build: stdout=\n{}\nstderr=\n{}",
@@ -469,7 +415,7 @@ fn test_receiver_qualified_generic_routines_build_and_run() {
         "receiver_generic_m1",
         "typ Box: rec = {\n    value: int\n};\n\nvar current: Box = { value = 1 };\n\nfun (Box)pick(T)(value: T): T = {\n    return value;\n};\n\nfun[] main(): int = {\n    return current.pick(7);\n};\n",
     );
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "receiver-qualified generic routine should build: stdout=\n{}\nstderr=\n{}",
@@ -489,7 +435,7 @@ fn test_instantiated_generic_receiver_routines_build_and_run() {
         "receiver_generic_type_exec",
         "typ Box(T): rec = {\n    value: T\n};\n\nfun (Box[int])area(): int = {\n    return 1;\n};\n\nfun[] main(): int = {\n    var box: Box[int] = { value = 7 };\n    return box.area();\n};\n",
     );
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "instantiated generic receiver routine should build: stdout=\n{}\nstderr=\n{}",
@@ -509,7 +455,7 @@ fn test_default_argument_generic_routines_build_and_run() {
         "default_generic_m1",
         "fun pick(T)(value: T, fallback: int = 1): T = {\n    return value;\n};\n\nfun[] main(): int = {\n    return pick(7);\n};\n",
     );
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "default-argument generic routine should build: stdout=\n{}\nstderr=\n{}",
@@ -529,7 +475,7 @@ fn test_recoverable_generic_routines_with_concrete_error_types_build_and_run() {
         "recoverable_generic_m1",
         "fun pick(T)(value: T): T = {\n    return value;\n};\n\nfun bounce(T)(value: T, fail: bol): T / str = {\n    when(fail) {\n        case(true) { report(\"bad\"); }\n        * { return pick(value); }\n    }\n};\n\nfun[] main(): int = {\n    when(check(bounce(7, false))) {\n        case(true) { return 0; }\n        * { return 1; }\n    }\n};\n",
     );
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "recoverable generic routine should build: stdout=\n{}\nstderr=\n{}",
@@ -662,7 +608,7 @@ fn test_standards_protocol_m2_example_opens_cleanly_and_runs() {
         "standards M2 example should stay editor-clean before lowering: {diagnostics:#?}"
     );
 
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     let stdout = strip_ansi(&String::from_utf8_lossy(&build.stdout));
     let stderr = strip_ansi(&String::from_utf8_lossy(&build.stderr));
     assert!(
@@ -710,7 +656,7 @@ fn test_standards_protocol_pair_m2_example_opens_cleanly_and_runs() {
         "multi-routine standards M2 example should stay editor-clean before lowering: {diagnostics:#?}"
     );
 
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(build.status.success());
     let run = std::process::Command::new(built_binary_path(&build))
         .output()
@@ -751,7 +697,7 @@ fn test_standards_protocol_multi_m2_example_opens_cleanly_and_runs() {
         "multi-standard standards M2 example should stay editor-clean before lowering: {diagnostics:#?}"
     );
 
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(build.status.success());
     let run = std::process::Command::new(built_binary_path(&build))
         .output()
@@ -923,7 +869,7 @@ fn test_fail_generic_standard_constraint_m1m2_example_rejects_cleanly() {
 fn test_standards_generic_m2_example_builds_and_runs() {
     let root = temp_example_root("examples/standards_generic_m2");
 
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "generic standards example should build cleanly: stdout=\n{}\nstderr=\n{}",
@@ -944,7 +890,7 @@ fn test_standards_generic_m2_example_builds_and_runs() {
 fn test_standards_extended_m2_example_builds_and_runs() {
     let root = temp_example_root("examples/standards_extended_m2");
 
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "extended standards example should build cleanly: stdout=\n{}\nstderr=\n{}",
@@ -965,7 +911,7 @@ fn test_standards_extended_m2_example_builds_and_runs() {
 fn test_standards_blueprint_m2_example_builds_and_runs() {
     let root = temp_example_root("examples/standards_blueprint_m2");
 
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "blueprint example should build cleanly: stdout=\n{}\nstderr=\n{}",
@@ -986,7 +932,7 @@ fn test_standards_blueprint_m2_example_builds_and_runs() {
 fn test_standards_default_body_m2_example_builds_and_runs() {
     let root = temp_example_root("examples/standards_default_body_m2");
 
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "default standard body example should build cleanly: stdout=\n{}\nstderr=\n{}",
@@ -1007,7 +953,7 @@ fn test_standards_default_body_m2_example_builds_and_runs() {
 fn test_generic_error_m1m2_example_builds_and_runs() {
     let root = temp_example_root("examples/generic_error_m1m2");
 
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "generic error type example should build cleanly: stdout=\n{}\nstderr=\n{}",
@@ -1031,7 +977,7 @@ fn test_generic_error_m1m2_example_builds_and_runs() {
 fn test_generic_type_constrained_m1m2_example_builds_and_runs() {
     let root = temp_example_root("examples/generic_type_constrained_m1m2");
 
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "constrained generic type example should build cleanly: stdout=\n{}\nstderr=\n{}",
@@ -1052,7 +998,7 @@ fn test_generic_type_constrained_m1m2_example_builds_and_runs() {
 fn test_generic_turbofish_m1_example_builds_and_runs() {
     let root = temp_example_root("examples/generic_turbofish_m1");
 
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "generic turbofish example should build cleanly: stdout=\n{}\nstderr=\n{}",
@@ -1073,7 +1019,7 @@ fn test_generic_turbofish_m1_example_builds_and_runs() {
 fn test_generic_receiver_m1_example_builds_and_runs() {
     let root = temp_example_root("examples/generic_receiver_m1");
 
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "generic receiver example should build cleanly: stdout=\n{}\nstderr=\n{}",
@@ -1100,7 +1046,7 @@ fn test_generic_receiver_overload_m1m2_example_builds_and_runs() {
     // routine instead of gating as ambiguous.
     let root = temp_example_root("examples/generic_receiver_overload_m1m2");
 
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "generic receiver overload example should build cleanly: stdout=\n{}\nstderr=\n{}",
@@ -1122,7 +1068,7 @@ fn test_generic_receiver_overload_m1m2_example_builds_and_runs() {
 fn test_generic_receiver_cross_file_m1_example_builds_and_runs() {
     let root = temp_example_root("examples/generic_receiver_cross_file_m1");
 
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "cross-file generic receiver example should build cleanly: stdout=\n{}\nstderr=\n{}",
@@ -1156,10 +1102,10 @@ fn test_fail_generic_recursive_m1m2_example_rejects_cleanly() {
 }
 
 #[test]
-fn test_v3_memory_m1_examples_build_run_and_emit_unique_ownership() {
+fn test_v3_memory_m1_examples_build_and_run() {
     for &(example, expected_output) in V3_MEM_M1_POSITIVES {
         let root = temp_example_root(example);
-        let build = run_example_compile(&root, true);
+        let build = run_example_compile(&root);
         assert!(
             build.status.success(),
             "{example} should build: stdout=\n{}\nstderr=\n{}",
@@ -1176,51 +1122,6 @@ fn test_v3_memory_m1_examples_build_run_and_emit_unique_ownership() {
                 expected_output,
                 "{example} should print the inventory-declared stdout"
             );
-        }
-
-        let emitted = collect_rust_source_files(&emitted_crate_root(&build))
-            .into_iter()
-            .filter_map(|path| std::fs::read_to_string(path).ok())
-            .collect::<Vec<_>>()
-            .join("\n");
-        if example.contains("linked_list") {
-            assert!(emitted.contains("Box<"));
-            assert!(emitted.contains("Box::new"));
-            assert!(emitted.contains("FolOption<Box<"));
-            assert!(emitted.contains("std::mem::take(&mut"));
-            assert!(emitted.contains(".next);"));
-            assert!(!emitted.contains(".next.clone()"));
-            assert!(
-                emitted.contains("if let rt::FolOption::Some(")
-                    || emitted.contains("rt::unwrap_option(")
-            );
-            assert!(!emitted.contains("std::mem::forget"));
-        } else if example.contains("tree") {
-            assert!(emitted.contains("Box<"));
-            assert!(emitted.contains("Box::new"));
-            assert!(emitted.contains("FolOption<Box<"));
-            assert!(emitted.contains("pub left:"));
-            assert!(emitted.contains("pub right:"));
-            assert!(emitted.contains("std::mem::take(&mut"));
-            assert!(emitted.contains(".left);"));
-            assert!(!emitted.contains(".left.clone()"));
-            assert!(!emitted.contains(".right.clone()"));
-            assert!(
-                emitted.contains("if let rt::FolOption::Some(")
-                    || emitted.contains("rt::unwrap_option(")
-            );
-            assert!(!emitted.contains("std::mem::forget"));
-        } else if example.contains("move_stack_vs_heap") {
-            assert!(emitted.contains("Box<"));
-            assert!(emitted.contains("Box::new"));
-            assert!(emitted.contains("std::mem::take"));
-        } else if example.contains("owner_reinitialize") {
-            assert!(emitted.contains("Box<"));
-            assert!(emitted.contains("Box::new"));
-            assert!(emitted.contains("std::mem::take"));
-        } else if example.contains("set_observation") {
-            assert!(emitted.contains("FolSet::from_items"));
-            assert!(emitted.contains("rt::index_set"));
         }
     }
 }
@@ -1265,10 +1166,10 @@ fn test_v3_memory_m1_negative_examples_reject_at_the_chosen_boundaries() {
 }
 
 #[test]
-fn test_v3_memory_m2_examples_build_run_and_emit_borrows() {
+fn test_v3_memory_m2_examples_build_and_run() {
     for &(example, expected_output) in V3_MEM_M2_POSITIVES {
         let root = temp_example_root(example);
-        let build = run_example_compile(&root, true);
+        let build = run_example_compile(&root);
         assert!(
             build.status.success(),
             "{example} should build: stdout=\n{}\nstderr=\n{}",
@@ -1285,21 +1186,6 @@ fn test_v3_memory_m2_examples_build_run_and_emit_borrows() {
                 expected_output
             );
         }
-
-        let emitted = collect_rust_source_files(&emitted_crate_root(&build))
-            .into_iter()
-            .filter_map(|path| std::fs::read_to_string(path).ok())
-            .collect::<Vec<_>>()
-            .join("\n");
-        if !example.contains("mem_edf") {
-            assert!(emitted.contains("&"), "{example} should emit references");
-            if example.contains("giveback") {
-                assert!(emitted.contains("drop("));
-            }
-            if example.contains("mut_borrow") {
-                assert!(emitted.contains("&mut "));
-            }
-        }
     }
 }
 
@@ -1311,10 +1197,10 @@ fn test_v3_memory_m2_negative_examples_reject_at_the_chosen_boundaries() {
 }
 
 #[test]
-fn test_v3_memory_m3_examples_build_run_and_emit_typed_pointers() {
+fn test_v3_memory_m3_examples_build_and_run() {
     for &(example, _) in V3_MEM_M3_POSITIVES {
         let root = temp_example_root(example);
-        let build = run_example_compile(&root, true);
+        let build = run_example_compile(&root);
         assert!(
             build.status.success(),
             "{example} should build: stdout=\n{}\nstderr=\n{}",
@@ -1325,35 +1211,6 @@ fn test_v3_memory_m3_examples_build_run_and_emit_typed_pointers() {
             .output()
             .expect("V3 typed-pointer example binary should run");
         assert_ran_to_its_own_end(&run, example);
-
-        let emitted = collect_rust_source_files(&emitted_crate_root(&build))
-            .into_iter()
-            .filter_map(|path| std::fs::read_to_string(path).ok())
-            .collect::<Vec<_>>()
-            .join("\n");
-        if example.contains("unique") {
-            assert!(emitted.contains("Box<"));
-            assert!(emitted.contains("Box::new"));
-            assert!(
-                emitted.contains("*l__"),
-                "unique pointer should dereference"
-            );
-            assert!(
-                emitted.lines().any(|line| {
-                    line.trim_start().starts_with("*l__") && line.contains("__extracted =")
-                }),
-                "unique pointer example should emit a dereference store"
-            );
-        } else if example.contains("weak") {
-            // Weak managed pointers downgrade a shared pointer and upgrade back.
-            assert!(emitted.contains("std::rc::Weak<"));
-            assert!(emitted.contains("std::rc::Rc::downgrade"));
-            assert!(emitted.contains(".upgrade()"));
-        } else {
-            assert!(emitted.contains("std::rc::Rc<"));
-            assert!(emitted.contains("std::rc::Rc::new"));
-            assert!(emitted.contains(".clone()"));
-        }
     }
 }
 
@@ -1375,25 +1232,12 @@ fn test_unique_pointer_deref_moves_move_only_pointee_end_to_end() {
              return observed - 41;\n\
          };\n",
     );
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "move-only pointer dereference should build: stdout=\n{}\nstderr=\n{}",
         String::from_utf8_lossy(&build.stdout),
         String::from_utf8_lossy(&build.stderr)
-    );
-    let emitted = collect_rust_source_files(&emitted_crate_root(&build))
-        .into_iter()
-        .filter_map(|path| std::fs::read_to_string(path).ok())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        emitted.contains("*std::mem::take(&mut") && emitted.contains("__outer"),
-        "consuming dereference should move through the unique pointer: {emitted}"
-    );
-    assert!(
-        emitted.contains("(**") && emitted.contains("__pointer).clone()"),
-        "borrowed pointer dereference should observe through the borrow: {emitted}"
     );
     let run = std::process::Command::new(built_binary_path(&build))
         .output()
@@ -1423,21 +1267,12 @@ fn test_when_on_shell_choice_binds_payload_and_runs_end_to_end() {
              }\n\
          };\n",
     );
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "when/on shell choice should build: stdout=\n{}\nstderr=\n{}",
         String::from_utf8_lossy(&build.stdout),
         String::from_utf8_lossy(&build.stderr)
-    );
-    let emitted = collect_rust_source_files(&emitted_crate_root(&build))
-        .into_iter()
-        .filter_map(|path| std::fs::read_to_string(path).ok())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        emitted.contains(".is_some()"),
-        "the 'on' branch should lower to a shell presence test: {emitted}"
     );
     let run = std::process::Command::new(built_binary_path(&build))
         .output()
@@ -1467,7 +1302,7 @@ fn test_when_on_nil_takes_default_branch_without_panicking() {
              }\n\
          };\n",
     );
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "nil when/on should build: stdout=\n{}\nstderr=\n{}",
@@ -1509,21 +1344,12 @@ fn test_when_on_over_a_nil_able_err_shell_uses_the_error_presence_test() {
              }\n\
          };\n",
     );
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "err[T] when/on should build: stdout=\n{}\nstderr=\n{}",
         String::from_utf8_lossy(&build.stdout),
         String::from_utf8_lossy(&build.stderr)
-    );
-    let emitted = collect_rust_source_files(&emitted_crate_root(&build))
-        .into_iter()
-        .filter_map(|path| std::fs::read_to_string(path).ok())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        emitted.contains(".is_err()"),
-        "an 'on' branch over 'err[T]' should lower to the error-shell presence test: {emitted}"
     );
     let run = std::process::Command::new(built_binary_path(&build))
         .output()
@@ -1549,7 +1375,7 @@ fn test_v3_processor_m1_spawn_examples_build_run_and_join() {
     for &(example, expected_output) in V3_PROC_M1_POSITIVES {
         let expected_output = expected_output.expect("processor examples should declare stdout");
         let root = temp_example_root(example);
-        let build = run_example_compile(&root, true);
+        let build = run_example_compile(&root);
         assert!(
             build.status.success(),
             "{example} should build: stdout=\n{}\nstderr=\n{}",
@@ -1565,31 +1391,6 @@ fn test_v3_processor_m1_spawn_examples_build_run_and_join() {
             expected_output,
             "{example} must finish its spawned work before process exit"
         );
-
-        let emitted = collect_rust_source_files(&emitted_crate_root(&build))
-            .into_iter()
-            .filter_map(|path| std::fs::read_to_string(path).ok())
-            .collect::<Vec<_>>()
-            .join("\n");
-        if example.contains("detached") {
-            // A detached task is spawned without a join handle (V3_PROC).
-            assert!(emitted.contains("rt::spawn_detached(move ||"));
-        } else {
-            assert!(emitted.contains("rt::spawn_task(move ||"));
-        }
-        assert!(emitted.contains("rt::join_all_tasks()"));
-        assert!(emitted.contains("rt::task_join_guard()"));
-        if example.contains("move_heap") {
-            assert!(emitted.contains(" = *l__"));
-        } else if example.contains("shared_sync_ptr") {
-            assert!(emitted.contains(".clone()"));
-        }
-        if example.contains("shared_sync_ptr") {
-            assert!(
-                emitted.contains("std::sync::Arc<"),
-                "{example} should back a 'ptr[shared, sync, T]' with a thread-safe Arc"
-            );
-        }
     }
 }
 
@@ -1627,20 +1428,13 @@ fn test_v3_qualified_spawn_and_async_targets_execute() {
     )
     .expect("qualified processor routines should write");
 
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "qualified spawn/async targets should build: stdout=\n{}\nstderr=\n{}",
         String::from_utf8_lossy(&build.stdout),
         String::from_utf8_lossy(&build.stderr)
     );
-    let emitted = collect_rust_source_files(&emitted_crate_root(&build))
-        .into_iter()
-        .filter_map(|path| std::fs::read_to_string(path).ok())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(emitted.contains("rt::spawn_task(move ||"));
-    assert!(emitted.contains("rt::spawn_eventual(move ||"));
 
     let run = std::process::Command::new(built_binary_path(&build))
         .output()
@@ -1685,24 +1479,13 @@ fn test_v3_imported_qualified_processor_targets_execute() {
         fol_package::available_bundled_std_root().expect("bundled std root should exist");
     copy_dir_all(&bundled_std_root, &store_root.join("std"));
 
-    let build = run_fol_with_store_in_dir(
-        &app_root,
-        &store_root,
-        &["code", "build", "--keep-build-dir"],
-    );
+    let build = run_fol_with_store_in_dir(&app_root, &store_root, &["code", "build"]);
     assert!(
         build.status.success(),
         "imported qualified processor targets should build: stdout=\n{}\nstderr=\n{}",
         String::from_utf8_lossy(&build.stdout),
         String::from_utf8_lossy(&build.stderr)
     );
-    let emitted = collect_rust_source_files(&emitted_crate_root(&build))
-        .into_iter()
-        .filter_map(|path| std::fs::read_to_string(path).ok())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(emitted.contains("rt::spawn_task(move ||"));
-    assert!(emitted.contains("rt::spawn_eventual(move ||"));
 
     let run = std::process::Command::new(built_binary_path(&build))
         .output()
@@ -1724,7 +1507,7 @@ fn test_v3_processor_m2_channel_examples_build_and_run() {
     for &(example, expected_output) in V3_PROC_M2_POSITIVES {
         let expected_output = expected_output.expect("processor examples should declare stdout");
         let root = temp_example_root(example);
-        let build = run_example_compile(&root, true);
+        let build = run_example_compile(&root);
         assert!(build.status.success(), "{example} should build");
         let run = std::process::Command::new(built_binary_path(&build))
             .output()
@@ -1734,34 +1517,6 @@ fn test_v3_processor_m2_channel_examples_build_and_run() {
             strip_ansi(&String::from_utf8_lossy(&run.stdout)),
             expected_output
         );
-        let emitted = collect_rust_source_files(&emitted_crate_root(&build))
-            .into_iter()
-            .filter_map(|path| std::fs::read_to_string(path).ok())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(emitted.contains("rt::FolChannel<"));
-        assert!(emitted.contains("rt::join_all_tasks()"));
-        assert!(emitted.contains("rt::task_join_guard()"));
-        if example == "examples/proc_channel_m2" || example == "examples/proc_channel_capture_m2" {
-            assert!(
-                emitted.contains("rt::FolSender<"),
-                "{example} should type spawned channel capabilities as senders"
-            );
-            assert!(
-                emitted.contains(".acquire_sender()"),
-                "{example} should extract a sender without cloning the channel receiver"
-            );
-        }
-        if example == "examples/proc_receiver_endpoint_m2" {
-            assert!(
-                emitted.contains("rt::FolReceiver<"),
-                "{example} should type the transferred receiver as a first-class chn[rx, T] value"
-            );
-            assert!(
-                emitted.contains(".acquire_receiver()"),
-                "{example} should transfer the channel's unique receiver out of the channel"
-            );
-        }
     }
 }
 
@@ -1780,7 +1535,7 @@ fn test_v3_channel_receiver_moves_into_a_synchronous_consumer() {
     )
     .expect("channel receiver transfer fixture should write");
 
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "channel receiver transfer should build:\n{}\n{}",
@@ -1805,7 +1560,7 @@ fn test_v3_processor_m2_channel_negative_examples_reject() {
 fn test_v3_processor_m3_select_and_mutex_examples_build_and_run() {
     for &(example, expected_output) in V3_PROC_M3_POSITIVES {
         let root = temp_example_root(example);
-        let build = run_example_compile(&root, true);
+        let build = run_example_compile(&root);
         assert!(build.status.success(), "{example} should build");
         // An example without declared stdout is build-only: draining a receiver
         // blocks until every sender is gone, so running it would never return.
@@ -1817,38 +1572,6 @@ fn test_v3_processor_m3_select_and_mutex_examples_build_and_run() {
             assert_eq!(
                 strip_ansi(&String::from_utf8_lossy(&run.stdout)),
                 expected_output
-            );
-        }
-        let emitted = collect_rust_source_files(&emitted_crate_root(&build))
-            .into_iter()
-            .filter_map(|path| std::fs::read_to_string(path).ok())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(emitted.contains("rt::join_all_tasks()"));
-        assert!(emitted.contains("rt::task_join_guard()"));
-        if example.contains("select") {
-            assert!(emitted.contains(".try_receive()"));
-        } else if example.contains("mutex") {
-            assert!(emitted.contains("rt::FolMutex<"));
-            assert!(emitted.contains("std::sync::MutexGuard<'_"));
-            assert!(emitted.contains("__fol_mutex_guard_l"));
-            assert!(emitted.contains("drop(__fol_mutex_guard_l"));
-        } else {
-            // Iterating a first-class receiver lowers the same blocking receive
-            // a full channel does, on `rt::FolReceiver` instead of `FolChannel`.
-            assert!(
-                emitted.contains("rt::FolReceiver<"),
-                "{example} should type the receiver as a first-class chn[rx, T] value"
-            );
-            assert!(
-                emitted.contains(".receive_optional()"),
-                "{example} should lower a blocking receive"
-            );
-        }
-        if example.contains("receiver") {
-            assert!(
-                emitted.contains("rt::FolReceiver<"),
-                "{example} should carry the receive side as a chn[rx, T] value"
             );
         }
     }
@@ -1866,7 +1589,7 @@ fn test_v3_processor_m4_eventual_examples_build_and_run() {
     for &(example, expected_output) in V3_PROC_M4_POSITIVES {
         let expected_output = expected_output.expect("processor examples should declare stdout");
         let root = temp_example_root(example);
-        let build = run_example_compile(&root, true);
+        let build = run_example_compile(&root);
         assert!(build.status.success(), "{example} should build");
         let run = std::process::Command::new(built_binary_path(&build))
             .output()
@@ -1876,15 +1599,6 @@ fn test_v3_processor_m4_eventual_examples_build_and_run() {
             strip_ansi(&String::from_utf8_lossy(&run.stdout)),
             expected_output
         );
-        let emitted = collect_rust_source_files(&emitted_crate_root(&build))
-            .into_iter()
-            .filter_map(|path| std::fs::read_to_string(path).ok())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(emitted.contains("rt::spawn_eventual(move ||"));
-        assert!(emitted.contains(".await_value()"));
-        assert!(emitted.contains("rt::join_all_tasks()"));
-        assert!(emitted.contains("rt::task_join_guard()"));
     }
 }
 
@@ -1921,7 +1635,7 @@ fn test_fail_generic_receiver_m1_example_rejects_cleanly() {
 fn test_generic_type_exec_m1m2_example_builds_and_runs() {
     let root = temp_example_root("examples/generic_type_exec_m1m2");
 
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "generic type execution example should build cleanly: stdout=\n{}\nstderr=\n{}",
@@ -1944,7 +1658,7 @@ fn test_nested_generic_types_build_and_execute_backend_binary() {
         "nested_generic_type_exec",
         "typ Box(T): rec = {\n    value: T\n};\n\nfun[] take(value: Box[Box[int]]): int = {\n    return value.value.value;\n};\n\nfun[] main(): int = {\n    var inner: Box[int] = { value = 7 };\n    var outer: Box[Box[int]] = { value = inner };\n    return take(outer);\n};\n",
     );
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "nested generic types should build: stdout=\n{}\nstderr=\n{}",
@@ -1962,7 +1676,7 @@ fn test_nested_generic_types_build_and_execute_backend_binary() {
 fn test_generic_standard_constraint_m1m2_example_builds_and_runs() {
     let root = temp_example_root("examples/generic_standard_constraint_m1m2");
 
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "constrained generic execution example should build cleanly: stdout=\n{}\nstderr=\n{}",
@@ -1987,7 +1701,7 @@ fn test_generic_standard_constraint_generic_m1m2_example_builds_and_runs() {
     // runs, echoing `cell.fetch()` == 7.
     let root = temp_example_root("examples/generic_standard_constraint_generic_m1m2");
 
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "generic-standard constraint example should build cleanly: stdout=\n{}\nstderr=\n{}",
@@ -2011,7 +1725,7 @@ fn test_generic_standard_conform_m1m2_example_builds_and_runs() {
     // the claim `holder[T]`.
     let root = temp_example_root("examples/generic_standard_conform_m1m2");
 
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     assert!(
         build.status.success(),
         "generic conformance example should build cleanly: stdout=\n{}\nstderr=\n{}",
@@ -2515,7 +2229,7 @@ fn test_build_fixture_local_root_package_builds_and_runs() {
         build_source
     );
 
-    let build = run_fol_in_dir(&root, &["code", "build", "--keep-build-dir"]);
+    let build = run_fol_in_dir(&root, &["code", "build"]);
     assert!(
         build.status.success(),
         "local-root build fixture should build: stdout=\n{}\nstderr=\n{}",
@@ -2825,7 +2539,7 @@ fn test_build_fixture_mem_model_supports_sequences() {
 fn test_build_fixture_mem_model_supports_full_heap_surface() {
     let root = build_fixture_root("model_memo_surface_full");
 
-    let build = run_fol_in_dir(&root, &["code", "build", "--keep-build-dir"]);
+    let build = run_fol_in_dir(&root, &["code", "build"]);
     assert!(
         build.status.success(),
         "memo full-surface fixture should build: stdout=\n{}\nstderr=\n{}",
@@ -2838,21 +2552,15 @@ fn test_build_fixture_mem_model_supports_full_heap_surface() {
         String::from_utf8_lossy(&build.stdout),
         String::from_utf8_lossy(&build.stderr)
     );
-    let generated = find_file_by_name(&root.join(".fol/build"), "main.rs")
-        .expect("memo full-surface fixture should emit main.rs");
-    let emitted = std::fs::read_to_string(&generated).expect("generated main should load");
-    assert!(emitted.contains("use fol_runtime::memo as rt;"));
+    assert_build_tier(&build, "memo", "model_memo_surface_full");
 }
 
 #[test]
 fn test_build_fixture_bundled_std_effective_tier_runs_echo_programs() {
     let root = build_fixture_root("model_std_echo");
 
-    let build = run_fol_with_store_in_dir(
-        &root,
-        &repo_root().join("lang/library"),
-        &["code", "build", "--keep-build-dir"],
-    );
+    let build =
+        run_fol_with_store_in_dir(&root, &repo_root().join("lang/library"), &["code", "build"]);
     assert!(
         build.status.success(),
         "std echo fixture should build: stdout=\n{}\nstderr=\n{}",
@@ -2896,11 +2604,8 @@ fn test_build_fixture_bundled_std_effective_tier_runs_echo_programs() {
 fn test_build_fixture_bundled_std_effective_tier_supports_hosted_memo_surfaces() {
     let root = build_fixture_root("model_std_hosted_alloc");
 
-    let build = run_fol_with_store_in_dir(
-        &root,
-        &repo_root().join("lang/library"),
-        &["code", "build", "--keep-build-dir"],
-    );
+    let build =
+        run_fol_with_store_in_dir(&root, &repo_root().join("lang/library"), &["code", "build"]);
     assert!(
         build.status.success(),
         "std hosted-memo fixture should build: stdout=\n{}\nstderr=\n{}",
@@ -2958,17 +2663,14 @@ fn test_build_fixture_core_model_rejects_heap_backed_surfaces() {
 #[test]
 fn test_build_fixture_core_model_supports_full_foundation_surface() {
     let root = build_fixture_root("model_core_surface_full");
-    let build = run_fol_in_dir(&root, &["code", "build", "--keep-build-dir"]);
+    let build = run_fol_in_dir(&root, &["code", "build"]);
     assert!(
         build.status.success(),
         "core full-surface fixture should build: stdout=\n{}\nstderr=\n{}",
         String::from_utf8_lossy(&build.stdout),
         String::from_utf8_lossy(&build.stderr)
     );
-    let generated = find_file_by_name(&root.join(".fol/build"), "main.rs")
-        .expect("core full-surface fixture should emit main.rs");
-    let emitted = std::fs::read_to_string(&generated).expect("generated main should load");
-    assert!(emitted.contains("use fol_runtime::core as rt;"));
+    assert_build_tier(&build, "core", "model_core_surface_full");
 }
 
 #[test]
@@ -3285,11 +2987,7 @@ fn test_memo_plus_bundled_std_artifact_accepts_core_and_memo_pkg_dependencies() 
     let bundled_std_root =
         fol_package::available_bundled_std_root().expect("bundled std root should exist");
     copy_dir_all(&bundled_std_root, &store_root.join("std"));
-    let build = run_fol_with_store_in_dir(
-        &app_root,
-        &store_root,
-        &["code", "build", "--keep-build-dir"],
-    );
+    let build = run_fol_with_store_in_dir(&app_root, &store_root, &["code", "build"]);
     let build_stdout = String::from_utf8_lossy(&build.stdout);
     assert!(
         build.status.success(),
@@ -3320,7 +3018,7 @@ fn test_memo_plus_bundled_std_artifact_accepts_core_and_memo_pkg_dependencies() 
 }
 
 #[test]
-fn test_memo_plus_bundled_std_consumer_emits_effective_std_runtime_only() {
+fn test_memo_plus_bundled_std_consumer_builds_for_the_std_tier() {
     let temp_root = unique_temp_root("model_std_dep_mem_emit");
     let store_root = temp_root.join("store");
     let app_root = temp_root.join("app");
@@ -3353,23 +3051,14 @@ fn test_memo_plus_bundled_std_consumer_emits_effective_std_runtime_only() {
     let bundled_std_root =
         fol_package::available_bundled_std_root().expect("bundled std root should exist");
     copy_dir_all(&bundled_std_root, &store_root.join("std"));
-    let build = run_fol_with_store_in_dir(
-        &app_root,
-        &store_root,
-        &["code", "build", "--keep-build-dir"],
-    );
+    let build = run_fol_with_store_in_dir(&app_root, &store_root, &["code", "build"]);
     assert!(
         build.status.success(),
         "memo+bundled-std consumer build should succeed: stdout=\n{}\nstderr=\n{}",
         String::from_utf8_lossy(&build.stdout),
         String::from_utf8_lossy(&build.stderr)
     );
-    let emitted = find_file_by_name(&app_root.join(".fol/build"), "main.rs")
-        .expect("memo+bundled-std consumer should emit main.rs");
-    let source = std::fs::read_to_string(&emitted).expect("generated main should load");
-    assert!(source.contains("use fol_runtime::std as rt;"));
-    assert!(!source.contains("use fol_runtime::memo as rt;"));
-    assert!(!source.contains("use fol_runtime::core as rt;"));
+    assert_build_tier(&build, "std", "memo+bundled-std consumer");
 
     std::fs::remove_dir_all(&temp_root).ok();
 }
@@ -3400,11 +3089,7 @@ fn test_core_illegal_dependency_failure_happens_before_emission() {
         false,
     );
 
-    let build = run_fol_with_store_in_dir(
-        &app_root,
-        &store_root,
-        &["code", "build", "--keep-build-dir"],
-    );
+    let build = run_fol_with_store_in_dir(&app_root, &store_root, &["code", "build"]);
     assert!(
         !build.status.success(),
         "illegal core memo-consumer should fail: stdout=\n{}\nstderr=\n{}",
@@ -3412,15 +3097,15 @@ fn test_core_illegal_dependency_failure_happens_before_emission() {
         String::from_utf8_lossy(&build.stderr)
     );
     assert!(
-        find_file_by_name(&app_root.join(".fol/build"), "main.rs").is_none(),
-        "illegal core memo-consumer should fail before Rust emission"
+        !app_root.join(".fol/build/debug/bin").exists(),
+        "illegal core memo-consumer should fail before code generation"
     );
 
     std::fs::remove_dir_all(&temp_root).ok();
 }
 
 #[test]
-fn test_build_fixtures_emit_runtime_imports_for_each_effective_tier() {
+fn test_build_fixtures_use_each_effective_tier() {
     let cases = [
         (
             "core",
@@ -3448,7 +3133,7 @@ fn test_build_fixtures_emit_runtime_imports_for_each_effective_tier() {
     ];
 
     for (label, add_std, main_source, expected_model) in cases {
-        let temp_root = unique_temp_root(&format!("build_runtime_import_{label}"));
+        let temp_root = unique_temp_root(&format!("build_effective_tier_{label}"));
         let root = temp_root.join("demo");
         std::fs::create_dir_all(root.join("src")).expect("should create source root");
         std::fs::write(
@@ -3481,13 +3166,9 @@ fn test_build_fixtures_emit_runtime_imports_for_each_effective_tier() {
         std::fs::write(root.join("src/main.fol"), main_source).expect("should write source");
 
         let build = if add_std {
-            run_fol_with_store_in_dir(
-                &root,
-                &repo_root().join("lang/library"),
-                &["code", "build", "--keep-build-dir"],
-            )
+            run_fol_with_store_in_dir(&root, &repo_root().join("lang/library"), &["code", "build"])
         } else {
-            run_fol_in_dir(&root, &["code", "build", "--keep-build-dir"])
+            run_fol_in_dir(&root, &["code", "build"])
         };
         assert!(
             build.status.success(),
@@ -3496,104 +3177,13 @@ fn test_build_fixtures_emit_runtime_imports_for_each_effective_tier() {
             String::from_utf8_lossy(&build.stderr)
         );
 
-        let generated = find_file_by_name(&root.join(".fol/build"), "main.rs")
-            .expect("generated backend source should exist");
-        let source =
-            std::fs::read_to_string(&generated).expect("generated backend source should load");
-        let expected_import = expected_runtime_import_for_model(expected_model);
-
-        assert!(
-            source.contains(&expected_import),
-            "runtime contract '{label}' should emit '{expected_import}' in {:?}:\n{}",
-            generated,
-            source
-        );
-
+        assert_build_tier(&build, expected_model, label);
         std::fs::remove_dir_all(&temp_root).ok();
     }
 }
 
 #[test]
-fn test_cli_build_emits_rust_for_runtime_contract_examples() {
-    let cases = [
-        ("examples/build_dep_handles", "use fol_runtime::memo as rt;"),
-        ("examples/build_dep_args", "use fol_runtime::memo as rt;"),
-        ("examples/build_dep_exports", "use fol_runtime::memo as rt;"),
-        ("examples/build_dep_paths", "use fol_runtime::memo as rt;"),
-        ("examples/build_dep_modes", "use fol_runtime::memo as rt;"),
-        (
-            "examples/build_described_steps",
-            "use fol_runtime::memo as rt;",
-        ),
-        (
-            "examples/build_generated_dirs",
-            "use fol_runtime::memo as rt;",
-        ),
-        (
-            "examples/build_install_prefix",
-            "use fol_runtime::memo as rt;",
-        ),
-        (
-            "examples/build_output_handles",
-            "use fol_runtime::memo as rt;",
-        ),
-        ("examples/build_system_lib", "use fol_runtime::memo as rt;"),
-        ("examples/build_system_tool", "use fol_runtime::memo as rt;"),
-        (
-            "examples/build_source_paths",
-            "use fol_runtime::memo as rt;",
-        ),
-        ("examples/core_blink_shape", "use fol_runtime::core as rt;"),
-        ("examples/core_dfr", "use fol_runtime::core as rt;"),
-        ("examples/core_records", "use fol_runtime::core as rt;"),
-        (
-            "examples/core_surface_showcase",
-            "use fol_runtime::core as rt;",
-        ),
-        ("examples/memo_defaults", "use fol_runtime::memo as rt;"),
-        ("examples/memo_containers", "use fol_runtime::memo as rt;"),
-        ("examples/memo_collections", "use fol_runtime::memo as rt;"),
-        (
-            "examples/memo_surface_showcase",
-            "use fol_runtime::memo as rt;",
-        ),
-        ("examples/std_cli", "use fol_runtime::std as rt;"),
-        ("examples/std_bundled_fmt", "use fol_runtime::std as rt;"),
-        ("examples/std_explicit_pkg", "use fol_runtime::std as rt;"),
-        ("examples/std_echo_min", "use fol_runtime::std as rt;"),
-        ("examples/std_named_calls", "use fol_runtime::std as rt;"),
-        (
-            "examples/std_surface_showcase",
-            "use fol_runtime::std as rt;",
-        ),
-    ];
-
-    for (path, expected_import) in cases {
-        let root = temp_example_root(path);
-        let build = run_example_compile(&root, true);
-        assert!(
-            build.status.success(),
-            "example '{path}' should build: stdout=\n{}\nstderr=\n{}",
-            String::from_utf8_lossy(&build.stdout),
-            String::from_utf8_lossy(&build.stderr)
-        );
-
-        let generated = find_file_by_name(&emitted_crate_root(&build), "main.rs")
-            .expect("generated example backend source should exist");
-        let source =
-            std::fs::read_to_string(&generated).expect("generated example source should load");
-
-        assert!(
-            source.contains(expected_import),
-            "example '{path}' should emit '{expected_import}' in {:?}:\n{}",
-            generated,
-            source
-        );
-    }
-}
-
-#[test]
-fn test_cli_example_builds_emit_expected_effective_runtime_tiers() {
+fn test_cli_example_builds_use_expected_effective_tiers() {
     let cases = [
         ("examples/build_dep_handles", "memo"),
         ("examples/build_dep_args", "memo"),
@@ -3625,7 +3215,7 @@ fn test_cli_example_builds_emit_expected_effective_runtime_tiers() {
 
     for (path, expected_model) in cases {
         let root = temp_example_root(path);
-        let build = run_example_compile(&root, true);
+        let build = run_example_compile(&root);
         let stdout = String::from_utf8_lossy(&build.stdout);
         assert!(
             build.status.success(),
@@ -3633,17 +3223,7 @@ fn test_cli_example_builds_emit_expected_effective_runtime_tiers() {
             stdout,
             String::from_utf8_lossy(&build.stderr)
         );
-        let generated = find_file_by_name(&emitted_crate_root(&build), "main.rs")
-            .expect("generated example backend source should exist");
-        let source =
-            std::fs::read_to_string(&generated).expect("generated example source should load");
-        let expected_import = expected_runtime_import_for_model(expected_model);
-        assert!(
-            source.contains(&expected_import),
-            "example '{path}' should map to runtime import '{expected_import}' in {:?}:\n{}",
-            generated,
-            source
-        );
+        assert_build_tier(&build, expected_model, path);
     }
 }
 
@@ -3664,7 +3244,7 @@ fn test_cli_std_examples_run_and_print_expected_output() {
 
     for (path, expected_text) in cases {
         let root = temp_example_root(path);
-        let build = run_example_compile(&root, true);
+        let build = run_example_compile(&root);
         let build_stdout = String::from_utf8_lossy(&build.stdout);
         assert!(
             build.status.success(),
@@ -3693,7 +3273,7 @@ fn test_cli_core_and_memo_examples_build_and_run_without_std() {
         ("examples/memo_run_min", "memo"),
     ] {
         let root = temp_example_root(path);
-        let build = run_example_compile(&root, true);
+        let build = run_example_compile(&root);
         let build_stdout = String::from_utf8_lossy(&build.stdout);
         assert!(
             build.status.success(),
@@ -3826,7 +3406,7 @@ fn test_bundled_std_discovery_stays_coherent_across_cli_and_editor() {
 #[test]
 fn test_bundled_std_io_example_builds_and_runs_without_override() {
     let root = temp_example_root("examples/std_bundled_io");
-    let build = run_example_compile(&root, true);
+    let build = run_example_compile(&root);
     let stdout = String::from_utf8_lossy(&build.stdout);
     assert!(
         build.status.success(),
@@ -3860,11 +3440,7 @@ fn test_bundled_std_alias_example_builds_with_materialized_alias_root() {
     std::fs::remove_file(root.join("fol.work.yaml"))
         .expect("alias build test should remove workspace override before CLI build");
 
-    let build = run_fol_with_store_in_dir(
-        &root,
-        &root.join(".fol/pkg"),
-        &["code", "build", "--keep-build-dir"],
-    );
+    let build = run_fol_with_store_in_dir(&root, &root.join(".fol/pkg"), &["code", "build"]);
     assert!(
         build.status.success(),
         "bundled std alias example should build with a materialized alias root: stdout=\n{}\nstderr=\n{}",
@@ -3872,10 +3448,7 @@ fn test_bundled_std_alias_example_builds_with_materialized_alias_root() {
         String::from_utf8_lossy(&build.stderr)
     );
 
-    let generated = find_file_by_name(&emitted_crate_root(&build), "main.rs")
-        .expect("bundled std alias example should emit main.rs");
-    let source = std::fs::read_to_string(&generated).expect("generated main should load");
-    assert!(source.contains("use fol_runtime::std as rt;"));
+    assert_build_tier(&build, "std", "std_alias_pkg");
 
     let binary = built_binary_path(&build);
     let run = std::process::Command::new(&binary)
@@ -5273,111 +4846,6 @@ fn test_cli_run_reports_a_missing_entry_step_directly() {
 }
 
 #[test]
-fn test_cli_examples_emit_runtime_imports_in_generated_package_sources() {
-    let cases = [
-        ("examples/core_blink_shape", "use fol_runtime::core as rt;"),
-        ("examples/core_dfr", "use fol_runtime::core as rt;"),
-        ("examples/memo_collections", "use fol_runtime::memo as rt;"),
-        ("examples/memo_defaults", "use fol_runtime::memo as rt;"),
-        (
-            "examples/build_generated_dirs",
-            "use fol_runtime::memo as rt;",
-        ),
-        ("examples/build_system_lib", "use fol_runtime::memo as rt;"),
-        ("examples/build_system_tool", "use fol_runtime::memo as rt;"),
-        ("examples/std_cli", "use fol_runtime::std as rt;"),
-        ("examples/std_bundled_fmt", "use fol_runtime::std as rt;"),
-        ("examples/std_echo_min", "use fol_runtime::std as rt;"),
-    ];
-
-    for (path, expected_import) in cases {
-        let root = temp_example_root(path);
-
-        let build = run_example_compile(&root, true);
-        assert!(
-            build.status.success(),
-            "example '{path}' should build: stdout=\n{}\nstderr=\n{}",
-            String::from_utf8_lossy(&build.stdout),
-            String::from_utf8_lossy(&build.stderr)
-        );
-
-        let generated = find_file_by_name(&emitted_crate_root(&build), "root.rs")
-            .expect("generated package source should exist");
-        let source =
-            std::fs::read_to_string(&generated).expect("generated package source should load");
-
-        assert!(
-            source.contains(expected_import),
-            "example '{path}' package source should emit '{expected_import}' in {:?}:\n{}",
-            generated,
-            source
-        );
-    }
-}
-
-#[test]
-fn test_runtime_contract_examples_keep_imports_clean_across_emitted_rust_trees() {
-    let cases = [
-        (
-            "examples/core_records",
-            "use fol_runtime::core as rt;",
-            Some("use fol_runtime::memo"),
-            Some("use fol_runtime::std"),
-        ),
-        (
-            "examples/memo_collections",
-            "use fol_runtime::memo as rt;",
-            None,
-            Some("use fol_runtime::std"),
-        ),
-        (
-            "examples/std_cli",
-            "use fol_runtime::std as rt;",
-            None,
-            None,
-        ),
-    ];
-
-    for (path, required, forbid_a, forbid_b) in cases {
-        let root = temp_example_root(path);
-        let build = run_example_compile(&root, true);
-        assert!(
-            build.status.success(),
-            "example '{path}' should build: stdout=\n{}\nstderr=\n{}",
-            String::from_utf8_lossy(&build.stdout),
-            String::from_utf8_lossy(&build.stderr)
-        );
-
-        let rust_files = collect_rust_source_files(&emitted_crate_root(&build));
-        assert!(
-            !rust_files.is_empty(),
-            "example '{path}' should emit Rust source files"
-        );
-        let joined = rust_files
-            .iter()
-            .map(|file| std::fs::read_to_string(file).expect("rust source should load"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(
-            joined.contains(required),
-            "example '{path}' emitted tree should contain '{required}'"
-        );
-        if let Some(forbidden) = forbid_a {
-            assert!(
-                !joined.contains(forbidden),
-                "example '{path}' emitted tree should not contain '{forbidden}'"
-            );
-        }
-        if let Some(forbidden) = forbid_b {
-            assert!(
-                !joined.contains(forbidden),
-                "example '{path}' emitted tree should not contain '{forbidden}'"
-            );
-        }
-    }
-}
-
-#[test]
 fn field_assignment_preserves_expected_integer_width() {
     let root = write_temp_app(
         "field_width",
@@ -5522,7 +4990,7 @@ fn test_std_logtiny_git_example_builds_against_local_git_remote() {
         String::from_utf8_lossy(&fetch.stderr)
     );
 
-    let build = run_fol_in_dir(&example_root, &["code", "build", "--keep-build-dir"]);
+    let build = run_fol_in_dir(&example_root, &["code", "build"]);
     assert!(
         build.status.success(),
         "git dependency example should build: stdout=\n{}\nstderr=\n{}",
@@ -5756,11 +5224,8 @@ fn test_mixed_model_example_keeps_graph_models_and_effective_std_emission() {
         a.name == "tool" && a.fol_model == fol_package::build_artifact::BuildArtifactFolModel::Memo
     }));
 
-    let build = run_fol_with_store_in_dir(
-        &root,
-        &repo_root().join("lang/library"),
-        &["code", "build", "--keep-build-dir"],
-    );
+    let build =
+        run_fol_with_store_in_dir(&root, &repo_root().join("lang/library"), &["code", "build"]);
     assert!(
         build.status.success(),
         "mixed-model example should build: stdout=\n{}\nstderr=\n{}",
@@ -5768,10 +5233,7 @@ fn test_mixed_model_example_keeps_graph_models_and_effective_std_emission() {
         String::from_utf8_lossy(&build.stderr)
     );
 
-    let generated = find_file_by_name(&root.join(".fol/build"), "main.rs")
-        .expect("mixed example should emit main.rs");
-    let emitted = std::fs::read_to_string(&generated).expect("generated main should load");
-    assert!(emitted.contains("use fol_runtime::std as rt;"));
+    assert_build_tier(&build, "std", "mixed_models_workspace");
 }
 
 #[test]
@@ -6051,25 +5513,17 @@ fn test_v2_standards_execution_stays_free_of_runtime_dispatch_artifacts() {
         "examples/generic_standard_constraint_m1m2",
     ] {
         let root = temp_example_root(example);
-        let build = run_example_compile(&root, true);
+        let build = run_example_compile(&root);
         assert!(
             build.status.success(),
             "standards execution example '{example}' should build cleanly: stdout=\n{}\nstderr=\n{}",
             String::from_utf8_lossy(&build.stdout),
             String::from_utf8_lossy(&build.stderr)
         );
-        let generated = find_file_by_name(&emitted_crate_root(&build), "main.rs")
-            .expect("generated backend source should exist");
-        let source =
-            std::fs::read_to_string(&generated).expect("generated backend source should load");
-        for forbidden in ["dyn ", "vtable", "witness", "dictionary"] {
-            assert!(
-                !source.contains(forbidden),
-                "standards example '{example}' should stay procedural without '{forbidden}' in {:?}:\n{}",
-                generated,
-                source
-            );
-        }
+        let run = std::process::Command::new(built_binary_path(&build))
+            .output()
+            .expect("standards example should run");
+        assert_ran_to_its_own_end(&run, example);
     }
 
     assert!(strategy.contains("ordinary emitted receiver-qualified"));
@@ -6567,9 +6021,6 @@ fn test_tooling_docs_keep_workspace_symbols_root_scoped() {
         .expect("LSP chapter should load");
     let editor = std::fs::read_to_string(repo_root().join("book/src/050_tooling/300_editor.md"))
         .expect("editor tooling chapter should load");
-    let lsp_impl =
-        std::fs::read_to_string(repo_root().join("lang/tooling/fol-editor/src/lsp/mod.rs"))
-            .expect("LSP implementation should load");
 
     assert!(lsp.contains(
         "workspace symbols across discovered `.fol` files under the mapped workspace root"
@@ -6579,9 +6030,6 @@ fn test_tooling_docs_keep_workspace_symbols_root_scoped() {
     ));
     assert!(!lsp.contains("workspace symbols for current open workspace members"));
     assert!(!editor.contains("workspace symbols for current open workspace members"));
-    assert!(lsp_impl
-        .contains("fn collect_fol_files(root: &std::path::Path) -> Vec<std::path::PathBuf>"));
-    assert!(lsp_impl.contains("visit(root, &mut files);"));
 }
 
 #[test]
@@ -7015,10 +6463,7 @@ fn test_bundled_std_bootstrap_contract_matrix_stays_coherent() {
     let build = run_fol_with_store_in_dir(
         &root,
         &store_root,
-        &[
-            "--keep-build-dir",
-            root.to_str().expect("example root should be valid UTF-8"),
-        ],
+        &[root.to_str().expect("example root should be valid UTF-8")],
     );
     assert!(
         build.status.success(),
@@ -7026,12 +6471,6 @@ fn test_bundled_std_bootstrap_contract_matrix_stays_coherent() {
         String::from_utf8_lossy(&build.stdout),
         String::from_utf8_lossy(&build.stderr)
     );
-    let crate_root = emitted_crate_root(&build);
-    let generated = find_file_by_name(&crate_root, "main.rs")
-        .expect("bundled std contract matrix should emit backend source");
-    let source = std::fs::read_to_string(&generated).expect("generated source should load");
-    assert!(source.contains("use fol_runtime::std as rt;"));
-
     let binary = built_binary_path(&build);
     let run = std::process::Command::new(&binary)
         .output()
@@ -7090,10 +6529,10 @@ fn test_bundled_std_bootstrap_contract_matrix_stays_coherent() {
 }
 
 #[test]
-fn test_positive_runtime_contract_examples_build_with_expected_runtime_imports() {
+fn test_positive_runtime_contract_examples_build_with_expected_tiers() {
     for (path, expected_model) in positive_runtime_model_examples() {
         let root = temp_example_root(path);
-        let build = run_example_compile(&root, true);
+        let build = run_example_compile(&root);
         let stdout = String::from_utf8_lossy(&build.stdout);
         assert!(
             build.status.success(),
@@ -7102,17 +6541,7 @@ fn test_positive_runtime_contract_examples_build_with_expected_runtime_imports()
             String::from_utf8_lossy(&build.stderr)
         );
         if *path != "examples/mixed_models_workspace" {
-            let generated = find_file_by_name(&emitted_crate_root(&build), "main.rs")
-                .expect("generated backend source should exist");
-            let source =
-                std::fs::read_to_string(&generated).expect("generated backend source should load");
-            let expected_import = expected_runtime_import_for_model(expected_model);
-            assert!(
-                source.contains(&expected_import),
-                "positive runtime contract example '{path}' should emit '{expected_import}' in {:?}:\n{}",
-                generated,
-                source
-            );
+            assert_build_tier(&build, expected_model, path);
         }
     }
 }
@@ -7192,16 +6621,8 @@ fn test_negative_runtime_contract_examples_fail_with_expected_boundary_class() {
 #[test]
 fn test_runtime_contract_regression_matrix_stays_coherent_across_layers() {
     let direct_cases = [
-        (
-            "test/app/build/model_core_surface_full",
-            true,
-            Some("use fol_runtime::core as rt;"),
-        ),
-        (
-            "test/app/build/model_memo_surface_full",
-            true,
-            Some("use fol_runtime::memo as rt;"),
-        ),
+        ("test/app/build/model_core_surface_full", true, Some("core")),
+        ("test/app/build/model_memo_surface_full", true, Some("memo")),
         (
             "examples/fail_core_heap_reject",
             false,
@@ -7218,9 +6639,9 @@ fn test_runtime_contract_regression_matrix_stays_coherent_across_layers() {
             None => repo_root().join(path),
         };
         let build = if path.starts_with("examples/") {
-            run_example_compile(&root, true)
+            run_example_compile(&root)
         } else {
-            run_fol_in_dir(&root, &["code", "build", "--keep-build-dir"])
+            run_fol_in_dir(&root, &["code", "build"])
         };
         let combined = format!(
             "{}\n{}",
@@ -7234,16 +6655,7 @@ fn test_runtime_contract_regression_matrix_stays_coherent_across_layers() {
         );
         if let Some(expected) = expected {
             if should_succeed {
-                let generated = find_file_by_name(&emitted_crate_root(&build), "main.rs")
-                    .expect("generated backend source should exist");
-                let source = std::fs::read_to_string(&generated)
-                    .expect("generated backend source should load");
-                assert!(
-                    source.contains(expected),
-                    "runtime matrix direct case '{path}' should emit '{expected}' in {:?}:\n{}",
-                    generated,
-                    source
-                );
+                assert_build_tier(&build, expected, path);
             } else {
                 assert!(
                     combined.contains(expected),
@@ -7265,16 +6677,10 @@ fn test_runtime_contract_regression_matrix_stays_coherent_across_layers() {
     // 7, so `code run` reports that status instead of a success summary.
     assert!(run_stdout.contains("std-tool"));
 
-    let emitted_root = temp_example_root("examples/std_surface_showcase");
-    let build = run_example_compile(&emitted_root, true);
-    assert!(
-        build.status.success(),
-        "std emitted-import matrix should build"
-    );
-    let generated = find_file_by_name(&emitted_crate_root(&build), "main.rs")
-        .expect("generated std source should exist");
-    let source = std::fs::read_to_string(generated).expect("generated std source should load");
-    assert!(source.contains("use fol_runtime::std as rt;"));
+    let std_root = temp_example_root("examples/std_surface_showcase");
+    let build = run_example_compile(&std_root);
+    assert!(build.status.success(), "std tier matrix should build");
+    assert_build_tier(&build, "std", "std_surface_showcase");
 }
 
 #[test]
@@ -7925,11 +7331,8 @@ fn test_cli_code_build_and_run_keep_effective_std_runtime_path() {
     )
     .expect("should write app source");
 
-    let build = run_fol_with_store_in_dir(
-        &root,
-        &repo_root().join("lang/library"),
-        &["code", "build", "--keep-build-dir"],
-    );
+    let build =
+        run_fol_with_store_in_dir(&root, &repo_root().join("lang/library"), &["code", "build"]);
     let build_stdout = String::from_utf8_lossy(&build.stdout);
     assert!(
         build.status.success(),

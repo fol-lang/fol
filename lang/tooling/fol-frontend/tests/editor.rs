@@ -611,11 +611,9 @@ fn editor_rename_command_surfaces_safe_boundary_failures() {
 }
 
 #[test]
-fn editor_rename_command_refuses_same_package_namespaced_symbols() {
+fn editor_rename_command_edits_every_file_of_the_package() {
     let root = temp_root("rename_same_package_namespace_cli");
     write_rename_fixture_package(&root);
-    // `src/api` is part of the executable artifact's source scope, but rename
-    // deliberately remains limited to same-file symbols.
     fs::create_dir_all(root.join("src/api")).expect("should create api root");
     fs::write(
         root.join("src/main.fol"),
@@ -632,7 +630,7 @@ fn editor_rename_command_refuses_same_package_namespaced_symbols() {
     )
     .expect("should write namespaced helper");
 
-    let error = run_command_from_args_in_dir(
+    let (_, renamed) = run_command_from_args_in_dir(
         [
             "fol",
             "tool",
@@ -646,16 +644,14 @@ fn editor_rename_command_refuses_same_package_namespaced_symbols() {
         ],
         &root,
     )
-    .expect_err("same-package namespace rename should stay outside the safe boundary");
-    let json = fol_frontend::FrontendOutput::new(fol_frontend::FrontendOutputConfig {
-        mode: fol_frontend::OutputMode::Json,
-    })
-    .render_error(&error)
-    .expect("json render should succeed");
-
-    let parsed: fol_json::Value = fol_json::from_str(&json).expect("rendered error should be json");
-    assert_eq!(parsed["diagnostics"][0]["code"], "F1004");
-    assert!(json.contains("same-file symbols only"));
+    .expect("a namespaced symbol of the same package should rename");
+    for part in [
+        "src/api/lib.fol:1:10->assist",
+        "src/main.fol:2:17->assist",
+        "touched_files=2",
+    ] {
+        assert!(renamed.summary.contains(part), "{}", renamed.summary);
+    }
 
     fs::remove_dir_all(root).ok();
 }

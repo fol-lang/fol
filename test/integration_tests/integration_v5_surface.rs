@@ -45,65 +45,55 @@ fn workspace_copy(fixture: &str) -> crate::fixture::TempFixture {
     workspace
 }
 
-fn emitted_rust_sources(root: &Path) -> BTreeMap<String, Vec<u8>> {
+fn emitted_objects(root: &Path) -> BTreeMap<String, Vec<u8>> {
     let build = run_fol_in_dir(root, &["code", "build", "--keep-build-dir"]);
-    let stdout = plain_text(&build.stdout);
     assert!(
         build.status.success(),
-        "{} should build: stdout=\n{stdout}\nstderr=\n{}",
+        "{} should build: stdout=\n{}\nstderr=\n{}",
         root.display(),
+        plain_text(&build.stdout),
         plain_text(&build.stderr)
     );
-    let crate_root = stdout
-        .lines()
-        .find_map(|line| {
-            line.split("emitted-rust")
-                .nth(1)
-                .map(|rest| PathBuf::from(rest.trim()))
-        })
-        .expect("a kept build should report its emitted crate");
-
-    let mut sources = BTreeMap::new();
-    let mut pending = vec![crate_root.join("src")];
+    let mut objects = BTreeMap::new();
+    let mut pending = vec![root.join(".fol/build")];
     while let Some(dir) = pending.pop() {
-        for entry in std::fs::read_dir(&dir).expect("emitted crate should be readable") {
-            let path = entry.expect("emitted entry should be readable").path();
+        for entry in std::fs::read_dir(&dir).expect("build directory should be readable") {
+            let path = entry.expect("build entry should be readable").path();
             if path.is_dir() {
                 pending.push(path);
-            } else if path.extension().is_some_and(|ext| ext == "rs") {
-                let relative = path
-                    .strip_prefix(&crate_root)
-                    .expect("emitted file should sit under its crate")
-                    .display()
-                    .to_string();
-                sources.insert(relative, std::fs::read(&path).expect("emitted file reads"));
+            } else if path.extension().is_some_and(|ext| ext == "o") {
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                objects.insert(
+                    name,
+                    std::fs::read(&path).expect("object should be readable"),
+                );
             }
         }
     }
-    sources
+    objects
 }
 
 #[test]
-fn test_ghost_and_proof_declarations_erase_to_byte_identical_rust() {
+fn test_ghost_and_proof_declarations_erase_to_byte_identical_code() {
     let with_ghosts = workspace_copy("erasure_ghost");
     let without_ghosts = workspace_copy("erasure_plain");
 
-    let ghost_sources = emitted_rust_sources(&with_ghosts);
-    let plain_sources = emitted_rust_sources(&without_ghosts);
+    let ghost_objects = emitted_objects(&with_ghosts);
+    let plain_objects = emitted_objects(&without_ghosts);
 
     assert!(
-        !plain_sources.is_empty(),
-        "the plain program should emit Rust sources"
+        !plain_objects.is_empty(),
+        "a kept build should have objects"
     );
     assert_eq!(
-        ghost_sources.keys().collect::<Vec<_>>(),
-        plain_sources.keys().collect::<Vec<_>>(),
-        "ghost declarations must not add or remove emitted files"
+        ghost_objects.keys().collect::<Vec<_>>(),
+        plain_objects.keys().collect::<Vec<_>>(),
+        "ghost declarations must not add or remove objects"
     );
-    for (path, plain) in &plain_sources {
+    for (name, plain) in &plain_objects {
         assert!(
-            ghost_sources[path] == *plain,
-            "emitted '{path}' differs once ghost and proof declarations are added"
+            ghost_objects[name] == *plain,
+            "'{name}' differs once ghost and proof declarations are added"
         );
     }
 }

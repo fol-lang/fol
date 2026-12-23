@@ -211,7 +211,7 @@ fn build_hosted_app(root: &std::path::Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_folc"))
         .args(["--package-store-root"])
         .arg(repo_root().join("lang/library"))
-        .args(["code", "build", "--keep-build-dir"])
+        .args(["code", "build"])
         .current_dir(root)
         .output()
         .expect("V3 runtime proof should invoke the FOL CLI")

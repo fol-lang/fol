@@ -1222,17 +1222,17 @@ fn test_backend_cli_surfaces_build_failures_as_backend_diagnostics() {
     let temp_root = unique_temp_root("backend_cli_fail");
     fs::create_dir_all(&temp_root).expect("Should create backend failure fixture dir");
     let fixture = write_backend_scalar_fixture(&temp_root);
-    let missing_runtime = temp_root.join("missing-runtime");
+    let missing_compiler = temp_root.join("missing-cc");
 
     let output = run_fol_with_env(
         &[fixture
             .to_str()
             .expect("Backend failure fixture path should be valid utf-8")],
         &[(
-            "FOL_BACKEND_RUNTIME_PATH",
-            missing_runtime
+            "CC",
+            missing_compiler
                 .to_str()
-                .expect("Missing runtime path should be valid utf-8"),
+                .expect("Missing compiler path should be valid utf-8"),
         )],
     );
 
