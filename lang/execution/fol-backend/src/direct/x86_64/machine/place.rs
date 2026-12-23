@@ -25,15 +25,26 @@ pub fn border() -> FunctionItem {
     }
 }
 
-/// The blocks of short loops that usually run in each round.
+/// The blocks of short loops without others inside that usually run in each
+/// round.
 pub fn hot_loops(code: &Code, order: &[u32], loops: &[Loop], often: &[f32]) -> Vec<Hot> {
-    const MOST: usize = 200;
+    const MOST: usize = 100;
     let mut place = vec![usize::MAX; code.blocks.len()];
     for (at, &block) in order.iter().enumerate() {
         place[block as usize] = at;
     }
     let mut hot = vec![Hot::No; code.blocks.len()];
     for found in loops {
+        let is_inside = |other: &Loop| {
+            other.blocks.len() < found.blocks.len()
+                && other
+                    .blocks
+                    .iter()
+                    .all(|block| found.blocks.contains(block))
+        };
+        if loops.iter().any(is_inside) {
+            continue;
+        }
         let most = found.blocks.iter().map(|&block| often[block as usize]);
         let most = most.fold(0.0, f32::max);
         let usual = found.blocks.iter().copied().filter(|&block| {
