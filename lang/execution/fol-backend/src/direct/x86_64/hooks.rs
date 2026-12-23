@@ -298,6 +298,17 @@ pub fn emit_runtime_hook(
     })?;
     let name = entry.name;
     let res = instr.result;
+    if let Some(res_id) = res.filter(|res_id| !args.contains(res_id)) {
+        let ty = em.local_type(res_id)?;
+        let (peeled, _) = peeled_local_info(ctx, em, res_id)?;
+        let is_text = matches!(
+            ctx.workspace.type_table().get(peeled),
+            Some(LoweredType::Builtin(LoweredBuiltinType::Str))
+        );
+        if !is_text && super::instr::type_needs_drop(ctx, ty)? {
+            emit_drop_local_slot(ctx, em, res_id)?;
+        }
+    }
 
     match name {
         "echo" => emit_print_hook(ctx, em, args[0], res, PrintTarget::Echo),
@@ -758,17 +769,10 @@ pub fn emit_runtime_hook(
             }
             Ok(())
         }
-        "str_replace" => {
-            // 7 GPR args: (s_ptr, s_len, f_ptr, f_len, t_ptr, t_len, out) -> 7th on stack.
-            let has_res = res.is_some();
-            let stack_bytes = if has_res { 16 } else { 32 };
-            em.b.emit_sub_rsp(stack_bytes);
-            if let Some(res_id) = res {
-                let res_off = em.local_off(res_id)?;
-                em.b.lea_rbp(RAX, res_off);
-            } else {
-                em.b.lea_base(RAX, super::emit::RSP, 16);
-            }
+        "str_replace" => emit_out_str_call(em, res, |em, out_reg| {
+            // The out pointer is the seventh argument and goes on the stack.
+            em.b.mov_rr(RAX, out_reg);
+            em.b.emit_sub_rsp(16);
             em.b.emit2(
                 "mov",
                 Operand::Mem(mem_rsp(0, Some(64))),
@@ -778,9 +782,9 @@ pub fn emit_runtime_hook(
             emit_load_str_parts(ctx, em, args[1], RDX, RCX)?;
             emit_load_str_parts(ctx, em, args[2], R8, R9)?;
             em.b.call_sym("fol_rt_str_replace");
-            em.b.emit_add_rsp(stack_bytes);
+            em.b.emit_add_rsp(16);
             Ok(())
-        }
+        }),
         "str_trim" => emit_str_to_str_call(ctx, em, args[0], res, "fol_rt_str_trim"),
         "str_upper" => emit_str_to_str_call(ctx, em, args[0], res, "fol_rt_str_upper"),
         "str_lower" => emit_str_to_str_call(ctx, em, args[0], res, "fol_rt_str_lower"),
@@ -999,6 +1003,8 @@ enum FlatSlot {
     StrPtr(LoweredLocalId),
     StrLen(LoweredLocalId),
     OutPtr(Option<LoweredLocalId>),
+    /// The scratch text slot this many bytes above the stack pointer.
+    OutText(i64),
 }
 
 /// Loads one flat C-ABI argument slot into `dst_reg`, clobbering at most `R10` and `dst_reg`.
@@ -1034,6 +1040,13 @@ fn emit_load_flat_slot(
         FlatSlot::OutPtr(Some(res_id)) => {
             let res_off = em.local_off(res_id)?;
             em.b.lea_rbp(dst_reg, res_off);
+        }
+        FlatSlot::OutText(offset) => {
+            em.b.emit2(
+                "lea",
+                Operand::Reg(reg64(dst_reg)),
+                Operand::Mem(mem_rsp(offset, None)),
+            );
         }
         FlatSlot::OutPtr(None) => {
             em.b.mov_ri(dst_reg, 0);
@@ -1074,23 +1087,39 @@ fn emit_flat_c_hook_call(
             }
         }
     }
-    let uses_out_param = matches!(
-        spec.ret,
-        HostedValueType::Str
-            | HostedValueType::VecInt
-            | HostedValueType::VecU8
-            | HostedValueType::VecStr
-    );
-    if uses_out_param {
-        slots.push(FlatSlot::OutPtr(res));
+    match spec.ret {
+        HostedValueType::Str => {
+            slots.push(FlatSlot::OutText(flat_stack_bytes(slots.len() + 1) as i64));
+            emit_out_str_call(em, res, |em, _| {
+                emit_flat_slots_call(ctx, em, spec.symbol, &slots)
+            })
+        }
+        HostedValueType::VecInt | HostedValueType::VecU8 | HostedValueType::VecStr => {
+            slots.push(FlatSlot::OutPtr(res));
+            emit_flat_slots_call(ctx, em, spec.symbol, &slots)
+        }
+        HostedValueType::Int | HostedValueType::Bool => {
+            emit_flat_slots_call(ctx, em, spec.symbol, &slots)?;
+            if let Some(res_id) = res {
+                store_res_gpr(em, res_id, RAX)?;
+            }
+            Ok(())
+        }
     }
+}
 
-    let stack_slots = slots.len().saturating_sub(6);
-    let stack_bytes = if stack_slots > 0 {
-        ((stack_slots * 8 + 15) & !15) as u64
-    } else {
-        0
-    };
+/// The stack space of the arguments past the sixth, rounded to 16 bytes.
+fn flat_stack_bytes(slots: usize) -> u64 {
+    ((slots.saturating_sub(6) * 8 + 15) & !15) as u64
+}
+
+fn emit_flat_slots_call(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    symbol: &str,
+    slots: &[FlatSlot],
+) -> BackendResult<()> {
+    let stack_bytes = flat_stack_bytes(slots.len());
     if stack_bytes > 0 {
         em.b.emit_sub_rsp(stack_bytes);
         for (i, &slot) in slots[6..].iter().enumerate() {
@@ -1108,16 +1137,9 @@ fn emit_flat_c_hook_call(
         emit_load_flat_slot(ctx, em, slot, reg)?;
     }
 
-    em.b.call_sym(spec.symbol);
-
+    em.b.call_sym(symbol);
     if stack_bytes > 0 {
         em.b.emit_add_rsp(stack_bytes);
-    }
-
-    if !uses_out_param {
-        if let Some(res_id) = res {
-            store_res_gpr(em, res_id, RAX)?;
-        }
     }
     Ok(())
 }
@@ -1583,22 +1605,40 @@ fn emit_str_to_vec_call(
     })
 }
 
-fn emit_out_str_call(
+/// Runs `body` with `rsp` pointing at a stack slot for a new text, then moves
+/// the text into the result and releases the one it replaces.
+pub(super) fn emit_out_str_call(
     em: &mut RoutineEmitter<'_>,
     res: Option<LoweredLocalId>,
     body: impl FnOnce(&mut RoutineEmitter<'_>, u8) -> BackendResult<()>,
 ) -> BackendResult<()> {
+    em.b.emit_sub_rsp(16);
+    body(em, super::emit::RSP)?;
     if let Some(res_id) = res {
         let res_off = em.local_off(res_id)?;
-        em.b.lea_rbp(RBX, res_off);
-        body(em, RBX)
+        em.b.emit2(
+            "mov",
+            Operand::Reg(reg64(RDI)),
+            Operand::Mem(mem_rbp(res_off, Some(64))),
+        );
+        for word in [0, 8] {
+            em.b.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_rsp(word, Some(64))),
+            );
+            em.b.store_gpr_to_mem(super::emit::RBP, res_off + word, RAX, 8);
+        }
     } else {
-        em.b.emit_sub_rsp(16);
-        em.b.mov_rr(RBX, super::emit::RSP);
-        body(em, RBX)?;
-        em.b.emit_add_rsp(16);
-        Ok(())
+        em.b.emit2(
+            "mov",
+            Operand::Reg(reg64(RDI)),
+            Operand::Mem(mem_rsp(0, Some(64))),
+        );
     }
+    em.b.call_sym("fol_rt_str_release");
+    em.b.emit_add_rsp(16);
+    Ok(())
 }
 
 fn emit_out_vec_call(

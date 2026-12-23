@@ -24,8 +24,6 @@ msg_no_slot:
 .section .data, align=8
 identity_key:
     .quad 0
-identity_lock:
-    .quad 0
 next_identity:
     .quad 1
 
@@ -278,8 +276,8 @@ next_identity:
     pop rbx
     ret
 .create:
-    lea rdi, [rip + @identity_lock]
-    call @__fol_rt_lock
+    mov edi, 7
+    call @__fol_rt_shared_lock
     mov rbx, [rip + @identity_key]
     test rbx, rbx
     jnz .created
@@ -292,8 +290,8 @@ next_identity:
     inc rbx
     mov [rip + @identity_key], rbx
 .created:
-    lea rdi, [rip + @identity_lock]
-    call @__fol_rt_unlock
+    mov edi, 7
+    call @__fol_rt_shared_unlock
     test rbx, rbx
     jnz .keyed
 .no_slot:

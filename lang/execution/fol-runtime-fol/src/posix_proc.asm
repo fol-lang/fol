@@ -32,7 +32,7 @@ minus_one:
 // +16 process, +24 state (0 running, 1 exited, 2 signaled), +32 its value,
 // +40 one while a thread waits.
 child_table:
-    .quad 0, 0, 0
+    .quad 0, 0
 child_next:
     .quad 1
 

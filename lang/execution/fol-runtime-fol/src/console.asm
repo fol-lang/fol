@@ -17,6 +17,9 @@ stdout_state:
     .zero 1048
 stderr_lock:
     .zero 8
+// One once fork frees both streams in a child.
+console_hooked:
+    .zero 8
 exiting_thread:
     .zero 8
 
@@ -198,6 +201,35 @@ fn stdout_write(state: ptr, p: ptr, len: u64) -> i64 {
     ret
 }
 
+// Frees the streams in a child from writers that do not run there, dropping the
+// output that such a writer retained.
+fn console_forked() -> void {
+    mov dword ptr [rip + @stderr_lock], 0
+    xor eax, eax
+    lea rdx, [rip + @stdout_state]
+    xchg [rdx], eax
+    test eax, eax
+    jz .done
+    mov qword ptr [rdx + 8], 0
+.done:
+    ret
+}
+
+fn console_hook() -> void {
+    cmp qword ptr [rip + @console_hooked], 0
+    jne .hooked
+    sub rsp, 8
+    mov edi, 2
+    xor esi, esi
+    xor edx, edx
+    lea rcx, [rip + @console_forked]
+    call @__fol_rt_fork_hook
+    mov qword ptr [rip + @console_hooked], 1
+    add rsp, 8
+.hooked:
+    ret
+}
+
 // Prints bytes, followed by a line feed when line is set. A closed pipe ends
 // the process quietly, and any other failure is recorded.
 fn stdout_print(p: ptr, len: u64, line: u64) -> void {
@@ -206,6 +238,7 @@ fn stdout_print(p: ptr, len: u64, line: u64) -> void {
     mov r12, rdi
     mov r13, rsi
     mov r14, rdx
+    call @console_hook
     lea rbx, [rip + @stdout_state]
     mov rdi, rbx
     call @__fol_rt_lock
@@ -289,6 +322,9 @@ fn stdout_end() -> void {
 }
 
 .export fn __fol_rt_stderr_lock() -> void {
+    sub rsp, 8
+    call @console_hook
+    add rsp, 8
     lea rdi, [rip + @stderr_lock]
     jmp @__fol_rt_lock
 }

@@ -329,42 +329,6 @@ fn direct_builds_exe_libs_and_wasm_without_rustc_on_path() {
     let fixture = fol_testkit::TempFixture::new("fol_zero_rustc_path");
     std::fs::create_dir_all(fixture.path()).expect("fixture root");
 
-    // Pre-build bundled runtime artifacts directly into rt_dir before removing rustc from PATH.
-    let rt_dir = fixture.path().join("bundled_rt");
-    std::fs::create_dir_all(&rt_dir).expect("bundled runtime dir");
-    let rt_src = repo_root().join("lang/execution/fol-runtime/src/lib.rs");
-    for (crate_type, extra, file) in [
-        (
-            "cdylib",
-            "link-arg=-Wl,-soname,libfol_runtime_c.so",
-            "libfol_runtime_c.so",
-        ),
-        ("staticlib", "relocation-model=pic", "libfol_runtime_c.a"),
-    ] {
-        let out = Command::new("rustc")
-            .args([
-                "--crate-name",
-                "fol_runtime",
-                "--crate-type",
-                crate_type,
-                "--edition=2021",
-                "-C",
-                "opt-level=3",
-                "-C",
-                extra,
-            ])
-            .arg(&rt_src)
-            .arg("-o")
-            .arg(rt_dir.join(file))
-            .output()
-            .expect("prep rustc build");
-        assert!(
-            out.status.success(),
-            "prep {crate_type} build failed:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-
     // Build a sterile PATH directory containing host tools except rustc/cargo/rustup.
     let sterile_bin = fixture.path().join("sterile_bin");
     std::fs::create_dir_all(&sterile_bin).expect("sterile bin dir");
@@ -458,7 +422,6 @@ pro[] main(): int = {
             .current_dir(&exe_pkg)
             .env("PATH", &sterile_bin)
             .env("FOL_BACKEND", "direct")
-            .env("FOL_RUNTIME_LIB_DIR", &rt_dir)
             .env("FOL_CACHE_DIR", &empty_cache)
             .env_remove("FOL_FREESTANDING_RUSTC")
             .env_remove("FOL_LOCAL_RUNTIME_CACHE")
@@ -490,7 +453,6 @@ pro[] main(): int = {
             .current_dir(&lib_pkg)
             .env("PATH", &sterile_bin)
             .env("FOL_BACKEND", "direct")
-            .env("FOL_RUNTIME_LIB_DIR", &rt_dir)
             .env("FOL_CACHE_DIR", &empty_cache)
             .env_remove("FOL_FREESTANDING_RUSTC")
             .env_remove("FOL_LOCAL_RUNTIME_CACHE")
@@ -567,7 +529,6 @@ pro[] main(): int = {
         .current_dir(&wasm_pkg)
         .env("PATH", &sterile_bin)
         .env("FOL_BACKEND", "direct")
-        .env("FOL_RUNTIME_LIB_DIR", &rt_dir)
         .env("FOL_CACHE_DIR", &empty_cache)
         .env_remove("FOL_FREESTANDING_RUSTC")
         .env_remove("FOL_LOCAL_RUNTIME_CACHE")
@@ -654,7 +615,6 @@ fn pure_fol_core_runtime_compiles_without_rustc_and_runs_user_program() {
         .env("PATH", &sterile_bin)
         .env("FOL_BACKEND", "direct")
         .env("FOL_CACHE_DIR", &empty_cache)
-        .env_remove("FOL_RUNTIME_LIB_DIR")
         .env_remove("FOL_FREESTANDING_RUSTC")
         .env_remove("FOL_LOCAL_RUNTIME_CACHE")
         .env_remove("FOL_BACKEND_RUNTIME_PATH")
@@ -674,11 +634,7 @@ fn pure_fol_core_runtime_compiles_without_rustc_and_runs_user_program() {
         "pure-FOL runtime archive should stay small (<512 KiB), got {pure_rt_size} bytes"
     );
 
-    let rt_dir = fixture.path().join("pure_rt_dir");
-    std::fs::create_dir_all(&rt_dir).expect("rt dir");
-    std::fs::copy(&pure_rt_a, rt_dir.join("libfol_runtime_c.a")).expect("stage pure runtime");
-
-    // 2. Build and run a user FOL program linked purely against libfol_runtime_fol.a.
+    // 2. Build and run a user FOL program on the embedded runtime.
     let app_dir = fixture.path().join("user_app");
     std::fs::create_dir_all(app_dir.join("src")).expect("app src");
     std::fs::write(
@@ -751,7 +707,6 @@ fn pure_fol_core_runtime_compiles_without_rustc_and_runs_user_program() {
         .current_dir(&app_dir)
         .env("PATH", &sterile_bin)
         .env("FOL_BACKEND", "direct")
-        .env("FOL_RUNTIME_LIB_DIR", &rt_dir)
         .env("FOL_CACHE_DIR", &empty_cache)
         .env_remove("FOL_FREESTANDING_RUSTC")
         .env_remove("FOL_LOCAL_RUNTIME_CACHE")
@@ -767,8 +722,8 @@ fn pure_fol_core_runtime_compiles_without_rustc_and_runs_user_program() {
     let bin_path = app_dir.join(".fol/install/bin/pure_fol_app");
     let bin_size = std::fs::metadata(&bin_path).expect("bin metadata").len();
     assert!(
-        bin_size < 64 * 1024,
-        "pure-FOL-runtime standalone binary should stay tiny (<64 KiB), got {bin_size} bytes"
+        bin_size < 80 * 1024,
+        "pure-FOL-runtime standalone binary should stay tiny (<80 KiB), got {bin_size} bytes"
     );
 
     let run = Command::new(&bin_path).output().expect("run user app");
@@ -817,7 +772,6 @@ fn pure_fol_core_runtime_compiles_without_rustc_and_runs_user_program() {
         .current_dir(&trap_dir)
         .env("PATH", &sterile_bin)
         .env("FOL_BACKEND", "direct")
-        .env("FOL_RUNTIME_LIB_DIR", &rt_dir)
         .env("FOL_CACHE_DIR", &empty_cache)
         .env_remove("FOL_FREESTANDING_RUSTC")
         .env_remove("FOL_LOCAL_RUNTIME_CACHE")
@@ -906,5 +860,219 @@ int main(int argc, char **argv) {
         String::from_utf8_lossy(&neg_trunc.stderr).contains("negative"),
         "unexpected neg truncate stderr: {}",
         String::from_utf8_lossy(&neg_trunc.stderr)
+    );
+}
+
+/// Builds a package around `source` in both profiles and checks its output when
+/// it may map 64 MiB.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn assert_prints(name: &str, source: &str, expected: &str) {
+    if c_compiler().is_none() {
+        fol_testkit::skip("no C compiler on PATH");
+        return;
+    }
+    let fixture = fol_testkit::TempFixture::new(&format!("fol_native_{name}"));
+    let package = fixture.path().join(name);
+    std::fs::create_dir_all(package.join("src")).expect("package root");
+    std::fs::write(
+        package.join("build.fol"),
+        r#"pro[] build(): non = {
+    var build = .build();
+    build.meta({
+        name = "NAME", version = "0.1.0", kind = "bin",
+        description = "test program", license = "MIT",
+    });
+    build.add_dep({ alias = "std", source = "internal", target = "standard" });
+    var graph = build.graph();
+    var target = graph.standard_target();
+    var optimize = graph.standard_optimize();
+    var exe = graph.add_exe({
+        name = "NAME", root = "src/main.fol", fol_model = "memo",
+        target = target, optimize = optimize,
+    });
+    graph.install(exe);
+    return;
+};
+"#
+        .replace("NAME", name),
+    )
+    .expect("build.fol");
+    std::fs::write(package.join("src/main.fol"), source).expect("main.fol");
+
+    for profile in [&[][..], &["--release"]] {
+        let build = Command::new(env!("CARGO_BIN_EXE_folc"))
+            .args(["code", "build", "--package-store-root"])
+            .arg(store_root())
+            .args(profile)
+            .current_dir(&package)
+            .env("FOL_BACKEND", "direct")
+            .env("FOL_CACHE_DIR", fixture.path().join("cache"))
+            .output()
+            .expect("folc runs");
+        assert!(
+            build.status.success(),
+            "{profile:?}:\n{}{}",
+            strip_ansi(&String::from_utf8_lossy(&build.stdout)),
+            strip_ansi(&String::from_utf8_lossy(&build.stderr))
+        );
+        let run = Command::new("sh")
+            .arg("-c")
+            .arg(format!("ulimit -v 65536 && exec .fol/install/bin/{name}"))
+            .current_dir(&package)
+            .output()
+            .expect("the program runs");
+        assert_eq!(
+            (
+                run.status.code(),
+                String::from_utf8_lossy(&run.stdout).as_ref(),
+                String::from_utf8_lossy(&run.stderr).as_ref(),
+            ),
+            (Some(0), expected, ""),
+            "{profile:?}"
+        );
+    }
+}
+
+/// Texts are freed when their last owner goes away: each shape below creates far
+/// more text than the memory the program may map.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn dropped_texts_do_not_accumulate() {
+    assert_prints(
+        "texts",
+        r#"use std: pkg = {"std"};
+
+typ Note: rec = {
+    title: str,
+    size: int,
+};
+
+fun[] doubled(text: str, times: int): str = {
+    var[mut] out: str = text;
+    var[mut] i: int = 0;
+    while (i < times) { out = out + out; i = i + 1; };
+    return out;
+};
+
+fun[] joined(text: str, i: int): int = {
+    var number: str = std::fmt::int_to_str(i);
+    var left: str = text + number;
+    var right: str = number + text;
+    var[mut] grown: str = left + right;
+    grown = grown + "!";
+    grown = '<' + grown;
+    grown = grown + 'é';
+    return .len(grown) - .len(left) - .len(right);
+};
+
+fun[] early(text: str, stop: bol): str = {
+    var other: str = text + "a";
+    when (stop) {
+        case (true) { return other; }
+        * { }
+    };
+    return text + "b";
+};
+
+fun[] stored(text: str, i: int): int = {
+    var[mut] note: Note = { title = text + "x", size = i };
+    note.title = text + "y";
+    var[mut] rows: vec[str] = { note.title, text + "z" };
+    rows.push(text + "w");
+    rows[0] = text + "v";
+    var last: opt[str] = rows.pop();
+    when (last) {
+        on(value) { return .len(value) + .len(rows) - .len(note.title); }
+        * { return -1; }
+    };
+};
+
+fun[] library(text: str, i: int): int = {
+    var swapped: str = std::strn::replace(text, "ab", "c");
+    var again: str = std::codec::base64_decode(std::codec::base64_encode(text));
+    var sum: int = std::codec::crc32(text);
+    when (again == text and std::codec::crc32(again) == sum) {
+        case (true) { return .len(text) / .len(swapped); }
+        * { return -100; }
+    };
+};
+
+pro[] main(): int = {
+    var text: str = doubled("ab", 12);
+    var[mut] total: int = 0;
+    var[mut] i: int = 0;
+    while (i < 40000) {
+        total = total + joined(text, i);
+        total = total + .len(early(text, true)) - .len(early(text, false));
+        total = total + stored(text, i);
+        i = i + 1;
+    };
+    .echo(total);
+    i = 0;
+    total = 0;
+    while (i < 20000) { total = total + library(text, i); i = i + 1; };
+    .echo(total);
+    i = 0;
+    total = 0;
+    while (i < 40000) {
+        total = total + .len(.realpath("/usr/../usr"));
+        i = i + 1;
+    };
+    .echo(total);
+    return 0;
+};
+"#,
+        "240000\n40000\n160000\n",
+    );
+}
+
+/// An owned value, pointer or record can be cloned more than once and used
+/// afterwards, and an owned record converts to its plain type.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn clones_leave_moved_types_usable() {
+    assert_prints(
+        "clones",
+        r#"use std: pkg = {"std"};
+typ V: rec = { n: int };
+typ W()(clone): rec = { p: ptr[int], name: str };
+
+pro[] main(): int = {
+    var o: @int = 5;
+    var q: int = [cln]o;
+    var r: int = [cln]o;
+    var z: int = [cln]o;
+    .echo(q + r + z);
+
+    var v: @V = { n = 1 };
+    var a: V = [cln]v;
+    var b: V = [cln]v;
+    .echo(a.n + b.n);
+
+    var s: @str = "text" + "s";
+    var s1: str = [cln]s;
+    var s2: str = [cln]s;
+    .echo(s1 + s2);
+
+    var base: int = 7;
+    var p: ptr[int] = [ref]base;
+    var p2: ptr[int] = [cln]p;
+    var p3: ptr[int] = [cln]p;
+    .echo([drf]p + [drf]p2 + [drf]p3);
+
+    var w: W = { p = [mov]p, name = "ww" + "w" };
+    var w2: W = [cln]w;
+    .echo(w.name + w2.name);
+    var wp: ptr[int] = [mov]w.p;
+    var wq: ptr[int] = [mov]w2.p;
+    .echo([drf]wp + [drf]wq);
+
+    var u: @V = { n = 3 };
+    var moved: V = [mov]u;
+    .echo(moved.n);
+    return 0;
+};
+"#,
+        "15\n2\ntextstexts\n21\nwwwwww\n14\n3\n",
     );
 }

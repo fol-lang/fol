@@ -65,19 +65,10 @@ msg_char_oob:
     .ascii "fol runtime fault: char index out of bounds: the char len is "
     .byte 0
 
-.section .bss, align=16
-bump_lock:
-    .zero 8
-bump_ptr:
-    .zero 8
-bump_pos:
-    .zero 8
-bump_cap:
-    .zero 8
-
 .section .text, align=16
 
-fn fault_strlen() -> void {
+// Reports a text length that does not fit in isize.
+.export fn __fol_rt_fault_strlen() -> void {
     lea rdi, [rip + @msg_strlen]
     jmp @__fol_rt_fault
 }
@@ -172,89 +163,12 @@ fn fault_strlen() -> void {
 .done:
     ret
 .overflow:
-    jmp @fault_strlen
+    jmp @__fol_rt_fault_strlen
 }
 
-// Allocates len bytes for a text payload. Short payloads share 64 KiB chunks
-// guarded by a spin lock; payloads above 4 KiB get their own block.
-.export fn __fol_rt_str_alloc(len: u64) -> ptr {
-    push rbx
-    mov rbx, rdi
-    test rbx, rbx
-    jz .empty
-    js .overflow
-    cmp rbx, 4096
-    ja .large
-.lock:
-    mov eax, 1
-    xchg eax, [rip + @bump_lock]
-    test eax, eax
-    jnz .wait
-    mov rax, [rip + @bump_pos]
-    lea rcx, [rax + rbx]
-    cmp rcx, [rip + @bump_cap]
-    ja .chunk
-    mov [rip + @bump_pos], rcx
-    add rax, [rip + @bump_ptr]
-.unlock:
-    mov dword ptr [rip + @bump_lock], 0
-    pop rbx
-    ret
-.wait:
-    pause
-    jmp .lock
-.chunk:
-    mov edi, 65536
-    mov esi, 16
-    call @fol_rt_alloc
-    mov [rip + @bump_ptr], rax
-    mov [rip + @bump_pos], rbx
-    mov qword ptr [rip + @bump_cap], 65536
-    jmp .unlock
-.large:
-    mov rdi, rbx
-    mov esi, 1
-    call @fol_rt_alloc
-    pop rbx
-    ret
-.empty:
-    lea rax, [rip + @ascii_bytes]
-    pop rbx
-    ret
-.overflow:
-    call @fault_strlen
-    pop rbx
-    ret
-}
-
-// Returns a payload that was never published. A shared-chunk payload is only
-// reclaimed when it is still the newest one.
+// Returns a payload that was never published.
 .export fn __fol_rt_str_unalloc(p: ptr, len: u64) -> void {
-    test rsi, rsi
-    jz .done
-    cmp rsi, 4096
-    ja .large
-.lock:
-    mov eax, 1
-    xchg eax, [rip + @bump_lock]
-    test eax, eax
-    jnz .wait
-    mov rax, [rip + @bump_ptr]
-    add rax, [rip + @bump_pos]
-    sub rax, rsi
-    cmp rax, rdi
-    jne .unlock
-    sub [rip + @bump_pos], rsi
-.unlock:
-    mov dword ptr [rip + @bump_lock], 0
-.done:
-    ret
-.wait:
-    pause
-    jmp .lock
-.large:
-    mov edx, 1
-    jmp @fol_rt_free
+    jmp @fol_rt_str_release
 }
 
 // Stores a fresh copy of p[0..len] into the text slot out.
@@ -1444,7 +1358,7 @@ fn fault_strlen() -> void {
     pop rbx
     ret
 .overflow:
-    call @fault_strlen
+    call @__fol_rt_fault_strlen
     jmp .done
 }
 
@@ -1707,7 +1621,7 @@ fn fault_strlen() -> void {
     lea rdi, [rip + @msg_cstr_null]
     jmp @__fol_rt_fault
 .overflow:
-    jmp @fault_strlen
+    jmp @__fol_rt_fault_strlen
 .interior:
     lea rdi, [rip + @msg_cstr_nul]
     jmp @__fol_rt_fault

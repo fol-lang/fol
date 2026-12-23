@@ -1,7 +1,7 @@
 //! Native ELF object writing, archiving, and fast `cc` linking for the direct dev backend.
 
 use super::eligibility::DirectEligibilityPlan;
-use super::runtime_archive::{cached_direct_runtime_archive, cached_direct_static_runtime_archive};
+use super::runtime_archive::cached_runtime_archive;
 use crate::{
     BackendArtifact, BackendConfig, BackendError, BackendErrorKind, BackendProductKind,
     BackendResult, BackendSession,
@@ -302,12 +302,19 @@ fn link_direct_dev_binary_inner(
 
     let asm_objects = assemble_standalone_asm_objects(session, config, paths, plan, seq)?;
     let sanitizer_flag = crate::config::sanitizer_driver_flag(config)?;
+    // Libraries share the allocator of the C programs that link them.
+    let c_heap = sanitizer_flag.is_some()
+        || matches!(
+            product_kind,
+            BackendProductKind::StaticLibrary | BackendProductKind::SharedLibrary
+        );
 
     if product_kind == BackendProductKind::StaticLibrary {
         let runtime_static_archive = if plan.needs_runtime_archive {
-            Some(cached_direct_static_runtime_archive(
+            Some(cached_runtime_archive(
                 paths,
                 &config.machine_target,
+                c_heap,
             )?)
         } else {
             None
@@ -389,20 +396,12 @@ fn link_direct_dev_binary_inner(
         });
     }
 
-    let use_static_runtime = product_kind == BackendProductKind::SharedLibrary
-        || config.build_profile != crate::BackendBuildProfile::Debug;
     let runtime_archive = if plan.needs_runtime_archive {
-        if use_static_runtime {
-            Some((
-                cached_direct_static_runtime_archive(paths, &config.machine_target)?,
-                true,
-            ))
-        } else {
-            Some((
-                cached_direct_runtime_archive(paths, &config.machine_target)?,
-                false,
-            ))
-        }
+        Some(cached_runtime_archive(
+            paths,
+            &config.machine_target,
+            c_heap,
+        )?)
     } else {
         None
     };
@@ -445,19 +444,13 @@ fn link_direct_dev_binary_inner(
             cmd.arg("-Wl,--pop-state");
         }
     }
-    if let Some((archive, is_static)) = &runtime_archive {
+    if let Some(archive) = &runtime_archive {
         cmd.arg(archive);
-        if *is_static {
-            if product_kind == BackendProductKind::SharedLibrary {
-                cmd.arg("-Wl,--exclude-libs,ALL");
-            }
-            cmd.args(["-lpthread", "-ldl", "-lm"]);
-        } else {
-            if let Some(dir) = archive.parent() {
-                cmd.arg("-Xlinker").arg("-rpath").arg("-Xlinker").arg(dir);
-            }
-            cmd.arg("-lm");
+        if product_kind == BackendProductKind::SharedLibrary {
+            // Exiting threads call into the runtime, so the library stays loaded.
+            cmd.args(["-Wl,--exclude-libs,ALL", "-Wl,-z,nodelete"]);
         }
+        cmd.args(["-lpthread", "-ldl", "-lm"]);
     } else if product_kind == BackendProductKind::SharedLibrary {
         cmd.arg("-lpthread");
     }
@@ -505,7 +498,7 @@ fn link_direct_dev_binary_inner(
     })
 }
 
-fn normalize_ar_archive_determinism(path: &Path) -> BackendResult<()> {
+pub(super) fn normalize_ar_archive_determinism(path: &Path) -> BackendResult<()> {
     let mut bytes = fs::read(path).map_err(|error| {
         BackendError::new(
             BackendErrorKind::BuildFailure,
@@ -694,7 +687,7 @@ fn assemble_standalone_asm_objects(
     Ok(emitted)
 }
 
-fn resolve_archiver() -> String {
+pub(super) fn resolve_archiver() -> String {
     std::env::var("AR")
         .ok()
         .filter(|v| !v.trim().is_empty())

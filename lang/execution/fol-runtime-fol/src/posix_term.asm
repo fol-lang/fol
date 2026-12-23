@@ -18,15 +18,11 @@ ioctl_requests:
 
 .section .data, align=8
 // Terminal held in raw mode: its descriptor plus one, and the saved settings.
-raw_lock:
-    .quad 0
 raw_endpoint:
     .quad 0
 raw_saved:
     .zero 64
 // Size probed last, as rows in the low and columns in the high half.
-size_lock:
-    .quad 0
 size_probed:
     .quad 0
 size_until:
@@ -46,6 +42,9 @@ input_filled:
 input_owed:
     .quad 0
 input_held:
+    .quad 0
+// One once fork frees the input in a child.
+input_hooked:
     .quad 0
 .section .bss, align=16
 input_bytes:
@@ -593,8 +592,8 @@ fn clamp_byte(value: i64) -> u64 {
     push rbx; push r12
     sub rsp, 72
     mov r12d, edi
-    lea rdi, [rip + @raw_lock]
-    call @__fol_rt_lock
+    mov edi, 4
+    call @__fol_rt_shared_lock
     mov rbx, [rip + @raw_endpoint]
     test r12b, r12b
     jz .restore
@@ -652,8 +651,8 @@ fn clamp_byte(value: i64) -> u64 {
 .remember:
     mov [rip + @raw_endpoint], rbx
 .done:
-    lea rdi, [rip + @raw_lock]
-    call @__fol_rt_unlock
+    mov edi, 4
+    call @__fol_rt_shared_unlock
     xor eax, eax
     test rbx, rbx
     setne al
@@ -667,8 +666,8 @@ fn clamp_byte(value: i64) -> u64 {
 fn terminal_size() -> u64 {
     push rbx; push r12
     sub rsp, 24
-    lea rdi, [rip + @size_lock]
-    call @__fol_rt_lock
+    mov edi, 5
+    call @__fol_rt_shared_lock
     call @fol_rt_clock_monotonic_ns
     mov r12, rax
     mov rbx, [rip + @size_probed]
@@ -704,8 +703,8 @@ fn terminal_size() -> u64 {
     add rax, 200000000
     mov [rip + @size_until], rax
 .done:
-    lea rdi, [rip + @size_lock]
-    call @__fol_rt_unlock
+    mov edi, 5
+    call @__fol_rt_shared_unlock
     mov rax, rbx
     add rsp, 24
     pop r12; pop rbx
@@ -728,11 +727,26 @@ fn terminal_size() -> u64 {
     ret
 }
 
+// Frees the input from a reader that does not run in the child.
+fn input_forked() -> void {
+    mov qword ptr [rip + @input_lock], 0
+    ret
+}
+
 // Takes the shared input before a deadline: 1, or 0 when time ran out.
 fn input_enter(deadline: i64) -> u64 {
     push rbx
     sub rsp, 16
     mov rbx, rdi
+    cmp qword ptr [rip + @input_hooked], 0
+    jne .hooked
+    mov edi, 5
+    xor esi, esi
+    xor edx, edx
+    lea rcx, [rip + @input_forked]
+    call @__fol_rt_fork_hook
+    mov qword ptr [rip + @input_hooked], 1
+.hooked:
     xor eax, eax
     mov ecx, 1
     lock cmpxchg [rip + @input_lock], ecx

@@ -19,29 +19,15 @@ $(info Project: $(PROJECT_NAME))
 $(info Version: $(CURRENT_VERSION))
 $(info ------------------------------------------)
 
-.PHONY: build build-runtime b compile c fmt f fmt-changed fmt-check lint run r test t test-crates test-editor test-fol test-integration test-network test-kernel-corpus print-version tree tree-test tree-check book-check interop-check interop-locked test-interop test-build-actions test-native abi-check test-v4-c test-v4-c-import test-v4-c-handle test-v4-c-callback test-v4-c-out-record test-v4-c-versioned test-v4-c-jansson test-v4-c-math test-v4-c-buffer test-v4-doc-matrix test-v4-c-shapes test-v4-c-zlib test-v4-c-sqlite test-v4-c-lua test-v4-c-expat test-v4-linear test-v4-sanitize test-v4-sanitize-export test-v4-sanitize-import test-v4-c-platform test-v4-c-roundtrip test-v4-c-release test-logic test-kernel test-proof verify verify-all help h clean docs release
+.PHONY: build b compile c fmt f fmt-changed fmt-check lint run r test t test-crates test-editor test-fol test-integration test-network test-kernel-corpus print-version tree tree-test tree-check book-check interop-check interop-locked test-interop test-build-actions test-native abi-check test-v4-c test-v4-c-import test-v4-c-handle test-v4-c-callback test-v4-c-out-record test-v4-c-versioned test-v4-c-jansson test-v4-c-math test-v4-c-buffer test-v4-doc-matrix test-v4-c-shapes test-v4-c-zlib test-v4-c-sqlite test-v4-c-lua test-v4-c-expat test-v4-linear test-v4-sanitize test-v4-sanitize-export test-v4-sanitize-import test-v4-c-platform test-v4-c-roundtrip test-v4-c-release test-logic test-kernel test-proof verify verify-all help h clean docs release
 
 # Resolved rather than hard-coded: NixOS has no /bin/bash, and the dev shell's
 # bash is the one every recipe expects.
 SHELL := $(shell command -v bash 2>/dev/null || echo /bin/bash)
 
 
-RUNTIME_SRCS := $(shell find lang/execution/fol-runtime/src -type f 2>/dev/null)
-RUNTIME_SO   := $(BUILD_DIR)/release/lib/libfol_runtime_c.so
-RUNTIME_A    := $(BUILD_DIR)/release/lib/libfol_runtime_c.a
-
-build: build-runtime
+build:
 	@cargo build --release
-
-build-runtime: $(RUNTIME_SO) $(RUNTIME_A)
-
-$(RUNTIME_SO): $(RUNTIME_SRCS)
-	@mkdir -p $(BUILD_DIR)/release/lib
-	@rustc --crate-name fol_runtime --crate-type cdylib --edition=2021 -C opt-level=3 -C link-arg=-Wl,-soname,libfol_runtime_c.so lang/execution/fol-runtime/src/lib.rs -o $@
-
-$(RUNTIME_A): $(RUNTIME_SRCS)
-	@mkdir -p $(BUILD_DIR)/release/lib
-	@rustc --crate-name fol_runtime --crate-type staticlib --edition=2021 -C opt-level=3 -C relocation-model=pic lang/execution/fol-runtime/src/lib.rs -o $@
 
 b: build
 

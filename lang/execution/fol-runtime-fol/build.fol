@@ -20,6 +20,7 @@ pro[] build(): non = {
     lib.add_asm("src/fault.asm");
     lib.add_asm("src/panic.asm");
     lib.add_asm("src/alloc.asm");
+    lib.add_asm("src/heap.asm");
     lib.add_asm("src/mem.asm");
     lib.add_asm("src/vec.asm");
     lib.add_asm("src/table.asm");
@@ -32,6 +33,7 @@ pro[] build(): non = {
     lib.add_asm("src/args.asm");
     lib.add_asm("src/entry.asm");
     lib.add_asm("src/str.asm");
+    lib.add_asm("src/strheap.asm");
     lib.add_asm("src/fmt.asm");
     lib.add_asm("src/float.asm");
     lib.add_asm("src/codec.asm");

@@ -370,6 +370,192 @@ fn a_released_fol_handle_is_refused_on_every_later_use() {
     );
 }
 
+/// A thread that used a FOL library may end after the library was closed.
+#[test]
+fn threads_outlive_a_closed_fol_library() {
+    let Some(cc) = c_compiler() else {
+        fol_testkit::skip("no C compiler on PATH");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_c_handle_unload");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let prefix = build_handle_library(fixture.path(), "add_shared_lib");
+    let library = prefix.join("lib/libv4_c_export_handle.so");
+    let prefix = build_handle_library(fixture.path(), "add_static_lib");
+    let plugin = fixture.path().join("plugin.so");
+    let archive = prefix.join("lib/libv4_c_export_handle.a");
+    run_c_compiler(
+        Command::new(&cc)
+            .args(["-shared", "-Wl,-u,fol_session_open", "-o"])
+            .args([&plugin, &archive])
+            .args(["-lpthread", "-ldl", "-lm"]),
+    );
+    let source = fixture.path().join("unload.c");
+    std::fs::write(
+        &source,
+        r#"#include <dlfcn.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+
+typedef int (*open_session)(int32_t, void **);
+static pthread_barrier_t step;
+
+static void *work(void *open) {
+    void *session = 0;
+    int status = ((open_session)open)(21, &session);
+    pthread_barrier_wait(&step);
+    pthread_barrier_wait(&step);
+    return status == 0 && session ? open : 0;
+}
+
+int main(int argc, char **argv) {
+    void *library = argc > 1 ? dlopen(argv[1], RTLD_NOW) : 0;
+    void *open = library ? dlsym(library, "fol_session_open") : 0;
+    if (!open) return 2;
+    pthread_t thread;
+    void *result = 0;
+    pthread_barrier_init(&step, 0, 2);
+    pthread_create(&thread, 0, work, open);
+    pthread_barrier_wait(&step);
+    if (dlclose(library)) return 3;
+    pthread_barrier_wait(&step);
+    pthread_join(thread, &result);
+    puts(result == open ? "ended" : "failed");
+    return 0;
+}
+"#,
+    )
+    .expect("unload.c");
+    let binary = fixture.path().join("unload");
+    run_c_compiler(
+        Command::new(&cc)
+            .args(["-std=gnu11", "-o"])
+            .args([&binary, &source])
+            .args(["-lpthread", "-ldl"]),
+    );
+    for loaded in [library, plugin] {
+        let run = Command::new(&binary)
+            .arg(&loaded)
+            .output()
+            .expect("the consumer should run");
+        assert_eq!(
+            (
+                run.status.code(),
+                String::from_utf8_lossy(&run.stdout).as_ref()
+            ),
+            (Some(0), "ended\n"),
+            "{}: {:?}",
+            loaded.display(),
+            run.status
+        );
+    }
+}
+
+fn run_c_compiler(command: &mut Command) {
+    let output = command.output().expect("the C compiler should run");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A C program may fork while its other threads use a FOL library, and its own
+/// fork handlers may use the library too.
+#[test]
+fn c_programs_that_fork_can_use_a_fol_library() {
+    let Some(cc) = c_compiler() else {
+        fol_testkit::skip("no C compiler on PATH");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_c_handle_fork");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let prefix = build_handle_library(fixture.path(), "add_static_lib");
+    let source = fixture.path().join("fork.c");
+    std::fs::write(
+        &source,
+        r#"#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include "v4_c_export_handle.h"
+
+void fol_rt_echo_i64(int64_t value);
+
+static int use(void) {
+    fol_session_t *session = 0;
+    int32_t seed = 0;
+    return fol_session_open(21, &session) == FOL_STATUS_OK
+        && fol_session_close(session, &seed) == FOL_STATUS_OK && seed == 21;
+}
+
+static void prepare(void) { use(); }
+
+static void *print(void *unused) {
+    for (;;) fol_rt_echo_i64(1);
+    return unused;
+}
+
+static void *churn(void *unused) {
+    while (use()) {}
+    return unused;
+}
+
+int main(void) {
+    int out = dup(1);
+    dup2(open("/dev/null", O_WRONLY), 1);
+    pthread_atfork(prepare, 0, 0);
+    use();
+    pthread_t thread;
+    pthread_create(&thread, 0, print, 0);
+    pthread_create(&thread, 0, churn, 0);
+    for (int round = 0; round < 200; round++) {
+        alarm(30);
+        pid_t child = fork();
+        if (child == 0) {
+            alarm(10);
+            fol_rt_echo_i64(2);
+            _exit(!use());
+        }
+        int status = -1;
+        waitpid(child, &status, 0);
+        if (status) {
+            dprintf(out, "child %d: %x\n", round, status);
+            _exit(1);
+        }
+    }
+    dprintf(out, "forked\n");
+    _exit(0);
+}
+"#,
+    )
+    .expect("fork.c");
+    let binary = fixture.path().join("fork");
+    run_c_compiler(
+        Command::new(&cc)
+            .args(["-std=gnu11", "-I"])
+            .arg(prefix.join("include"))
+            .arg("-o")
+            .args([&binary, &source])
+            .arg(prefix.join("lib/libv4_c_export_handle.a"))
+            .args(["-lpthread", "-ldl", "-lm"]),
+    );
+    let run = Command::new(&binary)
+        .output()
+        .expect("the consumer should run");
+    assert_eq!(
+        (
+            run.status.code(),
+            String::from_utf8_lossy(&run.stdout).as_ref()
+        ),
+        (Some(0), "forked\n"),
+        "{:?}",
+        run.status
+    );
+}
+
 /// LeakSanitizer reports a handle C never releases, and nothing else.
 ///
 /// Requires leak detection: each run sets `ASAN_OPTIONS=detect_leaks=1` itself.

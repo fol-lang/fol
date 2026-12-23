@@ -8,7 +8,7 @@
 // Descriptors behind handles 100 and up, as a slot table whose entries hold
 // +0 users, +8 descriptor, +12 kind.
 fd_table:
-    .quad 0, 0, 0
+    .quad 0, 0
 fd_next:
     .quad 100
 // Permanent entries of the three standard streams.
@@ -147,7 +147,7 @@ fd_standard:
 }
 
 // Slot tables map handle numbers to entries whose first word counts users:
-// +0 lock, +8 slot array, +16 capacity, +24 next number. An entry stays valid
+// +0 slot array, +8 capacity. One shared lock guards them all. An entry stays valid
 // while borrowed, even after its slot is emptied.
 
 // Stores an entry at an index, growing the table to hold it.
@@ -157,23 +157,24 @@ fd_standard:
     mov rbx, rdi
     mov r12, rsi
     mov r13, rdx
-    call @__fol_rt_lock
-    mov rsi, [rbx + 16]
+    mov edi, 9
+    call @__fol_rt_shared_lock
+    mov rsi, [rbx + 8]
     cmp r12, rsi
     jb .store
     lea r14, [r12 + r12 + 64]
-    mov rdi, [rbx + 8]
+    mov rdi, [rbx]
     shl rsi, 3
     lea rdx, [r14*8]
     mov ecx, 8
-    call @fol_rt_realloc
-    mov [rbx + 8], rax
-    mov [rbx + 16], r14
+    call @__fol_rt_own_realloc
+    mov [rbx], rax
+    mov [rbx + 8], r14
 .store:
-    mov rax, [rbx + 8]
+    mov rax, [rbx]
     mov [rax + r12*8], r13
-    mov rdi, rbx
-    call @__fol_rt_unlock
+    mov edi, 9
+    call @__fol_rt_shared_unlock
     add rsp, 8
     pop r14; pop r13; pop r12; pop rbx
     ret
@@ -186,11 +187,12 @@ fd_standard:
     mov rbx, rdi
     mov r12, rsi
     mov r13, rdx
-    call @__fol_rt_lock
+    mov edi, 9
+    call @__fol_rt_shared_lock
     xor edx, edx
-    cmp r12, [rbx + 16]
+    cmp r12, [rbx + 8]
     jae .unlock
-    mov rax, [rbx + 8]
+    mov rax, [rbx]
     lea rax, [rax + r12*8]
     mov rdx, [rax]
     test rdx, rdx
@@ -203,8 +205,8 @@ fd_standard:
     mov qword ptr [rax], 0
 .unlock:
     mov r12, rdx
-    mov rdi, rbx
-    call @__fol_rt_unlock
+    mov edi, 9
+    call @__fol_rt_shared_unlock
     mov rax, r12
     pop r13; pop r12; pop rbx
     ret
@@ -322,11 +324,11 @@ fd_standard:
     push rbx; push r12; push r13
     mov ebx, edi
     lea r12, [rip + @fd_table]
-    mov rdi, r12
-    call @__fol_rt_lock
+    mov edi, 9
+    call @__fol_rt_shared_lock
     xor r13d, r13d
-    mov rcx, [r12 + 16]
-    mov rdx, [r12 + 8]
+    mov rcx, [r12 + 8]
+    mov rdx, [r12]
 .slot:
     test rcx, rcx
     jz .unlock
@@ -338,8 +340,8 @@ fd_standard:
     jne .slot
     mov r13d, 1
 .unlock:
-    mov rdi, r12
-    call @__fol_rt_unlock
+    mov edi, 9
+    call @__fol_rt_shared_unlock
     mov rax, r13
     pop r13; pop r12; pop rbx
     ret

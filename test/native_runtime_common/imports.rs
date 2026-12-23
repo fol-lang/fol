@@ -1,11 +1,13 @@
 /// The C library routines the archive may import.
-pub const IMPORTS: [&str; 19] = [
+pub const IMPORTS: [&str; 21] = [
+    "dladdr",
     "dlerror",
     "dlopen",
     "dlsym",
     "exit",
     "freeaddrinfo",
     "getaddrinfo",
+    "getauxval",
     "getenv",
     "pthread_atfork",
     "pthread_attr_destroy",

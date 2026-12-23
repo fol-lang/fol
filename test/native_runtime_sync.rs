@@ -1433,20 +1433,34 @@ fn address_space() -> u64 {
     pages.split(' ').next().unwrap().parse::<u64>().unwrap() * 4096
 }
 
+/// Counts the mapped regions that have the size of a thread's stack.
+fn mapped_stacks() -> usize {
+    let near = (2 << 20) - (64 << 10)..(2 << 20) + (64 << 10);
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+    maps.lines()
+        .filter(|line| line.contains(" rw-p "))
+        .filter(|line| {
+            let (start, rest) = line.split_once('-').unwrap();
+            let end = rest.split(' ').next().unwrap();
+            let address = |text| u64::from_str_radix(text, 16).unwrap();
+            near.contains(&(address(end) - address(start)))
+        })
+        .count()
+}
+
 #[test]
 fn finished_tasks_are_reaped_without_a_join() {
     let _turn = task_turn();
     on_each("reaping", |api, _| {
-        let before = address_space();
         for index in 0..3000 {
             let done = Arc::new(AtomicBool::new(false));
             let flag = done.clone();
             spawn(api, index % 2 == 0, move || flag.store(true, SeqCst));
             until(|| done.load(SeqCst));
         }
-        // Threads never joined or detached would keep 3 GB of stacks mapped.
-        let grown = address_space().saturating_sub(before);
-        assert!(grown < 1 << 30, "{grown} bytes of stacks were kept");
+        // Half of the threads are neither joined nor detached here.
+        let kept = mapped_stacks();
+        assert!(kept < 500, "{kept} stacks were kept");
         (api.join_all_tasks)();
     });
 }
@@ -2053,15 +2067,11 @@ fn simultaneous_faults_report_whole_lines() {
     }
 }
 
-/// Compiled FOL programs linked against the archive instead of the Rust runtime.
+/// Compiled FOL programs that use the concurrency routines.
 #[test]
-fn example_programs_run_on_the_archive() {
+fn example_programs_run() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let fixture = fol_testkit::TempFixture::new("fol_native_sync_examples");
-    let runtime = fixture.path().join("runtime");
-    std::fs::create_dir_all(&runtime).unwrap();
-    let archive = library().with_file_name("rt/.fol/install/lib/libfol_runtime_fol.a");
-    std::fs::copy(archive, runtime.join("libfol_runtime_c.a")).unwrap();
     for (example, status, stdout) in [
         ("proc_async_await_m4", 42, "42\n"),
         ("proc_channel_capture_m2", 42, "42\n"),
@@ -2078,7 +2088,6 @@ fn example_programs_run_on_the_archive() {
             .current_dir(&package)
             .env("NO_COLOR", "1")
             .env("FOL_BACKEND", "direct")
-            .env("FOL_RUNTIME_LIB_DIR", &runtime)
             .env("FOL_CACHE_DIR", fixture.path().join("cache")));
         let mut programs = std::fs::read_dir(package.join(".fol/install/bin")).unwrap();
         let program = programs.next().expect("an installed program").unwrap();

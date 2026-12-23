@@ -15,8 +15,6 @@ clock_origin:
     .quad 0
 // Descriptor of the entropy source: 0 before the first use, -1 when it could
 // not be opened, else the descriptor plus one.
-entropy_lock:
-    .quad 0
 entropy_source:
     .quad 0
 // Consumed bytes of entropy_bytes.
@@ -193,8 +191,8 @@ fn entropy_draw(p: ptr, len: u64) -> void {
     push rbx; push r12; push r13
     mov rbx, rdi
     mov r12, rsi
-    lea rdi, [rip + @entropy_lock]
-    call @__fol_rt_lock
+    mov edi, 6
+    call @__fol_rt_shared_lock
     mov r13, [rip + @entropy_used]
     lea rax, [r13 + r12]
     cmp rax, 1024
@@ -218,14 +216,14 @@ fn entropy_draw(p: ptr, len: u64) -> void {
     call @__fol_rt_zero
     add r13, r12
     mov [rip + @entropy_used], r13
-    lea rdi, [rip + @entropy_lock]
-    call @__fol_rt_unlock
+    mov edi, 6
+    call @__fol_rt_shared_unlock
 .done:
     pop r13; pop r12; pop rbx
     ret
 .unavailable:
-    lea rdi, [rip + @entropy_lock]
-    call @__fol_rt_unlock
+    mov edi, 6
+    call @__fol_rt_shared_unlock
     lea rdi, [rip + @msg_entropy]
     call @__fol_rt_fault
     jmp .done
@@ -310,14 +308,14 @@ fn entropy_draw(p: ptr, len: u64) -> void {
     mov rdi, rsp
     call @__fol_rt_buf_reserve
     mov [rsp + 8], r12
-    lea rdi, [rip + @entropy_lock]
-    call @__fol_rt_lock
+    mov edi, 6
+    call @__fol_rt_shared_lock
     mov rdi, [rsp]
     mov rsi, r12
     call @entropy_read
     mov r12, rax
-    lea rdi, [rip + @entropy_lock]
-    call @__fol_rt_unlock
+    mov edi, 6
+    call @__fol_rt_shared_unlock
     xor eax, eax
     test r12, r12
     jnz .finish

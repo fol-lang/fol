@@ -8,7 +8,7 @@ msg_key:
     .ascii "fol runtime fault: thread state could not be registered\0"
 
 .section .bss, align=8
-// Creation of the key: 0 not started, 1 running, 2 done.
+// One-time creation of the key, for __fol_rt_claim.
 key_state:
     .zero 8
 key:
@@ -18,31 +18,57 @@ last_serial:
 
 .section .text, align=16
 
+// Keeps the shared library that holds this code loaded for the rest of the
+// process, since threads that end later call back into it.
+fn keep_library() -> void {
+    push rbx
+    sub rsp, 32
+    lea rdi, [rip + @keep_library]
+    mov rsi, rsp
+    call @dladdr
+    test eax, eax
+    jz .done
+    // getauxval(AT_PHDR) lies in the first page of the main program.
+    mov edi, 3
+    call @getauxval
+    mov rbx, [rsp + 8]
+    sub rax, rbx
+    cmp rax, 4096
+    jb .done
+    // RTLD_LAZY, RTLD_NOLOAD and RTLD_NODELETE
+    mov rdi, [rsp]
+    mov esi, 0x1005
+    call @dlopen
+.done:
+    add rsp, 32
+    pop rbx
+    ret
+}
+
 // Returns the calling thread's record, creating it on first use.
 .export fn __fol_rt_thread() -> ptr {
     push rbx
     call @__fol_rt_thread_find
     test rax, rax
     jnz .found
-.poll:
-    mov rax, [rip + @key_state]
-    cmp rax, 2
+    cmp qword ptr [rip + @key_state], 1
     je .keyed
+    mov edi, 3
+    xor esi, esi
+    xor edx, edx
+    lea rcx, [rip + @thread_child]
+    call @__fol_rt_fork_hook
+    lea rdi, [rip + @key_state]
+    call @__fol_rt_claim
     test rax, rax
-    jz .claim
-    mov eax, 24
-    syscall
-    jmp .poll
-.claim:
-    mov ecx, 1
-    lock cmpxchg [rip + @key_state], rcx
-    jne .poll
+    jz .keyed
+    call @keep_library
     lea rdi, [rip + @key]
     lea rsi, [rip + @__fol_thread_ended]
     call @pthread_key_create
+    mov qword ptr [rip + @key_state], 1
     test eax, eax
     jnz .failed
-    mov qword ptr [rip + @key_state], 2
 .keyed:
     call @__fol_rt_thread_claim
     mov rbx, rax
@@ -72,4 +98,8 @@ last_serial:
 // Runs at the end of every thread that was given a record.
 fn __fol_thread_ended(record: ptr) -> void {
     jmp @__fol_rt_thread_end
+}
+
+fn thread_child() -> void {
+    jmp @__fol_rt_thread_forked
 }

@@ -23,22 +23,20 @@ escapes:
     .byte 9, 116, 10, 110, 13, 114, 34, 34, 39, 39, 92, 92, 0
 
 .section .data, align=8
-// Held while the C library's environment is read, changed or handed to a child.
-env_lock:
-    .quad 0
 environ_address:
     .quad 0
 
 .section .text, align=16
 
+// Held while the C library's environment is read, changed or handed to a child.
 .export fn __fol_rt_env_enter() -> void {
-    lea rdi, [rip + @env_lock]
-    jmp @__fol_rt_lock
+    mov edi, 3
+    jmp @__fol_rt_shared_lock
 }
 
 .export fn __fol_rt_env_leave() -> void {
-    lea rdi, [rip + @env_lock]
-    jmp @__fol_rt_unlock
+    mov edi, 3
+    jmp @__fol_rt_shared_unlock
 }
 
 // The C library's environment array, or null when it was cleared. Its

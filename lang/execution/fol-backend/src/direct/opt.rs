@@ -308,6 +308,7 @@ impl TypeInfo {
         match self.table.get(resolved) {
             Some(
                 LoweredType::Pointer { raw: false, .. }
+                | LoweredType::Builtin(LoweredBuiltinType::Str)
                 | LoweredType::Routine(_)
                 | LoweredType::Owned { .. }
                 | LoweredType::Vector { .. }

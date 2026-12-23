@@ -28,11 +28,7 @@ pub use layout::{
 };
 pub use link::link_direct_dev_binary;
 pub use riscv64::emit_riscv64_object;
-pub use runtime_archive::{
-    cached_direct_runtime_archive, cached_direct_runtime_archive_from_source,
-    cached_direct_static_runtime_archive, direct_runtime_cache_key, direct_runtime_domain,
-    DIRECT_RUNTIME_ARCHIVE_NAME, DIRECT_RUNTIME_STATIC_ARCHIVE_NAME,
-};
+pub use runtime_archive::{cached_runtime_archive, RUNTIME_ARCHIVE_NAME};
 pub use wasm32::{emit_direct_browser_wasm_module, emit_wasm32_module};
 pub use x86_64::emit_x86_64_object;
 

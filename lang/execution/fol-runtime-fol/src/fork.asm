@@ -1,53 +1,97 @@
 .arch x86_64
 .abi sysv64
 
-// Keeps the runtime's locks consistent across fork. A forking thread takes
-// every guarded lock by ascending rank, then the heap's, and both processes
-// release them.
+// Keeps the runtime consistent across fork. A forking thread takes the shared
+// locks by ascending rank, the hook lock, then the locks behind the hooks. Both
+// processes release them.
 //
-// Guard: +0 lock word or null, +8 address of the thread pointer of the lock's
-// owner while it runs foreign code, or null.
+// Shared locks by rank: 0 imports, 1 handles, 2 kept callbacks, 3 environment,
+// 4 raw terminal, 5 terminal size, 6 entropy, 7 thread identity, 8 tasks,
+// 9 slot tables. A thread that holds several has taken them in this order.
+//
+// Hook: +0 takes the locks of a module, +8 releases them, +16 repairs the
+// module in a child, each null when not needed. Slots: 0 blocks, 1 texts,
+// 2 console, 3 threads, 4 tasks, 5 terminal input.
 
 .section .rodata, align=8
 msg_handlers:
     .ascii "fol runtime fault: fork handlers could not be registered\0"
 
 .section .bss, align=8
-guards:
-    .zero 128
-guard_count:
+shared_locks:
+    .zero 80
+// Thread pointer of the thread that runs foreign code under the import lock.
+import_owner:
     .zero 8
-// Registration of the handlers: 0 not started, 1 running, 2 done.
+hook_lock:
+    .zero 8
+hooks:
+    .zero 144
+// The hooks whose locks the running fork holds.
+held_hooks:
+    .zero 144
+// The shared locks it holds, as a set of ranks.
+held_ranks:
+    .zero 8
+// Thread pointer of the thread that forks, from its prepare handler until its
+// parent or child handler. It owns every shared and hooked lock.
+forking_thread:
+    .zero 8
+// One-time setup of the handlers, for __fol_rt_claim.
 registration:
     .zero 8
 
 .section .text, align=16
 
-// Registers the handlers once and returns when they are in place.
-.export fn __fol_rt_fork_register() -> void {
-    sub rsp, 8
+// Returns 1 when the caller has to run a one-time setup and store 1 in state
+// afterwards, or 0 once it was run. State holds twice the id of the process
+// that runs the setup, so a child forked meanwhile starts it over.
+.export fn __fol_rt_claim(state: ptr) -> u64 {
+    push rbx
+    mov rbx, $state
+    mov eax, 39
+    syscall
+    lea r8, [rax + rax]
 .poll:
-    mov rax, [rip + @registration]
-    cmp rax, 2
+    mov rax, [rbx]
+    cmp rax, 1
     je .done
-    test rax, rax
-    jz .claim
+    cmp rax, r8
+    je .wait
+    lock cmpxchg [rbx], r8
+    jne .poll
+    mov eax, 1
+    pop rbx
+    ret
+.wait:
     mov eax, 24
     syscall
     jmp .poll
-.claim:
-    mov ecx, 1
-    lock cmpxchg [rip + @registration], rcx
-    jne .poll
-    lea rdi, [rip + @__fol_fork_prepare]
-    lea rsi, [rip + @__fol_fork_parent]
-    lea rdx, [rip + @__fol_fork_child]
+.done:
+    xor eax, eax
+    pop rbx
+    ret
+}
+
+// Returns when the fork handlers are in place.
+fn fork_register() -> void {
+    cmp qword ptr [rip + @registration], 1
+    je .ready
+    sub rsp, 8
+    lea rdi, [rip + @registration]
+    call @__fol_rt_claim
+    test rax, rax
+    jz .done
+    lea rdi, [rip + @fork_prepare]
+    lea rsi, [rip + @fork_parent]
+    lea rdx, [rip + @fork_child]
     call @pthread_atfork
+    mov qword ptr [rip + @registration], 1
     test eax, eax
     jnz .failed
-    mov qword ptr [rip + @registration], 2
 .done:
     add rsp, 8
+.ready:
     ret
 .failed:
     lea rdi, [rip + @msg_handlers]
@@ -58,137 +102,186 @@ registration:
     jmp .done
 }
 
-// Guards a lock under a rank below 8. A thread that holds several guarded
-// locks must have taken them by ascending rank.
-.export fn __fol_rt_fork_guard(rank: u64, word: ptr, owner: ptr) -> void {
-    shl rdi, 4
-    lea rax, [rip + @guards]
-    add rdi, rax
-    cmp [rdi], rsi
-    je .guarded
-    push rbx
-    push r12
-    push r13
-    mov rbx, rdi
-    mov r12, $word
-    mov r13, $owner
-    call @__fol_rt_fork_register
-    call @__fol_rt_heap_lock_all
-    cmp [rbx], r12
-    je .stored
-    mov [rbx + 8], r13
-    mov [rbx], r12
-    inc qword ptr [rip + @guard_count]
-.stored:
-    call @__fol_rt_heap_unlock_all
-    pop r13
-    pop r12
-    pop rbx
-.guarded:
+// Takes a shared or hooked lock, which a forking thread already owns.
+.export fn __fol_rt_guard_lock(word: ptr) -> void {
+    mov ecx, 1
+    xor eax, eax
+    lock cmpxchg [rdi], ecx
+    jnz .contended
     ret
-}
-
-// Takes the locks of the heaps, after every guarded lock.
-fn __fol_fork_lock_heaps() -> void {
-    sub rsp, 8
-    call @__fol_rt_heap_lock_all
-    add rsp, 8
-    ret
-}
-
-// Releases the locks of the heaps in the reverse order.
-fn __fol_fork_unlock_heaps() -> void {
-    sub rsp, 8
-    call @__fol_rt_heap_unlock_all
-    add rsp, 8
-    ret
-}
-
-// Takes every lock, starting over when a guard was added meanwhile.
-fn __fol_fork_prepare() -> void {
-    push rbx; push r12; push r13; push r14; push r15
-.restart:
-    mov r12, [rip + @guard_count]
-    lea rbx, [rip + @guards]
-    xor r13d, r13d
-    xor r14d, r14d
-.next:
-    mov rdi, rbx
-    call @__fol_fork_target
-    test rax, rax
-    jz .skip
-    mov rdi, rax
-    call @__fol_rt_lock
-    bts r13, r14
-.skip:
-    add rbx, 16
-    inc r14d
-    cmp r14d, 8
-    jb .next
-    call @__fol_fork_lock_heaps
-    cmp r12, [rip + @guard_count]
-    je .done
-    mov rdi, r13
-    call @__fol_fork_release
-    jmp .restart
-.done:
-    pop r15; pop r14; pop r13; pop r12; pop rbx
-    ret
-}
-
-// Returns a guard's lock, or null when it has none or this thread owns it.
-fn __fol_fork_target(guard: ptr) -> ptr {
-    mov rax, [rdi]
-    mov rdx, [rdi + 8]
-    test rdx, rdx
-    jz .done
+.contended:
     // mov rcx, fs:[0]
     .byte 0x64, 0x48, 0x8b, 0x0c, 0x25, 0, 0, 0, 0
-    cmp [rdx], rcx
-    jne .done
-    xor eax, eax
-.done:
+    cmp [rip + @forking_thread], rcx
+    jne .wait
+    ret
+.wait:
+    jmp @__fol_rt_lock
+}
+
+.export fn __fol_rt_guard_unlock(word: ptr) -> void {
+    cmp qword ptr [rip + @forking_thread], 0
+    jne .forking
+.release:
+    jmp @__fol_rt_unlock
+.forking:
+    // mov rcx, fs:[0]
+    .byte 0x64, 0x48, 0x8b, 0x0c, 0x25, 0, 0, 0, 0
+    cmp [rip + @forking_thread], rcx
+    jne .release
     ret
 }
 
-// Releases the heap and the guarded locks whose rank is set in ranks.
-fn __fol_fork_release(ranks: u64) -> void {
+.export fn __fol_rt_shared_lock(rank: u64) -> void {
     push rbx
-    push r12
-    push r13
-    mov r12, $ranks
-    lea rbx, [rip + @guards]
-    call @__fol_fork_unlock_heaps
-    xor r13d, r13d
+    mov rbx, $rank
+    call @fork_register
+    lea rdi, [rip + @shared_locks]
+    lea rdi, [rdi + rbx*8]
+    pop rbx
+    jmp @__fol_rt_guard_lock
+}
+
+.export fn __fol_rt_shared_unlock(rank: u64) -> void {
+    lea rax, [rip + @shared_locks]
+    lea rdi, [rax + rdi*8]
+    jmp @__fol_rt_guard_unlock
+}
+
+// Records the thread that runs foreign code under the import lock, or 0.
+.export fn __fol_rt_import_owner(thread: u64) -> void {
+    mov [rip + @import_owner], $thread
+    ret
+}
+
+// Installs the hook of a slot, before the caller takes any lock behind it. A
+// thread that is forking takes those locks at once.
+.export fn __fol_rt_fork_hook(slot: u64, lock_fn: ptr, unlock_fn: ptr, child_fn: ptr) -> void {
+    push rbx; push r12; push r13; push r14
+    sub rsp, 8
+    lea rax, [$slot + $slot*2]
+    lea rbx, [rip + @hooks]
+    lea rbx, [rbx + rax*8]
+    mov r12, $lock_fn
+    mov r13, $unlock_fn
+    mov r14, $child_fn
+    call @fork_register
+    lea rdi, [rip + @hook_lock]
+    call @__fol_rt_guard_lock
+    mov rax, [rbx]
+    mov [rbx], r12
+    mov [rbx + 8], r13
+    mov [rbx + 16], r14
+    // mov rcx, fs:[0]
+    .byte 0x64, 0x48, 0x8b, 0x0c, 0x25, 0, 0, 0, 0
+    cmp [rip + @forking_thread], rcx
+    jne .installed
+    test rax, rax
+    jnz .installed
+    test r12, r12
+    jz .installed
+    mov [rbx + 152], r13
+    call r12
+.installed:
+    lea rdi, [rip + @hook_lock]
+    call @__fol_rt_guard_unlock
+    add rsp, 8
+    pop r14; pop r13; pop r12; pop rbx
+    ret
+}
+
+// Calls the routines at every third word from first on, skipping absent ones.
+fn call_hooks(first: ptr) -> void {
+    push rbx; push r12
+    sub rsp, 8
+    mov rbx, $first
+    mov r12d, 6
 .next:
-    bt r12, r13
-    jnc .skip
-    mov rdi, rbx
-    call @__fol_fork_target
+    mov rax, [rbx]
     test rax, rax
     jz .skip
-    mov rdi, rax
-    call @__fol_rt_unlock
+    call rax
 .skip:
-    add rbx, 16
-    inc r13d
-    cmp r13d, 8
-    jb .next
-    pop r13
-    pop r12
-    pop rbx
+    add rbx, 24
+    dec r12d
+    jnz .next
+    add rsp, 8
+    pop r12; pop rbx
     ret
 }
 
-fn __fol_fork_parent() -> void {
-    mov edi, 255
-    jmp @__fol_fork_release
+// Takes every lock, except an import lock that this thread holds already.
+fn fork_prepare() -> void {
+    push rbx; push r12; push r13
+    // mov r13, fs:[0]
+    .byte 0x64, 0x4c, 0x8b, 0x2c, 0x25, 0, 0, 0, 0
+    xor r12d, r12d
+    xor ebx, ebx
+    cmp [rip + @import_owner], r13
+    sete bl
+.next:
+    lea rdi, [rip + @shared_locks]
+    lea rdi, [rdi + rbx*8]
+    call @__fol_rt_lock
+    bts r12, rbx
+    inc ebx
+    cmp ebx, 10
+    jb .next
+    lea rdi, [rip + @hook_lock]
+    call @__fol_rt_lock
+    mov [rip + @held_ranks], r12
+    lea rdi, [rip + @held_hooks]
+    lea rsi, [rip + @hooks]
+    mov edx, 144
+    call @__fol_rt_memcpy
+    lea rdi, [rip + @held_hooks]
+    call @call_hooks
+    mov [rip + @forking_thread], r13
+    pop r13; pop r12; pop rbx
+    ret
 }
 
-fn __fol_fork_child() -> void {
+// Releases what the prepare handler of this thread took.
+fn fork_parent() -> void {
+    // mov rcx, fs:[0]
+    .byte 0x64, 0x48, 0x8b, 0x0c, 0x25, 0, 0, 0, 0
+    cmp [rip + @forking_thread], rcx
+    je .owner
+    ret
+.owner:
+    push rbx; push r12
     sub rsp, 8
-    call @__fol_rt_thread_forked
+    mov qword ptr [rip + @forking_thread], 0
+    lea rdi, [rip + @held_hooks]
+    add rdi, 8
+    call @call_hooks
+    mov r12, [rip + @held_ranks]
+    xor ebx, ebx
+.next:
+    bt r12, rbx
+    jnc .skip
+    lea rdi, [rip + @shared_locks]
+    lea rdi, [rdi + rbx*8]
+    call @__fol_rt_unlock
+.skip:
+    inc ebx
+    cmp ebx, 10
+    jb .next
+    lea rdi, [rip + @hook_lock]
+    call @__fol_rt_unlock
     add rsp, 8
-    mov edi, 255
-    jmp @__fol_fork_release
+    pop r12; pop rbx
+    ret
+}
+
+// Repairs the modules in the child, where this handler shows that the handlers
+// were registered.
+fn fork_child() -> void {
+    sub rsp, 8
+    mov qword ptr [rip + @registration], 1
+    lea rdi, [rip + @hooks]
+    add rdi, 16
+    call @call_hooks
+    add rsp, 8
+    jmp @fork_parent
 }

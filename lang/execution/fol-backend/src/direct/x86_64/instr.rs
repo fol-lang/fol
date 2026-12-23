@@ -800,9 +800,27 @@ fn compute_zero_init_needs(
     })
 }
 
-fn emit_std_fast_path_routine(fn_name: String, fast_path: StdFastPathKind) -> Function {
+/// Replaces a library routine by a call of its runtime counterpart. A text
+/// parameter taken by value is released after the call.
+fn emit_std_fast_path_routine(
+    fn_name: String,
+    fast_path: StdFastPathKind,
+    owns_text: bool,
+) -> Function {
     let mut b = FnBuilder::new(fn_name.clone());
-    b.emit_sub_rsp(8);
+    b.emit_sub_rsp(24);
+    let text = match fast_path {
+        StdFastPathKind::StrToInt(_) => RDI,
+        StdFastPathKind::SliceToStr(_) => RSI,
+    };
+    if owns_text {
+        b.emit2(
+            "mov",
+            Operand::Reg(reg64(RAX)),
+            Operand::Mem(mem_base(text, 0, Some(64))),
+        );
+        b.store_gpr_to_mem(RSP, 0, RAX, 8);
+    }
     match fast_path {
         StdFastPathKind::StrToInt(sym) => {
             b.emit2(
@@ -832,7 +850,21 @@ fn emit_std_fast_path_routine(fn_name: String, fast_path: StdFastPathKind) -> Fu
             b.call_sym(sym);
         }
     }
-    b.emit_add_rsp(8);
+    if owns_text {
+        b.store_gpr_to_mem(RSP, 8, RAX, 8);
+        b.emit2(
+            "mov",
+            Operand::Reg(reg64(RDI)),
+            Operand::Mem(mem_rsp(0, Some(64))),
+        );
+        b.call_sym("fol_rt_str_release");
+        b.emit2(
+            "mov",
+            Operand::Reg(reg64(RAX)),
+            Operand::Mem(mem_rsp(8, Some(64))),
+        );
+    }
+    b.emit_add_rsp(24);
     b.emit0("ret");
     make_asma_function(fn_name, false, b.items)
 }
@@ -847,7 +879,15 @@ pub fn emit_routine_with_name(
         if let Some(fast_path) =
             classify_hosted_std_fast_path(pkg_identity, routine, ctx.workspace.type_table())
         {
-            return Ok(emit_std_fast_path_routine(fn_name, fast_path));
+            let text = routine
+                .params
+                .first()
+                .and_then(|&id| routine.locals.get(id));
+            let owns_text = match text.and_then(|local| local.type_id) {
+                Some(ty) => type_needs_drop(ctx, ty)?,
+                None => false,
+            };
+            return Ok(emit_std_fast_path_routine(fn_name, fast_path, owns_text));
         }
     }
     let opt_hints = ctx.opt_hints.routines.get(&routine_id).cloned();
@@ -4247,6 +4287,7 @@ fn type_needs_drop_inner(
         LoweredType::Pointer { shared, weak, .. } if *shared || *weak => Ok(true),
         // Without the runtime no routine can allocate what these would free.
         LoweredType::Pointer { raw: false, .. }
+        | LoweredType::Builtin(LoweredBuiltinType::Str)
         | LoweredType::Routine(_)
         | LoweredType::Vector { .. }
         | LoweredType::Sequence { .. } => Ok(ctx.plan.needs_runtime_archive),
@@ -5455,6 +5496,15 @@ pub fn emit_rc_inc_value_at(
         return Ok(());
     };
     match ty {
+        LoweredType::Builtin(LoweredBuiltinType::Str) => {
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDI)),
+                Operand::Mem(mem_base(addr_reg, 0, Some(64))),
+            );
+            b.call_sym("fol_rt_str_retain");
+            Ok(())
+        }
         LoweredType::Routine(_) => {
             b.emit2(
                 "mov",
@@ -5766,6 +5816,18 @@ pub fn emit_drop_value_at(
         return Ok(());
     };
     match ty {
+        LoweredType::Builtin(LoweredBuiltinType::Str) => {
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDI)),
+                Operand::Mem(mem_base(addr_reg, 0, Some(64))),
+            );
+            b.mov_ri(RAX, 0);
+            b.store_gpr_to_mem(addr_reg, 0, RAX, 8);
+            b.store_gpr_to_mem(addr_reg, 8, RAX, 8);
+            b.call_sym("fol_rt_str_release");
+            Ok(())
+        }
         LoweredType::Routine(_) => {
             b.emit2(
                 "mov",
@@ -8460,50 +8522,59 @@ fn emit_binary_op(
     );
     if lhs_is_str || rhs_is_str {
         if op == LoweredBinaryOp::Add {
-            let res_off = em.local_off(res_id)?;
             if lhs_is_str && rhs_is_str {
-                emit_load_str_parts(ctx, em, left, RDI, RSI)?;
-                emit_load_str_parts(ctx, em, right, RDX, RCX)?;
-                em.b.lea_rbp(R8, res_off);
-                em.b.call_sym("fol_rt_str_concat");
-                return Ok(());
+                return hooks::emit_out_str_call(em, Some(res_id), |em, out_reg| {
+                    emit_load_str_parts(ctx, em, left, RDI, RSI)?;
+                    emit_load_str_parts(ctx, em, right, RDX, RCX)?;
+                    em.b.mov_rr(R8, out_reg);
+                    em.b.call_sym("fol_rt_str_concat");
+                    Ok(())
+                });
             }
-            em.b.emit2("sub", Operand::Reg(reg64(RSP)), Operand::Imm(16));
-            if lhs_is_str {
-                emit_load_scalar_peeled(ctx, em, right, RDI)?;
-                em.b.mov_rr(RSI, RSP);
-                em.b.call_sym("fol_rt_chr_to_str");
-                emit_load_str_parts(ctx, em, left, RDI, RSI)?;
-                em.b.emit2(
-                    "mov",
-                    Operand::Reg(reg64(RDX)),
-                    Operand::Mem(mem_rsp(0, Some(64))),
-                );
-                em.b.emit2(
-                    "mov",
-                    Operand::Reg(reg64(RCX)),
-                    Operand::Mem(mem_rsp(8, Some(64))),
-                );
-            } else {
-                emit_load_scalar_peeled(ctx, em, left, RDI)?;
-                em.b.mov_rr(RSI, RSP);
-                em.b.call_sym("fol_rt_chr_to_str");
-                emit_load_str_parts(ctx, em, right, RDX, RCX)?;
+            return hooks::emit_out_str_call(em, Some(res_id), |em, out_reg| {
+                em.b.emit_sub_rsp(16);
+                if lhs_is_str {
+                    emit_load_scalar_peeled(ctx, em, right, RDI)?;
+                    em.b.mov_rr(RSI, RSP);
+                    em.b.call_sym("fol_rt_chr_to_str");
+                    emit_load_str_parts(ctx, em, left, RDI, RSI)?;
+                    em.b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(RDX)),
+                        Operand::Mem(mem_rsp(0, Some(64))),
+                    );
+                    em.b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(RCX)),
+                        Operand::Mem(mem_rsp(8, Some(64))),
+                    );
+                } else {
+                    emit_load_scalar_peeled(ctx, em, left, RDI)?;
+                    em.b.mov_rr(RSI, RSP);
+                    em.b.call_sym("fol_rt_chr_to_str");
+                    emit_load_str_parts(ctx, em, right, RDX, RCX)?;
+                    em.b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(RDI)),
+                        Operand::Mem(mem_rsp(0, Some(64))),
+                    );
+                    em.b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(RSI)),
+                        Operand::Mem(mem_rsp(8, Some(64))),
+                    );
+                }
+                em.b.lea_base(R8, out_reg, 16);
+                em.b.call_sym("fol_rt_str_concat");
                 em.b.emit2(
                     "mov",
                     Operand::Reg(reg64(RDI)),
                     Operand::Mem(mem_rsp(0, Some(64))),
                 );
-                em.b.emit2(
-                    "mov",
-                    Operand::Reg(reg64(RSI)),
-                    Operand::Mem(mem_rsp(8, Some(64))),
-                );
-            }
-            em.b.lea_rbp(R8, res_off);
-            em.b.call_sym("fol_rt_str_concat");
-            em.b.emit2("add", Operand::Reg(reg64(RSP)), Operand::Imm(16));
-            return Ok(());
+                em.b.call_sym("fol_rt_str_release");
+                em.b.emit_add_rsp(16);
+                Ok(())
+            });
         }
         return Err(BackendError::new(
             BackendErrorKind::Unsupported,
@@ -10408,6 +10479,25 @@ fn collect_sender_reads(instr: &LoweredInstr, out: &mut Vec<LoweredLocalId>) {
     }
 }
 
+/// Keeps the text columns of the row at `[rsp]` alive: relations store rows as
+/// plain bytes and share them with the rules derived from them.
+fn emit_pin_row_text(
+    b: &mut FnBuilder,
+    col_types: &[fol_logic::ColumnType],
+    row_layout: &crate::direct::layout::RowLayout,
+) {
+    for (col_type, offset) in col_types.iter().zip(&row_layout.offsets) {
+        if *col_type == fol_logic::ColumnType::Str {
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(RDI)),
+                Operand::Mem(mem_rsp(*offset as i64, Some(64))),
+            );
+            b.call_sym("fol_rt_str_pin");
+        }
+    }
+}
+
 fn emit_construct_relation(
     ctx: &mut ModuleContext<'_>,
     em: &mut RoutineEmitter<'_>,
@@ -10449,6 +10539,7 @@ fn emit_construct_relation(
                 em.b.lea_base(R10, RSP, row_layout.offsets[col_idx] as i64);
                 em.b.emit_copy_bytes(R10, R11, row_layout.col_layouts[col_idx].size);
             }
+            emit_pin_row_text(&mut em.b, &col_types, &row_layout);
             em.b.emit2(
                 "mov",
                 Operand::Reg(reg64(RDI)),
@@ -10521,6 +10612,9 @@ fn emit_relation_op(
         let _ = emit_load_arg_of_type_addr(ctx, em, val_id, columns[col_idx], R11)?;
         em.b.lea_base(R10, RSP, row_layout.offsets[col_idx] as i64);
         em.b.emit_copy_bytes(R10, R11, row_layout.col_layouts[col_idx].size);
+    }
+    if op == RelationOp::Add {
+        emit_pin_row_text(&mut em.b, &col_types, &row_layout);
     }
     em.b.emit2(
         "mov",

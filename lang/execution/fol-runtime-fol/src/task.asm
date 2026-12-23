@@ -56,8 +56,6 @@ msg_eventual_size:
 // Tasks awaiting a join, oldest first. The reaping word is one while a
 // spawning thread joins finished tasks outside the lock.
 .section .data, align=8
-task_lock:
-    .quad 0
 task_head:
     .quad 0
 task_tail:
@@ -65,6 +63,9 @@ task_tail:
 spawned_since_reap:
     .quad 0
 reaping:
+    .quad 0
+// One once fork repairs the registry in a child.
+task_hooked:
     .quad 0
 
 .section .text, align=16
@@ -317,6 +318,15 @@ fn finished_batch() -> ptr {
     ret
 }
 
+// Forgets the tasks of the parent process, which do not run in a child.
+fn tasks_forked() -> void {
+    mov qword ptr [rip + @task_head], 0
+    mov qword ptr [rip + @task_tail], 0
+    mov qword ptr [rip + @spawned_since_reap], 0
+    mov qword ptr [rip + @reaping], 0
+    ret
+}
+
 // Runs routine(argument) on a new thread, registered for joining unless
 // detached. The registry stays locked until a created task is listed.
 fn start_task(routine: ptr, argument: ptr, detached: u8) -> void {
@@ -333,8 +343,17 @@ fn start_task(routine: ptr, argument: ptr, detached: u8) -> void {
     mov rbx, rax
     test r13d, r13d
     jnz .detached
-    lea rdi, [rip + @task_lock]
-    call @__fol_rt_lock
+    cmp qword ptr [rip + @task_hooked], 0
+    jne .hooked
+    mov edi, 4
+    xor esi, esi
+    xor edx, edx
+    lea rcx, [rip + @tasks_forked]
+    call @__fol_rt_fork_hook
+    mov qword ptr [rip + @task_hooked], 1
+.hooked:
+    mov edi, 8
+    call @__fol_rt_shared_lock
     lea rdi, [rbx + 8]
     lea rsi, [rip + @task_main]
     mov rdx, rbx
@@ -350,8 +369,8 @@ fn start_task(routine: ptr, argument: ptr, detached: u8) -> void {
     inc qword ptr [rip + @spawned_since_reap]
     call @finished_batch
     mov rbx, rax
-    lea rdi, [rip + @task_lock]
-    call @__fol_rt_unlock
+    mov edi, 8
+    call @__fol_rt_shared_unlock
     test rbx, rbx
     jz .done
     mov rdi, rbx
@@ -376,8 +395,8 @@ fn start_task(routine: ptr, argument: ptr, detached: u8) -> void {
     jmp .done
 .refused:
     mov r12d, eax
-    lea rdi, [rip + @task_lock]
-    call @__fol_rt_unlock
+    mov edi, 8
+    call @__fol_rt_shared_unlock
     mov eax, r12d
 .free:
     mov r12d, eax
@@ -398,13 +417,13 @@ fn start_task(routine: ptr, argument: ptr, detached: u8) -> void {
 .export fn fol_rt_join_all_tasks() -> void {
     push rbx
 .again:
-    lea rdi, [rip + @task_lock]
-    call @__fol_rt_lock
+    mov edi, 8
+    call @__fol_rt_shared_lock
     mov rbx, [rip + @task_head]
     mov qword ptr [rip + @task_head], 0
     mov qword ptr [rip + @task_tail], 0
-    lea rdi, [rip + @task_lock]
-    call @__fol_rt_unlock
+    mov edi, 8
+    call @__fol_rt_shared_unlock
     test rbx, rbx
     jz .empty
     mov rdi, rbx

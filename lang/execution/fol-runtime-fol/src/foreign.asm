@@ -26,8 +26,6 @@ msg_out_of_scope:
 // Closures, tables and aliases kept past a call. Keys start with the keeper:
 // closures add thread serial and site, the others a sequence number.
 .section .data, align=8
-kept_lock:
-    .quad 0
 kept_closures:
     .quad 0
 kept_tables:
@@ -453,18 +451,6 @@ fn __fol_foreign_list(count: u64, owned: u64, out: ptr) -> ptr {
     ret
 }
 
-// Takes the lock of the kept state, which fork guards at rank 2.
-fn __fol_kept_lock() -> void {
-    sub rsp, 8
-    mov edi, 2
-    lea rsi, [rip + @kept_lock]
-    xor edx, edx
-    call @__fol_rt_fork_guard
-    lea rdi, [rip + @kept_lock]
-    add rsp, 8
-    jmp @__fol_rt_lock
-}
-
 // Returns a kept table, creating it in its slot on first use.
 fn __fol_kept_open(slot: ptr, key_size: u64, val_size: u64) -> ptr {
     mov rax, [$slot]
@@ -496,7 +482,8 @@ fn __fol_kept_open(slot: ptr, key_size: u64, val_size: u64) -> ptr {
     call @__fol_rt_thread
     mov rax, [rax + 24]
     mov [rsp + 8], rax
-    call @__fol_kept_lock
+    mov edi, 2
+    call @__fol_rt_shared_lock
     lea rdi, [rip + @kept_closures]
     mov esi, 24
     mov edx, 16
@@ -511,8 +498,8 @@ fn __fol_kept_open(slot: ptr, key_size: u64, val_size: u64) -> ptr {
     movdqu xmm0, [rbx]
     movdqu [rdx], xmm0
     mov rbx, rcx
-    lea rdi, [rip + @kept_lock]
-    call @__fol_rt_unlock
+    mov edi, 2
+    call @__fol_rt_shared_unlock
     mov rdi, rbx
     call @fol_rt_closure_drop
     add rsp, 32
@@ -528,7 +515,8 @@ fn __fol_kept_add(slot: ptr, keeper: ptr, val: ptr, val_size: u64) -> void {
     mov r12, $val
     mov r13, $val_size
     mov [rsp], $keeper
-    call @__fol_kept_lock
+    mov edi, 2
+    call @__fol_rt_shared_lock
     inc qword ptr [rip + @kept_sequence]
     mov rax, [rip + @kept_sequence]
     mov [rsp + 8], rax
@@ -540,8 +528,8 @@ fn __fol_kept_add(slot: ptr, keeper: ptr, val: ptr, val_size: u64) -> void {
     mov rsi, rsp
     mov rdx, r12
     call @__fol_tab_insert
-    lea rdi, [rip + @kept_lock]
-    call @__fol_rt_unlock
+    mov edi, 2
+    call @__fol_rt_shared_unlock
     add rsp, 16
     pop r13; pop r12; pop rbx
     ret
@@ -704,7 +692,8 @@ fn __fol_kept_collect(keeper: ptr, lists: ptr) -> void {
     movdqu [rsp], xmm0
     movdqu [rsp + 16], xmm0
     movdqu [rsp + 32], xmm0
-    call @__fol_kept_lock
+    mov edi, 2
+    call @__fol_rt_shared_lock
 .alias:
     mov rdi, [rip + @kept_aliases]
     mov rsi, rbx
@@ -720,8 +709,8 @@ fn __fol_kept_collect(keeper: ptr, lists: ptr) -> void {
     mov rdi, rbx
     mov rsi, rsp
     call @__fol_kept_collect
-    lea rdi, [rip + @kept_lock]
-    call @__fol_rt_unlock
+    mov edi, 2
+    call @__fol_rt_shared_unlock
     xor ebx, ebx
 .environment:
     cmp rbx, [rsp + 8]
@@ -801,7 +790,8 @@ fn __fol_kept_collect(keeper: ptr, lists: ptr) -> void {
     mov rcx, [rax + 24]
     mov [rsp + 8], rcx
     mov [rsp + 16], r12
-    call @__fol_kept_lock
+    mov edi, 2
+    call @__fol_rt_shared_lock
     mov rdi, [rip + @kept_closures]
     xor ecx, ecx
     test rdi, rdi
@@ -819,8 +809,8 @@ fn __fol_kept_collect(keeper: ptr, lists: ptr) -> void {
     movdqu [r15], xmm0
 .looked_up:
     mov ebp, ecx
-    lea rdi, [rip + @kept_lock]
-    call @__fol_rt_unlock
+    mov edi, 2
+    call @__fol_rt_shared_unlock
     test ebp, ebp
     jz .out_of_scope
 .activate:

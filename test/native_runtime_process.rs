@@ -22,6 +22,7 @@ api! {
     adopt = fol_rt_abi_handle_adopt(u64, *const u8, u64, u64, Option<Visit>) -> *mut u8;
     alloc = fol_rt_alloc(u64, u64) -> *mut u8;
     attempt = fol_rt_logic_attempt(Visit, *mut u8) -> u8;
+    concat = fol_rt_str_concat(*const u8, u64, *const u8, u64, *mut FolCStr);
     begin = fol_rt_callback_begin(u64, *const u8, *const u8, *const u8, u64, *mut Closure);
     context_new = fol_rt_callback_context_new() -> *mut u8;
     dynamic_error = fol_rt_dynamic_error(*const c_char, *mut FolCStr);
@@ -582,4 +583,49 @@ fn library_initializers_may_fork() {
     let case = "library that forks";
     let outcome = child_run("thread_child", case, Some(library::<Api>()));
     assert_eq!(outcome.code, Some(0), "{outcome:?}");
+}
+
+/// A child can free the texts of threads that were creating and freeing texts
+/// while it was forked.
+#[test]
+fn children_can_free_texts_of_other_threads() {
+    let api = &sides()[1];
+    let release = common::symbol(common::open(library::<Api>()), "fol_rt_str_release");
+    let release = unsafe { std::mem::transmute::<*mut c_void, extern "C" fn(*const u8)>(release) };
+    let create = |number: usize| {
+        let text = vec![b'x'; 20 << (number % 16)];
+        let mut out = FolCStr {
+            ptr: null(),
+            len: 0,
+        };
+        (api.concat)(text.as_ptr(), text.len() as u64, b"y".as_ptr(), 1, &mut out);
+        assert_eq!(out.len, text.len() as u64 + 1);
+        out.ptr as usize
+    };
+    let stop = AtomicBool::new(false);
+    let texts = Mutex::new(Vec::new());
+    let ready = Barrier::new(33);
+    std::thread::scope(|scope| {
+        for number in 0..32 {
+            let (stop, texts, ready) = (&stop, &texts, &ready);
+            scope.spawn(move || {
+                texts.lock().unwrap().push(create(number));
+                ready.wait();
+                while !stop.load(Ordering::Relaxed) {
+                    release(create(number) as *const u8);
+                }
+            });
+        }
+        ready.wait();
+        let texts = texts.lock().unwrap().clone();
+        let failed = (0..300).any(|round| {
+            let status = forked(|| {
+                texts.iter().for_each(|text| release(*text as *const u8));
+                release(create(round) as *const u8);
+            });
+            status != 0
+        });
+        stop.store(true, Ordering::Relaxed);
+        assert!(!failed, "a child hung or failed");
+    });
 }

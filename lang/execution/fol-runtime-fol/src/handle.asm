@@ -5,26 +5,12 @@
 // (domain, token) pair; slots hold +0 complemented block address, +8 size,
 // +16 align, +24 drop routine, +32 shared loans, +40 writing, +48 poisoned.
 .section .data, align=8
-registry_lock:
-    .quad 0
 registry:
     .quad 0
 next_token:
     .quad 1
 
 .section .text, align=16
-
-// Takes the registry lock, which fork guards at rank 1.
-fn __fol_handle_lock() -> void {
-    sub rsp, 8
-    mov edi, 1
-    lea rsi, [rip + @registry_lock]
-    xor edx, edx
-    call @__fol_rt_fork_guard
-    lea rdi, [rip + @registry_lock]
-    add rsp, 8
-    jmp @__fol_rt_lock
-}
 
 // Orders two (domain, token) keys as unsigned pairs.
 fn __fol_cmp_u64_pair(a: ptr, b: ptr) -> i32 {
@@ -47,7 +33,8 @@ fn __fol_handle_enter(domain: u64, token: u64) -> ptr {
     sub rsp, 24
     mov [rsp], $domain
     mov [rsp + 8], $token
-    call @__fol_handle_lock
+    mov edi, 1
+    call @__fol_rt_shared_lock
     mov rdi, [rip + @registry]
     xor eax, eax
     test rdi, rdi
@@ -73,8 +60,8 @@ fn __fol_handle_enter(domain: u64, token: u64) -> ptr {
 }
 
 fn __fol_handle_leave() -> void {
-    lea rdi, [rip + @registry_lock]
-    jmp @__fol_rt_unlock
+    mov edi, 1
+    jmp @__fol_rt_shared_unlock
 }
 
 .export fn fol_rt_abi_handle_adopt(domain: u64, src: ptr, size: u64, align: u64, drop_fn: ptr) -> ptr {
@@ -133,7 +120,8 @@ fn __fol_handle_leave() -> void {
     mov qword ptr [rsp + 48], 0
     mov qword ptr [rsp + 56], 0
     mov qword ptr [rsp + 64], 0
-    call @__fol_handle_lock
+    mov edi, 1
+    call @__fol_rt_shared_lock
     mov rdi, [rip + @registry]
     test rdi, rdi
     jnz .registered

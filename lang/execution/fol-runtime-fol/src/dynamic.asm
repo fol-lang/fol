@@ -25,29 +25,12 @@ newline:
     .ascii "\n\0"
 
 .section .data, align=8
-import_lock:
-    .quad 0
-// Thread pointer of the thread running the initializers of a library.
-import_owner:
-    .quad 0
 imports:
     .quad 0
 generation:
     .quad 0
 
 .section .text, align=16
-
-// Takes the import lock, which fork guards at rank 0.
-fn __fol_dyn_lock() -> void {
-    sub rsp, 8
-    xor edi, edi
-    lea rsi, [rip + @import_lock]
-    lea rdx, [rip + @import_owner]
-    call @__fol_rt_fork_guard
-    lea rdi, [rip + @import_lock]
-    add rsp, 8
-    jmp @__fol_rt_lock
-}
 
 // Views a C string as valid UTF-8 through a view of __fol_rt_text.
 fn __fol_dyn_text(cstr: ptr, view: ptr) -> void {
@@ -143,7 +126,8 @@ fn __fol_dyn_open(alias: ptr, soname: ptr, len: u64, path: ptr, error: ptr) -> p
     lea rdx, [rsp + 24]
     call @__fol_rt_text
 .named:
-    call @__fol_dyn_lock
+    xor edi, edi
+    call @__fol_rt_shared_lock
     mov rdi, rsp
     call @__fol_dyn_find
     mov rbx, rax
@@ -191,15 +175,16 @@ fn __fol_dyn_open(alias: ptr, soname: ptr, len: u64, path: ptr, error: ptr) -> p
 .clean:
     call @__fol_dyn_copy
     mov r14, rax
-    mov rdi, rax
+    // mov rdi, fs:[0]
+    .byte 0x64, 0x48, 0x8b, 0x3c, 0x25, 0, 0, 0, 0
+    call @__fol_rt_import_owner
+    mov rdi, r14
     mov esi, 2
-    // mov rcx, fs:[0]
-    .byte 0x64, 0x48, 0x8b, 0x0c, 0x25, 0, 0, 0, 0
-    mov [rip + @import_owner], rcx
     call @dlopen
-    mov qword ptr [rip + @import_owner], 0
     mov rbp, rax
-    test rax, rax
+    xor edi, edi
+    call @__fol_rt_import_owner
+    test rbp, rbp
     jz .failed
     mov rdi, [rbx + 48]
     call @__fol_dyn_release
@@ -250,8 +235,8 @@ fn __fol_dyn_open(alias: ptr, soname: ptr, len: u64, path: ptr, error: ptr) -> p
     mov [r14], rax
     mov [r14 + 8], r13
 .finish:
-    lea rdi, [rip + @import_lock]
-    call @__fol_rt_unlock
+    xor edi, edi
+    call @__fol_rt_shared_unlock
     mov rdi, rsp
     call @__fol_rt_text_free
     lea rdi, [rsp + 24]
@@ -304,7 +289,8 @@ fn __fol_dyn_open(alias: ptr, soname: ptr, len: u64, path: ptr, error: ptr) -> p
     mov rbx, $out
     mov rsi, rsp
     call @__fol_dyn_text
-    call @__fol_dyn_lock
+    xor edi, edi
+    call @__fol_rt_shared_lock
     mov rdi, rsp
     call @__fol_dyn_find
     xor esi, esi
@@ -316,8 +302,8 @@ fn __fol_dyn_open(alias: ptr, soname: ptr, len: u64, path: ptr, error: ptr) -> p
 .copy:
     mov rdi, rbx
     call @__fol_rt_str_set
-    lea rdi, [rip + @import_lock]
-    call @__fol_rt_unlock
+    xor edi, edi
+    call @__fol_rt_shared_unlock
     mov rdi, rsp
     call @__fol_rt_text_free
     add rsp, 32
@@ -333,14 +319,15 @@ fn __fol_dyn_open(alias: ptr, soname: ptr, len: u64, path: ptr, error: ptr) -> p
     mov rbx, $cache
     mov r12, $generation
     mov r13, $address
-    call @__fol_dyn_lock
+    xor edi, edi
+    call @__fol_rt_shared_lock
     cmp r12, [rip + @generation]
     jne .done
     mov [rbx + 8], r13
     mov [rbx], r12
 .done:
-    lea rdi, [rip + @import_lock]
-    call @__fol_rt_unlock
+    xor edi, edi
+    call @__fol_rt_shared_unlock
     mov rax, r13
     pop r13; pop r12; pop rbx
     ret

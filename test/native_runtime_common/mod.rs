@@ -30,12 +30,13 @@ mod imports;
 use imports::IMPORTS;
 
 /// Routines without a Rust counterpart that tests call by name.
-const HELPERS: [&str; 5] = [
+const HELPERS: [&str; 6] = [
     "__fol_rt_thread_end",
     "fol_rt_arc_inc",
     "fol_rt_arc_new",
     "fol_rt_closure_drop",
     "fol_rt_closure_retain",
+    "fol_rt_str_release",
 ];
 
 /// Declares the table of compared routines and its two instances.
