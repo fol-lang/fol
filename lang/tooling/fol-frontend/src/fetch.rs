@@ -78,8 +78,8 @@ pub(crate) fn select_git_store_root(
 /// Replace `path` with `contents` so a reader sees the old file or the new
 /// one, never a prefix: an interrupted plain write leaves a truncated
 /// `fol.lock` that pins nothing.
-fn write_file_atomically(path: &Path, contents: &str) -> std::io::Result<()> {
-    let staging = path.with_extension(format!("lock.tmp-{}", std::process::id()));
+pub(crate) fn write_file_atomically(path: &Path, contents: &str) -> std::io::Result<()> {
+    let staging = path.with_extension(format!("tmp-{}", std::process::id()));
     std::fs::write(&staging, contents)?;
     std::fs::rename(&staging, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&staging);

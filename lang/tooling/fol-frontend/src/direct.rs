@@ -140,6 +140,53 @@ pub fn run_direct_compile(
     )
 }
 
+/// Writes the lowered form of the input to its snapshot file and adds it to the
+/// result, with its text as the payload of human-readable output.
+fn write_lowered_snapshot(
+    config: &DirectCompileConfig,
+    frontend_config: &FrontendConfig,
+    lowered: &LoweredWorkspace,
+    result: &mut FrontendCommandResult,
+) -> FrontendResult<()> {
+    let lowered_root = frontend_config
+        .working_directory
+        .join("target")
+        .join("lowered");
+    std::fs::create_dir_all(&lowered_root).map_err(|error| {
+        FrontendError::new(
+            FrontendErrorKind::CommandFailed,
+            format!(
+                "failed to create lowered output root '{}': {error}",
+                lowered_root.display()
+            ),
+        )
+    })?;
+    let stem = Path::new(&config.input)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("input");
+    let snapshot_path = lowered_root.join(format!("{stem}.lowered.txt"));
+    let text = render_lowered_workspace(lowered);
+    crate::fetch::write_file_atomically(&snapshot_path, &text).map_err(|error| {
+        FrontendError::new(
+            FrontendErrorKind::CommandFailed,
+            format!(
+                "failed to write lowered snapshot '{}': {error}",
+                snapshot_path.display()
+            ),
+        )
+    })?;
+    result.artifacts.push(FrontendArtifactSummary::new(
+        FrontendArtifactKind::LoweredSnapshot,
+        "lowered-snapshot",
+        Some(snapshot_path),
+    ));
+    if frontend_config.output.mode != OutputMode::Json {
+        result.payload = Some(text);
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn finalize_direct_compile(
     config: &DirectCompileConfig,
@@ -167,40 +214,7 @@ fn finalize_direct_compile(
             let mut result =
                 FrontendCommandResult::new("compile", format!("compiled {}", config.input));
             if *dump_lowered {
-                let lowered_root = frontend_config
-                    .working_directory
-                    .join("target")
-                    .join("lowered");
-                std::fs::create_dir_all(&lowered_root).map_err(|error| {
-                    FrontendError::new(
-                        FrontendErrorKind::CommandFailed,
-                        format!(
-                            "failed to create lowered output root '{}': {error}",
-                            lowered_root.display()
-                        ),
-                    )
-                })?;
-                let stem = Path::new(&config.input)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("input");
-                let snapshot_path = lowered_root.join(format!("{stem}.lowered.txt"));
-                std::fs::write(&snapshot_path, render_lowered_workspace(&lowered)).map_err(
-                    |error| {
-                        FrontendError::new(
-                            FrontendErrorKind::CommandFailed,
-                            format!(
-                                "failed to write lowered snapshot '{}': {error}",
-                                snapshot_path.display()
-                            ),
-                        )
-                    },
-                )?;
-                result.artifacts.push(FrontendArtifactSummary::new(
-                    FrontendArtifactKind::LoweredSnapshot,
-                    "lowered-snapshot",
-                    Some(snapshot_path),
-                ));
+                write_lowered_snapshot(config, frontend_config, &lowered, &mut result)?;
                 result.summary = format!("emitted lowered snapshot for {}", config.input);
                 Ok(result)
             } else if lowered.entry_candidates().is_empty() {
@@ -288,44 +302,11 @@ fn finalize_direct_compile(
             Ok(result)
         }
         DirectCompileMode::EmitLowered => {
-            let lowered_root = frontend_config
-                .working_directory
-                .join("target")
-                .join("lowered");
-            std::fs::create_dir_all(&lowered_root).map_err(|error| {
-                FrontendError::new(
-                    FrontendErrorKind::CommandFailed,
-                    format!(
-                        "failed to create lowered output root '{}': {error}",
-                        lowered_root.display()
-                    ),
-                )
-            })?;
-            let stem = Path::new(&config.input)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("input");
-            let snapshot_path = lowered_root.join(format!("{stem}.lowered.txt"));
-            std::fs::write(&snapshot_path, render_lowered_workspace(&lowered)).map_err(
-                |error| {
-                    FrontendError::new(
-                        FrontendErrorKind::CommandFailed,
-                        format!(
-                            "failed to write lowered snapshot '{}': {error}",
-                            snapshot_path.display()
-                        ),
-                    )
-                },
-            )?;
             let mut result = FrontendCommandResult::new(
                 "emit lowered",
                 format!("emitted lowered snapshot for {}", config.input),
             );
-            result.artifacts.push(FrontendArtifactSummary::new(
-                FrontendArtifactKind::LoweredSnapshot,
-                "lowered-snapshot",
-                Some(snapshot_path),
-            ));
+            write_lowered_snapshot(config, frontend_config, &lowered, &mut result)?;
             Ok(result)
         }
         DirectCompileMode::Build { keep_build_dir }
@@ -517,24 +498,8 @@ fn emit_direct_compile_outcome(
                     }
                 }
                 OutputMode::Human | OutputMode::Plain => {
-                    if matches!(
-                        config.mode,
-                        DirectCompileMode::EmitLowered
-                            | DirectCompileMode::Auto {
-                                dump_lowered: true,
-                                ..
-                            }
-                    ) {
-                        if let Some(path) = result
-                            .artifacts
-                            .iter()
-                            .find(|artifact| artifact.kind == FrontendArtifactKind::LoweredSnapshot)
-                            .and_then(|artifact| artifact.path.as_ref())
-                        {
-                            if let Ok(text) = std::fs::read_to_string(path) {
-                                let _ = writeln!(stdout, "{text}");
-                            }
-                        }
+                    if let Some(text) = &result.payload {
+                        let _ = writeln!(stdout, "{text}");
                     }
                     let _ = writeln!(stdout, "{}", result.summary);
                     if !matches!(
