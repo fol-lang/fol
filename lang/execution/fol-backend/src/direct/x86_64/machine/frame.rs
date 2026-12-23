@@ -73,8 +73,14 @@ impl Words {
 }
 
 /// Removes the stores to the frame whose words are written again or never read
-/// before the routine ends.
+/// before the routine ends, with what only they needed.
 pub fn drop_stores(code: &mut Code) {
+    drop_dead(code);
+    super::passes::sweep(code);
+}
+
+/// Removes such stores alone.
+pub fn drop_dead(code: &mut Code) {
     let words = Words::new(code);
     if words.count == 0 {
         return;
@@ -167,5 +173,4 @@ pub fn drop_stores(code: &mut Code) {
         }
         code.blocks[row].ins.retain(|ins| ins.op != Op::Nop);
     }
-    super::passes::sweep(code);
 }

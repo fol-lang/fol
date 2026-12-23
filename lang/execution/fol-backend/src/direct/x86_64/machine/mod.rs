@@ -217,6 +217,7 @@ pub fn optimize(
     let often = alloc::frequencies(&code, &order, &cold);
     let layout = encode::layout(&code, &order.blocks, &cold, &often);
     let homes = alloc::allocate(&mut code, &layout, &often)?;
+    frame::drop_dead(&mut code);
     encode::encode(&mut code, &homes, &layout, &often, name)
 }
 

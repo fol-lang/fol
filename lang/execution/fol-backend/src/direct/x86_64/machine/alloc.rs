@@ -1009,6 +1009,7 @@ fn spill(code: &mut Code, layout: &[u32], groups: &[Group], progress: &mut Progr
         slot: HashMap::new(),
         again: HashMap::new(),
     };
+    let mut same: HashMap<Val, Val> = HashMap::new();
     for group in groups {
         let mut shared = None;
         for &val in &group.values {
@@ -1016,11 +1017,27 @@ fn spill(code: &mut Code, layout: &[u32], groups: &[Group], progress: &mut Progr
                 spilled.again.insert(val, made);
                 continue;
             }
-            let slot = match progress.slots.get(&val) {
-                Some(&slot) => slot,
-                None => *shared.get_or_insert_with(|| new_slot(code, val)),
-            };
-            spilled.slot.insert(val, slot);
+            if let Some(&slot) = progress.slots.get(&val) {
+                spilled.slot.insert(val, slot);
+                continue;
+            }
+            match shared {
+                Some(first) => {
+                    same.insert(val, first);
+                }
+                None => {
+                    shared = Some(val);
+                    spilled.slot.insert(val, new_slot(code, val));
+                }
+            }
+        }
+    }
+    // Values that share a place are one from here on.
+    if !same.is_empty() {
+        let rename = |val: &mut Val| *val = same.get(val).copied().unwrap_or(*val);
+        for ins in code.blocks.iter_mut().flat_map(|block| &mut block.ins) {
+            ins.each_use_mut(rename);
+            ins.each_def_mut(rename);
         }
     }
     let levels = &progress.levels;
@@ -1136,7 +1153,7 @@ fn use_pieces(
             _ => false,
         };
         if own {
-            if def != NO_VAL {
+            if def != NO_VAL && ins.args[0] != Arg::Val(def) {
                 pieces.retain(|(known, _)| *known != def);
             }
             continue;
