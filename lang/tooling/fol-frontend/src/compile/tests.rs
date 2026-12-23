@@ -69,6 +69,7 @@ fn targeted_test_source(
             optimize: fol_package::BuildOptimizeMode::Debug,
             c_imports: vec![],
             graph_binding: None,
+            linked: Vec::new(),
         },
     )
 }

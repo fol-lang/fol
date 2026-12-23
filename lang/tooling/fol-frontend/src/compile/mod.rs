@@ -23,9 +23,16 @@ pub(crate) struct FrontendArtifactExecutionSelection {
     pub optimize: fol_package::BuildOptimizeMode,
     pub c_imports: Vec<fol_package::BuildCImportAttachment>,
     pub graph_binding: Option<FrontendArtifactGraphBinding>,
+    /// The artifacts of the same graph that this one links, providers first.
+    pub linked: Vec<FrontendArtifactExecutionSelection>,
 }
 
 impl FrontendArtifactExecutionSelection {
+    fn artifact_key(&self) -> Option<(std::path::PathBuf, fol_package::BuildArtifactId)> {
+        let binding = self.graph_binding.as_ref()?;
+        Some((self.package_root.clone(), binding.artifact_id))
+    }
+
     /// Whether this selection produces something with a `main`.
     ///
     /// A library or object has none, and looking for one turns a correct
@@ -139,11 +146,6 @@ pub(crate) fn build_evaluation_inputs(
         resolved.ensure_buildable().map_err(|error| {
             FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
         })?;
-        if resolved.execution() == fol_types::TargetExecution::Hosted {
-            fol_backend::preflight::ensure_target_toolchain_available(&resolved).map_err(
-                |error| FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string()),
-            )?;
-        }
         inputs.target = Some(resolved);
     }
     if let Some(optimize) = &config.build_optimize_override {
@@ -842,6 +844,7 @@ pub fn build_workspace_for_profile_with_config(
                 optimize,
                 c_imports: Vec::new(),
                 graph_binding: None,
+                linked: Vec::new(),
             })
         })
         .collect::<FrontendResult<Vec<_>>>()?;
@@ -891,6 +894,23 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
     .map(|(result, _, _)| result)
 }
 
+/// The selections with the artifacts they link before them, each once.
+fn with_linked_artifacts(
+    selections: &[FrontendArtifactExecutionSelection],
+) -> Vec<&FrontendArtifactExecutionSelection> {
+    let mut ordered: Vec<&FrontendArtifactExecutionSelection> = Vec::new();
+    for selection in selections
+        .iter()
+        .flat_map(|selection| selection.linked.iter().chain([selection]))
+    {
+        let key = selection.artifact_key();
+        if key.is_none() || ordered.iter().all(|other| other.artifact_key() != key) {
+            ordered.push(selection);
+        }
+    }
+    ordered
+}
+
 fn build_selected_artifacts_inner(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
@@ -933,7 +953,8 @@ fn build_selected_artifacts_inner(
 
     crate::progress::with_active_progress(progress.handle(), || -> FrontendResult<()> {
         let mut materialized_generated_installs = std::collections::BTreeSet::new();
-        for selection in selections {
+        let mut produced = std::collections::BTreeMap::new();
+        for selection in with_linked_artifacts(selections) {
             let (lowered, summary) = compile_member_workspace_targeted_with_proofs(
                 workspace,
                 config,
@@ -961,11 +982,13 @@ fn build_selected_artifacts_inner(
             selection.target.ensure_buildable().map_err(|error| {
                 FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
             })?;
-            // Provider declarations and files are checked before the toolchain probe.
             let resolved_imports = check_c_import_providers(workspace, config, selection)?;
-            fol_backend::preflight::ensure_target_toolchain_available(&selection.target).map_err(
-                |error| FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string()),
-            )?;
+            if selection.target.execution() != fol_types::TargetExecution::Hosted {
+                fol_backend::preflight::ensure_target_toolchain_available(&selection.target)
+                    .map_err(|error| {
+                        FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
+                    })?;
+            }
 
             if !selection.c_imports.is_empty() {
                 crate::progress::report_stage(
@@ -1004,11 +1027,25 @@ fn build_selected_artifacts_inner(
             // Resolve and validate the native link plan before anything is built:
             // a wrong-target archive must fail here, not inside `ld`.
             if let Some(binding) = &selection.graph_binding {
-                let link_plan =
+                let mut link_plan =
                     fol_package::resolve_link_plan(&binding.graph, binding.artifact_id, &[])
                         .map_err(|error| {
                             FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
                         })?;
+                for atom in &mut link_plan.atoms {
+                    let fol_package::LinkAtomOrigin::LocalArtifact { artifact } = &atom.origin
+                    else {
+                        continue;
+                    };
+                    let built = selection
+                        .linked
+                        .iter()
+                        .find(|linked| linked.label == *artifact)
+                        .and_then(|linked| produced.get(&linked.artifact_key()?));
+                    if let Some(path) = built {
+                        atom.path = Some(String::clone(path));
+                    }
+                }
                 // Every error is reported, each under its own code: the first one is
                 // rarely the only one, and fixing them one run at a time is slow.
                 let errors = link_plan.validate();
@@ -1154,6 +1191,9 @@ fn build_selected_artifacts_inner(
                     "build command expected a compiled backend artifact",
                 ));
             };
+            if let Some(key) = selection.artifact_key() {
+                produced.insert(key, binary_path.clone());
+            }
             let crate_root = std::path::PathBuf::from(crate_root);
             if crate_root.exists() {
                 result.artifacts.push(FrontendArtifactSummary::new(

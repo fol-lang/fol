@@ -354,6 +354,7 @@ mod tests {
             optimize: fol_package::BuildOptimizeMode::Debug,
             c_imports: vec![c_import],
             graph_binding: Some(FrontendArtifactGraphBinding { graph, artifact_id }),
+            linked: Vec::new(),
         };
         let output =
             std::env::temp_dir().join(format!("fol-h7-target-reject-{}", std::process::id()));
@@ -405,6 +406,7 @@ mod tests {
                 optimize: fol_package::BuildOptimizeMode::Debug,
                 c_imports: vec![c_import],
                 graph_binding: Some(FrontendArtifactGraphBinding { graph, artifact_id }),
+                linked: Vec::new(),
             };
             let output = std::env::temp_dir().join(format!(
                 "fol-h7-{case}-identity-reject-{}",
