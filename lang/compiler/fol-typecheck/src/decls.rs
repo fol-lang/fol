@@ -4505,10 +4505,10 @@ fn checked_type_references_symbol(
 }
 
 /// Whether `type_id` cannot be a set member or map key because it transitively
-/// contains a value without a total order: floats, weak pointers and senders.
-/// Sets and maps keep their members and keys sorted. The walk descends through
-/// aggregates, nominal bodies, and non-weak pointers (ordered only when their
-/// target is), with a `visited` cycle guard.
+/// contains a value without a total order: floats, weak pointers, senders, and
+/// routine values. Sets and maps keep their members and keys sorted. The walk
+/// descends through aggregates, nominal bodies, and non-weak pointers (ordered
+/// only when their target is), with a `visited` cycle guard.
 fn unorderable_container_member_error(
     typed: &TypedProgram,
     type_id: CheckedTypeId,
@@ -4530,7 +4530,7 @@ fn unorderable_container_member_error(
     } else {
         format!(
             "{role} must be orderable, but this type has (or transitively contains) a \
-             'flt', 'ptr[weak, T]', or 'chn[tx, T]', which have no ordering; sets and maps are \
+             'flt', 'ptr[weak, T]', 'chn[tx, T]', or a routine type, which have no ordering; sets and maps are \
              'BTreeSet'/'BTreeMap'-backed and require orderable members/keys"
         )
     };
@@ -4596,15 +4596,14 @@ pub(crate) fn checked_type_blocks_ordering(
                 inner.is_some_and(|inner| blocks(inner, visited))
             }
         }
-        CheckedType::ChannelSender { .. } => true,
+        CheckedType::ChannelSender { .. } | CheckedType::Routine(_) => true,
         CheckedType::Channel { .. }
         | CheckedType::ChannelReceiver { .. }
         | CheckedType::Eventual { .. }
         | CheckedType::Builtin(_)
         // Two handles compare as the addresses they are, which is a total
         // order; nothing about an opaque resource blocks one.
-        | CheckedType::ForeignHandle { .. }
-        | CheckedType::Routine(_) => false,
+        | CheckedType::ForeignHandle { .. } => false,
     }
 }
 
