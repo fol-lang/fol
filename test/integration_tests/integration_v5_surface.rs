@@ -338,9 +338,10 @@ thm zz_erasure_swap(p, q: prp): p and q -> q and p = prf {
 };
 ";
 
-/// The products of the package at `root` by file name, or the error that
-/// stopped the build.
-fn built_in_process(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
+/// The contents of the products of the package at `root`, or the error that
+/// stopped the build. File names carry a hash of the sources, so they are left
+/// out.
+fn built_in_process(root: &Path) -> Result<Vec<Vec<u8>>, String> {
     let discovered = fol_frontend::require_discovered_root(root).map_err(|e| format!("{e:?}"))?;
     let mut config = fol_frontend::FrontendConfig {
         working_directory: root.to_path_buf(),
@@ -351,18 +352,18 @@ fn built_in_process(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
     config.package_store_root_override = Some(repo_root().join("lang/library"));
     let workspace = fol_frontend::load_frontend_workspace(&discovered, &config)
         .map_err(|e| format!("{e:?}"))?;
-    let result = fol_frontend::build_workspace_with_config(&workspace, &config)
+    let request = fol_frontend::FrontendWorkspaceBuildRequest {
+        requested_step: "build".to_string(),
+        profile: fol_frontend::FrontendProfile::Debug,
+        run_args: Vec::new(),
+    };
+    let result = fol_frontend::execute_workspace_build_route(&workspace, &config, &request)
         .map_err(|e| format!("{e:?}"))?;
-    let mut products = BTreeMap::new();
-    for path in result.artifacts.iter().filter_map(|it| it.path.as_ref()) {
-        if path.is_file() {
-            products.insert(
-                path.display().to_string(),
-                std::fs::read(path).expect("product reads"),
-            );
-        }
-    }
-    Ok(products)
+    let files = result.artifacts.iter().filter_map(|it| it.path.as_ref());
+    Ok(files
+        .filter(|path| path.is_file())
+        .map(|path| std::fs::read(path).expect("product reads"))
+        .collect())
 }
 
 /// The source file of `package` the gate appends its ghost declarations to.

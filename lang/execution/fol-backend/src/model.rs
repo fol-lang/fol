@@ -59,7 +59,7 @@ impl BackendArtifact {
     pub fn summary(&self) -> String {
         match self {
             Self::CompiledBinary { binary_path, .. } => {
-                format!("compiled binary {binary_path}")
+                format!("compiled binary={binary_path}")
             }
             Self::FirmwareImage {
                 board,
