@@ -1,0 +1,23 @@
+exit 0, 256 + 0
+7
+Part { p: 0, o: In { n: 0, s:  }, k: 0 }
+3.25
+ab
+7
+ab
+7
+Part { p: 0, o: In { n: 0, s:  }, k: 0 }
+33.5
+ab
+80.5
+vec[In { n: 0, s: ab }, In { n: 0, s: ab }, In { n: 0, s: ab }]
+Own.P { payload: In { n: 0, s:  } }
+true
+0
+0
+Keep { p: 0, v: vec[] }
+0
+2
+77
+2
+0

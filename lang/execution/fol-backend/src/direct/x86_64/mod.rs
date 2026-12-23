@@ -1,6 +1,7 @@
 //! Direct x86_64 ELF object emitter built on `asma`.
 
 pub mod abi_export;
+pub mod default;
 pub mod emit;
 pub mod entry;
 pub mod foreign;
@@ -338,6 +339,8 @@ pub struct ModuleContext<'a> {
     queued_ord_types: BTreeSet<LoweredTypeId>,
     pub pending_fmt_types: Vec<LoweredTypeId>,
     queued_fmt_types: BTreeSet<LoweredTypeId>,
+    pub pending_default_types: Vec<LoweredTypeId>,
+    queued_default_types: BTreeSet<LoweredTypeId>,
     pub pending_logic_row_cmps: Vec<Vec<fol_logic::ColumnType>>,
     queued_logic_row_cmps: BTreeSet<Vec<fol_logic::ColumnType>>,
     pub pending_logic_call_thunks: Vec<LoweredRoutineId>,
@@ -411,6 +414,8 @@ impl<'a> ModuleContext<'a> {
             queued_ord_types: BTreeSet::new(),
             pending_fmt_types: Vec::new(),
             queued_fmt_types: BTreeSet::new(),
+            pending_default_types: Vec::new(),
+            queued_default_types: BTreeSet::new(),
             pending_logic_row_cmps: Vec::new(),
             queued_logic_row_cmps: BTreeSet::new(),
             pending_logic_call_thunks: Vec::new(),
@@ -550,6 +555,10 @@ impl<'a> ModuleContext<'a> {
         format!("__fol_fmt_ty_{}", id.0)
     }
 
+    pub fn default_type_symbol(id: LoweredTypeId) -> String {
+        format!("__fol_default_ty_{}", id.0)
+    }
+
     pub fn queue_drop_type(&mut self, type_id: LoweredTypeId) -> BackendResult<String> {
         let key = self.layout.resolve_preserve_decl(type_id)?;
         if self.queued_drop_types.insert(key) {
@@ -612,6 +621,15 @@ impl<'a> ModuleContext<'a> {
             self.pending_fmt_types.push(key);
         }
         Ok(Self::fmt_type_symbol(key))
+    }
+
+    pub fn queue_default_type(&mut self, type_id: LoweredTypeId) -> BackendResult<String> {
+        let key = self.layout.resolve_preserve_decl(type_id)?;
+        if self.queued_default_types.insert(key) {
+            self.layout.check_default_ends(key)?;
+            self.pending_default_types.push(key);
+        }
+        Ok(Self::default_type_symbol(key))
     }
 
     pub fn queue_logic_row_cmp(&mut self, columns: &[fol_logic::ColumnType]) -> String {

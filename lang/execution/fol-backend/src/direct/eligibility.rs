@@ -1,7 +1,8 @@
 //! Conservative eligibility analysis and transitive reachability planner for the direct backend.
 
 use super::layout::LayoutCache;
-use crate::{BackendConfig, BackendProductKind, BackendSession};
+use super::x86_64::instr::locals_read_unset;
+use crate::{BackendConfig, BackendProductKind, BackendResult, BackendSession};
 use fol_intrinsics::{intrinsic_by_id, IntrinsicArity};
 use fol_lower::{
     FinalizeEachForm, LoweredAsmSpec, LoweredBinaryOp, LoweredBuiltinType, LoweredForeignCall,
@@ -2149,6 +2150,11 @@ impl<'a> EligibilityChecker<'a> {
         if uses_native_asm {
             return Ok(());
         }
+        if !self.needs_runtime_archive && !is_pure_fol_arch(self.arch) {
+            self.needs_runtime_archive = self
+                .reads_allocated_default(routine)
+                .map_err(|error| DirectIneligibleReason::new("unset-local", error.to_string()))?;
+        }
 
         for block in routine.blocks.iter() {
             for &instr_id in &block.instructions {
@@ -2169,6 +2175,19 @@ impl<'a> EligibilityChecker<'a> {
         }
 
         Ok(())
+    }
+
+    /// Whether a routine reads a local before setting it whose default value owns
+    /// memory.
+    fn reads_allocated_default(&mut self, routine: &LoweredRoutine) -> BackendResult<bool> {
+        for local in locals_read_unset(routine, |_, _| Ok(true))? {
+            if let Some(type_id) = routine.locals.get(local).and_then(|local| local.type_id) {
+                if self.layout_cache.default_allocates(type_id)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     fn validate_asm_spec(

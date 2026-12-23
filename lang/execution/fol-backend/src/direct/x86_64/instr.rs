@@ -1,5 +1,6 @@
 //! MIR instruction and terminator codegen for the direct x86_64 backend.
 
+use super::default::{emit_default_local_at, emit_default_type_fn, emit_default_value_at};
 use super::emit::{
     mem_base, mem_base_index, mem_rbp, mem_rip_sym, mem_rsp, reg16, reg32, reg64, reg8,
     reg_of_bytes, reg_xmm, FnBuilder, R10, R11, R12, R13, R14, R15, R8, R9, RAX, RBP, RBX, RCX,
@@ -37,6 +38,10 @@ pub struct RoutineEmitter<'a> {
     pub read_counts: Vec<u32>,
     pub b: FnBuilder,
     pub mutex_panic_sym: Option<String>,
+    /// Locals that are read before they are set and whose default owns memory.
+    pub unset_owners: HashMap<LoweredLocalId, LoweredTypeId>,
+    /// The locals of `unset_owners` that the current instruction moved out of.
+    pub emptied: Vec<LoweredLocalId>,
 }
 
 impl<'a> RoutineEmitter<'a> {
@@ -66,6 +71,12 @@ impl<'a> RoutineEmitter<'a> {
 
     pub fn known_int_const(&self, id: LoweredLocalId) -> Option<i64> {
         self.known_int_consts.get(&id).copied()
+    }
+
+    fn note_emptied(&mut self, id: LoweredLocalId) {
+        if self.unset_owners.contains_key(&id) {
+            self.emptied.push(id);
+        }
     }
 
     pub fn is_mutex_local(&self, id: LoweredLocalId) -> bool {
@@ -617,46 +628,24 @@ struct ZeroInitNeeds {
     stack_slots: Vec<(i64, u64)>,
     promoted_regs: Vec<u8>,
     promoted_xmm_regs: Vec<(u8, u16)>,
+    unset_owners: HashMap<LoweredLocalId, LoweredTypeId>,
 }
 
-fn compute_zero_init_needs(
-    ctx: &ModuleContext<'_>,
+/// The locals that some path reads before it sets them. Releasing a local does
+/// not count as reading it.
+pub(crate) fn locals_read_unset(
     routine: &LoweredRoutine,
-    frame: &FrameLayout,
-    regalloc: &RoutineRegAlloc,
-    elided_const_locals: &HashSet<LoweredLocalId>,
-) -> BackendResult<ZeroInitNeeds> {
+    is_full_store_local: impl Fn(LoweredLocalId, LoweredLocalId) -> BackendResult<bool>,
+) -> BackendResult<HashSet<LoweredLocalId>> {
     let param_set: HashSet<LoweredLocalId> = routine.params.iter().copied().collect();
     let n_blocks = routine.blocks.len();
     let cfg = CfgInfo::build(routine);
-
-    let is_full_store_local =
-        |local: LoweredLocalId, value: LoweredLocalId| -> BackendResult<bool> {
-            let dst_is_mut_bor = routine
-                .locals
-                .get(local)
-                .and_then(|l| l.type_id)
-                .map(|t| ctx.is_mut_borrowed_type(t))
-                .transpose()?
-                .unwrap_or(false);
-            if !dst_is_mut_bor {
-                return Ok(true);
-            }
-            let src_is_bor = routine
-                .locals
-                .get(value)
-                .and_then(|l| l.type_id)
-                .map(|t| ctx.is_borrowed_type(t))
-                .transpose()?
-                .unwrap_or(false);
-            Ok(src_is_bor)
-        };
 
     // Forward must-def analysis from entry_block.
     let mut def_in: Vec<Option<HashSet<LoweredLocalId>>> = vec![None; n_blocks];
     let mut def_out: Vec<Option<HashSet<LoweredLocalId>>> = vec![None; n_blocks];
     if routine.entry_block.0 < n_blocks {
-        def_in[routine.entry_block.0] = Some(param_set.clone());
+        def_in[routine.entry_block.0] = Some(param_set);
     }
 
     let mut changed = true;
@@ -715,7 +704,9 @@ fn compute_zero_init_needs(
                 continue;
             };
             reads_buf.clear();
-            collect_instr_reads(&instr.kind, &mut reads_buf);
+            if !matches!(instr.kind, LoweredInstrKind::DropLocal { .. }) {
+                collect_instr_reads(&instr.kind, &mut reads_buf);
+            }
             if let LoweredInstrKind::StoreLocal { local, value } = instr.kind {
                 if !is_full_store_local(local, value)? {
                     reads_buf.push(local);
@@ -745,10 +736,43 @@ fn compute_zero_init_needs(
             }
         }
     }
+    Ok(read_before_def)
+}
 
+fn compute_zero_init_needs(
+    ctx: &mut ModuleContext<'_>,
+    routine: &LoweredRoutine,
+    frame: &FrameLayout,
+    regalloc: &RoutineRegAlloc,
+    elided_const_locals: &HashSet<LoweredLocalId>,
+) -> BackendResult<ZeroInitNeeds> {
+    let param_set: HashSet<LoweredLocalId> = routine.params.iter().copied().collect();
+    let is_full_store_local =
+        |local: LoweredLocalId, value: LoweredLocalId| -> BackendResult<bool> {
+            let dst_is_mut_bor = routine
+                .locals
+                .get(local)
+                .and_then(|l| l.type_id)
+                .map(|t| ctx.is_mut_borrowed_type(t))
+                .transpose()?
+                .unwrap_or(false);
+            if !dst_is_mut_bor {
+                return Ok(true);
+            }
+            let src_is_bor = routine
+                .locals
+                .get(value)
+                .and_then(|l| l.type_id)
+                .map(|t| ctx.is_borrowed_type(t))
+                .transpose()?
+                .unwrap_or(false);
+            Ok(src_is_bor)
+        };
+    let read_before_def = locals_read_unset(routine, is_full_store_local)?;
     let mut zero_stack_slots: Vec<(i64, u64)> = Vec::new();
     let mut zero_promoted_regs: Vec<u8> = Vec::new();
     let mut zero_promoted_xmm_regs: Vec<(u8, u16)> = Vec::new();
+    let mut unset_owners = HashMap::new();
 
     for local in routine.locals.iter() {
         let id = local.id;
@@ -786,6 +810,16 @@ fn compute_zero_init_needs(
                 zero_stack_slots.push((off, layout.size));
             }
         }
+        if let (false, false, true, Some(ty)) = (
+            is_mutex,
+            is_rec,
+            read_before_def.contains(&id),
+            local.type_id,
+        ) {
+            if ctx.layout.default_allocates(ty)? {
+                unset_owners.insert(id, ty);
+            }
+        }
     }
 
     for &guard_off in frame.mutex_guard_offsets.values() {
@@ -797,6 +831,7 @@ fn compute_zero_init_needs(
         stack_slots: zero_stack_slots,
         promoted_regs: zero_promoted_regs,
         promoted_xmm_regs: zero_promoted_xmm_regs,
+        unset_owners,
     })
 }
 
@@ -921,6 +956,7 @@ pub fn emit_routine_with_name(
         stack_slots: zero_stack_slots,
         promoted_regs: zero_promoted_regs,
         promoted_xmm_regs: zero_promoted_xmm_regs,
+        unset_owners,
     } = compute_zero_init_needs(ctx, routine, &frame, &regalloc, &elided_const_locals)?;
 
     let mut em = RoutineEmitter {
@@ -932,6 +968,8 @@ pub fn emit_routine_with_name(
         read_counts,
         b: FnBuilder::new(fn_name.clone()),
         mutex_panic_sym,
+        unset_owners,
+        emptied: Vec::new(),
     };
 
     // Zero only stack slots that may be read or dropped before initialization.
@@ -1061,6 +1099,9 @@ pub fn emit_routine_with_name(
             Operand::Reg(reg_xmm(xreg)),
         );
     }
+    em.emptied = em.unset_owners.keys().copied().collect();
+    em.emptied.sort_unstable();
+    emit_default_emptied(ctx, &mut em)?;
 
     if routine.entry_block.0 != 0 {
         let entry_lbl = em.block_label(routine.entry_block);
@@ -1120,6 +1161,7 @@ pub fn emit_routine_with_name(
                 }
             }
             emit_instruction(ctx, &mut em, instr)?;
+            emit_default_emptied(ctx, &mut em)?;
             if let Some(to_drop) = sender_drops_after.get(&instr_id) {
                 for &lid in to_drop {
                     emit_drop_local_slot(ctx, &mut em, lid)?;
@@ -1194,6 +1236,18 @@ pub fn emit_routine_with_name(
         final_b.emit_epilogue_with_saved(em.frame.frame_size, &extra_saved);
     }
     Ok(make_asma_function(fn_name, false, final_b.items))
+}
+
+/// Gives the locals that were emptied their default values.
+fn emit_default_emptied(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+) -> BackendResult<()> {
+    for local in std::mem::take(&mut em.emptied) {
+        let off = em.local_off(local)?;
+        emit_default_local_at(ctx, em, em.unset_owners[&local], RBP, off)?;
+    }
+    Ok(())
 }
 
 struct FusedHoistedIndexAlu {
@@ -1656,11 +1710,24 @@ fn emit_ensure_mutex_handle_initialized(
     em.b.jcc_label("jnz", ok_lbl.clone());
     let val_ty = em.local_type(mutex_id)?;
     let val_layout = ctx.layout.layout_of(val_ty)?;
+    let staged = if ctx.layout.default_allocates(val_ty)? {
+        align_up(val_layout.size, 16)
+    } else {
+        0
+    };
+    if staged > 0 {
+        em.b.emit_sub_rsp(staged);
+        em.b.emit_zero_bytes(RSP, staged);
+        emit_default_value_at(ctx, &mut em.b, val_ty, RSP, 0)?;
+        em.b.mov_rr(RDX, RSP);
+    } else {
+        em.b.mov_ri(RDX, 0);
+    }
     em.b.mov_ri(RDI, val_layout.size as i64);
     em.b.mov_ri(RSI, val_layout.align.max(1) as i64);
-    em.b.mov_ri(RDX, 0);
     emit_load_drop_fn_ptr(ctx, &mut em.b, val_ty, RCX)?;
     em.b.call_sym("fol_rt_mutex_new");
+    em.b.emit_add_rsp(staged);
     em.b.store_gpr_to_mem(RBP, handle_off, RAX, 8);
     em.b.label(ok_lbl);
     Ok(())
@@ -2284,7 +2351,16 @@ fn emit_instruction(
             }
             emit_assign_local_at(ctx, em, *value, val_ty, R10, R11)
         }
-        LoweredInstrKind::DropLocal { local } => emit_drop_local_slot(ctx, em, *local),
+        LoweredInstrKind::DropLocal { local } => {
+            emit_drop_local_slot(ctx, em, *local)?;
+            if let Some(&type_id) = em.unset_owners.get(local) {
+                let size = ctx.layout.layout_of(type_id)?.size;
+                em.b.lea_rbp(R10, em.local_off(*local)?);
+                em.b.emit_zero_bytes(R10, size);
+                em.emptied.push(*local);
+            }
+            Ok(())
+        }
         LoweredInstrKind::LoadGlobal { global } => {
             let Some(res_id) = instr.result else {
                 return Ok(());
@@ -2553,6 +2629,7 @@ fn emit_instruction(
             em.b.lea_rbp(R10, res_off);
             emit_transfer_local_at(ctx, em, *value, res_ty, R10, R11)?;
             emit_drop_local_slot(ctx, em, *value)?;
+            em.note_emptied(*value);
             Ok(())
         }
         LoweredInstrKind::ConstructRecord { type_id, fields } => {
@@ -5253,6 +5330,7 @@ fn emit_transfer_local_at(
     src_reg: u8,
 ) -> BackendResult<()> {
     if local_transfers_ownership(ctx, em, local, type_id)? {
+        em.note_emptied(local);
         let size = ctx.layout.layout_of(type_id)?.size;
         emit_take_value_at(&mut em.b, dst_reg, src_reg, size);
         return Ok(());
@@ -5271,6 +5349,9 @@ fn emit_assign_local_at(
     src_reg: u8,
 ) -> BackendResult<()> {
     let takes = local_transfers_ownership(ctx, em, local, type_id)?;
+    if takes {
+        em.note_emptied(local);
+    }
     emit_replace_value_at(ctx, &mut em.b, type_id, dst_reg, src_reg, takes)
 }
 
@@ -6359,6 +6440,7 @@ pub fn emit_all_type_helpers(ctx: &mut ModuleContext<'_>) -> BackendResult<()> {
         || !ctx.pending_cmp_types.is_empty()
         || !ctx.pending_ord_types.is_empty()
         || !ctx.pending_fmt_types.is_empty()
+        || !ctx.pending_default_types.is_empty()
     {
         while let Some(ty) = ctx.pending_drop_types.pop() {
             let sym = ModuleContext::drop_type_symbol(ty);
@@ -6440,6 +6522,10 @@ pub fn emit_all_type_helpers(ctx: &mut ModuleContext<'_>) -> BackendResult<()> {
         }
         while let Some(ty) = ctx.pending_fmt_types.pop() {
             let func = helpers::emit_fmt_type_fn(ctx, ty)?;
+            ctx.text.functions.push(func);
+        }
+        while let Some(ty) = ctx.pending_default_types.pop() {
+            let func = emit_default_type_fn(ctx, ty)?;
             ctx.text.functions.push(func);
         }
     }

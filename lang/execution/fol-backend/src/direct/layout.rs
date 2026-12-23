@@ -1546,6 +1546,12 @@ impl<'a> LayoutCache<'a> {
         match self.workspace.type_table().get(resolved) {
             Some(
                 LoweredType::Owned { inner }
+                | LoweredType::Pointer {
+                    target: inner,
+                    weak: false,
+                    raw: false,
+                    ..
+                }
                 | LoweredType::Array {
                     element_type: inner,
                     size: Some(1..),
@@ -1570,6 +1576,102 @@ impl<'a> LayoutCache<'a> {
             }
             _ => Ok(false),
         }
+    }
+
+    /// Whether the default value of `type_id` owns memory, so that zeroed storage
+    /// is not that value.
+    pub fn default_allocates(&mut self, type_id: LoweredTypeId) -> BackendResult<bool> {
+        self.default_allocates_inner(type_id, &mut HashSet::new())
+    }
+
+    fn default_allocates_inner(
+        &mut self,
+        type_id: LoweredTypeId,
+        seen: &mut HashSet<LoweredTypeId>,
+    ) -> BackendResult<bool> {
+        let resolved = self.resolve_type_id(type_id)?;
+        if !seen.insert(resolved) {
+            return Ok(false);
+        }
+        if matches!(
+            self.workspace.type_table().get(resolved),
+            Some(
+                LoweredType::Owned { .. }
+                    | LoweredType::Pointer {
+                        weak: false,
+                        raw: false,
+                        ..
+                    }
+            )
+        ) {
+            return Ok(true);
+        }
+        for part in self.default_parts(type_id)? {
+            if self.default_allocates_inner(part, seen)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The types of the values that the default value of `type_id` holds.
+    fn default_parts(&mut self, type_id: LoweredTypeId) -> BackendResult<Vec<LoweredTypeId>> {
+        let resolved = self.resolve_type_id(type_id)?;
+        Ok(match self.workspace.type_table().get(resolved) {
+            Some(
+                LoweredType::Owned { inner }
+                | LoweredType::Pointer {
+                    target: inner,
+                    weak: false,
+                    raw: false,
+                    ..
+                }
+                | LoweredType::Array {
+                    element_type: inner,
+                    size: Some(1..),
+                },
+            ) => vec![*inner],
+            Some(LoweredType::Record { fields, .. }) => fields.values().copied().collect(),
+            Some(LoweredType::Entry { .. }) => {
+                let variants = self.entry_layout(type_id)?.variants;
+                let default = variants.iter().find(|variant| variant.tag == 0);
+                default.and_then(|v| v.payload_type).into_iter().collect()
+            }
+            _ => Vec::new(),
+        })
+    }
+
+    /// Rejects a type whose default value would hold another one of its own.
+    pub fn check_default_ends(&mut self, type_id: LoweredTypeId) -> BackendResult<()> {
+        self.check_default_ends_inner(type_id, &mut HashSet::new(), &mut HashSet::new())
+    }
+
+    fn check_default_ends_inner(
+        &mut self,
+        type_id: LoweredTypeId,
+        open: &mut HashSet<LoweredTypeId>,
+        ended: &mut HashSet<LoweredTypeId>,
+    ) -> BackendResult<()> {
+        let resolved = self.resolve_type_id(type_id)?;
+        if ended.contains(&resolved) {
+            return Ok(());
+        }
+        if !open.insert(resolved) {
+            let name = self
+                .record_name_of(type_id)
+                .or_else(|| self.entry_name_of(type_id))
+                .unwrap_or("a recursive type");
+            return Err(BackendError::new(
+                BackendErrorKind::Unsupported,
+                format!("storage is read before it is set, and the default value of '{name}' never ends"),
+            ));
+        }
+        for part in self.default_parts(type_id)? {
+            self.check_default_ends_inner(part, open, ended)?;
+        }
+        open.remove(&resolved);
+        ended.insert(resolved);
+        Ok(())
     }
 
     fn compute_entry_layout(

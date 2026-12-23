@@ -18216,6 +18216,164 @@ pro[] main(): int = {
 }
 
 #[test]
+fn unset_pointers_hold_default_values() {
+    assert_matches_expected(
+        "unset_pointers",
+        r#"
+typ In: rec = { n: int, s: str };
+typ Own: ent = { con[tag = 3] P: @In; con[tag = 0] N: int; };
+typ Uni: ent = { con[tag = 3] P: ptr[int]; con[tag = 0] N: int; };
+typ Sha: ent = { con[tag = 3] P: ptr[shared, int]; con[tag = 0] N: int; };
+typ Far: rec = { word: ptr[str], wide: @i128, back: ptr[weak, int], none: opt[ptr[int]], fail: err[@In] };
+typ Box: rec = { own: Own, list: vec[Uni], cells: arr[Uni, 2], far: @Far };
+typ Top: ent = { con[tag = 2] B: @Box; con[tag = 0] S: str; };
+typ Link: rec = { v: int, next: opt[@Link] };
+typ Tree: ent = { con[tag = 1] Node: ptr[Tree]; con[tag = 2] Leaf: int; };
+
+pro[] main(): int = {
+    var own: Own;
+    when (own) { is(Own::P(p)) { .echo(p.n + 7); } is(Own::N(n)) { .echo(100 + n); } };
+    var uni: Uni;
+    when (uni) { is(Uni::P(p)) { .echo([drf]p + 7); } is(Uni::N(n)) { .echo(100 + n); } };
+    var sha: Sha;
+    when (sha) { is(Sha::P(p)) { .echo([drf]p + 7); } is(Sha::N(n)) { .echo(100 + n); } };
+    .echo(sha);
+    var owned: Own;
+    .echo(owned);
+    var plain: ptr[int];
+    .echo([drf]plain);
+    var sync: ptr[shared, sync, flt];
+    .echo([drf]sync);
+    var box: @In;
+    box.n = box.n + 2;
+    .echo(box);
+    var top: Top;
+    .echo(top);
+    var three: arr[ptr[shared, int], 3];
+    var third: ptr[shared, int] = three[2];
+    .echo([drf]third);
+    .echo(three);
+    var link: @Link;
+    .echo(link);
+    var tree: Tree;
+    when (tree) { is(Tree::Node(t)) { .echo(1); } is(Tree::Leaf(n)) { .echo(n); } };
+    return 0;
+};
+"#,
+    );
+}
+
+#[test]
+fn unset_pointers_are_moved_compared_and_renewed() {
+    assert_matches_expected(
+        "unset_pointers_moved",
+        r#"
+typ In: rec = { n: int, s: str };
+typ Own: ent = { con[tag = 3] P: @In; con[tag = 0] N: int; };
+typ Part: rec = { p: ptr[flt], o: @In, k: int };
+typ Keep: rec = { p: ptr[shared, int], v: vec[ptr[shared, int]] };
+
+pro[] eat(own: Own): int = {
+    when (own) { is(Own::P(p)) { return p.n + 7; } is(Own::N(n)) { return n; } };
+    return 9;
+};
+pro[] take(p: ptr[flt], part: Part): flt = {
+    .echo(part);
+    return [drf]p;
+};
+pro[] make(): Own = {
+    var own: Own;
+    return [mov]own;
+};
+pro[] pick(n: int): int / str = {
+    var[mut] p: ptr[int];
+    if (n > 3) { report "big"; };
+    if (n > 1) { p = [ref]n; };
+    return [drf]p;
+};
+pro[] late(p: @In): int = { return p.n + 2; };
+pro[] guard(state: mux[Keep]): int = {
+    state.lock();
+    var p: ptr[shared, int] = state.p;
+    state.unlock();
+    return [drf]p;
+};
+
+pro[] main(): int = {
+    var[mut] a: flt = 1.5;
+    var[mut] b: flt = 0.25;
+    var[mut] i: int = 0;
+    var[mut] list: vec[@In];
+    loop (i < 3) {
+        var own: Own;
+        .echo(eat([mov]own));
+        var[mut] p: ptr[flt];
+        var part: Part;
+        a = a * 2.0 + b;
+        [drf]p = [drf]p + a;
+        if (i != 1) { .echo(take([mov]p, [mov]part)); };
+        b = b + a;
+        var[mut] box: @In;
+        box.s = box.s + "ab";
+        .echo(box.s);
+        list.push([mov]box);
+        i = i + 1;
+    };
+    .echo(a + b);
+    .echo(list);
+    .echo(make());
+    var left: Own;
+    var right: Own;
+    .echo(left == right);
+    var one: ptr[int];
+    var two: ptr[int] = [cln]one;
+    .echo([drf]one + [drf]two);
+    var keep: Keep;
+    var same: Keep = keep;
+    .echo([drf]same.p);
+    .echo(keep);
+    .echo(pick(1) || 77);
+    .echo(pick(2) || 77);
+    .echo(pick(4) || 77);
+    var sent: @In;
+    var answer = late([mov]sent) | async;
+    .echo(answer | await);
+    var state: mux[Keep];
+    .echo(guard(state));
+    return 0;
+};
+"#,
+    );
+}
+
+#[test]
+fn an_endless_default_value_is_refused_where_it_is_read() {
+    let fixture = fol_testkit::TempFixture::new("endless_default_src");
+    fs::create_dir_all(fixture.path()).unwrap();
+    let entry = fixture.path().join("main.fol");
+    let source = r#"
+typ Node: rec = { v: int, next: @Node };
+
+pro[] main(): int = {
+    var node: Node;
+    .echo(node.v);
+    return 0;
+};
+"#;
+    fs::write(&entry, source).unwrap();
+    let session = BackendSession::new(lowered_workspace_from_entry_path(&entry));
+    let cfg = BackendConfig {
+        target: BackendTarget::DirectDev,
+        mode: BackendMode::BuildArtifact,
+        ..BackendConfig::default()
+    };
+    let out = fol_testkit::TempFixture::new("endless_default_out");
+    let error = emit_backend_artifact(&session, &cfg, out.path()).unwrap_err();
+    let expected = "the default value of 'Node' never ends";
+    assert!(error.message().contains(expected), "{error}");
+}
+
+#[test]
 fn entry_routines_report_structured_errors_and_read_wide_arguments() {
     assert_matches_expected(
         "entry_error_record",

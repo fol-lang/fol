@@ -1,0 +1,14 @@
+exit 0, 327 + 0
+7
+7
+7
+Sha.P { payload: 0 }
+Own.P { payload: In { n: 0, s:  } }
+0
+0
+In { n: 2, s:  }
+Top.B { payload: Box { own: Own.P { payload: In { n: 0, s:  } }, list: vec[], cells: arr[Uni.P { payload: 0 }, Uni.P { payload: 0 }], far: Far { word: , wide: 0, back: weak, none: nil, fail: nil } } }
+0
+arr[0, 0, 0]
+Link { v: 0, next: nil }
+0
