@@ -1632,6 +1632,13 @@ fn contained_faults_leave_the_state_usable() {
         (api.mutex_lock)(mutex.get());
         (api.mutex_unlock)(mutex.get());
 
+        // A task started in an attempt passes its fault on to the waiting thread.
+        let waited = contained(api, || {
+            let made = eventual(api, (8, 8), None, |_| say(api, "within the attempt"));
+            (api.eventual_await)(made.get(), null_mut(), 8);
+        });
+        assert!(waited.is_none());
+
         // Exhausted memory faults with every lock released.
         let channel = Handle((api.chan_new)(8, 8, None));
         let exhausted = |call: &mut dyn FnMut()| {
@@ -1800,13 +1807,6 @@ const FAULTS: &[Case] = &[
     ("eventual_fault_in_await", |api| {
         let made = eventual(api, (8, 8), None, |_| say(api, "no value today"));
         (api.eventual_await)(made.get(), null_mut(), 8);
-    }),
-    ("eventual_fault_past_an_attempt", |api| {
-        // An attempt of the waiting thread does not contain the task's fault.
-        contained(api, || {
-            let made = eventual(api, (8, 8), None, |_| say(api, "beyond the attempt"));
-            (api.eventual_await)(made.get(), null_mut(), 8);
-        });
     }),
     ("drop_fault", |api| {
         extern "C" fn refuse(_: *mut u8) {

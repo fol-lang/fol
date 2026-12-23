@@ -49,9 +49,6 @@ fol runtime fault: eventual result size mismatch
 [eventual_fault_in_await]
 fol runtime fault: no value today
 
-[eventual_fault_past_an_attempt]
-fol runtime fault: beyond the attempt
-
 [eventual_layout]
 fol runtime fault: allocation size overflow
 

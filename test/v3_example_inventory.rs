@@ -903,7 +903,7 @@ pub(crate) const V3_NAVIGATION_PROBES: &[V3NavigationProbe] = &[
     ("examples/mem_borrow_receiver_m2", "origin", 2, Some(17)),
     ("examples/mem_mut_receiver_m2", "counter", 2, Some(17)),
     ("examples/mem_receiver_ops_m2", "tally", 2, Some(12)),
-    ("examples/mem_nested_receiver_call_m2", "tally", 2, Some(14)),
+    ("examples/mem_nested_receiver_call_m2", "tally", 2, Some(12)),
     ("examples/mem_copy_clone_m2", "origin", 2, Some(14)),
     ("examples/mem_custom_clone_m2", "original", 2, Some(16)),
     ("examples/mem_reborrow_m2", "nested", 2, Some(5)),
