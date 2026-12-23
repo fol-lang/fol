@@ -1,11 +1,14 @@
 //! MIR instruction, terminator, intrinsic, and pure-hook codegen for the direct RISC-V 64 backend.
 
 use super::emit::{
-    rfpr, rgpr, FloatCmpOp, FnBuilder, A0, A1, FA0, FT0, FT1, LP64D_FPR_ARGS, LP64D_GPR_ARGS,
-    RV64_CALLEE_SAVED_BYTES, S0, S1, S2, T0, T1, T2, T3, T4, T5, T6, ZERO,
+    rfpr, rgpr, FloatCmpOp, FnBuilder, A0, A1, A2, A3, A4, A5, FA0, FT0, FT1, LP64D_FPR_ARGS,
+    LP64D_GPR_ARGS, RV64_CALLEE_SAVED_BYTES, S0, S1, S2, T0, T1, T2, T3, T4, T5, T6, ZERO,
 };
 use super::{make_asma_function, ModuleContext};
-use crate::direct::layout::{align_up, FrameLayout, ParamLoc, ReturnLoc, TypeLayout, ValueClass};
+use crate::direct::layout::{
+    align_up, FrameLayout, ParamLoc, RecoverLayout, ReturnLoc, TypeLayout, ValueClass,
+};
+use crate::direct::wide;
 use crate::{BackendError, BackendErrorKind, BackendResult};
 use asma::ir::{Function, Operand};
 use fol_intrinsics::intrinsic_by_id;
@@ -227,6 +230,20 @@ fn emit_load_scalar_peeled(
     Ok(layout)
 }
 
+/// Loads the halves of a 128-bit integer. Clobbers `T2`.
+fn emit_load_wide(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    local: LoweredLocalId,
+    low: u8,
+    high: u8,
+) -> BackendResult<()> {
+    let _ = emit_load_value_addr(ctx, em, local, T2)?;
+    em.b.load_u64_from_mem(low, T2, 0);
+    em.b.load_u64_from_mem(high, T2, 8);
+    Ok(())
+}
+
 /// Loads a float local into `dst_fp`, returning its bit width (32 or 64). Clobbers `T2`.
 fn emit_load_fp_peeled(
     ctx: &mut ModuleContext<'_>,
@@ -358,6 +375,13 @@ fn emit_instruction(
                 return Ok(());
             }
             match op {
+                LoweredOperand::Int(_) | LoweredOperand::UInt(_) if layout.size == 16 => {
+                    let (low, high) = wide::halves(op).unwrap_or_default();
+                    for (offset, half) in [(res_off, low), (res_off + 8, high)] {
+                        em.b.emit_mov_i64(T0, half);
+                        em.b.store_gpr_to_mem(S0, offset, T0, 8);
+                    }
+                }
                 LoweredOperand::Int(v) => {
                     em.b.emit_mov_i64(T0, *v as i64);
                     em.b.store_gpr_to_mem(S0, res_off, T0, layout.size);
@@ -1218,10 +1242,37 @@ fn emit_binary_op(
         return emit_compare(ctx, em, left, right, kind, res_id);
     }
 
-    let (_, lhs_layout) = peeled_local_info(ctx, em, left)?;
+    let (lhs_ty, lhs_layout) = peeled_local_info(ctx, em, left)?;
     let skip_ov = proven_safe || !ctx.overflow_checks;
 
+    if let Some(signed) = wide::signedness(ctx.workspace.type_table().get(lhs_ty)) {
+        let Some(res_id) = result else { return Ok(()) };
+        let (name, mode) = wide::binary(op, signed, !skip_ov).ok_or_else(|| {
+            BackendError::new(
+                BackendErrorKind::Unsupported,
+                format!("unsupported 128-bit binary op {op:?} on riscv64"),
+            )
+        })?;
+        emit_load_wide(ctx, em, left, A1, A2)?;
+        emit_load_wide(ctx, em, right, A3, A4)?;
+        let res_off = em.local_off(res_id)?;
+        em.b.emit_frame_addr(A0, res_off);
+        em.b.emit_mov_i64(A5, mode);
+        ctx.call_support(&mut em.b, name);
+        return Ok(());
+    }
+
     match lhs_layout.class {
+        ValueClass::Float { .. } if op == LoweredBinaryOp::Mod => {
+            let Some(res_id) = result else { return Ok(()) };
+            for (operand, to) in [(left, A0), (right, A1)] {
+                load_f64_arg(ctx, em, operand, FT0)?;
+                em.b.emit2("fmv.x.d", Operand::Reg(rgpr(to)), Operand::Reg(rfpr(FT0)));
+            }
+            ctx.call_support(&mut em.b, wide::FLOAT_REM);
+            em.b.emit2("fmv.d.x", Operand::Reg(rfpr(FT0)), Operand::Reg(rgpr(A0)));
+            store_res_f64(em, res_id, FT0)
+        }
         ValueClass::Float { bits } => {
             emit_load_fp_peeled(ctx, em, left, FT0)?;
             emit_load_fp_peeled(ctx, em, right, FT1)?;
@@ -1666,8 +1717,21 @@ fn emit_unary_op(
     result: Option<LoweredLocalId>,
     proven_safe: bool,
 ) -> BackendResult<()> {
-    let (_, layout) = peeled_local_info(ctx, em, operand)?;
+    let (ty, layout) = peeled_local_info(ctx, em, operand)?;
     let skip_ov = proven_safe || !ctx.overflow_checks;
+
+    let signed = wide::signedness(ctx.workspace.type_table().get(ty));
+    if let (LoweredUnaryOp::Neg, Some(signed)) = (op, signed) {
+        let Some(res_id) = result else { return Ok(()) };
+        em.b.mov_rr(A1, ZERO);
+        em.b.mov_rr(A2, ZERO);
+        emit_load_wide(ctx, em, operand, A3, A4)?;
+        let res_off = em.local_off(res_id)?;
+        em.b.emit_frame_addr(A0, res_off);
+        em.b.emit_mov_i64(A5, wide::overflow_mode(!skip_ov, signed));
+        ctx.call_support(&mut em.b, wide::SUB);
+        return Ok(());
+    }
 
     match (op, layout.class) {
         (LoweredUnaryOp::Neg, ValueClass::Float { bits }) => {
@@ -2091,6 +2155,21 @@ fn emit_runtime_hook(
     })?;
     let name = entry.name;
 
+    if name.starts_with("board_") {
+        for (&arg, register) in args.iter().zip([A0, A1, A2]) {
+            emit_load_scalar_peeled(ctx, em, arg, register)?;
+        }
+        em.b.call_sym(format!("__fol_{name}"));
+        if let Some(res_id) = res {
+            let res_off = em.local_off(res_id)?;
+            let res_layout = em.local_layout(res_id)?;
+            if !res_layout.is_zero_sized() {
+                em.b.store_gpr_to_mem(S0, res_off, A0, res_layout.size);
+            }
+        }
+        return Ok(());
+    }
+
     match name {
         "assert" => {
             emit_load_scalar_peeled(ctx, em, args[0], T0)?;
@@ -2112,8 +2191,12 @@ fn emit_runtime_hook(
             let Some(res_id) = res else { return Ok(()) };
             let res_off = em.local_off(res_id)?;
             let res_layout = em.local_layout(res_id)?;
-            emit_load_scalar_peeled(ctx, em, args[0], T0)?;
-            em.b.store_gpr_to_mem(S0, res_off, T0, res_layout.size);
+            let source = emit_load_scalar_peeled(ctx, em, args[0], T0)?;
+            em.b.store_gpr_to_mem(S0, res_off, T0, res_layout.size.min(8));
+            if res_layout.size == 16 {
+                emit_upper_half(&mut em.b, T1, T0, source);
+                em.b.store_gpr_to_mem(S0, res_off + 8, T1, 8);
+            }
             Ok(())
         }
         "narrow" => emit_narrow_hook(ctx, em, args[0], res),
@@ -2531,6 +2614,73 @@ fn emit_runtime_hook(
     }
 }
 
+/// Sets `to` to the upper half of the integer in `from`.
+fn emit_upper_half(b: &mut FnBuilder, to: u8, from: u8, layout: TypeLayout) {
+    if matches!(layout.class, ValueClass::Int { signed: true, .. }) {
+        b.emit3(
+            "srai",
+            Operand::Reg(rgpr(to)),
+            Operand::Reg(rgpr(from)),
+            Operand::Imm(63),
+        );
+    } else {
+        b.mov_rr(to, ZERO);
+    }
+}
+
+/// Narrows from or to a 128-bit integer.
+fn emit_narrow_wide(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    source: LoweredLocalId,
+    result: LoweredLocalId,
+    rec: &RecoverLayout,
+) -> BackendResult<()> {
+    let offset = em.local_off(result)?;
+    let (from, from_layout) = peeled_local_info(ctx, em, source)?;
+    let to = ctx.peel_borrowed(em.local_type(result)?)?;
+    let is_signed = |ty, layout: TypeLayout| {
+        wide::signedness(ctx.workspace.type_table().get(ty))
+            .unwrap_or(matches!(layout.class, ValueClass::Int { signed: true, .. }))
+    };
+    let from_signed = is_signed(from, from_layout);
+    let to_signed = is_signed(to, rec.ok_layout);
+    if from_layout.size == 16 {
+        emit_load_wide(ctx, em, source, T0, T1)?;
+    } else {
+        emit_load_scalar_peeled(ctx, em, source, T0)?;
+        emit_upper_half(&mut em.b, T1, T0, from_layout);
+    }
+
+    let failed = em.b.fresh_label("nar_err");
+    let done = em.b.fresh_label("nar_done");
+    if from_signed != to_signed {
+        em.b.b_short("blt", T1, ZERO, failed.clone());
+    }
+    if let ValueClass::Int { .. } = rec.ok_layout.class {
+        // The value fits when its lowest bits, extended again, give it back.
+        em.b.emit_canonicalize_gpr(T3, T0, rec.ok_layout);
+        em.b.b_short("bne", T3, T0, failed.clone());
+        emit_upper_half(&mut em.b, T4, T3, rec.ok_layout);
+        em.b.b_short("bne", T4, T1, failed.clone());
+    }
+    let payload = offset + rec.payload_offset as i64;
+    for (tag, layout) in [(0, rec.ok_layout), (1, rec.err_layout)] {
+        em.b.emit_mov_u64(T3, tag);
+        em.b.store_gpr_to_mem(S0, offset, T3, 1);
+        em.b.store_gpr_to_mem(S0, payload, T0, layout.size.min(8));
+        if layout.size == 16 {
+            em.b.store_gpr_to_mem(S0, payload + 8, T1, 8);
+        }
+        if tag == 0 {
+            em.b.j_label(done.clone());
+            em.b.label(failed.clone());
+        }
+    }
+    em.b.label(done);
+    Ok(())
+}
+
 fn emit_narrow_hook(
     ctx: &mut ModuleContext<'_>,
     em: &mut RoutineEmitter<'_>,
@@ -2548,6 +2698,9 @@ fn emit_narrow_hook(
     })?;
     let rec = ctx.layout.recover_layout(Some(ok_ty), err_ty)?;
     let (_, src_layout) = peeled_local_info(ctx, em, arg_id)?;
+    if src_layout.size == 16 || rec.ok_layout.size == 16 {
+        return emit_narrow_wide(ctx, em, arg_id, res_id, &rec);
+    }
     let ValueClass::Int {
         bits: src_bits,
         signed: src_signed,
@@ -2747,7 +2900,7 @@ fn emit_swar_popcount(b: &mut FnBuilder, reg: u8) {
 }
 
 /// Computes 64-bit leading-zero count of `reg` in-place (0 -> 64). Clobbers `T1`.
-fn emit_soft_clz(b: &mut FnBuilder, reg: u8) {
+pub(super) fn emit_soft_clz(b: &mut FnBuilder, reg: u8) {
     let nz_lbl = b.fresh_label("clz_nz");
     let lp_lbl = b.fresh_label("clz_lp");
     let found_lbl = b.fresh_label("clz_fd");
@@ -3279,6 +3432,7 @@ fn emit_cmp_scalar_at_offset(
     if layout.is_zero_sized() {
         return Ok(());
     }
+    let ty = ctx.workspace.type_table().get(resolved_ty).cloned();
     match layout.class {
         ValueClass::Int { signed, .. } => {
             b.load_from_mem(T0, S1, offset, layout);
@@ -3354,6 +3508,16 @@ fn emit_cmp_scalar_at_offset(
             b.label(eq_lbl);
         }
         ValueClass::Void => {}
+        ValueClass::Aggregate if wide::signedness(ty.as_ref()).is_some() => {
+            b.load_u64_from_mem(A0, S1, offset);
+            b.load_u64_from_mem(A1, S1, offset + 8);
+            b.load_u64_from_mem(A2, S2, offset);
+            b.load_u64_from_mem(A3, S2, offset + 8);
+            let signed = wide::signedness(ty.as_ref()) == Some(true);
+            b.emit_mov_u64(A4, u64::from(signed));
+            ctx.call_support(b, wide::COMPARE);
+            b.b_far("bne", A0, ZERO, epilogue);
+        }
         ValueClass::Aggregate => {
             return Err(BackendError::new(
                 BackendErrorKind::Unsupported,

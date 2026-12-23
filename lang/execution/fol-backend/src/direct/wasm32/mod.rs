@@ -1,5 +1,6 @@
 //! Direct WebAssembly (`wasm32`) binary module emitter for browser-Wasm workspaces.
 
+mod c_abi;
 pub mod encode;
 pub mod instr;
 
@@ -20,7 +21,7 @@ use fol_lower::{
 };
 use fol_resolver::{PackageIdentity, SymbolId};
 use fol_types::TargetArch;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -85,6 +86,135 @@ pub fn emit_wasm32_module(
     config: &BackendConfig,
     plan: &DirectEligibilityPlan,
 ) -> BackendResult<Vec<u8>> {
+    let raw = lower_module(session, config, plan, Purpose::Browser, |mut ctx| {
+        let entry = entry_routine(&ctx)?;
+        emit_abi_version(&mut ctx);
+        emit_dispatch(&mut ctx, entry)?;
+        Ok(ctx.builder.encode())
+    })?;
+    let sealed = seal_module(&raw)?;
+    if sealed != raw {
+        return Err(BackendError::new(
+            BackendErrorKind::EmissionFailure,
+            "direct wasm32 module was not already sealed",
+        ));
+    }
+    Ok(sealed)
+}
+
+fn entry_routine(ctx: &WasmModuleContext<'_>) -> BackendResult<LoweredRoutineId> {
+    ctx.plan.entry_routine.ok_or_else(|| {
+        BackendError::new(
+            BackendErrorKind::Unsupported,
+            "the program has no entry routine",
+        )
+    })
+}
+
+/// A program as WebAssembly function bodies for a machine code compiler.
+///
+/// The bodies use the private `RESERVE` and `ADDRESS` operations instead of a
+/// stack pointer global and fixed static addresses.
+pub(crate) struct NativeModule {
+    pub types: Vec<FuncType>,
+    pub functions: Vec<NativeFunction>,
+    pub table: Vec<u32>,
+    pub static_bytes: u32,
+    /// The first bytes of the static data, when they are not zero.
+    pub constants: Vec<u8>,
+    /// The functions that are called from outside.
+    pub roots: Vec<u32>,
+}
+
+/// What a module is lowered for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose<'a> {
+    Browser,
+    Board,
+    Library(Option<&'a fol_abi::LinkedImportSet>),
+}
+
+pub(crate) struct NativeFunction {
+    pub name: String,
+    pub kind: u32,
+    pub body: Option<Vec<u8>>,
+}
+
+pub(crate) fn emit_native_module(
+    session: &BackendSession,
+    config: &BackendConfig,
+    plan: &DirectEligibilityPlan,
+) -> BackendResult<NativeModule> {
+    lower_module(session, config, plan, Purpose::Board, |ctx| {
+        let entry = ctx.routine_func_idx(entry_routine(&ctx)?)?;
+        ctx.into_native(vec![entry], Vec::new())
+    })
+}
+
+/// Lowers a library whose exported routines C calls.
+///
+/// Its static data is complete from the start, because nothing runs before the
+/// first exported function.
+pub(crate) fn emit_native_library(
+    session: &BackendSession,
+    config: &BackendConfig,
+    plan: &DirectEligibilityPlan,
+    interface: &fol_abi::ForeignInterface,
+) -> BackendResult<NativeModule> {
+    let purpose = Purpose::Library(config.linked_imports.as_deref());
+    lower_module(session, config, plan, purpose, |mut ctx| {
+        let mut exports = Vec::new();
+        for routine in interface.facing(fol_abi::AbiFacing::Export) {
+            exports.push(c_abi::emit_export(&mut ctx, &interface.types, routine)?);
+        }
+        let constants = constant_data(&mut ctx)?;
+        ctx.into_native(exports, constants)
+    })
+}
+
+/// The bytes of the globals, which hold scalar literals only.
+fn constant_data(ctx: &mut WasmModuleContext<'_>) -> BackendResult<Vec<u8>> {
+    let mut data = vec![0; ctx.arena_base as usize - STACK_BYTES];
+    for (&id, &address) in &ctx.global_addrs {
+        let global = ctx.global(id)?;
+        let layout = ctx.layout.layout_of(global.type_id)?;
+        let value = match (&global.initializer, layout.class) {
+            (None, _) => continue,
+            (
+                Some(LoweredGlobalInit::Operand(LoweredOperand::Float(bits))),
+                ValueClass::Float { bits: 32 },
+            ) => u128::from((f64::from_bits(*bits) as f32).to_bits()),
+            (Some(LoweredGlobalInit::Operand(LoweredOperand::Float(bits))), _) => u128::from(*bits),
+            (Some(LoweredGlobalInit::Operand(LoweredOperand::Int(value))), _) => *value as u128,
+            (Some(LoweredGlobalInit::Operand(LoweredOperand::UInt(value))), _) => *value,
+            (Some(LoweredGlobalInit::Operand(LoweredOperand::Bool(value))), _) => {
+                u128::from(*value)
+            }
+            (Some(LoweredGlobalInit::Operand(LoweredOperand::Char(value))), _) => {
+                u128::from(u32::from(*value))
+            }
+            _ => {
+                return Err(BackendError::new(
+                    BackendErrorKind::Unsupported,
+                    format!("global '{}' is not a scalar literal", global.name),
+                ))
+            }
+        };
+        let at = address as usize - STACK_BYTES;
+        let size = layout.size as usize;
+        data[at..at + size].copy_from_slice(&value.to_le_bytes()[..size]);
+    }
+    Ok(data)
+}
+
+/// Lowers every reachable routine and helper, then lets `finish` take them.
+fn lower_module<T>(
+    session: &BackendSession,
+    config: &BackendConfig,
+    plan: &DirectEligibilityPlan,
+    purpose: Purpose<'_>,
+    finish: impl FnOnce(WasmModuleContext<'_>) -> BackendResult<T>,
+) -> BackendResult<T> {
     let mut workspace = plan
         .monomorphized_workspace
         .clone()
@@ -96,14 +226,13 @@ pub fn emit_wasm32_module(
         super::opt::optimize_direct_workspace(&mut workspace, &mut opt_plan, config.build_profile);
     let overflow_checks = config.build_profile != crate::BackendBuildProfile::ReleaseFast;
 
-    let entry_id = opt_plan.entry_routine.ok_or_else(|| {
-        BackendError::new(
-            BackendErrorKind::Unsupported,
-            "browser Wasm direct emitter requires an entry routine",
-        )
-    })?;
-
     let mut ctx = WasmModuleContext::new(&workspace, &opt_plan, overflow_checks)?;
+    ctx.native = purpose != Purpose::Browser;
+    if let Purpose::Library(imports) = purpose {
+        ctx.library = true;
+        ctx.imports = imports;
+        ctx.layout = ctx.layout.with_self_contained_values();
+    }
     ctx.layout_globals()?;
     ctx.reserve_all_routines()?;
 
@@ -120,18 +249,7 @@ pub fn emit_wasm32_module(
     emit_memcpy_helper(&mut ctx);
     emit_memzero_helper(&mut ctx);
     emit_init_globals(&mut ctx)?;
-    emit_abi_version(&mut ctx);
-    emit_dispatch(&mut ctx, entry_id)?;
-
-    let raw = ctx.builder.encode();
-    let sealed = seal_module(&raw)?;
-    if sealed != raw {
-        return Err(BackendError::new(
-            BackendErrorKind::EmissionFailure,
-            "direct wasm32 module was not already sealed",
-        ));
-    }
-    Ok(sealed)
+    finish(ctx)
 }
 
 pub fn emit_direct_browser_wasm_module(
@@ -219,7 +337,7 @@ pub fn emit_direct_browser_wasm_module(
     }
 
     Ok(BackendArtifact::BrowserModule {
-        crate_root: published.display().to_string(),
+        crate_root: String::new(),
         module_path: published.join(module_name).display().to_string(),
         abi_path: published.join(abi_name).display().to_string(),
     })
@@ -239,6 +357,7 @@ pub struct WasmModuleContext<'a> {
     pub workspace: &'a LoweredWorkspace,
     pub plan: &'a DirectEligibilityPlan,
     pub overflow_checks: bool,
+    pub native: bool,
     pub layout: LayoutCache<'a>,
     pub routines: HashMap<LoweredRoutineId, &'a LoweredRoutine>,
     pub globals: HashMap<LoweredGlobalId, &'a LoweredGlobal>,
@@ -250,13 +369,71 @@ pub struct WasmModuleContext<'a> {
     pub data_end: u32,
     pub arena_base: u32,
     browser_helpers: HashMap<BrowserHelperKind, u32>,
-    routine_thunks: HashMap<LoweredRoutineId, (u32, u32)>,
-    thunk_order: Vec<LoweredRoutineId>,
+    board_hooks: BTreeMap<&'static str, u32>,
+    /// Table entries and functions that call a routine as a value, by the
+    /// number of leading parameters it takes from its captures.
+    routine_thunks: HashMap<(LoweredRoutineId, usize), (u32, u32)>,
+    thunk_order: Vec<(LoweredRoutineId, usize)>,
     cmp_funcs: HashMap<LoweredTypeId, u32>,
     pub pending_cmp_types: Vec<(LoweredTypeId, u32)>,
+    /// Whether C calls the module, so that it cannot rely on a start routine.
+    pub library: bool,
+    pub imports: Option<&'a fol_abi::LinkedImportSet>,
+    /// Functions of other objects by name, with their type and number.
+    externals: BTreeMap<String, (u32, u32)>,
+    callbacks: Option<c_abi::CallbackSupport>,
+    /// Support functions in use, by name.
+    support: BTreeMap<&'static str, u32>,
+    /// Names of functions that are not FOL routines.
+    named: HashMap<u32, String>,
 }
 
 impl<'a> WasmModuleContext<'a> {
+    /// Gives the finished functions, with `roots` as the ones called from outside.
+    fn into_native(self, roots: Vec<u32>, constants: Vec<u8>) -> BackendResult<NativeModule> {
+        let mut names = self.named;
+        names.extend([
+            (FUNC_INIT_GLOBALS, "__fol_init_globals".to_string()),
+            (FUNC_MEMCPY, "__fol_copy".to_string()),
+            (FUNC_MEMZERO, "__fol_clear".to_string()),
+        ]);
+        let mark = if self.library { '.' } else { '_' };
+        for (id, &index) in &self.routine_funcs {
+            let routine = self.routines[id];
+            names.insert(index, format!("fol{mark}{index}{mark}{}", routine.name));
+        }
+        for (name, &index) in &self.board_hooks {
+            names.insert(index, format!("__fol_{name}"));
+        }
+        let (types, functions, table) = self.builder.into_parts();
+        let functions = functions
+            .into_iter()
+            .enumerate()
+            .map(|(index, (kind, body))| NativeFunction {
+                name: names
+                    .remove(&(index as u32))
+                    .unwrap_or_else(|| format!("fol{mark}{index}")),
+                kind,
+                body,
+            })
+            .collect();
+        Ok(NativeModule {
+            types,
+            functions,
+            table,
+            static_bytes: self.data_end - STACK_BYTES as u32,
+            constants,
+            roots,
+        })
+    }
+
+    /// Takes zeroed static memory behind the globals.
+    fn reserve_static(&mut self, size: u32, align: u32) -> u32 {
+        let address = self.data_end.max(self.arena_base).next_multiple_of(align);
+        self.data_end = address + size;
+        address
+    }
+
     pub fn new(
         workspace: &'a LoweredWorkspace,
         plan: &'a DirectEligibilityPlan,
@@ -322,6 +499,7 @@ impl<'a> WasmModuleContext<'a> {
             workspace,
             plan,
             overflow_checks,
+            native: false,
             layout: LayoutCache::new_for_arch(workspace, TargetArch::Wasm32),
             routines,
             globals,
@@ -333,10 +511,17 @@ impl<'a> WasmModuleContext<'a> {
             data_end: STACK_BYTES as u32,
             arena_base: STACK_BYTES as u32,
             browser_helpers: HashMap::new(),
+            board_hooks: BTreeMap::new(),
             routine_thunks: HashMap::new(),
             thunk_order: Vec::new(),
             cmp_funcs: HashMap::new(),
             pending_cmp_types: Vec::new(),
+            library: false,
+            imports: None,
+            externals: BTreeMap::new(),
+            callbacks: None,
+            support: BTreeMap::new(),
+            named: HashMap::new(),
         })
     }
 
@@ -492,8 +677,12 @@ impl<'a> WasmModuleContext<'a> {
         Ok((base, ft))
     }
 
-    pub fn ensure_routine_thunk(&mut self, rid: LoweredRoutineId) -> BackendResult<u32> {
-        if let Some(&(table_idx, _)) = self.routine_thunks.get(&rid) {
+    pub fn ensure_routine_thunk(
+        &mut self,
+        rid: LoweredRoutineId,
+        captured: usize,
+    ) -> BackendResult<u32> {
+        if let Some(&(table_idx, _)) = self.routine_thunks.get(&(rid, captured)) {
             return Ok(table_idx);
         }
         let routine = self.routine(rid)?;
@@ -504,7 +693,7 @@ impl<'a> WasmModuleContext<'a> {
             )
         })?;
         let resolved = self.layout.resolve_type_id(sig_id)?;
-        let sig = match self.workspace.type_table().get(resolved) {
+        let mut sig = match self.workspace.type_table().get(resolved) {
             Some(LoweredType::Routine(s)) => s.clone(),
             _ => {
                 return Err(BackendError::new(
@@ -513,12 +702,14 @@ impl<'a> WasmModuleContext<'a> {
                 ));
             }
         };
+        sig.params.drain(..captured);
         let (_, thunk_ft) = self.thunk_sig_for_type(&sig)?;
         let type_idx = self.builder.intern_type(thunk_ft);
         let func_idx = self.builder.reserve_func(type_idx);
         let table_idx = self.builder.add_table_entry(func_idx);
-        self.routine_thunks.insert(rid, (table_idx, func_idx));
-        self.thunk_order.push(rid);
+        self.routine_thunks
+            .insert((rid, captured), (table_idx, func_idx));
+        self.thunk_order.push((rid, captured));
         Ok(table_idx)
     }
 
@@ -548,6 +739,55 @@ impl<'a> WasmModuleContext<'a> {
         let fidx = self.builder.reserve_func(type_idx);
         self.browser_helpers.insert(kind, fidx);
         fidx
+    }
+
+    /// The number of a device function that the board's own code defines.
+    pub fn board_hook(
+        &mut self,
+        name: &'static str,
+        params: usize,
+        result: Option<ValType>,
+    ) -> u32 {
+        if let Some(&index) = self.board_hooks.get(name) {
+            return index;
+        }
+        let kind = self.builder.intern_type(FuncType {
+            params: vec![ValType::I64; params],
+            results: result.into_iter().collect(),
+        });
+        let index = self.builder.reserve_func(kind);
+        self.board_hooks.insert(name, index);
+        index
+    }
+
+    /// Pushes the address of static data.
+    pub fn push_address(&self, b: &mut WasmBody, address: u32) {
+        if self.native {
+            b.address(address - STACK_BYTES as u32);
+        } else {
+            b.i32_const(address as i32);
+        }
+    }
+
+    /// Gives the number of a support function and adds it with its callees.
+    pub(super) fn support(&mut self, name: &'static str) -> BackendResult<u32> {
+        if let Some(&index) = self.support.get(name) {
+            return Ok(index);
+        }
+        let invalid = |detail: String| BackendError::new(BackendErrorKind::InvalidInput, detail);
+        let support = crate::direct::wide::support(name)
+            .ok_or_else(|| invalid(format!("no support function '{name}'")))?;
+        let high = match name {
+            crate::direct::wide::MUL => Some(self.support(crate::direct::wide::HIGH)?),
+            _ => None,
+        };
+        let kind = self.builder.intern_type(support.signature());
+        let index = self.builder.reserve_func(kind);
+        let body = crate::direct::postfix::write_body(support, |_| high).map_err(invalid)?;
+        self.builder.define_func_body(index, body);
+        self.support.insert(name, index);
+        self.named.insert(index, name.to_string());
+        Ok(index)
     }
 
     pub fn queue_cmp_type(&mut self, type_id: LoweredTypeId) -> BackendResult<u32> {
@@ -793,21 +1033,24 @@ fn emit_memzero_helper(ctx: &mut WasmModuleContext<'_>) {
 
 fn emit_all_thunks(ctx: &mut WasmModuleContext<'_>) -> BackendResult<()> {
     let order = ctx.thunk_order.clone();
-    for rid in order {
-        let (_, thunk_fidx) = ctx.routine_thunks[&rid];
+    for (rid, captured) in order {
+        let (_, thunk_fidx) = ctx.routine_thunks[&(rid, captured)];
         let target_fidx = ctx.routine_func_idx(rid)?;
         let sig = ctx.routine_sig(rid)?;
-        let param_count = sig.wasm_func_type.params.len() as u32 + 1;
+        let param_count = (sig.wasm_func_type.params.len() + 1 - captured) as u32;
         let mut b = WasmBody::new(param_count);
+        let env = u32::from(sig.has_sret);
         if sig.has_sret {
             b.local_get(0);
-            for i in 2..param_count {
-                b.local_get(i);
-            }
-        } else {
-            for i in 1..param_count {
-                b.local_get(i);
-            }
+        }
+        let mut offset = 0;
+        for param in &sig.params[..captured] {
+            b.local_get(env);
+            instr::emit_load_captured(&mut b, param.layout, offset);
+            offset += param.layout.size.next_multiple_of(8) as u32;
+        }
+        for i in env + 1..param_count {
+            b.local_get(i);
         }
         b.call(target_fidx);
         ctx.builder.define_func_body(thunk_fidx, b.finish());
@@ -962,7 +1205,7 @@ fn emit_init_globals(ctx: &mut WasmModuleContext<'_>) -> BackendResult<()> {
 
     // Ensure linear memory covers static globals if they exceed INITIAL_PAGES.
     let needed_pages = (ctx.data_end as u64).div_ceil(PAGE_BYTES as u64) as u32;
-    if needed_pages > INITIAL_PAGES {
+    if !ctx.native && needed_pages > INITIAL_PAGES {
         b.i32_const((needed_pages - INITIAL_PAGES) as i32);
         b.memory_grow();
         b.i32_const(-1);
@@ -987,7 +1230,7 @@ fn emit_init_globals(ctx: &mut WasmModuleContext<'_>) -> BackendResult<()> {
             }
             LoweredGlobalInit::Record { fields } => {
                 let rec = ctx.layout.record_layout(global_ty)?;
-                b.i32_const(dst_addr as i32);
+                ctx.push_address(&mut b, dst_addr);
                 b.i32_const(rec.size as i32);
                 b.call(FUNC_MEMZERO);
                 for (field_name, op) in fields {
@@ -1019,8 +1262,8 @@ fn emit_init_globals(ctx: &mut WasmModuleContext<'_>) -> BackendResult<()> {
                         )
                     })?;
                 let src_addr = ctx.global_addr(src_gid)?;
-                b.i32_const(dst_addr as i32);
-                b.i32_const(src_addr as i32);
+                ctx.push_address(&mut b, dst_addr);
+                ctx.push_address(&mut b, src_addr);
                 b.i32_const(layout.size as i32);
                 b.call(FUNC_MEMCPY);
             }
@@ -1057,7 +1300,7 @@ fn emit_store_global_operand(
     if let Some(inner_opt) = shell_inner {
         let shell = ctx.layout.shell_layout(resolved)?;
         if matches!(op, LoweredOperand::Nil) {
-            b.i32_const(dst_addr as i32);
+            ctx.push_address(b, dst_addr);
             b.i32_const(shell.size as i32);
             b.call(FUNC_MEMZERO);
             return Ok(());
@@ -1066,17 +1309,17 @@ fn emit_store_global_operand(
             let src_ty = ctx.global(*src_gid)?.type_id;
             if ctx.layout.resolve_type_id(src_ty)? == resolved {
                 let src_addr = ctx.global_addr(*src_gid)?;
-                b.i32_const(dst_addr as i32);
-                b.i32_const(src_addr as i32);
+                ctx.push_address(b, dst_addr);
+                ctx.push_address(b, src_addr);
                 b.i32_const(shell.size as i32);
                 b.call(FUNC_MEMCPY);
                 return Ok(());
             }
         }
-        b.i32_const(dst_addr as i32);
+        ctx.push_address(b, dst_addr);
         b.i32_const(shell.size as i32);
         b.call(FUNC_MEMZERO);
-        b.i32_const(dst_addr as i32);
+        ctx.push_address(b, dst_addr);
         b.i32_const(1);
         b.i32_store8(0);
         if let Some(inner_ty) = inner_opt {
@@ -1093,44 +1336,49 @@ fn emit_store_global_operand(
         return Ok(());
     }
     match op {
+        LoweredOperand::Int(_) | LoweredOperand::UInt(_) if layout.size == 16 => {
+            let (low, high) = crate::direct::wide::halves(op).unwrap_or_default();
+            emit_store_const_i64_sized(ctx, b, dst_addr, low, 8);
+            emit_store_const_i64_sized(ctx, b, dst_addr + 8, high, 8);
+        }
         LoweredOperand::Int(v) => {
-            emit_store_const_i64_sized(b, dst_addr, *v as i64, layout.size);
+            emit_store_const_i64_sized(ctx, b, dst_addr, *v as i64, layout.size);
         }
         LoweredOperand::UInt(v) => {
-            emit_store_const_i64_sized(b, dst_addr, *v as i64, layout.size);
+            emit_store_const_i64_sized(ctx, b, dst_addr, *v as i64, layout.size);
         }
         LoweredOperand::Bool(v) => {
-            b.i32_const(dst_addr as i32);
+            ctx.push_address(b, dst_addr);
             b.i32_const(i32::from(*v));
             b.i32_store8(0);
         }
         LoweredOperand::Char(c) => {
-            b.i32_const(dst_addr as i32);
+            ctx.push_address(b, dst_addr);
             b.i32_const(*c as i32);
             b.i32_store(0);
         }
         LoweredOperand::Float(bits) => match layout.class {
             ValueClass::Float { bits: 32 } => {
                 let f32_bits = (f64::from_bits(*bits) as f32).to_bits();
-                b.i32_const(dst_addr as i32);
+                ctx.push_address(b, dst_addr);
                 b.f32_const_bits(f32_bits);
                 b.f32_store(0);
             }
             _ => {
-                b.i32_const(dst_addr as i32);
+                ctx.push_address(b, dst_addr);
                 b.f64_const_bits(*bits);
                 b.f64_store(0);
             }
         },
         LoweredOperand::Nil => {
-            b.i32_const(dst_addr as i32);
+            ctx.push_address(b, dst_addr);
             b.i32_const(layout.size as i32);
             b.call(FUNC_MEMZERO);
         }
         LoweredOperand::Global(src_gid) => {
             let src_addr = ctx.global_addr(*src_gid)?;
-            b.i32_const(dst_addr as i32);
-            b.i32_const(src_addr as i32);
+            ctx.push_address(b, dst_addr);
+            ctx.push_address(b, src_addr);
             b.i32_const(layout.size as i32);
             b.call(FUNC_MEMCPY);
         }
@@ -1144,8 +1392,14 @@ fn emit_store_global_operand(
     Ok(())
 }
 
-fn emit_store_const_i64_sized(b: &mut WasmBody, addr: u32, val: i64, size: u64) {
-    b.i32_const(addr as i32);
+fn emit_store_const_i64_sized(
+    ctx: &WasmModuleContext<'_>,
+    b: &mut WasmBody,
+    addr: u32,
+    val: i64,
+    size: u64,
+) {
+    ctx.push_address(b, addr);
     match size {
         1 => {
             b.i32_const(val as i32);

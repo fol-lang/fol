@@ -10,11 +10,12 @@
 //! So ownership is a guard: [`TempFixture`] removes its directory on drop, and
 //! drop runs on the unwind path too.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{mpsc, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The variable that forbids a lane from skipping.
 pub const REQUIRED_ENV: &str = "FOL_H7_REQUIRED";
@@ -124,6 +125,67 @@ pub fn aarch64_c_compiler() -> Option<String> {
     non_empty_env("CC_aarch64_unknown_linux_gnu")
         .or_else(|| runnable_tool("aarch64-linux-gnu-gcc"))
         .or_else(|| runnable_tool("aarch64-unknown-linux-gnu-gcc"))
+}
+
+/// Resolve a C compiler for Cortex-M firmware, which `qemu-system-arm` runs.
+pub fn cortex_m_c_compiler() -> Option<String> {
+    runnable_tool("qemu-system-arm")?;
+    non_empty_env("CC_thumbv7em_none_eabi").or_else(|| runnable_tool("arm-none-eabi-gcc"))
+}
+
+/// The machine arguments of the Cortex-M board that FOL supports.
+pub const CORTEX_M_MACHINE: [&str; 3] = ["qemu-system-arm", "-machine", "mps2-an386"];
+/// The machine arguments of the 64-bit RISC-V board that FOL supports.
+pub const RV64_MACHINE: [&str; 5] = ["qemu-system-riscv64", "-machine", "virt", "-m", "128M"];
+
+/// Boot an image and collect what it prints to its serial port and through
+/// semihosting until `last` appears, the machine
+/// stops or a minute passes. Gives `None` when the emulator is not installed.
+pub fn boot(machine: &[&str], image: &Path, last: &str) -> Option<String> {
+    let Some(emulator) = which(machine[0]) else {
+        skip(&format!("{} is not installed", machine[0]));
+        return None;
+    };
+    let mut child = Command::new(emulator)
+        .args(&machine[1..])
+        .args(["-display", "none", "-monitor", "none", "-serial", "stdio"])
+        .args(["-semihosting-config", "enable=on,target=native"])
+        .arg("-kernel")
+        .arg(image)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the emulator should start");
+    let (sender, receiver) = mpsc::channel();
+    let pipes: [Box<dyn Read + Send>; 2] = [
+        Box::new(child.stdout.take().expect("the output is piped")),
+        Box::new(child.stderr.take().expect("the output is piped")),
+    ];
+    for mut pipe in pipes {
+        let sender = sender.clone();
+        std::thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            while let Ok(count) = pipe.read(&mut buffer) {
+                if count == 0 || sender.send(buffer[..count].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    drop(sender);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut bytes = Vec::new();
+    while !String::from_utf8_lossy(&bytes).contains(last) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match receiver.recv_timeout(left) {
+            Ok(more) => bytes.extend(more),
+            Err(_) => break,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Resolve the canonical scratch directory used for C-interop probes.

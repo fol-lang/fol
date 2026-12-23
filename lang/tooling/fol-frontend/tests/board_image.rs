@@ -55,6 +55,16 @@ fn config() -> FrontendConfig {
     }
 }
 
+/// The published directory holds the named files and nothing else.
+fn assert_only_products(directory: &std::path::Path, expected: &[&str]) {
+    let mut names: Vec<_> = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, expected);
+}
+
 fn checked_build(
     workspace: &FrontendWorkspace,
 ) -> fol_frontend::FrontendResult<fol_frontend::FrontendCommandResult> {
@@ -113,17 +123,6 @@ fn firmware_requires_board_even_with_a_resolved_bare_target() {
 
 #[test]
 fn public_board_build_outputs_elf_and_map_without_host_runtime() {
-    let target = fol_types::ResolvedTarget::resolve(TARGET).unwrap();
-    if let Err(error) = fol_backend::preflight::ensure_target_toolchain_available(&target) {
-        assert!(
-            std::env::var_os("FOL_TEST_BOARD_REQUIRED").is_none(),
-            "{error}"
-        );
-        fol_testkit::skip(&format!(
-            "board cross-build unavailable ({error}); use the compiler Nix shell and make test-board-image"
-        ));
-        return;
-    }
     let (_temp, workspace) = fixture(
         Some(BOARD),
         Some(TARGET),
@@ -160,11 +159,10 @@ pro[] main(): non = {
         .iter()
         .any(|e| e.kind == FrontendArtifactKind::Binary));
     assert!(!workspace.install_prefix.exists());
-    let generated = output(FrontendArtifactKind::EmittedRust);
-    let root = fs::read_to_string(generated.join("src/main.rs")).unwrap();
-    assert!(root.starts_with("#![no_std]\n#![no_main]"));
-    assert!(!root.contains("std::"));
-    assert!(!generated.join("Cargo.toml").exists());
+    assert_only_products(image.parent().unwrap(), &["boot.elf", "boot.map"]);
+    if let Some(output) = fol_testkit::boot(&fol_testkit::CORTEX_M_MACHINE, image, "K") {
+        assert_eq!(output, "K");
+    }
 }
 
 fn c_archive_fixture(
@@ -204,17 +202,6 @@ fn c_archive_fixture(
 
 #[test]
 fn cortex_m_static_c_archive_has_c_artifacts_and_no_startup_or_unwinding() {
-    let target = fol_types::ResolvedTarget::resolve(TARGET).unwrap();
-    if let Err(error) = fol_backend::preflight::ensure_target_toolchain_available(&target) {
-        assert!(
-            std::env::var_os("FOL_TEST_BOARD_REQUIRED").is_none(),
-            "{error}"
-        );
-        fol_testkit::skip(&format!(
-            "Cortex-M archive cross-build unavailable ({error}); run make test-board-image in the Nix shell"
-        ));
-        return;
-    }
     for profile in ["debug", "release-safe"] {
         let (_temp, workspace) = c_archive_fixture("core", profile, true);
         let result = checked_build(&workspace).unwrap();
@@ -247,18 +234,14 @@ fn cortex_m_static_c_archive_has_c_artifacts_and_no_startup_or_unwinding() {
             fs::read_to_string(output(FrontendArtifactKind::SymbolAllowlist)).unwrap(),
             "fol_step\n"
         );
-        let generated = output(FrontendArtifactKind::EmittedRust);
-        let root = fs::read_to_string(generated.join("src/lib.rs")).unwrap();
-        assert!(root.starts_with("#![no_std]"));
-        assert!(root.contains("udf #0"));
-        let wrapper = fs::read_to_string(generated.join("src/abi_exports.rs")).unwrap();
-        assert!(!wrapper.contains("catch_unwind"));
-        assert!(
-            wrapper.contains("!out_result.is_aligned()")
-                && wrapper.contains("!out_error.is_aligned()")
-        );
-        for path in ["Cargo.toml", "src/startup.S", "src/board.rs", "memory.ld"] {
-            assert!(!generated.join(path).exists(), "{path}");
+        assert_only_products(library.parent().unwrap(), &["libsteps.a"]);
+        for absent in ["__fol_reset", "vectors", "unwind", "eh_personality", "rust"] {
+            assert!(
+                !archive
+                    .windows(absent.len())
+                    .any(|window| window == absent.as_bytes()),
+                "{absent}"
+            );
         }
     }
 }
@@ -278,17 +261,6 @@ fn cortex_m_static_library_rejects_hosted_model_and_unchecked_profile() {
 
 #[test]
 fn cortex_m_static_archive_requires_an_export_allowlist() {
-    let target = fol_types::ResolvedTarget::resolve(TARGET).unwrap();
-    if let Err(error) = fol_backend::preflight::ensure_target_toolchain_available(&target) {
-        assert!(
-            std::env::var_os("FOL_TEST_BOARD_REQUIRED").is_none(),
-            "{error}"
-        );
-        fol_testkit::skip(&format!(
-            "Cortex-M archive cross-build unavailable ({error}); run make test-board-image in the Nix shell"
-        ));
-        return;
-    }
     let (_temp, workspace) = c_archive_fixture("core", "debug", false);
     let error = checked_build(&workspace).unwrap_err();
     assert!(
@@ -298,28 +270,8 @@ fn cortex_m_static_archive_requires_an_export_allowlist() {
     assert!(!workspace.install_prefix.exists());
 }
 
-fn rv64_toolchain() -> bool {
-    let target = fol_types::ResolvedTarget::resolve(RV64).unwrap();
-    match fol_backend::preflight::ensure_target_toolchain_available(&target) {
-        Ok(()) => true,
-        Err(error) => {
-            assert!(
-                std::env::var_os("FOL_TEST_BOARD_REQUIRED").is_none(),
-                "{error}"
-            );
-            fol_testkit::skip(&format!(
-                "RV64 cross-build unavailable ({error}); run make test-board-image in the pinned shell"
-            ));
-            false
-        }
-    }
-}
-
 #[test]
 fn public_rv64_board_outputs_static_elf64_and_supervisor_symbols() {
-    if !rv64_toolchain() {
-        return;
-    }
     let (_temp, workspace) = fixture(
         Some(VIRT),
         Some(RV64),
@@ -368,6 +320,142 @@ fn public_rv64_board_outputs_static_elf64_and_supervisor_symbols() {
     assert!(!workspace.install_prefix.exists());
 }
 
+/// Prints what a program computed: a loop, checked arithmetic, records, an
+/// array and a trap at the end.
+const PORTABLE_PROGRAM: &str = r#"
+typ pair: rec = { var left: i32; var right: i64; };
+con BASE: i64 = 5000000000;
+pro put(byte: int): non = {
+    var[mut] sent: bol = false;
+    loop (not sent) { sent = .board_uart_try_write(byte); };
+    return;
+};
+pro digits(value: i64): non = {
+    if (value >= 10) { digits(value / 10); };
+    put(value % 10 + 48);
+    return;
+};
+fun swap(value: pair): pair = {
+    var left: i32 = .narrow(value.right) || -1;
+    var out: pair = { left = left, right = .widen(value.left) };
+    return out;
+};
+pro[] main(): non = {
+    var[mut] cells: arr[i32, 4] = {1, 2, 3, 4};
+    var[mut] index: int = 0;
+    loop (index < 4) { cells[index] = cells[index] * cells[index]; index = index + 1; };
+    digits(BASE / 7);
+    put(32);
+    digits(.widen(cells[0] + cells[1] + cells[2] + cells[3]));
+    put(32);
+    var turned: pair = swap({ left = 12, right = 34 });
+    digits(.widen(turned.left));
+    digits(turned.right);
+    put(10);
+    digits(BASE / (turned.right - 12));
+    return;
+};"#;
+
+/// Builds the program for each board and checks what it prints before a fault.
+fn both_boards_print(program: impl Fn(&str) -> String, expected: &str) {
+    let arm = &fol_testkit::CORTEX_M_MACHINE[..];
+    let riscv = &fol_testkit::RV64_MACHINE[..];
+    for (board, target, machine, fault) in [
+        (BOARD, TARGET, arm, "FOL-TRAP"),
+        (VIRT, RV64, riscv, "FOL-RV-TRAP"),
+    ] {
+        let (_temp, workspace) = fixture(Some(board), Some(target), &program(board));
+        let result = checked_build(&workspace).unwrap();
+        let image = result
+            .artifacts
+            .iter()
+            .find(|entry| entry.kind == FrontendArtifactKind::FirmwareImage)
+            .and_then(|entry| entry.path.as_ref())
+            .unwrap();
+        if let Some(output) = fol_testkit::boot(machine, image, fault) {
+            assert!(output.contains(expected), "{board}: {output}");
+            assert!(output.contains(fault), "{board}: {output}");
+        }
+    }
+}
+
+#[test]
+fn both_boards_run_the_same_program_and_report_a_fault() {
+    both_boards_print(|_| PORTABLE_PROGRAM.to_string(), "714285714 30 3412\n");
+}
+
+const WIDE_PROGRAM: &str = r#"
+pro put(byte: int): non = {
+    var[mut] sent: bol = false;
+    loop (not sent) { sent = .board_uart_try_write(byte); };
+    return;
+};
+pro digits(value: u128): non = {
+    if (value >= 10) { digits(value / 10); };
+    var last: int = .narrow(value % 10) || 0;
+    put(last + 48);
+    return;
+};
+pro print(value: i128): non = {
+    var size: u128 = .narrow(value) || 0;
+    digits(size);
+    put(32);
+    return;
+};
+pro product(last: i128): i128 = {
+    if (last < 2) { return 1; };
+    return last * product(last - 1);
+};
+pro[] main(): non = {
+    var value: i128 = product(30);
+    var unit: i128 = 18446744073709551616;
+    print(value);
+    print(value / 1000000007);
+    print(unit * 1000003 + -value % (unit * 1000003));
+    var top: u128 = 340282366920938463463374607431768211455;
+    digits(top / 3);
+    put(32);
+    var most: u64 = .narrow(unit - 1) || 7;
+    print(.widen(most));
+    var small: i8 = .narrow(value) || 101;
+    print(.widen(small));
+    put(10);
+    print(value * value);
+    return;
+};"#;
+
+#[test]
+fn both_boards_compute_with_128_bit_integers() {
+    both_boards_print(
+        |_| WIDE_PROGRAM.to_string(),
+        "265252859812191058636308480000000 265252857955421052948361 \
+         14659876087628907740659712 113427455640312821154458202477256070485 \
+         18446744073709551615 101 \n",
+    );
+}
+
+#[test]
+fn both_boards_stop_when_a_large_frame_leaves_the_stack() {
+    let program = |board: &str| {
+        let cells = if board == VIRT { 9728 } else { 1000 };
+        format!(
+            "pro put(byte: int): non = {{
+                var[mut] sent: bol = false;
+                loop (not sent) {{ sent = .board_uart_try_write(byte); }};
+                return;
+            }};
+            pro deep(level: int): int = {{
+                var[mut] cells: arr[int, {cells}];
+                cells[level] = level;
+                if (level == 0) {{ return cells[0]; }};
+                return deep(level - 1) + cells[level];
+            }};
+            pro[] main(): non = {{ put(65); put(10); put(deep(40)); return; }};"
+        )
+    };
+    both_boards_print(program, "A\n");
+}
+
 #[test]
 fn rv64_task_intrinsics_are_not_available_on_arm_or_hosted_targets() {
     for (board, target) in [(Some(BOARD), Some(TARGET)), (None, None)] {
@@ -389,9 +477,6 @@ fn rv64_task_intrinsics_are_not_available_on_arm_or_hosted_targets() {
 
 #[test]
 fn rv64_board_refuses_float_context_before_linking() {
-    if !rv64_toolchain() {
-        return;
-    }
     let (_temp, workspace) = fixture(
         Some(VIRT),
         Some(RV64),
@@ -406,17 +491,6 @@ fn rv64_board_refuses_float_context_before_linking() {
 
 #[test]
 fn public_browser_build_publishes_wasm_and_owned_contract() {
-    let target = fol_types::ResolvedTarget::resolve(BROWSER).unwrap();
-    if let Err(error) = fol_backend::preflight::ensure_target_toolchain_available(&target) {
-        assert!(
-            std::env::var_os("FOL_TEST_BOARD_REQUIRED").is_none(),
-            "{error}"
-        );
-        fol_testkit::skip(&format!(
-            "browser cross-build unavailable ({error}); use the compiler Nix shell"
-        ));
-        return;
-    }
     let (_temp, workspace) = fixture(
         None,
         Some(BROWSER),

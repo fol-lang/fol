@@ -202,9 +202,7 @@ impl FnBuilder {
         self.emit2("mov", Operand::Reg(reg64(RBP)), Operand::Reg(reg64(RSP)));
         self.emit1("push", Operand::Reg(reg64(RBX)));
         self.emit1("push", Operand::Reg(reg64(R12)));
-        if total_frame > 0 {
-            self.emit_sub_rsp(total_frame);
-        }
+        self.emit_probed_frame(total_frame);
         let base_save_off = -((16 + frame_size) as i64);
         for (idx, &reg) in saved_regs.iter().enumerate() {
             let off = base_save_off - ((idx as i64 + 1) * 8);
@@ -244,6 +242,27 @@ impl FnBuilder {
         self.emit1("pop", Operand::Reg(reg64(RBX)));
         self.emit1("pop", Operand::Reg(reg64(RBP)));
         self.emit0("ret");
+    }
+
+    /// Allocates a frame below the two registers the prologue saves and touches
+    /// each page, so that it meets the guard.
+    fn emit_probed_frame(&mut self, bytes: u64) {
+        const PAGE: u64 = 4096;
+        const SAVED: i64 = 16;
+        let pages = bytes / PAGE;
+        if pages > 0 {
+            let again = self.fresh_label("probe");
+            self.emit2("mov", Operand::Reg(reg64(R11)), Operand::Imm(pages as i64));
+            self.label(again.clone());
+            self.emit_sub_rsp(PAGE);
+            self.emit2("mov", Operand::Mem(mem_rsp(0, Some(64))), Operand::Imm(0));
+            self.emit2("sub", Operand::Reg(reg64(R11)), Operand::Imm(1));
+            self.jcc_label("jne", again);
+            let end = mem_rbp(-(SAVED + bytes as i64), None);
+            self.emit2("lea", Operand::Reg(reg64(RSP)), Operand::Mem(end));
+        } else {
+            self.emit_sub_rsp(bytes);
+        }
     }
 
     pub fn emit_sub_rsp(&mut self, bytes: u64) {

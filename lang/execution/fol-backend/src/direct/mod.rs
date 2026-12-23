@@ -1,14 +1,22 @@
 //! Direct native development backend modules.
 
+mod ar;
+pub(crate) mod board;
+pub(crate) mod c_archive;
 pub mod eligibility;
 pub mod layout;
 pub mod link;
 pub mod opt;
+pub(crate) mod portable;
+mod postfix;
 pub mod regalloc;
 pub mod riscv64;
 pub mod runtime_archive;
+mod slots;
+pub(crate) mod thumb;
 pub mod translate;
 pub mod wasm32;
+mod wide;
 pub mod x86_64;
 
 #[cfg(test)]

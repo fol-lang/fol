@@ -1,16 +1,11 @@
 use super::build::{
     build_auxiliary_rust_plan, rustc_extern_assignment, rustc_search_path_assignment,
 };
-use super::freestanding::{io_failure, run_rustc, write_portable_runtime, Staging};
-use crate::{
-    BackendArtifact, BackendBuildProfile, BackendConfig, BackendError, BackendErrorKind,
-    BackendFolModel, BackendResult,
-};
-use fol_build::{
-    artifact::BuildArtifactFolModel,
-    option::BuildOptimizeMode,
-    plan::{OutputRole, ResolvedArtifactKind, ResolvedArtifactPlan},
-};
+use super::freestanding::{run_rustc, write_portable_runtime};
+use crate::direct::c_archive::refuse;
+use crate::direct::portable::{io_failure, Staging};
+use crate::{BackendArtifact, BackendConfig, BackendError, BackendErrorKind, BackendResult};
+use fol_build::{option::BuildOptimizeMode, plan::ResolvedArtifactPlan};
 use std::{fs, path::Path, process::Command};
 
 pub(super) const CRATE_ROOT: &str = r#"#![no_std]
@@ -36,42 +31,8 @@ fn fault(_: &core::panic::PanicInfo<'_>) -> ! {
 }
 "#;
 
-fn refuse(message: &str) -> BackendError {
-    BackendError::new(
-        BackendErrorKind::Unsupported,
-        format!("freestanding C archive {message}"),
-    )
-}
-
 pub(super) fn validate_config(config: &BackendConfig) -> BackendResult<&ResolvedArtifactPlan> {
-    let plan = config
-        .artifact_plan
-        .as_ref()
-        .ok_or_else(|| refuse("requires a resolved build artifact"))?;
-    if !config.machine_target.supports_freestanding_c_archive()
-        || plan.target != config.machine_target
-        || plan.board.is_some()
-        || plan.kind != ResolvedArtifactKind::StaticLibrary
-        || plan.fol_model != BuildArtifactFolModel::Core
-        || config.fol_model != BackendFolModel::Core
-        || !matches!(
-            plan.optimize,
-            BuildOptimizeMode::Debug | BuildOptimizeMode::ReleaseSafe
-        )
-        || (plan.optimize == BuildOptimizeMode::Debug)
-            != (config.build_profile == BackendBuildProfile::Debug)
-    {
-        return Err(refuse(
-            "requires a board-independent core static library with debug or release-safe",
-        ));
-    }
-    if config
-        .abi_exports
-        .as_ref()
-        .is_none_or(|request| request.exports.is_empty())
-    {
-        return Err(refuse("requires an explicit C export allowlist"));
-    }
+    let plan = crate::direct::c_archive::validate_config(config)?;
     if let Some(auxiliary) = &config.auxiliary_rust_plan {
         auxiliary.validate_for_build(&plan.target, config.build_profile)?;
         if auxiliary.bundled_static_archive().is_none()
@@ -84,22 +45,6 @@ pub(super) fn validate_config(config: &BackendConfig) -> BackendResult<&Resolved
             ));
         }
     }
-    if !config.sanitizers.is_empty()
-        || !plan.link_plan.linked_artifacts.is_empty()
-        || !plan.link_plan.directives.is_empty()
-        || !plan.link_plan.propagated_interface.is_empty()
-        || !plan.native_attachments.include_paths.is_empty()
-        || !plan.native_attachments.library_paths.is_empty()
-        || !plan.native_attachments.link_inputs.is_empty()
-        || !plan.native_attachments.asm_sources.is_empty()
-        || config.native_link_plan.as_ref().is_some_and(|plan| {
-            !plan.atoms.is_empty() || !plan.search_paths.is_empty() || plan.soname.is_some()
-        })
-    {
-        return Err(refuse(
-            "does not support unmanaged native inputs or sanitizers",
-        ));
-    }
     Ok(plan)
 }
 
@@ -109,19 +54,7 @@ pub(super) fn build_library(
     output_root: &Path,
 ) -> BackendResult<BackendArtifact> {
     let plan = validate_config(config)?;
-    let archive_name = plan.target.archive_file_name(&plan.name);
-    if plan
-        .output_for(OutputRole::StaticArchive)
-        .map(|output| &output.relative_path)
-        != Some(&archive_name)
-        || !plan
-            .name
-            .bytes()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_' | b'.'))
-        || matches!(plan.name.as_str(), "" | "." | "..")
-    {
-        return Err(refuse("requires a safe artifact-scoped archive name"));
-    }
+    let archive_name = crate::direct::c_archive::archive_name(plan)?;
     crate::preflight::ensure_rust_target_toolchain_available(&plan.target)
         .map_err(|error| BackendError::new(BackendErrorKind::BuildFailure, error.to_string()))?;
     let compiler = crate::preflight::freestanding_rustc();

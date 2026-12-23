@@ -44,6 +44,7 @@ pub const FA7: u8 = 17;
 pub const LP64D_FPR_ARGS: [u8; 8] = [FA0, FA1, FA2, FA3, FA4, FA5, FA6, FA7];
 
 pub const RV64_CALLEE_SAVED_BYTES: u64 = 32;
+const PROBE_BYTES: u64 = 0x8000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FloatCmpOp {
@@ -174,7 +175,29 @@ impl FnBuilder {
             Operand::Reg(rgpr(SP)),
             Operand::Imm(RV64_CALLEE_SAVED_BYTES as i64),
         );
-        self.emit_sub_sp(frame_size);
+        // A large frame touches the stack in steps, so that it meets the guard.
+        let steps = frame_size / PROBE_BYTES;
+        if steps > 0 {
+            let again = self.fresh_label("probe");
+            self.emit_mov_u64(T5, steps);
+            self.emit_mov_u64(T6, PROBE_BYTES);
+            self.label(again.clone());
+            self.emit3(
+                "sub",
+                Operand::Reg(rgpr(SP)),
+                Operand::Reg(rgpr(SP)),
+                Operand::Reg(rgpr(T6)),
+            );
+            self.store_gpr_to_mem(SP, 0, ZERO, 8);
+            self.emit3(
+                "addi",
+                Operand::Reg(rgpr(T5)),
+                Operand::Reg(rgpr(T5)),
+                Operand::Imm(-1),
+            );
+            self.b_short("bne", T5, ZERO, again);
+        }
+        self.emit_sub_sp(frame_size % PROBE_BYTES);
     }
 
     /// Single unified epilogue restoring `sp`, `(s2, s1, s0, ra)`, and returning.

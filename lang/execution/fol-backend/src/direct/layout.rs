@@ -1,5 +1,6 @@
 //! Deterministic type, ABI, and stack-frame layout calculations for the direct backend.
 
+use super::slots::SharedSlots;
 use crate::{BackendError, BackendErrorKind, BackendResult};
 use fol_lower::{
     LoweredBuiltinType, LoweredFieldLayout, LoweredLocalId, LoweredRoutine, LoweredRoutineType,
@@ -441,7 +442,12 @@ pub struct LayoutCache<'a> {
     records: HashMap<LoweredTypeId, RecordLayout>,
     entries: HashMap<LoweredTypeId, EntryLayout>,
     shells: HashMap<LoweredTypeId, ShellLayout>,
+    /// Whether routine values hold their captures and handles their callback.
+    self_contained: bool,
 }
+
+/// The bytes of captured scalars that a self-contained routine value holds.
+pub const CAPTURE_BYTES: u64 = 32;
 
 pub(crate) fn is_synthetic_entry_decl(decl: &fol_lower::LoweredTypeDecl) -> bool {
     decl.symbol_id.0 == usize::MAX - decl.runtime_type.0
@@ -514,7 +520,14 @@ impl<'a> LayoutCache<'a> {
             records: HashMap::new(),
             entries: HashMap::new(),
             shells: HashMap::new(),
+            self_contained: false,
         }
+    }
+
+    /// Gives routine values and foreign handles layouts that need no heap.
+    pub fn with_self_contained_values(mut self) -> Self {
+        self.self_contained = true;
+        self
     }
 
     pub fn arch(&self) -> TargetArch {
@@ -888,8 +901,27 @@ impl<'a> LayoutCache<'a> {
             _ => CALLEE_SAVED_BYTES,
         };
         let mut cursor = callee_saved_bytes;
+        let mut shared = SharedSlots::default();
+        if self.arch == TargetArch::Riscv64Gc {
+            let mut layouts = HashMap::new();
+            for local in routine.locals.iter() {
+                if let Some(ty) = local.type_id {
+                    layouts.insert(local.id, self.layout_of(ty)?);
+                }
+            }
+            shared = SharedSlots::new(routine, self.workspace.type_table(), &layouts);
+            for (&local, &offset) in &shared.offsets {
+                let end = (cursor + shared.bytes - offset) as i64;
+                local_offsets.insert(local, -end);
+                local_layouts.insert(local, layouts[&local]);
+            }
+            cursor += shared.bytes;
+        }
 
         for local in routine.locals.iter() {
+            if shared.offsets.contains_key(&local.id) {
+                continue;
+            }
             let is_mutex = routine.mutex_params.contains(&local.id)
                 && routine.recoverable_error_type(local.id).is_none();
             let layout = if is_mutex {
@@ -1196,6 +1228,19 @@ impl<'a> LayoutCache<'a> {
                 size: 24,
                 align: 8,
                 class: ValueClass::Aggregate,
+            }),
+            LoweredType::Routine(_) if self.self_contained => Ok(TypeLayout {
+                size: 8 + CAPTURE_BYTES,
+                align: 8,
+                class: ValueClass::Aggregate,
+            }),
+            LoweredType::ForeignHandle { .. } if self.self_contained => Ok(TypeLayout {
+                size: 8,
+                align: 8,
+                class: ValueClass::Int {
+                    signed: false,
+                    bits: 64,
+                },
             }),
             LoweredType::Routine(_) => {
                 let ptr_bytes = self.pointer_size();

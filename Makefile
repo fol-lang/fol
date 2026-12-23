@@ -19,7 +19,7 @@ $(info Project: $(PROJECT_NAME))
 $(info Version: $(CURRENT_VERSION))
 $(info ------------------------------------------)
 
-.PHONY: build b compile c fmt f fmt-changed fmt-check lint run r test t test-crates test-editor test-fol test-integration test-network test-kernel-corpus print-version tree tree-test tree-check book-check interop-check interop-locked test-interop test-build-actions test-native abi-check test-v4-c test-v4-c-import test-v4-c-handle test-v4-c-callback test-v4-c-out-record test-v4-c-versioned test-v4-c-jansson test-v4-c-math test-v4-c-buffer test-v4-doc-matrix test-v4-c-shapes test-v4-c-zlib test-v4-c-sqlite test-v4-c-lua test-v4-c-expat test-v4-linear test-v4-sanitize test-v4-sanitize-export test-v4-sanitize-import test-v4-c-platform test-v4-c-roundtrip test-v4-c-release test-logic test-kernel test-proof verify verify-all help h clean docs release
+.PHONY: build b compile c fmt f fmt-changed fmt-check lint run r test t test-crates test-editor test-fol test-integration test-network test-kernel-corpus print-version tree tree-test tree-check book-check interop-check interop-locked test-interop test-build-actions test-native abi-check test-v4-c test-v4-c-import test-v4-c-handle test-v4-c-callback test-v4-c-out-record test-v4-c-versioned test-v4-c-jansson test-v4-c-math test-v4-c-buffer test-v4-doc-matrix test-v4-c-shapes test-v4-c-zlib test-v4-c-sqlite test-v4-c-lua test-v4-c-expat test-v4-linear test-v4-sanitize test-v4-sanitize-export test-v4-sanitize-import test-v4-c-platform test-v4-c-roundtrip test-v4-c-release test-v4-c-cortex-m test-logic test-kernel test-proof verify verify-all help h clean docs release
 
 # Resolved rather than hard-coded: NixOS has no /bin/bash, and the dev shell's
 # bash is the one every recipe expects.
@@ -422,6 +422,11 @@ test-v4-c-platform:
 # the ordinary C path in a separate package. Needs a C toolchain.
 test-v4-c-roundtrip:
 	@cargo test -p fol --test v4_c_roundtrip -- --nocapture
+
+# A FOL library linked into C firmware for Cortex-M. Needs an Arm C compiler and
+# qemu-system-arm.
+test-v4-c-cortex-m:
+	@cargo test -p fol --test v4_c_cortex_m -- --nocapture
 
 # M9's release lane: pack an installed prefix into an archive, extract it in a
 # clean directory, and build C consumers against only what came out of it.

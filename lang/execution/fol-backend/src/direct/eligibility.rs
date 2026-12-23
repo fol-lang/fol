@@ -1187,6 +1187,47 @@ pub fn check_wasm32_direct_eligibility(
     check_pure_fol_object_entry_eligibility(session, config, TargetArch::Wasm32)
 }
 
+/// Validates the program of a board image.
+pub(crate) fn check_board_eligibility(
+    session: &BackendSession,
+    config: &BackendConfig,
+    board: fol_types::TargetBoard,
+) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
+    let arch = match board {
+        fol_types::TargetBoard::QemuVirtRv64 => TargetArch::Riscv64Gc,
+        fol_types::TargetBoard::Mps2An386 => TargetArch::ThumbV7em,
+    };
+    check_pure_fol_object_entry_eligibility(session, config, arch)
+}
+
+/// Validates the routines that a freestanding C library exports.
+pub(crate) fn check_c_archive_eligibility(
+    session: &BackendSession,
+    config: &BackendConfig,
+    surface: &fol_abi::ResolvedAbiSurface,
+) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
+    let raw_workspace = session.workspace();
+    let monomorphized = if has_remaining_generics_for_mode(raw_workspace, false) {
+        Some(
+            raw_workspace
+                .monomorphize_all_generics()
+                .map_err(|errors| {
+                    let errors: Vec<String> = errors.iter().map(ToString::to_string).collect();
+                    DirectIneligibleReason::new("monomorphize", errors.join("; "))
+                })?,
+        )
+    } else {
+        None
+    };
+    let workspace = monomorphized.as_ref().unwrap_or(raw_workspace);
+    let (exported, needs_runtime) = validate_direct_abi_export_surface(workspace, surface)?;
+    let mut plan = EligibilityChecker::new(workspace, TargetArch::ThumbV7em, false)
+        .with_linked_imports(config.linked_imports.as_deref())
+        .validate_abi_exports_and_walk(exported, needs_runtime)?;
+    plan.monomorphized_workspace = monomorphized;
+    Ok(plan)
+}
+
 fn check_pure_fol_object_entry_eligibility(
     session: &BackendSession,
     config: &BackendConfig,
@@ -1238,7 +1279,8 @@ fn check_workspace_eligibility(
             }
         };
         let checker = EligibilityChecker::new(workspace, arch, false)
-            .with_linked_imports(config.linked_imports.as_deref());
+            .with_linked_imports(config.linked_imports.as_deref())
+            .with_board(config.board().is_some());
         checker.validate_entry_and_walk(entry_candidate.routine_id)?
     } else if let Some(export_set) = &config.abi_exports {
         let artifact_name = config
@@ -1606,6 +1648,8 @@ struct EligibilityChecker<'a> {
     uses_tasks: bool,
     /// Aliases of the C imports whose interfaces were measured.
     linked_imports: HashSet<String>,
+    /// Whether the program runs on a board and may use its devices.
+    board: bool,
 }
 
 impl<'a> EligibilityChecker<'a> {
@@ -1646,7 +1690,18 @@ impl<'a> EligibilityChecker<'a> {
             needs_runtime_archive: false,
             uses_tasks: false,
             linked_imports: HashSet::new(),
+            board: false,
         }
+    }
+
+    fn with_board(mut self, board: bool) -> Self {
+        self.board = board;
+        self
+    }
+
+    /// Whether calls into this C import become part of a Cortex-M library.
+    fn links_import(&self, alias: &str) -> bool {
+        self.arch == TargetArch::ThumbV7em && self.linked_imports.contains(alias)
     }
 
     fn with_linked_imports(mut self, linked: Option<&fol_abi::LinkedImportSet>) -> Self {
@@ -2621,22 +2676,11 @@ impl<'a> EligibilityChecker<'a> {
         })?;
         match ty {
             LoweredType::Builtin(b) => {
-                if is_pure_fol_arch(self.arch) {
-                    match b {
-                        LoweredBuiltinType::Int(IntWidth::I128 | IntWidth::U128) => {
-                            return Err(DirectIneligibleReason::new(
-                                "pure-fol-int128",
-                                "128-bit integers are unsupported in pure-FOL direct backend",
-                            ));
-                        }
-                        LoweredBuiltinType::Str => {
-                            return Err(DirectIneligibleReason::new(
-                                "pure-fol-str",
-                                "strings are unsupported in pure-FOL direct backend",
-                            ));
-                        }
-                        _ => {}
-                    }
+                if is_pure_fol_arch(self.arch) && *b == LoweredBuiltinType::Str {
+                    return Err(DirectIneligibleReason::new(
+                        "pure-fol-str",
+                        "strings are unsupported in pure-FOL direct backend",
+                    ));
                 }
             }
             LoweredType::Optional { inner } => {
@@ -3014,9 +3058,10 @@ impl<'a> EligibilityChecker<'a> {
                         format!("unknown runtime hook intrinsic id {:?}", intrinsic),
                     )
                 })?;
-                let browser_hook =
-                    self.arch == TargetArch::Wasm32 && is_browser_wasm_hook(entry.name);
-                if !browser_hook && !is_supported_runtime_hook(entry.name) {
+                let device_hook = (self.arch == TargetArch::Wasm32
+                    && is_browser_wasm_hook(entry.name))
+                    || (self.board && entry.name.starts_with("board_"));
+                if !device_hook && !is_supported_runtime_hook(entry.name) {
                     return Err(DirectIneligibleReason::new(
                         "runtime-hook-unsupported",
                         format!(
@@ -3054,11 +3099,7 @@ impl<'a> EligibilityChecker<'a> {
                     .and_then(|l| l.type_id)
                     .map_or(Ok(false), |t| self.is_int128_type(t))?;
                 let err_is_128 = error_type.map_or(Ok(false), |t| self.is_int128_type(t))?;
-                let allow_128 = match entry.name {
-                    "echo" | "write" => true,
-                    "widen" => !arg_is_128 && !err_is_128,
-                    _ => false,
-                };
+                let allow_128 = matches!(entry.name, "echo" | "write" | "widen" | "narrow");
                 if !allow_128 && (arg_is_128 || res_is_128 || err_is_128) {
                     return Err(DirectIneligibleReason::new(
                         "runtime-hook-int128",
@@ -3118,7 +3159,7 @@ impl<'a> EligibilityChecker<'a> {
                     )?;
                 }
                 if is_pure_fol_arch(self.arch) {
-                    if !is_pure_fol_inline_hook(entry.name) && !browser_hook {
+                    if !is_pure_fol_inline_hook(entry.name) && !device_hook {
                         return Err(DirectIneligibleReason::new(
                             "pure-fol-unsupported-hook",
                             format!(
@@ -3306,7 +3347,7 @@ impl<'a> EligibilityChecker<'a> {
                         && matches!(lhs, ScalarOpKind::Int(_));
                     let has_str = lhs == ScalarOpKind::Str || rhs == ScalarOpKind::Str;
                     if is_pure_fol_arch(self.arch) {
-                        if has_str || float_mod || float_pow || int128_divmod {
+                        if has_str || float_pow {
                             return Err(DirectIneligibleReason::new(
                                 "pure-fol-unsupported-binop",
                                 format!(
@@ -3642,22 +3683,11 @@ impl<'a> EligibilityChecker<'a> {
 
         match ty {
             LoweredType::Builtin(b) => {
-                if is_pure_fol_arch(self.arch) {
-                    match b {
-                        LoweredBuiltinType::Int(IntWidth::I128 | IntWidth::U128) => {
-                            return Err(DirectIneligibleReason::new(
-                                "pure-fol-int128",
-                                "128-bit integers are unsupported in pure-FOL direct backend",
-                            ));
-                        }
-                        LoweredBuiltinType::Str => {
-                            return Err(DirectIneligibleReason::new(
-                                "pure-fol-str",
-                                "strings are unsupported in pure-FOL direct backend",
-                            ));
-                        }
-                        _ => {}
-                    }
+                if is_pure_fol_arch(self.arch) && b == LoweredBuiltinType::Str {
+                    return Err(DirectIneligibleReason::new(
+                        "pure-fol-str",
+                        "strings are unsupported in pure-FOL direct backend",
+                    ));
                 }
             }
             LoweredType::GenericParameter { name } => {
@@ -3667,7 +3697,7 @@ impl<'a> EligibilityChecker<'a> {
                 ));
             }
             LoweredType::ForeignHandle { alias, domain } => {
-                if self.arch != TargetArch::X86_64 {
+                if self.arch != TargetArch::X86_64 && !self.links_import(&alias) {
                     return Err(DirectIneligibleReason::new(
                         "type-foreign-handle",
                         format!("foreign handle '{alias}::{domain}' is unsupported"),
@@ -4539,7 +4569,7 @@ impl<'a> EligibilityChecker<'a> {
         instr: &LoweredInstr,
         fc: &LoweredForeignCall,
     ) -> Result<(), DirectIneligibleReason> {
-        if self.arch != TargetArch::X86_64 {
+        if self.arch != TargetArch::X86_64 && !self.links_import(&fc.alias) {
             return Err(DirectIneligibleReason::new(
                 "instr-foreign-call",
                 "foreign calls are supported only on x86_64 in direct backend",
@@ -6169,7 +6199,7 @@ mod tests {
     }
 
     #[test]
-    fn runtime_hook_rejects_unsupported_int128_and_allows_echo_widen() {
+    fn runtime_hooks_only_convert_and_print_128_bit_integers() {
         let ws_narrow_128 = synthetic_single_routine_workspace(|table, _pkg, main| {
             let t_i128 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I128));
             let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
@@ -6202,14 +6232,13 @@ mod tests {
                 .instructions
                 .push(instr_id);
         });
-        assert_eq!(
-            check_direct_eligibility(&BackendSession::new(ws_narrow_128), &debug_direct_config())
-                .unwrap_err()
-                .code,
-            "runtime-hook-int128"
-        );
+        assert!(check_direct_eligibility(
+            &BackendSession::new(ws_narrow_128),
+            &debug_direct_config()
+        )
+        .is_ok());
 
-        let ws_widen_from_128 = synthetic_single_routine_workspace(|table, _pkg, main| {
+        let ws_flip_128 = synthetic_single_routine_workspace(|table, _pkg, main| {
             let t_i128 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I128));
             let l_arg = main.locals.push(LoweredLocal {
                 id: LoweredLocalId(0),
@@ -6221,14 +6250,14 @@ mod tests {
                 type_id: Some(t_i128),
                 name: Some("r".to_string()),
             });
-            let widen_id = fol_intrinsics::intrinsic_by_canonical_name("widen")
+            let flip_id = fol_intrinsics::intrinsic_by_canonical_name("bit_not")
                 .unwrap()
                 .id;
             let instr_id = main.instructions.push(LoweredInstr {
                 id: LoweredInstrId(0),
                 result: Some(l_res),
                 kind: LoweredInstrKind::RuntimeHook {
-                    intrinsic: widen_id,
+                    intrinsic: flip_id,
                     args: vec![l_arg],
                     error_type: None,
                 },
@@ -6240,12 +6269,9 @@ mod tests {
                 .push(instr_id);
         });
         assert_eq!(
-            check_direct_eligibility(
-                &BackendSession::new(ws_widen_from_128),
-                &debug_direct_config()
-            )
-            .unwrap_err()
-            .code,
+            check_direct_eligibility(&BackendSession::new(ws_flip_128), &debug_direct_config())
+                .unwrap_err()
+                .code,
             "runtime-hook-int128"
         );
 

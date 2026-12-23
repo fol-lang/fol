@@ -1,0 +1,72 @@
+pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "cortex_m", version = "0.1.0", kind = "lib" });
+    var graph = build.graph();
+    var lib = graph.add_static_lib({
+        name = "steps", root = "src/main.fol", fol_model = "core",
+        target = "thumbv7em-none-eabi", optimize = "@OPTIMIZE@",
+    });
+    lib.add_c_import({
+        alias = "device",
+        header = graph.file_from_root("native/device.h"),
+        provider = graph.file_from_root("native/libdevice.a"),
+        provider_kind = "static",
+        default_error = "infallible",
+        handles = {
+            device = {
+                destroy = "device_close", record = "device",
+                fields = { "id", "total", "kind" }, array_fields = { "samples" },
+            },
+            hub = { record = "hub", fields = { "calls" } },
+        },
+        routines = {
+            device_negate = {},
+            device_mix = {},
+            device_divide = {
+                error = "status", status_ok = { 0, 1 }, status_error = { -5, 7 }, out = "out",
+            },
+            device_open = { handle = "device", handle_role = "produces" },
+            device_try_open = {
+                error = "status", status_ok = { 0 }, status_error = { 1 }, out = "out",
+                handle = "device", handle_role = "produces",
+            },
+            device_close = { handle = "device", handle_role = "consumes" },
+            device_add = { handle_borrows = { "d" } },
+            device_each = { callback = "visit", callback_context = "context" },
+            device_on = {
+                handle_borrows = { "d" },
+                callback = "handler", callback_context = "context", callback_kept_by = "d",
+            },
+            device_signal = { handle_borrows = { "d" } },
+            device_signal_first = {},
+            device_count = {
+                error = "status", status_ok = { 4294967297 }, status_error = { -1, 4294967298 },
+                out = "out",
+            },
+            hub_get = { handle = "hub", handle_role = "produces" },
+            hub_on = {
+                handle_borrows = { "h" },
+                callback = "handler", callback_context = "context", callback_kept_by = "h",
+            },
+        },
+    });
+    lib.set_abi_version({ major = 1, minor = 0 });
+    lib.add_abi_export({ routine = "step", symbol = "fol_step" });
+    lib.add_abi_export({ routine = "flags", symbol = "fol_flags" });
+    lib.add_abi_export({ routine = "mix", symbol = "fol_mix" });
+    lib.add_abi_export({ routine = "scale", symbol = "fol_scale" });
+    lib.add_abi_export({ routine = "turn", symbol = "fol_turn" });
+    lib.add_abi_export({ routine = "pick", symbol = "fol_pick" });
+    lib.add_abi_export({ routine = "limit_minus", symbol = "fol_limit_minus" });
+    lib.add_abi_export({ routine = "device_scalars", symbol = "fol_device_scalars" });
+    lib.add_abi_export({ routine = "divide", symbol = "fol_divide" });
+    lib.add_abi_export({ routine = "life", symbol = "fol_life" });
+    lib.add_abi_export({ routine = "try_life", symbol = "fol_try_life" });
+    lib.add_abi_export({ routine = "nested", symbol = "fol_nested" });
+    lib.add_abi_export({ routine = "kept", symbol = "fol_kept" });
+    lib.add_abi_export({ routine = "pile", symbol = "fol_pile" });
+    lib.add_abi_export({ routine = "late_signal", symbol = "fol_late_signal" });
+    lib.add_abi_export({ routine = "sample", symbol = "fol_sample" });
+    lib.add_abi_export({ routine = "count", symbol = "fol_count" });
+    graph.install(lib);
+};

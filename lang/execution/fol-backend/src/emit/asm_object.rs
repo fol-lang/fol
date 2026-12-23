@@ -98,7 +98,7 @@ fn arm_priority_score(arch: Arch, arm: &LoweredAsmArm) -> u32 {
         .sum()
 }
 
-pub(super) fn matching_asm_arms(
+pub(crate) fn matching_asm_arms(
     spec: &LoweredAsmSpec,
     target_arch: TargetArch,
 ) -> (Vec<&LoweredAsmArm>, Option<&LoweredAsmArm>) {
@@ -1938,7 +1938,7 @@ mod tests {
             )),
             ..crate::BackendConfig::default()
         };
-        assert!(super::super::freestanding::validate_config(&board_cfg, board).is_ok());
+        assert!(crate::direct::portable::validate_config(&board_cfg, board).is_ok());
         board_cfg
             .artifact_plan
             .as_mut()
@@ -1947,7 +1947,7 @@ mod tests {
             .asm_sources
             .push("extra.asm".to_string());
         assert_eq!(
-            super::super::freestanding::validate_config(&board_cfg, board)
+            crate::direct::portable::validate_config(&board_cfg, board)
                 .unwrap_err()
                 .kind(),
             crate::BackendErrorKind::Unsupported
@@ -2026,9 +2026,9 @@ mod tests {
         let (ws, routine) = workspace_with_asm_routine("rv64_ool", spec);
 
         let mut seen = BTreeSet::new();
-        let rv64_err = super::super::freestanding::validate_routine_for_test(
+        let rv64_err = crate::direct::portable::validate_routine_for_test(
             &ws,
-            super::super::freestanding::PortableEnvironment::Board(
+            crate::direct::portable::PortableEnvironment::Board(
                 fol_types::TargetBoard::QemuVirtRv64,
             ),
             &routine,
@@ -2040,9 +2040,9 @@ mod tests {
         );
 
         let mut seen2 = BTreeSet::new();
-        let carch_err = super::super::freestanding::validate_routine_for_test(
+        let carch_err = crate::direct::portable::validate_routine_for_test(
             &ws,
-            super::super::freestanding::PortableEnvironment::CArchive {
+            crate::direct::portable::PortableEnvironment::CArchive {
                 certified_import: false,
             },
             &routine,

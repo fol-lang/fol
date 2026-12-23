@@ -74,6 +74,11 @@ pub fn sleb128_i64(mut val: i64, out: &mut Vec<u8>) {
     }
 }
 
+/// Private operations for bodies that are compiled to machine code.
+pub(crate) const RESERVE: u8 = 0xf0;
+pub(crate) const ADDRESS: u8 = 0xf1;
+pub(crate) const FUNCTION: u8 = 0xf2;
+
 #[derive(Debug, Clone)]
 pub struct WasmBody {
     param_count: u32,
@@ -125,6 +130,30 @@ impl WasmBody {
     fn memarg(&mut self, opcode: u8, offset: u32) {
         self.code.push(opcode);
         uleb128_u32(0, &mut self.code);
+        uleb128_u32(offset, &mut self.code);
+    }
+
+    /// Appends a numeric operation by its number.
+    #[cfg(test)]
+    pub fn numeric(&mut self, operation: u8) {
+        self.op(operation);
+    }
+
+    /// Makes the routine's frame and pushes its address. Not WebAssembly.
+    pub fn reserve(&mut self, size: u32) {
+        self.op(RESERVE);
+        uleb128_u32(size, &mut self.code);
+    }
+
+    /// Pushes the address of a function, for a call from C. Not WebAssembly.
+    pub fn function(&mut self, index: u32) {
+        self.op(FUNCTION);
+        uleb128_u32(index, &mut self.code);
+    }
+
+    /// Pushes the address of a byte in the static data. Not WebAssembly.
+    pub fn address(&mut self, offset: u32) {
+        self.op(ADDRESS);
         uleb128_u32(offset, &mut self.code);
     }
 
@@ -405,6 +434,15 @@ impl WasmBody {
     }
 
     // i32 arithmetic
+    pub fn i32_div_u(&mut self) {
+        self.op(0x6e);
+    }
+    pub fn i32_and(&mut self) {
+        self.op(0x71);
+    }
+    pub fn i32_or(&mut self) {
+        self.op(0x72);
+    }
     pub fn i32_add(&mut self) {
         self.op(0x6a);
     }
@@ -643,6 +681,12 @@ impl WasmModuleBuilder {
             kind: 0x00,
             index: func_idx,
         });
+    }
+
+    /// The types, the functions with their bodies, and the routine table.
+    #[allow(clippy::type_complexity)]
+    pub fn into_parts(self) -> (Vec<FuncType>, Vec<(u32, Option<Vec<u8>>)>, Vec<u32>) {
+        (self.types, self.funcs, self.table_funcs)
     }
 
     pub fn encode(self) -> Vec<u8> {

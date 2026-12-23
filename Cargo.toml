@@ -248,6 +248,11 @@ path = "test/v4_c_platform.rs"
 name = "v4_c_roundtrip"
 path = "test/v4_c_roundtrip.rs"
 
+# A FOL library linked into Cortex-M firmware, run under QEMU.
+[[test]]
+name = "v4_c_cortex_m"
+path = "test/v4_c_cortex_m.rs"
+
 # M9 release archives: pack an installed prefix, extract it in a clean
 # directory, and build C consumers against nothing but what came out.
 [[test]]

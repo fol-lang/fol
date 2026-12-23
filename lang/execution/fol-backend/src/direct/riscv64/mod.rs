@@ -2,6 +2,7 @@
 
 pub mod emit;
 pub mod instr;
+mod support;
 
 use super::eligibility::DirectEligibilityPlan;
 use super::layout::{
@@ -26,11 +27,12 @@ use fol_resolver::{PackageIdentity, SymbolId};
 use fol_types::{FloatWidth, IntWidth, TargetArch};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-pub fn emit_riscv64_object(
+/// Compiles the workspace into an assembler module.
+pub(crate) fn emit_riscv64_module(
     session: &BackendSession,
     config: &BackendConfig,
     plan: &DirectEligibilityPlan,
-) -> BackendResult<Vec<u8>> {
+) -> BackendResult<Module> {
     let mut workspace = plan
         .monomorphized_workspace
         .clone()
@@ -79,6 +81,13 @@ pub fn emit_riscv64_object(
         ctx.text.functions.push(main_fn);
     }
     instr::emit_all_cmp_helpers(&mut ctx)?;
+    for &name in &ctx.support {
+        let function = super::wide::support(name)
+            .ok_or_else(|| format!("no support function '{name}'"))
+            .and_then(support::write)
+            .map_err(|detail| BackendError::new(BackendErrorKind::InvalidInput, detail))?;
+        ctx.text.functions.push(function);
+    }
 
     let mut module = Module::new(Arch::Riscv64, CallingConv::Lp64d);
     module.sections.push(ctx.text);
@@ -88,7 +97,15 @@ pub fn emit_riscv64_object(
     if !ctx.bss.data.is_empty() {
         module.sections.push(ctx.bss);
     }
+    Ok(module)
+}
 
+pub fn emit_riscv64_object(
+    session: &BackendSession,
+    config: &BackendConfig,
+    plan: &DirectEligibilityPlan,
+) -> BackendResult<Vec<u8>> {
+    let module = emit_riscv64_module(session, config, plan)?;
     let mut assembled = asma::assemble_module(&module).map_err(|error| {
         BackendError::new(
             BackendErrorKind::EmissionFailure,
@@ -146,6 +163,8 @@ pub struct ModuleContext<'a> {
     pub routine_thunks: BTreeSet<LoweredRoutineId>,
     pub pending_cmp_types: Vec<LoweredTypeId>,
     queued_cmp_types: BTreeSet<LoweredTypeId>,
+    /// Support functions in use, by name.
+    support: BTreeSet<&'static str>,
 }
 
 impl<'a> ModuleContext<'a> {
@@ -183,6 +202,7 @@ impl<'a> ModuleContext<'a> {
             routine_thunks: BTreeSet::new(),
             pending_cmp_types: Vec::new(),
             queued_cmp_types: BTreeSet::new(),
+            support: BTreeSet::new(),
         }
     }
 
@@ -227,6 +247,12 @@ impl<'a> ModuleContext<'a> {
 
     pub fn cmp_type_symbol(id: LoweredTypeId) -> String {
         format!("__fol_cmp_ty_{}", id.0)
+    }
+
+    /// Calls a support function, which is added to the module.
+    pub(super) fn call_support(&mut self, b: &mut emit::FnBuilder, name: &'static str) {
+        self.support.insert(name);
+        b.call_sym(name);
     }
 
     pub fn queue_cmp_type(&mut self, type_id: LoweredTypeId) -> BackendResult<String> {
@@ -795,6 +821,13 @@ fn emit_store_global_operand(
         return Ok(());
     }
     match op {
+        LoweredOperand::Int(_) | LoweredOperand::UInt(_) if layout.size == 16 => {
+            let (low, high) = super::wide::halves(op).unwrap_or_default();
+            for (offset, half) in [(disp, low), (disp + 8, high)] {
+                b.emit_mov_i64(T0, half);
+                b.store_gpr_to_mem(base_reg, offset, T0, 8);
+            }
+        }
         LoweredOperand::Int(v) => {
             b.emit_mov_i64(T0, *v as i64);
             b.store_gpr_to_mem(base_reg, disp, T0, layout.size);

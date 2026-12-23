@@ -1,4 +1,5 @@
-use super::freestanding::{io_failure, run_rustc, write_portable_runtime, Staging};
+use super::freestanding::{run_rustc, write_portable_runtime};
+use crate::direct::portable::{io_failure, Staging};
 use crate::{BackendArtifact, BackendConfig, BackendError, BackendErrorKind, BackendResult};
 use fol_build::{
     artifact::BuildArtifactFolModel,

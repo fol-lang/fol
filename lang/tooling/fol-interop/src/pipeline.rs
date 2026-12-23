@@ -903,6 +903,7 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
             has_late_native_objects = true;
         }
         if let Some(archive) = item.bundled_archive {
+            linked.bundled_archive = Some(archive.clone());
             bundled_archive = Some(archive);
         }
         rustc_link_arguments.extend(item.link_args);

@@ -357,13 +357,13 @@ pub fn emit_generated_crate_skeleton_for_config(
     session: &BackendSession,
     config: &BackendConfig,
 ) -> BackendResult<BackendArtifact> {
-    use super::freestanding::{validate_workspace, PortableEnvironment};
+    use crate::direct::portable::{validate_workspace, PortableEnvironment};
 
     let layout = plan_generated_crate_layout(session);
     let mut files = Vec::new();
     match config.board() {
         Some(board) => {
-            super::freestanding::validate_config(config, board)?;
+            crate::direct::portable::validate_config(config, board)?;
             validate_workspace(session, PortableEnvironment::Board(board))?;
             let assets: &[(&str, &str)] = match board {
                 TargetBoard::Mps2An386 => &[

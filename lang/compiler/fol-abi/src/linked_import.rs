@@ -61,6 +61,9 @@ pub struct LinkedImportSet {
     pub smoke_symbol: Option<String>,
     /// Native files defining `smoke_symbol`.
     pub smoke_link_inputs: Vec<PathBuf>,
+    /// The provider that becomes part of a freestanding static library, with
+    /// the SHA-256 of the bytes that were certified.
+    pub bundled_archive: Option<(PathBuf, [u8; 32])>,
 }
 
 impl LinkedImportSet {

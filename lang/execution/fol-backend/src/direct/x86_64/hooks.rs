@@ -12,7 +12,7 @@ use super::instr::{
 };
 use super::ModuleContext;
 use crate::direct::eligibility::{hosted_hook_spec, HostedHookSpec, HostedValueType};
-use crate::direct::layout::{TypeLayout, ValueClass};
+use crate::direct::layout::{RecoverLayout, TypeLayout, ValueClass};
 use crate::{BackendError, BackendErrorKind, BackendResult};
 use asma::ir::Operand;
 use fol_intrinsics::intrinsic_by_id;
@@ -1280,6 +1280,75 @@ fn emit_print_hook(
     Ok(())
 }
 
+/// Narrows from or to a 128-bit integer, whose signedness is given.
+#[allow(clippy::too_many_arguments)]
+fn emit_narrow_wide(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    source: LoweredLocalId,
+    source_layout: TypeLayout,
+    wide_source: Option<bool>,
+    wide_result: Option<bool>,
+    res_off: i64,
+    rec: &RecoverLayout,
+) -> BackendResult<()> {
+    let is_signed =
+        |layout: TypeLayout| matches!(layout.class, ValueClass::Int { signed: true, .. });
+    let from_signed = wide_source.unwrap_or(is_signed(source_layout));
+    let to_signed = wide_result.unwrap_or(is_signed(rec.ok_layout));
+    let upper_half = |em: &mut RoutineEmitter<'_>, to: u8, from: u8, signed: bool| {
+        if signed {
+            em.b.emit2("mov", Operand::Reg(reg64(to)), Operand::Reg(reg64(from)));
+            em.b.emit2("sar", Operand::Reg(reg64(to)), Operand::Imm(63));
+        } else {
+            em.b.emit2("mov", Operand::Reg(reg64(to)), Operand::Imm(0));
+        }
+    };
+    if wide_source.is_some() {
+        helpers::emit_load_128(ctx, em, source, RAX, RDX)?;
+    } else {
+        emit_load_scalar_peeled(ctx, em, source, RAX)?;
+        upper_half(em, RDX, RAX, from_signed);
+    }
+
+    let failed = em.b.fresh_label("nar_err");
+    let done = em.b.fresh_label("nar_done");
+    if from_signed != to_signed {
+        em.b.emit2("test", Operand::Reg(reg64(RDX)), Operand::Reg(reg64(RDX)));
+        em.b.jcc_label("js", failed.clone());
+    }
+    if let ValueClass::Int { bits, signed } = rec.ok_layout.class {
+        // The value fits when its lowest bits, extended again, give it back.
+        em.b.emit2("mov", Operand::Reg(reg64(RCX)), Operand::Reg(reg64(RAX)));
+        if bits < 64 {
+            let unused = Operand::Imm(64 - i64::from(bits));
+            let back = if signed { "sar" } else { "shr" };
+            em.b.emit2("shl", Operand::Reg(reg64(RCX)), unused.clone());
+            em.b.emit2(back, Operand::Reg(reg64(RCX)), unused);
+        }
+        em.b.emit2("cmp", Operand::Reg(reg64(RCX)), Operand::Reg(reg64(RAX)));
+        em.b.jcc_label("jne", failed.clone());
+        upper_half(em, RCX, RAX, signed);
+        em.b.emit2("cmp", Operand::Reg(reg64(RCX)), Operand::Reg(reg64(RDX)));
+        em.b.jcc_label("jne", failed.clone());
+    }
+    let payload = res_off + rec.payload_offset as i64;
+    for (tag, layout) in [(0, rec.ok_layout), (1, rec.err_layout)] {
+        let place = Operand::Mem(mem_rbp(res_off, Some(8)));
+        em.b.emit2("mov", place, Operand::Imm(tag));
+        em.b.store_gpr_to_mem(super::emit::RBP, payload, RAX, layout.size.min(8));
+        if layout.size == 16 {
+            em.b.store_gpr_to_mem(super::emit::RBP, payload + 8, RDX, 8);
+        }
+        if tag == 0 {
+            em.b.jmp_label(done.clone());
+            em.b.label(failed.clone());
+        }
+    }
+    em.b.label(done);
+    Ok(())
+}
+
 fn emit_narrow_hook(
     ctx: &mut ModuleContext<'_>,
     em: &mut RoutineEmitter<'_>,
@@ -1306,7 +1375,15 @@ fn emit_narrow_hook(
         )
     })?;
     let rec = ctx.layout.recover_layout(Some(ok_ty), err_ty)?;
-    let (_, src_layout) = peeled_local_info(ctx, em, arg_id)?;
+    let (src_ty, src_layout) = peeled_local_info(ctx, em, arg_id)?;
+    let wide_source = ctx.int128_signedness(src_ty)?;
+    let wide_result = ctx.int128_signedness(ok_ty)?;
+    if wide_source.is_some() || wide_result.is_some() {
+        let (signed, to_signed) = (wide_source, wide_result);
+        return emit_narrow_wide(
+            ctx, em, arg_id, src_layout, signed, to_signed, res_off, &rec,
+        );
+    }
     let ValueClass::Int {
         bits: src_bits,
         signed: src_signed,

@@ -1669,6 +1669,11 @@ pub fn emit_backend_artifact(
     }
     if let Some(board) = config.board() {
         crate::progress::notify(crate::BackendProgressEvent::Codegen);
+        if crate::direct::DirectBackendPreference::from_env()
+            != crate::direct::DirectBackendPreference::Rust
+        {
+            return crate::direct::board::emit_board_image(session, config, board, output_root);
+        }
         let source = emit_generated_crate_skeleton_for_config(session, config)?;
         if config.mode != BackendMode::BuildArtifact {
             return Err(BackendError::new(
@@ -1682,6 +1687,11 @@ pub fn emit_backend_artifact(
         return super::freestanding::build_image(&source, config, board, output_root);
     }
     if config.machine_target.supports_freestanding_c_archive() {
+        if crate::direct::DirectBackendPreference::from_env()
+            != crate::direct::DirectBackendPreference::Rust
+        {
+            return crate::direct::c_archive::emit_c_archive(session, config, output_root);
+        }
         crate::progress::notify(crate::BackendProgressEvent::Codegen);
         let source = emit_generated_crate_skeleton_for_config(session, config)?;
         if config.mode != BackendMode::BuildArtifact {

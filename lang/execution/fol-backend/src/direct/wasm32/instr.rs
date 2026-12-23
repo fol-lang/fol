@@ -5,7 +5,9 @@ use super::{
     BrowserHelperKind, WasmModuleContext, WasmParamInfo, WasmRoutineSig, FUNC_MEMCPY, FUNC_MEMZERO,
     GLOBAL_SP,
 };
-use crate::direct::layout::{align_up, TypeLayout, ValueClass};
+use crate::direct::layout::{align_up, RecoverLayout, TypeLayout, ValueClass, CAPTURE_BYTES};
+use crate::direct::slots::SharedSlots;
+use crate::direct::wide;
 use crate::{BackendError, BackendErrorKind, BackendResult};
 use fol_intrinsics::intrinsic_by_id;
 use fol_lower::{
@@ -25,37 +27,38 @@ enum CmpKind {
     Ge,
 }
 
-struct WasmFrame {
+pub(super) struct WasmFrame {
     local_offsets: HashMap<LoweredLocalId, u32>,
     local_layouts: HashMap<LoweredLocalId, TypeLayout>,
     discard_sret_off: u32,
+    pub(super) foreign_off: u32,
     frame_size: u32,
 }
 
-struct WasmRoutineEmitter<'a> {
+pub(super) struct WasmRoutineEmitter<'a> {
     routine: &'a LoweredRoutine,
     sig: WasmRoutineSig,
-    frame: WasmFrame,
+    pub(super) frame: WasmFrame,
     block_indices: HashMap<LoweredBlockId, usize>,
     is_straight_line: bool,
-    b: WasmBody,
+    pub(super) b: WasmBody,
     sp: Option<u32>,
     pc: Option<u32>,
     ret_val: Option<u32>,
-    p0: u32,
-    p1: u32,
+    pub(super) p0: u32,
+    pub(super) p1: u32,
     p2: u32,
-    v0: u32,
+    pub(super) v0: u32,
     v1: u32,
     v2: u32,
     v3: u32,
     v4: u32,
-    f0: u32,
-    fs0: u32,
+    pub(super) f0: u32,
+    pub(super) fs0: u32,
 }
 
 impl<'a> WasmRoutineEmitter<'a> {
-    fn local_off(&self, id: LoweredLocalId) -> BackendResult<u32> {
+    pub(super) fn local_off(&self, id: LoweredLocalId) -> BackendResult<u32> {
         self.frame.local_offsets.get(&id).copied().ok_or_else(|| {
             BackendError::new(
                 BackendErrorKind::InvalidInput,
@@ -73,7 +76,7 @@ impl<'a> WasmRoutineEmitter<'a> {
         })
     }
 
-    fn local_type(&self, id: LoweredLocalId) -> BackendResult<LoweredTypeId> {
+    pub(super) fn local_type(&self, id: LoweredLocalId) -> BackendResult<LoweredTypeId> {
         self.routine
             .locals
             .get(id)
@@ -98,12 +101,12 @@ impl<'a> WasmRoutineEmitter<'a> {
         })
     }
 
-    fn sp(&self) -> u32 {
+    pub(super) fn sp(&self) -> u32 {
         self.sp
             .expect("shadow stack pointer required when frame_size > 0")
     }
 
-    fn push_slot_addr(&mut self, off: u32) {
+    pub(super) fn push_slot_addr(&mut self, off: u32) {
         if let Some(sp_local) = self.sp {
             self.b.local_get(sp_local);
             if off > 0 {
@@ -134,22 +137,36 @@ fn build_wasm_frame(
         } else {
             TypeLayout::ZERO
         };
-        let align = layout.align.max(1);
-        cursor = align_up(cursor, align);
-        let off = u32::try_from(cursor).map_err(|_| {
+        local_layouts.insert(local.id, layout);
+    }
+    let shared = SharedSlots::new(routine, ctx.workspace.type_table(), &local_layouts);
+    for local in routine.locals.iter() {
+        let layout = local_layouts[&local.id];
+        let place = match shared.offsets.get(&local.id) {
+            Some(&offset) => offset,
+            None => {
+                let place = align_up(cursor.max(shared.bytes), layout.align.max(1));
+                cursor = place.saturating_add(layout.size);
+                place
+            }
+        };
+        let off = u32::try_from(place).map_err(|_| {
             BackendError::new(
                 BackendErrorKind::InvalidInput,
                 "wasm32 frame offset overflow",
             )
         })?;
         local_offsets.insert(local.id, off);
-        local_layouts.insert(local.id, layout);
-        cursor = cursor.saturating_add(layout.size);
     }
+    cursor = cursor.max(shared.bytes);
 
     // Reserve a single scratch sret slot if any call discards an aggregate/recoverable return.
     let mut max_discard_sret = 0u64;
+    let mut max_foreign = 0u64;
     for instr in routine.instructions.iter() {
+        if let LoweredInstrKind::ForeignCall(call) = &instr.kind {
+            max_foreign = max_foreign.max(super::c_abi::scratch_bytes(ctx, call).into());
+        }
         if instr.result.is_some() {
             continue;
         }
@@ -184,7 +201,9 @@ fn build_wasm_frame(
             "wasm32 discard sret offset overflow",
         )
     })?;
-    cursor = cursor.saturating_add(max_discard_sret);
+    cursor = align_up(cursor.saturating_add(max_discard_sret), 8);
+    let foreign_off = cursor as u32;
+    cursor = cursor.saturating_add(max_foreign);
 
     let frame_size = u32::try_from(align_up(cursor, 16)).map_err(|_| {
         BackendError::new(BackendErrorKind::InvalidInput, "wasm32 frame size overflow")
@@ -194,7 +213,7 @@ fn build_wasm_frame(
         return Err(BackendError::new(
             BackendErrorKind::InvalidInput,
             format!(
-                "wasm32 routine '{}' frame size ({frame_size} bytes) exceeds shadow stack capacity ({max_frame} bytes)",
+                "routine '{}' needs a frame of {frame_size} bytes and the stack has {max_frame}",
                 routine.name
             ),
         ));
@@ -204,6 +223,7 @@ fn build_wasm_frame(
         local_offsets,
         local_layouts,
         discard_sret_off,
+        foreign_off,
         frame_size,
     })
 }
@@ -278,20 +298,25 @@ pub fn emit_routine(
     // Prologue: verify unsigned stack headroom, then allocate and zero shadow stack frame.
     if let Some(sp_local) = em.sp {
         let fsz = em.frame.frame_size;
-        em.b.global_get(GLOBAL_SP);
-        em.b.i32_const((fsz + 16) as i32);
-        em.b.i32_lt_u();
-        em.b.if_block(BlockType::Empty);
-        em.b.unreachable();
-        em.b.end();
-        em.b.global_get(GLOBAL_SP);
-        em.b.i32_const(fsz as i32);
-        em.b.i32_sub();
-        em.b.local_tee(sp_local);
-        em.b.global_set(GLOBAL_SP);
-        em.b.local_get(sp_local);
-        em.b.i32_const(fsz as i32);
-        em.b.call(FUNC_MEMZERO);
+        if ctx.native {
+            em.b.reserve(fsz);
+            em.b.local_set(sp_local);
+        } else {
+            em.b.global_get(GLOBAL_SP);
+            em.b.i32_const((fsz + 16) as i32);
+            em.b.i32_lt_u();
+            em.b.if_block(BlockType::Empty);
+            em.b.unreachable();
+            em.b.end();
+            em.b.global_get(GLOBAL_SP);
+            em.b.i32_const(fsz as i32);
+            em.b.i32_sub();
+            em.b.local_tee(sp_local);
+            em.b.global_set(GLOBAL_SP);
+            em.b.local_get(sp_local);
+            em.b.i32_const(fsz as i32);
+            em.b.call(FUNC_MEMZERO);
+        }
     }
 
     // Spill incoming Wasm parameters into shadow stack slots.
@@ -418,7 +443,7 @@ fn peeled_local_info(
 }
 
 /// Pushes the linear-memory `i32` address of `local_id`'s underlying value, dereferencing borrows.
-fn emit_push_value_addr(
+pub(super) fn emit_push_value_addr(
     ctx: &WasmModuleContext<'_>,
     em: &mut WasmRoutineEmitter<'_>,
     local_id: LoweredLocalId,
@@ -506,6 +531,30 @@ fn emit_store_i64_to_slot(em: &mut WasmRoutineEmitter<'_>, off: u32, val_local: 
         4 => em.b.i64_store32(off),
         _ => em.b.i64_store(off),
     }
+}
+
+/// Pushes the halves of a 128-bit integer, the lower one first.
+fn emit_push_wide(
+    ctx: &mut WasmModuleContext<'_>,
+    em: &mut WasmRoutineEmitter<'_>,
+    local: LoweredLocalId,
+) -> BackendResult<()> {
+    for offset in [0, 8] {
+        let _ = emit_push_value_addr(ctx, em, local)?;
+        em.b.i64_load(offset);
+    }
+    Ok(())
+}
+
+/// Pushes the address where a support function stores its result.
+fn emit_push_wide_result(
+    em: &mut WasmRoutineEmitter<'_>,
+    result: LoweredLocalId,
+) -> BackendResult<()> {
+    let offset = em.local_off(result)?;
+    em.push_slot_addr(offset);
+    em.b.i64_extend_i32_u();
+    Ok(())
 }
 
 fn emit_push_f32_peeled(
@@ -689,6 +738,14 @@ fn emit_instruction(
                 return Ok(());
             }
             match op {
+                LoweredOperand::Int(_) | LoweredOperand::UInt(_) if layout.size == 16 => {
+                    let (low, high) = wide::halves(op).unwrap_or_default();
+                    for (offset, half) in [(res_off, low), (res_off + 8, high)] {
+                        em.b.local_get(em.sp());
+                        em.b.i64_const(half);
+                        em.b.i64_store(offset);
+                    }
+                }
                 LoweredOperand::Int(v) => {
                     em.b.i64_const(*v as i64);
                     em.b.local_set(em.v0);
@@ -754,7 +811,7 @@ fn emit_instruction(
                 LoweredOperand::Global(gid) => {
                     let g_addr = ctx.global_addr(*gid)?;
                     em.push_slot_addr(res_off);
-                    em.b.i32_const(g_addr as i32);
+                    ctx.push_address(&mut em.b, g_addr);
                     em.b.i32_const(layout.size as i32);
                     em.b.call(FUNC_MEMCPY);
                 }
@@ -776,7 +833,7 @@ fn emit_instruction(
             if layout.size > 0 {
                 let g_addr = ctx.global_addr(*global)?;
                 em.push_slot_addr(res_off);
-                em.b.i32_const(g_addr as i32);
+                ctx.push_address(&mut em.b, g_addr);
                 em.b.i32_const(layout.size as i32);
                 em.b.call(FUNC_MEMCPY);
             }
@@ -787,7 +844,7 @@ fn emit_instruction(
             let layout = ctx.layout.layout_of(g_ty)?;
             if layout.size > 0 {
                 let g_addr = ctx.global_addr(*global)?;
-                em.b.i32_const(g_addr as i32);
+                ctx.push_address(&mut em.b, g_addr);
                 em.b.local_set(em.p0);
                 emit_copy_local_to_addr_local(ctx, em, *value, em.p0, false, layout.size)?;
             }
@@ -1409,38 +1466,19 @@ fn emit_instruction(
             let Some(res_id) = instr.result else {
                 return Ok(());
             };
-            let table_idx = ctx.ensure_routine_thunk(*target)?;
-            let res_off = em.local_off(res_id)?;
-            em.b.local_get(em.sp());
-            em.b.i32_const(table_idx as i32);
-            em.b.i32_store(res_off);
-            em.b.local_get(em.sp());
-            em.b.i32_const(0);
-            em.b.i32_store(res_off + 4);
-            Ok(())
+            emit_routine_value(ctx, em, res_id, *target, &[])
         }
         LoweredInstrKind::ClosureRef {
             routine: target,
             env,
         } => {
-            if !env.is_empty() {
-                return Err(BackendError::new(
-                    BackendErrorKind::Unsupported,
-                    "capturing closures are unsupported on wasm32",
-                ));
-            }
             let Some(res_id) = instr.result else {
                 return Ok(());
             };
-            let table_idx = ctx.ensure_routine_thunk(*target)?;
-            let res_off = em.local_off(res_id)?;
-            em.b.local_get(em.sp());
-            em.b.i32_const(table_idx as i32);
-            em.b.i32_store(res_off);
-            em.b.local_get(em.sp());
-            em.b.i32_const(0);
-            em.b.i32_store(res_off + 4);
-            Ok(())
+            emit_routine_value(ctx, em, res_id, *target, env)
+        }
+        LoweredInstrKind::ForeignCall(call) => {
+            super::c_abi::emit_foreign_call(ctx, em, instr, call)
         }
         LoweredInstrKind::Call { callee, args, .. } => {
             emit_direct_call(ctx, em, *callee, args, instr.result)
@@ -1468,6 +1506,97 @@ fn emit_instruction(
             BackendErrorKind::Unsupported,
             format!("unsupported MIR instruction {other:?} on wasm32"),
         )),
+    }
+}
+
+/// Stores a routine as a value: its table entry, then the captured scalars.
+fn emit_routine_value(
+    ctx: &mut WasmModuleContext<'_>,
+    em: &mut WasmRoutineEmitter<'_>,
+    result: LoweredLocalId,
+    target: LoweredRoutineId,
+    env: &[LoweredLocalId],
+) -> BackendResult<()> {
+    let refuse = |detail: &str| Err(BackendError::new(BackendErrorKind::Unsupported, detail));
+    if !env.is_empty() && !ctx.library {
+        return refuse("capturing closures are unsupported on wasm32");
+    }
+    let mut bytes = 0;
+    for &captured in env {
+        bytes += em.local_layout(captured)?.size.next_multiple_of(8);
+    }
+    if bytes > CAPTURE_BYTES {
+        return refuse("portable callback capture exceeds four 64-bit words");
+    }
+    let table_idx = ctx.ensure_routine_thunk(target, env.len())?;
+    let res_off = em.local_off(result)?;
+    let mut offset = res_off + 8;
+    for &captured in env {
+        let layout = em.local_layout(captured)?;
+        let ty = ctx.layout.resolve_type_id(em.local_type(captured)?)?;
+        if wide::signedness(ctx.workspace.type_table().get(ty)).is_some() {
+            let from = em.local_off(captured)?;
+            em.push_slot_addr(offset);
+            em.push_slot_addr(from);
+            em.b.i32_const(16);
+            em.b.call(FUNC_MEMCPY);
+            offset += 16;
+            continue;
+        }
+        let Some(kind) = super::val_type_for_layout(layout).filter(|_| !layout.is_aggregate())
+        else {
+            return refuse("portable callback requires captures by scalar value");
+        };
+        em.b.local_get(em.sp());
+        emit_push_scalar(ctx, em, captured, kind)?;
+        match kind {
+            ValType::I32 => em.b.i32_store(offset),
+            ValType::I64 => em.b.i64_store(offset),
+            ValType::F32 => em.b.f32_store(offset),
+            ValType::F64 => em.b.f64_store(offset),
+        }
+        offset += 8;
+    }
+    em.b.local_get(em.sp());
+    em.b.i32_const(table_idx as i32);
+    em.b.i32_store(res_off);
+    em.b.local_get(em.sp());
+    em.b.i32_const(0);
+    em.b.i32_store(res_off + 4);
+    Ok(())
+}
+
+/// Loads a captured scalar from the captures whose address is on the stack.
+pub(super) fn emit_load_captured(b: &mut WasmBody, layout: TypeLayout, offset: u32) {
+    if layout.is_aggregate() {
+        b.i32_const(offset as i32);
+        b.i32_add();
+        return;
+    }
+    match super::val_type_for_layout(layout) {
+        Some(ValType::I64) => b.i64_load(offset),
+        Some(ValType::F32) => b.f32_load(offset),
+        Some(ValType::F64) => b.f64_load(offset),
+        _ => b.i32_load(offset),
+    }
+}
+
+/// Pushes a scalar local as a value of the given type.
+pub(super) fn emit_push_scalar(
+    ctx: &mut WasmModuleContext<'_>,
+    em: &mut WasmRoutineEmitter<'_>,
+    local: LoweredLocalId,
+    kind: ValType,
+) -> BackendResult<()> {
+    match kind {
+        ValType::F32 => emit_push_f32_peeled(ctx, em, local),
+        ValType::F64 => emit_push_f64_peeled(ctx, em, local),
+        ValType::I64 => emit_push_i64_peeled(ctx, em, local).map(|_| ()),
+        ValType::I32 => {
+            emit_push_i64_peeled(ctx, em, local)?;
+            em.b.i32_wrap_i64();
+            Ok(())
+        }
     }
 }
 
@@ -1526,9 +1655,14 @@ fn emit_indirect_call(
         em.push_slot_addr(sret_off);
     }
 
-    // Push env_ptr from [callee + 4].
+    // Push the captures: inside the value in a library, else its env_ptr.
     em.b.local_get(em.p2);
-    em.b.i32_load(4);
+    if ctx.library {
+        em.b.i32_const(8);
+        em.b.i32_add();
+    } else {
+        em.b.i32_load(4);
+    }
 
     emit_push_call_args(ctx, em, &base_sig.params, args)?;
 
@@ -1557,17 +1691,7 @@ fn emit_push_call_args(
             em.b.local_get(em.sp());
             em.b.i32_load(arg_off);
         } else {
-            match wt {
-                ValType::F32 => emit_push_f32_peeled(ctx, em, arg_id)?,
-                ValType::F64 => emit_push_f64_peeled(ctx, em, arg_id)?,
-                ValType::I64 => {
-                    emit_push_i64_peeled(ctx, em, arg_id)?;
-                }
-                ValType::I32 => {
-                    emit_push_i64_peeled(ctx, em, arg_id)?;
-                    em.b.i32_wrap_i64();
-                }
-            }
+            emit_push_scalar(ctx, em, arg_id, wt)?;
         }
     }
     Ok(())
@@ -1652,10 +1776,44 @@ fn emit_binary_op(
         return emit_compare(ctx, em, left, right, kind, res_id);
     }
 
-    let (_, lhs_layout) = peeled_local_info(ctx, em, left)?;
+    let (lhs_ty, lhs_layout) = peeled_local_info(ctx, em, left)?;
     let skip_ov = proven_safe || !ctx.overflow_checks;
 
+    if let Some(signed) = wide::signedness(ctx.workspace.type_table().get(lhs_ty)) {
+        let Some(res_id) = result else { return Ok(()) };
+        let (name, mode) = wide::binary(op, signed, !skip_ov).ok_or_else(|| {
+            BackendError::new(
+                BackendErrorKind::Unsupported,
+                format!("unsupported 128-bit binary op {op:?} on wasm32"),
+            )
+        })?;
+        let function = ctx.support(name)?;
+        emit_push_wide_result(em, res_id)?;
+        emit_push_wide(ctx, em, left)?;
+        emit_push_wide(ctx, em, right)?;
+        em.b.i64_const(mode);
+        em.b.call(function);
+        return Ok(());
+    }
+
     match lhs_layout.class {
+        ValueClass::Float { bits } if op == LoweredBinaryOp::Mod => {
+            let Some(res_id) = result else { return Ok(()) };
+            let function = ctx.support(wide::FLOAT_REM)?;
+            for operand in [left, right] {
+                if bits == 32 {
+                    emit_push_f32_peeled(ctx, em, operand)?;
+                    em.b.f64_promote_f32();
+                } else {
+                    emit_push_f64_peeled(ctx, em, operand)?;
+                }
+                em.b.i64_reinterpret_f64();
+            }
+            em.b.call(function);
+            em.b.f64_reinterpret_i64();
+            em.b.local_set(em.f0);
+            emit_store_f64_to_res(em, res_id, em.f0)
+        }
         ValueClass::Float { bits: 32 } => {
             emit_push_f32_peeled(ctx, em, left)?;
             emit_push_f32_peeled(ctx, em, right)?;
@@ -2069,8 +2227,21 @@ fn emit_unary_op(
     result: Option<LoweredLocalId>,
     proven_safe: bool,
 ) -> BackendResult<()> {
-    let (_, layout) = peeled_local_info(ctx, em, operand)?;
+    let (ty, layout) = peeled_local_info(ctx, em, operand)?;
     let skip_ov = proven_safe || !ctx.overflow_checks;
+
+    let signed = wide::signedness(ctx.workspace.type_table().get(ty));
+    if let (LoweredUnaryOp::Neg, Some(signed)) = (op, signed) {
+        let Some(res_id) = result else { return Ok(()) };
+        let function = ctx.support(wide::SUB)?;
+        emit_push_wide_result(em, res_id)?;
+        em.b.i64_const(0);
+        em.b.i64_const(0);
+        emit_push_wide(ctx, em, operand)?;
+        em.b.i64_const(wide::overflow_mode(!skip_ov, signed));
+        em.b.call(function);
+        return Ok(());
+    }
 
     match (op, layout.class) {
         (LoweredUnaryOp::Neg, ValueClass::Float { bits: 32 }) => {
@@ -2543,6 +2714,33 @@ fn emit_runtime_hook(
     })?;
     let name = entry.name;
 
+    if ctx.native && name.starts_with("board_") {
+        for &arg in args {
+            emit_push_i64_peeled(ctx, em, arg)?;
+        }
+        let layout = match res {
+            Some(res_id) => em.local_layout(res_id)?,
+            None => TypeLayout::ZERO,
+        };
+        let result = match name {
+            "board_uart_try_read" => Some(ValType::I64),
+            _ => Some(ValType::I32),
+        };
+        let index = ctx.board_hook(name, args.len(), result);
+        em.b.call(index);
+        let Some(res_id) = res.filter(|_| !layout.is_zero_sized()) else {
+            em.b.drop_val();
+            return Ok(());
+        };
+        if result == Some(ValType::I32) {
+            em.b.i64_extend_i32_u();
+        }
+        em.b.local_set(em.v0);
+        let res_off = em.local_off(res_id)?;
+        emit_store_i64_to_slot(em, res_off, em.v0, layout.size);
+        return Ok(());
+    }
+
     match name {
         "browser_resize" => {
             let fidx = ctx.ensure_browser_helper(BrowserHelperKind::Resize);
@@ -2634,9 +2832,13 @@ fn emit_runtime_hook(
             let Some(res_id) = res else { return Ok(()) };
             let res_off = em.local_off(res_id)?;
             let res_layout = em.local_layout(res_id)?;
-            emit_push_i64_peeled(ctx, em, args[0])?;
+            let source = emit_push_i64_peeled(ctx, em, args[0])?;
             em.b.local_set(em.v0);
             emit_store_i64_to_slot(em, res_off, em.v0, res_layout.size);
+            if res_layout.size == 16 {
+                emit_upper_half(em, source);
+                emit_store_i64_to_slot(em, res_off + 8, em.v1, 8);
+            }
             Ok(())
         }
         "narrow" => emit_narrow_hook(ctx, em, args[0], res),
@@ -3015,6 +3217,92 @@ fn emit_runtime_hook(
     }
 }
 
+/// Sets `v1` to the upper half of the integer in `v0`.
+fn emit_upper_half(em: &mut WasmRoutineEmitter<'_>, layout: TypeLayout) {
+    if matches!(layout.class, ValueClass::Int { signed: true, .. }) {
+        em.b.local_get(em.v0);
+        em.b.i64_const(63);
+        em.b.i64_shr_s();
+    } else {
+        em.b.i64_const(0);
+    }
+    em.b.local_set(em.v1);
+}
+
+/// Narrows from or to a 128-bit integer.
+fn emit_narrow_wide(
+    ctx: &mut WasmModuleContext<'_>,
+    em: &mut WasmRoutineEmitter<'_>,
+    source: LoweredLocalId,
+    result: LoweredLocalId,
+    rec: &RecoverLayout,
+) -> BackendResult<()> {
+    let offset = em.local_off(result)?;
+    let (from, from_layout) = peeled_local_info(ctx, em, source)?;
+    let to = ctx.peel_borrowed(em.local_type(result)?)?;
+    let is_signed = |ty, layout: TypeLayout| {
+        wide::signedness(ctx.workspace.type_table().get(ty))
+            .unwrap_or(matches!(layout.class, ValueClass::Int { signed: true, .. }))
+    };
+    let from_signed = is_signed(from, from_layout);
+    let to_signed = is_signed(to, rec.ok_layout);
+    if from_layout.size == 16 {
+        emit_push_wide(ctx, em, source)?;
+        em.b.local_set(em.v1);
+        em.b.local_set(em.v0);
+    } else {
+        emit_push_i64_peeled(ctx, em, source)?;
+        em.b.local_set(em.v0);
+        emit_upper_half(em, from_layout);
+    }
+
+    em.b.i32_const(0);
+    if from_signed != to_signed {
+        em.b.local_get(em.v1);
+        em.b.i64_const(0);
+        em.b.i64_lt_s();
+        em.b.i32_or();
+    }
+    if let ValueClass::Int { bits, signed } = rec.ok_layout.class {
+        // The value fits when its lowest bits, extended again, give it back.
+        em.b.local_get(em.v0);
+        emit_canonicalize_top_i64(&mut em.b, bits, signed);
+        em.b.local_tee(em.v2);
+        em.b.local_get(em.v0);
+        em.b.i64_ne();
+        em.b.i32_or();
+        if signed {
+            em.b.local_get(em.v2);
+            em.b.i64_const(63);
+            em.b.i64_shr_s();
+        } else {
+            em.b.i64_const(0);
+        }
+        em.b.local_get(em.v1);
+        em.b.i64_ne();
+        em.b.i32_or();
+    }
+    em.b.local_set(em.p0);
+    em.b.local_get(em.sp());
+    em.b.local_get(em.p0);
+    em.b.i32_store8(offset);
+
+    let payload = offset + rec.payload_offset as u32;
+    em.b.local_get(em.p0);
+    em.b.if_block(BlockType::Empty);
+    for (index, layout) in [rec.err_layout, rec.ok_layout].into_iter().enumerate() {
+        if index == 1 {
+            em.b.else_block();
+        }
+        emit_store_i64_to_slot(em, payload, em.v0, layout.size);
+        if layout.size == 16 {
+            emit_store_i64_to_slot(em, payload + 8, em.v1, 8);
+        }
+    }
+    em.b.end();
+    Ok(())
+}
+
 fn emit_narrow_hook(
     ctx: &mut WasmModuleContext<'_>,
     em: &mut WasmRoutineEmitter<'_>,
@@ -3032,6 +3320,9 @@ fn emit_narrow_hook(
     })?;
     let rec = ctx.layout.recover_layout(Some(ok_ty), err_ty)?;
     let (_, src_layout) = peeled_local_info(ctx, em, arg_id)?;
+    if src_layout.size == 16 || rec.ok_layout.size == 16 {
+        return emit_narrow_wide(ctx, em, arg_id, res_id, &rec);
+    }
     let ValueClass::Int {
         bits: src_bits,
         signed: src_signed,
@@ -3702,6 +3993,7 @@ fn emit_cmp_scalar_at_offset(
     if layout.is_zero_sized() {
         return Ok(());
     }
+    let ty = ctx.workspace.type_table().get(resolved_ty).cloned();
     match layout.class {
         ValueClass::Int { signed, .. } => {
             b.local_get(0);
@@ -3792,6 +4084,25 @@ fn emit_cmp_scalar_at_offset(
             b.end();
         }
         ValueClass::Void => {}
+        ValueClass::Aggregate if wide::signedness(ty.as_ref()).is_some() => {
+            let compare = ctx.support(wide::COMPARE)?;
+            for operand in [0, 1] {
+                for half in [0, 8] {
+                    b.local_get(operand);
+                    b.i64_load(offset + half);
+                }
+            }
+            b.i64_const(i64::from(wide::signedness(ty.as_ref()) == Some(true)));
+            b.call(compare);
+            b.local_tee(l0);
+            b.i64_const(0);
+            b.i64_ne();
+            b.if_block(BlockType::Empty);
+            b.local_get(l0);
+            b.i32_wrap_i64();
+            b.ret();
+            b.end();
+        }
         ValueClass::Aggregate => {
             return Err(BackendError::new(
                 BackendErrorKind::Unsupported,

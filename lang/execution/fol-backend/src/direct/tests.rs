@@ -167,9 +167,11 @@ pro[] deepest(n: int): int = {
     return n + 1;
 };
 pro[] middle(n: int): int = {
+    var[mut] cells: arr[int, 1200];
+    cells[n] = n;
     var text: str = "x" + .int_to_str(n);
     var next: int = deepest(n);
-    return next + .len(text);
+    return next + .len(text) + cells[n];
 };
 pro[] down(n: int): int = {
     if (n == 0) { return middle(5); };
@@ -2043,6 +2045,32 @@ pro[] main(): int = {
     .echo(ua % 9);
     .echo(ua > ub);
     .echo(ub < ua);
+
+    var fits: int = .narrow(b % 1000000007) || -1;
+    .echo(fits);
+    var high: int = .narrow(a) || -2;
+    .echo(high);
+    var below: u128 = .narrow(neg_a) || 3;
+    .echo(below);
+    var same: i128 = .narrow(ua) || 4;
+    .echo(same);
+    var top: u128 = 340282366920938463463374607431768211455;
+    var over: i128 = .narrow(top) || 5;
+    .echo(over);
+    var least: i8 = .narrow(neg_a / 781250000000000000) || 6;
+    .echo(least);
+    var past: i8 = .narrow(a / 781250000000000000) || 7;
+    .echo(past);
+    var limit: i128 = 18446744073709551615;
+    var most: u64 = .narrow(limit) || 9;
+    .echo(most);
+    var beyond: u64 = .narrow(limit + 1) || 10;
+    .echo(beyond);
+    var negative: i64 = .narrow(top) || 11;
+    .echo(negative);
+    var start: int = -9;
+    var wrapped: u128 = .narrow(start) || 8;
+    .echo(wrapped);
     return 0;
 };
 "#,
@@ -16007,6 +16035,7 @@ mod wasm32_direct_tests {
     use super::*;
     use crate::direct::{
         check_wasm32_direct_eligibility, emit_direct_browser_wasm_module, emit_wasm32_module,
+        thumb::tests::agrees_with_webassembly,
     };
     use crate::emit::wasm::seal_module;
     use crate::testing::lowered_workspace_from_browser_wasm_entry_path;
@@ -16076,6 +16105,9 @@ mod wasm32_direct_tests {
             sealed, bytes,
             "wasm32 module for '{name}' must be pre-sealed"
         );
+        if name != "wasm_browser_arena" {
+            agrees_with_webassembly(&session, &cfg, &plan, &bytes);
+        }
         bytes
     }
 
@@ -16291,6 +16323,109 @@ expectTrap(() => call(6, 1n, 2n, 99n), "assert false");
 // Subsequent calls after traps must still work with intact shadow stack.
 assertEq(call(7, 12), 144n, "fib(12) after traps");
 assertEq(call(6, 5n, 5n, 77n), 77n, "assert true after traps");
+"#,
+        );
+    }
+
+    #[test]
+    fn wasm32_direct_128_bit_integers_and_float_remainders() {
+        let src = r#"
+con[exp] SHIFT: i128 = 18446744073709551616;
+pro[] wide(high, low: int): i128 = {
+    var h: i128 = .widen(high);
+    var l: i128 = .widen(low);
+    return h * SHIFT + l;
+};
+pro[] part(value: i128, upper: bol): int = {
+    var[mut] rest: i128 = value % SHIFT;
+    if (rest < 0) { rest = rest + SHIFT; };
+    if (upper) {
+        var above: int = .narrow((value - rest) / SHIFT) || 0;
+        return above;
+    };
+    if (rest >= 9223372036854775808) { rest = rest - SHIFT; };
+    var below: int = .narrow(rest) || 0;
+    return below;
+};
+pro[] order(x, y: i128): int = {
+    var[mut] found: int = 0;
+    if (x < y) { found = found + 1; };
+    if (x <= y) { found = found + 2; };
+    if (x > y) { found = found + 4; };
+    if (x >= y) { found = found + 8; };
+    if (x == y) { found = found + 16; };
+    return found;
+};
+pro[] main(op, a, b, c: int): int = {
+    var x: i128 = wide(a * 1234567890123, b * 998877665544332211);
+    var y: i128 = wide(c - 5, b * 3 + 1);
+    var z: i128 = .widen(c * 7919);
+    var[mut] value: i128 = 0;
+    var kind: int = op / 2;
+    if (kind == 0) { value = x + y; };
+    if (kind == 1) { value = x - y; };
+    if (kind == 2) { value = x / y; };
+    if (kind == 3) { value = x % y; };
+    if (kind == 4) { value = x / z; };
+    if (kind == 5) { value = x % z; };
+    if (kind == 6) { value = y * z; };
+    if (kind == 7) { value = -x; };
+    if (kind == 8) { value = x * y; };
+    if (kind == 9) { return order(x, y); };
+    if (kind == 10) {
+        var u: u128 = .narrow(x) || 0;
+        var v: u128 = .narrow(y) || 1;
+        var mixed: i128 = .narrow(u / 3 + u % v) || 0;
+        value = mixed;
+    };
+    if (kind == 11) {
+        var fits: int = .narrow(x) || -1;
+        return fits;
+    };
+    if (kind == 12) {
+        var small: i8 = .narrow(z) || 0;
+        var back: int = .widen(small);
+        return back;
+    };
+    if (kind == 13) {
+        var left: flt = .int_to_flt(a * 1000003) / 8.0;
+        var right: flt = .int_to_flt(b) / 1024.0;
+        return .flt_bits(left % right);
+    };
+    return part(value, op % 2 == 1);
+};
+"#;
+        let bytes = compile_wasm32_module("wasm_wide", src);
+        run_wasm_js(
+            "wasm_wide",
+            &bytes,
+            r#"
+const wrap = (value) => BigInt.asIntN(128, value);
+const bits = (value) => new BigInt64Array(new Float64Array([value]).buffer)[0];
+const S = 1n << 64n;
+for (const [a, b, c] of [[7n, 3n, 5n], [-9n, 4n, 2n], [0n, 9n, -5n], [900n, -3n, 6n], [-1n, 1n, 1n],
+                         [5n, -8n, -4000n], [3000000n, 2n, 77n], [0n, 2n, 5n], [2n, 0n, 4n]]) {
+  const x = a * 1234567890123n * S + b * 998877665544332211n;
+  const y = (c - 5n) * S + b * 3n + 1n;
+  const z = c * 7919n;
+  const div = (p, q) => q === 0n ? null : p / q;
+  const rem = (p, q) => q === 0n ? null : p % q;
+  const u = x < 0n ? 0n : x, v = y < 0n ? 1n : y;
+  const order = (x < y ? 1n : 0n) + (x <= y ? 2n : 0n) + (x > y ? 4n : 0n) + (x >= y ? 8n : 0n) + (x === y ? 16n : 0n);
+  const values = [x + y, x - y, div(x, y), rem(x, y), div(x, z), rem(x, z), y * z, -x, x * y];
+  const label = a + " " + b + " " + c;
+  for (let op = 0; op < values.length * 2; op++) {
+    const value = values[op >> 1];
+    if (value === null || wrap(value) !== value) expectTrap(() => call(op, a, b, c), op + " of " + label);
+    else assertEq(call(op, a, b, c), BigInt.asIntN(64, op % 2 ? value >> 64n : value), op + " of " + label);
+  }
+  assertEq(call(18, a, b, c), order, "order of " + label);
+  if (v !== 0n) assertEq(call(20, a, b, c), BigInt.asIntN(64, u / 3n + u % v), "unsigned " + label);
+  assertEq(call(22, a, b, c), BigInt.asIntN(64, x) === x ? x : -1n, "narrow " + label);
+  assertEq(call(24, a, b, c), BigInt.asIntN(8, z) === z ? z : 0n, "narrow8 " + label);
+  const float = (Number(a * 1000003n) / 8) % (Number(b) / 1024);
+  if (!Number.isNaN(float)) assertEq(call(26, a, b, c), bits(float), "float " + label);
+}
 "#,
         );
     }
@@ -16655,19 +16790,19 @@ assertEq(call(2), 4n, "pages == 4");
         let err = check_wasm32_direct_eligibility(&bad_sig_sess, &cfg).unwrap_err();
         assert_eq!(err.code, "wasm32-entry-signature");
 
-        // Reject i128 cleanly.
-        let bad_i128_dir = fol_testkit::TempFixture::new("wasm_bad_i128");
-        fs::create_dir_all(bad_i128_dir.path()).unwrap();
-        let bad_i128_entry = bad_i128_dir.path().join("main.fol");
+        // Reject text cleanly.
+        let bad_text_dir = fol_testkit::TempFixture::new("wasm_bad_text");
+        fs::create_dir_all(bad_text_dir.path()).unwrap();
+        let bad_text_entry = bad_text_dir.path().join("main.fol");
         fs::write(
-            &bad_i128_entry,
-            "pro[] main(op, a, b, c: int): int = { var x: i128 = .widen(a); return b; };",
+            &bad_text_entry,
+            "pro[] main(op, a, b, c: int): int = { var x: str = \"a\"; return b; };",
         )
         .unwrap();
-        let bad_i128_ws = lowered_workspace_from_browser_wasm_entry_path(&bad_i128_entry);
-        let bad_i128_sess = BackendSession::new(bad_i128_ws);
-        let err_i128 = check_wasm32_direct_eligibility(&bad_i128_sess, &cfg).unwrap_err();
-        assert_eq!(err_i128.code, "pure-fol-int128");
+        let bad_text_ws = lowered_workspace_from_browser_wasm_entry_path(&bad_text_entry);
+        let bad_text_sess = BackendSession::new(bad_text_ws);
+        let err_text = check_wasm32_direct_eligibility(&bad_text_sess, &cfg).unwrap_err();
+        assert_eq!(err_text.code, "pure-fol-str");
     }
 
     #[test]
@@ -17302,6 +17437,7 @@ assertEq(call(2), 4n, "pages == 4");
         let cfg = wasm32_config("cmp");
         let plan = check_wasm32_direct_eligibility(&sess, &cfg).expect("cmp plan");
         let bytes = emit_wasm32_module(&sess, &cfg, &plan).expect("cmp wasm");
+        agrees_with_webassembly(&sess, &cfg, &plan, &bytes);
         assert_eq!(seal_module(&bytes).unwrap(), bytes);
         run_wasm_js(
             "wasm_agg_cmp",
@@ -17455,6 +17591,7 @@ assertEq(call(1, 27n), 42n, "mutable global COUNTER += 27");
         let cfg = wasm32_config("null_indirect");
         let plan = check_wasm32_direct_eligibility(&sess, &cfg).expect("eligible");
         let bytes = emit_wasm32_module(&sess, &cfg, &plan).expect("emit wasm");
+        agrees_with_webassembly(&sess, &cfg, &plan, &bytes);
         assert_eq!(seal_module(&bytes).unwrap(), bytes);
         run_wasm_js(
             "wasm_null_indirect",
@@ -17798,6 +17935,7 @@ assertEq(call(0), 77n, "recovers after CallIndirect trap");
         let cfg = wasm32_config("zst");
         let plan = check_wasm32_direct_eligibility(&sess, &cfg).expect("zst eligible");
         let bytes = emit_wasm32_module(&sess, &cfg, &plan).expect("zst wasm");
+        agrees_with_webassembly(&sess, &cfg, &plan, &bytes);
         assert_eq!(seal_module(&bytes).unwrap(), bytes);
         run_wasm_js(
             "wasm_zst",
@@ -17850,7 +17988,7 @@ pro[] main(op, a, b, c: int): int = {
         let plan = check_wasm32_direct_eligibility(&huge_sess, &cfg).expect("eligible");
         let err = emit_wasm32_module(&huge_sess, &cfg, &plan).unwrap_err();
         assert!(
-            err.message().contains("exceeds shadow stack capacity"),
+            err.message().contains("needs a frame of"),
             "unexpected error: {err}"
         );
     }

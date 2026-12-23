@@ -63,9 +63,8 @@ impl std::error::Error for TargetToolchainError {}
 
 /// Verify that the selected target can actually be compiled for.
 ///
-/// A host build is always fine and skips the probe, so the cost falls only on
-/// cross builds. Without `rustc` only the direct backend can run, and it
-/// reports its own unsupported targets.
+/// Host builds and the targets that the direct backend emits itself need no
+/// Rust toolchain. Other targets are looked up in the one on `PATH`.
 pub fn ensure_target_toolchain_available(
     target: &fol_types::ResolvedTarget,
 ) -> Result<(), TargetToolchainError> {
@@ -74,7 +73,7 @@ pub fn ensure_target_toolchain_available(
     }
     let direct = crate::direct::DirectBackendPreference::from_env()
         != crate::direct::DirectBackendPreference::Rust;
-    if direct && target.execution() == fol_types::TargetExecution::BrowserWasm {
+    if direct && (target.execution().is_portable() || target.os() == fol_types::TargetOs::Linux) {
         return Ok(());
     }
     match ensure_rust_target_toolchain_available(target) {

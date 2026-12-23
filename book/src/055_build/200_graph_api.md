@@ -187,7 +187,8 @@ select or initialize a board. Compile the generated header with a little-endian
 Thumbv7E-M compiler using base AAPCS, not the VFP register calling convention.
 The library supports fixed-width scalar and record exports without a hosted
 runtime. Ordinary errors return a status; a panic raises a CPU fault. The
-final firmware supplies its own exception handlers, startup and memory routines.
+final firmware supplies its own exception handlers, startup and memory routines,
+and the compiler helpers (`libgcc`) that an imported C provider refers to.
 
 Returns an `Artifact` handle.
 
