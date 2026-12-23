@@ -4530,8 +4530,8 @@ fn unorderable_container_member_error(
     } else {
         format!(
             "{role} must be orderable, but this type has (or transitively contains) a \
-             'flt', 'ptr[weak, T]', 'chn[tx, T]', or a routine type, which have no ordering; sets and maps are \
-             'BTreeSet'/'BTreeMap'-backed and require orderable members/keys"
+             'flt', 'ptr[weak, T]', 'chn[tx, T]', or a routine type, which have no ordering; sets and maps keep \
+             their members and keys sorted"
         )
     };
     match origin {
