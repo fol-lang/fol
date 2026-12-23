@@ -4,12 +4,12 @@ use super::layout::LayoutCache;
 use crate::{BackendConfig, BackendMode, BackendProductKind, BackendSession};
 use fol_intrinsics::{intrinsic_by_id, IntrinsicArity};
 use fol_lower::{
-    ContainerMutateOp, FinalizeEachForm, LoweredAsmSpec, LoweredBinaryOp, LoweredBuiltinType,
-    LoweredForeignCall, LoweredGlobal, LoweredGlobalId, LoweredGlobalInit, LoweredInstr,
-    LoweredInstrKind, LoweredLinearKind, LoweredLocalId, LoweredOperand, LoweredPackage,
-    LoweredPlaceProj, LoweredQueryRelation, LoweredRoutine, LoweredRoutineId, LoweredTerminator,
-    LoweredType, LoweredTypeDeclKind, LoweredTypeId, LoweredUnaryOp, LoweredVariantLayout,
-    LoweredWorkspace, RelationOp,
+    FinalizeEachForm, LoweredAsmSpec, LoweredBinaryOp, LoweredBuiltinType, LoweredForeignCall,
+    LoweredGlobal, LoweredGlobalId, LoweredGlobalInit, LoweredInstr, LoweredInstrKind,
+    LoweredLinearKind, LoweredLocalId, LoweredOperand, LoweredPackage, LoweredPlaceProj,
+    LoweredQueryRelation, LoweredRoutine, LoweredRoutineId, LoweredTerminator, LoweredType,
+    LoweredTypeDeclKind, LoweredTypeId, LoweredUnaryOp, LoweredVariantLayout, LoweredWorkspace,
+    RelationOp,
 };
 use fol_resolver::{PackageIdentity, SymbolId};
 use fol_types::{FloatWidth, IntWidth, ObjectFormat, TargetArch, TargetExecution};
@@ -1432,7 +1432,7 @@ fn validate_direct_abi_export_surface(
             validate_direct_abi_type(
                 table,
                 param.type_id,
-                false,
+                Crossing::In,
                 false,
                 true,
                 &mut needs_runtime,
@@ -1442,7 +1442,7 @@ fn validate_direct_abi_export_surface(
         validate_direct_abi_type(
             table,
             routine.result,
-            true,
+            Crossing::Out,
             true,
             true,
             &mut needs_runtime,
@@ -1452,7 +1452,7 @@ fn validate_direct_abi_export_surface(
             validate_direct_abi_type(
                 table,
                 *error_type,
-                true,
+                Crossing::Out,
                 false,
                 true,
                 &mut needs_runtime,
@@ -1497,10 +1497,21 @@ fn validate_direct_abi_export_surface(
     Ok((exported_routines, needs_runtime))
 }
 
+/// The way a value crosses the C boundary.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Crossing {
+    /// From C into FOL.
+    In,
+    /// From FOL to C, which keeps it.
+    Out,
+    /// From FOL to a C callback, for the length of the call.
+    Lent,
+}
+
 fn validate_direct_abi_type(
     table: &fol_abi::AbiTypeTable,
     id: fol_abi::AbiTypeId,
-    outbound: bool,
+    crossing: Crossing,
     allow_void: bool,
     top_level: bool,
     needs_runtime: &mut bool,
@@ -1527,11 +1538,11 @@ fn validate_direct_abi_type(
             fol_abi::AbiScalar::Float(_) | fol_abi::AbiScalar::Bool | fol_abi::AbiScalar::Char,
         )) => Ok(()),
         Some(fol_abi::AbiType::Void) if allow_void => Ok(()),
-        Some(fol_abi::AbiType::BorrowedString) if !outbound => {
+        Some(fol_abi::AbiType::BorrowedString) if crossing != Crossing::Out => {
             *needs_runtime = true;
             Ok(())
         }
-        Some(fol_abi::AbiType::OpaqueHandle { .. }) if outbound || top_level => {
+        Some(fol_abi::AbiType::OpaqueHandle { .. }) if crossing != Crossing::In || top_level => {
             *needs_runtime = true;
             Ok(())
         }
@@ -1540,27 +1551,31 @@ fn validate_direct_abi_type(
             result,
             context,
             keeper_record,
-        }) if !outbound
+        }) if crossing == Crossing::In
             && top_level
             && *context == fol_abi::CallbackContextSlot::First
             && keeper_record.is_none() =>
         {
             for &cb_param in parameters {
-                if matches!(table.get(cb_param), Some(fol_abi::AbiType::BorrowedString)) {
-                    *needs_runtime = true;
-                    continue;
-                }
                 validate_direct_abi_type(
                     table,
                     cb_param,
-                    true,
+                    Crossing::Lent,
                     false,
                     false,
                     needs_runtime,
                     visiting,
                 )?;
             }
-            validate_direct_abi_type(table, *result, false, true, false, needs_runtime, visiting)
+            validate_direct_abi_type(
+                table,
+                *result,
+                Crossing::In,
+                true,
+                false,
+                needs_runtime,
+                visiting,
+            )
         }
         Some(fol_abi::AbiType::Record { fields, align, .. }) => {
             if align.is_some_and(|a| a > 16) {
@@ -1576,7 +1591,7 @@ fn validate_direct_abi_type(
                     validate_direct_abi_type(
                         table,
                         field.type_id,
-                        outbound,
+                        crossing,
                         false,
                         false,
                         needs_runtime,
@@ -1601,7 +1616,7 @@ fn validate_direct_abi_type(
                         validate_direct_abi_type(
                             table,
                             payload,
-                            outbound,
+                            crossing,
                             false,
                             false,
                             needs_runtime,
@@ -1797,14 +1812,8 @@ impl<'a> EligibilityChecker<'a> {
                             }
                         }
                     }
-                    if let Some(err_ty) = sig.error_type {
+                    if sig.error_type.is_some() {
                         self.needs_runtime_archive = true;
-                        if !self.is_scalar_or_str(err_ty)? {
-                            return Err(DirectIneligibleReason::new(
-                                "entry-aggregate-error",
-                                "entry routine recoverable error type is an aggregate",
-                            ));
-                        }
                     }
                 }
             }
@@ -2683,34 +2692,48 @@ impl<'a> EligibilityChecker<'a> {
                     ));
                 }
             }
-            LoweredType::Optional { inner } => {
-                self.validate_global_storage_type(*inner, active)?;
+            LoweredType::Optional { inner }
+            | LoweredType::Error { inner: Some(inner) }
+            | LoweredType::Vector {
+                element_type: inner,
             }
-            LoweredType::Error { inner } => {
-                if let Some(inner_ty) = inner {
-                    self.validate_global_storage_type(*inner_ty, active)?;
+            | LoweredType::Sequence {
+                element_type: inner,
+            }
+            | LoweredType::Array {
+                element_type: inner,
+                size: Some(_),
+            } => self.validate_global_storage_type(*inner, active)?,
+            LoweredType::Error { inner: None } => {}
+            LoweredType::Set {
+                member_types: parts,
+            }
+            | LoweredType::Relation { columns: parts } => {
+                for part in parts {
+                    self.validate_global_storage_type(*part, active)?;
                 }
             }
-            LoweredType::Array {
-                element_type,
-                size: Some(_),
+            LoweredType::Map {
+                key_type,
+                value_type,
             } => {
-                self.validate_global_storage_type(*element_type, active)?;
+                self.validate_global_storage_type(*key_type, active)?;
+                self.validate_global_storage_type(*value_type, active)?;
             }
             LoweredType::Record { fields, .. } => {
                 for field_ty in fields.values() {
                     self.validate_global_storage_type(*field_ty, active)?;
                 }
             }
+            LoweredType::Entry { variants } => {
+                for payload in variants.values().flatten() {
+                    self.validate_global_storage_type(*payload, active)?;
+                }
+            }
             LoweredType::ForeignHandle { .. } => {}
             LoweredType::ForeignRecord { fields, .. } => {
                 for (_, field_ty) in fields {
                     self.validate_global_storage_type(*field_ty, active)?;
-                }
-            }
-            LoweredType::Relation { columns } => {
-                for col_ty in columns {
-                    self.validate_global_storage_type(*col_ty, active)?;
                 }
             }
             _ => {
@@ -2863,33 +2886,7 @@ impl<'a> EligibilityChecker<'a> {
                 }
                 self.needs_runtime_archive = true;
             }
-            LoweredInstrKind::ContainerMutate { base, path, op, .. } => {
-                match op {
-                    ContainerMutateOp::VecSort => {
-                        let elem_ty = self.resolve_vec_element_type(routine, *base, path)?;
-                        if !self.is_supported_vec_sort_element(elem_ty)? {
-                            return Err(DirectIneligibleReason::new(
-                                "instr-vec-sort-elem-type",
-                                "vec.sort() requires i64, u64, or f64 element type in direct backend",
-                            ));
-                        }
-                    }
-                    ContainerMutateOp::MapInsert
-                    | ContainerMutateOp::MapGet
-                    | ContainerMutateOp::MapRemove
-                    | ContainerMutateOp::MapContains
-                    | ContainerMutateOp::MapClear
-                    | ContainerMutateOp::MapKeys
-                    | ContainerMutateOp::MapValues
-                    | ContainerMutateOp::VecPush
-                    | ContainerMutateOp::VecPop
-                    | ContainerMutateOp::VecInsertAt
-                    | ContainerMutateOp::VecRemoveAt
-                    | ContainerMutateOp::VecClear
-                    | ContainerMutateOp::VecTruncate
-                    | ContainerMutateOp::VecSwap
-                    | ContainerMutateOp::VecReserve => {}
-                }
+            LoweredInstrKind::ContainerMutate { .. } => {
                 self.needs_runtime_archive = true;
             }
             LoweredInstrKind::Call {
@@ -2901,6 +2898,9 @@ impl<'a> EligibilityChecker<'a> {
                 }
             }
             LoweredInstrKind::CallIndirect { error_type, .. } => {
+                if !is_pure_fol_arch(self.arch) && !self.abi_trap_containment {
+                    self.needs_runtime_archive = true;
+                }
                 if let Some(err_ty) = error_type {
                     self.validate_type(*err_ty)?;
                 }
@@ -3964,18 +3964,8 @@ impl<'a> EligibilityChecker<'a> {
         Ok(matches!(
             self.workspace.type_table().get(resolved),
             Some(LoweredType::Builtin(
-                LoweredBuiltinType::Int(
-                    IntWidth::I8
-                        | IntWidth::I16
-                        | IntWidth::I32
-                        | IntWidth::I64
-                        | IntWidth::Arch
-                        | IntWidth::U8
-                        | IntWidth::U16
-                        | IntWidth::U32
-                        | IntWidth::U64
-                        | IntWidth::UArch
-                ) | LoweredBuiltinType::Float(_)
+                LoweredBuiltinType::Int(_)
+                    | LoweredBuiltinType::Float(_)
                     | LoweredBuiltinType::Bool
                     | LoweredBuiltinType::Char(_)
                     | LoweredBuiltinType::Str
@@ -4228,20 +4218,6 @@ impl<'a> EligibilityChecker<'a> {
         ))
     }
 
-    fn is_scalar_or_str(&self, type_id: LoweredTypeId) -> Result<bool, DirectIneligibleReason> {
-        let peeled = self.peel_wrappers(type_id)?;
-        Ok(matches!(
-            self.workspace.type_table().get(peeled),
-            Some(LoweredType::Builtin(
-                LoweredBuiltinType::Int(_)
-                    | LoweredBuiltinType::Float(_)
-                    | LoweredBuiltinType::Bool
-                    | LoweredBuiltinType::Char(_)
-                    | LoweredBuiltinType::Str
-            ))
-        ))
-    }
-
     fn is_str_type(&self, type_id: LoweredTypeId) -> Result<bool, DirectIneligibleReason> {
         let peeled = self.peel_wrappers(type_id)?;
         Ok(matches!(
@@ -4476,91 +4452,6 @@ impl<'a> EligibilityChecker<'a> {
                 format!("operator on non-scalar type {:?} is not supported", other),
             )),
         }
-    }
-
-    fn resolve_vec_element_type(
-        &self,
-        routine: &LoweredRoutine,
-        base: LoweredLocalId,
-        path: &[LoweredPlaceProj],
-    ) -> Result<LoweredTypeId, DirectIneligibleReason> {
-        let mut current = routine
-            .locals
-            .get(base)
-            .and_then(|l| l.type_id)
-            .ok_or_else(|| {
-                DirectIneligibleReason::new(
-                    "vec-sort-untyped",
-                    "container base local for vec.sort() has no type",
-                )
-            })?;
-
-        for step in path {
-            current = self.peel_place_wrappers(current)?;
-            current = match (step, self.workspace.type_table().get(current)) {
-                (LoweredPlaceProj::Field(field), Some(LoweredType::Record { fields, .. })) => {
-                    fields.get(field).copied().ok_or_else(|| {
-                        DirectIneligibleReason::new(
-                            "vec-sort-missing-field",
-                            format!("field '{field}' not found on record during vec.sort() check"),
-                        )
-                    })?
-                }
-                (
-                    LoweredPlaceProj::Field(field),
-                    Some(LoweredType::ForeignRecord { fields, .. }),
-                ) => fields
-                    .iter()
-                    .find(|(name, _)| name == field)
-                    .map(|(_, ty)| *ty)
-                    .ok_or_else(|| {
-                        DirectIneligibleReason::new(
-                            "vec-sort-missing-field",
-                            format!(
-                                "field '{field}' not found on foreign record during vec.sort() check"
-                            ),
-                        )
-                    })?,
-                (
-                    LoweredPlaceProj::Index(_),
-                    Some(
-                        LoweredType::Array { element_type, .. }
-                        | LoweredType::Vector { element_type }
-                        | LoweredType::Sequence { element_type },
-                    ),
-                ) => *element_type,
-                _ => {
-                    return Err(DirectIneligibleReason::new(
-                        "vec-sort-bad-path",
-                        "invalid place projection on vec.sort() receiver",
-                    ));
-                }
-            };
-        }
-
-        current = self.peel_place_wrappers(current)?;
-        match self.workspace.type_table().get(current) {
-            Some(LoweredType::Vector { element_type }) => Ok(*element_type),
-            _ => Err(DirectIneligibleReason::new(
-                "vec-sort-not-vec",
-                "vec.sort() receiver is not a vector",
-            )),
-        }
-    }
-
-    fn is_supported_vec_sort_element(
-        &self,
-        elem_ty: LoweredTypeId,
-    ) -> Result<bool, DirectIneligibleReason> {
-        let peeled = self.peel_wrappers(elem_ty)?;
-        Ok(matches!(
-            self.workspace.type_table().get(peeled),
-            Some(LoweredType::Builtin(
-                LoweredBuiltinType::Int(
-                    IntWidth::I64 | IntWidth::Arch | IntWidth::U64 | IntWidth::UArch
-                ) | LoweredBuiltinType::Float(FloatWidth::F64 | FloatWidth::Arch)
-            ))
-        ))
     }
 
     fn validate_foreign_call(
@@ -5145,7 +5036,7 @@ mod tests {
             "runtime-hook-unsupported"
         );
 
-        // VecSort on i32 rejected vs VecSort on i64 accepted
+        // VecSort takes every element type
         let ws_sort_i32 = synthetic_single_routine_workspace(|table, _, main| {
             let t_i32 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I32));
             let t_vec_i32 = table.intern(LoweredType::Vector {
@@ -5172,12 +5063,11 @@ mod tests {
                 .instructions
                 .push(instr_id);
         });
-        assert_eq!(
-            check_direct_eligibility(&BackendSession::new(ws_sort_i32), &debug_direct_config())
-                .unwrap_err()
-                .code,
-            "instr-vec-sort-elem-type"
-        );
+        assert!(check_direct_eligibility(
+            &BackendSession::new(ws_sort_i32),
+            &debug_direct_config()
+        )
+        .is_ok());
 
         let ws_sort_i64 = synthetic_single_routine_workspace(|table, _, main| {
             let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
@@ -5878,38 +5768,43 @@ mod tests {
             "global-init-cycle"
         );
 
-        let ws_vec_global = synthetic_single_routine_workspace(|table, pkg, main| {
-            let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
-            let t_vec = table.intern(LoweredType::Vector {
-                element_type: t_i64,
-            });
-            let g0 = LoweredGlobalId(0);
-            pkg.globals.push(g0);
-            pkg.global_decls.insert(
-                g0,
-                LoweredGlobal {
-                    id: g0,
-                    symbol_id: SymbolId(100),
-                    source_unit_id: SourceUnitId(0),
-                    name: "V".to_string(),
-                    type_id: t_vec,
-                    mutable: false,
-                    initializer: None,
-                },
-            );
-            let instr_id = main.instructions.push(LoweredInstr {
-                id: LoweredInstrId(0),
-                result: None,
-                kind: LoweredInstrKind::LoadGlobal { global: g0 },
-            });
-            main.blocks
-                .get_mut(LoweredBlockId(0))
-                .unwrap()
-                .instructions
-                .push(instr_id);
-        });
+        let with_global_type = |build: fn(fol_lower::LoweredTypeId) -> LoweredType| {
+            synthetic_single_routine_workspace(|table, pkg, main| {
+                let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
+                let t_global = table.intern(build(t_i64));
+                let g0 = LoweredGlobalId(0);
+                pkg.globals.push(g0);
+                pkg.global_decls.insert(
+                    g0,
+                    LoweredGlobal {
+                        id: g0,
+                        symbol_id: SymbolId(100),
+                        source_unit_id: SourceUnitId(0),
+                        name: "V".to_string(),
+                        type_id: t_global,
+                        mutable: false,
+                        initializer: None,
+                    },
+                );
+                let instr_id = main.instructions.push(LoweredInstr {
+                    id: LoweredInstrId(0),
+                    result: None,
+                    kind: LoweredInstrKind::LoadGlobal { global: g0 },
+                });
+                main.blocks
+                    .get_mut(LoweredBlockId(0))
+                    .unwrap()
+                    .instructions
+                    .push(instr_id);
+            })
+        };
+        let vector = with_global_type(|element_type| LoweredType::Vector { element_type });
+        assert!(
+            check_direct_eligibility(&BackendSession::new(vector), &debug_direct_config()).is_ok()
+        );
+        let channel = with_global_type(|element_type| LoweredType::Channel { element_type });
         assert_eq!(
-            check_direct_eligibility(&BackendSession::new(ws_vec_global), &debug_direct_config())
+            check_direct_eligibility(&BackendSession::new(channel), &debug_direct_config())
                 .unwrap_err()
                 .code,
             "global-storage-type"

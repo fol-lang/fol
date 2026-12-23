@@ -37,7 +37,7 @@ msg_corrupt:
     mov ecx, 1
     lock cmpxchg [rbx], rcx
     jne .poll
-    call @__fol_rt_attempt_active
+    call @__fol_rt_attempt_inside
     test rax, rax
     jz .direct
     // Contain a fault of the initializer.

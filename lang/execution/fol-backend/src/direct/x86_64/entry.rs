@@ -1093,6 +1093,17 @@ pub fn emit_c_main(ctx: &mut ModuleContext<'_>) -> BackendResult<Function> {
             ));
         };
         match ty {
+            LoweredType::Builtin(LoweredBuiltinType::Int(
+                width @ (IntWidth::I128 | IntWidth::U128),
+            )) => {
+                b.mov_ri(RDI, idx as i64);
+                b.lea_rbp(RSI, slot_off);
+                b.call_sym(if width.is_signed() {
+                    "fol_rt_entry_arg_i128"
+                } else {
+                    "fol_rt_entry_arg_u128"
+                });
+            }
             LoweredType::Builtin(LoweredBuiltinType::Int(width)) => {
                 let spelling = width.fol_spelling();
                 let name_sym = ctx.intern_str(spelling.as_bytes());
@@ -1338,7 +1349,13 @@ pub fn emit_c_main(ctx: &mut ModuleContext<'_>) -> BackendResult<Function> {
                     b.load_from_mem(RDI, RBP, pay_off, rec.err_layout);
                     b.call_sym("fol_rt_eprintln_char");
                 }
-                _ => {}
+                _ => {
+                    let format = ctx.queue_fmt_type(err_ty)?;
+                    b.call_sym("fol_rt_panic_capture");
+                    b.lea_rbp(RDI, pay_off);
+                    b.call_sym(format);
+                    b.call_sym("fol_rt_eprintln_captured");
+                }
             }
         }
         b.mov_ri(RAX, 1);

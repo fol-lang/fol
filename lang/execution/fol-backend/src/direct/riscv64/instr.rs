@@ -677,7 +677,7 @@ fn emit_instruction(
             })?;
             em.b.emit_frame_addr(T1, res_off);
             em.b.emit_zero_bytes(T1, ent.size);
-            em.b.emit_mov_i64(T0, v.discriminant);
+            em.b.emit_mov_i64(T0, v.tag);
             em.b.store_gpr_to_mem(S0, res_off + ent.tag_offset as i64, T0, 8);
             if let (Some(val_id), Some(pl)) = (payload, v.payload_layout) {
                 if pl.size > 0 {
@@ -1121,6 +1121,10 @@ fn emit_indirect_call(
         }
     }
 
+    let set = em.b.fresh_label("callee_set");
+    em.b.b_short("bne", T6, ZERO, set.clone());
+    em.b.emit_trap();
+    em.b.label(set);
     em.b.jalr_reg(T6);
 
     if total_sp > 0 {
@@ -3136,7 +3140,7 @@ fn emit_switch(
                     format!("switch references unknown entry variant '{variant}'"),
                 )
             })?;
-            em.b.emit_mov_i64(T2, v.discriminant);
+            em.b.emit_mov_i64(T2, v.tag);
             if let Some(bind_local) = payload_binding {
                 let stub_lbl = em.b.fresh_label("sw_bind");
                 em.b.b_far("beq", T0, T2, stub_lbl.clone());
@@ -3236,7 +3240,7 @@ fn emit_cmp_type_helper(
                 .variants
                 .iter()
                 .enumerate()
-                .all(|(i, v)| v.discriminant == i as i64);
+                .all(|(i, v)| v.tag == i as i64);
             b.load_u64_from_mem(T0, S1, ent.tag_offset as i64);
             b.load_u64_from_mem(T1, S2, ent.tag_offset as i64);
             let same_lbl = b.fresh_label("ecmp_same");
@@ -3250,7 +3254,7 @@ fn emit_cmp_type_helper(
                     b.emit_mov_u64(dst_reg, 0);
                     for (idx, v) in ent.variants.iter().enumerate() {
                         let next = b.fresh_label("erank_n");
-                        b.emit_mov_i64(A0, v.discriminant);
+                        b.emit_mov_i64(A0, v.tag);
                         b.b_short("bne", src_reg, A0, next.clone());
                         b.emit_mov_u64(dst_reg, idx as u64);
                         b.j_label(done.clone());
@@ -3269,7 +3273,7 @@ fn emit_cmp_type_helper(
                     continue;
                 };
                 let next_lbl = b.fresh_label("ecmp_next");
-                b.emit_mov_i64(T2, v.discriminant);
+                b.emit_mov_i64(T2, v.tag);
                 b.b_far("bne", T0, T2, next_lbl.clone());
                 emit_cmp_at_offset(ctx, &mut b, pay_ty, v.payload_offset as i64, &epilogue)?;
                 b.emit_mov_u64(A0, 0);

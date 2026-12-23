@@ -1,0 +1,2 @@
+exit 101, 0 + 47
+fol runtime fault: uninitialized routine value

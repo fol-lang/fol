@@ -359,7 +359,7 @@ fn emit_cmp_or_ord_fn(
                 .variants
                 .iter()
                 .enumerate()
-                .all(|(i, v)| v.discriminant == i as i64);
+                .all(|(i, v)| v.tag == i as i64);
             let same_tag_lbl = b.fresh_label("cent_same");
             b.emit2(
                 "mov",
@@ -384,11 +384,7 @@ fn emit_cmp_or_ord_fn(
                     b.mov_ri(dst_reg, 0);
                     for (idx, v) in entry.variants.iter().enumerate() {
                         let next = b.fresh_label("rank_n");
-                        b.emit2(
-                            "mov",
-                            Operand::Reg(reg64(R10)),
-                            Operand::Imm(v.discriminant),
-                        );
+                        b.emit2("mov", Operand::Reg(reg64(R10)), Operand::Imm(v.tag));
                         b.emit2(
                             "cmp",
                             Operand::Reg(reg64(src_reg)),
@@ -417,11 +413,7 @@ fn emit_cmp_or_ord_fn(
                             Operand::Reg(reg64(RAX)),
                             Operand::Mem(mem_base(RBX, 0, Some(64))),
                         );
-                        b.emit2(
-                            "mov",
-                            Operand::Reg(reg64(RCX)),
-                            Operand::Imm(v.discriminant),
-                        );
+                        b.emit2("mov", Operand::Reg(reg64(RCX)), Operand::Imm(v.tag));
                         b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
                         b.jcc_label("jne", next_lbl.clone());
                         let pay_sym = queue_cmp_or_ord(ctx, pay_ty, total_order)?;
@@ -1294,11 +1286,7 @@ pub fn emit_fmt_type_fn(
                     Operand::Reg(reg64(RAX)),
                     Operand::Mem(mem_base(RBX, 0, Some(64))),
                 );
-                b.emit2(
-                    "mov",
-                    Operand::Reg(reg64(RCX)),
-                    Operand::Imm(v.discriminant),
-                );
+                b.emit2("mov", Operand::Reg(reg64(RCX)), Operand::Imm(v.tag));
                 b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
                 b.jcc_label("jne", next_lbl.clone());
 

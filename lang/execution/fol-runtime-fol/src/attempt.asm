@@ -4,13 +4,33 @@
 .section .text, align=16
 
 // Runs func(ctx) and returns 1, or 0 when a runtime fault unwound it.
-// Frame on the stack: +0 enclosing frame, +8 closures lent and +24 callbacks
-// running when the attempt began, +16 aborted flag.
 .export fn fol_rt_logic_attempt(func: ptr, ctx: ptr) -> u8 {
+    sub rsp, 8
+    xor edx, edx
+    call @run_attempt
+    movzx eax, al
+    add rsp, 8
+    ret
+}
+
+// Like fol_rt_logic_attempt, but reports the fault first.
+.export fn __fol_rt_attempt_loud(func: ptr, ctx: ptr) -> u8 {
+    sub rsp, 8
+    mov edx, 1
+    call @run_attempt
+    movzx eax, al
+    add rsp, 8
+    ret
+}
+
+// Frame on the stack: +0 enclosing frame, +8 closures lent and +24 callbacks
+// running when the attempt began, +16 aborted flag, +32 loud flag.
+fn run_attempt(func: ptr, ctx: ptr, loud: u64) -> u8 {
     push rbx; push rbp; push r12; push r13; push r14; push r15
     sub rsp, 40
     mov rbx, $func
     mov r12, $ctx
+    mov [rsp + 32], $loud
     call @__fol_rt_thread
     mov r13, rax
     mov rcx, [r13 + 32]

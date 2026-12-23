@@ -1,0 +1,16 @@
+exit 0, 58 + 0
+0
+val_42
+0
+
+true
+true
+0
+0
+true
+true
+16
+0
+1
+fol_shell_ok
+7

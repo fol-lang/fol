@@ -1428,3 +1428,235 @@ fn every_exported_library_matches_its_checked_in_abi_baseline() {
         );
     }
 }
+
+/// Text inside records and variants crosses into FOL, a callback is lent a
+/// record with text, stored tags keep their declared C values, and a fault in a
+/// task an export awaits comes back as a status.
+#[test]
+fn text_in_aggregates_crosses_and_task_faults_stay_in_the_library() {
+    let Some(cc) = c_compiler() else {
+        fol_testkit::skip("no C compiler on PATH");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_c_aggregate_text");
+    let root = fixture.path().join("notes");
+    std::fs::create_dir_all(root.join("src")).expect("package tree");
+    std::fs::write(
+        root.join("build.fol"),
+        r#"pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "notes", version = "0.1.0", kind = "lib" });
+    build.add_dep({ alias = "std", source = "internal", target = "standard" });
+    var graph = build.graph();
+    var lib = graph.add_static_lib({ name = "notes", root = "src/lib.fol", fol_model = "memo" });
+    lib.set_abi_version({ major = 1, minor = 0 });
+    lib.add_abi_export({ routine = "weigh", symbol = "notes_weigh" });
+    lib.add_abi_export({ routine = "is_none", symbol = "notes_is_none" });
+    lib.add_abi_export({ routine = "turn", symbol = "notes_turn" });
+    lib.add_abi_export({ routine = "lend", symbol = "notes_lend" });
+    lib.add_abi_export({ routine = "share", symbol = "notes_share" });
+    graph.install(lib);
+    return;
+};
+"#,
+    )
+    .expect("build.fol should be writable");
+    std::fs::write(
+        root.join("src/lib.fol"),
+        r#"typ[exp] Note: rec = { count: int, text: str };
+typ[exp] Shape: ent = { con[tag = 4] DOT: int; con[tag = 2] BLANK; con[tag = 0] MEMO: Note; };
+typ[exp] Mark: ent = { con[tag = 4] SIZED: int; con[tag = 2] PLAIN; con[tag = 0] LAST; };
+
+fun[exp] weigh(note: Note): int = {
+    return note.count + .len(note.text);
+};
+
+fun[exp] is_none(shape: Shape): bol = {
+    var blank: Shape = Shape::BLANK;
+    return .eq(shape, blank);
+};
+
+fun[exp] turn(mark: Mark): Mark = {
+    return mark;
+};
+
+pro[exp] lend(reader: {fun (note: Note): int}): int = {
+    var note: Note = { count = 2, text = "lent" };
+    return reader([mov]note);
+};
+
+pro[] divide(total: int, parts: int): int = {
+    return total / parts;
+};
+
+pro[exp] share(total: int, parts: int): int = {
+    var pending = divide(total, parts) | async;
+    return pending | await;
+};
+"#,
+    )
+    .expect("lib.fol should be writable");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_folc"))
+        .args(["code", "build", "--package-store-root"])
+        .arg(store_root())
+        .current_dir(&root)
+        .output()
+        .expect("the build should run");
+    assert!(
+        output.status.success(),
+        "the library should build:\n{}{}",
+        strip_ansi(&String::from_utf8_lossy(&output.stdout)),
+        strip_ansi(&String::from_utf8_lossy(&output.stderr))
+    );
+    let prefix = root.join(".fol/install");
+
+    let consumer = fixture.path().join("consumer.c");
+    std::fs::write(
+        &consumer,
+        r#"#include "notes.h"
+#include <stdio.h>
+#include <string.h>
+
+static fol_str_view_t view(const char *text) {
+    fol_str_view_t out = { (const uint8_t *)text, strlen(text) };
+    return out;
+}
+
+static int64_t read_note(void *context, fol_note_t note) {
+    *(int *)context += 1;
+    return note.count * 100 + (int64_t)note.text.len + (memcmp(note.text.ptr, "lent", 4) == 0);
+}
+
+int main(void) {
+    int64_t number = 0;
+    fol_bool_t flag = 0;
+    fol_note_t note = { 5, view("abc") };
+    if (notes_weigh(note, &number) != FOL_STATUS_OK || number != 8) return 1;
+    note.text = view("\xff");
+    if (notes_weigh(note, &number) != FOL_STATUS_INVALID_ARGUMENT) return 2;
+
+    fol_shape_t shape;
+    memset(&shape, 0, sizeof shape);
+    shape.tag = 2;
+    if (notes_is_none(shape, &flag) != FOL_STATUS_OK || !flag) return 3;
+    shape.tag = 0;
+    shape.payload.MEMO.count = 1;
+    shape.payload.MEMO.text = view("memo");
+    if (notes_is_none(shape, &flag) != FOL_STATUS_OK || flag) return 4;
+    shape.payload.MEMO.text.ptr = NULL;
+    if (notes_is_none(shape, &flag) != FOL_STATUS_INVALID_ARGUMENT) return 5;
+
+    int tags[3] = { 4, 2, 0 };
+    for (int i = 0; i < 3; i++) {
+        fol_mark_t mark, back;
+        memset(&mark, 0, sizeof mark);
+        memset(&back, 0xff, sizeof back);
+        mark.tag = tags[i];
+        if (tags[i] == 4) mark.payload.SIZED = 11;
+        if (notes_turn(mark, &back) != FOL_STATUS_OK || back.tag != mark.tag) return 6;
+        if (tags[i] == 4 && back.payload.SIZED != 11) return 7;
+    }
+
+    int calls = 0;
+    if (notes_lend(read_note, &calls, &number) != FOL_STATUS_OK) return 8;
+    if (number != 205 || calls != 1) return 9;
+
+    if (notes_share(12, 4, &number) != FOL_STATUS_OK || number != 3) return 10;
+    if (notes_share(12, 0, &number) != FOL_STATUS_PANIC) return 11;
+    if (notes_share(12, 6, &number) != FOL_STATUS_OK || number != 2) return 12;
+    puts("all aggregate checks passed");
+    return 0;
+}
+"#,
+    )
+    .expect("the consumer should be writable");
+
+    let binary = fixture.path().join("notes_consumer");
+    let link = Command::new(&cc)
+        .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-I"])
+        .arg(prefix.join("include"))
+        .arg(&consumer)
+        .arg(prefix.join("lib/libnotes.a"))
+        .args(["-lpthread", "-ldl", "-lm", "-o"])
+        .arg(&binary)
+        .output()
+        .expect("the C compiler should run");
+    assert!(
+        link.status.success(),
+        "the consumer failed to link:\n{}\n{}",
+        String::from_utf8_lossy(&link.stderr),
+        std::fs::read_to_string(prefix.join("include/notes.h")).unwrap_or_default()
+    );
+    let run = Command::new(&binary)
+        .output()
+        .expect("the consumer should run");
+    assert_eq!(
+        (
+            run.status.code(),
+            String::from_utf8_lossy(&run.stdout).trim()
+        ),
+        (Some(0), "all aggregate checks passed"),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stderr),
+        "fol runtime fault: division by zero\n"
+    );
+}
+
+/// A program linked with a shared library it never calls starts without it.
+#[test]
+fn an_unused_shared_library_is_not_a_load_dependency() {
+    if c_compiler().is_none() {
+        fol_testkit::skip("no C compiler on PATH");
+        return;
+    }
+    let fixture = fol_testkit::TempFixture::new("fol_v4_c_unused_shared");
+    let root = fixture.path().join("app");
+    std::fs::create_dir_all(root.join("src")).expect("package tree");
+    std::fs::create_dir_all(root.join("lib")).expect("package tree");
+    std::fs::write(
+        root.join("build.fol"),
+        r#"pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "app", version = "0.1.0" });
+    build.add_dep({ alias = "std", source = "internal", target = "standard" });
+    var graph = build.graph();
+    var lib = graph.add_shared_lib({ name = "extra", root = "lib/lib.fol", fol_model = "memo" });
+    lib.set_abi_version({ major = 1, minor = 0 });
+    lib.add_abi_export({ routine = "one", symbol = "extra_one" });
+    var app = graph.add_exe({ name = "app", root = "src/main.fol", fol_model = "memo" });
+    app.link(lib);
+    graph.install(lib);
+    graph.install(app);
+    graph.add_run(app);
+    return;
+};
+"#,
+    )
+    .expect("build.fol should be writable");
+    std::fs::write(
+        root.join("lib/lib.fol"),
+        "fun[exp] one(): int = {\n    return 1;\n};\n",
+    )
+    .expect("lib.fol should be writable");
+    std::fs::write(
+        root.join("src/main.fol"),
+        "pro[] main(): int = {\n    .echo(\"started\");\n    return 0;\n};\n",
+    )
+    .expect("main.fol should be writable");
+    let output = Command::new(env!("CARGO_BIN_EXE_folc"))
+        .args(["code", "run", "--package-store-root"])
+        .arg(store_root())
+        .current_dir(&root)
+        .output()
+        .expect("the program should run");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && text.contains("started"),
+        "{text}{}",
+        strip_ansi(&String::from_utf8_lossy(&output.stderr))
+    );
+}

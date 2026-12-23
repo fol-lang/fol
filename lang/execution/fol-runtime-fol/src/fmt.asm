@@ -206,15 +206,36 @@ fn emit(channel: i32, p: ptr, len: u64) -> void {
     ret
 }
 
-// Panics with the collected text.
-.export fn fol_rt_panic_captured() -> void {
-    sub rsp, 24
+// Moves the collected text to out and lets other threads collect.
+fn take_captured(out: ptr) -> void {
     movdqu xmm0, [rip + @__fol_rt_captured]
-    movdqu [rsp], xmm0
+    movdqu [$out], xmm0
     xor eax, eax
     mov [rip + @__fol_rt_captured], rax
     mov [rip + @__fol_rt_captured + 8], rax
     mov [rip + @__fol_rt_capture_owner], rax
+    ret
+}
+
+// Prints the collected text as a line on stderr.
+.export fn fol_rt_eprintln_captured() -> void {
+    sub rsp, 24
+    mov rdi, rsp
+    call @take_captured
+    mov rdi, [rsp]
+    mov rsi, [rsp + 8]
+    call @fol_rt_eprintln_str
+    mov rdi, [rsp]
+    call @fol_rt_str_release
+    add rsp, 24
+    ret
+}
+
+// Panics with the collected text.
+.export fn fol_rt_panic_captured() -> void {
+    sub rsp, 24
+    mov rdi, rsp
+    call @take_captured
     // An attempt drops the text instead of reporting it.
     call @__fol_rt_attempt_active
     test rax, rax

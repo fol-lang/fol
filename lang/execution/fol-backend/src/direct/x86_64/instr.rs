@@ -2692,7 +2692,7 @@ fn emit_instruction(
             })?;
             em.b.lea_rbp(R10, res_off);
             em.b.emit_zero_bytes(R10, entry.size);
-            em.b.mov_ri(RAX, v.discriminant);
+            em.b.mov_ri(RAX, v.tag);
             em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
             if let (Some(pay_id), Some(pay_ty), Some(pl)) =
                 (payload, v.payload_type, v.payload_layout)
@@ -2864,17 +2864,7 @@ fn emit_instruction(
             };
             let key_layout = ctx.layout.layout_of(key_ty)?;
             let val_layout = ctx.layout.layout_of(val_ty)?;
-            let key_stride = key_layout.stride();
-            let val_stride = val_layout.stride();
-            let key_align = key_layout.align.max(1);
-            let val_align = val_layout.align.max(1);
-            let key_ord = ctx.queue_ord_type(key_ty)?;
-            em.b.mov_ri(RDI, key_stride as i64);
-            em.b.mov_ri(RSI, key_align as i64);
-            em.b.mov_ri(RDX, val_stride as i64);
-            em.b.mov_ri(RCX, val_align as i64);
-            em.b.lea_sym(R8, key_ord);
-            em.b.call_sym("fol_rt_map_new");
+            emit_map_new(ctx, &mut em.b, key_ty, key_layout, val_layout)?;
             em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
 
             let key_drops = type_needs_drop(ctx, key_ty)?;
@@ -2885,7 +2875,7 @@ fn emit_instruction(
                 if key_needs || val_needs {
                     let k_bytes = align_up(key_layout.size.max(1), 16);
                     let v_bytes = align_up(val_layout.size.max(1), 16);
-                    let pay_off = align_up(1, val_align);
+                    let pay_off = align_up(1, val_layout.align.max(1));
                     let opt_bytes = if key_drops || val_drops {
                         align_up((pay_off + val_layout.size).max(1), 16)
                     } else {
@@ -3983,11 +3973,7 @@ fn emit_switch_terminator(
                     format!("switch references unknown variant '{variant}'"),
                 )
             })?;
-            em.b.emit2(
-                "mov",
-                Operand::Reg(reg64(RCX)),
-                Operand::Imm(v.discriminant),
-            );
+            em.b.emit2("mov", Operand::Reg(reg64(RCX)), Operand::Imm(v.tag));
             em.b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
             let target_lbl = em.block_label(*target);
             if let (Some(bind_local), Some(pay_ty), Some(pl)) =
@@ -4096,18 +4082,11 @@ fn emit_panic_terminator(
             emit_load_scalar_peeled(ctx, em, val_id, RDI)?;
             em.b.call_sym("fol_rt_panic_u64");
         }
-        ValueClass::Float { bits } => {
+        ValueClass::Float { bits: 64 } => {
             em.b.emit_sub_rsp(16);
             sub_rsp_16 = true;
             emit_load_value_addr(ctx, em, val_id, R10)?;
-            em.b.load_xmm_from_mem(0, R10, 0, bits);
-            if bits == 32 {
-                em.b.emit2(
-                    "cvtss2sd",
-                    Operand::Reg(reg_xmm(0)),
-                    Operand::Reg(reg_xmm(0)),
-                );
-            }
+            em.b.load_xmm_from_mem(0, R10, 0, 64);
             em.b.mov_rr(RDI, RSP);
             em.b.call_sym("fol_rt_float_to_str");
             em.b.emit2(
@@ -4715,7 +4694,6 @@ pub fn emit_deep_clone_value_at(
                 let v_stride = val_layout.stride();
                 let k_align = key_layout.align.max(1);
                 let v_align = val_layout.align.max(1);
-                let k_ord = ctx.queue_ord_type(key_type)?;
                 let k_clone = ctx.queue_clone_type(key_type)?;
                 let v_clone = ctx.queue_clone_type(value_type)?;
                 let k_buf_bytes = align_up(key_layout.size.max(1), 16);
@@ -4725,12 +4703,7 @@ pub fn emit_deep_clone_value_at(
                 let stack = 80 + k_buf_bytes + v_buf_bytes;
                 b.emit_sub_rsp(stack);
                 b.store_gpr_to_mem(RSP, 8, RDI, 8);
-                b.mov_ri(RDI, k_stride as i64);
-                b.mov_ri(RSI, k_align as i64);
-                b.mov_ri(RDX, v_stride as i64);
-                b.mov_ri(RCX, v_align as i64);
-                b.lea_sym(R8, k_ord);
-                b.call_sym("fol_rt_map_new");
+                emit_map_new(ctx, b, key_type, key_layout, val_layout)?;
                 b.store_gpr_to_mem(RSP, 16, RAX, 8);
 
                 b.emit2(
@@ -5120,11 +5093,7 @@ pub fn emit_deep_clone_value_at(
                             Operand::Reg(reg64(RAX)),
                             Operand::Mem(mem_base(R11, 0, Some(64))),
                         );
-                        b.emit2(
-                            "mov",
-                            Operand::Reg(reg64(RCX)),
-                            Operand::Imm(v.discriminant),
-                        );
+                        b.emit2("mov", Operand::Reg(reg64(RCX)), Operand::Imm(v.tag));
                         b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
                         b.jcc_label("jne", next_lbl.clone());
                         b.emit2(
@@ -5608,11 +5577,7 @@ pub fn emit_rc_inc_value_at(
                             Operand::Reg(reg64(RAX)),
                             Operand::Mem(mem_base(R10, 0, Some(64))),
                         );
-                        b.emit2(
-                            "mov",
-                            Operand::Reg(reg64(RCX)),
-                            Operand::Imm(v.discriminant),
-                        );
+                        b.emit2("mov", Operand::Reg(reg64(RCX)), Operand::Imm(v.tag));
                         b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
                         b.jcc_label("jne", next_lbl.clone());
                         b.lea_base(R10, R10, v.payload_offset as i64);
@@ -6163,11 +6128,7 @@ pub fn emit_drop_value_at(
                             Operand::Reg(reg64(RAX)),
                             Operand::Mem(mem_base(R10, 0, Some(64))),
                         );
-                        b.emit2(
-                            "mov",
-                            Operand::Reg(reg64(RCX)),
-                            Operand::Imm(v.discriminant),
-                        );
+                        b.emit2("mov", Operand::Reg(reg64(RCX)), Operand::Imm(v.tag));
                         b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
                         b.jcc_label("jne", next_lbl.clone());
                         b.lea_base(R10, R10, v.payload_offset as i64);
@@ -7264,11 +7225,12 @@ fn emit_container_mutate(
                 Some(LoweredType::Builtin(LoweredBuiltinType::Float(
                     fol_types::FloatWidth::F64 | fol_types::FloatWidth::Arch,
                 ))) => "fol_rt_vec_sort_f64",
-                other => {
-                    return Err(BackendError::new(
-                        BackendErrorKind::Unsupported,
-                        format!("vec.sort() unsupported element type {other:?}"),
-                    ));
+                _ => {
+                    let stride = ctx.layout.layout_of(elem_ty)?.stride();
+                    let order = ctx.queue_ord_type(elem_ty)?;
+                    em.b.mov_ri(RSI, stride as i64);
+                    em.b.lea_sym(RDX, order);
+                    "fol_rt_vec_sort_by"
                 }
             };
             em.b.call_sym(sym);
@@ -7283,6 +7245,45 @@ fn emit_container_mutate(
             ));
         }
     }
+    Ok(())
+}
+
+/// Creates the map at `[RBX]` when that place was never given one.
+fn emit_ensure_map(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    key_ty: LoweredTypeId,
+    key_layout: TypeLayout,
+    val_layout: TypeLayout,
+) -> BackendResult<()> {
+    let set = em.b.fresh_label("map_set");
+    em.b.emit2(
+        "cmp",
+        Operand::Mem(mem_base(RBX, 0, Some(64))),
+        Operand::Imm(0),
+    );
+    em.b.jcc_label("jne", set.clone());
+    emit_map_new(ctx, &mut em.b, key_ty, key_layout, val_layout)?;
+    em.b.store_gpr_to_mem(RBX, 0, RAX, 8);
+    em.b.label(set);
+    Ok(())
+}
+
+/// Leaves a new empty map in RAX.
+fn emit_map_new(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    key_ty: LoweredTypeId,
+    key_layout: TypeLayout,
+    val_layout: TypeLayout,
+) -> BackendResult<()> {
+    let key_ord = ctx.queue_ord_type(key_ty)?;
+    b.mov_ri(RDI, key_layout.stride() as i64);
+    b.mov_ri(RSI, key_layout.align.max(1) as i64);
+    b.mov_ri(RDX, val_layout.stride() as i64);
+    b.mov_ri(RCX, val_layout.align.max(1) as i64);
+    b.lea_sym(R8, key_ord);
+    b.call_sym("fol_rt_map_new");
     Ok(())
 }
 
@@ -7308,6 +7309,10 @@ fn emit_map_mutate(
     };
     let key_layout = ctx.layout.layout_of(key_ty)?;
     let val_layout = ctx.layout.layout_of(val_ty)?;
+
+    if op == ContainerMutateOp::MapInsert {
+        emit_ensure_map(ctx, em, key_ty, key_layout, val_layout)?;
+    }
 
     // Load map handle (*mut u8) from [RBX] into RBX so it survives calls.
     em.b.emit2(
@@ -9187,6 +9192,21 @@ fn emit_indirect_call(
         }
     };
     let thunk_abi = ctx.thunk_abi_for_signature(&sig)?;
+    let set = em.b.fresh_label("callee_set");
+    let _ = emit_load_value_addr(ctx, em, callee_local, RAX)?;
+    em.b.emit2(
+        "cmp",
+        Operand::Mem(mem_base(RAX, 0, Some(64))),
+        Operand::Imm(0),
+    );
+    em.b.jcc_label("jne", set.clone());
+    let text = b"uninitialized routine value";
+    let text_sym = ctx.intern_str(text);
+    em.b.lea_sym(RDI, text_sym);
+    em.b.mov_ri(RSI, text.len() as i64);
+    em.b.call_sym(ctx.trap_symbol("fol_rt_panic_msg"));
+    em.b.emit0("ud2");
+    em.b.label(set);
     emit_call_with_abi(
         ctx,
         em,

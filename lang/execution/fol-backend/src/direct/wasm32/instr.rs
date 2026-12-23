@@ -1115,7 +1115,7 @@ fn emit_instruction(
             em.b.i32_const(ent.size as i32);
             em.b.call(FUNC_MEMZERO);
             em.b.local_get(em.sp());
-            em.b.i64_const(v.discriminant);
+            em.b.i64_const(v.tag);
             em.b.i64_store(res_off + ent.tag_offset as u32);
             if let (Some(val_id), Some(pl)) = (payload, v.payload_layout) {
                 if pl.size > 0 {
@@ -3629,7 +3629,7 @@ fn emit_switch(
             })?;
             let target_idx = em.block_idx(*target)?;
             em.b.local_get(em.v0);
-            em.b.i64_const(v.discriminant);
+            em.b.i64_const(v.tag);
             em.b.i64_eq();
             em.b.if_block(BlockType::Empty);
             if let (Some(bind_local), Some(pl)) = (payload_binding, v.payload_layout) {
@@ -3733,7 +3733,7 @@ fn emit_cmp_type_helper(
                 .variants
                 .iter()
                 .enumerate()
-                .all(|(i, v)| v.discriminant == i as i64);
+                .all(|(i, v)| v.tag == i as i64);
             b.local_get(0);
             b.i64_load(ent.tag_offset as u32);
             b.local_set(l0);
@@ -3759,7 +3759,7 @@ fn emit_cmp_type_helper(
                     b.local_set(rank_c);
                     for (rank, v) in ent.variants.iter().enumerate() {
                         b.local_get(tag_l);
-                        b.i64_const(v.discriminant);
+                        b.i64_const(v.tag);
                         b.i64_eq();
                         b.if_block(BlockType::Empty);
                         b.i32_const(rank as i32);
@@ -3784,7 +3784,7 @@ fn emit_cmp_type_helper(
                     continue;
                 };
                 b.local_get(l0);
-                b.i64_const(v.discriminant);
+                b.i64_const(v.tag);
                 b.i64_eq();
                 b.if_block(BlockType::Empty);
                 emit_cmp_at_offset(

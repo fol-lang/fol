@@ -2068,15 +2068,15 @@ fn emit_inbound_convert(
 
             for (variant, lbl) in variants.iter().zip(var_labels.into_iter()) {
                 b.label(lbl);
-                b.mov_ri(RAX, variant.discriminant);
+                let fol_var = fol_entry.variant(&variant.name).ok_or_else(|| {
+                    BackendError::new(
+                        BackendErrorKind::InvalidInput,
+                        format!("FOL entry missing variant '{}'", variant.name),
+                    )
+                })?;
+                b.mov_ri(RAX, fol_var.tag);
                 b.store_gpr_to_mem(R12, fol_entry.tag_offset as i64, RAX, 8);
                 if let Some(c_payload_ty) = variant.payload {
-                    let fol_var = fol_entry.variant(&variant.name).ok_or_else(|| {
-                        BackendError::new(
-                            BackendErrorKind::InvalidInput,
-                            format!("FOL entry missing variant '{}'", variant.name),
-                        )
-                    })?;
                     let fol_payload_ty = fol_var.payload_type.ok_or_else(|| {
                         BackendError::new(
                             BackendErrorKind::InvalidInput,
@@ -2251,6 +2251,19 @@ fn emit_outbound_convert(
                 Operand::Reg(reg64(RAX)),
                 Operand::Mem(mem_base(RBX, fol_entry.tag_offset as i64, Some(64))),
             );
+            let c_tag_lbl = b.fresh_label("ent_out_tag");
+            for variant in &fol_entry.variants {
+                if variant.tag != variant.discriminant {
+                    let next_lbl = b.fresh_label("ent_out_next");
+                    b.mov_ri(RCX, variant.tag);
+                    b.emit2("cmp", Operand::Reg(reg64(RAX)), Operand::Reg(reg64(RCX)));
+                    b.jcc_label("jne", next_lbl.clone());
+                    b.mov_ri(RAX, variant.discriminant);
+                    b.jmp_label(c_tag_lbl.clone());
+                    b.label(next_lbl);
+                }
+            }
+            b.label(c_tag_lbl);
             b.store_gpr_to_mem(R12, 0, RAX, c_info.tag_bytes);
             if c_info.has_payload {
                 let done_lbl = b.fresh_label("ent_out_done");

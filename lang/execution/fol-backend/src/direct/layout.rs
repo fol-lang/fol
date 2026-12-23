@@ -251,6 +251,10 @@ impl RecordLayout {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryVariantLayout {
     pub name: String,
+    /// The stored tag: the discriminant, except that the default variant and the
+    /// one with discriminant zero trade theirs, so zeroed storage is the default.
+    pub tag: i64,
+    /// The declared discriminant, as C sees it.
     pub discriminant: i64,
     pub payload_offset: u64,
     pub payload_type: Option<LoweredTypeId>,
@@ -1173,7 +1177,7 @@ impl<'a> LayoutCache<'a> {
                             .get(&(package, symbol))
                             .cloned()
                             .unwrap_or_default();
-                        let layout = self.compute_entry_layout(&variants, visiting)?;
+                        let layout = self.compute_entry_layout(type_id, &variants, visiting)?;
                         let type_layout = layout.as_type_layout();
                         self.entries.insert(type_id, layout);
                         Ok(type_layout)
@@ -1298,7 +1302,7 @@ impl<'a> LayoutCache<'a> {
                             })
                             .collect()
                     });
-                let layout = self.compute_entry_layout(&ordered, visiting)?;
+                let layout = self.compute_entry_layout(type_id, &ordered, visiting)?;
                 let type_layout = layout.as_type_layout();
                 self.entries.insert(type_id, layout);
                 Ok(type_layout)
@@ -1504,11 +1508,77 @@ impl<'a> LayoutCache<'a> {
         })
     }
 
+    /// The discriminant of an entry's default variant: the first without a
+    /// payload, else the first whose payload does not hold the entry again.
+    fn default_discriminant(
+        &self,
+        entry: LoweredTypeId,
+        variants: &[LoweredVariantLayout],
+    ) -> BackendResult<i64> {
+        if let Some(plain) = variants.iter().find(|v| v.payload_type.is_none()) {
+            return Ok(plain.discriminant);
+        }
+        let entry = self.resolve_type_id(entry)?;
+        for variant in variants {
+            if let Some(payload) = variant.payload_type {
+                if !self.default_holds(payload, entry, &mut HashSet::new())? {
+                    return Ok(variant.discriminant);
+                }
+            }
+        }
+        Ok(variants.first().map_or(0, |v| v.discriminant))
+    }
+
+    /// Whether the default value of `type_id` contains a value of `target`.
+    fn default_holds(
+        &self,
+        type_id: LoweredTypeId,
+        target: LoweredTypeId,
+        seen: &mut HashSet<LoweredTypeId>,
+    ) -> BackendResult<bool> {
+        let resolved = self.resolve_type_id(type_id)?;
+        if resolved == target {
+            return Ok(true);
+        }
+        if !seen.insert(resolved) {
+            return Ok(false);
+        }
+        match self.workspace.type_table().get(resolved) {
+            Some(
+                LoweredType::Owned { inner }
+                | LoweredType::Array {
+                    element_type: inner,
+                    size: Some(1..),
+                },
+            ) => self.default_holds(*inner, target, seen),
+            Some(LoweredType::Record { fields, .. }) => {
+                for field in fields.values() {
+                    if self.default_holds(*field, target, seen)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            Some(LoweredType::Entry { variants }) if !variants.is_empty() => {
+                for payload in variants.values() {
+                    match payload {
+                        Some(payload) if self.default_holds(*payload, target, seen)? => {}
+                        _ => return Ok(false),
+                    }
+                }
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
     fn compute_entry_layout(
         &mut self,
+        entry: LoweredTypeId,
         ordered_variants: &[LoweredVariantLayout],
         visiting: &mut HashSet<LoweredTypeId>,
     ) -> BackendResult<EntryLayout> {
+        let default = self.default_discriminant(entry, ordered_variants)?;
         let mut max_payload_size = 0u64;
         let mut max_payload_align = 1u64;
         let mut raw_variants = Vec::with_capacity(ordered_variants.len());
@@ -1543,6 +1613,11 @@ impl<'a> LayoutCache<'a> {
             .into_iter()
             .map(|(variant, payload_layout)| EntryVariantLayout {
                 name: variant.name.clone(),
+                tag: match variant.discriminant {
+                    0 => default,
+                    own if own == default => 0,
+                    own => own,
+                },
                 discriminant: variant.discriminant,
                 payload_offset,
                 payload_type: variant.payload_type,

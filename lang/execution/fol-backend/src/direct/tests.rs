@@ -1,9 +1,6 @@
-//! End-to-end differential tests comparing `BackendTarget::DirectDev` against `BackendTarget::Rust`.
+//! End-to-end tests that run programs and compare them with recorded output.
 
-use crate::emit::{
-    build_generated_crate_with_rustc, emit_backend_artifact,
-    emit_generated_crate_skeleton_for_config, prepare_backend_build_paths, write_generated_crate,
-};
+use crate::emit::emit_backend_artifact;
 use crate::testing::{
     lowered_workspace_from_entry_path, lowered_workspace_from_entry_path_with_config,
 };
@@ -29,9 +26,36 @@ fn run_binary(path: &Path, args: &[&str]) -> RunOutput {
     )
 }
 
-fn compile_direct_and_rust(name: &str, entry_path: &Path, args: &[&str]) -> (RunOutput, RunOutput) {
+/// Reads what a program is known to print. The file starts with a line that has
+/// the exit status and the lengths of standard output and standard error. With
+/// FOL_EXPECTED_UPDATE set, records the given output first.
+fn expected_output(name: &str, actual: &RunOutput) -> RunOutput {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/direct/expected")
+        .join(format!("{name}.txt"));
+    if std::env::var_os("FOL_EXPECTED_UPDATE").is_some() {
+        let (status, out, err) = actual;
+        let status = status.expect("exit status");
+        let text = format!("exit {status}, {} + {}\n{out}{err}", out.len(), err.len());
+        fs::write(&path, text).unwrap();
+    }
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let (head, output) = text.split_once('\n').expect("a first line");
+    let numbers: Vec<usize> = head
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|number| number.parse().ok())
+        .collect();
+    let [status, out, err] = numbers[..] else {
+        panic!("{}: '{head}'", path.display());
+    };
+    assert_eq!(output.len(), out + err, "{}", path.display());
+    let (out, err) = output.split_at(out);
+    (Some(status as i32), out.to_string(), err.to_string())
+}
+
+fn run_and_expected(name: &str, entry_path: &Path, args: &[&str]) -> (RunOutput, RunOutput) {
     let workspace = lowered_workspace_from_entry_path(entry_path);
-    compile_workspace_direct_and_rust(name, workspace, args)
+    run_workspace_and_expected(name, workspace, args)
 }
 
 fn workspace_with_std(entry_path: &Path) -> fol_lower::LoweredWorkspace {
@@ -55,15 +79,15 @@ fn workspace_with_std(entry_path: &Path) -> fol_lower::LoweredWorkspace {
     lowered_workspace_from_entry_path_with_config(entry_path, pkg_cfg, res_cfg)
 }
 
-fn compile_direct_and_rust_with_std(
+fn run_with_std_and_expected(
     name: &str,
     entry_path: &Path,
     args: &[&str],
 ) -> (RunOutput, RunOutput) {
-    compile_workspace_direct_and_rust(name, workspace_with_std(entry_path), args)
+    run_workspace_and_expected(name, workspace_with_std(entry_path), args)
 }
 
-fn compile_workspace_direct_and_rust(
+fn run_workspace_and_expected(
     name: &str,
     workspace: fol_lower::LoweredWorkspace,
     args: &[&str],
@@ -87,44 +111,12 @@ fn compile_workspace_direct_and_rust(
         panic!("expected CompiledBinary from DirectDev for '{name}'");
     };
 
-    let rust_fixture = fol_testkit::TempFixture::new(&format!("{name}_rust"));
-    let rust_cfg = BackendConfig {
-        target: BackendTarget::Rust,
-        build_profile: BackendBuildProfile::Debug,
-        mode: BackendMode::BuildArtifact,
-        ..BackendConfig::default()
-    };
-    let paths = prepare_backend_build_paths(rust_fixture.path()).expect("rust build paths");
-    let source_artifact = emit_generated_crate_skeleton_for_config(&session, &rust_cfg)
-        .unwrap_or_else(|e| panic!("Rust skeleton failed for '{name}': {e}"));
-    let crate_root = write_generated_crate(Path::new(&paths.build_root), &source_artifact)
-        .unwrap_or_else(|e| panic!("write crate failed for '{name}': {e}"));
-    let asm_objects =
-        crate::emit::emit_workspace_asm_objects(&session, &rust_cfg, Path::new(&paths.build_root))
-            .unwrap_or_else(|e| panic!("asm objects failed for '{name}': {e}"));
-    let mut native_link_args = Vec::new();
-    for obj in &asm_objects {
-        native_link_args.push(std::ffi::OsString::from("-C"));
-        let mut arg = std::ffi::OsString::from("link-arg=");
-        arg.push(obj.as_os_str());
-        native_link_args.push(arg);
-    }
-    let rust_bin = build_generated_crate_with_rustc(
-        &crate_root,
-        &paths,
-        &rust_cfg.machine_target,
-        BackendBuildProfile::Debug,
-        BackendProductKind::Executable,
-        &native_link_args,
-    )
-    .unwrap_or_else(|e| panic!("Rust build failed for '{name}': {e}"));
-
     let direct_out = run_binary(Path::new(&direct_bin), args);
-    let rust_out = run_binary(&rust_bin, args);
     if let Some(aarch64_out) = run_on_aarch64(name, &session, args) {
         assert_eq!(direct_out, aarch64_out, "'{name}' differs on AArch64");
     }
-    (direct_out, rust_out)
+    let expected = expected_output(name, &direct_out);
+    (direct_out, expected)
 }
 
 /// Runs a program built for AArch64, unless it has assembly for x86-64 alone or
@@ -261,23 +253,23 @@ pro[] main(): int = {
     }
 }
 
-fn assert_direct_matches_rust(name: &str, source: &str) {
-    assert_direct_matches_rust_with_args(name, source, &[]);
+fn assert_matches_expected(name: &str, source: &str) {
+    assert_matches_expected_with_args(name, source, &[]);
 }
 
-fn assert_direct_matches_rust_with_args(name: &str, source: &str, args: &[&str]) {
+fn assert_matches_expected_with_args(name: &str, source: &str, args: &[&str]) {
     let src_fixture = fol_testkit::TempFixture::new(&format!("{name}_src"));
     fs::create_dir_all(src_fixture.path()).expect("src dir");
     let entry = src_fixture.path().join("main.fol");
     fs::write(&entry, source).expect("write fol source");
-    let (direct_out, rust_out) = compile_direct_and_rust(name, &entry, args);
+    let (direct_out, expected) = run_and_expected(name, &entry, args);
     assert_eq!(
-        direct_out, rust_out,
-        "parity mismatch for '{name}':\n  DirectDev = {direct_out:?}\n  Rust      = {rust_out:?}"
+        direct_out, expected,
+        "parity mismatch for '{name}':\n  DirectDev = {direct_out:?}\n  expected  = {expected:?}"
     );
 }
 
-fn assert_example_matches_rust(name: &str, rel_entry: &str) {
+fn assert_example_matches_expected(name: &str, rel_entry: &str) {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let repo_root = manifest_dir
         .parent()
@@ -286,14 +278,14 @@ fn assert_example_matches_rust(name: &str, rel_entry: &str) {
         .expect("repo root");
     let entry = repo_root.join(rel_entry);
     assert!(entry.exists(), "example missing: {}", entry.display());
-    let (direct_out, rust_out) = compile_direct_and_rust(name, &entry, &[]);
+    let (direct_out, expected) = run_and_expected(name, &entry, &[]);
     assert_eq!(
-        direct_out, rust_out,
-        "example parity mismatch for '{name}':\n  DirectDev = {direct_out:?}\n  Rust      = {rust_out:?}"
+        direct_out, expected,
+        "example parity mismatch for '{name}':\n  DirectDev = {direct_out:?}\n  expected  = {expected:?}"
     );
 }
 
-fn assert_example_with_std_matches_rust(name: &str, rel_entry: &str) {
+fn assert_example_with_std_matches_expected(name: &str, rel_entry: &str) {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let repo_root = manifest_dir
         .parent()
@@ -302,16 +294,16 @@ fn assert_example_with_std_matches_rust(name: &str, rel_entry: &str) {
         .expect("repo root");
     let entry = repo_root.join(rel_entry);
     assert!(entry.exists(), "example missing: {}", entry.display());
-    let (direct_out, rust_out) = compile_direct_and_rust_with_std(name, &entry, &[]);
+    let (direct_out, expected) = run_with_std_and_expected(name, &entry, &[]);
     assert_eq!(
-        direct_out, rust_out,
-        "example parity mismatch for '{name}':\n  DirectDev = {direct_out:?}\n  Rust      = {rust_out:?}"
+        direct_out, expected,
+        "example parity mismatch for '{name}':\n  DirectDev = {direct_out:?}\n  expected  = {expected:?}"
     );
 }
 
 #[test]
 fn diff_arithmetic_widths_recursion_and_loops() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_arith_fib",
         r#"
 fun[] fib(n: int): int = {
@@ -355,7 +347,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_floats_nan_comparisons_and_casts() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_floats",
         r#"
 pro[] main(): int = {
@@ -402,7 +394,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_records_nested_mutation_and_entries() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_rec_ent",
         r#"
 typ Inner: rec = {
@@ -454,7 +446,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_arrays_vectors_slices_sort_and_strings() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_containers",
         r#"
 pro[] main(): int = {
@@ -508,7 +500,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_optional_error_and_recoverable_routines() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_recoverable",
         r#"
 fun[] divide_safe(a: int, b: int): int / str = {
@@ -557,7 +549,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_borrows_pointers_and_weak_upgrade() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_borrows_ptrs",
         r#"
 pro[] bump(x[mut, bor]: int): non = {
@@ -608,7 +600,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_containers_and_records_of_loans() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_loan_containers",
         r#"
 typ wide: rec = {
@@ -632,7 +624,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_closures_and_routine_refs() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_closures",
         r#"
 fun[] triple(x: int): int = {
@@ -662,7 +654,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_globals_defer_fin_and_bitwise_hooks() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_globals_bits",
         r#"
 var GLOBAL_NUM: int = 10;
@@ -711,7 +703,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_inline_asm_and_type_introspection() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_asm_introspect",
         r#"
 asm[] asm_mul_add(a: int, b: int, c: int): int = {
@@ -744,7 +736,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_cli_args_and_entry_recoverable_error() {
-    assert_direct_matches_rust_with_args(
+    assert_matches_expected_with_args(
         "diff_cli_args",
         r#"
 pro[] main(): int = {
@@ -758,7 +750,7 @@ pro[] main(): int = {
         &["alpha", "beta"],
     );
 
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_entry_err",
         r#"
 pro[] main(): int / str = {
@@ -773,15 +765,15 @@ pro[] main(): int / str = {
 
 #[test]
 fn diff_real_examples() {
-    assert_example_matches_rust("ex_core_records", "examples/core_records/src/main.fol");
-    assert_example_matches_rust("ex_core_dfr", "examples/core_dfr/src/main.fol");
-    assert_example_matches_rust("ex_memo_run_min", "examples/memo_run_min/src/main.fol");
-    assert_example_matches_rust("ex_std_echo_min", "examples/std_echo_min/src/main.fol");
+    assert_example_matches_expected("ex_core_records", "examples/core_records/src/main.fol");
+    assert_example_matches_expected("ex_core_dfr", "examples/core_dfr/src/main.fol");
+    assert_example_matches_expected("ex_memo_run_min", "examples/memo_run_min/src/main.fol");
+    assert_example_matches_expected("ex_std_echo_min", "examples/std_echo_min/src/main.fol");
 }
 
 #[test]
 fn diff_finalize_each_containers_and_optionals() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_fin_each",
         r#"
 typ Tag()(fin): rec = {
@@ -813,7 +805,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_extended_runtime_hooks() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_ext_hooks",
         r#"
 pro[] main(): int = {
@@ -949,7 +941,7 @@ fn direct_dev_target_rejects_ineligible_without_fallback() {
 
 #[test]
 fn diff_rc_lifetime_return_passing_self_assign_records_and_entries() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_rc_lifetime",
         r#"
 typ BoxedRc: rec = {
@@ -1038,7 +1030,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_large_aggregates_in_vec_and_closure_capture() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_large_agg",
         r#"
 typ BigBlock: rec = {
@@ -1075,7 +1067,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_borrow_echo_and_load_local() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_borrow_echo",
         r#"
 pro[] echo_and_read(x[bor]: int): int = {
@@ -1096,7 +1088,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_unsigned_pow_and_narrow_pow_trap() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_signed_pow",
         r#"
 pro[] main(): int = {
@@ -1458,7 +1450,7 @@ fn direct_dev_float_to_bool_cast_handles_zero_neg_zero_nonzero_and_nan() {
 
 #[test]
 fn diff_nested_vec_deep_clone_and_closure_capture() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_nested_vec_clone",
         r#"
 fun[] run_vec_fn(f: {fun (): int}): int = {
@@ -1542,7 +1534,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_assert_return_discarded_shl_trap_and_clock_monotonic() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_assert_and_clock",
         r#"
 pro[] main(): int = {
@@ -1680,10 +1672,10 @@ fn diff_recursive_rc_type_and_cascading_drop() {
         .expect("repo root");
     let example = repo_root.join("examples/mem_ptr_shared_recursive_m3/src/main.fol");
     assert!(example.is_file(), "missing example {}", example.display());
-    let (direct, rust) = compile_direct_and_rust("example_rec_rc_m3", &example, &[]);
-    assert_eq!(direct, rust, "mem_ptr_shared_recursive_m3 mismatch");
+    let (direct, expected) = run_and_expected("example_rec_rc_m3", &example, &[]);
+    assert_eq!(direct, expected, "mem_ptr_shared_recursive_m3 mismatch");
 
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_rec_rc_cascade",
         r#"
 typ Node: rec = {
@@ -1728,7 +1720,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_finalize_each_with_rc_and_vec_elements() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_fin_each_rc_vec",
         r#"
 typ RcFinItem: rec = {
@@ -1762,7 +1754,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_recoverable_vec_store_local() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_rec_vec_store",
         r#"
 fun[] make_nums(ok: bol): vec[int] / str = {
@@ -1800,7 +1792,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_nested_vec_rec_and_opt_fin_vec() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_rec_vec_opt_fin",
         r#"
 typ Branch: rec = {
@@ -1843,48 +1835,48 @@ pro[] main(): int = {
 
 #[test]
 fn diff_phase5a2_generic_and_collection_examples() {
-    assert_example_matches_rust(
+    assert_example_matches_expected(
         "ex_generic_routine_m1",
         "examples/generic_routine_m1/src/main.fol",
     );
-    assert_example_matches_rust(
+    assert_example_matches_expected(
         "ex_generic_routine_pair_m1",
         "examples/generic_routine_pair_m1/src/main.fol",
     );
-    assert_example_matches_rust(
+    assert_example_matches_expected(
         "ex_generic_routine_cross_file_m1",
         "examples/generic_routine_cross_file_m1/src",
     );
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
         "ex_generic_turbofish_m1",
         "examples/generic_turbofish_m1/src/main.fol",
     );
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
         "ex_generic_error_m1m2",
         "examples/generic_error_m1m2/src/main.fol",
     );
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
         "ex_generic_standard_constraint_m1m2",
         "examples/generic_standard_constraint_m1m2/src/main.fol",
     );
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
         "ex_standards_blueprint_m2",
         "examples/standards_blueprint_m2/src/main.fol",
     );
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
         "ex_mem_generic_ord_bound_m1",
         "examples/mem_generic_ord_bound_m1/src/main.fol",
     );
-    assert_example_matches_rust(
+    assert_example_matches_expected(
         "ex_mem_linked_list_m1",
         "examples/mem_linked_list_m1/src/main.fol",
     );
-    assert_example_matches_rust("ex_mem_tree_m1", "examples/mem_tree_m1/src/main.fol");
-    assert_example_matches_rust(
+    assert_example_matches_expected("ex_mem_tree_m1", "examples/mem_tree_m1/src/main.fol");
+    assert_example_matches_expected(
         "ex_memo_collections",
         "examples/memo_collections/src/main.fol",
     );
-    assert_example_matches_rust(
+    assert_example_matches_expected(
         "ex_mem_set_observation_m1",
         "examples/mem_set_observation_m1/src/main.fol",
     );
@@ -1892,7 +1884,7 @@ fn diff_phase5a2_generic_and_collection_examples() {
 
 #[test]
 fn diff_map_operations_and_set_map_finalize_each() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_map_ops_and_fin",
         r#"
 typ Tracked: rec = {
@@ -1957,7 +1949,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_owned_recursive_return_pass_and_consume() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_owned_recursive",
         r#"
 typ Node: rec = {
@@ -2010,7 +2002,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_int128_and_uint128_ops_casts_and_echo() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_int128_u128",
         r#"
 fun[] add128(a: i128, b: i128): i128 = {
@@ -2343,13 +2335,13 @@ pro[] main(): int = {
         LoweredSourceMap::new(),
         LoweredRecoverableAbi::v1(t_bool),
     );
-    let (direct_out, rust_out) = compile_workspace_direct_and_rust("diff_cast_128", ws, &[]);
-    assert_eq!(direct_out, rust_out, "128-bit cast parity mismatch");
+    let (direct_out, expected) = run_workspace_and_expected("diff_cast_128", ws, &[]);
+    assert_eq!(direct_out, expected, "128-bit cast parity mismatch");
 }
 
 #[test]
 fn diff_aggregate_equality_ordering_and_echo() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_agg_echo",
         r#"
 typ Point: rec = {
@@ -2399,7 +2391,7 @@ pro[] main(): int = {
     );
 
     // Differential MIR test for structural aggregate ==/!=/</<=/>/>= (Record, FltBox with NaN,
-    // Vec, Map, Optional) comparing DirectDev vs Rust byte-for-byte.
+    // Vec, Map, Optional).
     use crate::testing::package_identity;
     use fol_lower::{
         LoweredBinaryOp, LoweredBlock, LoweredBlockId, LoweredBuiltinType, LoweredEntryCandidate,
@@ -2716,8 +2708,8 @@ pro[] main(): int = {
         LoweredSourceMap::new(),
         LoweredRecoverableAbi::v1(t_bool),
     );
-    let (direct_out, rust_out) = compile_workspace_direct_and_rust("diff_agg_cmp_mir", ws, &[]);
-    assert_eq!(direct_out, rust_out, "aggregate comparison parity mismatch");
+    let (direct_out, expected) = run_workspace_and_expected("diff_agg_cmp_mir", ws, &[]);
+    assert_eq!(direct_out, expected, "aggregate comparison parity mismatch");
 }
 
 #[test]
@@ -2734,18 +2726,18 @@ pro[] main(a: int, b: u8, c: flt, d: f32, e: bol, f: chr, g: str): int = {
     return 0;
 };
 "#;
-    assert_direct_matches_rust_with_args(
+    assert_matches_expected_with_args(
         "diff_param_main_ok",
         source,
         &["-42", "200", "3.5", "1.25", "true", "Z", "hello"],
     );
-    assert_direct_matches_rust_with_args("diff_param_main_missing", source, &["-42", "200"]);
-    assert_direct_matches_rust_with_args(
+    assert_matches_expected_with_args("diff_param_main_missing", source, &["-42", "200"]);
+    assert_matches_expected_with_args(
         "diff_param_main_overflow_u8",
         source,
         &["-42", "300", "3.5", "1.25", "true", "Z", "hello"],
     );
-    assert_direct_matches_rust_with_args(
+    assert_matches_expected_with_args(
         "diff_param_main_bad_bool",
         source,
         &["-42", "200", "3.5", "1.25", "maybe", "Z", "hello"],
@@ -2923,7 +2915,7 @@ fn direct_dev_array_slice_access_matches_slice_bound_semantics() {
 
 #[test]
 fn diff_map_rc_key_overwrite_and_remove_drops_key() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_map_rc_key_drop",
         r#"
 pro[] make_shared(v: int): ptr[shared, int] = {
@@ -3028,7 +3020,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_echo_borrowed_owned_returns_owned() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_echo_bor_owned",
         r#"
 typ BoxedVal: rec = {
@@ -3211,7 +3203,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_in_place_vec_slice_aliasing_rc_and_owned() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_inplace_vec_slice",
         r#"
 pro[] make_shared(v: int): ptr[shared, int] = {
@@ -3262,7 +3254,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_set_and_map_with_float_total_order() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_map_float_values",
         r#"
 pro[] main(): int = {
@@ -3439,62 +3431,68 @@ pro[] main(): int = {
 }
 
 #[test]
-fn diff_proc_spawn_and_sync_ptr_examples_match_rust() {
-    assert_example_with_std_matches_rust("proc_spawn_m1", "examples/proc_spawn_m1/src/main.fol");
-    assert_example_with_std_matches_rust(
+fn diff_proc_spawn_and_sync_ptr_examples_match_expected() {
+    assert_example_with_std_matches_expected(
+        "proc_spawn_m1",
+        "examples/proc_spawn_m1/src/main.fol",
+    );
+    assert_example_with_std_matches_expected(
         "proc_spawn_canonical_m1",
         "examples/proc_spawn_canonical_m1/src/main.fol",
     );
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
         "proc_spawn_detached_m1",
         "examples/proc_spawn_detached_m1/src/main.fol",
     );
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
         "proc_spawn_borrow_m1",
         "examples/proc_spawn_borrow_m1/src/main.fol",
     );
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
         "proc_spawn_move_heap_m1",
         "examples/proc_spawn_move_heap_m1/src/main.fol",
     );
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
         "proc_shared_sync_ptr_m1",
         "examples/proc_shared_sync_ptr_m1/src/main.fol",
     );
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
         "proc_generic_send_spawn_m1",
         "examples/proc_generic_send_spawn_m1/src/main.fol",
     );
 }
 
 #[test]
-fn diff_proc_channel_and_select_examples_match_rust() {
-    assert_example_with_std_matches_rust(
+fn diff_proc_channel_and_select_examples_match_expected() {
+    assert_example_with_std_matches_expected(
         "proc_channel_m2",
         "examples/proc_channel_m2/src/main.fol",
     );
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
         "proc_channel_capture_m2",
         "examples/proc_channel_capture_m2/src/main.fol",
     );
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
         "proc_channel_loop_m2",
         "examples/proc_channel_loop_m2/src/main.fol",
     );
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
         "proc_channel_pull_m2",
         "examples/proc_channel_pull_m2/src/main.fol",
     );
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
         "proc_sender_endpoint_m2",
         "examples/proc_sender_endpoint_m2/src/main.fol",
     );
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
         "proc_receiver_endpoint_m2",
         "examples/proc_receiver_endpoint_m2/src/main.fol",
     );
-    assert_example_with_std_matches_rust("proc_select_m3", "examples/proc_select_m3/src/main.fol");
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
+        "proc_select_m3",
+        "examples/proc_select_m3/src/main.fol",
+    );
+    assert_example_with_std_matches_expected(
         "proc_receiver_select_m3",
         "examples/proc_receiver_select_m3/src/main.fol",
     );
@@ -3541,49 +3539,52 @@ fn diff_proc_channel_and_select_examples_match_rust() {
 }
 
 #[test]
-fn diff_proc_mutex_examples_match_rust() {
-    assert_example_with_std_matches_rust("proc_mutex_m3", "examples/proc_mutex_m3/src/main.fol");
-    assert_example_with_std_matches_rust(
+fn diff_proc_mutex_examples_match_expected() {
+    assert_example_with_std_matches_expected(
+        "proc_mutex_m3",
+        "examples/proc_mutex_m3/src/main.fol",
+    );
+    assert_example_with_std_matches_expected(
         "proc_mutex_guard_m3",
         "examples/proc_mutex_guard_m3/src/main.fol",
     );
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
         "proc_mutex_guard_end_m3",
         "examples/proc_mutex_guard_end_m3/src/main.fol",
     );
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
         "proc_mutex_explicit_unlock_m3",
         "examples/proc_mutex_explicit_unlock_m3/src/main.fol",
     );
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
         "proc_mutex_local_m3",
         "examples/proc_mutex_local_m3/src/main.fol",
     );
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
         "proc_mutex_local_loop_m3",
         "examples/proc_mutex_local_loop_m3/src/main.fol",
     );
 }
 
 #[test]
-fn diff_proc_async_eventual_and_terminal_examples_match_rust() {
-    assert_example_with_std_matches_rust(
+fn diff_proc_async_eventual_and_terminal_examples_match_expected() {
+    assert_example_with_std_matches_expected(
         "proc_async_await_m4",
         "examples/proc_async_await_m4/src/main.fol",
     );
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
         "proc_await_error_m4",
         "examples/proc_await_error_m4/src/main.fol",
     );
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
         "proc_evt_lifetime_m4",
         "examples/proc_evt_lifetime_m4/src/main.fol",
     );
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
         "proc_evt_named_m4",
         "examples/proc_evt_named_m4/src/main.fol",
     );
-    assert_example_with_std_matches_rust(
+    assert_example_with_std_matches_expected(
         "std_terminal_hooks",
         "examples/std_terminal_hooks/src/main.fol",
     );
@@ -3591,7 +3592,7 @@ fn diff_proc_async_eventual_and_terminal_examples_match_rust() {
 
 #[test]
 fn diff_concurrency_edge_cases_mutex_store_and_closed_channel() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_conc_edge_cases",
         r#"
 typ Pair: rec = {
@@ -3642,7 +3643,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_regression_mutex_guard_record_and_sender_cfg_and_payload_drop() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_reg_mutex_guard_rec",
         r#"
 typ Pair: rec = {
@@ -3742,7 +3743,7 @@ pro[] main(): int = {
         assert_eq!(stdout, "6\n0\n0\n");
     }
 
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_reg_sender_scoped_loop_and_branch",
         r#"
 pro[] send_loop(tx: chn[tx, int], n: int): non = {
@@ -3787,7 +3788,7 @@ pro[] main(): int = {
 "#,
     );
 
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_reg_mutex_payload_drop",
         r#"
 typ Holder: rec = {
@@ -4664,9 +4665,9 @@ pro[] main(): int = {
     )
     .unwrap();
 
-    let (direct_out, rust_out) =
-        compile_direct_and_rust("diff_feature_gated_asm_cpuid_dispatch", &main_path, &[]);
-    assert_eq!(direct_out, rust_out);
+    let (direct_out, expected) =
+        run_and_expected("diff_feature_gated_asm_cpuid_dispatch", &main_path, &[]);
+    assert_eq!(direct_out, expected);
     assert_eq!(direct_out.0, Some(0));
     assert!(
         direct_out.1.contains("123456")
@@ -4822,8 +4823,8 @@ pro[] main(): int = {
         regalloc.used_callee_regs
     );
 
-    let (direct_dbg, rust_out) =
-        compile_workspace_direct_and_rust("phase7a_inlined_loops", workspace.clone(), &[]);
+    let (direct_dbg, expected) =
+        run_workspace_and_expected("phase7a_inlined_loops", workspace.clone(), &[]);
     let direct_rel = compile_direct_with_profile(
         "phase7a_inlined_loops",
         &workspace,
@@ -4836,9 +4837,9 @@ pro[] main(): int = {
         BackendBuildProfile::ReleaseFast,
         &[],
     );
-    assert_eq!(direct_dbg, rust_out);
-    assert_eq!(direct_rel, rust_out);
-    assert_eq!(direct_fast, rust_out);
+    assert_eq!(direct_dbg, expected);
+    assert_eq!(direct_rel, expected);
+    assert_eq!(direct_fast, expected);
     assert_eq!(direct_dbg.0, Some(0));
 }
 
@@ -4910,8 +4911,8 @@ pro[] main(): int = {
     .unwrap();
 
     let workspace = lowered_workspace_from_entry_path(&main_path);
-    let (direct_dbg, rust_out) =
-        compile_workspace_direct_and_rust("phase7a_nested_narrow", workspace.clone(), &[]);
+    let (direct_dbg, expected) =
+        run_workspace_and_expected("phase7a_nested_narrow", workspace.clone(), &[]);
     let direct_rel = compile_direct_with_profile(
         "phase7a_nested_narrow",
         &workspace,
@@ -4924,9 +4925,9 @@ pro[] main(): int = {
         BackendBuildProfile::ReleaseFast,
         &[],
     );
-    assert_eq!(direct_dbg, rust_out);
-    assert_eq!(direct_rel, rust_out);
-    assert_eq!(direct_fast, rust_out);
+    assert_eq!(direct_dbg, expected);
+    assert_eq!(direct_rel, expected);
+    assert_eq!(direct_fast, expected);
     assert_eq!(direct_dbg.0, Some(0));
 }
 
@@ -4999,8 +5000,8 @@ pro[] main(): int = {
     .unwrap();
 
     let workspace = lowered_workspace_from_entry_path(&main_path);
-    let (direct_dbg, rust_out) =
-        compile_workspace_direct_and_rust("phase7a_fused_cmp", workspace.clone(), &[]);
+    let (direct_dbg, expected) =
+        run_workspace_and_expected("phase7a_fused_cmp", workspace.clone(), &[]);
     let direct_rel = compile_direct_with_profile(
         "phase7a_fused_cmp",
         &workspace,
@@ -5013,9 +5014,9 @@ pro[] main(): int = {
         BackendBuildProfile::ReleaseFast,
         &[],
     );
-    assert_eq!(direct_dbg, rust_out);
-    assert_eq!(direct_rel, rust_out);
-    assert_eq!(direct_fast, rust_out);
+    assert_eq!(direct_dbg, expected);
+    assert_eq!(direct_rel, expected);
+    assert_eq!(direct_fast, expected);
     assert_eq!(direct_dbg.0, Some(0));
 }
 
@@ -5776,7 +5777,7 @@ fn phase7b_magic_division_formulas_exact_for_signed_and_unsigned() {
 
 #[test]
 fn diff_phase7b_const_div_mod_strength_reduction_and_traps() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "phase7b_const_div_mod",
         r#"
 pro[] check_signed(x: i64): i64 = {
@@ -6003,7 +6004,7 @@ pro[] main(): int = {
         );
     }
 
-    assert_direct_matches_rust("phase7b_tco", source);
+    assert_matches_expected("phase7b_tco", source);
 }
 
 #[test]
@@ -6139,12 +6140,12 @@ pro[] main(): int = {
         target_r.name
     );
 
-    assert_direct_matches_rust("phase7b_hoist_vec_ptr", source);
+    assert_matches_expected("phase7b_hoist_vec_ptr", source);
 }
 
 #[test]
 fn diff_phase7b_hoist_does_not_alias_cloned_vec_local() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "phase7b_cloned_vec_loop",
         r#"
 pro[] main(): int = {
@@ -6632,28 +6633,28 @@ fn phase7b_overwritten_header_bound_does_not_elide_bounds_check() {
     );
 }
 
-fn assert_direct_all_profiles_match_rust(name: &str, source: &str) {
+fn assert_all_profiles_match_expected(name: &str, source: &str) {
     let fixture = fol_testkit::TempFixture::new(&format!("{name}_src"));
     fs::create_dir_all(fixture.path()).unwrap();
     let main_path = fixture.path().join("main.fol");
     fs::write(&main_path, source).unwrap();
     let workspace = lowered_workspace_from_entry_path(&main_path);
 
-    let (direct_dbg, rust_out) = compile_workspace_direct_and_rust(name, workspace.clone(), &[]);
+    let (direct_dbg, expected) = run_workspace_and_expected(name, workspace.clone(), &[]);
     let direct_rel =
         compile_direct_with_profile(name, &workspace, BackendBuildProfile::Release, &[]);
     let direct_fast =
         compile_direct_with_profile(name, &workspace, BackendBuildProfile::ReleaseFast, &[]);
     assert_eq!(
-        direct_dbg, rust_out,
+        direct_dbg, expected,
         "DirectDev(Debug) parity mismatch for '{name}'"
     );
     assert_eq!(
-        direct_rel, rust_out,
+        direct_rel, expected,
         "DirectDev(Release) parity mismatch for '{name}'"
     );
     assert_eq!(
-        direct_fast, rust_out,
+        direct_fast, expected,
         "DirectDev(ReleaseFast) parity mismatch for '{name}'"
     );
     assert_eq!(direct_dbg.0, Some(0), "expected exit 0 for '{name}'");
@@ -6800,7 +6801,7 @@ pro[] main(): int = {
         "fib should compact to frame_size == 0 and emit a lean prologue without RBP"
     );
 
-    assert_direct_all_profiles_match_rust("phase7c_liveness_rbx", source);
+    assert_all_profiles_match_expected("phase7c_liveness_rbx", source);
 }
 
 #[test]
@@ -6959,7 +6960,7 @@ pro[] main(): int = {
         "expected register-direct XMM6..15 addsd/mulsd in dot_f64"
     );
 
-    assert_direct_all_profiles_match_rust("phase7c_xmm_compute", source);
+    assert_all_profiles_match_expected("phase7c_xmm_compute", source);
 }
 
 #[test]
@@ -7385,7 +7386,7 @@ pro[] main(): int = {
         );
     }
 
-    assert_direct_all_profiles_match_rust("phase7c_peepholes", source);
+    assert_all_profiles_match_expected("phase7c_peepholes", source);
 }
 
 #[test]
@@ -7517,7 +7518,7 @@ pro[] main(): int = {
         }
     }
 
-    assert_direct_all_profiles_match_rust("phase7c_review_regressions", source);
+    assert_all_profiles_match_expected("phase7c_review_regressions", source);
 
     // Regression #3: BinaryOp::Eq on `set[int]` and IntrinsicCall::eq on `map[int, int]`
     // must treat the comparison as clobbering XMM so live float locals stay on the stack.
@@ -7843,8 +7844,8 @@ pro[] main(): int = {
             "float locals live across Set/Map comparison must not be allocated to caller-saved XMM"
         );
 
-        let (dbg_out, rust_out) =
-            compile_workspace_direct_and_rust("phase7c_reg3_set_map_cmp", m_ws.clone(), &[]);
+        let (dbg_out, expected) =
+            run_workspace_and_expected("phase7c_reg3_set_map_cmp", m_ws.clone(), &[]);
         let rel_out = compile_direct_with_profile(
             "phase7c_reg3_set_map_cmp",
             &m_ws,
@@ -7857,16 +7858,16 @@ pro[] main(): int = {
             BackendBuildProfile::ReleaseFast,
             &[],
         );
-        assert_eq!(dbg_out, rust_out);
-        assert_eq!(rel_out, rust_out);
-        assert_eq!(fast_out, rust_out);
+        assert_eq!(dbg_out, expected);
+        assert_eq!(rel_out, expected);
+        assert_eq!(fast_out, expected);
         assert_eq!(dbg_out.0, Some(0));
     }
 }
 
 #[test]
 fn diff_phase5d2_str_bytes_chars_utf8_ct_and_parse_flt_strict() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_p5d2_str_bytes_flt",
         r#"
 pro[] main(): int = {
@@ -7920,7 +7921,7 @@ fn diff_phase5d2_filesystem_roundtrip() {
     let dir_fixture = fol_testkit::TempFixture::new("diff_p5d2_fs_sandbox");
     fs::create_dir_all(dir_fixture.path()).expect("sandbox dir");
     let base = dir_fixture.path().to_string_lossy().into_owned();
-    assert_direct_matches_rust_with_args(
+    assert_matches_expected_with_args(
         "diff_p5d2_fs_roundtrip",
         r#"
 pro[] main(): int = {
@@ -7982,7 +7983,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_phase5d2_env_process_threads_and_random() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_p5d2_env_proc_rand",
         r#"
 pro[] main(): int = {
@@ -8056,11 +8057,10 @@ pro[] main(): int = {
     let entry = src_fixture.path().join("main.fol");
     fs::write(&entry, source).expect("write fol source");
 
-    let (direct_out, rust_out) =
-        compile_direct_and_rust_with_std("diff_p5d2_std_fast", &entry, &[]);
+    let (direct_out, expected) = run_with_std_and_expected("diff_p5d2_std_fast", &entry, &[]);
     assert_eq!(
-        direct_out, rust_out,
-        "std hash/codec fast-path parity mismatch:\n  DirectDev = {direct_out:?}\n  Rust      = {rust_out:?}"
+        direct_out, expected,
+        "std hash/codec fast-path parity mismatch:\n  DirectDev = {direct_out:?}\n  expected  = {expected:?}"
     );
     assert_eq!(direct_out.0, Some(0));
 
@@ -8107,12 +8107,12 @@ pro[] main(): int = {
         BackendBuildProfile::Release,
         &[],
     );
-    assert_eq!(rel_out, rust_out);
+    assert_eq!(rel_out, expected);
 }
 
 #[test]
 fn diff_phase5d3_atomics_time_env_and_diagnostics() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_p5d3_atomics_time_env_diag",
         r#"
 pro[] main(): int = {
@@ -8173,7 +8173,7 @@ fn diff_phase5d3_fs_handles_posix_fs_and_sys() {
     let dir_fixture = fol_testkit::TempFixture::new("diff_p5d3_fs_sandbox");
     fs::create_dir_all(dir_fixture.path()).expect("sandbox dir");
     let base = dir_fixture.path().to_string_lossy().into_owned();
-    assert_direct_matches_rust_with_args(
+    assert_matches_expected_with_args(
         "diff_p5d3_fs_posix_sys",
         r#"
 pro[] main(): int = {
@@ -8263,7 +8263,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_phase5d3_pipes_proc_poll_epoll_eventfd_shm_and_tcp() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_p5d3_ipc_proc_shm_tcp",
         r#"
 pro[] main(): int = {
@@ -8391,7 +8391,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_phase5e2_relation_values_globals_each_eq_and_clone_drop() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_p5e2_rel_basics",
         r#"
 con BASE_NUMS: rel[int] = { 30, 10, 20, 10 };
@@ -8455,7 +8455,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_phase5e2_stratified_recursive_cyclic_negation_and_repeated_vars() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_p5e2_recursive_and_negation",
         r#"
 con edge: rel[str, str] = {
@@ -8534,7 +8534,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_phase5e2_clause_arithmetic_and_overflow_skipping() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_p5e2_clause_arith",
         r#"
 con nums: rel[int] = { -7, -1, 0, 2, 5, 9223372036854775807, -9223372036854775808 };
@@ -8658,7 +8658,7 @@ pro[] main(): int = {
     return 0;
 };
 "#;
-    assert_direct_matches_rust("diff_p5e2_calls_debug", source);
+    assert_matches_expected("diff_p5e2_calls_debug", source);
 
     // Also verify Release profile keeps clause-called small functions alive after inlining.
     let fixture = fol_testkit::TempFixture::new("diff_p5e2_calls_rel_src");
@@ -8666,19 +8666,19 @@ pro[] main(): int = {
     let entry = fixture.path().join("main.fol");
     fs::write(&entry, source).expect("write source");
     let ws = lowered_workspace_from_entry_path(&entry);
-    let (_, rust_out) = compile_workspace_direct_and_rust("diff_p5e2_calls_cmp", ws.clone(), &[]);
+    let (_, expected) = run_workspace_and_expected("diff_p5e2_calls_cmp", ws.clone(), &[]);
     let rel_out = compile_direct_with_profile(
         "diff_p5e2_calls_release",
         &ws,
         BackendBuildProfile::Release,
         &[],
     );
-    assert_eq!(rel_out, rust_out);
+    assert_eq!(rel_out, expected);
 }
 
 #[test]
 fn diff_phase5e2_parameterized_instantiated_and_fixture_suite() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_p5e2_param_and_instance",
         r#"
 log reach(g: rel[int, int]; a, b: int) = {
@@ -8709,18 +8709,18 @@ pro[] main(): int = {
 "#,
     );
 
-    assert_example_matches_rust("diff_p5e2_family_tree", "test/logic/accept/family_tree.fol");
-    assert_example_matches_rust(
+    assert_example_matches_expected("diff_p5e2_family_tree", "test/logic/accept/family_tree.fol");
+    assert_example_matches_expected(
         "diff_p5e2_reachability",
         "test/logic/accept/reachability.fol",
     );
-    assert_example_matches_rust("diff_p5e2_lonely", "test/logic/accept/lonely.fol");
-    assert_example_matches_rust(
+    assert_example_matches_expected("diff_p5e2_lonely", "test/logic/accept/lonely.fol");
+    assert_example_matches_expected(
         "diff_p5e2_breaking_call",
         "test/logic/accept/breaking_call.fol",
     );
-    assert_example_matches_rust("diff_p5e2_opt_call", "test/logic/accept/opt_call.fol");
-    assert_example_matches_rust(
+    assert_example_matches_expected("diff_p5e2_opt_call", "test/logic/accept/opt_call.fol");
+    assert_example_matches_expected(
         "diff_p5e2_split_labels",
         "test/logic/accept/split_labels.fol",
     );
@@ -8744,12 +8744,11 @@ pro[] main(): int = {
     fs::copy(src_dir.join("towns/lib.fol"), root.join("towns/lib.fol")).unwrap();
     let entry = root.join("app/src/main.fol");
     fs::copy(src_dir.join("main.fol"), &entry).unwrap();
-    let (direct_out, rust_out) =
-        compile_direct_and_rust("diff_p5e2_imported_relations", &entry, &[]);
-    assert_eq!(direct_out, rust_out);
+    let (direct_out, expected) = run_and_expected("diff_p5e2_imported_relations", &entry, &[]);
+    assert_eq!(direct_out, expected);
     assert_eq!(direct_out.0, Some(0));
 
-    assert_example_matches_rust(
+    assert_example_matches_expected(
         "diff_p5e2_proven_logic_showcase",
         "test/apps/showcases/proven_logic/src/main.fol",
     );
@@ -8757,7 +8756,7 @@ pro[] main(): int = {
 
 #[test]
 fn diff_phase5e2_column_types_and_narrow_widths() {
-    assert_direct_matches_rust(
+    assert_matches_expected(
         "diff_p5e2_col_types_widths",
         r#"
 con flags: rel[bol, chr] = {
@@ -18022,7 +18021,7 @@ pro[] main(): int = {
     return 0;
 };
 "#;
-    assert_direct_all_profiles_match_rust("str_chr_concat_and_entry", source);
+    assert_all_profiles_match_expected("str_chr_concat_and_entry", source);
 }
 
 #[test]
@@ -18231,5 +18230,183 @@ pro[] main(): int = {
     return 0;
 };
 "#;
-    assert_direct_all_profiles_match_rust("asm_borrowed_abi", source);
+    assert_all_profiles_match_expected("asm_borrowed_abi", source);
+}
+
+#[test]
+fn sort_orders_every_element_type() {
+    assert_matches_expected(
+        "sort_every_type",
+        r#"
+typ Spot: rec = { x: int, y: str };
+typ Kind: ent = { con LOW: int; con MID; con HIGH: bol; };
+
+pro[] main(): int = {
+    var[mut] small: vec[i32] = {3, -1, 2};
+    small.sort();
+    .echo(small);
+    var[mut] wide: vec[u128] = {340282366920938463463374607431768211455, 0, 7};
+    wide.sort();
+    .echo(wide);
+    var[mut] words: vec[str] = {"pear", "", "Apple", "app", "apple"};
+    words.sort();
+    .echo(words);
+    var[mut] flags: vec[bol] = {true, false, true};
+    flags.sort();
+    .echo(flags);
+    var[mut] narrow: vec[f32] = {2.5, -1.5, 0.5};
+    narrow.sort();
+    .echo(narrow);
+    var[mut] rows: vec[vec[int]] = {{3, 1}, {2, 9, 9}, {3}, {}};
+    rows.sort();
+    .echo(rows);
+    var[mut] spots: vec[Spot] = {{ x = 2, y = "b" }, { x = 1, y = "z" }, { x = 2, y = "a" }};
+    spots.sort();
+    .echo(spots);
+    var[mut] kinds: vec[Kind] = {Kind::HIGH(true), Kind::MID, Kind::LOW(4), Kind::HIGH(false), Kind::LOW(-2)};
+    kinds.sort();
+    .echo(kinds);
+    var[mut] many: vec[i16] = {};
+    var[mut] i: int = 0;
+    var[mut] next: i16 = 7;
+    while (i < 200) {
+        many.push(next);
+        next = (next * 31 + 17) % 251;
+        i = i + 1;
+    };
+    many.sort();
+    .echo(many);
+    return 0;
+};
+"#,
+    );
+}
+
+#[test]
+fn globals_hold_containers_and_variants() {
+    assert_matches_expected(
+        "globals_containers",
+        r#"
+typ Level: ent = { con LOW: int; con MID; con HIGH; };
+typ Shelf: rec = { level: Level, names: vec[str], index: map[str, int], tags: set[int] };
+var list: vec[int];
+var line: seq[str];
+var index: map[str, int];
+var tags: set[int];
+var current: Level;
+var stock: Shelf;
+var nothing: opt[vec[int]] = nil;
+
+pro[] main(): int = {
+    .echo(list);
+    .echo(line);
+    .echo(index);
+    .echo(tags);
+    .echo(current);
+    .echo(stock);
+    .echo(nothing);
+    .echo(.len(list) + .len(index));
+    return 0;
+};
+"#,
+    );
+}
+
+#[test]
+fn unset_storage_holds_the_default_value() {
+    assert_matches_expected(
+        "unset_storage",
+        r#"
+typ Level: ent = { con LOW: int; con MID; con HIGH; };
+typ Shelf: rec = { level: Level, index: map[str, int], pair: arr[Level, 2] };
+
+pro[] main(): int = {
+    var level: Level;
+    .echo(level);
+    var levels: vec[Level] = {Level::HIGH, Level::MID, Level::LOW(3)};
+    levels.sort();
+    .echo(levels);
+    var[mut] index: map[int, str];
+    index.insert(3, "three");
+    index.insert(1, "one");
+    .echo(index);
+    var[mut] shelf: Shelf;
+    shelf.index.insert("a", 1);
+    .echo(shelf);
+    return 0;
+};
+"#,
+    );
+}
+
+#[test]
+fn entry_routines_report_structured_errors_and_read_wide_arguments() {
+    assert_matches_expected(
+        "entry_error_record",
+        r#"
+typ Fault: rec = { code: int, text: str };
+
+pro[] main(): int / Fault = {
+    var word: str = "word";
+    if (.len(word) > 3) {
+        report { code = 3, text = "too long" };
+    };
+    return 0;
+};
+"#,
+    );
+    assert_matches_expected_with_args(
+        "entry_wide_arguments",
+        r#"
+pro[] main(low: i128, high: u128, count: int): int = {
+    .echo(low);
+    .echo(high);
+    .echo(count);
+    return 0;
+};
+"#,
+        &[
+            "-170141183460469231731687303715884105728",
+            "340282366920938463463374607431768211455",
+            "3",
+        ],
+    );
+}
+
+#[test]
+fn calling_an_unset_routine_value_faults() {
+    assert_matches_expected(
+        "unset_routine_value",
+        r#"
+pro[] main(): int = {
+    var pick: {fun (n: int): int};
+    .echo(pick(2));
+    return 0;
+};
+"#,
+    );
+    assert_matches_expected(
+        "panic_narrow_float",
+        r#"
+pro[] main(): int = {
+    var share: f32 = 0.1;
+    panic(share);
+};
+"#,
+    );
+}
+
+#[test]
+fn calling_through_a_routine_value_needs_no_other_runtime_use() {
+    assert_matches_expected(
+        "indirect_call_alone",
+        r#"
+fun[] factory(): {fun (ignored: int): int} = {
+    return fun[] (ignored: int): int = { return ignored; };
+};
+fun[] main(): int = {
+    return (factory())(7);
+};
+"#,
+    );
 }

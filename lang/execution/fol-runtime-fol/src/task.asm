@@ -4,10 +4,12 @@
 // Tasks on libc threads, the registry of tasks to join, and eventuals.
 //
 // Task: +0 next, +8 thread handle, +16 finished flag, +24 routine,
-//   +32 argument.
+//   +32 argument, +40 one when a fault ends only the task, as it does for tasks
+//   started inside an attempt.
 // Eventual: +0 state word, +8 size, +16 align, +24 drop routine or null,
 //   +32 routine, +40 context, +48 value address.
-// Eventual states: 0 running, 1 ready, 2 abandoned, 3 running and awaited.
+// Eventual states: 0 running, 1 ready, 2 abandoned, 3 running and awaited,
+//   4 faulted.
 
 .section .rodata, align=8
 msg_spawn:
@@ -50,6 +52,8 @@ text_other:
     .ascii "Unknown error \0"
 msg_null_eventual:
     .ascii "fol runtime fault: null eventual handle\0"
+msg_faulted:
+    .ascii "fol runtime fault: the awaited task faulted\0"
 msg_eventual_size:
     .ascii "fol runtime fault: eventual result size mismatch\0"
 
@@ -190,13 +194,25 @@ fn join_failed(code: i32) -> void {
     ret
 }
 
+// Calls routine(argument); inside a contained task a fault returns from here.
+fn run_task(routine: ptr, argument: ptr, contained: u64) -> void {
+    test $contained, $contained
+    jnz .contained
+    mov rax, $routine
+    mov rdi, $argument
+    jmp rax
+.contained:
+    jmp @__fol_rt_attempt_loud
+}
+
 // Thread body of a registered task: the finished flag is its last access.
 fn task_main(task: ptr) -> ptr {
     push rbx
     mov rbx, $task
-    mov rdi, [rbx + 32]
-    mov rax, [rbx + 24]
-    call rax
+    mov rdi, [rbx + 24]
+    mov rsi, [rbx + 32]
+    mov rdx, [rbx + 40]
+    call @run_task
     mov eax, 1
     xchg [rbx + 16], eax
     xor eax, eax
@@ -208,14 +224,17 @@ fn task_main(task: ptr) -> ptr {
 fn detached_main(task: ptr) -> ptr {
     push rbx
     push r12
-    sub rsp, 8
+    push r13
     mov rbx, [$task + 24]
     mov r12, [$task + 32]
+    mov r13, [$task + 40]
     call @__fol_rt_heap_free
-    mov rdi, r12
-    call rbx
+    mov rdi, rbx
+    mov rsi, r12
+    mov rdx, r13
+    call @run_task
     xor eax, eax
-    add rsp, 8
+    pop r13
     pop r12
     pop rbx
     ret
@@ -334,13 +353,18 @@ fn start_task(routine: ptr, argument: ptr, detached: u8) -> void {
     mov rbx, $routine
     mov r12, $argument
     movzx r13d, dl
-    mov edi, 40
+    mov edi, 48
     mov esi, 8
     mov edx, 1
     call @__fol_rt_heap_need
     mov [rax + 24], rbx
     mov [rax + 32], r12
     mov rbx, rax
+    call @__fol_rt_attempt_inside
+    xor ecx, ecx
+    test rax, rax
+    setne cl
+    mov [rbx + 40], rcx
     test r13d, r13d
     jnz .detached
     cmp qword ptr [rip + @task_hooked], 0
@@ -462,11 +486,23 @@ fn eventual_main(event: ptr) -> void {
     call @__fol_rt_heap_need
 .ready:
     mov [rbx + 48], rax
-    mov rdi, [rbx + 40]
-    mov rsi, rax
-    mov rax, [rbx + 32]
-    call rax
-    mov eax, 1
+    call @__fol_rt_attempt_inside
+    test rax, rax
+    jnz .contained
+    mov rdi, rbx
+    call @compute_value
+    mov r12d, 1
+    jmp .publish
+.contained:
+    lea rdi, [rip + @compute_value]
+    mov rsi, rbx
+    call @__fol_rt_attempt_loud
+    mov r12d, 1
+    mov ecx, 4
+    test al, al
+    cmovz r12d, ecx
+.publish:
+    mov eax, r12d
     xchg [rbx], eax
     cmp eax, 2
     je .abandoned
@@ -478,12 +514,24 @@ fn eventual_main(event: ptr) -> void {
     jmp .done
 .abandoned:
     mov rdi, rbx
+    cmp r12d, 1
+    jne .faulted
     call @discard_value
+    jmp .done
+.faulted:
+    call @free_eventual
 .done:
     add rsp, 8
     pop r12
     pop rbx
     ret
+}
+
+fn compute_value(event: ptr) -> void {
+    mov rax, [$event + 32]
+    mov rsi, [$event + 48]
+    mov rdi, [$event + 40]
+    jmp rax
 }
 
 // Drops a computed value, then frees the eventual.
@@ -562,6 +610,8 @@ fn free_eventual(event: ptr) -> void {
     lock cmpxchg [rbx], ecx
     cmp eax, 1
     je .take
+    cmp eax, 4
+    je .faulted
     mov rdi, rbx
     mov esi, 3
     call @__fol_rt_futex_wait
@@ -583,6 +633,11 @@ fn free_eventual(event: ptr) -> void {
     pop r12
     pop rbx
     ret
+.faulted:
+    mov rdi, rbx
+    call @free_eventual
+    lea rdi, [rip + @msg_faulted]
+    jmp .fault
 .null:
     lea rdi, [rip + @msg_null_eventual]
     jmp .fault
@@ -600,7 +655,11 @@ fn free_eventual(event: ptr) -> void {
     mov eax, 2
     xchg [$handle], eax
     cmp eax, 1
+    je .drop
+    cmp eax, 4
     jne .done
+    jmp @free_eventual
+.drop:
     jmp @discard_value
 .done:
     ret

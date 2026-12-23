@@ -58,9 +58,9 @@ msg_panicked:
     ret
 }
 
-// Returns the frame of the attempt that would catch a fault here, or null, with
-// the thread record in rdx. No attempt catches a fault raised inside a callback
-// that was entered after it began.
+// Returns the frame of the quiet attempt that would catch a fault here, or null,
+// with the thread record in rdx. No attempt catches a fault raised inside a
+// callback that was entered after it began.
 .export fn __fol_rt_attempt_active() -> ptr {
     sub rsp, 8
     call @__fol_rt_thread_find
@@ -72,8 +72,23 @@ msg_panicked:
     jz .done
     mov rcx, [rdx + 72]
     cmp rcx, [rax + 24]
-    jbe .done
+    ja .none
+    cmp qword ptr [rax + 32], 0
+    je .done
+.none:
     xor eax, eax
+.done:
+    add rsp, 8
+    ret
+}
+
+// Returns the innermost attempt frame of the calling thread, or null.
+.export fn __fol_rt_attempt_inside() -> ptr {
+    sub rsp, 8
+    call @__fol_rt_thread_find
+    test rax, rax
+    jz .done
+    mov rax, [rax + 32]
 .done:
     add rsp, 8
     ret
@@ -87,29 +102,36 @@ fn[naked] __fol_rt_attempt_resume(frame: ptr) -> void {
     jmp rax
 }
 
-// Unwinds to the attempt that catches a fault here, ending the closure loans
-// made since it began; returns when there is none.
+// Unwinds to the quiet attempt that catches a fault here; returns when there is
+// none.
 .export fn __fol_rt_attempt_abort() -> void {
     sub rsp, 8
     call @__fol_rt_attempt_active
     test rax, rax
     jz .done
-    mov rcx, [rax]
-    mov [rdx + 32], rcx
-    mov rcx, [rax + 8]
-    cmp rcx, [rdx + 48]
-    jae .resume
-    mov [rdx + 48], rcx
-.resume:
     mov rdi, rax
-    call @__fol_rt_attempt_resume
+    mov rsi, rdx
+    call @unwind_attempt
 .done:
     add rsp, 8
     ret
 }
 
+// Leaves an attempt of a thread, ending the closure loans made since it began.
+fn unwind_attempt(frame: ptr, thread: ptr) -> void {
+    mov rcx, [$frame]
+    mov [$thread + 32], rcx
+    mov rcx, [$frame + 8]
+    cmp rcx, [$thread + 48]
+    jae .resume
+    mov [$thread + 48], rcx
+.resume:
+    jmp @__fol_rt_attempt_resume
+}
+
 // Ends the process after its fault was printed: by SIGABRT, naming the provider
-// symbol, when a callback is running on this thread, else with status 101.
+// symbol, when a callback is running on this thread, else with status 101. A
+// loud attempt is unwound instead.
 .export fn __fol_rt_die() -> void {
     sub rsp, 8
     call @__fol_rt_thread_find
@@ -117,7 +139,7 @@ fn[naked] __fol_rt_attempt_resume(frame: ptr) -> void {
     jz .exit
     mov rcx, [rax + 72]
     test rcx, rcx
-    jz .exit
+    jz .outside
     shl rcx, 4
     add rcx, [rax + 64]
     mov rdx, [rcx - 16]
@@ -125,6 +147,12 @@ fn[naked] __fol_rt_attempt_resume(frame: ptr) -> void {
     lea rdi, [rip + @msg_callback]
     lea rsi, [rip + @msg_panicked]
     call @__fol_rt_abort_naming
+.outside:
+    mov rdi, [rax + 32]
+    test rdi, rdi
+    jz .exit
+    mov rsi, rax
+    call @unwind_attempt
 .exit:
     mov edi, 101
     call @__fol_rt_exit

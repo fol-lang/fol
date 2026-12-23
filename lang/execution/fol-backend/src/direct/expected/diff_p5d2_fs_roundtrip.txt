@@ -1,0 +1,34 @@
+exit 0, 143 + 0
+true
+true
+true
+0
+true
+true
+false
+0
+0
+true
+true
+false
+11
+true
+hello world
+
+-1
+-1
+0
+hello world
+0
+false
+true
+hello world
+0
+5
+0
+255
+0
+0
+0
+0
+false

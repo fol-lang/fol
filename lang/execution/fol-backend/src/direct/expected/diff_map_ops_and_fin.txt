@@ -1,0 +1,21 @@
+exit 0, 115 + 0
+2
+10
+20
+true
+false
+nil
+some(10)
+100
+some(30)
+nil
+vec[alpha, beta, gamma]
+vec[100, 20, 30]
+some(20)
+nil
+3
+2
+0
+3
+1
+2

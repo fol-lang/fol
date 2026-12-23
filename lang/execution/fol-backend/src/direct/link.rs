@@ -495,6 +495,8 @@ fn link_direct_dev_binary_inner(
     for asm_obj in &asm_objects {
         cmd.arg(asm_obj);
     }
+    // A shared library the product never calls does not become a load dependency.
+    cmd.arg("-Wl,--as-needed");
     if let Some(link_plan) = &config.native_link_plan {
         cmd.args(native_link_plan_to_cc_args(link_plan, product_kind));
     }

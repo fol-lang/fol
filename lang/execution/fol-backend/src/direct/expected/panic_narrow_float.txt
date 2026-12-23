@@ -1,0 +1,2 @@
+exit 101, 0 + 23
+fol runtime fault: 0.1

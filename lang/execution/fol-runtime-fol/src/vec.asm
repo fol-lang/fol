@@ -458,6 +458,115 @@ fn __fol_rt_slice_bound(bound: i64, len: u64) -> u64 {
     jmp @__fol_rt_vec_sort
 }
 
+// Stable merge sort of elements that order(a, b) compares by address.
+// Stack: +0 runs, +8 room, +16 bytes, +24 run length, +32 order, +40 data,
+// +48 spare block, +56 offset of the pair being merged.
+.export fn fol_rt_vec_sort_by(vec: ptr, size: u64, order: ptr) -> void {
+    test $vec, $vec
+    jz .ignored
+    test $size, $size
+    jz .ignored
+    cmp qword ptr [$vec + 8], 1
+    jbe .ignored
+    push rbx; push rbp; push r12; push r13; push r14; push r15
+    sub rsp, 72
+    mov r15, $size
+    mov [rsp + 32], $order
+    mov [rsp + 24], $size
+    mov rax, [$vec]
+    mov [rsp], rax
+    mov [rsp + 40], rax
+    mov rdi, [$vec + 8]
+    imul rdi, r15
+    mov [rsp + 16], rdi
+    mov esi, 16
+    call @fol_rt_alloc
+    mov [rsp + 8], rax
+    mov [rsp + 48], rax
+.pass:
+    mov rax, [rsp + 24]
+    cmp rax, [rsp + 16]
+    jae .sorted
+    xor eax, eax
+.pair:
+    // Two runs: rbx to r12 and rbp to r13, merged at r14.
+    mov [rsp + 56], rax
+    mov rcx, [rsp + 16]
+    mov rdx, [rsp + 24]
+    mov rbx, [rsp]
+    mov r14, [rsp + 8]
+    add r14, rax
+    lea r12, [rax + rdx]
+    cmp r12, rcx
+    cmova r12, rcx
+    lea r13, [r12 + rdx]
+    cmp r13, rcx
+    cmova r13, rcx
+    add r12, rbx
+    add r13, rbx
+    add rbx, rax
+    mov rbp, r12
+.merge:
+    cmp rbp, r13
+    jae .rest_left
+    cmp rbx, r12
+    jae .rest_right
+    mov rdi, rbx
+    mov rsi, rbp
+    call qword ptr [rsp + 32]
+    test eax, eax
+    jg .right
+    mov rsi, rbx
+    add rbx, r15
+    jmp .place
+.right:
+    mov rsi, rbp
+    add rbp, r15
+.place:
+    mov rdi, r14
+    mov rdx, r15
+    call @__fol_rt_move
+    add r14, r15
+    jmp .merge
+.rest_left:
+    mov rsi, rbx
+    mov rdx, r12
+    sub rdx, rbx
+    jmp .rest
+.rest_right:
+    mov rsi, rbp
+    mov rdx, r13
+    sub rdx, rbp
+.rest:
+    mov rdi, r14
+    call @__fol_rt_move
+    mov rax, [rsp + 24]
+    add rax, rax
+    add rax, [rsp + 56]
+    cmp rax, [rsp + 16]
+    jb .pair
+    mov rax, [rsp]
+    mov rcx, [rsp + 8]
+    mov [rsp], rcx
+    mov [rsp + 8], rax
+    shl qword ptr [rsp + 24], 1
+    jmp .pass
+.sorted:
+    mov rdi, [rsp + 40]
+    mov rsi, [rsp]
+    cmp rdi, rsi
+    je .release
+    mov rdx, [rsp + 16]
+    call @__fol_rt_move
+.release:
+    mov rdi, [rsp + 48]
+    call @__fol_rt_heap_free
+    add rsp, 72
+    pop r15; pop r14; pop r13; pop r12; pop rbp; pop rbx
+.ignored:
+    ret
+}
+
 // Maps an 8-byte element in rax to an unsigned sort key in rax. Mode in r15:
 // 0 signed, 1 unsigned, 2 float with equal zeros and NaNs last. Clobbers r10.
 fn __fol_rt_sort_key(elem: u64) -> u64 {
