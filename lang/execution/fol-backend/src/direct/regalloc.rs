@@ -826,7 +826,7 @@ fn record_affinity(
     };
 
     match &instr.kind {
-        LoweredInstrKind::LoadLocal { local } => {
+        LoweredInstrKind::LoadLocal { local } | LoweredInstrKind::CloneLocal { local } => {
             if let Some(res) = instr.result {
                 add_edge(res, *local, weight.saturating_mul(2));
             }
@@ -1027,7 +1027,7 @@ fn instr_clobbers_xmm(
                 _ => Ok(true),
             }
         }
-        LoweredInstrKind::LoadLocal { local } => {
+        LoweredInstrKind::LoadLocal { local } | LoweredInstrKind::CloneLocal { local } => {
             let Some(res) = instr.result else {
                 return Ok(false);
             };
@@ -1508,7 +1508,7 @@ fn disqualify_for_instr(
                 }
             }
         }
-        LoweredInstrKind::LoadLocal { local } => {
+        LoweredInstrKind::LoadLocal { local } | LoweredInstrKind::CloneLocal { local } => {
             if let Some(res) = instr.result {
                 // GPR eligibility
                 let src_is_bor = gpr_candidates.get(local) == Some(&true);

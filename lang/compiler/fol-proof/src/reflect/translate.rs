@@ -1179,7 +1179,7 @@ impl Tx<'_> {
                     let t = rty.ok_or_else(|| self.err("constant", "a constant has no result"))?;
                     Some(self.operand(op, t)?)
                 }
-                K::LoadLocal { local } => Some(self.get(env, *local)?),
+                K::LoadLocal { local } | K::CloneLocal { local } => Some(self.get(env, *local)?),
                 K::StoreLocal { local, value } => {
                     let v = self.get(env, *value)?;
                     env.insert(*local, v);

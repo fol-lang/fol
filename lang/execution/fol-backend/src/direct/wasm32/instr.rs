@@ -793,7 +793,7 @@ fn emit_instruction(
             }
             Ok(())
         }
-        LoweredInstrKind::LoadLocal { local } => {
+        LoweredInstrKind::LoadLocal { local } | LoweredInstrKind::CloneLocal { local } => {
             let Some(res_id) = instr.result else {
                 return Ok(());
             };

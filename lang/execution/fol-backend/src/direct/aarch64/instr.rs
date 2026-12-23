@@ -432,7 +432,7 @@ fn emit_instruction(
             emit_copy_local_to_addr(ctx, em, *value, X10, false, layout.size)?;
             Ok(())
         }
-        LoweredInstrKind::LoadLocal { local } => {
+        LoweredInstrKind::LoadLocal { local } | LoweredInstrKind::CloneLocal { local } => {
             let Some(res_id) = instr.result else {
                 return Ok(());
             };

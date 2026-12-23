@@ -693,6 +693,11 @@ pub(crate) fn render_core_instruction_for_execution_with_cache(
             let result = rendered_result_local(package_identity, routine, instruction)?;
             Ok(format!("{result} = {};", render_operand(operand)?))
         }
+        LoweredInstrKind::CloneLocal { local } => {
+            let result = rendered_result_local(package_identity, routine, instruction)?;
+            let source = render_local_name(package_identity, routine, *local)?;
+            Ok(format!("{result} = {source}.clone();"))
+        }
         LoweredInstrKind::LoadLocal { local } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let source_name = render_local_name(package_identity, routine, *local)?;

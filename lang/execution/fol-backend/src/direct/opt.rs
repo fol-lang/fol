@@ -1020,6 +1020,9 @@ fn remap_instr_kind(
         }),
         LoweredInstrKind::LoadGlobal { global } => LoweredInstrKind::LoadGlobal { global: *global },
         LoweredInstrKind::LoadLocal { local } => LoweredInstrKind::LoadLocal { local: map[local] },
+        LoweredInstrKind::CloneLocal { local } => {
+            LoweredInstrKind::CloneLocal { local: map[local] }
+        }
         LoweredInstrKind::StoreLocal { local, value } => LoweredInstrKind::StoreLocal {
             local: map[local],
             value: map[value],
@@ -3921,6 +3924,7 @@ fn rewrite_instr_reads(
         | LoweredInstrKind::ProcessorYield
         | LoweredInstrKind::RoutineRef { .. } => {}
         LoweredInstrKind::LoadLocal { local }
+        | LoweredInstrKind::CloneLocal { local }
         | LoweredInstrKind::CheckRecoverable { operand: local }
         | LoweredInstrKind::UnwrapRecoverable { operand: local }
         | LoweredInstrKind::ExtractRecoverableError { operand: local }
@@ -4106,6 +4110,7 @@ pub(crate) fn collect_instr_reads(kind: &LoweredInstrKind, out: &mut Vec<Lowered
         | LoweredInstrKind::ProcessorYield
         | LoweredInstrKind::RoutineRef { .. } => {}
         LoweredInstrKind::LoadLocal { local }
+        | LoweredInstrKind::CloneLocal { local }
         | LoweredInstrKind::DropLocal { local }
         | LoweredInstrKind::CheckRecoverable { operand: local }
         | LoweredInstrKind::UnwrapRecoverable { operand: local }

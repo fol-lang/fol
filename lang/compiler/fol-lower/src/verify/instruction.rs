@@ -37,6 +37,7 @@ pub(super) fn verify_instruction(
             }
         }
         crate::LoweredInstrKind::LoadLocal { local }
+        | crate::LoweredInstrKind::CloneLocal { local }
         | crate::LoweredInstrKind::DropLocal { local }
         | crate::LoweredInstrKind::UnwrapShell { operand: local }
         | crate::LoweredInstrKind::CheckRecoverable { operand: local }

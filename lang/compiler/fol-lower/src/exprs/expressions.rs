@@ -420,7 +420,7 @@ pub(crate) fn lower_expression_expected(
             ),
         ));
     }
-    apply_expected_shell_wrap(type_table, cursor, expected_type, lowered)
+    apply_expected_shell_wrap(type_table, decl_index, cursor, expected_type, lowered)
 }
 
 fn lower_direct_channel_sender(
@@ -1546,7 +1546,7 @@ fn lower_expression_observed_inner(
                 field,
                 expected_type,
             )? {
-                return apply_expected_shell_wrap(type_table, cursor, expected_type, entry_value);
+                return apply_expected_shell_wrap(type_table, decl_index, cursor, expected_type, entry_value);
             }
             if let Some((base, path, leaf_type)) = lower_multi_hop_read_place(
                 typed_package,
@@ -1566,6 +1566,7 @@ fn lower_expression_observed_inner(
                 )?;
                 return apply_expected_shell_wrap(
                     type_table,
+                    decl_index,
                     cursor,
                     expected_type,
                     LoweredValue {
@@ -1631,6 +1632,7 @@ fn lower_expression_observed_inner(
                 )?;
                 return apply_expected_shell_wrap(
                     type_table,
+                    decl_index,
                     cursor,
                     expected_type,
                     LoweredValue {
@@ -2226,7 +2228,7 @@ fn lower_expression_observed_inner(
             "declaration node should not appear in expression lowering",
         )),
     }?;
-    apply_expected_shell_wrap(type_table, cursor, expected_type, lowered)
+    apply_expected_shell_wrap(type_table, decl_index, cursor, expected_type, lowered)
 }
 
 fn borrow_operand(node: &AstNode) -> &AstNode {
@@ -3819,6 +3821,19 @@ fn lower_clone_op(
     });
 
     let Some((callee_identity, callee)) = custom_clone else {
+        if let Some(value) = place.filter(|value| type_table.moves_on_transfer(value.type_id)) {
+            let result_local = cursor.allocate_local(value.type_id, None);
+            cursor.push_instr(
+                Some(result_local),
+                LoweredInstrKind::CloneLocal {
+                    local: value.local_id,
+                },
+            )?;
+            return Ok(LoweredValue {
+                local_id: result_local,
+                ..value
+            });
+        }
         // No custom clone override — emit the structural clone the expected-type
         // coercion produces, identical to the generic ownership-op path. The
         // operand has not been lowered yet, so this lowers it exactly once.

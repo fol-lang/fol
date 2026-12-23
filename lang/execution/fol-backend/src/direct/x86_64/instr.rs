@@ -2042,7 +2042,22 @@ fn emit_instruction(
                 Some(&em.frame),
             )
         }
-        LoweredInstrKind::LoadLocal { local } => {
+        LoweredInstrKind::CloneLocal { local }
+            if ctx
+                .workspace
+                .type_table()
+                .moves_on_transfer(em.local_type(*local)?) =>
+        {
+            let Some(res_id) = instr.result else {
+                return Ok(());
+            };
+            let type_id = em.local_type(*local)?;
+            emit_drop_local_slot(ctx, em, res_id)?;
+            em.b.lea_rbp(R10, em.local_off(res_id)?);
+            em.b.lea_rbp(R11, em.local_off(*local)?);
+            emit_deep_clone_value_at(ctx, &mut em.b, type_id, R10, R11)
+        }
+        LoweredInstrKind::LoadLocal { local } | LoweredInstrKind::CloneLocal { local } => {
             let Some(res_id) = instr.result else {
                 return Ok(());
             };
@@ -10240,7 +10255,9 @@ fn collect_sender_reads(instr: &LoweredInstr, out: &mut Vec<LoweredLocalId>) {
         | LoweredInstrKind::InitChannel { .. }
         | LoweredInstrKind::ProcessorYield
         | LoweredInstrKind::DropLocal { .. } => {}
-        LoweredInstrKind::LoadLocal { local } => out.push(*local),
+        LoweredInstrKind::LoadLocal { local } | LoweredInstrKind::CloneLocal { local } => {
+            out.push(*local)
+        }
         LoweredInstrKind::StoreLocal { value, .. }
         | LoweredInstrKind::StoreGlobal { value, .. }
         | LoweredInstrKind::ConstructOwned { value, .. }

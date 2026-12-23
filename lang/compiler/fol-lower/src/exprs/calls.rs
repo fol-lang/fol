@@ -867,6 +867,7 @@ fn lower_pipe_or_fallback(
                 Some(val) => {
                     let coerced = super::containers::apply_expected_shell_wrap(
                         type_table,
+                        decl_index,
                         cursor,
                         Some(expected_type),
                         val,

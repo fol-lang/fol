@@ -2803,6 +2803,7 @@ impl<'a> EligibilityChecker<'a> {
                 self.enqueue_global(*global);
             }
             LoweredInstrKind::LoadLocal { .. }
+            | LoweredInstrKind::CloneLocal { .. }
             | LoweredInstrKind::StoreLocal { .. }
             | LoweredInstrKind::DropLocal { .. }
             | LoweredInstrKind::CheckRecoverable { .. }

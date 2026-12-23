@@ -88,7 +88,7 @@ pub(crate) struct WorkspaceDeclIndex<'a> {
     routine_param_defaults: BTreeMap<(PackageIdentity, LoweredRoutineId), RoutineDefaultLowering>,
     routine_has_receiver: BTreeMap<(PackageIdentity, LoweredRoutineId), bool>,
     entry_variants: BTreeMap<(PackageIdentity, SymbolId, String), EntryVariantLowering>,
-    entry_types: std::collections::BTreeSet<(PackageIdentity, SymbolId)>,
+    entry_runtime_types: BTreeMap<(PackageIdentity, SymbolId), LoweredTypeId>,
     alias_targets: BTreeMap<(PackageIdentity, SymbolId), LoweredTypeId>,
     record_fields: BTreeMap<(PackageIdentity, SymbolId, String), LoweredTypeId>,
     record_runtime_types: BTreeMap<(PackageIdentity, SymbolId), LoweredTypeId>,
@@ -279,8 +279,10 @@ impl<'a> WorkspaceDeclIndex<'a> {
                     }
                 }
                 crate::LoweredTypeDeclKind::Entry { .. } => {
-                    self.entry_types
-                        .insert((package.identity.clone(), *symbol_id));
+                    self.entry_runtime_types.insert(
+                        (package.identity.clone(), *symbol_id),
+                        type_decl.runtime_type,
+                    );
                 }
                 crate::LoweredTypeDeclKind::Alias { target_type } => {
                     self.alias_targets
@@ -374,7 +376,32 @@ impl<'a> WorkspaceDeclIndex<'a> {
     }
 
     pub(crate) fn is_entry_type(&self, identity: &PackageIdentity, symbol_id: SymbolId) -> bool {
-        self.entry_types.contains(&(identity.clone(), symbol_id))
+        self.entry_runtime_types
+            .contains_key(&(identity.clone(), symbol_id))
+    }
+
+    /// The structural type behind a named type, or the type itself.
+    pub(crate) fn resolve_named(
+        &self,
+        type_table: &crate::LoweredTypeTable,
+        mut type_id: LoweredTypeId,
+    ) -> LoweredTypeId {
+        while let Some(crate::LoweredType::Named {
+            package, symbol, ..
+        }) = type_table.get(type_id)
+        {
+            let key = (package.clone(), *symbol);
+            let target = self
+                .alias_targets
+                .get(&key)
+                .or_else(|| self.record_runtime_types.get(&key))
+                .or_else(|| self.entry_runtime_types.get(&key));
+            match target {
+                Some(target) if *target != type_id => type_id = *target,
+                _ => break,
+            }
+        }
+        type_id
     }
 
     pub(crate) fn alias_target(

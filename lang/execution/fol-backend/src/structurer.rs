@@ -789,6 +789,7 @@ fn collect_instr_operands(
         | LoweredInstrKind::ProcessorYield
         | LoweredInstrKind::RoutineRef { .. } => {}
         LoweredInstrKind::LoadLocal { local }
+        | LoweredInstrKind::CloneLocal { local }
         | LoweredInstrKind::CheckRecoverable { operand: local }
         | LoweredInstrKind::UnwrapRecoverable { operand: local }
         | LoweredInstrKind::ExtractRecoverableError { operand: local }

@@ -462,6 +462,7 @@ fn collect_instr_reads(kind: &LoweredInstrKind, out: &mut Vec<LoweredLocalId>) {
         | LoweredInstrKind::ProcessorYield
         | LoweredInstrKind::RoutineRef { .. } => {}
         LoweredInstrKind::LoadLocal { local }
+        | LoweredInstrKind::CloneLocal { local }
         | LoweredInstrKind::DropLocal { local }
         | LoweredInstrKind::CheckRecoverable { operand: local }
         | LoweredInstrKind::UnwrapRecoverable { operand: local }
@@ -642,6 +643,7 @@ fn mark_instr_reads(kind: &LoweredInstrKind, used: &mut [bool]) {
         | LoweredInstrKind::ProcessorYield
         | LoweredInstrKind::RoutineRef { .. } => {}
         LoweredInstrKind::LoadLocal { local }
+        | LoweredInstrKind::CloneLocal { local }
         | LoweredInstrKind::DropLocal { local }
         | LoweredInstrKind::CheckRecoverable { operand: local }
         | LoweredInstrKind::UnwrapRecoverable { operand: local }

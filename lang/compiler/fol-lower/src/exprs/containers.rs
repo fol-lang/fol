@@ -302,6 +302,7 @@ pub(crate) fn lower_nil_literal(
 
 pub(crate) fn apply_expected_shell_wrap(
     type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
     cursor: &mut RoutineCursor<'_>,
     expected_type: Option<LoweredTypeId>,
     value: LoweredValue,
@@ -312,9 +313,12 @@ pub(crate) fn apply_expected_shell_wrap(
     if expected_type == value.type_id {
         return Ok(value);
     }
+    let same = |left: LoweredTypeId, right: LoweredTypeId| {
+        decl_index.resolve_named(type_table, left) == decl_index.resolve_named(type_table, right)
+    };
     if matches!(
         type_table.get(value.type_id),
-        Some(crate::LoweredType::Owned { inner }) if *inner == expected_type
+        Some(crate::LoweredType::Owned { inner }) if same(*inner, expected_type)
     ) {
         let result_local = cursor.allocate_local(expected_type, None);
         cursor.push_instr(
@@ -331,7 +335,7 @@ pub(crate) fn apply_expected_shell_wrap(
     }
     if matches!(
         type_table.get(value.type_id),
-        Some(crate::LoweredType::Borrowed { inner, .. }) if *inner == expected_type
+        Some(crate::LoweredType::Borrowed { inner, .. }) if same(*inner, expected_type)
     ) {
         let result_local = cursor.allocate_local(expected_type, None);
         cursor.push_instr(
@@ -368,13 +372,13 @@ pub(crate) fn apply_expected_shell_wrap(
             })
         }
         Some(crate::LoweredType::Borrowed { inner, mutable })
-            if *inner == value.type_id
+            if same(*inner, value.type_id)
                 || matches!(
                     type_table.get(value.type_id),
                     Some(crate::LoweredType::Borrowed {
                         inner: actual_inner,
                         mutable: true,
-                    }) if actual_inner == inner && !*mutable
+                    }) if same(*actual_inner, *inner) && !*mutable
                 ) =>
         {
             let result_local = cursor.allocate_local(expected_type, None);
@@ -393,7 +397,7 @@ pub(crate) fn apply_expected_shell_wrap(
                 recoverable_error_type: None,
             })
         }
-        Some(crate::LoweredType::Optional { inner }) if *inner == value.type_id => {
+        Some(crate::LoweredType::Optional { inner }) if same(*inner, value.type_id) => {
             let result_local = cursor.allocate_local(expected_type, None);
             cursor.push_instr(
                 Some(result_local),
@@ -408,7 +412,7 @@ pub(crate) fn apply_expected_shell_wrap(
                 recoverable_error_type: None,
             })
         }
-        Some(crate::LoweredType::Error { inner: Some(inner) }) if *inner == value.type_id => {
+        Some(crate::LoweredType::Error { inner: Some(inner) }) if same(*inner, value.type_id) => {
             let result_local = cursor.allocate_local(expected_type, None);
             cursor.push_instr(
                 Some(result_local),

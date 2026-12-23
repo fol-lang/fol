@@ -86,7 +86,7 @@ pub fn uses_defs(
     };
     let mut defs: Vec<LoweredLocalId> = result.into_iter().collect();
     let uses: Vec<LoweredLocalId> = match kind {
-        K::LoadLocal { local } => vec![*local],
+        K::LoadLocal { local } | K::CloneLocal { local } => vec![*local],
         K::StoreLocal { local, value } => return (vec![*value], vec![*local]),
         K::BinaryOp { left, right, .. } => vec![*left, *right],
         K::UnaryOp { operand, .. }

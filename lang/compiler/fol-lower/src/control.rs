@@ -297,6 +297,10 @@ pub enum LoweredInstrKind {
     LoadLocal {
         local: LoweredLocalId,
     },
+    /// Duplicate a local whose type moves on transfer, leaving it usable.
+    CloneLocal {
+        local: LoweredLocalId,
+    },
     CheckRecoverable {
         operand: LoweredLocalId,
     },
