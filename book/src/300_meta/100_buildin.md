@@ -274,8 +274,8 @@ wording and is not a contract. `std::os` exports the codes by name
 ```
 
 The numbers are part of the surface and will not be renumbered. `99` absorbs
-every other cause, including kinds Rust has not stabilised, so a toolchain
-upgrade cannot silently change an existing code.
+every cause without a number of its own, so a toolchain upgrade cannot silently
+change an existing code.
 
 This is what makes `.read_file(...)` usable: it returns `""` for a missing file,
 an empty file, **and** one that is not valid UTF-8, and the error kind is what
@@ -324,8 +324,8 @@ two's complement, so `.bit_not(0)` is `-1`. Work at a narrower width by masking
 after each step — `.bit_and(value, 0xFFFFFFFF)` keeps a 32-bit word 32 bits wide,
 which is how `std::hash`'s SHA-256 is built out of these.
 
-Overflow-mode arithmetic. Plain `+`, `-`, and `*` fault on overflow; these are
-how you choose a different answer:
+Overflow-mode arithmetic. Plain `+`, `-`, and `*` fault on overflow, except in a
+`release-fast` build; these are how you choose the answer in every build:
 
 - `.checked_add(a, b)` / `.checked_sub(a, b)` / `.checked_mul(a, b)` /
   `.checked_div(a, b)`
@@ -449,10 +449,9 @@ answer is usually yes.
 `same_text(left, right)` for comparing user input and `search_key(text)` for
 duplicate detection.
 
-The Unicode data behind this is **generated into the runtime**, not pulled from
-a crate: the runtime is compiled by a bare `rustc` with no dependency
-resolution, so it can only carry plain data. See
-`fol-runtime/tools/README.md` to regenerate.
+The Unicode data behind this is **built into the runtime library** as generated
+tables, so the answers do not depend on the machine a program runs on.
+`lang/execution/fol-runtime-fol/tools/generate_tables.rs` regenerates them.
 
 #### Time and randomness
 
@@ -844,7 +843,7 @@ Current rule:
 - `check(expr)` asks whether a recoverable `/ ErrorType` expression failed and
   returns `bol`; that expression may be a direct routine call or, in V3, an
   awaited recoverable eventual
-- `panic(...)` aborts control flow immediately
+- `panic(...)` ends the program immediately, with exit status 101
 - `assert condition` and `assert condition, message` fault unless the condition
   holds
 
@@ -858,6 +857,9 @@ A failing assert produces a normal runtime fault:
 fol runtime fault: assertion failed: a ledger total went negative
 ```
 
+Every runtime fault of an ordinary program has this form: the message on
+standard error, then exit status 101, whichever task faulted.
+
 The bare form works in every capability model. The message form takes a `str`
 and so needs `memo`, since `str` does not exist below it.
 
@@ -870,9 +872,9 @@ chapter.
 .backtrace()
 ```
 
-Returns the call stack at that point as text, captured whether or not
-`RUST_BACKTRACE` is set. Frames carry the generated symbol names rather than
-FOL source spellings, and an optimized build may inline frames away entirely.
+Returns the call stack at that point as text, one numbered line per frame; no
+environment variable has to be set. Frames carry the generated symbol names
+rather than FOL source spellings, and a call that was inlined has no frame.
 It is a debugging aid, not something to parse. Like the other hosted hooks it
 needs a `memo` artifact with bundled `std`.
 
@@ -925,17 +927,8 @@ That registry is the source of truth for:
 - lowering mode
 - backend/runtime role classification
 
-The current runtime companion for implemented `V1` intrinsics is:
-
-`fol-runtime`
-
-- intrinsic names
-- aliases
-- categories
-- current milestone availability
-- deferred-roadmap classification
-- lowering mode
-- backend-facing role
+The runtime companion for implemented `V1` intrinsics is the assembly library
+`fol-runtime-fol`, which provides the ones the backend does not expand in place.
 
 So the short rule is:
 

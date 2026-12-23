@@ -36,7 +36,7 @@ It already covers:
 - build/run/test orchestration for shipped `V1`, the bounded `V2` subset, and
   the shipped `V3` surfaces
 - routed workspace `build/run/test/check` entry through `build.fol`
-- emitted Rust and lowered IR output
+- native binaries and lowered IR output
 - editor-tooling entrypoints for parse, highlight, symbols, and LSP startup
 - shell completions
 - safe cleanup of build/cache/git/package-store roots

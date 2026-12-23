@@ -56,17 +56,13 @@ edit script a string of opcodes and the hunk mask a string of flags -- which
 turned out to suit the domain, since an edit script is a natural artifact to
 print and to compare in a test.
 
-**Opcodes are routines, not constants.** `con OP_KEEP: str = "="` type-checks
-and then makes the backend emit a Rust `char` where a `FolStr` is expected, so
-the build fails after `check` has already passed. A `fun[exp] op_keep(): str`
-lowers correctly. Naming them at all is not optional either: a one-character
-literal with no expected type infers as `chr`, and `chr` will not compare
-against `str`.
+**Opcodes are named, with their type written down.** A one-character literal with
+no expected type infers as `chr`, and `chr` will not compare against `str`. A
+`fun[exp] op_keep(): str` pins the type through its return type; a typed constant,
+`con OP_KEEP: str = "="`, would do the same.
 
-**`match_grid` binds each key to `str` immediately.** A local of the parameter
-type `T` that stays live across a branch inside a loop makes the backend emit a
-`drop` on a path where the value was never reinitialised, which rustc rejects.
-Reading the key straight out of the accessor call avoids holding a `T` at all.
+**`match_grid` binds each key to `str` immediately.** Reading the key straight out
+of the accessor call means the loop never holds a `T`, only the text it compares.
 
 Two smaller notes: names fold case- and underscore-insensitively, so the cell
 width constant is `WIDTH` rather than `CELL` (which would collide with the

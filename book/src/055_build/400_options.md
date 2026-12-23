@@ -42,16 +42,21 @@ Format: `arch-os-env` triple. Examples:
 | `x86_64-windows-msvc` | x86-64 Windows with MSVC       |
 | `aarch64-windows-msvc` | ARM64 Windows with MSVC       |
 
-Supported architectures: `x86_64`, `aarch64`.
-Supported operating systems: `linux`, `macos`, `windows`.
-Supported environments: `gnu`, `musl`, `msvc`.
+Accepted architectures: `x86_64`, `aarch64`.
+Accepted operating systems: `linux`, `macos`, `windows`.
+Accepted environments: `gnu`, `musl`, `msvc`.
+
+Code is generated for the Linux targets. The macOS and Windows names parse, so a
+`build.fol` can compare against them, but building for one is refused with the
+reason. See [Cross Compilation](./700_cross_compilation.md) for what each target
+builds.
 
 If not set, the host target is used.
 
 `standard_target()` always exposes the compact FOL spelling shown above, so
 `when` and `case` comparisons are stable even when the CLI accepted a canonical
-Rust triple. Artifact identity and the backend separately retain the matching
-canonical Rust triple (for example, `x86_64-unknown-linux-gnu`).
+triple. Artifact identity and the backend separately retain the matching
+canonical triple (for example, `x86_64-unknown-linux-gnu`).
 
 To pass the resolved value to an artifact:
 
@@ -76,19 +81,21 @@ Valid modes:
 
 | Mode            | Meaning                                                                 |
 |-----------------|-------------------------------------------------------------------------|
-| `debug`         | No optimization, full debug info                                        |
-| `release-safe`  | Optimized release build with safety checks (required for C ABI, Wasm, freestanding) |
-| `release-fast`  | Optimized release build for pure hosted FOL artifacts; retains FOL safety checks |
-| `release-small` | Optimized release build for pure hosted FOL artifacts; retains FOL safety checks |
+| `debug`         | Light optimization; every runtime check stays                           |
+| `release-safe`  | Full optimization with safety checks (the release mode for C ABI, Wasm, freestanding) |
+| `release-fast`  | `release-safe` without overflow checks on `+`, `-`, and `*`, which wrap; pure hosted FOL artifacts only |
+| `release-small` | Currently the same code as `release-safe`; pure hosted FOL artifacts only |
 
 Default: `debug`. A `fol code ... --release` request supplies
 `release-safe` when no explicit optimize value is present. An explicit
 `-Doptimize=...` or `--optimize ...` value takes precedence and also determines
-whether the artifact uses the debug or release output/rustc profile, so the
-directory identity cannot disagree with the compiler profile. All release
-modes retain FOL runtime and overflow safety checks; artifacts that use C
-imports, C ABI library exports, Wasm, or freestanding targets require `debug`
-or `release-safe`.
+whether the artifact uses the debug or release output directory, so the
+directory identity cannot disagree with the profile the code was built with.
+
+Every mode keeps the bounds, division, and `assert` checks, except where a
+[checked proof](../925_proofs/_index.md) lets a release build drop one. Artifacts
+that use C imports, C ABI library exports, Wasm, or freestanding targets require
+`debug` or `release-safe`.
 
 To pass the resolved value to an artifact:
 
@@ -108,10 +115,10 @@ CLI: `--sanitize address,undefined` on `fol code build`, `run`, and `test`, or
 
 The executable or shared library is linked with the C driver's
 `-fsanitize=` runtime, so a C provider compiled with the same flags links
-and reports its violations. The generated Rust itself is not instrumented:
-the pinned stable rustc has no sanitizer instrumentation. Every heap
-allocation in the process still goes through the sanitizer's allocator, so
-leaks, double frees and foreign frees are reported on the Rust side too. A
+and reports its violations. The code generated from FOL is not instrumented.
+A sanitized build does take every FOL heap block from the C library's allocator,
+which the sanitizer replaces, so leaks, double frees and foreign frees are
+reported on the FOL side too. A
 static library is unchanged, because its C consumer links the runtime. Only
 Linux GNU targets are accepted, and an unknown name is refused.
 

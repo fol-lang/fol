@@ -251,8 +251,8 @@ aMap+[{"RU",24}]            // NOT implemented — no effect
 ```
 
 In current `V1`, backend execution should treat `.len(...)` and runtime-visible
-container rendering as part of the `fol-runtime` contract rather than
-re-deriving container policy per backend.
+container rendering as part of the runtime library's contract rather than
+re-deriving container policy per target.
 A key type must have a total order, since the map is kept sorted by key. That
 admits the scalars and any `rec` or `ent` whose fields are themselves orderable,
 and rules out `flt` (NaN compares equal to nothing), routines, and any type

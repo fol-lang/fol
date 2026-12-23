@@ -35,6 +35,10 @@ $ chmod +x ~/.local/bin/fol
 $ export FOL_HOME="$HOME/.fol"     # add to your shell profile
 ```
 
+Building a FOL program needs a C compiler driver to link with (`cc`, or the one
+`CC` names) and `ar`. It does not need a Rust toolchain: `folc` generates
+machine code itself.
+
 Toolchains, packages, and configuration live under `FOL_HOME`. Without the
 variable, `fol` falls back to `<project>/.fol/toolchain`, keeping everything
 next to the project's build artifacts; with neither, it errors with setup
@@ -42,10 +46,10 @@ instructions.
 
 ```
 $FOL_HOME/
-├── toolchains/v0.7.17/{folc, std/}            ← immutable, self-contained units
-├── toolchains/dev.toml                        ← a linked source checkout
-├── pkg/                                       ← shared package store (read-only to builds)
-└── config                                     ← default toolchain
+├── toolchains/v0.7.17/{folc, std/}  ← immutable, self-contained units
+├── toolchains/dev.toml              ← a linked source checkout
+├── pkg/                             ← shared package store (read-only to builds)
+└── config                           ← default toolchain
 ```
 
 ### Nix
@@ -135,8 +139,8 @@ a different compiler than `make verify` proves would not be the same build.
 The package builds with `--features tree-sitter` and wraps the pinned
 `tree-sitter` CLI alongside the C toolchain.
 
-`doCheck` is off: the suite drives `rustc`, a C toolchain, `tree-sitter`, and
-real filesystem fixtures. `make verify` inside `nix develop` is that gate.
+`doCheck` is off: the suite drives a C toolchain, `tree-sitter`, and real
+filesystem fixtures. `make verify` inside `nix develop` is that gate.
 
 A project pins its language version on the first comment line of `build.fol`:
 
@@ -240,7 +244,7 @@ explicitly for `core`; omitting it selects the default `memo` mode:
 As a Rust-oriented mental model, `core` is the FOL-source analogue of
 `#![no_std]` plus `core`, while `memo` is the analogue of `no_std` plus an
 allocator-backed `alloc` surface. This analogy describes which APIs FOL source
-may use; it does not claim that the current Rust backend emits a freestanding
+may use; it does not claim that a hosted `core` program is a freestanding
 binary.
 
 There is no third model. Hosted language API capability for `memo` artifacts

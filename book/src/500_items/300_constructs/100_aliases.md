@@ -66,8 +66,9 @@ Current milestone note:
 - extension is **not**: `typ[ext] ...` reports "type extension declarations are
   planned for a future release"
 - true foreign-type interop remains later work
-- C ABI and Rust interop belong to the planned `V4` milestone, not the current
-  compiler contract
+- C types cross through the declared boundary in the
+  [Interop chapter](../../950_interop/_index.md), not through aliases; there is no
+  Rust interop
 
 ## Extending
 

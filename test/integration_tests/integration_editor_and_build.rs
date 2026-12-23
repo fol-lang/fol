@@ -5375,7 +5375,7 @@ fn test_book_documents_the_toolchain_manager_up_front() {
         "//fol",
         "fol self install",
         "fol-compiler-and-lib-v",
-        "runtime/",
+        "embedded",
     ] {
         assert!(
             chapter.contains(claim),
@@ -5462,7 +5462,7 @@ fn test_v2_runtime_strategy_note_freezes_monomorphization() {
     assert!(strategy.contains("monomorphization for executable generic routines"));
     assert!(strategy.contains("monomorphization for generic type instantiations"));
     assert!(strategy.contains("no dictionary passing for the current `V2` target"));
-    assert!(strategy.contains("`fol-runtime` remains a runtime support crate"));
+    assert!(strategy.contains("the runtime library remains support code"));
 }
 
 #[test]
@@ -6024,7 +6024,7 @@ fn test_v2_quality_gate_compiler_pipeline_is_tracked_in_repo_contract() {
         "resolver coverage in `test/resolver`",
         "typecheck coverage in `test/typecheck`",
         "lowering coverage in `lang/compiler/fol-lower`",
-        "backend or emitted-Rust coverage in `test/integration_tests`",
+        "backend or generated-code coverage in `test/integration_tests`",
         "compile-and-run app or example coverage in `test/apps` or `test/integration_tests`",
         "test/parser/test_parser_parts/v2_generics_m1.rs",
         "test/resolver/test_resolver_parts/generic_routines.rs",
@@ -6293,14 +6293,6 @@ fn test_active_repo_surface_keeps_runtime_memo_name_and_no_stale_alloc_refs() {
             matches.join("\n")
         );
     }
-
-    let runtime_models =
-        std::fs::read_to_string(repo_root().join("book/src/055_build/800_runtime_models.md"))
-            .expect("runtime-model docs should exist");
-    assert!(
-        runtime_models.contains("fol_runtime::memo"),
-        "runtime-model docs should name the internal memo seam"
-    );
 }
 
 #[test]

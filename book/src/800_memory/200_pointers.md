@@ -20,8 +20,8 @@ pro[] main(): int = {
 };
 ```
 
-`[ref]value` allocates the pointed-to value and produces a unique pointer. The
-backend represents it as `Box<T>`. Unique pointers move on transfer, just like
+`[ref]value` allocates the pointed-to value and produces a unique pointer, the
+address of that one heap block. Unique pointers move on transfer, just like
 other unique heap-owned values, and are freed when their owner leaves scope.
 Constructing a pointer from a move-only value transfers that value into the new
 allocation.
@@ -56,9 +56,9 @@ var second: ptr[shared, int] = first;
 return [drf]first + [drf]second;
 ```
 
-The backend represents shared pointers as `Rc<T>`. Assigning one clones the
-reference count, so `first` and `second` refer to the same allocation. Shared
-pointers are read-only; write-through is rejected.
+A shared pointer is the address of a heap block that also holds its reference
+counts. Assigning one raises the count, so `first` and `second` refer to the
+same allocation. Shared pointers are read-only; write-through is rejected.
 
 A single `[drf]p` yields `T` for both unique and shared pointers. The reference
 counting layer is not exposed as another pointer that needs a second
@@ -95,13 +95,14 @@ typ Node: rec = {
 };
 ```
 
-This lowers to an optional `Rc<Node>` edge. Shared recursion is legal, but V3
+This lowers to an optional reference-counted edge. Shared recursion is legal, but V3
 has no cycle collector: a cycle of shared pointers leaks unless a weak edge
 breaks it.
 
-`Rc` is not thread-safe and cannot cross a processor spawn boundary. The V3
-processor pillar enforces that boundary; `ptr[shared, sync, T]` is the
-synchronized (`Arc`-backed) shared owner for values that may cross it.
+The counts of a `ptr[shared, T]` are not atomic, so it cannot cross a processor
+spawn boundary. The V3 processor pillar enforces that boundary;
+`ptr[shared, sync, T]` counts atomically and is the shared owner for values that
+may cross it.
 
 ## Weak pointers
 

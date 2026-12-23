@@ -28,11 +28,12 @@ These live in FOL because none of them needs the compiler: they are a few lines
 each over the operators. The transcendental functions — `.sqrt(...)`,
 `.sin(...)`, `.ln(...)` and the rest — are intrinsics instead, because
 reimplementing them in FOL would be slower and less accurate than the ones the
-platform already has.
+runtime library already has.
 
 ### Overflow that reports rather than faults
 
-Plain `+`, `-`, and `*` **fault** on overflow rather than wrapping. When you
+Plain `+`, `-`, and `*` **fault** on overflow rather than wrapping, except in a
+`release-fast` build. When you
 want the other behaviour, the `.checked_*`, `.wrapping_*`, and `.saturating_*`
 intrinsics give it directly. What they cannot give is the value *and* a flag,
 because an intrinsic returns one value — so that pair lives here:

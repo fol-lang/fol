@@ -8,6 +8,7 @@
   `cargo tree --workspace --all-features -e all --target all` lists only first-party packages and the four sibling crates.
 - **Every sibling crate: 0 external crates** (normal, build and dev).
 - **`Cargo.lock`: 54 → 0 registry packages.**
+- **Building a FOL program needs no Rust toolchain.** `folc` generates machine code itself, assembles it with `asma`, and links with the target's C compiler driver. Rust and Cargo are needed only to build `folc` and `fol` from source.
 - The opt-in `tree-sitter` feature of `fol-editor` (forwarded by `fol-frontend` and the root package as `tree-sitter`) needs no crates. It compiles the vendored tree-sitter C runtime, `lang/tooling/fol-editor/tree-sitter/runtime/` (upstream tree-sitter 0.26.11, MIT, `src/` and `include/` byte-identical to the release minus `src/wasm/`), together with the generated parser, using the system C compiler. The compiler never needs the feature; it exists for grammar/query verification and the `folc tool parse|highlight|symbols` commands.
 - Release `folc`: 43.2 MB → 30.9 MB; with `--features tree-sitter`: 42.1 MB → 39.8 MB.
 
@@ -15,7 +16,7 @@
 
 | Crate | Repository | Pinned Revision |
 |---|---|---|
-| `follang-asma` | `https://github.com/fol-lang/asma` | `08c293272049a7d0834b9d1b8691c431a1958615` |
+| `follang-asma` | `https://github.com/fol-lang/asma` | `b72ddc47816c8bd4e7566e0211dd611393456f67` |
 | `follang-gerc` | `https://github.com/fol-lang/gerc` | `30254e3e846ee859a5618aa75e7ca72d8bd2cd0b` |
 | `follang-linc` | `https://github.com/fol-lang/linc` | `b257f30559b5f339d23733ed0b5a05b266a9660c` |
 | `follang-parc` | `https://github.com/fol-lang/parc` | `5ff60ac3540d1e53cbd85522ce4201427803f7fe` |
@@ -42,9 +43,9 @@ All four revisions live on each repository's `nodeps` branch.
 
 ### Maintenance tools outside the build
 
-Two standalone programs regenerate the in-tree Unicode tables. Neither is part of any workspace or build graph, and both run only when the Unicode version changes.
+Two standalone programs regenerate in-tree data tables. Both are pure std, neither is part of any workspace or build graph, and both run only when the tables change, such as for a new Unicode version.
 
-- `lang/execution/fol-runtime/tools/generate_unicode_tables.rs` links the `unicode-normalization` crate (see `tools/README.md`).
+- `lang/execution/fol-runtime-fol/tools/generate_tables.rs` writes the runtime's `unicode_tables.asm` and `libm_tables.asm`; its header gives the commands.
 - `parc/tools/generate_unicode_tables.rs` is pure std: it reads `unicode-normalization`'s `src/tables.rs` as input data.
 
 ---
@@ -123,8 +124,6 @@ Measured with callgrind, which is deterministic and unaffected by machine load. 
   - The 116 generated sources and manifests are identical.
   - The objects from `tool asm` are byte-identical.
   - The built programs have byte-identical loaded sections.
-  - A debug program's size depends on where its `folc` was built: `folc` bakes in the fol-runtime path, which ends up in panic locations.
-
 ## Verification Gates
 
 Run from the repo root inside `nix develop`:

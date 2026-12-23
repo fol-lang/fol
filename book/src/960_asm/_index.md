@@ -109,11 +109,12 @@ Key rules enforced by `fol code check` and `fol-backend`:
 - **Specificity ordering**: Feature arms are checked from most-specific (most
   required features) to least-specific, falling through to the baseline arm or
   FOL `fallback`.
-- **Cached one-time dispatch**: The backend emits a per-routine `AtomicU8`
-  selector initialized once on first call via runtime CPU feature detection
-  (`is_x86_feature_detected!` on `x86_64`, `is_aarch64_feature_detected!` on
-  `aarch64`, and compile-time `target_feature` on freestanding targets), avoiding
-  repeated `cpuid` overhead on hot paths.
+- **Dispatch on `x86_64`**: A routine with feature arms is called through a
+  dispatcher that asks the CPU (`cpuid` and `xgetbv`) which features it has and
+  jumps to the first arm it satisfies. It asks on every call, so give a
+  feature-gated routine a whole buffer to work on rather than one element.
+- **Other architectures**: `aarch64` and `riscv64` builds check their feature arms
+  but do not select them; the baseline arm or the FOL `fallback` runs.
 - **Static verification of all arms**: Every declared arm — including
   non-host architectures and feature tiers — is parsed, ABI-checked, and encoded
   during `fol code check`.
@@ -128,12 +129,11 @@ Supported feature names:
   `fp16`, `sve`, `sve2`, `i8mm`
 - `riscv64`: `v`, `zba`, `zbb`, `zbc`, `zbs`, `zknh`, `zkne`, `zknd`
 
-## Zero-overhead `asm[inline]`
+## Small routines with `asm[inline]`
 
-Small leaf routines marked `asm[inline]` bypass the `extern "C"` call barrier
-and lower directly into LLVM-inlined machine code (`core::arch::asm!`) with
-automatically inferred register clobbers, memory effects (`nomem`, `pure`), and
-flag preservation (`preserves_flags`):
+`asm[inline]` marks a small leaf routine as one that may be expanded at its call
+sites. The compiler infers the registers it clobbers and whether it touches
+memory or flags from the body:
 
 ```fol
 asm[inline] ror4(x: int[64]): int[64] = {
@@ -153,8 +153,14 @@ asm[inline] ror4(x: int[64]): int[64] = {
 };
 ```
 
-Routines that perform calls, touch the stack, use 256-bit `ymm` registers, or
-declare feature-gated arms automatically emit out-of-line `.o` functions instead.
+On Linux targets an `asm[inline]` routine is currently emitted as an ordinary
+function and called like any other `asm` routine.
+
+Board images and the Cortex-M static library do not link separate assembly
+functions, so there the expansion is required: an `asm` routine must be marked
+`asm[inline]` and qualify for it, or have a FOL `fallback`. A routine that
+performs calls, touches the stack, or declares feature-gated arms does not
+qualify.
 
 ## Standalone `.asm` modules
 
@@ -200,9 +206,8 @@ link cleanly with no extra link flags.
 Assembly routines accept fixed-width scalars (`int[8..64]`, `uint[8..64]`,
 `flt[32..64]`, `bol`), raw pointers, and borrowed buffers or records
 (`[bor]` / `[mut, bor]` of `vec[T]`, `arr[T, N]`, or `rec` types). Records
-passed across an `asm` boundary automatically receive C-compatible layout
-(`#[repr(C)]`), and their compile-time layout constants are available inside
-assembly bodies:
+passed across an `asm` boundary automatically receive C-compatible layout, and
+their compile-time layout constants are available inside assembly bodies:
 
 - `.sizeof(TypeName)` — total size in bytes
 - `.alignof(TypeName)` — alignment in bytes

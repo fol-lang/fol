@@ -307,7 +307,7 @@ queries it with its relation arguments.
 
 - The checker lowers every exec `log` and every file-scope relation of a
   package into one checked rule IR, the same IR the prover reads.
-- The backend emits typed Rust for each component of rule sets: one nested
+- The backend emits machine code for each component of rule sets: one nested
   loop per clause plan, scanning or probing an index keyed by the bound
   columns, filtering, assigning, and antijoining for `not`.
 - A recursive component runs semi-naive iteration to a fixpoint: each round

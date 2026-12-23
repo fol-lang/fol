@@ -1,18 +1,19 @@
 # Cross Compilation
 
-FOL package builds now stay on one backend path:
+FOL package builds follow one path:
 
 ```text
 FOL source
   -> lowered FOL IR
-  -> generated Rust crate
-  -> rustc
-  -> native binary
+  -> machine code
+  -> relocatable object
+  -> linked binary
 ```
 
-Normal artifact builds do not call Cargo anymore. Cargo is still useful for
-`fol code emit rust`, but `fol code build` and `fol code run` compile the
-generated crate directly with `rustc`.
+`folc` generates the machine code and encodes the object itself. Programs for
+Linux are then linked with the target's C compiler driver. Board images, the
+Cortex-M static library, and browser modules are written by `folc` without an
+outside linker. No Rust toolchain takes part in either case.
 
 ## Selecting A Target
 
@@ -20,7 +21,7 @@ Use either:
 
 ```bash
 fol code build --target aarch64-unknown-linux-gnu
-fol code build --target x86_64-pc-windows-gnu
+fol code build --target x86_64-unknown-linux-musl
 ```
 
 or inside `build.fol`:
@@ -47,10 +48,27 @@ Target precedence is:
 2. artifact target declared in `build.fol`
 3. host default
 
+## What Each Target Builds
+
+| Target | Output |
+|---|---|
+| `x86_64-unknown-linux-gnu`, `x86_64-unknown-linux-musl` | executables, static and shared libraries |
+| `aarch64-unknown-linux-gnu`, `aarch64-unknown-linux-musl` | executables, static and shared libraries |
+| `thumbv7em-none-eabi` | an `mps2-an386` [board image](./800_runtime_models.md#cortex-m-board-images), or a `core` [static library](./200_graph_api.md#graphadd_static_lib) with C exports |
+| `riscv64gc-unknown-none-elf` | a `qemu-virt-rv64` [board image](./800_runtime_models.md#risc-v-supervisor-images) |
+| `wasm32-unknown-unknown` | a [browser module](./800_runtime_models.md#browser-wasm-modules) |
+
+The macOS and Windows targets can be named but not built: `fol code build`
+refuses them and says why. Importing a C library is certified for a shorter list,
+given in the [Interop chapter](../950_interop/_index.md#certified-platforms).
+
+A target may support fewer operations than another. A program that uses one its
+target cannot compile is an error that names the routine and the reason.
+
 ## Accepted Target Spellings
 
-The backend accepts both canonical Rust triples and the shorter FOL spellings
-already used in build code.
+The backend accepts both canonical triples and the shorter FOL spellings used in
+build code.
 
 Examples:
 
@@ -66,12 +84,27 @@ Examples:
 
 Unknown spellings are rejected before the backend tries to build.
 
+## The C Compiler Driver
+
+Linking a Linux program needs a C compiler driver for its target and `ar`. The
+driver is the first of these that exists:
+
+1. `CC_<triple>`, with `_` for `-`, such as `CC_aarch64_unknown_linux_gnu`; the
+   value may carry arguments
+2. for the host target, `CC`, else `cc`
+3. for another target, a compiler on `PATH` with a usual cross name, such as
+   `aarch64-linux-gnu-gcc` or, for musl on the host architecture, `musl-gcc`
+
+When none exists the build stops and names the compiler to install and the
+variable to set. `FOL_LINKER` selects the linker the driver runs, as
+`-fuse-ld=` would.
+
 ## Build vs Run
 
 Cross-building and cross-running are different operations.
 
 - `fol code build` supports host and non-host targets
-- `fol code emit rust` stays available for source inspection
+- `fol code emit lowered` writes the lowered IR for inspection
 - `fol code run` is host-only
 - `fol code test` is host-only
 
@@ -94,18 +127,15 @@ Typical layout:
 
 ```text
 .fol/build/<profile>/bin/<target>/<artifact>
-.fol/build/<profile>/fol-backend/runtime/<target>/<profile>/...
 ```
 
-That means:
+The runtime library is built once per target and shared by every project. It is
+kept under the first of these that is set:
 
-- host builds and cross builds can coexist
-- runtime artifacts are compiled per target
-- the generated entry crate links against the matching target runtime
+1. `$FOL_CACHE_DIR/runtime`
+2. `$XDG_CACHE_HOME/fol/runtime`
+3. `~/.cache/fol/runtime`
 
-## `emit rust`
-
-`fol code emit rust` still writes a Cargo-compatible crate for debugging and
-inspection. That command is source emission, not the product binary build path.
-
-The binary build path remains direct `rustc`.
+The archive is stored by the content of its sources, so toolchain versions never
+share one by accident, and deleting the directory only costs the next build the
+time to assemble it again.

@@ -78,7 +78,7 @@ Current milestone note:
 - generic error shells remain outside the current shipped Milestone 1 routine subset
 - recursive value edges remain rejected because they have no finite inline
   layout. V3 owned heap recursion is now supported: an edge such as
-  `opt @Node` lowers nominally to `Option<Box<Node>>`. Recursive generic
+  `opt @Node` lowers to an optional pointer to a heap `Node`. Recursive generic
   instantiation through an inline container remains outside the shipped generic
   subset, pinned by `examples/fail_generic_recursive_m1m2`
 - generic types are not part of `V1`; they now belong to the shipped narrow

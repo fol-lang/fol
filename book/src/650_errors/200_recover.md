@@ -197,13 +197,12 @@ For backend work:
 
 - `/ ErrorType` routine calls lower through the recoverable runtime ABI
 - `err[...]` remains a separate shell/value runtime type
-- a recoverable executable entry is adapted through the shared backend-only
-  `fol_runtime::process` seam in every runtime model; it does not require
-  bundled `std`
+- a recoverable executable entry is adapted by the entry code the backend emits,
+  in every runtime model; it does not require bundled `std`
 
-That process adapter translates the entry outcome for the generated host
-wrapper. It is not importable source API, does not promote `core` or `memo` to
-the hosted tier, and is present for execution support regardless of whether the
-program declares bundled `std`.
+That entry code turns the entry's outcome into the process's exit status. It is
+not importable source API, does not promote `core` or `memo` to the hosted tier,
+and is present for execution support regardless of whether the program declares
+bundled `std`.
 
 Those two categories are intentionally not merged.

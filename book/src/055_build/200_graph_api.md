@@ -82,9 +82,10 @@ The division deliberately follows Rust's capability shape:
   Rust `std`
 
 This is a capability analogy. It is independent from the build tool's ability
-to launch a resulting host executable. The current Rust backend is still
-hosted, so FOL `core` is a source/runtime contract and is not yet a claim of
-finished freestanding backend support.
+to launch a resulting host executable. FOL `core` is a source and runtime
+contract: a `core` program built for a hosted target still starts through the
+operating system. Freestanding output comes from the
+[board targets](./800_runtime_models.md#cortex-m-board-images).
 
 Bundled `std` is not a third `fol_model`. A `memo` artifact reaches the hosted
 API tier only when the package explicitly declares the bundled internal
@@ -126,12 +127,13 @@ does not promote an artifact to the bundled-std tier.
 
 Current implementation note:
 
-- `core` already means “no heap and no source-level hosted OS/runtime APIs” at
-  the language and runtime-contract level
-- `core` artifacts are still emitted through the current Rust backend pipeline
-- `core` artifacts can execute through that pipeline without bundled `std`
-- that means `core` is ready for semantic/runtime restriction work now, but it
-  should not yet be read as “finished embedded backend support”
+- `core` means “no heap and no source-level hosted OS/runtime APIs” at the
+  language and runtime-contract level
+- hosted `core` artifacts go through the same native backend as `memo` ones and
+  run without bundled `std`
+- `core` is also the model of the board images, the `thumbv7em-none-eabi` static
+  library, and the browser module, each of which accepts a narrower set of
+  operations than a hosted `core` program
 
 Mixed-model example:
 
@@ -202,9 +204,9 @@ Library and test artifact config records follow the same optional fields:
 
 Adds a shared (dynamic) library artifact to the graph.
 
-`fol code build` produces `lib<name>.so` (or `.dylib` on macOS) and installs it
-under the package's install prefix (`.fol/install/lib/`) alongside any generated
-C headers and ABI manifests.
+`fol code build` produces `lib<name>.so` and installs it under the package's
+install prefix (`.fol/install/lib/`) alongside any generated C headers and ABI
+manifests.
 
 ```fol
 var sdk = graph.add_shared_lib({ name = "sdk", root = "src/sdk/lib.fol" });

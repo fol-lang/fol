@@ -10,9 +10,8 @@ and `memo` artifacts may still run on a compatible host.
 ## Spawn
 
 `[>]call()` starts one operating-system thread and lets the current routine
-continue. FOL has no worker pool, scheduler settings, Rust async runtime, or
-Tokio dependency. Every spawned task is registered with the process and the
-program joins all outstanding tasks before its entry point exits.
+continue. FOL has no worker pool, scheduler settings, or async runtime. Every
+spawned task is registered with the process and the program joins all outstanding tasks before its entry point exits.
 
 ```fol
 use std: pkg = {"std"};
@@ -52,14 +51,15 @@ The spawn boundary follows the `V3` memory rules:
   move into the task and leave the sender moved-out
 - borrowed values cross only as explicit `[bor]` captures of a scoped task,
   which freeze their owner until the scope joins
-- `ptr[shared, T]` values do not cross the boundary because their `Rc` backing
-  is not thread-safe
+- `ptr[shared, T]` values do not cross the boundary because their
+  reference count is not atomic
 - unresolved generic parameters do not cross until FOL has a thread-safety and
   lifetime contract for generics; concrete thread-safe instantiations can cross
 - omitted defaults are checked as task arguments under the same rules as
   explicit arguments
 
-Cross-thread shared mutation belongs to `mux[T]` parameters, not `Rc`.
+Cross-thread shared mutation belongs to `mux[T]` parameters, not
+`ptr[shared, T]`.
 
 The exact positive and negative spawn examples are maintained in the
 [canonical shipped processor inventory](./_index.md#shipped-example-inventory).
@@ -67,8 +67,9 @@ The exact positive and negative spawn examples are maintained in the
 ## Channels
 
 Channels are an implemented processor surface. The contract is an unbounded
-MPSC `chn[T]` backed by Rust's `std::sync::mpsc` — not FOL's own `std::sync`,
-which is the atomic-counter module: `c[tx]` sends without blocking,
+multi-producer, single-consumer `chn[T]`, built into the runtime library and
+separate from `std::sync`, which is the atomic-counter module: `c[tx]` sends
+without blocking,
 `c[rx]` performs a blocking pull that yields `opt[T]` — its present branch owns
 a fresh payload and `nil` means every sender has closed — and receiver iteration
 runs until all sender handles are dropped. Unwrap the result with `c[rx][]` or
@@ -146,7 +147,7 @@ select {
 ```
 
 The old single-channel `select(channel as name) { ... }` form is not retained.
-The runtime polls arms in source order with `try_recv()`. Closed arms are
+The runtime polls arms in source order without blocking on any. Closed arms are
 skipped and a blocking select completes, continuing after the statement, when
 all arms are closed. An optional `*` arm runs immediately when no receiver is
 ready. Simultaneously-ready arms therefore have source-order bias in V3; no
@@ -172,7 +173,8 @@ pro[] update(value: mux[Counter]): int = {
 };
 ```
 
-`mux[T]` lowers to `Arc<Mutex<T>>`. A routine acquires the guard with `.lock()`;
+`mux[T]` is a reference-counted handle to one value and its lock, so every copy
+of the handle reaches the same value. A routine acquires the guard with `.lock()`;
 guarded fields are accessible only while that guard is active. The guard is
 released automatically at the end of the lexical scope that acquired it, or
 early with `.unlock()` in that same scope. Locking the same parameter twice is
@@ -235,7 +237,7 @@ that are called directly, through either unqualified or qualified names. A
 named routine with `mux[T]` parameters cannot be stored or passed as a
 first-class routine value, and anonymous routines cannot declare `mux[T]`
 parameters. Those routine-value forms do not yet retain the mutex ABI metadata
-needed to preserve `Arc<Mutex<T>>`; use a named direct call instead.
+needed to pass the shared handle; use a named direct call instead.
 
 Despite this chapter's historical filename, the shipped surface is OS-thread
 tasks, channels, select, and mutexes—not resumable coroutines or generators.

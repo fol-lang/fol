@@ -26,7 +26,7 @@ checking is a compile-time rule and is also active in `core`.
 There is no `[@]` binding option and no manual `.free()`. A `.de_alloc()`
 placeholder once stood here and was deleted: it named no allocator and no
 destructor provenance.
-Unique heap values lower to Rust `Box<T>` and are freed implicitly when their
+A unique heap value is one heap block with one owner, freed implicitly when its
 owning scope ends.
 
 ## Assignment and ownership transfer
@@ -58,8 +58,9 @@ implicitly: `[mov]` moves it, `[cpy]` and `[cln]` produce an independent value.
 Adding a later read of `heap_a` to that body — say `return heap_a;` after the
 `[mov]` — is a compile error in the `O####` OWNERSHIP diagnostic family. The
 diagnostic points at both the invalid use and the transfer site.
-The backend emits clone-safe transfers with `.clone()` and unique transfers as
-ordinary Rust moves. No runtime tag decides which operation occurs.
+A clone-safe transfer copies the value; a unique transfer hands over the same
+heap block and leaves the source unusable. No runtime tag decides which
+operation occurs.
 
 Evaluating a move-only value as a standalone expression is also a transfer even
 when its result is discarded. Lowering still evaluates that expression, so the
@@ -123,7 +124,8 @@ Top-level storage is limited to clone-safe, non-borrowed values that are safe in
 the backend's shared static cells. Move-only values, borrowed values, full
 channels, and values containing `ptr[shared, T]` must be declared inside a
 routine. This prevents global loads from duplicating unique ownership, extending
-a lexical borrow to static lifetime, or placing `Rc` in thread-safe storage.
+a lexical borrow to static lifetime, or reaching a non-atomic reference count
+from several threads.
 
 A `when` result transfers the final value of the selected branch into its join
 value. Branches are checked from the same incoming ownership state, so the same
@@ -170,8 +172,8 @@ typ Node: rec = {
 ```
 
 In type position, `@Node` means an owned heap `Node`. The example above lowers
-to one nominal Rust structure whose recursive field has the shape
-`FolOption<Box<Node>>`.
+to one fixed-size layout whose recursive field is an optional pointer to another
+heap `Node`.
 
 A recursive value edge without owned indirection is still invalid:
 
@@ -270,7 +272,7 @@ fun[] inspect(item[bor]: Node): int = {
 };
 ```
 
-The backend emits a Rust reference parameter. Passing an owner requires an
+The routine receives a reference, not a copy. Passing an owner requires an
 explicit `[bor]owner`; an existing compatible borrow binding can be passed directly
 and reused by later `[bor]` calls. The call borrow ends when the call returns,
 while an existing borrow binding keeps its surrounding lexical lifetime.

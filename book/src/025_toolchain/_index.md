@@ -44,10 +44,11 @@ $FOL_HOME/
 └── config                 ← the default toolchain (`default = 0.2.1`)
 ```
 
-A toolchain directory is **self-contained**: `folc` carries its runtime and
-resolves `std/` relative to its own binary, so it needs no environment
-variables, no source checkout and no Rust toolchain to compile and run
-programs. Linking uses the C compiler (`cc`) and `ar` on `PATH`.
+A toolchain directory is **self-contained**: `folc` resolves `std/` relative to
+its own binary and has the runtime library embedded in it, so it needs no
+environment variables, no source checkout, and no Rust toolchain. The one thing
+it takes from the machine is a C compiler driver (`cc`, or the one `CC` names)
+with `ar`, which it links programs with.
 
 ## Where packages are read from and written to
 
@@ -153,7 +154,7 @@ of the same version.
 
 ```console
 fol self install 0.2.1              # fetch a released toolchain
-fol self install 0.2.1 --from .     # copy folc + std + runtime from a built source tree
+fol self install 0.2.1 --from .     # copy folc + std from a built source tree
 fol self link dev ~/code/fol        # register a source checkout as toolchain "dev"
 fol self default 0.2.1              # set the default toolchain
 fol self list                       # show installed toolchains, default marked

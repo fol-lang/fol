@@ -54,7 +54,7 @@ build.add_dep({
 
 Implementation split:
 
-- `core` and `memo` remain compiler/runtime capability layers in Rust
+- `core` and `memo` remain capability tiers the compiler enforces
 - `std` is the importable bundled library and should grow mostly in FOL
 
 ## What the dependency changes
@@ -132,7 +132,8 @@ through, has its own chain — explicit → declared → `<project>/.fol/pkg` �
 unless they actually contain packages. `.fol/pkg` belongs to *that* chain, not
 to std-root resolution.
 
-The runtime is part of the `folc` binary. See the book's Toolchain Management
+The runtime library has no root to resolve: it is embedded in `folc`. See the
+book's Toolchain Management
 chapter for the full `fol` / `folc` split and the release asset contract.
 
 ## Shipped Modules

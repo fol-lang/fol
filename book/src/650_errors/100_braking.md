@@ -10,28 +10,22 @@ pro main(): int = {
 ```
 
 In the above example, the program will terminate immediately when it encounters the `panic` keyword.
-Output:
+It prints the message to standard error and exits with status 101:
 ```
-main.fol:3
-routine 'main' panicked at 'Hello'
--------
+fol runtime fault: Hello
 ```
 
 Trying to acces an out of bound element of array:
 ```
 pro main(): int = {
     var a: arr[int, 3] = {10,20,30};
-    a[10];                                                                      //invokes a panic since index 10 cannot be reached
+    var b: int = a[10];                                                         //faults since index 10 cannot be reached
+    return b;
 }
 ```
 Output:
 ```
-main.fol:4
-routine 'main' panicked at 'index out of bounds: the len is 3 but the index is 10'
--------
-a[10];
-   ^-------- index out of bounds: the len is 3 but the index is 10
-
+fol runtime fault: index out of bounds: the len is 3 but the index is 10
 ```
 A program can invoke `panic` if business rules are violated, for example: if the value assigned to the variable is odd it throws an error:
 ```
@@ -49,7 +43,20 @@ pro main(): int = {
 
 Output:
 ```
-main.fol:9
-routine 'main' panicked at 'NOT_AN_EVEN'
--------
+fol runtime fault: NOT_AN_EVEN
 ```
+
+## What a fault does
+
+A `panic`, a failed `assert`, and a fault the runtime raises, such as an index out
+of bounds or a division by zero, all end the program the same way: the message
+goes to standard error and the exit status is 101. It makes no difference which
+task faulted; a spawned task takes the whole program down with it.
+
+Two cases are different:
+
+- inside a routine exported to C, a fault is contained and returned to the caller
+  as `FOL_STATUS_PANIC` (see [Interop](../950_interop/_index.md))
+- a stack overflow, usually from recursion that never ends, is not a fault: the
+  operating system stops the program with a segmentation fault, and no message is
+  printed

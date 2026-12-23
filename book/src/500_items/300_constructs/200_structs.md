@@ -50,12 +50,13 @@ routine with `laptop` as its first explicit input.
 
 Current `V1` backend/runtime note:
 
-- backends may emit records and entries as plain target-language structs/enums
+- the backend lays records and entries out as plain memory: fields at fixed
+  offsets, and for an entry a tag beside the payload
 - that does not change the language model: they are still data plus ordinary
   receiver-qualified routines
-- when runtime-visible formatting is needed, generated backends should preserve
-  the `fol-runtime` aggregate formatting contract instead of inventing a
-  backend-specific display shape
+- when runtime-visible formatting is needed, every target follows the runtime
+  library's aggregate formatting contract instead of inventing its own display
+  shape
 
 
 

@@ -25,8 +25,8 @@ Use an explicit `--std-root <DIR>` override only for development and testing.
 `core` and `memo` are not imported from here. They remain compiler/runtime capability modes.
 
 In Rust terms, they fill the roles of a `core`-only source surface and a
-`core`-plus-`alloc` source surface. This is a capability analogy; the current
-compiler and Rust backend remain build-host tools.
+`core`-plus-`alloc` source surface. This is a capability analogy; the
+compiler itself remains a build-host tool.
 
 Phase-2 scope:
 

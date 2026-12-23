@@ -20,7 +20,6 @@ FOL now has a real compiler pipeline:
 - `fol-resolver`
 - `fol-typecheck`
 - `fol-lower`
-- `fol-runtime`
 - `fol-backend`
 - `fol-diagnostics`
 
