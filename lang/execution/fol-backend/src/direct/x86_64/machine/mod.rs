@@ -160,7 +160,8 @@ pub fn optimize(
     if divide::by_constants(&mut code) | bytes::turn(&mut code) {
         tidy(&mut code);
     }
-    for _ in 0..ROUNDS {
+    const MOST_THREADED: usize = 16;
+    for _ in 0..MOST_THREADED {
         if !shape::thread(&mut code)? {
             break;
         }
