@@ -19,13 +19,13 @@ macro_rules! runtime_modules {
     ($($name:literal),* $(,)?) => {
         &[$((
             $name,
-            include_str!(concat!("../../../fol-runtime-fol/src/", $name, ".asm")),
+            include_str!(concat!("../../../fol-runtime/src/", $name, ".asm")),
         )),*]
     };
 }
 
 /// The Linux runtime: one archive member per module, in the order of the
-/// `fol-runtime-fol` build file. Other processors get a translation of it.
+/// `fol-runtime` build file. Other processors get a translation of it.
 const LINUX_MODULES: &[(&str, &str)] = runtime_modules![
     "core_rt",
     "fault",
@@ -358,7 +358,7 @@ mod tests {
 
     #[test]
     fn module_list_matches_the_runtime_package() {
-        let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fol-runtime-fol");
+        let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fol-runtime");
         let build_file = fs::read_to_string(package.join("build.fol")).unwrap();
         let listed: Vec<&str> = build_file
             .lines()

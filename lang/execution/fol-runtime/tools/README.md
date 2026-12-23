@@ -24,8 +24,8 @@ crate, in a scratch package outside this repository:
 ```sh
 cargo new /tmp/gen --lib && cd /tmp/gen
 cargo add unicode-normalization
-mkdir -p src/bin && cp <repo>/lang/execution/fol-runtime-fol/tools/generate_unicode_tables.rs src/bin/gen.rs
-cargo run --release --bin gen 2>/dev/null > <repo>/lang/execution/fol-runtime-fol/tools/unicode_tables.rs
+mkdir -p src/bin && cp <repo>/lang/execution/fol-runtime/tools/generate_unicode_tables.rs src/bin/gen.rs
+cargo run --release --bin gen 2>/dev/null > <repo>/lang/execution/fol-runtime/tools/unicode_tables.rs
 ```
 
 Then run `generate_tables` as above, and `FOL_EXPECTED_UPDATE=1 cargo test --test

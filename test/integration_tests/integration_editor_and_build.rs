@@ -6262,7 +6262,7 @@ fn test_active_repo_surface_keeps_runtime_memo_name_and_no_stale_alloc_refs() {
         "book",
         "examples",
         "lang/library/std",
-        "lang/execution/fol-runtime-fol/src",
+        "lang/execution/fol-runtime/src",
         "lang/execution/fol-backend/src",
         "lang/tooling/fol-frontend/src",
         "lang/tooling/fol-editor/src",

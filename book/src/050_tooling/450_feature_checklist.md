@@ -90,7 +90,7 @@ Check:
 Update:
 
 - `fol-lower`
-- `fol-runtime-fol`
+- `fol-runtime`
 - `fol-backend`
 - generated-code and end-to-end execution tests
 

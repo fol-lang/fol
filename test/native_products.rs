@@ -590,9 +590,9 @@ fn pure_fol_core_runtime_compiles_without_rustc_and_runs_user_program() {
         "rustc must not exist on sterile PATH"
     );
 
-    // 1. Copy and compile lang/execution/fol-runtime-fol using folc with zero rustc on PATH.
-    let rt_src_dir = repo_root().join("lang/execution/fol-runtime-fol");
-    let rt_work = fixture.path().join("fol_runtime_fol");
+    // 1. Copy and compile lang/execution/fol-runtime using folc with zero rustc on PATH.
+    let rt_src_dir = repo_root().join("lang/execution/fol-runtime");
+    let rt_work = fixture.path().join("fol_runtime");
     fol_testkit::copy_tree(&rt_src_dir, &rt_work);
     let empty_cache = fixture.path().join("empty_cache");
     std::fs::create_dir_all(&empty_cache).expect("empty cache");
@@ -610,8 +610,8 @@ fn pure_fol_core_runtime_compiles_without_rustc_and_runs_user_program() {
         strip_ansi(&String::from_utf8_lossy(&rt_build.stdout)),
         strip_ansi(&String::from_utf8_lossy(&rt_build.stderr))
     );
-    let pure_rt_a = rt_work.join(".fol/install/lib/libfol_runtime_fol.a");
-    assert!(pure_rt_a.is_file(), "libfol_runtime_fol.a must install");
+    let pure_rt_a = rt_work.join(".fol/install/lib/libfol_runtime.a");
+    assert!(pure_rt_a.is_file(), "libfol_runtime.a must install");
     let pure_rt_size = std::fs::metadata(&pure_rt_a).expect("rt metadata").len();
     assert!(
         pure_rt_size < 512 * 1024,

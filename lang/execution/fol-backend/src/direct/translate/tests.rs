@@ -4,10 +4,10 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
 
-const NATIVE: &str = include_str!("../../../../fol-runtime-fol/src/aarch64/native.asm");
+const NATIVE: &str = include_str!("../../../../fol-runtime/src/aarch64/native.asm");
 
 fn runtime_sources() -> Vec<(String, String)> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fol-runtime-fol/src");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fol-runtime/src");
     let mut sources: Vec<(String, String)> = std::fs::read_dir(dir)
         .unwrap()
         .map(|file| file.unwrap().path())

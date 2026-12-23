@@ -451,7 +451,7 @@ duplicate detection.
 
 The Unicode data behind this is **built into the runtime library** as generated
 tables, so the answers do not depend on the machine a program runs on.
-`lang/execution/fol-runtime-fol/tools/generate_tables.rs` regenerates them.
+`lang/execution/fol-runtime/tools/generate_tables.rs` regenerates them.
 
 #### Time and randomness
 
@@ -928,7 +928,7 @@ That registry is the source of truth for:
 - backend/runtime role classification
 
 The runtime companion for implemented `V1` intrinsics is the assembly library
-`fol-runtime-fol`, which provides the ones the backend does not expand in place.
+`fol-runtime`, which provides the ones the backend does not expand in place.
 
 So the short rule is:
 

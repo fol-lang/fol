@@ -6,7 +6,7 @@ use crate::BackendResult;
 use asma::ir::{Module, RelocKind, Relocation, Section, SectionKind};
 use std::collections::HashMap;
 
-const SUPPORT: &str = include_str!("../../../../fol-runtime-fol/boards/qemu_virt_rv64.asm");
+const SUPPORT: &str = include_str!("../../../../fol-runtime/boards/qemu_virt_rv64.asm");
 const IMAGE_START: u64 = 0x8020_0000;
 const IMAGE_END: u64 = 0x8040_0000;
 const PAGE: u64 = 4096;

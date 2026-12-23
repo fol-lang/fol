@@ -1,7 +1,7 @@
 pro[] build(): non = {
     var build = .build();
     build.meta({
-        name = "fol_runtime_fol",
+        name = "fol_runtime",
         version = "0.1.0",
         kind = "lib",
         description = "Pure-FOL and asma core runtime archive",
@@ -10,7 +10,7 @@ pro[] build(): non = {
     var graph = build.graph();
     var target = graph.standard_target();
     var lib = graph.add_static_lib({
-        name = "fol_runtime_fol",
+        name = "fol_runtime",
         root = "src/lib.fol",
         fol_model = "core",
         target = target,

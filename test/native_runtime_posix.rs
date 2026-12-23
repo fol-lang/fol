@@ -377,8 +377,8 @@ fn build_library() -> Option<PathBuf> {
     let compiler = fol_testkit::c_compiler()?;
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("native_runtime_posix");
     let _ = std::fs::remove_dir_all(&root);
-    let package = root.join("fol_runtime_fol");
-    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lang/execution/fol-runtime-fol");
+    let package = root.join("fol_runtime");
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lang/execution/fol-runtime");
     fol_testkit::copy_tree(&source, &package);
     let build = Command::new(env!("CARGO_BIN_EXE_folc"))
         .args(["code", "build"])
@@ -393,14 +393,14 @@ fn build_library() -> Option<PathBuf> {
         String::from_utf8_lossy(&build.stdout),
         String::from_utf8_lossy(&build.stderr)
     );
-    let library = root.join("libfol_runtime_fol.so");
+    let library = root.join("libfol_runtime.so");
     let table = root.join("addresses.c");
     std::fs::write(&table, address_table()).expect("address table");
     let link = Command::new(compiler)
         .args(["-shared", "-fPIC", "-Wl,-z,defs", "-o"])
         .arg(&library)
         .arg(&table)
-        .arg(package.join(".fol/install/lib/libfol_runtime_fol.a"))
+        .arg(package.join(".fol/install/lib/libfol_runtime.a"))
         .output()
         .expect("link shared object");
     assert!(

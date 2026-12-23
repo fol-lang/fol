@@ -93,7 +93,7 @@ lang/
 
   execution/      back-end: IR --> binary + runtime
     fol-build         build graph IR, build.fol API, executor
-    fol-runtime-fol   runtime support library in assembly, embedded in folc
+    fol-runtime       runtime support library in assembly, embedded in folc
                       and linked into output binaries (not a Cargo crate)
     fol-backend       machine-code generation and linking
 
@@ -134,7 +134,7 @@ LAYER 0 — foundations (no workspace dependencies)
   │ fol-types │  │ fol-stack │  │ fol-json │  │ fol-logic │  │ fol-kernel │
   └───────────┘  └───────────┘  └──────────┘  └───────────┘  └────────────┘
   ┌────────────┐  ┌─────────────────┐  ┌────────────────┐  ┌─────────────────┐
-  │ fol-stream │  │ fol-diagnostics │  │ fol-intrinsics │  │ fol-runtime-fol │
+  │ fol-stream │  │ fol-diagnostics │  │ fol-intrinsics │  │   fol-runtime   │
   │            │  │                 │  │                │  │                 │
   │ files to   │  │ error display   │  │ builtin ops    │  │ containers,     │
   │ character  │  │ and diagnostic  │  │ registry       │  │ strings, tasks, │
@@ -279,7 +279,7 @@ LAYER 7 — code generation
   │            unwind tables, C ABI exports and imports                              │
   │                                                                                  │
   │  deps: abi, build, intrinsics, logic, lower, parser, resolver, types;            │
-  │        embeds fol-runtime-fol                                                    │
+  │        embeds fol-runtime                                                        │
   └──────────────────────────────────────────────────────────────────────────────────┘
        │
        ▼
@@ -456,9 +456,9 @@ name resolution must understand:
 Without the build graph, the resolver cannot know which modules exist
 or how packages expose their namespaces.
 
-### fol-runtime-fol is assembly embedded in folc
+### fol-runtime is assembly embedded in folc
 
-`lang/execution/fol-runtime-fol/src/*.asm` is the runtime library: allocation,
+`lang/execution/fol-runtime/src/*.asm` is the runtime library: allocation,
 strings, containers, reference counts, formatting, relations, faults and
 unwinding, tasks, channels, mutexes, eventuals, and the hosted system hooks. It
 is written once, in x86-64 assembly. `fol-backend` embeds the sources, so a

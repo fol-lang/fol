@@ -1,3 +1,0 @@
-fun[exp] fol_runtime_fol_abi_version(): int[64] = {
-    return 1;
-};

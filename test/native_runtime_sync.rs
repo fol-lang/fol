@@ -203,14 +203,14 @@ fn library() -> &'static Path {
     let (_, path) = BUILT.get_or_init(|| {
         let fixture = fol_testkit::TempFixture::new("fol_native_sync");
         let package = fixture.path().join("rt");
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("lang/execution/fol-runtime-fol");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("lang/execution/fol-runtime");
         fol_testkit::copy_tree(&source, &package);
         run(Command::new(env!("CARGO_BIN_EXE_folc"))
             .args(["code", "build"])
             .current_dir(&package)
             .env("NO_COLOR", "1")
             .env("FOL_CACHE_DIR", fixture.path().join("cache")));
-        let archive = package.join(".fol/install/lib/libfol_runtime_fol.a");
+        let archive = package.join(".fol/install/lib/libfol_runtime.a");
         let undefined = run(Command::new("nm").arg("-u").arg(&archive));
         for line in String::from_utf8_lossy(&undefined.stdout).lines() {
             if let Some(name) = line.trim().strip_prefix("U ") {

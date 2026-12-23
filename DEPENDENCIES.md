@@ -45,8 +45,8 @@ All four revisions live on each repository's `nodeps` branch.
 
 Three standalone programs regenerate in-tree data tables. None is part of any workspace or build graph, and they run only when the tables change, such as for a new Unicode version.
 
-- `lang/execution/fol-runtime-fol/tools/generate_tables.rs` writes the runtime's `unicode_tables.asm` and `libm_tables.asm`; its header gives the commands.
-- `lang/execution/fol-runtime-fol/tools/generate_unicode_tables.rs` computes the normalization data those tables are built from. It links the `unicode-normalization` crate, in a scratch package outside this repository (see `tools/README.md`).
+- `lang/execution/fol-runtime/tools/generate_tables.rs` writes the runtime's `unicode_tables.asm` and `libm_tables.asm`; its header gives the commands.
+- `lang/execution/fol-runtime/tools/generate_unicode_tables.rs` computes the normalization data those tables are built from. It links the `unicode-normalization` crate, in a scratch package outside this repository (see `tools/README.md`).
 - `parc/tools/generate_unicode_tables.rs` is pure std: it reads `unicode-normalization`'s `src/tables.rs` as input data.
 
 ---

@@ -1,4 +1,4 @@
-name: fol_runtime_fol
+name: fol_runtime
 version: 0.1.0
 kind: lib
 description: Pure-FOL and asma core runtime archive

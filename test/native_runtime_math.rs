@@ -11,7 +11,7 @@ use std::ffi::{c_char, c_int, c_void, CString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[path = "../lang/execution/fol-runtime-fol/tools/tables.rs"]
+#[path = "../lang/execution/fol-runtime/tools/tables.rs"]
 mod tables;
 
 extern "C" {
@@ -56,7 +56,7 @@ fn bound(name: &str) -> u64 {
 }
 
 fn package_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lang/execution/fol-runtime-fol")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lang/execution/fol-runtime")
 }
 
 struct Library {
@@ -68,7 +68,7 @@ impl Library {
     fn load() -> Option<Self> {
         let compiler = fol_testkit::require_c_compiler()?;
         let fixture = TempFixture::new("native_runtime_math");
-        let package = fixture.path().join("fol_runtime_fol");
+        let package = fixture.path().join("fol_runtime");
         fol_testkit::copy_tree(&package_dir(), &package);
         let build = Command::new(env!("CARGO_BIN_EXE_folc"))
             .args(["code", "build"])
@@ -97,7 +97,7 @@ impl Library {
             .args(["-shared", "-fPIC", "-nostdlib", "-Wl,-z,defs", "-o"])
             .arg(&library)
             .arg(&source)
-            .arg(package.join(".fol/install/lib/libfol_runtime_fol.a"))
+            .arg(package.join(".fol/install/lib/libfol_runtime.a"))
             .output()
             .expect("link shared object");
         assert!(
