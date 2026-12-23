@@ -768,21 +768,23 @@ fn set_all(code: &mut Code, block: u32, pairs: &[(Val, Val)]) {
     code.blocks[block as usize].ins.append(&mut held);
 }
 
-/// Moves what only faults need to where they happen.
+/// Moves what only rare blocks need to where they need it.
 pub fn sink(code: &mut Code) {
+    const SELDOM: f32 = 0.1;
+    let order = Order::new(code);
+    super::ssa::loops(code, &order);
     let cold = super::alloc::cold(code);
-    let mut home = vec![(u32::MAX, 0u32); code.values()];
+    let often = super::alloc::frequencies(code, &order, &cold);
+    let mut home = vec![u32::MAX; code.values()];
     for (at, block) in code.blocks.iter().enumerate() {
-        for (place, ins) in block.ins.iter().enumerate() {
+        for ins in &block.ins {
             let cheap = match (ins.op, ins.args[0]) {
-                (Op::Mov, Arg::Mem(_)) => false,
-                (Op::Mov | Op::Lea | Op::Zext | Op::Sext, arg) => {
-                    ins.op == Op::Lea || !matches!(arg, Arg::Mem(_))
-                }
+                (Op::Lea, _) => true,
+                (Op::Mov | Op::Zext | Op::Sext, arg) => !matches!(arg, Arg::Mem(_)),
                 _ => false,
             };
             if cheap && ins.def != NO_VAL && ins.fixed.is_none() && !cold[at] {
-                home[ins.def as usize] = (at as u32, place as u32);
+                home[ins.def as usize] = at as u32;
             }
         }
     }
@@ -790,23 +792,29 @@ pub fn sink(code: &mut Code) {
     for (at, block) in code.blocks.iter().enumerate() {
         for ins in &block.ins {
             ins.each_use(|val| {
-                if val != NO_VAL && home[val as usize].0 != u32::MAX {
-                    if ins.op == Op::Phi || !cold[at] {
-                        home[val as usize].0 = u32::MAX;
-                    } else if users[val as usize].last() != Some(&(at as u32)) {
-                        users[val as usize].push(at as u32);
-                    }
+                if val == NO_VAL || home[val as usize] == u32::MAX {
+                    return;
+                }
+                let usual = often[home[val as usize] as usize];
+                let is_rare = cold[at] || often[at] < usual * SELDOM;
+                if ins.op == Op::Phi || !is_rare {
+                    home[val as usize] = u32::MAX;
+                } else if users[val as usize].last() != Some(&(at as u32)) {
+                    users[val as usize].push(at as u32);
                 }
             });
         }
     }
     for val in 0..users.len() {
-        let (at, place) = home[val];
-        if at == u32::MAX {
+        if home[val] == u32::MAX {
             continue;
         }
+        let from = &code.blocks[home[val] as usize].ins;
+        let Some(source) = from.iter().find(|ins| ins.def == val as Val).cloned() else {
+            continue;
+        };
         for user in std::mem::take(&mut users[val]) {
-            let mut ins = code.blocks[at as usize].ins[place as usize].clone();
+            let mut ins = source.clone();
             let fresh = code.fresh(code.class(val as Val));
             ins.def = fresh;
             let block = &mut code.blocks[user as usize];
