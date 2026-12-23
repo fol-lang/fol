@@ -149,6 +149,21 @@ impl TypeInfo {
         )
     }
 
+    fn borrows(&self, type_id: LoweredTypeId) -> bool {
+        matches!(
+            self.get_resolved(type_id),
+            Some(LoweredType::Borrowed { .. })
+        )
+    }
+
+    /// Whether the type borrows something that is no borrow itself.
+    fn borrows_value(&self, type_id: LoweredTypeId) -> bool {
+        match self.get_resolved(type_id) {
+            Some(LoweredType::Borrowed { inner, .. }) => !self.borrows(*inner),
+            _ => false,
+        }
+    }
+
     fn is_mut_borrowed(&self, type_id: LoweredTypeId) -> bool {
         matches!(
             self.get_resolved(type_id),
@@ -480,7 +495,12 @@ fn is_inline_candidate(
         Some(LoweredType::Routine(sig)) if sig.error_type.is_none() => {}
         _ => return false,
     }
-    if !compute_recoverable_locals(routine).is_empty() {
+    let is_plain = |ty| !type_info.needs_drop(ty) && !type_info.needs_clone(ty);
+    let fails_plainly = routine.instructions.iter().all(|instr| match &instr.kind {
+        LoweredInstrKind::RuntimeHook { error_type, .. } => error_type.is_none_or(is_plain),
+        _ => true,
+    });
+    if !fails_plainly {
         return false;
     }
 
@@ -544,17 +564,28 @@ fn is_inline_candidate(
                     kind: LoweredLinearKind::Vector | LoweredLinearKind::Sequence,
                     ..
                 }
-                | LoweredInstrKind::SliceAccess { .. }
-                | LoweredInstrKind::ContainerMutate { .. }
-                | LoweredInstrKind::CheckRecoverable { .. }
-                | LoweredInstrKind::UnwrapRecoverable { .. }
-                | LoweredInstrKind::ExtractRecoverableError { .. }
-                | LoweredInstrKind::RuntimeHook {
-                    error_type: Some(_),
-                    ..
-                } => return false,
-                LoweredInstrKind::ConstructBorrow { owner, .. } => {
-                    if param_set.contains(owner) {
+                | LoweredInstrKind::SliceAccess { .. } => return false,
+                LoweredInstrKind::ContainerMutate { op, .. } => {
+                    use fol_lower::ContainerMutateOp as Change;
+                    let on_vector = matches!(
+                        op,
+                        Change::VecPush
+                            | Change::VecPop
+                            | Change::VecClear
+                            | Change::VecTruncate
+                            | Change::VecSwap
+                            | Change::VecReserve
+                    );
+                    if leaf_only || !on_vector {
+                        return false;
+                    }
+                }
+                LoweredInstrKind::ConstructBorrow { type_id, owner, .. } => {
+                    // What a borrowed parameter leads to outlives the call.
+                    let ty = |local| routine.locals.get(local)?.type_id;
+                    let passes_on = ty(*owner).is_some_and(|ty| type_info.borrows(ty))
+                        && type_info.borrows_value(*type_id);
+                    if param_set.contains(owner) && !passes_on {
                         return false;
                     }
                 }
@@ -655,6 +686,35 @@ fn mark_instr_written(instr: &LoweredInstr, defined: &mut HashSet<LoweredLocalId
     }
 }
 
+/// The most instructions of a routine that is written out in callers of any size.
+const ALWAYS_SMALL: usize = 12;
+
+/// The most instructions of a routine that is written out at its only call.
+const MOST_CALLED_ONCE: usize = 200;
+
+/// The routines that a single instruction of the program calls.
+fn routines_called_once(
+    workspace: &LoweredWorkspace,
+    plan: &DirectEligibilityPlan,
+) -> HashSet<LoweredRoutineId> {
+    let mut calls: HashMap<LoweredRoutineId, usize> = HashMap::new();
+    for package in workspace.packages() {
+        for (rid, routine) in &package.routine_decls {
+            if !plan.reachable_routines.contains(rid) {
+                continue;
+            }
+            let placed = routine.blocks.iter().flat_map(|block| &block.instructions);
+            for instr in placed.filter_map(|&id| routine.instructions.get(id)) {
+                if let LoweredInstrKind::Call { callee, .. } = instr.kind {
+                    *calls.entry(callee).or_default() += 1;
+                }
+            }
+        }
+    }
+    let once = calls.into_iter().filter(|&(_, count)| count == 1);
+    once.map(|(rid, _)| rid).collect()
+}
+
 fn inline_small_routines(
     workspace: &mut LoweredWorkspace,
     plan: &DirectEligibilityPlan,
@@ -662,16 +722,24 @@ fn inline_small_routines(
     profile: BackendBuildProfile,
 ) -> bool {
     let (rounds, max_callee_instrs, max_caller_instrs, leaf_only) = if profile.is_release() {
-        (2usize, 40usize, 600usize, false)
+        (4usize, 40usize, 1500usize, false)
     } else {
         (1usize, 20usize, 400usize, true)
     };
 
     let mut any_inlined = false;
     for _ in 0..rounds {
+        let once = match profile.is_release() {
+            true => routines_called_once(workspace, plan),
+            false => HashSet::new(),
+        };
         let mut candidates: HashMap<LoweredRoutineId, LoweredRoutine> = HashMap::new();
         for package in workspace.packages() {
             for (&rid, routine) in &package.routine_decls {
+                let max_callee_instrs = match once.contains(&rid) {
+                    true => MOST_CALLED_ONCE,
+                    false => max_callee_instrs,
+                };
                 if plan.reachable_routines.contains(&rid)
                     && classify_hosted_std_fast_path(&package.identity, routine, &type_info.table)
                         .is_none()
@@ -759,7 +827,7 @@ fn inline_calls_in_routine(
                 continue;
             };
             let callee_size = live_instr_count(callee_routine);
-            if caller_size + callee_size > max_caller_instrs {
+            if callee_size > ALWAYS_SMALL && caller_size + callee_size > max_caller_instrs {
                 continue;
             }
             if !call_site_compatible(
@@ -1165,6 +1233,28 @@ fn remap_instr_kind(
         LoweredInstrKind::UnwrapShell { operand } => LoweredInstrKind::UnwrapShell {
             operand: map[operand],
         },
+        LoweredInstrKind::ContainerMutate {
+            base,
+            path,
+            op,
+            args,
+        } => LoweredInstrKind::ContainerMutate {
+            base: map[base],
+            path: remap_place(path, map),
+            op: *op,
+            args: args.iter().map(|a| map[a]).collect(),
+        },
+        LoweredInstrKind::CheckRecoverable { operand } => LoweredInstrKind::CheckRecoverable {
+            operand: map[operand],
+        },
+        LoweredInstrKind::UnwrapRecoverable { operand } => LoweredInstrKind::UnwrapRecoverable {
+            operand: map[operand],
+        },
+        LoweredInstrKind::ExtractRecoverableError { operand } => {
+            LoweredInstrKind::ExtractRecoverableError {
+                operand: map[operand],
+            }
+        }
         LoweredInstrKind::BinaryOp { op, left, right } => LoweredInstrKind::BinaryOp {
             op: *op,
             left: map[left],
