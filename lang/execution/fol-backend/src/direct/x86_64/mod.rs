@@ -68,7 +68,10 @@ pub fn emit_native_object(
     let reachable: Vec<LoweredRoutineId> = opt_plan.reachable_routines.iter().copied().collect();
     for rid in reachable {
         let routine = ctx.routine(rid)?;
-        let export_fn = is_library && !has_abi_exports && entry_pkg_routines.contains_key(&rid);
+        let export_fn = is_library
+            && !has_abi_exports
+            && opt_plan.abi_exported_routines.is_empty()
+            && entry_pkg_routines.contains_key(&rid);
         if export_fn && classify_native_asm(routine, opt_plan.arch).is_none() {
             let shape = routine_c_shape(&ctx.layout.routine_abi(routine)?);
             let symbol = ctx.routine_symbol(rid)?;
@@ -191,6 +194,8 @@ pub fn emit_native_object(
         }
         public_abi_symbols =
             abi_export::emit_abi_exports(&mut ctx, session, config, has_globals_init)?;
+    } else if !opt_plan.abi_exported_routines.is_empty() {
+        super::routine_driver::emit_driver_functions(&mut ctx)?;
     } else if !opt_plan.reachable_globals.is_empty() {
         let init_fn = entry::emit_init_globals(&mut ctx)?;
         entry::guard_library_exports(&mut ctx);

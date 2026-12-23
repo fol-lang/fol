@@ -271,6 +271,10 @@ test = false
 name = "v6_asm"
 path = "test/v6_asm.rs"
 
+[[test]]
+name = "asm_verify"
+path = "test/asm_verify.rs"
+
 [dev-dependencies]
 fol-types = { path = "lang/compiler/fol-types" }
 fol-stream = { path = "lang/compiler/fol-stream" }

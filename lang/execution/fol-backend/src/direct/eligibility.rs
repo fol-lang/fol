@@ -1228,6 +1228,19 @@ pub(crate) fn check_c_archive_eligibility(
     Ok(plan)
 }
 
+/// Validates routines of any package, with what they reach, for a program that
+/// calls them one by one.
+pub(super) fn check_driven_routines(
+    workspace: &LoweredWorkspace,
+    config: &BackendConfig,
+    routines: BTreeSet<LoweredRoutineId>,
+) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
+    check_config_preconditions(config)?;
+    let mut checker = EligibilityChecker::new(workspace, config.machine_target.arch(), false);
+    checker.aarch64_asm_loans = true;
+    checker.validate_abi_exports_and_walk(routines, true)
+}
+
 fn check_pure_fol_object_entry_eligibility(
     session: &BackendSession,
     config: &BackendConfig,
@@ -1665,6 +1678,8 @@ struct EligibilityChecker<'a> {
     linked_imports: HashSet<String>,
     /// Whether the program runs on a board and may use its devices.
     board: bool,
+    /// Whether AArch64 assembly routines may take loans.
+    aarch64_asm_loans: bool,
 }
 
 impl<'a> EligibilityChecker<'a> {
@@ -1706,6 +1721,7 @@ impl<'a> EligibilityChecker<'a> {
             uses_tasks: false,
             linked_imports: HashSet::new(),
             board: false,
+            aarch64_asm_loans: false,
         }
     }
 
@@ -2409,7 +2425,7 @@ impl<'a> EligibilityChecker<'a> {
             ));
         }
         if let Some(receiver_ty) = routine.receiver_type {
-            if !self.is_native_asm_abi_type(receiver_ty, false, false)? {
+            if !self.is_native_asm_abi_type(receiver_ty, false, self.aarch64_asm_loans)? {
                 return Err(DirectIneligibleReason::new(
                     "asm-param-abi",
                     format!(
@@ -2420,7 +2436,7 @@ impl<'a> EligibilityChecker<'a> {
             }
         }
         for &param_ty in &sig.params {
-            if !self.is_native_asm_abi_type(param_ty, false, false)? {
+            if !self.is_native_asm_abi_type(param_ty, false, self.aarch64_asm_loans)? {
                 return Err(DirectIneligibleReason::new(
                     "asm-param-abi",
                     format!(

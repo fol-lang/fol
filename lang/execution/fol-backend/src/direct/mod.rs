@@ -11,6 +11,7 @@ pub(crate) mod portable;
 mod postfix;
 pub mod regalloc;
 pub mod riscv64;
+pub mod routine_driver;
 pub mod runtime_archive;
 mod slots;
 pub(crate) mod thumb;

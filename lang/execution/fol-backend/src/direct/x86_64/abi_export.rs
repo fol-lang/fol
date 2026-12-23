@@ -646,14 +646,16 @@ impl SysVArgAllocator {
     }
 }
 
-struct CallCtxLayout {
-    size: u64,
+pub(in crate::direct) struct CallCtxLayout {
+    pub size: u64,
     align: u64,
-    param_offsets: Vec<u64>,
-    ret_offset: Option<u64>,
+    pub param_offsets: Vec<u64>,
+    pub ret_offset: Option<u64>,
 }
 
-fn compute_call_ctx_layout(fol_abi: &RoutineAbi) -> BackendResult<CallCtxLayout> {
+pub(in crate::direct) fn compute_call_ctx_layout(
+    fol_abi: &RoutineAbi,
+) -> BackendResult<CallCtxLayout> {
     let mut offset = 0u64;
     let mut max_align = 8u64;
     let mut param_offsets = Vec::with_capacity(fol_abi.params.len());
@@ -1703,7 +1705,7 @@ fn emit_validate_out_ptr(b: &mut FnBuilder, slot_off: i64, align: u64, invalid_l
     }
 }
 
-fn emit_inner_call_thunk(
+pub(in crate::direct) fn emit_inner_call_thunk(
     thunk_sym: &str,
     fol_sym: &str,
     fol_abi: &RoutineAbi,

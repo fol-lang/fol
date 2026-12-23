@@ -4,21 +4,22 @@
 use crate::{
     FrontendCommandResult, FrontendConfig, FrontendError, FrontendErrorKind, FrontendResult,
 };
-use fol_backend::{
-    build_generated_crate_with_rustc, emit_generated_crate_skeleton_for_config,
-    emit_workspace_asm_objects, mangle_routine_name, plan_namespace_layouts, plan_package_layouts,
-    prepare_backend_build_paths, write_generated_crate, BackendBuildProfile, BackendConfig,
-    BackendFolModel, BackendProductKind, BackendSession,
-};
+use fol_backend::direct::routine_driver::{RoutineCall, RoutineDriver};
+use fol_backend::direct::x86_64::classify_native_asm;
+use fol_backend::{BackendBuildProfile, BackendConfig, BackendError, BackendFolModel};
 use fol_lower::{
-    LoweredBuiltinType, LoweredType, LoweredTypeId, LoweredTypeTable, LoweredWorkspace,
+    LoweredBuiltinType, LoweredRoutineId, LoweredType, LoweredTypeId, LoweredTypeTable,
+    LoweredWorkspace,
 };
-use fol_types::{FloatWidth, IntWidth, ResolvedTarget, TargetArch};
-use std::ffi::OsString;
+use fol_types::{FloatWidth, IntWidth, ResolvedTarget, TargetArch, TargetOs};
+use std::fmt::Write as _;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
+use std::process::{Command, ExitStatus};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The part of the C driver that does not depend on the routines.
+const DRIVER: &str = include_str!("asm_verify_driver.c");
 
 static VERIFY_RUN_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -30,26 +31,41 @@ enum ScalarKind {
 }
 
 impl ScalarKind {
-    fn rust_ty(self) -> &'static str {
+    /// Its name in the C driver.
+    fn c_name(self) -> &'static str {
         match self {
-            ScalarKind::Int(IntWidth::I8) => "i8",
-            ScalarKind::Int(IntWidth::I16) => "i16",
-            ScalarKind::Int(IntWidth::I32) => "i32",
-            ScalarKind::Int(IntWidth::I64 | IntWidth::Arch) => "i64",
-            ScalarKind::Int(IntWidth::I128) => "i128",
-            ScalarKind::Int(IntWidth::U8) => "u8",
-            ScalarKind::Int(IntWidth::U16) => "u16",
-            ScalarKind::Int(IntWidth::U32) => "u32",
-            ScalarKind::Int(IntWidth::U64 | IntWidth::UArch) => "u64",
-            ScalarKind::Int(IntWidth::U128) => "u128",
-            ScalarKind::Float(FloatWidth::F32) => "f32",
-            ScalarKind::Float(FloatWidth::F64 | FloatWidth::Arch) => "f64",
-            ScalarKind::Bool => "bool",
+            ScalarKind::Int(IntWidth::I8) => "I8",
+            ScalarKind::Int(IntWidth::I16) => "I16",
+            ScalarKind::Int(IntWidth::I32) => "I32",
+            ScalarKind::Int(IntWidth::I64 | IntWidth::Arch) => "I64",
+            ScalarKind::Int(IntWidth::I128) => "I128",
+            ScalarKind::Int(IntWidth::U8) => "U8",
+            ScalarKind::Int(IntWidth::U16) => "U16",
+            ScalarKind::Int(IntWidth::U32) => "U32",
+            ScalarKind::Int(IntWidth::U64 | IntWidth::UArch) => "U64",
+            ScalarKind::Int(IntWidth::U128) => "U128",
+            ScalarKind::Float(FloatWidth::F32) => "F32",
+            ScalarKind::Float(FloatWidth::F64 | FloatWidth::Arch) => "F64",
+            ScalarKind::Bool => "BOOL",
         }
     }
 
-    fn is_float(self) -> bool {
-        matches!(self, ScalarKind::Float(_))
+    /// The value that the driver printed as `bits`.
+    fn show(self, bits: &str) -> String {
+        let Ok(bits) = u128::from_str_radix(bits, 16) else {
+            return bits.to_string();
+        };
+        match self {
+            ScalarKind::Int(IntWidth::I8) => (bits as i8).to_string(),
+            ScalarKind::Int(IntWidth::I16) => (bits as i16).to_string(),
+            ScalarKind::Int(IntWidth::I32) => (bits as i32).to_string(),
+            ScalarKind::Int(IntWidth::I64 | IntWidth::Arch) => (bits as i64).to_string(),
+            ScalarKind::Int(IntWidth::I128) => (bits as i128).to_string(),
+            ScalarKind::Int(_) => bits.to_string(),
+            ScalarKind::Float(FloatWidth::F32) => format!("{:?}", f32::from_bits(bits as u32)),
+            ScalarKind::Float(_) => format!("{:?}", f64::from_bits(bits as u64)),
+            ScalarKind::Bool => (bits != 0).to_string(),
+        }
     }
 }
 
@@ -81,12 +97,41 @@ enum RetKind {
     Scalar(ScalarKind),
 }
 
+/// Two routines of one signature that should do the same.
+struct Pair {
+    name: String,
+    asm: LoweredRoutineId,
+    fallback: LoweredRoutineId,
+}
+
+/// A pair that the driver can call.
 struct VerifyTarget {
-    display_name: String,
-    asm_path: String,
-    fb_path: String,
+    name: String,
+    asm: RoutineCall,
+    fallback: RoutineCall,
     params: Vec<ParamKind>,
     ret: RetKind,
+}
+
+enum Outcome {
+    Pass {
+        tested: usize,
+        skipped: usize,
+    },
+    Fail {
+        sample: usize,
+        inputs: String,
+        asm: String,
+        fallback: String,
+    },
+}
+
+/// What the driver reported before it ended with `status`.
+struct Comparison {
+    outcomes: Vec<(String, Outcome)>,
+    skipped: Vec<(String, String)>,
+    status: ExitStatus,
+    stderr: String,
 }
 
 fn classify_scalar(table: &LoweredTypeTable, id: LoweredTypeId) -> Option<ScalarKind> {
@@ -175,11 +220,13 @@ fn classify_ret(table: &LoweredTypeTable, ret: Option<LoweredTypeId>) -> Option<
 }
 
 fn host_asma_arch(target: &ResolvedTarget) -> Option<asma::target::Arch> {
+    if target.os() != TargetOs::Linux {
+        return None;
+    }
     match target.arch() {
         TargetArch::X86_64 => Some(asma::target::Arch::X86_64),
         TargetArch::Aarch64 => Some(asma::target::Arch::Aarch64),
-        TargetArch::Riscv64Gc => Some(asma::target::Arch::Riscv64),
-        TargetArch::ThumbV7em | TargetArch::Wasm32 => None,
+        TargetArch::Riscv64Gc | TargetArch::ThumbV7em | TargetArch::Wasm32 => None,
     }
 }
 
@@ -242,257 +289,240 @@ fn load_lowered_for_path(
     Ok((lowered, fol_model))
 }
 
-fn render_scalar_gen(kind: ScalarKind, sample_expr: &str) -> String {
-    match kind {
-        ScalarKind::Bool => format!("if {sample_expr} < 2 {{ {sample_expr} == 1 }} else {{ (rng.next() & 1) == 1 }}"),
-        ScalarKind::Int(IntWidth::I8) => format!(
-            "match {sample_expr} {{ 0 => 0i8, 1 => 1, 2 => -1, 3 => i8::MIN, 4 => i8::MAX, 5 => i8::MIN + 1, 6 => i8::MAX - 1, _ => rng.next() as i8 }}"
-        ),
-        ScalarKind::Int(IntWidth::I16) => format!(
-            "match {sample_expr} {{ 0 => 0i16, 1 => 1, 2 => -1, 3 => i16::MIN, 4 => i16::MAX, 5 => i16::MIN + 1, 6 => i16::MAX - 1, _ => rng.next() as i16 }}"
-        ),
-        ScalarKind::Int(IntWidth::I32) => format!(
-            "match {sample_expr} {{ 0 => 0i32, 1 => 1, 2 => -1, 3 => i32::MIN, 4 => i32::MAX, 5 => i32::MIN + 1, 6 => i32::MAX - 1, 7 => 16, 8 => 32, _ => rng.next() as i32 }}"
-        ),
-        ScalarKind::Int(IntWidth::I64 | IntWidth::Arch) => format!(
-            "match {sample_expr} {{ 0 => 0i64, 1 => 1, 2 => -1, 3 => 2, 4 => -2, 5 => 7, 6 => 16, 7 => 32, 8 => 64, 9 => 127, 10 => -128, 11 => i64::MAX, 12 => i64::MIN, 13 => i64::MAX - 1, 14 => i64::MIN + 1, _ => {{ let r = rng.next() as i64; if ({sample_expr} & 1) == 0 {{ r % 10000 }} else {{ r }} }} }}"
-        ),
-        ScalarKind::Int(IntWidth::I128) => format!(
-            "match {sample_expr} {{ 0 => 0i128, 1 => 1, 2 => -1, 3 => i128::MIN, 4 => i128::MAX, _ => rng.next() as i128 }}"
-        ),
-        ScalarKind::Int(IntWidth::U8) => format!(
-            "match {sample_expr} {{ 0 => 0u8, 1 => 1, 2 => 0x1f, 3 => 0x20, 4 => 0x7e, 5 => 0x7f, 6 => 0xff, _ => rng.next() as u8 }}"
-        ),
-        ScalarKind::Int(IntWidth::U16) => format!(
-            "match {sample_expr} {{ 0 => 0u16, 1 => 1, 2 => u16::MAX, _ => rng.next() as u16 }}"
-        ),
-        ScalarKind::Int(IntWidth::U32) => format!(
-            "match {sample_expr} {{ 0 => 0u32, 1 => 1, 2 => u32::MAX, _ => rng.next() as u32 }}"
-        ),
-        ScalarKind::Int(IntWidth::U64 | IntWidth::UArch) => format!(
-            "match {sample_expr} {{ 0 => 0u64, 1 => 1, 2 => 16, 3 => 32, 4 => 64, 5 => u64::MAX, 6 => u64::MAX - 1, _ => rng.next() }}"
-        ),
-        ScalarKind::Int(IntWidth::U128) => format!(
-            "match {sample_expr} {{ 0 => 0u128, 1 => 1, 2 => u128::MAX, _ => rng.next() as u128 }}"
-        ),
-        ScalarKind::Float(FloatWidth::F32) => format!(
-            "match {sample_expr} {{ 0 => 0.0f32, 1 => -0.0, 2 => 1.0, 3 => -1.0, 4 => 0.5, 5 => -2.25, 6 => f32::INFINITY, 7 => f32::NEG_INFINITY, 8 => f32::NAN, _ => ((rng.next() as i32) % 10000) as f32 / 16.0 }}"
-        ),
-        ScalarKind::Float(FloatWidth::F64 | FloatWidth::Arch) => format!(
-            "match {sample_expr} {{ 0 => 0.0f64, 1 => -0.0, 2 => 1.0, 3 => -1.0, 4 => 0.5, 5 => -2.25, 6 => f64::INFINITY, 7 => f64::NEG_INFINITY, 8 => f64::NAN, _ => ((rng.next() as i64) % 10000) as f64 / 16.0 }}"
-        ),
+/// Describes the parameters and the result of a pair, or tells why the driver
+/// cannot generate them.
+fn classify_pair(
+    lowered: &LoweredWorkspace,
+    target: &ResolvedTarget,
+    id: LoweredRoutineId,
+) -> Result<(Vec<ParamKind>, RetKind), String> {
+    let routine = lowered
+        .packages()
+        .find_map(|package| package.routine_decls.get(&id))
+        .ok_or("generic routines are not supported")?;
+    if routine.asm_spec.is_some() && classify_native_asm(routine, target.arch()).is_none() {
+        let arch = host_asma_arch(target).map_or(String::new(), |arch| arch.to_string());
+        return Err(format!("no native asm arm for host arch {arch}"));
     }
+    let table = lowered.type_table();
+    let signature = routine.signature.ok_or("missing routine signature")?;
+    let Some(LoweredType::Routine(signature)) = table.get(signature) else {
+        return Err("non-routine signature".to_string());
+    };
+    if signature.error_type.is_some() {
+        return Err("recoverable return unsupported".to_string());
+    }
+    let params: Vec<LoweredTypeId> = routine
+        .receiver_type
+        .into_iter()
+        .chain(signature.params.iter().copied())
+        .collect();
+    let params = classify_params(table, &params)
+        .ok_or("parameter types not supported by differential generator")?;
+    let ret = classify_ret(table, signature.return_type)
+        .ok_or("return type not supported by differential generator")?;
+    Ok((params, ret))
 }
 
-fn render_elem_gen(kind: ScalarKind) -> &'static str {
-    match kind {
-        ScalarKind::Bool => "(rng.next() & 1) == 1",
-        ScalarKind::Int(IntWidth::U8) => "if (rng.next() & 3) == 0 { rng.next() as u8 } else { 0x20 + ((rng.next() % 95) as u8) }",
-        ScalarKind::Int(IntWidth::I8) => "rng.next() as i8",
-        ScalarKind::Int(IntWidth::I16) => "rng.next() as i16",
-        ScalarKind::Int(IntWidth::I32) => "rng.next() as i32",
-        ScalarKind::Int(IntWidth::I64 | IntWidth::Arch) => "(rng.next() as i64) % 1000",
-        ScalarKind::Int(IntWidth::I128) => "rng.next() as i128",
-        ScalarKind::Int(IntWidth::U16) => "rng.next() as u16",
-        ScalarKind::Int(IntWidth::U32) => "rng.next() as u32",
-        ScalarKind::Int(IntWidth::U64 | IntWidth::UArch) => "rng.next()",
-        ScalarKind::Int(IntWidth::U128) => "rng.next() as u128",
-        ScalarKind::Float(FloatWidth::F32) => "((rng.next() as i32) % 256) as f32 / 4.0",
-        ScalarKind::Float(FloatWidth::F64 | FloatWidth::Arch) => "((rng.next() as i64) % 256) as f64 / 4.0",
+/// Writes the C program that compares the targets.
+fn render_driver(targets: &[VerifyTarget], samples: usize, seed: u64) -> String {
+    let mut out = DRIVER.to_string();
+    let mut table = String::new();
+    for (number, target) in targets.iter().enumerate() {
+        let (asm, fallback) = (&target.asm, &target.fallback);
+        for call in [asm, fallback] {
+            let _ = writeln!(out, "unsigned char {}(void *);", call.symbol);
+        }
+        let _ = writeln!(out, "static const struct param params_{number}[] = {{");
+        let places = asm.param_offsets.iter().zip(&fallback.param_offsets);
+        for (param, (asm_at, fallback_at)) in target.params.iter().zip(places) {
+            let (kind, elem, mutable, count) = param.describe();
+            let _ = writeln!(
+                out,
+                "    {{{kind}, {}, {}, {count}, {{{asm_at}, {fallback_at}}}}},",
+                elem.c_name(),
+                u8::from(mutable)
+            );
+        }
+        out.push_str("    {SCALAR, BOOL, 0, 0, {0, 0}},\n};\n");
+        let (returns, result) = match target.ret {
+            RetKind::Unit => (0, "BOOL"),
+            RetKind::Scalar(kind) => (1, kind.c_name()),
+        };
+        let _ = writeln!(
+            table,
+            "    {{{{{}, {}}}, {{{}, {}}}, params_{number}, {}, {returns}, {result}, {{{}, {}}}}},",
+            asm.symbol,
+            fallback.symbol,
+            asm.frame_size,
+            fallback.frame_size,
+            target.params.len(),
+            asm.result_offset.unwrap_or(0),
+            fallback.result_offset.unwrap_or(0),
+        );
     }
-}
-
-fn render_verify_driver(targets: &[VerifyTarget], samples: usize, seed: u64) -> String {
-    let mut out = String::new();
-    out.push_str("#![allow(unused, unreachable_code, clippy::all)]\n");
-    out.push_str("mod packages;\n\n");
-    out.push_str("struct Rng(u64);\n");
-    out.push_str("impl Rng {\n");
-    out.push_str("    fn new(seed: u64) -> Self { Self(if seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { seed }) }\n");
-    out.push_str("    fn next(&mut self) -> u64 {\n");
-    out.push_str("        let mut x = self.0;\n");
-    out.push_str("        x ^= x << 13; x ^= x >> 7; x ^= x << 17;\n");
-    out.push_str("        self.0 = x; x\n");
-    out.push_str("    }\n");
-    out.push_str("}\n\n");
-    out.push_str(
-        "const SIMD_LENS: &[usize] = &[0, 1, 2, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65];\n\n",
+    let _ = write!(
+        out,
+        "static const struct routine routines[] = {{\n{table}}};\n\n\
+         int main(void) {{\n    return compare_all(routines, {}, {samples}u, {seed}u);\n}}\n",
+        targets.len()
     );
-    out.push_str("fn main() {\n");
-    out.push_str(&format!("    let mut rng = Rng::new({seed}u64);\n"));
-    out.push_str("    let mut any_failed = false;\n");
-    for (idx, _target) in targets.iter().enumerate() {
-        out.push_str(&format!(
-            "    if !verify_{idx}(&mut rng) {{ any_failed = true; }}\n"
-        ));
+    out
+}
+
+impl ParamKind {
+    /// Its kind and element type in the C driver, whether the routine may change
+    /// it, and the length of an array or the parameter that a length measures.
+    fn describe(&self) -> (&'static str, ScalarKind, bool, usize) {
+        match *self {
+            ParamKind::Scalar(kind) => ("SCALAR", kind, false, 0),
+            ParamKind::PairedLen {
+                vec_param_idx,
+                width,
+            } => ("LENGTH", ScalarKind::Int(width), false, vec_param_idx),
+            ParamKind::VecBor { elem, mutable } => ("LENT_VECTOR", elem, mutable, 0),
+            ParamKind::VecVal { elem } => ("VECTOR", elem, false, 0),
+            ParamKind::Arr {
+                elem,
+                size,
+                borrowed: true,
+                mutable,
+            } => ("LENT_ARRAY", elem, mutable, size),
+            ParamKind::Arr { elem, size, .. } => ("ARRAY", elem, false, size),
+        }
     }
-    out.push_str("    if any_failed { std::process::exit(1); }\n");
-    out.push_str("}\n\n");
 
-    for (idx, target) in targets.iter().enumerate() {
-        out.push_str(&format!("fn verify_{idx}(rng: &mut Rng) -> bool {{\n"));
-        out.push_str("    let mut tested = 0usize;\n");
-        out.push_str("    let mut skipped = 0usize;\n");
-        out.push_str(&format!("    for sample in 0..{samples}usize {{\n"));
-
-        let mut asm_args = Vec::new();
-        let mut fb_args = Vec::new();
-        let mut fmt_parts = Vec::new();
-        let mut mut_checks = Vec::new();
-
-        for (pidx, p) in target.params.iter().enumerate() {
-            match p {
-                ParamKind::Scalar(sk) => {
-                    let expr = render_scalar_gen(*sk, "sample");
-                    out.push_str(&format!(
-                        "        let p{pidx}: {} = {expr};\n",
-                        sk.rust_ty()
-                    ));
-                    asm_args.push(format!("p{pidx}"));
-                    fb_args.push(format!("p{pidx}"));
-                    fmt_parts.push(format!("format!(\"p{pidx}={{:?}}\", p{pidx})"));
-                }
-                ParamKind::VecBor { elem, mutable } => {
-                    let elem_gen = render_elem_gen(*elem);
-                    out.push_str(&format!(
-                        "        let len_{pidx} = if sample < SIMD_LENS.len() {{ SIMD_LENS[sample] }} else {{ (rng.next() as usize) % 129 }};\n"
-                    ));
-                    out.push_str(&format!(
-                        "        let mut raw_{pidx}: Vec<{}> = Vec::with_capacity(len_{pidx});\n",
-                        elem.rust_ty()
-                    ));
-                    out.push_str(&format!(
-                        "        for _ in 0..len_{pidx} {{ raw_{pidx}.push({elem_gen}); }}\n"
-                    ));
-                    out.push_str(&format!(
-                        "        let mut p{pidx}_asm = fol_runtime::memo::FolVec::from_items(raw_{pidx}.clone());\n"
-                    ));
-                    out.push_str(&format!(
-                        "        let mut p{pidx}_fb = fol_runtime::memo::FolVec::from_items(raw_{pidx});\n"
-                    ));
-                    if *mutable {
-                        asm_args.push(format!("&mut p{pidx}_asm"));
-                        fb_args.push(format!("&mut p{pidx}_fb"));
-                        mut_checks.push(format!("p{pidx}_asm.as_slice() == p{pidx}_fb.as_slice()"));
-                    } else {
-                        asm_args.push(format!("&p{pidx}_asm"));
-                        fb_args.push(format!("&p{pidx}_fb"));
-                    }
-                    fmt_parts.push(format!("format!(\"p{pidx}(len={{}})\", len_{pidx})"));
-                }
-                ParamKind::VecVal { elem } => {
-                    let elem_gen = render_elem_gen(*elem);
-                    out.push_str(&format!(
-                        "        let len_{pidx} = if sample < SIMD_LENS.len() {{ SIMD_LENS[sample] }} else {{ (rng.next() as usize) % 65 }};\n"
-                    ));
-                    out.push_str(&format!(
-                        "        let mut raw_{pidx}: Vec<{}> = Vec::with_capacity(len_{pidx});\n",
-                        elem.rust_ty()
-                    ));
-                    out.push_str(&format!(
-                        "        for _ in 0..len_{pidx} {{ raw_{pidx}.push({elem_gen}); }}\n"
-                    ));
-                    out.push_str(&format!(
-                        "        let p{pidx}_asm = fol_runtime::memo::FolVec::from_items(raw_{pidx}.clone());\n"
-                    ));
-                    out.push_str(&format!(
-                        "        let p{pidx}_fb = fol_runtime::memo::FolVec::from_items(raw_{pidx});\n"
-                    ));
-                    asm_args.push(format!("p{pidx}_asm"));
-                    fb_args.push(format!("p{pidx}_fb"));
-                    fmt_parts.push(format!("format!(\"p{pidx}(len={{}})\", len_{pidx})"));
-                }
-                ParamKind::Arr {
-                    elem,
-                    size,
-                    borrowed,
-                    mutable,
-                } => {
-                    let elem_gen = render_elem_gen(*elem);
-                    out.push_str(&format!(
-                        "        let raw_{pidx}: [{}; {size}] = std::array::from_fn(|_| {elem_gen});\n",
-                        elem.rust_ty()
-                    ));
-                    out.push_str(&format!("        let mut p{pidx}_asm = raw_{pidx};\n"));
-                    out.push_str(&format!("        let mut p{pidx}_fb = raw_{pidx};\n"));
-                    match (*borrowed, *mutable) {
-                        (true, true) => {
-                            asm_args.push(format!("&mut p{pidx}_asm"));
-                            fb_args.push(format!("&mut p{pidx}_fb"));
-                            mut_checks.push(format!("p{pidx}_asm == p{pidx}_fb"));
-                        }
-                        (true, false) => {
-                            asm_args.push(format!("&p{pidx}_asm"));
-                            fb_args.push(format!("&p{pidx}_fb"));
-                        }
-                        (false, _) => {
-                            asm_args.push(format!("p{pidx}_asm"));
-                            fb_args.push(format!("p{pidx}_fb"));
-                        }
-                    }
-                    fmt_parts.push(format!("format!(\"p{pidx}={{:?}}\", raw_{pidx})"));
-                }
-                ParamKind::PairedLen {
-                    vec_param_idx,
-                    width,
-                } => {
-                    let ty = ScalarKind::Int(*width).rust_ty();
-                    out.push_str(&format!(
-                        "        let p{pidx}: {ty} = len_{vec_param_idx} as {ty};\n"
-                    ));
-                    asm_args.push(format!("p{pidx}"));
-                    fb_args.push(format!("p{pidx}"));
-                    fmt_parts.push(format!("format!(\"p{pidx}={{}}\", p{pidx})"));
-                }
+    /// An input as the driver printed it, for people to read.
+    fn show(&self, index: usize, text: &str) -> String {
+        match self {
+            ParamKind::Scalar(kind) => format!("p{index}={}", kind.show(text)),
+            ParamKind::PairedLen { width, .. } => {
+                format!("p{index}={}", ScalarKind::Int(*width).show(text))
+            }
+            ParamKind::VecBor { .. } | ParamKind::VecVal { .. } => format!("p{index}(len={text})"),
+            ParamKind::Arr { elem, .. } => {
+                let items = text.split(',').filter(|item| !item.is_empty());
+                let items: Vec<String> = items.map(|item| elem.show(item)).collect();
+                format!("p{index}=[{}]", items.join(", "))
             }
         }
+    }
+}
 
-        let fb_call = format!("{}({})", target.fb_path, fb_args.join(", "));
-        let asm_call = format!("{}({})", target.asm_path, asm_args.join(", "));
-
-        out.push_str(&format!(
-            "        let fb_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {fb_call}));\n"
-        ));
-        out.push_str("        let Ok(fb_val) = fb_res else { skipped += 1; continue; };\n");
-        out.push_str(&format!("        let asm_val = {asm_call};\n"));
-        out.push_str("        tested += 1;\n");
-
-        let ret_eq = match target.ret {
-            RetKind::Unit => "true".to_string(),
-            RetKind::Scalar(sk) if sk.is_float() => {
-                "(asm_val.is_nan() && fb_val.is_nan()) || asm_val == fb_val".to_string()
+fn parse_outcome(targets: &[VerifyTarget], line: &str) -> Option<(String, Outcome)> {
+    let columns: Vec<&str> = line.split('\t').collect();
+    let target = targets.get(columns.get(1)?.parse::<usize>().ok()?)?;
+    let result = |text: &str| match target.ret {
+        RetKind::Scalar(kind) => kind.show(text),
+        RetKind::Unit if text == "none" => "()".to_string(),
+        RetKind::Unit => text.to_string(),
+    };
+    let outcome = match columns.as_slice() {
+        ["PASS", _, tested, skipped] => Outcome::Pass {
+            tested: tested.parse().ok()?,
+            skipped: skipped.parse().ok()?,
+        },
+        ["FAIL", _, sample, asm, fallback, inputs] => {
+            let params = target.params.iter().enumerate();
+            let inputs: Vec<String> = params
+                .zip(inputs.split(' '))
+                .map(|((index, param), text)| param.show(index, text))
+                .collect();
+            Outcome::Fail {
+                sample: sample.parse().ok()?,
+                inputs: inputs.join(", "),
+                asm: result(asm),
+                fallback: result(fallback),
             }
-            RetKind::Scalar(_) => "asm_val == fb_val".to_string(),
-        };
-        let full_eq = if mut_checks.is_empty() {
-            ret_eq
-        } else {
-            format!("({ret_eq}) && {}", mut_checks.join(" && "))
-        };
-        let inputs_expr = if fmt_parts.is_empty() {
-            "String::new()".to_string()
-        } else {
-            format!("[{}].join(\", \")", fmt_parts.join(", "))
-        };
+        }
+        _ => return None,
+    };
+    Some((target.name.clone(), outcome))
+}
 
-        out.push_str(&format!("        if !({full_eq}) {{\n"));
-        out.push_str(&format!("            let inputs = {inputs_expr};\n"));
-        out.push_str(&format!(
-            "            println!(\"FAIL\\t{}\\t{{sample}}\\t{{inputs}}\\t{{asm_val:?}}\\t{{fb_val:?}}\");\n",
-            target.display_name
-        ));
-        out.push_str("            return false;\n");
-        out.push_str("        }\n");
-        out.push_str("    }\n");
-        out.push_str(&format!(
-            "    println!(\"PASS\\t{}\\t{{tested}}\\t{{skipped}}\");\n",
-            target.display_name
-        ));
-        out.push_str("    true\n");
-        out.push_str("}\n\n");
+fn command_failed(detail: impl ToString) -> FrontendError {
+    FrontendError::new(FrontendErrorKind::CommandFailed, detail.to_string())
+}
+
+/// Compiles the pairs for `target` and compares them. The program is started
+/// by `runner` when there is one. Gives `None` when the driver can call none of
+/// the pairs.
+fn compare_pairs(
+    lowered: &LoweredWorkspace,
+    fol_model: BackendFolModel,
+    target: &ResolvedTarget,
+    runner: Option<&str>,
+    pairs: Vec<Pair>,
+    samples: usize,
+    seed: u64,
+) -> FrontendResult<Option<Comparison>> {
+    let failed = |error: BackendError| command_failed(error);
+    let config = BackendConfig {
+        fol_model,
+        build_profile: BackendBuildProfile::Debug,
+        machine_target: target.clone(),
+        ..BackendConfig::default()
+    };
+    let mut driver = RoutineDriver::new(lowered, config).map_err(failed)?;
+    let mut targets = Vec::new();
+    let mut skipped = Vec::new();
+    for pair in pairs {
+        let described = classify_pair(driver.workspace(), target, pair.asm);
+        let planned = described.and_then(|(params, ret)| {
+            let calls = driver.add([pair.asm, pair.fallback]);
+            let [asm, fallback] = calls.map_err(|reason| reason.to_string())?;
+            Ok((params, ret, asm, fallback))
+        });
+        match planned {
+            Ok((params, ret, asm, fallback)) => targets.push(VerifyTarget {
+                name: pair.name,
+                asm,
+                fallback,
+                params,
+                ret,
+            }),
+            Err(reason) => skipped.push((pair.name, reason)),
+        }
+    }
+    if targets.is_empty() {
+        return Ok(None);
     }
 
-    out
+    let seq = VERIFY_RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let scratch = std::env::temp_dir().join(format!("fol_asm_verify_{}_{seq}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    let run = || -> FrontendResult<std::process::Output> {
+        fs::create_dir_all(&scratch)
+            .map_err(|e| command_failed(format!("failed to create verify scratch dir: {e}")))?;
+        let program = driver
+            .link(&render_driver(&targets, samples.max(1), seed), &scratch)
+            .map_err(failed)?;
+        let mut command = Command::new(runner.map_or(program.as_path(), Path::new));
+        if runner.is_some() {
+            command.arg(&program);
+        }
+        command
+            .output()
+            .map_err(|e| command_failed(format!("failed to execute asm verify driver: {e}")))
+    };
+    let output = run();
+    let _ = fs::remove_dir_all(&scratch);
+    let output = output?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    if stdout.lines().any(|line| line == "INIT") {
+        stderr.push_str("initializing the globals faulted");
+    }
+    Ok(Some(Comparison {
+        outcomes: stdout
+            .lines()
+            .filter_map(|line| parse_outcome(&targets, line))
+            .collect(),
+        skipped,
+        status: output.status,
+        stderr,
+    }))
 }
 
 pub fn run_asm_verify(
@@ -518,116 +548,45 @@ pub fn run_asm_verify(
     let (mut lowered, fol_model) = load_lowered_for_path(&target_path, config)?;
     let host_target = ResolvedTarget::host()
         .map_err(|e| FrontendError::new(FrontendErrorKind::CommandFailed, e.to_string()))?;
-    let host_arch = host_asma_arch(&host_target).ok_or_else(|| {
-        FrontendError::new(
+    if host_asma_arch(&host_target).is_none() {
+        return Err(FrontendError::new(
             FrontendErrorKind::CommandFailed,
             "host architecture is not supported by asma differential verification",
-        )
-    })?;
+        ));
+    }
 
-    let pairs = lowered.clone_asm_fallbacks_for_verification();
-    let session = BackendSession::new(lowered);
-    let pkg_layouts = plan_package_layouts(&session);
-    let ns_layouts = plan_namespace_layouts(&session);
-    let lowered = session.workspace();
-
-    let mut targets = Vec::new();
-    let mut skipped_routines: Vec<(String, String)> = Vec::new();
-
-    for (pkg_id, asm_id, fb_id) in pairs {
-        let Some(pkg) = lowered.package(&pkg_id) else {
+    let clones = lowered.clone_asm_fallbacks_for_verification();
+    let mut pairs = Vec::new();
+    for (package, asm, fallback) in clones {
+        let Some(routine) = lowered
+            .package(&package)
+            .and_then(|package| package.routine_decls.get(&asm))
+        else {
             continue;
         };
-        let Some(asm_routine) = pkg.routine_decls.get(&asm_id) else {
-            continue;
-        };
-        let Some(fb_routine) = pkg.routine_decls.get(&fb_id) else {
-            continue;
-        };
-        if let Some(filter) = routine_filter {
-            if asm_routine.name != filter && !asm_routine.name.ends_with(&format!("::{filter}")) {
-                continue;
-            }
-        }
-        let has_host_arm = asm_routine.asm_spec.as_ref().is_some_and(|spec| {
-            spec.arms
-                .iter()
-                .any(|arm| asma::target::Arch::parse(&arm.arch) == Some(host_arch))
-        });
-        if !has_host_arm {
-            skipped_routines.push((
-                asm_routine.name.clone(),
-                format!("no native asm arm for host arch {host_arch}"),
-            ));
+        let name = routine.name.clone();
+        if routine_filter
+            .is_some_and(|filter| name != filter && !name.ends_with(&format!("::{filter}")))
+        {
             continue;
         }
-        let Some(sig_id) = asm_routine.signature else {
-            skipped_routines.push((
-                asm_routine.name.clone(),
-                "missing routine signature".to_string(),
-            ));
-            continue;
-        };
-        let Some(LoweredType::Routine(sig)) = lowered.type_table().get(sig_id) else {
-            skipped_routines.push((
-                asm_routine.name.clone(),
-                "non-routine signature".to_string(),
-            ));
-            continue;
-        };
-        if sig.error_type.is_some() {
-            skipped_routines.push((
-                asm_routine.name.clone(),
-                "recoverable return unsupported".to_string(),
-            ));
-            continue;
-        }
-        let Some(params) = classify_params(lowered.type_table(), &sig.params) else {
-            skipped_routines.push((
-                asm_routine.name.clone(),
-                "parameter types not supported by differential generator".to_string(),
-            ));
-            continue;
-        };
-        let Some(ret) = classify_ret(lowered.type_table(), sig.return_type) else {
-            skipped_routines.push((
-                asm_routine.name.clone(),
-                "return type not supported by differential generator".to_string(),
-            ));
-            continue;
-        };
-
-        let Some(pkg_plan) = pkg_layouts.iter().find(|p| p.package_identity == pkg_id) else {
-            continue;
-        };
-        let ns_plan = ns_layouts.iter().find(|n| {
-            n.package_identity == pkg_id
-                && asm_routine
-                    .source_unit_id
-                    .is_some_and(|su| n.source_unit_ids.contains(&su))
-        });
-        let ns_mod = match ns_plan {
-            Some(n) => {
-                let rel = n
-                    .relative_file
-                    .trim_end_matches("/mod.rs")
-                    .trim_end_matches(".rs");
-                rel.replace('/', "::")
-            }
-            None => "root".to_string(),
-        };
-        let asm_fn = mangle_routine_name(&pkg_id, asm_id, &asm_routine.name);
-        let fb_fn = mangle_routine_name(&pkg_id, fb_id, &fb_routine.name);
-        targets.push(VerifyTarget {
-            display_name: asm_routine.name.clone(),
-            asm_path: format!("packages::{}::{ns_mod}::{asm_fn}", pkg_plan.module_name),
-            fb_path: format!("packages::{}::{ns_mod}::{fb_fn}", pkg_plan.module_name),
-            params,
-            ret,
+        pairs.push(Pair {
+            name,
+            asm,
+            fallback,
         });
     }
 
-    if targets.is_empty() {
+    let compared = compare_pairs(
+        &lowered,
+        fol_model,
+        &host_target,
+        None,
+        pairs,
+        samples,
+        seed,
+    )?;
+    let Some(compared) = compared else {
         return Err(FrontendError::new(
             FrontendErrorKind::InvalidInput,
             if let Some(filter) = routine_filter {
@@ -636,113 +595,50 @@ pub fn run_asm_verify(
                 "no asm routines with a host-arch arm and `fallback` body found".to_string()
             },
         ));
-    }
-
-    let seq = VERIFY_RUN_SEQ.fetch_add(1, Ordering::Relaxed);
-    let temp_root: PathBuf =
-        std::env::temp_dir().join(format!("fol_asm_verify_{}_{seq}", std::process::id()));
-    let _ = fs::remove_dir_all(&temp_root);
-    fs::create_dir_all(&temp_root).map_err(|e| {
-        FrontendError::new(
-            FrontendErrorKind::CommandFailed,
-            format!("failed to create verify scratch dir: {e}"),
-        )
-    })?;
-
-    let backend_config = BackendConfig {
-        fol_model,
-        build_profile: BackendBuildProfile::Debug,
-        machine_target: host_target.clone(),
-        ..BackendConfig::default()
     };
-    let paths = prepare_backend_build_paths(&temp_root)
-        .map_err(|e| FrontendError::new(FrontendErrorKind::CommandFailed, e.to_string()))?;
-    let build_root = PathBuf::from(&paths.build_root);
-    let source_artifact = emit_generated_crate_skeleton_for_config(&session, &backend_config)
-        .map_err(|e| FrontendError::new(FrontendErrorKind::CommandFailed, e.to_string()))?;
-    let crate_root = write_generated_crate(&build_root, &source_artifact)
-        .map_err(|e| FrontendError::new(FrontendErrorKind::CommandFailed, e.to_string()))?;
 
-    let driver = render_verify_driver(&targets, samples.max(1), seed);
-    fs::write(crate_root.join("src").join("main.rs"), driver).map_err(|e| {
-        FrontendError::new(
-            FrontendErrorKind::CommandFailed,
-            format!("failed to write verify driver: {e}"),
-        )
-    })?;
-
-    let asm_objects = emit_workspace_asm_objects(&session, &backend_config, &build_root)
-        .map_err(|e| FrontendError::new(FrontendErrorKind::CommandFailed, e.to_string()))?;
-    let mut native_link_args: Vec<OsString> = Vec::new();
-    for asm_obj in &asm_objects {
-        native_link_args.push(OsString::from("-C"));
-        let mut arg = OsString::from("link-arg=");
-        arg.push(asm_obj.as_os_str());
-        native_link_args.push(arg);
-    }
-
-    let binary = build_generated_crate_with_rustc(
-        &crate_root,
-        &paths,
-        &host_target,
-        BackendBuildProfile::Debug,
-        BackendProductKind::Executable,
-        &native_link_args,
-    )
-    .map_err(|e| {
-        let _ = fs::remove_dir_all(&temp_root);
-        FrontendError::new(FrontendErrorKind::CommandFailed, e.to_string())
-    })?;
-
-    let exec = Command::new(&binary).output().map_err(|e| {
-        let _ = fs::remove_dir_all(&temp_root);
-        FrontendError::new(
-            FrontendErrorKind::CommandFailed,
-            format!("failed to execute asm verify driver: {e}"),
-        )
-    })?;
-    let _ = fs::remove_dir_all(&temp_root);
-
-    let stdout = String::from_utf8_lossy(&exec.stdout);
     let mut results_json = Vec::new();
     let mut human_lines = Vec::new();
     let mut failures = Vec::new();
     let mut passed_count = 0usize;
 
-    for line in stdout.lines() {
-        let cols: Vec<&str> = line.split('\t').collect();
-        match cols.as_slice() {
-            ["PASS", name, tested, skipped] => {
+    for (name, outcome) in &compared.outcomes {
+        match outcome {
+            Outcome::Pass { tested, skipped } => {
                 passed_count += 1;
                 human_lines.push(format!(
                     "PASS {name}: {tested} sample(s) matched ({skipped} out-of-domain skipped)"
                 ));
                 results_json.push(fol_json::json!({
-                    "routine": *name,
+                    "routine": name.clone(),
                     "status": "pass",
-                    "tested": tested.parse::<usize>().unwrap_or(0),
-                    "skipped": skipped.parse::<usize>().unwrap_or(0),
+                    "tested": *tested,
+                    "skipped": *skipped,
                 }));
             }
-            ["FAIL", name, sample, inputs, asm_val, fb_val] => {
+            Outcome::Fail {
+                sample,
+                inputs,
+                asm,
+                fallback,
+            } => {
                 let msg = format!(
-                    "FAIL {name} at sample #{sample} ({inputs}): asm={asm_val} != fallback={fb_val}"
+                    "FAIL {name} at sample #{sample} ({inputs}): asm={asm} != fallback={fallback}"
                 );
                 human_lines.push(msg.clone());
                 failures.push(msg);
                 results_json.push(fol_json::json!({
-                    "routine": *name,
+                    "routine": name.clone(),
                     "status": "fail",
-                    "sample": sample.parse::<usize>().unwrap_or(0),
-                    "inputs": *inputs,
-                    "asm": *asm_val,
-                    "fallback": *fb_val,
+                    "sample": *sample,
+                    "inputs": inputs.clone(),
+                    "asm": asm.clone(),
+                    "fallback": fallback.clone(),
                 }));
             }
-            _ => {}
         }
     }
-    for (name, reason) in &skipped_routines {
+    for (name, reason) in &compared.skipped {
         human_lines.push(format!("SKIP {name}: {reason}"));
         results_json.push(fol_json::json!({
             "routine": name.clone(),
@@ -751,7 +647,7 @@ pub fn run_asm_verify(
         }));
     }
 
-    if !exec.status.success() || !failures.is_empty() {
+    if !compared.status.success() || !failures.is_empty() {
         let detail = if json {
             let payload = fol_json::json!({
                 "ok": false,
@@ -763,8 +659,10 @@ pub fn run_asm_verify(
         } else if !failures.is_empty() {
             failures.join("\n")
         } else {
-            let stderr = String::from_utf8_lossy(&exec.stderr);
-            format!("asm verify driver exited with {}: {stderr}", exec.status)
+            format!(
+                "asm verify driver exited with {}: {}",
+                compared.status, compared.stderr
+            )
         };
         return Err(FrontendError::new(FrontendErrorKind::CommandFailed, detail));
     }
@@ -792,6 +690,9 @@ pub fn run_asm_verify(
     }
     Ok(res)
 }
+
+#[cfg(test)]
+mod kinds;
 
 #[cfg(test)]
 mod tests {

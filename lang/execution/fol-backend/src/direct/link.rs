@@ -565,6 +565,68 @@ fn link_direct_dev_binary_inner(
     })
 }
 
+/// Compiles a C11 driver and links it with an object and the runtime into a
+/// program inside `directory`.
+pub(super) fn link_c_driver(
+    session: &BackendSession,
+    config: &BackendConfig,
+    plan: &DirectEligibilityPlan,
+    object_bytes: &[u8],
+    driver: &str,
+    directory: &Path,
+) -> BackendResult<PathBuf> {
+    let failure = |detail: String| BackendError::new(BackendErrorKind::BuildFailure, detail);
+    let target = &config.machine_target;
+    let cc = c_driver(target)?;
+    let missing = |error: std::io::Error| {
+        let triple = target.rust_target_triple();
+        failure(format!(
+            "no C compiler for '{triple}' was found: '{cc}' did not start ({error}); \
+             install 'cc' or set CC_{} to one",
+            triple.replace('-', "_")
+        ))
+    };
+    driver_command(&cc)
+        .arg("--version")
+        .output()
+        .map_err(missing)?;
+
+    let [object, source, program] = ["routines.o", "driver.c", "driver"].map(|n| directory.join(n));
+    for (path, bytes) in [(&object, object_bytes), (&source, driver.as_bytes())] {
+        fs::write(path, bytes)
+            .map_err(|error| failure(format!("failed to write '{}': {error}", path.display())))?;
+    }
+    let below = |name: &str| directory.join(name).display().to_string();
+    let paths = crate::BackendBuildPaths {
+        output_root: directory.display().to_string(),
+        build_root: below("build"),
+        bin_root: below("bin"),
+        runtime_root: below("runtime"),
+    };
+    let assembly = assemble_standalone_asm_objects(session, config, &paths, plan, 0)?;
+    let runtime = cached_runtime_archive(&paths, target, false)?;
+
+    let mut command = driver_command(&cc);
+    if target.runs_on_host().unwrap_or(false) {
+        command.args(preferred_cc_fast_linker_flag());
+    }
+    let output = command
+        .args(["-std=c11", "-ffreestanding", "-O1", "-o"])
+        .args([&program, &source, &object])
+        .args(assembly)
+        .arg(runtime)
+        .args(["-lpthread", "-ldl", "-lm"])
+        .output()
+        .map_err(missing)?;
+    if !output.status.success() {
+        return Err(failure(format!(
+            "compiling the driver via '{cc}' failed:\n{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(program)
+}
+
 pub(super) fn normalize_ar_archive_determinism(path: &Path) -> BackendResult<()> {
     let mut bytes = fs::read(path).map_err(|error| {
         BackendError::new(
