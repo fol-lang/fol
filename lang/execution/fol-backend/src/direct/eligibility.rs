@@ -677,10 +677,7 @@ pub fn is_supported_runtime_hook(name: &str) -> bool {
 }
 
 fn is_pure_fol_arch(arch: TargetArch) -> bool {
-    matches!(
-        arch,
-        TargetArch::Aarch64 | TargetArch::Riscv64Gc | TargetArch::Wasm32
-    )
+    matches!(arch, TargetArch::Riscv64Gc | TargetArch::Wasm32)
 }
 
 fn is_browser_wasm_hook(name: &str) -> bool {
@@ -796,6 +793,7 @@ impl ScalarOpKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectEligibilityPlan {
+    pub arch: TargetArch,
     pub entry_routine: Option<LoweredRoutineId>,
     pub abi_exported_routines: BTreeSet<LoweredRoutineId>,
     pub reachable_routines: BTreeSet<LoweredRoutineId>,
@@ -1140,14 +1138,6 @@ pub fn check_direct_eligibility(
     check_workspace_eligibility(session, raw_workspace, config, None)
 }
 
-/// Validates a pure-FOL entry workspace for standalone AArch64 ELF object emission.
-pub fn check_aarch64_object_entry_eligibility(
-    session: &BackendSession,
-    config: &BackendConfig,
-) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
-    check_pure_fol_object_entry_eligibility(session, config, TargetArch::Aarch64)
-}
-
 /// Validates a pure-FOL entry workspace for standalone RISC-V 64 ELF object emission.
 pub fn check_riscv64_object_entry_eligibility(
     session: &BackendSession,
@@ -1182,12 +1172,6 @@ pub fn check_wasm32_direct_eligibility(
         return Err(DirectIneligibleReason::new(
             "wasm32-fol-model",
             "browser Wasm direct backend requires core FOL model",
-        ));
-    }
-    if config.keep_build_dir && config.target != crate::BackendTarget::DirectDev {
-        return Err(DirectIneligibleReason::new(
-            "keep-build-dir",
-            "keep-build-dir preserves the generated Rust crate via the standard backend",
         ));
     }
     if config.board().is_some()
@@ -1273,7 +1257,7 @@ fn check_workspace_eligibility(
         .map_err(|error| DirectIneligibleReason::new("abi-exports-surface", error.to_string()))?;
         let (exported_routines, surface_needs_runtime) =
             validate_direct_abi_export_surface(workspace, &surface)?;
-        let checker = EligibilityChecker::new(workspace, arch, arch == TargetArch::X86_64);
+        let checker = EligibilityChecker::new(workspace, arch, !is_pure_fol_arch(arch));
         checker.validate_abi_exports_and_walk(exported_routines, surface_needs_runtime)?
     } else {
         let checker = EligibilityChecker::new(workspace, arch, false);
@@ -1283,8 +1267,7 @@ fn check_workspace_eligibility(
     if is_pure_fol_arch(arch) && plan.needs_runtime_archive {
         let (code, name) = match arch {
             TargetArch::Riscv64Gc => ("riscv64-needs-runtime", "riscv64"),
-            TargetArch::Wasm32 => ("wasm32-needs-runtime", "wasm32"),
-            _ => ("aarch64-needs-runtime", "aarch64"),
+            _ => ("wasm32-needs-runtime", "wasm32"),
         };
         return Err(DirectIneligibleReason::new(
             code,
@@ -1292,7 +1275,7 @@ fn check_workspace_eligibility(
         ));
     }
 
-    if !has_entry && config.abi_exports.is_none() && arch != TargetArch::X86_64 {
+    if !has_entry && config.abi_exports.is_none() && is_pure_fol_arch(arch) {
         let has_initialized_global = workspace.packages().any(|pkg| {
             pkg.global_decls.iter().any(|(gid, global)| {
                 plan.reachable_globals.contains(gid) && global.initializer.is_some()
@@ -1301,7 +1284,7 @@ fn check_workspace_eligibility(
         if has_initialized_global {
             return Err(DirectIneligibleReason::new(
                 "library-global-init",
-                "library product has initialized globals and is handled by the standard backend",
+                "library products with initialized globals need x86_64 or aarch64",
             ));
         }
     }
@@ -1311,38 +1294,11 @@ fn check_workspace_eligibility(
         .as_ref()
         .is_some_and(|p| !p.atoms.is_empty());
 
-    if product_kind == BackendProductKind::Object && plan.needs_runtime_archive {
-        return Err(DirectIneligibleReason::new(
-            "object-needs-runtime",
-            "object product requires runtime archive and is handled by the standard backend",
-        ));
-    }
     if product_kind == BackendProductKind::Object && has_native_link_atoms {
         return Err(DirectIneligibleReason::new(
             "object-native-link-plan",
-            "object product with native link atoms is handled by the standard backend",
+            "an object file cannot carry the libraries it needs; build a library or an executable",
         ));
-    }
-    if product_kind == BackendProductKind::Object {
-        let has_attached_asm = config
-            .artifact_plan
-            .as_ref()
-            .is_some_and(|p| !p.native_attachments.asm_sources.is_empty());
-        let has_external_asm = workspace.packages().any(|pkg| {
-            pkg.routine_decls.iter().any(|(rid, routine)| {
-                plan.reachable_routines.contains(rid)
-                    && routine
-                        .asm_spec
-                        .as_ref()
-                        .is_some_and(|spec| spec.external_file.is_some())
-            })
-        });
-        if has_attached_asm || has_external_asm {
-            return Err(DirectIneligibleReason::new(
-                "object-external-asm",
-                "relocatable object output cannot bundle external .asm modules",
-            ));
-        }
     }
     Ok(plan)
 }
@@ -1391,27 +1347,6 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
             ),
         ));
     }
-    let allow_cross_object = allow_rv64_object
-        || (config.machine_target.arch() == TargetArch::Aarch64
-            && matches!(
-                config.product_kind(),
-                BackendProductKind::Object | BackendProductKind::StaticLibrary
-            ));
-    if !allow_cross_object && !config.machine_target.runs_on_host().unwrap_or(false) {
-        return Err(DirectIneligibleReason::new(
-            "target-cross",
-            format!(
-                "target '{}' does not match host",
-                config.machine_target.as_str()
-            ),
-        ));
-    }
-    if config.keep_build_dir && config.target != crate::BackendTarget::DirectDev {
-        return Err(DirectIneligibleReason::new(
-            "keep-build-dir",
-            "keep-build-dir preserves the generated Rust crate via the standard backend",
-        ));
-    }
     if let (Some(aux), None) = (&config.auxiliary_rust_plan, &config.linked_imports) {
         if !aux.crates().is_empty() || aux.entry_call().is_some() {
             return Err(DirectIneligibleReason::new(
@@ -1421,10 +1356,10 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
         }
     }
     if config.abi_exports.is_some() {
-        if config.machine_target.arch() != TargetArch::X86_64 {
+        if is_pure_fol_arch(config.machine_target.arch()) {
             return Err(DirectIneligibleReason::new(
                 "abi-exports-arch",
-                "C ABI export surfaces in the direct backend require x86_64",
+                "C ABI export surfaces in the direct backend require x86_64 or aarch64",
             ));
         }
         if !matches!(
@@ -1589,7 +1524,7 @@ fn validate_direct_abi_type(
             if align.is_some_and(|a| a > 16) {
                 Err(DirectIneligibleReason::new(
                     "abi-exports-record-align",
-                    "over-aligned C ABI record (> 16 bytes) is deferred to standard backend",
+                    "C ABI records aligned to more than 16 bytes are not supported",
                 ))
             } else {
                 fol_abi::record_layout(table, id).map_err(|e| {
@@ -1637,10 +1572,7 @@ fn validate_direct_abi_type(
         }
         Some(other) => Err(DirectIneligibleReason::new(
             "abi-exports-unsupported-type",
-            format!(
-                "C ABI type '{}' is deferred to standard backend",
-                other.kind_name()
-            ),
+            format!("C ABI type '{}' is not supported", other.kind_name()),
         )),
         None => Err(DirectIneligibleReason::new(
             "abi-exports-missing-type",
@@ -1832,6 +1764,7 @@ impl<'a> EligibilityChecker<'a> {
         self.walk_pending()?;
 
         Ok(DirectEligibilityPlan {
+            arch: self.arch,
             entry_routine: Some(entry_routine_id),
             abi_exported_routines: BTreeSet::new(),
             reachable_routines: self.reachable_routines,
@@ -1863,6 +1796,7 @@ impl<'a> EligibilityChecker<'a> {
         self.walk_pending()?;
 
         Ok(DirectEligibilityPlan {
+            arch: self.arch,
             entry_routine: None,
             abi_exported_routines: BTreeSet::new(),
             reachable_routines: self.reachable_routines,
@@ -1891,6 +1825,7 @@ impl<'a> EligibilityChecker<'a> {
         self.walk_pending()?;
 
         Ok(DirectEligibilityPlan {
+            arch: self.arch,
             entry_routine: None,
             abi_exported_routines: exported_routines,
             reachable_routines: self.reachable_routines,
@@ -3661,12 +3596,13 @@ impl<'a> EligibilityChecker<'a> {
                 }
                 if let Some(local_id) = value {
                     if let Some(ty) = routine.locals.get(*local_id).and_then(|l| l.type_id) {
-                        if !self.is_scalar_or_str(ty)? {
+                        if self.type_contains_unformattable_concurrency(ty, &mut HashSet::new()) {
                             return Err(DirectIneligibleReason::new(
-                                "panic-aggregate-payload",
-                                "panic with aggregate payload is deferred to standard backend",
+                                "panic-unformattable-payload",
+                                "a panic value contains a concurrency handle, which has no text",
                             ));
                         }
+                        self.validate_type(ty)?;
                     }
                 }
                 Ok(())
@@ -4507,10 +4443,7 @@ impl<'a> EligibilityChecker<'a> {
             Some(LoweredType::Builtin(LoweredBuiltinType::Str)) => Ok(ScalarOpKind::Str),
             other => Err(DirectIneligibleReason::new(
                 "op-aggregate-operand",
-                format!(
-                    "operator on non-scalar type {:?} is deferred to standard backend",
-                    other
-                ),
+                format!("operator on non-scalar type {:?} is not supported", other),
             )),
         }
     }
@@ -4995,7 +4928,7 @@ mod tests {
     }
 
     #[test]
-    fn config_preconditions_reject_emit_source_sanitizers_and_cross_targets() {
+    fn config_preconditions_name_what_they_refuse() {
         let session =
             session_from_fol("elig_precond", "fun[] main(): int = {\n    return 0;\n};\n");
 
@@ -5015,12 +4948,8 @@ mod tests {
 
         let mut cross_cfg = debug_direct_config();
         cross_cfg.machine_target = ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap();
-        assert_eq!(
-            check_direct_eligibility(&session, &cross_cfg)
-                .unwrap_err()
-                .code,
-            "target-cross"
-        );
+        check_direct_eligibility(&session, &cross_cfg)
+            .expect("programs build for another processor");
 
         let mut darwin_cfg = debug_direct_config();
         darwin_cfg.machine_target = ResolvedTarget::resolve("aarch64-apple-darwin").unwrap();

@@ -426,9 +426,8 @@ fn decimal() -> void {
 .export fn fol_rt_sys_conf(name: i64) -> i64 {
     push rbx
     sub rsp, 16
-    mov ebx, 4096
     cmp rdi, 1
-    je .known
+    je .page
     mov ebx, 100
     cmp rdi, 3
     je .known
@@ -444,6 +443,11 @@ fn decimal() -> void {
     test rax, rax
     js .refuse
     mov rbx, [rsp]
+    jmp .known
+.page:
+    mov edi, 6
+    call @getauxval
+    mov rbx, rax
     jmp .known
 .processors:
     call @online_count

@@ -127,6 +127,9 @@
           aarch64-linux = "aarch64-unknown-linux-musl";
         }.${system} or (throw "no musl release target pinned for ${system}");
         muslCc = "${pkgs.pkgsMusl.stdenv.cc}/bin/cc";
+        # Tests build programs for AArch64 and run them under QEMU.
+        crossAarch64 = system == "x86_64-linux";
+        aarch64Cc = pkgs.pkgsCross.aarch64-multiplatform.stdenv.cc;
         # Cargo spells its per-target overrides with an upper-snake triple.
         muslKey = builtins.replaceStrings [ "-" ] [ "_" ] (pkgs.lib.toUpper muslTarget);
         # One source of truth for the package version: the workspace manifest.
@@ -262,7 +265,7 @@
 
         devShells.default = pkgs.mkShell {
           strictDeps = true;
-          packages = commonPackages;
+          packages = commonPackages ++ pkgs.lib.optional crossAarch64 pkgs.qemu-user;
           buildInputs = [ pkgs.zeromq ];
 
           RUST_SRC_PATH = "${rustToolchain}/lib/rustlib/src/rust/library";
@@ -275,6 +278,9 @@
             export FOL_H7_MUSL_CC="${muslCc}"
             export FOL_H7_CLANG="${pkgs.clang}/bin/clang"
             export FOL_FREESTANDING_RUSTC="${rustToolchain}/bin/rustc"
+            export CC_${builtins.replaceStrings [ "-" ] [ "_" ] muslTarget}="${muslCc}"
+          '' + pkgs.lib.optionalString crossAarch64 ''
+            export CC_aarch64_unknown_linux_gnu="${aarch64Cc}/bin/aarch64-unknown-linux-gnu-gcc"
           '';
         };
 

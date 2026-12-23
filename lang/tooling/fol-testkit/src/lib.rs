@@ -118,6 +118,14 @@ pub fn c_compiler() -> Option<String> {
         .or_else(|| non_empty_env("FOL_H7_GCC"))
 }
 
+/// Resolve a C compiler for AArch64 Linux, whose programs `qemu-aarch64` runs.
+pub fn aarch64_c_compiler() -> Option<String> {
+    runnable_tool("qemu-aarch64")?;
+    non_empty_env("CC_aarch64_unknown_linux_gnu")
+        .or_else(|| runnable_tool("aarch64-linux-gnu-gcc"))
+        .or_else(|| runnable_tool("aarch64-unknown-linux-gnu-gcc"))
+}
+
 /// Resolve the canonical scratch directory used for C-interop probes.
 pub fn interop_temp() -> Option<PathBuf> {
     std::env::var_os("FOL_INTEROP_TEMP")

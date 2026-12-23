@@ -1,13 +1,15 @@
 //! Assembles the runtime archive that direct programs link and caches it by content.
 
 use super::link::{normalize_ar_archive_determinism, resolve_archiver};
+use super::translate::boundary::{CBoundary, CShape};
+use super::translate::{translate_to_aarch64, Ordering};
 use crate::{BackendBuildPaths, BackendError, BackendErrorKind, BackendResult, ResolvedTarget};
-use asma::target::TargetSpec;
+use asma::target::{Arch, TargetSpec};
 use fol_types::{TargetArch, TargetOs};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{self, AtomicU64};
 
 pub const RUNTIME_ARCHIVE_NAME: &str = "libfol_runtime.a";
 const CACHE_SEGMENT: &str = "direct-asm";
@@ -22,9 +24,9 @@ macro_rules! runtime_modules {
     };
 }
 
-/// The x86_64 Linux runtime: one archive member per module, in the order of the
-/// `fol-runtime-fol` build file.
-const X86_64_LINUX_MODULES: &[(&str, &str)] = runtime_modules![
+/// The Linux runtime: one archive member per module, in the order of the
+/// `fol-runtime-fol` build file. Other processors get a translation of it.
+const LINUX_MODULES: &[(&str, &str)] = runtime_modules![
     "core_rt",
     "fault",
     "panic",
@@ -83,14 +85,64 @@ const X86_64_LINUX_MODULES: &[(&str, &str)] = runtime_modules![
     "posix_sock",
     "posix_tz",
     "posix_trace",
+    "unwind",
     "console",
 ];
 
 /// The heap over the C library's allocator, linked in place of `heap`.
 const C_HEAP: (&str, &str) = runtime_modules!["heap_libc"][0];
 
+/// The unwinder of translated code, linked in place of `unwind`.
+const AARCH64_UNWIND: (&str, &str) = runtime_modules!["aarch64/unwind"][0];
+
+/// Support that the translated runtime calls.
+const AARCH64_NATIVE: (&str, &str) = runtime_modules!["aarch64/native"][0];
+
+/// Modules that share no memory between threads without a lock.
+const UNSHARED_MODULES: &[&str] = &[
+    "vec",
+    "table",
+    "setmap",
+    "rec",
+    "mem",
+    "int",
+    "math",
+    "str",
+    "fmt",
+    "float",
+    "codec",
+    "unicode",
+    "unicode_tables",
+    "libm",
+    "libm_tables",
+    "rel",
+    "relindex",
+];
+
+/// Runtime functions that the C library or the kernel calls by address.
+const C_ENTRIES: &[&str] = &[
+    "fork_prepare",
+    "fork_parent",
+    "fork_child",
+    "task_main",
+    "detached_main",
+    "eventual_main",
+    "__fol_thread_ended",
+    "signal_record",
+];
+
 /// This crate's manifest, which pins the assembler revision.
 const ASSEMBLER_PIN: &str = include_str!("../../Cargo.toml");
+
+/// The code that turns the runtime into that of another processor.
+const TRANSLATOR: &str = concat!(
+    include_str!("runtime_archive.rs"),
+    include_str!("translate/mod.rs"),
+    include_str!("translate/aarch64.rs"),
+    include_str!("translate/boundary.rs"),
+    include_str!("translate/depth.rs"),
+    include_str!("translate/flags.rs"),
+);
 
 /// The runtime archive for `machine_target`, assembled on first use. With
 /// `c_heap` its blocks come from the C library's allocator.
@@ -99,8 +151,13 @@ pub fn cached_runtime_archive(
     machine_target: &ResolvedTarget,
     c_heap: bool,
 ) -> BackendResult<PathBuf> {
-    let (modules, spec) = runtime_modules_for(machine_target)?;
-    let modules = &select_heap(modules, c_heap);
+    let spec = runtime_target(machine_target)?;
+    let mut modules = select_heap(LINUX_MODULES, c_heap);
+    if spec.arch == Arch::Aarch64 {
+        modules.retain(|(name, _)| *name != "unwind");
+        modules.extend([AARCH64_UNWIND, AARCH64_NATIVE]);
+    }
+    let modules = &modules;
     let target = machine_target.rust_target_triple().to_string();
     let entry = runtime_cache_root(paths)
         .join(machine_target.rust_target_directory_name())
@@ -112,7 +169,8 @@ pub fn cached_runtime_archive(
         return Ok(archive);
     }
     crate::progress::notify(crate::BackendProgressEvent::RuntimeCompiling { target });
-    publish_archive(&entry, modules, spec)?;
+    let archiver = resolve_archiver(machine_target);
+    publish_archive(&entry, modules, spec, &archiver)?;
     Ok(archive)
 }
 
@@ -129,13 +187,10 @@ fn select_heap(
         .collect()
 }
 
-fn runtime_modules_for(
-    machine_target: &ResolvedTarget,
-) -> BackendResult<(&'static [(&'static str, &'static str)], TargetSpec)> {
+fn runtime_target(machine_target: &ResolvedTarget) -> BackendResult<TargetSpec> {
     match (machine_target.arch(), machine_target.os()) {
-        (TargetArch::X86_64, TargetOs::Linux) => {
-            Ok((X86_64_LINUX_MODULES, TargetSpec::X86_64_LINUX_ELF))
-        }
+        (TargetArch::X86_64, TargetOs::Linux) => Ok(TargetSpec::X86_64_LINUX_ELF),
+        (TargetArch::Aarch64, TargetOs::Linux) => Ok(TargetSpec::AARCH64_LINUX_ELF),
         _ => Err(BackendError::new(
             BackendErrorKind::Unsupported,
             format!(
@@ -146,9 +201,31 @@ fn runtime_modules_for(
     }
 }
 
+/// Assembles a runtime module, translating it when the target is not x86-64.
+fn assemble(name: &str, source: &str, spec: TargetSpec) -> Result<Vec<u8>, String> {
+    if spec.arch == Arch::X86_64 || name == AARCH64_NATIVE.0 {
+        return asma::assemble_source_to_object(source, spec).map_err(|error| error.to_string());
+    }
+    let module = asma::syntax::parse_module(source).map_err(|error| error.to_string())?;
+    let ordering = if UNSHARED_MODULES.contains(&name) {
+        Ordering::Symbols
+    } else {
+        Ordering::Shared
+    };
+    let mut boundary = CBoundary::default();
+    for function in module.functions() {
+        if C_ENTRIES.contains(&function.name.as_str()) {
+            boundary.add_entry(&function.name, CShape::with_integers(2), false);
+        }
+    }
+    let translated = translate_to_aarch64(&module, ordering, &boundary)?;
+    let assembled = asma::assemble_module(&translated).map_err(|error| error.to_string())?;
+    asma::object::emit_object(&assembled, spec).map_err(|error| error.to_string())
+}
+
 fn runtime_cache_key(target: &str, modules: &[(&str, &str)]) -> String {
     let mut payload = Vec::new();
-    for part in [target, ASSEMBLER_PIN] {
+    for part in [target, ASSEMBLER_PIN, TRANSLATOR] {
         payload.extend_from_slice(part.as_bytes());
         payload.push(0);
     }
@@ -177,14 +254,20 @@ fn runtime_cache_root(paths: &BackendBuildPaths) -> PathBuf {
 }
 
 /// Builds the archive in a private directory and renames it into place.
-fn publish_archive(entry: &Path, modules: &[(&str, &str)], spec: TargetSpec) -> BackendResult<()> {
+fn publish_archive(
+    entry: &Path,
+    modules: &[(&str, &str)],
+    spec: TargetSpec,
+    archiver: &str,
+) -> BackendResult<()> {
     let staging = create_staging(entry)?;
-    let built =
-        build_archive(&staging, modules, spec).and_then(|()| match fs::rename(&staging, entry) {
+    let built = build_archive(&staging, modules, spec, archiver).and_then(|()| {
+        match fs::rename(&staging, entry) {
             Ok(()) => Ok(()),
             Err(_) if entry.join(RUNTIME_ARCHIVE_NAME).is_file() => Ok(()),
             Err(error) => Err(failure("publish", entry, &error)),
-        });
+        }
+    });
     let _ = fs::remove_dir_all(&staging);
     built
 }
@@ -199,7 +282,7 @@ fn create_staging(entry: &Path) -> BackendResult<PathBuf> {
         let staging = entry.with_extension(format!(
             "{}.{}",
             std::process::id(),
-            NEXT_STAGING_ID.fetch_add(1, Ordering::Relaxed)
+            NEXT_STAGING_ID.fetch_add(1, atomic::Ordering::Relaxed)
         ));
         match fs::create_dir(&staging) {
             Ok(()) => return Ok(staging),
@@ -209,32 +292,32 @@ fn create_staging(entry: &Path) -> BackendResult<PathBuf> {
     }
 }
 
-fn build_archive(staging: &Path, modules: &[(&str, &str)], spec: TargetSpec) -> BackendResult<()> {
+fn build_archive(
+    staging: &Path,
+    modules: &[(&str, &str)],
+    spec: TargetSpec,
+    archiver: &str,
+) -> BackendResult<()> {
     let mut objects = Vec::with_capacity(modules.len());
     for (name, source) in modules {
-        let object = asma::assemble_source_to_object(source, spec)
+        let object = assemble(name, source, spec)
             .map_err(|error| failure("assemble", Path::new(name), &error))?;
-        let file_name = format!("{name}.o");
+        let file_name = format!("{}.o", name.rsplit('/').next().unwrap_or(name));
         let path = staging.join(&file_name);
         fs::write(&path, object).map_err(|error| failure("write", &path, &error))?;
         objects.push(file_name);
     }
 
-    let archiver = resolve_archiver();
-    let output = Command::new(&archiver)
+    let output = Command::new(archiver)
         .arg("rcs")
         .arg(RUNTIME_ARCHIVE_NAME)
         .args(&objects)
         .current_dir(staging)
         .output()
-        .map_err(|error| failure("run", Path::new(&archiver), &error))?;
+        .map_err(|error| failure("run", Path::new(archiver), &error))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(failure(
-            "archive with",
-            Path::new(&archiver),
-            &stderr.trim(),
-        ));
+        return Err(failure("archive with", Path::new(archiver), &stderr.trim()));
     }
     for object in &objects {
         let _ = fs::remove_file(staging.join(object));
@@ -258,7 +341,7 @@ mod tests {
 
     fn build_in(root: &Path) -> Vec<u8> {
         let entry = root.join("runtime");
-        publish_archive(&entry, X86_64_LINUX_MODULES, TargetSpec::X86_64_LINUX_ELF).unwrap();
+        publish_archive(&entry, LINUX_MODULES, TargetSpec::X86_64_LINUX_ELF, "ar").unwrap();
         assert_eq!(fs::read_dir(root).unwrap().count(), 1, "staging must go");
         fs::read(entry.join(RUNTIME_ARCHIVE_NAME)).unwrap()
     }
@@ -284,7 +367,7 @@ mod tests {
                     .strip_suffix(".asm\");")
             })
             .collect();
-        let embedded: Vec<&str> = X86_64_LINUX_MODULES.iter().map(|(name, _)| *name).collect();
+        let embedded: Vec<&str> = LINUX_MODULES.iter().map(|(name, _)| *name).collect();
         assert_eq!(embedded, listed);
 
         let mut on_disk: Vec<String> = fs::read_dir(package.join("src"))
@@ -306,15 +389,15 @@ mod tests {
         let root = fol_testkit::TempFixture::new("runtime_archive_staging");
         let entry = root.path().join("cache/runtime");
         let first = create_staging(&entry).unwrap();
-        NEXT_STAGING_ID.fetch_sub(1, Ordering::Relaxed);
+        NEXT_STAGING_ID.fetch_sub(1, atomic::Ordering::Relaxed);
         assert_ne!(first, create_staging(&entry).unwrap());
     }
 
     #[test]
     fn the_c_heap_replaces_only_the_heap() {
-        let plain = select_heap(X86_64_LINUX_MODULES, false);
-        let with_c_heap = select_heap(X86_64_LINUX_MODULES, true);
-        assert_eq!(plain, X86_64_LINUX_MODULES);
+        let plain = select_heap(LINUX_MODULES, false);
+        let with_c_heap = select_heap(LINUX_MODULES, true);
+        assert_eq!(plain, LINUX_MODULES);
         let changed: Vec<_> = plain
             .iter()
             .zip(&with_c_heap)

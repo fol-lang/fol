@@ -338,6 +338,7 @@ fn write_group(dst: ptr, group: u32) -> ptr {
     jz .digit
     mov edx, eax
     shr edx, cl
+    test edx, edx
     jnz .digit
     sub ecx, 4
     jmp .leading

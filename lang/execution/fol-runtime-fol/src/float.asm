@@ -159,8 +159,8 @@ fn big_sub(a: ptr, b: ptr) -> void {
     lea r8, [rdi + 8]
     lea r9, [rsi + 8]
     mov rcx, [rsi]
-    test rcx, rcx
-    jz .trim
+    cmp rcx, 1
+    jb .trim
 .limb:
     mov rax, [r9]
     sbb [r8], rax

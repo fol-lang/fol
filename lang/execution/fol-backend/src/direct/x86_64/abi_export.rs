@@ -9,6 +9,7 @@ use super::{make_asma_function, ModuleContext};
 use crate::direct::layout::{
     align_up, checked_align_up, ParamLoc, ReturnLoc, RoutineAbi, TypeLayout, ValueClass,
 };
+use crate::direct::translate::boundary::{CPart, CShape, CValue};
 use crate::{BackendConfig, BackendError, BackendErrorKind, BackendResult, BackendSession};
 use asma::ir::{DataItem, Function, Operand};
 use fol_abi::{
@@ -134,6 +135,8 @@ fn emit_abi_containment_runtime(ctx: &mut ModuleContext<'_>) {
     });
     ctx.bss.data.push(DataItem::Zero(8));
 
+    ctx.c_boundary
+        .add_entry(ABI_INIT_KEY_SYM, CShape::registers(), false);
     ctx.text.functions.push(emit_init_key_fn());
     ctx.text.functions.push(emit_attempt_enter_fn());
     ctx.text.functions.push(emit_attempt_abort_fn());
@@ -472,7 +475,79 @@ pub(super) fn classify_abi_type_eightbytes(
     }
 }
 
+/// The layout of a C argument or result; `None` when it takes no space.
+pub(super) fn c_value(table: &AbiTypeTable, id: AbiTypeId) -> BackendResult<Option<CValue>> {
+    let (size, align) = abi_type_size_align(table, id)?;
+    if size == 0 {
+        return Ok(None);
+    }
+    Ok(Some(match table.get(id) {
+        Some(AbiType::Scalar(AbiScalar::Float(_))) => CValue::scalar(size, true),
+        Some(
+            AbiType::BorrowedString
+            | AbiType::Record { .. }
+            | AbiType::Entry { .. }
+            | AbiType::Array { .. },
+        ) => {
+            let mut parts = Vec::new();
+            collect_c_parts(table, id, 0, &mut parts)?;
+            CValue::aggregate(size, align, parts)
+        }
+        _ => CValue::scalar(size, false),
+    }))
+}
+
+fn collect_c_parts(
+    table: &AbiTypeTable,
+    id: AbiTypeId,
+    offset: u64,
+    parts: &mut Vec<CPart>,
+) -> BackendResult<()> {
+    let mut add = |offset, bytes, float| {
+        parts.push(CPart {
+            offset,
+            bytes,
+            float,
+        });
+    };
+    match table.get(id) {
+        Some(AbiType::BorrowedString) => {
+            add(offset, 8, false);
+            add(offset + 8, 8, false);
+        }
+        Some(AbiType::Record { fields, .. }) => {
+            let layout = fol_abi::record_layout(table, id)
+                .map_err(|e| BackendError::new(BackendErrorKind::InvalidInput, e.to_string()))?;
+            for (field, placement) in fields.iter().zip(&layout.fields) {
+                collect_c_parts(table, field.type_id, offset + placement.offset, parts)?;
+            }
+        }
+        Some(AbiType::Entry { variants, .. }) => {
+            let info = abi_entry_info(table, id)?;
+            add(offset, info.tag_bytes, false);
+            for payload in variants.iter().filter_map(|variant| variant.payload) {
+                collect_c_parts(table, payload, offset + info.payload_offset, parts)?;
+            }
+        }
+        Some(AbiType::Array { element, len }) => {
+            let (size, align) = abi_type_size_align(table, *element)?;
+            let stride = align_up(size, align.max(1));
+            for index in 0..*len {
+                collect_c_parts(table, *element, offset + index * stride, parts)?;
+            }
+        }
+        Some(AbiType::Void) => {}
+        Some(AbiType::Scalar(AbiScalar::Float(_))) => {
+            add(offset, abi_type_size_align(table, id)?.0, true);
+        }
+        _ => add(offset, abi_type_size_align(table, id)?.0, false),
+    }
+    Ok(())
+}
+
 pub(super) struct SysVArgAllocator {
+    /// The parameters placed so far.
+    pub(super) shape: CShape,
     next_gpr: u8,
     pub(super) next_xmm: u8,
     pub(super) next_stack_off: i64,
@@ -481,13 +556,20 @@ pub(super) struct SysVArgAllocator {
 impl SysVArgAllocator {
     pub(super) fn new() -> Self {
         Self {
+            shape: CShape::default(),
             next_gpr: 0,
             next_xmm: 0,
             next_stack_off: 16,
         }
     }
 
+    /// Reserves the register that names the memory of a result.
+    pub(super) fn reserve_result(&mut self) {
+        self.next_gpr += 1;
+    }
+
     pub(super) fn alloc_ptr(&mut self) -> CParamLoc {
+        self.shape.params.push(CValue::int());
         if self.next_gpr < 6 {
             let r = self.next_gpr;
             self.next_gpr += 1;
@@ -524,6 +606,7 @@ impl SysVArgAllocator {
         if size == 0 {
             return Ok(CParamLoc::Empty);
         }
+        self.shape.params.extend(c_value(table, id)?);
         if size > 16 {
             return Ok(self.alloc_stack(size, align));
         }
@@ -667,6 +750,11 @@ fn emit_export_wrapper_pair(
     let out_result_loc = has_result.then(|| alloc.alloc_ptr());
     let out_error_loc =
         matches!(routine.error, AbiErrorContract::Recoverable { .. }).then(|| alloc.alloc_ptr());
+
+    let mut shape = std::mem::take(&mut alloc.shape);
+    shape.result = Some(CValue::scalar(4, false));
+    ctx.c_boundary
+        .add_entry(routine.symbol.clone(), shape, true);
 
     // Allocate stack slots inside wrapper frame (starting past saved RBX/R12 at [rbp - 16]).
     let mut cursor = 16u64;
@@ -1299,7 +1387,7 @@ fn emit_export_callback_thunk(
 
     let mut c_alloc = SysVArgAllocator::new();
     if c_ret_sret {
-        let _ = c_alloc.alloc_ptr();
+        c_alloc.reserve_result();
     }
     let c_ctx_loc = c_alloc.alloc_ptr();
     let mut c_arg_locs = Vec::with_capacity(c_params.len());
@@ -1488,6 +1576,9 @@ fn emit_export_callback_thunk(
         Operand::Reg(reg64(RAX)),
         Operand::Mem(mem_base(RBX, 0, Some(64))),
     );
+    let mut shape = std::mem::take(&mut c_alloc.shape);
+    shape.result = c_value(table, c_ret)?;
+    ctx.mark_c_call(&mut b, shape);
     b.call_reg(RAX);
 
     if c_out_stack > 0 {

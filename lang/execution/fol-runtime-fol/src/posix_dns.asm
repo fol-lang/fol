@@ -39,6 +39,7 @@ fn lookup_failure(status: i32) -> i64 {
     mov rax, -5
     test rcx, rcx
     jz .done
+.c_call:
     call rcx
     movsxd rax, dword ptr [rax]
     neg rax

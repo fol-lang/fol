@@ -12,8 +12,11 @@ pub mod logic;
 
 use super::eligibility::DirectEligibilityPlan;
 use super::layout::{
-    checked_align_up, LayoutCache, ParamAbi, ParamLoc, RoutineAbi, TypeLayout, ValueClass,
+    checked_align_up, LayoutCache, ParamAbi, ParamLoc, ReturnLoc, RoutineAbi, TypeLayout,
+    ValueClass,
 };
+use super::translate::boundary::{CBoundary, CShape, CValue};
+use super::translate::{translate_to_aarch64, Ordering};
 use crate::{BackendConfig, BackendError, BackendErrorKind, BackendResult, BackendSession};
 use asma::ir::{AbiParam, AbiSignature, AbiType, DataItem, Function, Module, Operand, Section};
 use asma::syntax::BodyParseContext;
@@ -28,11 +31,12 @@ use fol_lower::{
     LoweredWorkspace,
 };
 use fol_resolver::{PackageIdentity, SymbolId};
-use fol_types::{FloatWidth, IntWidth};
+use fol_types::{FloatWidth, IntWidth, TargetArch};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-pub fn emit_x86_64_object(
+/// Emits the object of a workspace for x86-64, or for AArch64 by translation.
+pub fn emit_native_object(
     session: &BackendSession,
     config: &BackendConfig,
     plan: &DirectEligibilityPlan,
@@ -48,6 +52,9 @@ pub fn emit_x86_64_object(
     let overflow_checks = config.build_profile != crate::BackendBuildProfile::ReleaseFast;
     let has_abi_exports = config.abi_exports.is_some();
     let mut ctx = ModuleContext::new(&workspace, &opt_plan, overflow_checks);
+    if opt_plan.arch == TargetArch::Aarch64 {
+        ctx.arch = Arch::Aarch64;
+    }
     ctx.abi_trap_containment = has_abi_exports && !opt_plan.needs_runtime_archive;
     ctx.opt_hints = opt_hints;
     if let Some(linked) = &config.linked_imports {
@@ -62,8 +69,16 @@ pub fn emit_x86_64_object(
     for rid in reachable {
         let routine = ctx.routine(rid)?;
         let export_fn = is_library && !has_abi_exports && entry_pkg_routines.contains_key(&rid);
-        match classify_native_x86_64_asm(routine) {
-            Some(NativeX86AsmPlan::External(spec)) => {
+        if export_fn && classify_native_asm(routine, opt_plan.arch).is_none() {
+            let shape = routine_c_shape(&ctx.layout.routine_abi(routine)?);
+            let symbol = ctx.routine_symbol(rid)?;
+            ctx.c_boundary.add_entry(symbol, shape, true);
+        }
+        if ctx.arch == Arch::Aarch64 && emit_translated_asm(&mut ctx, rid, export_fn)? {
+            continue;
+        }
+        match classify_native_asm(routine, opt_plan.arch) {
+            Some(NativeAsmPlan::External(spec)) => {
                 let vec_bor_locs = collect_borrowed_vec_param_locs(&mut ctx, routine)?;
                 if !vec_bor_locs.is_empty() {
                     let bridge = build_asm_vec_bridge(
@@ -74,7 +89,7 @@ pub fn emit_x86_64_object(
                     ctx.text.functions.push(bridge);
                 }
             }
-            Some(NativeX86AsmPlan::BaselineOnly(spec, arm)) => {
+            Some(NativeAsmPlan::BaselineOnly(spec, arm)) => {
                 let func = build_native_asm_function(
                     &ctx,
                     routine,
@@ -94,7 +109,7 @@ pub fn emit_x86_64_object(
                     ctx.text.functions.push(bridge);
                 }
             }
-            Some(NativeX86AsmPlan::Dispatched {
+            Some(NativeAsmPlan::Dispatched {
                 spec,
                 feature_arms,
                 baseline_arm,
@@ -164,6 +179,8 @@ pub fn emit_x86_64_object(
     if opt_plan.entry_routine.is_some() {
         let init_fn = entry::emit_init_globals(&mut ctx)?;
         ctx.text.functions.push(init_fn);
+        ctx.c_boundary
+            .add_entry("main", CShape::with_integers(2), true);
         let main_fn = entry::emit_c_main(&mut ctx)?;
         ctx.text.functions.push(main_fn);
     } else if has_abi_exports {
@@ -182,6 +199,10 @@ pub fn emit_x86_64_object(
     instr::emit_all_type_helpers(&mut ctx)?;
     logic::drain_logic_helpers(&mut ctx)?;
 
+    let init = "__fol_init_globals";
+    if ctx.text.functions.iter().any(|item| item.name == init) {
+        ctx.c_boundary.add_entry(init, CShape::registers(), false);
+    }
     let mut module = Module::new(Arch::X86_64, CallingConv::SysV64);
     module.sections.push(ctx.text);
     if !ctx.rodata.data.is_empty() {
@@ -191,26 +212,93 @@ pub fn emit_x86_64_object(
         module.sections.push(ctx.bss);
     }
 
-    let assembled = asma::assemble_module(&module).map_err(|error| {
-        BackendError::new(
-            BackendErrorKind::EmissionFailure,
-            format!("direct backend x86_64 assembly failed: {error}"),
-        )
-    })?;
-    let mut obj_bytes = asma::object::emit_object(&assembled, TargetSpec::X86_64_LINUX_ELF)
-        .map_err(|error| {
-            BackendError::new(
-                BackendErrorKind::EmissionFailure,
-                format!("direct backend ELF emission failed: {error}"),
-            )
-        })?;
+    let target = match ctx.arch {
+        Arch::Aarch64 => {
+            module = translate_to_aarch64(&module, Ordering::Symbols, &ctx.c_boundary)
+                .map_err(|error| emission_failure("translation", &error))?;
+            if let Some(text) = module.sections.first_mut() {
+                text.functions.append(&mut ctx.native_text);
+            }
+            TargetSpec::AARCH64_LINUX_ELF
+        }
+        _ => TargetSpec::X86_64_LINUX_ELF,
+    };
+    let assembled =
+        asma::assemble_module(&module).map_err(|error| emission_failure("assembly", &error))?;
+    let mut obj_bytes = asma::object::emit_object(&assembled, target)
+        .map_err(|error| emission_failure("ELF emission", &error))?;
     if !public_abi_symbols.is_empty() {
         super::link::patch_elf64_symbol_visibility(&mut obj_bytes, &public_abi_symbols)?;
     }
     Ok(obj_bytes)
 }
 
+fn emission_failure(step: &str, error: &dyn std::fmt::Display) -> BackendError {
+    BackendError::new(
+        BackendErrorKind::EmissionFailure,
+        format!("direct backend {step} failed: {error}"),
+    )
+}
+
+/// The C signature of a routine by its FOL calling convention.
+fn routine_c_shape(abi: &RoutineAbi) -> CShape {
+    let params = abi
+        .params
+        .iter()
+        .filter(|param| param.loc != ParamLoc::None)
+        .map(|param| match param.layout.class {
+            ValueClass::Float { bits } if !param.by_ptr => {
+                CValue::scalar(u64::from(bits / 8), true)
+            }
+            _ => CValue::int(),
+        })
+        .collect();
+    let result = match abi.return_loc {
+        ReturnLoc::Void => None,
+        ReturnLoc::GprRax => Some(CValue::int()),
+        ReturnLoc::Xmm0 => Some(CValue::scalar(abi.return_layout.size, true)),
+        ReturnLoc::Sret => Some(CValue::aggregate(24, 8, Vec::new())),
+    };
+    CShape { params, result }
+}
+
+/// Emits an assembly routine written for the target beside a translated bridge
+/// that calls it. Returns whether the routine is one.
+fn emit_translated_asm(
+    ctx: &mut ModuleContext<'_>,
+    rid: LoweredRoutineId,
+    export: bool,
+) -> BackendResult<bool> {
+    let routine = ctx.routine(rid)?;
+    let spec = match classify_native_asm(routine, TargetArch::Aarch64) {
+        Some(NativeAsmPlan::External(spec)) => spec,
+        Some(NativeAsmPlan::BaselineOnly(spec, arm)) => {
+            let function =
+                build_native_asm_function(ctx, routine, spec, arm, &spec.link_symbol, export)?;
+            ctx.native_text.push(function);
+            spec
+        }
+        _ => return Ok(false),
+    };
+    let bridge = ModuleContext::asm_bridge_symbol(rid);
+    let mut b = FnBuilder::new(&bridge);
+    let locs = collect_borrowed_vec_param_locs(ctx, routine)?;
+    emit_unwrap_borrowed_vec_params(&mut b, &locs);
+    let shape = routine_c_shape(&ctx.layout.routine_abi(routine)?);
+    ctx.mark_c_call(&mut b, shape);
+    b.jmp_sym(&spec.link_symbol);
+    let function = make_asma_function(bridge, false, b.items);
+    ctx.text.functions.push(function);
+    Ok(true)
+}
+
 pub struct ModuleContext<'a> {
+    /// The processor the module is meant for.
+    pub arch: Arch,
+    pub c_boundary: CBoundary,
+    /// Functions already in the code of `arch`, kept apart from `text` when that
+    /// is translated.
+    pub native_text: Vec<Function>,
     pub workspace: &'a LoweredWorkspace,
     pub plan: &'a DirectEligibilityPlan,
     pub opt_hints: super::opt::DirectOptHints,
@@ -281,6 +369,9 @@ impl<'a> ModuleContext<'a> {
             }
         }
         Self {
+            arch: Arch::X86_64,
+            c_boundary: CBoundary::default(),
+            native_text: Vec::new(),
             workspace,
             plan,
             opt_hints: super::opt::DirectOptHints::default(),
@@ -336,6 +427,13 @@ impl<'a> ModuleContext<'a> {
         self.smoke_symbol = linked.smoke_symbol.clone();
     }
 
+    /// Describes the C call that comes next to the translator.
+    pub fn mark_c_call(&mut self, b: &mut FnBuilder, shape: CShape) {
+        if self.arch != Arch::X86_64 {
+            b.label(self.c_boundary.mark_call(shape));
+        }
+    }
+
     fn fresh_import_symbol(&mut self, kind: &str) -> String {
         let id = self.next_import_symbol;
         self.next_import_symbol += 1;
@@ -374,14 +472,14 @@ impl<'a> ModuleContext<'a> {
 
     pub fn routine_symbol(&self, id: LoweredRoutineId) -> BackendResult<String> {
         let routine = self.routine(id)?;
-        if let Some(plan) = classify_native_x86_64_asm(routine) {
-            if asm_routine_has_borrowed_vec_param(self, routine)? {
+        if let Some(plan) = classify_native_asm(routine, self.plan.arch) {
+            if self.arch == Arch::Aarch64 || asm_routine_has_borrowed_vec_param(self, routine)? {
                 return Ok(Self::asm_bridge_symbol(id));
             }
             let spec = match plan {
-                NativeX86AsmPlan::External(spec)
-                | NativeX86AsmPlan::BaselineOnly(spec, _)
-                | NativeX86AsmPlan::Dispatched { spec, .. } => spec,
+                NativeAsmPlan::External(spec)
+                | NativeAsmPlan::BaselineOnly(spec, _)
+                | NativeAsmPlan::Dispatched { spec, .. } => spec,
             };
             return Ok(spec.link_symbol.clone());
         }
@@ -944,7 +1042,7 @@ pub(crate) fn x86_64_feature_mask(feat: &str) -> Option<X86FeatureMask> {
     })
 }
 
-pub enum NativeX86AsmPlan<'a> {
+pub enum NativeAsmPlan<'a> {
     External(&'a LoweredAsmSpec),
     BaselineOnly(&'a LoweredAsmSpec, &'a LoweredAsmArm),
     Dispatched {
@@ -961,21 +1059,29 @@ fn x86_arm_priority_score(arm: &LoweredAsmArm) -> u32 {
         .sum()
 }
 
-pub fn classify_native_x86_64_asm(routine: &LoweredRoutine) -> Option<NativeX86AsmPlan<'_>> {
+pub fn classify_native_asm(
+    routine: &LoweredRoutine,
+    arch: TargetArch,
+) -> Option<NativeAsmPlan<'_>> {
+    let wanted = match arch {
+        TargetArch::X86_64 => Arch::X86_64,
+        TargetArch::Aarch64 => Arch::Aarch64,
+        TargetArch::Riscv64Gc => Arch::Riscv64,
+        _ => return None,
+    };
     let spec = routine.asm_spec.as_ref()?;
     if spec.external_file.is_some() {
-        return Some(NativeX86AsmPlan::External(spec));
+        return Some(NativeAsmPlan::External(spec));
     }
     let mut feature_arms = Vec::new();
     let mut baseline_arm = None;
     for arm in &spec.arms {
-        let is_x86 = arm.arch == "x86_64" || Arch::parse(&arm.arch) == Some(Arch::X86_64);
-        if !is_x86 {
+        if Arch::parse(&arm.arch) != Some(wanted) {
             continue;
         }
         if arm.features.is_empty() {
             baseline_arm = Some(arm);
-        } else {
+        } else if wanted == Arch::X86_64 {
             feature_arms.push(arm);
         }
     }
@@ -986,13 +1092,13 @@ pub fn classify_native_x86_64_asm(routine: &LoweredRoutine) -> Option<NativeX86A
                 .then_with(|| b.features.len().cmp(&a.features.len()))
                 .then_with(|| a.features.cmp(&b.features))
         });
-        return Some(NativeX86AsmPlan::Dispatched {
+        return Some(NativeAsmPlan::Dispatched {
             spec,
             feature_arms,
             baseline_arm,
         });
     }
-    baseline_arm.map(|arm| NativeX86AsmPlan::BaselineOnly(spec, arm))
+    baseline_arm.map(|arm| NativeAsmPlan::BaselineOnly(spec, arm))
 }
 
 fn arm_feature_mask(arm: &LoweredAsmArm) -> BackendResult<X86FeatureMask> {
@@ -1388,23 +1494,22 @@ fn build_native_asm_function(
             })?
         }
     };
-    let asma_sig = AbiSignature::new(abi_params, abi_ret, CallingConv::SysV64);
+    let convention = match ctx.arch {
+        Arch::Aarch64 => CallingConv::Aapcs64,
+        _ => CallingConv::SysV64,
+    };
+    let asma_sig = AbiSignature::new(abi_params, abi_ret, convention);
     let parse_ctx = BodyParseContext {
         consts: spec.layout_consts.clone(),
     };
-    let mut func = asma::syntax::parse_function_body(
-        symbol_name,
-        Arch::X86_64,
-        asma_sig,
-        &arm.body,
-        &parse_ctx,
-    )
-    .map_err(|error| {
-        BackendError::new(
-            BackendErrorKind::EmissionFailure,
-            format!("failed to assemble inline asm '{}': {error}", routine.name),
-        )
-    })?;
+    let mut func =
+        asma::syntax::parse_function_body(symbol_name, ctx.arch, asma_sig, &arm.body, &parse_ctx)
+            .map_err(|error| {
+            BackendError::new(
+                BackendErrorKind::EmissionFailure,
+                format!("failed to assemble inline asm '{}': {error}", routine.name),
+            )
+        })?;
     func.export = export;
     func.allow_unsaved = spec.allow_unsaved;
     Ok(func)

@@ -1775,11 +1775,6 @@ fn target_scoped_runtime_and_binary_outputs_use_resolved_machine_target_dirs() {
     };
     assert!(binary_path.contains("/bin/x86_64-unknown-linux-gnu/"));
     assert!(Path::new(&binary_path).is_file());
-    assert!(
-        !binary.exists(),
-        "publishing must move rustc's closed output rather than copy it from the parent"
-    );
-
     let _ = fs::remove_dir_all(&temp_root);
 }
 
@@ -2247,22 +2242,14 @@ fn executable_backend_std_tier_main_runs_hosted_entry_after_runtime_move() {
         &fixture_root,
     )
     .expect("backend std-tier artifact");
-    let BackendArtifact::CompiledBinary {
-        binary_path,
-        crate_root: emitted_crate_root,
-    } = artifact
-    else {
+    let BackendArtifact::CompiledBinary { binary_path, .. } = artifact else {
         panic!("expected compiled binary artifact");
     };
-    let main_rs = fs::read_to_string(Path::new(&emitted_crate_root).join("src/main.rs"))
-        .expect("generated main.rs");
     let output = Command::new(&binary_path)
         .output()
         .expect("run emitted std binary");
     let _ = fs::remove_dir_all(&fixture_root);
 
-    assert!(main_rs.contains("use fol_runtime::std as rt;"));
-    assert!(main_rs.contains("use fol_runtime::std as rt_model;"));
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("std-hosted"));
 }

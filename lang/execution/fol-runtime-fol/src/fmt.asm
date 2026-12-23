@@ -40,6 +40,13 @@ text_false:
 text_newline:
     .byte 10
 
+.section .bss, align=16
+// The thread whose standard output is collected for a panic, by its pointer.
+.export .sym __fol_rt_capture_owner
+    .zero 8
+.export .sym __fol_rt_captured
+    .zero 16
+
 .section .text, align=16
 
 // Writes decimal digits backward so the last one lands before end; returns the
@@ -158,7 +165,69 @@ fn emit(channel: i32, p: ptr, len: u64) -> void {
     cmovz edi, eax
     jmp @__fol_rt_write_line
 .raw:
+    cmp qword ptr [rip + @__fol_rt_capture_owner], 0
+    jne .capture
+.print:
     jmp @__fol_rt_write_fd
+.capture:
+    // mov rcx, fs:[0]
+    .byte 0x64, 0x48, 0x8b, 0x0c, 0x25, 0, 0, 0, 0
+    cmp rcx, [rip + @__fol_rt_capture_owner]
+    jne .print
+    push rbx
+    mov rcx, rdx
+    mov rdx, rsi
+    mov rdi, [rip + @__fol_rt_captured]
+    mov rsi, [rip + @__fol_rt_captured + 8]
+    mov rbx, rdi
+    lea r8, [rip + @__fol_rt_captured]
+    call @fol_rt_str_concat
+    mov rdi, rbx
+    call @fol_rt_str_release
+    pop rbx
+    ret
+}
+
+// Collects what the calling thread prints for fol_rt_panic_captured. Other
+// threads wait for their turn.
+.export fn fol_rt_panic_capture() -> void {
+    sub rsp, 8
+    call @__fol_rt_fork_register
+    add rsp, 8
+    // mov rcx, fs:[0]
+    .byte 0x64, 0x48, 0x8b, 0x0c, 0x25, 0, 0, 0, 0
+.claim:
+    xor eax, eax
+    lock cmpxchg [rip + @__fol_rt_capture_owner], rcx
+    je .claimed
+    pause
+    jmp .claim
+.claimed:
+    ret
+}
+
+// Panics with the collected text.
+.export fn fol_rt_panic_captured() -> void {
+    sub rsp, 24
+    movdqu xmm0, [rip + @__fol_rt_captured]
+    movdqu [rsp], xmm0
+    xor eax, eax
+    mov [rip + @__fol_rt_captured], rax
+    mov [rip + @__fol_rt_captured + 8], rax
+    mov [rip + @__fol_rt_capture_owner], rax
+    // An attempt drops the text instead of reporting it.
+    call @__fol_rt_attempt_active
+    test rax, rax
+    jz .report
+    mov rdi, [rsp]
+    call @fol_rt_str_release
+    call @__fol_rt_attempt_abort
+.report:
+    mov rdi, [rsp]
+    mov rsi, [rsp + 8]
+    call @fol_rt_panic_msg
+    add rsp, 24
+    ret
 }
 
 fn show_i64(v: i64, channel: i32) -> void {
@@ -445,7 +514,7 @@ fn show_str(p: ptr, len: u64, channel: i32) -> void {
     mov edi, 1
     lea rsi, [rip + @text_newline]
     mov edx, 1
-    jmp @__fol_rt_write_fd
+    jmp @emit
 }
 
 .export fn fol_rt_int_to_str(v: i64, out: ptr) -> void {

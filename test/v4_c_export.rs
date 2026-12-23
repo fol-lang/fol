@@ -482,7 +482,11 @@ fn c_programs_that_fork_can_use_a_fol_library() {
 #include <unistd.h>
 #include "v4_c_export_handle.h"
 
+#ifdef __x86_64__
 void fol_rt_echo_i64(int64_t value);
+#else
+static void fol_rt_echo_i64(int64_t value) { printf("%lld\n", (long long)value); }
+#endif
 
 static int use(void) {
     fol_session_t *session = 0;
@@ -551,6 +555,108 @@ int main(void) {
             String::from_utf8_lossy(&run.stdout).as_ref()
         ),
         (Some(0), "forked\n"),
+        "{:?}",
+        run.status
+    );
+}
+
+/// The text of a panic value is dropped when the panic is caught, and does not
+/// appear in the panics of a forked child.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn panic_texts_stay_with_their_panic() {
+    let Some(cc) = c_compiler() else {
+        fol_testkit::skip("no C compiler on PATH");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_c_panic_text");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let prefix = build_handle_library(fixture.path(), "add_static_lib");
+    let source = fixture.path().join("panics.c");
+    std::fs::write(
+        &source,
+        r#"#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+uint8_t fol_rt_logic_attempt(void (*step)(void *), void *context);
+void fol_rt_panic_capture(void);
+void fol_rt_panic_captured(void);
+void fol_rt_write_i64(int64_t value);
+uint64_t __fol_rt_str_live(void);
+
+static void fail(void *context) {
+    fol_rt_panic_capture();
+    for (int part = 0; part < 8; part++) fol_rt_write_i64(*(int64_t *)context);
+    fol_rt_panic_captured();
+}
+
+static void *churn(void *value) {
+    for (;;) fol_rt_logic_attempt(fail, value);
+    return 0;
+}
+
+int main(void) {
+    int64_t one = 1, two = 2, own = 7;
+    for (int round = 0; round < 1000; round++) {
+        if (fol_rt_logic_attempt(fail, &own)) return 2;
+    }
+    printf("live %d\n", (int)__fol_rt_str_live());
+    fflush(stdout);
+    pthread_t thread;
+    pthread_create(&thread, 0, churn, &one);
+    pthread_create(&thread, 0, churn, &two);
+    for (int round = 0; round < 200; round++) {
+        int ends[2];
+        if (pipe(ends)) return 3;
+        pid_t child = fork();
+        if (child == 0) {
+            alarm(10);
+            dup2(ends[1], 2);
+            fail(&own);
+        }
+        close(ends[1]);
+        char text[256] = "";
+        size_t size = 0;
+        ssize_t got;
+        while ((got = read(ends[0], text + size, sizeof text - 1 - size)) > 0) size += got;
+        close(ends[0]);
+        int status = -1;
+        waitpid(child, &status, 0);
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 101
+            || strcmp(text, "fol runtime fault: 77777777\n")) {
+            printf("child %d: %x %s\n", round, status, text);
+            fflush(stdout);
+            _exit(1);
+        }
+    }
+    printf("forked\n");
+    fflush(stdout);
+    _exit(0);
+}
+"#,
+    )
+    .expect("panics.c");
+    let binary = fixture.path().join("panics");
+    run_c_compiler(
+        Command::new(&cc)
+            .args(["-std=gnu11", "-o"])
+            .args([&binary, &source])
+            .arg(prefix.join("lib/libv4_c_export_handle.a"))
+            .args(["-lpthread", "-ldl", "-lm"]),
+    );
+    let run = Command::new(&binary)
+        .output()
+        .expect("the consumer should run");
+    assert_eq!(
+        (
+            run.status.code(),
+            String::from_utf8_lossy(&run.stdout).as_ref()
+        ),
+        (Some(0), "live 0\nforked\n"),
         "{:?}",
         run.status
     );

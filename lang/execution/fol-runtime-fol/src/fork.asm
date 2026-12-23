@@ -74,7 +74,7 @@ registration:
 }
 
 // Returns when the fork handlers are in place.
-fn fork_register() -> void {
+.export fn __fol_rt_fork_register() -> void {
     cmp qword ptr [rip + @registration], 1
     je .ready
     sub rsp, 8
@@ -135,7 +135,7 @@ fn fork_register() -> void {
 .export fn __fol_rt_shared_lock(rank: u64) -> void {
     push rbx
     mov rbx, $rank
-    call @fork_register
+    call @__fol_rt_fork_register
     lea rdi, [rip + @shared_locks]
     lea rdi, [rdi + rbx*8]
     pop rbx
@@ -165,7 +165,7 @@ fn fork_register() -> void {
     mov r12, $lock_fn
     mov r13, $unlock_fn
     mov r14, $child_fn
-    call @fork_register
+    call @__fol_rt_fork_register
     lea rdi, [rip + @hook_lock]
     call @__fol_rt_guard_lock
     mov rax, [rbx]
@@ -278,6 +278,10 @@ fn fork_parent() -> void {
 // were registered.
 fn fork_child() -> void {
     sub rsp, 8
+    xor eax, eax
+    mov [rip + @__fol_rt_captured], rax
+    mov [rip + @__fol_rt_captured + 8], rax
+    mov [rip + @__fol_rt_capture_owner], rax
     mov qword ptr [rip + @registration], 1
     lea rdi, [rip + @hooks]
     add rdi, 16

@@ -7,6 +7,7 @@ use super::emit::{
 use super::instr::{emit_drop_local_slot, emit_load_value_addr, type_needs_drop, RoutineEmitter};
 use super::ModuleContext;
 use crate::direct::layout::{align_up, TypeLayout};
+use crate::direct::translate::boundary::{CPart, CShape, CValue};
 use crate::{BackendError, BackendErrorKind, BackendResult};
 use asma::ir::Operand;
 use fol_lower::{
@@ -104,6 +105,52 @@ fn classify_c_type_eightbytes(
             format!("unsupported C ABI eightbyte classification for {other:?}"),
         )),
     }
+}
+
+fn record_c_value(ctx: &mut ModuleContext<'_>, type_id: LoweredTypeId) -> BackendResult<CValue> {
+    let layout = ctx.layout.layout_of(type_id)?;
+    let mut parts = Vec::new();
+    collect_record_parts(ctx, type_id, 0, &mut parts)?;
+    let mut member_align = 1;
+    for field in &ctx.layout.record_layout(type_id)?.fields {
+        member_align = member_align.max(ctx.layout.layout_of(field.type_id)?.align);
+    }
+    Ok(CValue::aggregate(layout.size, layout.align, parts).with_member_align(member_align))
+}
+
+fn collect_record_parts(
+    ctx: &mut ModuleContext<'_>,
+    type_id: LoweredTypeId,
+    offset: u64,
+    parts: &mut Vec<CPart>,
+) -> BackendResult<()> {
+    let resolved = ctx.layout.resolve_type_id(type_id)?;
+    match ctx.workspace.type_table().get(resolved) {
+        Some(LoweredType::ForeignRecord { .. }) => {
+            let record = ctx.layout.record_layout(resolved)?;
+            for field in &record.fields {
+                collect_record_parts(ctx, field.type_id, offset + field.offset, parts)?;
+            }
+        }
+        Some(LoweredType::Array {
+            element_type,
+            size: Some(count),
+        }) => {
+            let stride = ctx.layout.layout_of(*element_type)?.stride();
+            for index in 0..*count as u64 {
+                collect_record_parts(ctx, *element_type, offset + index * stride, parts)?;
+            }
+        }
+        other => parts.push(CPart {
+            offset,
+            bytes: ctx.layout.layout_of(resolved)?.size,
+            float: matches!(
+                other,
+                Some(LoweredType::Builtin(LoweredBuiltinType::Float(_)))
+            ),
+        }),
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -255,6 +302,7 @@ struct PlannedCArg {
 }
 
 struct SysVCallAlloc {
+    shape: CShape,
     next_gpr: u8,
     next_xmm: u8,
     next_stack_off: u64,
@@ -263,10 +311,17 @@ struct SysVCallAlloc {
 impl SysVCallAlloc {
     fn new(has_sret: bool) -> Self {
         Self {
+            shape: CShape::default(),
             next_gpr: if has_sret { 1 } else { 0 },
             next_xmm: 0,
             next_stack_off: 0,
         }
+    }
+
+    /// Places an integer or pointer argument.
+    fn alloc_word(&mut self) -> CArgDest {
+        self.shape.params.push(CValue::int());
+        self.alloc_gpr()
     }
 
     fn alloc_gpr(&mut self) -> CArgDest {
@@ -324,7 +379,7 @@ pub fn emit_foreign_call(
         if fc.string_args.contains(&pos) {
             let slot_idx = cstr_locals.len();
             cstr_locals.push(arg_id);
-            let dst = alloc.alloc_gpr();
+            let dst = alloc.alloc_word();
             planned.push(PlannedCArg {
                 src: CArgSource::CStringSlot {
                     cstr_slot_idx: slot_idx,
@@ -334,8 +389,8 @@ pub fn emit_foreign_call(
             continue;
         }
         if fc.buffer_args.contains(&pos) {
-            let ptr_dst = alloc.alloc_gpr();
-            let len_dst = alloc.alloc_gpr();
+            let ptr_dst = alloc.alloc_word();
+            let len_dst = alloc.alloc_word();
             planned.push(PlannedCArg {
                 src: CArgSource::BufferPtr { local: arg_id },
                 dst: ptr_dst,
@@ -347,7 +402,7 @@ pub fn emit_foreign_call(
             continue;
         }
         if fc.callbacks.raw_bytes_args.contains(&pos) {
-            let dst = alloc.alloc_gpr();
+            let dst = alloc.alloc_word();
             planned.push(PlannedCArg {
                 src: CArgSource::RawBytesPtr { local: arg_id },
                 dst,
@@ -374,14 +429,14 @@ pub fn emit_foreign_call(
                 let inner_res = ctx.layout.resolve_type_id(inner)?;
                 match ctx.workspace.type_table().get(inner_res) {
                     Some(LoweredType::ForeignHandle { .. }) => {
-                        let dst = alloc.alloc_gpr();
+                        let dst = alloc.alloc_word();
                         planned.push(PlannedCArg {
                             src: CArgSource::HandleVal { local: arg_id },
                             dst,
                         });
                     }
                     Some(LoweredType::ForeignRecord { .. }) => {
-                        let dst = alloc.alloc_gpr();
+                        let dst = alloc.alloc_word();
                         planned.push(PlannedCArg {
                             src: CArgSource::RecordPtr { local: arg_id },
                             dst,
@@ -396,7 +451,7 @@ pub fn emit_foreign_call(
                 }
             }
             LoweredType::ForeignHandle { .. } => {
-                let dst = alloc.alloc_gpr();
+                let dst = alloc.alloc_word();
                 planned.push(PlannedCArg {
                     src: CArgSource::HandleVal { local: arg_id },
                     dst,
@@ -407,6 +462,7 @@ pub fn emit_foreign_call(
                 if layout.size == 0 {
                     continue;
                 }
+                alloc.shape.params.push(record_c_value(ctx, resolved)?);
                 if layout.size > 16 {
                     let off = alloc.alloc_stack_struct(layout.size, layout.align);
                     planned.push(PlannedCArg {
@@ -480,6 +536,10 @@ pub fn emit_foreign_call(
                     fol_types::FloatWidth::F32 => 32,
                     fol_types::FloatWidth::F64 | fol_types::FloatWidth::Arch => 64,
                 };
+                alloc
+                    .shape
+                    .params
+                    .push(CValue::scalar(u64::from(bits / 8), true));
                 let dst = alloc.alloc_xmm();
                 planned.push(PlannedCArg {
                     src: CArgSource::ScalarXmm {
@@ -491,7 +551,7 @@ pub fn emit_foreign_call(
             }
             _ => {
                 let layout = ctx.layout.layout_of(resolved)?;
-                let dst = alloc.alloc_gpr();
+                let dst = alloc.alloc_word();
                 planned.push(PlannedCArg {
                     src: CArgSource::ScalarGpr {
                         local: arg_id,
@@ -641,6 +701,19 @@ pub fn emit_foreign_call(
     }
 
     em.b.mov_ri(RAX, i64::from(alloc.next_xmm));
+    let shape = CShape {
+        result: match &ret_kind {
+            ForeignReturnKind::Void | ForeignReturnKind::RecordEmpty => None,
+            ForeignReturnKind::ScalarXmm(bits) => Some(CValue::scalar(u64::from(bits / 8), true)),
+            ForeignReturnKind::RecordByReg { .. } | ForeignReturnKind::RecordSret { .. } => {
+                let result = instr.result.map(|id| em.local_type(id)).transpose()?;
+                result.map(|id| record_c_value(ctx, id)).transpose()?
+            }
+            _ => Some(CValue::int()),
+        },
+        ..alloc.shape
+    };
+    ctx.mark_c_call(&mut em.b, shape);
     em.b.call_sym(&fc.symbol);
 
     // Convert returned C string before freeing temporary string_args in case it aliases an input.

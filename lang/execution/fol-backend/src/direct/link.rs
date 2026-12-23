@@ -4,7 +4,7 @@ use super::eligibility::DirectEligibilityPlan;
 use super::runtime_archive::cached_runtime_archive;
 use crate::{
     BackendArtifact, BackendConfig, BackendError, BackendErrorKind, BackendProductKind,
-    BackendResult, BackendSession,
+    BackendResult, BackendSession, ResolvedTarget,
 };
 use asma::target::TargetSpec;
 use fol_build::link_plan::{LinkAtomOrigin, NativeLinkPlan};
@@ -61,7 +61,10 @@ pub(crate) fn native_link_plan_to_cc_args(
 ///
 /// Dynamic libraries and exact link inputs stay with the program that links the
 /// archive.
-fn static_system_archives(plan: &NativeLinkPlan) -> BackendResult<Vec<PathBuf>> {
+fn static_system_archives(
+    plan: &NativeLinkPlan,
+    target: &ResolvedTarget,
+) -> BackendResult<Vec<PathBuf>> {
     let mut archives = Vec::new();
     for atom in plan.atoms.iter().filter(|atom| {
         atom.origin == LinkAtomOrigin::SystemLibrary && atom.mode == NativeLinkMode::Static
@@ -72,7 +75,7 @@ fn static_system_archives(plan: &NativeLinkPlan) -> BackendResult<Vec<PathBuf>> 
             .iter()
             .map(|dir| Path::new(dir).join(&file_name))
             .find(|path| path.is_file())
-            .or_else(|| compiler_library_path(&file_name))
+            .or_else(|| compiler_library_path(&file_name, target))
             .and_then(|path| archive_files(&path))
             .ok_or_else(|| {
                 BackendError::new(
@@ -154,8 +157,8 @@ fn link_or_copy(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Where the C driver finds a library file on its own search path.
-fn compiler_library_path(file_name: &str) -> Option<PathBuf> {
-    let output = Command::new(c_driver())
+fn compiler_library_path(file_name: &str, target: &ResolvedTarget) -> Option<PathBuf> {
+    let output = driver_command(&c_driver(target).ok()?)
         .arg(format!("-print-file-name={file_name}"))
         .output()
         .ok()?;
@@ -163,11 +166,59 @@ fn compiler_library_path(file_name: &str) -> Option<PathBuf> {
     (path.is_absolute() && path.is_file()).then_some(path)
 }
 
-fn c_driver() -> String {
-    std::env::var("CC")
+fn env_tool(name: &str) -> Option<String> {
+    std::env::var(name)
         .ok()
-        .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| "cc".to_string())
+        .filter(|value| !value.trim().is_empty())
+}
+
+/// A command for a C compiler named by its path, or by a program and arguments.
+fn driver_command(driver: &str) -> Command {
+    let mut words = driver.split_whitespace();
+    match words.next() {
+        Some(program) if !Path::new(driver).is_file() => {
+            let mut command = Command::new(program);
+            command.args(words);
+            command
+        }
+        _ => Command::new(driver),
+    }
+}
+
+/// The C compiler that links for a target.
+///
+/// `CC_<target>` names it for any target, with arguments if it needs some. The host's own is `CC` or `cc`, and
+/// another target's is found on the path by its customary names.
+fn c_driver(target: &ResolvedTarget) -> BackendResult<String> {
+    let triple = target.rust_target_triple();
+    let key = format!("CC_{}", triple.replace('-', "_"));
+    if let Some(driver) = env_tool(&key) {
+        return Ok(driver);
+    }
+    if target.runs_on_host().unwrap_or(false) {
+        return Ok(env_tool("CC").unwrap_or_else(|| "cc".to_string()));
+    }
+    let short = triple.replacen("-unknown", "", 1);
+    let wrapper = "musl-gcc".to_string();
+    if short == format!("{}-linux-musl", std::env::consts::ARCH) && program_on_path(&wrapper) {
+        return Ok(wrapper);
+    }
+    [
+        format!("{short}-gcc"),
+        format!("{triple}-gcc"),
+        format!("{short}-cc"),
+        format!("{triple}-cc"),
+    ]
+    .into_iter()
+    .find(|name| program_on_path(name))
+    .ok_or_else(|| {
+        BackendError::new(
+            BackendErrorKind::BuildFailure,
+            format!(
+                "no C compiler for '{triple}' was found; install '{short}-gcc' or set {key} to one"
+            ),
+        )
+    })
 }
 
 pub fn link_direct_dev_binary(
@@ -258,38 +309,6 @@ fn link_direct_dev_binary_inner(
     let staged_binary =
         final_binary_dir.join(format!(".{output_name}.stage.{}.{seq}", std::process::id()));
 
-    if product_kind == BackendProductKind::Object {
-        crate::progress::notify(crate::BackendProgressEvent::CompileAndLink {
-            product: "object",
-            target: config.machine_target.rust_target_triple().to_string(),
-        });
-        fs::write(&staged_binary, object_bytes).map_err(|error| {
-            let _ = fs::remove_file(&staged_binary);
-            BackendError::new(
-                BackendErrorKind::EmissionFailure,
-                format!(
-                    "failed to write direct object '{}': {error}",
-                    staged_binary.display()
-                ),
-            )
-        })?;
-        fs::rename(&staged_binary, &final_binary).map_err(|error| {
-            let _ = fs::remove_file(&staged_binary);
-            BackendError::new(
-                BackendErrorKind::BuildFailure,
-                format!(
-                    "failed to publish direct object '{}' as '{}': {error}",
-                    staged_binary.display(),
-                    final_binary.display()
-                ),
-            )
-        })?;
-        return Ok(BackendArtifact::CompiledBinary {
-            crate_root: direct_dir.display().to_string(),
-            binary_path: final_binary.display().to_string(),
-        });
-    }
-
     fs::write(obj_path, object_bytes).map_err(|error| {
         BackendError::new(
             BackendErrorKind::EmissionFailure,
@@ -306,8 +325,52 @@ fn link_direct_dev_binary_inner(
     let c_heap = sanitizer_flag.is_some()
         || matches!(
             product_kind,
-            BackendProductKind::StaticLibrary | BackendProductKind::SharedLibrary
+            BackendProductKind::StaticLibrary
+                | BackendProductKind::SharedLibrary
+                | BackendProductKind::Object
         );
+
+    if product_kind == BackendProductKind::Object {
+        crate::progress::notify(crate::BackendProgressEvent::CompileAndLink {
+            product: "object",
+            target: config.machine_target.rust_target_triple().to_string(),
+        });
+        let runtime = if plan.needs_runtime_archive {
+            Some(cached_runtime_archive(
+                paths,
+                &config.machine_target,
+                c_heap,
+            )?)
+        } else {
+            None
+        };
+        let published = merge_object(
+            &config.machine_target,
+            obj_path,
+            &asm_objects,
+            runtime.as_deref(),
+            &staged_binary,
+        )
+        .and_then(|()| {
+            fs::rename(&staged_binary, &final_binary).map_err(|error| {
+                BackendError::new(
+                    BackendErrorKind::BuildFailure,
+                    format!(
+                        "failed to publish direct object '{}': {error}",
+                        final_binary.display()
+                    ),
+                )
+            })
+        });
+        if let Err(error) = published {
+            let _ = fs::remove_file(&staged_binary);
+            return Err(error);
+        }
+        return Ok(BackendArtifact::CompiledBinary {
+            crate_root: direct_dir.display().to_string(),
+            binary_path: final_binary.display().to_string(),
+        });
+    }
 
     if product_kind == BackendProductKind::StaticLibrary {
         let runtime_static_archive = if plan.needs_runtime_archive {
@@ -324,10 +387,10 @@ fn link_direct_dev_binary_inner(
             target: config.machine_target.rust_target_triple().to_string(),
         });
         let _ = fs::remove_file(&staged_binary);
-        let ar_bin = resolve_archiver();
+        let ar_bin = resolve_archiver(&config.machine_target);
         let mut bundled_archives: Vec<PathBuf> = runtime_static_archive.into_iter().collect();
         if let Some(link_plan) = &config.native_link_plan {
-            bundled_archives.extend(static_system_archives(link_plan)?);
+            bundled_archives.extend(static_system_archives(link_plan, &config.machine_target)?);
         }
         let output = if !bundled_archives.is_empty() {
             let objects: Vec<&Path> = std::iter::once(obj_path)
@@ -415,10 +478,12 @@ fn link_direct_dev_binary_inner(
         target: config.machine_target.rust_target_triple().to_string(),
     });
 
-    let cc = c_driver();
-    let mut cmd = Command::new(&cc);
-    if let Some(flag) = preferred_cc_fast_linker_flag() {
-        cmd.arg(flag);
+    let cc = c_driver(&config.machine_target)?;
+    let mut cmd = driver_command(&cc);
+    if config.machine_target.runs_on_host().unwrap_or(false) {
+        if let Some(flag) = preferred_cc_fast_linker_flag() {
+            cmd.arg(flag);
+        }
     }
     if product_kind == BackendProductKind::SharedLibrary {
         cmd.arg("-shared");
@@ -687,17 +752,95 @@ fn assemble_standalone_asm_objects(
     Ok(emitted)
 }
 
-pub(super) fn resolve_archiver() -> String {
-    std::env::var("AR")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| {
-            if program_on_path("ar") {
-                "ar".to_string()
-            } else {
-                "llvm-ar".to_string()
-            }
-        })
+/// Writes one object with the code of the program, of its assembly files and of
+/// the runtime members they use, exporting the names of the program alone.
+fn merge_object(
+    target: &ResolvedTarget,
+    object: &Path,
+    assembly: &[PathBuf],
+    runtime: Option<&Path>,
+    output: &Path,
+) -> BackendResult<()> {
+    let failure = |detail: String| BackendError::new(BackendErrorKind::BuildFailure, detail);
+    if assembly.is_empty() && runtime.is_none() {
+        return fs::copy(object, output)
+            .map(|_| ())
+            .map_err(|error| failure(format!("failed to write direct object: {error}")));
+    }
+    let run = |command: &mut Command| {
+        let shown = command.get_program().to_string_lossy().into_owned();
+        let output = command
+            .output()
+            .map_err(|error| failure(format!("failed to launch '{shown}': {error}")))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Err(failure(format!(
+            "merging the object via '{shown}' failed:\n{}",
+            stderr.trim()
+        )))
+    };
+    run(driver_command(&c_driver(target)?)
+        .args(["-r", "-nostdlib", "-o"])
+        .arg(output)
+        .arg(object)
+        .args(assembly)
+        .args(runtime))?;
+
+    let mut localize = Command::new(resolve_binary_tool(target, "objcopy"));
+    for input in std::iter::once(object).chain(assembly.iter().map(PathBuf::as_path)) {
+        let bytes = fs::read(input)
+            .map_err(|error| failure(format!("failed to read '{}': {error}", input.display())))?;
+        let decoded = asma::object::read_object(&bytes)
+            .map_err(|error| failure(format!("failed to read '{}': {error}", input.display())))?;
+        for symbol in decoded.symbols.iter().filter(|symbol| symbol.is_global) {
+            localize.arg(format!("--keep-global-symbol={}", symbol.name));
+        }
+    }
+    run(localize.arg(output))
+}
+
+/// The archiver for a target's objects.
+pub(super) fn resolve_archiver(target: &ResolvedTarget) -> String {
+    resolve_binary_tool(target, "ar")
+}
+
+/// A tool of the binutils for a target, such as `ar`: `AR_<target>`, then `AR`
+/// for the host, then the one beside the C compiler, then the usual names.
+fn resolve_binary_tool(target: &ResolvedTarget, tool: &str) -> String {
+    let upper = tool.to_uppercase();
+    let triple = target.rust_target_triple().replace('-', "_");
+    if let Some(named) = env_tool(&format!("{upper}_{triple}")) {
+        return named;
+    }
+    let llvm = format!("llvm-{tool}");
+    if target.runs_on_host().unwrap_or(false) {
+        if let Some(named) = env_tool(&upper) {
+            return named;
+        }
+    } else {
+        let beside = c_driver(target).ok().and_then(|driver| {
+            let program = driver_command(&driver).get_program().to_str()?.to_string();
+            let prefix = program
+                .strip_suffix("gcc")
+                .or_else(|| program.strip_suffix("cc"))?;
+            Some(format!("{prefix}{tool}"))
+        });
+        if let Some(named) =
+            beside.filter(|name| Path::new(name).is_file() || program_on_path(name))
+        {
+            return named;
+        }
+        if program_on_path(&llvm) {
+            return llvm;
+        }
+    }
+    if program_on_path(tool) {
+        tool.to_string()
+    } else {
+        llvm
+    }
 }
 
 fn program_on_path(name: &str) -> bool {

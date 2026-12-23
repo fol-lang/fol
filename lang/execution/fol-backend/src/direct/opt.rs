@@ -1242,11 +1242,11 @@ fn recompute_reachable_routines(workspace: &LoweredWorkspace, plan: &mut DirectE
             continue;
         }
         if matches!(
-            super::x86_64::classify_native_x86_64_asm(routine),
+            super::x86_64::classify_native_asm(routine, plan.arch),
             Some(
-                super::x86_64::NativeX86AsmPlan::External(_)
-                    | super::x86_64::NativeX86AsmPlan::BaselineOnly(_, _)
-                    | super::x86_64::NativeX86AsmPlan::Dispatched {
+                super::x86_64::NativeAsmPlan::External(_)
+                    | super::x86_64::NativeAsmPlan::BaselineOnly(_, _)
+                    | super::x86_64::NativeAsmPlan::Dispatched {
                         baseline_arm: Some(_),
                         ..
                     }

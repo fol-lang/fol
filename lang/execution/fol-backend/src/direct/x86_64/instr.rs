@@ -4158,9 +4158,11 @@ fn emit_panic_terminator(
             em.b.call_sym("fol_rt_panic_msg");
         }
         _ => {
-            em.b.mov_ri(RDI, 0);
-            em.b.mov_ri(RSI, 0);
-            em.b.call_sym("fol_rt_panic_msg");
+            em.b.call_sym("fol_rt_panic_capture");
+            let value_type = emit_load_value_addr(ctx, em, val_id, RDI)?;
+            let format = ctx.queue_fmt_type(value_type)?;
+            em.b.call_sym(format);
+            em.b.call_sym("fol_rt_panic_captured");
         }
     }
     em.b.emit0("ud2");

@@ -29,7 +29,7 @@ msg_released:
 shards:
     .zero 18432
 segment_map:
-    .zero 65536
+    .zero 131072
 segment_lock:
     .zero 4
 large_live:
@@ -142,7 +142,7 @@ fn map_segments(count: u64, kind: u64) -> ptr {
 fn locate(p: ptr) -> ptr {
     mov rax, rdi
     shr rax, 34
-    cmp rax, 8192
+    cmp rax, 16384
     jae .foreign
     lea rcx, [rip + @segment_map]
     mov rcx, [rcx + rax*8]

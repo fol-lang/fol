@@ -34,11 +34,7 @@ fn compile_direct_and_rust(name: &str, entry_path: &Path, args: &[&str]) -> (Run
     compile_workspace_direct_and_rust(name, workspace, args)
 }
 
-fn compile_direct_and_rust_with_std(
-    name: &str,
-    entry_path: &Path,
-    args: &[&str],
-) -> (RunOutput, RunOutput) {
+fn workspace_with_std(entry_path: &Path) -> fol_lower::LoweredWorkspace {
     let std_root = fol_package::bundled_std_root();
     let pkg_store = std_root
         .parent()
@@ -56,8 +52,15 @@ fn compile_direct_and_rust_with_std(
         package_store_root: Some(pkg_store),
         ..fol_resolver::ResolverConfig::default()
     };
-    let workspace = lowered_workspace_from_entry_path_with_config(entry_path, pkg_cfg, res_cfg);
-    compile_workspace_direct_and_rust(name, workspace, args)
+    lowered_workspace_from_entry_path_with_config(entry_path, pkg_cfg, res_cfg)
+}
+
+fn compile_direct_and_rust_with_std(
+    name: &str,
+    entry_path: &Path,
+    args: &[&str],
+) -> (RunOutput, RunOutput) {
+    compile_workspace_direct_and_rust(name, workspace_with_std(entry_path), args)
 }
 
 fn compile_workspace_direct_and_rust(
@@ -118,7 +121,142 @@ fn compile_workspace_direct_and_rust(
 
     let direct_out = run_binary(Path::new(&direct_bin), args);
     let rust_out = run_binary(&rust_bin, args);
+    if let Some(aarch64_out) = run_on_aarch64(name, &session, args) {
+        assert_eq!(direct_out, aarch64_out, "'{name}' differs on AArch64");
+    }
     (direct_out, rust_out)
+}
+
+/// Runs a program built for AArch64, unless it has assembly for x86-64 alone or
+/// no C compiler for AArch64 is installed.
+fn run_on_aarch64(name: &str, session: &BackendSession, args: &[&str]) -> Option<RunOutput> {
+    if fol_testkit::aarch64_c_compiler().is_none() {
+        fol_testkit::skip("no C compiler for AArch64");
+        return None;
+    }
+    let fixture = fol_testkit::TempFixture::new(&format!("{name}_aarch64"));
+    let cfg = BackendConfig {
+        target: BackendTarget::DirectDev,
+        build_profile: BackendBuildProfile::Debug,
+        mode: BackendMode::BuildArtifact,
+        machine_target: crate::ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap(),
+        ..BackendConfig::default()
+    };
+    let artifact = match emit_backend_artifact(session, &cfg, fixture.path()) {
+        Err(error) if error.message().contains("asm-missing-aarch64") => return None,
+        other => other.unwrap_or_else(|e| panic!("aarch64 build failed for '{name}': {e}")),
+    };
+    let BackendArtifact::CompiledBinary { binary_path, .. } = artifact else {
+        panic!("expected CompiledBinary");
+    };
+    let mut emulated = vec![binary_path.as_str()];
+    emulated.extend(args);
+    Some(run_binary(Path::new("qemu-aarch64"), &emulated))
+}
+
+#[test]
+fn backtraces_name_every_active_function() {
+    let source = fol_testkit::TempFixture::new("backtrace_frames_src");
+    fs::create_dir_all(source.path()).unwrap();
+    let entry = source.path().join("main.fol");
+    fs::write(
+        &entry,
+        r#"
+pro[] deepest(n: int): int = {
+    .echo(.backtrace());
+    return n + 1;
+};
+pro[] middle(n: int): int = {
+    var text: str = "x" + .int_to_str(n);
+    var next: int = deepest(n);
+    return next + .len(text);
+};
+pro[] down(n: int): int = {
+    if (n == 0) { return middle(5); };
+    return down(n - 1) + 1;
+};
+pro[] main(): int = {
+    .echo(down(3));
+    return 0;
+};
+"#,
+    )
+    .unwrap();
+    let session = BackendSession::new(workspace_with_std(&entry));
+    let frames = |(status, text, _): RunOutput| -> Vec<String> {
+        assert_eq!(status, Some(0));
+        text.lines()
+            .filter_map(|line| line.split_once(": "))
+            .map(|(_, name)| name.to_string())
+            .filter(|name| name.starts_with("__fol_fn_") || name == "main")
+            .collect()
+    };
+    let fixture = fol_testkit::TempFixture::new("backtrace_frames_out");
+    let cfg = BackendConfig {
+        target: BackendTarget::DirectDev,
+        mode: BackendMode::BuildArtifact,
+        ..BackendConfig::default()
+    };
+    let artifact = emit_backend_artifact(&session, &cfg, fixture.path()).unwrap();
+    let BackendArtifact::CompiledBinary { binary_path, .. } = artifact else {
+        panic!("expected CompiledBinary");
+    };
+    let host = frames(run_binary(Path::new(&binary_path), &[]));
+    assert_eq!(host.len(), 8, "{host:?}");
+    assert_eq!(
+        host[2..6],
+        [
+            host[2].clone(),
+            host[2].clone(),
+            host[2].clone(),
+            host[2].clone()
+        ]
+    );
+    if let Some(output) = run_on_aarch64("backtrace_frames", &session, &[]) {
+        assert_eq!(frames(output)[..8], host);
+    }
+}
+
+#[test]
+fn panic_values_of_every_type_have_text() {
+    let fixture = fol_testkit::TempFixture::new("panic_values_src");
+    fs::create_dir_all(fixture.path()).unwrap();
+    let entry = fixture.path().join("main.fol");
+    fs::write(
+        &entry,
+        r#"
+typ Inner: rec = {
+    ok: bol;
+    letter: chr;
+};
+typ Whole: rec = {
+    count: int;
+    name: str;
+    parts: vec[flt];
+    inner: Inner;
+    maybe: opt[int];
+};
+pro[] main(): int = {
+    var whole: Whole = {
+        count = 3, name = "two", parts = { 1.5, 2.0 },
+        inner = { ok = true, letter = 'z' }, maybe = nil
+    };
+    .echo(whole);
+    panic(whole);
+};
+"#,
+    )
+    .unwrap();
+    let workspace = lowered_workspace_from_entry_path(&entry);
+    let session = BackendSession::new(workspace.clone());
+    let native =
+        compile_direct_with_profile("panic_values", &workspace, BackendBuildProfile::Debug, &[]);
+    assert_eq!(native.0, Some(101));
+    assert!(native.1.starts_with("Whole {"), "{}", native.1);
+    assert_eq!(native.2, format!("fol runtime fault: {}", native.1));
+    if let Some(aarch64) = run_on_aarch64("panic_values", &session, &[]) {
+        assert_eq!(native, aarch64);
+    }
 }
 
 fn assert_direct_matches_rust(name: &str, source: &str) {
@@ -1511,7 +1649,7 @@ fn emit_backend_artifact_routing_and_direct_dev_priority() {
         assert_eq!(code, Some(7));
     }
 
-    // 3. Auto routing with keep_build_dir=true preserves rustc generated crate directory.
+    // 3. A kept build directory holds the object of the program.
     let keep_out = fol_testkit::TempFixture::new("route_keep_out");
     let keep_cfg = BackendConfig {
         target: BackendTarget::Rust,
@@ -1525,11 +1663,11 @@ fn emit_backend_artifact_routing_and_direct_dev_priority() {
     let BackendArtifact::CompiledBinary { crate_root, .. } = keep_art else {
         panic!("expected CompiledBinary");
     };
-    assert!(
-        Path::new(&crate_root).join("Cargo.toml").is_file(),
-        "keep_build_dir=true should route to rustc and keep Cargo.toml at {}",
-        crate_root
-    );
+    let kept = fs::read_dir(&crate_root)
+        .expect("kept build dir")
+        .filter_map(Result::ok)
+        .any(|stage| stage.path().join("fol_direct.o").is_file());
+    assert!(kept, "no object is kept at {crate_root}");
 }
 
 #[test]
@@ -6597,7 +6735,7 @@ pro[] main(): int = {
     .expect("multi regalloc");
     assert!(
         multi_ra.bindings.len() > multi_ra.used_callee_regs.len(),
-        "expected register reuse across non-overlapping phases: bindings={} regs={:?}",
+        "non-overlapping phases should share registers: bindings={} regs={:?}",
         multi_ra.bindings.len(),
         multi_ra.used_callee_regs
     );
@@ -11101,339 +11239,35 @@ int64_t ffi_pair_cstr(const char *a, const char *b) {
 
 mod aarch64_qemu_tests {
     use super::*;
-    use crate::direct::{
-        check_aarch64_object_entry_eligibility, check_direct_eligibility, emit_aarch64_object,
-        emit_x86_64_object,
-    };
+    use crate::direct::{check_direct_eligibility, emit_native_object};
     use crate::ResolvedTarget;
-    use std::os::unix::fs::PermissionsExt;
     use std::process::ExitStatus;
 
-    fn read_u16_le(bytes: &[u8], off: usize) -> u16 {
-        u16::from_le_bytes(bytes[off..off + 2].try_into().unwrap())
-    }
-
-    fn read_u32_le(bytes: &[u8], off: usize) -> u32 {
-        u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap())
-    }
-
-    fn read_u64_le(bytes: &[u8], off: usize) -> u64 {
-        u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap())
-    }
-
-    fn read_i64_le(bytes: &[u8], off: usize) -> i64 {
-        i64::from_le_bytes(bytes[off..off + 8].try_into().unwrap())
-    }
-
-    fn read_cstr(bytes: &[u8], off: usize) -> String {
-        let end = bytes[off..]
-            .iter()
-            .position(|&b| b == 0)
-            .map(|p| off + p)
-            .unwrap_or(bytes.len());
-        String::from_utf8_lossy(&bytes[off..end]).into_owned()
-    }
-
-    fn align_up_usize(val: usize, align: usize) -> usize {
-        (val + align - 1) & !(align - 1)
-    }
-
-    fn assemble_aarch64_start_stub() -> Vec<u8> {
-        use asma::arch::aarch64::regs::xreg;
-        use asma::ir::{
-            AbiSignature, AbiType, Function, FunctionItem, Instruction, Module, Operand, Section,
-            SymbolRef,
-        };
-        use asma::target::{Arch, CallingConv};
-
-        let mut func = Function::new(
-            "_start",
-            Arch::Aarch64,
-            AbiSignature::new(Vec::new(), AbiType::Void, CallingConv::Aapcs64),
-        );
-        func.items = vec![
-            FunctionItem::Inst(Instruction::new(
-                Arch::Aarch64,
-                "bl",
-                vec![Operand::Symbol(SymbolRef::plain("main"))],
-            )),
-            FunctionItem::Inst(Instruction::new(
-                Arch::Aarch64,
-                "movz",
-                vec![Operand::Reg(xreg(8)), Operand::Imm(94)],
-            )),
-            FunctionItem::Inst(Instruction::new(
-                Arch::Aarch64,
-                "svc",
-                vec![Operand::Imm(0)],
-            )),
-            FunctionItem::Inst(Instruction::new(Arch::Aarch64, "nop", Vec::new())),
-        ];
-        let mut text = Section::text(Arch::Aarch64);
-        text.functions.push(func);
-        let mut module = Module::new(Arch::Aarch64, CallingConv::Aapcs64);
-        module.sections.push(text);
-        let assembled = asma::assemble_module(&module).expect("assemble _start stub");
-        assert_eq!(assembled.sections[0].bytes.len(), 16);
-        assembled.sections[0].bytes.clone()
-    }
-
-    fn patch_aarch64_reloc(buf: &mut [u8], patch_off: usize, pc: u64, target: u64, r_type: u32) {
-        let mut word = u32::from_le_bytes(buf[patch_off..patch_off + 4].try_into().unwrap());
-        match r_type {
-            // R_AARCH64_JUMP26 (282) / R_AARCH64_CALL26 (283)
-            282 | 283 => {
-                let delta = target as i64 - pc as i64;
-                assert_eq!(delta & 3, 0, "unaligned branch target");
-                let imm26 = ((delta >> 2) as u32) & 0x03ff_ffff;
-                word = (word & 0xfc00_0000) | imm26;
-            }
-            // R_AARCH64_ADR_PREL_PG_HI21 (275)
-            275 => {
-                let page_delta = ((target & !0xfff) as i64 - (pc & !0xfff) as i64) >> 12;
-                let immlo = (page_delta as u32) & 3;
-                let immhi = ((page_delta as u32) >> 2) & 0x7_ffff;
-                word = (word & 0x9f00_001f) | (immlo << 29) | (immhi << 5);
-            }
-            // R_AARCH64_ADD_ABS_LO12_NC (277)
-            277 => {
-                let imm12 = (target as u32) & 0xfff;
-                word = (word & 0xffc0_03ff) | (imm12 << 10);
-            }
-            other => panic!("unsupported AArch64 ELF relocation type {other}"),
+    /// Whether a C compiler that links for AArch64 is installed.
+    fn can_link() -> bool {
+        let found = fol_testkit::aarch64_c_compiler().is_some();
+        if !found {
+            fol_testkit::skip("no C compiler for AArch64");
         }
-        buf[patch_off..patch_off + 4].copy_from_slice(&word.to_le_bytes());
+        found
     }
 
-    fn link_aarch64_static_elf(obj_bytes: &[u8]) -> Vec<u8> {
-        let decoded = asma::object::read_object(obj_bytes).expect("read_object on aarch64 .o");
-        assert_eq!(decoded.arch, asma::target::Arch::Aarch64);
-        assert_eq!(decoded.format, asma::target::ObjectFormat::Elf);
-        let disasm =
-            asma::object::disassemble_object(obj_bytes, None).expect("disassemble aarch64 .o");
-        assert!(
-            !disasm.sections.is_empty(),
-            "disassembled module should have sections"
-        );
-
-        let e_shoff = read_u64_le(obj_bytes, 40) as usize;
-        let e_shentsize = read_u16_le(obj_bytes, 58) as usize;
-        let e_shnum = read_u16_le(obj_bytes, 60) as usize;
-        let e_shstrndx = read_u16_le(obj_bytes, 62) as usize;
-
-        struct Shdr {
-            name: String,
-            sh_type: u32,
-            sh_offset: usize,
-            sh_size: usize,
-            sh_link: usize,
-            sh_info: usize,
-        }
-        let shstr_hdr_off = e_shoff + e_shstrndx * e_shentsize;
-        let shstr_off = read_u64_le(obj_bytes, shstr_hdr_off + 24) as usize;
-
-        let mut shdrs = Vec::with_capacity(e_shnum);
-        for i in 0..e_shnum {
-            let off = e_shoff + i * e_shentsize;
-            let name_off = read_u32_le(obj_bytes, off) as usize;
-            let sh_type = read_u32_le(obj_bytes, off + 4);
-            let sh_offset = read_u64_le(obj_bytes, off + 24) as usize;
-            let sh_size = read_u64_le(obj_bytes, off + 32) as usize;
-            let sh_link = read_u32_le(obj_bytes, off + 40) as usize;
-            let sh_info = read_u32_le(obj_bytes, off + 44) as usize;
-            shdrs.push(Shdr {
-                name: read_cstr(obj_bytes, shstr_off + name_off),
-                sh_type,
-                sh_offset,
-                sh_size,
-                sh_link,
-                sh_info,
-            });
-        }
-
-        let find_sec = |name: &str| shdrs.iter().position(|s| s.name == name);
-        let text_idx = find_sec(".text").expect("missing .text");
-        let rodata_idx = find_sec(".rodata");
-        let data_idx = find_sec(".data");
-        let bss_idx = find_sec(".bss");
-        let symtab_idx = find_sec(".symtab").expect("missing .symtab");
-        let strtab_idx = shdrs[symtab_idx].sh_link;
-        let rela_text_idx = shdrs
-            .iter()
-            .position(|s| s.sh_type == 4 && s.sh_info == text_idx);
-
-        let stub = assemble_aarch64_start_stub();
-        let obj_text = &obj_bytes
-            [shdrs[text_idx].sh_offset..shdrs[text_idx].sh_offset + shdrs[text_idx].sh_size];
-        let obj_rodata = rodata_idx
-            .map(|i| &obj_bytes[shdrs[i].sh_offset..shdrs[i].sh_offset + shdrs[i].sh_size])
-            .unwrap_or(&[]);
-        let obj_data = data_idx
-            .map(|i| &obj_bytes[shdrs[i].sh_offset..shdrs[i].sh_offset + shdrs[i].sh_size])
-            .unwrap_or(&[]);
-        let bss_size = bss_idx.map(|i| shdrs[i].sh_size).unwrap_or(0);
-
-        const BASE_VADDR: u64 = 0x40_0000;
-        const TEXT_OFF: usize = 0x1000;
-        let start_vaddr = BASE_VADDR + TEXT_OFF as u64;
-        let obj_text_vaddr = start_vaddr + stub.len() as u64;
-        let rodata_off = align_up_usize(TEXT_OFF + stub.len() + obj_text.len(), 16);
-        let rodata_vaddr = BASE_VADDR + rodata_off as u64;
-        let seg1_end = rodata_off + obj_rodata.len();
-
-        let seg2_off = align_up_usize(seg1_end, 0x1_0000);
-        let seg2_vaddr = BASE_VADDR + seg2_off as u64;
-        let data_vaddr = seg2_vaddr;
-        let bss_rel = align_up_usize(obj_data.len(), 16);
-        let bss_vaddr = seg2_vaddr + bss_rel as u64;
-        let seg2_filesz = obj_data.len();
-        let seg2_memsz = (bss_rel + bss_size).max(16);
-
-        let sec_vaddr = |idx: usize| -> Option<u64> {
-            if idx == text_idx {
-                Some(obj_text_vaddr)
-            } else if rodata_idx == Some(idx) {
-                Some(rodata_vaddr)
-            } else if data_idx == Some(idx) {
-                Some(data_vaddr)
-            } else if bss_idx == Some(idx) {
-                Some(bss_vaddr)
-            } else {
-                None
-            }
-        };
-
-        let symtab_off = shdrs[symtab_idx].sh_offset;
-        let sym_count = shdrs[symtab_idx].sh_size / 24;
-        let strtab_off = shdrs[strtab_idx].sh_offset;
-        let mut sym_addrs: Vec<Option<u64>> = vec![None; sym_count];
-        let mut main_vaddr: Option<u64> = None;
-
-        for (i, slot) in sym_addrs.iter_mut().enumerate().take(sym_count) {
-            let s_off = symtab_off + i * 24;
-            let st_name = read_u32_le(obj_bytes, s_off) as usize;
-            let st_shndx = read_u16_le(obj_bytes, s_off + 6) as usize;
-            let st_value = read_u64_le(obj_bytes, s_off + 8);
-            let name = read_cstr(obj_bytes, strtab_off + st_name);
-            if let Some(base) = sec_vaddr(st_shndx) {
-                let addr = base + st_value;
-                *slot = Some(addr);
-                if name == "main" {
-                    main_vaddr = Some(addr);
-                }
-            }
-        }
-        let main_vaddr = main_vaddr.expect("aarch64 object must export 'main'");
-
-        let total_file_len = seg2_off + seg2_filesz;
-        let mut elf = vec![0u8; total_file_len];
-
-        // ELF64 header (EM_AARCH64 = 183, ET_EXEC = 2)
-        elf[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
-        elf[4] = 2; // ELFCLASS64
-        elf[5] = 1; // ELFDATA2LSB
-        elf[6] = 1; // EV_CURRENT
-        elf[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
-        elf[18..20].copy_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
-        elf[20..24].copy_from_slice(&1u32.to_le_bytes()); // EV_CURRENT
-        elf[24..32].copy_from_slice(&start_vaddr.to_le_bytes()); // e_entry
-        elf[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
-        elf[52..54].copy_from_slice(&64u16.to_le_bytes()); // e_ehsize
-        elf[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
-        elf[56..58].copy_from_slice(&2u16.to_le_bytes()); // e_phnum
-
-        let write_phdr = |buf: &mut [u8],
-                          idx: usize,
-                          flags: u32,
-                          offset: u64,
-                          vaddr: u64,
-                          filesz: u64,
-                          memsz: u64| {
-            let off = 64 + idx * 56;
-            buf[off..off + 4].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
-            buf[off + 4..off + 8].copy_from_slice(&flags.to_le_bytes());
-            buf[off + 8..off + 16].copy_from_slice(&offset.to_le_bytes());
-            buf[off + 16..off + 24].copy_from_slice(&vaddr.to_le_bytes());
-            buf[off + 24..off + 32].copy_from_slice(&vaddr.to_le_bytes());
-            buf[off + 32..off + 40].copy_from_slice(&filesz.to_le_bytes());
-            buf[off + 40..off + 48].copy_from_slice(&memsz.to_le_bytes());
-            buf[off + 48..off + 56].copy_from_slice(&0x1_0000u64.to_le_bytes());
-        };
-        write_phdr(
-            &mut elf,
-            0,
-            5,
-            0,
-            BASE_VADDR,
-            seg1_end as u64,
-            seg1_end as u64,
-        );
-        write_phdr(
-            &mut elf,
-            1,
-            6,
-            seg2_off as u64,
-            seg2_vaddr,
-            seg2_filesz as u64,
-            seg2_memsz as u64,
-        );
-
-        elf[TEXT_OFF..TEXT_OFF + stub.len()].copy_from_slice(&stub);
-        elf[TEXT_OFF + stub.len()..TEXT_OFF + stub.len() + obj_text.len()]
-            .copy_from_slice(obj_text);
-        elf[rodata_off..rodata_off + obj_rodata.len()].copy_from_slice(obj_rodata);
-        elf[seg2_off..seg2_off + obj_data.len()].copy_from_slice(obj_data);
-
-        // Patch _start's `bl @main`.
-        patch_aarch64_reloc(&mut elf, TEXT_OFF, start_vaddr, main_vaddr, 283);
-
-        // Patch all .rela.text relocations.
-        if let Some(rela_idx) = rela_text_idx {
-            let rela_off = shdrs[rela_idx].sh_offset;
-            let rela_count = shdrs[rela_idx].sh_size / 24;
-            for i in 0..rela_count {
-                let r = rela_off + i * 24;
-                let r_offset = read_u64_le(obj_bytes, r);
-                let r_info = read_u64_le(obj_bytes, r + 8);
-                let r_addend = read_i64_le(obj_bytes, r + 16);
-                let r_sym = (r_info >> 32) as usize;
-                let r_type = (r_info & 0xffff_ffff) as u32;
-                let sym_addr = sym_addrs[r_sym].unwrap_or_else(|| {
-                    let s_off = symtab_off + r_sym * 24;
-                    let st_name = read_u32_le(obj_bytes, s_off) as usize;
-                    let name = read_cstr(obj_bytes, strtab_off + st_name);
-                    panic!("unresolved AArch64 symbol '{name}' in static ELF link");
-                });
-                let target = (sym_addr as i64 + r_addend) as u64;
-                let pc = obj_text_vaddr + r_offset;
-                let patch_off = TEXT_OFF + stub.len() + r_offset as usize;
-                patch_aarch64_reloc(&mut elf, patch_off, pc, target, r_type);
-            }
-        }
-
-        elf
-    }
-
-    fn run_aarch64_object_exit_status(name: &str, obj_bytes: &[u8]) -> ExitStatus {
-        let elf = link_aarch64_static_elf(obj_bytes);
+    fn build_and_run(name: &str, session: &BackendSession, cfg: &BackendConfig) -> ExitStatus {
         let fixture = fol_testkit::TempFixture::new(&format!("{name}_qemu"));
-        fs::create_dir_all(fixture.path()).expect("qemu temp dir");
-        let bin_path = fixture.path().join("prog_aarch64");
-        fs::write(&bin_path, &elf).expect("write aarch64 elf");
-        let mut perms = fs::metadata(&bin_path).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&bin_path, perms).expect("chmod aarch64 elf");
-
-        let output = Command::new("qemu-aarch64")
-            .current_dir(fixture.path())
-            .arg(&bin_path)
+        let artifact = emit_backend_artifact(session, cfg, fixture.path())
+            .unwrap_or_else(|e| panic!("aarch64 build failed for '{name}': {e}"));
+        let BackendArtifact::CompiledBinary { binary_path, .. } = artifact else {
+            panic!("expected CompiledBinary");
+        };
+        Command::new("qemu-aarch64")
+            .arg(&binary_path)
             .output()
-            .expect("qemu-aarch64 must be available to run AArch64 tests");
-        output.status
+            .expect("qemu-aarch64 must be available to run AArch64 tests")
+            .status
     }
 
-    fn run_aarch64_object_under_qemu(name: &str, obj_bytes: &[u8]) -> i32 {
-        let status = run_aarch64_object_exit_status(name, obj_bytes);
+    fn run_code(name: &str, session: &BackendSession, cfg: &BackendConfig) -> i32 {
+        let status = build_and_run(name, session, cfg);
         status.code().unwrap_or_else(|| {
             panic!("qemu-aarch64 terminated abnormally for '{name}': {status:?}")
         })
@@ -11453,11 +11287,7 @@ mod aarch64_qemu_tests {
             machine_target: ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap(),
             ..BackendConfig::default()
         };
-        let plan = check_aarch64_object_entry_eligibility(&session, &cfg)
-            .unwrap_or_else(|e| panic!("aarch64 eligibility failed for '{name}': {e}"));
-        let obj = emit_aarch64_object(&session, &cfg, &plan)
-            .unwrap_or_else(|e| panic!("aarch64 codegen failed for '{name}': {e}"));
-        run_aarch64_object_exit_status(name, &obj)
+        build_and_run(name, &session, &cfg)
     }
 
     fn compile_and_run_x86_64_code(name: &str, source: &str) -> i32 {
@@ -11475,7 +11305,7 @@ mod aarch64_qemu_tests {
             ..BackendConfig::default()
         };
         let plan = check_direct_eligibility(&session, &cfg).expect("x86_64 eligibility");
-        let _ = emit_x86_64_object(&session, &cfg, &plan).expect("x86_64 obj");
+        let _ = emit_native_object(&session, &cfg, &plan).expect("x86_64 obj");
         let artifact = emit_backend_artifact(&session, &cfg, out_fixture.path())
             .unwrap_or_else(|e| panic!("x86_64 direct build failed for '{name}': {e}"));
         let BackendArtifact::CompiledBinary { binary_path, .. } = artifact else {
@@ -11487,6 +11317,9 @@ mod aarch64_qemu_tests {
 
     #[test]
     fn aarch64_qemu_scalar_arithmetic_widths_recursion_loops_and_traps() {
+        if !can_link() {
+            return;
+        }
         let src = r#"
 fun[] fib(n: int): int = {
     if (n <= 1) {
@@ -11582,6 +11415,9 @@ pro[] main(): int = {
 
     #[test]
     fn aarch64_qemu_floats_nan_comparisons_and_casts() {
+        if !can_link() {
+            return;
+        }
         let src = r#"
 pro[] main(): int = {
     var a: flt = 3.5;
@@ -11852,18 +11688,15 @@ pro[] main(): int = {
             machine_target: ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap(),
             ..BackendConfig::default()
         };
-        let cast_plan =
-            check_aarch64_object_entry_eligibility(&cast_sess, &cast_cfg).expect("cast plan");
-        let cast_obj = emit_aarch64_object(&cast_sess, &cast_cfg, &cast_plan).expect("cast obj");
         // (-0.0 as bol = 0) + (NaN as bol = 1) + (12.75f32 as f64 as i32 = 12) = 13
-        assert_eq!(
-            run_aarch64_object_under_qemu("arm_cast_flt_bol", &cast_obj),
-            13
-        );
+        assert_eq!(run_code("arm_cast_flt_bol", &cast_sess, &cast_cfg), 13);
     }
 
     #[test]
     fn aarch64_qemu_records_sret_many_args_entries_shells_arrays_globals_and_hooks() {
+        if !can_link() {
+            return;
+        }
         let src = r#"
 con BASE: int = 10;
 var G_INIT: int = 5;
@@ -12048,6 +11881,9 @@ pro[] main(): int = {
 
     #[test]
     fn aarch64_qemu_inline_asm_and_object_product() {
+        if !can_link() {
+            return;
+        }
         let asm_src = r#"
 asm[] arm_fma_int(a: int, b: int, c: int): int = {
     aarch64 = {
@@ -12085,7 +11921,9 @@ pro[] main(): int = {
         let lib_file = src_dir.path().join("lib.fol");
         fs::write(
             &lib_file,
-            "fun[exp] triple(x: int): int = {\n    return x * 3;\n};\n",
+            "fun[exp] triple(x: int): int = {\n    return x * 3;\n};\n\
+             asm[exp] thrice(x: int): int = {\n    x86_64 = {\n        lea rax, [rdi + rdi*2]\n        ret\n    }\n\
+             fallback = {\n        return x + x + x;\n    }\n};\n",
         )
         .unwrap();
         let workspace = lowered_workspace_from_entry_path(&lib_file);
@@ -12124,8 +11962,49 @@ pro[] main(): int = {
         let decoded = asma::object::read_object(&obj_bytes).expect("parse aarch64 .o");
         assert_eq!(decoded.arch, asma::target::Arch::Aarch64);
         assert_eq!(decoded.format, asma::target::ObjectFormat::Elf);
-        let disasm = asma::object::disassemble_object(&obj_bytes, None).expect("disasm .o");
-        assert!(!disasm.sections.is_empty());
+        let runtime: Vec<_> = decoded
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.name.starts_with("fol_rt_"))
+            .collect();
+        assert!(!runtime.is_empty(), "the runtime is missing");
+        for symbol in runtime {
+            assert!(!symbol.is_global, "{} is exported", symbol.name);
+        }
+
+        // C reaches a routine and the fallback of an assembly routine.
+        let exported: Vec<&str> = decoded
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.is_global && symbol.name.starts_with("__fol_fn_"))
+            .map(|symbol| symbol.name.as_str())
+            .collect();
+        assert_eq!(exported.len(), 2, "{exported:?}");
+        let mut c_source = String::new();
+        let mut checks = Vec::new();
+        for name in &exported {
+            c_source.push_str(&format!("long {name}(long);\n"));
+            checks.push(format!("{name}(argc + 6) == 21"));
+        }
+        c_source.push_str(&format!(
+            "int main(int argc, char **argv) {{ return !({}); }}\n",
+            checks.join(" && ")
+        ));
+        let c_file = src_dir.path().join("main.c");
+        fs::write(&c_file, c_source).unwrap();
+        let program = src_dir.path().join("c_program");
+        let linked = Command::new(fol_testkit::aarch64_c_compiler().unwrap())
+            .args(["-O2", "-o"])
+            .args([&program, &c_file, Path::new(&binary_path)])
+            .output()
+            .unwrap();
+        assert!(
+            linked.status.success(),
+            "{}",
+            String::from_utf8_lossy(&linked.stderr)
+        );
+        let ran = Command::new("qemu-aarch64").arg(&program).status().unwrap();
+        assert!(ran.success(), "{ran:?}");
 
         // Exercise run_aarch64_object_under_qemu directly on a standalone object.
         let main_file = src_dir.path().join("main.fol");
@@ -12139,13 +12018,7 @@ pro[] main(): int = {
             machine_target: ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap(),
             ..BackendConfig::default()
         };
-        let main_plan =
-            check_aarch64_object_entry_eligibility(&main_sess, &main_cfg).expect("main plan");
-        let main_obj = emit_aarch64_object(&main_sess, &main_cfg, &main_plan).expect("main obj");
-        assert_eq!(
-            run_aarch64_object_under_qemu("arm_direct_obj", &main_obj),
-            23
-        );
+        assert_eq!(run_code("arm_direct_obj", &main_sess, &main_cfg), 23);
     }
 
     #[test]
@@ -12161,6 +12034,9 @@ pro[] main(): int = {
         use fol_resolver::{PackageIdentity, PackageSourceKind, SourceUnitId, SymbolId};
         use fol_types::{FloatWidth, IntWidth};
         use std::collections::BTreeMap;
+        if !can_link() {
+            return;
+        }
 
         let entry_id = PackageIdentity {
             source_kind: PackageSourceKind::Entry,
@@ -12740,10 +12616,7 @@ pro[] main(): int = {
             machine_target: ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap(),
             ..BackendConfig::default()
         };
-        let arm_plan =
-            check_aarch64_object_entry_eligibility(&sess, &arm_cfg).expect("arm cmp plan");
-        let arm_obj = emit_aarch64_object(&sess, &arm_cfg, &arm_plan).expect("arm cmp obj");
-        let arm_code = run_aarch64_object_under_qemu("arm_cmp_regressions", &arm_obj);
+        let arm_code = run_code("arm_cmp_regressions", &sess, &arm_cfg);
 
         let x64_out = compile_direct_with_profile(
             "x64_cmp_regressions",
@@ -12757,6 +12630,9 @@ pro[] main(): int = {
 
     #[test]
     fn aarch64_qemu_frame_zero_opt_global_void_recover_and_bor_ptr_deref() {
+        if !can_link() {
+            return;
+        }
         let src = r#"
 con G_OPT_SOME: opt[int] = 42;
 con G_OPT_NIL: opt[int] = nil;
@@ -13135,10 +13011,8 @@ pro[] main(): int = {
             machine_target: ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap(),
             ..BackendConfig::default()
         };
-        let plan = check_aarch64_object_entry_eligibility(&sess, &cfg).expect("bor ptr plan");
-        let obj = emit_aarch64_object(&sess, &cfg, &plan).expect("bor ptr obj");
         // 55 (borrowed ptr StoreDeref/DerefPointer) + 17 (void-ok reported err) + 1 (is_err) = 73
-        let arm_mir_code = run_aarch64_object_under_qemu("arm_bor_ptr_void_rec", &obj);
+        let arm_mir_code = run_code("arm_bor_ptr_void_rec", &sess, &cfg);
         let x64_mir_out = compile_direct_with_profile(
             "x64_bor_ptr_void_rec",
             &ws,
@@ -13153,8 +13027,8 @@ pro[] main(): int = {
 mod riscv64_qemu_tests {
     use super::*;
     use crate::direct::{
-        check_direct_eligibility, check_riscv64_object_entry_eligibility, emit_riscv64_object,
-        emit_x86_64_object,
+        check_direct_eligibility, check_riscv64_object_entry_eligibility, emit_native_object,
+        emit_riscv64_object,
     };
     use crate::ResolvedTarget;
     use std::collections::HashMap;
@@ -13578,7 +13452,7 @@ mod riscv64_qemu_tests {
             ..BackendConfig::default()
         };
         let plan = check_direct_eligibility(&session, &cfg).expect("x86_64 eligibility");
-        let _ = emit_x86_64_object(&session, &cfg, &plan).expect("x86_64 obj");
+        let _ = emit_native_object(&session, &cfg, &plan).expect("x86_64 obj");
         let artifact = emit_backend_artifact(&session, &cfg, out_fixture.path())
             .unwrap_or_else(|e| panic!("x86_64 direct build failed for '{name}': {e}"));
         let BackendArtifact::CompiledBinary { binary_path, .. } = artifact else {
@@ -15259,7 +15133,7 @@ mod abi_export_tests {
     use crate::abi::surface::resolve_surface;
     use crate::direct::link::patch_elf64_symbol_visibility;
     use crate::direct::x86_64::make_asma_function;
-    use crate::direct::{check_direct_eligibility, emit_x86_64_object};
+    use crate::direct::{check_direct_eligibility, emit_native_object};
     use crate::{AbiExportRequestSet, BackendConfig, BackendProductKind, ResolvedTarget};
     use fol_build::option::BuildOptimizeMode;
     use fol_build::plan::{ResolvedArtifactKind, ResolvedArtifactPlan};
@@ -15469,7 +15343,7 @@ mod abi_export_tests {
             vec![export_req("add", "fol_vis_add")],
         );
         let plan = check_direct_eligibility(&session, &cfg).expect("eligible");
-        let obj = emit_x86_64_object(&session, &cfg, &plan).expect("emit object");
+        let obj = emit_native_object(&session, &cfg, &plan).expect("emit object");
         let syms = parse_elf64_symtab(&obj);
 
         let exported = syms
@@ -17979,13 +17853,6 @@ pro[] main(op, a, b, c: int): int = {
             err.message().contains("exceeds shadow stack capacity"),
             "unexpected error: {err}"
         );
-
-        // keep_build_dir on non-DirectDev target is rejected cleanly.
-        let mut keep_cfg = wasm32_config("keep");
-        keep_cfg.target = BackendTarget::Rust;
-        keep_cfg.keep_build_dir = true;
-        let keep_err = check_wasm32_direct_eligibility(&huge_sess, &keep_cfg).unwrap_err();
-        assert_eq!(keep_err.code, "keep-build-dir");
     }
 }
 

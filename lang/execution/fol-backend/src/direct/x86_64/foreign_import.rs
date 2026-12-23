@@ -5,8 +5,8 @@
 //! never clobber a sibling argument.
 
 use super::abi_export::{
-    abi_type_size_align, alloc_frame_slot, classify_abi_type_eightbytes, CParamLoc, CRegKind,
-    EightbyteClass, SysVArgAllocator,
+    abi_type_size_align, alloc_frame_slot, c_value, classify_abi_type_eightbytes, CParamLoc,
+    CRegKind, EightbyteClass, SysVArgAllocator,
 };
 use super::emit::{
     mem_base, mem_rip_sym, reg64, reg8, FnBuilder, R10, R11, R8, R9, RAX, RBP, RCX, RDI, RDX, RSI,
@@ -15,6 +15,7 @@ use super::emit::{
 use super::instr::{emit_drop_local_slot, emit_load_value_addr, RoutineEmitter};
 use super::{make_asma_function, ModuleContext};
 use crate::direct::layout::{align_up, ParamLoc, ReturnLoc, RoutineAbi, TypeLayout, ValueClass};
+use crate::direct::translate::boundary::{CShape, CValue};
 use crate::{BackendError, BackendErrorKind, BackendResult};
 use asma::ir::{DataItem, Operand};
 use fol_abi::{
@@ -289,6 +290,15 @@ fn allocate_argument(
     }
 }
 
+/// The layout of a provider's return value.
+fn c_result(types: &AbiTypeTable, id: AbiTypeId) -> BackendResult<Option<CValue>> {
+    match types.get(id) {
+        Some(AbiType::Void) => Ok(None),
+        Some(AbiType::Scalar(_) | AbiType::Record { .. }) => c_value(types, id),
+        _ => Ok(Some(CValue::int())),
+    }
+}
+
 /// Refuses a record whose FOL layout differs from the provider's measurement.
 fn verify_record(
     ctx: &mut ModuleContext<'_>,
@@ -415,6 +425,7 @@ struct CallEmitter<'s> {
     result: Option<ResultPlan>,
     returned: i64,
     callee: Option<(String, i64)>,
+    shape: CShape,
     xmm_used: u8,
     frame_bytes: u64,
 }
@@ -439,7 +450,7 @@ impl<'s> CallEmitter<'s> {
 
         let mut alloc = SysVArgAllocator::new();
         if sret_layout.is_some() {
-            let _ = alloc.alloc_ptr();
+            alloc.reserve_result();
         }
         let table_callbacks: Vec<&str> = routine
             .callback_table
@@ -479,6 +490,10 @@ impl<'s> CallEmitter<'s> {
             result: None,
             returned: 0,
             callee: None,
+            shape: CShape {
+                result: c_result(types, routine.result)?,
+                ..std::mem::take(&mut alloc.shape)
+            },
             xmm_used: alloc.next_xmm,
             frame_bytes: 0,
         };
@@ -804,7 +819,7 @@ impl<'s> CallEmitter<'s> {
         for arg in &self.args {
             self.emit_stage(ctx, em, arg)?;
         }
-        self.emit_native_call(em);
+        self.emit_native_call(ctx, em);
         self.emit_result(ctx, em)?;
         self.emit_cleanup(ctx, em)?;
         if let (Some(local), Some(result)) = (instr.result, &self.result) {
@@ -1195,7 +1210,7 @@ impl<'s> CallEmitter<'s> {
     }
 
     /// Loads the staged arguments, calls the provider, and saves its registers.
-    fn emit_native_call(&self, em: &mut RoutineEmitter<'_>) {
+    fn emit_native_call(&self, ctx: &mut ModuleContext<'_>, em: &mut RoutineEmitter<'_>) {
         let b = &mut em.b;
         if let Some((resolver, slot)) = &self.callee {
             b.call_sym(resolver.clone());
@@ -1227,10 +1242,12 @@ impl<'s> CallEmitter<'s> {
             Some((_, slot)) => {
                 load64(b, R11, RSP, *slot);
                 b.mov_ri(RAX, i64::from(self.xmm_used));
+                ctx.mark_c_call(b, self.shape.clone());
                 b.call_reg(R11);
             }
             None => {
                 b.mov_ri(RAX, i64::from(self.xmm_used));
+                ctx.mark_c_call(b, self.shape.clone());
                 b.call_sym(self.site.symbol());
             }
         }
@@ -1830,6 +1847,7 @@ fn emit_provider_call(
         Some(resolver) => {
             b.call_sym(resolver);
             load(b);
+            ctx.mark_c_call(b, CShape::registers());
             b.call_reg(RAX);
         }
         None => {
@@ -2347,6 +2365,16 @@ fn emit_trampoline(
     }
     let context_loc = context_first
         .or_else(|| (has_context && callbacks.callback_context_last).then(|| alloc.alloc_ptr()));
+
+    let shape = CShape {
+        result: match abi.return_loc {
+            ReturnLoc::Xmm0 => Some(CValue::scalar(abi.return_layout.size, true)),
+            _ => Some(CValue::int()),
+        },
+        ..std::mem::take(&mut alloc.shape)
+    };
+    ctx.c_boundary
+        .add_entry(trampoline.symbol.clone(), shape, false);
 
     let mut cursor = 16u64;
     let context_slot = alloc_frame_slot(&mut cursor, 8, 8)?;
