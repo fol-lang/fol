@@ -62,7 +62,7 @@ impl<'a> WasmRoutineEmitter<'a> {
         self.frame.local_offsets.get(&id).copied().ok_or_else(|| {
             BackendError::new(
                 BackendErrorKind::InvalidInput,
-                format!("local {:?} missing from wasm32 frame", id),
+                format!("local {:?} missing from the frame", id),
             )
         })
     }
@@ -71,7 +71,7 @@ impl<'a> WasmRoutineEmitter<'a> {
         self.frame.local_layouts.get(&id).copied().ok_or_else(|| {
             BackendError::new(
                 BackendErrorKind::InvalidInput,
-                format!("local {:?} layout missing from wasm32 frame", id),
+                format!("local {:?} layout missing from the frame", id),
             )
         })
     }
@@ -151,10 +151,7 @@ fn build_wasm_frame(
             }
         };
         let off = u32::try_from(place).map_err(|_| {
-            BackendError::new(
-                BackendErrorKind::InvalidInput,
-                "wasm32 frame offset overflow",
-            )
+            BackendError::new(BackendErrorKind::InvalidInput, "frame offset overflow")
         })?;
         local_offsets.insert(local.id, off);
     }
@@ -198,16 +195,15 @@ fn build_wasm_frame(
     let discard_sret_off = u32::try_from(cursor).map_err(|_| {
         BackendError::new(
             BackendErrorKind::InvalidInput,
-            "wasm32 discard sret offset overflow",
+            "discarded result offset overflow",
         )
     })?;
     cursor = align_up(cursor.saturating_add(max_discard_sret), 8);
     let foreign_off = cursor as u32;
     cursor = cursor.saturating_add(max_foreign);
 
-    let frame_size = u32::try_from(align_up(cursor, 16)).map_err(|_| {
-        BackendError::new(BackendErrorKind::InvalidInput, "wasm32 frame size overflow")
-    })?;
+    let frame_size = u32::try_from(align_up(cursor, 16))
+        .map_err(|_| BackendError::new(BackendErrorKind::InvalidInput, "frame size overflow"))?;
     let max_frame = (super::module::STACK_BYTES as u32) - 16;
     if frame_size > max_frame {
         return Err(BackendError::new(
@@ -690,7 +686,9 @@ fn emit_resolve_place_addr(
                     other => {
                         return Err(BackendError::new(
                             BackendErrorKind::Unsupported,
-                            format!("unsupported indexed place type {other:?} on wasm32"),
+                            format!(
+                                "unsupported indexed place type {other:?} on this 32-bit target"
+                            ),
                         ));
                     }
                 };
@@ -818,7 +816,7 @@ fn emit_instruction(
                 LoweredOperand::Str(_) => {
                     return Err(BackendError::new(
                         BackendErrorKind::Unsupported,
-                        "string constants are unsupported on wasm32",
+                        "string constants are unsupported on this 32-bit target",
                     ));
                 }
             }
@@ -1144,7 +1142,7 @@ fn emit_instruction(
                 _ => {
                     return Err(BackendError::new(
                         BackendErrorKind::Unsupported,
-                        "ConstructLinear requires sized array on wasm32",
+                        "ConstructLinear requires sized array on this 32-bit target",
                     ));
                 }
             };
@@ -1244,7 +1242,9 @@ fn emit_instruction(
                 other => {
                     return Err(BackendError::new(
                         BackendErrorKind::Unsupported,
-                        format!("IndexAccess unsupported container {other:?} on wasm32"),
+                        format!(
+                            "IndexAccess unsupported container {other:?} on this 32-bit target"
+                        ),
                     ));
                 }
             };
@@ -1300,7 +1300,7 @@ fn emit_instruction(
                 other => {
                     return Err(BackendError::new(
                         BackendErrorKind::Unsupported,
-                        format!("StoreIndex unsupported container {other:?} on wasm32"),
+                        format!("StoreIndex unsupported container {other:?} on this 32-bit target"),
                     ));
                 }
             };
@@ -1359,7 +1359,7 @@ fn emit_instruction(
                 other => {
                     return Err(BackendError::new(
                         BackendErrorKind::Unsupported,
-                        format!("LengthOf unsupported type {other:?} on wasm32"),
+                        format!("LengthOf unsupported type {other:?} on this 32-bit target"),
                     ));
                 }
             };
@@ -1383,7 +1383,7 @@ fn emit_instruction(
                 other => {
                     return Err(BackendError::new(
                         BackendErrorKind::Unsupported,
-                        format!("LengthOfPlace unsupported type {other:?} on wasm32"),
+                        format!("LengthOfPlace unsupported type {other:?} on this 32-bit target"),
                     ));
                 }
             };
@@ -1504,7 +1504,7 @@ fn emit_instruction(
         } => emit_runtime_hook(ctx, em, instr.result, *intrinsic, args),
         other => Err(BackendError::new(
             BackendErrorKind::Unsupported,
-            format!("unsupported MIR instruction {other:?} on wasm32"),
+            format!("unsupported MIR instruction {other:?} on this 32-bit target"),
         )),
     }
 }
@@ -1519,7 +1519,7 @@ fn emit_routine_value(
 ) -> BackendResult<()> {
     let refuse = |detail: &str| Err(BackendError::new(BackendErrorKind::Unsupported, detail));
     if !env.is_empty() && !ctx.library {
-        return refuse("capturing closures are unsupported on wasm32");
+        return refuse("capturing closures are unsupported on this 32-bit target");
     }
     let mut bytes = 0;
     for &captured in env {
@@ -1784,7 +1784,7 @@ fn emit_binary_op(
         let (name, mode) = wide::binary(op, signed, !skip_ov).ok_or_else(|| {
             BackendError::new(
                 BackendErrorKind::Unsupported,
-                format!("unsupported 128-bit binary op {op:?} on wasm32"),
+                format!("unsupported 128-bit binary op {op:?} on this 32-bit target"),
             )
         })?;
         let function = ctx.support(name)?;
@@ -1825,7 +1825,7 @@ fn emit_binary_op(
                 other => {
                     return Err(BackendError::new(
                         BackendErrorKind::Unsupported,
-                        format!("unsupported f32 binary op {other:?} on wasm32"),
+                        format!("unsupported f32 binary op {other:?} on this 32-bit target"),
                     ));
                 }
             }
@@ -1851,7 +1851,7 @@ fn emit_binary_op(
                 other => {
                     return Err(BackendError::new(
                         BackendErrorKind::Unsupported,
-                        format!("unsupported f64 binary op {other:?} on wasm32"),
+                        format!("unsupported f64 binary op {other:?} on this 32-bit target"),
                     ));
                 }
             }
@@ -1876,7 +1876,7 @@ fn emit_binary_op(
                 other => {
                     return Err(BackendError::new(
                         BackendErrorKind::Unsupported,
-                        format!("unsupported bool binary op {other:?} on wasm32"),
+                        format!("unsupported bool binary op {other:?} on this 32-bit target"),
                     ));
                 }
             }
@@ -1932,7 +1932,7 @@ fn emit_binary_op(
                 other => {
                     return Err(BackendError::new(
                         BackendErrorKind::Unsupported,
-                        format!("unsupported int binary op {other:?} on wasm32"),
+                        format!("unsupported int binary op {other:?} on this 32-bit target"),
                     ));
                 }
             }
@@ -1944,7 +1944,7 @@ fn emit_binary_op(
         }
         other => Err(BackendError::new(
             BackendErrorKind::Unsupported,
-            format!("unsupported binary op operand class {other:?} on wasm32"),
+            format!("unsupported binary op operand class {other:?} on this 32-bit target"),
         )),
     }
 }
@@ -2694,7 +2694,7 @@ fn emit_intrinsic_call(
         "ge" => emit_compare(ctx, em, args[0], args[1], CmpKind::Ge, res_id),
         other => Err(BackendError::new(
             BackendErrorKind::Unsupported,
-            format!("unsupported intrinsic '.{other}' on wasm32"),
+            format!("unsupported intrinsic '.{other}' on this 32-bit target"),
         )),
     }
 }
@@ -3212,7 +3212,7 @@ fn emit_runtime_hook(
         }
         other => Err(BackendError::new(
             BackendErrorKind::Unsupported,
-            format!("runtime hook '.{other}' is unsupported on wasm32"),
+            format!("runtime hook '.{other}' is unsupported on this 32-bit target"),
         )),
     }
 }
@@ -3925,7 +3925,7 @@ fn emit_cmp_type_helper(
         other => {
             return Err(BackendError::new(
                 BackendErrorKind::Unsupported,
-                format!("unsupported comparator type {other:?} on wasm32"),
+                format!("unsupported comparator type {other:?} on this 32-bit target"),
             ));
         }
     }

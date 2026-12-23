@@ -534,7 +534,7 @@ impl<'a> WasmModuleContext<'a> {
             let addr = u32::try_from(cursor).map_err(|_| {
                 BackendError::new(
                     BackendErrorKind::InvalidInput,
-                    "wasm32 static global layout overflowed 32-bit address space",
+                    "static global layout overflowed 32-bit address space",
                 )
             })?;
             self.global_addrs.insert(gid, addr);
@@ -546,20 +546,20 @@ impl<'a> WasmModuleContext<'a> {
             return Err(BackendError::new(
                 BackendErrorKind::InvalidInput,
                 format!(
-                    "wasm32 static data ({cursor} bytes) exceeds maximum linear memory ({max_linear_bytes} bytes)"
+                    "static data ({cursor} bytes) exceeds maximum linear memory ({max_linear_bytes} bytes)"
                 ),
             ));
         }
         self.data_end = u32::try_from(cursor).map_err(|_| {
             BackendError::new(
                 BackendErrorKind::InvalidInput,
-                "wasm32 static data section overflowed 32-bit address space",
+                "static data section overflowed 32-bit address space",
             )
         })?;
         self.arena_base = u32::try_from(arena_end).map_err(|_| {
             BackendError::new(
                 BackendErrorKind::InvalidInput,
-                "wasm32 arena base overflowed 32-bit address space",
+                "arena base overflowed 32-bit address space",
             )
         })?;
         Ok(())
@@ -1270,7 +1270,7 @@ fn emit_init_globals(ctx: &mut WasmModuleContext<'_>) -> BackendResult<()> {
             LoweredGlobalInit::Relation { .. } => {
                 return Err(BackendError::new(
                     BackendErrorKind::Unsupported,
-                    "relation global initializer is unsupported on wasm32",
+                    "relation global initializer is unsupported on this 32-bit target",
                 ));
             }
         }
