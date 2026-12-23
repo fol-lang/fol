@@ -15806,6 +15806,46 @@ int main(void) {
         assert!(h_plan.needs_runtime_archive);
     }
 
+    /// Only the routines of a library with C exports link cleanup records.
+    #[test]
+    fn only_c_exports_link_cleanup_records() {
+        let dir = fol_testkit::TempFixture::new("direct_cleanup_records");
+        fs::create_dir_all(dir.path()).unwrap();
+        let source = dir.path().join("lib.fol");
+        fs::write(
+            &source,
+            r#"
+fun[exp] weigh(text: str, by: int): int = {
+    return .len(text) / by;
+};
+
+fun[] main(): int = {
+    return weigh("abcd", 2);
+};
+"#,
+        )
+        .unwrap();
+        let session = BackendSession::new(lowered_workspace_from_entry_path(&source));
+        let links_records = |config: &BackendConfig| {
+            let plan = check_direct_eligibility(&session, config).expect("eligible");
+            assert!(plan.needs_runtime_archive);
+            let object = crate::direct::emit_native_object(&session, config, &plan).unwrap();
+            let name = b"__fol_rt_cleanup_enter";
+            object.windows(name.len()).any(|window| window == name)
+        };
+        let library = make_abi_lib_config(
+            ResolvedArtifactKind::StaticLibrary,
+            "records",
+            vec![export_req("weigh", "records_weigh")],
+        );
+        assert!(links_records(&library));
+        assert!(!links_records(&BackendConfig {
+            target: BackendTarget::DirectDev,
+            mode: BackendMode::BuildArtifact,
+            ..BackendConfig::default()
+        }));
+    }
+
     #[test]
     fn direct_abi_export_hybrid_shared_validates_before_copy_and_contains_i128_panics() {
         let dir = fol_testkit::TempFixture::new("direct_abi_hybrid_so_regress");

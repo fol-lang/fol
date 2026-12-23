@@ -42,7 +42,19 @@ pub struct RoutineEmitter<'a> {
     pub unset_owners: HashMap<LoweredLocalId, LoweredTypeId>,
     /// The locals of `unset_owners` that the current instruction moved out of.
     pub emptied: Vec<LoweredLocalId>,
+    /// Frame offset of the record that lets an attempt clean this routine up.
+    pub cleanup_off: Option<i64>,
 }
+
+/// Bytes of a cleanup record, laid out as in the runtime's `cleanup.asm`.
+const CLEANUP_RECORD_BYTES: u64 = 48;
+const CLEANUP_ROUTINE: i64 = 8;
+const CLEANUP_ATTEMPT: i64 = 16;
+const CLEANUP_PENDING: i64 = 24;
+const CLEANUP_PENDING_DROP: i64 = 32;
+/// Fields of an attempt frame.
+const ATTEMPT_CLEANUPS: i64 = 40;
+const ATTEMPT_EXHAUSTED: i64 = 48;
 
 impl<'a> RoutineEmitter<'a> {
     pub fn reg_of(&self, id: LoweredLocalId) -> Option<u8> {
@@ -970,6 +982,7 @@ pub fn emit_routine_with_name(
         mutex_panic_sym,
         unset_owners,
         emptied: Vec::new(),
+        cleanup_off: None,
     };
 
     // Zero only stack slots that may be read or dropped before initialization.
@@ -1099,6 +1112,9 @@ pub fn emit_routine_with_name(
             Operand::Reg(reg_xmm(xreg)),
         );
     }
+    if ctx.contained_cleanup && needs_cleanup_record(ctx, &em)? {
+        emit_cleanup_enter(&mut em);
+    }
     em.emptied = em.unset_owners.keys().copied().collect();
     em.emptied.sort_unstable();
     emit_default_emptied(ctx, &mut em)?;
@@ -1194,6 +1210,11 @@ pub fn emit_routine_with_name(
         } else if let Some(term) = &block.terminator {
             emit_terminator(ctx, &mut em, term, next_block)?;
         }
+    }
+
+    if let Some(record_off) = em.cleanup_off {
+        let cleanup = emit_routine_cleanup(ctx, &mut em, record_off)?;
+        ctx.text.functions.push(cleanup);
     }
 
     // Wrap body with lean prologue/epilogue when RBP is unused, else standard frame.
@@ -1651,6 +1672,20 @@ fn emit_load_mutex_guard_ptr(
     em.b.emit0("ud2");
     em.b.label(ok_lbl);
     Ok(())
+}
+
+/// Checks that a mutex result is locked before its tag is written, so that the
+/// caller's slot never pairs a tag with another payload.
+fn emit_check_guard_before_tag(
+    em: &mut RoutineEmitter<'_>,
+    value: Option<LoweredLocalId>,
+) -> BackendResult<()> {
+    match value {
+        Some(id) if em.cleanup_off.is_some() && em.is_mutex_local(id) => {
+            emit_load_mutex_guard_ptr(em, id, R11)
+        }
+        _ => Ok(()),
+    }
 }
 
 fn emit_unlock_mutex_local(
@@ -3816,6 +3851,7 @@ fn emit_terminator(
         } => emit_switch_terminator(ctx, em, *scrutinee, cases, *default),
         LoweredTerminator::Return { value } => {
             if let Some(rec) = &em.frame.abi.recover_layout.clone() {
+                emit_check_guard_before_tag(em, *value)?;
                 em.b.emit2(
                     "mov",
                     Operand::Mem(mem_base(R12, 0, Some(8))),
@@ -3935,6 +3971,7 @@ fn emit_terminator(
                     ),
                 )
             })?;
+            emit_check_guard_before_tag(em, *value)?;
             em.b.emit2(
                 "mov",
                 Operand::Mem(mem_base(R12, 0, Some(8))),
@@ -4153,6 +4190,7 @@ fn emit_panic_terminator(
                 Operand::Reg(reg64(RSI)),
                 Operand::Mem(mem_rsp(8, Some(64))),
             );
+            emit_cleanup_hold(em, RDI, "fol_rt_str_release".to_string());
             em.b.call_sym("fol_rt_panic_msg");
         }
         ValueClass::Int { signed: false, .. } => {
@@ -4176,6 +4214,7 @@ fn emit_panic_terminator(
                 Operand::Reg(reg64(RSI)),
                 Operand::Mem(mem_rsp(8, Some(64))),
             );
+            emit_cleanup_hold(em, RDI, "fol_rt_str_release".to_string());
             em.b.call_sym("fol_rt_panic_msg");
         }
         ValueClass::Bool => {
@@ -4211,6 +4250,7 @@ fn emit_panic_terminator(
                 Operand::Reg(reg64(RSI)),
                 Operand::Mem(mem_rsp(8, Some(64))),
             );
+            emit_cleanup_hold(em, RDI, "fol_rt_str_release".to_string());
             em.b.call_sym("fol_rt_panic_msg");
         }
         _ => {
@@ -6580,38 +6620,184 @@ fn emit_assign_recoverable_local(
     Ok(())
 }
 
+/// Whether any local of the routine is dropped when it returns.
+fn routine_owns_values(ctx: &ModuleContext<'_>, em: &RoutineEmitter<'_>) -> BackendResult<bool> {
+    if !em.frame.mutex_guard_offsets.is_empty() {
+        return Ok(true);
+    }
+    for local in em.routine.locals.iter() {
+        let owns = match local.type_id {
+            Some(ty) => type_needs_drop(ctx, ty)?,
+            None => false,
+        };
+        let owns_error = match em.routine.recoverable_error_type(local.id) {
+            Some(err_ty) => type_needs_drop(ctx, err_ty)?,
+            None => false,
+        };
+        if owns || owns_error {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether a fault in the routine, or in one it calls, can strand something.
+fn needs_cleanup_record(ctx: &ModuleContext<'_>, em: &RoutineEmitter<'_>) -> BackendResult<bool> {
+    let starts_task = em.routine.instructions.iter().any(|instr| {
+        matches!(
+            instr.kind,
+            LoweredInstrKind::SpawnCall { .. } | LoweredInstrKind::AsyncCall { .. }
+        )
+    });
+    let panics_with_value = em.routine.blocks.iter().any(|block| {
+        matches!(
+            block.terminator,
+            Some(LoweredTerminator::Panic { value: Some(_) })
+        )
+    });
+    Ok(starts_task || panics_with_value || routine_owns_values(ctx, em)?)
+}
+
+/// Extends the frame by a cleanup record and links it to the running attempt.
+fn emit_cleanup_enter(em: &mut RoutineEmitter<'_>) {
+    em.frame.frame_size += CLEANUP_RECORD_BYTES;
+    let record_off = -(16 + em.frame.frame_size as i64);
+    em.cleanup_off = Some(record_off);
+    em.b.lea_rbp(RAX, record_off);
+    em.b.lea_sym(R10, cleanup_symbol(em));
+    em.b.store_gpr_to_mem(RAX, CLEANUP_ROUTINE, R10, 8);
+    em.b.call_sym("__fol_rt_cleanup_enter");
+}
+
+fn cleanup_symbol(em: &RoutineEmitter<'_>) -> String {
+    format!("{}__cleanup", em.b.fn_name)
+}
+
+/// Unlinks the routine's cleanup record, using only `R10` and `R11`.
+fn emit_cleanup_leave(em: &mut RoutineEmitter<'_>) {
+    let Some(record_off) = em.cleanup_off else {
+        return;
+    };
+    let outside = em.b.fresh_label("cleanup_out");
+    em.b.emit2(
+        "mov",
+        Operand::Reg(reg64(R11)),
+        Operand::Mem(mem_rbp(record_off + CLEANUP_ATTEMPT, Some(64))),
+    );
+    em.b.emit2("test", Operand::Reg(reg64(R11)), Operand::Reg(reg64(R11)));
+    em.b.jcc_label("jz", outside.clone());
+    em.b.emit2(
+        "mov",
+        Operand::Reg(reg64(R10)),
+        Operand::Mem(mem_rbp(record_off, Some(64))),
+    );
+    em.b.store_gpr_to_mem(R11, ATTEMPT_CLEANUPS, R10, 8);
+    em.b.label(outside);
+}
+
+/// Leaves the value in `value_reg`, which no local owns, to `drop_sym` in case
+/// of a fault. Uses `R10`.
+fn emit_cleanup_hold(em: &mut RoutineEmitter<'_>, value_reg: u8, drop_sym: String) {
+    if let Some(record_off) = em.cleanup_off {
+        em.b.store_gpr_to_mem(RBP, record_off + CLEANUP_PENDING, value_reg, 8);
+        em.b.lea_sym(R10, drop_sym);
+        em.b.store_gpr_to_mem(RBP, record_off + CLEANUP_PENDING_DROP, R10, 8);
+    }
+}
+
+/// Ends `emit_cleanup_hold`, once the value has an owner.
+fn emit_cleanup_release(em: &mut RoutineEmitter<'_>) {
+    if let Some(record_off) = em.cleanup_off {
+        em.b.emit2(
+            "mov",
+            Operand::Mem(mem_rbp(record_off + CLEANUP_PENDING_DROP, Some(64))),
+            Operand::Imm(0),
+        );
+    }
+}
+
+/// Whether the local is a lock or an end of a task or channel.
+fn is_handle_local(
+    ctx: &ModuleContext<'_>,
+    em: &RoutineEmitter<'_>,
+    local: LoweredLocalId,
+) -> BackendResult<bool> {
+    if em.is_mutex_local(local) {
+        return Ok(true);
+    }
+    if em.routine.recoverable_error_type(local).is_some() {
+        return Ok(false);
+    }
+    let Some(ty) = em.routine.locals.get(local).and_then(|l| l.type_id) else {
+        return Ok(false);
+    };
+    Ok(matches!(
+        ctx.workspace
+            .type_table()
+            .get(ctx.layout.resolve_type_id(ty)?),
+        Some(
+            LoweredType::Channel { .. }
+                | LoweredType::ChannelSender { .. }
+                | LoweredType::ChannelReceiver { .. }
+                | LoweredType::Eventual { .. }
+        )
+    ))
+}
+
+/// Emits the function that drops what the routine owns when an attempt gives it
+/// up. It gets the record and works in the routine's frame. Once memory was
+/// exhausted it drops only handles, which are never half built.
+fn emit_routine_cleanup(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    record_off: i64,
+) -> BackendResult<Function> {
+    let name = cleanup_symbol(em);
+    let body = std::mem::replace(&mut em.b, FnBuilder::new(name.clone()));
+    em.b.emit_prologue(0);
+    em.b.lea_base(RBP, RDI, -record_off);
+    let mut handles = Vec::new();
+    let mut values = Vec::new();
+    for local in em.routine.locals.iter() {
+        if is_handle_local(ctx, em, local.id)? {
+            handles.push(local.id);
+        } else {
+            values.push(local.id);
+        }
+    }
+    for local in handles {
+        emit_drop_local_slot(ctx, em, local)?;
+    }
+    em.b.emit2(
+        "mov",
+        Operand::Reg(reg64(R11)),
+        Operand::Mem(mem_rbp(record_off + CLEANUP_ATTEMPT, Some(64))),
+    );
+    em.b.emit2(
+        "cmp",
+        Operand::Mem(mem_base(R11, ATTEMPT_EXHAUSTED, Some(64))),
+        Operand::Imm(0),
+    );
+    let done = em.b.epilogue_label.clone();
+    em.b.jcc_label("jne", done);
+    for local in values {
+        emit_drop_local_slot(ctx, em, local)?;
+    }
+    em.b.lea_rbp(RDI, record_off);
+    em.b.call_sym("__fol_rt_cleanup_pending");
+    em.b.emit_epilogue(0);
+    let cleanup = std::mem::replace(&mut em.b, body);
+    Ok(make_asma_function(name, false, cleanup.items))
+}
+
 fn emit_drop_all_rc_locals_on_exit(
     ctx: &mut ModuleContext<'_>,
     em: &mut RoutineEmitter<'_>,
 ) -> BackendResult<()> {
-    let mut has_any = !em.frame.mutex_guard_offsets.is_empty();
-    let local_ids: Vec<LoweredLocalId> = em.routine.locals.iter().map(|l| l.id).collect();
-    if !has_any {
-        for &lid in &local_ids {
-            if let Some(err_ty) = em.routine.recoverable_error_type(lid) {
-                let ok_rc = em
-                    .routine
-                    .locals
-                    .get(lid)
-                    .and_then(|l| l.type_id)
-                    .map(|t| type_needs_drop(ctx, t))
-                    .transpose()?
-                    .unwrap_or(false);
-                if ok_rc || type_needs_drop(ctx, err_ty)? {
-                    has_any = true;
-                    break;
-                }
-            } else if let Some(ty) = em.routine.locals.get(lid).and_then(|l| l.type_id) {
-                if type_needs_drop(ctx, ty)? {
-                    has_any = true;
-                    break;
-                }
-            }
-        }
-    }
-    if !has_any {
+    if em.cleanup_off.is_none() && !routine_owns_values(ctx, em)? {
         return Ok(());
     }
+    let local_ids: Vec<LoweredLocalId> = em.routine.locals.iter().map(|l| l.id).collect();
     let save_ret = matches!(em.frame.abi.return_loc, ReturnLoc::GprRax | ReturnLoc::Xmm0);
     if save_ret {
         em.b.emit_sub_rsp(16);
@@ -6632,6 +6818,7 @@ fn emit_drop_all_rc_locals_on_exit(
     for lid in local_ids {
         emit_drop_local_slot(ctx, em, lid)?;
     }
+    emit_cleanup_leave(em);
     if save_ret {
         match em.frame.abi.return_loc {
             ReturnLoc::GprRax => {
@@ -7111,6 +7298,12 @@ fn emit_container_mutate(
                 em.b.lea_base(R10, RSP, 16);
                 let _ = emit_load_arg_of_type_addr(ctx, em, args[1], elem_ty, R11)?;
                 emit_transfer_local_at(ctx, em, args[1], elem_ty, R10, R11)?;
+                let holds = em.cleanup_off.is_some() && type_needs_drop(ctx, elem_ty)?;
+                if holds {
+                    let drop_sym = ctx.queue_drop_type(elem_ty)?;
+                    em.b.lea_base(R11, RSP, 16);
+                    emit_cleanup_hold(em, R11, drop_sym);
+                }
                 em.b.emit2(
                     "mov",
                     Operand::Reg(reg64(RDI)),
@@ -7121,6 +7314,9 @@ fn emit_container_mutate(
                 em.b.mov_ri(RCX, stride as i64);
                 em.b.mov_ri(R8, align as i64);
                 em.b.call_sym("fol_rt_vec_insert");
+                if holds {
+                    emit_cleanup_release(em);
+                }
                 em.b.emit_add_rsp(16 + tmp_bytes);
             } else {
                 em.b.mov_rr(RDI, RBX);
@@ -9366,6 +9562,14 @@ fn emit_call_with_abi(
         em.b.emit_sub_rsp(stack_alloc);
     }
 
+    if em.cleanup_off.is_some() {
+        for (&arg, param) in args.iter().zip(param_slice) {
+            if em.is_mutex_local(arg) && !param.is_mutex {
+                emit_load_mutex_guard_ptr(em, arg, R11)?;
+            }
+        }
+    }
+
     // 0. Deep-clone heap-owning args, marshal mutex handles, and rc_inc RC-bearing args.
     for (idx, (&arg_local, param)) in args.iter().zip(param_slice.iter()).enumerate() {
         let arg_is_mutex = em.is_mutex_local(arg_local);
@@ -9726,6 +9930,10 @@ fn emit_pack_spawn_env(
     em.b.mov_ri(RSI, env_align.max(1) as i64);
     em.b.call_sym("fol_rt_alloc");
     em.b.mov_rr(RBX, RAX);
+    if em.cleanup_off.is_some() {
+        ctx.env_drops.insert(callee_id);
+        emit_cleanup_hold(em, RBX, ModuleContext::env_drop_symbol(callee_id));
+    }
 
     for ((&arg_local, param), &(field_off, field_layout)) in args
         .iter()
@@ -9786,6 +9994,7 @@ fn emit_spawn_call(
     em.b.mov_rr(RSI, RBX);
     em.b.mov_ri(RDX, i64::from(detached));
     em.b.call_sym("fol_rt_spawn_task");
+    emit_cleanup_release(em);
     Ok(())
 }
 
@@ -9835,6 +10044,7 @@ fn emit_async_call(
         em.b.mov_ri(R8, 0);
     }
     em.b.call_sym("fol_rt_eventual_spawn");
+    emit_cleanup_release(em);
     if let Some(res_id) = result {
         em.b.emit_sub_rsp(16);
         em.b.store_gpr_to_mem(RSP, 0, RAX, 8);

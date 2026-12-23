@@ -418,15 +418,22 @@ fn start_task(routine: ptr, argument: ptr, detached: u8) -> void {
     call @pthread_detach
     jmp .done
 .refused:
-    mov r12d, eax
+    mov r13d, eax
     mov edi, 8
     call @__fol_rt_shared_unlock
-    mov eax, r12d
+    mov eax, r13d
 .free:
-    mov r12d, eax
+    mov r13d, eax
     mov rdi, rbx
+    lea rax, [rip + @eventual_main]
+    cmp [rbx + 24], rax
+    jne .unused
+    mov rdi, r12
     call @__fol_rt_heap_free
-    mov edi, r12d
+    mov rdi, rbx
+.unused:
+    call @__fol_rt_heap_free
+    mov edi, r13d
     call @spawn_failed
 .done:
     pop r13; pop r12; pop rbx
@@ -472,20 +479,6 @@ fn eventual_main(event: ptr) -> void {
     push r12
     sub rsp, 8
     mov rbx, $event
-    mov rdi, [rbx + 8]
-    mov rsi, [rbx + 16]
-    mov edx, 1
-    xor ecx, ecx
-    call @__fol_tab_check_item
-    mov rax, [rbx + 16]
-    mov rdi, [rbx + 8]
-    test rdi, rdi
-    jz .ready
-    mov rsi, rax
-    mov edx, 1
-    call @__fol_rt_heap_need
-.ready:
-    mov [rbx + 48], rax
     call @__fol_rt_attempt_inside
     test rax, rax
     jnz .contained
@@ -527,10 +520,28 @@ fn eventual_main(event: ptr) -> void {
     ret
 }
 
+// Allocates the value's storage and calls the routine that fills it.
 fn compute_value(event: ptr) -> void {
-    mov rax, [$event + 32]
-    mov rsi, [$event + 48]
-    mov rdi, [$event + 40]
+    push rbx
+    mov rbx, $event
+    mov rdi, [rbx + 8]
+    mov rsi, [rbx + 16]
+    mov edx, 1
+    xor ecx, ecx
+    call @__fol_tab_check_item
+    mov rax, [rbx + 16]
+    mov rdi, [rbx + 8]
+    test rdi, rdi
+    jz .ready
+    mov rsi, rax
+    mov edx, 1
+    call @__fol_rt_heap_need
+.ready:
+    mov [rbx + 48], rax
+    mov rsi, rax
+    mov rax, [rbx + 32]
+    mov rdi, [rbx + 40]
+    pop rbx
     jmp rax
 }
 
@@ -557,6 +568,8 @@ fn free_eventual(event: ptr) -> void {
     cmp qword ptr [rbx + 8], 0
     je .record
     mov rdi, [rbx + 48]
+    test rdi, rdi
+    jz .record
     call @__fol_rt_heap_free
 .record:
     mov rdi, rbx

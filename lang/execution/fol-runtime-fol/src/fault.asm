@@ -94,6 +94,20 @@ msg_panicked:
     ret
 }
 
+// Notes in the innermost attempt that memory is exhausted, so that its cleanups
+// leave values alone that may be half copied. Returns null.
+.export fn __fol_rt_attempt_exhausted() -> ptr {
+    sub rsp, 8
+    call @__fol_rt_attempt_inside
+    test rax, rax
+    jz .done
+    mov qword ptr [rax + 48], 1
+    xor eax, eax
+.done:
+    add rsp, 8
+    ret
+}
+
 // Switches to an attempt frame, resuming after its call with the flag set.
 fn[naked] __fol_rt_attempt_resume(frame: ptr) -> void {
     mov qword ptr [rdi + 16], 1
@@ -117,16 +131,37 @@ fn[naked] __fol_rt_attempt_resume(frame: ptr) -> void {
     ret
 }
 
-// Leaves an attempt of a thread, ending the closure loans made since it began.
+// Leaves an attempt of a thread: runs the cleanups linked to it, newest first,
+// and ends the closure loans made since it began. A cleanup is unlinked before it
+// runs, so a fault in one goes on with the next.
 fn unwind_attempt(frame: ptr, thread: ptr) -> void {
-    mov rcx, [$frame]
-    mov [$thread + 32], rcx
-    mov rcx, [$frame + 8]
-    cmp rcx, [$thread + 48]
+    push rbx
+    push r12
+    sub rsp, 8
+    mov rbx, $frame
+    mov r12, $thread
+.cleanup:
+    mov rdi, [rbx + 40]
+    test rdi, rdi
+    jz .clean
+    mov rax, [rdi]
+    mov [rbx + 40], rax
+    call [rdi + 8]
+    jmp .cleanup
+.clean:
+    mov rcx, [rbx]
+    mov [r12 + 32], rcx
+    mov rcx, [rbx + 8]
+    cmp rcx, [r12 + 48]
     jae .resume
-    mov [$thread + 48], rcx
+    mov [r12 + 48], rcx
 .resume:
-    jmp @__fol_rt_attempt_resume
+    mov rdi, rbx
+    call @__fol_rt_attempt_resume
+    add rsp, 8
+    pop r12
+    pop rbx
+    ret
 }
 
 // Ends the process after its fault was printed: by SIGABRT, naming the provider

@@ -24,10 +24,11 @@
 }
 
 // Frame on the stack: +0 enclosing frame, +8 closures lent and +24 callbacks
-// running when the attempt began, +16 aborted flag, +32 loud flag.
+// running when the attempt began, +16 aborted flag, +32 loud flag, +40 newest
+// cleanup record of the routines it runs, +48 set once memory was exhausted.
 fn run_attempt(func: ptr, ctx: ptr, loud: u64) -> u8 {
     push rbx; push rbp; push r12; push r13; push r14; push r15
-    sub rsp, 40
+    sub rsp, 56
     mov rbx, $func
     mov r12, $ctx
     mov [rsp + 32], $loud
@@ -38,6 +39,8 @@ fn run_attempt(func: ptr, ctx: ptr, loud: u64) -> u8 {
     mov rcx, [r13 + 48]
     mov [rsp + 8], rcx
     mov qword ptr [rsp + 16], 0
+    mov qword ptr [rsp + 40], 0
+    mov qword ptr [rsp + 48], 0
     mov rcx, [r13 + 72]
     mov [rsp + 24], rcx
     mov [r13 + 32], rsp
@@ -52,7 +55,7 @@ fn run_attempt(func: ptr, ctx: ptr, loud: u64) -> u8 {
 .aborted:
     xor eax, eax
 .done:
-    add rsp, 40
+    add rsp, 56
     pop r15; pop r14; pop r13; pop r12; pop rbp; pop rbx
     ret
 }

@@ -57,6 +57,7 @@ pub fn emit_native_object(
         ctx.arch = Arch::Aarch64;
     }
     ctx.abi_trap_containment = has_abi_exports && !opt_plan.needs_runtime_archive;
+    ctx.contained_cleanup = has_abi_exports && opt_plan.needs_runtime_archive;
     ctx.opt_hints = opt_hints;
     if let Some(linked) = &config.linked_imports {
         ctx.link_imports(linked);
@@ -310,6 +311,8 @@ pub struct ModuleContext<'a> {
     pub opt_hints: super::opt::DirectOptHints,
     pub overflow_checks: bool,
     pub abi_trap_containment: bool,
+    /// Whether routines link cleanup records to the attempt they run in.
+    pub contained_cleanup: bool,
     pub layout: LayoutCache<'a>,
     pub routines: HashMap<LoweredRoutineId, &'a LoweredRoutine>,
     pub routine_packages: HashMap<LoweredRoutineId, &'a PackageIdentity>,
@@ -325,6 +328,8 @@ pub struct ModuleContext<'a> {
     pub closure_thunks: BTreeSet<(LoweredRoutineId, usize)>,
     pub spawn_thunks: BTreeSet<LoweredRoutineId>,
     pub async_thunks: BTreeSet<LoweredRoutineId>,
+    /// Routines whose task arguments need a function that drops them.
+    pub env_drops: BTreeSet<LoweredRoutineId>,
     pub pending_drop_types: Vec<LoweredTypeId>,
     queued_drop_types: BTreeSet<LoweredTypeId>,
     pub pending_drop_recovers: Vec<(Option<LoweredTypeId>, LoweredTypeId)>,
@@ -385,6 +390,7 @@ impl<'a> ModuleContext<'a> {
             opt_hints: super::opt::DirectOptHints::default(),
             overflow_checks,
             abi_trap_containment: false,
+            contained_cleanup: false,
             layout: LayoutCache::new(workspace),
             routines,
             routine_packages,
@@ -400,6 +406,7 @@ impl<'a> ModuleContext<'a> {
             closure_thunks: BTreeSet::new(),
             spawn_thunks: BTreeSet::new(),
             async_thunks: BTreeSet::new(),
+            env_drops: BTreeSet::new(),
             pending_drop_types: Vec::new(),
             queued_drop_types: BTreeSet::new(),
             pending_drop_recovers: Vec::new(),
@@ -522,6 +529,10 @@ impl<'a> ModuleContext<'a> {
 
     pub fn async_thunk_symbol(id: LoweredRoutineId) -> String {
         format!("__fol_async_thunk_{}", id.0)
+    }
+
+    pub fn env_drop_symbol(id: LoweredRoutineId) -> String {
+        format!("__fol_env_drop_{}", id.0)
     }
 
     pub fn drop_type_symbol(id: LoweredTypeId) -> String {

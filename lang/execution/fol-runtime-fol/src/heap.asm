@@ -166,7 +166,7 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
     mov rax, rbp
     jmp .done
 .exhausted:
-    xor eax, eax
+    call @__fol_rt_attempt_exhausted
 .done:
     add rsp, 24
     pop r15; pop r14; pop r13; pop r12; pop rbp; pop rbx
@@ -326,6 +326,6 @@ fn unlock_all() -> void {
     pop r14; pop r13; pop r12; pop rbp; pop rbx
     ret
 .failed:
-    xor eax, eax
+    call @__fol_rt_attempt_exhausted
     jmp .done
 }

@@ -45,6 +45,11 @@ pub fn emit_all_thunks(ctx: &mut ModuleContext<'_>) -> BackendResult<()> {
         let func = emit_async_thunk(ctx, rid)?;
         ctx.text.functions.push(func);
     }
+    let env_ids: Vec<LoweredRoutineId> = ctx.env_drops.iter().copied().collect();
+    for rid in env_ids {
+        let func = emit_env_drop(ctx, rid)?;
+        ctx.text.functions.push(func);
+    }
     Ok(())
 }
 
@@ -108,6 +113,49 @@ fn emit_unpack_env_args(
     }
 }
 
+/// Emits the function that drops the arguments of a task that never started.
+fn emit_env_drop(
+    ctx: &mut ModuleContext<'_>,
+    routine_id: LoweredRoutineId,
+) -> BackendResult<Function> {
+    let abi = ctx.layout.routine_abi(ctx.routine(routine_id)?)?;
+    let (env_size, env_align, env_fields) = ctx.spawn_env_layout(&abi.params)?;
+    let name = ModuleContext::env_drop_symbol(routine_id);
+    let mut b = FnBuilder::new(&name);
+    b.emit_prologue(0);
+    b.mov_rr(RBX, RDI);
+    for (param, &(offset, layout)) in abi.params.iter().zip(&env_fields) {
+        if param.is_mutex {
+            b.load_from_mem(RDI, RBX, offset as i64, layout);
+            b.call_sym("fol_rt_mutex_drop");
+        } else if type_needs_drop(ctx, param.type_id)? {
+            b.lea_base(R10, RBX, offset as i64);
+            emit_drop_value_at(ctx, &mut b, param.type_id, R10)?;
+        }
+    }
+    emit_free_env(&mut b, env_size, env_align);
+    b.emit_epilogue(0);
+    Ok(make_asma_function(name, false, b.items))
+}
+
+/// Frees the argument block at `RBX`.
+fn emit_free_env(b: &mut FnBuilder, env_size: u64, env_align: u64) {
+    if env_size > 0 {
+        b.mov_rr(RDI, RBX);
+        b.mov_ri(RSI, env_size as i64);
+        b.mov_ri(RDX, env_align.max(1) as i64);
+        b.call_sym("fol_rt_free");
+    }
+}
+
+/// Moves the argument block at `RBX` to the stack at `env_off` and frees it.
+fn emit_move_env_to_stack(b: &mut FnBuilder, env_off: i64, env_size: u64, env_align: u64) {
+    b.lea_rbp(R10, env_off);
+    b.emit_copy_bytes(R10, RBX, env_size);
+    emit_free_env(b, env_size, env_align);
+    b.lea_rbp(RBX, env_off);
+}
+
 fn emit_spawn_thunk(
     ctx: &mut ModuleContext<'_>,
     routine_id: LoweredRoutineId,
@@ -135,11 +183,16 @@ fn emit_spawn_thunk(
         0
     };
     let sret_off = -((16 + sret_bytes) as i64);
-    let frame_size = sret_bytes;
+    let moves_env = ctx.contained_cleanup && env_size > 0;
+    let env_bytes = if moves_env { align_up(env_size, 16) } else { 0 };
+    let frame_size = sret_bytes + env_bytes;
 
     let mut b = FnBuilder::new(thunk_name.clone());
     b.emit_prologue(frame_size);
     b.mov_rr(RBX, RDI);
+    if moves_env {
+        emit_move_env_to_stack(&mut b, -((16 + frame_size) as i64), env_size, env_align);
+    }
 
     let out_stack = align_up(callee_abi.stack_arg_bytes, 16);
     if out_stack > 0 {
@@ -204,11 +257,8 @@ fn emit_spawn_thunk(
         }
     }
 
-    if env_size > 0 {
-        b.mov_rr(RDI, RBX);
-        b.mov_ri(RSI, env_size as i64);
-        b.mov_ri(RDX, env_align.max(1) as i64);
-        b.call_sym("fol_rt_free");
+    if !moves_env {
+        emit_free_env(&mut b, env_size, env_align);
     }
 
     b.emit_epilogue(frame_size);
@@ -225,10 +275,16 @@ fn emit_async_thunk(
     let thunk_name = ModuleContext::async_thunk_symbol(routine_id);
     let (env_size, env_align, env_fields) = ctx.spawn_env_layout(&callee_abi.params)?;
 
+    let moves_env = ctx.contained_cleanup && env_size > 0;
+    let frame_size = if moves_env { align_up(env_size, 16) } else { 0 };
+
     let mut b = FnBuilder::new(thunk_name.clone());
-    b.emit_prologue(0);
+    b.emit_prologue(frame_size);
     b.mov_rr(RBX, RDI);
     b.mov_rr(R12, RSI);
+    if moves_env {
+        emit_move_env_to_stack(&mut b, -((16 + frame_size) as i64), env_size, env_align);
+    }
 
     let out_stack = align_up(callee_abi.stack_arg_bytes, 16);
     if out_stack > 0 {
@@ -257,14 +313,11 @@ fn emit_async_thunk(
         }
     }
 
-    if env_size > 0 {
-        b.mov_rr(RDI, RBX);
-        b.mov_ri(RSI, env_size as i64);
-        b.mov_ri(RDX, env_align.max(1) as i64);
-        b.call_sym("fol_rt_free");
+    if !moves_env {
+        emit_free_env(&mut b, env_size, env_align);
     }
 
-    b.emit_epilogue(0);
+    b.emit_epilogue(frame_size);
     Ok(make_asma_function(thunk_name, false, b.items))
 }
 

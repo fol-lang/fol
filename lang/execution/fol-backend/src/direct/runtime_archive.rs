@@ -56,6 +56,7 @@ const LINUX_MODULES: &[(&str, &str)] = runtime_modules![
     "thread",
     "threadkey",
     "attempt",
+    "cleanup",
     "once",
     "rel",
     "relindex",
@@ -382,6 +383,93 @@ mod tests {
         sorted.push(C_HEAP.0);
         sorted.sort_unstable();
         assert_eq!(sorted, on_disk);
+    }
+
+    /// Records are cleaned up newest first and once each, also when one of the
+    /// cleanups faults, and hand over the value they hold.
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn an_attempt_runs_each_cleanup_once() {
+        let Some(cc) = fol_testkit::c_compiler() else {
+            fol_testkit::skip("no C compiler on PATH");
+            return;
+        };
+        let root = fol_testkit::TempFixture::new("runtime_archive_cleanup");
+        fs::create_dir_all(root.path()).unwrap();
+        build_in(root.path());
+        let source = root.path().join("cleanup.c");
+        fs::write(
+            &source,
+            r#"
+#include <stdint.h>
+#include <string.h>
+
+struct record {
+    struct record *link;
+    void (*cleanup)(struct record *);
+    void *attempt, *value;
+    void (*drop)(void *);
+    void *spare;
+    char id;
+};
+
+uint8_t fol_rt_logic_attempt(void (*)(void *), void *);
+void __fol_rt_cleanup_pending(struct record *);
+void __fol_rt_fault(const char *);
+
+static char trace[16];
+static struct record records[3];
+
+static void note(char id) { trace[strlen(trace)] = id; }
+static void drop_value(void *value) { note(*(char *)value); }
+
+static void enter(struct record *record) {
+    __asm__ volatile("call __fol_rt_cleanup_enter" : "+a"(record) : : "r10", "r11", "cc", "memory");
+}
+
+static void clean(struct record *record) {
+    note(record->id);
+    __fol_rt_cleanup_pending(record);
+    if (record->id == '2') __fol_rt_fault("fol runtime fault: in a cleanup");
+}
+
+static void work(void *argument) {
+    for (int i = 0; i < 3; i++) {
+        records[i].cleanup = clean;
+        records[i].id = '1' + i;
+        enter(&records[i]);
+    }
+    records[2].value = "v";
+    records[2].drop = drop_value;
+    if (argument) __fol_rt_fault("fol runtime fault: in the routine");
+}
+
+int main(void) {
+    if (fol_rt_logic_attempt(work, trace)) return 1;
+    if (strcmp(trace, "3v21")) return 2;
+    if (!fol_rt_logic_attempt(work, 0)) return 3;
+    if (strcmp(trace, "3v21")) return 4;
+    work(0);
+    return records[2].attempt ? 5 : 0;
+}
+"#,
+        )
+        .unwrap();
+        let program = root.path().join("cleanup");
+        let link = Command::new(cc)
+            .args(["-mno-red-zone", "-o"])
+            .arg(&program)
+            .arg(&source)
+            .arg(root.path().join("runtime").join(RUNTIME_ARCHIVE_NAME))
+            .args(["-lpthread", "-ldl", "-lm"])
+            .output()
+            .unwrap();
+        assert!(
+            link.status.success(),
+            "{}",
+            String::from_utf8_lossy(&link.stderr)
+        );
+        assert_eq!(Command::new(&program).status().unwrap().code(), Some(0));
     }
 
     #[test]

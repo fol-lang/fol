@@ -19,10 +19,14 @@
     mov rsi, rbx
     mov edi, 1
     call @calloc
+    test rax, rax
+    jz .exhausted
     jmp .done
 .plain:
     mov rdi, rbx
     call @malloc
+    test rax, rax
+    jz .exhausted
     jmp .done
 .aligned:
     mov rdx, rbx
@@ -39,7 +43,7 @@
     mov rax, [rsp + 8]
     jmp .done
 .exhausted:
-    xor eax, eax
+    call @__fol_rt_attempt_exhausted
 .done:
     add rsp, 24
     pop r12; pop rbx
@@ -64,7 +68,7 @@
     call @realloc
     mov r14, rax
     test rax, rax
-    jz .done
+    jz .exhausted
     cmp r13, r12
     jbe .done
     lea rdi, [rax + r12]
@@ -88,6 +92,9 @@
     call @__fol_rt_memcpy
     mov rdi, rbx
     call @free
+    jmp .done
+.exhausted:
+    call @__fol_rt_attempt_exhausted
 .done:
     mov rax, r14
     add rsp, 8
