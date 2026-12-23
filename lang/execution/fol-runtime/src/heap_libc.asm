@@ -6,6 +6,24 @@
 
 .section .text, align=16
 
+// The C library locks its heap itself.
+.export fn __fol_rt_heap_alone() -> void {
+    ret
+}
+
+.export fn __fol_rt_heap_shared() -> void {
+    ret
+}
+
+// Takes a lock of the text heap.
+.export fn __fol_rt_heap_lock(word: ptr) -> void {
+    jmp @__fol_rt_guard_lock
+}
+
+.export fn __fol_rt_heap_unlock(word: ptr) -> void {
+    jmp @__fol_rt_guard_unlock
+}
+
 // Allocates a block, returning null when memory is exhausted.
 .export fn __fol_rt_heap_alloc(size: u64, align: u64, zero: u64) -> ptr {
     push rbx; push r12

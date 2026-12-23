@@ -45,13 +45,28 @@
 .done:
     ret
 .long:
+    cmp rdx, 64
+    ja .longer
+    movdqu xmm0, [rsi]
+    movdqu xmm1, [rsi + 16]
+    movdqu xmm2, [rsi + rdx - 32]
+    movdqu xmm3, [rsi + rdx - 16]
+    movdqu [rdi], xmm0
+    movdqu [rdi + 16], xmm1
+    movdqu [rdi + rdx - 32], xmm2
+    movdqu [rdi + rdx - 16], xmm3
+    ret
+.longer:
     mov rcx, rdi
     sub rcx, rsi
     cmp rcx, rdx
     jb .backward
-    // Copy forward, holding the last 16 bytes back until the end.
-    movdqu xmm1, [rsi + rdx - 16]
-    lea r8, [rdi + rdx - 16]
+    // Copy forward, holding the last 64 bytes back until the end.
+    movdqu xmm4, [rsi + rdx - 64]
+    movdqu xmm5, [rsi + rdx - 48]
+    movdqu xmm6, [rsi + rdx - 32]
+    movdqu xmm7, [rsi + rdx - 16]
+    lea r8, [rdi + rdx - 64]
     mov r9, rsi
     sub r9, rdi
     cmp r9, 64
@@ -60,12 +75,21 @@
     jae .string
 .forward:
     movdqu xmm0, [rsi]
+    movdqu xmm1, [rsi + 16]
+    movdqu xmm2, [rsi + 32]
+    movdqu xmm3, [rsi + 48]
     movdqu [rdi], xmm0
-    add rsi, 16
-    add rdi, 16
+    movdqu [rdi + 16], xmm1
+    movdqu [rdi + 32], xmm2
+    movdqu [rdi + 48], xmm3
+    add rsi, 64
+    add rdi, 64
     cmp rdi, r8
     jb .forward
-    movdqu [r8], xmm1
+    movdqu [r8], xmm4
+    movdqu [r8 + 16], xmm5
+    movdqu [r8 + 32], xmm6
+    movdqu [r8 + 48], xmm7
     ret
 .string:
     mov rcx, rdx

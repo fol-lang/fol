@@ -11,6 +11,9 @@ heap_shards:
 // One once fork takes the shard locks.
 fork_ready:
     .zero 8
+// One while no other thread uses the heaps.
+heap_alone:
+    .zero 8
 
 .section .text, align=16
 
@@ -32,11 +35,85 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
     ret
 }
 
+// Tells the heaps that only this thread uses them until told otherwise.
+.export fn __fol_rt_heap_alone() -> void {
+    mov qword ptr [rip + @heap_alone], 1
+    ret
+}
+
+// Tells the heaps that other threads will use them too.
+.export fn __fol_rt_heap_shared() -> void {
+    mov qword ptr [rip + @heap_alone], 0
+    ret
+}
+
+// Takes a lock of a heap, unless no other thread could want it.
+.export fn __fol_rt_heap_lock(word: ptr) -> void {
+    cmp qword ptr [rip + @heap_alone], 0
+    je .shared
+    ret
+.shared:
+    jmp @__fol_rt_guard_lock
+}
+
+.export fn __fol_rt_heap_unlock(word: ptr) -> void {
+    cmp qword ptr [rip + @heap_alone], 0
+    je .shared
+    ret
+.shared:
+    jmp @__fol_rt_guard_unlock
+}
+
 // Allocates a block, returning null when memory is exhausted. The 16 bytes
 // before the payload hold the block length with its shard in bits 48..56 and
 // its size class in bits 56..64, then the payload's offset in the block.
 // Class 255 marks a block mapped on its own.
 .export fn __fol_rt_heap_alloc(size: u64, align: u64, zero: u64) -> ptr {
+    // Without other threads a small block comes from the first shard.
+    cmp qword ptr [rip + @heap_alone], 0
+    je .general
+    cmp $size, 1008
+    ja .general
+    cmp $align, 16
+    ja .general
+    lea r8, [$size + 31]
+    shr r8, 4
+    lea r9, [rip + @heap_shards]
+    mov r10, r8
+    shl r10, 4
+    mov rcx, r8
+    shl rcx, 56
+    or rcx, r10
+    mov rax, [r9 + r8*8 + 32]
+    test rax, rax
+    jz .fresh
+    mov r11, [rax]
+    mov [r9 + r8*8 + 32], r11
+    mov [rax], rcx
+    mov qword ptr [rax + 8], 16
+    add rax, 16
+    test $zero, $zero
+    jz .taken
+    sub r10, 16
+    jz .taken
+    xorps xmm0, xmm0
+.clear:
+    movups [rax + r10 - 16], xmm0
+    sub r10, 16
+    jnz .clear
+.taken:
+    ret
+.fresh:
+    mov rax, [r9 + 8]
+    lea r11, [rax + r10]
+    cmp r11, [r9 + 16]
+    ja .general
+    mov [r9 + 8], r11
+    mov [rax], rcx
+    mov qword ptr [rax + 8], 16
+    add rax, 16
+    ret
+.general:
     push rbx; push rbp; push r12; push r13; push r14; push r15
     sub rsp, 24
     mov rbx, $size
@@ -83,13 +160,16 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
     mov rcx, 0x9e3779b97f4a7c15
     imul rax, rcx
     shr rax, 60
+    xor ecx, ecx
+    cmp qword ptr [rip + @heap_alone], 0
+    cmovne rax, rcx
     mov r15, rax
     mov rbp, rax
     shl rbp, 10
     lea rcx, [rip + @heap_shards]
     add rbp, rcx
     mov rdi, rbp
-    call @__fol_rt_guard_lock
+    call @__fol_rt_heap_lock
     mov rdx, [rbp + r14*8 + 32]
     test rdx, rdx
     jz .bump
@@ -116,7 +196,7 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
 .carved:
     mov [rsp + 16], rdx
     mov rdi, rbp
-    call @__fol_rt_guard_unlock
+    call @__fol_rt_heap_unlock
     mov rdx, [rsp + 16]
     test rdx, rdx
     jz .exhausted
@@ -175,6 +255,25 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
 
 // Returns a block to its shard's free list or unmaps it.
 .export fn __fol_rt_heap_free(p: ptr) -> void {
+    cmp qword ptr [rip + @heap_alone], 0
+    je .general
+    mov rcx, [$p - 16]
+    mov r8, rcx
+    shr r8, 56
+    cmp r8d, 255
+    je .general
+    mov rsi, $p
+    sub rsi, [$p - 8]
+    shr rcx, 48
+    and ecx, 255
+    shl rcx, 10
+    lea r9, [rip + @heap_shards]
+    add r9, rcx
+    mov rax, [r9 + r8*8 + 32]
+    mov [rsi], rax
+    mov [r9 + r8*8 + 32], rsi
+    ret
+.general:
     push rbx; push r12; push r13
     mov rbx, [$p - 16]
     mov r12, $p
@@ -190,12 +289,12 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
     add rbx, rax
     lea r13, [rbx + rcx*8 + 32]
     mov rdi, rbx
-    call @__fol_rt_guard_lock
+    call @__fol_rt_heap_lock
     mov rax, [r13]
     mov [r12], rax
     mov [r13], r12
     mov rdi, rbx
-    call @__fol_rt_guard_unlock
+    call @__fol_rt_heap_unlock
     jmp .done
 .unmap:
     mov rdi, r12

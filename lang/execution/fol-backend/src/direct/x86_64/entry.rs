@@ -1123,6 +1123,9 @@ pub fn emit_c_main(ctx: &mut ModuleContext<'_>) -> BackendResult<Function> {
     if ctx.plan.needs_runtime_archive {
         b.call_sym("fol_rt_init_args");
         b.call_sym("fol_rt_ignore_sigpipe");
+        if ctx.imports.is_empty() && ctx.smoke_symbol.is_none() {
+            b.call_sym("__fol_rt_heap_alone");
+        }
     }
     b.call_sym("__fol_init_globals");
     if let Some(symbol) = ctx.smoke_symbol.clone() {

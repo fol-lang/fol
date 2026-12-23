@@ -190,7 +190,7 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
     mov r12, $block
     mov r13, $class
     lea rdi, [rip + @segment_lock]
-    call @__fol_rt_guard_lock
+    call @__fol_rt_heap_lock
     cmp r13, 28
     ja .whole
     mov r13d, 65536
@@ -217,7 +217,7 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
     mov r13d, 1048576
 .ready:
     lea rdi, [rip + @segment_lock]
-    call @__fol_rt_guard_unlock
+    call @__fol_rt_heap_unlock
     test r14, r14
     jz .done
     mov rax, 0x10000000000
@@ -277,7 +277,7 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
     lea rbp, [rip + @shards]
     add rbp, rax
     mov rdi, rbp
-    call @__fol_rt_guard_lock
+    call @__fol_rt_heap_lock
     lea rax, [r12 + r12*2]
     lea r14, [rbp + rax*8 + 8]
     mov rbx, [r14]
@@ -299,7 +299,7 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
     test rax, rax
     jnz .carve
     mov rdi, rbp
-    call @__fol_rt_guard_unlock
+    call @__fol_rt_heap_unlock
     lea rdi, [r13 - 8]
     jmp .exhausted
 .advance:
@@ -308,14 +308,14 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
     mov qword ptr [rbx], 1
     inc dword ptr [rbp + 4]
     mov rdi, rbp
-    call @__fol_rt_guard_unlock
+    call @__fol_rt_heap_unlock
     lea rax, [rbx + 8]
 .done:
     pop r14; pop r13; pop r12; pop rbp; pop rbx
     ret
 .large:
     lea rdi, [rip + @segment_lock]
-    call @__fol_rt_guard_lock
+    call @__fol_rt_heap_lock
     lea r12, [rbx + 1048631]
     shr r12, 20
     mov rdi, r12
@@ -329,12 +329,12 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
     mov [rbx + 8], r12
     inc dword ptr [rip + @large_live]
     lea rdi, [rip + @segment_lock]
-    call @__fol_rt_guard_unlock
+    call @__fol_rt_heap_unlock
     lea rax, [rbx + 64]
     jmp .done
 .unmapped:
     lea rdi, [rip + @segment_lock]
-    call @__fol_rt_guard_unlock
+    call @__fol_rt_heap_unlock
     lea rdi, [rbx - 8]
 .exhausted:
     call @__fol_rt_out_of_memory
@@ -408,18 +408,18 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
     ja .large
     mov dword ptr [rbx], 0
     mov rdi, [r12 + 16]
-    call @__fol_rt_guard_lock
+    call @__fol_rt_heap_lock
     mov rcx, [r12 + 24]
     mov rax, [rcx]
     mov [rbx + 8], rax
     mov [rcx], rbx
     mov rdi, [r12 + 16]
     dec dword ptr [rdi + 4]
-    call @__fol_rt_guard_unlock
+    call @__fol_rt_heap_unlock
     jmp .done
 .large:
     lea rdi, [rip + @segment_lock]
-    call @__fol_rt_guard_lock
+    call @__fol_rt_heap_lock
     mov rsi, [r12 + 8]
     lea rdx, [r12 + rsi]
 .forget:
@@ -439,7 +439,7 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
     syscall
     dec dword ptr [rip + @large_live]
     lea rdi, [rip + @segment_lock]
-    call @__fol_rt_guard_unlock
+    call @__fol_rt_heap_unlock
 .done:
     add rsp, 8
     pop r12

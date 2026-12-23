@@ -247,6 +247,7 @@ fn start_thread(handle: ptr, body: ptr, task: ptr) -> i32 {
     mov rbx, $handle
     mov r12, $body
     mov r13, $task
+    call @__fol_rt_heap_shared
     mov rdi, rsp
     call @pthread_attr_init
     test eax, eax
