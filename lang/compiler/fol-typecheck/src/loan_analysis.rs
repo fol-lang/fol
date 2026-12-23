@@ -40,6 +40,8 @@ struct Loan {
     owner: Option<SymbolId>,
     owner_type: Option<CheckedTypeId>,
     mutable: bool,
+    /// The fields that lead from the owner to the lent part.
+    place: Vec<String>,
     /// The record field of the holder that carries the loan, when known.
     field: Option<String>,
     origin: Option<SyntaxOrigin>,
@@ -47,7 +49,18 @@ struct Loan {
 
 impl Loan {
     fn same(&self, other: &Self) -> bool {
-        self.owner == other.owner && self.mutable == other.mutable && self.field == other.field
+        self.owner == other.owner
+            && self.mutable == other.mutable
+            && self.place == other.place
+            && self.field == other.field
+    }
+
+    /// Whether the lent part and another part of the owner share storage.
+    fn overlaps(&self, place: &[String]) -> bool {
+        self.place
+            .iter()
+            .zip(place)
+            .all(|(lent, used)| lent == used)
     }
 }
 
@@ -318,6 +331,36 @@ fn place_root(node: &AstNode) -> Option<&AstNode> {
         } => place_root(operand),
         _ => None,
     }
+}
+
+/// The fields that lead from the root of a place to it, up to the first step
+/// that is not a field.
+fn place_fields(node: &AstNode) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut node = strip_comments(node);
+    loop {
+        node = strip_comments(match node {
+            AstNode::FieldAccess { object, field } => {
+                fields.push(field.clone());
+                object
+            }
+            AstNode::IndexAccess { container, .. }
+            | AstNode::SliceAccess { container, .. }
+            | AstNode::PatternAccess { container, .. } => {
+                fields.clear();
+                container
+            }
+            AstNode::ChannelAccess { channel: inner, .. }
+            | AstNode::OwnershipOp { operand: inner, .. }
+            | AstNode::UnaryOp { operand: inner, .. } => {
+                fields.clear();
+                inner
+            }
+            _ => break,
+        });
+    }
+    fields.reverse();
+    fields
 }
 
 fn identifier_name(node: &AstNode) -> Option<&str> {
@@ -823,12 +866,12 @@ impl<'a> Analysis<'a> {
 
     // ---- Accesses and stores ------------------------------------------------
 
-    /// Refuse an access to `owner` that a live loan of it rules out.
+    /// Refuse an access to a part of `owner` that a live loan of it rules out.
     fn access(
         &self,
         state: &State,
         live: &Live<'_>,
-        owner: SymbolId,
+        (owner, place): (SymbolId, &[String]),
         access: Access<'_>,
         node: &AstNode,
     ) -> Checked<()> {
@@ -836,8 +879,11 @@ impl<'a> Analysis<'a> {
         if borrowed && matches!(access, Access::Move) {
             return Ok(());
         }
-        let blocks =
-            |loan: &Loan| loan.owner == Some(owner) && (access.exclusive() || loan.mutable);
+        let blocks = |loan: &Loan| {
+            loan.owner == Some(owner)
+                && (access.exclusive() || loan.mutable)
+                && loan.overlaps(place)
+        };
         let in_flight = self
             .temporaries
             .iter()
@@ -1084,7 +1130,7 @@ impl<'a> Analysis<'a> {
                 .symbol_type(symbol.id)
                 .and_then(|type_id| self.borrowed(type_id))
             {
-                let loan = self.loan(symbol.id, mutable, None);
+                let loan = self.loan(symbol.id, Vec::new(), mutable, None);
                 state.held.insert(symbol.id, vec![loan]);
             }
         }
@@ -1099,11 +1145,18 @@ impl<'a> Analysis<'a> {
         Ok(())
     }
 
-    fn loan(&self, owner: SymbolId, mutable: bool, origin: Option<SyntaxOrigin>) -> Loan {
+    fn loan(
+        &self,
+        owner: SymbolId,
+        place: Vec<String>,
+        mutable: bool,
+        origin: Option<SyntaxOrigin>,
+    ) -> Loan {
         Loan {
             owner: Some(owner),
             owner_type: self.symbol_type(owner),
             mutable,
+            place,
             field: None,
             origin,
         }
@@ -1314,12 +1367,11 @@ impl<'a> Analysis<'a> {
         match node {
             AstNode::Identifier { .. } => self.read_binding(node, want, state, live),
             AstNode::FieldAccess { object, field } => {
-                let loans = match self.local_symbol(object) {
+                let loans = match self.field_root(node) {
                     Some(symbol) => {
-                        self.access(state, live, symbol, Access::Read, node)?;
-                        let mut loans = state.held.get(&symbol).cloned().unwrap_or_default();
-                        loans.retain(|loan| loan.field.as_ref().is_none_or(|held| held == field));
-                        loans
+                        let place = (symbol, &place_fields(node)[..]);
+                        self.access(state, live, place, Access::Read, node)?;
+                        self.field_loans(object, field, symbol, state)
                     }
                     None => self.eval(object, None, Want::Read, state, live)?,
                 };
@@ -1555,6 +1607,29 @@ impl<'a> Analysis<'a> {
         }
     }
 
+    /// The local that a chain of nothing but fields starts from.
+    fn field_root(&self, node: &AstNode) -> Option<SymbolId> {
+        match strip_comments(node) {
+            AstNode::FieldAccess { object, .. } => self.field_root(object),
+            node => self.local_symbol(node),
+        }
+    }
+
+    /// The loans that a field of a chain can hold.
+    fn field_loans(&self, object: &AstNode, field: &str, root: SymbolId, state: &State) -> Loans {
+        if let AstNode::FieldAccess {
+            object: outer,
+            field,
+        } = strip_comments(object)
+        {
+            let loans = self.field_loans(outer, field, root, state);
+            return untagged(self.keep(loans, self.type_of(object)));
+        }
+        let mut loans = state.held.get(&root).cloned().unwrap_or_default();
+        loans.retain(|loan| loan.field.as_ref().is_none_or(|held| held == field));
+        loans
+    }
+
     fn read_binding(
         &mut self,
         node: &AstNode,
@@ -1570,10 +1645,10 @@ impl<'a> Analysis<'a> {
                 .symbol_type(symbol)
                 .is_some_and(|type_id| ownership_moves_on_transfer(self.typed, type_id));
         if moves {
-            self.access(state, live, symbol, Access::Move, node)?;
+            self.access(state, live, (symbol, &[]), Access::Move, node)?;
             return Ok(state.held.remove(&symbol).unwrap_or_default());
         }
-        self.access(state, live, symbol, Access::Read, node)?;
+        self.access(state, live, (symbol, &[]), Access::Read, node)?;
         Ok(state.held.get(&symbol).cloned().unwrap_or_default())
     }
 
@@ -1589,7 +1664,10 @@ impl<'a> Analysis<'a> {
         let moves = want == Want::Take
             && type_id.is_some_and(|type_id| ownership_moves_on_transfer(self.typed, type_id));
         match self.root_symbol(node).filter(|_| moves) {
-            Some(root) => self.access(state, live, root, Access::Write, node),
+            Some(root) => {
+                let place = (root, &place_fields(node)[..]);
+                self.access(state, live, place, Access::Write, node)
+            }
             None => Ok(()),
         }
     }
@@ -1615,6 +1693,7 @@ impl<'a> Analysis<'a> {
                     owner: None,
                     owner_type,
                     mutable,
+                    place: Vec::new(),
                     field: None,
                     origin,
                 });
@@ -1624,12 +1703,14 @@ impl<'a> Analysis<'a> {
         let Some(symbol) = self.local_symbol(root) else {
             return self.eval(place, None, Want::Read, state, live);
         };
-        self.access(state, live, symbol, Access::Borrow { mutable }, node)?;
+        let fields = place_fields(place);
+        let access = Access::Borrow { mutable };
+        self.access(state, live, (symbol, &fields), access, node)?;
         let mut loans = match strip_comments(place) {
             AstNode::Identifier { .. } => state.held.get(&symbol).cloned().unwrap_or_default(),
             _ => self.eval(place, None, Want::Read, state, live)?,
         };
-        loans.push(self.loan(symbol, mutable, origin));
+        loans.push(self.loan(symbol, fields, mutable, origin));
         Ok(untagged(loans))
     }
 
@@ -1651,11 +1732,12 @@ impl<'a> Analysis<'a> {
         }
         let loans = match (self.local_symbol(operand), self.root_symbol(operand)) {
             (Some(symbol), _) => {
-                self.access(state, live, symbol, Access::Move, node)?;
+                self.access(state, live, (symbol, &[]), Access::Move, node)?;
                 state.held.remove(&symbol).unwrap_or_default()
             }
             (None, Some(root)) => {
-                self.access(state, live, root, Access::Write, node)?;
+                let place = (root, &place_fields(operand)[..]);
+                self.access(state, live, place, Access::Write, node)?;
                 self.eval(operand, None, Want::Read, state, live)?
             }
             (None, None) => self.eval(operand, None, Want::Take, state, live)?,
@@ -1846,15 +1928,16 @@ impl<'a> Analysis<'a> {
             let held = state.held.get(&symbol).cloned().unwrap_or_default();
             match operation {
                 OwnershipOption::Move => {
-                    self.access(state, live, symbol, Access::Move, node)?;
+                    self.access(state, live, (symbol, &[]), Access::Move, node)?;
                     state.held.remove(&symbol);
                 }
                 OwnershipOption::Borrow => {
                     let mutable = capture.mutable;
-                    self.access(state, live, symbol, Access::Borrow { mutable }, node)?;
-                    loans.push(self.loan(symbol, mutable, self.origin(node)));
+                    let access = Access::Borrow { mutable };
+                    self.access(state, live, (symbol, &[]), access, node)?;
+                    loans.push(self.loan(symbol, Vec::new(), mutable, self.origin(node)));
                 }
-                _ => self.access(state, live, symbol, Access::Read, node)?,
+                _ => self.access(state, live, (symbol, &[]), Access::Read, node)?,
             }
             add_loans(&mut loans, untagged(held));
         }
@@ -1911,7 +1994,7 @@ impl<'a> Analysis<'a> {
                 });
                 let mut loans = self.eval_arguments(args, signature, None, state, live)?;
                 if let Some(local) = callee.filter(|symbol| self.frame_of(*symbol).is_some()) {
-                    self.access(state, live, local, Access::Read, node)?;
+                    self.access(state, live, (local, &[]), Access::Read, node)?;
                     let environment = state.held.get(&local).cloned().unwrap_or_default();
                     add_loans(&mut loans, environment);
                 }
@@ -2014,7 +2097,8 @@ impl<'a> Analysis<'a> {
             mutable: true,
         };
         self.temporaries.push(stored.clone());
-        let conflict = self.access(state, live, root, access, node);
+        let place = (root, &place_fields(object)[..]);
+        let conflict = self.access(state, live, place, access, node);
         self.temporaries.pop();
         conflict?;
         let loans = state.held.get(&root).cloned().unwrap_or_default();
@@ -2160,7 +2244,8 @@ impl<'a> Analysis<'a> {
                 method: receiver.method,
                 mutable,
             };
-            self.access(state, live, root, access, object)?;
+            let place = (root, &place_fields(object)[..]);
+            self.access(state, live, place, access, object)?;
         }
         self.borrow(object, object, mutable, state, live)
     }
@@ -2342,7 +2427,8 @@ impl<'a> Analysis<'a> {
             (None, false, None) => (Some(Access::Write), Overwrite::Nothing),
         };
         if let Some(access) = access {
-            self.access(state, live, root, access, target)?;
+            let place = (root, &place_fields(target)[..]);
+            self.access(state, live, place, access, target)?;
         }
         self.store(state, root, loans, overwrite, target)
     }
