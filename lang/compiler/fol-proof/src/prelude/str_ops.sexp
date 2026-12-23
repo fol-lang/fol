@@ -1,4 +1,4 @@
-; UTF-8 string models matching `fol-runtime::std` (`str_byte`, `byte_to_str`,
+; UTF-8 string models matching the runtime (`str_byte`, `byte_to_str`,
 ; `str_sub`, `str_find`, `str_find_from`, and string concatenation).
 
 (def Char.utf8_len () (-> Char Nat)

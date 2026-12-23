@@ -1307,9 +1307,7 @@ pub(crate) fn type_unary_op(
             })?;
         // A deferred (`dfr`/`edf`) block that reads this borrower re-extends its
         // loan to the scope exit where the block runs, so the loan cannot end
-        // early: emitted Rust keeps the reference alive across the give-back and
-        // rejects any interleaving owner access. Reject the early give-back at
-        // the source instead of silently disagreeing with the backend.
+        // early.
         if let Some(deferred_use) = typed.first_deferred_binding_use(symbol) {
             let deferred_origin = deferred_use.origin.clone();
             return Err(TypecheckError::with_origin(
@@ -1324,9 +1322,8 @@ pub(crate) fn type_unary_op(
         // A guard-VALUE binding (`var[mut, bor] guard = ([bor]mux).lock()`)
         // guards its mutex owner; giving the guard back releases the lock early
         // (V3_MEM §8.3: "'[end]guard' or NLL unlocks it"). Lowering emits a
-        // matching `MutexUnlock` (drops the Rust guard now), so a subsequent
-        // spawn/await/blocking-receive/blocking-select is no longer gated and
-        // the emitted Rust still borrow-checks.
+        // matching `MutexUnlock`, so a subsequent
+        // spawn/await/blocking-receive/blocking-select is no longer gated.
         let released_mutex = typed
             .typed_symbol(symbol)
             .is_some_and(|guard_symbol| guard_symbol.is_mutex_guard)

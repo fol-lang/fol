@@ -233,14 +233,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fol-runtime"
-version = "0.7.17"
-dependencies = [
- "fol-logic",
- "fol-testkit",
-]
-
-[[package]]
 name = "fol-self"
 version = "0.7.17"
 dependencies = [

@@ -458,8 +458,8 @@ pub(crate) fn lower_dot_intrinsic_call(
     }
     // A two-operand comparison narrows an entry-variant read to the value it
     // carries, exactly as the `==` operator does. Typecheck already agreed to
-    // the call; without the same narrowing here the operand lowers as the
-    // entry and the emitted Rust compares an enum against an int.
+    // the call; without the same narrowing here the operand would lower as the
+    // entry.
     let comparison_expectations: [Option<LoweredTypeId>; 2] = match args {
         [left, right] if canonical_name != "len" => {
             let left_variant = super::expressions::is_entry_variant_access(

@@ -1317,9 +1317,7 @@ fn aggregates_holding_routine_values_build_and_run() {
 fn higher_order_generic_routines_can_be_called() {
     // `T` was never substituted inside a routine type, so the parameter stayed
     // spelled `fun(): T` while the argument was `fun(): int` and the call was
-    // rejected -- even with an explicit turbofish. Inference had the same hole,
-    // and the generated Rust then used a nested `fn` for the placeholder, which
-    // cannot name the enclosing routine's generic parameter.
+    // rejected -- even with an explicit turbofish. Inference had the same hole.
     let root = write_hosted_app(
         "v3_generic_routine_types",
         "use std: pkg = {\"std\"};\n\
@@ -1520,8 +1518,8 @@ fn constrained_generic_dispatch_reaches_each_conformer_not_a_structural_twin() {
 fn global_constants_accept_a_negated_number() {
     // `-1` parses as a negation OVER a literal, not as a literal, so a global
     // `con` refused it while the same text inside a routine was accepted. This
-    // runs rather than only typechecking, because the initializer is emitted
-    // straight into the generated Rust and a wrong sign there is silent.
+    // runs rather than only typechecking, because a wrong sign in the
+    // emitted initializer is silent.
     let root = write_hosted_app(
         "v3_negative_global_const",
         "use std: pkg = {\"std\"};\n\

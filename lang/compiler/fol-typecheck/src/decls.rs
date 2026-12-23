@@ -2236,9 +2236,9 @@ fn check_standard_conformance(
             }
             // §4.1 recursive `send`/`share` verification: a thread-safe claim on
             // an aggregate is unsound if any TRANSITIVELY nested field is a `fin`
-            // value, `Rc` shared/weak pointer, or borrow (the emitted Rust would
-            // fail its own `Send`/`Sync` bound). The main type pass only checks
-            // direct fields; recurse here where every type is lowered.
+            // value, unsynchronized shared/weak pointer, or borrow. The main type
+            // pass only checks direct fields; recurse here where every type is
+            // lowered.
             let thread_safe_claim = typed.capability_claims(type_symbol_id).and_then(|caps| {
                 if caps.contains("send") {
                     Some("send")
@@ -3235,9 +3235,9 @@ pub(crate) fn checked_type_contains_generic_param(
 
 /// Whether the type mentions a generic parameter that has NOT promised `send`.
 /// One that has is a verified obligation: `send` is owned access (so the actual
-/// carries no borrow), every call site is checked against the actual type, and
-/// the emitted Rust carries `Send + 'static`. Such a value may cross a task
-/// boundary like any concrete owned thread-safe one.
+/// carries no borrow) and every call site is checked against the actual type.
+/// Such a value may cross a task boundary like any concrete owned thread-safe
+/// one.
 pub(crate) fn checked_type_contains_unsendable_generic_param(
     typed: &TypedProgram,
     type_id: CheckedTypeId,
@@ -4505,11 +4505,10 @@ fn checked_type_references_symbol(
 }
 
 /// Whether `type_id` cannot be a set member or map key because it transitively
-/// contains a value with no Rust `Ord`: floats, weak pointers and senders.
-/// Set/map storage is `BTreeSet`/`BTreeMap`-backed, so such a
-/// member/key typechecks but fails the emitted Rust build. The walk descends
-/// through aggregates, nominal bodies, and non-weak pointers (`Rc<T>`/`Box<T>`
-/// are `Ord` only when `T` is), with a `visited` cycle guard.
+/// contains a value without a total order: floats, weak pointers and senders.
+/// Sets and maps keep their members and keys sorted. The walk descends through
+/// aggregates, nominal bodies, and non-weak pointers (ordered only when their
+/// target is), with a `visited` cycle guard.
 fn unorderable_container_member_error(
     typed: &TypedProgram,
     type_id: CheckedTypeId,

@@ -2613,10 +2613,7 @@ fn resolve_fol_type_to_lowered(
 ) -> Result<LoweredTypeId, LoweringError> {
     let builtins = typed_package.program.builtin_types();
     let table = typed_package.program.type_table();
-    // The declared width, not the default one. Reading `int[32]` as `int` was a
-    // real defect: an anonymous routine's signature came out at the default
-    // width while its body used the declared one, so the emitted Rust did not
-    // compile. `find` rather than `intern`, because a width nothing was checked
+    // The declared width, not the default one. `find` rather than `intern`, because a width nothing was checked
     // against is not a type this program has.
     let checked_id = match fol_type {
         FolType::Int { size, signed } => {

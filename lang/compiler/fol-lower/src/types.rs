@@ -103,7 +103,7 @@ pub enum LoweredType {
         key_type: LoweredTypeId,
         value_type: LoweredTypeId,
     },
-    /// `rel[...]`: a `fol_runtime::logic::Relation` of column tuples.
+    /// `rel[...]`: a relation of column tuples.
     Relation {
         columns: Vec<LoweredTypeId>,
     },

@@ -15840,8 +15840,6 @@ fun[] main(): int = {
         );
         assert!(links_records(&library));
         assert!(!links_records(&BackendConfig {
-            target: BackendTarget::DirectDev,
-            mode: BackendMode::BuildArtifact,
             ..BackendConfig::default()
         }));
     }

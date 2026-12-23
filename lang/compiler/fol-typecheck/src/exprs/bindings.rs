@@ -331,8 +331,7 @@ pub(crate) fn type_binding_initializer(
 /// initializer are rejected: a borrow has no owner to loan from, and a heap
 /// allocation has no value to move or clone in. Only a plain `var[mut] slot: T;`
 /// may be declared uninitialized, and definite-initialization then guards its
-/// first use. This closes the Slice A soundness gap where an uninitialized
-/// borrow binding silently became a default value in emitted Rust.
+/// first use.
 fn reject_uninitialized_ownership_binding(
     name: &str,
     borrowing: bool,
