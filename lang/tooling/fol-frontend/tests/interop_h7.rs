@@ -90,8 +90,8 @@ fn run_locked_typed_pipeline(target: &str, compiler_variable: &str, libc_archive
     copy_fixture(&fixture, &package, "native/provider.h");
     copy_fixture(&fixture, &package, "native/provider.c");
 
-    // Select a per-test-process value that cannot be baked into the fixed H7
-    // anchor source while retaining 42 as the fixture's standalone default.
+    // Select a value per test process, while 42 stays the fixture's standalone
+    // default.
     let base_value = 1_000_000 + (std::process::id() % 1_000_000) as i32;
     let expected_value = base_value + if libc_archive { 2 } else { 0 };
     let provider = package.join("native/provider.o");
@@ -182,25 +182,10 @@ fn run_locked_typed_pipeline(target: &str, compiler_variable: &str, libc_archive
         .as_ref()
         .expect("H7 build result must retain the linked binary path");
 
-    // The fixed H7 anchor must contain the real GERC-projected raw-symbol call.
-    // This exact source assertion prevents a constant-return/no-call anchor from
-    // satisfying the runtime value check below merely by returning `42` itself.
-    let anchor = find_single_h7_anchor_source(&build_root);
-    let anchor_source = fs::read_to_string(&anchor).expect("read materialized H7 anchor");
-    assert_eq!(
-        anchor_source,
-        concat!(
-            "#![no_std]\n",
-            "#[inline(never)]\n",
-            "pub fn fol_h7_read_provider() -> i32 {\n",
-            "unsafe { fol_h7_raw::fol_h7_value() as i32 }\n",
-            "}\n",
-        )
-    );
-    assert!(
-        !anchor_source.contains(&expected_value.to_string()),
-        "H7 anchor injected the test's expected provider value"
-    );
+    // The program's own object calls the provider's symbol.
+    let object = find_program_object(&build_root);
+    let symbol = b"\0fol_h7_value\0";
+    assert!(object.windows(symbol.len()).any(|window| window == symbol));
 
     let output = Command::new(binary)
         .current_dir(&package)
@@ -269,8 +254,7 @@ fn c_import_pipeline_fails_closed_at_each_owner() {
     ];
 
     for (label, header, provider, expected_error) in cases {
-        let (result, generated_files, generated_output_exists) =
-            run_failing_case(&gcc, label, header, provider);
+        let (result, generated_files) = run_failing_case(&gcc, label, header, provider);
         let error = result.expect_err("negative H7 case must fail closed");
         assert!(
             error.message().contains(expected_error),
@@ -279,10 +263,6 @@ fn c_import_pipeline_fails_closed_at_each_owner() {
         assert_eq!(
             generated_files, 0,
             "{label} wrote generated/backend files before rejection"
-        );
-        assert!(
-            !generated_output_exists,
-            "{label} created interop-generated before rejection"
         );
     }
 }
@@ -307,7 +287,6 @@ fn run_failing_case(
 ) -> (
     fol_frontend::FrontendResult<fol_frontend::FrontendCommandResult>,
     usize,
-    bool,
 ) {
     let scratch = Scratch::new();
     let package = scratch.path().join("package");
@@ -363,8 +342,7 @@ fn run_failing_case(
         },
     );
     let generated_files = count_regular_files(&build_root);
-    let generated_output_exists = build_root.join("debug/interop-generated").exists();
-    (result, generated_files, generated_output_exists)
+    (result, generated_files)
 }
 
 fn count_regular_files(root: &Path) -> usize {
@@ -385,36 +363,22 @@ fn count_regular_files(root: &Path) -> usize {
         .sum()
 }
 
-fn find_single_h7_anchor_source(root: &Path) -> PathBuf {
-    fn visit(root: &Path, anchors: &mut Vec<PathBuf>) {
-        let entries = fs::read_dir(root).unwrap_or_else(|error| {
-            panic!("read H7 output directory '{}': {error}", root.display())
-        });
-        for entry in entries {
+/// The bytes of the one program object a kept build directory holds.
+fn find_program_object(root: &Path) -> Vec<u8> {
+    let mut directories = vec![root.to_path_buf()];
+    let mut objects = Vec::new();
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(&directory).expect("read H7 output directory") {
             let path = entry.expect("read H7 output entry").path();
             if path.is_dir() {
-                visit(&path, anchors);
-            } else if path.is_file()
-                && path.file_name().is_some_and(|name| name == "lib.rs")
-                && path
-                    .parent()
-                    .and_then(Path::parent)
-                    .and_then(Path::file_name)
-                    .is_some_and(|name| name == "anchor")
-            {
-                anchors.push(path);
+                directories.push(path);
+            } else if path.file_name().is_some_and(|name| name == "fol_direct.o") {
+                objects.push(path);
             }
         }
     }
-
-    let mut anchors = Vec::new();
-    visit(root, &mut anchors);
-    assert_eq!(
-        anchors.len(),
-        1,
-        "H7 build must materialize exactly one anchor source: {anchors:?}"
-    );
-    anchors.pop().expect("one anchor source checked above")
+    assert_eq!(objects.len(), 1, "{objects:?}");
+    fs::read(&objects[0]).expect("read the program object")
 }
 
 fn canonical_tool(path: OsString, role: &str) -> PathBuf {

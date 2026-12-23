@@ -31,6 +31,24 @@ fn system_expat() -> Option<(PathBuf, PathBuf)> {
     if library.is_file() && Path::new("/usr/include/expat.h").is_file() {
         return Some((library, PathBuf::from("/usr/include")));
     }
+    // The Nix dev shell names its own copies in the compiler wrapper's flags.
+    let flagged = |variable: &str, prefix: &str, file: &str| {
+        let flags = [variable.to_string(), format!("{variable}_FOR_BUILD")]
+            .map(|name| std::env::var(name).unwrap_or_default())
+            .join(" ");
+        let mut directories = flags
+            .split_whitespace()
+            .map(|it| it.trim_start_matches(prefix));
+        directories
+            .find(|it| Path::new(it).join(file).is_file())
+            .map(PathBuf::from)
+    };
+    if let (Some(library), Some(include)) = (
+        flagged("NIX_LDFLAGS", "-L", "libexpat.so"),
+        flagged("NIX_CFLAGS_COMPILE", "-isystem", "expat.h"),
+    ) {
+        return Some((library.join("libexpat.so"), include));
+    }
     // Nix keeps the library and the headers in the package's own outputs.
     let listing = Command::new("sh")
         .args([
