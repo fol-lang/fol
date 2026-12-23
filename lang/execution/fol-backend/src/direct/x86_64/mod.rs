@@ -331,6 +331,8 @@ pub struct ModuleContext<'a> {
     pub async_thunks: BTreeSet<LoweredRoutineId>,
     /// Routines whose task arguments need a function that drops them.
     pub env_drops: BTreeSet<LoweredRoutineId>,
+    /// How many places of the values of a type own memory.
+    pub owned_parts: HashMap<LoweredTypeId, usize>,
     pub pending_drop_types: Vec<LoweredTypeId>,
     queued_drop_types: BTreeSet<LoweredTypeId>,
     pub pending_drop_recovers: Vec<(Option<LoweredTypeId>, LoweredTypeId)>,
@@ -408,6 +410,7 @@ impl<'a> ModuleContext<'a> {
             spawn_thunks: BTreeSet::new(),
             async_thunks: BTreeSet::new(),
             env_drops: BTreeSet::new(),
+            owned_parts: HashMap::new(),
             pending_drop_types: Vec::new(),
             queued_drop_types: BTreeSet::new(),
             pending_drop_recovers: Vec::new(),

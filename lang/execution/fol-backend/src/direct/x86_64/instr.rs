@@ -4589,9 +4589,69 @@ fn type_needs_clone_inner(
     }
 }
 
+/// The number of parts of a type from which it is copied and released by
+/// routines that the program shares.
+const SHARED_PARTS: usize = 4;
+
+/// Roughly how many places of a value own memory.
+fn owned_parts(ctx: &mut ModuleContext<'_>, type_id: LoweredTypeId) -> BackendResult<usize> {
+    let resolved = ctx.layout.resolve_type_id(type_id)?;
+    if let Some(&known) = ctx.owned_parts.get(&resolved) {
+        return Ok(known);
+    }
+    let mut parts = 0;
+    let mut within: Vec<LoweredTypeId> = Vec::new();
+    match ctx.workspace.type_table().get(resolved) {
+        Some(LoweredType::Builtin(LoweredBuiltinType::Str) | LoweredType::Routine(_)) => parts = 1,
+        Some(LoweredType::Builtin(_) | LoweredType::Borrowed { .. }) | None => {}
+        Some(LoweredType::Pointer { shared, weak, .. }) => {
+            parts = if *shared || *weak { 1 } else { 3 };
+        }
+        Some(LoweredType::Optional { inner } | LoweredType::Error { inner: Some(inner) }) => {
+            within.push(*inner);
+        }
+        Some(LoweredType::Record { fields, .. }) => within.extend(fields.values()),
+        Some(LoweredType::ForeignRecord { fields, .. }) => {
+            within.extend(fields.iter().map(|(_, ty)| *ty));
+        }
+        Some(LoweredType::Entry { variants }) => within.extend(variants.values().flatten()),
+        Some(LoweredType::Array { element_type, .. }) => within.push(*element_type),
+        Some(_) => parts = 3,
+    }
+    for ty in within {
+        parts += owned_parts(ctx, ty)?;
+    }
+    ctx.owned_parts.insert(resolved, parts);
+    Ok(parts)
+}
+
 /// Deep-clones a value from `[src_reg]` into `[dst_reg]`, duplicating any nested
 /// `Vector`/`Sequence`/`Owned`/`Set`/`Map` buffers and incrementing all `Rc`/`Weak` refcounts.
 pub fn emit_deep_clone_value_at(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    type_id: LoweredTypeId,
+    dst_reg: u8,
+    src_reg: u8,
+) -> BackendResult<()> {
+    let resolved = ctx.layout.resolve_type_id(type_id)?;
+    let is_vector = matches!(
+        ctx.workspace.type_table().get(resolved),
+        Some(LoweredType::Vector { .. } | LoweredType::Sequence { .. })
+    );
+    if !is_vector && owned_parts(ctx, type_id)? < SHARED_PARTS {
+        return emit_clone_body(ctx, b, type_id, dst_reg, src_reg);
+    }
+    let symbol = ctx.queue_clone_type(type_id)?;
+    let spare = if dst_reg == RAX { RCX } else { RAX };
+    b.mov_rr(spare, src_reg);
+    b.mov_rr(RDI, dst_reg);
+    b.mov_rr(RSI, spare);
+    b.call_sym(symbol);
+    Ok(())
+}
+
+fn emit_clone_body(
     ctx: &mut ModuleContext<'_>,
     b: &mut FnBuilder,
     type_id: LoweredTypeId,
@@ -5115,8 +5175,10 @@ pub fn emit_deep_clone_value_at(
                         Operand::Mem(mem_base(R11, 0, Some(64))),
                     );
                     b.mov_ri(RDX, stride as i64);
-                    b.emit2("imul", Operand::Reg(reg64(RCX)), Operand::Reg(reg64(RDX)));
-                    b.emit_copy_bytes_dynamic(R10, R11, RCX);
+                    b.emit2("imul", Operand::Reg(reg64(RDX)), Operand::Reg(reg64(RCX)));
+                    b.mov_rr(RDI, R10);
+                    b.mov_rr(RSI, R11);
+                    b.call_sym("__fol_rt_move");
                 } else {
                     // Loop cloning each element: [rsp+0]=idx, [rsp+8]=len, [rsp+16]=dst_buf, [rsp+24]=src_buf
                     b.emit_sub_rsp(32);
@@ -5247,22 +5309,36 @@ pub fn emit_deep_clone_value_at(
                 Operand::Reg(reg64(R10)),
                 Operand::Mem(mem_rsp(0, Some(64))),
             );
-            b.emit_zero_bytes(R10, rec.size);
+            b.emit2(
+                "mov",
+                Operand::Reg(reg64(R11)),
+                Operand::Mem(mem_rsp(8, Some(64))),
+            );
+            b.emit_copy_bytes(R10, R11, rec.size);
             for field in &rec.fields {
-                if field.layout.size > 0 {
-                    b.emit2(
-                        "mov",
-                        Operand::Reg(reg64(R10)),
-                        Operand::Mem(mem_rsp(0, Some(64))),
-                    );
+                if field.layout.size == 0 {
+                    continue;
+                }
+                let clones = type_needs_clone(ctx, field.type_id)?;
+                if !clones && !type_needs_drop(ctx, field.type_id)? {
+                    continue;
+                }
+                b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(R10)),
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                );
+                b.lea_base(R10, R10, field.offset as i64);
+                if clones {
                     b.emit2(
                         "mov",
                         Operand::Reg(reg64(R11)),
                         Operand::Mem(mem_rsp(8, Some(64))),
                     );
-                    b.lea_base(R10, R10, field.offset as i64);
                     b.lea_base(R11, R11, field.offset as i64);
                     emit_deep_clone_value_at(ctx, b, field.type_id, R10, R11)?;
+                } else {
+                    emit_rc_inc_value_at(ctx, b, field.type_id, R10)?;
                 }
             }
         }
@@ -5771,6 +5847,21 @@ pub fn emit_rc_inc_value_at(
     type_id: LoweredTypeId,
     addr_reg: u8,
 ) -> BackendResult<()> {
+    if owned_parts(ctx, type_id)? < SHARED_PARTS || !type_needs_drop(ctx, type_id)? {
+        return emit_rc_inc_body(ctx, b, type_id, addr_reg);
+    }
+    let symbol = ctx.queue_inc_type(type_id)?;
+    b.mov_rr(RDI, addr_reg);
+    b.call_sym(symbol);
+    Ok(())
+}
+
+fn emit_rc_inc_body(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    type_id: LoweredTypeId,
+    addr_reg: u8,
+) -> BackendResult<()> {
     if !type_needs_drop(ctx, type_id)? {
         return Ok(());
     }
@@ -6082,6 +6173,21 @@ fn emit_rc_inc_recoverable_at(
 }
 
 pub fn emit_drop_value_at(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    type_id: LoweredTypeId,
+    addr_reg: u8,
+) -> BackendResult<()> {
+    if owned_parts(ctx, type_id)? < SHARED_PARTS || !type_needs_drop(ctx, type_id)? {
+        return emit_drop_body(ctx, b, type_id, addr_reg);
+    }
+    let symbol = ctx.queue_drop_type(type_id)?;
+    b.mov_rr(RDI, addr_reg);
+    b.call_sym(symbol);
+    Ok(())
+}
+
+fn emit_drop_body(
     ctx: &mut ModuleContext<'_>,
     b: &mut FnBuilder,
     type_id: LoweredTypeId,
@@ -6678,7 +6784,7 @@ pub fn emit_all_type_helpers(ctx: &mut ModuleContext<'_>) -> BackendResult<()> {
             let mut b = FnBuilder::new(sym.clone());
             b.emit_prologue(0);
             b.mov_rr(R10, RDI);
-            emit_drop_value_at(ctx, &mut b, ty, R10)?;
+            emit_drop_body(ctx, &mut b, ty, R10)?;
             b.emit_epilogue(0);
             ctx.text
                 .functions
@@ -6725,7 +6831,7 @@ pub fn emit_all_type_helpers(ctx: &mut ModuleContext<'_>) -> BackendResult<()> {
             let mut b = FnBuilder::new(sym.clone());
             b.emit_prologue(0);
             b.mov_rr(R10, RDI);
-            emit_rc_inc_value_at(ctx, &mut b, ty, R10)?;
+            emit_rc_inc_body(ctx, &mut b, ty, R10)?;
             b.emit_epilogue(0);
             ctx.text
                 .functions
@@ -6737,7 +6843,7 @@ pub fn emit_all_type_helpers(ctx: &mut ModuleContext<'_>) -> BackendResult<()> {
             b.emit_prologue(0);
             b.mov_rr(R10, RDI);
             b.mov_rr(R11, RSI);
-            emit_deep_clone_value_at(ctx, &mut b, ty, R10, R11)?;
+            emit_clone_body(ctx, &mut b, ty, R10, R11)?;
             b.emit_epilogue(0);
             ctx.text
                 .functions

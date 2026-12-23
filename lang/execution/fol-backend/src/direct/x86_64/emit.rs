@@ -760,34 +760,6 @@ impl FnBuilder {
         }
     }
 
-    /// Copies dynamic byte count in `count_reg` from `[src_reg]` to `[dst_reg]`.
-    pub fn emit_copy_bytes_dynamic(&mut self, dst_reg: u8, src_reg: u8, count_reg: u8) {
-        let done_lbl = self.fresh_label("dcpy_done");
-        let loop_lbl = self.fresh_label("dcpy");
-        self.emit2(
-            "test",
-            Operand::Reg(reg64(count_reg)),
-            Operand::Reg(reg64(count_reg)),
-        );
-        self.jcc_label("jz", done_lbl.clone());
-        self.label(loop_lbl.clone());
-        self.emit2(
-            "mov",
-            Operand::Reg(reg8(RAX)),
-            Operand::Mem(mem_base(src_reg, 0, Some(8))),
-        );
-        self.emit2(
-            "mov",
-            Operand::Mem(mem_base(dst_reg, 0, Some(8))),
-            Operand::Reg(reg8(RAX)),
-        );
-        self.emit2("add", Operand::Reg(reg64(src_reg)), Operand::Imm(1));
-        self.emit2("add", Operand::Reg(reg64(dst_reg)), Operand::Imm(1));
-        self.emit2("sub", Operand::Reg(reg64(count_reg)), Operand::Imm(1));
-        self.jcc_label("jnz", loop_lbl);
-        self.label(done_lbl);
-    }
-
     /// Emits IEEE-754 NaN-safe float comparison of `xmm0` and `xmm1`, result 0/1 in `al`.
     pub fn emit_float_cmp(&mut self, bits: u16, op: FloatCmpOp) {
         self.emit_float_cmp_regs(bits, op, 0, 1);
