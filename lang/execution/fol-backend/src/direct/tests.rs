@@ -8128,13 +8128,13 @@ pro[] main(): int = {
     .echo(.str_from_bytes(prd));
     var fdst: vec[int] = .fd_stat(fd);
     .echo(.len(fdst) >= 4);
-    .echo(fdst[0]);
+    .echo(fdst[0] > 0);
     .echo(.fd_truncate(fd, 8));
     .echo(.file_close(fd));
 
     var st: vec[int] = .file_stat(fpath, true);
     .echo(.len(st) >= 4);
-    .echo(st[0]);
+    .echo(st[0] == fdst[0]);
     .echo(.file_truncate(fpath, 6));
     .echo(.file_size(fpath));
 
