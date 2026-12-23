@@ -242,7 +242,7 @@ pub fn emit_native_object(
 fn emission_failure(step: &str, error: &dyn std::fmt::Display) -> BackendError {
     BackendError::new(
         BackendErrorKind::EmissionFailure,
-        format!("direct backend {step} failed: {error}"),
+        format!("{step} failed: {error}"),
     )
 }
 

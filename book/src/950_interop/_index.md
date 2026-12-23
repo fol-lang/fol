@@ -1209,6 +1209,5 @@ hand-edited manifest is refused rather than compared.
 into a release archive carrying the headers, libraries, manifests, a
 `CHECKSUMS.sha256` any consumer can verify with `sha256sum -c`, a `PROVENANCE`
 record, and an `SBOM` naming the pinned components that measured the layouts.
-It refuses a prefix containing Rust sources or a Cargo manifest rather than
-filtering them out: those are not part of a C interface, and a prefix holding
-them is a bug worth reporting rather than papering over.
+It refuses a prefix containing assembly or object files, the intermediate files
+of a build, rather than leaving them out.

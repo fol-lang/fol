@@ -18363,8 +18363,6 @@ pro[] main(): int = {
     fs::write(&entry, source).unwrap();
     let session = BackendSession::new(lowered_workspace_from_entry_path(&entry));
     let cfg = BackendConfig {
-        target: BackendTarget::DirectDev,
-        mode: BackendMode::BuildArtifact,
         ..BackendConfig::default()
     };
     let out = fol_testkit::TempFixture::new("endless_default_out");

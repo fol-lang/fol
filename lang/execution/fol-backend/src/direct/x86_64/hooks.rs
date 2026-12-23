@@ -85,7 +85,7 @@ pub fn emit_intrinsic_call(
         }
         other => Err(BackendError::new(
             BackendErrorKind::Unsupported,
-            format!("unsupported intrinsic '.{other}' in direct backend"),
+            format!("unsupported intrinsic '.{other}'"),
         )),
     }
 }
@@ -989,7 +989,7 @@ pub fn emit_runtime_hook(
             } else {
                 Err(BackendError::new(
                     BackendErrorKind::Unsupported,
-                    format!("runtime hook '.{other}' is unsupported in direct backend"),
+                    format!("runtime hook '.{other}' is unsupported"),
                 ))
             }
         }
@@ -1175,7 +1175,7 @@ fn emit_print_hook(
     } else if matches!(target, PrintTarget::WriteErr) {
         return Err(BackendError::new(
             BackendErrorKind::Unsupported,
-            "write_err requires a str operand in direct backend",
+            "write_err requires a str operand",
         ));
     } else if let Some(signed_128) = ctx.int128_signedness(peeled_ty)? {
         helpers::emit_load_128(ctx, em, arg_id, RDI, RSI)?;

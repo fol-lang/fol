@@ -434,7 +434,7 @@ fn link_direct_dev_binary_inner(
             return Err(BackendError::new(
                 BackendErrorKind::BuildFailure,
                 format!(
-                    "direct backend archive via '{ar_bin}' failed:\nstdout:\n{}\nstderr:\n{}",
+                    "archiving with '{ar_bin}' failed:\nstdout:\n{}\nstderr:\n{}",
                     String::from_utf8_lossy(&output.stdout).trim(),
                     String::from_utf8_lossy(&output.stderr).trim()
                 ),
@@ -541,7 +541,7 @@ fn link_direct_dev_binary_inner(
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         let summary = crate::link_failure::summarize(&stderr)
-            .unwrap_or_else(|| format!("direct backend link via '{cc}' failed"));
+            .unwrap_or_else(|| format!("linking with '{cc}' failed"));
         let recorded = crate::link_failure::record_output(
             &direct_dir.join("link-error.log"),
             &stdout,
@@ -964,7 +964,7 @@ pub fn patch_elf64_symbol_visibility(
     {
         return Err(BackendError::new(
             BackendErrorKind::EmissionFailure,
-            "direct backend visibility patch requires a valid little-endian ELF64 object",
+            "hiding symbols requires a valid little-endian ELF64 object",
         ));
     }
 

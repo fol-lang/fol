@@ -395,8 +395,8 @@ impl std::fmt::Display for ResolveTargetError {
             Self::ExperimentalTarget(target) => write!(
                 f,
                 "machine target '{target}' is experimental and is not built by V4; \
-                 the certified targets are {}",
-                super::target::certified_target_spellings().join(", ")
+                 the targets it builds for are {}",
+                super::target::buildable_target_spellings().join(", ")
             ),
         }
     }
@@ -887,6 +887,15 @@ mod fact_tests {
         assert_eq!(mingw.archive_file_name("core"), "libcore.a");
         assert_eq!(mingw.shared_library_file_name("core"), "core.dll");
     }
+}
+
+/// The triples of every target programs can be built for.
+pub fn buildable_target_spellings() -> Vec<&'static str> {
+    TARGETS
+        .iter()
+        .filter(|facts| facts.tier != TargetTier::Experimental)
+        .map(|facts| facts.rust_triple)
+        .collect()
 }
 
 /// The canonical spellings of every certified target, for diagnostics.

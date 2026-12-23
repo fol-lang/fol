@@ -826,7 +826,7 @@ impl fmt::Display for DirectIneligibleReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "direct backend ineligible ({}): {}",
+            "this program cannot be built ({}): {}",
             self.code, self.message
         )
     }
@@ -1166,13 +1166,13 @@ pub fn check_wasm32_direct_eligibility(
     if config.fol_model != crate::BackendFolModel::Core {
         return Err(DirectIneligibleReason::new(
             "wasm32-fol-model",
-            "browser Wasm direct backend requires core FOL model",
+            "browser modules require the core FOL model",
         ));
     }
     if config.board().is_some() || config.abi_exports.is_some() || !config.sanitizers.is_empty() {
         return Err(DirectIneligibleReason::new(
             "wasm32-config",
-            "browser Wasm direct backend rejects boards, C ABI exports, and sanitizers",
+            "browser modules reject boards, C ABI exports, and sanitizers",
         ));
     }
     check_pure_fol_object_entry_eligibility(session, config, TargetArch::Wasm32)
@@ -1317,7 +1317,7 @@ fn check_workspace_eligibility(
         };
         return Err(DirectIneligibleReason::new(
             code,
-            format!("{name} direct backend requires a pure-FOL workspace without runtime archive"),
+            format!("{name} programs cannot use values or operations of the hosted runtime"),
         ));
     }
 
@@ -1373,7 +1373,7 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
         return Err(DirectIneligibleReason::new(
             "target-arch",
             format!(
-                "target '{}' architecture is not supported by the direct backend",
+                "target '{}' architecture is not supported",
                 config.machine_target.as_str()
             ),
         ));
@@ -1391,7 +1391,7 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
         if is_pure_fol_arch(config.machine_target.arch()) {
             return Err(DirectIneligibleReason::new(
                 "abi-exports-arch",
-                "C ABI export surfaces in the direct backend require x86_64 or aarch64",
+                "C ABI export surfaces require x86_64 or aarch64",
             ));
         }
         if !matches!(
@@ -1798,8 +1798,8 @@ impl<'a> EligibilityChecker<'a> {
                                 return Err(DirectIneligibleReason::new(
                                     "entry-param-type",
                                     format!(
-                                        "entry routine '{}' parameter type {:?} is unsupported for CLI parsing",
-                                        entry_routine.name, param_ty
+                                        "a parameter of '{}' cannot be read from a command-line argument; its type must be a number, bol, chr or str",
+                                        entry_routine.name
                                     ),
                                 ));
                             }
@@ -2205,7 +2205,7 @@ impl<'a> EligibilityChecker<'a> {
             return Err(DirectIneligibleReason::new(
                 "asm-unsupported-wasm32",
                 format!(
-                    "asm routine '{}' is unsupported in wasm32 direct backend",
+                    "asm routine '{}' is unsupported on this target",
                     routine.name
                 ),
             ));
@@ -2699,7 +2699,7 @@ impl<'a> EligibilityChecker<'a> {
                 if is_pure_fol_arch(self.arch) && *b == LoweredBuiltinType::Str {
                     return Err(DirectIneligibleReason::new(
                         "pure-fol-str",
-                        "strings are unsupported in pure-FOL direct backend",
+                        "strings are unsupported on this target",
                     ));
                 }
             }
@@ -2751,7 +2751,7 @@ impl<'a> EligibilityChecker<'a> {
                 return Err(DirectIneligibleReason::new(
                     "global-storage-type",
                     format!(
-                        "global storage type {:?} is not statically initializable in direct backend",
+                        "global storage type {:?} is not statically initializable",
                         ty
                     ),
                 ));
@@ -2788,7 +2788,7 @@ impl<'a> EligibilityChecker<'a> {
             LoweredOperand::Str(_) if is_pure_fol_arch(self.arch) => {
                 Err(DirectIneligibleReason::new(
                     "pure-fol-str",
-                    "string literals are unsupported in pure-FOL direct backend",
+                    "string literals are unsupported on this target",
                 ))
             }
             LoweredOperand::Int(_)
@@ -2832,7 +2832,7 @@ impl<'a> EligibilityChecker<'a> {
                 if is_pure_fol_arch(self.arch) {
                     return Err(DirectIneligibleReason::new(
                         "pure-fol-unsupported-instr",
-                        "TypeNameOf is unsupported in pure-FOL direct backend",
+                        "TypeNameOf is unsupported on this target",
                     ));
                 }
             }
@@ -2840,7 +2840,7 @@ impl<'a> EligibilityChecker<'a> {
                 if is_pure_fol_arch(self.arch) {
                     return Err(DirectIneligibleReason::new(
                         "pure-fol-unsupported-instr",
-                        "ConsumeOwned is unsupported in pure-FOL direct backend",
+                        "ConsumeOwned is unsupported on this target",
                     ));
                 }
                 self.needs_runtime_archive = true;
@@ -2892,7 +2892,7 @@ impl<'a> EligibilityChecker<'a> {
                 ) {
                     return Err(DirectIneligibleReason::new(
                         "slice-unsupported-container",
-                        "slice access requires a sized array, vector, or sequence container in direct backend",
+                        "slice access requires a sized array, vector, or sequence container",
                     ));
                 }
                 self.needs_runtime_archive = true;
@@ -2977,7 +2977,7 @@ impl<'a> EligibilityChecker<'a> {
                 if is_pure_fol_arch(self.arch) {
                     return Err(DirectIneligibleReason::new(
                         "pure-fol-unsupported-instr",
-                        "FinalizeEach is unsupported in pure-FOL direct backend",
+                        "FinalizeEach is unsupported on this target",
                     ));
                 }
                 if matches!(
@@ -3053,7 +3053,7 @@ impl<'a> EligibilityChecker<'a> {
                     other => {
                         return Err(DirectIneligibleReason::new(
                             "intrinsic-unsupported",
-                            format!("intrinsic '.{other}' is unsupported in direct backend"),
+                            format!("intrinsic '.{other}' is unsupported"),
                         ));
                     }
                 }
@@ -3075,10 +3075,7 @@ impl<'a> EligibilityChecker<'a> {
                 if !device_hook && !is_supported_runtime_hook(entry.name) {
                     return Err(DirectIneligibleReason::new(
                         "runtime-hook-unsupported",
-                        format!(
-                            "runtime hook '.{}' is not in direct backend C-ABI allowlist",
-                            entry.name
-                        ),
+                        format!("runtime hook '.{}' is not known to the backend", entry.name),
                     ));
                 }
                 if !arity_matches(entry.arity, args.len()) {
@@ -3115,7 +3112,7 @@ impl<'a> EligibilityChecker<'a> {
                     return Err(DirectIneligibleReason::new(
                         "runtime-hook-int128",
                         format!(
-                            "runtime hook '.{}' on 128-bit integers is unsupported in direct backend",
+                            "runtime hook '.{}' on 128-bit integers is unsupported",
                             entry.name
                         ),
                     ));
@@ -3140,7 +3137,7 @@ impl<'a> EligibilityChecker<'a> {
                     if entry.name == "write_err" && !self.is_str_type(operand_ty)? {
                         return Err(DirectIneligibleReason::new(
                             "write-err-non-str",
-                            "runtime hook '.write_err' requires a str operand in direct backend",
+                            "runtime hook '.write_err' requires a str operand",
                         ));
                     }
                     if matches!(entry.name, "echo" | "write")
@@ -3174,7 +3171,7 @@ impl<'a> EligibilityChecker<'a> {
                         return Err(DirectIneligibleReason::new(
                             "pure-fol-unsupported-hook",
                             format!(
-                                "runtime hook '.{}' is unsupported in pure-FOL direct backend",
+                                "runtime hook '.{}' is unsupported on this target",
                                 entry.name
                             ),
                         ));
@@ -3182,7 +3179,7 @@ impl<'a> EligibilityChecker<'a> {
                     if entry.name == "assert" && args.len() > 1 {
                         return Err(DirectIneligibleReason::new(
                             "pure-fol-unsupported-hook",
-                            "runtime hook '.assert' with message string is unsupported in pure-FOL direct backend",
+                            "runtime hook '.assert' with message string is unsupported on this target",
                         ));
                     }
                 } else if !(is_pure_inline_hook(entry.name)
@@ -3362,7 +3359,7 @@ impl<'a> EligibilityChecker<'a> {
                             return Err(DirectIneligibleReason::new(
                                 "pure-fol-unsupported-binop",
                                 format!(
-                                    "binary op {:?} on {:?} is unsupported in pure-FOL direct backend",
+                                    "binary op {:?} on {:?} is unsupported on this target",
                                     op, lhs
                                 ),
                             ));
@@ -3622,7 +3619,7 @@ impl<'a> EligibilityChecker<'a> {
             LoweredInstrKind::ConstraintCall { .. } => {
                 return Err(DirectIneligibleReason::new(
                     "instr-constraint-call",
-                    "unmonomorphized constraint calls are unsupported in direct backend",
+                    "unmonomorphized constraint calls are unsupported",
                 ));
             }
         }
@@ -3697,14 +3694,14 @@ impl<'a> EligibilityChecker<'a> {
                 if is_pure_fol_arch(self.arch) && b == LoweredBuiltinType::Str {
                     return Err(DirectIneligibleReason::new(
                         "pure-fol-str",
-                        "strings are unsupported in pure-FOL direct backend",
+                        "strings are unsupported on this target",
                     ));
                 }
             }
             LoweredType::GenericParameter { name } => {
                 return Err(DirectIneligibleReason::new(
                     "type-generic-param",
-                    format!("generic parameter '{name}' is unsupported in direct backend"),
+                    format!("generic parameter '{name}' is unsupported"),
                 ));
             }
             LoweredType::ForeignHandle { alias, domain } => {
@@ -3782,7 +3779,7 @@ impl<'a> EligibilityChecker<'a> {
             LoweredType::Array { size: None, .. } => {
                 return Err(DirectIneligibleReason::new(
                     "type-unsized-array",
-                    "unsized array types are unsupported in direct backend",
+                    "unsized array types are unsupported",
                 ));
             }
             LoweredType::Owned { inner } => {
@@ -3793,7 +3790,7 @@ impl<'a> EligibilityChecker<'a> {
                 let [element_type] = member_types.as_slice() else {
                     return Err(DirectIneligibleReason::new(
                         "type-set-heterogeneous",
-                        "heterogeneous sets are unsupported in direct backend",
+                        "heterogeneous sets are unsupported",
                     ));
                 };
                 if self.type_contains_concurrency_handle(*element_type, &mut HashSet::new()) {
@@ -4474,7 +4471,7 @@ impl<'a> EligibilityChecker<'a> {
         if self.arch != TargetArch::X86_64 && !self.links_import(&fc.alias) {
             return Err(DirectIneligibleReason::new(
                 "instr-foreign-call",
-                "foreign calls are supported only on x86_64 in direct backend",
+                "foreign calls are supported only on x86_64",
             ));
         }
         if fc.symbol.is_empty() {

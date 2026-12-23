@@ -156,11 +156,10 @@ asm[inline] ror4(x: int[64]): int[64] = {
 On Linux targets an `asm[inline]` routine is currently emitted as an ordinary
 function and called like any other `asm` routine.
 
-Board images and the Cortex-M static library do not link separate assembly
-functions, so there the expansion is required: an `asm` routine must be marked
-`asm[inline]` and qualify for it, or have a FOL `fallback`. A routine that
-performs calls, touches the stack, or declares feature-gated arms does not
-qualify.
+The `qemu-virt-rv64` board image takes the `riscv64` arm of an `asm` routine in
+the same way, as long as the arm is not feature-gated. There is no arm for the
+Cortex-M processors, so on `mps2-an386` and in the Cortex-M static library an
+`asm` routine needs a FOL `fallback`.
 
 ## Standalone `.asm` modules
 

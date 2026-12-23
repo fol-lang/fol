@@ -109,7 +109,7 @@ pub fn emit_riscv64_object(
     let mut assembled = asma::assemble_module(&module).map_err(|error| {
         BackendError::new(
             BackendErrorKind::EmissionFailure,
-            format!("direct backend riscv64 assembly failed: {error}"),
+            format!("riscv64 assembly failed: {error}"),
         )
     })?;
 
@@ -141,7 +141,7 @@ pub fn emit_riscv64_object(
     asma::object::emit_object(&assembled, TargetSpec::RISCV64_ELF).map_err(|error| {
         BackendError::new(
             BackendErrorKind::EmissionFailure,
-            format!("direct backend riscv64 ELF emission failed: {error}"),
+            format!("riscv64 ELF emission failed: {error}"),
         )
     })
 }

@@ -102,7 +102,7 @@ pub fn emit_direct_dev_binary_with_plan(
         other => {
             return Err(BackendError::new(
                 BackendErrorKind::Unsupported,
-                format!("direct backend does not support architecture {:?}", other),
+                format!("architecture {:?} is not supported", other),
             ));
         }
     };

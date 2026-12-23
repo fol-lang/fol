@@ -3771,7 +3771,7 @@ fn emit_instruction(
         } => hooks::emit_runtime_hook(ctx, em, instr, *intrinsic, args),
         other => Err(BackendError::new(
             BackendErrorKind::Unsupported,
-            format!("instruction {:?} is unsupported in direct backend", other),
+            format!("instruction {:?} is unsupported", other),
         )),
     }
 }
@@ -4610,7 +4610,7 @@ pub fn emit_deep_clone_value_at(
             let [element_type] = member_types.as_slice() else {
                 return Err(BackendError::new(
                     BackendErrorKind::Unsupported,
-                    "heterogeneous sets are unsupported in direct backend",
+                    "heterogeneous sets are unsupported",
                 ));
             };
             let element_type = *element_type;
@@ -5929,7 +5929,7 @@ pub fn emit_drop_value_at(
             let [element_type] = member_types.as_slice() else {
                 return Err(BackendError::new(
                     BackendErrorKind::Unsupported,
-                    "heterogeneous sets are unsupported in direct backend",
+                    "heterogeneous sets are unsupported",
                 ));
             };
             let element_type = *element_type;
@@ -7324,10 +7324,7 @@ fn emit_container_mutate(
         other => {
             return Err(BackendError::new(
                 BackendErrorKind::Unsupported,
-                format!(
-                    "container operation {:?} unsupported in direct backend",
-                    other
-                ),
+                format!("container operation {:?} unsupported", other),
             ));
         }
     }

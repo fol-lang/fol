@@ -1226,7 +1226,7 @@ impl<'a> LayoutCache<'a> {
             }
             LoweredType::Array { size: None, .. } => Err(BackendError::new(
                 BackendErrorKind::Unsupported,
-                "unsized array type is unsupported in direct backend",
+                "unsized array type is unsupported",
             )),
             LoweredType::Vector { .. } | LoweredType::Sequence { .. } => Ok(TypeLayout {
                 size: 24,
@@ -1343,7 +1343,7 @@ impl<'a> LayoutCache<'a> {
             }
             LoweredType::GenericParameter { .. } => Err(BackendError::new(
                 BackendErrorKind::Unsupported,
-                format!("type {:?} is unsupported in direct backend", ty),
+                format!("type {:?} is unsupported", ty),
             )),
         };
 

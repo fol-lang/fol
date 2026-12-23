@@ -83,8 +83,8 @@ Valid modes:
 |-----------------|-------------------------------------------------------------------------|
 | `debug`         | Light optimization; every runtime check stays                           |
 | `release-safe`  | Full optimization with safety checks (the release mode for C ABI, Wasm, freestanding) |
-| `release-fast`  | `release-safe` without overflow checks on `+`, `-`, and `*`, which wrap; pure hosted FOL artifacts only |
-| `release-small` | Currently the same code as `release-safe`; pure hosted FOL artifacts only |
+| `release-fast`  | `release-safe` without overflow checks on `+`, `-`, and `*`, which wrap, also in exported C routines; hosted artifacts only |
+| `release-small` | Currently the same code as `release-safe`; hosted artifacts only          |
 
 Default: `debug`. A `fol code ... --release` request supplies
 `release-safe` when no explicit optimize value is present. An explicit

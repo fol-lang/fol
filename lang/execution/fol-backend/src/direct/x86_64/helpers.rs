@@ -563,7 +563,7 @@ fn emit_cmp_or_ord_fn(
             let [element_type] = member_types.as_slice() else {
                 return Err(BackendError::new(
                     BackendErrorKind::Unsupported,
-                    "heterogeneous sets are unsupported in direct backend",
+                    "heterogeneous sets are unsupported",
                 ));
             };
             let element_type = *element_type;
@@ -1404,7 +1404,7 @@ pub fn emit_fmt_type_fn(
             let [element_type] = member_types.as_slice() else {
                 return Err(BackendError::new(
                     BackendErrorKind::Unsupported,
-                    "heterogeneous sets are unsupported in direct backend",
+                    "heterogeneous sets are unsupported",
                 ));
             };
             let element_type = *element_type;
