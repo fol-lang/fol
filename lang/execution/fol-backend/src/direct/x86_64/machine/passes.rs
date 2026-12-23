@@ -404,8 +404,8 @@ impl Simplifier {
                     return true;
                 }
                 let swaps = matches!(kind, Alu::Add | Alu::And | Alu::Or | Alu::Xor);
-                if let (Alu::And, Arg::Imm(mask @ (0xff | 0xffff | 0xffff_ffff)), false) =
-                    (kind, second, flags || bits < 32)
+                if let (Alu::And, Some(mask @ (0xff | 0xffff | 0xffff_ffff)), false) =
+                    (kind, self.constant(second), flags || bits < 32)
                 {
                     if gpr(first) && bits as u32 >= mask.count_ones() {
                         *ins = Ins {
