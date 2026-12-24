@@ -600,9 +600,13 @@ impl<'a> Analysis<'a> {
         }
     }
 
+    /// Whether `symbol` borrows from an owner that outlives it. The loans of a
+    /// mutex guard end with the guard.
     fn symbol_is_borrowed(&self, symbol: SymbolId) -> bool {
-        self.symbol_type(symbol)
-            .is_some_and(|type_id| self.borrowed(type_id).is_some())
+        !self.is_mutex_guard(symbol)
+            && self
+                .symbol_type(symbol)
+                .is_some_and(|type_id| self.borrowed(type_id).is_some())
     }
 
     fn lifetime(&self, type_id: CheckedTypeId) -> Option<&'a str> {
@@ -795,10 +799,8 @@ impl<'a> Analysis<'a> {
             return true;
         };
         // What an owned value borrows itself has loans of its own.
-        let owned = loan.span == Span::Owner
-            && loan
-                .owner
-                .is_some_and(|owner| !self.symbol_is_borrowed(owner));
+        let owned =
+            loan.span == Span::Owner && loan.owner.is_some() && self.borrowed(owner_type).is_none();
         let kind = if owned {
             Kind::Stored
         } else {
@@ -1239,6 +1241,50 @@ impl<'a> Analysis<'a> {
             }
             None => error,
         }
+    }
+
+    fn is_mutex_guard(&self, symbol: SymbolId) -> bool {
+        self.typed
+            .typed_symbol(symbol)
+            .is_some_and(|symbol| symbol.is_mutex_guard)
+    }
+
+    /// Refuse to end a mutex guard while a borrow taken through it is used later.
+    fn check_guard_end(
+        &self,
+        guard: SymbolId,
+        node: &AstNode,
+        state: &State,
+        live: &Live<'_>,
+    ) -> Checked<()> {
+        if !self.is_mutex_guard(guard) {
+            return Ok(());
+        }
+        let used = state.held.iter().find_map(|(holder, loans)| {
+            loans
+                .iter()
+                .find(|loan| {
+                    let field = loan.field.as_deref();
+                    loan.owner == Some(guard) && self.live_use(*holder, field, live).is_some()
+                })
+                .map(|loan| (*holder, loan))
+        });
+        let Some((holder, loan)) = used else {
+            return Ok(());
+        };
+        let message = format!(
+            "mutex guard '{}' cannot end here, because '{}' still borrows the locked value and is used later; finish with '{}' first, or copy the fields it needs",
+            self.name(guard),
+            self.name(holder),
+            self.name(holder)
+        );
+        Err(self.error(
+            TypecheckErrorKind::Ownership,
+            message,
+            node,
+            loan,
+            "borrow created here",
+        ))
     }
 
     // ---- Accesses and stores ------------------------------------------------
@@ -2248,6 +2294,7 @@ impl<'a> Analysis<'a> {
                 UnaryOperator::GiveBack => {
                     if let Some(symbol) = self.local_symbol(operand) {
                         state.held.remove(&symbol);
+                        self.check_guard_end(symbol, node, state, live)?;
                     }
                     Ok(Loans::new())
                 }
@@ -2514,6 +2561,9 @@ impl<'a> Analysis<'a> {
                 self.detach(node, &mut loans);
             }
             self.copy_out(node, slot, &mut loans)?;
+        }
+        if self.is_mutex_guard(symbol) {
+            loans.push(self.loan(symbol, Vec::new(), false, self.origin(node)));
         }
         Ok(loans)
     }
