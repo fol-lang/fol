@@ -292,7 +292,13 @@ mod tests {
     fn lsp_stdio_loop_handles_initialize_and_exit() {
         let initialize = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}";
         let exit = "{\"jsonrpc\":\"2.0\",\"method\":\"exit\",\"params\":null}";
-        let input = format!("{}{}", lsp_message(initialize), lsp_message(exit));
+        let shutdown = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}";
+        let input = format!(
+            "{}{}{}",
+            lsp_message(initialize),
+            lsp_message(shutdown),
+            lsp_message(exit)
+        );
         let mut output = Vec::new();
         crate::lsp::run_lsp_stdio_with_io(
             Cursor::new(input.into_bytes()),
@@ -362,11 +368,13 @@ mod tests {
         })
         .to_string();
         let exit = "{\"jsonrpc\":\"2.0\",\"method\":\"exit\",\"params\":null}";
+        let shutdown = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"shutdown\"}";
         let input = format!(
-            "{}{}{}{}",
+            "{}{}{}{}{}",
             lsp_message(initialize),
             lsp_message(&did_open),
             lsp_message(&completion),
+            lsp_message(shutdown),
             lsp_message(exit)
         );
 

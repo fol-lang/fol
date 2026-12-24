@@ -99,6 +99,31 @@ pub(super) fn analyze_document_semantics_with_options<'a>(
     open_documents: impl IntoIterator<Item = &'a EditorDocument>,
     defer_proofs: bool,
 ) -> EditorResult<SemanticSnapshot> {
+    let mut snapshot = analyze_sources(document, mapping, open_documents, defer_proofs)?;
+    let is_build_document = mapping
+        .document_path
+        .file_name()
+        .is_some_and(|name| name == "build.fol");
+    let has_errors = snapshot
+        .compiler_diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.severity == fol_diagnostics::Severity::Error);
+    if let (true, false, Some(root)) = (is_build_document, has_errors, &mapping.package_root) {
+        if let Err(error) = crate::workspace::evaluate_build_text(root, &document.text) {
+            let diagnostic = error.to_diagnostic();
+            snapshot.diagnostics.push(diagnostic_to_lsp(&diagnostic));
+            snapshot.compiler_diagnostics.push(diagnostic);
+        }
+    }
+    Ok(snapshot)
+}
+
+fn analyze_sources<'a>(
+    document: &EditorDocument,
+    mapping: &EditorWorkspaceMapping,
+    open_documents: impl IntoIterator<Item = &'a EditorDocument>,
+    defer_proofs: bool,
+) -> EditorResult<SemanticSnapshot> {
     #[cfg(test)]
     ANALYZE_DOCUMENT_SEMANTICS_CALLS.with(|cell| cell.set(cell.get() + 1));
 

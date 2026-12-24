@@ -4,6 +4,7 @@ mod completion;
 mod completion_namespaced;
 mod completion_plain;
 mod example_models;
+mod frontend_hardening;
 mod helpers;
 mod lifecycle;
 mod logic;
