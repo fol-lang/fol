@@ -665,7 +665,11 @@ impl<'a> Encoder<'a> {
     }
 
     fn two(&mut self, name: &str, one: Operand, two: Operand) {
-        self.out.push(inst2(name, one, two));
+        self.out.push(match name {
+            "divpd" => packed(0x5e, one, two),
+            "sqrtpd" => packed(0x51, one, two),
+            _ => inst2(name, one, two),
+        });
     }
 
     fn write(&mut self, ins: &Ins, flags: bool) {
@@ -931,6 +935,22 @@ impl<'a> Encoder<'a> {
         }
         self.two(name, to, from);
     }
+}
+
+/// An operation on both halves of a register that the assembler has no name
+/// for, written like a product with another number in it.
+fn packed(number: u8, to: Operand, from: Operand) -> FunctionItem {
+    const PRODUCT: [u8; 2] = [0x0f, 0x59];
+    let product = inst2("mulpd", to, from);
+    let trial = super::super::make_asma_function("trial".to_string(), false, vec![product.clone()]);
+    let Ok(trial) = asma::arch::assemble_function(&trial) else {
+        return product;
+    };
+    let mut bytes = trial.bytes;
+    if let Some(at) = bytes.windows(2).position(|part| part == PRODUCT) {
+        bytes[at + 1] = number;
+    }
+    FunctionItem::Data(DataItem::Bytes(bytes))
 }
 
 fn vector_move(bits: u16) -> &'static str {

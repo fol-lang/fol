@@ -1,0 +1,31 @@
+use std: pkg = {"std"};
+
+fun[] distance(x: flt, y: flt): flt = {
+    return .sqrt(x * x + y * y);
+};
+
+pro[] main(): int = {
+    var[mut] rate: arr[flt, 4] = {1.5, 2.5, 3.5, 4.5};
+    var[mut] turn: int = 0;
+    loop (turn < 6) {
+        var by: flt = .int_to_flt(turn + 1);
+        rate[0] = rate[2] / by;
+        rate[1] = rate[3] / by;
+        .echo(rate[0]);
+        .echo(rate[1]);
+        var one: flt = .sqrt(rate[0] * rate[0] + 0.5);
+        var two: flt = .sqrt(rate[1] * rate[1] + 0.5);
+        var three: flt = 0.25 / (one * two);
+        rate[2] = rate[2] + three;
+        rate[3] = rate[3] - one / two;
+        .echo(one);
+        .echo(two);
+        .echo(rate[2]);
+        .echo(rate[3]);
+        .echo(distance(one, two));
+        turn = turn + 1;
+    };
+    .echo(.sqrt(0.0 * (0.0 - 1.0)));
+    .echo(.sqrt(rate[0] - 100.0));
+    return 0;
+};

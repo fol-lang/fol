@@ -26,6 +26,7 @@ mod sign;
 mod split;
 mod ssa;
 mod table;
+mod twins;
 
 use super::super::layout::{ParamLoc, ReturnLoc, RoutineAbi};
 use super::super::runtime_archive::runtime_sources;
@@ -240,6 +241,9 @@ pub fn optimize(
     select::share_constants(&mut code);
     shape::search(&mut code);
     pack::pack(&mut code);
+    if twins::join(&mut code) {
+        passes::hoist(&mut code);
+    }
     frame::drop_stores(&mut code);
     shape::sink_loads(&mut code);
     shape::sink_clears(&mut code);

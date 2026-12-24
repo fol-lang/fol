@@ -127,6 +127,16 @@ fn routines_that_call_themselves_return_the_same() {
 }
 
 #[test]
+fn roots_and_quotients_in_pairs_are_the_same() {
+    compare("floats.fol", 101);
+}
+
+#[test]
+fn quotients_kept_side_by_side_are_the_same() {
+    compare("shares.fol", 0);
+}
+
+#[test]
 fn growing_vectors_keep_their_elements() {
     compare("vectors.fol", 0);
 }

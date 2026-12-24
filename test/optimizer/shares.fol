@@ -1,0 +1,25 @@
+use std: pkg = {"std"};
+
+typ Rate: rec = {
+    var one: flt;
+    var two: flt;
+};
+
+pro[] share(rates[mut, bor]: vec[Rate], by: flt): non = {
+    rates[1].one = rates[1].one / by;
+    rates[1].two = rates[1].two / by;
+};
+
+pro[] main(): int = {
+    var[mut] rates: vec[Rate] = {};
+    rates.push({ one = 7.5, two = 2.25 });
+    rates.push({ one = 1.5, two = 9.25 });
+    var[mut] turn: int = 0;
+    loop (turn < 5) {
+        share([mut, bor]rates, .int_to_flt(turn) + 0.75);
+        .echo(rates[1].one);
+        .echo(rates[1].two);
+        turn = turn + 1;
+    };
+    return 0;
+};
