@@ -1,0 +1,48 @@
+pf 1.5=[1.5]
+ bad=false
+pf nan=[-99.5]
+ bad=true
+pf inf=[-99.5]
+ bad=true
+pf =[-99.5]
+ bad=true
+pf 1e999=[-99.5]
+ bad=true
+pf -0.0=[-0]
+ bad=false
+pf 1x=[-99.5]
+ bad=true
+pf 0x1p3=[-99.5]
+ bad=true
+pf 1_0=[-99.5]
+ bad=true
+pf +1=[1]
+ bad=false
+pf infinity=[-99.5]
+ bad=true
+pf 1e-999=[0]
+ bad=false
+pf  1=[-99.5]
+ bad=true
+pu 0=false
+0
+pu 18446744073709551615=false
+18446744073709551615
+pu 18446744073709551616=true
+0
+pu 18446744073709551620=true
+0
+pu 99999999999999999999999=true
+0
+pu =true
+0
+pu -1=true
+0
+pu +1=true
+0
+pu 000000000000000000000000007=false
+7
+pu 1 =true
+0
+pu é=true
+0

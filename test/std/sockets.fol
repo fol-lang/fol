@@ -1,0 +1,100 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] e(name: str): non = {
+    var k: int = std::os::error_kind();
+    std::io::write("   " + name + " kind=" + .int_to_str(k) + " " + std::os::error() + "\n");
+    return;
+};
+
+pro[] main(): int = {
+    var hi: int = 9223372036854775807;
+    var lo: int = 0 - hi - 1;
+    var l: int = .tcp_listen("127.0.0.1:0");
+    var a: str = .tcp_local_addr(l);
+    var c: int = std::os::tcp_connect_timeout(a, 2000);
+    b("c", c > 0);
+    var v: int = .tcp_accept(l);
+    n("tr0", .len(std::os::tcp_try_read_bytes(v, 10)));
+    e("wb");
+    n("w", std::os::tcp_write_bytes(c, .str_bytes("hello")));
+    s("r", .str_from_bytes(std::os::tcp_read_bytes(v, 3)));
+    s("tr", .str_from_bytes(std::os::tcp_try_read_bytes(v, 10)));
+    n("tw", std::os::tcp_try_write_bytes(v, .str_bytes("abcd"), 2));
+    s("rc", .str_from_bytes(std::os::tcp_read_bytes(c, 100)));
+    n("tw-", std::os::tcp_try_write_bytes(v, .str_bytes("abcd"), 9));
+    e("tw-");
+    n("tw--", std::os::tcp_try_write_bytes(v, .str_bytes("abcd"), -1));
+    e("tw--");
+    n("r0", .len(std::os::tcp_read_bytes(c, 0)));
+    e("r0");
+    n("rh", .len(std::os::tcp_read_bytes(c, hi)));
+    e("rh");
+    var bigv: vec[u8] = .str_bytes(std::strn::repeat("a", 65537));
+    n("big", std::os::tcp_write_bytes(c, bigv));
+    e("big");
+    n("nd", std::os::sock_set_opt(c, std::os::OPT_TCP_NODELAY, 1));
+    n("nd", std::os::sock_get_opt(c, std::os::OPT_TCP_NODELAY));
+    n("op-", std::os::sock_set_opt(c, 77, 1));
+    e("op-");
+    .tcp_close(c);
+    n("eof", .len(std::os::tcp_read_bytes(v, 10)));
+    e("eof");
+    .tcp_close(v);
+    n("wc", std::os::tcp_write_bytes(v, .str_bytes("x")));
+    e("wc");
+    .tcp_close(l);
+    n("ref", std::os::tcp_connect_timeout(a, 500));
+    e("ref");
+    n("cb", std::os::tcp_connect_timeout("nonsense", 500));
+    e("cb");
+    n("ct", std::os::tcp_connect_timeout(a, 0));
+    e("ct");
+    n("cp", std::os::tcp_connect_timeout("127.0.0.1:99999", 10));
+    e("cp");
+    var u: int = .udp_bind("127.0.0.1:0");
+    var u2: int = .udp_bind("127.0.0.1:0");
+    s("ua", std::strn::sub(.tcp_local_addr(u), 0, 10));
+    e("ua");
+    n("ub", std::os::udp_send_bytes(u2, "bad", .str_bytes("x")));
+    e("ub");
+    n("ul", .len(std::os::udp_recv_bytes(u, 0)));
+    e("ul");
+    return 0;
+};

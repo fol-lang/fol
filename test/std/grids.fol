@@ -1,0 +1,80 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] main(): int = {
+    var lo: int = 0 - 9223372036854775807 - 1;
+    var hi: int = 9223372036854775807;
+    if (lo > hi) {
+        n("x", hi);
+    };
+    vi("mk", std::grid::make(2, 2, 7));
+    vi("m0", std::grid::make(0, 5, 7));
+    vi("m-", std::grid::make(-1, lo, 7));
+    var g: vec[int] = {1,2,3,4,5,6};
+    n("c", std::grid::cell(g, 3, 1, 1, -9));
+    n("c1", std::grid::cell(g, 3, 2, 0, -9));
+    n("c2", std::grid::cell(g, 3, hi, hi, -9));
+    n("c3", std::grid::cell(g, 0, 0, 0, -9));
+    n("c4", std::grid::cell(g, lo, 0, 0, -9));
+    n("c5", std::grid::cell(g, hi, 0, 5, -9));
+    n("c6", std::grid::cell(g, hi, 1, 0, -9));
+    n("c7", std::grid::cell(g, 3, -1, 5, -9));
+    vi("p", std::grid::put(g, 3, 1, 2, 0));
+    vi("p1", std::grid::put(g, 3, 9, 2, 0));
+    vi("p2", std::grid::put(g, 0, 0, 0, 0));
+    vi("r", std::grid::row_of(g, 3, 1, 0));
+    vi("r1", std::grid::row_of(g, 4, 1, 0));
+    vi("r2", std::grid::row_of(g, 3, -1, 0));
+    vi("r3", std::grid::row_of(g, -3, 0, 0));
+    vi("k", std::grid::column_of(g, 3, 2, 1, 0));
+    vi("k1", std::grid::column_of(g, 3, 4, 1, 0));
+    vi("k2", std::grid::column_of(g, 3, 2, 3, 0));
+    vi("k3", std::grid::column_of(g, 3, lo, 1, 0));
+    vi("nb", std::grid::neighbours(g, 3, 0, 0, 0));
+    vi("nb1", std::grid::neighbours(g, 3, 1, 1, 0));
+    vi("nb2", std::grid::neighbours(g, 3, hi, hi, 0));
+    vi("nb3", std::grid::neighbours(g, 3, lo, lo, 0));
+    var e: vec[int] = {};
+    vi("nbe", std::grid::neighbours(e, 0, 0, 0, 0));
+    n("of", std::grid::offset(3, 1, 1));
+    b("ib", std::grid::in_bounds(3, 2, 1, 2));
+    b("ib1", std::grid::in_bounds(3, 2, 2, 2));
+    b("ib2", std::grid::in_bounds(3, 2, -1, 2));
+    return 0;
+};

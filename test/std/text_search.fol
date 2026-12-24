@@ -1,0 +1,115 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] main(): int = {
+    var lo: int = 0 - 9223372036854775807 - 1;
+    var hi: int = 9223372036854775807;
+    if (lo > hi) {
+        n("x", hi);
+    };
+    var u: str = "h\u{e9}llo w\u{f6}rld \u{65e5}\u{672c}";
+    s("sub", std::strn::sub(u, 0, 2));
+    s("sub2", std::strn::sub(u, -3, 5));
+    s("sub3", std::strn::sub(u, 2, hi));
+    s("sub4", std::strn::sub(u, hi, hi));
+    s("sub5", std::strn::sub(u, lo, hi));
+    s("sub6", std::strn::sub(u, 3, lo));
+    s("sub7", std::strn::sub(u, 3, -1));
+    n("byte", std::strn::byte_at(u, 0));
+    n("byte1", std::strn::byte_at(u, -1));
+    n("byte2", std::strn::byte_at(u, hi));
+    n("byte3", std::strn::byte_at(u, lo));
+    n("byte4", std::strn::byte_at("", 0));
+    s("fb", std::strn::from_byte(65));
+    s("fb2", std::strn::from_byte(200));
+    s("fb3", std::strn::from_byte(-1));
+    s("fb4", std::strn::from_byte(256));
+    s("fb5", std::strn::from_byte(hi));
+    n("fb0", .len(std::strn::from_byte(0)));
+    n("find", std::strn::find(u, "w"));
+    n("find e", std::strn::find(u, ""));
+    n("find ee", std::strn::find("", ""));
+    n("find long", std::strn::find("a", "aaaa"));
+    n("ff", std::strn::find_from(u, "l", 4));
+    n("ff-", std::strn::find_from(u, "h", -5));
+    n("ffhi", std::strn::find_from(u, "h", hi));
+    n("ffmid", std::strn::find_from(u, "l", 2));
+    n("ffe", std::strn::find_from("abc", "", 3));
+    n("ffe4", std::strn::find_from("abc", "", 4));
+    n("fflo", std::strn::find_from("abc", "b", lo));
+    s("rep", std::strn::replace("aaa", "a", "bb"));
+    s("rep0", std::strn::replace("abc", "", "-"));
+    s("rep1", std::strn::replace("", "", "-"));
+    s("rep2", std::strn::replace("", "a", "-"));
+    s("rep3", std::strn::replace("aaaa", "aa", "a"));
+    n("li", std::strn::last_index_of("abcabc", "bc"));
+    n("li2", std::strn::last_index_of("abc", ""));
+    n("li3", std::strn::last_index_of("", ""));
+    n("li4", std::strn::last_index_of("a", "aaa"));
+    n("li5", std::strn::last_index_of(u, "\u{672c}"));
+    b("c", std::strn::contains("abc", ""));
+    b("sw", std::strn::starts_with("abc", ""));
+    b("ew", std::strn::ends_with("abc", ""));
+    b("sw2", std::strn::starts_with("\u{e9}", "\u{e8}"));
+    b("ew2", std::strn::ends_with("a\u{e9}", "\u{e9}"));
+    b("ew3", std::strn::ends_with("\u{129}", "\u{e9}"));
+    b("sw3", std::strn::starts_with("ab", "abc"));
+    b("em", std::strn::is_empty(""));
+    b("em2", std::strn::is_empty(" "));
+    n("cm", std::strn::count_matches("aaaa", "aa"));
+    n("cm0", std::strn::count_matches("aaaa", ""));
+    n("cm1", std::strn::count_matches("", "a"));
+    s("t", std::strn::trim(" \t\r\n x y \u{a0}\u{3000}"));
+    s("ts", std::strn::trim_start(" \u{3000}\u{2003}x "));
+    s("te", std::strn::trim_end(" x \u{3000}\u{85}"));
+    s("t0", std::strn::trim("   "));
+    s("ts0", std::strn::trim_start("  "));
+    s("te0", std::strn::trim_end("  "));
+    s("te1", std::strn::trim_end(""));
+    s("tv", std::strn::trim("\u{b}\u{c}x\u{b}"));
+    s("tz", std::strn::trim("\u{200b}x"));
+    s("sp", std::strn::strip_prefix("aab", "a"));
+    s("sp1", std::strn::strip_prefix("a", "a"));
+    s("ss", std::strn::strip_suffix("abb", "b"));
+    s("ss1", std::strn::strip_suffix("ab", "abc"));
+    s("ss2", std::strn::strip_suffix("ab", ""));
+    b("isb", std::strn::is_space_byte(11));
+    b("isb9", std::strn::is_space_byte(9));
+    return 0;
+};

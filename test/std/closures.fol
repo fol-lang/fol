@@ -1,0 +1,85 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+fun[] even(v: int): bol = {
+    return v % 2 == 0;
+};
+
+fun[] tx(v: int): str = {
+    return "<" + std::fmt::int_to_str(v) + ">";
+};
+
+fun[] add(c: str, v: int): str = {
+    return c + std::fmt::int_to_str(v);
+};
+
+pro[] main(): int = {
+    var hi: int = 9223372036854775807;
+    var lo: int = 0 - hi - 1;
+    var z: str = "z";
+    var e: vec[int] = {};
+    var v: vec[int] = {2, 4, 5, 6, 7};
+    vs("m", std::iter::map_to(v, tx));
+    vs("me", std::iter::map_to(e, tx));
+    vi("f", std::iter::filter(v, even));
+    vi("fe", std::iter::filter(e, even));
+    s("fo", std::iter::fold(v, "", add));
+    s("foe", std::iter::fold(e, z, add));
+    b("a", std::iter::any(v, even));
+    b("ae", std::iter::any(e, even));
+    b("ev", std::iter::every(v, even));
+    b("eve", std::iter::every(e, even));
+    n("p", std::iter::position(v, even));
+    n("pe", std::iter::position(e, even));
+    n("c", std::iter::count_if(v, even));
+    vi("t", std::iter::take(v, 2));
+    vi("t9", std::iter::take(v, hi));
+    vi("t-", std::iter::take(v, lo));
+    vi("s", std::iter::skip(v, 2));
+    vi("s9", std::iter::skip(v, hi));
+    vi("s-", std::iter::skip(v, lo));
+    vi("tw", std::iter::take_while(v, even));
+    vi("sw", std::iter::skip_while(v, even));
+    vi("swe", std::iter::skip_while(e, even));
+    vi("z", std::iter::zip_add_int(v, v));
+    var o: vec[int] = {1};
+    vi("z1", std::iter::zip_add_int(v, o));
+    vi("z0", std::iter::zip_add_int(e, o));
+    return 0;
+};

@@ -1,0 +1,77 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] main(): int = {
+    var lo: int = 0 - 9223372036854775807 - 1;
+    var hi: int = 9223372036854775807;
+    if (lo > hi) {
+        n("x", hi);
+    };
+    var[mut] h: vec[int] = {};
+    n("pk", std::heap::heap_peek(h, 42));
+    vi("pop", std::heap::heap_pop(h));
+    vi("dr", std::heap::heap_drain(h));
+    var sd: vec[int] = {5, 3, hi, lo, 3, 0, -1, 9, 8, 7, 3};
+    var[mut] i: int = 0;
+    loop (i < .len(sd)) {
+        h = std::heap::heap_push(h, sd[i]);
+        i = i + 1;
+    };
+    vi("h", h);
+    vi("d", std::heap::heap_drain(h));
+    vi("p", std::heap::heap_pop(h));
+    vi("h", h);
+    var o: vec[int] = {1};
+    vi("o", std::heap::heap_pop(o));
+    vi("qp", std::heap::queue_pop(o));
+    vi("qe", std::heap::queue_pop(std::heap::queue_pop(o)));
+    var e: vec[int] = {};
+    n("qf", std::heap::queue_front(e, 6));
+    vi("sp", std::heap::stack_push(e, 1));
+    vi("qpu", std::heap::queue_push(o, 2));
+    var st: vec[str] = {"x", "a", "m"};
+    var[mut] sh: vec[str] = {};
+    i = 0;
+    loop (i < 3) {
+        sh = std::heap::heap_push(sh, st[i]);
+        i = i + 1;
+    };
+    vs("sh", std::heap::heap_drain(sh));
+    return 0;
+};

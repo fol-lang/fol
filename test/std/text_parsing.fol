@@ -1,0 +1,88 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] pf(t: str): non = {
+    var r: flt = std::strn::parse_flt(t) || -99.5;
+    s("pf " + t, .flt_to_str_exact(r));
+    var bad: bol = check(std::strn::parse_flt(t));
+    b(" bad", bad);
+    return;
+};
+
+fun[] msg(t: str): str / str = {
+    var v: u64 = std::strn::parse_u64(t) || report "E";
+    return .int_to_str(.wrapping_add(0, 0)) + "ok";
+};
+
+pro[] pu(t: str): non = {
+    var bad: bol = check(std::strn::parse_u64(t));
+    b("pu " + t, bad);
+    var z: u64 = 0;
+    var v: u64 = std::strn::parse_u64(t) || z;
+    .echo(v);
+    return;
+};
+
+pro[] main(): int = {
+    pf("1.5");
+    pf("nan");
+    pf("inf");
+    pf("");
+    pf("1e999");
+    pf("-0.0");
+    pf("1x");
+    pf("0x1p3");
+    pf("1_0");
+    pf("+1");
+    pf("infinity");
+    pf("1e-999");
+    pf(" 1");
+    pu("0");
+    pu("18446744073709551615");
+    pu("18446744073709551616");
+    pu("18446744073709551620");
+    pu("99999999999999999999999");
+    pu("");
+    pu("-1");
+    pu("+1");
+    pu("000000000000000000000000007");
+    pu("1 ");
+    pu("\u{e9}");
+    return 0;
+};

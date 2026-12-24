@@ -1,0 +1,91 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] fl(name: str, x: flt): non = {
+    s(name, .flt_to_str_exact(x));
+    return;
+};
+
+pro[] ov(name: str, x: std::nums::Overflowed): non = {
+    s(name, .int_to_str(x.value) + " " + std::fmt::bol_to_str(x.overflowed));
+    return;
+};
+
+pro[] main(): int = {
+    var hi: int = 9223372036854775807;
+    var lo: int = 0 - hi - 1;
+    var inf: flt = std::strn::to_flt("inf", 0.0);
+    var nan: flt = inf - inf;
+    ov("a", std::nums::overflowing_add(hi, 1));
+    ov("a", std::nums::overflowing_add(lo, -1));
+    ov("a", std::nums::overflowing_add(hi, lo));
+    ov("a", std::nums::overflowing_add(hi, 0));
+    ov("a", std::nums::overflowing_add(lo, 0));
+    ov("a", std::nums::overflowing_add(lo, lo));
+    ov("s", std::nums::overflowing_sub(lo, 1));
+    ov("s", std::nums::overflowing_sub(0, lo));
+    ov("s", std::nums::overflowing_sub(-1, lo));
+    ov("s", std::nums::overflowing_sub(lo, lo));
+    ov("s", std::nums::overflowing_sub(hi, -1));
+    ov("s", std::nums::overflowing_sub(5, 7));
+    fl("c", std::nums::clamp_flt(nan, 0.0, 1.0));
+    fl("c", std::nums::clamp_flt(inf, 0.0, 1.0));
+    fl("c", std::nums::clamp_flt(5.0, 10.0, 2.0));
+    fl("c", std::nums::clamp_flt(-5.0, 10.0, 2.0));
+    fl("c", std::nums::clamp_flt(0.5, nan, 1.0));
+    fl("c", std::nums::clamp_flt(-0.0, 0.0, 1.0));
+    fl("d", std::nums::degrees_to_radians(180.0));
+    fl("d", std::nums::radians_to_degrees(std::nums::PI));
+    fl("d", std::nums::degrees_to_radians(nan));
+    fl("d", std::nums::radians_to_degrees(std::nums::TAU));
+    fl("e", std::nums::E);
+    n("m", std::nums::INT_MAX);
+    n("g", std::nums::gcd(0, 0));
+    n("g", std::nums::gcd(-12, 18));
+    n("g", std::nums::gcd(0, -7));
+    n("g", std::nums::gcd(hi, hi - 1));
+    n("g", std::nums::gcd(7540113804746346429, 4660046610375530309));
+    n("p", std::nums::pow_int(10, 18));
+    n("p", std::nums::pow_int(7, 0));
+    n("p", std::nums::pow_int(-2, 3));
+    n("p", std::nums::pow_int(1, hi));
+    n("p", std::nums::pow_int(0, hi));
+    n("p", std::nums::pow_int(3, 39));
+    return 0;
+};

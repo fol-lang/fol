@@ -1,0 +1,81 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] c(x: chr): non = {
+    var o: str = .int_to_str(std::chars::code(x));
+    if (std::chars::is_digit(x)) {
+        o = o + " digit";
+    };
+    if (std::chars::is_alpha(x)) {
+        o = o + " alpha";
+    };
+    if (std::chars::is_alnum(x)) {
+        o = o + " alnum";
+    };
+    if (std::chars::is_upper(x)) {
+        o = o + " upper";
+    };
+    if (std::chars::is_lower(x)) {
+        o = o + " lower";
+    };
+    if (std::chars::is_space(x)) {
+        o = o + " space";
+    };
+    if (std::chars::is_hex_digit(x)) {
+        o = o + " hex";
+    };
+    o = o + " U" + .int_to_str(std::chars::code(std::chars::to_upper(x))) + " L" + .int_to_str(std::chars::code(std::chars::to_lower(x))) + " v" + .int_to_str(std::chars::digit_value(x));
+    std::io::write(o + "\n");
+    return;
+};
+
+pro[] main(): int = {
+    var pts: vec[int] = {0, 9, 10, 32, 47, 48, 57, 58, 64, 65, 70, 71, 90, 91, 96, 97, 102, 103, 122, 127, 133, 160, 170, 178, 181, 189, 215, 223, 233, 255, 304, 305, 329, 453, 837, 1632, 1637, 1488, 8202, 8203, 8232, 8544, 8560, 9398, 12288, 26085, 55295, 57344, 64257, 65296, 66560, 66600, 120782, 1114111};
+    var[mut] i: int = 0;
+    loop (i < .len(pts)) {
+        c(std::chars::from_code(pts[i]));
+        i = i + 1;
+    };
+    n("neg", std::chars::code(std::chars::from_code(-1)));
+    n("sur", std::chars::code(std::chars::from_code(55296)));
+    n("big", std::chars::code(std::chars::from_code(1114112)));
+    n("hi", std::chars::code(std::chars::from_code(9223372036854775807)));
+    n("w", std::chars::code(std::chars::from_code(4294967361)));
+    return 0;
+};

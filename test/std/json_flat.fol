@@ -1,0 +1,62 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] mp(name: str, m: map[str, str]): non = {
+    var p: vec[std::maps::Pair[str, str]] = std::maps::pairs(m);
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(p)) {
+        o = o + "<" + p[i].key + "=" + p[i].value + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] main(): int = {
+    var ts: vec[str] = {"", "{}", "{", "}", "\"", "{\"a\":1}", "{\"a\":\"b\",\"c\":null, \"d\" : true , \"n\":{\"x\":[1,2]}}", "{\"a\":1,\"a\":2}", "{\"a:b\":\"c:d\"}", "{\"a\\\"b\":\"\\u0041\"}", "{\"a\"}", "{:1}", "{\"\":1}", "{a:1}", "{\"a\":}", "{\"a\":\"}", "{\"a\":1,}", "[1,2]", "{\"a\":\"1}", "{\"k\":\"", "\"a\":1", "{ \"a\" : \" sp \" }", "{\"a\":\"x\"y\"}", "{\"\u{e9}\":\"\u{65e5}\"}", "{\"\\n\":1}"};
+    var[mut] i: int = 0;
+    loop (i < .len(ts)) {
+        var m: map[str, str] = std::json::decode_flat(ts[i]);
+        mp(ts[i], m);
+        s(" enc", std::json::encode_flat(m));
+        i = i + 1;
+    };
+    return 0;
+};

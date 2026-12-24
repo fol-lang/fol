@@ -1,0 +1,185 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] e(name: str): non = {
+    var k: int = std::os::error_kind();
+    std::io::write("   " + name + " kind=" + .int_to_str(k) + " " + std::os::error() + "\n");
+    return;
+};
+
+pro[] main(): int = {
+    var hi: int = 9223372036854775807;
+    var lo: int = 0 - hi - 1;
+    s("env-", std::os::env("NOPE_X"));
+    n("se", std::os::set_env("STDP", "v\u{e9}"));
+    s("env", std::os::env("STDP"));
+    n("shv", std::os::shell("test \"$STDP\" = v\u{e9}"));
+    n("se0", std::os::set_env("STDP", ""));
+    n("shs", std::os::shell("env | grep -q ^STDP="));
+    n("us", std::os::unset_env("STDP"));
+    n("shu", std::os::shell("env | grep -q ^STDP="));
+    n("se-", std::os::set_env("", "x"));
+    e("se-");
+    n("se=", std::os::set_env("A=B", "x"));
+    e("se=");
+    n("sen", std::os::set_env("A\u{0}", "x"));
+    e("sen");
+    n("us-", std::os::unset_env(""));
+    e("us-");
+    s("envE", std::os::env(""));
+    s("env=", std::os::env("A=B"));
+    n("sh", std::os::shell("exit 7"));
+    n("shk", std::os::shell("kill -9 $$"));
+    n("sh0", std::os::shell(""));
+    n("sh127", std::os::shell("exec 2>/dev/null; nonexistent_cmd_x"));
+    n("shn", std::os::shell("a\u{0}b"));
+    e("shn");
+    n("ac", std::os::arg_count());
+    s("a0", std::os::arg(0));
+    s("a1", std::os::arg(1));
+    s("a-", std::os::arg(-1));
+    s("ah", std::os::arg(hi));
+    s("al", std::os::arg(lo));
+    b("pr", std::strn::ends_with(std::os::program(), "library"));
+    var no: vec[str] = {};
+    var ex: vec[str] = {"-c", "exit 3"};
+    var c: int = std::os::spawn("/bin/sh", ex);
+    b("sp", c > 0);
+    b("id", std::os::child_id(c) > 0);
+    var[mut] g: int = 0;
+    loop (std::os::child_running(c) and g < 5000) {
+        std::time::sleep_ms(1);
+        g = g + 1;
+    };
+    n("cs", std::os::child_status(c));
+    n("cs", std::os::child_status(c));
+    n("aw", std::os::await_child(c));
+    n("cs-", std::os::child_status(c));
+    e("cs-");
+    n("aw-", std::os::await_child(c));
+    e("aw-");
+    n("id-", std::os::child_id(c));
+    b("cr-", std::os::child_running(c));
+    n("sp-", std::os::spawn("/no/such", no));
+    e("sp-");
+    n("spE", std::os::spawn("", no));
+    e("spE");
+    var sl: vec[str] = {"30"};
+    c = std::os::spawn("sleep", sl);
+    b("run", std::os::child_running(c));
+    n("sg-", std::os::signal_child(c, -5));
+    e("sg-");
+    n("sgh", std::os::signal_child(c, hi));
+    e("sgh");
+    n("sg", std::os::signal_child(c, std::os::SIGNAL_TERM));
+    n("aws", std::os::await_child(c));
+    e("aws");
+    n("sg2", std::os::signal_child(c, 15));
+    e("sg2");
+    c = std::os::spawn("sleep", sl);
+    n("sk", std::os::signal_child(c, std::os::SIGNAL_KILL));
+    var wi: vec[int] = std::os::wait_info(c, true);
+    vi("wi", wi);
+    vi("wi-", std::os::wait_info(c, true));
+    e("wi-");
+    var pp: vec[int] = std::fs::pipe();
+    var sio: vec[int] = {-1, pp[1], 0};
+    var ec: vec[str] = {"-c", "cat; echo out"};
+    c = std::os::spawn_io("/bin/sh", ec, sio);
+    std::fs::close(pp[1]);
+    s("io", .str_from_bytes(std::fs::read_chunk(pp[0], 100)));
+    n("aw", std::os::await_child(c));
+    std::fs::close(pp[0]);
+    var bad: vec[int] = {0, 0};
+    n("io-", std::os::spawn_io("/bin/sh", ec, bad));
+    e("io-");
+    var bad2: vec[int] = {0, 0, 9999};
+    n("io2", std::os::spawn_io("/bin/sh", ec, bad2));
+    e("io2");
+    var ev: vec[str] = {"FOO=bar"};
+    var ee: vec[str] = {"-c", "test \"$FOO\" = bar && test \"$PWD\" = / && test -z \"$HOME\""};
+    var std3: vec[int] = {-1, -1, -1};
+    c = std::os::spawn_ex("/bin/sh", ee, "/", ev, std3, std::os::SPAWN_CLEAR_ENV + std::os::SPAWN_NEW_PGROUP);
+    n("ex", std::os::await_child(c));
+    n("ex-", std::os::spawn_ex("/bin/sh", ee, "/no/dir", ev, std3, 0));
+    e("ex-");
+    n("exf", std::os::spawn_ex("/bin/sh", ee, "", ev, std3, 4096));
+    e("exf");
+    b("ppid", std::os::ppid() > 0);
+    n("ids", .len(std::os::ids()));
+    b("pg", std::os::getpgid(0) > 0);
+    n("pg-", std::os::getpgid(99999999));
+    e("pg-");
+    n("kp", std::os::kill_pid(99999999, 0));
+    e("kp");
+    n("tr", std::os::trap_signal(std::os::SIGUSR1));
+    n("ps", std::os::pending_signal());
+    n("k", std::os::kill_pid(.process_id(), std::os::SIGUSR1));
+    n("ps", std::os::pending_signal());
+    n("ps", std::os::pending_signal());
+    n("tr-", std::os::trap_signal(9));
+    e("tr-");
+    n("trh", std::os::trap_signal(hi));
+    e("trh");
+    n("nm", std::os::set_name("a-very-long-process-name"));
+    n("nmE", std::os::set_name(""));
+    n("pd", std::os::set_pdeathsig(0));
+    n("pd-", std::os::set_pdeathsig(hi));
+    e("pd-");
+    vs("un", std::vecs::slice(std::os::uname(), 0, 1));
+    n("unl", .len(std::os::uname()));
+    b("hn", .len(std::os::hostname()) > 0);
+    n("rl", .len(std::os::getrlimit(std::os::RLIMIT_NOFILE)));
+    vi("rl-", std::os::getrlimit(99));
+    e("rl-");
+    var rl: vec[int] = std::os::getrlimit(std::os::RLIMIT_NOFILE);
+    n("sr", std::os::setrlimit(std::os::RLIMIT_NOFILE, 200, rl[1]));
+    n("srv", std::os::getrlimit(1)[0]);
+    n("sr-", std::os::setrlimit(1, 5, 1));
+    e("sr-");
+    b("ru", .len(std::os::getrusage(false)) > 0);
+    n("sc", std::os::sysconf(std::os::SC_PAGESIZE));
+    n("sc-", std::os::sysconf(99));
+    e("sc-");
+    n("so-", std::os::sock_set_opt(9999, 1, 1));
+    e("so-");
+    n("sog-", std::os::sock_get_opt(1, 1));
+    e("sog-");
+    return 0;
+};

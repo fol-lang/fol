@@ -1,0 +1,129 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+typ Point: rec = { x: int, y: int };
+
+pro[] run_ticket(tally: std::sync::Counter): non = {
+    var a: int = std::sync::add(tally, 5);
+};
+
+pro[] main(): int = {
+    var typed: str = "e\u{0301}llo";
+    var stored: str = "éllo";
+    b("eq", typed == stored);
+    b("same", std::strn::same_text(typed, stored));
+    var stamp: str = std::fmt::pad_int(42, 6) + " " + std::fmt::to_hex(255);
+    s("stamp", stamp);
+    s("padn", std::fmt::pad_int(-42, 6));
+    var evens: vec[int] = std::vecs::range_int(0, 10);
+    var top: vec[int] = std::vecs::slice(evens, 5, 99);
+    vi("top", top);
+    var low: vec[int] = std::vecs::range_int(0, 6);
+    var high: vec[int] = std::vecs::range_int(4, 10);
+    var shared: vec[int] = std::sets::intersect( std::sets::from_vec(low), std::sets::from_vec(high), );
+    vi("shared", shared);
+    var words: vec[str] = {"fol", "x", "fol"};
+    var counts: map[str, int] = std::maps::tally(words);
+    var more: map[str, int] = std::maps::bump(counts, "fol", 1);
+    n("bump", more["fol"]);
+    var readings: vec[int] = {7, 7, 8};
+    var spread: map[int, int] = std::maps::tally(readings);
+    n("spread", spread[7]);
+    var numbers: vec[int] = std::vecs::range_int(1, 4);
+    var texts: vec[str] = std::iter::map_to(numbers, fun (value: int): str = { return std::fmt::int_to_str(value); });
+    var joined: str = std::iter::fold(texts, "", fun (carried: str, value: str): str = { return carried + value; });
+    s("joined", joined);
+    var origin: Point = { x = 0, y = 0 };
+    var mark: Point = { x = 9, y = 9 };
+    var board: vec[Point] = std::grid::make(3, 3, origin);
+    var marked: vec[Point] = std::grid::put(board, 3, 1, 1, mark);
+    var centre: Point = std::grid::cell(marked, 3, 1, 1, origin);
+    n("centre", centre.x);
+    var[mut] rng: std::rand::Rng = std::rand::seeded(2024);
+    var roll: std::rand::Draw = std::rand::next_range(rng, 1, 7);
+    rng = roll.rng;
+    n("roll", roll.value);
+    var source: str = "{\"user\":{\"name\":\"Ann\"}}";
+    var doc: std::jsondoc::Doc = std::jsondoc::parse(source);
+    var name: int = std::jsondoc::path([bor]doc, "user.name");
+    var text: str = std::jsondoc::text_of([bor]doc, name);
+    s("name", text);
+    var rendered: str = "a = 1\n";
+    var wrote: int = std::fs::write_atomic("config.toml", rendered);
+    n("wrote", wrote);
+    var whole: str = std::fs::read_streamed("config.toml", 4096);
+    s("whole", whole);
+    var miss: str = std::fs::read_file("nope.txt");
+    if (std::os::not_found()) {
+        std::io::write("no such file: nope.txt\n");
+    } else {
+    };
+    var args: vec[str] = {"0.05"};
+    var server: int = std::os::spawn("sleep", args);
+    loop (std::os::child_running(server)) {
+        std::time::sleep_ms(10);
+    };
+    var status: int = std::os::await_child(server);
+    n("status", status);
+    var handle: int = std::fs::open_update("mytool.lock");
+    b("lock", std::fs::try_lock_exclusive(handle) == 0);
+    var fields: vec[int] = std::time::local_parts(std::time::now_ms() / 1000);
+    n("fields", .len(fields));
+    var tally: std::sync::Counter = std::sync::counter(0);
+    [spn]run_ticket(tally);
+    loop (std::sync::read(tally) == 0) {
+        std::time::sleep_ms(1);
+    };
+    n("tally", std::sync::read(tally));
+    var members: vec[int] = std::sets::from_vec(std::vecs::range_int(0, 5));
+    var larger: vec[int] = std::sets::insert(members, 9);
+    vi("larger", larger);
+    var loud: str = std::strn::to_upper("a");
+    s("loud", loud);
+    var made: str = .str_from_bytes({104, 105});
+    s("made", made);
+    var values: vec[int] = {3, 1, 2};
+    var sorted: vec[int] = std::vecs::sort(values);
+    vi("sorted", sorted);
+    s("pad", std::strn::pad_left("日本", 4, "."));
+    var tq: vec[int] = .time_parts(951782400000);
+    vi("tpi", tq);
+    n("tz", .tz_offset_sec(0));
+    return 0;
+};

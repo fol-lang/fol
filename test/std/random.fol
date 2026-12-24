@@ -1,0 +1,106 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] main(): int = {
+    var hi: int = 9223372036854775807;
+    var lo: int = 0 - hi - 1;
+    var seeds: vec[int] = {0, 1, -1, hi, lo, 2024};
+    var[mut] i: int = 0;
+    loop (i < .len(seeds)) {
+        var[mut] rng: std::rand::Rng = std::rand::seeded(seeds[i]);
+        var[mut] o: str = "";
+        var[mut] k: int = 0;
+        loop (k < 5) {
+            var d: std::rand::Draw = std::rand::next(rng);
+            rng = d.rng;
+            o = o + .int_to_str(d.value) + " ";
+            k = k + 1;
+        };
+        s("nx", o);
+        o = "";
+        k = 0;
+        loop (k < 12) {
+            var d: std::rand::Draw = std::rand::next_range(rng, 1, 7);
+            rng = d.rng;
+            o = o + .int_to_str(d.value) + " ";
+            k = k + 1;
+        };
+        s("die", o);
+        var w: std::rand::Draw = std::rand::next_range(rng, lo, hi);
+        n("wide", w.value);
+        var w2: std::rand::Draw = std::rand::next_range(w.rng, -1, hi);
+        n("w2", w2.value);
+        var w3: std::rand::Draw = std::rand::next_range(w2.rng, lo, 0);
+        n("w3", w3.value);
+        var w4: std::rand::Draw = std::rand::next_range(w3.rng, 5, 5);
+        n("w4", w4.value);
+        var w5: std::rand::Draw = std::rand::next_range(w4.rng, 5, lo);
+        n("w5", w5.value);
+        var w6: std::rand::Draw = std::rand::next_range(w5.rng, hi - 1, hi);
+        n("w6", w6.value);
+        var w7: std::rand::Draw = std::rand::next_range(w6.rng, lo, lo + 1);
+        n("w7", w7.value);
+        var bo: std::rand::Draw = std::rand::next_bool(w7.rng);
+        n("b", bo.value);
+        var v: vec[int] = {1,2,3,4,5,6,7,8};
+        var sh: std::rand::DrawVec = std::rand::shuffle_int(bo.rng, v);
+        vi("sh", sh.values);
+        var ch: std::rand::Draw = std::rand::choice_int(rng, v, -1);
+        n("ch", ch.value);
+        var e: vec[int] = {};
+        var c2: std::rand::Draw = std::rand::choice_int(rng, e, -1);
+        n("ce", c2.value);
+        var s2: std::rand::DrawVec = std::rand::shuffle_int(rng, e);
+        vi("she", s2.values);
+        i = i + 1;
+    };
+    var[mut] cnt: vec[int] = {0,0,0,0,0,0};
+    var[mut] g: std::rand::Rng = std::rand::seeded(7);
+    i = 0;
+    loop (i < 60000) {
+        var d: std::rand::Draw = std::rand::next_range(g, 0, 6);
+        g = d.rng;
+        cnt[d.value] = cnt[d.value] + 1;
+        i = i + 1;
+    };
+    vi("cnt", cnt);
+    var a: std::rand::Rng = std::rand::from_os();
+    b("os", a.state > 0);
+    return 0;
+};
