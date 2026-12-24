@@ -402,7 +402,7 @@ fn skip_empty(code: &mut Code, homes: &[u8], order: &[u32]) -> Vec<u32> {
         (Op::Nop | Op::Phi, _) => true,
         _ => false,
     };
-    let next: Vec<Option<u32>> = code
+    let mut next: Vec<Option<u32>> = code
         .blocks
         .iter()
         .map(|block| match block.term {
@@ -410,6 +410,19 @@ fn skip_empty(code: &mut Code, homes: &[u8], order: &[u32]) -> Vec<u32> {
             _ => None,
         })
         .collect();
+    // Of empty blocks that only lead to each other, one stays.
+    for start in 0..next.len() as u32 {
+        let mut at = next[start as usize];
+        for _ in 0..next.len() {
+            match at {
+                Some(block) if block != start => at = next[block as usize],
+                _ => break,
+            }
+        }
+        if at == Some(start) {
+            next[start as usize] = None;
+        }
+    }
     let end = |mut block: u32| {
         for _ in 0..next.len() {
             match next[block as usize] {
