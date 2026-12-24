@@ -333,7 +333,7 @@ fn lower_top_level_declaration(
                     .symbol(symbol_id)
                     .map(|symbol| symbol.scope)
                     .ok_or_else(|| internal_error("resolved binding symbol disappeared", None))?;
-                let mut type_id = lower_type(typed, resolved, symbol_scope, type_hint)?;
+                let mut type_id = lower_binding_type(typed, resolved, symbol_scope, type_hint)?;
                 if options
                     .iter()
                     .any(|option| matches!(option, VarOption::New))
@@ -1109,8 +1109,8 @@ fn lower_nested_declarations_in_node(
                     &[symbol_kind_for_node(node)],
                     name,
                 )?;
-                let mut type_id =
-                    lower_type(typed, resolved, current_scope, type_hint).map_err(|error| {
+                let mut type_id = lower_binding_type(typed, resolved, current_scope, type_hint)
+                    .map_err(|error| {
                         resolved
                             .symbol(symbol_id)
                             .and_then(|symbol| symbol.origin.clone())
@@ -3274,6 +3274,7 @@ fn contains_generic_param_where(
         | Some(CheckedType::Sequence { element_type })
         | Some(CheckedType::Channel { element_type })
         | Some(CheckedType::ChannelSender { element_type })
+        | Some(CheckedType::ChannelReceiver { element_type })
         | Some(CheckedType::Optional {
             inner: element_type,
         })
@@ -3369,6 +3370,38 @@ fn nested_scope_for_syntax(
         ));
     }
     Ok(scope_id)
+}
+
+/// Lower the declared type of a local binding, where `mux[T]` stands for the
+/// value it guards; the caller marks the binding itself as a mutex.
+fn lower_binding_type(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    scope_id: ScopeId,
+    typ: &FolType,
+) -> Result<CheckedTypeId, TypecheckError> {
+    let FolType::Mutex { inner } = typ else {
+        return lower_type(typed, resolved, scope_id, typ);
+    };
+    require_processor_for_mutex(typed, resolved, typ)?;
+    lower_type(typed, resolved, scope_id, inner)
+}
+
+fn require_processor_for_mutex(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    typ: &FolType,
+) -> Result<(), TypecheckError> {
+    if typed.capability_model().supports_processor() {
+        return Ok(());
+    }
+    let message = "mutex parameters require hosted std support; declare the bundled internal standard dependency";
+    Err(match type_origin(resolved, typ) {
+        Some(origin) => {
+            TypecheckError::with_origin(TypecheckErrorKind::Unsupported, message, origin)
+        }
+        None => TypecheckError::new(TypecheckErrorKind::Unsupported, message),
+    })
 }
 
 pub(crate) fn lower_type(
@@ -3594,29 +3627,24 @@ fn lower_type_inner(
                 });
             }
             let element_type = lower_type(typed, resolved, scope_id, element_type)?;
+            // Every receive, also the one that empties a channel at scope exit,
+            // passes through an optional shell.
+            typed.type_table_mut().intern(CheckedType::Optional {
+                inner: element_type,
+            });
             Ok(typed
                 .type_table_mut()
                 .intern(CheckedType::Channel { element_type }))
         }
-        FolType::Mutex { inner } => {
-            // `mux[T]` marks a mutex-guarded parameter (V3_MEM §8.3). A `mux[T]`
-            // parameter is desugared to `is_mutex` + inner `T` at parse time, so
-            // this arm only sees `mux[T]` in other positions; it lowers to the
-            // guarded inner type and, like channels, requires hosted std.
-            if !typed.capability_model().supports_processor() {
-                return Err(match type_origin(resolved, typ) {
-                    Some(origin) => TypecheckError::with_origin(
-                        TypecheckErrorKind::Unsupported,
-                        "mutex parameters require hosted std support; declare the bundled internal standard dependency",
-                        origin,
-                    ),
-                    None => TypecheckError::new(
-                        TypecheckErrorKind::Unsupported,
-                        "mutex parameters require hosted std support; declare the bundled internal standard dependency",
-                    ),
-                });
-            }
-            lower_type(typed, resolved, scope_id, inner)
+        FolType::Mutex { .. } => {
+            require_processor_for_mutex(typed, resolved, typ)?;
+            let message = "'mux[T]' can only be the type of a parameter or of a local binding, because a mutex stored in another type could be read without its lock; keep the mutex in a local and pass it to routines with a 'mux[T]' parameter";
+            Err(match type_origin(resolved, typ) {
+                Some(origin) => {
+                    TypecheckError::with_origin(TypecheckErrorKind::Unsupported, message, origin)
+                }
+                None => TypecheckError::new(TypecheckErrorKind::Unsupported, message),
+            })
         }
         FolType::Relation { columns } => {
             reject_heap_backed_type_in_core(typed, resolved, typ, "rel[...]", None)?;
@@ -5914,6 +5942,9 @@ fn type_transitively_non_thread_safe(
         Some(CheckedType::Array { element_type, .. })
         | Some(CheckedType::Vector { element_type })
         | Some(CheckedType::Sequence { element_type })
+        | Some(CheckedType::Channel { element_type })
+        | Some(CheckedType::ChannelSender { element_type })
+        | Some(CheckedType::ChannelReceiver { element_type })
         | Some(CheckedType::Optional {
             inner: element_type,
         })
@@ -5988,7 +6019,8 @@ fn first_field_transitively_non_thread_safe(
 }
 
 /// Whether a type is a known non-thread-safe type — neither `send` nor `share`:
-/// a `fin` value, an `Rc`-based shared/weak pointer, or a borrow. Conservative —
+/// a `fin` value, an `Rc`-based shared/weak pointer, a borrow, or a routine
+/// value with its captured environment. Conservative —
 /// aggregates whose thread-safety depends on other declarations return `false`.
 fn type_is_known_non_thread_safe(
     typed: &TypedProgram,
@@ -6011,7 +6043,8 @@ fn type_is_known_non_thread_safe(
             sync: false,
             ..
         })
-        | Some(CheckedType::Borrowed { .. }) => true,
+        | Some(CheckedType::Borrowed { .. })
+        | Some(CheckedType::Routine(_)) => true,
         Some(CheckedType::Optional { inner }) => {
             let inner = *inner;
             type_is_known_non_thread_safe(typed, inner)?

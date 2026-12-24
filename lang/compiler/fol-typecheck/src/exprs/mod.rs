@@ -267,6 +267,13 @@ fn type_channel_access(
                 Some(CheckedType::Channel { .. })
             );
             if source_is_full_channel && expected_is_channel_receiver(typed, expected_type) {
+                bindings::track_value_transfer(
+                    typed,
+                    resolved,
+                    context,
+                    Some(channel),
+                    channel_type,
+                )?;
                 Ok(TypedExpr::value(
                     typed
                         .type_table_mut()
@@ -514,41 +521,15 @@ pub(crate) fn apply_spawn_argument_boundary(
                     .and_then(|syntax_id| typed.typed_node(syntax_id))
                     .and_then(|node| node.inferred_type)
             });
-        if resolved_type.is_some_and(|type_id| helpers::type_contains_borrowed(typed, type_id)) {
-            return Err(node_origin(resolved, arg).map_or_else(
-                || {
-                    TypecheckError::new(
-                        TypecheckErrorKind::Ownership,
-                        "borrowed values cannot cross a spawn or async thread boundary; pass a clonable stack value or move an owned value",
-                    )
-                },
-                |origin| {
-                    TypecheckError::with_origin(
-                        TypecheckErrorKind::Ownership,
-                        "borrowed values cannot cross a spawn or async thread boundary; pass a clonable stack value or move an owned value",
-                        origin,
-                    )
-                },
-            ));
-        }
         let Some(resolved_type) = resolved_type else {
             continue;
         };
-        if helpers::type_contains_shared_pointer(typed, resolved_type) {
-            return Err(node_origin(resolved, arg).map_or_else(
-                || {
-                    TypecheckError::new(
-                        TypecheckErrorKind::Ownership,
-                        "values containing shared Rc pointers cannot cross a spawn or async thread boundary; use mux[T] data that contains only thread-safe values",
-                    )
-                },
-                |origin| {
-                    TypecheckError::with_origin(
-                        TypecheckErrorKind::Ownership,
-                        "values containing shared Rc pointers cannot cross a spawn or async thread boundary; use mux[T] data that contains only thread-safe values",
-                        origin,
-                    )
-                },
+        if let Some(blocker) = helpers::crossing_blocker(typed, resolved_type) {
+            return Err(with_node_origin(
+                resolved,
+                arg,
+                TypecheckErrorKind::Ownership,
+                blocker.refusal(),
             ));
         }
         if matches!(
@@ -574,43 +555,51 @@ fn validate_processor_boundary_type(
     detached: bool,
 ) -> Result<(), TypecheckError> {
     let message = if detached && helpers::type_is_eventual(typed, type_id) {
-        Some(
-            "an eventual handle cannot enter a detached task ('[spn, det]') because it is bound to its parent scope; await it first, or spawn a scoped '[spn]' task instead",
-        )
-    } else if helpers::type_contains_fin(typed, type_id) {
-        Some(
-            "a 'fin' value cannot cross a spawn or async task boundary because it is not 'send'; the foreign resource it finalizes is not proven thread-safe",
-        )
-    } else if decls::checked_type_contains_unsendable_generic_param(typed, type_id) {
-        Some(
-            "a generic value crosses a spawn or async thread boundary only with a thread-safety promise; declare the parameter as '(T: send)' so every call site is checked, or use a concrete thread-safe value",
-        )
-    } else if helpers::type_contains_borrowed(typed, type_id) {
-        Some(
-            "borrowed values cannot cross a spawn or async thread boundary; pass a clonable stack value or move an owned value",
-        )
-    } else if helpers::type_contains_shared_pointer(typed, type_id) {
-        Some(
-            "values containing shared Rc pointers cannot cross a spawn or async thread boundary; use mux[T] data that contains only thread-safe values",
-        )
-    } else if matches!(
-        typed.type_table().get(type_id),
-        Some(CheckedType::Routine(_))
-    ) {
-        // Routine values are single-thread `Rc<dyn Fn>` closures.
-        Some(
-            "a routine value cannot cross a spawn or async thread boundary; spawn a named routine directly",
-        )
+        Some(DETACHED_EVENTUAL)
     } else {
-        None
+        helpers::crossing_blocker(typed, type_id).map(helpers::CrossingBlocker::refusal)
     };
     let Some(message) = message else {
         return Ok(());
     };
-    Err(node_origin(resolved, value).map_or_else(
-        || TypecheckError::new(TypecheckErrorKind::Ownership, message),
-        |origin| TypecheckError::with_origin(TypecheckErrorKind::Ownership, message, origin),
+    Err(with_node_origin(
+        resolved,
+        value,
+        TypecheckErrorKind::Ownership,
+        message,
     ))
+}
+
+const DETACHED_EVENTUAL: &str = "an eventual handle cannot enter a detached task ('[spn, det]') because it is bound to its parent scope; await it first, or spawn a scoped '[spn]' task instead";
+
+/// Refuse a value capture that would hand an eventual to a detached task.
+fn reject_detached_eventual_captures(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    task: &AstNode,
+) -> Result<(), TypecheckError> {
+    let (AstNode::AnonymousFun { captures, .. } | AstNode::AnonymousPro { captures, .. }) =
+        helpers::strip_comments(task)
+    else {
+        return Ok(());
+    };
+    for capture in captures {
+        let holds_eventual = outer_capture_symbol(resolved, context, &capture.name)
+            .and_then(|symbol| typed.typed_symbol(symbol))
+            .and_then(|symbol| symbol.declared_type)
+            .is_some_and(|type_id| helpers::type_is_eventual(typed, type_id));
+        if holds_eventual {
+            return Err(capture_error(
+                resolved,
+                task,
+                capture,
+                TypecheckErrorKind::Ownership,
+                DETACHED_EVENTUAL,
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn reject_unsupported_spawn_task_surface(
@@ -851,6 +840,9 @@ fn type_node_with_expectation_inner(
                 ));
             }
             apply_spawn_argument_boundary(typed, resolved, task, *detached)?;
+            if *detached {
+                reject_detached_eventual_captures(typed, resolved, context, task)?;
+            }
             reject_unsupported_spawn_task_surface(resolved, task)?;
             Ok(TypedExpr::none())
         }
@@ -1187,27 +1179,28 @@ fn type_node_with_expectation_inner(
                         ),
                     ));
                 }
-                let outer_symbol = [
-                    fol_resolver::SymbolKind::ValueBinding,
-                    fol_resolver::SymbolKind::Parameter,
-                    fol_resolver::SymbolKind::Capture,
-                ]
-                .into_iter()
-                .find_map(|kind| {
-                    helpers::find_symbol_in_scope_chain(
-                        resolved,
-                        context.source_unit_id,
-                        context.scope_id,
-                        &capture.name,
-                        kind,
-                    )
-                })
+                let outer_symbol = outer_capture_symbol(resolved, context, &capture.name)
                 .ok_or_else(|| {
                     internal_error(
                         format!("capture '{}' lost its outer binding", capture.name),
                         node_origin(resolved, node),
                     )
                 })?;
+                if typed
+                    .typed_symbol(outer_symbol)
+                    .is_some_and(|symbol| symbol.is_mutex)
+                {
+                    return Err(capture_error(
+                        resolved,
+                        node,
+                        capture,
+                        TypecheckErrorKind::Ownership,
+                        format!(
+                            "mutex '{}' cannot be captured, because the body would reach its value without the lock; write a named routine with a 'mux[T]' parameter and pass it the mutex, e.g. '[>]work({})'",
+                            capture.name, capture.name
+                        ),
+                    ));
+                }
                 let capture_type = typed
                     .typed_symbol(outer_symbol)
                     .and_then(|symbol| symbol.declared_type)
@@ -1246,13 +1239,14 @@ fn type_node_with_expectation_inner(
                                 ));
                             }
                         };
-                        if helpers::type_contains_shared_pointer(typed, element_type) {
-                            return Err(capture_spawn_send_error(
-                                resolved,
-                                node,
-                                &format!("captured endpoint '{}[tx]'", capture.name),
-                            ));
-                        }
+                        check_task_capture(
+                            typed,
+                            resolved,
+                            node,
+                            capture,
+                            element_type,
+                            &format!("captured endpoint '{}[tx]'", capture.name),
+                        )?;
                         let sender_type = typed
                             .type_table_mut()
                             .intern(CheckedType::ChannelSender { element_type });
@@ -1265,31 +1259,15 @@ fn type_node_with_expectation_inner(
                         // Owned move capture: the whole value crosses the spawn
                         // boundary, so it must be thread-safe (V3_PROC "owned
                         // captures require send").
-                        if !value_position
-                            && helpers::type_contains_shared_pointer(typed, capture_type)
-                        {
-                            return Err(capture_spawn_send_error(
-                                resolved,
-                                node,
-                                &format!("moved capture '{}[mov]'", capture.name),
-                            ));
-                        }
-                        // Same obligation for a generic owner.
-                        if !value_position
-                            && decls::checked_type_contains_unsendable_generic_param(
+                        if !value_position {
+                            check_task_capture(
                                 typed,
-                                capture_type,
-                            )
-                        {
-                            return Err(with_node_origin(
                                 resolved,
                                 node,
-                                TypecheckErrorKind::Ownership,
-                                format!(
-                                    "moved capture '{}[mov]' sends its owner into the task, so a generic owner needs a thread-safety promise; declare the parameter as '(T: send)' so every call site is checked",
-                                    capture.name
-                                ),
-                            ));
+                                capture,
+                                capture_type,
+                                &format!("moved capture '{}[mov]'", capture.name),
+                            )?;
                         }
                         // A closure environment re-materializes its values on
                         // every call, so a move-only value cannot be moved into
@@ -1297,9 +1275,10 @@ fn type_node_with_expectation_inner(
                         if value_position
                             && bindings::ownership_moves_on_transfer(typed, capture_type)
                         {
-                            return Err(with_node_origin(
+                            return Err(capture_error(
                                 resolved,
                                 node,
+                                capture,
                                 TypecheckErrorKind::Ownership,
                                 format!(
                                     "moved capture '{}[mov]' cannot place a move-only value in a routine value that may run more than once; spawn the routine directly or capture with '{}[cln]' after claiming 'clone'",
@@ -1307,6 +1286,13 @@ fn type_node_with_expectation_inner(
                                 ),
                             ));
                         }
+                        bindings::reject_repeated_outer_move(
+                            resolved,
+                            context,
+                            node,
+                            outer_symbol,
+                            &capture.name,
+                        )?;
                         // §2.2 capture transfer boundary: `[mov]` consumes the
                         // outer binding, so later use is a use-after-move.
                         if let Some(origin) = node_origin(resolved, node) {
@@ -1319,9 +1305,10 @@ fn type_node_with_expectation_inner(
                         // boundary and the outer binding stays usable. The value
                         // must be a `copy` type (§4.1) and thread-safe (V3_PROC).
                         if decls::type_lacks_copy(typed, capture_type)? {
-                            return Err(with_node_origin(
+                            return Err(capture_error(
                                 resolved,
                                 node,
+                                capture,
                                 TypecheckErrorKind::Ownership,
                                 format!(
                                     "copied capture '{}[cpy]' requires a copy type; use '{}[mov]' or '{}[cln]' instead",
@@ -1329,14 +1316,15 @@ fn type_node_with_expectation_inner(
                                 ),
                             ));
                         }
-                        if !value_position
-                            && helpers::type_contains_shared_pointer(typed, capture_type)
-                        {
-                            return Err(capture_spawn_send_error(
+                        if !value_position {
+                            check_task_capture(
+                                typed,
                                 resolved,
                                 node,
+                                capture,
+                                capture_type,
                                 &format!("copied capture '{}[cpy]'", capture.name),
-                            ));
+                            )?;
                         }
                         // A copy leaves the source live: no `mark_binding_moved`.
                         capture_type
@@ -1350,9 +1338,10 @@ fn type_node_with_expectation_inner(
                         // so a move-only value (which LoadLocal would consume via
                         // `std::mem::take`) is rejected here: it needs `[mov]`.
                         if bindings::ownership_moves_on_transfer(typed, capture_type) {
-                            return Err(with_node_origin(
+                            return Err(capture_error(
                                 resolved,
                                 node,
+                                capture,
                                 TypecheckErrorKind::Ownership,
                                 format!(
                                     "cloned capture '{}[cln]' cannot clone a move-only value; use '{}[mov]' to transfer it",
@@ -1361,9 +1350,10 @@ fn type_node_with_expectation_inner(
                             ));
                         }
                         if decls::type_lacks_clone(typed, capture_type)? {
-                            return Err(with_node_origin(
+                            return Err(capture_error(
                                 resolved,
                                 node,
+                                capture,
                                 TypecheckErrorKind::Ownership,
                                 format!(
                                     "cloned capture '{}[cln]' requires a clonable value",
@@ -1371,14 +1361,15 @@ fn type_node_with_expectation_inner(
                                 ),
                             ));
                         }
-                        if !value_position
-                            && helpers::type_contains_shared_pointer(typed, capture_type)
-                        {
-                            return Err(capture_spawn_send_error(
+                        if !value_position {
+                            check_task_capture(
+                                typed,
                                 resolved,
                                 node,
+                                capture,
+                                capture_type,
                                 &format!("cloned capture '{}[cln]'", capture.name),
-                            ));
+                            )?;
                         }
                         // A clone leaves the source live: no `mark_binding_moved`.
                         capture_type
@@ -1403,9 +1394,10 @@ fn type_node_with_expectation_inner(
                         // The loan requires share-safety: the observed data
                         // must be thread-safe.
                         if bindings::ownership_moves_on_transfer(typed, capture_type) {
-                            return Err(with_node_origin(
+                            return Err(capture_error(
                                 resolved,
                                 node,
+                                capture,
                                 TypecheckErrorKind::Ownership,
                                 format!(
                                     "borrowed capture '{}[bor]' requires a clone-safe owner; use '{}[mov]' to transfer a move-only value into the task",
@@ -1413,31 +1405,17 @@ fn type_node_with_expectation_inner(
                                 ),
                             ));
                         }
-                        if helpers::type_contains_shared_pointer(typed, capture_type) {
-                            return Err(capture_spawn_send_error(
-                                resolved,
-                                node,
-                                &format!("borrowed capture '{}[bor]'", capture.name),
-                            ));
-                        }
-                        // The loan is carried into the task as a clone, so the
-                        // owner crosses the boundary by value and a generic one
-                        // has to promise it may.
                         if !value_position
-                            && decls::checked_type_contains_unsendable_generic_param(
-                                typed,
-                                capture_type,
-                            )
+                            || helpers::type_contains_shared_pointer(typed, capture_type)
                         {
-                            return Err(with_node_origin(
+                            check_task_capture(
+                                typed,
                                 resolved,
                                 node,
-                                TypecheckErrorKind::Ownership,
-                                format!(
-                                    "borrowed capture '{}[bor]' clones its owner into the task, so a generic owner needs a thread-safety promise; declare the parameter as '(T: send)' so every call site is checked",
-                                    capture.name
-                                ),
-                            ));
+                                capture,
+                                capture_type,
+                                &format!("borrowed capture '{}[bor]'", capture.name),
+                            )?;
                         }
                         if let Some(origin) = node_origin(resolved, node) {
                             typed.register_task_borrow(
@@ -2894,26 +2872,73 @@ fn reject_discarded_body_expr(
     Ok(())
 }
 
-/// A `value | channel[tx]` channel-send expression (ignoring comment wrappers).
-/// A capture crossing a spawn boundary must be thread-safe; a value that
-/// contains shared `Rc` pointers cannot. `subject` names the offending capture
-/// (e.g. `moved capture 'data[mov]'`).
-fn capture_spawn_send_error(
+/// The binding of the enclosing routine that a capture refers to.
+fn outer_capture_symbol(
     resolved: &ResolvedProgram,
-    node: &AstNode,
-    subject: &str,
-) -> TypecheckError {
-    let message = format!(
-        "{subject} carries values containing shared Rc pointers and cannot cross a spawn boundary"
-    );
-    node_origin(resolved, node).map_or_else(
-        || TypecheckError::new(TypecheckErrorKind::Ownership, message.clone()),
-        |origin| {
-            TypecheckError::with_origin(TypecheckErrorKind::Ownership, message.clone(), origin)
-        },
-    )
+    context: TypeContext,
+    name: &str,
+) -> Option<fol_resolver::SymbolId> {
+    [
+        fol_resolver::SymbolKind::ValueBinding,
+        fol_resolver::SymbolKind::Parameter,
+        fol_resolver::SymbolKind::Capture,
+    ]
+    .into_iter()
+    .find_map(|kind| {
+        helpers::find_symbol_in_scope_chain(
+            resolved,
+            context.source_unit_id,
+            context.scope_id,
+            name,
+            kind,
+        )
+    })
 }
 
+/// An error located at one entry of a capture list.
+fn capture_error(
+    resolved: &ResolvedProgram,
+    routine: &AstNode,
+    capture: &fol_parser::ast::RoutineCapture,
+    kind: TypecheckErrorKind,
+    message: impl Into<String>,
+) -> TypecheckError {
+    let origin = capture
+        .syntax_id
+        .and_then(|id| helpers::origin_for(resolved, id));
+    match origin {
+        Some(origin) => TypecheckError::with_origin(kind, message, origin),
+        None => with_node_origin(resolved, routine, kind, message),
+    }
+}
+
+/// Refuse a capture whose value may not enter a task. `subject` names the
+/// capture as it is written, e.g. `moved capture 'data[mov]'`.
+fn check_task_capture(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    routine: &AstNode,
+    capture: &fol_parser::ast::RoutineCapture,
+    type_id: CheckedTypeId,
+    subject: &str,
+) -> Result<(), TypecheckError> {
+    let message = match helpers::crossing_blocker(typed, type_id) {
+        None => return Ok(()),
+        Some(helpers::CrossingBlocker::Generic) => format!(
+            "{subject} hands its value to the task, so a generic owner needs a thread-safety promise; declare the parameter as '(T: send)' so every call site is checked"
+        ),
+        Some(blocker) => format!("{subject} cannot enter the task: {}", blocker.refusal()),
+    };
+    Err(capture_error(
+        resolved,
+        routine,
+        capture,
+        TypecheckErrorKind::Ownership,
+        message,
+    ))
+}
+
+/// A `value | channel[tx]` channel-send expression (ignoring comment wrappers).
 fn is_channel_send_node(node: &AstNode) -> bool {
     matches!(
         helpers::strip_comments(node),

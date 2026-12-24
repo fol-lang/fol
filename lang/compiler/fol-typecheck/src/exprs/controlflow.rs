@@ -793,6 +793,11 @@ pub(crate) fn type_loop(
                     channel,
                 )?;
                 super::reject_sender_capture_receive(typed, resolved, channel)?;
+                super::helpers::reject_bound_guard_boundary(
+                    typed,
+                    "blocking channel iteration",
+                    node_origin(resolved, iterable),
+                )?;
                 let channel_raw = type_node(typed, resolved, context, channel)?;
                 let channel_type = plain_value_expr(
                     typed,

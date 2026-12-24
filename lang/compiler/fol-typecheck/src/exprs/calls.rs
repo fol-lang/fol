@@ -1762,7 +1762,7 @@ pub(crate) fn type_method_call(
             if let Some(active) = typed.register_mutex_guard(mutex_symbol, guard) {
                 return Err(TypecheckError::with_origin(
                     TypecheckErrorKind::InvalidInput,
-                    format!("mutex parameter '{name}' is already locked"),
+                    format!("mutex '{name}' is already locked"),
                     origin,
                 )
                 .with_related_origin(active.origin, "mutex lock acquired here"));
@@ -1772,11 +1772,9 @@ pub(crate) fn type_method_call(
             .is_none()
         {
             let message = if typed.active_mutex_guard(mutex_symbol).is_some() {
-                format!(
-                    "mutex parameter '{name}' must be unlocked in the lexical scope that acquired it"
-                )
+                format!("mutex '{name}' must be unlocked in the lexical scope that acquired it")
             } else {
-                format!("mutex parameter '{name}' is not locked")
+                format!("mutex '{name}' is not locked")
             };
             return Err(TypecheckError::with_origin(
                 TypecheckErrorKind::InvalidInput,

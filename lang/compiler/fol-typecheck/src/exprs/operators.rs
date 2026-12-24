@@ -212,17 +212,19 @@ pub(crate) fn type_binary_op(
                 )
             })?;
             let error_type = observed.recoverable_effect.map(|effect| effect.error_type);
-            if super::helpers::type_contains_shared_pointer(typed, value_type)
-                || error_type
-                    .is_some_and(|error| super::helpers::type_contains_shared_pointer(typed, error))
-            {
-                let message =
-                    "an async result containing shared Rc pointers cannot cross the task boundary";
-                return Err(node_origin(resolved, left).map_or_else(
-                    || TypecheckError::new(TypecheckErrorKind::Ownership, message),
-                    |origin| {
-                        TypecheckError::with_origin(TypecheckErrorKind::Ownership, message, origin)
-                    },
+            let blocker = std::iter::once(value_type)
+                .chain(error_type)
+                .find_map(|part| super::helpers::crossing_blocker(typed, part));
+            if let Some(blocker) = blocker {
+                return Err(with_node_origin(
+                    resolved,
+                    left,
+                    TypecheckErrorKind::Ownership,
+                    format!(
+                        "an async result containing {} cannot cross the task boundary: {}",
+                        blocker.contents(),
+                        blocker.refusal()
+                    ),
                 ));
             }
             let eventual = typed.type_table_mut().intern(CheckedType::Eventual {
@@ -288,6 +290,7 @@ pub(crate) fn type_binary_op(
         BinaryOperator::PipeOr => {
             return type_pipe_or(typed, resolved, context, left, right, expected_type)
         }
+        BinaryOperator::Pipe => return type_sender_send(typed, resolved, context, left, right),
         _ => {}
     }
 
@@ -454,80 +457,79 @@ pub(crate) fn type_binary_op(
             right,
             "type testing operator 'is' is not yet supported",
         )),
-        BinaryOperator::Pipe => {
-            // A send through a first-class sender value: `value | sender`, where
-            // `sender` is a `chn[tx, T]` binding, parameter, or clone (V3_MEM
-            // §8.2). Senders are clone-capable, so — unlike the unique receiver —
-            // they need no direct-binding restriction. The result is the same
-            // must-handle `err[T]` a `value | channel[tx]` send produces.
-            if !typed.capability_model().supports_processor() {
-                return Err(unsupported_binary_surface(
-                    resolved,
-                    left,
-                    right,
-                    "channel send requires hosted std support; declare the bundled internal standard dependency",
-                ));
-            }
-            let sender_raw = type_node(typed, resolved, context, right)?;
-            let sender_type = plain_value_expr(
-                typed,
-                context,
-                sender_raw,
-                node_origin(resolved, right),
-                "channel send target",
-            )?
-            .required_value("channel send target does not have a type")?;
-            let sender_apparent = super::helpers::apparent_type_id(typed, sender_type)?;
-            let element_type = match typed.type_table().get(sender_apparent) {
-                Some(CheckedType::ChannelSender { element_type }) => *element_type,
-                _ => {
-                    return Err(unsupported_binary_surface(
-                        resolved,
-                        left,
-                        right,
-                        "the pipe target must be a channel transmitter ('channel[tx]' or a 'chn[tx, T]' sender value)",
-                    ));
-                }
-            };
-            let value_raw = type_node(typed, resolved, context, left)?;
-            let value_type = plain_value_expr(
-                typed,
-                context,
-                value_raw,
-                node_origin(resolved, left),
-                "channel send value",
-            )?
-            .required_value("channel send value does not have a type")?;
-            super::helpers::ensure_assignable(
-                typed,
-                element_type,
-                value_type,
-                "channel send value".to_string(),
-                node_origin(resolved, left),
-            )?;
-            super::bindings::reject_untagged_owned_transfer(
-                typed,
-                resolved,
-                left,
-                value_type,
-                "sent on a channel",
-            )?;
-            super::bindings::track_value_transfer(
-                typed,
-                resolved,
-                context,
-                Some(left),
-                value_type,
-            )?;
-            let send_result = typed.type_table_mut().intern(CheckedType::Error {
-                inner: Some(element_type),
-            });
-            Ok(TypedExpr::value(send_result))
-        }
-        BinaryOperator::PipeOr => {
+        BinaryOperator::Pipe | BinaryOperator::PipeOr => {
             unreachable!("handled before plain binary typing")
         }
     }
+}
+
+fn type_sender_send(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    left: &AstNode,
+    right: &AstNode,
+) -> Result<TypedExpr, TypecheckError> {
+    // A send through a first-class sender value: `value | sender`, where
+    // `sender` is a `chn[tx, T]` binding, parameter, or clone. The result is
+    // the must-handle `err[T]` of a `value | channel[tx]` send.
+    if !typed.capability_model().supports_processor() {
+        return Err(unsupported_binary_surface(
+            resolved,
+            left,
+            right,
+            "channel send requires hosted std support; declare the bundled internal standard dependency",
+        ));
+    }
+    let sender_raw = type_node(typed, resolved, context, right)?;
+    let sender_type = plain_value_expr(
+        typed,
+        context,
+        sender_raw,
+        node_origin(resolved, right),
+        "channel send target",
+    )?
+    .required_value("binary operator right operand does not have a type")?;
+    let sender_apparent = super::helpers::apparent_type_id(typed, sender_type)?;
+    let element_type = match typed.type_table().get(sender_apparent) {
+        Some(CheckedType::ChannelSender { element_type }) => *element_type,
+        _ => {
+            return Err(unsupported_binary_surface(
+                resolved,
+                left,
+                right,
+                "the pipe target must be a channel transmitter ('channel[tx]' or a 'chn[tx, T]' sender value)",
+            ));
+        }
+    };
+    let value_raw = type_node(typed, resolved, context, left)?;
+    let value_type = plain_value_expr(
+        typed,
+        context,
+        value_raw,
+        node_origin(resolved, left),
+        "channel send value",
+    )?
+    .required_value("channel send value does not have a type")?;
+    super::helpers::ensure_assignable(
+        typed,
+        element_type,
+        value_type,
+        "channel send value".to_string(),
+        node_origin(resolved, left),
+    )?;
+    super::bindings::reject_untagged_owned_transfer(
+        typed,
+        resolved,
+        left,
+        value_type,
+        "sent on a channel",
+    )?;
+    super::bindings::track_value_transfer(typed, resolved, context, Some(left), value_type)?;
+    let send_result = typed.type_table_mut().intern(CheckedType::Error {
+        inner: Some(element_type),
+    });
+    Ok(TypedExpr::value(send_result))
 }
 
 pub(crate) fn type_pipe_or(

@@ -73,7 +73,7 @@ pub(crate) fn type_identifier_reference(
                     TypecheckError::new(
                         TypecheckErrorKind::InvalidInput,
                         format!(
-                            "mutex parameter '{name}' cannot be used as an unguarded whole value; access fields after '{name}.lock()' or pass the handle to another mux[T] parameter"
+                            "mutex '{name}' cannot be used as an unguarded whole value; access fields after '{name}.lock()' or pass the handle to another mux[T] parameter"
                         ),
                     )
                 },
@@ -81,7 +81,7 @@ pub(crate) fn type_identifier_reference(
                     TypecheckError::with_origin(
                         TypecheckErrorKind::InvalidInput,
                         format!(
-                            "mutex parameter '{name}' cannot be used as an unguarded whole value; access fields after '{name}.lock()' or pass the handle to another mux[T] parameter"
+                            "mutex '{name}' cannot be used as an unguarded whole value; access fields after '{name}.lock()' or pass the handle to another mux[T] parameter"
                         ),
                         origin,
                     )

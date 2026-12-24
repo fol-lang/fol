@@ -440,7 +440,9 @@ pub(crate) fn type_contains_fin(typed: &TypedProgram, type_id: CheckedTypeId) ->
                     .any(|variant| contains(typed, *variant, visiting)),
                 Some(CheckedType::Array { element_type, .. })
                 | Some(CheckedType::Vector { element_type })
-                | Some(CheckedType::Sequence { element_type }) => {
+                | Some(CheckedType::Sequence { element_type })
+                | Some(CheckedType::Channel { element_type })
+                | Some(CheckedType::ChannelReceiver { element_type }) => {
                     contains(typed, *element_type, visiting)
                 }
                 Some(CheckedType::Set { member_types })
@@ -465,6 +467,132 @@ pub(crate) fn type_contains_fin(typed: &TypedProgram, type_id: CheckedTypeId) ->
     }
 
     contains(typed, type_id, &mut BTreeSet::new())
+}
+
+/// The types whose values are stored directly inside a value of `type_id`.
+fn nested_types(typed: &TypedProgram, type_id: CheckedTypeId) -> Vec<CheckedTypeId> {
+    match typed.type_table().get(type_id) {
+        Some(CheckedType::Declared { symbol, args, .. }) => args
+            .iter()
+            .copied()
+            .chain(
+                typed
+                    .typed_symbol(*symbol)
+                    .and_then(|symbol| symbol.declared_type),
+            )
+            .collect(),
+        Some(CheckedType::Record { fields }) => fields.values().copied().collect(),
+        Some(CheckedType::Entry { variants }) => variants.values().flatten().copied().collect(),
+        Some(
+            CheckedType::Set { member_types }
+            | CheckedType::Relation {
+                columns: member_types,
+            },
+        ) => member_types.clone(),
+        Some(CheckedType::Map {
+            key_type,
+            value_type,
+        }) => vec![*key_type, *value_type],
+        Some(CheckedType::Eventual {
+            value_type,
+            error_type,
+        }) => std::iter::once(*value_type).chain(*error_type).collect(),
+        Some(CheckedType::Error { inner }) => inner.iter().copied().collect(),
+        Some(
+            CheckedType::Array { element_type, .. }
+            | CheckedType::Vector { element_type }
+            | CheckedType::Sequence { element_type }
+            | CheckedType::Channel { element_type }
+            | CheckedType::ChannelSender { element_type }
+            | CheckedType::ChannelReceiver { element_type },
+        ) => vec![*element_type],
+        Some(
+            CheckedType::Optional { inner }
+            | CheckedType::Owned { inner }
+            | CheckedType::Borrowed { inner, .. }
+            | CheckedType::Pointer { target: inner, .. },
+        ) => vec![*inner],
+        Some(
+            CheckedType::ForeignHandle { .. } | CheckedType::Builtin(_) | CheckedType::Routine(_),
+        )
+        | None => Vec::new(),
+    }
+}
+
+/// The kinds of value that may not be handed to another thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CrossingBlocker {
+    Fin,
+    Generic,
+    Borrowed,
+    SharedPointer,
+    Routine,
+}
+
+impl CrossingBlocker {
+    /// The refused values as they are named inside another sentence.
+    pub(crate) fn contents(self) -> &'static str {
+        match self {
+            Self::Fin => "a 'fin' value",
+            Self::Generic => "a generic value",
+            Self::Borrowed => "borrowed values",
+            Self::SharedPointer => "shared Rc pointers",
+            Self::Routine => "a routine value",
+        }
+    }
+
+    /// The whole refusal: what cannot cross, why, and what to write instead.
+    pub(crate) fn refusal(self) -> &'static str {
+        match self {
+            Self::Fin => "a 'fin' value cannot cross a spawn or async task boundary because it is not 'send': its finalizer belongs to the thread that owns the value; keep it here and pass the plain data the task needs",
+            Self::Generic => "a generic value crosses a spawn or async thread boundary only with a thread-safety promise; declare the parameter as '(T: send)' so every call site is checked, or use a concrete thread-safe value",
+            Self::Borrowed => "borrowed values cannot cross a spawn or async thread boundary because the owner may be gone while the task still runs; pass an owned value with '[cpy]', '[cln]' or '[mov]'",
+            Self::SharedPointer => "values containing shared Rc pointers cannot cross a spawn or async thread boundary because their reference count is not synchronized; use 'ptr[shared, sync, T]', or pass the plain data",
+            Self::Routine => "a routine value cannot cross a spawn or async thread boundary because what it captured belongs to this thread; spawn a named routine directly and pass it the data",
+        }
+    }
+}
+
+/// The first part of `type_id` that keeps its values on their own thread,
+/// looking through every type a value can be stored in.
+pub(crate) fn crossing_blocker(
+    typed: &TypedProgram,
+    type_id: CheckedTypeId,
+) -> Option<CrossingBlocker> {
+    fn find(
+        typed: &TypedProgram,
+        type_id: CheckedTypeId,
+        visited: &mut BTreeSet<CheckedTypeId>,
+    ) -> Option<CrossingBlocker> {
+        if !visited.insert(type_id) {
+            return None;
+        }
+        if typed.type_claims_fin(type_id) {
+            return Some(CrossingBlocker::Fin);
+        }
+        if let Some(apparent) = typed.apparent_type_override(type_id) {
+            return find(typed, apparent, visited);
+        }
+        match typed.type_table().get(type_id)? {
+            CheckedType::Borrowed { .. } => return Some(CrossingBlocker::Borrowed),
+            CheckedType::Routine(_) => return Some(CrossingBlocker::Routine),
+            CheckedType::Pointer {
+                sync: false,
+                shared,
+                weak,
+                ..
+            } if *shared || *weak => return Some(CrossingBlocker::SharedPointer),
+            _ => {}
+        }
+        nested_types(typed, type_id)
+            .into_iter()
+            .find_map(|nested| find(typed, nested, visited))
+    }
+
+    if crate::decls::checked_type_contains_unsendable_generic_param(typed, type_id) {
+        return Some(CrossingBlocker::Generic);
+    }
+    find(typed, type_id, &mut BTreeSet::new())
 }
 
 /// Whether `type_id` stores a `fin` value *inside* another value — a record
@@ -516,7 +644,9 @@ pub(crate) fn type_has_nested_fin(typed: &TypedProgram, type_id: CheckedTypeId) 
                 }
                 Some(CheckedType::Array { element_type, .. })
                 | Some(CheckedType::Vector { element_type })
-                | Some(CheckedType::Sequence { element_type }) => {
+                | Some(CheckedType::Sequence { element_type })
+                | Some(CheckedType::Channel { element_type })
+                | Some(CheckedType::ChannelReceiver { element_type }) => {
                     let element_type = *element_type;
                     return !typed.type_resolves_to_fin(element_type)
                         && type_contains_fin(typed, element_type);
