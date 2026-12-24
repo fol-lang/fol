@@ -144,9 +144,9 @@ pub use config::{
     available_bundled_std_root, available_bundled_store_root, bundled_std_root,
     effective_package_store_root, effective_std_root, effective_std_root_path, home_git_cache_root,
     home_git_store_root, home_root, home_store_root, package_store_root_chain,
-    package_store_write_root, project_store_root, toolchain_sibling_root, PackageConfig,
-    StdRootLayers, StoreRootLayers, GIT_STORE_DIR_NAME, PROJECT_DOT_DIR, SHARED_CACHE_DIR_NAME,
-    STORE_DIR_NAME,
+    package_store_write_root, project_store_root, std_package_root, toolchain_sibling_root,
+    PackageConfig, StdRootLayers, StoreRootLayers, GIT_STORE_DIR_NAME, PROJECT_DOT_DIR,
+    SHARED_CACHE_DIR_NAME, STORE_DIR_NAME,
 };
 pub use errors::{PackageError, PackageErrorKind};
 pub use fol_parser::ast::ParsedSourceUnitKind;
