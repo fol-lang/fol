@@ -865,7 +865,7 @@ pub fn emit_runtime_hook(
             Ok(())
         }
         // Math
-        "sqrt" => emit_f64_un_call(ctx, em, args[0], res, "fol_rt_sqrt_f64"),
+        "sqrt" => emit_sqrt(ctx, em, args[0], res),
         "sin" => emit_f64_un_call(ctx, em, args[0], res, "fol_rt_sin_f64"),
         "cos" => emit_f64_un_call(ctx, em, args[0], res, "fol_rt_cos_f64"),
         "tan" => emit_f64_un_call(ctx, em, args[0], res, "fol_rt_tan_f64"),
@@ -1740,6 +1740,28 @@ fn emit_out_vec_call(
         em.b.emit_add_rsp(32);
         Ok(())
     }
+}
+
+/// Takes the square root, and leaves negative numbers to the runtime.
+fn emit_sqrt(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    arg: LoweredLocalId,
+    res: Option<LoweredLocalId>,
+) -> BackendResult<()> {
+    let root = em.b.fresh_label("sqrt");
+    load_f64_arg(ctx, em, arg, 0)?;
+    let [value, zero] = [0, 1].map(|reg| Operand::Reg(reg_xmm(reg)));
+    em.b.emit2("xorps", zero.clone(), zero.clone());
+    em.b.emit2("ucomisd", zero, value.clone());
+    em.b.jcc_label("jbe", root.clone());
+    em.b.call_sym("fol_rt_sqrt_f64");
+    em.b.label(root);
+    em.b.emit2("sqrtsd", value.clone(), value);
+    if let Some(res) = res {
+        store_res_xmm64(em, res, 0)?;
+    }
+    Ok(())
 }
 
 fn emit_f64_un_call(
