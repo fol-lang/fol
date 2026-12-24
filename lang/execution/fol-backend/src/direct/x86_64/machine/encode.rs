@@ -14,6 +14,8 @@ use asma::ir::{DataItem, FunctionItem, MemAddr, Operand, Reg, SymbolRef};
 
 const PAGE: u64 = 4096;
 const R11: u8 = 11;
+/// How the names of routines start that only pass a call on.
+const THUNK: &str = "__fol_cthunk_";
 
 /// The order in which the blocks are written: blocks that often follow each
 /// other stand together, and the ones that rarely run at the end.
@@ -89,6 +91,10 @@ struct Encoder<'a> {
     cold: &'a [bool],
     often: &'a [f32],
     frame: u64,
+    /// Whether only faults make calls, which line up the stack themselves.
+    lone_faults: bool,
+    /// The block whose call takes the place of the routine, if it is the only one.
+    last_call: Option<u32>,
     out: Vec<FunctionItem>,
     /// What seldom runs and stands behind the blocks.
     late: Vec<FunctionItem>,
@@ -118,6 +124,8 @@ pub fn encode(
         cold: &cold,
         often,
         frame: 0,
+        lone_faults: false,
+        last_call: None,
         out: Vec::new(),
         late: Vec::new(),
         tables: Vec::new(),
@@ -167,8 +175,21 @@ pub fn encode(
             let label = encoder.label(block);
             encoder.out.push(label_item(label));
         }
+        let is_fault = encoder.lone_faults && code.blocks[block as usize].term == Term::Trap;
+        if is_fault {
+            encoder.two("sub", Operand::Reg(reg64(RSP)), Operand::Imm(8));
+        }
         encoder.body(block, &needed);
-        encoder.end(block, next);
+        match encoder.out.last_mut() {
+            Some(FunctionItem::Inst(call)) if encoder.last_call == Some(block) => {
+                call.mnemonic = "jmp".into();
+            }
+            _ => encoder.end(block, next),
+        }
+        if is_fault {
+            // Never runs: tells the unwind tables that the stack is as before.
+            encoder.two("add", Operand::Reg(reg64(RSP)), Operand::Imm(8));
+        }
         if hot[block as usize] != place::Hot::No {
             ranges.push(first..encoder.out.len());
         }
@@ -354,9 +375,12 @@ impl<'a> Encoder<'a> {
         let objects = &self.code.objects;
         let mut used = vec![0f32; objects.len()];
         let mut calls = false;
+        let mut faults = true;
         for (block, often) in self.code.blocks.iter().zip(often) {
             for ins in &block.ins {
-                calls |= ins.op == Op::Call && self.inlined(ins).is_none();
+                let is_call = ins.op == Op::Call && self.inlined(ins).is_none();
+                calls |= is_call;
+                faults &= !is_call || block.term == Term::Trap;
                 for arg in &ins.args {
                     if let Arg::Mem(Mem {
                         base: Base::Object(object),
@@ -389,7 +413,15 @@ impl<'a> Encoder<'a> {
         }
         let pushed = self.saved.len() as u64 * 8 + 8;
         self.frame = top.next_multiple_of(8);
-        if (calls || wide || top > 0) && (self.frame + pushed) % 16 != 0 {
+        let is_bare = pushed == 8 && !wide && used.iter().all(|&used| used == 0.0);
+        let is_bare = is_bare && top == 0;
+        self.lone_faults = calls && faults && is_bare;
+        if is_bare && self.name.starts_with(THUNK) {
+            self.last_call = self.find_last_call();
+        }
+        let is_lined_up = self.lone_faults || self.last_call.is_some();
+        let lines_up = calls && !is_lined_up || wide || top > 0;
+        if lines_up && (self.frame + pushed) % 16 != 0 {
             self.frame += 8;
         }
         for (at, object) in objects.iter().enumerate() {
@@ -397,6 +429,30 @@ impl<'a> Encoder<'a> {
                 self.offsets[at] = (self.frame + pushed) as i64 - 16;
             }
         }
+    }
+
+    /// Finds the only call of the routine if nothing is left to do after it.
+    fn find_last_call(&self) -> Option<u32> {
+        let mut found = None;
+        for (at, block) in self.code.blocks.iter().enumerate() {
+            let is_call = |ins: &Ins| ins.op == Op::Call;
+            let Some(place) = block.ins.iter().position(is_call) else {
+                continue;
+            };
+            let is_done = |ins: &Ins| match (ins.op, ins.args[0]) {
+                (Op::Return | Op::Nop, _) => true,
+                (Op::Mov, Arg::Val(from)) => {
+                    ins.bits >= 64 && self.homes[from as usize] == self.homes[ins.def as usize]
+                }
+                _ => false,
+            };
+            let ends = block.term == Term::Return && block.ins[place + 1..].iter().all(is_done);
+            if !ends || self.inlined(&block.ins[place]).is_some() || found.is_some() {
+                return None;
+            }
+            found = Some(at as u32);
+        }
+        found
     }
 
     /// Writes the start of the routine that needs no frame, and tells which
