@@ -24,9 +24,14 @@ msg_panicked:
     xor eax, eax
     lock cmpxchg [rdi], ecx
     jz .held
+.busy:
     pause
     dec edx
-    jnz .spin
+    jz .sleep
+    cmp dword ptr [rdi], 0
+    jne .busy
+    jmp .spin
+.sleep:
     mov r8, rdi
 .wait:
     mov eax, 2
