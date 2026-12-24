@@ -52,7 +52,9 @@ thm gcd_84_36: std::nums::gcd(84, 36) == 12 = prf { evl; };
 
 thm gcd_negative: std::nums::gcd(-48, 18) == 6 = prf { evl; };
 
-thm gcd_min_breaks: .brk(std::nums::gcd(-9223372036854775808, 1)) = prf { evl; };
+thm gcd_min: std::nums::gcd(-9223372036854775808, 6) == 2 = prf { evl; };
+
+thm gcd_min_breaks: .brk(std::nums::gcd(-9223372036854775808, 0)) = prf { evl; };
 
 thm gcd_nonneg(x, y: int):
     x != -9223372036854775808 -> y != -9223372036854775808 -> 0 <= std::nums::gcd(x, y) = prf {
