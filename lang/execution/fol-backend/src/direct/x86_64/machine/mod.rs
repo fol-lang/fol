@@ -232,6 +232,8 @@ pub fn optimize(
     passes::pair(&mut code);
     divide::share_number(&mut code);
     shape::sink(&mut code);
+    fold::floats(&mut code);
+    passes::sweep(&mut code);
     fold::loads(&mut code);
 
     let order = ssa::Order::new(&code);

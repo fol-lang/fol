@@ -171,3 +171,74 @@ fn class_of(ins: &Ins) -> Class {
         _ => Class::Gpr,
     }
 }
+
+/// Moves floats between memory and their registers without a stop on the way.
+pub fn floats(code: &mut Code) {
+    let mut uses = vec![0u32; code.values()];
+    let mut turned = vec![0u32; code.values()];
+    let mut stored = vec![0u32; code.values()];
+    let mut source = vec![NO_VAL; code.values()];
+    let is_cross = |ins: &Ins| {
+        matches!(ins.op, Op::Convert("movq")) && ins.fixed.is_none() && ins.args[1] == Arg::None
+    };
+    for ins in code.blocks.iter().flat_map(|block| &block.ins) {
+        ins.each_use(|val| {
+            if val != NO_VAL {
+                uses[val as usize] += 1;
+            }
+        });
+        match (ins.op, ins.args) {
+            (Op::Convert(_), [Arg::Val(from), ..]) if is_cross(ins) => {
+                match (code.class(from), code.class(ins.def)) {
+                    (Class::Gpr, Class::Xmm) => turned[from as usize] += 1,
+                    (Class::Xmm, Class::Gpr) => source[ins.def as usize] = from,
+                    _ => {}
+                }
+            }
+            (Op::Store, [_, Arg::Val(val), _]) if ins.bits == 64 => stored[val as usize] += 1,
+            _ => {}
+        }
+    }
+    let mut direct = vec![NO_VAL; code.values()];
+    for at in 0..code.blocks.len() {
+        for index in 0..code.blocks[at].ins.len() {
+            let ins = &code.blocks[at].ins[index];
+            let is_load = matches!((ins.op, ins.args[0]), (Op::Mov, Arg::Mem(_)));
+            if !is_load || ins.bits != 64 || ins.fixed.is_some() {
+                continue;
+            }
+            let val = ins.def as usize;
+            if turned[val] > 0 && turned[val] == uses[val] {
+                let float = code.fresh(Class::Xmm);
+                direct[val] = float;
+                code.blocks[at].ins[index].def = float;
+            }
+        }
+    }
+    let mut known = vec![NO_VAL; code.values()];
+    for ins in code.blocks.iter_mut().flat_map(|block| &mut block.ins) {
+        match (ins.op, ins.args) {
+            (Op::Convert(_), [Arg::Val(from), ..]) if is_cross(ins) => {
+                let float = direct[from as usize];
+                if float != NO_VAL {
+                    known[ins.def as usize] = float;
+                    *ins = Ins::new(Op::Nop, 64, NO_VAL, [Arg::None; 3]);
+                }
+            }
+            (Op::Store, [_, Arg::Val(val), _]) if ins.bits == 64 => {
+                let from = source[val as usize];
+                if from != NO_VAL && stored[val as usize] == uses[val as usize] {
+                    ins.args[1] = Arg::Val(from);
+                }
+            }
+            _ => {}
+        }
+    }
+    for ins in code.blocks.iter_mut().flat_map(|block| &mut block.ins) {
+        ins.each_use_mut(|val| {
+            if *val != NO_VAL && known[*val as usize] != NO_VAL {
+                *val = known[*val as usize];
+            }
+        });
+    }
+}
