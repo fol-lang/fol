@@ -15,6 +15,7 @@ mod equal;
 mod fold;
 mod frame;
 mod inline;
+mod multiply;
 mod pack;
 mod passes;
 mod place;
@@ -236,6 +237,9 @@ pub fn optimize(
     }
     select::lower_tested(&mut code);
     settle(&mut code, true);
+    if multiply::by_constants(&mut code) {
+        tidy(&mut code);
+    }
     select::join_tests(&mut code);
     select::choose(&mut code);
     shape::part_exits(&mut code)?;
