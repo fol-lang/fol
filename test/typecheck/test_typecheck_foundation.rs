@@ -7063,6 +7063,21 @@ fn panic_terminates_when_arms_and_stays_out_of_defer() {
 }
 
 #[test]
+fn blocks_that_only_hold_a_binding_further_inside_have_a_scope() {
+    let typed = typecheck_fixture_folder(&[(
+        "main.fol",
+        "fun[] main(): int = {\n\
+             var[mut] n: int = 1;\n\
+             if (n > 1) { if (3 < 2) { var held: bol = true; }; }\n\
+             else { if (true) { if (3 < 2) { var held: bol = true; }; }; };\n\
+             return n;\n\
+         };\n",
+    )]);
+    let main = find_named_routine_syntax_id(&typed, "main");
+    assert!(typed.typed_node(main).is_some());
+}
+
+#[test]
 fn map_index_keys_follow_the_declared_key_type() {
     // Single-character double-quoted literals width-classify as chr in the
     // parser; index expressions must adopt the container's key type.

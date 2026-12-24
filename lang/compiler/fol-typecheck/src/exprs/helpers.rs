@@ -1099,6 +1099,34 @@ pub(crate) fn inline_body_block_scope(
         }
     }
 
+    // A binding further inside, where nothing else has a name.
+    if candidate_scopes.is_empty() {
+        let origins: Vec<&SyntaxOrigin> = syntax_ids
+            .iter()
+            .filter_map(|syntax_id| resolved.syntax_index().origin(*syntax_id))
+            .collect();
+        let bindings = resolved.symbols.iter().filter(|symbol| {
+            symbol.source_unit == source_unit_id
+                && matches!(
+                    symbol.kind,
+                    SymbolKind::ValueBinding | SymbolKind::LabelBinding
+                )
+                && symbol
+                    .origin
+                    .as_ref()
+                    .is_some_and(|at| origins.contains(&at))
+        });
+        candidate_scopes.extend(
+            bindings
+                .filter_map(|symbol| direct_child_below_parent(symbol.scope))
+                .filter(|scope_id| {
+                    resolved
+                        .scope(*scope_id)
+                        .is_some_and(|scope| scope.kind == fol_resolver::ScopeKind::Block)
+                }),
+        );
+    }
+
     single_scope(candidate_scopes)
 }
 
