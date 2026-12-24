@@ -154,33 +154,34 @@ fn find_word(tab: ptr, key: ptr) -> u64 {
     mov r8, [$key]
     mov r9, [$tab + 8]
     mov r10, [$tab + 16]
-    // The last chunk whose first key is not above the word.
-    xor r11d, r11d
-.chunk:
-    cmp r11, r10
-    jae .chosen
-    lea rcx, [r11 + r10]
-    shr rcx, 1
-    mov rax, rcx
-    shl rax, 5
-    mov rax, [r9 + rax + 16]
-    cmp r8, [rax]
-    jl .below
-    lea r11, [rcx + 1]
-    jmp .chunk
-.below:
-    mov r10, rcx
-    jmp .chunk
-.chosen:
     xor edx, edx
     xor ecx, ecx
-    mov rax, r11
-    sub rax, 1
-    jb .none
-    // The last key in it that is not above the word.
+    xor eax, eax
+    test r10, r10
+    jz .done
+    // The last chunk whose first key is not above the word.
+.chunk:
+    cmp r10, 1
+    jbe .chosen
+    mov rcx, r10
+    shr rcx, 1
+    lea r11, [rax + rcx]
+    mov rsi, r11
+    shl rsi, 5
+    mov rsi, [r9 + rsi + 16]
+    cmp r8, [rsi]
+    cmovge rax, r11
+    sub r10, rcx
+    jmp .chunk
+.chosen:
+    xor ecx, ecx
     mov r10, rax
     shl r10, 5
     add r9, r10
+    mov r10, [r9 + 16]
+    cmp r8, [r10]
+    jl .done
+    // The last key in it that is not above the word.
     mov r10, [r9]
     mov r9, [r9 + 16]
 .key:
@@ -200,9 +201,7 @@ fn find_word(tab: ptr, key: ptr) -> u64 {
     xor ecx, 1
     add rdx, rcx
     xor ecx, 1
-    ret
-.none:
-    xor eax, eax
+.done:
     ret
 }
 
