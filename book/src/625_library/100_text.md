@@ -24,7 +24,8 @@ fun[exp] count_matches(text: str, needle: str): int
 
 `find` and `last_index_of` return a **byte index, or `-1`**. There is no
 optional here: `-1` is the sentinel, so test it before using the result as an
-offset.
+offset. A start inside a multi-byte character finds nothing, also when a later
+match exists: continue from the end of a match, not from its index plus one.
 
 ### Slicing and trimming
 
@@ -74,9 +75,10 @@ fun[exp] parse_u64(text: str): u64 / str
 `to_int` takes the fallback as an argument because every sentinel is also a
 valid parse result — there is no integer that can mean "not a number".
 
-**Padding counts bytes.** For a table containing non-ASCII text, compute the
+**Padding counts characters.** For a table containing wide text, compute the
 width with `.str_width(...)` instead; `日本` is 6 bytes, 2 characters, and 4
-terminal columns.
+terminal columns. A width the text already fills returns it unchanged, and an
+empty fill or a repeated empty text gives nothing.
 
 ### Normalization
 
@@ -127,7 +129,8 @@ fun[exp] digit_value(value: chr): int
 
 The classifiers are Unicode-aware, not ASCII ranges: `is_alpha` accepts `é` and
 `is_space` accepts a non-breaking space. `digit_value` yields `-1` for a
-character that is not a digit.
+character that is not a digit. `from_code` faults on a number that is no Unicode
+character, such as `55296`.
 
 Single-character case mapping cannot express every rule — `ß` uppercases to two
 characters — so use `std::strn::to_upper` for text and `chars::to_upper` only

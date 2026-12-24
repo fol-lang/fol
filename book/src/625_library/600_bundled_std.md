@@ -142,20 +142,20 @@ The bundled standard library ships 26 modules under `lang/library/std/`
 (`fmt` uses `fmt/root.fol` as its entry file; the remaining modules use `lib.fol`):
 
 - `std::chars` — ASCII and Unicode character classification and conversion
-- `std::codec` — hex and Base64 encoding and decoding
+- `std::codec` — hex and Base64 encoding and decoding, and CRC-32
 - `std::csv` — RFC 4180 CSV parsing and encoding
 - `std::fmt` — number and text formatting (`fmt/root.fol`)
 - `std::fs` — files, paths, streaming handles, and directory listing
 - `std::grid` — 2D grid indexing and neighborhood helpers
-- `std::hash` — CRC-32 and SHA-256 hashing
-- `std::heap` — binary min/max heap helpers over vectors
+- `std::hash` — SHA-256 and FNV-1a hashing
+- `std::heap` — binary min-heap helpers over vectors
 - `std::io` — standard output/error helpers and raw key input
 - `std::iter` — slice, filter, map, and fold helpers over vectors
 - `std::json` — flat JSON escaping, scanning, and key-value helpers
 - `std::jsondoc` — arena-backed nested JSON parser and path queries
 - `std::maps` — map construction and lookup utilities
 - `std::math` — integer/float math, bit operations, and rationals
-- `std::nums` — clamping, sign, gcd/lcm, and numeric parsing helpers
+- `std::nums` — clamping, sign, gcd/lcm, powers, and overflow-reporting sums
 - `std::os` — arguments, environment, child processes, and sockets
 - `std::path` — POSIX path joining, splitting, and normalization
 - `std::proof` — reusable proof lemmas for standard-library routines

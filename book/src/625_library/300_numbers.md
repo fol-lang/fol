@@ -17,7 +17,12 @@ fun[exp] radians_to_degrees(value: flt): flt
 ```
 
 `sign_int` yields `-1`, `0`, or `1`. `gcd` takes absolute values, so it is safe
-on negatives, and `lcm` is built from it.
+on negatives, and `lcm` is built from it. The one divisor that does not fit,
+`2^63` for the smallest `int` beside zero or itself, faults. `lcm` answers
+`INT_MAX` when the multiple does not fit. `pow_int` gives `0` for a negative
+exponent and faults on overflow.
+
+The module also exports the constants `PI`, `E`, `TAU` and `INT_MAX`.
 
 Both clamps **swap bounds given the wrong way round**, so `clamp_int(5, 10, 2)`
 is `5` rather than a value outside both. That keeps them total -- every input has
@@ -135,6 +140,7 @@ fun[exp] div_ceil(a: int, b: int): int
 fun[exp] ilog2(x: int): int
 fun[exp] next_pow2(x: int): int
 fun[exp] isqrt(n: int): int
+fun[exp] gcd(a: int, b: int): int
 
 typ[exp, inv = self.den > 0] Rat: rec = { var num: int; var den: int; };
 fun[exp] rat_new(numerator: int, denominator: int): Rat
@@ -144,6 +150,7 @@ fun[exp] rat_neg(r: Rat): Rat
 fun[exp] rat_add(a: Rat, b: Rat): Rat
 fun[exp] rat_sub(a: Rat, b: Rat): Rat
 fun[exp] rat_mul(a: Rat, b: Rat): Rat
+fun[exp] rat_div(a: Rat, b: Rat): Rat
 fun[exp] rat_eq(a: Rat, b: Rat): bol
 fun[exp] rat_le(a: Rat, b: Rat): bol
 

@@ -35,6 +35,11 @@ character, and this runs over untrusted input.
 
 `decode_flat` returns every value as a `str`, including numbers and booleans —
 a flat map cannot carry mixed types, and converting is the caller's decision.
+Text that is not balanced, such as a document that was cut off, gives an empty
+map, and `decode_array` gives an empty vector.
+
+`unescape` joins a surrogate pair into its one character. Half a pair has no
+character and stays as its escape text.
 
 ## `std::jsondoc` — the value tree
 
@@ -50,7 +55,7 @@ typ[exp] Node: rec = {
     first: int,
     next: int,
 };
-typ[exp] Doc: rec = { nodes: vec[Node] };
+typ[exp] Doc: rec = { nodes: vec[Node], root: int };
 ```
 
 Children are a singly-linked list — `first` is the first child's index, each
@@ -68,6 +73,7 @@ con[exp] STR: int = 3;
 con[exp] ARR: int = 4;
 con[exp] OBJ: int = 5;
 con[exp] MEMBER: int = 6;
+con[exp] MAX_DEPTH: int = 512;
 
 fun[exp] none(): int          // the absent-index sentinel, -1
 fun[exp] parse(text: str): Doc
@@ -92,7 +98,8 @@ truncated input, an unterminated string, a lone backslash, a trailing comma, or
 text that is not JSON at all. What it does *not* do is reject malformed input, so
 check the shape you expect rather than assuming a document is well formed:
 
-- a container it cannot build yields an **empty arena**, so `kind_of(...)` on
+- a container that does not close with its own bracket, or has text after it,
+  yields an **empty arena**, so `kind_of(...)` on
   index 0 answers `-1`; that is the signal that nothing parsed
 - `NUM` is a **fallthrough**, not a claim. Empty or whitespace-only input yields
   the empty arena (`none()`); any non-empty scalar that is not a quoted string,
@@ -142,6 +149,9 @@ fun[exp] encode_row(fields: vec[str]): str
 Quoting is handled on both sides: `parse_row` understands quoted fields with
 embedded commas and doubled quotes, and `encode_field` adds quotes only when the
 value needs them.
+
+`parse` splits the text at every line break, also at one inside quotes. Pass a
+record whose fields contain line breaks to `parse_row` as a whole.
 
 `field_at` takes a fallback so a short row reads as a value rather than a fault,
 which is what makes a malformed file survivable.

@@ -124,7 +124,8 @@ size:
 var whole: str = std::fs::read_streamed(path, 4096);
 ```
 
-Use it in preference to hand-rolling the loop.
+Use it in preference to hand-rolling the loop. A chunk size below one and a
+directory give `""` with the reason in `std::os::error_kind()`.
 
 ### Paths, atomic writes, and locking
 
@@ -153,6 +154,9 @@ on the same filesystem so a reader never sees a half-written file:
 ```fol
 var wrote: int = std::fs::write_atomic("config.toml", rendered);
 ```
+
+An empty target or a directory gives `-1` with the reason in
+`std::os::error_kind()`.
 
 Atomic visibility is separate from durable publication. `std::fs::flush`
 flushes buffers; `std::fs::sync(handle)` asks the OS to synchronize data and
@@ -426,10 +430,12 @@ fun[exp] normalize(value: str): str
 
 `normalize` resolves `.` and `..` textually. That is not the same as resolving
 symlinks — a `..` after a symlink means something different on disk — so use it
-for tidying displayed paths, not for security decisions.
+for tidying displayed paths, not for security decisions. A relative path that
+cancels out, such as `a/..`, becomes `""`.
 
 `extension` returns `""` when there is no dot, and `file_stem` is the file name
-without it.
+without it. `with_extension` returns a path without a file name, such as `a/` or
+`..`, unchanged.
 
 ## `std::term` — terminal and PTYs
 
