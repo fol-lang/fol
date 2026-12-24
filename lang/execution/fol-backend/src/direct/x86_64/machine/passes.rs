@@ -566,11 +566,15 @@ impl Simplifier {
             *ins = constant(ins.def, low(imm, ins.bits));
             return true;
         }
-        if zero && self.fits(val, ins.from) {
+        let made = self.made[val as usize];
+        let extended = made.op == Op::Sext && made.bits == 64 && made.from <= ins.from;
+        if match zero {
+            true => self.fits(val, ins.from),
+            false => self.fits(val, ins.from - 1) || extended && ins.bits == 64,
+        } {
             self.replace(ins, val);
             return true;
         }
-        let made = self.made[val as usize];
         match (made.op, made.args) {
             (Op::Insert, [_, inner @ (Arg::Val(_) | Arg::Imm(_)), _]) if made.bits >= ins.from => {
                 ins.args[0] = match inner {
@@ -1431,6 +1435,30 @@ pub fn given(ins: &Ins) -> Vec<Val> {
 type Known = Vec<(Mem, u16, Val)>;
 type Key = (Op, u16, u16, [Arg; 3]);
 
+/// What tells the results of pure operations apart. Sums with a number look
+/// like addresses, and values that are numbers like these.
+fn key_of(ins: &Ins, numbers: &[Option<i64>]) -> Key {
+    let args = ins.args.map(|arg| match arg {
+        Arg::Val(val) => numbers[val as usize].map_or(arg, Arg::Imm),
+        _ => arg,
+    });
+    let by = match (ins.op, args[1]) {
+        (Op::Alu(Alu::Add), Arg::Imm(by)) => Some(by),
+        (Op::Alu(Alu::Sub), Arg::Imm(by)) => by.checked_neg(),
+        _ => None,
+    };
+    if let (64, Some(disp), Arg::Val(val)) = (ins.bits, by, args[0]) {
+        let sum = Mem {
+            base: Base::Val(val),
+            index: NO_VAL,
+            scale: 1,
+            disp,
+        };
+        return (Op::Lea, 64, 0, [Arg::Mem(sum), Arg::None, Arg::None]);
+    }
+    (ins.op, ins.bits, ins.from, args)
+}
+
 /// Reuses values that were computed or loaded before.
 pub fn reuse(code: &mut Code) -> bool {
     const MOST_BLOCKS: usize = 128;
@@ -1446,6 +1474,7 @@ pub fn reuse(code: &mut Code) -> bool {
     let children = order.children();
     let mut same: Vec<Val> = (0..code.values() as Val).collect();
     let mut table: HashMap<Key, Val> = HashMap::default();
+    let mut numbers: Vec<Option<i64>> = vec![None; code.values()];
     let mut undo: Vec<(Key, Option<Val>)> = Vec::new();
     let mut known_at: Vec<Known> = vec![Vec::new(); code.blocks.len()];
     let mut changed = false;
@@ -1539,11 +1568,16 @@ pub fn reuse(code: &mut Code) -> bool {
             }
             // Everything else.
             let long = matches!((ins.op, ins.args[0]), (Op::Mov, Arg::Imm(imm)) if !is_short(imm));
-            if !(long || is_pure(ins)) || ins.sets_flags() && needed[block as usize][at] {
+            if let (Op::Mov, Arg::Imm(imm)) = (ins.op, ins.args[0]) {
+                numbers[ins.def as usize] = Some(imm).filter(|_| ins.bits == 64);
+            }
+            if !(long || is_pure(ins)) {
                 continue;
             }
-            let key = (ins.op, ins.bits, ins.from, ins.args);
+            let key = key_of(ins, &numbers);
+            let flags = ins.sets_flags() && needed[block as usize][at];
             match table.get(&key) {
+                Some(_) if flags => {}
                 Some(&val) => {
                     same[ins.def as usize] = val;
                     ins.op = Op::Nop;
@@ -1759,9 +1793,11 @@ pub fn fuse(code: &mut Code) -> bool {
             },
             _ => None,
         };
-        if let (Op::Test | Op::Cmp, Some(one), Some(two)) =
-            (test.op, constant(test.args[0]), constant(against))
-        {
+        let sides = match test.op {
+            Op::Cmp if against == Arg::Val(val) => (Some(0), Some(0)),
+            _ => (constant(test.args[0]), constant(against)),
+        };
+        if let (Op::Test | Op::Cmp, (Some(one), Some(two))) = (test.op, sides) {
             if let Some(holds) = decide(test.op, test.bits, one, two, cond) {
                 block.term = Term::Jump(if holds { then } else { other });
                 folded = true;

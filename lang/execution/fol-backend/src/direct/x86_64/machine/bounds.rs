@@ -261,7 +261,8 @@ impl<'a> Walk<'a> {
         };
         let loads = test.args.iter().any(|arg| matches!(arg, Arg::Mem(_)));
         if cond.0 == 1 && test.def != NO_VAL && !loads {
-            self.fitted.push((test.op, test.args, test.bits));
+            self.fitted
+                .push((test.op, self.settled(test.args), test.bits));
         }
         if cond.0 == 1 && test.def != NO_VAL && test.bits == 64 {
             if let Some((low, high)) = self.result(test) {
@@ -507,8 +508,8 @@ impl<'a> Walk<'a> {
 
     fn holds(&self, test: &Ins, cond: Cond) -> Option<bool> {
         if cond.0 < 2 {
-            let same = |known: &(Op, [Arg; 3], u16)| *known == (test.op, test.args, test.bits);
-            if self.fitted.iter().any(same) {
+            let asked = (test.op, self.settled(test.args), test.bits);
+            if self.fitted.contains(&asked) {
                 return Some(cond.0 == 1);
             }
             let (low, high) = self.result(test)?;
@@ -568,6 +569,17 @@ impl<'a> Walk<'a> {
             return Some(FULL);
         }
         join(range(0, cond.not()), range(1, cond))
+    }
+
+    /// The operands with numbers in place of values that can only be one.
+    fn settled(&self, args: [Arg; 3]) -> [Arg; 3] {
+        args.map(|arg| match arg {
+            Arg::Val(val) => match self.now[val as usize] {
+                Some((low, high)) if low == high => Arg::Imm(low),
+                _ => arg,
+            },
+            _ => arg,
+        })
     }
 
     /// The range of an operand of a comparison. Narrow ones have to look the
