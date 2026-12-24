@@ -288,6 +288,20 @@ While such a value is still used:
 - its owner must stay in scope, so the value cannot be stored in a binding that
   outlives the owner (`O1001`)
 
+What the value may do with its owner depends on the borrow it holds:
+
+- a held `[bor]` borrow is read-only at any depth: `view.node.value = 9` is
+  refused, also when `view` itself is `var[mut]` (`O2003`)
+- a held `[mut, bor]` borrow writes to the owner, so a borrow that is stored
+  through it is stored in the owner and has to live as long
+- copying a value that holds a `[mut, bor]` borrow leaves the original at rest
+  until the last use of the copy (`O2001`, `O2002`), and such a value cannot be
+  copied out of a read-only borrow (`O2003`) or captured by value in a routine
+  value (`O1001`)
+
+A deferred block counts as a use on every way out of its scope, so it cannot
+release the owner of a borrow that the routine returns.
+
 A value that holds a borrow of a local cannot leave the routine at all. It cannot
 be returned, reported, sent into a channel parameter, or stored through a
 `[mut, bor]` parameter (`O1001`):
