@@ -112,7 +112,7 @@ fun utf8_is_cont(b: int): bol = {
 };
 
 // Classifies bytes[pos..total]: 1..=4 valid length, 0 invalid byte, 5 incomplete tail.
-fun utf8_step(bytes: vec[u8], pos: int, total: int): int = {
+fun utf8_step(bytes[bor]: vec[u8], pos: int, total: int): int = {
     var rem: int = total - pos;
     var b0: int = .widen(bytes[pos]);
     if (b0 < 128) {
@@ -218,7 +218,7 @@ fun[exp] feed(state: Decoder, chunk: vec[u8]): Decoder = {
     };
     var[mut] done: bol = false;
     loop (pos < total and done == false) {
-        var step: int = utf8_step(pending, pos, total);
+        var step: int = utf8_step([bor]pending, pos, total);
         if (step == 5) {
             done = true;
         } else {
@@ -242,7 +242,17 @@ fun[exp] feed(state: Decoder, chunk: vec[u8]): Decoder = {
 };
 
 // Reads a file in fixed-size chunks, decoding UTF-8 across chunk boundaries.
+// A chunk size below one and a directory are refused with their reason.
 pro[exp] read_streamed(path: str, chunk: int): str = {
+    if (chunk < 1) {
+        var refused: vec[u8] = .file_read(0 - 1, 0 - 1);
+        return "";
+    } else {
+    };
+    if (.is_dir(path)) {
+        return .read_file(path);
+    } else {
+    };
     var handle: int = open_read(path);
     if (handle < 0) {
         return "";
@@ -300,6 +310,12 @@ pro[exp] temp_path_in(dir: str, prefix: str): str = {
 };
 
 pro[exp] write_atomic(target: str, contents: str): int = {
+    // Reading an empty name or a directory fails, which records the reason.
+    if (.len(target) == 0 or .is_dir(target)) {
+        var refused: str = .read_file(target);
+        return 0 - 1;
+    } else {
+    };
     var parent_dir: str = path::parent(target);
     var[mut] dir: str = parent_dir;
     if (.len(dir) == 0) {
