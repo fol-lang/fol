@@ -1957,7 +1957,7 @@ const SCENARIOS: &[Case] = &[
             });
             let told = told.recv_timeout(LIMIT).unwrap();
             (api.join_all_tasks)();
-            assert_eq!(told, (2 << 20, Some(34)));
+            assert_eq!(told, ((2 << 20) + (64 << 10), Some(34)));
         }
     }),
     ("identities_race", |api| {
