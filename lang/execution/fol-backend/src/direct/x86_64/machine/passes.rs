@@ -152,6 +152,9 @@ fn root(same: &[Val], mut val: Val) -> Val {
     val
 }
 
+/// How far back the bits of a value are looked up.
+const STEPS: u32 = 5;
+
 struct Simplifier {
     /// The value that each one equals.
     same: Vec<Val>,
@@ -195,6 +198,52 @@ impl Simplifier {
             }
             _ => false,
         }
+    }
+
+    /// The bits of a value that can be set, as far as a few steps tell.
+    fn ones(&self, val: Val, steps: u32) -> i64 {
+        let made = self.made[val as usize];
+        let all = low(-1, made.bits.max(32));
+        if steps == 0 || made.bits < 32 && !matches!(made.op, Op::Zext | Op::Insert) {
+            return if made.bits == 32 { all } else { -1 };
+        }
+        let of = |arg: Arg| match arg {
+            Arg::Imm(imm) => imm,
+            Arg::Val(val) => self.ones(val, steps - 1),
+            _ => -1,
+        };
+        match (made.op, made.args) {
+            (Op::Zext, _) => low(-1, made.from),
+            (Op::Mov, [arg, ..]) => of(arg) & all,
+            (Op::Insert, [one, two, _]) if made.bits < 32 && one != Arg::None => {
+                of(one) & !low(-1, made.bits) | low(of(two), made.bits)
+            }
+            (Op::Alu(Alu::And), [one, two, _]) => of(one) & of(two) & all,
+            (Op::Alu(Alu::Or | Alu::Xor), [one, two, _]) => (of(one) | of(two)) & all,
+            (Op::Shift("shl"), [one, Arg::Imm(by), _]) => of(one).wrapping_shl(by as u32) & all,
+            (Op::Shift("shr"), [one, Arg::Imm(by), _]) => {
+                (((of(one) & all) as u64) >> (by & 63)) as i64
+            }
+            (
+                Op::Alu(_) | Op::Not | Op::Neg | Op::Shift(_) | Op::Mul | Op::Bit(_) | Op::Sext,
+                _,
+            ) => all,
+            _ => -1,
+        }
+    }
+
+    /// Leaves out a part of a value of which an operation keeps no bit.
+    fn drop_part(&self, val: Val, kept: i64) -> Option<Val> {
+        let made = self.made[val as usize];
+        let (Op::Alu(Alu::Or), 64, [Arg::Val(one), Arg::Val(two), _]) =
+            (made.op, made.bits, made.args)
+        else {
+            return None;
+        };
+        if self.ones(two, STEPS) & kept == 0 {
+            return Some(one);
+        }
+        (self.ones(one, STEPS) & kept == 0).then_some(two)
     }
 
     fn visit(&mut self, code: &Code, ins: &mut Ins, flags: bool) {
@@ -435,6 +484,23 @@ impl Simplifier {
                         }
                     }
                 }
+                if let (Alu::And, Some(mask), Arg::Val(val), 64, false) =
+                    (kind, self.constant(second), first, bits, flags)
+                {
+                    let ones = self.ones(val, STEPS);
+                    if ones & !mask == 0 {
+                        self.replace(ins, val);
+                        return true;
+                    }
+                    if ones & mask == 0 {
+                        *ins = constant(ins.def, 0);
+                        return true;
+                    }
+                    if let Some(rest) = self.drop_part(val, mask) {
+                        ins.args[0] = Arg::Val(rest);
+                        return true;
+                    }
+                }
                 if swaps && self.constant(first).is_some() && gpr(second) && bits >= 32 {
                     ins.args = [second, first, Arg::None];
                     return true;
@@ -504,9 +570,29 @@ impl Simplifier {
                     *ins = constant(ins.def, low(result, bits));
                     return true;
                 }
-                match first {
-                    Arg::Val(val) if by == 0 && (bits == 64 || self.fits(val, 32)) => {
-                        self.replace(ins, val);
+                let Arg::Val(val) = first else {
+                    return false;
+                };
+                if by == 0 && (bits == 64 || self.fits(val, 32)) {
+                    self.replace(ins, val);
+                    return true;
+                }
+                if kind != "shr" || bits != 64 || !(1..64).contains(&by) {
+                    return false;
+                }
+                if let Some(rest) = self.drop_part(val, -1 << by) {
+                    ins.args[0] = Arg::Val(rest);
+                    return true;
+                }
+                // Up and down again by the same number of places.
+                match self.made[val as usize] {
+                    Made {
+                        op: Op::Shift("shl"),
+                        bits: 64,
+                        args: [Arg::Val(inner), Arg::Imm(up), _],
+                        ..
+                    } if up == by && self.ones(inner, STEPS) as u64 >> (64 - by) == 0 => {
+                        self.replace(ins, inner);
                         true
                     }
                     _ => false,
@@ -564,6 +650,10 @@ impl Simplifier {
                 signed(imm, ins.from)
             };
             *ins = constant(ins.def, low(imm, ins.bits));
+            return true;
+        }
+        if let (true, Some(rest)) = (zero, self.drop_part(val, low(-1, ins.from))) {
+            ins.args[0] = Arg::Val(rest);
             return true;
         }
         let made = self.made[val as usize];
@@ -785,6 +875,9 @@ struct Piece {
     general: u32,
     /// Whether some reads want only bits in the middle.
     shifted: bool,
+    /// How often it is read whole, and how often a part is replaced.
+    reads: u32,
+    patches: u32,
     var: Val,
 }
 
@@ -825,13 +918,14 @@ pub fn promote(code: &mut Code) -> Result<bool, String> {
                 let vector = is_vector_access(code, ins);
                 let writes = matches!(ins.op, Op::Store | Op::AluMem(_));
                 accesses.push((object, mem.disp, ins.memory_bits(), vector, weight, writes));
-                let list = if waiting || writes || vector {
+                let changes = matches!(ins.op, Op::AluMem(_));
+                let list = if waiting || changes || vector {
                     &mut busy
                 } else {
                     &mut calm
                 };
                 list.insert((object, mem.disp));
-                if matches!(ins.op, Op::AluMem(_)) {
+                if changes {
                     changed_in_place.insert((object, mem.disp));
                 }
             }
@@ -859,7 +953,12 @@ pub fn promote(code: &mut Code) -> Result<bool, String> {
                 last.shifted |= start != last.start;
                 let within = start != last.start && inside
                     || start == last.start
-                        && (bits == last.bits || !(vector || writes && bits == 32));
+                        && (bits == last.bits || !(vector || writes && bits == 32) || inside);
+                if writes && (start != last.start || bits == 32 && last.bits > 32) {
+                    last.patches = last.patches.saturating_add(two);
+                } else if !writes && end == i64::from(last.bits) && start == last.start {
+                    last.reads = last.reads.saturating_add(two);
+                }
                 last.whole &= within && (bits == last.bits || last.vector == 0);
                 last.vector = last.vector.saturating_add(one);
                 last.general = last.general.saturating_add(two);
@@ -873,13 +972,17 @@ pub fn promote(code: &mut Code) -> Result<bool, String> {
                 vector: one,
                 general: two,
                 shifted: false,
+                reads: if writes { 0 } else { two },
+                patches: 0,
                 var: NO_VAL,
             }),
         }
     }
     // Narrow uses of a piece that turned out to be a vector.
+    const MOST_PATCHES: u32 = 8;
     pieces.retain(|piece| {
         piece.whole
+            && piece.patches <= piece.reads.saturating_mul(MOST_PATCHES)
             && (piece.bits <= 64 || piece.general == 0)
             && !(piece.vector > 0 && (piece.bits < 32 || piece.shifted))
     });
@@ -941,6 +1044,29 @@ pub fn promote(code: &mut Code) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Sets `bits` bits of a variable from the one at `from` on.
+fn replace_part(code: &mut Code, var: Val, value: Arg, from: i64, bits: u16, out: &mut Vec<Ins>) {
+    let mask = !(low(-1, bits) << from);
+    let (rest, kept) = (code.fresh(Class::Gpr), code.fresh(Class::Gpr));
+    out.push(constant(rest, mask));
+    let args = [Arg::Val(var), Arg::Val(rest), Arg::None];
+    out.push(Ins::new(Op::Alu(Alu::And), 64, kept, args));
+    let part = code.fresh(Class::Gpr);
+    if let Arg::Imm(imm) = value {
+        out.push(constant(part, low(imm, bits) << from));
+    } else {
+        let low_part = code.fresh(Class::Gpr);
+        out.push(Ins {
+            from: bits,
+            ..Ins::new(Op::Zext, 32, low_part, [value, Arg::None, Arg::None])
+        });
+        let args = [Arg::Val(low_part), Arg::Imm(from), Arg::None];
+        out.push(Ins::new(Op::Shift("shl"), 64, part, args));
+    }
+    let args = [Arg::Val(kept), Arg::Val(part), Arg::None];
+    out.push(Ins::new(Op::Alu(Alu::Or), 64, var, args));
+}
+
 /// Rewrites one access to a piece of the frame that became a variable.
 fn use_piece(
     code: &mut Code,
@@ -986,6 +1112,10 @@ fn use_piece(
                 }
                 (Class::Gpr, _, Arg::Imm(imm)) if bits == piece.bits => {
                     constant(var, low(imm, bits))
+                }
+                (Class::Gpr, _, value) if start > 0 || bits == 32 && piece.bits > 32 => {
+                    replace_part(code, var, value, start * 8, bits, out);
+                    return;
                 }
                 (Class::Gpr, _, value) if bits < piece.bits => {
                     Ins::new(Op::Insert, bits, var, [Arg::Val(var), value, Arg::None])
