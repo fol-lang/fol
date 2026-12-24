@@ -100,6 +100,19 @@
     // Copy from the end, holding the first 16 bytes back until the end.
     movdqu xmm1, [rsi]
     sub rdx, 16
+.backward_wide:
+    cmp rdx, 64
+    jb .backward_loop
+    movdqu xmm0, [rsi + rdx]
+    movdqu xmm2, [rsi + rdx - 16]
+    movdqu xmm3, [rsi + rdx - 32]
+    movdqu xmm4, [rsi + rdx - 48]
+    movdqu [rdi + rdx], xmm0
+    movdqu [rdi + rdx - 16], xmm2
+    movdqu [rdi + rdx - 32], xmm3
+    movdqu [rdi + rdx - 48], xmm4
+    sub rdx, 64
+    jmp .backward_wide
 .backward_loop:
     movdqu xmm0, [rsi + rdx]
     movdqu [rdi + rdx], xmm0
@@ -117,6 +130,16 @@
     jae .string
     pxor xmm0, xmm0
     lea rcx, [rdi + rsi - 16]
+.wide:
+    lea rax, [rdi + 64]
+    cmp rax, rcx
+    ja .blocks
+    movdqu [rdi], xmm0
+    movdqu [rdi + 16], xmm0
+    movdqu [rdi + 32], xmm0
+    movdqu [rdi + 48], xmm0
+    mov rdi, rax
+    jmp .wide
 .blocks:
     movdqu [rdi], xmm0
     add rdi, 16
@@ -131,11 +154,24 @@
     .byte 0xf3, 0xaa
     ret
 .bytes:
+    xor eax, eax
+    cmp rsi, 8
+    jb .below_8
+    mov [rdi], rax
+    mov [rdi + rsi - 8], rax
+    ret
+.below_8:
+    cmp rsi, 4
+    jb .below_4
+    mov [rdi], eax
+    mov [rdi + rsi - 4], eax
+    ret
+.below_4:
     test rsi, rsi
     jz .done
     dec rsi
     mov byte ptr [rdi + rsi], 0
-    jmp .bytes
+    jmp .below_4
 .done:
     ret
 }
