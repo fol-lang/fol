@@ -1,0 +1,39 @@
+fun[] kind(code: int): int = {
+    if (code >= 48 and code <= 57) { return 1; };
+    if (code >= 65 and code <= 90 or code >= 97 and code <= 122) { return 2; };
+    if (code == 95) { return 3; };
+    if (code < 32 or code == 127) { return 4; };
+    if (code >= 4352 and code <= 4447 or code >= 11904 and code < 42192 or code >= 44032 and code <= 55203) { return 5; };
+    return 6;
+};
+
+fun[] step(code: int): int = {
+    if (code < -5) { return -1; };
+    if (code < 0) { return 0; };
+    if (code < 3) { return 1; };
+    if (code < 9) { return 2; };
+    if (code >= 100) { return 9; };
+    return 3;
+};
+
+fun[] held(value: int, low: int, high: int): int = {
+    var[mut] now: int = value;
+    if (now > 255) { now = 255; };
+    if (now < low) { now = low; };
+    if (now > high) { now = high; };
+    return now;
+};
+
+pro[] main(): int = {
+    var[mut] code: int = -300;
+    var[mut] sum: int = 1;
+    loop (code < 60000) {
+        sum = (sum * 17 + kind(code) * 100 + step(code) + held(code, -50, 200) + 500) % 10000019;
+        if (code % 4001 == 0) { .echo(sum); };
+        code = code + 1;
+    };
+    .echo(kind(4351)); .echo(kind(4352)); .echo(kind(4447)); .echo(kind(4448));
+    .echo(kind(42191)); .echo(kind(42192)); .echo(kind(55203)); .echo(kind(55204));
+    .echo(sum);
+    return 0;
+};

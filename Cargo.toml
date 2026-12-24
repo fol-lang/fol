@@ -101,6 +101,11 @@ path = "test/native_runtime_str.rs"
 name = "native_runtime_math"
 path = "test/native_runtime_math.rs"
 
+# Programs that have to do the same with and without the optimizer.
+[[test]]
+name = "native_optimizer"
+path = "test/native_optimizer.rs"
+
 [[test]]
 name = "native_runtime_logic"
 path = "test/native_runtime_logic.rs"

@@ -1,0 +1,87 @@
+//! Programs that have to do the same in a release build as in a debug build,
+//! which leaves out the optimizer of the machine code.
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+
+use fol_testkit::TempFixture;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const BUILD: &str = r#"pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "optimized", version = "0.1.0" });
+    build.add_dep({ alias = "std", source = "internal", target = "standard" });
+    var graph = build.graph();
+    var app = graph.add_exe({ name = "optimized", root = "src/main.fol" });
+    graph.install(app);
+    return;
+};
+"#;
+
+fn repository() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// Builds the program with some more arguments and runs it.
+fn run(source: &Path, arguments: &[&str]) -> Output {
+    let fixture = TempFixture::new("native_optimizer");
+    let package = fixture.path().join("optimized");
+    std::fs::create_dir_all(package.join("src")).expect("package");
+    std::fs::write(package.join("build.fol"), BUILD).expect("build file");
+    std::fs::copy(source, package.join("src/main.fol")).expect("program");
+    let build = Command::new(env!("CARGO_BIN_EXE_folc"))
+        .args(["code", "build"])
+        .args(arguments)
+        .arg("--std-root")
+        .arg(repository().join("lang/library"))
+        .current_dir(&package)
+        .env("NO_COLOR", "1")
+        .env("FOL_CACHE_DIR", fixture.path().join("cache"))
+        .output()
+        .expect("run folc");
+    assert!(
+        build.status.success(),
+        "{}: {}",
+        source.display(),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    Command::new(package.join(".fol/install/bin/optimized"))
+        .output()
+        .expect("run the program")
+}
+
+/// Compares both builds. The program ends with `code`.
+fn compare(name: &str, code: i32) {
+    let source = repository().join("test/optimizer").join(name);
+    let (plain, optimized) = (run(&source, &[]), run(&source, &["--release"]));
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    assert_eq!(plain.status.code(), Some(code), "{}", text(&plain.stderr));
+    assert!(!plain.stdout.is_empty());
+    assert_eq!(text(&optimized.stdout), text(&plain.stdout));
+    assert_eq!(text(&optimized.stderr), text(&plain.stderr));
+    assert_eq!(optimized.status.code(), plain.status.code());
+}
+
+#[test]
+fn cases_that_share_a_place_are_told_apart() {
+    compare("ways.fol", 0);
+}
+
+#[test]
+fn ranges_of_a_value_are_told_apart() {
+    compare("ranges.fol", 0);
+}
+
+#[test]
+fn repeated_arithmetic_keeps_its_checks() {
+    compare("checked.fol", 101);
+}
+
+#[test]
+fn growing_vectors_keep_their_elements() {
+    compare("vectors.fol", 0);
+}
+
+#[test]
+fn truths_and_bytes_in_records_are_tested() {
+    compare("flags.fol", 0);
+}

@@ -1,0 +1,74 @@
+typ Cell: rec = {
+    code: int,
+    tag: int[32],
+    bold: bol,
+    wide: bol,
+};
+
+typ Row: rec = {
+    cells: vec[Cell],
+    marks: vec[int],
+    clean: bol,
+};
+
+fun[] cell(code: int): Cell = {
+    var tag: int[32] = .narrow(code * 3) || 0;
+    return { code = code, tag = tag, bold = code % 2 == 0, wide = code % 5 == 0 };
+};
+
+fun[] row(width: int, seed: int): Row = {
+    var[mut] cells: vec[Cell] = {};
+    var[mut] marks: vec[int] = {};
+    var[mut] x: int = 0;
+    loop (x < width) {
+        cells.push(cell(seed + x));
+        marks.push(x * seed);
+        if (.len(cells) != .len(marks)) { marks.push(-1); };
+        x = x + 1;
+    };
+    return { cells = [mov]cells, marks = [mov]marks, clean = seed % 3 == 0 };
+};
+
+fun[] total(rows[bor]: vec[Row]): int = {
+    var[mut] sum: int = 0;
+    var[mut] y: int = 0;
+    loop (y < .len(rows)) {
+        var[mut] x: int = 0;
+        loop (x < .len(rows[y].cells)) {
+            if (not rows[y].cells[x].bold) { sum = sum + rows[y].cells[x].code; };
+            if (rows[y].cells[x].wide and not rows[y].clean) { sum = sum + rows[y].marks[x]; };
+            sum = sum % 1000003;
+            x = x + 1;
+        };
+        y = y + 1;
+    };
+    return sum;
+};
+
+pro[] main(): int = {
+    var[mut] rows: vec[Row] = {};
+    var[mut] flat: vec[u8] = {};
+    var[mut] y: int = 0;
+    loop (y < 60) {
+        rows.push(row(y % 17 + 1, y));
+        var last: int = rows[y].cells[y % 17].code;
+        var[mut] n: int = 0;
+        loop (n < 4) {
+            var part: u8 = .narrow((last * 7 + n) % 256) || 0;
+            flat.push(part);
+            n = n + 1;
+        };
+        y = y + 1;
+    };
+    .echo(total([bor]rows));
+    var[mut] digest: int = 0;
+    var[mut] i: int = 0;
+    loop (i < .len(flat)) {
+        var byte: int = .widen(flat[i]);
+        digest = (digest * 257 + byte) % 1000003;
+        i = i + 1;
+    };
+    .echo(.len(flat));
+    .echo(digest);
+    return 0;
+};
