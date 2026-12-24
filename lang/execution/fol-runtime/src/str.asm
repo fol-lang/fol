@@ -1297,19 +1297,6 @@ fn repair(view: ptr) -> void {
     ret
 }
 
-.export fn fol_rt_str_byte(p: ptr, len: u64, idx: i64) -> i64 {
-    sub rsp, 8
-    call @__fol_rt_slice_len
-    add rsp, 8
-    cmp rdx, rax
-    jae .none
-    movzx eax, byte ptr [rdi + rdx]
-    ret
-.none:
-    mov rax, -1
-    ret
-}
-
 .export fn fol_rt_byte_to_str(b: i64, out: ptr) -> void {
     test rsi, rsi
     jz .done

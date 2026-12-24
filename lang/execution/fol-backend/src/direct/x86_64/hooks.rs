@@ -1,8 +1,8 @@
 //! Pure intrinsic and C-ABI runtime hook lowering for the direct x86_64 backend.
 
 use super::emit::{
-    mem_base, mem_rbp, mem_rsp, reg32, reg64, reg8, reg_of_bytes, reg_xmm, FloatCmpOp, FnBuilder,
-    R10, R11, R8, R9, RAX, RBX, RCX, RDI, RDX, RSI,
+    mem_base, mem_base_index, mem_rbp, mem_rsp, reg32, reg64, reg8, reg_of_bytes, reg_xmm,
+    FloatCmpOp, FnBuilder, R10, R11, R8, R9, RAX, RBX, RCX, RDI, RDX, RSI,
 };
 use super::helpers;
 use super::instr::{
@@ -732,7 +732,13 @@ pub fn emit_runtime_hook(
         "str_byte" => {
             emit_load_str_parts(ctx, em, args[0], RDI, RSI)?;
             emit_load_scalar_peeled(ctx, em, args[1], RDX)?;
-            em.b.call_sym("fol_rt_str_byte");
+            let done = em.b.fresh_label("byte");
+            em.b.mov_ri(RAX, -1);
+            em.b.emit2("cmp", Operand::Reg(reg64(RDX)), Operand::Reg(reg64(RSI)));
+            em.b.jcc_label("jae", done.clone());
+            let place = Operand::Mem(mem_base_index(RDI, RDX, 1, 0, Some(8)));
+            em.b.emit2("movzx", Operand::Reg(reg32(RAX)), place);
+            em.b.label(done);
             if let Some(res_id) = res {
                 store_res_gpr(em, res_id, RAX)?;
             }

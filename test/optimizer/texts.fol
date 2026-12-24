@@ -54,5 +54,10 @@ pro[] main(): int = {
         round = round + 1;
     };
     .echo(sum);
+
+    var word: str = "€a" + .int_to_str(size);
+    round = -2;
+    loop (round < 9) { .echo(.str_byte(word, round)); round = round + 1; };
+    .echo(.str_byte("", 0));
     return 0;
 };

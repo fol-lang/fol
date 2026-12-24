@@ -92,7 +92,6 @@ runtime_api! {
     fol_rt_str_char_len(Bytes, u64) -> i64;
     fol_rt_str_sub(Bytes, u64, i64, i64, OutStr) -> ();
     fol_rt_str_char(Bytes, u64, i64) -> u32;
-    fol_rt_str_byte(Bytes, u64, i64) -> i64;
     fol_rt_str_find(Bytes, u64, Bytes, u64) -> i64;
     fol_rt_str_find_from(Bytes, u64, Bytes, u64, i64) -> i64;
     fol_rt_str_replace(Bytes, u64, Bytes, u64, Bytes, u64, OutStr) -> ();
@@ -509,7 +508,6 @@ fn indexed_text_routines_match() {
         ];
         picks.extend((0..6).map(|_| rng.below(text.len() + 2) as i64));
         for &at in &picks {
-            same!(p, (&text, at), |a| (a.fol_rt_str_byte)(t, n, at));
             same!(p, (&text, at), |a| (a.fol_rt_str_char_index)(t, n, at));
             if (0..chars).contains(&at) {
                 same!(p, (&text, at), |a| (a.fol_rt_str_char)(t, n, at));

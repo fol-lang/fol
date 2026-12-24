@@ -98,11 +98,6 @@ pub extern "C" fn fol_rt_str_char(text: Bytes, len: u64, at: i64) -> u32 {
     lossy(text, len).chars().nth(at as usize).unwrap().into()
 }
 
-pub extern "C" fn fol_rt_str_byte(text: Bytes, len: u64, at: i64) -> i64 {
-    let at = usize::try_from(at).unwrap_or(usize::MAX);
-    bytes(text, len).get(at).map_or(-1, |&byte| i64::from(byte))
-}
-
 pub extern "C" fn fol_rt_str_find(text: Bytes, len: u64, part: Bytes, part_len: u64) -> i64 {
     position(lossy(text, len).find(&lossy(part, part_len)))
 }
