@@ -2,6 +2,9 @@
 //! which leaves out the optimizer of the machine code.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
+#[path = "native_optimizer/random.rs"]
+mod random;
+
 use fol_testkit::TempFixture;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -51,12 +54,20 @@ fn run(source: &Path, arguments: &[&str]) -> Output {
 
 /// Compares both builds. The program ends with `code`.
 fn compare(name: &str, code: i32) {
-    let source = repository().join("test/optimizer").join(name);
-    let (plain, optimized) = (run(&source, &[]), run(&source, &["--release"]));
+    compare_file(&repository().join("test/optimizer").join(name), code);
+}
+
+fn compare_file(source: &Path, code: i32) {
+    let (plain, optimized) = (run(source, &[]), run(source, &["--release"]));
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     assert_eq!(plain.status.code(), Some(code), "{}", text(&plain.stderr));
     assert!(!plain.stdout.is_empty());
-    assert_eq!(text(&optimized.stdout), text(&plain.stdout));
+    assert_eq!(
+        text(&optimized.stdout),
+        text(&plain.stdout),
+        "{}",
+        source.display()
+    );
     assert_eq!(text(&optimized.stderr), text(&plain.stderr));
     assert_eq!(optimized.status.code(), plain.status.code());
 }
@@ -164,6 +175,26 @@ fn records_of_narrow_fields_keep_each_field() {
 #[test]
 fn halves_of_even_numbers_are_exact() {
     compare("exact.fol", 0);
+}
+
+#[test]
+fn random_programs_do_the_same() {
+    const PROGRAMS: u64 = 64;
+    const THREADS: u64 = 8;
+    let fixture = TempFixture::new("random_programs");
+    std::fs::create_dir_all(fixture.path()).expect("directory");
+    std::thread::scope(|scope| {
+        for thread in 0..THREADS {
+            let fixture = &fixture;
+            scope.spawn(move || {
+                for seed in (thread..PROGRAMS).step_by(THREADS as usize) {
+                    let source = fixture.path().join(format!("random_{seed}.fol"));
+                    std::fs::write(&source, random::program(seed)).expect("program");
+                    compare_file(&source, 0);
+                }
+            });
+        }
+    });
 }
 
 #[test]
