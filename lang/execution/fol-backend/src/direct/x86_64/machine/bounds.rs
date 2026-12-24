@@ -23,9 +23,11 @@ type Below = (Cond, Arg);
 pub fn decide_branches(code: &mut Code, last: bool) -> bool {
     const MOST: usize = 80;
     const EXACT: usize = 2;
+    const STEPPED: usize = 7;
     split_edges(code);
     let order = Order::new(code);
     let children = order.children();
+    let steps = steps_of(code);
     let mut assumed = vec![None; code.values()];
     let mut stable = false;
     for round in 0..MOST {
@@ -36,7 +38,10 @@ pub fn decide_branches(code: &mut Code, last: bool) -> bool {
             if grown != *old {
                 stable = false;
                 *old = match (*old, grown) {
-                    (Some(old), Some(new)) if round >= EXACT => Some(widen(old, new)),
+                    (Some(old), Some(new)) if round >= EXACT => {
+                        let steps = if round < STEPPED { &steps[..] } else { &[] };
+                        Some(widen(old, new, steps))
+                    }
                     _ => grown,
                 };
             }
@@ -48,25 +53,14 @@ pub fn decide_branches(code: &mut Code, last: bool) -> bool {
     if !stable {
         return false;
     }
-    let Walk { seen, below, .. } = Walk::new(code, &assumed).run(&children);
-    let closer = seen;
+    let (closer, below) = tighten(code, &children, assumed);
     let merged = merged_facts(code, &order, below);
-    let mut walk = Walk::new(code, &closer).knowing(&merged).run(&children);
-    let holds = |assumed: &[Option<Range>], seen: &[Option<Range>]| {
-        assumed
-            .iter()
-            .zip(seen)
-            .all(|(old, new)| join(*old, *new) == *old)
-    };
-    if !holds(&closer, &walk.seen) {
-        walk = Walk::new(code, &assumed).knowing(&merged).run(&children);
-    }
     let Walk {
         decided,
         chosen,
         repeated,
         ..
-    } = walk;
+    } = Walk::new(code, &closer).knowing(&merged).run(&children);
     let wanted = flags_live_in(code);
     for (block, at) in repeated.into_iter().filter(|_| last) {
         let body = &code.blocks[block as usize];
@@ -92,6 +86,46 @@ pub fn decide_branches(code: &mut Code, last: bool) -> bool {
         prune(code);
     }
     changed
+}
+
+/// Finds closer ranges of the phis, and what the phis are less than. Whatever
+/// goes in, only ranges come out that their inputs stay in.
+fn tighten(
+    code: &Code,
+    children: &[Vec<u32>],
+    mut known: Vec<Option<Range>>,
+) -> (Vec<Option<Range>>, BTreeMap<Val, Vec<Below>>) {
+    const STEPS: usize = 3;
+    const REPAIRS: usize = 4;
+    let first = Walk::new(code, &known).run(children);
+    let (mut next, mut below) = (first.seen, first.below);
+    for _ in 0..STEPS {
+        if next == known {
+            break;
+        }
+        let mut found = None;
+        for _ in 0..REPAIRS {
+            let walk = Walk::new(code, &next).run(children);
+            let (seen, limits) = (walk.seen, walk.below);
+            let mut holds = true;
+            for ((new, seen), old) in next.iter_mut().zip(&seen).zip(&known) {
+                if join(*new, *seen) != *new {
+                    *new = *old;
+                    holds = false;
+                }
+            }
+            if holds {
+                found = Some((seen, limits));
+                break;
+            }
+        }
+        let Some((seen, limits)) = found else {
+            break;
+        };
+        known = std::mem::replace(&mut next, seen);
+        below = limits;
+    }
+    (known, below)
 }
 
 /// The facts about phis that hold whichever way their blocks were reached, by
@@ -129,13 +163,31 @@ fn join(one: Option<Range>, two: Option<Range>) -> Option<Range> {
     }
 }
 
-fn widen(old: Range, new: Range) -> Range {
+/// The numbers next to which loops may end.
+fn steps_of(code: &Code) -> Vec<i64> {
+    let mut steps = Vec::new();
+    for ins in code.blocks.iter().flat_map(|block| &block.ins) {
+        if let (Op::Cmp, Arg::Imm(imm @ 1..)) = (ins.op, ins.args[1]) {
+            steps.extend([imm - 1, imm]);
+        }
+    }
+    steps.sort_unstable();
+    steps.dedup();
+    steps
+}
+
+/// Lets a range grow far at once, so that it settles soon.
+fn widen(old: Range, new: Range, steps: &[i64]) -> Range {
     let low = match new.0 {
         low if low >= old.0 => old.0,
         0.. => 0,
         _ => i64::MIN,
     };
-    let high = if new.1 > old.1 { i64::MAX } else { old.1 };
+    let next = steps.partition_point(|&step| step < new.1);
+    let high = match new.1 > old.1 {
+        true => steps.get(next).copied().unwrap_or(i64::MAX),
+        false => old.1,
+    };
     (low, high)
 }
 
