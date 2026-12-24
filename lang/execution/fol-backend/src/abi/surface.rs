@@ -256,7 +256,10 @@ pub fn resolve_surface(
         let detail = projection
             .rejections
             .iter()
-            .map(|classification| format!("  {classification}"))
+            .map(|classification| {
+                let code = classification.rejection.diagnostic_code();
+                format!("  [{code}] {classification}")
+            })
             .collect::<Vec<_>>()
             .join("\n");
         return Err(BackendError::new(

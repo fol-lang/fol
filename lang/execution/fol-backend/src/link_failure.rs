@@ -11,7 +11,8 @@ pub(crate) fn record_output(log: &Path, stdout: &str, stderr: &str) -> String {
     }
 }
 
-/// Names the unopened inputs or undefined symbols behind a failed link.
+/// Names the unopened inputs, or the repeated or undefined symbols, behind a
+/// failed link.
 ///
 /// Unopened inputs are reported first: everything such an input defines is
 /// undefined too, as a consequence.
@@ -22,6 +23,21 @@ pub(crate) fn summarize(stderr: &str) -> Option<String> {
             "the native link failed: {} linked input(s) could not be opened\n  = missing: {}",
             unopened.len(),
             unopened.join(", "),
+        ));
+    }
+
+    let repeated = repeated_symbols(stderr);
+    if !repeated.is_empty() {
+        let program_entry = if repeated.iter().any(|symbol| symbol == "main") {
+            "\n  = note: a FOL program defines `main` itself, so no linked C input may define it"
+        } else {
+            ""
+        };
+        return Some(format!(
+            "the native link failed: {} symbol(s) defined by more than one input\n  = \
+             repeated: {}{program_entry}",
+            repeated.len(),
+            repeated.join(", "),
         ));
     }
 
@@ -41,6 +57,43 @@ pub(crate) fn summarize(stderr: &str) -> Option<String> {
         undefined.len(),
         undefined.join(", "),
     ))
+}
+
+/// The first line that states an error, for a failure of no known shape.
+pub(crate) fn first_error(stderr: &str) -> Option<&str> {
+    let mut lines = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let first = lines.clone().next();
+    lines
+        .find(|line| {
+            ["error", "fatal", "cannot"]
+                .iter()
+                .any(|word| line.contains(word))
+        })
+        .or(first)
+}
+
+/// The symbols a linker reported as defined twice, deduplicated and in order.
+fn repeated_symbols(stderr: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for line in stderr.lines() {
+        // GNU ld: `multiple definition of \`sym'`. lld: `duplicate symbol: sym`.
+        // mold puts both inputs before the symbol: `duplicate symbol: a.o: b.o: sym`.
+        let symbol = if let Some((_, rest)) = line.split_once("multiple definition of `") {
+            rest.split('\'').next()
+        } else {
+            line.split_once("duplicate symbol: ")
+                .and_then(|(_, rest)| rest.rsplit(": ").next())
+        };
+        if let Some(symbol) = symbol.map(str::trim).filter(|symbol| !symbol.is_empty()) {
+            if !found.iter().any(|seen| seen == symbol) {
+                found.push(symbol.to_string());
+            }
+        }
+    }
+    found
 }
 
 /// The inputs a linker was given and could not open.
@@ -140,6 +193,30 @@ mod tests {
         let apple = "Undefined symbols for architecture arm64:\n  \
                      \"_helper\", referenced from:\n      _f in lib.a(o.o)";
         assert_eq!(undefined_symbols(apple), vec!["helper".to_string()]);
+    }
+
+    #[test]
+    fn repeated_symbols_are_read_from_each_linker() {
+        for stderr in [
+            "ld: b.o: in function `main':\nb.c:(.text+0x0): multiple definition of `main'; \
+             a.o:(.text+0x0): first defined here",
+            "ld.lld: error: duplicate symbol: main\n>>> defined at a.c\n>>> defined at b.c",
+            "mold: error: duplicate symbol: a.o: b.o: main",
+        ] {
+            assert_eq!(repeated_symbols(stderr), vec!["main".to_string()]);
+            assert!(summarize(stderr).unwrap().contains("a FOL program defines"));
+        }
+    }
+
+    #[test]
+    fn an_unknown_failure_keeps_the_line_that_states_it() {
+        let stderr = "note: something\nld: final link failed: fatal No space left on device\n";
+        assert_eq!(
+            first_error(stderr),
+            Some("ld: final link failed: fatal No space left on device")
+        );
+        assert_eq!(first_error("\n plain \n"), Some("plain"));
+        assert_eq!(first_error(" \n"), None);
     }
 
     /// lld and mold share one wording for symbols and differ on libraries.

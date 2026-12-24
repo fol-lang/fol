@@ -221,6 +221,20 @@ fn c_driver(target: &ResolvedTarget) -> BackendResult<String> {
     })
 }
 
+/// What a reader needs when the C compiler that links could not be started.
+fn missing_c_driver(target: &ResolvedTarget, cc: &str, error: &std::io::Error) -> String {
+    let triple = target.rust_target_triple();
+    let variable = if target.runs_on_host().unwrap_or(false) {
+        "CC".to_string()
+    } else {
+        format!("CC_{}", triple.replace('-', "_"))
+    };
+    format!(
+        "no C compiler for '{triple}' was found: '{cc}' did not start ({error}); \
+         a program is linked with one, so install 'cc' or set {variable} to one"
+    )
+}
+
 pub fn link_direct_dev_binary(
     session: &BackendSession,
     config: &BackendConfig,
@@ -532,7 +546,7 @@ fn link_direct_dev_binary_inner(
         let _ = fs::remove_file(&staged_binary);
         BackendError::new(
             BackendErrorKind::BuildFailure,
-            format!("failed to launch '{cc}' for direct link: {error}"),
+            missing_c_driver(&config.machine_target, &cc, &error),
         )
     })?;
 
@@ -540,8 +554,11 @@ fn link_direct_dev_binary_inner(
         let _ = fs::remove_file(&staged_binary);
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let summary = crate::link_failure::summarize(&stderr)
-            .unwrap_or_else(|| format!("linking with '{cc}' failed"));
+        let summary = crate::link_failure::summarize(&stderr).unwrap_or_else(|| {
+            let reason = crate::link_failure::first_error(&stderr)
+                .map_or_else(|| output.status.to_string(), str::to_string);
+            format!("linking with '{cc}' failed: {reason}")
+        });
         let recorded = crate::link_failure::record_output(
             &direct_dir.join("link-error.log"),
             &stdout,
@@ -586,14 +603,7 @@ pub(super) fn link_c_driver(
     let failure = |detail: String| BackendError::new(BackendErrorKind::BuildFailure, detail);
     let target = &config.machine_target;
     let cc = c_driver(target)?;
-    let missing = |error: std::io::Error| {
-        let triple = target.rust_target_triple();
-        failure(format!(
-            "no C compiler for '{triple}' was found: '{cc}' did not start ({error}); \
-             install 'cc' or set CC_{} to one",
-            triple.replace('-', "_")
-        ))
-    };
+    let missing = |error| failure(missing_c_driver(target, &cc, &error));
     driver_command(&cc)
         .arg("--version")
         .output()

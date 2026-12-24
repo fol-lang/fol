@@ -834,6 +834,30 @@ impl fmt::Display for DirectIneligibleReason {
 
 impl std::error::Error for DirectIneligibleReason {}
 
+/// Adds where an asm routine stands and what makes it buildable.
+fn locate_asm_reason(
+    reason: DirectIneligibleReason,
+    package: &LoweredPackage,
+    routine: &LoweredRoutine,
+    spec: &LoweredAsmSpec,
+) -> DirectIneligibleReason {
+    let mut message = reason.message;
+    if let Some(arch) = reason.code.strip_prefix("asm-missing-") {
+        message.push_str(&format!(
+            "; add `{arch} = {{ ... }}` or `fallback = {{ ... }}` to it"
+        ));
+    }
+    let unit = package
+        .source_units
+        .iter()
+        .find(|unit| Some(unit.source_unit_id) == routine.source_unit_id);
+    if let Some(unit) = unit {
+        let line = spec.arms.first().map_or(1, |arm| arm.body_line);
+        message.push_str(&format!("\n  = declared at {}:{line}", unit.path));
+    }
+    DirectIneligibleReason::new(reason.code, message)
+}
+
 pub fn has_remaining_generics(workspace: &LoweredWorkspace) -> bool {
     has_remaining_generics_for_mode(workspace, !workspace.entry_candidates().is_empty())
 }
@@ -2134,7 +2158,9 @@ impl<'a> EligibilityChecker<'a> {
         }
 
         let uses_native_asm = match &routine.asm_spec {
-            Some(spec) => self.validate_asm_spec(routine, spec)?,
+            Some(spec) => self
+                .validate_asm_spec(routine, spec)
+                .map_err(|reason| locate_asm_reason(reason, package, routine, spec))?,
             None => false,
         };
 
