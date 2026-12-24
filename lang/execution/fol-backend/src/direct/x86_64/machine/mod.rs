@@ -10,6 +10,7 @@ mod count;
 mod divide;
 mod early;
 mod encode;
+mod equal;
 mod fold;
 mod frame;
 mod inline;
@@ -168,6 +169,10 @@ pub fn optimize(
     if divide::by_constants(&mut code) | bytes::turn(&mut code) {
         tidy(&mut code);
     }
+    if equal::settle(&mut code) {
+        tidy(&mut code);
+        passes::merge(&mut code);
+    }
     const MOST_THREADED: usize = 16;
     const MOST_AHEAD: usize = 2;
     for round in 0..MOST_THREADED {
@@ -176,6 +181,9 @@ pub fn optimize(
         }
         tidy(&mut code);
         passes::merge(&mut code);
+    }
+    if equal::settle(&mut code) {
+        tidy(&mut code);
     }
     settle(&mut code, false);
     if count::cancel(&mut code) {
