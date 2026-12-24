@@ -801,6 +801,9 @@ const ALWAYS_SMALL: usize = 24;
 /// The most instructions of a routine that is written out at its only call.
 const MOST_CALLED_ONCE: usize = 1500;
 
+/// How many times its size a large caller may get by small routines.
+const MOST_GROWN: usize = 16;
+
 /// The routines that the instructions of a routine call.
 fn callees(routine: &LoweredRoutine) -> impl Iterator<Item = LoweredRoutineId> + '_ {
     let placed = routine.blocks.iter().flat_map(|block| &block.instructions);
@@ -809,6 +812,41 @@ fn callees(routine: &LoweredRoutine) -> impl Iterator<Item = LoweredRoutineId> +
         LoweredInstrKind::Call { callee, .. } => Some(callee),
         _ => None,
     })
+}
+
+/// Leaves out a routine of each cycle of routines that call each other.
+fn break_cycles(candidates: &mut HashMap<LoweredRoutineId, LoweredRoutine>) {
+    let mut starts: Vec<LoweredRoutineId> = candidates.keys().copied().collect();
+    starts.sort_unstable();
+    // Whether a routine that was reached is still on the way.
+    let mut on_way: HashMap<LoweredRoutineId, bool> = HashMap::new();
+    let mut dropped = HashSet::new();
+    for start in starts {
+        let mut way = vec![(start, None)];
+        while let Some((at, rest)) = way.pop() {
+            let mut rest: Vec<LoweredRoutineId> = match rest {
+                Some(rest) => rest,
+                None if on_way.contains_key(&at) => continue,
+                None => {
+                    on_way.insert(at, true);
+                    candidates
+                        .get(&at)
+                        .map_or_else(Vec::new, |routine| callees(routine).collect())
+                }
+            };
+            let Some(next) = rest.pop() else {
+                on_way.insert(at, false);
+                continue;
+            };
+            way.push((at, Some(rest)));
+            match on_way.get(&next) {
+                Some(true) => _ = dropped.insert(next),
+                Some(false) => {}
+                None => way.push((next, None)),
+            }
+        }
+    }
+    candidates.retain(|rid, _| !dropped.contains(rid));
 }
 
 /// The routines that a single instruction of the program calls.
@@ -841,6 +879,12 @@ fn inline_small_routines(
         (1usize, 20usize, 400usize, true)
     };
 
+    let routines = workspace
+        .packages()
+        .flat_map(|package| &package.routine_decls);
+    let sizes: HashMap<LoweredRoutineId, usize> = routines
+        .map(|(&rid, routine)| (rid, live_instr_count(routine)))
+        .collect();
     let mut any_inlined = false;
     for _ in 0..rounds {
         let once = match profile.is_release() {
@@ -870,6 +914,7 @@ fn inline_small_routines(
                 }
             }
         }
+        break_cycles(&mut candidates);
         if candidates.is_empty() {
             break;
         }
@@ -892,7 +937,9 @@ fn inline_small_routines(
                 {
                     continue;
                 }
-                if inline_calls_in_routine(caller, &candidates, type_info, max_caller_instrs, 0) {
+                let most = max_caller_instrs.max(sizes[&caller_id] * MOST_GROWN);
+                let limits = (max_caller_instrs, most);
+                if inline_calls_in_routine(caller, &candidates, type_info, limits, 0) {
                     round_changed = true;
                     any_inlined = true;
                 }
@@ -942,7 +989,7 @@ fn unroll_recursion(
             {
                 let own = routine.instructions.len();
                 let body = HashMap::from([(*rid, routine.clone())]);
-                inline_calls_in_routine(routine, &body, type_info, MOST, own);
+                inline_calls_in_routine(routine, &body, type_info, (MOST, usize::MAX), own);
             }
         }
     }
@@ -957,11 +1004,13 @@ struct CallSite {
     fallible: Option<Fallible>,
 }
 
+/// Writes the bodies of the candidates out where `caller` calls them. It grows
+/// up to the first limit, by small routines up to the second one.
 fn inline_calls_in_routine(
     caller: &mut LoweredRoutine,
     candidates: &HashMap<LoweredRoutineId, LoweredRoutine>,
     type_info: &TypeInfo,
-    max_caller_instrs: usize,
+    (max_caller_instrs, max_with_small): (usize, usize),
     own_instrs: usize,
 ) -> bool {
     let mut caller_recoverable = compute_recoverable_locals(caller);
@@ -996,7 +1045,11 @@ fn inline_calls_in_routine(
                 continue;
             };
             let callee_size = live_instr_count(callee_routine);
-            if callee_size > ALWAYS_SMALL && caller_size + callee_size > max_caller_instrs {
+            let limit = match callee_size > ALWAYS_SMALL {
+                true => max_caller_instrs,
+                false => max_with_small,
+            };
+            if caller_size + callee_size > limit {
                 continue;
             }
             let fallible = match (error_type, instr.result) {
