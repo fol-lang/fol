@@ -1923,6 +1923,8 @@ impl<'a> Translator<'a> {
             "pcmpgtb" => self.three_same(0x4e20_3400, ops, false),
             "punpcklbw" => self.three_same(0x4e00_3800, ops, false),
             "punpckhbw" => self.three_same(0x4e00_7800, ops, false),
+            "punpcklwd" => self.three_same(0x4e40_3800, ops, false),
+            "punpckhwd" => self.three_same(0x4e40_7800, ops, false),
             "packuswb" => {
                 let dst = vector(&ops[0])?;
                 let right = self.read_vector(&ops[1], 16, 24)?;

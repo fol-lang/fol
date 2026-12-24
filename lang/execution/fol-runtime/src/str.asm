@@ -79,6 +79,21 @@ msg_char_oob:
     jb .below16
     movdqu xmm1, [rsi + rdx - 16]
     lea rcx, [rdi + rdx - 16]
+.wide:
+    lea rax, [rdi + 64]
+    cmp rax, rcx
+    ja .block
+    movdqu xmm0, [rsi]
+    movdqu [rdi], xmm0
+    movdqu xmm0, [rsi + 16]
+    movdqu [rdi + 16], xmm0
+    movdqu xmm0, [rsi + 32]
+    movdqu [rdi + 32], xmm0
+    movdqu xmm0, [rsi + 48]
+    movdqu [rdi + 48], xmm0
+    add rsi, 64
+    mov rdi, rax
+    jmp .wide
 .block:
     movdqu xmm0, [rsi]
     movdqu [rdi], xmm0
@@ -307,29 +322,86 @@ msg_char_oob:
 // Length of the longest well-formed UTF-8 prefix.
 .export fn __fol_rt_utf8_prefix(p: ptr, len: u64) -> u64 {
     sub rsp, 8
-    mov r11, rsi
+    mov r11, rdi
+    lea r10, [rdi + rsi]
 .scan:
+    cmp rsi, 64
+    jb .block
+    movdqu xmm0, [rdi]
+    movdqu xmm1, [rdi + 16]
+    movdqu xmm2, [rdi + 32]
+    movdqu xmm3, [rdi + 48]
+    por xmm0, xmm1
+    por xmm2, xmm3
+    por xmm0, xmm2
+    pmovmskb eax, xmm0
+    test eax, eax
+    jnz .block
+    add rdi, 64
+    sub rsi, 64
+    jmp .scan
+.block:
     cmp rsi, 16
-    jb .char
+    jb .short
     movdqu xmm0, [rdi]
     pmovmskb eax, xmm0
     test eax, eax
-    jnz .char
+    jnz .found
     add rdi, 16
     sub rsi, 16
-    jmp .scan
-.char:
-    test rsi, rsi
-    jz .end
+    jmp .block
+.found:
+    bsf eax, eax
+    add rdi, rax
+    sub rsi, rax
+.wide:
     call @__fol_rt_utf8_next
     test ecx, ecx
     jnz .end
     add rdi, rdx
     sub rsi, rdx
+    jz .end
+    cmp byte ptr [rdi], 0
+    jl .wide
     jmp .scan
+.short:
+    cmp rsi, 8
+    jb .few
+    mov rax, [rdi]
+    mov rcx, 0x8080808080808080
+    test rax, rcx
+    jnz .byte
+    add rdi, 8
+    sub rsi, 8
+.few:
+    // The last bytes, read with those before them if there are any.
+    mov rcx, r10
+    sub rcx, r11
+    cmp rcx, 8
+    jb .byte
+    test rsi, rsi
+    jz .end
+    mov rax, [r10 - 8]
+    mov ecx, 8
+    sub ecx, esi
+    shl ecx, 3
+    shr rax, cl
+    mov rcx, 0x8080808080808080
+    test rax, rcx
+    jnz .byte
+    mov rdi, r10
+    jmp .end
+.byte:
+    test rsi, rsi
+    jz .end
+    cmp byte ptr [rdi], 0
+    jl .wide
+    inc rdi
+    dec rsi
+    jmp .byte
 .end:
-    mov rax, r11
-    sub rax, rsi
+    mov rax, rdi
+    sub rax, r11
     add rsp, 8
     ret
 }
@@ -398,21 +470,33 @@ msg_char_oob:
 // Malformed input is copied with U+FFFD substitutions into an owned block.
 .export fn __fol_rt_text(p: ptr, len: u64, out: ptr) -> void {
     push rbx
+    mov rbx, rdx
+    call @__fol_rt_slice_len
+    mov [rbx], rdi
+    mov [rbx + 8], rax
+    mov qword ptr [rbx + 16], 0
+    mov rsi, rax
+    call @__fol_rt_utf8_prefix
+    cmp rax, [rbx + 8]
+    jne .malformed
+    pop rbx
+    ret
+.malformed:
+    mov rdi, rbx
+    pop rbx
+    jmp @repair
+}
+
+// Gives a view a block of its own without the malformed parts.
+fn repair(view: ptr) -> void {
+    push rbx
     push r12
     push r13
     push r14
     sub rsp, 8
-    mov rbx, rdi
-    mov r13, rdx
-    call @__fol_rt_slice_len
-    mov r12, rax
-    mov [r13], rbx
-    mov [r13 + 8], r12
-    mov qword ptr [r13 + 16], 0
-    mov rsi, r12
-    call @__fol_rt_utf8_prefix
-    cmp rax, r12
-    je .done
+    mov r13, rdi
+    mov rbx, [r13]
+    mov r12, [r13 + 8]
     lea rdi, [r12 + r12*2]
     mov [r13 + 16], rdi
     mov esi, 1
@@ -447,7 +531,6 @@ msg_char_oob:
 .finish:
     sub r14, [r13]
     mov [r13 + 8], r14
-.done:
     add rsp, 8
     pop r14
     pop r13
@@ -1493,9 +1576,43 @@ msg_char_oob:
     call @fol_rt_vec_new
     mov [r13 + 8], r14
     mov r14, [r13]
+.block:
+    cmp r12, 16
+    jb .char
+    movdqu xmm0, [rbx]
+    pmovmskb eax, xmm0
+    test eax, eax
+    jnz .char
+    pxor xmm3, xmm3
+    movdqa xmm1, xmm0
+    punpcklbw xmm0, xmm3
+    punpckhbw xmm1, xmm3
+    movdqa xmm2, xmm0
+    punpcklwd xmm0, xmm3
+    punpckhwd xmm2, xmm3
+    movdqu [r14], xmm0
+    movdqu [r14 + 16], xmm2
+    movdqa xmm2, xmm1
+    punpcklwd xmm1, xmm3
+    punpckhwd xmm2, xmm3
+    movdqu [r14 + 32], xmm1
+    movdqu [r14 + 48], xmm2
+    add r14, 64
+    add rbx, 16
+    sub r12, 16
+    jmp .block
 .char:
     test r12, r12
     jz .done
+    movzx eax, byte ptr [rbx]
+    cmp eax, 0x80
+    jae .wide
+    mov [r14], eax
+    add r14, 4
+    inc rbx
+    dec r12
+    jmp .char
+.wide:
     mov rdi, rbx
     mov rsi, r12
     call @__fol_rt_utf8_next
@@ -1503,7 +1620,7 @@ msg_char_oob:
     add r14, 4
     add rbx, rdx
     sub r12, rdx
-    jmp .char
+    jmp .block
 .done:
     add rsp, 8
     pop r14

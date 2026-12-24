@@ -506,6 +506,8 @@ impl Case<'_> {
                     "pcmpgtb",
                     "punpcklbw",
                     "punpckhbw",
+                    "punpcklwd",
+                    "punpckhwd",
                     "packuswb",
                 ]);
                 self.line(format_args!("{word} xmm{a}, xmm{b}"));
