@@ -393,8 +393,12 @@ impl TypeTable {
             Some(CheckedType::Error { inner }) => inner
                 .map(|inner| format!("err[{}]", self.render_type(inner)))
                 .unwrap_or_else(|| "err[]".to_string()),
+            Some(CheckedType::Array {
+                element_type,
+                size: Some(size),
+            }) => format!("arr[{}, {size}]", self.render_type(*element_type)),
             Some(CheckedType::Array { element_type, .. }) => {
-                format!("[{}]", self.render_type(*element_type))
+                format!("arr[{}]", self.render_type(*element_type))
             }
             Some(CheckedType::Vector { element_type }) => {
                 format!("vec[{}]", self.render_type(*element_type))
