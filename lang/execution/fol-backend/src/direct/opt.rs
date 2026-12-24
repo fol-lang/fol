@@ -67,6 +67,7 @@ pub fn optimize_direct_workspace(
                 continue;
             }
             simplify_cfg(routine);
+            call_routine_values_in_place(routine);
             propagate_copies_and_dce(routine, &type_info);
             simplify_algebra(routine, &type_info, pointer_width);
             propagate_copies_and_dce(routine, &type_info);
@@ -1657,6 +1658,80 @@ fn compact_blocks_and_instrs(routine: &mut LoweredRoutine) -> bool {
     routine.instructions = new_instrs;
     routine.proven_safe_instrs = new_proven_safe;
     true
+}
+
+/// Calls routine values where they are kept, without a copy made for the call.
+fn call_routine_values_in_place(routine: &mut LoweredRoutine) {
+    let is_call = |kind: &LoweredInstrKind| matches!(kind, LoweredInstrKind::CallIndirect { .. });
+    if !routine
+        .instructions
+        .iter()
+        .any(|instr| is_call(&instr.kind))
+    {
+        return;
+    }
+    let recoverable = compute_recoverable_locals(routine);
+    let (defs, reads) = count_defs_and_reads(routine);
+    let borrowed: HashSet<LoweredLocalId> = routine
+        .instructions
+        .iter()
+        .filter_map(|instr| match instr.kind {
+            LoweredInstrKind::ConstructBorrow { owner, .. } => Some(owner),
+            _ => None,
+        })
+        .collect();
+    let mut gone = Vec::new();
+    let mut moved = Vec::new();
+    for block in routine.blocks.iter() {
+        for (at, &id) in block.instructions.iter().enumerate() {
+            let Some(LoweredInstrKind::CallIndirect { callee, .. }) =
+                routine.instructions.get(id).map(|instr| &instr.kind)
+            else {
+                continue;
+            };
+            let before = block.instructions[..at].iter().rev().copied();
+            let mut before = before.filter_map(|id| routine.instructions.get(id));
+            let mut passed = Vec::new();
+            let load = before.find(|instr| {
+                let found = instr.result == Some(*callee);
+                if !found {
+                    passed.push(*instr);
+                }
+                found
+            });
+            let Some((load, LoweredInstrKind::LoadLocal { local: kept })) =
+                load.map(|instr| (instr, &instr.kind))
+            else {
+                continue;
+            };
+            let is_plain = |local: &LoweredLocalId| {
+                !routine.mutex_params.contains(local)
+                    && !recoverable.contains(local)
+                    && !borrowed.contains(local)
+            };
+            let has_type = |local: LoweredLocalId| routine.locals.get(local)?.type_id;
+            let is_copy = defs[callee.0] == 1
+                && reads[callee.0] == 1
+                && has_type(*callee) == has_type(*kept)
+                && [callee, kept].into_iter().all(is_plain);
+            if is_copy && !passed.iter().any(|instr| instr_writes_local(instr, *kept)) {
+                gone.push((block.id, load.id));
+                moved.push((id, *kept));
+            }
+        }
+    }
+    for (call, kept) in moved {
+        if let Some(instr) = routine.instructions.get_mut(call) {
+            if let LoweredInstrKind::CallIndirect { callee, .. } = &mut instr.kind {
+                *callee = kept;
+            }
+        }
+    }
+    for (block, load) in gone {
+        if let Some(block) = routine.blocks.get_mut(block) {
+            block.instructions.retain(|&id| id != load);
+        }
+    }
 }
 
 fn propagate_copies_and_dce(routine: &mut LoweredRoutine, type_info: &TypeInfo) -> bool {
