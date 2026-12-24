@@ -1797,6 +1797,14 @@ pub fn fuse(code: &mut Code) -> bool {
             Op::Cmp => against == Arg::Imm(0),
             _ => false,
         };
+        // The place of a symbol is never zero.
+        let is_symbol = |made: Made| matches!((made.op, made.args[0]), (Op::Mov, Arg::Symbol(_)));
+        if zero && matches!(cond.0, 4 | 5) && is_symbol(made[val as usize]) {
+            block.term = Term::Jump(if cond.0 == 5 { then } else { other });
+            folded = true;
+            changed = true;
+            continue;
+        }
         // Both sides known.
         let constant = |arg: Arg| match arg {
             Arg::Imm(imm) => Some(imm),
