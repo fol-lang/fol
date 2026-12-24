@@ -169,8 +169,9 @@ pub fn optimize(
         tidy(&mut code);
     }
     const MOST_THREADED: usize = 16;
-    for _ in 0..MOST_THREADED {
-        if !shape::thread(&mut code)? {
+    const MOST_AHEAD: usize = 2;
+    for round in 0..MOST_THREADED {
+        if !shape::thread(&mut code, round < MOST_AHEAD)? {
             break;
         }
         tidy(&mut code);
@@ -196,8 +197,8 @@ pub fn optimize(
     if passes::hoist(&mut code) {
         tidy(&mut code);
     }
-    const MOST_AHEAD: usize = 6;
-    for _ in 0..MOST_AHEAD {
+    const MOST_TESTS: usize = 6;
+    for _ in 0..MOST_TESTS {
         if !ahead::tests(&mut code) {
             break;
         }

@@ -8,7 +8,8 @@ use super::table::HashSet;
 /// Copies small blocks that end in a branch to the ends of the blocks before
 /// them where the branch is likely to become simpler there. Loops come to test
 /// at their end.
-pub fn thread(code: &mut Code) -> Result<bool, String> {
+/// Loops only get copies in front of them if `ahead` says so.
+pub fn thread(code: &mut Code, ahead: bool) -> Result<bool, String> {
     const MOST_COPIED: usize = 8;
     const MOST_COPIES: usize = 400;
     split_edges(code);
@@ -80,8 +81,10 @@ pub fn thread(code: &mut Code) -> Result<bool, String> {
                     let fixed = block.ins[phi].fixed.as_ref();
                     fixed.is_some_and(|fixed| is_known(fixed.uses[input].1))
                 });
-                let latch = heads[at] && order.dominates(at as u32, preds[input]);
-                from != at
+                let is_back = order.dominates(at as u32, preds[input]);
+                let latch = heads[at] && is_back;
+                (ahead || is_back || !starts[at])
+                    && from != at
                     && !touched[from]
                     && matches!(code.blocks[from].term, Term::Jump(_))
                     && (simpler || latch)
