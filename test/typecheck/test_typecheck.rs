@@ -341,6 +341,9 @@ mod typecheck_loans;
 #[cfg(test)]
 #[path = "test_typecheck_loans_held.rs"]
 mod typecheck_loans_held;
+#[cfg(test)]
+#[path = "test_typecheck_threads.rs"]
+mod typecheck_threads;
 
 #[path = "test_typecheck_generic_types_v2.rs"]
 mod typecheck_generic_types_v2;

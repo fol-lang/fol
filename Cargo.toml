@@ -106,6 +106,11 @@ path = "test/native_runtime_math.rs"
 name = "native_optimizer"
 path = "test/native_optimizer.rs"
 
+# Tasks, channels and mutexes in built programs.
+[[test]]
+name = "native_threads"
+path = "test/native_threads.rs"
+
 [[test]]
 name = "std_library"
 path = "test/std_library.rs"

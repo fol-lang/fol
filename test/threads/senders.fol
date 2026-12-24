@@ -1,0 +1,78 @@
+use std: pkg = {"std"};
+
+typ Work: rec = { out: chn[tx, int], id: int };
+
+pro[] record(work: Work): non = {
+    var out: chn[tx, int] = work.out;
+    var sent: err[int] = work.id | out;
+    return;
+};
+
+pro[] vector(outs: vec[chn[tx, int]]): non = {
+    var out: chn[tx, int] = outs[0];
+    var sent: err[int] = 9 | out;
+    return;
+};
+
+pro[] unread(work: Work): non = { return; };
+
+pro[] optional(out: opt[chn[tx, int]]): non = { return; };
+
+pro[] drain(input: chn[rx, int]): non = {
+    var[mut] total: int = 0;
+    for (value in input[rx]) { total = total + value; };
+    var shown: int = std::io::echo_int(total);
+    return;
+};
+
+pro[] main(): int = {
+    {
+        var line: chn[int];
+        var work: Work = { out = line[tx], id = 8 };
+        record([mov]work);
+        drain(line[rx]);
+    };
+    {
+        var line: chn[int];
+        var outs: vec[chn[tx, int]] = {line[tx]};
+        vector([mov]outs);
+        drain(line[rx]);
+    };
+    {
+        var line: chn[int];
+        var work: Work = { out = line[tx], id = 1 };
+        unread([mov]work);
+        drain(line[rx]);
+    };
+    {
+        var line: chn[int];
+        var out: opt[chn[tx, int]] = line[tx];
+        optional([mov]out);
+        drain(line[rx]);
+    };
+    {
+        var line: chn[int];
+        { var work: Work = { out = line[tx], id = 1 }; };
+        drain(line[rx]);
+    };
+    {
+        var line: chn[int];
+        var work: Work = { out = line[tx], id = 7 };
+        [>]pro()[work[mov]] = {
+            var out: chn[tx, int] = work.out;
+            var sent: err[int] = work.id | out;
+        };
+        drain(line[rx]);
+    };
+    {
+        var line: chn[int];
+        var sent: err[int] = 3 | line[tx];
+        var input: chn[rx, int] = line[rx];
+        drain([mov]input);
+    };
+    {
+        var line: chn[int];
+        [>]drain(line[rx]);
+    };
+    return 0;
+};

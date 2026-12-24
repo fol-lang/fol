@@ -1,0 +1,62 @@
+use std: pkg = {"std"};
+
+typ File()(fin): rec = { descriptor: int, name: str };
+pro (File)finalize(): non = {
+    var shown: int = std::io::echo_int(self.descriptor);
+    return;
+};
+fun[] file(descriptor: int): File = {
+    return { descriptor = descriptor, name = "a name " + "on the heap" };
+};
+
+typ Inbox: rec = { files: chn[rx, File] };
+
+pro[] unreceived(): non = {
+    var line: chn[File];
+    var one: err[File] = file(1) | line[tx];
+    var two: err[File] = file(2) | line[tx];
+    var first: opt[File] = line[rx];
+    return;
+};
+
+pro[] forget(input: chn[rx, File]): non = { return; };
+
+pro[] handed_over(): non = {
+    var line: chn[File];
+    var one: err[File] = file(3) | line[tx];
+    forget(line[rx]);
+    return;
+};
+
+pro[] kept_in_record(): non = {
+    var line: chn[File];
+    var one: err[File] = file(4) | line[tx];
+    var inbox: Inbox = { files = line[rx] };
+    return;
+};
+
+pro[] early(stop: bol): int = {
+    var line: chn[File];
+    var one: err[File] = file(5) | line[tx];
+    if (stop) { return 1; } else {};
+    var two: err[File] = file(6) | line[tx];
+    return 2;
+};
+
+pro[] main(): int = {
+    unreceived();
+    .echo("handed over");
+    handed_over();
+    .echo("record");
+    kept_in_record();
+    .echo("early");
+    var ended: int = early(true);
+    .echo("turns");
+    var[mut] turn: int = 0;
+    loop (turn < 2) {
+        var line: chn[File];
+        var one: err[File] = file(10 + turn) | line[tx];
+        turn = turn + 1;
+    };
+    return 0;
+};
