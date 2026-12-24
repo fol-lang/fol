@@ -512,15 +512,15 @@ impl Holders {
                 flows.extend(reads.iter().map(|&read| (read, target)));
             }
             let outlives = match &instr.kind {
-                LoweredInstrKind::SpawnCall { .. }
-                | LoweredInstrKind::AsyncCall { .. }
-                | LoweredInstrKind::ForeignCall(_)
+                LoweredInstrKind::ForeignCall(_)
                 | LoweredInstrKind::ConstructRelation { .. }
                 | LoweredInstrKind::RelationOp { .. }
                 | LoweredInstrKind::Query(_)
                 | LoweredInstrKind::ConstraintCall { .. }
                 | LoweredInstrKind::ClosureRef { .. } => true,
-                LoweredInstrKind::StoreGlobal { .. }
+                LoweredInstrKind::SpawnCall { .. }
+                | LoweredInstrKind::AsyncCall { .. }
+                | LoweredInstrKind::StoreGlobal { .. }
                 | LoweredInstrKind::StoreDeref { .. }
                 | LoweredInstrKind::StoreMutexValue { .. }
                 | LoweredInstrKind::ChannelSend { .. } => {
@@ -678,7 +678,7 @@ pub(super) fn forgets_addresses(
 
 #[derive(Clone, Copy, Default)]
 struct TypeFact {
-    /// No program can tell when a value is released.
+    /// The value may be released after its last use.
     plain: bool,
     /// A value may hold the address of a local.
     holds_address: bool,
@@ -751,6 +751,10 @@ impl TypeFacts {
                 }
                 Some(LoweredType::Entry { variants }) => {
                     variants.values().flatten().copied().for_each(part);
+                }
+                // A sender ends after its last use.
+                Some(LoweredType::ChannelSender { element_type }) => {
+                    open.push((*element_type, true));
                 }
                 // A routine with borrowed captures stays in a local of its own.
                 Some(LoweredType::Routine(_)) => {
