@@ -38,7 +38,7 @@ msg_truncate:
     mul r12
     jo .overflow
     mov rdi, rax
-    call @fol_rt_alloc
+    call @__fol_rt_raw_alloc
 .store:
     mov [rbx], rax
     mov qword ptr [rbx + 8], 0
@@ -103,12 +103,12 @@ msg_truncate:
     jz .fresh
     mov rdx, rax
     mov rcx, r13
-    call @fol_rt_realloc
+    call @__fol_rt_raw_realloc
     jmp .store
 .fresh:
     mov rdi, rax
     mov rsi, r13
-    call @fol_rt_alloc
+    call @__fol_rt_raw_alloc
 .store:
     mov [rbx], rax
     mov [rbx + 16], r15
@@ -486,7 +486,7 @@ fn __fol_rt_slice_bound(bound: i64, len: u64) -> u64 {
     imul rdi, r15
     mov [rsp + 16], rdi
     mov esi, 16
-    call @fol_rt_alloc
+    call @__fol_rt_raw_alloc
     mov [rsp + 8], rax
     mov [rsp + 48], rax
 .pass:
@@ -668,7 +668,7 @@ fn __fol_rt_sort_key(elem: u64) -> u64 {
     mov rdi, r12
     shl rdi, 3
     mov esi, 8
-    call @fol_rt_alloc
+    call @__fol_rt_raw_alloc
     mov rbp, rax
     mov [rsp + 2056], rax
     xor r13d, r13d

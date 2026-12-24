@@ -81,6 +81,19 @@ msg_bytes_failed:
 }
 
 .export fn fol_rt_alloc(size: u64, align: u64) -> ptr {
+    mov eax, 1
+    mov edx, eax
+    jmp @new_block
+}
+
+// Allocates like fol_rt_alloc, but leaves old bytes in the block.
+.export fn __fol_rt_raw_alloc(size: u64, align: u64) -> ptr {
+    xor eax, eax
+    mov edx, eax
+    jmp @new_block
+}
+
+fn new_block(size: u64, align: u64, zero: u64) -> ptr {
     // Small sizes and alignments need no checks.
     lea rax, [$size - 1]
     cmp rax, 4096
@@ -91,7 +104,6 @@ msg_bytes_failed:
     test rax, $align
     jnz .checked
     sub rsp, 8
-    mov edx, 1
     call @__fol_rt_heap_alloc
     add rsp, 8
     test rax, rax
@@ -103,8 +115,9 @@ msg_bytes_failed:
 .checked:
     push rbx
     push r12
-    sub rsp, 8
+    push r13
     mov rbx, $size
+    mov r13, $zero
     mov rdi, $align
     call @__fol_rt_normalize_align
     test rbx, rbx
@@ -115,12 +128,12 @@ msg_bytes_failed:
     call @__fol_rt_check_layout
     mov rdi, rbx
     mov rsi, r12
-    mov rdx, 1
+    mov rdx, r13
     call @__fol_rt_heap_alloc
     test rax, rax
     jz .failed
 .done:
-    add rsp, 8
+    pop r13
     pop r12
     pop rbx
     ret
@@ -173,6 +186,19 @@ msg_bytes_failed:
 }
 
 .export fn fol_rt_realloc(p: ptr, old_size: u64, new_size: u64, align: u64) -> ptr {
+    mov eax, 1
+    mov r8d, eax
+    jmp @resized_block
+}
+
+// Resizes like fol_rt_realloc, but leaves old bytes in what the block gains.
+.export fn __fol_rt_raw_realloc(p: ptr, old_size: u64, new_size: u64, align: u64) -> ptr {
+    xor eax, eax
+    mov r8d, eax
+    jmp @resized_block
+}
+
+fn resized_block(p: ptr, old_size: u64, new_size: u64, align: u64, zero: u64) -> ptr {
     // Small sizes and alignments need no checks.
     lea rax, [$old_size - 1]
     cmp rax, 1048576
@@ -201,6 +227,7 @@ msg_bytes_failed:
     mov rbx, $p
     mov r12, $old_size
     mov r13, $new_size
+    mov r15, $zero
     mov rdi, $align
     call @__fol_rt_normalize_align
     mov r14, rax
@@ -220,6 +247,7 @@ msg_bytes_failed:
     mov rsi, r12
     mov rdx, r13
     mov rcx, r14
+    mov r8, r15
     call @__fol_rt_heap_resize
     test rax, rax
     jz .failed
@@ -232,7 +260,8 @@ msg_bytes_failed:
 .fresh:
     mov rdi, r13
     mov rsi, r14
-    call @fol_rt_alloc
+    mov rdx, r15
+    call @new_block
 .done:
     pop r15; pop r14; pop r13; pop r12; pop rbx
     ret
@@ -253,6 +282,7 @@ msg_bytes_failed:
     sub rax, $align
     cmp rbx, rax
     ja .failed
+    mov r8d, 1
     call @__fol_rt_heap_resize
     test rax, rax
     jz .failed

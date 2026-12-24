@@ -77,11 +77,11 @@
     jmp @free
 }
 
-// Resizes a block, zeroing what it gains. Returns null and keeps the block when
-// memory is exhausted.
-.export fn __fol_rt_heap_resize(p: ptr, old_size: u64, new_size: u64, align: u64) -> ptr {
-    push rbx; push r12; push r13; push r14
-    sub rsp, 8
+// Resizes a block, zeroing what it gains if told to. Returns null and keeps the
+// block when memory is exhausted.
+.export fn __fol_rt_heap_resize(p: ptr, old_size: u64, new_size: u64, align: u64, zero: u64) -> ptr {
+    push rbx; push r12; push r13; push r14; push r15
+    mov r15, $zero
     mov rbx, $p
     mov r12, $old_size
     mov r13, $new_size
@@ -94,6 +94,8 @@
     jz .exhausted
     cmp r13, r12
     jbe .done
+    test r15, r15
+    jz .done
     lea rdi, [rax + r12]
     mov rsi, r13
     sub rsi, r12
@@ -102,7 +104,7 @@
 .aligned:
     mov rdi, r13
     mov rsi, $align
-    mov edx, 1
+    mov rdx, r15
     call @__fol_rt_heap_alloc
     mov r14, rax
     test rax, rax
@@ -120,7 +122,6 @@
     call @__fol_rt_attempt_exhausted
 .done:
     mov rax, r14
-    add rsp, 8
-    pop r14; pop r13; pop r12; pop rbx
+    pop r15; pop r14; pop r13; pop r12; pop rbx
     ret
 }

@@ -4,10 +4,12 @@
 // The block heap of the runtime.
 
 // Sixteen heap shards of 1024 bytes each: +0 lock, +8 bump cursor,
-// +16 bump end, +32 one free list head per size class.
+// +16 bump end, +32 one free list head per size class. Behind them the blocks
+// mapped on their own that are kept for later: +0 lock, +8 the place to use
+// next, +32 the start and length of eight blocks.
 .section .bss, align=64
 heap_shards:
-    .zero 16384
+    .zero 17408
 // One once fork takes the shard locks.
 fork_ready:
     .zero 8
@@ -215,12 +217,50 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
     ja .exhausted
     add r13, 4095
     and r13, -4096
+    cmp r13, 4194304
+    ja .map
+    // Take the shortest kept block that is long enough, but not twice so.
+    lea rbp, [rip + @heap_shards]
+    add rbp, 16384
+    mov rdi, rbp
+    call @__fol_rt_heap_lock
+    xor edx, edx
+    lea rcx, [r13 + r13]
+    lea rax, [rbp + 32]
+    lea r8, [rbp + 160]
+.kept:
+    mov r9, [rax + 8]
+    cmp r9, r13
+    jb .unfit
+    cmp r9, rcx
+    ja .unfit
+    mov rdx, rax
+    mov rcx, r9
+.unfit:
+    add rax, 16
+    cmp rax, r8
+    jb .kept
+    xor r14d, r14d
+    test rdx, rdx
+    jz .looked
+    mov r14, [rdx]
+    mov r13, [rdx + 8]
+    mov qword ptr [rdx + 8], 0
+.looked:
+    mov rdi, rbp
+    call @__fol_rt_heap_unlock
+    mov rdx, r14
+    mov qword ptr [rsp + 8], 1
+    test r14, r14
+    jnz .whole
+.map:
     mov rdi, r13
     call @__fol_rt_map_pages
     test rax, rax
     jz .exhausted
     mov rdx, rax
     mov qword ptr [rsp + 8], 0
+.whole:
     mov rax, 0xff00000000000000
     or r13, rax
 .place:
@@ -256,7 +296,8 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
     ret
 }
 
-// Returns a block to its shard's free list or unmaps it.
+// Returns a block to its shard's free list. One mapped on its own is kept, or
+// unmapped if it is long.
 .export fn __fol_rt_heap_free(p: ptr) -> void {
     cmp qword ptr [rip + @__fol_rt_alone], 0
     je .general
@@ -300,10 +341,43 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
     call @__fol_rt_heap_unlock
     jmp .done
 .unmap:
+    mov r13, rbx
+    shl r13, 16
+    shr r13, 16
+    cmp r13, 4194304
+    ja .give_back
+    lea rbx, [rip + @heap_shards]
+    add rbx, 16384
+    mov rdi, rbx
+    call @__fol_rt_heap_lock
+    lea rax, [rbx + 32]
+    lea rcx, [rbx + 160]
+.empty:
+    cmp qword ptr [rax + 8], 0
+    je .keep
+    add rax, 16
+    cmp rax, rcx
+    jb .empty
+    // All places are taken: the block kept there is unmapped.
+    mov rdx, [rbx + 8]
+    lea rax, [rbx + rdx + 32]
+    add rdx, 16
+    and rdx, 127
+    mov [rbx + 8], rdx
+.keep:
+    mov rdx, [rax]
+    mov r8, [rax + 8]
+    mov [rax], r12
+    mov [rax + 8], r13
+    mov r12, rdx
+    mov r13, r8
+    mov rdi, rbx
+    call @__fol_rt_heap_unlock
+    test r13, r13
+    jz .done
+.give_back:
     mov rdi, r12
-    mov rsi, rbx
-    shl rsi, 16
-    shr rsi, 16
+    mov rsi, r13
     mov rax, 11
     syscall
 .done:
@@ -311,13 +385,13 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
     ret
 }
 
-// Takes every shard's lock in order.
+// Takes the locks of all shards and of the kept blocks in order.
 fn lock_all() -> void {
     push rbx
     push r12
     sub rsp, 8
     lea rbx, [rip + @heap_shards]
-    mov r12d, 16
+    mov r12d, 17
 .next:
     mov rdi, rbx
     call @__fol_rt_lock
@@ -335,7 +409,7 @@ fn unlock_all() -> void {
     push r12
     sub rsp, 8
     lea rbx, [rip + @heap_shards]
-    mov r12d, 16
+    mov r12d, 17
 .next:
     mov rdi, rbx
     call @__fol_rt_unlock
@@ -348,10 +422,12 @@ fn unlock_all() -> void {
     ret
 }
 
-// Resizes a block, zeroing what it gains. Returns null and keeps the block when
-// memory is exhausted.
-.export fn __fol_rt_heap_resize(p: ptr, old_size: u64, new_size: u64, align: u64) -> ptr {
-    push rbx; push rbp; push r12; push r13; push r14
+// Resizes a block, zeroing what it gains if told to. Returns null and keeps the
+// block when memory is exhausted.
+.export fn __fol_rt_heap_resize(p: ptr, old_size: u64, new_size: u64, align: u64, zero: u64) -> ptr {
+    push rbx; push rbp; push r12; push r13; push r14; push r15
+    sub rsp, 8
+    mov r15, $zero
     mov rbx, $p
     mov r12, $old_size
     mov r13, $new_size
@@ -399,6 +475,8 @@ fn unlock_all() -> void {
     or rbp, rax
     mov [rbx - 16], rbp
 .zero_grown:
+    test r15, r15
+    jz .keep
     mov rsi, r13
     sub rsi, r12
     jbe .keep
@@ -410,7 +488,7 @@ fn unlock_all() -> void {
 .move:
     mov rdi, r13
     mov rsi, r14
-    mov rdx, 1
+    mov rdx, r15
     call @__fol_rt_heap_alloc
     test rax, rax
     jz .done
@@ -425,7 +503,8 @@ fn unlock_all() -> void {
     call @__fol_rt_heap_free
     mov rax, rbp
 .done:
-    pop r14; pop r13; pop r12; pop rbp; pop rbx
+    add rsp, 8
+    pop r15; pop r14; pop r13; pop r12; pop rbp; pop rbx
     ret
 .failed:
     call @__fol_rt_attempt_exhausted
