@@ -9163,6 +9163,18 @@ fn emit_const_div_mod_64(
         emit_store_local_gpr(em, res_id, RAX)?;
         return Ok(true);
     }
+    // The optimizer finds the shortest way itself.
+    if ctx.optimizes && (d_raw as u64).is_power_of_two() {
+        em.b.mov_ri(RCX, d_raw);
+        em.b.emit0("cqo");
+        em.b.emit1("idiv", Operand::Reg(reg64(RCX)));
+        let result = match op {
+            LoweredBinaryOp::Div => RAX,
+            _ => RDX,
+        };
+        emit_store_local_gpr(em, res_id, result)?;
+        return Ok(true);
+    }
     if (d_raw as u64).is_power_of_two() {
         let k = i64::from(d_raw.trailing_zeros());
         em.b.mov_rr(R8, RAX);

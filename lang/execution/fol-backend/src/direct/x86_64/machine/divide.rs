@@ -1,7 +1,7 @@
 //! Divides by constants without a division.
 
-use super::code::{Alu, Arg, Class, Code, Cond, Fixed, Ins, Op, Val, NO_VAL, RAX, RDX};
-use super::passes::flags_needed;
+use super::code::{Alu, Arg, Class, Code, Cond, Fixed, Ins, Op, Term, Val, NO_VAL, RAX, RDX};
+use super::passes::{flags_live_in, flags_needed};
 use super::table::HashMap;
 
 /// Replaces divisions of 64-bit numbers by constants.
@@ -19,6 +19,7 @@ pub fn by_constants(code: &mut Code) -> bool {
         }
     }
     let needed = flags_needed(code);
+    let matched = matched(code);
     let mut changed = false;
     for (at, needed) in needed.iter().enumerate() {
         let body = std::mem::take(&mut code.blocks[at].ins);
@@ -42,12 +43,64 @@ pub fn by_constants(code: &mut Code) -> bool {
                 code,
                 out: &mut out,
             };
-            writer.divide(&division);
+            writer.divide(&division, matched[division.rest as usize]);
             changed = true;
         }
         code.blocks[at].ins = out;
     }
     changed
+}
+
+/// What a value is only compared with, to find out whether it is the same.
+#[derive(Clone, Copy, PartialEq)]
+enum Matched {
+    Nothing,
+    Zero,
+    Positive,
+    Other,
+}
+
+/// Finds the values that are only looked at to find out whether they equal a
+/// constant.
+fn matched(code: &Code) -> Vec<Matched> {
+    let mut found = vec![Matched::Nothing; code.values()];
+    let wants = flags_live_in(code);
+    let is_match = |cond: Cond| matches!(cond.0, 4 | 5);
+    for block in &code.blocks {
+        for (at, ins) in block.ins.iter().enumerate() {
+            let kind = match (ins.op, ins.bits, ins.args) {
+                (Op::Cmp, 64, [Arg::Val(_), Arg::Imm(0), _]) => Matched::Zero,
+                (Op::Cmp, 64, [Arg::Val(_), Arg::Imm(1..), _]) => Matched::Positive,
+                (Op::Test, 64, [Arg::Val(one), Arg::Val(two), _]) if one == two => Matched::Zero,
+                _ => Matched::Other,
+            };
+            let rest = &block.ins[at + 1..];
+            let end = rest.iter().position(Ins::sets_flags);
+            let mut readers = rest[..end.unwrap_or(rest.len())]
+                .iter()
+                .filter(|ins| ins.reads_flags());
+            let mut fits = readers.all(|ins| match ins.op {
+                Op::Set(cond) | Op::Cmov(cond) => is_match(cond),
+                _ => false,
+            });
+            if end.is_none() {
+                fits &= matches!(block.term, Term::Branch(cond, ..) if is_match(cond));
+                fits &= !block.term.targets().any(|to| wants[to as usize]);
+            }
+            let kind = if fits { kind } else { Matched::Other };
+            ins.each_use(|val| {
+                if val != NO_VAL {
+                    let known = &mut found[val as usize];
+                    *known = match *known {
+                        Matched::Nothing => kind,
+                        same if same == kind => same,
+                        _ => Matched::Other,
+                    };
+                }
+            });
+        }
+    }
+    found
 }
 
 /// Lets signed divisions start with the number in both halves, which the code
@@ -170,11 +223,11 @@ impl Writer<'_> {
         high
     }
 
-    fn divide(&mut self, division: &Division) {
+    fn divide(&mut self, division: &Division, matched: Matched) {
         let number = division.number;
         let size = division.by.unsigned_abs();
         if division.signed && size.is_power_of_two() {
-            return self.halve(division, size.trailing_zeros());
+            return self.halve(division, size.trailing_zeros(), matched);
         }
         let quotient = if division.signed {
             self.signed(number, division.by)
@@ -210,17 +263,37 @@ impl Writer<'_> {
     }
 
     /// Divides a signed number by a power of two or its opposite.
-    fn halve(&mut self, division: &Division, bits: u32) {
+    fn halve(&mut self, division: &Division, bits: u32, matched: Matched) {
         let number = division.number;
-        let even = self.nudge(number, i64::MAX >> (63 - bits));
+        let even = if bits == 1 {
+            let sign = self.shift("shr", number, 63);
+            self.alu(Alu::Add, number, sign)
+        } else {
+            self.nudge(number, i64::MAX >> (63 - bits))
+        };
         let mut quotient = self.shift("sar", even, bits);
         if division.by < 0 {
             quotient = self.add(Op::Neg, Arg::Val(quotient), Arg::None);
         }
         self.out.push(Ins::copy(division.quotient, quotient));
-        let mask = self.constant(-1i64 << bits);
-        let whole = self.alu(Alu::And, even, mask);
-        let rest = self.alu(Alu::Sub, number, whole);
+        // The lowest bits tell whether anything is left, and with the sign
+        // whether it is a positive number.
+        let low = !(-1i64 << bits);
+        let rest = match matched {
+            Matched::Zero => {
+                let mask = self.constant(low);
+                self.alu(Alu::And, number, mask)
+            }
+            Matched::Positive => {
+                let mask = self.constant(low | i64::MIN);
+                self.alu(Alu::And, number, mask)
+            }
+            _ => {
+                let mask = self.constant(!low);
+                let whole = self.alu(Alu::And, even, mask);
+                self.alu(Alu::Sub, number, whole)
+            }
+        };
         self.out.push(Ins::copy(division.rest, rest));
     }
 

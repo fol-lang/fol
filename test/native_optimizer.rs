@@ -112,6 +112,11 @@ fn repeated_arithmetic_keeps_its_checks() {
 }
 
 #[test]
+fn rests_of_halving_are_told_apart() {
+    compare("halves.fol", 0);
+}
+
+#[test]
 fn tests_ahead_of_loops_fault_in_their_place() {
     compare("guards.fol", 101);
 }
