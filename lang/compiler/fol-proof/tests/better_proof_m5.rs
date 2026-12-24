@@ -31,7 +31,10 @@ fn compiled(
     if proof_opt {
         lowered.mark_proven_safe_routines(&outcome.verified_total_routines);
     }
-    let config = fol_backend::BackendConfig::default();
+    let config = fol_backend::BackendConfig {
+        build_profile: fol_backend::BackendBuildProfile::Debug,
+        ..Default::default()
+    };
     let names = rsupport::object_names(&lowered, &config, "fol_rt_");
     (outcome, names, lowered)
 }
