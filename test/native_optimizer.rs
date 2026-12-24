@@ -87,6 +87,11 @@ fn large_records_are_copied_and_cleared_whole() {
 }
 
 #[test]
+fn shared_texts_live_as_long_as_they_are_used() {
+    compare("counts.fol", 0);
+}
+
+#[test]
 fn repeated_arithmetic_keeps_its_checks() {
     compare("checked.fol", 101);
 }

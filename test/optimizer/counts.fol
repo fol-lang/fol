@@ -1,0 +1,73 @@
+typ Node: rec = {
+    var name: str;
+    var next: int;
+};
+
+fun[] joined(words[bor]: vec[str], from: int): str = {
+    var[mut] line: str = "";
+    var[mut] at_now: int = from;
+    loop (at_now < .len(words)) {
+        line = line + words[at_now] + "-";
+        at_now = at_now + 3;
+    };
+    return line;
+};
+
+pro[] kept(words[mut, bor]: vec[str], place: int): str = {
+    var old: str = [cln]words[place];
+    words[place] = old + "!";
+    var now: str = [cln]words[place];
+    words[place] = "gone";
+    if (.len(now) > 5) { return old + now; };
+    return old;
+};
+
+fun[] longest(words[bor]: vec[str]): str = {
+    var[mut] best: str = "";
+    var[mut] at_now: int = 0;
+    loop (at_now < .len(words)) {
+        var word: str = [cln]words[at_now];
+        if (.len(word) > .len(best)) {
+            best = word;
+        } else {
+            if (word == best + "") { best = word + word; };
+        };
+        at_now = at_now + 1;
+    };
+    return best;
+};
+
+pro[] main(): int = {
+    var[mut] words: vec[str] = {};
+    var[mut] round: int = 0;
+    loop (round < 300) {
+        words.push(.int_to_str(round * 7919 % 1009));
+        round = round + 1;
+    };
+    var[mut] nodes: vec[Node] = {};
+    round = 0;
+    loop (round < 2000) {
+        var name: str = [cln]words[round % 300];
+        var again: str = [cln]name;
+        if (round % 5 != 0) { nodes.push({ name = name + again, next = round }); };
+        round = round + 1;
+    };
+    var[mut] sum: int = 0;
+    round = 0;
+    loop (round < .len(nodes)) {
+        sum = (sum * 31 + .len(nodes[round].name) + nodes[round].next) % 1000003;
+        round = round + 1;
+    };
+    .echo(sum);
+    .echo(joined([bor]words, 1));
+    .echo(longest([bor]words));
+    round = 0;
+    loop (round < 300) {
+        var held: str = kept([mut, bor]words, round);
+        sum = (sum * 31 + .len(held)) % 1000003;
+        round = round + 7;
+    };
+    .echo(sum);
+    .echo(joined([bor]words, 0));
+    return 0;
+};

@@ -5,6 +5,7 @@ mod bounds;
 mod bytes;
 mod carry;
 mod code;
+mod count;
 mod divide;
 mod encode;
 mod fold;
@@ -174,6 +175,10 @@ pub fn optimize(
         passes::merge(&mut code);
     }
     settle(&mut code, false);
+    if count::cancel(&mut code) {
+        tidy(&mut code);
+        passes::merge(&mut code);
+    }
     const MOST_UNROLLED: usize = 24;
     for _ in 0..MOST_UNROLLED {
         if !shape::unroll(&mut code)? {
