@@ -758,6 +758,12 @@ impl<'a> Encoder<'a> {
                 self.two(name, to, from);
             }
             Op::Cmp | Op::Test => {
+                // The lowest bits are tested by the shortest instruction.
+                let is_low = matches!(
+                    (ins.op, first, second),
+                    (Op::Test, Arg::Val(_), Arg::Imm(0..=127))
+                );
+                let bits = if is_low { 8 } else { bits };
                 let mut name = if ins.op == Op::Cmp { "cmp" } else { "test" };
                 let one = self.arg(first, bits);
                 let mut two = self.arg(second, bits);

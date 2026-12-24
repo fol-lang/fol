@@ -232,10 +232,12 @@ pub fn optimize(
     shape::sink_clears(&mut code);
     passes::pair(&mut code);
     divide::share_number(&mut code);
+    shape::sink_results(&mut code);
     shape::sink(&mut code);
     fold::floats(&mut code);
     passes::sweep(&mut code);
     fold::loads(&mut code);
+    shape::share_faults(&mut code);
 
     let order = ssa::Order::new(&code);
     ssa::loops(&mut code, &order);

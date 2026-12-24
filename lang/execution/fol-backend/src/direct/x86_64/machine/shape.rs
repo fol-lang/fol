@@ -1,6 +1,7 @@
 //! Changes which way the code goes from block to block.
 
 use super::code::{Alu, Arg, Base, Block, Class, Code, Cond, Ins, Mem, Op, Term, Val, NO_VAL};
+use super::passes::{flags_live_in, flags_needed};
 use super::select::{end_of, inputs};
 use super::ssa::{loops, prune, rename, split_edges, Order};
 use super::table::HashSet;
@@ -908,6 +909,122 @@ fn set_all(code: &mut Code, block: u32, pairs: &[(Val, Val)]) {
         held.push(copy(def, fresh));
     }
     code.blocks[block as usize].ins.append(&mut held);
+}
+
+/// Moves results that only one way out of a branch needs onto that way.
+pub fn sink_results(code: &mut Code) {
+    let order = Order::new(code);
+    let wants = flags_live_in(code);
+    let needed = flags_needed(code);
+    let mut users: Vec<Vec<u32>> = vec![Vec::new(); code.values()];
+    for (at, block) in code.blocks.iter().enumerate() {
+        for ins in &block.ins {
+            // A phi reads its values at the ends of the blocks before it.
+            if let (Op::Phi, Some(fixed)) = (ins.op, &ins.fixed) {
+                for &(input, val) in fixed.uses.iter().filter(|(_, val)| *val != NO_VAL) {
+                    users[val as usize].push(block.preds[input as usize]);
+                }
+                continue;
+            }
+            ins.each_use(|val| {
+                if val != NO_VAL {
+                    users[val as usize].push(at as u32);
+                }
+            });
+        }
+    }
+    for &at in &order.blocks {
+        let Term::Branch(_, then, other) = code.blocks[at as usize].term else {
+            continue;
+        };
+        let ways = [then, other];
+        // What came here from above stands before the rest and sets no flags.
+        let added = code.blocks[at as usize].ins.len() - needed[at as usize].len();
+        let is_needed = |index: usize| index >= added && needed[at as usize][index - added];
+        for index in (0..code.blocks[at as usize].ins.len()).rev() {
+            let ins = &code.blocks[at as usize].ins[index];
+            let is_plain = matches!(
+                ins.op,
+                Op::Alu(_)
+                    | Op::Shift(_)
+                    | Op::Mul
+                    | Op::Lea
+                    | Op::Neg
+                    | Op::Not
+                    | Op::Zext
+                    | Op::Sext
+            );
+            let reads = ins.args.iter().any(|arg| matches!(arg, Arg::Mem(_)));
+            let stays = !is_plain
+                || ins.def == NO_VAL
+                || ins.fixed.is_some()
+                || ins.reads_flags()
+                || ins.op != Op::Lea && reads
+                || ins.sets_flags() && is_needed(index);
+            if stays || users[ins.def as usize].is_empty() {
+                continue;
+            }
+            let down = ways.into_iter().find(|&way| {
+                code.blocks[way as usize].preds[..] == [at]
+                    && !wants[way as usize]
+                    && users[ins.def as usize]
+                        .iter()
+                        .all(|&user| order.dominates(way, user))
+            });
+            let Some(way) = down else {
+                continue;
+            };
+            let gone = Ins::new(Op::Nop, 64, NO_VAL, [Arg::None; 3]);
+            let ins = std::mem::replace(&mut code.blocks[at as usize].ins[index], gone);
+            ins.each_use(|val| {
+                let mut places = users[val as usize].iter_mut();
+                if let Some(place) = places.find(|place| **place == at) {
+                    *place = way;
+                }
+            });
+            let body = &mut code.blocks[way as usize].ins;
+            let first = body.iter().take_while(|ins| ins.op == Op::Phi).count();
+            body.insert(first, ins);
+        }
+        code.blocks[at as usize].ins.retain(|ins| ins.op != Op::Nop);
+    }
+}
+
+/// Lets equal faults that read nothing share one block.
+pub fn share_faults(code: &mut Code) {
+    let mut known: Vec<(Arg, u32)> = Vec::new();
+    for at in 1..code.blocks.len() {
+        let block = &code.blocks[at];
+        let [call] = &block.ins[..] else {
+            continue;
+        };
+        let is_bare = call
+            .fixed
+            .as_ref()
+            .is_none_or(|fixed| fixed.uses.is_empty());
+        let is_fault = block.term == Term::Trap && call.op == Op::Call && is_bare;
+        if !is_fault || !matches!(call.args[0], Arg::Symbol(_)) {
+            continue;
+        }
+        let Some(&(_, first)) = known.iter().find(|(target, _)| *target == call.args[0]) else {
+            known.push((call.args[0], at as u32));
+            continue;
+        };
+        for pred in std::mem::take(&mut code.blocks[at].preds) {
+            if code.blocks[first as usize].preds.contains(&pred) {
+                code.blocks[at].preds.push(pred);
+                continue;
+            }
+            let term = &mut code.blocks[pred as usize].term;
+            term.each_target_mut(|to| {
+                if *to == at as u32 {
+                    *to = first;
+                }
+            });
+            code.blocks[first as usize].preds.push(pred);
+        }
+    }
+    prune(code);
 }
 
 /// Moves what only rare blocks need to where they need it.
