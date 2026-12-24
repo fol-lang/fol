@@ -47,6 +47,9 @@ pub fn optimize_direct_workspace(
     if inlined_any {
         recompute_reachable_routines(workspace, plan);
     }
+    if profile.is_release() && !takes_backtraces(workspace, plan) {
+        unroll_recursion(workspace, plan, &type_info);
+    }
 
     let mut hints = DirectOptHints::default();
     let reachable = plan.reachable_routines.clone();
@@ -558,6 +561,7 @@ fn is_inline_candidate(
     type_info: &TypeInfo,
     max_instrs: usize,
     leaf_only: bool,
+    calls_itself: bool,
 ) -> bool {
     if Some(routine.id) == plan.entry_routine {
         return false;
@@ -606,7 +610,7 @@ fn is_inline_candidate(
             };
             match &instr.kind {
                 LoweredInstrKind::Call { callee, .. } => {
-                    if *callee == routine.id || leaf_only {
+                    if *callee == routine.id && !calls_itself || leaf_only {
                         return false;
                     }
                 }
@@ -648,11 +652,7 @@ fn is_inline_candidate(
                     ..
                 }
                 | LoweredInstrKind::SliceAccess { .. } => return false,
-                LoweredInstrKind::RuntimeHook { intrinsic, .. }
-                    if intrinsic_by_id(*intrinsic).is_some_and(|hook| hook.name == "backtrace") =>
-                {
-                    return false;
-                }
+                kind if is_backtrace(kind) => return false,
                 LoweredInstrKind::ContainerMutate { op, .. } => {
                     use fol_lower::ContainerMutateOp as Change;
                     let on_vector = matches!(
@@ -832,7 +832,14 @@ fn inline_small_routines(
                 if plan.reachable_routines.contains(&rid)
                     && classify_hosted_std_fast_path(&package.identity, routine, &type_info.table)
                         .is_none()
-                    && is_inline_candidate(routine, plan, type_info, max_callee_instrs, leaf_only)
+                    && is_inline_candidate(
+                        routine,
+                        plan,
+                        type_info,
+                        max_callee_instrs,
+                        leaf_only,
+                        false,
+                    )
                 {
                     candidates.insert(rid, routine.clone());
                 }
@@ -860,7 +867,7 @@ fn inline_small_routines(
                 {
                     continue;
                 }
-                if inline_calls_in_routine(caller, &candidates, type_info, max_caller_instrs) {
+                if inline_calls_in_routine(caller, &candidates, type_info, max_caller_instrs, 0) {
                     round_changed = true;
                     any_inlined = true;
                 }
@@ -871,6 +878,55 @@ fn inline_small_routines(
         }
     }
     any_inlined
+}
+
+fn is_backtrace(kind: &LoweredInstrKind) -> bool {
+    let LoweredInstrKind::RuntimeHook { intrinsic, .. } = kind else {
+        return false;
+    };
+    intrinsic_by_id(*intrinsic).is_some_and(|hook| hook.name == "backtrace")
+}
+
+/// Whether the program asks which routines are active.
+fn takes_backtraces(workspace: &LoweredWorkspace, plan: &DirectEligibilityPlan) -> bool {
+    let mut routines = workspace
+        .packages()
+        .flat_map(|package| &package.routine_decls)
+        .filter(|(rid, _)| plan.reachable_routines.contains(rid));
+    routines.any(|(_, routine)| {
+        let mut instrs = routine.instructions.iter();
+        instrs.any(|instr| is_backtrace(&instr.kind))
+    })
+}
+
+/// Writes small routines that call themselves out once at each of these calls.
+fn unroll_recursion(
+    workspace: &mut LoweredWorkspace,
+    plan: &DirectEligibilityPlan,
+    type_info: &TypeInfo,
+) {
+    const MOST: usize = 160;
+    for package in workspace.packages_mut() {
+        let identity = package.identity.clone();
+        for (rid, routine) in &mut package.routine_decls {
+            let calls_itself = routine.blocks.iter().any(|block| {
+                let mut placed = block.instructions.iter();
+                placed.any(|&id| {
+                    let kind = routine.instructions.get(id).map(|instr| &instr.kind);
+                    matches!(kind, Some(LoweredInstrKind::Call { callee, .. }) if callee == rid)
+                })
+            });
+            if calls_itself
+                && plan.reachable_routines.contains(rid)
+                && classify_hosted_std_fast_path(&identity, routine, &type_info.table).is_none()
+                && is_inline_candidate(routine, plan, type_info, ALWAYS_SMALL, false, true)
+            {
+                let own = routine.instructions.len();
+                let body = HashMap::from([(*rid, routine.clone())]);
+                inline_calls_in_routine(routine, &body, type_info, MOST, own);
+            }
+        }
+    }
 }
 
 /// A call that is about to be replaced by the body of its callee.
@@ -887,6 +943,7 @@ fn inline_calls_in_routine(
     candidates: &HashMap<LoweredRoutineId, LoweredRoutine>,
     type_info: &TypeInfo,
     max_caller_instrs: usize,
+    own_instrs: usize,
 ) -> bool {
     let mut caller_recoverable = compute_recoverable_locals(caller);
     let mut changed = false;
@@ -913,7 +970,7 @@ fn inline_calls_in_routine(
             else {
                 continue;
             };
-            if *callee == caller.id {
+            if *callee == caller.id && instr_id.0 >= own_instrs {
                 continue;
             }
             let Some(callee_routine) = candidates.get(callee) else {

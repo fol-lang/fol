@@ -122,6 +122,11 @@ fn tests_ahead_of_loops_fault_in_their_place() {
 }
 
 #[test]
+fn routines_that_call_themselves_return_the_same() {
+    compare("recursion.fol", 101);
+}
+
+#[test]
 fn growing_vectors_keep_their_elements() {
     compare("vectors.fol", 0);
 }
