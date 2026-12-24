@@ -74,14 +74,20 @@ fun[exp] extension(value: str): str = {
 fun[exp] file_stem(value: str): str = {
     var name: str = file_name(value);
     var cut: int = strn::last_index_of(name, DOT);
-    if (cut <= 0) {
+    if (cut <= 0 or name == UP) {
         return name;
     } else {
     };
     return .str_sub(name, 0, cut);
 };
 
+// A path without a file name, such as `/`, `a/` or `..`, is returned as it is.
 fun[exp] with_extension(value: str, ext: str): str = {
+    var name: str = file_name(value);
+    if (.len(name) == 0 or name == DOT or name == UP) {
+        return value;
+    } else {
+    };
     var base: str = parent(value);
     var stem: str = file_stem(value);
     var[mut] renamed: str = stem;
