@@ -1532,20 +1532,19 @@ fn lower_body_node_inner(
                     .and_then(|node| node.recoverable_effect)
                     .and_then(|effect| checked_type_map.get(&effect.error_type).copied());
                 let mut lowered_args = vec![receiver.local_id];
-                for arg in args {
-                    let value = lower_expression(
-                        typed_package,
-                        type_table,
-                        checked_type_map,
-                        current_identity,
-                        decl_index,
-                        cursor,
-                        source_unit_id,
-                        scope_id,
-                        arg,
-                    )?;
-                    lowered_args.push(value.local_id);
-                }
+                lowered_args.extend(super::calls::lower_constraint_arguments(
+                    typed_package,
+                    type_table,
+                    checked_type_map,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    source_unit_id,
+                    scope_id,
+                    *syntax_id,
+                    method,
+                    args,
+                )?);
                 let default_callee = super::calls::resolve_constraint_default_callee(
                     typed_package,
                     type_table,

@@ -2562,6 +2562,53 @@ pub(crate) fn resolve_constraint_default_callee(
     None
 }
 
+/// Lowers the arguments of a call that a constraint allows, for the parameters
+/// that the standard declares.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lower_constraint_arguments(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    call_syntax_id: Option<fol_parser::ast::SyntaxNodeId>,
+    method: &str,
+    args: &[AstNode],
+) -> Result<Vec<crate::LoweredLocalId>, LoweringError> {
+    let signature = call_syntax_id
+        .and_then(|syntax_id| typed_package.program.call_signature(syntax_id))
+        .ok_or_else(|| {
+            LoweringError::with_kind(
+                LoweringErrorKind::InvalidInput,
+                format!("constraint call '{method}' does not retain its signature"),
+            )
+        })?;
+    let bound = bind_lowered_call_arguments(args, &signature.param_names, &[], None, method)?;
+    let mut lowered = Vec::with_capacity(bound.len());
+    for (arg, param) in bound.iter().zip(&signature.params) {
+        let BoundLoweredCallArg::Explicit(arg) = arg else {
+            continue;
+        };
+        let value = lower_expression_expected(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            checked_type_map.get(param).copied(),
+            arg,
+        )?;
+        lowered.push(value.local_id);
+    }
+    Ok(lowered)
+}
+
 pub(crate) fn resolve_method_target(
     typed_package: &fol_typecheck::TypedPackage,
     checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
