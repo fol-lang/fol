@@ -94,6 +94,9 @@ impl TypecheckSession {
         let mut errors = Vec::new();
 
         for identity in identities {
+            if !packages.contains_key(&identity) {
+                continue;
+            }
             if let Err(mut package_errors) = self.check_workspace_package(
                 &mut packages,
                 &identity,
@@ -165,7 +168,17 @@ impl TypecheckSession {
             if let Err(mut dependency_errors) =
                 self.check_workspace_package(packages, &dependency, typed_packages, in_progress)
             {
-                errors.append(&mut dependency_errors);
+                let undeclared = (self.config.capability_model
+                    == crate::TypecheckCapabilityModel::Memo)
+                    .then(|| packages.get(identity))
+                    .flatten()
+                    .and_then(|importer| {
+                        undeclared_std_import(&importer.program, &dependency, &dependency_errors)
+                    });
+                match undeclared {
+                    Some(error) => errors.push(error),
+                    None => errors.append(&mut dependency_errors),
+                }
             }
         }
 
@@ -1365,6 +1378,36 @@ fn validate_implicit_closure_captures(
     } else {
         Err(errors)
     }
+}
+
+/// The import of the standard library behind errors inside that library, which
+/// come from a build file that does not declare it.
+fn undeclared_std_import(
+    importer: &fol_resolver::ResolvedProgram,
+    dependency: &PackageIdentity,
+    dependency_errors: &[TypecheckError],
+) -> Option<TypecheckError> {
+    if dependency.display_name != "std"
+        || !dependency_errors
+            .iter()
+            .any(|error| error.message().contains("requires hosted std support"))
+    {
+        return None;
+    }
+    let origin = importer
+        .imports
+        .iter()
+        .find(|import| import.import_target.split('/').next() == Some("std"))
+        .and_then(|import| importer.symbol(import.alias_symbol))
+        .and_then(|symbol| symbol.origin.clone())?;
+    Some(TypecheckError::with_origin(
+        TypecheckErrorKind::Unsupported,
+        format!(
+            "'std' requires hosted std support, which the build file does not declare; {}",
+            crate::exprs::calls::DECLARE_DEP
+        ),
+        origin,
+    ))
 }
 
 fn validate_import_capability_model(

@@ -520,13 +520,15 @@ fn type_query_intrinsic(
         .with_optional_effect(operand_expr.recoverable_effect))
 }
 
+/// What a build file lacks when hosted std support is missing.
+pub(crate) const DECLARE_DEP: &str =
+    "declare build.add_dep({ alias = \"std\", source = \"internal\", target = \"standard\" })";
+
 /// The hosted-std tier is `fol_model = memo` *plus* the bundled std dependency, so
 /// the advice depends on which half is missing. On memo the model is already right
 /// and naming it as the fix sends the reader to change something correct — there is
 /// no `fol_model = "std"` to change it to.
 fn hosted_std_requirement(display: &str, model: crate::TypecheckCapabilityModel) -> String {
-    const DECLARE_DEP: &str =
-        "declare build.add_dep({ alias = \"std\", source = \"internal\", target = \"standard\" })";
     match model {
         crate::TypecheckCapabilityModel::Memo => format!(
             "'{display}' requires hosted std support; {DECLARE_DEP} (current artifact model is 'memo', which is already the right one)"
