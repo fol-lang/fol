@@ -72,6 +72,11 @@ fn ranges_of_a_value_are_told_apart() {
 }
 
 #[test]
+fn sets_of_ranges_are_told_apart() {
+    compare("sets.fol", 0);
+}
+
+#[test]
 fn repeated_arithmetic_keeps_its_checks() {
     compare("checked.fol", 101);
 }

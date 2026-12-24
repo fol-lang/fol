@@ -1,7 +1,7 @@
 //! Changes which way the code goes from block to block.
 
 use super::code::{Alu, Arg, Base, Block, Class, Code, Cond, Ins, Mem, Op, Term, Val, NO_VAL};
-use super::select::inputs;
+use super::select::{end_of, inputs};
 use super::ssa::{loops, prune, rename, split_edges, Order};
 use super::table::HashSet;
 
@@ -414,19 +414,6 @@ fn plant(code: &mut Code, chain: Chain) {
 
 /// A block, what its phis read, and the cases that lead there with their blocks.
 type Way = (u32, Vec<Val>, Vec<(i64, u32)>);
-
-/// The block that a way leads to past all empty ones, and the last before it.
-fn end_of(code: &Code, mut from: u32, mut to: u32) -> (u32, u32) {
-    const MOST: usize = 64;
-    for _ in 0..MOST {
-        let block = &code.blocks[to as usize];
-        match block.term {
-            Term::Jump(next) if block.ins.is_empty() => (from, to) = (to, next),
-            _ => break,
-        }
-    }
-    (to, from)
-}
 
 /// Tests all cases that lead to the same place with one mask.
 fn sift(

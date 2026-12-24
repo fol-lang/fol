@@ -38,6 +38,19 @@ fn through(code: &Code, from: u32, to: u32) -> (u32, u32) {
     }
 }
 
+/// The block that a way leads to past all empty ones, and the last before it.
+pub fn end_of(code: &Code, mut from: u32, mut to: u32) -> (u32, u32) {
+    const MOST: usize = 64;
+    for _ in 0..MOST {
+        let block = &code.blocks[to as usize];
+        match block.term {
+            Term::Jump(next) if block.ins.is_empty() => (from, to) = (to, next),
+            _ => break,
+        }
+    }
+    (to, from)
+}
+
 /// What the phis of a block read when it is entered from `pred`.
 pub fn inputs(block: &Block, pred: u32) -> Option<Vec<Val>> {
     let mut places = (0..block.preds.len()).filter(|&at| block.preds[at] == pred);
@@ -169,6 +182,177 @@ pub fn join_tests(code: &mut Code) {
         }
     }
     prune(code);
+}
+
+/// Tests with one mask whether a value lies in one of several ranges.
+pub fn join_sets(code: &mut Code) {
+    for at in 0..code.blocks.len() as u32 {
+        let Some(set) = set_at(code, at) else {
+            continue;
+        };
+        let count = code.blocks.len() as u32;
+        let (inside, outside) = (count, count + 1);
+        let number = code.fresh(Class::Gpr);
+        let mask = code.fresh(Class::Gpr);
+        let (op, by) = match set.from {
+            0 => (Op::Mov, Arg::None),
+            from => (Op::Alu(Alu::Add), Arg::Imm(-from)),
+        };
+        // The distances that later tests took may be read further on.
+        let mut distances = Vec::new();
+        for &block in &set.rest {
+            let block = &mut code.blocks[block as usize];
+            block.ins.pop();
+            distances.append(&mut block.ins);
+            block.term = Term::Trap;
+        }
+        let first = &mut code.blocks[at as usize];
+        let limit = [Arg::Val(number), Arg::Imm(set.span), Arg::None];
+        let args = [Arg::Val(set.val), by, Arg::None];
+        first.ins.pop();
+        first.ins.append(&mut distances);
+        first.ins.push(Ins::new(op, set.bits, number, args));
+        first.ins.push(Ins::new(Op::Cmp, set.bits, NO_VAL, limit));
+        first.term = Term::Branch(BE, inside, outside);
+        let depth = first.depth;
+        let constant = [Arg::Imm(set.mask as i64), Arg::None, Arg::None];
+        let numbers = [Arg::Val(mask), Arg::Val(number), Arg::None];
+        code.blocks.push(Block {
+            ins: vec![
+                Ins::new(Op::Mov, 64, mask, constant),
+                Ins::new(Op::Has, 64, NO_VAL, numbers),
+            ],
+            term: Term::Branch(Cond(2), set.hit, outside),
+            preds: vec![at],
+            depth,
+        });
+        code.blocks.push(Block {
+            ins: Vec::new(),
+            term: Term::Jump(set.miss),
+            preds: vec![at, inside],
+            depth,
+        });
+        let last = set.rest[set.rest.len() - 1];
+        for (block, old, new) in [(set.hit, at, inside), (set.miss, last, outside)] {
+            for pred in &mut code.blocks[block as usize].preds {
+                if *pred == old {
+                    *pred = new;
+                }
+            }
+        }
+    }
+    sweep(code);
+    prune(code);
+}
+
+/// Tests of one value that follow each other and lead to the same place.
+struct Set {
+    val: Val,
+    bits: u16,
+    from: i64,
+    span: i64,
+    mask: u64,
+    /// The blocks of the tests after the first one.
+    rest: Vec<u32>,
+    hit: u32,
+    miss: u32,
+}
+
+/// The end of a block as a test for a range: the value with the ends of the
+/// range, the way for the numbers in it and the way for the others.
+fn range_test(block: &Block) -> Option<(Span, u32, u32)> {
+    let (val, imm, bits) = compared(block)?;
+    let Term::Branch(cond, then, other) = block.term else {
+        return None;
+    };
+    let (most, inside, outside) = match cond.name() {
+        "e" => (None, then, other),
+        "ne" => (None, other, then),
+        "be" => (Some(imm), then, other),
+        "a" => (Some(imm), other, then),
+        "b" => (Some(imm.checked_sub(1)?), then, other),
+        "ae" => (Some(imm.checked_sub(1)?), other, then),
+        _ => return None,
+    };
+    let (mut least, span) = match most {
+        Some(most) => (0, most),
+        None => (imm, 0),
+    };
+    let before = block.ins.len().checked_sub(2).map(|at| &block.ins[at]);
+    let base = before.filter(|ins| ins.def == val && ins.op == Op::Lea && ins.bits == bits);
+    let mut from = val;
+    if let Some((base, disp)) = base.and_then(|ins| match ins.args[0] {
+        Arg::Mem(Mem {
+            base: Base::Val(base),
+            index: NO_VAL,
+            disp,
+            ..
+        }) => Some((base, disp)),
+        _ => None,
+    }) {
+        from = base;
+        least = least.checked_sub(disp)?;
+    }
+    (span >= 0 && bits == 64).then_some(((from, least, span, bits), inside, outside))
+}
+
+fn reads_flags(block: &Block) -> bool {
+    let mut touching = block.ins.iter();
+    let first = touching.find(|ins| ins.reads_flags() || ins.sets_flags());
+    first.is_some_and(Ins::reads_flags)
+}
+
+/// Finds such tests from a block on.
+fn set_at(code: &Code, at: u32) -> Option<Set> {
+    const WIDTH: i64 = 64;
+    /// The fewest tests that are worth it when none is for a range.
+    const FEWEST: usize = 3;
+    let ((val, least, span, bits), hit, mut miss) = range_test(&code.blocks[at as usize])?;
+    let (to, pred) = end_of(code, at, hit);
+    let taken = inputs(&code.blocks[to as usize], pred)?;
+    let mut ranges = vec![(least, span)];
+    let mut rest = Vec::new();
+    let (mut from, mut most) = (least, least.checked_add(span)?);
+    loop {
+        let block = &code.blocks[miss as usize];
+        let Some(((other, least, span, width), hit, next)) = range_test(block) else {
+            break;
+        };
+        let own = 1 + usize::from(other != val || compared(block)?.0 != val);
+        let plain = block.ins.len() == own && block.preds.len() == 1 && miss != at;
+        let (end, pred) = end_of(code, miss, hit);
+        let same = end == to && inputs(&code.blocks[end as usize], pred)? == taken;
+        let ends = (from.min(least), most.max(least.checked_add(span)?));
+        let fits = ends.1.checked_sub(ends.0)? < WIDTH;
+        if !plain || other != val || width != bits || !same || !fits || next == at {
+            break;
+        }
+        (from, most) = ends;
+        ranges.push((least, span));
+        rest.push(miss);
+        miss = next;
+    }
+    let has_range = ranges.iter().any(|&(_, span)| span > 0);
+    if rest.is_empty() || !has_range && ranges.len() < FEWEST {
+        return None;
+    }
+    let from = if from >= 0 && most < WIDTH { 0 } else { from };
+    let span = most - from;
+    let reads = |block: u32| reads_flags(&code.blocks[block as usize]);
+    if !(0..WIDTH).contains(&span) || i32::try_from(from).is_err() || reads(to) || reads(miss) {
+        return None;
+    }
+    let bits_of = |&(least, span): &(i64, i64)| (u64::MAX >> (WIDTH - 1 - span)) << (least - from);
+    Some(Set {
+        val,
+        bits,
+        from,
+        span,
+        mask: ranges.iter().map(bits_of).fold(0, |all, one| all | one),
+        rest,
+        hit,
+        miss,
+    })
 }
 
 type Span = (Val, i64, i64, u16);

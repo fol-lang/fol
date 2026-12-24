@@ -204,6 +204,8 @@ pub fn optimize(
     passes::merge(&mut code);
     tidy(&mut code);
     sieve::sieve(&mut code);
+    passes::merge(&mut code);
+    select::join_sets(&mut code);
     select::share_constants(&mut code);
     shape::search(&mut code);
     pack::pack(&mut code);
