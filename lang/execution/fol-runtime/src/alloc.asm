@@ -173,6 +173,30 @@ msg_bytes_failed:
 }
 
 .export fn fol_rt_realloc(p: ptr, old_size: u64, new_size: u64, align: u64) -> ptr {
+    // Small sizes and alignments need no checks.
+    lea rax, [$old_size - 1]
+    cmp rax, 1048576
+    jae .checked
+    lea rax, [$new_size - 1]
+    cmp rax, 1048576
+    jae .checked
+    lea rax, [$align - 1]
+    cmp rax, 16
+    jae .checked
+    test rax, $align
+    jnz .checked
+    test $p, $p
+    jz .checked
+    sub rsp, 8
+    call @__fol_rt_heap_resize
+    add rsp, 8
+    test rax, rax
+    jz .refused
+    ret
+.refused:
+    lea rdi, [rip + @msg_realloc_failed]
+    jmp @__fol_rt_fault
+.checked:
     push rbx; push r12; push r13; push r14; push r15
     mov rbx, $p
     mov r12, $old_size

@@ -86,6 +86,7 @@ fn grow(vec: &mut FolCVec, more: u64, size: u64, align: u64) {
     if needed > vec.cap {
         let cap = match size {
             0 => needed,
+            1 | 2 => needed.max(vec.cap * 2).max(16 / size),
             _ => needed.max(vec.cap * 2).max(4),
         };
         vec.ptr = fol_rt_realloc(vec.ptr, vec.cap * size, cap * size, align);

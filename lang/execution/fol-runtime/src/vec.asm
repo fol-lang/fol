@@ -72,7 +72,7 @@ msg_truncate:
     mov [rbx + 16], rax
     jmp .done
 .sized:
-    // The new capacity is max(2 * capacity, needed, 4).
+    // The new capacity is max(2 * capacity, needed, 4), and at least 16 bytes.
     mov r15, r14
     add r15, r15
     jnc .doubled
@@ -81,6 +81,12 @@ msg_truncate:
     cmp r15, rax
     cmovb r15, rax
     mov eax, 4
+    cmp r12, 2
+    ja .least
+    lea rcx, [r12*8]
+    mov eax, 24
+    sub rax, rcx
+.least:
     cmp r15, rax
     cmovb r15, rax
     mov rax, r14
