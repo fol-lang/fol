@@ -215,12 +215,10 @@ fn put_hex32(v: u32, dst: ptr) -> void {
     ret
 }
 
-// SHA-256 compression over whole 64-byte blocks.
+// SHA-256 compression over at least one 64-byte block.
 //
 // Frame: [0] message schedule, [256] state pointer, [264] remaining blocks.
-fn sha_blocks(state: ptr, data: ptr, blocks: u64) -> void {
-    test rdx, rdx
-    jz .empty
+.export fn __fol_rt_sha_plain(state: ptr, data: ptr, blocks: u64) -> void {
     push rbx
     push rbp
     push r12
@@ -335,7 +333,6 @@ fn sha_blocks(state: ptr, data: ptr, blocks: u64) -> void {
     pop r12
     pop rbp
     pop rbx
-.empty:
     ret
 }
 
@@ -360,7 +357,7 @@ fn sha_blocks(state: ptr, data: ptr, blocks: u64) -> void {
     mov rsi, rbx
     mov rdx, r12
     shr rdx, 6
-    call @sha_blocks
+    call @__fol_rt_sha_blocks
     xor eax, eax
 .clear:
     mov qword ptr [rsp + rax*8], 0
@@ -387,7 +384,7 @@ fn sha_blocks(state: ptr, data: ptr, blocks: u64) -> void {
     shr edx, 6
     lea rdi, [rsp + 128]
     mov rsi, rsp
-    call @sha_blocks
+    call @__fol_rt_sha_blocks
     mov edi, 64
     call @__fol_rt_str_alloc
     mov [r13], rax

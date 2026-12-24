@@ -48,6 +48,7 @@ const LINUX_MODULES: &[(&str, &str)] = runtime_modules![
     "fmt",
     "float",
     "codec",
+    "x86_64/sha",
     "unicode",
     "unicode_tables",
     "libm",
@@ -95,6 +96,9 @@ const C_HEAP: (&str, &str) = runtime_modules!["heap_libc"][0];
 
 /// The unwinder of translated code, linked in place of `unwind`.
 const AARCH64_UNWIND: (&str, &str) = runtime_modules!["aarch64/unwind"][0];
+
+/// The compression of translated code, linked in place of `x86_64/sha`.
+const AARCH64_SHA: (&str, &str) = runtime_modules!["aarch64/sha"][0];
 
 /// Support that the translated runtime calls.
 const AARCH64_NATIVE: (&str, &str) = runtime_modules!["aarch64/native"][0];
@@ -160,8 +164,8 @@ pub fn cached_runtime_archive(
     let spec = runtime_target(machine_target)?;
     let mut modules = select_heap(LINUX_MODULES, c_heap);
     if spec.arch == Arch::Aarch64 {
-        modules.retain(|(name, _)| *name != "unwind");
-        modules.extend([AARCH64_UNWIND, AARCH64_NATIVE]);
+        modules.retain(|(name, _)| !["unwind", "x86_64/sha"].contains(name));
+        modules.extend([AARCH64_UNWIND, AARCH64_SHA, AARCH64_NATIVE]);
     }
     let modules = &modules;
     let target = machine_target.rust_target_triple().to_string();
@@ -376,13 +380,17 @@ mod tests {
         let embedded: Vec<&str> = LINUX_MODULES.iter().map(|(name, _)| *name).collect();
         assert_eq!(embedded, listed);
 
-        let mut on_disk: Vec<String> = fs::read_dir(package.join("src"))
-            .unwrap()
-            .filter_map(|file| {
-                let name = file.unwrap().file_name().into_string().unwrap();
-                name.strip_suffix(".asm").map(str::to_string)
-            })
-            .collect();
+        let modules_in = |place: &str| -> Vec<String> {
+            fs::read_dir(package.join("src").join(place))
+                .unwrap()
+                .filter_map(|file| {
+                    let name = file.unwrap().file_name().into_string().unwrap();
+                    Some(format!("{place}{}", name.strip_suffix(".asm")?))
+                })
+                .collect()
+        };
+        let mut on_disk = modules_in("");
+        on_disk.extend(modules_in("x86_64/"));
         on_disk.sort();
         let mut sorted = embedded;
         sorted.push(C_HEAP.0);

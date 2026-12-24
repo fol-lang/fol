@@ -155,3 +155,8 @@ fn doubled_rounds_end_where_single_ones_do() {
 fn sorted_numbers_are_in_order() {
     compare("sorting.fol", 0);
 }
+
+#[test]
+fn digests_of_all_lengths_are_right() {
+    compare("digests.fol", 0);
+}

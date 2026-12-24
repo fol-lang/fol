@@ -37,6 +37,7 @@ pro[] build(): non = {
     lib.add_asm("src/fmt.asm");
     lib.add_asm("src/float.asm");
     lib.add_asm("src/codec.asm");
+    lib.add_asm("src/x86_64/sha.asm");
     lib.add_asm("src/unicode.asm");
     lib.add_asm("src/unicode_tables.asm");
     lib.add_asm("src/libm.asm");
