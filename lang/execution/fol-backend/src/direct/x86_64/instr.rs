@@ -6,10 +6,11 @@ use super::emit::{
     reg_of_bytes, reg_xmm, FnBuilder, R10, R11, R12, R13, R14, R15, R8, R9, RAX, RBP, RBX, RCX,
     RDI, RDX, RSI, RSP, SYSV_GPR_ARGS,
 };
+use super::finish::Unfinished;
 use super::helpers;
 use super::hooks::{self, CmpKind};
 use super::logic;
-use super::machine::{known_shape, optimize, shape_of, CallNote, Frame, Kind, Region, Shape};
+use super::machine::{shape_of, CallNote, Kind, Region, Shape};
 use super::owned::{bound_locals, local_owns, Bits, Facts, OwnedPlan};
 use super::{make_asma_function, ModuleContext};
 use crate::direct::eligibility::{classify_hosted_std_fast_path, StdFastPathKind};
@@ -1294,31 +1295,33 @@ pub fn emit_routine_with_name(
         let slots = &em.frame.local_layouts;
         let locals = em.frame.local_offsets.iter();
         let guards = em.frame.mutex_guard_offsets.values();
-        let shape = shape_of(&em.frame.abi);
-        let frame = Frame {
+        let unfinished = Unfinished {
+            name: fn_name.clone(),
+            items: em.b.items,
+            frame_size: em.frame.frame_size,
             locals: locals
                 .map(|(id, &off)| (off, slots.get(id).map_or(8, |slot| slot.size)))
                 .chain(guards.map(|&off| (off, 8)))
                 .collect(),
-            notes: &em.b.call_notes,
-            kinds: &em.b.kinds,
-            calls: &known_shape,
-            inlines: &ctx.inlines,
-            entry: shape,
-            returns: shape.returns,
+            notes: em.b.call_notes,
+            kinds: em.b.kinds,
+            entry: shape_of(&em.frame.abi),
             lent: lent_registers(ctx, &em.frame.abi, |_| Ok(true))?,
             records: lent_registers(ctx, &em.frame.abi, |ty| leads_to_record(ctx, ty))?,
             returns_into: em.frame.abi.has_sret,
-            epilogue: &em.b.epilogue_label,
+            epilogue: em.b.epilogue_label,
         };
-        if let Ok(items) = optimize(&fn_name, &em.b.items, &frame) {
-            return Ok(make_asma_function(fn_name, false, items));
-        }
+        ctx.unfinished.push(unfinished);
+        return Ok(make_asma_function(fn_name, false, Vec::new()));
     }
+    let items = wrap_body(&fn_name, em.b.items, em.frame.frame_size);
+    Ok(make_asma_function(fn_name, false, items))
+}
 
-    // Wrap body with lean prologue/epilogue when RBP is unused, else standard frame.
-    let usage = scan_body_usage(&em.b.items);
-    let mut final_b = FnBuilder::new(fn_name.clone());
+/// Puts a body into a frame, or into a lean one if it does not use RBP.
+pub fn wrap_body(name: &str, mut items: Vec<FunctionItem>, frame_size: u64) -> Vec<FunctionItem> {
+    let usage = scan_body_usage(&items);
+    let mut final_b = FnBuilder::new(name);
     if !usage.uses_rbp {
         let mut push_regs = Vec::with_capacity(5);
         for (reg, used) in [
@@ -1338,7 +1341,7 @@ pub fn emit_routine_with_name(
             0
         };
         final_b.emit_lean_prologue(&push_regs, stack_pad);
-        final_b.items.append(&mut em.b.items);
+        final_b.items.append(&mut items);
         final_b.emit_lean_epilogue(&push_regs, stack_pad);
     } else {
         let mut extra_saved = Vec::with_capacity(3);
@@ -1351,11 +1354,11 @@ pub fn emit_routine_with_name(
                 extra_saved.push(reg);
             }
         }
-        final_b.emit_prologue_with_saved(em.frame.frame_size, &extra_saved);
-        final_b.items.append(&mut em.b.items);
-        final_b.emit_epilogue_with_saved(em.frame.frame_size, &extra_saved);
+        final_b.emit_prologue_with_saved(frame_size, &extra_saved);
+        final_b.items.append(&mut items);
+        final_b.emit_epilogue_with_saved(frame_size, &extra_saved);
     }
-    Ok(make_asma_function(fn_name, false, final_b.items))
+    final_b.items
 }
 
 /// Gives the locals that were emptied their default values.

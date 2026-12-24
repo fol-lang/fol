@@ -4,6 +4,7 @@ pub mod abi_export;
 pub mod default;
 pub mod emit;
 pub mod entry;
+mod finish;
 pub mod foreign;
 pub mod foreign_import;
 pub mod helpers;
@@ -184,6 +185,8 @@ pub fn emit_native_object(
         }
     }
 
+    finish::finish_routines(&mut ctx);
+
     entry::emit_all_thunks(&mut ctx)?;
     logic::emit_all_logic(&mut ctx)?;
     let mut public_abi_symbols = BTreeSet::new();
@@ -329,6 +332,8 @@ pub struct ModuleContext<'a> {
     pub overflow_checks: bool,
     /// Whether routines are optimized after they were emitted.
     pub optimizes: bool,
+    /// The routines that wait for the optimizer.
+    pub unfinished: Vec<finish::Unfinished>,
     /// The assembly routines that are written into their callers, by symbol.
     pub inlines: HashMap<String, machine::InlineBody>,
     pub abi_trap_containment: bool,
@@ -415,6 +420,7 @@ impl<'a> ModuleContext<'a> {
             abi_trap_containment: false,
             contained_cleanup: false,
             optimizes: false,
+            unfinished: Vec::new(),
             inlines: HashMap::new(),
             layout: LayoutCache::new(workspace),
             routines,
