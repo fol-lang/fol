@@ -1,0 +1,56 @@
+use std: pkg = {"std"};
+
+fun[] apart(y: i32): int = {
+    var one: i32 = -2147483648;
+    var two: i32 = -2147483639;
+    var three: i32 = -2147483619;
+    var most: i32 = -2147483622;
+    if (y == one or y == two or y == three) { return 17; };
+    if (y <= most and y != one) { return 5; };
+    return 6;
+};
+
+fun[] within(x: int): int = {
+    if (x >= -2147483648 and x <= -2147483645) { return 1; };
+    return 0;
+};
+
+fun[] tabled(x: int): int = {
+    when(x) {
+        is(-2147483648) { return 1; }
+        is(-2147483647) { return 22; }
+        is(-2147483646) { return 13; }
+        is(-2147483645) { return 4; }
+        is(-2147483644) { return 75; }
+        is(-2147483643) { return 6; }
+        is(-2147483642) { return 47; }
+        is(-2147483641) { return 8; }
+        is(-2147483640) { return 99; }
+        * { return 0; }
+    };
+};
+
+fun[] sifted(x: int): int = {
+    when(x) {
+        is(-2147483648) { return 1; }
+        is(-2147483647) { return 1; }
+        is(-2147483646) { return 2; }
+        is(-2147483645) { return 1; }
+        is(-2147483643) { return 2; }
+        is(-2147483641) { return 1; }
+        is(-2147483640) { return 2; }
+        * { return 0; }
+    };
+};
+
+pro[] main(): int = {
+    var near: vec[i32] = { -2147483648, -2147483647, -2147483639, -2147483638, -2147483622, -2147483621, -2147483619, 0, 5, 2147483647 };
+    loop (y in near) { .echo(apart(y)); };
+    var[mut] x: int = -2147483650;
+    loop (x < -2147483637) {
+        .echo(within(x) * 10000 + tabled(x) * 10 + sifted(x));
+        x = x + 1;
+    };
+    .echo(within(5) + tabled(2147483648) + sifted(0));
+    return 0;
+};

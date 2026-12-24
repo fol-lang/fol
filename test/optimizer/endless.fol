@@ -1,0 +1,31 @@
+use std: pkg = {"std"};
+
+pro[] silent(): non = { loop (true) {}; return; };
+
+pro[] circles(x: int): int = { loop (true) { loop (true) { if (x == 77) { break; }; }; }; return x; };
+
+pro[] stops(x: int): int = {
+    if (x > 4) { loop (true) {}; };
+    loop (false) { .echo(1); };
+    loop (true) {
+        when(x) {
+            is(1) { return 10; }
+            is(2) { loop (x == 1) {}; return 20; }
+            * { if (x == 9) { loop (true) {}; }; return x; }
+        };
+    };
+    return 0;
+};
+
+pro[] counts(x: int): int = { var[mut] i: int = x; loop (true) { i = i + 1; }; .echo(i); return i; };
+
+pro[] main(): int = {
+    var some: vec[int] = { 0, 1, 2, 3 };
+    loop (x in some) {
+        .echo(stops(x));
+        if (x == 5) { .echo(circles(x) + counts(x)); };
+        if (x > 7) { loop (true) {}; };
+    };
+    [spn, det]silent();
+    return 0;
+};

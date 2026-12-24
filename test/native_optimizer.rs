@@ -2,8 +2,14 @@
 //! which leaves out the optimizer of the machine code.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
+#[path = "native_optimizer/generics.rs"]
+mod generics;
+#[path = "native_optimizer/mixed.rs"]
+mod mixed;
 #[path = "native_optimizer/random.rs"]
 mod random;
+#[path = "native_optimizer/shapes.rs"]
+mod shapes;
 
 use fol_testkit::TempFixture;
 use std::path::{Path, PathBuf};
@@ -57,11 +63,27 @@ fn compare(name: &str, code: i32) {
     compare_file(&repository().join("test/optimizer").join(name), code);
 }
 
+/// Compares both builds, which also have to print these lines.
+fn compare_lines(name: &str, lines: &[String]) {
+    let source = repository().join("test/optimizer").join(name);
+    let printed = compare_ends(&source, &[0]);
+    assert_eq!(printed.lines().collect::<Vec<_>>(), lines, "{name}");
+}
+
 fn compare_file(source: &Path, code: i32) {
+    assert!(!compare_ends(source, &[code]).is_empty());
+}
+
+/// Compares both builds and returns what they print. The program ends with one
+/// of the codes.
+fn compare_ends(source: &Path, codes: &[i32]) -> String {
     let (plain, optimized) = (run(source, &[]), run(source, &["--release"]));
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-    assert_eq!(plain.status.code(), Some(code), "{}", text(&plain.stderr));
-    assert!(!plain.stdout.is_empty());
+    let is_expected = plain
+        .status
+        .code()
+        .is_some_and(|code| codes.contains(&code));
+    assert!(is_expected, "{:?}: {}", plain.status, text(&plain.stderr));
     assert_eq!(
         text(&optimized.stdout),
         text(&plain.stdout),
@@ -70,6 +92,26 @@ fn compare_file(source: &Path, code: i32) {
     );
     assert_eq!(text(&optimized.stderr), text(&plain.stderr));
     assert_eq!(optimized.status.code(), plain.status.code());
+    text(&plain.stdout)
+}
+
+/// Compares the builds of the programs for the first `count` seeds.
+fn compare_random(name: &str, count: u64, codes: &[i32], program: fn(u64) -> String) {
+    const THREADS: u64 = 8;
+    let fixture = TempFixture::new(name);
+    std::fs::create_dir_all(fixture.path()).expect("directory");
+    std::thread::scope(|scope| {
+        for thread in 0..THREADS {
+            let fixture = &fixture;
+            scope.spawn(move || {
+                for seed in (thread..count).step_by(THREADS as usize) {
+                    let source = fixture.path().join(format!("{name}_{seed}.fol"));
+                    std::fs::write(&source, program(seed)).expect("program");
+                    compare_ends(&source, codes);
+                }
+            });
+        }
+    });
 }
 
 #[test]
@@ -179,22 +221,73 @@ fn halves_of_even_numbers_are_exact() {
 
 #[test]
 fn random_programs_do_the_same() {
-    const PROGRAMS: u64 = 64;
-    const THREADS: u64 = 8;
-    let fixture = TempFixture::new("random_programs");
+    compare_random("random_programs", 64, &[0], random::program);
+}
+
+#[test]
+fn values_of_every_kind_stay_the_same() {
+    compare_random("mixed_programs", 8, &[0, 101], mixed::program);
+}
+
+#[test]
+fn shapes_with_random_numbers_do_the_same() {
+    compare_random("shaped_programs", 8, &[0, 101], shapes::program);
+}
+
+#[test]
+fn generic_routines_do_what_plain_ones_do() {
+    const PROGRAMS: u64 = 8;
+    compare_random("generic_programs", PROGRAMS, &[0], generics::program);
+    let fixture = TempFixture::new("plain_programs");
     std::fs::create_dir_all(fixture.path()).expect("directory");
-    std::thread::scope(|scope| {
-        for thread in 0..THREADS {
-            let fixture = &fixture;
-            scope.spawn(move || {
-                for seed in (thread..PROGRAMS).step_by(THREADS as usize) {
-                    let source = fixture.path().join(format!("random_{seed}.fol"));
-                    std::fs::write(&source, random::program(seed)).expect("program");
-                    compare_file(&source, 0);
-                }
-            });
-        }
-    });
+    for seed in 0..PROGRAMS / 2 {
+        let text = generics::program(seed);
+        let sources = [text.clone(), generics::without_constraints(&text)];
+        let printed = [0, 1].map(|at| {
+            let source = fixture.path().join(format!("{seed}_{at}.fol"));
+            std::fs::write(&source, &sources[at]).expect("program");
+            let output = run(&source, &[]);
+            assert!(output.status.success(), "{seed}");
+            output.stdout
+        });
+        assert_eq!(printed[0], printed[1], "{seed}");
+    }
+}
+
+#[test]
+fn numbers_near_the_least_short_one_are_told_apart() {
+    compare("least.fol", 0);
+}
+
+#[test]
+fn loops_without_an_end_are_built() {
+    compare("endless.fol", 0);
+}
+
+#[test]
+fn routines_that_call_each_other_are_built() {
+    compare("rings.fol", 0);
+}
+
+#[test]
+fn truths_that_are_lent_are_read() {
+    let mut lines = Vec::new();
+    for i in 0..8 {
+        let (set, m, n) = (i & 1 == 1, i & 2 == 2, i > 3);
+        let parts = [n && m, n || m, set && m, (m && n) || set, !(m && set), n];
+        let bits = parts.iter().enumerate();
+        let sum: i32 = bits.map(|(at, &part)| i32::from(part) << at).sum();
+        lines.extend([sum.to_string(), (m && n).to_string()]);
+    }
+    compare_lines("truths.fol", &lines);
+}
+
+#[test]
+fn values_lent_to_generic_routines_are_found() {
+    let lines = [
+        "17", "53", "12", "12", "202", "96", "15", "37", "53", "2", "53", "33", "8", "33", "c3",
+    ];
+    compare_lines("lent.fol", &lines.map(String::from));
 }
 
 #[test]
