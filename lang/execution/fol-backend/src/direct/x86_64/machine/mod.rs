@@ -6,6 +6,7 @@ mod bounds;
 mod bytes;
 mod carry;
 mod code;
+mod copies;
 mod count;
 mod divide;
 mod early;
@@ -272,6 +273,7 @@ pub fn optimize(
     let mut homes = alloc::allocate(&mut code, &layout, &often)?;
     recall::recall(&mut code, &mut homes, slots);
     frame::drop_dead(&mut code);
+    copies::forward(&mut code, &mut homes);
     encode::encode(&mut code, &homes, &layout, &often, name)
 }
 
