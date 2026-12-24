@@ -87,6 +87,16 @@ fn large_records_are_copied_and_cleared_whole() {
 }
 
 #[test]
+fn texts_and_keys_are_found_whole() {
+    compare("texts.fol", 0);
+}
+
+#[test]
+fn routine_values_are_called_where_they_are_kept() {
+    compare("closures.fol", 0);
+}
+
+#[test]
 fn shared_texts_live_as_long_as_they_are_used() {
     compare("counts.fol", 0);
 }

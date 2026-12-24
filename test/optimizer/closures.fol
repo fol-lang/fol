@@ -1,0 +1,56 @@
+fun[] applied(step: {fun (x: int): int}, count: int): int = {
+    var[mut] sum: int = 1;
+    var[mut] round: int = 0;
+    loop (round < count) {
+        sum = step(sum + round);
+        round = round + 1;
+    };
+    return sum;
+};
+
+fun[] named(step: {fun (x: int): str}, count: int): int = {
+    var[mut] sum: int = 0;
+    var[mut] round: int = 0;
+    loop (round < count) {
+        var name: str = step(round);
+        sum = (sum * 31 + .len(name)) % 1000003;
+        round = round + 1;
+    };
+    return sum;
+};
+
+fun[] halved(x: int): int / int = {
+    if (x % 2 == 1) { report x; };
+    return x / 2;
+};
+
+pro[] main(): int = {
+    var bias: int = 7;
+    var[mut] step: {fun (x: int): int} = fun(x: int)[bias[cpy]]: int = { return (x * 3 + bias) % 1000003; };
+    .echo(applied(step, 1000));
+    var[mut] sum: int = 1;
+    var[mut] round: int = 0;
+    loop (round < 1000) {
+        sum = step(step(sum) + round);
+        if (round == 500) {
+            step = fun(x: int)[round[cpy]]: int = { return (x * 5 + round) % 1000003; };
+        };
+        round = round + 1;
+    };
+    .echo(sum);
+
+    var word: str = "word";
+    var tell: {fun (x: int): str} = fun(x: int)[word[cln]]: str = { return word + .int_to_str(x); };
+    .echo(named(tell, 2000));
+    .echo(tell(12));
+    .echo(word);
+
+    round = 0;
+    loop (round < 1000) {
+        var half: int = halved(round) || -1;
+        sum = (sum * 31 + half) % 1000003;
+        round = round + 1;
+    };
+    .echo(sum);
+    return 0;
+};

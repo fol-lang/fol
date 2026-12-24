@@ -1,0 +1,58 @@
+fun[] letters(text: str): int = {
+    var found: vec[chr] = .str_chars(text);
+    var[mut] sum: int = .len(found);
+    var[mut] at_now: int = 0;
+    loop (at_now < .len(found)) {
+        when (found[at_now]) {
+            case ('a') { sum = sum * 31 + 1; }
+            case ('µ') { sum = sum * 31 + 2; }
+            case ('€') { sum = sum * 31 + 3; }
+            * { sum = sum * 31 + 5; }
+        };
+        sum = sum % 1000003;
+        at_now = at_now + 1;
+    };
+    return sum;
+};
+
+fun[] filled(count: int): str = {
+    var[mut] text: str = "";
+    var[mut] done: int = 0;
+    loop (done < count) {
+        text = text + "a";
+        done = done + 1;
+    };
+    return text;
+};
+
+pro[] main(): int = {
+    var[mut] sum: int = 0;
+    var[mut] size: int = 0;
+    loop (size < 150) {
+        var plain: str = filled(size);
+        sum = (sum * 31 + letters(plain)) % 1000003;
+        sum = (sum * 31 + letters(plain + "µ" + plain)) % 1000003;
+        sum = (sum * 31 + letters("€" + plain + "b€")) % 1000003;
+        sum = (sum * 31 + .len(plain + "µ" + plain)) % 1000003;
+        size = size + 1;
+    };
+    .echo(sum);
+
+    var[mut] table: map[int, int] = {};
+    var[mut] round: int = 0;
+    loop (round < 6000) {
+        table.insert(round * 7919 % 4001 - 2000, round);
+        round = round + 1;
+    };
+    .echo(.len(table));
+    round = -2100;
+    loop (round < 2100) {
+        when (table.get(round)) {
+            on (seen) { sum = (sum * 31 + seen) % 1000003; }
+            * { sum = sum + 1; }
+        };
+        round = round + 1;
+    };
+    .echo(sum);
+    return 0;
+};
