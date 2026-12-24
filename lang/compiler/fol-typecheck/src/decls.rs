@@ -1747,6 +1747,12 @@ fn lower_named_routine_signature(
             &format!("parameter '{}'", param.name),
         )?;
         if param.is_mutex {
+            crate::exprs::helpers::reject_fin_in_mutex(
+                typed,
+                param_type,
+                syntax_id.and_then(|id| resolved.syntax_index().origin(id).cloned()),
+                &param.name,
+            )?;
             if let Some(symbol) = typed.typed_symbol_mut(param_symbol_id) {
                 symbol.is_mutex = true;
             }

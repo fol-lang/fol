@@ -704,6 +704,28 @@ pub(crate) fn reject_nested_fin_storage(
     })
 }
 
+/// Refuse a mutex around a value that owns a finalizer.
+pub(crate) fn reject_fin_in_mutex(
+    typed: &TypedProgram,
+    type_id: CheckedTypeId,
+    origin: Option<SyntaxOrigin>,
+    name: &str,
+) -> Result<(), TypecheckError> {
+    if !type_contains_fin(typed, type_id) {
+        return Ok(());
+    }
+    let message = format!(
+        "mutex '{name}' cannot guard '{}', because a 'fin' value is finalized by the one binding that owns it, while a mutex is shared by all its handles; keep the 'fin' value in a binding of its own and guard the plain data",
+        describe_type(typed, type_id)
+    );
+    Err(match origin {
+        Some(origin) => {
+            TypecheckError::with_origin(TypecheckErrorKind::Unsupported, message, origin)
+        }
+        None => TypecheckError::new(TypecheckErrorKind::Unsupported, message),
+    })
+}
+
 pub(crate) fn observe_context(context: TypeContext) -> TypeContext {
     TypeContext {
         error_call_mode: ErrorCallMode::Observe,

@@ -66,6 +66,17 @@ pub(crate) fn type_binding_initializer(
         .typed_symbol(symbol_id)
         .and_then(|symbol| symbol.declared_type);
     if let Some(declared_type) = declared_type {
+        if typed
+            .typed_symbol(symbol_id)
+            .is_some_and(|symbol| symbol.is_mutex)
+        {
+            super::helpers::reject_fin_in_mutex(
+                typed,
+                declared_type,
+                binding_origin.clone(),
+                name,
+            )?;
+        }
         reject_unsupported_top_level_binding_type(
             typed,
             resolved,
