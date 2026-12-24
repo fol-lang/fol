@@ -71,7 +71,7 @@
     sub r9, rdi
     cmp r9, 64
     jb .forward
-    cmp rdx, 2048
+    cmp rdx, 8192
     jae .string
 .forward:
     movdqu xmm0, [rsi]
@@ -126,7 +126,7 @@
 .export fn __fol_rt_zero(p: ptr, n: u64) -> void {
     cmp $n, 16
     jb .bytes
-    cmp $n, 512
+    cmp $n, 2048
     jae .string
     pxor xmm0, xmm0
     lea rcx, [rdi + rsi - 16]
