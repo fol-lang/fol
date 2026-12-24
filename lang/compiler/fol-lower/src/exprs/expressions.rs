@@ -3379,7 +3379,18 @@ fn lower_short_circuit_expression(
         left,
     )?;
 
-    let result_local = cursor.allocate_local(left_value.type_id, None);
+    let bool_type = checked_type_map
+        .get(&typed_package.program.builtin_types().bool_)
+        .copied()
+        .ok_or_else(|| {
+            LoweringError::with_kind(
+                LoweringErrorKind::InvalidInput,
+                "bol builtin type does not retain a lowering-owned type",
+            )
+        })?;
+    let left_value =
+        apply_expected_shell_wrap(type_table, decl_index, cursor, Some(bool_type), left_value)?;
+    let result_local = cursor.allocate_local(bool_type, None);
     cursor.push_instr(
         None,
         LoweredInstrKind::StoreLocal {
@@ -3418,6 +3429,8 @@ fn lower_short_circuit_expression(
         None,
         right,
     )?;
+    let right_value =
+        apply_expected_shell_wrap(type_table, decl_index, cursor, Some(bool_type), right_value)?;
     let mut fin_at_join = Some(fin_before_right.clone());
     if !cursor.current_block_terminated()? {
         super::cursor::PathFinState::merge_fallthrough(
@@ -3438,7 +3451,7 @@ fn lower_short_circuit_expression(
     cursor.switch_block(join_block)?;
     Ok(LoweredValue {
         local_id: result_local,
-        type_id: left_value.type_id,
+        type_id: bool_type,
         recoverable_error_type: None,
     })
 }
