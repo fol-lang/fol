@@ -30,6 +30,7 @@
 /// - `K` — package / build-graph model
 /// - `F` — frontend / build configuration
 /// - `B` — backend (code generation)
+/// - `C` — manifests of C imports
 /// - `V` — proofs (`fol-proof`, and ghost use in exec code)
 pub fn family_for_code(code: &str) -> (&'static str, &'static str) {
     // A launched program's own failing status is not a build problem, so it
@@ -83,6 +84,10 @@ pub fn family_for_code(code: &str) -> (&'static str, &'static str) {
         Some(b'A') => (
             "ABI",
             "a C ABI boundary problem — a declaration could not be projected to C",
+        ),
+        Some(b'C') => (
+            "C IMPORT",
+            "a C import problem — a header and its recorded manifest disagree",
         ),
         Some(b'V') => (
             "PROOF",
@@ -149,47 +154,190 @@ static REGISTRY: &[Explanation] = &[
     explanation!(
         "A1001",
         "type cannot cross the C boundary",
-        "A declaration selected for C export or import uses a type with no canonical C\n         projection.\n\n         The diagnostic names the exact nested field rather than the declaration alone: for a\n         record of a record of a `vec`, `Outer.middle.items` is what has to change, and\n         \"this type is not projectable\" is not actionable.\n\n         Common causes, each with its own reason in the message:\n         - an internal container (`str`, `vec`, `map`, `opt`, `seq`) with no explicit projection\n         - a generic declaration or an unsubstituted parameter; wrap it in a non-generic form\n         - an anonymous aggregate, which has no name to give the generated C type\n         - `i128`/`u128`, which have no portable C counterpart\n         - `arch`/`uarch`, which are target-dependent by construction\n         - a character encoding other than `utf32`\n         - a routine, protocol, closure, channel, eventual, mutex, or task object\n         - an aggregate that contains itself by value\n\n         The Interop chapter of the book is the full matrix of what does cross."
+        "A declaration selected for C export or import uses a type with no canonical C\n\
+         projection.\n\n\
+         The diagnostic names the exact nested field rather than the declaration alone: for a\n\
+         record of a record of a `vec`, `Outer.middle.items` is what has to change, and\n\
+         \"this type is not projectable\" is not actionable.\n\n\
+         Common causes, each with its own reason in the message:\n\
+         - an internal container (`str`, `vec`, `map`, `opt`, `seq`) with no explicit projection\n\
+         - a generic declaration or an unsubstituted parameter; wrap it in a non-generic form\n\
+         - an anonymous aggregate, which has no name to give the generated C type\n\
+         - `i128`/`u128`, which have no portable C counterpart\n\
+         - `arch`/`uarch`, which are target-dependent by construction\n\
+         - a character encoding other than `utf32`\n\
+         - a routine, protocol, closure, channel, eventual, mutex, or task object\n\
+         - an aggregate that contains itself by value\n\n\
+         The Interop chapter of the book is the full matrix of what does cross.\n\n\
+         Failing:\n\
+         \x20   lib.add_abi_export({ routine = \"size\", symbol = \"demo_size\" });\n\
+         \x20   fun[exp] size(items: vec[int]): int[32] = { return 1; };\n\
+         \n\
+         Fixed:\n\
+         \x20   lib.add_abi_export({ routine = \"size\", symbol = \"demo_size\" });\n\
+         \x20   fun[exp] size(items: int[32]): int[32] = { return 1; };"
     ),
     explanation!(
         "A1002",
         "invalid external symbol",
-        "An ABI export names an external C symbol that cannot be used.\n\n         An external name is exact: it is never mangled and never inferred from the FOL path.\n         It must be a nonempty ASCII C identifier, must not be reserved in C, and must be unique\n         within the artifact's export set.\n\n         C reserves more than its keywords: any identifier containing a double underscore, and\n         any identifier beginning with an underscore followed by an uppercase letter, belongs to\n         the implementation in every scope. A symbol that collides with one is allowed to break\n         in a future toolchain release without that being a bug.\n\n         A duplicate is reported rather than resolved by order, because which definition a linker\n         picks is not what the author wrote down."
+        "An ABI export names an external C symbol that cannot be used.\n\n\
+         An external name is exact: it is never mangled and never inferred from the FOL path.\n\
+         It must be a nonempty ASCII C identifier, must not be reserved in C, and must be unique\n\
+         within the artifact's export set.\n\n\
+         C reserves more than its keywords: any identifier containing a double underscore, and\n\
+         any identifier beginning with an underscore followed by an uppercase letter, belongs to\n\
+         the implementation in every scope. A symbol that collides with one is allowed to break\n\
+         in a future toolchain release without that being a bug.\n\n\
+         A duplicate is reported rather than resolved by order, because which definition a linker\n\
+         picks is not what the author wrote down.\n\n\
+         Failing:\n\
+         \x20   lib.add_abi_export({ routine = \"size\", symbol = \"demo__size\" });\n\
+         \n\
+         Fixed:\n\
+         \x20   lib.add_abi_export({ routine = \"size\", symbol = \"demo_size\" });"
     ),
     explanation!(
         "A1003",
         "incomplete raw pointer contract",
-        "A raw pointer crossing the C boundary is missing a fact a C caller cannot infer.\n\n         A raw address token carries four separate contracts, and none has a safe default:\n         - mutability: whether the callee may write through it\n         - nullability: `ptr[raw, T]` is non-null; `opt ptr[raw, T]` is the nullable form\n         - ownership: whether the receiver must release it, or must not\n         - escape: whether it may be retained past the call\n\n         When ownership transfers, the paired destroy routine is part of the contract too.\n         Guessing any of these produces a signature that compiles and leaks, double-frees, or\n         reads freed memory at runtime.\n\n         The Interop chapter of the book specifies the model."
+        "A raw pointer crossing the C boundary is missing a fact a C caller cannot infer.\n\n\
+         A raw address token carries four separate contracts, and none has a safe default:\n\
+         - mutability: whether the callee may write through it\n\
+         - nullability: `ptr[raw, T]` is non-null; `opt ptr[raw, T]` is the nullable form\n\
+         - ownership: whether the receiver must release it, or must not\n\
+         - escape: whether it may be retained past the call\n\n\
+         When ownership transfers, the paired destroy routine is part of the contract too.\n\
+         Guessing any of these produces a signature that compiles and leaks, double-frees, or\n\
+         reads freed memory at runtime.\n\n\
+         The Interop chapter of the book specifies the model."
     ),
     explanation!(
         "A1004",
         "invalid C import annotation overlay",
-        "The annotation file attached to a C import could not be read.\n\n         C cannot say which of its declarations are callable from FOL, what a return code\n         means, or whether a function may unwind. The overlay states those facts explicitly,\n         so it is strict: it must open with `version = 1`, every table must be\n         `[routine.<symbol>]`, and every key must be one this schema defines.\n\n         An unrecognized key is refused rather than ignored. A key nobody reads is a promise\n         the author believes was made and the compiler never saw, which is the failure mode\n         the strictness exists to prevent.\n\n         A routine using the `status` convention must give all three of `status_ok`,\n         `status_error`, and `out`: a partial mapping cannot say whether a call succeeded.\n         An `infallible` routine must give none of them.\n\n         The Interop chapter of the book specifies the overlay."
+        "The annotation file attached to a C import could not be read.\n\n\
+         C cannot say which of its declarations are callable from FOL, what a return code\n\
+         means, or whether a function may unwind. The overlay states those facts explicitly,\n\
+         so it is strict: it must open with `version = 1`, every table must be\n\
+         `[routine.<symbol>]`, and every key must be one this schema defines.\n\n\
+         An unrecognized key is refused rather than ignored. A key nobody reads is a promise\n\
+         the author believes was made and the compiler never saw, which is the failure mode\n\
+         the strictness exists to prevent.\n\n\
+         A routine using the `status` convention must give all three of `status_ok`,\n\
+         `status_error`, and `out`: a partial mapping cannot say whether a call succeeded.\n\
+         An `infallible` routine must give none of them.\n\n\
+         The Interop chapter of the book specifies the overlay."
     ),
     explanation!(
         "A1005",
         "rejected C error convention",
-        "A C import declares an error convention V4 refuses to approximate.\n\n         The supported vocabulary is exactly two entries:\n         - `infallible`: the call cannot fail, and its C result is the FOL result\n         - `status`: an integer status plus a typed out-parameter, with enumerated success\n           and failure codes\n\n         Ambient `errno`, a platform last-error slot, an undocumented sentinel return, a\n         foreign exception, and `longjmp` are rejected. None of them can be checked at the\n         call boundary: `errno` is only meaningful if the callee promises to set it and the\n         caller reads it before anything else runs, a sentinel is indistinguishable from a\n         valid value without the provider's documentation, and an unwind or `longjmp` across\n         the FOL frame is undefined rather than recoverable.\n\n         Guessing any of them produces a program that compiles and silently treats failures\n         as successes. M7 may add a null-sentinel mapping, but only together with the\n         complete pointer and ownership contract that makes it checkable.\n\n         The Interop chapter of the book specifies the supported subset."
+        "A C import declares an error convention V4 refuses to approximate.\n\n\
+         The supported vocabulary is exactly two entries:\n\
+         - `infallible`: the call cannot fail, and its C result is the FOL result\n\
+         - `status`: an integer status plus a typed out-parameter, with enumerated success\n\
+           and failure codes\n\n\
+         Ambient `errno`, a platform last-error slot, an undocumented sentinel return, a\n\
+         foreign exception, and `longjmp` are rejected. None of them can be checked at the\n\
+         call boundary: `errno` is only meaningful if the callee promises to set it and the\n\
+         caller reads it before anything else runs, a sentinel is indistinguishable from a\n\
+         valid value without the provider's documentation, and an unwind or `longjmp` across\n\
+         the FOL frame is undefined rather than recoverable.\n\n\
+         Guessing any of them produces a program that compiles and silently treats failures\n\
+         as successes. M7 may add a null-sentinel mapping, but only together with the\n\
+         complete pointer and ownership contract that makes it checkable.\n\n\
+         The Interop chapter of the book specifies the supported subset.\n\n\
+         Failing:\n\
+         \x20   routines = { prov_triple = { error = \"errno\" } }\n\
+         \n\
+         Fixed:\n\
+         \x20   routines = { prov_triple = { error = \"infallible\" } }"
     ),
     explanation!(
         "A1006",
         "C declaration is not importable",
-        "A C declaration cannot become a callable FOL routine, because its measured shape has\n         no FOL counterpart.\n\n         Unlike an export, an import does not get to choose its signature: the provider's\n         signature is measured with the provider's own compiler, and FOL either accepts it or\n         says so. There is no adapter that can make a 24-bit integer or a `long double` into\n         something FOL has.\n\n         Common causes:\n         - an integer width other than 8, 16, 32, or 64 bits\n         - a float width other than 32 or 64 bits, which is what `long double` usually is\n         - a packed or over-aligned scalar, whose layout is not its FOL counterpart's\n         - a variadic parameter list, which FOL has no checked call form for\n         - a calling convention other than C\n\n         The declaration may stay in the header. It simply does not become a FOL symbol, and\n         removing it from the annotation overlay's selection is the fix.\n\n         The Interop chapter of the book lists the supported header subset."
+        "A C declaration cannot become a callable FOL routine, because its measured shape has\n\
+         no FOL counterpart.\n\n\
+         Unlike an export, an import does not get to choose its signature: the provider's\n\
+         signature is measured with the provider's own compiler, and FOL either accepts it or\n\
+         says so. There is no adapter that can make a 24-bit integer or a `long double` into\n\
+         something FOL has.\n\n\
+         Common causes:\n\
+         - an integer width other than 8, 16, 32, or 64 bits\n\
+         - a float width other than 32 or 64 bits, which is what `long double` usually is\n\
+         - a packed or over-aligned scalar, whose layout is not its FOL counterpart's\n\
+         - a variadic parameter list, which FOL has no checked call form for\n\
+         - a calling convention other than C\n\n\
+         The declaration may stay in the header. It simply does not become a FOL symbol, and\n\
+         removing it from the annotation overlay's selection is the fix.\n\n\
+         The Interop chapter of the book lists the supported header subset."
     ),
     explanation!(
         "A1007",
         "C import annotation disagrees with the header",
-        "The annotation overlay and the measured C declaration describe different things.\n\n         The overlay is written by hand and the signature is measured from the header, so the\n         two can drift. This diagnostic is where they are made to agree, before any call is\n         eligible.\n\n         Causes:\n         - the overlay selects a symbol the entry headers do not declare\n         - a status mapping names an out-parameter the signature does not have\n         - a status mapping is attached to a routine that returns no integer status\n         - the named out-parameter is not a pointer FOL may write through\n\n         A status mapping whose out-parameter is `const` is the subtle one: FOL supplies the\n         storage and reads the result back out of it, which it cannot do through a pointer the\n         provider promised not to write.\n\n         The Interop chapter of the book specifies the mapping."
+        "The annotation overlay and the measured C declaration describe different things.\n\n\
+         The overlay is written by hand and the signature is measured from the header, so the\n\
+         two can drift. This diagnostic is where they are made to agree, before any call is\n\
+         eligible.\n\n\
+         Causes:\n\
+         - the overlay selects a symbol the entry headers do not declare\n\
+         - a status mapping names an out-parameter the signature does not have\n\
+         - a status mapping is attached to a routine that returns no integer status\n\
+         - the named out-parameter is not a pointer FOL may write through\n\n\
+         A status mapping whose out-parameter is `const` is the subtle one: FOL supplies the\n\
+         storage and reads the result back out of it, which it cannot do through a pointer the\n\
+         provider promised not to write.\n\n\
+         The Interop chapter of the book specifies the mapping.\n\n\
+         Failing:\n\
+         \x20   int32_t prov_div(int32_t a, int32_t *out);\n\
+         \x20   routines = { prov_div = { error = \"status\", status_ok = { 0 }, status_error = { 1 }, out = \"result\" } }\n\
+         \n\
+         Fixed:\n\
+         \x20   int32_t prov_div(int32_t a, int32_t *out);\n\
+         \x20   routines = { prov_div = { error = \"status\", status_ok = { 0 }, status_error = { 1 }, out = \"out\" } }"
     ),
     explanation!(
         "A1008",
         "imported effect exceeds the capability model",
-        "An imported C routine declares an effect its artifact's capability model does not\n         permit.\n\n         The models are not advisory. A `core` artifact has no allocator, and a `memo`\n         artifact has no host I/O; a C function that allocates or opens a file does not become\n         reachable from one by being foreign. Section 4.13's rule is that an import is checked\n         against `core`/`memo`/effective `std` with no implicit upgrade -- the model is not\n         widened to fit the declaration.\n\n         The effect comes from the annotation overlay's `effects` key, not from inspection:\n         FOL cannot see what a provider does, so the header author states it. An effect that\n         is understated is a bug in the overlay, and one that is overstated only costs\n         reachability.\n\n         Either move the call to an artifact with the capability, or -- if the provider really\n         does neither -- correct the overlay."
+        "An imported C routine declares an effect its artifact's capability model does not\n\
+         permit.\n\n\
+         The models are not advisory. A `core` artifact has no allocator, and a `memo`\n\
+         artifact has no host I/O; a C function that allocates or opens a file does not become\n\
+         reachable from one by being foreign. Section 4.13's rule is that an import is checked\n\
+         against `core`/`memo`/effective `std` with no implicit upgrade -- the model is not\n\
+         widened to fit the declaration.\n\n\
+         The effect comes from the annotation overlay's `effects` key, not from inspection:\n\
+         FOL cannot see what a provider does, so the header author states it. An effect that\n\
+         is understated is a bug in the overlay, and one that is overstated only costs\n\
+         reachability.\n\n\
+         Either move the call to an artifact with the capability, or -- if the provider really\n\
+         does neither -- correct the overlay.\n\n\
+         Failing:\n\
+         \x20   graph.add_exe({ name = \"demo\", root = \"src/main.fol\", fol_model = \"core\" });\n\
+         \x20   routines = { prov_new = { effects = { \"allocates\" } } }\n\
+         \n\
+         Fixed:\n\
+         \x20   graph.add_exe({ name = \"demo\", root = \"src/main.fol\", fol_model = \"memo\" });\n\
+         \x20   routines = { prov_new = { effects = { \"allocates\" } } }"
     ),
     explanation!(
         "A1009",
         "unusable C import manifest",
-        "The checked import manifest could not be read, or no longer describes the provider.\n\n         `fol tool bind c` runs the C pipeline once and writes what it accepted to a\n         `.folabi.json` file, so ordinary compilation reads a file instead of invoking a C\n         preprocessor. That file is evidence, not a cache: the build re-runs the pipeline and\n         compares.\n\n         A stale manifest is the common case, and it is a real one -- it means the source was\n         type-checked against a surface the provider no longer has. Re-run `fol tool bind c`\n         and check the regenerated file in.\n\n         The manifest also records a fingerprint of its own contents. Editing the file by hand\n         breaks that check by design: the generated document is derived from the header, the\n         overlay, and the measurement, and a hand edit is a claim none of those three made.\n\n         The Interop chapter of the book specifies the manifest."
+        "The checked import manifest could not be read, or no longer describes the provider.\n\n\
+         `fol tool bind c` runs the C pipeline once and writes what it accepted to a\n\
+         `.folabi.json` file, so ordinary compilation reads a file instead of invoking a C\n\
+         preprocessor. That file is evidence, not a cache: the build re-runs the pipeline and\n\
+         compares.\n\n\
+         A stale manifest is the common case, and it is a real one -- it means the source was\n\
+         type-checked against a surface the provider no longer has. Re-run `fol tool bind c`\n\
+         and check the regenerated file in.\n\n\
+         The manifest also records a fingerprint of its own contents. Editing the file by hand\n\
+         breaks that check by design: the generated document is derived from the header, the\n\
+         overlay, and the measurement, and a hand edit is a claim none of those three made.\n\n\
+         The Interop chapter of the book specifies the manifest.\n\n\
+         Failing:\n\
+         \x20   fol code build --frozen-abi\n\
+         \n\
+         Fixed:\n\
+         \x20   fol tool bind c --alias prov\n\
+         \x20   fol code build --frozen-abi"
     ),
     explanation!(
         "O1001",
@@ -214,32 +362,124 @@ static REGISTRY: &[Explanation] = &[
            does not carry them through composites or generic parameters\n\n\
          Use the value before moving it, borrow it when borrowing is appropriate, or assign a\n\
          fresh value to a mutable whole binding in ordinary control flow. Restructure task,\n\
-         channel, eventual, or deferred code so ownership crosses only a supported boundary."
+         channel, eventual, or deferred code so ownership crosses only a supported boundary.\n\n\
+         Failing:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       @var first: int = 1;\n\
+         \x20       @var second: int = [mov]first;\n\
+         \x20       return [mov]first;\n\
+         \x20   };\n\
+         \n\
+         Fixed:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       @var first: int = 1;\n\
+         \x20       @var second: int = [mov]first;\n\
+         \x20       return [mov]second;\n\
+         \x20   };"
     ),
     explanation!(
         "O2001",
         "owner accessed while borrowed",
-        "A lexical borrow is still active, so the owner is inaccessible. Let the borrow scope end or end the borrower early with `[end]binding`."
+        "A lexical borrow is still active, so the owner is inaccessible. Let the borrow scope end or end the borrower early with `[end]binding`.\n\n\
+         Failing:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       var[mut] owner: int = 1;\n\
+         \x20       var[mut, bor] view: int = owner;\n\
+         \x20       owner = 2;\n\
+         \x20       view = 3;\n\
+         \x20       return owner;\n\
+         \x20   };\n\
+         \n\
+         Fixed:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       var[mut] owner: int = 1;\n\
+         \x20       var[mut, bor] view: int = owner;\n\
+         \x20       view = 3;\n\
+         \x20       [end]view;\n\
+         \x20       owner = 2;\n\
+         \x20       return owner;\n\
+         \x20   };"
     ),
     explanation!(
         "O2002",
         "conflicting borrow",
-        "A mutable borrow is exclusive. Return the active borrower or enter a later lexical scope before borrowing the same owner again."
+        "A mutable borrow is exclusive. Return the active borrower or enter a later lexical scope before borrowing the same owner again.\n\n\
+         Failing:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       var[mut] owner: int = 1;\n\
+         \x20       var[mut, bor] one: int = owner;\n\
+         \x20       var[mut, bor] two: int = owner;\n\
+         \x20       one = 2;\n\
+         \x20       two = 3;\n\
+         \x20       return 0;\n\
+         \x20   };\n\
+         \n\
+         Fixed:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       var[mut] owner: int = 1;\n\
+         \x20       var[mut, bor] one: int = owner;\n\
+         \x20       one = 2;\n\
+         \x20       [end]one;\n\
+         \x20       var[mut, bor] two: int = owner;\n\
+         \x20       two = 3;\n\
+         \x20       return 0;\n\
+         \x20   };"
     ),
     explanation!(
         "O2003",
         "mutable borrow of immutable owner",
-        "A mutable borrow requires an owner declared with `var[mut]` and a borrower declared with `var[mut, bor]`."
+        "A mutable borrow requires an owner declared with `var[mut]` and a borrower declared with `var[mut, bor]`.\n\n\
+         Failing:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       var[imu] owner: int = 1;\n\
+         \x20       var[mut, bor] view: int = owner;\n\
+         \x20       return 0;\n\
+         \x20   };\n\
+         \n\
+         Fixed:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       var[mut] owner: int = 1;\n\
+         \x20       var[mut, bor] view: int = owner;\n\
+         \x20       return 0;\n\
+         \x20   };"
     ),
     explanation!(
         "O2004",
         "returned borrow reused",
-        "The borrow was ended with `[end]binding`; the borrower is no longer accessible after that."
+        "The borrow was ended with `[end]binding`; the borrower is no longer accessible after that.\n\n\
+         Failing:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       var owner: int = 1;\n\
+         \x20       var[bor] view: int = owner;\n\
+         \x20       [end]view;\n\
+         \x20       return view;\n\
+         \x20   };\n\
+         \n\
+         Fixed:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       var owner: int = 1;\n\
+         \x20       var[bor] view: int = owner;\n\
+         \x20       [end]view;\n\
+         \x20       return owner;\n\
+         \x20   };"
     ),
     explanation!(
         "O2005",
         "uninitialized ownership binding",
-        "A borrowed or heap-allocating declaration must identify its source at the declaration. `var[bor] view: T;` needs an owner to loan from and `@var owned: T;` needs a value to move or clone into the allocation. Only a plain `var[mut] slot: T;` may be declared uninitialized, and its first use is then guarded by definite initialization."
+        "A borrowed or heap-allocating declaration must identify its source at the declaration. `var[bor] view: T;` needs an owner to loan from and `@var owned: T;` needs a value to move or clone into the allocation. Only a plain `var[mut] slot: T;` may be declared uninitialized, and its first use is then guarded by definite initialization.\n\n\
+         Failing:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       var owner: int = 1;\n\
+         \x20       var[bor] view: int;\n\
+         \x20       return owner;\n\
+         \x20   };\n\
+         \n\
+         Fixed:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       var owner: int = 1;\n\
+         \x20       var[bor] view: int = owner;\n\
+         \x20       return view + 1;\n\
+         \x20   };"
     ),
     // ── Parser (fol-parser :: ParseErrorKind) ──────────────────────────
     explanation!(
@@ -252,6 +492,18 @@ static REGISTRY: &[Explanation] = &[
          - a delimiter is missing or unbalanced (`;`, `}`, `)`, `]`)\n\
          - a keyword or operator is used where an expression was expected\n\
          - an expression or statement was left incomplete\n\n\
+         Failing:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       var total: int = 1\n\
+         \x20       return total;\n\
+         \x20   };\n\
+         \n\
+         Fixed:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       var total: int = 1;\n\
+         \x20       return total;\n\
+         \x20   };\n\
+         \n\
          How to fix:\n\
          - look just before the caret; a closing/opening delimiter is often missing\n\
          - compare the construct against a working example of the same shape"
@@ -265,6 +517,14 @@ static REGISTRY: &[Explanation] = &[
          Why it happens:\n\
          - an executable call was written at file root (e.g. `run(1, 2);`)\n\
          - a bare statement or expression was placed outside any routine\n\n\
+         Failing:\n\
+         \x20   fun[] start(): int = { return 0; };\n\
+         \x20   start();\n\
+         \n\
+         Fixed:\n\
+         \x20   fun[] start(): int = { return 0; };\n\
+         \x20   fun[] main(): int = { return start(); };\n\
+         \n\
          How to fix:\n\
          - move the code inside a routine body\n\
          - keep the file top level to declarations and imports"
@@ -288,6 +548,18 @@ static REGISTRY: &[Explanation] = &[
          Why it happens:\n\
          - a numeric literal is malformed or out of the accepted form\n\
          - a string/char literal is unterminated or badly escaped\n\n\
+         Failing:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       var big: int = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF;\n\
+         \x20       return 0;\n\
+         \x20   };\n\
+         \n\
+         Fixed:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       var big: int = 0xFFFF;\n\
+         \x20       return 0;\n\
+         \x20   };\n\
+         \n\
          How to fix:\n\
          - correct the literal's spelling and delimiters\n\
          - ensure strings are closed and escapes are valid"
@@ -313,6 +585,14 @@ static REGISTRY: &[Explanation] = &[
          - a `pkg` import target or declared bundled-std package does not exist on disk\n\
          - a formal package root was imported with `loc` instead of `pkg`\n\
          - a required std or package-store root was not provided\n\n\
+         Failing:\n\
+         \x20   use tools: loc = {\"tools\"};\n\
+         \x20   fun[] main(): int = { return tools::size(); };\n\
+         \n\
+         Fixed:\n\
+         \x20   fun[] size(): int = { return 1; };\n\
+         \x20   fun[] main(): int = { return size(); };\n\
+         \n\
          How to fix:\n\
          - check the import source and target path\n\
          - import formal packages with `pkg`, plain folders with `loc`\n\
@@ -327,6 +607,14 @@ static REGISTRY: &[Explanation] = &[
         "The resolver hit an import source kind or construct it does not support.\n\n\
          Why it happens:\n\
          - an import uses a source kind other than `loc` or `pkg`\n\n\
+         Failing:\n\
+         \x20   use tools: url = {\"tools\"};\n\
+         \x20   fun[] main(): int = { return 0; };\n\
+         \n\
+         Fixed:\n\
+         \x20   use std: pkg = {\"std\"};\n\
+         \x20   fun[] main(): int = { return 0; };\n\
+         \n\
          How to fix:\n\
          - use one of the supported import source kinds: `loc`, `pkg`\n\
          - reach bundled std through a declared internal dependency and a quoted `pkg` import"
@@ -339,6 +627,18 @@ static REGISTRY: &[Explanation] = &[
          - the name is misspelled\n\
          - the declaration lives in another scope or module and was not imported\n\
          - the symbol is not exported by the module it comes from\n\n\
+         Failing:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       var total: int = 1;\n\
+         \x20       return totl;\n\
+         \x20   };\n\
+         \n\
+         Fixed:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       var total: int = 1;\n\
+         \x20       return total;\n\
+         \x20   };\n\
+         \n\
          How to fix:\n\
          - fix the spelling, or declare the binding before using it\n\
          - import the symbol (and make sure it is exported)"
@@ -350,6 +650,20 @@ static REGISTRY: &[Explanation] = &[
          unique.\n\n\
          Why it happens:\n\
          - two declarations share a name in the same scope or module\n\n\
+         Failing:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       var total: int = 1;\n\
+         \x20       var total: int = 2;\n\
+         \x20       return total;\n\
+         \x20   };\n\
+         \n\
+         Fixed:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       var total: int = 1;\n\
+         \x20       var other: int = 2;\n\
+         \x20       return total + other;\n\
+         \x20   };\n\
+         \n\
          How to fix:\n\
          - rename one of the declarations, or remove the redundant one\n\
          - the secondary label points at the first declaration"
@@ -404,6 +718,14 @@ static REGISTRY: &[Explanation] = &[
          - a recoverable eventual is discarded, left live at lexical fallthrough, `break`,\n\
            `return`, or `report`, or overwritten before its error is handled\n\
          - a blocking `select {}` has no channel arm and no default arm\n\n\
+         Failing:\n\
+         \x20   fun[] half(x: int): int = { return x / 2; };\n\
+         \x20   fun[] main(): int = { return half(1, 2); };\n\
+         \n\
+         Fixed:\n\
+         \x20   fun[] half(x: int): int = { return x / 2; };\n\
+         \x20   fun[] main(): int = { return half(1); };\n\
+         \n\
          How to fix:\n\
          - re-read the reported span and adjust the expression to a valid form\n\
          - move `report` into ordinary control flow and keep deferred bodies non-terminating\n\
@@ -434,6 +756,20 @@ static REGISTRY: &[Explanation] = &[
            forwards the handle to another `mux[T]` routine; V3 guard effects are immediate\n\
          - a feature is outside the current release boundary (for example raw\n\
            pointers or explicit deallocation at the V4/FFI boundary)\n\n\
+         Failing:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       var one: int = 1;\n\
+         \x20       var add = fun(x: int): int = { return x + one; };\n\
+         \x20       return add(1);\n\
+         \x20   };\n\
+         \n\
+         Fixed:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       var one: int = 1;\n\
+         \x20       var add = fun(x: int)[one[cpy]]: int = { return x + one; };\n\
+         \x20       return add(1);\n\
+         \x20   };\n\
+         \n\
          How to fix:\n\
          - move to `fol_model = memo` for heap-backed values; for hosted facilities and\n\
            the processor surface, also declare bundled `std` on that memo artifact\n\
@@ -452,6 +788,16 @@ static REGISTRY: &[Explanation] = &[
          - an argument does not match the parameter type\n\
          - branches of an expression produce different types\n\
          - a binding's value does not match its declared type\n\n\
+         Failing:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       return \"one\";\n\
+         \x20   };\n\
+         \n\
+         Fixed:\n\
+         \x20   fun[] main(): int = {\n\
+         \x20       return 1;\n\
+         \x20   };\n\
+         \n\
          How to fix:\n\
          - make the value's type match what is expected at that position\n\
          - adjust the declared type, or convert the value explicitly"
@@ -674,6 +1020,14 @@ static REGISTRY: &[Explanation] = &[
          Why it happens:\n\
          - a feature is accepted by parsing/typecheck but lowering for it does not\n\
            exist yet\n\n\
+         Failing:\n\
+         \x20   var size: int = 1 + 1;\n\
+         \x20   fun[] main(): int = { return size; };\n\
+         \n\
+         Fixed:\n\
+         \x20   var size: int = 2;\n\
+         \x20   fun[] main(): int = { return size; };\n\
+         \n\
          How to fix:\n\
          - use a construct that is supported end-to-end\n\
          - check the book for the current executable surface"
@@ -706,6 +1060,12 @@ static REGISTRY: &[Explanation] = &[
          Why it happens:\n\
          - a package metadata field is invalid or declared more than once\n\
          - a formal package root was imported with `loc` instead of `pkg`\n\n\
+         Failing:\n\
+         \x20   build.meta({ name = \"my app\", version = \"0.1.0\" });\n\
+         \n\
+         Fixed:\n\
+         \x20   build.meta({ name = \"my_app\", version = \"0.1.0\" });\n\
+         \n\
          How to fix:\n\
          - correct the package metadata in `build.fol`\n\
          - import formal package roots with `pkg`"
@@ -746,23 +1106,37 @@ static REGISTRY: &[Explanation] = &[
          Why it happens:\n\
          - a build API was called with arguments it cannot accept\n\
          - a build graph value is malformed\n\n\
+         Failing:\n\
+         \x20   graph.add_exe({ name = \"tool\" });\n\
+         \n\
+         Fixed:\n\
+         \x20   graph.add_exe({ name = \"tool\", root = \"src/main.fol\" });\n\
+         \n\
          How to fix:\n\
          - re-read the reported `build.fol` span and correct the call\n\
          - compare against a working `build.fol` for the same target kind"
     ),
     explanation!(
         "K1102",
-        "forbidden build-time capability",
-        "`build.fol` evaluation tried an operation that build-time code is not\n\
-         allowed to perform. Build evaluation is sandboxed and deterministic.\n\n\
+        "unknown or forbidden build operation",
+        "`build.fol` calls an operation that the build API does not have, or one\n\
+         that build-time code may not perform. Build evaluation is sandboxed and\n\
+         deterministic.\n\n\
          Forbidden operations include:\n\
          - arbitrary filesystem reads or writes\n\
          - arbitrary network access\n\
          - wall-clock access\n\
          - ambient environment access outside declared inputs\n\
          - uncontrolled process execution\n\n\
+         Failing:\n\
+         \x20   graph.instal(app);\n\
+         \n\
+         Fixed:\n\
+         \x20   graph.install(app);\n\
+         \n\
          How to fix:\n\
-         - remove the forbidden operation from `build.fol`\n\
+         - check the spelling of the call against the Build chapter of the book\n\
+         - remove a forbidden operation from `build.fol`\n\
          - declare the inputs you need explicitly instead of reaching outside"
     ),
     explanation!(
@@ -792,6 +1166,12 @@ static REGISTRY: &[Explanation] = &[
          Why it happens:\n\
          - a command was given arguments it does not accept\n\
          - no command was provided where one was required\n\n\
+         Failing:\n\
+         \x20   fol code build --releaes\n\
+         \n\
+         Fixed:\n\
+         \x20   fol code build --release\n\
+         \n\
          How to fix:\n\
          - run `fol --help`, or `fol <group> <command> --help`, to check usage"
     ),
@@ -801,6 +1181,15 @@ static REGISTRY: &[Explanation] = &[
         "No FOL package or workspace root was found for the command.\n\n\
          Why it happens:\n\
          - the command was run outside a package/workspace directory\n\n\
+         Failing:\n\
+         \x20   cd /tmp\n\
+         \x20   fol code build\n\
+         \n\
+         Fixed:\n\
+         \x20   fol work new demo\n\
+         \x20   cd demo\n\
+         \x20   fol code build\n\
+         \n\
          How to fix:\n\
          - run the command inside a package or workspace root\n\
          - or create one with `fol work init --bin` / `fol work init --workspace`"
@@ -834,6 +1223,12 @@ static REGISTRY: &[Explanation] = &[
          - `main` returned a nonzero `int` (that value is the exit status)\n\
          - a recoverable `main` reported through its error channel\n\
          - the program panicked, or was killed by a signal\n\n\
+         Failing:\n\
+         \x20   fun[] main(): int = { return 3; };\n\
+         \n\
+         Fixed:\n\
+         \x20   fun[] main(): int = { return 0; };\n\
+         \n\
          How to fix:\n\
          - read the program's own output above this summary; the status is\n\
            the program's answer, not a toolchain error\n\n\
@@ -844,6 +1239,13 @@ static REGISTRY: &[Explanation] = &[
         "F2001",
         "artifact links itself",
         "An artifact names itself as one of its own link inputs.\n\n\
+         Failing:\n\
+         \x20   app.link(app);\n\
+         \n\
+         Fixed:\n\
+         \x20   var part = graph.add_static_lib({ name = \"part\", root = \"src/main.fol\" });\n\
+         \x20   app.link(part);\n\
+         \n\
          How to fix:\n\
          - remove the `artifact.link(...)` call that names the artifact itself"
     ),
@@ -851,6 +1253,17 @@ static REGISTRY: &[Explanation] = &[
         "F2002",
         "link cycle",
         "Artifacts link each other in a cycle, so no order can satisfy the linker.\n\n\
+         Failing:\n\
+         \x20   var one = graph.add_static_lib({ name = \"one\", root = \"src/main.fol\" });\n\
+         \x20   var two = graph.add_static_lib({ name = \"two\", root = \"src/main.fol\" });\n\
+         \x20   one.link(two);\n\
+         \x20   two.link(one);\n\
+         \x20   app.link(one);\n\
+         \n\
+         Fixed:\n\
+         \x20   var one = graph.add_static_lib({ name = \"one\", root = \"src/main.fol\" });\n\
+         \x20   app.link(one);\n\
+         \n\
          How to fix:\n\
          - break the cycle by moving the shared part into its own library"
     ),
@@ -860,6 +1273,14 @@ static REGISTRY: &[Explanation] = &[
         "A link input is not something the linker can consume as declared: an\n\
          executable, a directory, or a file whose bytes are another kind than\n\
          the one it is declared as (an object file declared a static library).\n\n\
+         Failing:\n\
+         \x20   var tool = graph.add_exe({ name = \"tool\", root = \"src/main.fol\" });\n\
+         \x20   app.link(tool);\n\
+         \n\
+         Fixed:\n\
+         \x20   var part = graph.add_static_lib({ name = \"part\", root = \"src/main.fol\" });\n\
+         \x20   app.link(part);\n\
+         \n\
          How to fix:\n\
          - link against a static or shared library instead of an executable\n\
          - point the provider at a file of the declared kind, or declare the\n\
@@ -872,6 +1293,14 @@ static REGISTRY: &[Explanation] = &[
          links it. The check reads the file's own header, so a C import\n\
          provider archive of aarch64 objects is refused for an x86_64 build\n\
          before the C pipeline or the linker runs.\n\n\
+         Failing:\n\
+         \x20   app.add_c_import({ alias = \"z\", provider = graph.file_from_root(\"native/aarch64/libz.a\"), ... });\n\
+         \x20   fol code build --target x86_64-unknown-linux-gnu\n\
+         \n\
+         Fixed:\n\
+         \x20   app.add_c_import({ alias = \"z\", provider = graph.file_from_root(\"native/x86_64/libz.a\"), ... });\n\
+         \x20   fol code build --target x86_64-unknown-linux-gnu\n\
+         \n\
          How to fix:\n\
          - build the input for the same target, or select the matching provider"
     ),
@@ -890,6 +1319,12 @@ static REGISTRY: &[Explanation] = &[
          dependency role path -- the file a dependency exports as a provider --\n\
          that is absolute, leaves the dependency (by `..` or through a\n\
          symlink), or names no file.\n\n\
+         Failing:\n\
+         \x20   build.export_file({ name = \"archive\", file = graph.file_from_root(\"../other/libz.a\") });\n\
+         \n\
+         Fixed:\n\
+         \x20   build.export_file({ name = \"archive\", file = graph.file_from_root(\"native/libz.a\") });\n\
+         \n\
          How to fix:\n\
          - check the artifact name and keep search paths inside the package\n\
          - export the provider from a path inside the dependency package"
@@ -924,6 +1359,14 @@ static REGISTRY: &[Explanation] = &[
         "A C import declares its provider for one target (`target = ...` on\n\
          `add_c_import`), and the artifact is being built for another, so the\n\
          import's routines have nothing to link against.\n\n\
+         Failing:\n\
+         \x20   app.add_c_import({ alias = \"z\", target = \"x86_64-unknown-linux-gnu\", ... });\n\
+         \x20   fol code build --target x86_64-unknown-linux-musl\n\
+         \n\
+         Fixed:\n\
+         \x20   app.add_c_import({ alias = \"z\", target = \"x86_64-unknown-linux-gnu\", ... });\n\
+         \x20   fol code build --target x86_64-unknown-linux-gnu\n\
+         \n\
          How to fix:\n\
          - build for the target the provider is declared for\n\
          - or declare the import for the selected target"
@@ -1069,6 +1512,30 @@ static REGISTRY: &[Explanation] = &[
          - qualify it as `thm (T)S::law` when another claimed standard shares its name"
     ),
     explanation!(
+        "V1009",
+        "a theorem rests on an admitted step",
+        "The proof contains `admit;`, which accepts its goal without a proof. The theorem\n\
+         counts as an axiom until the step is proven.\n\n\
+         Failing:\n\
+         \x20   thm bad(a: int): a + 0 == a = prf { admit; };\n\n\
+         Fixed:\n\
+         \x20   thm good(a: int): a + 0 == a = prf { lia; };\n\n\
+         How to fix:\n\
+         - prove the goal, and use `--deny-admit` to refuse such theorems in a build"
+    ),
+    explanation!(
+        "C1090",
+        "stale C import manifest",
+        "The header of a C import changed after its manifest was written, so the editor\n\
+         still shows the declarations of the old header.\n\n\
+         Failing:\n\
+         \x20   edit native/math.h and keep the old manifest\n\n\
+         Fixed:\n\
+         \x20   fol tool bind c --alias math\n\n\
+         How to fix:\n\
+         - run `fol tool bind c` in the package to write the manifest again"
+    ),
+    explanation!(
         "V9001",
         "the kernel rejected an elaborated term",
         "The elaborator produced a declaration that the kernel refused. The kernel is\n\
@@ -1084,14 +1551,217 @@ static REGISTRY: &[Explanation] = &[
     explanation!(
         "M1001",
         "invalid assembly syntax",
-        "An `asm` body or `.asm` module contains syntax that `asma` could not lex or\n\
-         parse as a valid instruction, label, operand, or directive.\n\n\
+        "The text of an `asm` body or `.asm` module cannot be read as instructions,\n\
+         labels, operands and directives, or it defines one label twice.\n\n\
          Failing:\n\
-         \x20   asm[x86_64] bad(): int[64] = { mov rax, ; ret; };\n\n\
+         \x20   asm[x86_64] bad(): int[64] = { .a: mov rax, 1; .a: ret; };\n\n\
          Fixed:\n\
-         \x20   asm[x86_64] good(): int[64] = { mov rax, 0; ret; };\n\n\
+         \x20   asm[x86_64] good(): int[64] = { .a: mov rax, 1; .b: ret; };\n\n\
          How to fix:\n\
-         - check operand punctuation, brackets, and immediate prefixes for the target ISA"
+         - check punctuation, brackets and number prefixes, and give each label its own name"
+    ),
+    explanation!(
+        "M1002",
+        "invalid integer in assembly",
+        "An `asm` body or `.asm` module writes a number that is not an integer, or one\n\
+         that does not fit in 64 bits.\n\n\
+         Failing:\n\
+         \x20   asm[x86_64] bad(): int[64] = { mov rax, 99999999999999999999; ret; };\n\n\
+         Fixed:\n\
+         \x20   asm[x86_64] good(): int[64] = { mov rax, 42; ret; };\n\n\
+         How to fix:\n\
+         - write a decimal or `0x` integer of at most 64 bits"
+    ),
+    explanation!(
+        "M1003",
+        "unexpected token in assembly",
+        "The assembly text has a word or sign where another one belongs, such as a\n\
+         missing comma between two operands.\n\n\
+         Failing:\n\
+         \x20   asm[x86_64] bad(): int[64] = { mov rax 1; ret; };\n\n\
+         Fixed:\n\
+         \x20   asm[x86_64] good(): int[64] = { mov rax, 1; ret; };\n\n\
+         How to fix:\n\
+         - separate operands with `,` and instructions with `;` or a new line\n\
+         - an `.asm` file holds assembly modules, not FOL source"
+    ),
+    explanation!(
+        "M1004",
+        "unknown architecture in an assembly module",
+        "The `.arch` line of an `.asm` file names a processor that the assembler does\n\
+         not know.\n\n\
+         Failing:\n\
+         \x20   .arch sparc\n\n\
+         Fixed:\n\
+         \x20   .arch x86_64\n\n\
+         How to fix:\n\
+         - use `x86_64`, `aarch64` or `riscv64`"
+    ),
+    explanation!(
+        "M1005",
+        "unknown register in assembly",
+        "A place that takes a register names none of the registers of the architecture.\n\n\
+         Failing:\n\
+         \x20   asm[aarch64] bad(p: int[64]): int[64] = { ldr x0, [foo]; ret; };\n\n\
+         Fixed:\n\
+         \x20   asm[aarch64] good(p: int[64]): int[64] = { ldr x0, [x0]; ret; };\n\n\
+         How to fix:\n\
+         - check the register name, and that the arm is for the right architecture"
+    ),
+    explanation!(
+        "M1006",
+        "memory address that cannot be encoded",
+        "An address uses a scale other than 1, 2, 4 or 8, more registers than one base\n\
+         and one index, or an index register that the processor does not allow.\n\n\
+         Failing:\n\
+         \x20   asm[x86_64] bad(p: int[64], i: int[64]): int[64] = { mov rax, qword ptr [rdi + rsi*3]; ret; };\n\n\
+         Fixed:\n\
+         \x20   asm[x86_64] good(p: int[64], i: int[64]): int[64] = { mov rax, qword ptr [rdi + rsi*8]; ret; };\n\n\
+         How to fix:\n\
+         - compute the address into a register first when it has no such form"
+    ),
+    explanation!(
+        "M1007",
+        "unresolved layout query in assembly",
+        "`.sizeof`, `.alignof` or `.offsetof` names a type or field that is not a record\n\
+         with a fixed layout in the scope of the routine.\n\n\
+         Failing:\n\
+         \x20   asm[x86_64] bad(): int[64] = { mov rax, .sizeof(Missing); ret; };\n\n\
+         Fixed:\n\
+         \x20   typ Pair: rec = { a: int[64]; b: int[64]; };\n\
+         \x20   asm[x86_64] good(): int[64] = { mov rax, .sizeof(Pair); ret; };\n\n\
+         How to fix:\n\
+         - name a record of this package whose fields are scalars, pointers or arrays"
+    ),
+    explanation!(
+        "M1008",
+        "unknown parameter alias in assembly",
+        "`$name` in an `asm` body stands for a parameter of the routine, and the routine\n\
+         has no parameter of that name.\n\n\
+         Failing:\n\
+         \x20   asm[x86_64] bad(a: int[64]): int[64] = { mov rax, $b; ret; };\n\n\
+         Fixed:\n\
+         \x20   asm[x86_64] good(a: int[64]): int[64] = { mov rax, $a; ret; };\n\n\
+         How to fix:\n\
+         - use the name of a declared parameter, or `$ret` for the result"
+    ),
+    explanation!(
+        "M1010",
+        "high-byte register beside a 64-bit form",
+        "`ah`, `bh`, `ch` and `dh` cannot be used in an instruction that also needs a\n\
+         64-bit prefix, which `r8` to `r15`, `sil` and `dil` do.\n\n\
+         Failing:\n\
+         \x20   asm[x86_64] bad(a: int[64]): int[64] = { mov ah, r8b; mov rax, $a; ret; };\n\n\
+         Fixed:\n\
+         \x20   asm[x86_64] good(a: int[64]): int[64] = { mov al, r8b; mov rax, $a; ret; };\n\n\
+         How to fix:\n\
+         - use a low byte register and shift the value into place"
+    ),
+    explanation!(
+        "M1011",
+        "operands that the instruction does not take",
+        "The instruction exists, and it has no form with this number or kind of operands.\n\n\
+         Failing:\n\
+         \x20   asm[x86_64] bad(a: int[64]): int[64] = { lea rax, rdi; ret; };\n\n\
+         Fixed:\n\
+         \x20   asm[x86_64] good(a: int[64]): int[64] = { lea rax, [rdi + 8]; ret; };\n\n\
+         How to fix:\n\
+         - look up the forms of the instruction in the manual of the processor"
+    ),
+    explanation!(
+        "M1012",
+        "assembly immediate out of range",
+        "A constant does not fit in the bits that the instruction or its destination has\n\
+         for it. Storing only its low bits would compute with another number.\n\n\
+         Failing:\n\
+         \x20   asm[x86_64] bad(a: int[64]): int[64] = { mov rax, $a; add rax, 5000000000; ret; };\n\n\
+         Fixed:\n\
+         \x20   asm[x86_64] good(a: int[64]): int[64] = { mov rax, 5000000000; add rax, $a; ret; };\n\n\
+         How to fix:\n\
+         - load a large constant into a register of its size first"
+    ),
+    explanation!(
+        "M1013",
+        "memory operand without a size",
+        "Neither the address nor the other operand says how many bytes the instruction\n\
+         reads or writes.\n\n\
+         Failing:\n\
+         \x20   asm[x86_64] bad(p: int[64]): non = { mov [rdi], 1; ret; };\n\n\
+         Fixed:\n\
+         \x20   asm[x86_64] good(p: int[64]): non = { mov qword ptr [rdi], 1; ret; };\n\n\
+         How to fix:\n\
+         - write `byte ptr`, `word ptr`, `dword ptr` or `qword ptr` before the address"
+    ),
+    explanation!(
+        "M1020",
+        "machine code that ends inside an instruction",
+        "The disassembler reached the end of its input before the end of an instruction.\n\n\
+         Failing:\n\
+         \x20   fol tool asm disasm --arch x86_64 half.bin\n\n\
+         Fixed:\n\
+         \x20   fol tool asm disasm program.o\n\n\
+         How to fix:\n\
+         - pass whole instructions of the architecture that `--arch` names\n\
+         - pass an object file without `--arch`"
+    ),
+    explanation!(
+        "M1021",
+        "machine code that the disassembler does not know",
+        "The bytes are not an instruction of the supported subset, or are data.\n\n\
+         Failing:\n\
+         \x20   fol tool asm disasm --arch x86_64 picture.png\n\n\
+         Fixed:\n\
+         \x20   fol tool asm disasm program.o --symbol main\n\n\
+         How to fix:\n\
+         - check that `--arch` fits the bytes\n\
+         - use `--symbol` to read one routine of an object file"
+    ),
+    explanation!(
+        "M2002",
+        "unknown type in an assembly module signature",
+        "A `fn` of an `.asm` file declares a parameter or a result with a type that is\n\
+         not one of the machine types of the assembler.\n\n\
+         Failing:\n\
+         \x20   fn twice(x: str) -> i64 { lea rax, [rdi + rdi]; ret }\n\n\
+         Fixed:\n\
+         \x20   fn twice(x: i64) -> i64 { lea rax, [rdi + rdi]; ret }\n\n\
+         How to fix:\n\
+         - use `i8` to `i64`, `u8` to `u64`, `f32`, `f64`, `bool`, `ptr` or `void`"
+    ),
+    explanation!(
+        "M2003",
+        "`$ret` without a result register",
+        "`$ret` stands for the register that holds the result, and a routine that returns\n\
+         `non` or has a naked convention has none.\n\n\
+         Failing:\n\
+         \x20   asm[x86_64] bad(): non = { mov $ret, 1; ret; };\n\n\
+         Fixed:\n\
+         \x20   asm[x86_64] good(): int[64] = { mov $ret, 1; ret; };\n\n\
+         How to fix:\n\
+         - declare the result type, or name a register"
+    ),
+    explanation!(
+        "M2004",
+        "stack parameter used inside an address",
+        "The parameter is passed on the stack, so `$name` is a memory operand itself and\n\
+         cannot be the base or index of another one.\n\n\
+         Failing:\n\
+         \x20   asm[x86_64] bad(a: int, b: int, c: int, d: int, e: int, f: int, p: int[64]): int[64] = { mov rax, qword ptr [$p]; ret; };\n\n\
+         Fixed:\n\
+         \x20   asm[x86_64] good(a: int, b: int, c: int, d: int, e: int, f: int, p: int[64]): int[64] = { mov rax, $p; mov rax, qword ptr [rax]; ret; };\n\n\
+         How to fix:\n\
+         - load the parameter into a register first"
+    ),
+    explanation!(
+        "M2011",
+        "unreachable assembly",
+        "No path through the routine reaches the block at this label.\n\n\
+         Failing:\n\
+         \x20   fn one() -> i64 { mov rax, 1; ret; .dead: mov rax, 2; ret }\n\n\
+         Fixed:\n\
+         \x20   fn one() -> i64 { mov rax, 1; ret }\n\n\
+         How to fix:\n\
+         - delete the block, or jump to its label"
     ),
     explanation!(
         "M1009",
