@@ -9,6 +9,7 @@ use asma::object::disassemble_object;
 use asma::syntax::{format_function, format_module, parse_module};
 use asma::target::{Arch, CallingConv, ObjectFormat, TargetSpec};
 use asma::{assemble_module, assemble_source_to_object};
+use fol_diagnostics::{Diagnostic, DiagnosticLocation};
 use std::fs;
 use std::path::Path;
 
@@ -23,6 +24,46 @@ macro_rules! asma_json {
         asma::json::to_string_pretty($value)
             .map_err(|e| FrontendError::new(FrontendErrorKind::Internal, e.to_string()))
     };
+}
+
+/// Reports what the assembler found at its place in the file.
+fn source_error(path: &Path, error: &asma::diag::AsmaError) -> FrontendError {
+    located_error(path, error.diagnostics(), &error.to_string())
+}
+
+fn located_error(path: &Path, found: &[asma::diag::AsmaDiag], other: &str) -> FrontendError {
+    let diagnostics = found
+        .iter()
+        .filter(|diag| diag.severity == asma::diag::DiagSeverity::Error)
+        .map(|diag| {
+            let message = fol_typecheck::asm_check::readable_asm_message(&diag.message);
+            let mut diagnostic = match diag.span {
+                Some(span) => Diagnostic::error(diag.code.as_str(), message).with_primary_label(
+                    DiagnosticLocation {
+                        file: Some(path.display().to_string()),
+                        line: span.line as usize,
+                        column: span.column as usize,
+                        length: Some(span.len.max(1)),
+                    },
+                ),
+                None => Diagnostic::error(
+                    diag.code.as_str(),
+                    format!("'{}': {message}", path.display()),
+                ),
+            };
+            if let Some(hint) = &diag.hint {
+                diagnostic = diagnostic.with_help(hint.as_str());
+            }
+            diagnostic
+        })
+        .collect::<Vec<_>>();
+    if diagnostics.is_empty() {
+        return FrontendError::new(
+            FrontendErrorKind::CommandFailed,
+            format!("'{}': {other}", path.display()),
+        );
+    }
+    FrontendError::from_errors(diagnostics)
 }
 
 fn resolve_path(config: &FrontendConfig, raw: &str) -> std::path::PathBuf {
@@ -62,9 +103,8 @@ pub fn run_asm_tool(
                         format!("unknown arch '{arch_name}'"),
                     )
                 })?;
-                let insts = disassemble_bytes(parsed_arch, &bytes).map_err(|e| {
-                    FrontendError::new(FrontendErrorKind::CommandFailed, e.to_string())
-                })?;
+                let insts =
+                    disassemble_bytes(parsed_arch, &bytes).map_err(|e| source_error(&full, &e))?;
                 let mut func = Function::new(
                     "raw",
                     parsed_arch,
@@ -77,9 +117,8 @@ pub fn run_asm_tool(
                 m.sections.push(sec);
                 m
             } else {
-                disassemble_object(&bytes, symbol.as_deref()).map_err(|e| {
-                    FrontendError::new(FrontendErrorKind::CommandFailed, e.to_string())
-                })?
+                disassemble_object(&bytes, symbol.as_deref())
+                    .map_err(|e| source_error(&full, &e))?
             };
             let payload = if json {
                 asma_json!(&module)?
@@ -113,7 +152,7 @@ pub fn run_asm_tool(
                 )
             })?;
             let module = disassemble_object(&bytes, symbol.as_deref())
-                .map_err(|e| FrontendError::new(FrontendErrorKind::CommandFailed, e.to_string()))?;
+                .map_err(|e| source_error(&full, &e))?;
             let report = analyze_module(&module);
             let payload = if json {
                 asma_json!(&report)?
@@ -139,24 +178,18 @@ pub fn run_asm_tool(
                     format!("failed to read '{}': {e}", full.display()),
                 )
             })?;
-            let module = parse_module(&src)
-                .map_err(|e| FrontendError::new(FrontendErrorKind::CommandFailed, e.to_string()))?;
+            let module = parse_module(&src).map_err(|e| source_error(&full, &e))?;
             let report = analyze_module(&module);
             if report.has_errors() {
-                let msg = if json {
-                    asma_json!(&report)?
-                } else {
-                    report
-                        .diagnostics
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                };
-                return Err(FrontendError::new(FrontendErrorKind::CommandFailed, msg));
+                if json {
+                    return Err(FrontendError::new(
+                        FrontendErrorKind::CommandFailed,
+                        asma_json!(&report)?,
+                    ));
+                }
+                return Err(located_error(&full, &report.diagnostics, "check failed"));
             }
-            assemble_module(&module)
-                .map_err(|e| FrontendError::new(FrontendErrorKind::CommandFailed, e.to_string()))?;
+            assemble_module(&module).map_err(|e| source_error(&full, &e))?;
             let payload = if json {
                 asma_json!(&report)?
             } else {
@@ -182,8 +215,7 @@ pub fn run_asm_tool(
                     format!("failed to read '{}': {e}", full.display()),
                 )
             })?;
-            let module = parse_module(&src)
-                .map_err(|e| FrontendError::new(FrontendErrorKind::CommandFailed, e.to_string()))?;
+            let module = parse_module(&src).map_err(|e| source_error(&full, &e))?;
             let target_spec = match target {
                 Some(t) => TargetSpec::from_triple(t).ok_or_else(|| {
                     FrontendError::new(
@@ -198,7 +230,7 @@ pub fn run_asm_tool(
                 },
             };
             let obj = assemble_source_to_object(&src, target_spec)
-                .map_err(|e| FrontendError::new(FrontendErrorKind::CommandFailed, e.to_string()))?;
+                .map_err(|e| source_error(&full, &e))?;
             fs::write(&out_full, &obj).map_err(|e| {
                 FrontendError::new(
                     FrontendErrorKind::CommandFailed,
@@ -286,6 +318,34 @@ mod tests {
     use crate::cli::args::FrontendOutputArgs;
     use crate::cli::{AsmToolCommand, AsmToolSubcommand};
     use crate::{FrontendConfig, OutputMode};
+
+    #[test]
+    fn bytes_that_are_no_instructions_name_the_file() {
+        let fixture = fol_testkit::TempFixture::new("fol_asm_tool_bytes");
+        std::fs::create_dir_all(fixture.path()).unwrap();
+        let config = FrontendConfig {
+            working_directory: fixture.path().to_path_buf(),
+            ..FrontendConfig::default()
+        };
+        for (code, bytes) in [("M1020", [0x48].as_slice()), ("M1021", &[0x06])] {
+            std::fs::write(fixture.path().join("raw.bin"), bytes).unwrap();
+            let error = run_asm_tool(
+                &AsmToolCommand {
+                    output: FrontendOutputArgs { output: None },
+                    command: AsmToolSubcommand::Disasm {
+                        path: "raw.bin".to_string(),
+                        symbol: None,
+                        arch: Some("x86_64".to_string()),
+                        annotated: false,
+                    },
+                },
+                &config,
+            )
+            .unwrap_err();
+            assert_eq!(error.diagnostics()[0].code.as_str(), code);
+            assert!(error.diagnostics()[0].message.contains("raw.bin"));
+        }
+    }
 
     #[test]
     fn asm_tool_emits_json_for_assemble_and_check_errors() {
