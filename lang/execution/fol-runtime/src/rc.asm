@@ -154,7 +154,15 @@ fn __fol_rc_release(payload: ptr) -> void {
     test $payload, $payload
     jz .done
     mov eax, 1
+    cmp qword ptr [rip + @__fol_rt_alone], 0
+    je .shared
+    mov rax, [$payload - 32]
+    lea rcx, [rax + 1]
+    mov [$payload - 32], rcx
+    jmp .added
+.shared:
     lock xadd [$payload - 32], rax
+.added:
     test rax, rax
     jle .overflow
     inc rax
@@ -171,7 +179,15 @@ fn __fol_rc_release(payload: ptr) -> void {
     test $payload, $payload
     jz .done
     mov rcx, -1
+    cmp qword ptr [rip + @__fol_rt_alone], 0
+    je .shared
+    mov rcx, [$payload - 32]
+    lea rdx, [rcx - 1]
+    mov [$payload - 32], rdx
+    jmp .taken
+.shared:
     lock xadd [$payload - 32], rcx
+.taken:
     test rcx, rcx
     jle .underflow
     cmp rcx, 1

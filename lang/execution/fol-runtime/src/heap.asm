@@ -11,8 +11,9 @@ heap_shards:
 // One once fork takes the shard locks.
 fork_ready:
     .zero 8
-// One while no other thread uses the heaps.
-heap_alone:
+// One while the program has a single thread.
+.align 8
+.export .sym __fol_rt_alone
     .zero 8
 
 .section .text, align=16
@@ -37,19 +38,19 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
 
 // Tells the heaps that only this thread uses them until told otherwise.
 .export fn __fol_rt_heap_alone() -> void {
-    mov qword ptr [rip + @heap_alone], 1
+    mov qword ptr [rip + @__fol_rt_alone], 1
     ret
 }
 
 // Tells the heaps that other threads will use them too.
 .export fn __fol_rt_heap_shared() -> void {
-    mov qword ptr [rip + @heap_alone], 0
+    mov qword ptr [rip + @__fol_rt_alone], 0
     ret
 }
 
 // Takes a lock of a heap, unless no other thread could want it.
 .export fn __fol_rt_heap_lock(word: ptr) -> void {
-    cmp qword ptr [rip + @heap_alone], 0
+    cmp qword ptr [rip + @__fol_rt_alone], 0
     je .shared
     ret
 .shared:
@@ -57,7 +58,7 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
 }
 
 .export fn __fol_rt_heap_unlock(word: ptr) -> void {
-    cmp qword ptr [rip + @heap_alone], 0
+    cmp qword ptr [rip + @__fol_rt_alone], 0
     je .shared
     ret
 .shared:
@@ -70,7 +71,7 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
 // Class 255 marks a block mapped on its own.
 .export fn __fol_rt_heap_alloc(size: u64, align: u64, zero: u64) -> ptr {
     // Without other threads a small block comes from the first shard.
-    cmp qword ptr [rip + @heap_alone], 0
+    cmp qword ptr [rip + @__fol_rt_alone], 0
     je .general
     cmp $size, 1008
     ja .general
@@ -161,7 +162,7 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
     imul rax, rcx
     shr rax, 60
     xor ecx, ecx
-    cmp qword ptr [rip + @heap_alone], 0
+    cmp qword ptr [rip + @__fol_rt_alone], 0
     cmovne rax, rcx
     mov r15, rax
     mov rbp, rax
@@ -255,7 +256,7 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
 
 // Returns a block to its shard's free list or unmaps it.
 .export fn __fol_rt_heap_free(p: ptr) -> void {
-    cmp qword ptr [rip + @heap_alone], 0
+    cmp qword ptr [rip + @__fol_rt_alone], 0
     je .general
     mov rcx, [$p - 16]
     mov r8, rcx

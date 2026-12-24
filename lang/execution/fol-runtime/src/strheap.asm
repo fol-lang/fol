@@ -240,6 +240,38 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
 
 // Allocates len bytes for a text payload with one reference.
 .export fn __fol_rt_str_alloc(len: u64) -> ptr {
+    // Without other threads a small block comes from the first shard.
+    cmp qword ptr [rip + @__fol_rt_alone], 0
+    je .general
+    lea rcx, [$len - 1]
+    cmp rcx, 120
+    jae .general
+    cmp qword ptr [rip + @fork_ready], 0
+    je .general
+    lea rcx, [$len + 23]
+    shr rcx, 4
+    lea rdx, [rcx + rcx*2]
+    lea r8, [rip + @shards]
+    lea r9, [r8 + rdx*8 + 8]
+    mov rax, [r9]
+    test rax, rax
+    jz .fresh
+    mov rcx, [rax + 8]
+    mov [r9], rcx
+.ready:
+    mov qword ptr [rax], 1
+    inc dword ptr [r8 + 4]
+    add rax, 8
+    ret
+.fresh:
+    mov rax, [r9 + 8]
+    shl rcx, 4
+    add rcx, rax
+    cmp rcx, [r9 + 16]
+    ja .general
+    mov [r9 + 8], rcx
+    jmp .ready
+.general:
     push rbx; push rbp; push r12; push r13; push r14
     test $len, $len
     jz .empty
@@ -273,6 +305,9 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
     mov rcx, 0x9e3779b97f4a7c15
     imul rax, rcx
     shr rax, 60
+    xor ecx, ecx
+    cmp qword ptr [rip + @__fol_rt_alone], 0
+    cmovne rax, rcx
     imul rax, rax, 1152
     lea rbp, [rip + @shards]
     add rbp, rax
@@ -361,13 +396,20 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
 .export fn fol_rt_str_retain(p: ptr) -> void {
     sub rsp, 8
     call @locate
+    add rsp, 8
     test rax, rax
     jz .done
-    cmp dword ptr [rax], 0
-    jl .done
+    mov ecx, [rax]
+    test ecx, ecx
+    js .done
+    cmp qword ptr [rip + @__fol_rt_alone], 0
+    je .shared
+    inc ecx
+    mov [rax], ecx
+    ret
+.shared:
     lock inc dword ptr [rax]
 .done:
-    add rsp, 8
     ret
 }
 
@@ -385,16 +427,35 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
 
 // Drops a reference to the payload that holds p and frees it with the last one.
 .export fn fol_rt_str_release(p: ptr) -> void {
-    push rbx
-    push r12
     sub rsp, 8
     call @locate
+    add rsp, 8
     test rax, rax
     jz .done
     mov esi, [rax]
     test esi, esi
     js .done
     jz .twice
+    cmp qword ptr [rip + @__fol_rt_alone], 0
+    je .shared
+    dec esi
+    jz .last
+    mov [rax], esi
+.done:
+    ret
+.last:
+    // Without other threads the block goes back without a lock.
+    cmp rcx, 2
+    ja .free
+    mov [rax], esi
+    mov rcx, [rdx + 24]
+    mov r8, [rcx]
+    mov [rax + 8], r8
+    mov [rcx], rax
+    mov rdi, [rdx + 16]
+    dec dword ptr [rdi + 4]
+    ret
+.shared:
     cmp esi, 1
     je .free
     mov esi, -1
@@ -402,6 +463,9 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
     cmp esi, 1
     jne .done
 .free:
+    push rbx
+    push r12
+    sub rsp, 8
     mov rbx, rax
     mov r12, rdx
     cmp rcx, 2
@@ -416,7 +480,7 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
     mov rdi, [r12 + 16]
     dec dword ptr [rdi + 4]
     call @__fol_rt_heap_unlock
-    jmp .done
+    jmp .freed
 .large:
     lea rdi, [rip + @segment_lock]
     call @__fol_rt_heap_lock
@@ -440,15 +504,14 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
     dec dword ptr [rip + @large_live]
     lea rdi, [rip + @segment_lock]
     call @__fol_rt_heap_unlock
-.done:
+.freed:
     add rsp, 8
     pop r12
     pop rbx
     ret
 .twice:
     lea rdi, [rip + @msg_released]
-    call @fail
-    jmp .done
+    jmp @fail
 }
 
 // Counts the payloads that have not been freed.

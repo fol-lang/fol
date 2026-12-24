@@ -4,6 +4,11 @@
 // The heap of sanitized programs and of libraries: blocks come from the C
 // library's allocator, which a sanitizer replaces and fork leaves consistent.
 
+// Zero, for other threads may exist at any time.
+.section .bss, align=8
+.export .sym __fol_rt_alone
+    .zero 8
+
 .section .text, align=16
 
 // The C library locks its heap itself.
