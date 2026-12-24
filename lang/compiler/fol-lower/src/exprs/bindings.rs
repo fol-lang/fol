@@ -105,6 +105,7 @@ pub(crate) fn lower_local_binding(
         .is_some_and(|symbol| symbol.is_mutex)
     {
         cursor.routine.mutex_params.insert(local_id);
+        cursor.register_lexical_drop(local_id)?;
     }
     register_binding_cleanup(
         typed_package,

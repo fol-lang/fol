@@ -1076,6 +1076,7 @@ impl<'a> RoutineCursor<'a> {
             let result_local = self.allocate_local(result_type, None);
             if self.routine.mutex_params.contains(&local_id) && !reads_guard_value {
                 self.routine.mutex_params.insert(result_local);
+                self.register_lexical_drop(result_local)?;
             }
             self.push_instr(
                 Some(result_local),
