@@ -212,6 +212,9 @@ fn emit_text_args(ctx: &mut ModuleContext<'_>, b: &mut FnBuilder, ptr: u8, len: 
 /// Ends the process with `text`, whose `{}` prints the value in `rdx`.
 fn emit_fault(ctx: &mut ModuleContext<'_>, b: &mut FnBuilder, text: &str) {
     emit_text_args(ctx, b, RDI, RSI, text);
+    if !text.contains("{}") {
+        b.mov_ri(RDX, 0);
+    }
     b.call_sym("fol_rt_foreign_fault");
     b.emit0("ud2");
 }
@@ -219,6 +222,9 @@ fn emit_fault(ctx: &mut ModuleContext<'_>, b: &mut FnBuilder, text: &str) {
 /// Aborts the process with `text`, whose `{}` prints the value in `rdx`.
 fn emit_abort(ctx: &mut ModuleContext<'_>, b: &mut FnBuilder, text: &str) {
     emit_text_args(ctx, b, RDI, RSI, text);
+    if !text.contains("{}") {
+        b.mov_ri(RDX, 0);
+    }
     b.call_sym("fol_rt_foreign_abort");
     b.emit0("ud2");
 }
