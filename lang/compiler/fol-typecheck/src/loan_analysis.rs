@@ -9,7 +9,8 @@
 //! - storing a loan into a place that outlives the owner;
 //! - moving, reassigning, or mutably borrowing an owner while a value holding
 //!   its loan is still used later;
-//! - storing a loan of a temporary.
+//! - storing a loan of a temporary;
+//! - writing through a read-only loan, or taking a mutable one out of it.
 //!
 //! A holder is live while a later statement, a deferred block, a loop back
 //! edge, or its own finalizer can still reach the loan. A loan into the
@@ -24,8 +25,9 @@ use crate::exprs::helpers::{
 use crate::types::RoutineType;
 use crate::{CheckedType, CheckedTypeId, TypecheckError, TypecheckErrorKind, TypedProgram};
 use fol_parser::ast::{
-    AstNode, BinaryOperator, BindingPattern, CallSurface, Literal, LoopCondition, OwnershipOption,
-    ParsedSourceUnitKind, RoutineCapture, SyntaxNodeId, SyntaxOrigin, UnaryOperator, WhenCase,
+    AstNode, BinaryOperator, BindingPattern, CallSurface, ChannelEndpoint, Literal, LoopCondition,
+    OwnershipOption, ParsedSourceUnitKind, RoutineCapture, SyntaxNodeId, SyntaxOrigin,
+    UnaryOperator, WhenCase,
 };
 use fol_resolver::{ReferenceKind, ResolvedProgram, SymbolId, SymbolKind};
 use std::cell::RefCell;
@@ -34,9 +36,23 @@ use std::rc::Rc;
 
 type Checked<T> = Result<T, TypecheckError>;
 
+/// How the value behind a loan relates to the owner that the loan names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Span {
+    /// Storage of the owner itself is lent.
+    Owner,
+    /// The holder has a copy of a mutable borrow that the owner keeps.
+    Copied,
+    /// The holder can send into the channel that the owner is.
+    Sender,
+    /// The owner is a parameter that came with the borrow in it.
+    Beyond,
+}
+
 /// A loan held by a value. An owner of `None` is a temporary.
 #[derive(Clone)]
 struct Loan {
+    span: Span,
     owner: Option<SymbolId>,
     owner_type: Option<CheckedTypeId>,
     mutable: bool,
@@ -49,7 +65,8 @@ struct Loan {
 
 impl Loan {
     fn same(&self, other: &Self) -> bool {
-        self.owner == other.owner
+        self.span == other.span
+            && self.owner == other.owner
             && self.mutable == other.mutable
             && self.place == other.place
             && self.field == other.field
@@ -128,9 +145,8 @@ enum Rest<'l> {
 }
 
 /// How a statement list treats the loan of one holder.
-#[derive(PartialEq, Eq)]
-enum BodyUse {
-    Used,
+enum BodyUse<'l> {
+    Used(&'l AstNode),
     Replaced,
     Untouched,
 }
@@ -162,6 +178,23 @@ impl Access<'_> {
             Access::Borrow { mutable } | Access::Receiver { mutable, .. } => mutable,
         }
     }
+}
+
+/// Where a store ends up.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reached<'l> {
+    /// In the holder itself.
+    Holder,
+    /// Also behind the mutable borrows it holds, in one field when it is known.
+    Behind(Option<&'l str>),
+}
+
+/// The later use that keeps a held loan alive.
+enum Use<'l> {
+    Node(&'l AstNode),
+    Deferred(&'l AstNode),
+    Finalizer,
+    Pending,
 }
 
 /// Which held loans a store overwrites.
@@ -197,7 +230,21 @@ struct Reach {
     types: BTreeSet<CheckedTypeId>,
 }
 
-type ReachCache = RefCell<BTreeMap<CheckedTypeId, Rc<Reach>>>;
+/// Which types a `Reach` collects.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    /// The types behind borrows.
+    Pointees,
+    /// Every component, also behind borrows.
+    Components,
+    /// The components that a value stores itself.
+    Stored,
+}
+
+type ReachCache = RefCell<BTreeMap<(Kind, CheckedTypeId), Rc<Reach>>>;
+
+/// Whether a type carries a mutable borrow, and whether it carries a sender.
+type CarryCache = RefCell<BTreeMap<CheckedTypeId, (bool, bool)>>;
 
 /// What routines keep of the borrows that they are given.
 #[derive(Default)]
@@ -206,10 +253,20 @@ struct Stores {
     known: BTreeMap<SymbolId, Vec<String>>,
     /// A routine, the parameter that keeps a loan, and the one it comes from.
     kept: BTreeSet<(SymbolId, String, String)>,
+    /// A routine and the parameter of a generic type that it lends its own
+    /// values to.
+    lent: BTreeSet<(SymbolId, String)>,
+}
+
+impl Stores {
+    fn len(&self) -> usize {
+        self.kept.len() + self.lent.len()
+    }
 }
 
 /// An argument of a call.
-struct Operand {
+struct Operand<'a> {
+    node: &'a AstNode,
     root: Option<SymbolId>,
     slot: Option<CheckedTypeId>,
     loans: Loans,
@@ -221,17 +278,21 @@ struct Analysis<'a> {
     typed: &'a TypedProgram,
     resolved: &'a ResolvedProgram,
     bindings: &'a BindingIndex<'a>,
-    pointees: &'a ReachCache,
-    components: &'a ReachCache,
+    reached: &'a ReachCache,
+    carried: &'a CarryCache,
     stores: &'a RefCell<Stores>,
     /// The declared routine that is walked.
     current: Option<SymbolId>,
     frames: Vec<Frame<'a>>,
     /// Loans held by operands evaluated before the one being checked.
     temporaries: Vec<Loans>,
-    /// The channel each sender binding was taken from.
-    senders: BTreeMap<SymbolId, SymbolId>,
-    breaks: Vec<Vec<State>>,
+    /// Bindings that a closure captured as a read-only loan.
+    observed: BTreeSet<SymbolId>,
+    /// The frame count at the head of each open loop, and the states that
+    /// leave it by `break`.
+    breaks: Vec<(usize, Vec<State>)>,
+    /// A value is on its way out of the routine.
+    leaving: bool,
     return_type: Option<CheckedTypeId>,
     error_type: Option<CheckedTypeId>,
     statement: Option<&'a AstNode>,
@@ -261,8 +322,8 @@ pub(crate) fn validate_loans(typed: &TypedProgram) -> Vec<TypecheckError> {
             declared.insert(binding_key(origin, &symbol.name), id);
         }
     }
-    let pointees = ReachCache::default();
-    let components = ReachCache::default();
+    let reached = ReachCache::default();
+    let carried = CarryCache::default();
     let mut routines = Vec::new();
     for unit in &resolved.syntax().source_units {
         if unit.kind != ParsedSourceUnitKind::Build {
@@ -281,24 +342,26 @@ pub(crate) fn validate_loans(typed: &TypedProgram) -> Vec<TypecheckError> {
             .filter_map(|&(node, symbol)| Some((symbol?, plain_parameters(node)?)))
             .collect(),
         kept: BTreeSet::new(),
+        lent: BTreeSet::new(),
     });
     // What a routine keeps can depend on the routines that it calls.
     loop {
-        let known = stores.borrow().kept.len();
+        let known = stores.borrow().len();
         let mut errors = Vec::new();
         for &(node, symbol) in &routines {
             let mut analysis = Analysis {
                 typed,
                 resolved,
                 bindings: &bindings,
-                pointees: &pointees,
-                components: &components,
+                reached: &reached,
+                carried: &carried,
                 stores: &stores,
                 current: symbol,
                 frames: Vec::new(),
                 temporaries: Vec::new(),
-                senders: BTreeMap::new(),
+                observed: BTreeSet::new(),
                 breaks: Vec::new(),
+                leaving: false,
                 return_type: None,
                 error_type: None,
                 statement: None,
@@ -307,7 +370,7 @@ pub(crate) fn validate_loans(typed: &TypedProgram) -> Vec<TypecheckError> {
                 errors.push(error);
             }
         }
-        if stores.borrow().kept.len() == known {
+        if stores.borrow().len() == known {
             return errors;
         }
     }
@@ -460,6 +523,53 @@ fn direct_field(node: &AstNode) -> Option<&str> {
     }
 }
 
+/// The first field on the way from the root of a place to it.
+fn first_field(node: &AstNode) -> Option<&str> {
+    match strip_comments(node) {
+        AstNode::FieldAccess { object, field } => match strip_comments(object) {
+            AstNode::Identifier { .. } => Some(field),
+            _ => first_field(object),
+        },
+        AstNode::IndexAccess { container, .. }
+        | AstNode::SliceAccess { container, .. }
+        | AstNode::PatternAccess { container, .. } => first_field(container),
+        AstNode::OwnershipOp { operand, .. } | AstNode::UnaryOp { operand, .. } => {
+            first_field(operand)
+        }
+        _ => None,
+    }
+}
+
+/// The part of a place that its last step is taken from.
+fn outer_place(node: &AstNode) -> Option<&AstNode> {
+    match strip_comments(node) {
+        AstNode::FieldAccess { object, .. } => Some(strip_comments(object)),
+        AstNode::IndexAccess { container, .. }
+        | AstNode::SliceAccess { container, .. }
+        | AstNode::PatternAccess { container, .. } => Some(strip_comments(container)),
+        AstNode::UnaryOp {
+            op: UnaryOperator::Deref,
+            operand,
+        } => Some(strip_comments(operand)),
+        _ => None,
+    }
+}
+
+/// How a message names a place.
+fn place_text(node: &AstNode) -> String {
+    match strip_comments(node) {
+        AstNode::Identifier { name, .. } => name.clone(),
+        AstNode::FieldAccess { object, field } => format!("{}.{field}", place_text(object)),
+        AstNode::IndexAccess { container, .. } => format!("{}[..]", place_text(container)),
+        AstNode::SliceAccess { container, .. } => format!("{}[..]", place_text(container)),
+        AstNode::PatternAccess { container, .. } => format!("{}[]", place_text(container)),
+        AstNode::OwnershipOp { operand, .. } | AstNode::UnaryOp { operand, .. } => {
+            place_text(operand)
+        }
+        _ => "value".to_string(),
+    }
+}
+
 fn case_parts(case: &WhenCase) -> (Option<&AstNode>, &[AstNode]) {
     match case {
         WhenCase::Case { condition, body } => (Some(condition), body),
@@ -514,57 +624,70 @@ impl<'a> Analysis<'a> {
     }
 
     /// Collect the pointees a type's borrows lead to, or every component type.
-    fn reach(&self, type_id: CheckedTypeId, only_pointees: bool) -> Rc<Reach> {
-        let cache = if only_pointees {
-            self.pointees
-        } else {
-            self.components
-        };
-        if let Some(known) = cache.borrow().get(&type_id) {
+    fn reach(&self, type_id: CheckedTypeId, kind: Kind) -> Rc<Reach> {
+        if let Some(known) = self.reached.borrow().get(&(kind, type_id)) {
             return known.clone();
         }
         let mut reach = Reach::default();
-        self.collect_reach(type_id, only_pointees, &mut BTreeSet::new(), &mut reach);
+        self.collect_reach(type_id, kind, &mut BTreeSet::new(), &mut reach);
         let reach = Rc::new(reach);
-        cache.borrow_mut().insert(type_id, reach.clone());
+        self.reached
+            .borrow_mut()
+            .insert((kind, type_id), reach.clone());
         reach
     }
 
     fn collect_reach(
         &self,
         type_id: CheckedTypeId,
-        only_pointees: bool,
+        kind: Kind,
         visited: &mut BTreeSet<CheckedTypeId>,
         reach: &mut Reach,
     ) {
         if !visited.insert(type_id) {
             return;
         }
-        if !only_pointees {
+        if kind != Kind::Pointees {
             reach.types.insert(type_id);
         }
+        match self.typed.type_table().get(type_id) {
+            Some(CheckedType::Declared {
+                kind: crate::DeclaredTypeKind::GenericParameter,
+                ..
+            }) => reach.opaque |= kind != Kind::Pointees,
+            Some(CheckedType::Borrowed { inner, .. }) if kind == Kind::Pointees => {
+                reach.types.insert(*inner);
+                reach
+                    .types
+                    .extend(apparent_type_id(self.typed, *inner).ok());
+            }
+            Some(CheckedType::Borrowed { .. }) if kind == Kind::Stored => return,
+            Some(CheckedType::Routine(_)) | Some(CheckedType::Eventual { .. }) => {
+                reach.opaque = true;
+            }
+            _ => {}
+        }
+        for inner in self.parts(type_id) {
+            self.collect_reach(inner, kind, visited, reach);
+        }
+    }
+
+    /// The types that a value of a type is directly made of or leads to.
+    fn parts(&self, type_id: CheckedTypeId) -> Vec<CheckedTypeId> {
         let mut nested: Vec<CheckedTypeId> = Vec::new();
         nested.extend(self.typed.apparent_type_override(type_id));
         match self.typed.type_table().get(type_id) {
             Some(CheckedType::Declared {
                 kind: crate::DeclaredTypeKind::GenericParameter,
                 ..
-            }) => reach.opaque |= !only_pointees,
+            }) => {}
             Some(CheckedType::Declared { symbol, args, .. }) => {
                 nested.extend(args);
                 if nested.len() == args.len() {
                     nested.extend(self.symbol_type(*symbol));
                 }
             }
-            Some(CheckedType::Borrowed { inner, .. }) => {
-                if only_pointees {
-                    reach.types.insert(*inner);
-                    reach
-                        .types
-                        .extend(apparent_type_id(self.typed, *inner).ok());
-                }
-                nested.push(*inner);
-            }
+            Some(CheckedType::Borrowed { inner, .. }) => nested.push(*inner),
             Some(CheckedType::Array { element_type, .. })
             | Some(CheckedType::Vector { element_type })
             | Some(CheckedType::Sequence { element_type })
@@ -584,19 +707,84 @@ impl<'a> Analysis<'a> {
             Some(CheckedType::Error { inner }) => nested.extend(*inner),
             Some(CheckedType::Record { fields }) => nested.extend(fields.values()),
             Some(CheckedType::Entry { variants }) => nested.extend(variants.values().flatten()),
-            Some(CheckedType::Routine(_)) | Some(CheckedType::Eventual { .. }) => {
-                reach.opaque = true;
+            Some(CheckedType::Routine(_))
+            | Some(CheckedType::Eventual { .. })
+            | Some(CheckedType::ForeignHandle { .. })
+            | Some(CheckedType::Builtin(_))
+            | None => {}
+        }
+        nested
+    }
+
+    /// Whether a value of a type carries a mutable borrow or a sender, not
+    /// counting what lies behind a read-only borrow.
+    fn carries(&self, type_id: CheckedTypeId) -> (bool, bool) {
+        if let Some(known) = self.carried.borrow().get(&type_id) {
+            return *known;
+        }
+        let (mut mutable, mut sender) = (false, false);
+        let (mut open, mut visited) = (vec![type_id], BTreeSet::new());
+        while let Some(part) = open.pop() {
+            if !visited.insert(part) {
+                continue;
             }
-            Some(CheckedType::ForeignHandle { .. }) | Some(CheckedType::Builtin(_)) | None => {}
+            match self.typed.type_table().get(part) {
+                Some(CheckedType::Borrowed { mutable: false, .. }) => continue,
+                Some(CheckedType::Borrowed { .. }) => mutable = true,
+                Some(CheckedType::Channel { .. } | CheckedType::ChannelSender { .. }) => {
+                    sender = true;
+                }
+                _ => {}
+            }
+            open.extend(self.parts(part));
         }
-        for inner in nested {
-            self.collect_reach(inner, only_pointees, visited, reach);
+        self.carried.borrow_mut().insert(type_id, (mutable, sender));
+        (mutable, sender)
+    }
+
+    /// Whether a value of a type has a component of a generic type.
+    fn is_generic(&self, type_id: CheckedTypeId) -> bool {
+        self.reach(type_id, Kind::Components)
+            .types
+            .iter()
+            .any(|part| {
+                matches!(
+                    self.typed.type_table().get(*part),
+                    Some(CheckedType::Declared {
+                        kind: crate::DeclaredTypeKind::GenericParameter,
+                        ..
+                    })
+                )
+            })
+    }
+
+    /// The part of a place that is a read-only borrow, when one leads to it.
+    fn read_only<'n>(&self, place: &'n AstNode) -> Option<&'n AstNode> {
+        let Some(outer) = outer_place(place) else {
+            return self
+                .local_symbol(place)
+                .is_some_and(|symbol| self.observed.contains(&symbol))
+                .then_some(place);
+        };
+        let lent = self
+            .type_of(outer)
+            .and_then(|type_id| self.borrowed(type_id));
+        match lent {
+            Some((_, false)) => Some(outer),
+            _ => self.read_only(outer),
         }
+    }
+
+    /// Whether a mutable borrow leads to a place or is its value.
+    fn behind_borrow(&self, place: &AstNode) -> bool {
+        self.type_of(place)
+            .is_some_and(|type_id| self.borrowed(type_id).is_some())
+            || outer_place(place).is_some_and(|outer| self.behind_borrow(outer))
     }
 
     /// Whether a value of `sink` has room for `loan`.
     fn can_hold(&self, sink: CheckedTypeId, loan: &Loan) -> bool {
-        let pointees = self.reach(sink, true);
+        let pointees = self.reach(sink, Kind::Pointees);
         if pointees.opaque {
             return true;
         }
@@ -606,7 +794,17 @@ impl<'a> Analysis<'a> {
         let Some(owner_type) = loan.owner_type else {
             return true;
         };
-        let components = self.reach(owner_type, false);
+        // What an owned value borrows itself has loans of its own.
+        let owned = loan.span == Span::Owner
+            && loan
+                .owner
+                .is_some_and(|owner| !self.symbol_is_borrowed(owner));
+        let kind = if owned {
+            Kind::Stored
+        } else {
+            Kind::Components
+        };
+        let components = self.reach(owner_type, kind);
         components.opaque
             || pointees
                 .types
@@ -866,15 +1064,20 @@ impl<'a> Analysis<'a> {
             return true;
         };
         fields.get(field).is_none_or(|field| {
-            let reach = self.reach(*field, true);
+            let reach = self.reach(*field, Kind::Pointees);
             reach.opaque || !reach.types.is_empty()
         })
     }
 
-    fn body_use(&self, body: &[AstNode], holder: SymbolId, field: Option<&str>) -> BodyUse {
+    fn body_use<'n>(
+        &self,
+        body: &'n [AstNode],
+        holder: SymbolId,
+        field: Option<&str>,
+    ) -> BodyUse<'n> {
         for statement in body.iter().map(strip_comments) {
             if self.uses(statement, holder, field) {
-                return BodyUse::Used;
+                return BodyUse::Used(statement);
             }
             match statement {
                 AstNode::Return { .. } => return BodyUse::Replaced,
@@ -898,30 +1101,51 @@ impl<'a> Analysis<'a> {
             .is_some_and(|type_id| type_contains_fin(self.typed, type_id))
     }
 
-    /// Whether the loan `holder` keeps in `field` can still be reached.
-    fn is_live(&self, holder: SymbolId, field: Option<&str>, live: &Live<'_>) -> bool {
-        let pending = self
-            .symbol_type(holder)
-            .is_some_and(|type_id| type_is_eventual(self.typed, type_id));
+    /// The use that can still reach the loan `holder` keeps in `field`.
+    fn live_use<'n>(
+        &'n self,
+        holder: SymbolId,
+        field: Option<&str>,
+        live: &'n Live<'_>,
+    ) -> Option<Use<'n>> {
+        if let Some(node) = self.next_use(holder, field, live) {
+            return Some(Use::Node(node));
+        }
         let deferred = self
             .frames
             .iter()
             .flat_map(|frame| &frame.deferred)
-            .any(|block| self.uses(block, holder, field));
-        if pending || deferred || self.finalized(holder) {
-            return true;
+            .find(|block| self.uses(block, holder, field));
+        if let Some(block) = deferred {
+            return Some(Use::Deferred(block));
         }
+        if self.finalized(holder) {
+            return Some(Use::Finalizer);
+        }
+        self.symbol_type(holder)
+            .is_some_and(|type_id| type_is_eventual(self.typed, type_id))
+            .then_some(Use::Pending)
+    }
+
+    /// The first statement after `live` that reaches a held loan.
+    fn next_use<'n>(
+        &self,
+        holder: SymbolId,
+        field: Option<&str>,
+        live: &'n Live<'_>,
+    ) -> Option<&'n AstNode> {
         let mut point = Some(live);
         while let Some(current) = point {
             match &current.rest {
                 Rest::Nodes(nodes) => {
-                    if nodes.iter().any(|node| self.uses(node, holder, field)) {
-                        return true;
+                    let used = nodes.iter().find(|node| self.uses(node, holder, field));
+                    if let Some(node) = used {
+                        return Some(node);
                     }
                 }
                 Rest::Body(body) => match self.body_use(body, holder, field) {
-                    BodyUse::Used => return true,
-                    BodyUse::Replaced => return false,
+                    BodyUse::Used(node) => return Some(node),
+                    BodyUse::Replaced => return None,
                     BodyUse::Untouched => {}
                 },
                 Rest::Loop {
@@ -930,20 +1154,91 @@ impl<'a> Analysis<'a> {
                     depth,
                 } => {
                     let outer = self.frame_of(holder).is_none_or(|frame| frame < *depth);
-                    let tested = match condition {
-                        LoopCondition::Condition(condition) => self.uses(condition, holder, field),
-                        LoopCondition::Iteration { condition, .. } => condition
-                            .as_ref()
-                            .is_some_and(|condition| self.uses(condition, holder, field)),
+                    let test = match condition {
+                        LoopCondition::Condition(condition) => Some(condition.as_ref()),
+                        LoopCondition::Iteration { condition, .. } => condition.as_deref(),
                     };
-                    if outer && (tested || self.body_use(body, holder, field) == BodyUse::Used) {
-                        return true;
+                    if outer {
+                        if let Some(test) = test.filter(|test| self.uses(test, holder, field)) {
+                            return Some(test);
+                        }
+                        if let BodyUse::Used(node) = self.body_use(body, holder, field) {
+                            return Some(node);
+                        }
                     }
                 }
             }
             point = current.next;
         }
-        false
+        None
+    }
+
+    /// The innermost expression of `node` that uses a held loan.
+    fn use_site(
+        &self,
+        node: &AstNode,
+        holder: SymbolId,
+        field: Option<&str>,
+    ) -> Option<SyntaxOrigin> {
+        let mut site = None;
+        node.for_each_child(&mut |child| {
+            if site.is_none() && self.uses(child, holder, field) {
+                site = self.use_site(child, holder, field);
+            }
+        });
+        site.or_else(|| node_origin(self.resolved, node))
+    }
+
+    /// Say who holds `loan`, why it still matters, and what to do about it.
+    fn explain(&self, holder: SymbolId, loan: &Loan, later: Option<&Use<'_>>) -> String {
+        let name = self.name(holder);
+        if loan.owner == Some(holder) {
+            return format!("; one part of '{name}' holds a borrow of another part");
+        }
+        let held = match (loan.span, loan.mutable) {
+            (Span::Copied, _) => "a copy of the mutable borrow in it",
+            (_, true) => "a mutable borrow of it",
+            (_, false) => "a borrow of it",
+        };
+        let (reason, advice) = match later {
+            Some(Use::Deferred(_)) => (
+                "a deferred block still uses it",
+                format!("let '{name}' hold a copy instead"),
+            ),
+            Some(Use::Finalizer) => (
+                "its finalizer still runs",
+                format!("let '{name}' hold a copy instead"),
+            ),
+            Some(Use::Pending) => ("its task is still pending", format!("await '{name}' first")),
+            _ => (
+                "is used later",
+                format!("finish with '{name}' first, or let it hold a copy"),
+            ),
+        };
+        format!("; '{name}' holds {held} and {reason}; {advice}")
+    }
+
+    /// Point at the later use that an error is about.
+    fn with_use(
+        &self,
+        error: TypecheckError,
+        holder: SymbolId,
+        loan: &Loan,
+        later: Option<&Use<'_>>,
+    ) -> TypecheckError {
+        let site = match later {
+            Some(Use::Node(node) | Use::Deferred(node)) => {
+                self.use_site(node, holder, loan.field.as_deref())
+            }
+            _ => None,
+        };
+        match site {
+            Some(site) => {
+                let label = format!("'{}' is still used here", self.name(holder));
+                error.with_related_origin(site, label)
+            }
+            None => error,
+        }
     }
 
     // ---- Accesses and stores ------------------------------------------------
@@ -963,29 +1258,44 @@ impl<'a> Analysis<'a> {
         }
         let blocks = |loan: &Loan| {
             loan.owner == Some(owner)
+                && matches!(loan.span, Span::Owner | Span::Copied)
                 && (access.exclusive() || loan.mutable)
                 && loan.overlaps(place)
         };
-        let in_flight = self
-            .temporaries
-            .iter()
-            .chain(self.frames.iter().flat_map(|frame| &frame.tasks))
-            .flatten()
-            .find(|loan| blocks(loan));
+        // Moving or lending all of an owner takes a borrow of itself along.
+        let whole = access.exclusive() && !matches!(access, Access::Write | Access::Replace);
         let held = || {
             state.held.iter().find_map(|(holder, loans)| {
                 let own = *holder == owner;
                 if own && (borrowed || matches!(access, Access::Replace)) {
                     return None;
                 }
-                loans.iter().find(|loan| {
-                    blocks(loan)
-                        && (own && matches!(access, Access::Move)
-                            || self.is_live(*holder, loan.field.as_deref(), live))
+                loans.iter().filter(|loan| blocks(loan)).find_map(|loan| {
+                    let later = self.live_use(*holder, loan.field.as_deref(), live);
+                    (later.is_some() || own && whole).then_some((loan, *holder, later))
                 })
             })
         };
-        let Some(loan) = in_flight.or_else(held) else {
+        let in_flight = self
+            .temporaries
+            .iter()
+            .flatten()
+            .find(|loan| blocks(loan) && (loan.span != Span::Copied || access.exclusive()));
+        let mut tasks = self.frames.iter().flat_map(|frame| &frame.tasks).flatten();
+        let (loan, holder, detail) = if let Some(loan) = in_flight {
+            let detail = if self.leaving {
+                "; the value that leaves the routine still holds a borrow of it"
+            } else {
+                "; another part of this statement still holds a borrow of it"
+            };
+            (loan, None, detail.to_string())
+        } else if let Some(loan) = tasks.find(|loan| blocks(loan)) {
+            let detail = "; a spawned task holds a borrow of it until this scope ends";
+            (loan, None, detail.to_string())
+        } else if let Some((loan, holder, later)) = held() {
+            let detail = self.explain(holder, loan, later.as_ref());
+            (loan, Some((holder, later)), detail)
+        } else {
             return Ok(());
         };
         let (kind, message, label) = match access {
@@ -1008,16 +1318,131 @@ impl<'a> Analysis<'a> {
                 "borrow created here",
             ),
         };
-        Err(self.error(kind, message, node, loan, label))
+        let error = self.error(kind, message + &detail, node, loan, label);
+        Err(match holder {
+            Some((holder, later)) => self.with_use(error, holder, loan, later.as_ref()),
+            None => error,
+        })
+    }
+
+    /// Refuse a change of a place that a read-only borrow leads to.
+    fn check_writable(&self, place: &AstNode, lent: bool, node: &AstNode) -> Checked<()> {
+        let own = || {
+            let type_id = self.type_of(place).filter(|_| lent)?;
+            let (_, mutable) = self.borrowed(type_id)?;
+            (!mutable).then_some(place)
+        };
+        let Some(lender) = self.read_only(place).or_else(own) else {
+            return Ok(());
+        };
+        let message = format!(
+            "cannot change '{}' through the read-only borrow '{}'; hold a '[mut, bor]' borrow there, or change the owner itself",
+            place_text(place),
+            place_text(lender)
+        );
+        Err(match self.origin(node) {
+            Some(origin) => {
+                TypecheckError::with_origin(TypecheckErrorKind::BorrowMutability, message, origin)
+            }
+            None => TypecheckError::new(TypecheckErrorKind::BorrowMutability, message),
+        })
+    }
+
+    /// Follow a mutable borrow that a transfer copies out of a place. The place
+    /// keeps its borrow too, so it rests while the copy is in use.
+    fn copy_out(
+        &self,
+        node: &AstNode,
+        slot: Option<CheckedTypeId>,
+        loans: &mut Loans,
+    ) -> Checked<()> {
+        let type_id = self.type_of(node);
+        if !slot
+            .or(type_id)
+            .is_some_and(|type_id| self.carries(type_id).0)
+        {
+            return Ok(());
+        }
+        let lent = type_id.and_then(|type_id| self.borrowed(type_id));
+        let lender = match lent {
+            Some((_, false)) => Some(node),
+            _ => self.read_only(node),
+        };
+        if let Some(lender) = lender {
+            let lender = place_text(lender);
+            let taken = match lent {
+                Some((_, false)) => "take a mutable borrow".to_string(),
+                _ => format!("copy the mutable borrow in '{}'", place_text(node)),
+            };
+            let message = format!(
+                "cannot {taken} out of the read-only borrow '{lender}'; use it in place, or lend the owner with '[mut, bor]'"
+            );
+            return Err(match self.origin(node) {
+                Some(origin) => TypecheckError::with_origin(
+                    TypecheckErrorKind::BorrowMutability,
+                    message,
+                    origin,
+                ),
+                None => TypecheckError::new(TypecheckErrorKind::BorrowMutability, message),
+            });
+        }
+        let Some(root) = self.root_symbol(node) else {
+            return Ok(());
+        };
+        let carried = loans
+            .iter()
+            .any(|loan| loan.mutable && loan.span != Span::Copied);
+        if !carried {
+            return Ok(());
+        }
+        let copy = Loan {
+            span: Span::Copied,
+            ..self.loan(root, place_fields(node), true, self.origin(node))
+        };
+        let twice = self.temporaries.iter().flatten().find(|loan| {
+            loan.span == Span::Copied && loan.owner == Some(root) && loan.overlaps(&copy.place)
+        });
+        if let Some(earlier) = twice {
+            let message = format!(
+                "borrow conflicts with an active borrow of the same owner; this statement takes the mutable borrow in '{}' twice",
+                place_text(node)
+            );
+            return Err(self.error(
+                TypecheckErrorKind::BorrowConflict,
+                message,
+                node,
+                earlier,
+                "taken here first",
+            ));
+        }
+        loans.push(copy);
+        Ok(())
+    }
+
+    /// A value that is copied out of a borrowed parameter keeps no part of the
+    /// storage the parameter lends, only the borrows that came with it.
+    fn detach(&self, node: &AstNode, loans: &mut Loans) {
+        let root = self
+            .root_symbol(node)
+            .filter(|root| self.symbol_is_borrowed(*root));
+        for loan in loans {
+            if root.is_some() && loan.owner == root && loan.span == Span::Owner {
+                loan.span = Span::Beyond;
+                loan.place.clear();
+            }
+        }
+    }
+
+    fn is_mutex(&self, symbol: SymbolId) -> bool {
+        self.typed
+            .typed_symbol(symbol)
+            .is_some_and(|symbol| symbol.is_mutex)
     }
 
     /// Whether storage behind `symbol` belongs to the caller.
     fn outlives_routine(&self, symbol: SymbolId) -> bool {
         self.frame_of(symbol) == Some(0)
-            && (self
-                .typed
-                .typed_symbol(symbol)
-                .is_some_and(|symbol| symbol.is_mutex)
+            && (self.is_mutex(symbol)
                 || self
                     .symbol_type(symbol)
                     .and_then(|type_id| self.typed.type_table().get(type_id))
@@ -1032,12 +1457,48 @@ impl<'a> Analysis<'a> {
     }
 
     fn dangling_store(&self, owner: SymbolId, holder: SymbolId) -> String {
+        let (owner, name) = (self.name(owner), self.name(holder));
+        let advice = if self.frame_of(holder) == Some(0) {
+            format!("store a copy, or let the caller of the routine own '{owner}'")
+        } else {
+            format!("store a copy, or declare '{owner}' before '{name}'")
+        };
         format!(
-            "cannot store a borrow of the owned local '{}' in '{}'; the borrow would dangle after '{}' goes out of scope",
-            self.name(owner),
-            self.name(holder),
-            self.name(owner)
+            "cannot store a borrow of the owned local '{owner}' in '{name}'; the borrow would dangle after '{owner}' goes out of scope; {advice}"
         )
+    }
+
+    /// Refuse stored loans of temporaries, and loans of locals that are stored
+    /// `outside` of the routine.
+    fn check_stored(
+        &self,
+        holder: SymbolId,
+        loans: &Loans,
+        outside: bool,
+        node: &AstNode,
+    ) -> Checked<()> {
+        for loan in loans {
+            let message = match loan.owner {
+                None => format!(
+                    "cannot store a borrow of a temporary value in '{}'; the borrow would dangle after the statement ends; bind the value to a name first",
+                    self.name(holder)
+                ),
+                Some(owner)
+                    if outside && loan.span == Span::Owner && !self.symbol_is_borrowed(owner) =>
+                {
+                    self.dangling_store(owner, holder)
+                }
+                Some(_) => continue,
+            };
+            return Err(self.error(
+                TypecheckErrorKind::Ownership,
+                message,
+                node,
+                loan,
+                "borrow created here",
+            ));
+        }
+        Ok(())
     }
 
     /// The single field of a record binding that has room for `loan`.
@@ -1057,17 +1518,40 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    /// Record that `holder` now holds `loans`, following mutable loans to the
-    /// places behind them.
+    /// Record that `holder` now holds `loans`.
     fn store(
         &self,
         state: &mut State,
         holder: SymbolId,
         loans: Loans,
-        overwrite: Overwrite<'_>,
+        (overwrite, reached): (Overwrite<'_>, Reached<'_>),
         node: &AstNode,
     ) -> Checked<()> {
-        let holder = self.senders.get(&holder).copied().unwrap_or(holder);
+        self.store_along(
+            state,
+            holder,
+            loans,
+            (overwrite, reached),
+            node,
+            &mut vec![],
+        )
+    }
+
+    /// Store in `holder` and in the owners it leads to that are not part of
+    /// `trail` yet.
+    fn store_along(
+        &self,
+        state: &mut State,
+        holder: SymbolId,
+        loans: Loans,
+        (overwrite, reached): (Overwrite<'_>, Reached<'_>),
+        node: &AstNode,
+        trail: &mut Vec<SymbolId>,
+    ) -> Checked<()> {
+        if trail.contains(&holder) {
+            return Ok(());
+        }
+        trail.push(holder);
         let holder_type = self.symbol_type(holder);
         let mut loans = self.keep(loans, holder_type);
         for loan in &mut loans {
@@ -1078,44 +1562,21 @@ impl<'a> Analysis<'a> {
             }
         }
         self.record_store(holder, &loans);
-        for loan in &loans {
-            let Some(owner) = loan.owner else {
-                let message = format!(
-                    "cannot store a borrow of a temporary value in '{}'; the borrow would dangle after the statement ends",
-                    self.name(holder)
-                );
-                return Err(self.error(
-                    TypecheckErrorKind::Ownership,
-                    message,
-                    node,
-                    loan,
-                    "borrow created here",
-                ));
-            };
-            if self.outlives_routine(holder) && !self.symbol_is_borrowed(owner) {
-                return Err(self.error(
-                    TypecheckErrorKind::Ownership,
-                    self.dangling_store(owner, holder),
-                    node,
-                    loan,
-                    "borrow created here",
-                ));
-            }
+        self.check_stored(holder, &loans, self.outlives_routine(holder), node)?;
+        if let Reached::Behind(field) = reached {
+            let sinks = state.held.get(&holder).cloned().unwrap_or_default();
+            let given = untagged(loans.clone());
+            self.store_behind(state, &sinks, field, &given, node, trail)?;
         }
-        if matches!(overwrite, Overwrite::Nothing | Overwrite::Field(_)) {
-            let behind: Vec<SymbolId> = state
-                .held
-                .get(&holder)
-                .into_iter()
-                .flatten()
-                .filter(|loan| loan.mutable && loan.owner != Some(holder))
-                .filter_map(|loan| loan.owner)
-                .collect();
-            if self.symbol_is_borrowed(holder) {
-                for owner in behind {
-                    self.store(state, owner, loans.clone(), Overwrite::Nothing, node)?;
-                }
-            }
+        // Nothing can be read back through a sender.
+        let sends = holder_type.is_some_and(|type_id| {
+            matches!(
+                self.typed.type_table().get(type_id),
+                Some(CheckedType::ChannelSender { .. })
+            )
+        });
+        if sends && matches!(reached, Reached::Behind(_)) {
+            return Ok(());
         }
         let held = state.held.entry(holder).or_default();
         match overwrite {
@@ -1128,6 +1589,171 @@ impl<'a> Analysis<'a> {
             state.held.remove(&holder);
         }
         Ok(())
+    }
+
+    /// Store `given` in the owners that the mutable loans and senders among
+    /// `sinks` lead to.
+    fn store_behind(
+        &self,
+        state: &mut State,
+        sinks: &Loans,
+        field: Option<&str>,
+        given: &Loans,
+        node: &AstNode,
+        trail: &mut Vec<SymbolId>,
+    ) -> Checked<()> {
+        for sink in sinks {
+            let Some(owner) = sink.owner else {
+                continue;
+            };
+            let elsewhere = match (field, &sink.field) {
+                (Some(field), Some(held)) => field != held,
+                _ => false,
+            };
+            if elsewhere || !self.is_sink(sink) {
+                continue;
+            }
+            match sink.span {
+                Span::Copied => {}
+                Span::Beyond => {
+                    let kept = self.keep(given.clone(), self.symbol_type(owner));
+                    self.record_store(owner, &kept);
+                    self.check_stored(owner, &kept, true, node)?;
+                }
+                Span::Owner | Span::Sender => {
+                    let mut kept = given.clone();
+                    kept.retain(|loan| loan.owner != Some(owner));
+                    let into = (Overwrite::Nothing, Reached::Behind(None));
+                    self.store_along(state, owner, kept, into, node, trail)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether something can be stored in the owner of `loan` through it.
+    fn is_sink(&self, loan: &Loan) -> bool {
+        loan.mutable
+            || loan.span == Span::Sender
+            || loan.owner.is_some_and(|owner| self.is_mutex(owner))
+    }
+
+    /// Store what a call is given in the places that `sink` lets it write.
+    fn hand_over(&self, state: &mut State, sink: &Operand<'_>, mut given: Loans) -> Checked<()> {
+        let through = sink.slot.and_then(|slot| self.borrowed(slot));
+        let channel = sink.slot.is_some_and(|slot| {
+            matches!(
+                self.typed.type_table().get(slot),
+                Some(CheckedType::Channel { .. } | CheckedType::ChannelSender { .. })
+            )
+        });
+        if through.is_some_and(|(_, mutable)| !mutable) || given.is_empty() {
+            return Ok(());
+        }
+        let direct = sink
+            .root
+            .filter(|root| through.is_some() || channel || self.is_mutex(*root));
+        if let Some(root) = direct {
+            given.retain(|loan| {
+                loan.owner != Some(root)
+                    && through.is_none_or(|(inner, _)| self.can_hold(inner, loan))
+            });
+            if given.is_empty() {
+                return Ok(());
+            }
+            let into = Reached::Behind(first_field(sink.node));
+            return self.store(state, root, given, (Overwrite::Nothing, into), sink.node);
+        }
+        if sink
+            .slot
+            .is_some_and(|slot| self.carries(slot) == (false, false))
+        {
+            return Ok(());
+        }
+        self.store_behind(state, &sink.loans, None, &given, sink.node, &mut vec![])
+    }
+
+    /// The parameters whose types the caller of a generic routine chooses.
+    fn open_parameters(&self) -> Vec<String> {
+        let parameters = self.frames.first().map(|frame| frame.symbols.as_slice());
+        parameters
+            .unwrap_or_default()
+            .iter()
+            .filter(|symbol| {
+                self.symbol_type(**symbol)
+                    .is_some_and(|type_id| self.is_generic(type_id))
+            })
+            .map(|symbol| self.name(*symbol).to_string())
+            .collect()
+    }
+
+    /// Remember what a generic routine hands to a value of an open type, which
+    /// may keep it behind a mutable borrow that only the caller knows of.
+    fn hand_to_open(&self, given: &Loans, lends: bool) {
+        let Some(routine) = self.current else {
+            return;
+        };
+        let local = |loan: &Loan| {
+            loan.owner
+                .is_none_or(|owner| loan.span == Span::Owner && !self.symbol_is_borrowed(owner))
+        };
+        let lends = lends || given.iter().any(local);
+        let mut stores = self.stores.borrow_mut();
+        for open in self.open_parameters() {
+            for owner in given.iter().filter_map(|loan| loan.owner) {
+                if self.frame_of(owner) == Some(0) && self.name(owner) != open {
+                    let from = self.name(owner).to_string();
+                    stores.kept.insert((routine, open.clone(), from));
+                }
+            }
+            if lends {
+                stores.lent.insert((routine, open));
+            }
+        }
+    }
+
+    /// Refuse a value that holds a mutable borrow where a generic routine lends
+    /// its own values to it.
+    fn check_open(&self, callee: Option<SymbolId>, sink: &Operand<'_>) -> Checked<()> {
+        let (Some(callee), Some(param), Some(slot)) = (callee, &sink.param, sink.slot) else {
+            return Ok(());
+        };
+        let (known, lent) = {
+            let stores = self.stores.borrow();
+            (
+                stores.known.contains_key(&callee),
+                stores.lent.contains(&(callee, param.clone())),
+            )
+        };
+        let constrained = || {
+            self.typed
+                .typed_symbol(callee)
+                .is_some_and(|symbol| !symbol.generic_constraints.is_empty())
+        };
+        if !lent && (known || !constrained()) {
+            return Ok(());
+        }
+        if self.is_generic(slot) {
+            self.hand_to_open(&Loans::new(), true);
+        }
+        if self.carries(slot) == (false, false) || self.holds_no_borrow(slot) {
+            return Ok(());
+        }
+        let Some(loan) = sink.loans.iter().find(|loan| self.is_sink(loan)) else {
+            return Ok(());
+        };
+        let message = format!(
+            "cannot pass '{}' as '{param}' of '{}': the generic routine lends values of its own to it, and they could be kept behind the mutable borrow it holds",
+            place_text(sink.node),
+            self.name(callee)
+        );
+        Err(self.error(
+            TypecheckErrorKind::Ownership,
+            message,
+            sink.node,
+            loan,
+            "mutable borrow created here",
+        ))
     }
 
     /// Remember which parameters end up holding loans of other ones.
@@ -1149,12 +1775,17 @@ impl<'a> Analysis<'a> {
     /// Whether a value of a type has no room for a borrow.
     fn holds_no_borrow(&self, type_id: CheckedTypeId) -> bool {
         let inner = self.borrowed(type_id).map_or(type_id, |(inner, _)| inner);
-        let reach = self.reach(inner, true);
+        let reach = self.reach(inner, Kind::Pointees);
         !reach.opaque && reach.types.is_empty()
     }
 
     /// Whether a routine is known not to keep one argument in another.
-    fn leaves_apart(&self, callee: Option<SymbolId>, sink: &Operand, given: &Operand) -> bool {
+    fn leaves_apart(
+        &self,
+        callee: Option<SymbolId>,
+        sink: &Operand<'_>,
+        given: &Operand<'_>,
+    ) -> bool {
         let (Some(callee), Some(into), Some(from)) = (callee, &sink.param, &given.param) else {
             return false;
         };
@@ -1183,12 +1814,13 @@ impl<'a> Analysis<'a> {
                 .is_some_and(|owner| self.frame_of(owner).is_none())
         };
         for (holder, loans) in &state.held {
-            for loan in loans.iter().filter(|loan| gone(loan)) {
+            let dangling = |loan: &&Loan| loan.span == Span::Owner && gone(loan);
+            for loan in loans.iter().filter(dangling) {
                 let Some(owner) = loan.owner.filter(|owner| !self.symbol_is_borrowed(*owner))
                 else {
                     continue;
                 };
-                if self.is_live(*holder, loan.field.as_deref(), live) {
+                if let Some(later) = self.live_use(*holder, loan.field.as_deref(), live) {
                     let message = self.dangling_store(owner, *holder);
                     let error = match (loan.origin.clone(), node) {
                         (Some(origin), _) => TypecheckError::with_origin(
@@ -1205,7 +1837,7 @@ impl<'a> Analysis<'a> {
                         ),
                         (None, None) => TypecheckError::new(TypecheckErrorKind::Ownership, message),
                     };
-                    return Err(error);
+                    return Err(self.with_use(error, *holder, loan, Some(&later)));
                 }
             }
         }
@@ -1258,6 +1890,25 @@ impl<'a> Analysis<'a> {
             {
                 let loan = self.loan(symbol.id, Vec::new(), mutable, None);
                 state.held.insert(symbol.id, vec![loan]);
+            } else if self
+                .symbol_type(symbol.id)
+                .is_some_and(|type_id| self.carries(type_id) != (false, false))
+            {
+                let loan = Loan {
+                    span: Span::Beyond,
+                    ..self.loan(symbol.id, Vec::new(), true, None)
+                };
+                state.held.insert(symbol.id, vec![loan]);
+            }
+        }
+        if let AstNode::AnonymousFun { captures, .. } | AstNode::AnonymousPro { captures, .. } =
+            node
+        {
+            for capture in captures {
+                let observes =
+                    capture.operation == Some(OwnershipOption::Borrow) && !capture.mutable;
+                self.observed
+                    .extend(self.named_local(&capture.name).filter(|_| observes));
             }
         }
         self.block(
@@ -1279,6 +1930,7 @@ impl<'a> Analysis<'a> {
         origin: Option<SyntaxOrigin>,
     ) -> Loan {
         Loan {
+            span: Span::Owner,
             owner: Some(owner),
             owner_type: self.symbol_type(owner),
             mutable,
@@ -1332,6 +1984,57 @@ impl<'a> Analysis<'a> {
         Ok(result)
     }
 
+    /// Run the deferred blocks of the frames from `depth` on, innermost first,
+    /// while a value that holds `leaving` is on its way out.
+    fn run_deferred(
+        &mut self,
+        depth: usize,
+        leaving: Loans,
+        reported: bool,
+        state: &mut State,
+        live: &Live<'_>,
+    ) -> Checked<()> {
+        let registered: Vec<_> = self.frames[depth..]
+            .iter()
+            .map(|frame| frame.deferred.clone())
+            .collect();
+        self.temporaries.push(leaving);
+        for index in (depth..self.frames.len()).rev() {
+            while let Some(block) = self.frames[index].deferred.pop() {
+                let body = match block {
+                    AstNode::Dfr { body, .. } => body,
+                    AstNode::Edf { body, .. } if reported => body,
+                    _ => continue,
+                };
+                let before = state.clone();
+                self.block(body, Vec::new(), None, Want::Nothing, state, live)?;
+                if state.dead {
+                    *state = before;
+                }
+            }
+        }
+        self.temporaries.pop();
+        for (frame, deferred) in self.frames[depth..].iter_mut().zip(registered) {
+            frame.deferred = deferred;
+        }
+        Ok(())
+    }
+
+    /// Leave the routine with a value that holds `loans`.
+    fn leave(&mut self, loans: Loans, reported: bool, state: &mut State) -> Checked<()> {
+        let mut last = state.clone();
+        let mut lent = loans;
+        lent.retain(|loan| loan.span == Span::Owner);
+        for loan in &mut lent {
+            loan.mutable = false;
+        }
+        let outer = std::mem::replace(&mut self.leaving, true);
+        self.run_deferred(0, lent, reported, &mut last, &Live::end())?;
+        self.leaving = outer;
+        state.dead = true;
+        Ok(())
+    }
+
     /// Run deferred blocks, then refuse loans the closing scope leaves behind.
     fn close_scope(
         &mut self,
@@ -1340,30 +2043,21 @@ impl<'a> Analysis<'a> {
         state: &mut State,
         live: &Live<'_>,
     ) -> Checked<()> {
-        while let Some(block) = self
-            .frames
-            .last_mut()
-            .and_then(|frame| frame.deferred.pop())
-        {
-            if let AstNode::Dfr { body, .. } | AstNode::Edf { body, .. } = block {
-                let mut replay = state.clone();
-                replay.dead = false;
-                self.block(body, Vec::new(), None, Want::Nothing, &mut replay, live)?;
-                if !state.dead {
-                    *state = State::join(vec![std::mem::take(state), replay]);
-                }
-            }
+        if !state.dead {
+            self.run_deferred(self.frames.len() - 1, result.clone(), false, state, live)?;
         }
         let Some(frame) = self.frames.last() else {
             return Ok(());
         };
         for loan in result {
-            let local = loan
-                .owner
-                .filter(|owner| frame.symbols.contains(owner) && !self.symbol_is_borrowed(*owner));
+            let local = loan.owner.filter(|owner| {
+                loan.span == Span::Owner
+                    && frame.symbols.contains(owner)
+                    && !self.symbol_is_borrowed(*owner)
+            });
             if let (Some(owner), Some(node)) = (local, node) {
                 let message = format!(
-                    "cannot yield a borrow of the owned local '{}'; the borrow would dangle after its scope ends",
+                    "cannot yield a borrow of the owned local '{}'; the borrow would dangle after its scope ends; declare it outside of the scope, or yield a copy",
                     self.name(owner)
                 );
                 return Err(self.error(
@@ -1382,9 +2076,9 @@ impl<'a> Analysis<'a> {
                 continue;
             }
             for loan in state.held.get(holder).into_iter().flatten() {
-                let later = loan
-                    .owner
-                    .filter(|owner| frame.symbols[index + 1..].contains(owner));
+                let later = loan.owner.filter(|owner| {
+                    loan.span == Span::Owner && frame.symbols[index + 1..].contains(owner)
+                });
                 if let (Some(owner), Some(node)) = (later, node) {
                     return Err(self.error(
                         TypecheckErrorKind::Ownership,
@@ -1412,8 +2106,9 @@ impl<'a> Analysis<'a> {
         {
             let message = match loan.owner {
                 None => format!(
-                    "cannot {verb} a borrow of a temporary value; the borrow would dangle after the routine {ends}"
+                    "cannot {verb} a borrow of a temporary value; the borrow would dangle after the routine {ends}; {verb} the value itself"
                 ),
+                Some(_) if matches!(loan.span, Span::Copied | Span::Sender) => continue,
                 Some(owner) if self.symbol_is_borrowed(owner) => {
                     let expected = slot.and_then(|slot| self.lifetime(slot));
                     let actual = self
@@ -1430,9 +2125,10 @@ impl<'a> Analysis<'a> {
                         actual.unwrap_or("anonymous")
                     )
                 }
+                Some(_) if loan.span == Span::Beyond => continue,
                 Some(owner) => format!(
-                    "cannot {verb} a borrow of the owned local '{}'; the borrow would dangle after the routine {ends}",
-                    self.name(owner)
+                    "cannot {verb} a borrow of the owned local '{name}'; the borrow would dangle after the routine {ends}; {verb} the value itself, or take '{name}' as a '[bor]' parameter",
+                    name = self.name(owner)
                 ),
             };
             return Err(self.error(
@@ -1457,7 +2153,7 @@ impl<'a> Analysis<'a> {
             other => self.type_of(other).is_some_and(|type_id| {
                 self.expected_borrow(type_id).is_none()
                     && type_id != self.typed.builtin_types().never
-                    && !self.reach(type_id, true).opaque
+                    && !self.reach(type_id, Kind::Pointees).opaque
             }),
         }
     }
@@ -1491,7 +2187,7 @@ impl<'a> Analysis<'a> {
             }
         }
         match node {
-            AstNode::Identifier { .. } => self.read_binding(node, want, state, live),
+            AstNode::Identifier { .. } => self.read_binding(node, expected, want, state, live),
             AstNode::FieldAccess { object, field } => {
                 let loans = match self.field_root(node) {
                     Some(symbol) => {
@@ -1503,12 +2199,14 @@ impl<'a> Analysis<'a> {
                 };
                 let type_id = self.type_of(node);
                 self.take_place(node, type_id, want, state, live)?;
-                Ok(untagged(self.keep(loans, type_id)))
+                let loans = untagged(self.keep(loans, type_id));
+                self.read_out(node, loans, expected, want)
             }
             AstNode::IndexAccess { container, index } => {
                 let loans = self.eval(container, None, Want::Read, state, live)?;
                 self.eval(index, None, Want::Read, state, live)?;
-                Ok(untagged(self.keep(loans, self.type_of(node))))
+                let loans = untagged(self.keep(loans, self.type_of(node)));
+                self.read_out(node, loans, expected, want)
             }
             AstNode::SliceAccess {
                 container,
@@ -1530,14 +2228,22 @@ impl<'a> Analysis<'a> {
                 for pattern in patterns {
                     self.eval(pattern, None, Want::Read, state, live)?;
                 }
-                Ok(untagged(self.keep(loans, self.type_of(node))))
+                let loans = untagged(self.keep(loans, self.type_of(node)));
+                self.read_out(node, loans, expected, want)
             }
-            AstNode::ChannelAccess { channel, .. } => {
-                self.eval(channel, None, Want::Read, state, live)
+            AstNode::ChannelAccess { channel, endpoint } => {
+                let mut loans = self.eval(channel, None, Want::Read, state, live)?;
+                if let (ChannelEndpoint::Tx, Some(symbol)) = (endpoint, self.root_symbol(channel)) {
+                    loans = vec![Loan {
+                        span: Span::Sender,
+                        ..self.loan(symbol, Vec::new(), false, self.origin(node))
+                    }];
+                }
+                Ok(loans)
             }
             AstNode::OwnershipOp {
                 options, operand, ..
-            } => self.eval_ownership(node, options, operand, state, live),
+            } => self.eval_ownership(node, options, operand, expected, state, live),
             AstNode::UnaryOp { op, operand } => match op {
                 UnaryOperator::GiveBack => {
                     if let Some(symbol) = self.local_symbol(operand) {
@@ -1555,7 +2261,8 @@ impl<'a> Analysis<'a> {
                 }
                 UnaryOperator::Deref => {
                     let loans = self.eval(operand, None, Want::Read, state, live)?;
-                    Ok(untagged(self.keep(loans, self.type_of(node))))
+                    let loans = untagged(self.keep(loans, self.type_of(node)));
+                    self.read_out(node, loans, expected, want)
                 }
             },
             AstNode::BinaryOp { op, left, right } => {
@@ -1597,13 +2304,21 @@ impl<'a> Analysis<'a> {
                 Ok(untagged(loans))
             }
             AstNode::AnonymousFun { captures, .. } | AstNode::AnonymousPro { captures, .. } => {
-                self.eval_captures(node, captures, state, live)
+                self.eval_captures(node, captures, false, state, live)
             }
             AstNode::Spawn { task, detached } => {
-                let loans = self.eval(task, None, Want::Nothing, state, live)?;
+                let loans = match strip_comments(task) {
+                    routine @ (AstNode::AnonymousFun { captures, .. }
+                    | AstNode::AnonymousPro { captures, .. }) => {
+                        self.eval_captures(routine, captures, true, state, live)?
+                    }
+                    task => self.eval(task, None, Want::Nothing, state, live)?,
+                };
                 let escaping = loans.iter().find(|loan| {
-                    loan.owner
-                        .is_none_or(|owner| !self.symbol_is_borrowed(owner))
+                    loan.span != Span::Sender
+                        && loan
+                            .owner
+                            .is_none_or(|owner| !self.symbol_is_borrowed(owner))
                 });
                 if let (true, Some(loan)) = (*detached, escaping) {
                     return Err(self.error(
@@ -1675,14 +2390,8 @@ impl<'a> Analysis<'a> {
                 };
                 if let Some(symbol) = symbol {
                     self.declare(symbol);
-                    if let Some(AstNode::ChannelAccess { channel, .. }) =
-                        value.as_deref().map(strip_comments)
-                    {
-                        if let Some(channel) = self.root_symbol(channel) {
-                            self.senders.insert(symbol, channel);
-                        }
-                    }
-                    self.store(state, symbol, loans, Overwrite::All, node)?;
+                    let into = (Overwrite::All, Reached::Holder);
+                    self.store(state, symbol, loans, into, node)?;
                 }
                 Ok(Loans::new())
             }
@@ -1697,7 +2406,8 @@ impl<'a> Analysis<'a> {
                         if let Some(symbol) = self.binding(name, *syntax_id) {
                             self.declare(symbol);
                             let loans = untagged(loans.clone());
-                            self.store(state, symbol, loans, Overwrite::All, node)?;
+                            let into = (Overwrite::All, Reached::Holder);
+                            self.store(state, symbol, loans, into, node)?;
                         }
                     }
                 }
@@ -1712,13 +2422,20 @@ impl<'a> Analysis<'a> {
                     let loans =
                         self.eval(value, self.return_type, Want::Take, state, &Live::end())?;
                     self.check_exit(Exit::Return, &loans, value)?;
+                    let loans = self.keep(loans, self.return_type);
+                    self.leave(loans, false, state)?;
+                } else {
+                    self.leave(Loans::new(), false, state)?;
                 }
-                state.dead = true;
                 Ok(Loans::new())
             }
             AstNode::Break => {
-                if let Some(paths) = self.breaks.last_mut() {
-                    paths.push(state.clone());
+                if let Some(depth) = self.breaks.last().map(|(depth, _)| *depth) {
+                    let mut path = state.clone();
+                    self.run_deferred(depth, Loans::new(), false, &mut path, live)?;
+                    if let Some((_, paths)) = self.breaks.last_mut() {
+                        paths.push(path);
+                    }
                 }
                 state.dead = true;
                 Ok(Loans::new())
@@ -1756,9 +2473,25 @@ impl<'a> Analysis<'a> {
         loans
     }
 
+    /// Finish reading a value out of a place.
+    fn read_out(
+        &self,
+        node: &AstNode,
+        mut loans: Loans,
+        slot: Option<CheckedTypeId>,
+        want: Want,
+    ) -> Checked<Loans> {
+        self.detach(node, &mut loans);
+        if want == Want::Take {
+            self.copy_out(node, slot, &mut loans)?;
+        }
+        Ok(loans)
+    }
+
     fn read_binding(
         &mut self,
         node: &AstNode,
+        slot: Option<CheckedTypeId>,
         want: Want,
         state: &mut State,
         live: &Live<'_>,
@@ -1775,7 +2508,14 @@ impl<'a> Analysis<'a> {
             return Ok(state.held.remove(&symbol).unwrap_or_default());
         }
         self.access(state, live, (symbol, &[]), Access::Read, node)?;
-        Ok(state.held.get(&symbol).cloned().unwrap_or_default())
+        let mut loans = state.held.get(&symbol).cloned().unwrap_or_default();
+        if want == Want::Take {
+            if slot.is_some_and(|slot| self.expected_borrow(slot).is_none()) {
+                self.detach(node, &mut loans);
+            }
+            self.copy_out(node, slot, &mut loans)?;
+        }
+        Ok(loans)
     }
 
     /// Check a move-only place that a transfer takes out of its owner.
@@ -1816,6 +2556,7 @@ impl<'a> Analysis<'a> {
                 || is_borrow(place);
             if !reborrow {
                 loans.push(Loan {
+                    span: Span::Owner,
                     owner: None,
                     owner_type,
                     mutable,
@@ -1831,11 +2572,19 @@ impl<'a> Analysis<'a> {
         };
         let fields = place_fields(place);
         let access = Access::Borrow { mutable };
+        if mutable {
+            self.check_writable(place, true, node)?;
+        }
         self.access(state, live, (symbol, &fields), access, node)?;
         let mut loans = match strip_comments(place) {
             AstNode::Identifier { .. } => state.held.get(&symbol).cloned().unwrap_or_default(),
             _ => self.eval(place, None, Want::Read, state, live)?,
         };
+        if !mutable {
+            for loan in &mut loans {
+                loan.mutable = false;
+            }
+        }
         loans.push(self.loan(symbol, fields, mutable, origin));
         Ok(untagged(loans))
     }
@@ -1845,6 +2594,7 @@ impl<'a> Analysis<'a> {
         node: &'a AstNode,
         options: &[OwnershipOption],
         operand: &'a AstNode,
+        slot: Option<CheckedTypeId>,
         state: &mut State,
         live: &Live<'_>,
     ) -> Checked<Loans> {
@@ -1854,7 +2604,13 @@ impl<'a> Analysis<'a> {
         }
         let consumes = has(OwnershipOption::Move) || has(OwnershipOption::Finalize);
         if !consumes {
-            return self.eval(operand, None, Want::Read, state, live);
+            let mut loans = self.eval(operand, None, Want::Read, state, live)?;
+            // Without a borrowed slot, a copy of a borrow is a copy of its value.
+            let place = self.type_of(operand);
+            if slot.is_some() || place.is_none_or(|place| self.borrowed(place).is_none()) {
+                self.copy_out(operand, slot, &mut loans)?;
+            }
+            return Ok(loans);
         }
         let loans = match (self.local_symbol(operand), self.root_symbol(operand)) {
             (Some(symbol), _) => {
@@ -1893,13 +2649,14 @@ impl<'a> Analysis<'a> {
         match op {
             BinaryOperator::Pipe => {
                 let mut loans = self.eval(left, None, Want::Take, state, &before_right)?;
+                let sent = untagged(loans.clone());
                 self.temporaries.push(loans.clone());
                 let outcome = self.eval(right, None, Want::Read, state, live);
                 self.temporaries.pop();
                 add_loans(&mut loans, outcome?);
                 if let Some(channel) = self.root_symbol(right) {
-                    let sent = untagged(loans.clone());
-                    self.store(state, channel, sent, Overwrite::Nothing, left)?;
+                    let into = (Overwrite::Nothing, Reached::Behind(None));
+                    self.store(state, channel, sent, into, left)?;
                 }
                 Ok(loans)
             }
@@ -2041,6 +2798,7 @@ impl<'a> Analysis<'a> {
         &mut self,
         node: &AstNode,
         captures: &[RoutineCapture],
+        task: bool,
         state: &mut State,
         live: &Live<'_>,
     ) -> Checked<Loans> {
@@ -2051,7 +2809,33 @@ impl<'a> Analysis<'a> {
             else {
                 continue;
             };
-            let held = state.held.get(&symbol).cloned().unwrap_or_default();
+            let mut held = state.held.get(&symbol).cloned().unwrap_or_default();
+            let carries = self
+                .symbol_type(symbol)
+                .filter(|type_id| self.borrowed(*type_id).is_none())
+                .is_some_and(|type_id| self.carries(type_id) != (false, false));
+            if carries && !task && operation != OwnershipOption::Borrow {
+                let message = format!(
+                    "a routine value cannot capture '{name}', which holds a mutable borrow or a sender that every call would share; observe it with '{name}[bor]', or pass it as a parameter",
+                    name = capture.name
+                );
+                return Err(match self.origin(node) {
+                    Some(origin) => {
+                        TypecheckError::with_origin(TypecheckErrorKind::Ownership, message, origin)
+                    }
+                    None => TypecheckError::new(TypecheckErrorKind::Ownership, message),
+                });
+            }
+            let shared = self
+                .symbol_type(symbol)
+                .and_then(|type_id| self.borrowed(type_id))
+                .is_some_and(|(_, mutable)| mutable);
+            if shared && !task && operation != OwnershipOption::Borrow {
+                loans.push(Loan {
+                    span: Span::Copied,
+                    ..self.loan(symbol, Vec::new(), true, self.origin(node))
+                });
+            }
             match operation {
                 OwnershipOption::Move => {
                     self.access(state, live, (symbol, &[]), Access::Move, node)?;
@@ -2062,6 +2846,9 @@ impl<'a> Analysis<'a> {
                     let access = Access::Borrow { mutable };
                     self.access(state, live, (symbol, &[]), access, node)?;
                     loans.push(self.loan(symbol, Vec::new(), mutable, self.origin(node)));
+                    for loan in &mut held {
+                        loan.mutable = loan.mutable && mutable;
+                    }
                 }
                 _ => self.access(state, live, (symbol, &[]), Access::Read, node)?,
             }
@@ -2092,8 +2879,12 @@ impl<'a> Analysis<'a> {
                 for arg in args {
                     let loans = self.eval(arg, self.error_type, Want::Take, state, &Live::end())?;
                     self.check_exit(Exit::Report, &loans, arg)?;
+                    let loans = self.keep(loans, self.error_type);
+                    self.leave(loans, true, state)?;
                 }
-                state.dead = true;
+                if args.is_empty() {
+                    self.leave(Loans::new(), true, state)?;
+                }
                 Ok(Loans::new())
             }
             AstNode::FunctionCall {
@@ -2108,7 +2899,9 @@ impl<'a> Analysis<'a> {
                         let value = self.eval(arg, None, Want::Read, state, live)?;
                         add_loans(&mut loans, value);
                     }
-                    state.dead = state.dead || name == "panic";
+                    if name == "panic" {
+                        self.leave(Loans::new(), false, state)?;
+                    }
                     return Ok(loans);
                 }
                 let callee =
@@ -2149,6 +2942,7 @@ impl<'a> Analysis<'a> {
                         method,
                         type_id: receiver_type,
                         consumed: !constraint,
+                        open: constraint,
                     };
                     return self.eval_arguments(
                         Some(target),
@@ -2233,6 +3027,7 @@ impl<'a> Analysis<'a> {
             method,
             mutable: true,
         };
+        self.check_writable(object, true, node)?;
         self.temporaries.push(stored.clone());
         let place = (root, &place_fields(object)[..]);
         let conflict = self.access(state, live, place, access, node);
@@ -2244,8 +3039,13 @@ impl<'a> Analysis<'a> {
         } else {
             Overwrite::Nothing
         };
+        let reached = if self.behind_borrow(object) {
+            Reached::Behind(first_field(object))
+        } else {
+            Reached::Holder
+        };
         if !self.symbol_is_borrowed(root) || !stored.is_empty() {
-            self.store(state, root, stored, overwrite, node)?;
+            self.store(state, root, stored, (overwrite, reached), node)?;
         }
         Ok(loans)
     }
@@ -2311,7 +3111,7 @@ impl<'a> Analysis<'a> {
         live: &Live<'_>,
     ) -> Checked<Loans> {
         let depth = self.temporaries.len();
-        let mut operands: Vec<Operand> = Vec::new();
+        let mut operands: Vec<Operand<'_>> = Vec::new();
         let outcome = (|| {
             for (index, arg) in args.iter().enumerate() {
                 let mut later: Vec<&AstNode> = args[index + 1..].iter().collect();
@@ -2330,6 +3130,7 @@ impl<'a> Analysis<'a> {
                 let lent = ownership(value).map_or(value, |(_, operand)| operand);
                 self.temporaries.push(loans.clone());
                 operands.push(Operand {
+                    node: lent,
                     root: self.root_symbol(lent),
                     slot,
                     loans,
@@ -2340,8 +3141,9 @@ impl<'a> Analysis<'a> {
                 let loans = self.eval_receiver(receiver, state, live)?;
                 let lent = ownership(receiver.object).map_or(receiver.object, |(_, place)| place);
                 operands.push(Operand {
+                    node: lent,
                     root: self.root_symbol(lent),
-                    slot: receiver.type_id,
+                    slot: receiver.type_id.or_else(|| self.type_of(lent)),
                     loans,
                     param: None,
                 });
@@ -2351,28 +3153,25 @@ impl<'a> Analysis<'a> {
         self.temporaries.truncate(depth);
         outcome?;
 
-        for index in 0..operands.len() {
-            let (Some(root), Some((inner, true))) = (
-                operands[index].root,
-                operands[index].slot.and_then(|slot| self.borrowed(slot)),
-            ) else {
-                continue;
-            };
-            let mut stored = Loans::new();
+        let open = receiver.as_ref().is_some_and(|receiver| receiver.open);
+        for (index, sink) in operands.iter().enumerate() {
+            self.check_open(callee, sink)?;
+            let mut given = Loans::new();
             for (other, operand) in operands.iter().enumerate() {
-                if other != index && !self.leaves_apart(callee, &operands[index], operand) {
-                    add_loans(&mut stored, untagged(operand.loans.clone()));
+                if other != index && !self.leaves_apart(callee, sink, operand) {
+                    add_loans(&mut given, untagged(operand.loans.clone()));
                 }
             }
-            stored.retain(|loan| loan.owner != Some(root) && self.can_hold(inner, loan));
-            if !stored.is_empty() {
-                let node = args
-                    .first()
-                    .or(receiver.as_ref().map(|receiver| receiver.object));
-                if let Some(node) = node {
-                    self.store(state, root, stored, Overwrite::Nothing, node)?;
-                }
+            given.retain(|loan| matches!(loan.span, Span::Owner | Span::Beyond));
+            let receives = open && index + 1 == operands.len();
+            let generic = [sink.slot, self.type_of(sink.node)]
+                .into_iter()
+                .flatten()
+                .any(|type_id| self.is_generic(type_id));
+            if !given.is_empty() && (receives || generic) {
+                self.hand_to_open(&given, false);
             }
+            self.hand_over(state, sink, given)?;
         }
 
         let lifetime = signature
@@ -2407,7 +3206,7 @@ impl<'a> Analysis<'a> {
             } else {
                 Want::Read
             };
-            return self.eval(object, None, want, state, live);
+            return self.eval(object, receiver.type_id, want, state, live);
         };
         if let Some(root) = self.root_symbol(object) {
             let access = Access::Receiver {
@@ -2463,7 +3262,10 @@ impl<'a> Analysis<'a> {
             rest: Rest::Nodes(bodies),
             next: Some(live),
         };
-        let selected = self.eval(selector, None, Want::Read, state, &arms)?;
+        let mut selected = self.eval(selector, None, Want::Read, state, &arms)?;
+        if cases.iter().any(|case| self.pattern_binder(case).is_some()) {
+            self.copy_out(selector, None, &mut selected)?;
+        }
         let mut result = Loans::new();
         let mut paths = Vec::new();
         for case in cases {
@@ -2502,7 +3304,8 @@ impl<'a> Analysis<'a> {
     ) -> Checked<()> {
         let mut binder = None;
         if let LoopCondition::Iteration { var, iterable, .. } = condition {
-            let loans = self.eval(iterable, None, Want::Read, state, live)?;
+            let mut loans = self.eval(iterable, None, Want::Read, state, live)?;
+            self.copy_out(iterable, None, &mut loans)?;
             binder = self
                 .scope_binder(syntax_id, var)
                 .map(|symbol| (symbol, untagged(loans)));
@@ -2522,7 +3325,7 @@ impl<'a> Analysis<'a> {
         };
         let mut head = state.clone();
         let mut exits = loop {
-            self.breaks.push(Vec::new());
+            self.breaks.push((self.frames.len(), Vec::new()));
             let mut current = head.clone();
             let test = match condition {
                 LoopCondition::Condition(test) => Some(test.as_ref()),
@@ -2542,7 +3345,12 @@ impl<'a> Analysis<'a> {
             };
             let binders = binder.clone().into_iter().collect();
             self.block(body, binders, None, Want::Nothing, &mut current, &again)?;
-            exits.extend(self.breaks.pop().unwrap_or_default());
+            exits.extend(
+                self.breaks
+                    .pop()
+                    .map(|(_, paths)| paths)
+                    .unwrap_or_default(),
+            );
             let next = State::join(vec![head.clone(), current]);
             if next.same_loans(&head) {
                 break exits;
@@ -2571,6 +3379,7 @@ impl<'a> Analysis<'a> {
         });
         let loans = self.eval(value, slot, Want::Take, state, live)?;
         let loans = self.keep(loans, slot);
+        self.check_writable(target, false, target)?;
         let mut place = target;
         while let AstNode::FieldAccess { object, .. }
         | AstNode::IndexAccess {
@@ -2600,7 +3409,14 @@ impl<'a> Analysis<'a> {
             let place = (root, &place_fields(target)[..]);
             self.access(state, live, place, access, target)?;
         }
-        self.store(state, root, loans, overwrite, target)
+        let written = matches!(access, Some(Access::Write))
+            && (whole || outer_place(target).is_some_and(|outer| self.behind_borrow(outer)));
+        let reached = if written {
+            Reached::Behind(first_field(target))
+        } else {
+            Reached::Holder
+        };
+        self.store(state, root, loans, (overwrite, reached), target)
     }
 }
 
@@ -2611,4 +3427,6 @@ struct Receiver<'a> {
     type_id: Option<CheckedTypeId>,
     /// Whether an owned receiver is transferred to the callee.
     consumed: bool,
+    /// Whether the receiver's type is chosen by the caller of the routine.
+    open: bool,
 }

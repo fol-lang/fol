@@ -1132,11 +1132,18 @@ pub(crate) fn type_return(
     // A returned borrow must originate outside the routine. Returning a borrow
     // of an owned local or by-value parameter leaves the borrow dangling after
     // the routine returns, so it is rejected. Borrows of already-borrowed
-    // sources are handled by the reborrow rule elsewhere.
-    if matches!(
-        typed.type_table().get(actual),
-        Some(crate::CheckedType::Borrowed { .. })
-    ) {
+    // sources are handled by the reborrow rule elsewhere, and a borrow that is
+    // read out of the value holding it is followed by the loan analysis.
+    let read_out = matches!(
+        super::helpers::strip_comments(value),
+        AstNode::FieldAccess { .. } | AstNode::IndexAccess { .. } | AstNode::PatternAccess { .. }
+    );
+    if !read_out
+        && matches!(
+            typed.type_table().get(actual),
+            Some(crate::CheckedType::Borrowed { .. })
+        )
+    {
         // A borrow of a temporary has no owner to trace; it dangles the moment
         // the enclosing expression ends, so it can never be returned.
         if super::calls::is_borrow_of_temporary(value) {
