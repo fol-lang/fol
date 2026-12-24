@@ -89,6 +89,8 @@ struct Encoder<'a> {
     often: &'a [f32],
     frame: u64,
     out: Vec<FunctionItem>,
+    /// What seldom runs and stands behind the blocks.
+    late: Vec<FunctionItem>,
     /// The label, the place and the ways of each table of jumps.
     tables: Vec<(String, usize, Vec<String>)>,
 }
@@ -116,6 +118,7 @@ pub fn encode(
         often,
         frame: 0,
         out: Vec::new(),
+        late: Vec::new(),
         tables: Vec::new(),
     };
     encoder.place_frame(often);
@@ -155,6 +158,8 @@ pub fn encode(
             ranges.push(first..encoder.out.len());
         }
     }
+    let mut late = std::mem::take(&mut encoder.late);
+    encoder.out.append(&mut late);
     let Encoder {
         out, mut tables, ..
     } = encoder;
@@ -469,7 +474,7 @@ impl<'a> Encoder<'a> {
             }
             Term::Return => {
                 self.leave();
-                if next.is_some() {
+                if next.is_some() || !self.late.is_empty() {
                     // Never runs: tells the unwind tables that the frame of the
                     // blocks behind the return is still there.
                     self.save();
@@ -730,8 +735,8 @@ impl<'a> Encoder<'a> {
     /// small and not negative.
     fn write_division(&mut self, by: Arg) {
         let number = self.out.len();
-        let (short, done) = (
-            format!(".L{}_short{number}", self.name),
+        let (wide, done) = (
+            format!(".L{}_wide{number}", self.name),
             format!(".L{}_done{number}", self.name),
         );
         // Both halves start out as the number.
@@ -739,11 +744,13 @@ impl<'a> Encoder<'a> {
         let long = self.arg(by, 64);
         self.two("or", high(), long.clone());
         self.two("shr", high(), Operand::Imm(32));
-        self.out.push(inst1("je", Operand::Label(short.clone())));
-        self.out.push(inst0("cqo"));
-        self.out.push(inst1("idiv", long));
-        self.out.push(inst1("jmp", Operand::Label(done.clone())));
-        self.out.push(label_item(short));
+        self.out.push(inst1("jne", Operand::Label(wide.clone())));
+        self.late.extend([
+            label_item(wide),
+            inst0("cqo"),
+            inst1("idiv", long),
+            inst1("jmp", Operand::Label(done.clone())),
+        ]);
         let brief = self.arg(by, 32);
         self.out.push(inst1("div", brief));
         self.out.push(label_item(done));
