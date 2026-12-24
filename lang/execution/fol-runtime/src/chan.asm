@@ -4,14 +4,17 @@
 // Unbounded channels. The channel, its senders and its receiver are handles to
 // one record:
 //   +0 lock word, +4 wake counter, +8 sleeping receivers, +16 senders,
-//   +24 receiver alive, +32 queued elements, +40 head block, +48 head slot,
-//   +56 tail block, +64 tail slot, +72 element size, +80 element align,
-//   +88 drop routine or null, +96 stride, +104 slots per block,
-//   +112 offset of the first slot, +120 handles,
-//   +128 lock of the channel's own receiver, +132 channel saw the end,
-//   +136 channel holds a sender, +144 channel holds the receiver,
-//   +152 moved receiver saw the end.
-// Bytes +8 to +72 and +136 belong to the lock at +0, +144 to the one at +128.
+//   +24 receiver alive, +56 tail block, +64 tail slot,
+//   +136 element size, +144 element align, +152 drop routine or null,
+//   +160 stride, +168 slots per block, +176 offset of the first slot,
+//   +184 handles, +192 channel holds a sender,
+//   +256 lock of the receiver, +260 channel saw the end,
+//   +264 channel holds the receiver, +272 moved receiver saw the end,
+//   +280 elements claimed by the receiver, +288 head block, +296 head slot,
+//   +368 queued elements that nobody claimed.
+// Bytes +8 to +72 and +192 belong to the lock at +0, those from +264 to +304 to
+// the one at +256. Senders add to +368 under their lock, and the receiver takes
+// all of it at once without. These groups are in different cache lines.
 // A block starts with the address of the next one.
 
 .section .rodata, align=8
@@ -36,28 +39,28 @@ msg_failed:
     mov r13, $drop_fn
     call @__fol_tab_item_layout
     mov r12, rax
-    mov edi, 160
+    mov edi, 376
     mov esi, 8
     mov edx, 1
     call @__fol_rt_heap_need
     mov r8, rax
     mov qword ptr [r8 + 16], 1
     mov qword ptr [r8 + 24], 1
-    mov [r8 + 72], rbx
-    mov [r8 + 80], r12
-    mov [r8 + 88], r13
-    mov qword ptr [r8 + 120], 1
-    mov qword ptr [r8 + 136], 1
-    mov qword ptr [r8 + 144], 1
+    mov [r8 + 136], rbx
+    mov [r8 + 144], r12
+    mov [r8 + 152], r13
+    mov qword ptr [r8 + 184], 1
+    mov qword ptr [r8 + 192], 1
+    mov qword ptr [r8 + 264], 1
     // The first slot follows the link at the element alignment.
     mov ecx, 16
     cmp r12, rcx
     cmova rcx, r12
-    mov [r8 + 112], rcx
+    mov [r8 + 176], rcx
     lea rcx, [rbx + r12 - 1]
     neg r12
     and rcx, r12
-    mov [r8 + 96], rcx
+    mov [r8 + 160], rcx
     // Blocks hold 32 slots, fewer once those pass 4 KiB, and at least one.
     mov r9d, 32
     cmp rcx, 128
@@ -69,7 +72,7 @@ msg_failed:
     cmp rax, r9
     cmova r9, rax
 .slots:
-    mov [r8 + 104], r9
+    mov [r8 + 168], r9
     mov rax, r8
     pop r13; pop r12; pop rbx
     ret
@@ -77,7 +80,7 @@ msg_failed:
 
 // Gives up one handle and frees the record with the last one.
 fn release(chan: ptr) -> void {
-    lock dec qword ptr [$chan + 120]
+    lock dec qword ptr [$chan + 184]
     jnz .done
     jmp @__fol_rt_heap_free
 .done:
@@ -96,7 +99,7 @@ fn drop_sender(chan: ptr, own: u32) -> void {
     test r12d, r12d
     jz .remove
     xor r12d, r12d
-    xchg [rbx + 136], r12
+    xchg [rbx + 192], r12
     test r12, r12
     jz .unlock
 .remove:
@@ -129,12 +132,14 @@ fn drop_receiver(chan: ptr) -> void {
     mov rbx, $chan
     call @__fol_rt_lock
     mov qword ptr [rbx + 24], 0
-    mov r12, [rbx + 40]
-    mov r13, [rbx + 48]
-    mov r14, [rbx + 32]
-    mov qword ptr [rbx + 40], 0
+    mov r12, [rbx + 288]
+    mov r13, [rbx + 296]
+    xor r14d, r14d
+    xchg [rbx + 368], r14
+    add r14, [rbx + 280]
+    mov qword ptr [rbx + 280], 0
+    mov qword ptr [rbx + 288], 0
     mov qword ptr [rbx + 56], 0
-    mov qword ptr [rbx + 32], 0
     mov rdi, rbx
     call @__fol_rt_unlock
 .block:
@@ -143,16 +148,16 @@ fn drop_receiver(chan: ptr) -> void {
 .element:
     test r14, r14
     jz .free
-    cmp r13, [rbx + 104]
+    cmp r13, [rbx + 168]
     je .free
-    mov rax, [rbx + 88]
+    mov rax, [rbx + 152]
     test rax, rax
     jz .next
-    cmp qword ptr [rbx + 72], 0
+    cmp qword ptr [rbx + 136], 0
     je .next
     mov rdi, r13
-    imul rdi, [rbx + 96]
-    add rdi, [rbx + 112]
+    imul rdi, [rbx + 160]
+    add rdi, [rbx + 176]
     add rdi, r12
     call rax
 .next:
@@ -178,7 +183,7 @@ fn drop_receiver(chan: ptr) -> void {
     jz .done
     mov esi, 1
     call @drop_sender
-    cmp qword ptr [rbx + 144], 0
+    cmp qword ptr [rbx + 264], 0
     je .release
     mov rdi, rbx
     call @drop_receiver
@@ -198,13 +203,13 @@ fn drop_receiver(chan: ptr) -> void {
     test rbx, rbx
     jz .refused
     call @__fol_rt_lock
-    mov r12, [rbx + 136]
+    mov r12, [rbx + 192]
     add [rbx + 16], r12
     mov rdi, rbx
     call @__fol_rt_unlock
     test r12, r12
     jz .refused
-    lock inc qword ptr [rbx + 120]
+    lock inc qword ptr [rbx + 184]
     mov rax, rbx
 .done:
     add rsp, 8
@@ -224,15 +229,15 @@ fn drop_receiver(chan: ptr) -> void {
     mov rbx, $ch
     test rbx, rbx
     jz .refused
-    lea rdi, [rbx + 128]
+    lea rdi, [rbx + 256]
     call @__fol_rt_lock
     xor r12d, r12d
-    xchg [rbx + 144], r12
-    lea rdi, [rbx + 128]
+    xchg [rbx + 264], r12
+    lea rdi, [rbx + 256]
     call @__fol_rt_unlock
     test r12, r12
     jz .refused
-    lock inc qword ptr [rbx + 120]
+    lock inc qword ptr [rbx + 184]
     mov rax, rbx
 .done:
     add rsp, 8
@@ -252,10 +257,10 @@ fn send(chan: ptr, val: ptr, elem_size: u64, own: u32, null_msg: ptr) -> u8 {
     mov rbx, $chan
     mov r12, $val
     mov r13d, $own
-    cmp $elem_size, [rbx + 72]
+    cmp $elem_size, [rbx + 136]
     jne .mismatch
-    mov rdi, [rbx + 72]
-    mov rsi, [rbx + 80]
+    mov rdi, [rbx + 136]
+    mov rsi, [rbx + 144]
     mov rdx, r12
     mov rcx, $null_msg
     call @__fol_tab_check_item
@@ -266,20 +271,20 @@ fn send(chan: ptr, val: ptr, elem_size: u64, own: u32, null_msg: ptr) -> u8 {
     je .closed
     test r13d, r13d
     jz .queue
-    cmp qword ptr [rbx + 136], 0
+    cmp qword ptr [rbx + 192], 0
     je .closed
 .queue:
     mov r14, [rbx + 56]
     test r14, r14
     jz .grow
     mov rcx, [rbx + 64]
-    cmp rcx, [rbx + 104]
+    cmp rcx, [rbx + 168]
     jne .store
 .grow:
-    mov rdi, [rbx + 104]
-    imul rdi, [rbx + 96]
-    add rdi, [rbx + 112]
-    mov rsi, [rbx + 80]
+    mov rdi, [rbx + 168]
+    imul rdi, [rbx + 160]
+    add rdi, [rbx + 176]
+    mov rsi, [rbx + 144]
     xor edx, edx
     call @__fol_rt_heap_alloc
     test rax, rax
@@ -290,8 +295,8 @@ fn send(chan: ptr, val: ptr, elem_size: u64, own: u32, null_msg: ptr) -> u8 {
     mov [r14], rax
     jmp .linked
 .first:
-    mov [rbx + 40], rax
-    mov qword ptr [rbx + 48], 0
+    mov [rbx + 288], rax
+    mov qword ptr [rbx + 296], 0
 .linked:
     mov [rbx + 56], rax
     mov qword ptr [rbx + 64], 0
@@ -299,13 +304,13 @@ fn send(chan: ptr, val: ptr, elem_size: u64, own: u32, null_msg: ptr) -> u8 {
 .store:
     mov rdi, [rbx + 64]
     inc qword ptr [rbx + 64]
-    inc qword ptr [rbx + 32]
-    imul rdi, [rbx + 96]
-    add rdi, [rbx + 112]
+    imul rdi, [rbx + 160]
+    add rdi, [rbx + 176]
     add rdi, r14
     mov rsi, r12
-    mov rdx, [rbx + 72]
+    mov rdx, [rbx + 136]
     call @__fol_rt_move
+    lock inc qword ptr [rbx + 368]
     xor ebp, ebp
     xor r13d, r13d
     cmp qword ptr [rbx + 8], 0
@@ -341,16 +346,56 @@ fn send(chan: ptr, val: ptr, elem_size: u64, own: u32, null_msg: ptr) -> u8 {
 
 // Moves the oldest element to out unless out is null. Returns one with an
 // element, zero when the queue is empty, and two once every sender is gone
-// too. A blocking call sleeps instead of returning zero.
+// too. A blocking call sleeps instead of returning zero. The caller holds the
+// lock of the receiver.
 fn take(chan: ptr, out: ptr, block: u32) -> u32 {
     push rbx; push rbp; push r12; push r13; push r14
     mov rbx, $chan
     mov r12, $out
     mov r13d, $block
+    cmp qword ptr [rbx + 280], 0
+    jne .move
+    // A blocking call looks for an element for a while before it locks.
+    test r13d, r13d
+    jz .lock
+    // The waits double, which leaves the cache line to the senders.
+    mov ebp, 1
+.look:
+    mov r14, [rbx + 368]
+    test r14, r14
+    jnz .gather
+    mov eax, ebp
+.wait:
+    pause
+    dec eax
+    jnz .wait
+    add ebp, ebp
+    cmp ebp, 128
+    jb .look
+    jmp .lock
+.gather:
+    // While few elements become more, waiting saves trips between the caches.
+    mov ebp, 1
+.grown:
+    cmp r14, 32
+    jae .claim
+    mov eax, ebp
+.rest:
+    pause
+    dec eax
+    jnz .rest
+    mov rax, r14
+    mov r14, [rbx + 368]
+    add ebp, ebp
+    cmp rax, r14
+    jne .grown
+    jmp .claim
+.lock:
+    mov rdi, rbx
     call @__fol_rt_lock
 .check:
-    cmp qword ptr [rbx + 32], 0
-    jne .move
+    cmp qword ptr [rbx + 368], 0
+    jne .claim_locked
     mov ebp, 2
     cmp qword ptr [rbx + 16], 0
     je .unlock
@@ -369,39 +414,44 @@ fn take(chan: ptr, out: ptr, block: u32) -> u32 {
     call @__fol_rt_lock
     dec qword ptr [rbx + 8]
     jmp .check
+.claim_locked:
+    mov rdi, rbx
+    call @__fol_rt_unlock
+.claim:
+    // Everything queued so far now belongs to the receiver.
+    xor eax, eax
+    xchg [rbx + 368], rax
+    mov [rbx + 280], rax
 .move:
-    mov ebp, 1
-    mov r14, [rbx + 40]
+    mov r14, [rbx + 288]
+    mov rsi, [rbx + 296]
+    cmp rsi, [rbx + 168]
+    jne .copy
+    // Free the spent head block.
+    mov rdi, r14
+    mov r14, [r14]
+    mov [rbx + 288], r14
+    mov qword ptr [rbx + 296], 0
+    call @__fol_rt_heap_free
+    xor esi, esi
+.copy:
     test r12, r12
     jz .advance
-    mov rsi, [rbx + 48]
-    imul rsi, [rbx + 96]
-    add rsi, [rbx + 112]
+    imul rsi, [rbx + 160]
+    add rsi, [rbx + 176]
     add rsi, r14
     mov rdi, r12
-    mov rdx, [rbx + 72]
+    mov rdx, [rbx + 136]
     call @__fol_rt_move
 .advance:
-    inc qword ptr [rbx + 48]
-    dec qword ptr [rbx + 32]
-    jz .rewind
-    mov rax, [rbx + 48]
-    cmp rax, [rbx + 104]
-    jne .unlock
-    // Free the spent head block.
-    mov rax, [r14]
-    mov [rbx + 40], rax
-    mov qword ptr [rbx + 48], 0
-    mov rdi, r14
-    call @__fol_rt_heap_free
-    jmp .unlock
-.rewind:
-    // An empty queue starts over in its only block.
-    mov qword ptr [rbx + 48], 0
-    mov qword ptr [rbx + 64], 0
+    inc qword ptr [rbx + 296]
+    dec qword ptr [rbx + 280]
+    mov ebp, 1
+    jmp .return
 .unlock:
     mov rdi, rbx
     call @__fol_rt_unlock
+.return:
     mov eax, ebp
     pop r14; pop r13; pop r12; pop rbp; pop rbx
     ret
@@ -414,15 +464,15 @@ fn take_own(chan: ptr, out: ptr, block: u32) -> u8 {
     mov rbx, $chan
     mov r12, $out
     mov r13d, $block
-    cmp qword ptr [rbx + 136], 0
+    cmp qword ptr [rbx + 192], 0
     je .receive
     mov esi, 1
     call @drop_sender
 .receive:
-    lea rdi, [rbx + 128]
+    lea rdi, [rbx + 256]
     call @__fol_rt_lock
     mov eax, 2
-    cmp qword ptr [rbx + 144], 0
+    cmp qword ptr [rbx + 264], 0
     je .taken
     mov rdi, rbx
     mov rsi, r12
@@ -433,9 +483,9 @@ fn take_own(chan: ptr, out: ptr, block: u32) -> u8 {
     cmp eax, 2
     jne .unlock
     mov ecx, 1
-    xchg [rbx + 132], ecx
+    xchg [rbx + 260], ecx
 .unlock:
-    lea rdi, [rbx + 128]
+    lea rdi, [rbx + 256]
     call @__fol_rt_unlock
     mov eax, r12d
     and eax, 1
@@ -444,16 +494,27 @@ fn take_own(chan: ptr, out: ptr, block: u32) -> u8 {
 }
 
 fn take_moved(chan: ptr, out: ptr, block: u32) -> u8 {
-    push rbx
+    push rbx; push r12; push r13
     mov rbx, $chan
+    mov r12, $out
+    mov r13d, $block
+    lea rdi, [rbx + 256]
+    call @__fol_rt_lock
+    mov rdi, rbx
+    mov rsi, r12
+    mov edx, r13d
     call @take
-    cmp eax, 2
+    mov r12d, eax
+    lea rdi, [rbx + 256]
+    call @__fol_rt_unlock
+    cmp r12d, 2
     jne .done
     mov ecx, 1
-    xchg [rbx + 152], rcx
+    xchg [rbx + 272], rcx
 .done:
+    mov eax, r12d
     and eax, 1
-    pop rbx
+    pop r13; pop r12; pop rbx
     ret
 }
 
@@ -488,7 +549,7 @@ fn size_fault() -> void {
     xor eax, eax
     test $ch, $ch
     jz .done
-    cmp $elem_size, [$ch + 72]
+    cmp $elem_size, [$ch + 136]
     jne .mismatch
     mov edx, 1
     jmp @take_own
@@ -502,7 +563,7 @@ fn size_fault() -> void {
     xor eax, eax
     test $rx, $rx
     jz .done
-    cmp $elem_size, [$rx + 72]
+    cmp $elem_size, [$rx + 136]
     jne .mismatch
     mov edx, 1
     jmp @take_moved
@@ -517,7 +578,7 @@ fn size_fault() -> void {
     xor eax, eax
     test $ch, $ch
     jz .done
-    cmp $elem_size, [$ch + 72]
+    cmp $elem_size, [$ch + 136]
     mov edx, 0
     jne .mismatch
     jmp @take_own
@@ -535,7 +596,7 @@ fn size_fault() -> void {
     xor eax, eax
     test $rx, $rx
     jz .done
-    cmp $elem_size, [$rx + 72]
+    cmp $elem_size, [$rx + 136]
     mov edx, 0
     jne .mismatch
     jmp @take_moved
@@ -553,7 +614,7 @@ fn size_fault() -> void {
     mov eax, 1
     test $ch, $ch
     jz .done
-    mov eax, dword ptr [$ch + 132]
+    mov eax, dword ptr [$ch + 260]
 .done:
     ret
 }
@@ -562,7 +623,7 @@ fn size_fault() -> void {
     mov eax, 1
     test $rx, $rx
     jz .done
-    mov rax, [$rx + 152]
+    mov rax, [$rx + 272]
 .done:
     ret
 }
@@ -576,7 +637,7 @@ fn size_fault() -> void {
     inc qword ptr [rbx + 16]
     mov rdi, rbx
     call @__fol_rt_unlock
-    lock inc qword ptr [rbx + 120]
+    lock inc qword ptr [rbx + 184]
 .done:
     mov rax, rbx
     pop rbx
