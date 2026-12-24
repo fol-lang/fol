@@ -269,9 +269,10 @@ impl SourceInstall {
         if metadata(&lockfile)?.is_some_and(|data| !data.file_type().is_file()) {
             return Err(invalid("invalid directory install lock"));
         }
-        let _lock = fol_build::materialize::MaterializeLock::acquire(&state, "publish").map_err(
-            |error| FrontendError::new(FrontendErrorKind::CommandFailed, error.to_string()),
-        )?;
+        let _lock = fol_build::materialize::wait_while_locked(|| {
+            fol_build::materialize::MaterializeLock::acquire(&state, "publish")
+        })
+        .map_err(|error| FrontendError::new(FrontendErrorKind::CommandFailed, error.to_string()))?;
         descend(
             &prefix,
             self.dest_relative.parent().unwrap_or(Path::new("")),

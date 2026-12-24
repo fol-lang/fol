@@ -149,6 +149,18 @@ impl From<fol_package::PackageError> for FrontendError {
     }
 }
 
+impl From<fol_package::BuildEvaluationError> for FrontendError {
+    fn from(error: fol_package::BuildEvaluationError) -> Self {
+        Self {
+            kind: FrontendErrorKind::InvalidInput,
+            message: error.to_string(),
+            notes: Vec::new(),
+            diagnostics: vec![error.to_diagnostic()],
+            process_exit_code: None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{FrontendError, FrontendErrorKind};

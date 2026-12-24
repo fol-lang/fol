@@ -216,7 +216,7 @@ pub(crate) fn evaluate_package_build(
         &build_path,
         &source,
     )
-    .map_err(|error| FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string()))?;
+    .map_err(FrontendError::from)?;
 
     let snapshots: Vec<(String, String)> = evaluated
         .as_ref()
@@ -428,11 +428,12 @@ fn artifact_scopes_overlap(left: &Path, right: &Path) -> bool {
 
 fn isolated_artifact_source_scope(
     package_root: &Path,
+    artifact_label: &str,
     root_module: &str,
     model: fol_backend::BackendFolModel,
     capabilities: &[DeclaredArtifactCapability],
 ) -> FrontendResult<(std::path::PathBuf, std::path::PathBuf)> {
-    let selected_root = canonical_artifact_root(package_root, root_module, root_module)?;
+    let selected_root = canonical_artifact_root(package_root, artifact_label, root_module)?;
     let selected_scope = selected_root
         .parent()
         .map(Path::to_path_buf)
@@ -777,6 +778,9 @@ pub(crate) fn member_check_scopes(
     for (index, artifact) in declared.artifacts.iter().enumerate() {
         let (source_scope, _) = isolated_artifact_source_scope(
             member_root,
+            evaluated_artifacts
+                .get(index)
+                .map_or(&artifact.root_module, |artifact| &artifact.name),
             &artifact.root_module,
             contract.fol_model,
             &declared.artifacts,
@@ -1023,6 +1027,7 @@ fn build_selected_artifacts_inner(
                     fol_package::resolve_link_plan(&binding.graph, binding.artifact_id, &[])
                         .map_err(|error| {
                             FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
+                                .with_diagnostics(&[error])
                         })?;
                 for atom in &mut link_plan.atoms {
                     let fol_package::LinkAtomOrigin::LocalArtifact { artifact } = &atom.origin
@@ -2794,6 +2799,7 @@ fn compile_member_workspace_targeted_with_proofs(
     };
     let (source_scope, canonical_root) = isolated_artifact_source_scope(
         package_root,
+        &selection.label,
         root_module,
         fol_model,
         &selection.artifact_capabilities,
@@ -2838,7 +2844,10 @@ fn compile_member_workspace_targeted_with_proofs(
                 package_root.display(),
                 root_module
             ),
-        ));
+        )
+        .with_note(format!(
+            "declare `fun[] main(): int = {{ return 0; }};` in '{root_module}'"
+        )));
     }
     Ok((lowered.with_entry_candidates(matching_candidates), summary))
 }
@@ -3612,15 +3621,26 @@ fn run_compile_action(
         produced: None,
     };
     let staging = output_root.join(".fol/action-staging");
-    fol_package::build_materialize::materialize_with(
-        &graph,
-        &[],
-        &[compile],
-        &staging,
-        &staging.join("published"),
-        &mut executor,
-    )
-    .map_err(|error| FrontendError::new(FrontendErrorKind::CommandFailed, error.to_string()))?;
+    use fol_package::build_materialize::{materialize_with, wait_while_locked, MaterializeError};
+    wait_while_locked(|| {
+        materialize_with(
+            &graph,
+            &[],
+            &[compile],
+            &staging,
+            &staging.join("published"),
+            &mut executor,
+        )
+    })
+    .map_err(|error| {
+        let message = match error {
+            MaterializeError::DelegatedActionFailed { error, .. } => {
+                format!("could not build '{label}': {error}")
+            }
+            other => other.to_string(),
+        };
+        FrontendError::new(FrontendErrorKind::CommandFailed, message)
+    })?;
 
     executor
         .produced

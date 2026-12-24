@@ -308,9 +308,13 @@ fn plan_member_execution_from_build_source(
         return Err(FrontendError::new(
             FrontendErrorKind::InvalidInput,
             format!(
-                "workspace member '{}' must declare a semantic `pro[] build(): non` entry",
-                member.package_name
+                "package '{}' declares nothing to build in '{}'",
+                member.package_name,
+                member.member_root.join("build.fol").display()
             ),
+        )
+        .with_note(
+            "declare an artifact, e.g. `graph.add_exe({ name = \"app\", root = \"src/main.fol\" })`",
         ));
     };
     crate::compile::validate_build_dependency_queries_with_eval(
