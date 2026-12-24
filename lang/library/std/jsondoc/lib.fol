@@ -74,11 +74,7 @@ fun set_next(nodes: vec[Node], node: int, sibling: int): vec[Node] = {
     return out;
 };
 
-fun scalar_kind(text: str): int = {
-    if (strn::starts_with(text, QUOTE)) {
-        return STR;
-    } else {
-    };
+fun plain_kind(text: str): int = {
     if (text == "true" or text == "false") {
         return BOOL;
     } else {
@@ -90,8 +86,39 @@ fun scalar_kind(text: str): int = {
     return NUM;
 };
 
+// Whether the string or container that opens the text closes at its last byte.
+fun is_whole(text: str): bol = {
+    var[mut] depth: int = 0;
+    var[mut] in_string: bol = false;
+    var[mut] i: int = 0;
+    var total: int = .len(text);
+    loop (i < total) {
+        var b: int = .str_byte(text, i);
+        if (in_string and b == 92) {
+            i = i + 1;
+        } else {
+            if (b == 34) { in_string = in_string == false; };
+        };
+        if (in_string == false) {
+            if (b == 123 or b == 91) { depth = depth + 1; };
+            if (b == 125 or b == 93) { depth = depth - 1; };
+            if (depth == 0) {
+                return i + 1 == total;
+            } else {
+            };
+        } else {
+        };
+        i = i + 1;
+    };
+    return false;
+};
+
 fun build_value(nodes: vec[Node], source: str): Built = {
     var text: str = strn::trim(source);
+    if (is_whole(text) == false) {
+        return push_node([mov]nodes, plain_kind(text), text);
+    } else {
+    };
     if (strn::starts_with(text, OPEN_OBJ)) {
         return build_object([mov]nodes, text);
     } else {
@@ -100,12 +127,11 @@ fun build_value(nodes: vec[Node], source: str): Built = {
         return build_array([mov]nodes, text);
     } else {
     };
-    var kind: int = scalar_kind(text);
-    if (kind == STR) {
+    if (strn::starts_with(text, QUOTE)) {
         return push_node([mov]nodes, STR, json::unescape(.str_sub(text, 1, .len(text) - 2)));
     } else {
     };
-    return push_node([mov]nodes, kind, text);
+    return push_node([mov]nodes, plain_kind(text), text);
 };
 
 fun link_children(nodes: vec[Node], parent: int, children: vec[int]): vec[Node] = {
@@ -157,12 +183,13 @@ fun build_object(nodes: vec[Node], text: str): Built = {
         var cut: int = json::key_split_point(entry);
         if (cut > 0) {
             var raw: str = strn::trim(.str_sub(entry, 0, cut));
-            if (.len(raw) >= 2 and strn::starts_with(raw, QUOTE) and strn::ends_with(raw, QUOTE)) {
+            if (strn::starts_with(raw, QUOTE) and is_whole(raw)) {
                 var key: str = json::unescape(.str_sub(raw, 1, .len(raw) - 2));
                 var member: Built = push_node([mov]out, MEMBER, key);
                 var slot: int = member.index;
                 var made: Built = build_value([mov]member.nodes, .str_sub(entry, cut + 1, .len(entry) - cut - 1));
-                out = set_first([mov]made.nodes, slot, made.index);
+                var held: int = made.index;
+                out = set_first([mov]made.nodes, slot, held);
                 children.push(slot);
             } else {
             };
@@ -185,6 +212,12 @@ fun[exp] parse(text: str): Doc = {
     if (.len(trimmed) == 0 or json::is_balanced(trimmed) == false or json::max_depth(trimmed) > MAX_DEPTH) {
         var[mut] empty: vec[Node] = {};
         return { nodes = [mov]empty, root = none() };
+    } else {
+    };
+    var opens: bol = strn::starts_with(trimmed, OPEN_OBJ) or strn::starts_with(trimmed, OPEN_ARR);
+    if (opens and is_whole(trimmed) == false) {
+        var[mut] refused: vec[Node] = {};
+        return { nodes = [mov]refused, root = none() };
     } else {
     };
     var[mut] start: vec[Node] = {};
