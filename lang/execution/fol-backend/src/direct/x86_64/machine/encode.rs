@@ -760,6 +760,7 @@ impl<'a> Encoder<'a> {
         if mem.index != NO_VAL {
             addr.index = Some(reg64(self.home(mem.index)));
         }
+        debug_assert!(i32::try_from(addr.disp).is_ok(), "a place is too far");
         Operand::Mem(addr)
     }
 

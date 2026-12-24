@@ -339,7 +339,11 @@ fn set_at(code: &Code, at: u32) -> Option<Set> {
     let from = if from >= 0 && most < WIDTH { 0 } else { from };
     let span = most - from;
     let reads = |block: u32| reads_flags(&code.blocks[block as usize]);
-    if !(0..WIDTH).contains(&span) || i32::try_from(from).is_err() || reads(to) || reads(miss) {
+    if !(0..WIDTH).contains(&span)
+        || i32::try_from(from.wrapping_neg()).is_err()
+        || reads(to)
+        || reads(miss)
+    {
         return None;
     }
     let bits_of = |&(least, span): &(i64, i64)| (u64::MAX >> (WIDTH - 1 - span)) << (least - from);
@@ -408,7 +412,12 @@ fn both_tests(code: &Code, at: u32) -> Option<(Span, u32, u32, u32)> {
             let same_kind = signed == other_signed
                 && (signed || same_half)
                 && (bits == 64 || least >= 0 && most >= 0);
-            if old == new && same_kind && least <= most && span >= 0 && short(span) && short(least)
+            if old == new
+                && same_kind
+                && least <= most
+                && span >= 0
+                && short(span)
+                && short(least.wrapping_neg())
             {
                 return Some(((val, least, span, bits), stay, leave, after));
             }

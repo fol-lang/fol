@@ -490,7 +490,7 @@ fn sift(
     let (least, most) = (cases.first()?.0, cases.last()?.0);
     let from = if least >= 0 && most < WIDTH { 0 } else { least };
     let span = most.checked_sub(from)?;
-    if bits < 32 || span >= WIDTH || i32::try_from(from).is_err() {
+    if bits < 32 || span >= WIDTH || i32::try_from(from.wrapping_neg()).is_err() {
         return None;
     }
     let mut ways: Vec<Way> = Vec::new();
@@ -572,7 +572,7 @@ fn spread(
     if bits < 32 || cases.len() < FEWEST || count > MOST || count > 3 * cases.len() as i64 {
         return None;
     }
-    let from = i32::try_from(from).ok()?;
+    let from = i32::try_from(from).ok().filter(|from| *from > i32::MIN)?;
     // The blocks of the comparisons lead on to what they found.
     let mut hits = vec![miss; count as usize];
     for &(case, block) in cases {
