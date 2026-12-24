@@ -51,6 +51,12 @@ impl BuildEvaluationError {
         }
     }
 
+    /// Places an error that has no origin of its own.
+    pub fn or_origin(mut self, origin: Option<SyntaxOrigin>) -> Self {
+        self.origin = self.origin.or(origin);
+        self
+    }
+
     pub fn kind(&self) -> BuildEvaluationErrorKind {
         self.kind
     }

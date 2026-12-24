@@ -160,21 +160,9 @@ fn parse_build_package_for_metadata(path: &Path) -> Result<ParsedPackage, Packag
     })?;
     let mut lexer = Elements::init(&mut stream);
     let mut parser = AstParser::new();
-    parser.parse_package(&mut lexer).map_err(|diagnostics| {
-        let message = diagnostics
-            .into_iter()
-            .next()
-            .map(|d| d.message)
-            .unwrap_or_else(|| "unknown parse error".to_string());
-        PackageError::new(
-            PackageErrorKind::InvalidInput,
-            format!(
-                "package loader could not parse package build file '{}': {}",
-                path.display(),
-                message
-            ),
-        )
-    })
+    parser
+        .parse_package(&mut lexer)
+        .map_err(|diagnostics| crate::build::build_parse_error(path, diagnostics))
 }
 
 fn canonical_build_body(parsed: &ParsedPackage) -> Option<&[AstNode]> {

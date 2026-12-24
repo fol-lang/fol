@@ -386,7 +386,12 @@ impl std::fmt::Display for ResolveTargetError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UnsupportedTarget(target) => {
-                write!(f, "unsupported explicit machine target '{target}'")
+                write!(
+                    f,
+                    "unsupported explicit machine target '{target}'; \
+                     programs can be built for {}",
+                    buildable_target_spellings().join(", ")
+                )
             }
             Self::UnsupportedHost => write!(
                 f,
@@ -394,9 +399,9 @@ impl std::fmt::Display for ResolveTargetError {
             ),
             Self::ExperimentalTarget(target) => write!(
                 f,
-                "machine target '{target}' is experimental and is not built by V4; \
-                 the targets it builds for are {}",
-                super::target::buildable_target_spellings().join(", ")
+                "machine target '{target}' is known, and programs cannot be built for it yet; \
+                 they can be built for {}",
+                buildable_target_spellings().join(", ")
             ),
         }
     }

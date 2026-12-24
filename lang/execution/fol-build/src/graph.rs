@@ -50,6 +50,19 @@ pub enum BuildArtifactKind {
     Object,
 }
 
+impl BuildArtifactKind {
+    /// The words an author reads for this kind of artifact.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Executable => "executable",
+            Self::StaticLibrary => "static library",
+            Self::SharedLibrary => "shared library",
+            Self::Test => "test",
+            Self::Object => "object",
+        }
+    }
+}
+
 /// How a C provider is linked. `import_library` and `framework` stay
 /// unspelled until their lane is certified, per section 4.5.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]

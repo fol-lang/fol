@@ -1,9 +1,13 @@
 use crate::eval::{BuildEvaluationError, BuildEvaluationErrorKind, BuildEvaluationOperationKind};
 use fol_lexer::lexer::stage3::Elements;
-use fol_parser::ast::{AstNode, CallSurface, FolType, LoopCondition, ParsedPackage, WhenCase};
+use fol_parser::ast::{
+    AstNode, CallSurface, FolType, LoopCondition, ParsedPackage, SyntaxIndex, SyntaxOrigin,
+    WhenCase,
+};
 use fol_stream::FileStream;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::output::ExecutionOutput;
 use super::types::{ExecValue, HelperParam, HelperRoutine};
@@ -132,7 +136,7 @@ struct BuildModuleLoadState {
     loaded_files: BTreeSet<String>,
     visited_modules: BTreeSet<String>,
     visiting_files: Vec<PathBuf>,
-    build_entry: Option<Vec<AstNode>>,
+    build_entry: Option<(Vec<AstNode>, Arc<SyntaxIndex>)>,
 }
 
 fn parse_build_module_file(path: &Path) -> Result<ParsedPackage, BuildEvaluationError> {
@@ -155,20 +159,31 @@ fn parse_build_module_file(path: &Path) -> Result<ParsedPackage, BuildEvaluation
     let mut lexer = Elements::init(&mut stream);
     let mut parser = fol_parser::ast::AstParser::new();
     parser.parse_package(&mut lexer).map_err(|diagnostics| {
-        let message = diagnostics
-            .into_iter()
-            .next()
-            .map(|d| d.message)
-            .unwrap_or_else(|| "unknown parse error".to_string());
-        BuildEvaluationError::new(
-            BuildEvaluationErrorKind::InvalidInput,
-            format!(
-                "build module '{}' failed to parse: {}",
-                path.display(),
-                message
-            ),
+        parse_failure(
+            format!("build module '{}'", path.display()),
+            diagnostics.first(),
         )
     })
+}
+
+fn parse_failure(
+    subject: String,
+    first: Option<&fol_diagnostics::Diagnostic>,
+) -> BuildEvaluationError {
+    let message = first.map_or("unknown parse error", |diagnostic| &diagnostic.message);
+    let origin = first
+        .and_then(|diagnostic| diagnostic.primary_location())
+        .map(|location| SyntaxOrigin {
+            file: location.file.as_deref().map(Into::into),
+            line: location.line,
+            column: location.column,
+            length: location.length.unwrap_or(1),
+        });
+    BuildEvaluationError::new(
+        BuildEvaluationErrorKind::InvalidInput,
+        format!("{subject} failed to parse: {message}"),
+    )
+    .or_origin(origin)
 }
 
 fn resolve_local_build_module_files(
@@ -290,6 +305,7 @@ fn load_build_module_package(
     state: &mut BuildModuleLoadState,
 ) -> Result<(), BuildEvaluationError> {
     let mut local_aliases: BTreeMap<String, String> = BTreeMap::new();
+    let syntax = Arc::new(package.syntax_index.clone());
 
     for unit in &package.source_units {
         for item in &unit.items {
@@ -301,13 +317,15 @@ fn load_build_module_package(
                 ..
             } = &item.node
             {
+                let origin = syntax.origin(item.node_id).cloned();
                 if !matches!(path_type, FolType::Location { .. }) {
                     return Err(BuildEvaluationError::new(
                         BuildEvaluationErrorKind::InvalidInput,
                         format!(
                             "build script only supports local 'loc' imports; cannot import '{name}'"
                         ),
-                    ));
+                    )
+                    .or_origin(origin));
                 }
                 let raw_target = if !path_segments.is_empty() {
                     path_segments
@@ -323,7 +341,8 @@ fn load_build_module_package(
                     current_file,
                     name,
                     &raw_target,
-                )?;
+                )
+                .map_err(|error| error.or_origin(origin.clone()))?;
                 local_aliases.insert(name.clone(), target_module_id.clone());
 
                 for file in target_files {
@@ -331,7 +350,8 @@ fn load_build_module_package(
                         return Err(BuildEvaluationError::new(
                             BuildEvaluationErrorKind::InvalidInput,
                             format!("cyclic build module import involving '{}'", file.display()),
-                        ));
+                        )
+                        .or_origin(origin));
                     }
                     state.loaded_files.insert(file.display().to_string());
                     let file_key = file.display().to_string();
@@ -367,11 +387,12 @@ fn load_build_module_package(
 
     for unit in &package.source_units {
         for item in &unit.items {
+            let origin = syntax.origin(item.node_id).cloned();
             match &item.node {
                 AstNode::ProDecl { name, body, .. }
                     if name == "build" && module_prefix.is_empty() =>
                 {
-                    state.build_entry = Some(body.clone());
+                    state.build_entry = Some((body.clone(), Arc::clone(&syntax)));
                 }
                 AstNode::FunDecl {
                     name, params, body, ..
@@ -381,7 +402,8 @@ fn load_build_module_package(
                 } if !(name == "build" && module_prefix.is_empty()) => {
                     let mut helper_params = Vec::with_capacity(params.len());
                     for param in params {
-                        reject_unresolved_type(&param.param_type)?;
+                        reject_unresolved_type(&param.param_type)
+                            .map_err(|error| error.or_origin(origin.clone()))?;
                         helper_params.push(HelperParam {
                             name: param.name.clone(),
                             expected_type: extract_param_type_name(&param.param_type),
@@ -394,6 +416,7 @@ fn load_build_module_package(
                             body: body.clone(),
                             module_prefix: module_prefix.to_string(),
                             module_aliases: combined_aliases.clone(),
+                            syntax: Arc::clone(&syntax),
                         },
                     );
                 }
@@ -404,7 +427,8 @@ fn load_build_module_package(
                     ..
                 } => {
                     if let Some(type_hint) = type_hint {
-                        reject_unresolved_type(type_hint)?;
+                        reject_unresolved_type(type_hint)
+                            .map_err(|error| error.or_origin(origin))?;
                     }
                     if let Some(value) = value.as_deref() {
                         state
@@ -447,6 +471,10 @@ pub struct BuildBodyExecutor {
     /// Resolved values for standard options (target, optimize), used when evaluating `when` conditions.
     pub(super) resolved_inputs: BTreeMap<String, String>,
     pub(super) recursion_depth: usize,
+    /// The origins of the file whose routine is running.
+    pub(super) current_syntax: Arc<SyntaxIndex>,
+    /// Where the statement that is running stands.
+    pub(super) current_origin: Option<SyntaxOrigin>,
 }
 
 impl BuildBodyExecutor {
@@ -479,18 +507,9 @@ impl BuildBodyExecutor {
         let mut lexer = Elements::init(&mut stream);
         let mut parser = fol_parser::ast::AstParser::new();
         let parsed = parser.parse_package(&mut lexer).map_err(|diagnostics| {
-            let message = diagnostics
-                .into_iter()
-                .next()
-                .map(|d| d.message)
-                .unwrap_or_else(|| "unknown parse error".to_string());
-            BuildEvaluationError::new(
-                BuildEvaluationErrorKind::InvalidInput,
-                format!(
-                    "build file '{}' failed to parse: {}",
-                    build_path.display(),
-                    message
-                ),
+            parse_failure(
+                format!("build file '{}'", build_path.display()),
+                diagnostics.first(),
             )
         })?;
 
@@ -526,7 +545,7 @@ impl BuildBodyExecutor {
         }
         load_build_module_package(package, build_path, &canonical_package_root, "", &mut state)?;
 
-        let Some(body) = state.build_entry else {
+        let Some((body, current_syntax)) = state.build_entry else {
             return Ok(None);
         };
 
@@ -556,6 +575,8 @@ impl BuildBodyExecutor {
             last_value: None,
             resolved_inputs: BTreeMap::new(),
             recursion_depth: 0,
+            current_syntax,
+            current_origin: None,
         };
 
         for (const_key, const_expr) in state.module_consts {
@@ -607,13 +628,36 @@ impl BuildBodyExecutor {
     ) -> Result<ControlFlow, BuildEvaluationError> {
         self.with_recursion_guard(|this| {
             for stmt in stmts {
-                match this.exec_stmt(stmt)? {
+                let origin = this.statement_origin(stmt);
+                let enclosing = std::mem::replace(&mut this.current_origin, origin);
+                let flow = this.exec_stmt(stmt);
+                let origin = std::mem::replace(&mut this.current_origin, enclosing);
+                match flow.map_err(|error| error.or_origin(origin))? {
                     ControlFlow::Continue => {}
                     flow @ (ControlFlow::Break | ControlFlow::Return(_)) => return Ok(flow),
                 }
             }
             Ok(ControlFlow::Continue)
         })
+    }
+
+    /// The place of the call a statement makes, or of the statement itself.
+    fn statement_origin(&self, stmt: &AstNode) -> Option<SyntaxOrigin> {
+        let subject = match stmt {
+            AstNode::VarDecl {
+                value: Some(value), ..
+            }
+            | AstNode::Return {
+                value: Some(value), ..
+            } => value.as_ref(),
+            other => other,
+        };
+        subject
+            .syntax_id()
+            .or_else(|| subject.min_syntax_id())
+            .or_else(|| stmt.syntax_id())
+            .and_then(|id| self.current_syntax.origin(id).cloned())
+            .or_else(|| self.current_origin.clone())
     }
 
     pub(super) fn exec_stmt(
@@ -822,19 +866,13 @@ impl BuildBodyExecutor {
     }
 
     pub(super) fn unsupported(&self, name: &str) -> BuildEvaluationError {
-        BuildEvaluationError::with_origin(
+        BuildEvaluationError::new(
             BuildEvaluationErrorKind::Unsupported,
             format!(
                 "unsupported build API call in '{}': {}",
                 self.build_path_str,
                 name.trim()
             ),
-            fol_parser::ast::SyntaxOrigin {
-                file: Some(self.build_path_str.as_str().into()),
-                line: 1,
-                column: 1,
-                length: name.len(),
-            },
         )
     }
 

@@ -1170,7 +1170,7 @@ fn build_source_evaluator_rejects_unknown_and_wrong_kind_artifact_targets() {
         (
             "",
             "\"mystery-vendor-os\"",
-            "unsupported explicit machine target 'mystery-vendor-os'",
+            "unsupported explicit machine target 'mystery-vendor-os'; programs can be built for x86_64-unknown-linux-gnu, x86_64-unknown-linux-musl, aarch64-unknown-linux-gnu, aarch64-unknown-linux-musl, thumbv7em-none-eabi, riscv64gc-unknown-none-elf, wasm32-unknown-unknown",
         ),
         (
             "var target = graph.option({ name = \"target_name\", kind = \"str\", default = \"x86_64-linux-gnu\" });",

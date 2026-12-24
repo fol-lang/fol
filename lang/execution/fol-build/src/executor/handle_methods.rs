@@ -1083,7 +1083,7 @@ impl BuildBodyExecutor {
                 };
                 let args = self.resolve_dependency_args(fields)?.unwrap_or_default();
                 self.output.operations.push(BuildEvaluationOperation {
-                    origin: None,
+                    origin: self.current_origin.clone(),
                     kind: BuildEvaluationOperationKind::Dependency(DependencyRequest {
                         alias: alias.clone(),
                         source_kind: match source.as_str() {
@@ -1582,7 +1582,7 @@ impl BuildBodyExecutor {
                     AstNode::Identifier { name, .. } => match self.scope.get(name.as_str()) {
                         Some(ExecValue::Artifact(a)) => {
                             self.output.operations.push(BuildEvaluationOperation {
-                                origin: None,
+                                origin: self.current_origin.clone(),
                                 kind: BuildEvaluationOperationKind::ArtifactLink {
                                     artifact: artifact_name,
                                     linked: a.name.clone(),
@@ -1591,7 +1591,7 @@ impl BuildBodyExecutor {
                         }
                         Some(ExecValue::SystemLibrary { request }) => {
                             self.output.operations.push(BuildEvaluationOperation {
-                                origin: None,
+                                origin: self.current_origin.clone(),
                                 kind: BuildEvaluationOperationKind::ArtifactLinkSystemLibrary {
                                     artifact: artifact_name,
                                     request: request.clone(),
@@ -1621,7 +1621,7 @@ impl BuildBodyExecutor {
                     _ => return Err(self.unsupported(method)),
                 };
                 self.output.operations.push(BuildEvaluationOperation {
-                    origin: None,
+                    origin: self.current_origin.clone(),
                     kind: BuildEvaluationOperationKind::ArtifactImport {
                         artifact: artifact_name,
                         module_name,
@@ -1705,7 +1705,7 @@ impl BuildBodyExecutor {
                     }
                 }
                 self.output.operations.push(BuildEvaluationOperation {
-                    origin: None,
+                    origin: self.current_origin.clone(),
                     kind: BuildEvaluationOperationKind::ArtifactAddAsm {
                         artifact: artifact_name,
                         relative_path: normalized,
@@ -1762,7 +1762,7 @@ impl BuildBodyExecutor {
                     }
                 };
                 self.output.operations.push(BuildEvaluationOperation {
-                    origin: None,
+                    origin: self.current_origin.clone(),
                     kind: BuildEvaluationOperationKind::ArtifactAddGenerated {
                         artifact: artifact_name,
                         generated_name,
@@ -1794,7 +1794,7 @@ impl BuildBodyExecutor {
                 };
                 let request = self.parse_c_import_request(method, fields, false)?;
                 self.output.operations.push(BuildEvaluationOperation {
-                    origin: None,
+                    origin: self.current_origin.clone(),
                     kind: BuildEvaluationOperationKind::ArtifactAddCImport {
                         artifact: artifact.name.clone(),
                         request,
@@ -1903,7 +1903,7 @@ impl BuildBodyExecutor {
                 let major = self.resolve_field_u32(method, fields, "major")?;
                 let minor = self.resolve_field_u32(method, fields, "minor")?;
                 self.output.operations.push(BuildEvaluationOperation {
-                    origin: None,
+                    origin: self.current_origin.clone(),
                     kind: BuildEvaluationOperationKind::ArtifactSetAbiVersion {
                         artifact: artifact.name.clone(),
                         major,
@@ -1928,7 +1928,7 @@ impl BuildBodyExecutor {
                 let handle_role = self.resolve_field_string(fields, "handle_role");
                 let destroy = self.resolve_field_string(fields, "destroy");
                 self.output.operations.push(BuildEvaluationOperation {
-                    origin: None,
+                    origin: self.current_origin.clone(),
                     kind: BuildEvaluationOperationKind::ArtifactAddAbiExport {
                         artifact: artifact.name.clone(),
                         routine,
@@ -1953,7 +1953,7 @@ impl BuildBodyExecutor {
                     .resolve_string(arg)
                     .ok_or_else(|| self.unsupported(method))?;
                 self.output.operations.push(BuildEvaluationOperation {
-                    origin: None,
+                    origin: self.current_origin.clone(),
                     kind: BuildEvaluationOperationKind::RunAddArg {
                         run_name,
                         kind: BuildEvaluationRunArgKind::Literal,
@@ -1990,7 +1990,7 @@ impl BuildBodyExecutor {
                     }
                 };
                 self.output.operations.push(BuildEvaluationOperation {
-                    origin: None,
+                    origin: self.current_origin.clone(),
                     kind: BuildEvaluationOperationKind::RunAddArg {
                         run_name,
                         kind,
@@ -2004,7 +2004,7 @@ impl BuildBodyExecutor {
                 let run_name = name.clone();
                 let output_name = format!("{run_name}-stdout");
                 self.output.operations.push(BuildEvaluationOperation {
-                    origin: None,
+                    origin: self.current_origin.clone(),
                     kind: BuildEvaluationOperationKind::RunCapture {
                         run_name,
                         output_name: output_name.clone(),
@@ -2033,7 +2033,7 @@ impl BuildBodyExecutor {
                     _ => return Err(self.unsupported(method)),
                 };
                 self.output.operations.push(BuildEvaluationOperation {
-                    origin: None,
+                    origin: self.current_origin.clone(),
                     kind: BuildEvaluationOperationKind::RunSetEnv {
                         run_name,
                         key,
@@ -2059,7 +2059,7 @@ impl BuildBodyExecutor {
                     _ => return Err(self.unsupported(method)),
                 };
                 self.output.operations.push(BuildEvaluationOperation {
-                    origin: None,
+                    origin: self.current_origin.clone(),
                     kind: BuildEvaluationOperationKind::StepAttach {
                         step_name,
                         generated_name,

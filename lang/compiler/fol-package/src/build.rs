@@ -125,7 +125,10 @@ pub fn parse_package_build_mode(path: &Path) -> Result<PackageBuildMode, Package
     parse_package_build(path).map(|build| build.mode())
 }
 
-fn build_parse_error(path: &Path, diagnostics: Vec<fol_diagnostics::Diagnostic>) -> PackageError {
+pub(crate) fn build_parse_error(
+    path: &Path,
+    diagnostics: Vec<fol_diagnostics::Diagnostic>,
+) -> PackageError {
     let mut iter = diagnostics.into_iter();
     let first = iter
         .next()

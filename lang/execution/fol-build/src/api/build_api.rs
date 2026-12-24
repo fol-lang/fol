@@ -156,6 +156,17 @@ impl<'a> BuildApi<'a> {
             board,
         } = request;
         validate_build_name(&name).map_err(super::types::BuildApiError::InvalidName)?;
+        if self
+            .graph
+            .artifacts()
+            .iter()
+            .any(|artifact| artifact.kind == kind && artifact.name == name)
+        {
+            return Err(BuildApiError::InvalidArtifactConfig(format!(
+                "{} '{name}' is declared twice; both would be written to the same file, so give one another name",
+                kind.label()
+            )));
+        }
         let root_module = literal_artifact_config(root_module, "root")?;
         if root_module.trim().is_empty() {
             return Err(BuildApiError::InvalidArtifactConfig(
