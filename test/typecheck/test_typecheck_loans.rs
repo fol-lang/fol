@@ -249,6 +249,66 @@ fn held_loans_that_stay_within_their_owner_are_accepted() {
     ]);
 }
 
+const HOST: &str = "\
+typ Host: rec = { hook: {fun(): int}, tag: int };
+pro[] look(host: Host[mut, bor], item: Item[bor]): non = { host.tag = item.value; };
+pro[] look_on(host: Host[mut, bor], item: Item[bor]): non = { look(host, item); };
+pro[] keep(host: Host[mut, bor], item: Item[bor]): non = {
+    host.hook = fun()[item[cln]]: int = { return item.value; };
+};
+pro[] keep_on(item: Item[bor], host: Host[mut, bor], more: int): non = {
+    when(more > 0) { case(true) { keep_again(host, item, more - 1); } * { keep(host, item); } };
+};
+pro[] keep_again(host: Host[mut, bor], item: Item[bor], more: int): non = {
+    keep_on(item, host, more);
+};
+pro[] keep_view(host: Host[mut, bor], view: View[bor]): non = {
+    var item: Item[bor] = view.item;
+    host.hook = fun()[item[cln]]: int = { return item.value; };
+};
+pro[] count(host: Host[mut, bor], item: Item[bor]): int = { return item.value; };
+pro[] keep_inside(host: Host[mut, bor], item: Item[bor]): non = {
+    dfr[host[mut, bor], item[bor]] { keep(host, item); };
+};
+";
+
+#[test]
+fn arguments_that_a_routine_only_reads_are_not_kept() {
+    for call in [
+        "look(host, [bor]own);",
+        "look_on(host, [bor]own);",
+        "look(item = [bor]own, host = host);",
+        "look(host, [bor]own); look(host, [bor]own);",
+    ] {
+        let declarations = format!(
+            "{HOST}pro[] ask(host: Host[mut, bor]): non = {{ var own: Item = {{ value = 3 }}; {call} }};"
+        );
+        assert_accepted(&[(declarations.as_str(), "")]);
+    }
+}
+
+#[test]
+fn arguments_that_a_routine_keeps_in_a_closure_are_followed() {
+    for call in [
+        "keep(host, [bor]own);",
+        "keep(item = [bor]own, host = host);",
+        "keep_on([bor]own, host, 2);",
+        "keep_again(host, [bor]own, 2);",
+        "keep_inside(host, [bor]own);",
+        "var view: View = wrap([bor]own); keep_view(host, [bor]view);",
+        "var step: {pro(host: Host[mut, bor], item: Item[bor]): int} = count; var n: int = step(host, [bor]own);",
+    ] {
+        let declarations = format!(
+            "{HOST}pro[] ask(host: Host[mut, bor]): non = {{ var own: Item = {{ value = 3 }}; {call} }};"
+        );
+        assert_refused(
+            &[(declarations.as_str(), "")],
+            TypecheckErrorKind::Ownership,
+            "in 'host'; the borrow would dangle",
+        );
+    }
+}
+
 #[test]
 fn routine_values_cannot_be_set_members_or_map_keys() {
     assert_refused(
