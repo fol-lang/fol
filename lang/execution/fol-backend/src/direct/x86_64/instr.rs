@@ -20,6 +20,7 @@ use crate::direct::layout::{
 };
 use crate::direct::opt::{collect_instr_reads, collect_term_reads, CfgInfo};
 use crate::direct::regalloc::{allocate_routine_registers_with_drops, RoutineRegAlloc};
+use crate::direct::unset;
 use crate::{BackendError, BackendErrorKind, BackendResult};
 use asma::ir::{Function, FunctionItem, Operand, Reg, RegClass};
 use fol_intrinsics::intrinsic_by_id;
@@ -664,108 +665,9 @@ pub(crate) fn locals_read_unset(
     routine: &LoweredRoutine,
     is_full_store_local: impl Fn(LoweredLocalId, LoweredLocalId) -> BackendResult<bool>,
 ) -> BackendResult<HashSet<LoweredLocalId>> {
-    let param_set: HashSet<LoweredLocalId> = routine.params.iter().copied().collect();
-    let n_blocks = routine.blocks.len();
     let cfg = CfgInfo::build(routine);
     let bound = bound_locals(routine, &cfg);
-
-    // Forward must-def analysis from entry_block.
-    let mut def_in: Vec<Option<HashSet<LoweredLocalId>>> = vec![None; n_blocks];
-    let mut def_out: Vec<Option<HashSet<LoweredLocalId>>> = vec![None; n_blocks];
-    if routine.entry_block.0 < n_blocks {
-        def_in[routine.entry_block.0] = Some(param_set);
-    }
-
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for b_idx in 0..n_blocks {
-            let mut cur = if b_idx == routine.entry_block.0 {
-                def_in[b_idx].clone().unwrap()
-            } else {
-                let mut merged: Option<HashSet<LoweredLocalId>> = None;
-                for &pred in &cfg.preds[b_idx] {
-                    if let Some(pred_out) = &def_out[pred.0] {
-                        merged = Some(match merged {
-                            None => pred_out.clone(),
-                            Some(acc) => acc.intersection(pred_out).copied().collect(),
-                        });
-                    }
-                }
-                let Some(mut m) = merged else {
-                    continue;
-                };
-                m.extend(bound.get(&LoweredBlockId(b_idx)));
-                def_in[b_idx] = Some(m.clone());
-                m
-            };
-            let Some(blk) = routine.blocks.get(LoweredBlockId(b_idx)) else {
-                continue;
-            };
-            for &iid in &blk.instructions {
-                let Some(instr) = routine.instructions.get(iid) else {
-                    continue;
-                };
-                if let Some(res) = instr.result {
-                    cur.insert(res);
-                }
-                if let LoweredInstrKind::StoreLocal { local, value } = instr.kind {
-                    if is_full_store_local(local, value)? {
-                        cur.insert(local);
-                    }
-                }
-            }
-            if def_out[b_idx].as_ref() != Some(&cur) {
-                def_out[b_idx] = Some(cur);
-                changed = true;
-            }
-        }
-    }
-
-    let mut read_before_def: HashSet<LoweredLocalId> = HashSet::new();
-    let mut reads_buf = Vec::new();
-    for blk in routine.blocks.iter() {
-        let Some(mut cur) = def_in[blk.id.0].clone() else {
-            continue;
-        };
-        for &iid in &blk.instructions {
-            let Some(instr) = routine.instructions.get(iid) else {
-                continue;
-            };
-            reads_buf.clear();
-            if !matches!(instr.kind, LoweredInstrKind::DropLocal { .. }) {
-                collect_instr_reads(&instr.kind, &mut reads_buf);
-            }
-            if let LoweredInstrKind::StoreLocal { local, value } = instr.kind {
-                if !is_full_store_local(local, value)? {
-                    reads_buf.push(local);
-                }
-            }
-            for &r in &reads_buf {
-                if !cur.contains(&r) {
-                    read_before_def.insert(r);
-                }
-            }
-            if let Some(res) = instr.result {
-                cur.insert(res);
-            }
-            if let LoweredInstrKind::StoreLocal { local, value } = instr.kind {
-                if is_full_store_local(local, value)? {
-                    cur.insert(local);
-                }
-            }
-        }
-        if let Some(term) = &blk.terminator {
-            reads_buf.clear();
-            collect_term_reads(term, &mut reads_buf);
-            for &r in &reads_buf {
-                if !cur.contains(&r) {
-                    read_before_def.insert(r);
-                }
-            }
-        }
-    }
-    Ok(read_before_def)
+    unset::locals_read_unset(routine, &cfg, &bound, is_full_store_local)
 }
 
 /// Finds the locals that are read before they are set and plans the release of

@@ -17,6 +17,7 @@ pub mod runtime_archive;
 mod slots;
 pub(crate) mod thumb;
 pub mod translate;
+mod unset;
 pub mod wasm32;
 mod wide;
 pub mod x86_64;

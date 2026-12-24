@@ -67,19 +67,24 @@ impl RoutineRegAlloc {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct BitSet {
+pub(super) struct BitSet {
     words: Vec<u64>,
 }
 
 impl BitSet {
-    fn new(n_bits: usize) -> Self {
+    pub(super) fn new(n_bits: usize) -> Self {
         Self {
             words: vec![0; n_bits.div_ceil(64)],
         }
     }
 
+    pub(super) fn contains(&self, idx: usize) -> bool {
+        let word = self.words.get(idx >> 6);
+        word.is_some_and(|word| word >> (idx & 63) & 1 == 1)
+    }
+
     #[inline]
-    fn insert(&mut self, idx: usize) {
+    pub(super) fn insert(&mut self, idx: usize) {
         self.words[idx >> 6] |= 1u64 << (idx & 63);
     }
 
@@ -88,7 +93,13 @@ impl BitSet {
         self.words[idx >> 6] &= !(1u64 << (idx & 63));
     }
 
-    fn union_from(&mut self, other: &Self) -> bool {
+    pub(super) fn intersect_with(&mut self, other: &Self) {
+        for (dst, &src) in self.words.iter_mut().zip(&other.words) {
+            *dst &= src;
+        }
+    }
+
+    pub(super) fn union_from(&mut self, other: &Self) -> bool {
         let mut changed = false;
         for (dst, &src) in self.words.iter_mut().zip(other.words.iter()) {
             let next = *dst | src;

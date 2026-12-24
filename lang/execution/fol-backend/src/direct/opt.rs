@@ -1,6 +1,7 @@
 //! IR-level optimization passes for the direct x86_64 backend.
 
 use super::eligibility::{classify_hosted_std_fast_path, DirectEligibilityPlan};
+use super::unset::locals_read_unset;
 use crate::BackendBuildProfile;
 use fol_intrinsics::intrinsic_by_id;
 use fol_lower::{
@@ -789,83 +790,9 @@ fn is_inline_candidate(
 
     // Verify every local read is definitely initialized on all paths from entry,
     // since inlined locals persist across iterations when inlined into a loop.
-    let n_blocks = routine.blocks.len();
     let cfg = CfgInfo::build(routine);
-    let mut def_in: Vec<Option<HashSet<LoweredLocalId>>> = vec![None; n_blocks];
-    let mut def_out: Vec<Option<HashSet<LoweredLocalId>>> = vec![None; n_blocks];
-    def_in[routine.entry_block.0] = Some(param_set);
-
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for b_idx in 0..n_blocks {
-            let mut cur = if b_idx == routine.entry_block.0 {
-                def_in[b_idx].clone().unwrap()
-            } else {
-                let mut merged: Option<HashSet<LoweredLocalId>> = None;
-                for &pred in &cfg.preds[b_idx] {
-                    if let Some(pred_out) = &def_out[pred.0] {
-                        merged = Some(match merged {
-                            None => pred_out.clone(),
-                            Some(acc) => acc.intersection(pred_out).copied().collect(),
-                        });
-                    }
-                }
-                let Some(m) = merged else {
-                    continue;
-                };
-                def_in[b_idx] = Some(m.clone());
-                m
-            };
-            let Some(blk) = routine.blocks.get(LoweredBlockId(b_idx)) else {
-                return false;
-            };
-            for &instr_id in &blk.instructions {
-                let Some(instr) = routine.instructions.get(instr_id) else {
-                    return false;
-                };
-                mark_instr_written(instr, &mut cur);
-            }
-            if def_out[b_idx].as_ref() != Some(&cur) {
-                def_out[b_idx] = Some(cur);
-                changed = true;
-            }
-        }
-    }
-
-    for blk in routine.blocks.iter() {
-        let Some(mut cur) = def_in[blk.id.0].clone() else {
-            continue;
-        };
-        for &instr_id in &blk.instructions {
-            let Some(instr) = routine.instructions.get(instr_id) else {
-                return false;
-            };
-            let mut reads = Vec::new();
-            collect_instr_reads(&instr.kind, &mut reads);
-            if reads.iter().any(|r| !cur.contains(r)) {
-                return false;
-            }
-            mark_instr_written(instr, &mut cur);
-        }
-        if let Some(term) = &blk.terminator {
-            let mut reads = Vec::new();
-            collect_term_reads(term, &mut reads);
-            if reads.iter().any(|r| !cur.contains(r)) {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-fn mark_instr_written(instr: &LoweredInstr, defined: &mut HashSet<LoweredLocalId>) {
-    if let Some(res) = instr.result {
-        defined.insert(res);
-    }
-    if let LoweredInstrKind::StoreLocal { local, .. } = &instr.kind {
-        defined.insert(*local);
-    }
+    locals_read_unset(routine, &cfg, &HashMap::new(), |_, _| Ok(true))
+        .is_ok_and(|unset| unset.is_empty())
 }
 
 /// The most instructions of a routine that is written out in callers of any size.
@@ -873,6 +800,16 @@ const ALWAYS_SMALL: usize = 24;
 
 /// The most instructions of a routine that is written out at its only call.
 const MOST_CALLED_ONCE: usize = 1500;
+
+/// The routines that the instructions of a routine call.
+fn callees(routine: &LoweredRoutine) -> impl Iterator<Item = LoweredRoutineId> + '_ {
+    let placed = routine.blocks.iter().flat_map(|block| &block.instructions);
+    let placed = placed.filter_map(|&id| routine.instructions.get(id));
+    placed.filter_map(|instr| match instr.kind {
+        LoweredInstrKind::Call { callee, .. } => Some(callee),
+        _ => None,
+    })
+}
 
 /// The routines that a single instruction of the program calls.
 fn routines_called_once(
@@ -885,12 +822,7 @@ fn routines_called_once(
             if !plan.reachable_routines.contains(rid) {
                 continue;
             }
-            let placed = routine.blocks.iter().flat_map(|block| &block.instructions);
-            for instr in placed.filter_map(|&id| routine.instructions.get(id)) {
-                if let LoweredInstrKind::Call { callee, .. } = instr.kind {
-                    *calls.entry(callee).or_default() += 1;
-                }
-            }
+            callees(routine).for_each(|callee| *calls.entry(callee).or_default() += 1);
         }
     }
     let once = calls.into_iter().filter(|&(_, count)| count == 1);
@@ -1002,13 +934,7 @@ fn unroll_recursion(
     for package in workspace.packages_mut() {
         let identity = package.identity.clone();
         for (rid, routine) in &mut package.routine_decls {
-            let calls_itself = routine.blocks.iter().any(|block| {
-                let mut placed = block.instructions.iter();
-                placed.any(|&id| {
-                    let kind = routine.instructions.get(id).map(|instr| &instr.kind);
-                    matches!(kind, Some(LoweredInstrKind::Call { callee, .. }) if callee == rid)
-                })
-            });
+            let calls_itself = callees(routine).any(|callee| callee == *rid);
             if calls_itself
                 && plan.reachable_routines.contains(rid)
                 && classify_hosted_std_fast_path(&identity, routine, &type_info.table).is_none()
@@ -3210,94 +3136,13 @@ fn eliminate_self_tail_calls(routine: &mut LoweredRoutine, type_info: &TypeInfo)
 
     let n_blocks = routine.blocks.len();
     let cfg = CfgInfo::build(routine);
-    let param_set: HashSet<LoweredLocalId> = routine.params.iter().copied().collect();
-    let mut def_in: Vec<Option<HashSet<LoweredLocalId>>> = vec![None; n_blocks];
-    let mut def_out: Vec<Option<HashSet<LoweredLocalId>>> = vec![None; n_blocks];
     if routine.entry_block.0 >= n_blocks {
         return false;
     }
-    def_in[routine.entry_block.0] = Some(param_set);
-
-    let mut def_changed = true;
-    while def_changed {
-        def_changed = false;
-        for b_idx in 0..n_blocks {
-            let mut cur = if b_idx == routine.entry_block.0 {
-                def_in[b_idx].clone().unwrap()
-            } else {
-                let mut merged: Option<HashSet<LoweredLocalId>> = None;
-                for &pred in &cfg.preds[b_idx] {
-                    if let Some(pred_out) = &def_out[pred.0] {
-                        merged = Some(match merged {
-                            None => pred_out.clone(),
-                            Some(acc) => acc.intersection(pred_out).copied().collect(),
-                        });
-                    }
-                }
-                let Some(m) = merged else {
-                    continue;
-                };
-                def_in[b_idx] = Some(m.clone());
-                m
-            };
-            let Some(blk) = routine.blocks.get(LoweredBlockId(b_idx)) else {
-                return false;
-            };
-            for &iid in &blk.instructions {
-                let Some(instr) = routine.instructions.get(iid) else {
-                    return false;
-                };
-                if let Some(res) = instr.result {
-                    cur.insert(res);
-                }
-                if let LoweredInstrKind::StoreLocal { local, value } = instr.kind {
-                    if is_full_store_local(local, value) {
-                        cur.insert(local);
-                    }
-                }
-            }
-            if def_out[b_idx].as_ref() != Some(&cur) {
-                def_out[b_idx] = Some(cur);
-                def_changed = true;
-            }
-        }
-    }
-
-    let mut reads_buf = Vec::new();
-    for blk in routine.blocks.iter() {
-        let Some(mut cur) = def_in[blk.id.0].clone() else {
-            continue;
-        };
-        for &iid in &blk.instructions {
-            let Some(instr) = routine.instructions.get(iid) else {
-                return false;
-            };
-            reads_buf.clear();
-            collect_instr_reads(&instr.kind, &mut reads_buf);
-            if let LoweredInstrKind::StoreLocal { local, value } = instr.kind {
-                if !is_full_store_local(local, value) {
-                    reads_buf.push(local);
-                }
-            }
-            if reads_buf.iter().any(|r| !cur.contains(r)) {
-                return false;
-            }
-            if let Some(res) = instr.result {
-                cur.insert(res);
-            }
-            if let LoweredInstrKind::StoreLocal { local, value } = instr.kind {
-                if is_full_store_local(local, value) {
-                    cur.insert(local);
-                }
-            }
-        }
-        if let Some(term) = &blk.terminator {
-            reads_buf.clear();
-            collect_term_reads(term, &mut reads_buf);
-            if reads_buf.iter().any(|r| !cur.contains(r)) {
-                return false;
-            }
-        }
+    let is_full = |local, value| Ok(is_full_store_local(local, value));
+    let unset = locals_read_unset(routine, &cfg, &HashMap::new(), is_full);
+    if !unset.is_ok_and(|unset| unset.is_empty()) {
+        return false;
     }
 
     // Precompute pure return blocks (`Return` with optional single `LoadLocal`).
@@ -4329,6 +4174,8 @@ fn can_reach_without_header(
 pub(crate) struct CfgInfo {
     pub succs: Vec<Vec<LoweredBlockId>>,
     pub preds: Vec<Vec<LoweredBlockId>>,
+    /// The blocks that the entry leads to, each after what dominates it.
+    pub order: Vec<usize>,
     dom_words: Vec<Vec<u64>>,
     word_count: usize,
 }
@@ -4426,6 +4273,7 @@ impl CfgInfo {
         Self {
             succs,
             preds,
+            order: postorder,
             dom_words,
             word_count,
         }
