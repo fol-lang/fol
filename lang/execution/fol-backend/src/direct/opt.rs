@@ -233,6 +233,17 @@ impl TypeInfo {
         }
     }
 
+    /// Whether a value may be copied and forgotten without further ado.
+    fn is_plain(&self, type_id: LoweredTypeId) -> bool {
+        !self.needs_drop(type_id) && !self.needs_clone(type_id) && !self.is_mut_borrowed(type_id)
+    }
+
+    /// Whether a value is plain or a text, whose release nothing can observe.
+    fn is_plain_or_text(&self, type_id: LoweredTypeId) -> bool {
+        let text = LoweredType::Builtin(LoweredBuiltinType::Str);
+        self.is_plain(type_id) || self.get_resolved(type_id) == Some(&text)
+    }
+
     fn is_mut_borrowed(&self, type_id: LoweredTypeId) -> bool {
         matches!(
             self.get_resolved(type_id),
@@ -561,12 +572,16 @@ fn is_inline_candidate(
         return false;
     };
     match type_info.get_resolved(sig_id) {
-        Some(LoweredType::Routine(sig)) if sig.error_type.is_none() => {}
+        Some(LoweredType::Routine(_)) => {}
         _ => return false,
     }
-    let is_plain = |ty| !type_info.needs_drop(ty) && !type_info.needs_clone(ty);
+    let is_plain = |ty| match leaf_only {
+        true => type_info.is_plain(ty),
+        false => type_info.is_plain_or_text(ty),
+    };
     let fails_plainly = routine.instructions.iter().all(|instr| match &instr.kind {
-        LoweredInstrKind::RuntimeHook { error_type, .. } => error_type.is_none_or(is_plain),
+        LoweredInstrKind::RuntimeHook { error_type, .. }
+        | LoweredInstrKind::Call { error_type, .. } => error_type.is_none_or(is_plain),
         _ => true,
     });
     if !fails_plainly {
@@ -577,7 +592,8 @@ fn is_inline_candidate(
         let Some(ty) = local.type_id else {
             continue;
         };
-        if type_info.needs_drop(ty) || type_info.needs_clone(ty) || type_info.is_pointer(ty) {
+        let is_borrowed = type_info.is_mut_borrowed(ty);
+        if !(is_plain(ty) || is_borrowed) || type_info.is_pointer(ty) {
             return false;
         }
     }
@@ -589,10 +605,8 @@ fn is_inline_candidate(
                 return false;
             };
             match &instr.kind {
-                LoweredInstrKind::Call {
-                    callee, error_type, ..
-                } => {
-                    if *callee == routine.id || leaf_only || error_type.is_some() {
+                LoweredInstrKind::Call { callee, .. } => {
+                    if *callee == routine.id || leaf_only {
                         return false;
                     }
                 }
@@ -634,6 +648,11 @@ fn is_inline_candidate(
                     ..
                 }
                 | LoweredInstrKind::SliceAccess { .. } => return false,
+                LoweredInstrKind::RuntimeHook { intrinsic, .. }
+                    if intrinsic_by_id(*intrinsic).is_some_and(|hook| hook.name == "backtrace") =>
+                {
+                    return false;
+                }
                 LoweredInstrKind::ContainerMutate { op, .. } => {
                     use fol_lower::ContainerMutateOp as Change;
                     let on_vector = matches!(
@@ -667,10 +686,11 @@ fn is_inline_candidate(
                 | LoweredTerminator::Branch { .. }
                 | LoweredTerminator::Switch { .. }
                 | LoweredTerminator::Return { .. }
+                | LoweredTerminator::Report { .. }
                 | LoweredTerminator::Panic { .. }
                 | LoweredTerminator::Unreachable,
             ) => {}
-            Some(LoweredTerminator::Report { .. }) | None => return false,
+            None => return false,
         }
     }
 
@@ -853,13 +873,22 @@ fn inline_small_routines(
     any_inlined
 }
 
+/// A call that is about to be replaced by the body of its callee.
+struct CallSite {
+    pos: usize,
+    callee: LoweredRoutineId,
+    args: Vec<LoweredLocalId>,
+    result: Option<LoweredLocalId>,
+    fallible: Option<Fallible>,
+}
+
 fn inline_calls_in_routine(
     caller: &mut LoweredRoutine,
     candidates: &HashMap<LoweredRoutineId, LoweredRoutine>,
     type_info: &TypeInfo,
     max_caller_instrs: usize,
 ) -> bool {
-    let caller_recoverable = compute_recoverable_locals(caller);
+    let mut caller_recoverable = compute_recoverable_locals(caller);
     let mut changed = false;
     let mut caller_size = live_instr_count(caller);
     let mut b_idx = 0usize;
@@ -870,12 +899,7 @@ fn inline_calls_in_routine(
             Some(b) => b.instructions.clone(),
             None => break,
         };
-        let mut found_site: Option<(
-            usize,
-            LoweredRoutineId,
-            Vec<LoweredLocalId>,
-            Option<LoweredLocalId>,
-        )> = None;
+        let mut found_site = None;
 
         for (pos, &instr_id) in instr_ids.iter().enumerate() {
             let Some(instr) = caller.instructions.get(instr_id) else {
@@ -884,7 +908,7 @@ fn inline_calls_in_routine(
             let LoweredInstrKind::Call {
                 callee,
                 args,
-                error_type: None,
+                error_type,
             } = &instr.kind
             else {
                 continue;
@@ -899,23 +923,46 @@ fn inline_calls_in_routine(
             if callee_size > ALWAYS_SMALL && caller_size + callee_size > max_caller_instrs {
                 continue;
             }
+            let fallible = match (error_type, instr.result) {
+                (None, _) if may_report(callee_routine) => continue,
+                (None, _) => None,
+                (Some(error), Some(result)) if type_info.is_plain_or_text(*error) => {
+                    match Fallible::find(caller, callee_routine, result, *error) {
+                        Some(found) => Some(found),
+                        None => continue,
+                    }
+                }
+                (Some(_), _) => continue,
+            };
             if !call_site_compatible(
                 caller,
                 &caller_recoverable,
                 callee_routine,
                 args,
                 instr.result,
+                fallible.is_some(),
                 type_info,
             ) {
                 continue;
             }
-            found_site = Some((pos, *callee, args.clone(), instr.result));
+            found_site = Some(CallSite {
+                pos,
+                callee: *callee,
+                args: args.clone(),
+                result: instr.result,
+                fallible,
+            });
             break;
         }
 
-        if let Some((pos, callee_id, args, call_result)) = found_site {
-            let callee = &candidates[&callee_id];
-            perform_inline(caller, block_id, pos, callee, &args, call_result);
+        if let Some(site) = found_site {
+            let callee = &candidates[&site.callee];
+            let outcome = match site.fallible {
+                Some(fallible) => fallible.split(caller, site.result),
+                None => Outcome::plain(site.result),
+            };
+            perform_inline(caller, block_id, site.pos, callee, &site.args, outcome);
+            caller_recoverable = compute_recoverable_locals(caller);
             caller_size = live_instr_count(caller);
             changed = true;
             // Re-scan newly created after_call block in subsequent iterations.
@@ -932,6 +979,7 @@ fn call_site_compatible(
     callee: &LoweredRoutine,
     args: &[LoweredLocalId],
     call_result: Option<LoweredLocalId>,
+    is_fallible: bool,
     type_info: &TypeInfo,
 ) -> bool {
     if args.len() != callee.params.len() {
@@ -952,20 +1000,163 @@ fn call_site_compatible(
         }
     }
     if let Some(res_id) = call_result {
-        if caller.mutex_params.contains(&res_id) || caller_recoverable.contains(&res_id) {
+        let is_wrapped = caller_recoverable.contains(&res_id) && !is_fallible;
+        if caller.mutex_params.contains(&res_id) || is_wrapped {
             return false;
         }
         let Some(res_ty) = caller.locals.get(res_id).and_then(|l| l.type_id) else {
             return false;
         };
-        if type_info.needs_drop(res_ty)
-            || type_info.needs_clone(res_ty)
-            || type_info.is_mut_borrowed(res_ty)
-        {
+        if !type_info.is_plain_or_text(res_ty) {
             return false;
         }
     }
     true
+}
+
+/// Whether a routine has a way out with an error.
+fn may_report(routine: &LoweredRoutine) -> bool {
+    let is_report = |term: &LoweredTerminator| matches!(term, LoweredTerminator::Report { .. });
+    let mut ends = routine
+        .blocks
+        .iter()
+        .filter_map(|block| block.terminator.as_ref());
+    ends.any(is_report)
+}
+
+/// The result of a call that may fail, and how the caller looks at it.
+struct Fallible {
+    checks: Vec<LoweredInstrId>,
+    values: Vec<LoweredInstrId>,
+    errors: Vec<LoweredInstrId>,
+    flag_type: Option<LoweredTypeId>,
+    error_type: LoweredTypeId,
+}
+
+/// Where a routine that was written into its caller leaves its result.
+#[derive(Clone, Copy)]
+struct Outcome {
+    value: Option<LoweredLocalId>,
+    /// The locals that tell whether the routine failed, and with what.
+    failure: Option<(LoweredLocalId, LoweredLocalId)>,
+}
+
+impl Outcome {
+    fn plain(value: Option<LoweredLocalId>) -> Self {
+        Self {
+            value,
+            failure: None,
+        }
+    }
+}
+
+impl Fallible {
+    /// Finds the uses of a result if one check decides about all of them.
+    fn find(
+        caller: &LoweredRoutine,
+        callee: &LoweredRoutine,
+        result: LoweredLocalId,
+        error_type: LoweredTypeId,
+    ) -> Option<Self> {
+        let wrapped = compute_recoverable_locals(callee);
+        let gives_all = callee.blocks.iter().all(|block| match block.terminator {
+            Some(LoweredTerminator::Return { value } | LoweredTerminator::Report { value }) => {
+                value.is_some_and(|value| !wrapped.contains(&value))
+            }
+            _ => true,
+        });
+        let (defs, reads) = count_defs_and_reads(caller);
+        if !gives_all || defs[result.0] != 1 {
+            return None;
+        }
+        let mut found = Self {
+            checks: Vec::new(),
+            values: Vec::new(),
+            errors: Vec::new(),
+            flag_type: None,
+            error_type,
+        };
+        let mut check = None;
+        let mut used = Vec::new();
+        for block in caller.blocks.iter() {
+            for &id in &block.instructions {
+                let instr = caller.instructions.get(id)?;
+                match instr.kind {
+                    LoweredInstrKind::CheckRecoverable { operand } if operand == result => {
+                        found.checks.push(id);
+                        check = Some((block, instr.result?));
+                    }
+                    LoweredInstrKind::UnwrapRecoverable { operand } if operand == result => {
+                        found.values.push(id);
+                        used.push((block.id, false));
+                    }
+                    LoweredInstrKind::ExtractRecoverableError { operand } if operand == result => {
+                        found.errors.push(id);
+                        used.push((block.id, true));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let (decides, flag) = check?;
+        let Some(LoweredTerminator::Branch {
+            condition,
+            then_block,
+            else_block,
+        }) = decides.terminator
+        else {
+            return None;
+        };
+        let all_uses = found.checks.len() + used.len();
+        if found.checks.len() != 1
+            || condition != flag
+            || defs[flag.0] != 1
+            || then_block == else_block
+            || reads[result.0] as usize != all_uses
+        {
+            return None;
+        }
+        let cfg = CfgInfo::build(caller);
+        let is_behind = |(mut at, failed): (LoweredBlockId, bool)| {
+            let edge = if failed { then_block } else { else_block };
+            (0..caller.blocks.len()).any(|_| match cfg.preds[at.0].as_slice() {
+                [only] if *only == decides.id => at == edge,
+                [only] => {
+                    at = *only;
+                    false
+                }
+                _ => false,
+            })
+        };
+        found.flag_type = caller.locals.get(flag)?.type_id;
+        used.into_iter().all(is_behind).then_some(found)
+    }
+
+    /// Gives the value, the error and the flag locals of their own.
+    fn split(self, caller: &mut LoweredRoutine, result: Option<LoweredLocalId>) -> Outcome {
+        let value_type = result.and_then(|result| caller.locals.get(result)?.type_id);
+        let mut add = |type_id, uses: &[LoweredInstrId]| {
+            let local = LoweredLocalId(caller.locals.len());
+            caller.locals.push(LoweredLocal {
+                id: local,
+                type_id,
+                name: None,
+            });
+            for &id in uses {
+                if let Some(instr) = caller.instructions.get_mut(id) {
+                    instr.kind = LoweredInstrKind::LoadLocal { local };
+                }
+            }
+            local
+        };
+        let value = add(value_type, &self.values);
+        let flag = add(self.flag_type, &self.checks);
+        let error = add(Some(self.error_type), &self.errors);
+        Outcome {
+            value: Some(value),
+            failure: Some((flag, error)),
+        }
+    }
 }
 
 fn perform_inline(
@@ -974,7 +1165,7 @@ fn perform_inline(
     call_pos: usize,
     callee: &LoweredRoutine,
     args: &[LoweredLocalId],
-    call_result: Option<LoweredLocalId>,
+    outcome: Outcome,
 ) {
     let (tail_instrs, orig_term) = {
         let blk = caller.blocks.get_mut(call_block_id).expect("call block");
@@ -1066,19 +1257,24 @@ fn perform_inline(
         }
 
         let new_term = match blk.terminator.as_ref().expect("callee terminator") {
-            LoweredTerminator::Return { value } => {
-                if let (Some(res_dst), Some(ret_src)) = (call_result, value) {
-                    let mapped_src = local_map[ret_src];
-                    let store_id = LoweredInstrId(caller.instructions.len());
-                    caller.instructions.push(LoweredInstr {
-                        id: store_id,
-                        result: None,
-                        kind: LoweredInstrKind::StoreLocal {
-                            local: res_dst,
-                            value: mapped_src,
-                        },
-                    });
-                    new_instrs.push(store_id);
+            term @ (LoweredTerminator::Return { value } | LoweredTerminator::Report { value }) => {
+                let failed = matches!(term, LoweredTerminator::Report { .. });
+                let into = match outcome.failure {
+                    Some((_, error)) if failed => Some(error),
+                    _ => outcome.value,
+                };
+                let mut add = |result, kind| {
+                    let id = LoweredInstrId(caller.instructions.len());
+                    caller.instructions.push(LoweredInstr { id, result, kind });
+                    new_instrs.push(id);
+                };
+                if let (Some(local), Some(value)) = (into, value) {
+                    let value = local_map[value];
+                    add(None, LoweredInstrKind::StoreLocal { local, value });
+                }
+                if let Some((flag, _)) = outcome.failure {
+                    let failed = LoweredOperand::Bool(failed);
+                    add(Some(flag), LoweredInstrKind::Const(failed));
                 }
                 LoweredTerminator::Jump {
                     target: after_block_id,
@@ -1124,9 +1320,6 @@ fn perform_inline(
                 value: value.map(|v| local_map[&v]),
             },
             LoweredTerminator::Unreachable => LoweredTerminator::Unreachable,
-            LoweredTerminator::Report { value } => LoweredTerminator::Report {
-                value: value.map(|v| local_map[&v]),
-            },
         };
 
         let target_blk = caller.blocks.get_mut(new_bid).expect("remapped block");

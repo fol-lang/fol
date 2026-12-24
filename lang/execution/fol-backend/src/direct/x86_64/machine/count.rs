@@ -8,7 +8,7 @@ const GIVE: &str = "fol_rt_str_release";
 
 /// The routines, by the start of their names, that give no text back and let
 /// no other thread go on.
-const QUIET: [&str; 12] = [
+const QUIET: [&str; 13] = [
     "fol_rt_str_",
     "fol_rt_echo_",
     "fol_rt_write_",
@@ -17,6 +17,7 @@ const QUIET: [&str; 12] = [
     "fol_rt_float_to_str",
     "fol_rt_chr_",
     "fol_rt_byte_to_str",
+    "fol_rt_parse_",
     "fol_rt_panic_",
     "fol_rt_vec_reserve",
     "__fol_rt_vec_grow",
