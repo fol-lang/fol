@@ -9222,6 +9222,29 @@ fn emit_const_div_mod_64(
     Ok(true)
 }
 
+/// Whether a local holds a text itself and not a way to one.
+fn owns_text(
+    ctx: &ModuleContext<'_>,
+    em: &RoutineEmitter<'_>,
+    local: LoweredLocalId,
+) -> BackendResult<bool> {
+    let ty = ctx.layout.resolve_type_id(em.local_type(local)?)?;
+    let text = LoweredType::Builtin(LoweredBuiltinType::Str);
+    Ok(!em.is_mutex_local(local)
+        && em.routine.recoverable_error_type(local).is_none()
+        && ctx.workspace.type_table().get(ty) == Some(&text))
+}
+
+/// Marks the text of a local as given away.
+fn forget_text(em: &mut RoutineEmitter<'_>, local: LoweredLocalId) -> BackendResult<()> {
+    if em.owned.zeroed.contains(&local) {
+        let off = em.local_off(local)?;
+        em.b.emit2("mov", Operand::Mem(mem_rbp(off, Some(64))), Operand::Imm(0));
+    }
+    em.taken.push(local);
+    Ok(())
+}
+
 fn emit_binary_op(
     ctx: &mut ModuleContext<'_>,
     em: &mut RoutineEmitter<'_>,
@@ -9282,16 +9305,29 @@ fn emit_binary_op(
     );
     if lhs_is_str || rhs_is_str {
         if op == LoweredBinaryOp::Add {
+            let grows_itself = lhs_is_str && left == res_id && right != left;
+            let extends = match grows_itself {
+                true => owns_text(ctx, em, left)?,
+                false => lhs_is_str && takes_last_use(ctx, em, left, em.local_type(res_id)?)?,
+            };
+            let has_old = !(grows_itself && extends);
+            let joins = match extends {
+                true => "fol_rt_str_append",
+                false => "fol_rt_str_concat",
+            };
             if lhs_is_str && rhs_is_str {
-                return hooks::emit_out_str_call(em, Some(res_id), |em, out_reg| {
+                return hooks::emit_out_str_over(em, Some(res_id), has_old, |em, out_reg| {
                     emit_load_str_parts(ctx, em, left, RDI, RSI)?;
                     emit_load_str_parts(ctx, em, right, RDX, RCX)?;
                     em.b.mov_rr(R8, out_reg);
-                    em.b.call_sym("fol_rt_str_concat");
+                    em.b.call_sym(joins);
+                    if extends && !grows_itself {
+                        forget_text(em, left)?;
+                    }
                     Ok(())
                 });
             }
-            return hooks::emit_out_str_call(em, Some(res_id), |em, out_reg| {
+            return hooks::emit_out_str_over(em, Some(res_id), has_old, |em, out_reg| {
                 em.b.emit_sub_rsp(16);
                 if lhs_is_str {
                     emit_load_scalar_peeled(ctx, em, right, RDI)?;
@@ -9325,7 +9361,10 @@ fn emit_binary_op(
                     );
                 }
                 em.b.lea_base(R8, out_reg, 16);
-                em.b.call_sym("fol_rt_str_concat");
+                em.b.call_sym(joins);
+                if extends && !grows_itself {
+                    forget_text(em, left)?;
+                }
                 em.b.emit2(
                     "mov",
                     Operand::Reg(reg64(RDI)),

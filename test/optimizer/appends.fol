@@ -1,0 +1,80 @@
+fun[] checked(text: str): int = {
+    var[mut] sum: int = .len(text);
+    var[mut] at_now: int = 0;
+    loop (at_now < .len(text)) {
+        sum = (sum * 31 + .str_byte(text, at_now)) % 1000003;
+        at_now = at_now + 1;
+    };
+    return sum;
+};
+
+fun[] longer(text: str, count: int): str = {
+    var[mut] made: str = text;
+    var[mut] done: int = 0;
+    loop (done < count) {
+        made = made + "[" + .int_to_str(done) + "]";
+        done = done + 1;
+    };
+    return made;
+};
+
+fun[] doubled(text: str): str = {
+    var[mut] made: str = text;
+    made = made + made;
+    var kept: str = made;
+    made = made + "!";
+    made = "<" + made;
+    return made + kept;
+};
+
+pro[] main(): int = {
+    var start: str = "start " + .int_to_str(7);
+    var first: str = longer(start, 40);
+    var second: str = longer(first, 3000);
+    .echo(checked(start));
+    .echo(checked(first));
+    .echo(checked(second));
+    .echo(doubled(start));
+
+    var[mut] saved: vec[str] = {};
+    var[mut] line: str = "";
+    var[mut] round: int = 0;
+    loop (round < 60) {
+        line = line + .int_to_str(round);
+        if (round % 7 == 3) { saved.push(line); };
+        if (round % 20 == 19) {
+            saved.push(line);
+            line = "";
+        };
+        line = line + ',';
+        round = round + 1;
+    };
+    var[mut] sum: int = 0;
+    round = 0;
+    loop (round < .len(saved)) {
+        sum = (sum * 31 + checked(saved[round])) % 1000003;
+        round = round + 1;
+    };
+    .echo(sum);
+    .echo(saved[2]);
+    .echo(line);
+
+    var[mut] wide: str = "";
+    round = 0;
+    loop (round < 200) {
+        var before: str = wide;
+        wide = wide + "häuser";
+        if (.str_find(wide, before) != 0) { .echo("lost"); };
+        round = round + 1;
+    };
+    .echo(.str_char_len(wide));
+
+    var[mut] large: str = "";
+    round = 0;
+    loop (round < 40000) {
+        large = large + "0123456789abcdefghijklmnopqrstuvwxyz";
+        round = round + 1;
+    };
+    .echo(checked(large));
+    return 0;
+};

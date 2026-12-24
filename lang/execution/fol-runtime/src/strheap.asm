@@ -475,6 +475,84 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
     jmp @__fol_rt_utf8_prefix
 }
 
+// Joins two texts and takes over the reference to the first one, whose block is
+// used again when nothing else refers to it and the second one fits behind it.
+.export fn fol_rt_str_append(a: ptr, a_len: u64, b: ptr, b_len: u64, out: ptr) -> void {
+    push rbx; push r12; push r13; push r14; push r15
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, rdx
+    mov r14, rcx
+    mov r15, r8
+    test rdi, rdi
+    jz .unusual
+    test rdx, rdx
+    jz .unusual
+    mov rax, rsi
+    or rax, rcx
+    js .unusual
+    test rsi, rsi
+    jz .unusual
+    call @locate
+    test rax, rax
+    jz .exact
+    cmp dword ptr [rax], 1
+    jne .exact
+    mov r8, [rdx + 8]
+    cmp rcx, 2
+    ja .large
+    add rax, 8
+    sub r8, 8
+    jmp .sized
+.large:
+    lea rax, [rdx + 64]
+    sub r8, 64
+.sized:
+    cmp rax, rbx
+    jne .exact
+    lea rsi, [r12 + r14]
+    cmp rsi, r8
+    ja .grow
+    mov [r15], rbx
+    mov [r15 + 8], rsi
+    lea rdi, [rbx + r12]
+    mov rsi, r13
+    mov rdx, r14
+    call @__fol_rt_memcpy
+    jmp .done
+.grow:
+    // Leave room for the texts that follow.
+    mov rdi, rsi
+    shr rdi, 1
+    add rdi, rsi
+    jmp .join
+.exact:
+    lea rsi, [r12 + r14]
+    mov rdi, rsi
+.join:
+    mov [r15 + 8], rsi
+    call @__fol_rt_str_alloc
+    mov [r15], rax
+    mov rdi, rax
+    mov rsi, rbx
+    mov rdx, r12
+    call @__fol_rt_memcpy
+    mov rdi, [r15]
+    add rdi, r12
+    mov rsi, r13
+    mov rdx, r14
+    call @__fol_rt_memcpy
+.release:
+    mov rdi, rbx
+    call @fol_rt_str_release
+.done:
+    pop r15; pop r14; pop r13; pop r12; pop rbx
+    ret
+.unusual:
+    call @fol_rt_str_concat
+    jmp .release
+}
+
 // Keeps the payload that holds p for the rest of the process.
 .export fn fol_rt_str_pin(p: ptr) -> void {
     sub rsp, 8

@@ -1689,12 +1689,23 @@ pub(super) fn emit_out_str_call(
     res: Option<LoweredLocalId>,
     body: impl FnOnce(&mut RoutineEmitter<'_>, u8) -> BackendResult<()>,
 ) -> BackendResult<()> {
+    emit_out_str_over(em, res, true, body)
+}
+
+/// Emits a call that writes a text, and stores it in `res`, whose old value is
+/// released unless it `has_old` no longer.
+pub(super) fn emit_out_str_over(
+    em: &mut RoutineEmitter<'_>,
+    res: Option<LoweredLocalId>,
+    has_old: bool,
+    body: impl FnOnce(&mut RoutineEmitter<'_>, u8) -> BackendResult<()>,
+) -> BackendResult<()> {
     em.b.emit_sub_rsp(16);
     body(em, super::emit::RSP)?;
     let mut replaces = true;
     if let Some(res_id) = res {
         let res_off = em.local_off(res_id)?;
-        replaces = !em.is_empty_slot(res_id);
+        replaces = has_old && !em.is_empty_slot(res_id);
         if replaces {
             em.b.emit2(
                 "mov",

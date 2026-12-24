@@ -23,8 +23,9 @@ const QUIET: [&str; 13] = [
     "__fol_rt_vec_grow",
     "__fol_rt_move",
 ];
-const LOUD: [&str; 5] = [
+const LOUD: [&str; 6] = [
     GIVE,
+    "fol_rt_str_append",
     "fol_rt_str_pin",
     "fol_rt_eprintln_captured",
     "fol_rt_panic_captured",

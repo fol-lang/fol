@@ -87,6 +87,11 @@ fn large_records_are_copied_and_cleared_whole() {
 }
 
 #[test]
+fn texts_grow_without_changing_others() {
+    compare("appends.fol", 0);
+}
+
+#[test]
 fn texts_and_keys_are_found_whole() {
     compare("texts.fol", 0);
 }

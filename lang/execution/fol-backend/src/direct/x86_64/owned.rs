@@ -127,6 +127,7 @@ impl OwnedPlan {
         let takes = matches!(
             instr.kind,
             LoweredInstrKind::Const(_)
+                | LoweredInstrKind::BinaryOp { .. }
                 | LoweredInstrKind::LoadLocal { .. }
                 | LoweredInstrKind::StoreLocal { .. }
                 | LoweredInstrKind::StoreGlobal { .. }
