@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 /// nested block) sits under the arm's scope, so walking up from it lands on the
 /// arm. Lowering an arm body against the enclosing scope instead is what made a
 /// deferred block inside an arm fail as belonging to the wrong parent.
-fn inline_body_scope(
+pub(super) fn inline_body_scope(
     typed_package: &fol_typecheck::TypedPackage,
     parent_scope: ScopeId,
     body: &[AstNode],
@@ -74,122 +74,6 @@ pub(crate) fn when_always_terminates(
             .iter()
             .all(|case| body_always_terminates(when_case_body(case)))
         && default.is_none_or(body_always_terminates)
-}
-
-/// Whether a bare `when` contains a continuing arm whose final node is a
-/// statement. Such a `when` must use statement lowering even when it has an
-/// exhaustive default; expression lowering requires every continuing arm to
-/// produce a value.
-pub(crate) fn when_has_statement_branch(
-    typed_package: &fol_typecheck::TypedPackage,
-    cases: &[fol_parser::ast::WhenCase],
-    default: Option<&[AstNode]>,
-) -> bool {
-    cases
-        .iter()
-        .any(|case| body_ends_with_statement(typed_package, when_case_body(case)))
-        || default.is_some_and(|body| body_ends_with_statement(typed_package, body))
-}
-
-fn body_ends_with_statement(
-    typed_package: &fol_typecheck::TypedPackage,
-    nodes: &[AstNode],
-) -> bool {
-    match nodes
-        .iter()
-        .rev()
-        .find(|node| !matches!(node, AstNode::Comment { .. }))
-    {
-        // An empty continuing arm (e.g. the synthesized default of an
-        // else-less `if`) yields no value, so the `when` can only lower as a
-        // statement.
-        None => true,
-        Some(node) => node_is_nonterminating_statement(typed_package, node),
-    }
-}
-
-fn node_is_nonterminating_statement(
-    typed_package: &fol_typecheck::TypedPackage,
-    node: &AstNode,
-) -> bool {
-    match node {
-        AstNode::Commented { node, .. } => node_is_nonterminating_statement(typed_package, node),
-        AstNode::VarDecl { .. }
-        | AstNode::DestructureDecl { .. }
-        | AstNode::FunDecl { .. }
-        | AstNode::ProDecl { .. }
-        | AstNode::AsmDecl { .. }
-        | AstNode::LogDecl { .. }
-        | AstNode::TypeDecl { .. }
-        | AstNode::UseDecl { .. }
-        | AstNode::AliasDecl { .. }
-        | AstNode::DefDecl { .. }
-        | AstNode::SegDecl { .. }
-        | AstNode::StdDecl { .. }
-        | AstNode::Assignment { .. }
-        | AstNode::LabDecl { .. }
-        | AstNode::Loop { .. }
-        | AstNode::Select { .. }
-        | AstNode::Dfr { .. }
-        | AstNode::Edf { .. }
-        | AstNode::Block { .. }
-        | AstNode::Inquiry { .. }
-        | AstNode::Program { .. } => true,
-        AstNode::When { cases, default, .. } => {
-            cases.is_empty()
-                || default.is_none()
-                || when_has_statement_branch(typed_package, cases, default.as_deref())
-        }
-        AstNode::FunctionCall {
-            surface: fol_parser::ast::CallSurface::DotIntrinsic,
-            ..
-        }
-        | AstNode::Spawn { .. }
-        | AstNode::UnaryOp {
-            op: fol_parser::ast::UnaryOperator::GiveBack,
-            ..
-        } => true,
-        AstNode::BinaryOp {
-            op: fol_parser::ast::BinaryOperator::Pipe,
-            right,
-            ..
-        } if matches!(
-            right.as_ref(),
-            AstNode::ChannelAccess {
-                endpoint: ChannelEndpoint::Tx,
-                ..
-            }
-        ) =>
-        {
-            true
-        }
-        AstNode::FunctionCall {
-            syntax_id: Some(syntax_id),
-            name,
-            ..
-        } if name != "panic" && name != "report" => call_is_valueless(typed_package, *syntax_id),
-        AstNode::QualifiedFunctionCall { path, .. } => path
-            .syntax_id()
-            .is_some_and(|syntax_id| call_is_valueless(typed_package, syntax_id)),
-        AstNode::MethodCall {
-            syntax_id: Some(syntax_id),
-            ..
-        } => call_is_valueless(typed_package, *syntax_id),
-        // Return, break, panic/report, and the expression forms either
-        // terminate their arm or are handled as value producers.
-        _ => false,
-    }
-}
-
-fn call_is_valueless(
-    typed_package: &fol_typecheck::TypedPackage,
-    syntax_id: fol_parser::ast::SyntaxNodeId,
-) -> bool {
-    typed_package
-        .program
-        .typed_node(syntax_id)
-        .and_then(|node| node.inferred_type)
-        .is_none()
 }
 
 fn body_always_terminates(nodes: &[AstNode]) -> bool {
@@ -1436,6 +1320,7 @@ pub(crate) fn lower_when_expression(
     expr: &AstNode,
     cases: &[fol_parser::ast::WhenCase],
     default: Option<&[AstNode]>,
+    expected_type: Option<LoweredTypeId>,
 ) -> Result<LoweredValue, LoweringError> {
     let subject = lower_switch_scrutinee(
         typed_package,
@@ -1462,6 +1347,7 @@ pub(crate) fn lower_when_expression(
             &subject,
             cases,
             default,
+            expected_type,
         )? {
             return Ok(value);
         }
@@ -1558,6 +1444,7 @@ pub(crate) fn lower_when_expression(
             cursor.routine.local_symbols.insert(symbol, payload_local);
         }
         let body_scope = inline_body_scope(typed_package, scope_id, body).unwrap_or(scope_id);
+        cursor.taken_value = Some(expected_type);
         let branch_value = lower_body_sequence(
             typed_package,
             type_table,
@@ -1582,6 +1469,7 @@ pub(crate) fn lower_when_expression(
     }
 
     let default_scope = inline_body_scope(typed_package, scope_id, default).unwrap_or(scope_id);
+    cursor.taken_value = Some(expected_type);
     let default_value = lower_body_sequence(
         typed_package,
         type_table,
@@ -2441,6 +2329,7 @@ fn try_lower_when_expression_switch(
     subject: &LoweredValue,
     cases: &[fol_parser::ast::WhenCase],
     default: Option<&[AstNode]>,
+    expected_type: Option<LoweredTypeId>,
 ) -> Result<Option<LoweredValue>, LoweringError> {
     let planned = if is_lowered_entry_type(type_table, decl_index, subject.type_id) {
         plan_entry_switch_arms(typed_package, checked_type_map, source_unit_id, cases)?
@@ -2509,6 +2398,7 @@ fn try_lower_when_expression_switch(
             ),
         };
         cursor.restore_fin_state(fin_before_switch.clone());
+        cursor.taken_value = Some(expected_type);
         let branch_value = lower_body_sequence(
             typed_package,
             type_table,
@@ -2533,6 +2423,7 @@ fn try_lower_when_expression_switch(
         cursor.restore_fin_state(fin_before_switch.clone());
         let default_scope =
             inline_body_scope(typed_package, scope_id, default_body).unwrap_or(scope_id);
+        cursor.taken_value = Some(expected_type);
         let default_value = lower_body_sequence(
             typed_package,
             type_table,

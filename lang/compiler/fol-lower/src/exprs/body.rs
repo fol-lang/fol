@@ -8,9 +8,7 @@ use super::expressions::{
     direct_local_identifier_value, lower_channel_send, lower_expression, lower_expression_expected,
     lower_invoke, lower_method_receiver,
 };
-use super::flow::{
-    lower_loop_statement, lower_when_statement, when_always_terminates, when_has_statement_branch,
-};
+use super::flow::{lower_loop_statement, lower_when_statement, when_always_terminates};
 use crate::{ids::LoweredTypeId, LoweredPackage, LoweredRoutine, LoweringError, LoweringErrorKind};
 use fol_intrinsics::{select_intrinsic, IntrinsicSurface};
 use fol_parser::ast::{AstNode, BinaryOperator, ChannelEndpoint};
@@ -214,6 +212,10 @@ pub(crate) fn lower_body_sequence(
     nodes: &[AstNode],
     defer_scope_kind: DeferScopeKind,
 ) -> Result<Option<super::cursor::LoweredValue>, LoweringError> {
+    let taken_value = cursor.taken_value.take();
+    let last_node = nodes
+        .iter()
+        .rposition(|node| !matches!(node, AstNode::Comment { .. }));
     let entry_depth = cursor.defer_scope_depth();
     cursor.push_defer_scope(defer_scope_kind);
     // At the routine's outermost scope, a `fin` value received by value is owned
@@ -232,7 +234,8 @@ pub(crate) fn lower_body_sequence(
     }
     let mut final_value = None;
 
-    for node in nodes {
+    for (index, node) in nodes.iter().enumerate() {
+        cursor.taken_value = taken_value.filter(|_| last_node == Some(index));
         if let Some(value) = lower_body_node(
             typed_package,
             type_table,
@@ -243,11 +246,26 @@ pub(crate) fn lower_body_sequence(
             source_unit_id,
             scope_id,
             node,
-        )? {
+        )
+        .map_err(|error| {
+            let resolved = typed_package.program.resolved();
+            let origin = node
+                .min_syntax_id()
+                .and_then(|syntax_id| resolved.syntax_index().origin(syntax_id).cloned());
+            error.with_fallback_origin(origin)
+        })? {
             final_value = Some(value);
         }
         if cursor.current_block_terminated()? {
             break;
+        }
+    }
+    cursor.taken_value = None;
+    if let (Some(value), Some(expected)) = (final_value, taken_value) {
+        if value.recoverable_error_type.is_none() && !cursor.current_block_terminated()? {
+            final_value = Some(super::containers::apply_expected_shell_wrap(
+                type_table, decl_index, cursor, expected, value,
+            )?);
         }
     }
 
@@ -823,19 +841,23 @@ pub(crate) fn lower_body_node(
     scope_id: ScopeId,
     node: &AstNode,
 ) -> Result<Option<super::cursor::LoweredValue>, LoweringError> {
+    let taken_value = cursor.taken_value.take();
     match node {
         AstNode::Comment { .. } => Ok(None),
-        AstNode::Commented { node, .. } => lower_body_node(
-            typed_package,
-            type_table,
-            checked_type_map,
-            current_identity,
-            decl_index,
-            cursor,
-            source_unit_id,
-            scope_id,
-            node,
-        ),
+        AstNode::Commented { node, .. } => {
+            cursor.taken_value = taken_value;
+            lower_body_node(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                node,
+            )
+        }
         AstNode::VarDecl {
             syntax_id,
             name,
@@ -1284,9 +1306,8 @@ pub(crate) fn lower_body_node(
             expr,
             cases,
             default,
-        } if cases.is_empty()
-            || default.is_none()
-            || when_has_statement_branch(typed_package, cases, default.as_deref())
+        } if taken_value.is_none()
+            || cases.is_empty()
             || when_always_terminates(cases, default.as_deref()) =>
         {
             lower_when_statement(
@@ -1697,7 +1718,7 @@ pub(crate) fn lower_body_node(
             LoweringErrorKind::Unsupported,
             "yield lowering is not yet supported",
         )),
-        _ => lower_expression(
+        _ => lower_expression_expected(
             typed_package,
             type_table,
             checked_type_map,
@@ -1706,6 +1727,7 @@ pub(crate) fn lower_body_node(
             cursor,
             source_unit_id,
             scope_id,
+            taken_value.flatten(),
             node,
         )
         .map(Some),

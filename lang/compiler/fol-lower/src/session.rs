@@ -132,6 +132,13 @@ impl LoweringSession {
             &mut packages,
             &mut type_table,
             &mut next_routine_index,
+            &|identity, symbol| {
+                let package = self
+                    .typed
+                    .packages()
+                    .find(|typed| typed.identity == *identity)?;
+                package.program.resolved().symbol(symbol)?.origin.clone()
+            },
         )?;
         prune_unused_synthetic_type_decls(&mut packages, &type_table);
 

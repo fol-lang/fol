@@ -532,6 +532,9 @@ pub(crate) struct RoutineCursor<'a> {
     pub(crate) maybe_consumed: std::collections::BTreeSet<SymbolId>,
     /// Per-binding runtime `bol` drop-flag local (`true` while live).
     pub(crate) fin_drop_flags: std::collections::BTreeMap<SymbolId, LoweredLocalId>,
+    /// Set for a block or statement whose value is taken, with the type that
+    /// the value has to have where one is known.
+    pub(crate) taken_value: Option<Option<LoweredTypeId>>,
 }
 
 #[derive(Debug, Clone)]
@@ -600,6 +603,7 @@ impl<'a> RoutineCursor<'a> {
             moved_symbols: std::collections::BTreeSet::new(),
             maybe_consumed: std::collections::BTreeSet::new(),
             fin_drop_flags: std::collections::BTreeMap::new(),
+            taken_value: None,
             anonymous_routines: Vec::new(),
             next_routine_index: 0,
         }

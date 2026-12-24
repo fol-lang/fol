@@ -72,6 +72,28 @@ fn variadic_pack_expected(
     }
 }
 
+/// The type a call argument is lowered at. A parameter that mentions a type
+/// parameter of the callee takes the type that this call chose for it.
+fn call_parameter_type(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    syntax_id: Option<fol_parser::ast::SyntaxNodeId>,
+    index: usize,
+    declared: Option<LoweredTypeId>,
+) -> Option<LoweredTypeId> {
+    declared.map(|declared| {
+        if !type_table.contains_generic_parameter(declared) {
+            return declared;
+        }
+        syntax_id
+            .and_then(|syntax_id| typed_package.program.call_signature(syntax_id))
+            .and_then(|signature| signature.params.get(index))
+            .and_then(|param| checked_type_map.get(param).copied())
+            .unwrap_or(declared)
+    })
+}
+
 pub(crate) fn bind_lowered_call_arguments<'a>(
     args: &'a [AstNode],
     param_names: &[String],
@@ -850,6 +872,7 @@ fn lower_pipe_or_fallback(
                 .routine
                 .local_symbols
                 .insert(binding_symbol, err_local);
+            cursor.taken_value = Some(Some(expected_type));
             let value = super::body::lower_body_sequence(
                 typed_package,
                 type_table,
@@ -875,6 +898,23 @@ fn lower_pipe_or_fallback(
                 }
                 None => Ok(None),
             }
+        }
+        AstNode::Block { statements, .. } => {
+            let block_scope = super::flow::inline_body_scope(typed_package, scope_id, statements)
+                .unwrap_or(scope_id);
+            cursor.taken_value = Some(Some(expected_type));
+            super::body::lower_body_sequence(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                block_scope,
+                statements,
+                super::cursor::DeferScopeKind::Ordinary,
+            )
         }
         AstNode::FunctionCall { name, args, .. } if name == "panic" => {
             let entry = select_intrinsic(IntrinsicSurface::KeywordCall, "panic").map_err(|_| {
@@ -1365,7 +1405,14 @@ pub(crate) fn lower_function_call(
         .iter()
         .enumerate()
         .map(|(index, arg)| {
-            let expected = param_types.get(index).copied();
+            let expected = call_parameter_type(
+                typed_package,
+                type_table,
+                checked_type_map,
+                syntax_id,
+                index,
+                param_types.get(index).copied(),
+            );
             match arg {
                 BoundLoweredCallArg::Explicit(arg) => lower_expression_expected(
                     typed_package,
@@ -1696,7 +1743,14 @@ pub(crate) fn lower_spawn_call(
         .iter()
         .enumerate()
         .map(|(index, arg)| {
-            let expected = param_types.get(index).copied();
+            let expected = call_parameter_type(
+                typed_package,
+                type_table,
+                checked_type_map,
+                direct.syntax_id,
+                index,
+                param_types.get(index).copied(),
+            );
             match arg {
                 BoundLoweredCallArg::Explicit(arg) | BoundLoweredCallArg::VariadicUnpack(arg) => {
                     lower_expression_expected(
@@ -1836,7 +1890,14 @@ pub(crate) fn lower_async_call(
         .iter()
         .enumerate()
         .map(|(index, arg)| {
-            let expected = param_types.get(index).copied();
+            let expected = call_parameter_type(
+                typed_package,
+                type_table,
+                checked_type_map,
+                direct.syntax_id,
+                index,
+                param_types.get(index).copied(),
+            );
             match arg {
                 BoundLoweredCallArg::Explicit(arg) | BoundLoweredCallArg::VariadicUnpack(arg) => {
                     lower_expression_expected(
@@ -2020,7 +2081,14 @@ pub(crate) fn lower_statement_free_call(
         .iter()
         .enumerate()
         .map(|(index, arg)| {
-            let expected = param_types.get(index).copied();
+            let expected = call_parameter_type(
+                typed_package,
+                type_table,
+                checked_type_map,
+                syntax_id,
+                index,
+                param_types.get(index).copied(),
+            );
             match arg {
                 BoundLoweredCallArg::Explicit(arg) => lower_expression_expected(
                     typed_package,

@@ -350,6 +350,26 @@ pub(crate) fn apply_expected_shell_wrap(
             recoverable_error_type: None,
         });
     }
+    if let Some(
+        crate::LoweredType::Optional { inner } | crate::LoweredType::Error { inner: Some(inner) },
+    ) = type_table.get(expected_type)
+    {
+        let boxed = matches!(
+            type_table.get(*inner),
+            Some(crate::LoweredType::Owned { inner: stored }) if same(*stored, value.type_id)
+        );
+        if boxed {
+            let owned =
+                apply_expected_shell_wrap(type_table, decl_index, cursor, Some(*inner), value)?;
+            return apply_expected_shell_wrap(
+                type_table,
+                decl_index,
+                cursor,
+                Some(expected_type),
+                owned,
+            );
+        }
+    }
     match type_table.get(expected_type) {
         Some(crate::LoweredType::Owned { .. })
             if !matches!(
@@ -445,6 +465,13 @@ pub(crate) fn lower_container_literal(
     expected_type: Option<LoweredTypeId>,
     elements: &[AstNode],
 ) -> Result<LoweredValue, LoweringError> {
+    let expected_type = expected_type.map(|type_id| {
+        let resolved = decl_index.resolve_named(type_table, type_id);
+        match type_table.get(resolved) {
+            Some(crate::LoweredType::Record { .. }) => resolved,
+            _ => type_id,
+        }
+    });
     // A brace literal with an expected record type is positional record
     // initialization; values bind to fields in declaration order. An empty
     // one for an imported record names no field, so every field defaults.

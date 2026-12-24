@@ -61,8 +61,8 @@ pub(super) fn lower_fixture_workspace(source: &str) -> crate::LoweredWorkspace {
         .expect("fixture should lower successfully")
 }
 
-/// Lower a fixture that is expected to fail, returning the errors.
-fn lowering_errors(source: &str) -> Vec<crate::LoweringError> {
+/// Typecheck a fixture that is expected to fail, returning the errors.
+fn type_errors(source: &str) -> Vec<fol_typecheck::TypecheckError> {
     let fixture = fol_testkit::TempFixture::new("fol_lower_cycle").with_file("fol_lower_cycle.fol");
     std::fs::write(&fixture, source).expect("should write lowering fixture");
 
@@ -74,12 +74,9 @@ fn lowering_errors(source: &str) -> Vec<crate::LoweringError> {
         .parse_package(&mut lexer)
         .expect("fixture should parse");
     let resolved = resolve_package_workspace(syntax).expect("fixture should resolve");
-    let typed = Typechecker::new()
+    Typechecker::new()
         .check_resolved_workspace(resolved)
-        .expect("fixture should typecheck");
-    crate::LoweringSession::new(typed)
-        .lower_workspace()
-        .expect_err("a self-referential type should not lower")
+        .expect_err("a self-referential type should not typecheck")
 }
 
 #[test]
@@ -92,7 +89,7 @@ fn a_type_that_expands_to_itself_is_reported_instead_of_overflowing_the_stack() 
         "ali A: B;\nali B: A;\n\nfun[] main(): int = {\n    return 0;\n};\n",
         "ali A: vec[A];\n\nfun[] main(): int = {\n    return 0;\n};\n",
     ] {
-        let errors = lowering_errors(source);
+        let errors = type_errors(source);
         assert!(
             errors
                 .iter()

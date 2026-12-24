@@ -5,7 +5,7 @@ use crate::{
 use fol_parser::ast::{AstNode, ParsedSourceUnitKind, TypeDefinition};
 use fol_resolver::{SourceUnitId, SymbolId, SymbolKind};
 use fol_typecheck::CheckedType;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::symbol_lookup::find_local_symbol_id;
 
@@ -395,7 +395,16 @@ pub fn lower_global_declarations(
     lowered_package: &mut LoweredPackage,
     next_global_index: &mut usize,
 ) -> LoweringResult<()> {
-    let mut errors = Vec::new();
+    let mut errors = fol_typecheck::check_global_initializers(&typed_package.program)
+        .into_iter()
+        .map(|error| {
+            LoweringError::with_kind(LoweringErrorKind::Unsupported, error.message())
+                .with_fallback_origin(error.origin().cloned())
+        })
+        .collect::<Vec<_>>();
+    if !errors.is_empty() {
+        return Err(errors);
+    }
 
     for (source_unit_index, source_unit) in typed_package
         .program
@@ -452,7 +461,11 @@ pub fn lower_global_declarations(
                         lowered_package.globals.push(global.id);
                         lowered_package.global_decls.insert(global.id, global);
                     }
-                    Err(error) => errors.push(error),
+                    Err(error) => {
+                        let resolved = typed_package.program.resolved();
+                        let origin = resolved.syntax_index().origin(item.node_id).cloned();
+                        errors.push(error.with_fallback_origin(origin));
+                    }
                 },
                 None => errors.push(LoweringError::with_kind(
                     LoweringErrorKind::InvalidInput,
@@ -982,6 +995,71 @@ fn lower_entry_decl(
     })
 }
 
+/// The operand of a literal or negated number stored in a slot of `type_id`.
+/// One character is text where the slot holds a `str`.
+fn scalar_initializer(
+    program: &fol_typecheck::TypedProgram,
+    type_id: fol_typecheck::CheckedTypeId,
+    value: &AstNode,
+) -> Option<crate::control::LoweredOperand> {
+    use crate::control::LoweredOperand;
+    use fol_parser::ast::Literal;
+    let value = strip_comments(value);
+    if let AstNode::UnaryOp {
+        op: fol_parser::ast::UnaryOperator::Neg,
+        operand,
+    } = value
+    {
+        let operand = strip_comments(operand);
+        return matches!(
+            operand,
+            AstNode::Literal(Literal::Integer(_) | Literal::Float(_))
+        )
+        .then(|| scalar_initializer(program, type_id, operand))
+        .flatten()
+        .map(LoweredOperand::negated);
+    }
+    let AstNode::Literal(literal) = value else {
+        return None;
+    };
+    Some(match literal {
+        Literal::Integer(value) => LoweredOperand::integer(*value),
+        Literal::Float(value) => LoweredOperand::Float(value.to_bits()),
+        Literal::String(value) => LoweredOperand::Str(value.clone()),
+        Literal::Character(value) if stores_str(program, type_id) => {
+            LoweredOperand::Str(value.to_string())
+        }
+        Literal::Character(value) => LoweredOperand::Char(*value),
+        Literal::Boolean(value) => LoweredOperand::Bool(*value),
+        Literal::Nil => LoweredOperand::Nil,
+    })
+}
+
+fn stores_str(
+    program: &fol_typecheck::TypedProgram,
+    type_id: fol_typecheck::CheckedTypeId,
+) -> bool {
+    use fol_typecheck::{BuiltinType, CheckedType};
+    match program.type_table().get(type_id) {
+        Some(CheckedType::Builtin(BuiltinType::Str)) => true,
+        Some(CheckedType::Optional { inner } | CheckedType::Error { inner: Some(inner) }) => {
+            stores_str(program, *inner)
+        }
+        Some(CheckedType::Declared { symbol, .. }) => program
+            .typed_symbol(*symbol)
+            .and_then(|symbol| symbol.declared_type)
+            .is_some_and(|declared| declared != type_id && stores_str(program, declared)),
+        _ => false,
+    }
+}
+
+fn strip_comments(mut node: &AstNode) -> &AstNode {
+    while let AstNode::Commented { node: inner, .. } = node {
+        node = inner;
+    }
+    node
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lower_global_decl(
     typed_package: &fol_typecheck::TypedPackage,
@@ -1026,46 +1104,7 @@ pub(super) fn lower_global_decl(
     while let Some(AstNode::Commented { node, .. }) = stripped {
         stripped = Some(node);
     }
-    // A text literal one character wide parses as a `chr` -- but the book has a
-    // `str` being "a single or a sequence" of characters, so a `con SEP: str =
-    // "-"` is a string and the DECLARED type decides. Every other binding site
-    // already resolves the literal against its expectation; only this one read
-    // the raw literal, and emitted a Rust `char` into a `FolStr` slot.
-    let declares_str = matches!(
-        typed_package.program.type_table().get(checked_type),
-        Some(fol_typecheck::CheckedType::Builtin(
-            fol_typecheck::BuiltinType::Str
-        ))
-    );
-    let literal_operand =
-        move |literal: &fol_parser::ast::Literal| -> Option<crate::control::LoweredOperand> {
-            if let (true, fol_parser::ast::Literal::Character(value)) = (declares_str, literal) {
-                return Some(crate::control::LoweredOperand::Str(value.to_string()));
-            }
-            literal_operand_by_shape(literal)
-        };
-    fn literal_operand_by_shape(
-        literal: &fol_parser::ast::Literal,
-    ) -> Option<crate::control::LoweredOperand> {
-        Some(match literal {
-            fol_parser::ast::Literal::Integer(value) => {
-                crate::control::LoweredOperand::integer(*value)
-            }
-            fol_parser::ast::Literal::Float(value) => {
-                crate::control::LoweredOperand::Float(value.to_bits())
-            }
-            fol_parser::ast::Literal::String(value) => {
-                crate::control::LoweredOperand::Str(value.clone())
-            }
-            fol_parser::ast::Literal::Character(value) => {
-                crate::control::LoweredOperand::Char(*value)
-            }
-            fol_parser::ast::Literal::Boolean(value) => {
-                crate::control::LoweredOperand::Bool(*value)
-            }
-            fol_parser::ast::Literal::Nil => crate::control::LoweredOperand::Nil,
-        })
-    }
+    let program = &typed_package.program;
     let unsupported_initializer = || {
         LoweringError::with_kind(
             LoweringErrorKind::Unsupported,
@@ -1074,53 +1113,45 @@ pub(super) fn lower_global_decl(
             ),
         )
     };
-    // `-1` parses as a negation OVER a literal, not as a literal, so a global
-    // `con LIMIT: int = -1;` was refused while the same text inside a routine
-    // was fine. A negated number is a number; fold it here rather than making
-    // every caller write a routine to return one.
-    let mut negated = false;
-    if let Some(AstNode::UnaryOp {
-        op: fol_parser::ast::UnaryOperator::Neg,
-        operand,
-    }) = stripped
-    {
-        let mut inner: &AstNode = operand;
-        while let AstNode::Commented { node, .. } = inner {
-            inner = node;
-        }
-        if matches!(
-            inner,
-            AstNode::Literal(
-                fol_parser::ast::Literal::Integer(_) | fol_parser::ast::Literal::Float(_)
-            )
-        ) {
-            negated = true;
-            stripped = Some(inner);
-        }
-    }
-    let apply_sign = move |operand: crate::control::LoweredOperand| {
-        if negated {
-            operand.negated()
-        } else {
-            operand
-        }
+    let fold = |type_id, value: &AstNode| {
+        scalar_initializer(program, type_id, value).ok_or_else(unsupported_initializer)
     };
     let initializer = match stripped {
-        Some(AstNode::Literal(literal)) => Some(crate::model::LoweredGlobalInit::Operand(
-            apply_sign(literal_operand(literal).ok_or_else(unsupported_initializer)?),
-        )),
+        Some(value @ (AstNode::Literal(_) | AstNode::UnaryOp { .. })) => Some(
+            crate::model::LoweredGlobalInit::Operand(fold(checked_type, value)?),
+        ),
         Some(AstNode::RecordInit { fields, .. }) => {
-            let mut lowered_fields = Vec::with_capacity(fields.len());
-            for field in fields {
-                let mut field_value = &field.value;
-                while let AstNode::Commented { node, .. } = field_value {
-                    field_value = node;
+            let provided = fields
+                .iter()
+                .map(|field| (field.name.as_str(), &field.value))
+                .collect::<BTreeMap<_, _>>();
+            let layout = program
+                .named_record_layout(checked_type)
+                .ok_or_else(unsupported_initializer)?;
+            let mut lowered_fields = Vec::with_capacity(layout.len());
+            for field in layout {
+                let value = provided.get(field.name.as_str()).copied();
+                if let Some(value) = value.or(field.default.as_ref()) {
+                    lowered_fields.push((field.name.clone(), fold(field.type_id, value)?));
                 }
-                let AstNode::Literal(literal) = field_value else {
-                    return Err(unsupported_initializer());
-                };
-                let operand = literal_operand(literal).ok_or_else(unsupported_initializer)?;
-                lowered_fields.push((field.name.clone(), operand));
+            }
+            Some(crate::model::LoweredGlobalInit::Record {
+                fields: lowered_fields,
+            })
+        }
+        Some(AstNode::ContainerLiteral { elements, .. })
+            if program.named_record_layout(checked_type).is_some() =>
+        {
+            let layout = program
+                .named_record_layout(checked_type)
+                .ok_or_else(unsupported_initializer)?;
+            let values = crate::exprs::containers::container_elements(elements);
+            let mut lowered_fields = Vec::with_capacity(layout.len());
+            for (index, field) in layout.iter().enumerate() {
+                let value = values.get(index).copied();
+                if let Some(value) = value.or(field.default.as_ref()) {
+                    lowered_fields.push((field.name.clone(), fold(field.type_id, value)?));
+                }
             }
             Some(crate::model::LoweredGlobalInit::Record {
                 fields: lowered_fields,
@@ -1130,14 +1161,6 @@ pub(super) fn lower_global_decl(
             let columns = match typed_package.program.type_table().get(checked_type) {
                 Some(fol_typecheck::CheckedType::Relation { columns }) => columns.clone(),
                 _ => return Err(unsupported_initializer()),
-            };
-            let is_str = |column: fol_typecheck::CheckedTypeId| {
-                matches!(
-                    typed_package.program.type_table().get(column),
-                    Some(fol_typecheck::CheckedType::Builtin(
-                        fol_typecheck::BuiltinType::Str
-                    ))
-                )
             };
             let mut tuples = Vec::new();
             for element in crate::exprs::containers::container_elements(elements) {
@@ -1150,26 +1173,7 @@ pub(super) fn lower_global_decl(
                 };
                 let mut tuple = Vec::with_capacity(values.len());
                 for (value, column) in values.into_iter().zip(&columns) {
-                    let (literal, negate) = match value {
-                        AstNode::Literal(literal) => (literal, false),
-                        AstNode::UnaryOp {
-                            op: fol_parser::ast::UnaryOperator::Neg,
-                            operand,
-                        } => match operand.as_ref() {
-                            AstNode::Literal(literal) => (literal, true),
-                            _ => return Err(unsupported_initializer()),
-                        },
-                        _ => return Err(unsupported_initializer()),
-                    };
-                    let operand = match literal {
-                        fol_parser::ast::Literal::Character(value) if is_str(*column) => {
-                            crate::control::LoweredOperand::Str(value.to_string())
-                        }
-                        literal => {
-                            literal_operand_by_shape(literal).ok_or_else(unsupported_initializer)?
-                        }
-                    };
-                    tuple.push(if negate { operand.negated() } else { operand });
+                    tuple.push(fold(*column, value)?);
                 }
                 tuples.push(tuple);
             }

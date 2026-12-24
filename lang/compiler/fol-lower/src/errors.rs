@@ -56,6 +56,12 @@ impl LoweringError {
         }
     }
 
+    /// Fills in the place of an error that has none.
+    pub(crate) fn with_fallback_origin(mut self, origin: Option<SyntaxOrigin>) -> Self {
+        self.origin = self.origin.or(origin);
+        self
+    }
+
     pub fn kind(&self) -> LoweringErrorKind {
         self.kind
     }

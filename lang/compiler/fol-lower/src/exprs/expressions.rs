@@ -675,8 +675,10 @@ fn lower_expression_observed_inner(
             // rule typecheck applied. `AstNode::Literal` carries no syntax id,
             // so the expected type is the only channel that reaches here — and
             // it is the one typecheck used too.
+            let stored_type =
+                expected_type.map(|expected| stored_value_type(type_table, expected));
             let narrowed = match literal {
-                Literal::Integer(_) | Literal::Float(_) => expected_type.filter(|expected| {
+                Literal::Integer(_) | Literal::Float(_) => stored_type.filter(|expected| {
                     matches!(
                         type_table.get(*expected),
                         Some(crate::LoweredType::Builtin(
@@ -698,7 +700,7 @@ fn lower_expression_observed_inner(
                 // A width-classified character literal may have been typed as
                 // a single-element string by the expected-type rule; lower it
                 // as the string it denotes.
-                let expected_is_str = expected_type.is_some_and(|expected| {
+                let expected_is_str = stored_type.is_some_and(|expected| {
                     type_table.get(expected).is_some_and(|ty| {
                         matches!(
                             ty,
@@ -709,7 +711,7 @@ fn lower_expression_observed_inner(
                 match literal {
                     Literal::Character(value) if expected_is_str => cursor.lower_literal(
                         &Literal::String(value.to_string()),
-                        expected_type.expect("expected str type is present"),
+                        stored_type.expect("expected str type is present"),
                     ),
                     _ => cursor.lower_literal(literal, type_id),
                 }
@@ -1079,6 +1081,7 @@ fn lower_expression_observed_inner(
                 lowered_op,
                 left,
                 right,
+                expected_type,
             )
         }
         AstNode::RecordInit { fields, .. } => lower_record_initializer(
@@ -1090,10 +1093,7 @@ fn lower_expression_observed_inner(
             cursor,
             source_unit_id,
             scope_id,
-            expected_type.map(|type_id| match type_table.get(type_id) {
-                Some(crate::LoweredType::Owned { inner }) => *inner,
-                _ => type_id,
-            }),
+            expected_type.map(|expected| stored_value_type(type_table, expected)),
             fields,
         ),
         AstNode::ContainerLiteral {
@@ -1109,10 +1109,7 @@ fn lower_expression_observed_inner(
             source_unit_id,
             scope_id,
             container_type.clone(),
-            expected_type.map(|type_id| match type_table.get(type_id) {
-                Some(crate::LoweredType::Owned { inner }) => *inner,
-                _ => type_id,
-            }),
+            expected_type.map(|expected| stored_value_type(type_table, expected)),
             elements,
         ),
         AstNode::Assignment { target, value } => {
@@ -1781,6 +1778,7 @@ fn lower_expression_observed_inner(
             expr,
             cases,
             default.as_deref(),
+            expected_type,
         ),
         AstNode::Identifier { syntax_id, name } => {
             let syntax_id = syntax_id.ok_or_else(|| {
@@ -2262,17 +2260,29 @@ fn lower_expression_observed_inner(
             LoweringErrorKind::InvalidInput,
             "inquiry clause should not appear in expression lowering",
         )),
+        AstNode::FunDecl { name, .. } | AstNode::ProDecl { name, .. } => {
+            Err(LoweringError::with_kind(
+                LoweringErrorKind::Unsupported,
+                format!(
+                    "the routine '{name}' is declared inside a routine body; declare it at the top level, or bind a routine without a name as in 'var {name} = fun[](...): ... = {{ ... }}'"
+                ),
+            ))
+        }
+        AstNode::TypeDecl { name, .. } | AstNode::AliasDecl { name, .. } => {
+            Err(LoweringError::with_kind(
+                LoweringErrorKind::Unsupported,
+                format!(
+                    "the type '{name}' is declared inside a routine body; declare it at the top level"
+                ),
+            ))
+        }
         // Declaration nodes should never appear in expression position
         AstNode::VarDecl { .. }
         | AstNode::DestructureDecl { .. }
-        | AstNode::FunDecl { .. }
-        | AstNode::ProDecl { .. }
         | AstNode::AsmDecl { .. }
         | AstNode::LogDecl { .. }
         | AstNode::ThmDecl { .. }
-        | AstNode::TypeDecl { .. }
         | AstNode::UseDecl { .. }
-        | AstNode::AliasDecl { .. }
         | AstNode::DefDecl { .. }
         | AstNode::SegDecl { .. }
         | AstNode::StdDecl { .. }
@@ -3454,13 +3464,28 @@ pub(crate) fn is_entry_variant_access(
     .is_some()
 }
 
+/// The type of the value that a destination holds: what is inside an `opt`, an
+/// `err` or an owned box, or else the destination itself.
+pub(super) fn stored_value_type(
+    type_table: &crate::LoweredTypeTable,
+    expected: LoweredTypeId,
+) -> LoweredTypeId {
+    let inside_shell = match type_table.get(expected) {
+        Some(
+            crate::LoweredType::Optional { inner }
+            | crate::LoweredType::Error { inner: Some(inner) },
+        ) => *inner,
+        _ => expected,
+    };
+    match type_table.get(inside_shell) {
+        Some(crate::LoweredType::Owned { inner }) => *inner,
+        _ => inside_shell,
+    }
+}
+
 /// A literal operand, looking through comment wrappers.
 fn is_literal_operand(node: &AstNode) -> bool {
-    let mut current = node;
-    while let AstNode::Commented { node, .. } = current {
-        current = node.as_ref();
-    }
-    matches!(current, AstNode::Literal(_))
+    fol_typecheck::is_constant_operand(node)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3476,6 +3501,7 @@ fn lower_binary_op(
     op: LoweredBinaryOp,
     left: &AstNode,
     right: &AstNode,
+    expected_type: Option<LoweredTypeId>,
 ) -> Result<LoweredValue, LoweringError> {
     // A bare entry-variant read builds the entry, and only narrows to the value
     // it carries when something expects that value. Comparing against a plain
@@ -3523,7 +3549,41 @@ fn lower_binary_op(
             _ => false,
         }
     };
-    let (left_val, right_val) = if is_comparison
+    let stored_type = expected_type.map(|expected| stored_value_type(type_table, expected));
+    let destination = stored_type.filter(|expected| {
+        use crate::LoweredBuiltinType as Builtin;
+        matches!(
+            op,
+            LoweredBinaryOp::Add
+                | LoweredBinaryOp::Sub
+                | LoweredBinaryOp::Mul
+                | LoweredBinaryOp::Div
+                | LoweredBinaryOp::Mod
+                | LoweredBinaryOp::Pow
+        ) && matches!(
+            type_table.get(*expected),
+            Some(crate::LoweredType::Builtin(
+                Builtin::Int(_) | Builtin::Float(_) | Builtin::Str
+            ))
+        )
+    });
+    let (left_val, right_val) = if literal_left && is_literal_operand(right) {
+        let mut lower_constant = |node: &AstNode| {
+            lower_expression_expected(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                destination,
+                node,
+            )
+        };
+        (lower_constant(left)?, lower_constant(right)?)
+    } else if is_comparison
         && !left_variant
         && !right_variant
         && !literal_left
@@ -3737,7 +3797,9 @@ fn lower_unary_op(
         source_unit_id,
         scope_id,
         match op {
-            LoweredUnaryOp::Neg => expected_type,
+            LoweredUnaryOp::Neg => {
+                expected_type.map(|expected| stored_value_type(type_table, expected))
+            }
             LoweredUnaryOp::Not => None,
         },
         operand,
@@ -4159,6 +4221,8 @@ fn resolve_entry_variant_for_symbol<'a>(
     resolved_symbol: &fol_resolver::ResolvedSymbol,
     variant_name: &str,
 ) -> Option<&'a super::cursor::EntryVariantLowering> {
+    let resolved_symbol = super::helpers::aliased_type_symbol(typed_package, resolved_symbol.id)
+        .unwrap_or(resolved_symbol);
     let (mut owning_identity, mut owning_symbol_id) = super::cursor::canonical_symbol_key(
         current_identity,
         resolved_symbol.mounted_from.as_ref(),
@@ -4342,6 +4406,32 @@ pub(crate) fn try_lower_qualified_entry_constructor(
     }))
 }
 
+/// The instance of a generic entry type that a variant without payload builds.
+fn instantiated_unit_variant(
+    typed_package: &fol_typecheck::TypedPackage,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    path: &fol_parser::ast::QualifiedPath,
+) -> Option<LoweredTypeId> {
+    let program = &typed_package.program;
+    let checked = program.typed_node(path.syntax_id()?)?.inferred_type?;
+    let Some(fol_typecheck::CheckedType::Declared { args, .. }) = program.type_table().get(checked)
+    else {
+        return None;
+    };
+    if args.is_empty() {
+        return None;
+    }
+    let apparent = program.apparent_type_override(checked)?;
+    let Some(fol_typecheck::CheckedType::Entry { variants }) = program.type_table().get(apparent)
+    else {
+        return None;
+    };
+    match variants.get(path.segments.last()?) {
+        Some(None) => checked_type_map.get(&checked).copied(),
+        _ => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn lower_qualified_entry_unit_or_default(
     typed_package: &fol_typecheck::TypedPackage,
@@ -4357,6 +4447,22 @@ fn lower_qualified_entry_unit_or_default(
     expected_type: Option<LoweredTypeId>,
 ) -> Result<LoweredValue, LoweringError> {
     let variant_name = path.segments.last().map(String::as_str).unwrap_or("");
+    if let Some(type_id) = instantiated_unit_variant(typed_package, checked_type_map, path) {
+        let local_id = cursor.allocate_local(type_id, None);
+        cursor.push_instr(
+            Some(local_id),
+            LoweredInstrKind::ConstructEntry {
+                type_id,
+                variant: variant_name.to_string(),
+                payload: None,
+            },
+        )?;
+        return Ok(LoweredValue {
+            local_id,
+            type_id,
+            recoverable_error_type: None,
+        });
+    }
     let entry_variant = resolve_entry_variant_for_symbol(
         typed_package,
         type_table,
@@ -4378,14 +4484,14 @@ fn lower_qualified_entry_unit_or_default(
     let construct_entry = if entry_variant.payload_type.is_none() {
         true
     } else {
-        let unwrapped_expected = expected_type.map(|mut ty| {
-            while let Some(LoweredType::Owned { inner }) = type_table.get(ty) {
-                ty = *inner;
+        let stored = expected_type.map(|expected| stored_value_type(type_table, expected));
+        match stored {
+            Some(expected)
+                if decl_index.resolve_named(type_table, expected)
+                    == decl_index.resolve_named(type_table, entry_variant.type_id) =>
+            {
+                true
             }
-            ty
-        });
-        match unwrapped_expected {
-            Some(expected) if expected == entry_variant.type_id => true,
             None => true,
             Some(expected) => type_table.contains_generic_parameter(expected),
         }
