@@ -458,8 +458,8 @@ tables, so the answers do not depend on the machine a program runs on.
 - `.now_ms()` / `.now_ns()` — since the unix epoch; wall-clock, so it can jump
 - `.mono_ns()` — a monotonic reading, which is the one to measure durations with
 - `.sleep_ms(ms)` / `.sleep_ns(ns)`
-- `.time_parts(epoch_secs)` — a timestamp split into calendar fields, in **UTC**
-- `.time_from_parts(fields)` — the inverse
+- `.time_parts(epoch_ms)` — a timestamp split into calendar fields, in **UTC**
+- `.time_from_parts(fields)` — the inverse, again in milliseconds
 - `.tz_offset_sec(epoch_secs)` — seconds to add to UTC for local time. Since
   `.time_parts(...)` is UTC-only, without this every timestamp a program shows
   its reader is wrong
