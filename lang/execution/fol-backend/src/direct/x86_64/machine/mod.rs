@@ -7,6 +7,7 @@ mod carry;
 mod code;
 mod count;
 mod divide;
+mod early;
 mod encode;
 mod fold;
 mod frame;
@@ -206,6 +207,7 @@ pub fn optimize(
     settle(&mut code, true);
     select::join_tests(&mut code);
     select::choose(&mut code);
+    shape::part_exits(&mut code)?;
     passes::merge(&mut code);
     tidy(&mut code);
     sieve::sieve(&mut code);

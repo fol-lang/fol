@@ -5,6 +5,7 @@ use super::super::emit::{
 };
 use super::alloc::{kept, NO_REG};
 use super::code::{Alu, Arg, Base, Class, Code, Ins, Mem, Op, Term, Val, NO_VAL, RCX, RDX};
+use super::early::{self, Early};
 use super::inline::InlineBody;
 use super::passes::flags_needed;
 use super::place;
@@ -122,9 +123,26 @@ pub fn encode(
         tables: Vec::new(),
     };
     encoder.place_frame(often);
-    encoder.enter();
     let needed = flags_needed(code);
+    let needs_frame = encoder.frame > 0 || !encoder.saved.is_empty();
+    let early = needs_frame
+        .then(|| early::find(code, homes, order))
+        .flatten();
+    let order = &match &early {
+        Some(early) => encoder.leave_early(early, order, &needed),
+        None => order.clone(),
+    };
+    encoder.enter();
+    if let Some(early) = &early {
+        for &(to, from) in &early.copies {
+            encoder.two("mov", Operand::Reg(reg64(to)), Operand::Reg(reg64(from)));
+        }
+    }
     let mut targets = vec![false; code.blocks.len()];
+    if let Some(early) = &early {
+        encoder.jump("jmp".to_string(), early.rest, order.first().copied());
+        targets[early.rest as usize] = order.first() != Some(&early.rest);
+    }
     for (at, &block) in order.iter().enumerate() {
         let next = order.get(at + 1).copied();
         match code.blocks[block as usize].term {
@@ -149,10 +167,7 @@ pub fn encode(
             let label = encoder.label(block);
             encoder.out.push(label_item(label));
         }
-        let body = &code.blocks[block as usize];
-        for (at, ins) in body.ins.iter().enumerate() {
-            encoder.write(ins, needed[block as usize][at]);
-        }
+        encoder.body(block, &needed);
         encoder.end(block, next);
         if hot[block as usize] != place::Hot::No {
             ranges.push(first..encoder.out.len());
@@ -381,6 +396,45 @@ impl<'a> Encoder<'a> {
             if object.incoming {
                 self.offsets[at] = (self.frame + pushed) as i64 - 16;
             }
+        }
+    }
+
+    /// Writes the start of the routine that needs no frame, and tells which
+    /// blocks stand behind it.
+    fn leave_early(&mut self, early: &'a Early, order: &[u32], needed: &[Vec<bool>]) -> Vec<u32> {
+        let homes = self.homes;
+        let mut left = vec![false; self.code.blocks.len()];
+        for guard in &early.guards {
+            left[guard.block as usize] = true;
+            self.homes = &early.homes;
+            self.body(guard.block, needed);
+            let Some(exit) = &guard.exit else {
+                continue;
+            };
+            let on = format!(".L{}_e{}", self.name, guard.block);
+            let stay = format!("j{}", exit.cond.not().name());
+            self.out.push(inst1(&stay, Operand::Label(on.clone())));
+            self.homes = &exit.homes;
+            exit.blocks
+                .iter()
+                .for_each(|&block| self.body(block, needed));
+            self.out.push(inst0("ret"));
+            self.out.push(label_item(on));
+        }
+        self.homes = homes;
+        let exits = early.guards.iter().filter_map(|guard| guard.exit.as_ref());
+        for &block in exits.flat_map(|exit| &exit.blocks) {
+            let preds = &self.code.blocks[block as usize].preds;
+            left[block as usize] = preds.iter().all(|&pred| left[pred as usize]);
+        }
+        let stays = |block: &&u32| !left[**block as usize];
+        order.iter().filter(stays).copied().collect()
+    }
+
+    fn body(&mut self, block: u32, needed: &[Vec<bool>]) {
+        let code = self.code;
+        for (at, ins) in code.blocks[block as usize].ins.iter().enumerate() {
+            self.write(ins, needed[block as usize][at]);
         }
     }
 

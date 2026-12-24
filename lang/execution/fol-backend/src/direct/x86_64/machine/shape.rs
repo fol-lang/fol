@@ -113,6 +113,61 @@ pub fn thread(code: &mut Code) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Gives the ways that leave a routine at its start an end of their own.
+pub fn part_exits(code: &mut Code) -> Result<bool, String> {
+    const MOST: usize = 4;
+    const LONGEST: usize = 4;
+    split_edges(code);
+    let mut changed: HashSet<Val> = HashSet::default();
+    let mut parted = false;
+    let mut at = 0u32;
+    for _ in 0..MOST {
+        let on = match code.blocks[at as usize].term {
+            Term::Jump(to) => to,
+            Term::Branch(_, then, other) => {
+                let end_of = |way: u32| {
+                    let edge = &code.blocks[way as usize];
+                    let Term::Jump(end) = edge.term else {
+                        return None;
+                    };
+                    let block = &code.blocks[end as usize];
+                    let phis = block.ins.iter().take_while(|ins| ins.op == Op::Phi).count();
+                    let is_small = edge.ins.len() + block.ins.len() - phis <= LONGEST;
+                    let input = block.preds.iter().position(|&pred| pred == way)?;
+                    (is_small && block.term == Term::Return).then_some((end, phis, input))
+                };
+                let (way, on) = match (end_of(then), end_of(other)) {
+                    (Some(_), _) => (then, other),
+                    (None, Some(_)) => (other, then),
+                    _ => break,
+                };
+                let Some((end, phis, input)) = end_of(way) else {
+                    break;
+                };
+                let block = code.blocks[end as usize].clone();
+                if block.preds.len() > 1 {
+                    copy_into(code, &block, phis, input, way, &mut changed);
+                    drop_inputs(&mut code.blocks[end as usize], &[input]);
+                    parted = true;
+                }
+                on
+            }
+            _ => break,
+        };
+        if code.blocks[on as usize].preds.len() != 1 {
+            break;
+        }
+        at = on;
+    }
+    if parted {
+        prune(code);
+        let mut vars: Vec<Val> = changed.into_iter().collect();
+        vars.sort_unstable();
+        rename(code, &vars)?;
+    }
+    Ok(parted)
+}
+
 /// Gives a joining block the constant that a truth value has on a way into it,
 /// where the branch onto that way was taken for that value.
 fn tell_ways(code: &mut Code) {
