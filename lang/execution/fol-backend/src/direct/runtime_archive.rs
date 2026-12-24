@@ -13,6 +13,7 @@ use std::process::Command;
 use std::sync::atomic::{self, AtomicU64};
 
 pub const RUNTIME_ARCHIVE_NAME: &str = "libfol_runtime.a";
+const ARCHIVE_DIGEST_NAME: &str = "libfol_runtime.a.digest";
 const CACHE_SEGMENT: &str = "direct-asm";
 static NEXT_STAGING_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -180,7 +181,7 @@ pub fn cached_runtime_archive(
         .join(CACHE_SEGMENT)
         .join(runtime_cache_key(&target, modules));
     let archive = entry.join(RUNTIME_ARCHIVE_NAME);
-    if archive.is_file() {
+    if is_intact(&entry) {
         crate::progress::notify(crate::BackendProgressEvent::RuntimeCached { target });
         return Ok(archive);
     }
@@ -188,6 +189,17 @@ pub fn cached_runtime_archive(
     let archiver = resolve_archiver(machine_target);
     publish_archive(&entry, modules, spec, &archiver)?;
     Ok(archive)
+}
+
+/// Whether an entry holds the archive that its digest was recorded for.
+fn is_intact(entry: &Path) -> bool {
+    match (
+        fs::read(entry.join(RUNTIME_ARCHIVE_NAME)),
+        fs::read_to_string(entry.join(ARCHIVE_DIGEST_NAME)),
+    ) {
+        (Ok(archive), Ok(digest)) => asma::content_digest_hex(&archive) == digest,
+        _ => false,
+    }
 }
 
 fn select_heap(
@@ -288,14 +300,22 @@ fn publish_archive(
 ) -> BackendResult<()> {
     let staging = create_staging(entry)?;
     let built = build_archive(&staging, modules, spec, archiver).and_then(|()| {
-        match fs::rename(&staging, entry) {
-            Ok(()) => Ok(()),
-            Err(_) if entry.join(RUNTIME_ARCHIVE_NAME).is_file() => Ok(()),
-            Err(error) => Err(failure("publish", entry, &error)),
+        if fs::rename(&staging, entry).is_ok() || is_intact(entry) {
+            return Ok(());
         }
+        replace_files(&staging, entry).map_err(|error| failure("publish", entry, &error))
     });
     let _ = fs::remove_dir_all(&staging);
     built
+}
+
+/// Moves the archive and its digest over those of a damaged entry.
+fn replace_files(staging: &Path, entry: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(entry)?;
+    for name in [RUNTIME_ARCHIVE_NAME, ARCHIVE_DIGEST_NAME] {
+        fs::rename(staging.join(name), entry.join(name))?;
+    }
+    Ok(())
 }
 
 /// Creates a directory next to `entry` that no other builder uses, including
@@ -348,7 +368,12 @@ fn build_archive(
     for object in &objects {
         let _ = fs::remove_file(staging.join(object));
     }
-    normalize_ar_archive_determinism(&staging.join(RUNTIME_ARCHIVE_NAME))
+    let archive = staging.join(RUNTIME_ARCHIVE_NAME);
+    normalize_ar_archive_determinism(&archive)?;
+    let bytes = fs::read(&archive).map_err(|error| failure("read", &archive, &error))?;
+    let digest = staging.join(ARCHIVE_DIGEST_NAME);
+    fs::write(&digest, asma::content_digest_hex(&bytes))
+        .map_err(|error| failure("write", &digest, &error))
 }
 
 fn failure(action: &str, subject: &Path, error: &dyn std::fmt::Display) -> BackendError {
