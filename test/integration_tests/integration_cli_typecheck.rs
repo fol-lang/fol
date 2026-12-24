@@ -1202,8 +1202,8 @@ fn test_backend_cli_surfaces_build_failures_as_backend_diagnostics() {
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("BackendBuildFailure"),
-        "Backend failure diagnostics should preserve backend error identity, got:\n{}",
+        stdout.contains("missing-cc' did not start") && stdout.contains("set CC to one"),
+        "A missing C compiler should be named with a way out, got:\n{}",
         stdout
     );
 
