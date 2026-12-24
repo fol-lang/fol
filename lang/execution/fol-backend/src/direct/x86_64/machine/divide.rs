@@ -1,7 +1,9 @@
 //! Divides by constants without a division.
 
 use super::code::{Alu, Arg, Class, Code, Cond, Fixed, Ins, Op, Term, Val, NO_VAL, RAX, RDX};
+use super::equal::{put_first, replace_behind, users};
 use super::passes::{flags_live_in, flags_needed};
+use super::ssa::Order;
 use super::table::HashMap;
 
 /// Replaces divisions of 64-bit numbers by constants.
@@ -47,6 +49,103 @@ pub fn by_constants(code: &mut Code) -> bool {
             changed = true;
         }
         code.blocks[at].ins = out;
+    }
+    changed
+}
+
+/// The number whose lowest bits are zero on a way out of a block, how many of
+/// them are, and that way.
+fn whole_way(code: &Code, at: u32, made: &HashMap<Val, (Op, [Arg; 3])>) -> Option<(Val, u32, u32)> {
+    let block = &code.blocks[at as usize];
+    let Term::Branch(Cond(cond @ (4 | 5)), then, other) = block.term else {
+        return None;
+    };
+    let test = block.ins.iter().rev().find(|ins| ins.sets_flags())?;
+    let masked = |val: Val| match made.get(&val) {
+        Some((Op::Alu(Alu::And), [Arg::Val(number), Arg::Imm(mask), _])) => Some((*number, *mask)),
+        _ => None,
+    };
+    let (number, mask) = match (test.op, test.args) {
+        (Op::Test | Op::Alu(Alu::And), [Arg::Val(number), Arg::Imm(mask), _]) => (number, mask),
+        (Op::Test, [Arg::Val(val), Arg::Val(same), _]) if val == same => masked(val)?,
+        (Op::Cmp, [Arg::Val(val), Arg::Imm(0), _]) => masked(val)?,
+        _ => return None,
+    };
+    let bits = mask.trailing_ones();
+    let way = if cond == 4 { then } else { other };
+    let is_known = mask > 0
+        && bits < u32::from(test.bits)
+        && then != other
+        && code.blocks[way as usize].preds[..] == [at];
+    is_known.then_some((number, bits, way))
+}
+
+/// Divides numbers by powers of two with a shift alone, where a test has shown
+/// that nothing is left over.
+pub fn exactly(code: &mut Code) -> bool {
+    let mut made: HashMap<Val, (Op, [Arg; 3])> = HashMap::default();
+    let mut shifts = Vec::new();
+    for ins in code.blocks.iter().flat_map(|block| &block.ins) {
+        if ins.bits != 64 || ins.def == NO_VAL {
+            continue;
+        }
+        made.insert(ins.def, (ins.op, ins.args));
+        let is_part = |by| (1..=62).contains(&by);
+        if let (Op::Shift("sar"), [Arg::Val(val), Arg::Imm(by), _]) = (ins.op, ins.args) {
+            if is_part(by) {
+                shifts.push((ins.def, val, by as u32));
+            }
+        }
+    }
+    if shifts.is_empty() {
+        return false;
+    }
+    // Whether a value is the number, or the number with less than one part of
+    // the division added.
+    let rounds = |val: Val, number: Val, by: u32| {
+        let is_number = |arg: Arg| arg == Arg::Val(number);
+        let most = (1i64 << by) - 1;
+        let raised = |arg: Arg| match arg {
+            Arg::Val(val) => matches!(made.get(&val), Some((Op::Alu(Alu::Add), [one, two, _]))
+                if is_number(*one) && *two == Arg::Imm(most)),
+            _ => false,
+        };
+        let sign = |arg: Arg| match arg {
+            Arg::Val(val) => matches!(made.get(&val), Some((Op::Shift("shr"), [one, two, _]))
+                if is_number(*one) && *two == Arg::Imm(63)),
+            _ => false,
+        };
+        match made.get(&val) {
+            Some((Op::Alu(Alu::Add), [one, two, _])) => {
+                is_number(*one) && sign(*two) || is_number(*two) && sign(*one)
+            }
+            Some((Op::Cmov(_), [one, two, _])) => {
+                raised(*one) && is_number(*two) || raised(*two) && is_number(*one)
+            }
+            _ => false,
+        }
+    };
+    let order = Order::new(code);
+    let ways: Vec<_> = order
+        .blocks
+        .iter()
+        .filter_map(|&at| whole_way(code, at, &made))
+        .collect();
+    let users = users(code);
+    let mut changed = false;
+    for (number, bits, way) in ways {
+        for &(quotient, val, by) in &shifts {
+            if by > bits || !rounds(val, number, by) {
+                continue;
+            }
+            let exact = code.fresh(Class::Gpr);
+            let behind = &users[quotient as usize];
+            if replace_behind(code, &order, behind, way, (quotient, exact)) {
+                let args = [Arg::Val(number), Arg::Imm(i64::from(by)), Arg::None];
+                put_first(code, way, Ins::new(Op::Shift("sar"), 64, exact, args));
+                changed = true;
+            }
+        }
     }
     changed
 }

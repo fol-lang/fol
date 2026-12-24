@@ -162,6 +162,11 @@ fn records_of_narrow_fields_keep_each_field() {
 }
 
 #[test]
+fn halves_of_even_numbers_are_exact() {
+    compare("exact.fol", 0);
+}
+
+#[test]
 fn long_blocks_are_used_again_whole() {
     compare("reuse.fol", 0);
 }

@@ -173,6 +173,9 @@ pub fn optimize(
     if divide::by_constants(&mut code) | bytes::turn(&mut code) {
         tidy(&mut code);
     }
+    if divide::exactly(&mut code) {
+        tidy(&mut code);
+    }
     if equal::settle(&mut code) {
         tidy(&mut code);
         passes::merge(&mut code);

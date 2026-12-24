@@ -34,25 +34,71 @@ fn equal_way(code: &Code, at: u32, narrow: &[u16]) -> Option<(Val, i64, u32)> {
     is_known.then_some((val, imm, way))
 }
 
-/// Replaces values by the constants that they were found equal to.
-pub fn settle(code: &mut Code) -> bool {
-    let order = Order::new(code);
-    let mut narrow = vec![u16::MAX; code.values()];
+/// The blocks that read each value.
+pub fn users(code: &Code) -> Vec<Vec<u32>> {
     let mut users: Vec<Vec<u32>> = vec![Vec::new(); code.values()];
     for (at, block) in code.blocks.iter().enumerate() {
         for ins in &block.ins {
-            if ins.def != NO_VAL {
-                let widths = [8, 16, 32].into_iter();
-                narrow[ins.def as usize] = widths
-                    .into_iter()
-                    .find(|&bits| fits(ins, bits))
-                    .unwrap_or(u16::MAX);
-            }
             ins.each_use(|val| {
                 if val != NO_VAL && users[val as usize].last() != Some(&(at as u32)) {
                     users[val as usize].push(at as u32);
                 }
             });
+        }
+    }
+    users
+}
+
+/// Lets everything behind a way read another value in place of one.
+pub fn replace_behind(
+    code: &mut Code,
+    order: &Order,
+    users: &[u32],
+    way: u32,
+    (val, known): (Val, Val),
+) -> bool {
+    let mut changed = false;
+    for &user in users {
+        let preds = code.blocks[user as usize].preds.clone();
+        let inside = order.dominates(way, user);
+        for ins in &mut code.blocks[user as usize].ins {
+            if let (Op::Phi, Some(fixed)) = (ins.op, &mut ins.fixed) {
+                for (input, used) in &mut fixed.uses {
+                    if *used == val && order.dominates(way, preds[*input as usize]) {
+                        *used = known;
+                        changed = true;
+                    }
+                }
+            } else if inside {
+                ins.each_use_mut(|used| {
+                    if *used == val {
+                        *used = known;
+                        changed = true;
+                    }
+                });
+            }
+        }
+    }
+    changed
+}
+
+/// Places an instruction ahead of all others in a block.
+pub fn put_first(code: &mut Code, block: u32, ins: Ins) {
+    let body = &mut code.blocks[block as usize].ins;
+    let first = body.iter().take_while(|ins| ins.op == Op::Phi).count();
+    body.insert(first, ins);
+}
+
+/// Replaces values by the constants that they were found equal to.
+pub fn settle(code: &mut Code) -> bool {
+    let order = Order::new(code);
+    let users = users(code);
+    let mut narrow = vec![u16::MAX; code.values()];
+    for ins in code.blocks.iter().flat_map(|block| &block.ins) {
+        if ins.def != NO_VAL {
+            let mut widths = [8, 16, 32].into_iter();
+            let width = widths.find(|&bits| fits(ins, bits));
+            narrow[ins.def as usize] = width.unwrap_or(u16::MAX);
         }
     }
     let mut changed = false;
@@ -63,49 +109,10 @@ pub fn settle(code: &mut Code) -> bool {
         if val as usize >= users.len() {
             continue;
         }
-        let class = code.class(val);
-        let mut known = NO_VAL;
-        for user in users[val as usize].clone() {
-            let preds = code.blocks[user as usize].preds.clone();
-            let inside = order.dominates(way, user);
-            for index in 0..code.blocks[user as usize].ins.len() {
-                let ins = &code.blocks[user as usize].ins[index];
-                let is_phi = ins.op == Op::Phi;
-                let mut hit = false;
-                if let (true, Some(fixed)) = (is_phi, &ins.fixed) {
-                    hit = fixed.uses.iter().any(|&(input, used)| {
-                        used == val && order.dominates(way, preds[input as usize])
-                    });
-                } else if inside {
-                    ins.each_use(|used| hit |= used == val);
-                }
-                if !hit {
-                    continue;
-                }
-                if known == NO_VAL {
-                    known = code.fresh(class);
-                }
-                let ins = &mut code.blocks[user as usize].ins[index];
-                if let (true, Some(fixed)) = (is_phi, &mut ins.fixed) {
-                    for (input, used) in &mut fixed.uses {
-                        if *used == val && order.dominates(way, preds[*input as usize]) {
-                            *used = known;
-                        }
-                    }
-                } else {
-                    ins.each_use_mut(|used| {
-                        if *used == val {
-                            *used = known;
-                        }
-                    });
-                }
-            }
-        }
-        if known != NO_VAL {
-            let body = &mut code.blocks[way as usize].ins;
-            let first = body.iter().take_while(|ins| ins.op == Op::Phi).count();
+        let known = code.fresh(code.class(val));
+        if replace_behind(code, &order, &users[val as usize], way, (val, known)) {
             let args = [Arg::Imm(imm), Arg::None, Arg::None];
-            body.insert(first, Ins::new(Op::Mov, 64, known, args));
+            put_first(code, way, Ins::new(Op::Mov, 64, known, args));
             changed = true;
         }
     }
