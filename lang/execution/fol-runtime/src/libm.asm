@@ -1133,6 +1133,116 @@ fn __fol_libm_log(x: f64, factor: ptr, exp: i64) -> f64 {
 }
 
 .export fn fol_rt_ln_f64(x: f64) -> f64 {
+    lea rcx, [rip + @__fol_libm_ln_quick]
+    movq rax, xmm0
+    // Next to one, 1 + r is the argument itself.
+    mov rdx, 0x3fefe00000000000
+    mov rsi, rax
+    sub rsi, rdx
+    mov rdx, 0x400000000000
+    cmp rsi, rdx
+    jae .far
+    movapd xmm4, xmm0
+    movsd xmm7, [rcx + 96]
+    subsd xmm4, xmm7
+    movapd xmm7, xmm4
+    xorpd xmm1, xmm1
+    xorpd xmm5, xmm5
+    xorpd xmm6, xmm6
+    jmp .series
+.far:
+    mov rdx, 0x10000000000000
+    mov rsi, rax
+    sub rsi, rdx
+    mov rdx, 0x7fe0000000000000
+    cmp rsi, rdx
+    jae .exact
+    // x = 2^k * m with m from 11/16, and m * c = 1 + r with r in two parts.
+    mov rsi, 0x3fe6000000000000
+    mov rdx, rax
+    sub rdx, rsi
+    mov rsi, rdx
+    sar rsi, 52
+    mov r8, rsi
+    shl r8, 52
+    sub rax, r8
+    shr rdx, 45
+    and edx, 127
+    lea rdx, [rdx + rdx*2]
+    lea r8, [rip + @__fol_libm_ln_inverses]
+    lea rdx, [r8 + rdx*8]
+    movq xmm1, rax
+    and rax, -67108864
+    movq xmm2, rax
+    subsd xmm1, xmm2
+    movsd xmm3, [rdx]
+    mulsd xmm2, xmm3
+    mulsd xmm1, xmm3
+    movsd xmm3, [rcx + 96]
+    subsd xmm2, xmm3
+    movapd xmm4, xmm2
+    addsd xmm4, xmm1
+    // k * ln 2 - ln c, whose first part adds up without an error.
+    xorpd xmm5, xmm5
+    cvtsi2sd xmm5, rsi
+    movsd xmm7, [rcx]
+    mulsd xmm7, xmm5
+    movsd xmm3, [rdx + 8]
+    addsd xmm7, xmm3
+    addsd xmm7, xmm2
+    movsd xmm3, [rcx + 8]
+    mulsd xmm5, xmm3
+    movsd xmm3, [rdx + 16]
+    addsd xmm5, xmm3
+    movsd xmm6, [rcx + 88]
+.series:
+    // ln(1 + r) = r - r^2 / 2 + ... + r^9 / 9, with what it leaves in xmm5.
+    movapd xmm2, xmm4
+    mulsd xmm2, xmm4
+    movsd xmm3, [rcx + 72]
+    mulsd xmm3, xmm4
+    movsd xmm8, [rcx + 64]
+    addsd xmm3, xmm8
+    mulsd xmm3, xmm2
+    movsd xmm8, [rcx + 56]
+    mulsd xmm8, xmm4
+    movsd xmm9, [rcx + 48]
+    addsd xmm8, xmm9
+    addsd xmm3, xmm8
+    movapd xmm9, xmm2
+    mulsd xmm9, xmm2
+    mulsd xmm3, xmm9
+    movsd xmm8, [rcx + 40]
+    mulsd xmm8, xmm4
+    movsd xmm9, [rcx + 32]
+    addsd xmm8, xmm9
+    mulsd xmm8, xmm2
+    addsd xmm3, xmm8
+    movsd xmm8, [rcx + 24]
+    mulsd xmm8, xmm4
+    movsd xmm9, [rcx + 16]
+    addsd xmm8, xmm9
+    addsd xmm3, xmm8
+    mulsd xmm3, xmm2
+    addsd xmm3, xmm5
+    addsd xmm3, xmm1
+    // The result is certain if both ends of the error round to it.
+    movq rax, xmm4
+    btr rax, 63
+    movq xmm4, rax
+    movsd xmm8, [rcx + 80]
+    mulsd xmm4, xmm8
+    addsd xmm4, xmm6
+    movapd xmm1, xmm3
+    addsd xmm1, xmm4
+    subsd xmm3, xmm4
+    addsd xmm1, xmm7
+    addsd xmm3, xmm7
+    ucomisd xmm1, xmm3
+    jne .exact
+    movapd xmm0, xmm1
+    ret
+.exact:
     sub rsp, 8
     lea rdi, [rip + @__fol_libm_ln2]
     xor esi, esi
@@ -1160,6 +1270,78 @@ fn __fol_libm_log(x: f64, factor: ptr, exp: i64) -> f64 {
 }
 
 .export fn fol_rt_exp_f64(x: f64) -> f64 {
+    movq rax, xmm0
+    movapd xmm6, xmm0
+    shr rax, 52
+    and eax, 0x7ff
+    sub eax, 0x3e4
+    cmp eax, 0x24
+    jae .exact
+    // x = (128 * k + i) * ln 2 / 128 + r for magnitudes from 2^-27 below 512.
+    lea rcx, [rip + @__fol_libm_exp_quick]
+    movsd xmm1, [rcx]
+    mulsd xmm1, xmm0
+    movsd xmm2, [rcx + 8]
+    addsd xmm1, xmm2
+    movq rax, xmm1
+    subsd xmm1, xmm2
+    movsd xmm2, [rcx + 16]
+    mulsd xmm2, xmm1
+    subsd xmm0, xmm2
+    movsd xmm7, [rcx + 24]
+    mulsd xmm1, xmm7
+    movapd xmm3, xmm0
+    subsd xmm3, xmm1
+    // e^r - 1 = r + r^2 / 2 + ... + r^6 / 720.
+    movapd xmm2, xmm3
+    mulsd xmm2, xmm3
+    movsd xmm4, [rcx + 56]
+    mulsd xmm4, xmm3
+    movsd xmm7, [rcx + 48]
+    addsd xmm4, xmm7
+    movsd xmm5, [rcx + 64]
+    mulsd xmm5, xmm2
+    addsd xmm4, xmm5
+    mulsd xmm4, xmm2
+    movsd xmm7, [rcx + 40]
+    mulsd xmm3, xmm7
+    movsd xmm7, [rcx + 32]
+    addsd xmm3, xmm7
+    addsd xmm4, xmm3
+    mulsd xmm4, xmm2
+    subsd xmm4, xmm1
+    addsd xmm4, xmm0
+    // 2^(i / 128) * e^r in two parts.
+    mov rsi, rax
+    and rsi, -128
+    shl rsi, 45
+    and eax, 127
+    shl eax, 4
+    lea rdx, [rip + @__fol_libm_exp_powers]
+    movsd xmm1, [rdx + rax]
+    mulsd xmm4, xmm1
+    movsd xmm7, [rdx + rax + 8]
+    addsd xmm4, xmm7
+    movapd xmm0, xmm1
+    addsd xmm0, xmm4
+    subsd xmm1, xmm0
+    addsd xmm1, xmm4
+    // The result is certain if both ends of the error round to it.
+    movsd xmm2, [rcx + 72]
+    mulsd xmm2, xmm0
+    movapd xmm3, xmm1
+    addsd xmm3, xmm2
+    subsd xmm1, xmm2
+    addsd xmm3, xmm0
+    addsd xmm1, xmm0
+    ucomisd xmm1, xmm3
+    jne .exact
+    movq rax, xmm1
+    add rax, rsi
+    movq xmm0, rax
+    ret
+.exact:
+    movapd xmm0, xmm6
     push rbx
     movq rdi, xmm0
     mov rbx, rdi

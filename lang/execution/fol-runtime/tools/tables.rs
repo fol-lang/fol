@@ -452,6 +452,105 @@ fn log_rows(log2e: &Real, bits: u32, centres: impl Iterator<Item = f64>) -> Vec<
         .collect()
 }
 
+/// Splits a value over 2^126 into a double that is a multiple of 2^-place and
+/// the double nearest to the rest.
+fn halves(value: i128, place: u32) -> (f64, f64) {
+    let unit = 1i128 << (126 - place);
+    let high = (value + unit / 2).div_euclid(unit) * unit;
+    (over_126(high), over_126(value - high))
+}
+
+fn over_126(value: i128) -> f64 {
+    value as f64 / 2f64.powi(126)
+}
+
+fn signed((negative, size): (bool, Real)) -> i128 {
+    let size = size.fixed(126) as i128;
+    if negative {
+        -size
+    } else {
+        size
+    }
+}
+
+fn emit_doubles(
+    out: &mut String,
+    name: &str,
+    note: &str,
+    per_line: usize,
+    values: impl IntoIterator<Item = f64>,
+) {
+    symbol(out, name, note);
+    let bits = values.into_iter().map(|value| value.to_bits());
+    let values: Vec<String> = bits.map(|bits| format!("{bits:#x}")).collect();
+    rows(out, ".u64", per_line, &values);
+}
+
+/// The tables of the exponential and logarithm in double precision.
+fn emit_quick(out: &mut String, ln2: &Real, log2e: &Real) {
+    /// Fraction bits that leave products with an exponent exact.
+    const SHORT: u32 = 42;
+    let (step, step_rest) = halves(ln2.over(128).fixed(126) as i128, SHORT);
+    let steps = over_126(log2e.fixed(126) as i128) * 128.0;
+    let split = 1.5 * 2f64.powi(52);
+    let numbers = [steps, split, step, step_rest];
+    let terms = [2.0, 6.0, 24.0, 120.0, 720.0].map(|below: f64| below.recip());
+    emit_doubles(
+        out,
+        "__fol_libm_exp_quick",
+        "128 log2 e, 3 * 2^51, ln 2 / 128 in two parts, 1/2! to 1/6!, 2^-60.",
+        4,
+        numbers.into_iter().chain(terms).chain([2f64.powi(-60)]),
+    );
+    let powers = (0..128).flat_map(|i| {
+        let exact = exp(&ln2.times(i).over(128)).fixed(126) as i128;
+        let near = over_126(exact);
+        let rest = exact - (near * 2f64.powi(126)) as i128;
+        [near, over_126(rest)]
+    });
+    emit_doubles(
+        out,
+        "__fol_libm_exp_powers",
+        "2^(i / 128) in two parts.",
+        4,
+        powers,
+    );
+
+    let (whole, rest) = halves(ln2.fixed(126) as i128, SHORT);
+    let terms = (2..=9).map(|n| if n % 2 == 0 { -1.0 } else { 1.0 } / f64::from(n));
+    let ends = [2f64.powi(-57), 2f64.powi(-70), 1.0];
+    emit_doubles(
+        out,
+        "__fol_libm_ln_quick",
+        "ln 2 in two parts, -1/2 to 1/9, 2^-57, 2^-70, 1.",
+        4,
+        [whole, rest].into_iter().chain(terms).chain(ends),
+    );
+    /// The first significand, and the distance of the rows.
+    const START: u64 = 0x3fe6_0000_0000_0000;
+    const ROW: u64 = 1 << 45;
+    let one = 1f64.to_bits();
+    let inverses = (0..128).flat_map(|i| {
+        let start = START + i * ROW;
+        let centre = (f64::from_bits(start) + f64::from_bits(start + ROW)) / 2.0;
+        let near_one = start == one || start + ROW == one;
+        let factor = if near_one {
+            512
+        } else {
+            (512.0 / centre).round() as u64
+        };
+        let (log, rest) = halves(signed(ln_ratio(512, factor)), SHORT);
+        [factor as f64 / 512.0, log, rest]
+    });
+    emit_doubles(
+        out,
+        "__fol_libm_ln_inverses",
+        "Multiplier near the reciprocal from 11/16, and minus its logarithm in two parts.",
+        3,
+        inverses,
+    );
+}
+
 pub fn libm_asm() -> String {
     let ln2 = atanh_twice(1, 3);
     let log2e = Real::int(1).div(&ln2);
@@ -575,5 +674,6 @@ pub fn libm_asm() -> String {
             .rev()
             .map(|k| Real::int(1).over(2 * k + 1).fixed(128)),
     );
+    emit_quick(&mut out, &ln2, &log2e);
     out
 }
