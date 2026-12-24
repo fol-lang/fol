@@ -17,8 +17,8 @@ fun[exp] radians_to_degrees(value: flt): flt
 ```
 
 `sign_int` yields `-1`, `0`, or `1`. `gcd` takes absolute values, so it is safe
-on negatives, and `lcm` is built from it. The one divisor that does not fit,
-`2^63` for the smallest `int` beside zero or itself, faults. `lcm` answers
+on negatives, and `lcm` is built from it. Only the smallest `int` has no absolute
+value, and `gcd` faults on it. `lcm` answers
 `INT_MAX` when the multiple does not fit. `pow_int` gives `0` for a negative
 exponent and faults on overflow.
 
