@@ -25,6 +25,13 @@ pro[] drain(input: chn[rx, int]): non = {
     return;
 };
 
+pro[] rename(state: mux[Work]): non = {
+    state.lock();
+    state.id = state.id + 1;
+    state.unlock();
+    return;
+};
+
 pro[] main(): int = {
     {
         var line: chn[int];
@@ -73,6 +80,14 @@ pro[] main(): int = {
     {
         var line: chn[int];
         [>]drain(line[rx]);
+    };
+    {
+        var line: chn[int];
+        {
+            var state: mux[Work] = { out = line[tx], id = 5 };
+            rename(state);
+        };
+        drain(line[rx]);
     };
     return 0;
 };

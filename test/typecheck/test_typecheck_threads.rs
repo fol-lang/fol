@@ -192,6 +192,14 @@ fn a_mutex_is_reached_only_through_its_lock() {
         TypecheckErrorKind::InvalidInput,
         "requires 'state.lock()'",
     );
+    assert_refused(
+        &[
+            ("", "var state: mux[File] = { descriptor = 1 };"),
+            ("pro[] use_file(state: mux[File]): non = { return; };", ""),
+        ],
+        TypecheckErrorKind::Unsupported,
+        "mutex 'state' cannot guard 'File'",
+    );
     assert_accepted(&[
         ("", "var state: mux[Item] = { value = 1 }; [>]work(state); [>]work(state);"),
         (

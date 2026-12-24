@@ -82,7 +82,10 @@ fn expect(name: &str, lines: &[&str]) {
 
 #[test]
 fn receivers_end_after_the_last_holder_of_a_sender() {
-    expect("senders.fol", &["8", "9", "0", "0", "0", "7", "3", "0"]);
+    expect(
+        "senders.fol",
+        &["8", "9", "0", "0", "0", "7", "3", "0", "0"],
+    );
 }
 
 #[test]
