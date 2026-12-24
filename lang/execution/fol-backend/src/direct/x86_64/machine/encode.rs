@@ -44,6 +44,7 @@ pub fn layout(code: &Code, order: &[u32], cold: &[bool], often: &[f32]) -> Vec<u
         }
     }
     edges.sort_by(|one, two| two.0.total_cmp(&one.0));
+    let follows = edges.clone();
     let mut rows: Vec<Vec<u32>> = vec![Vec::new(); count];
     let mut row_of: Vec<u32> = (0..count as u32).collect();
     order
@@ -59,6 +60,8 @@ pub fn layout(code: &Code, order: &[u32], cold: &[bool], often: &[f32]) -> Vec<u
             rows[one as usize].extend(more);
         }
     }
+    let through: Vec<u32> = (0..count as u32).map(|at| behind(code, at)).collect();
+    insert_rows(&mut rows, &mut row_of, &follows, &through);
     let first = row_of[0];
     let mut placed = std::mem::take(&mut rows[first as usize]);
     for wanted in [false, true] {
@@ -69,6 +72,90 @@ pub fn layout(code: &Code, order: &[u32], cold: &[bool], often: &[f32]) -> Vec<u
         }
     }
     placed
+}
+
+/// Where a block leads that does nothing but copy values, or the block itself.
+fn behind(code: &Code, block: u32) -> u32 {
+    let from = &code.blocks[block as usize];
+    match from.term {
+        Term::Jump(to) if from.ins.iter().all(|ins| ins.op == Op::Mov) && from.ins.len() <= 2 => to,
+        _ => block,
+    }
+}
+
+/// Puts rows of blocks between two that stand next to each other, where that
+/// spares more jumps than it needs.
+fn insert_rows(
+    rows: &mut [Vec<u32>],
+    row_of: &mut [u32],
+    edges: &[(f32, u32, u32)],
+    through: &[u32],
+) {
+    const MOST_ROUNDS: usize = 8;
+    let mut goes = vec![Vec::new(); rows.len()];
+    let mut comes: Vec<Vec<u32>> = vec![Vec::new(); rows.len()];
+    for &(weight, from, to) in edges {
+        goes[from as usize].push((to, weight));
+        comes[to as usize].push(from);
+    }
+    let weight = |from: u32, to: u32| {
+        let ways = goes[from as usize].iter();
+        ways.filter(|way| way.0 == to || way.0 == through[to as usize])
+            .map(|way| way.1)
+            .fold(0.0, f32::max)
+    };
+    for _ in 0..MOST_ROUNDS {
+        let mut changed = false;
+        for row in 0..rows.len() as u32 {
+            let (Some(&start), Some(&end)) =
+                (rows[row as usize].first(), rows[row as usize].last())
+            else {
+                continue;
+            };
+            if row_of[0] == row {
+                continue;
+            }
+            // The places behind each block that leads here, and before each
+            // that this row leads to.
+            let behind = comes[start as usize].iter().copied();
+            let before = goes[end as usize].iter().filter_map(|&(to, _)| {
+                let other = &rows[row_of[to as usize] as usize];
+                let at = other.iter().position(|&block| block == to)?;
+                let before = other[..at].iter().rev();
+                before.copied().find(|&block| through[block as usize] != to)
+            });
+            let mut best = (0.0, 0, 0);
+            for from in behind.chain(before) {
+                let other = row_of[from as usize];
+                if other == row {
+                    continue;
+                }
+                let blocks = &rows[other as usize];
+                let Some(at) = blocks.iter().position(|&block| block == from) else {
+                    continue;
+                };
+                let Some(&next) = blocks.get(at + 1) else {
+                    continue;
+                };
+                let gain = weight(from, start) + weight(end, next) - weight(from, next);
+                if gain > best.0 * 1.001 + 1e-6 {
+                    best = (gain, other, at + 1);
+                }
+            }
+            let (gain, other, at) = best;
+            if gain > 0.0 {
+                let blocks = std::mem::take(&mut rows[row as usize]);
+                for &block in &blocks {
+                    row_of[block as usize] = other;
+                }
+                rows[other as usize].splice(at..at, blocks);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
 }
 
 /// Whether a block ends with a jump into a table.
@@ -230,7 +317,7 @@ fn fill_tables(
 }
 
 /// The registers that each block needs from before it.
-fn registers_in(code: &Code, homes: &[u8]) -> Vec<u32> {
+pub fn registers_in(code: &Code, homes: &[u8]) -> Vec<u32> {
     let bit = |val: Val| match homes[val as usize] {
         NO_REG => 0,
         home => 1u32 << home,
@@ -484,7 +571,19 @@ impl<'a> Encoder<'a> {
             left[block as usize] = preds.iter().all(|&pred| left[pred as usize]);
         }
         let stays = |block: &&u32| !left[**block as usize];
-        order.iter().filter(stays).copied().collect()
+        let mut order: Vec<u32> = order.iter().filter(stays).copied().collect();
+        // What runs behind the frame stands first, up to where it goes on
+        // elsewhere.
+        let first = order.iter().position(|&block| block == early.rest);
+        if let Some(first) = first {
+            let row = order[first..].windows(2).position(|two| {
+                let mut ways = self.code.blocks[two[0] as usize].term.targets();
+                ways.all(|way| way != two[1])
+            });
+            let end = row.map_or(order.len(), |row| first + row + 1);
+            order[..end].rotate_left(first);
+        }
+        order
     }
 
     fn body(&mut self, block: u32, needed: &[Vec<bool>]) {
@@ -552,6 +651,12 @@ impl<'a> Encoder<'a> {
     fn end(&mut self, block: u32, next: Option<u32>) {
         let term = self.code.blocks[block as usize].term;
         match term {
+            Term::Jump(to) if Some(to) != next && self.leaves_shortly(to) => {
+                for ins in &self.code.blocks[to as usize].ins {
+                    self.write(ins, false);
+                }
+                self.end(to, next);
+            }
             Term::Jump(to) => self.jump("jmp".to_string(), to, next),
             Term::Branch(cond, then, other) if Some(then) == next => {
                 self.jump(format!("j{}", cond.not().name()), other, None);
@@ -593,6 +698,18 @@ impl<'a> Encoder<'a> {
             }
             Term::Trap => self.out.push(inst0("ud2")),
         }
+    }
+
+    /// Whether a block does little more than to leave the routine.
+    fn leaves_shortly(&self, block: u32) -> bool {
+        const MOST_SET: usize = 1;
+        const MOST_LEFT: usize = 2;
+        let block = &self.code.blocks[block as usize];
+        let sets = |ins: &&Ins| !matches!(ins.op, Op::Return | Op::Nop);
+        block.term == Term::Return
+            && block.ins.iter().filter(sets).all(|ins| ins.op == Op::Mov)
+            && block.ins.iter().filter(sets).count() <= MOST_SET
+            && self.saved.len() + usize::from(self.frame > 0) <= MOST_LEFT
     }
 
     fn jump(&mut self, name: String, to: u32, next: Option<u32>) {

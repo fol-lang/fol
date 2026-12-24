@@ -195,6 +195,8 @@ fn likely(test: Option<&Ins>, cond: Cond) -> f32 {
         "ne" if with_number && test.bits > 8 => 1.0 - SELDOM,
         "l" | "s" | "le" if with_zero && test.bits > 8 => SELDOM,
         "ge" | "ns" | "g" if with_zero && test.bits > 8 => 1.0 - SELDOM,
+        "b" | "be" if with_number && test.bits > 8 => SELDOM,
+        "ae" | "a" if with_number && test.bits > 8 => 1.0 - SELDOM,
         _ => 0.5,
     }
 }
