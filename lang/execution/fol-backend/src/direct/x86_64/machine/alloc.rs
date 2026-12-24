@@ -210,6 +210,34 @@ fn grows(code: &Code, block: u32) -> bool {
     code.blocks[block as usize].ins.iter().any(is_growing)
 }
 
+/// Whether all that follows a way within a loop soon leads back to where the
+/// loop begins.
+fn turns_back(code: &Code, from: u32, to: u32, cold: &[bool]) -> bool {
+    const MOST_STEPS: usize = 12;
+    let depth = code.blocks[from as usize].depth;
+    let begins = |&pred: &u32| code.blocks[pred as usize].depth < depth;
+    let mut open = vec![to];
+    for _ in 0..MOST_STEPS {
+        let Some(at) = open.pop() else {
+            return true;
+        };
+        let block = &code.blocks[at as usize];
+        if depth == 0 || block.depth != depth || block.term.targets().next().is_none() {
+            return false;
+        }
+        let is_start = |at: u32| code.blocks[at as usize].preds.iter().any(begins);
+        let is_last = |to: u32| match code.blocks[to as usize].term {
+            Term::Jump(next) => code.blocks[to as usize].depth == depth && is_start(next),
+            _ => false,
+        };
+        if !is_start(at) && !block.term.targets().any(is_last) {
+            let goes_on = |to: &u32| !cold[*to as usize];
+            open.extend(block.term.targets().filter(goes_on));
+        }
+    }
+    open.is_empty()
+}
+
 /// The ways out of a block and how often they are taken.
 pub fn ways(
     code: &Code,
@@ -217,6 +245,7 @@ pub fn ways(
     cold: &[bool],
     often: &[f32],
 ) -> impl Iterator<Item = (u32, f32)> {
+    const TURNING: f32 = 0.75;
     let from = &code.blocks[block as usize];
     let share = |to: u32| match cold[to as usize] {
         true => 0.001,
@@ -236,7 +265,16 @@ pub fn ways(
         let guess = match (picks(then), picks(other)) {
             (true, _) => 0.95,
             (_, true) => 0.05,
-            _ => likely(from.ins.iter().rev().find(|ins| ins.sets_flags()), cond),
+            _ => {
+                let guess = likely(from.ins.iter().rev().find(|ins| ins.sets_flags()), cond);
+                let is_range = matches!(cond.name(), "b" | "be" | "a" | "ae");
+                let turns = |to| is_range && turns_back(code, block, to, cold);
+                match (turns(then), turns(other)) {
+                    (true, false) => TURNING,
+                    (false, true) => 1.0 - TURNING,
+                    _ => guess,
+                }
+            }
         };
         ways[0].1 *= guess;
         ways[1].1 *= 1.0 - guess;
