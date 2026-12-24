@@ -484,6 +484,13 @@ pub fn order_artifact_ids_before_providers(
         ordered: &mut Vec<crate::graph::BuildArtifactId>,
         visiting: &mut Vec<crate::graph::BuildArtifactId>,
     ) -> Result<(), LinkPlanError> {
+        if visiting.last() == Some(&id) {
+            let label = labels.get(&id).cloned().unwrap_or_else(|| id.to_string());
+            return Err(LinkPlanError::new(
+                LinkPlanErrorKind::SelfLink,
+                format!("artifact '{label}' links against itself"),
+            ));
+        }
         if visiting.contains(&id) {
             let chain = visiting
                 .iter()
