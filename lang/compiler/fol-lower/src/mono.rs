@@ -16,6 +16,7 @@ use crate::{
     LoweredFieldLayout, LoweredPackage, LoweredTypeDecl, LoweredTypeDeclKind, LoweredVariantLayout,
     LoweringError, LoweringErrorKind, LoweringResult,
 };
+use fol_parser::ast::SyntaxOrigin;
 use fol_resolver::{PackageIdentity, SourceUnitId, SymbolId};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,6 +25,65 @@ type InstantiationKey = (LoweredRoutineId, Vec<(String, LoweredTypeId)>);
 
 const MAX_MONO_DEPTH: usize = 64;
 const MAX_INSTANTIATIONS_PER_TEMPLATE: usize = 256;
+const MAX_TYPE_NESTING: usize = 16;
+
+fn endless_instances_error(template: &Template) -> LoweringError {
+    LoweringError::with_kind(
+        LoweringErrorKind::Unsupported,
+        format!(
+            "the generic routine '{}' needs itself for ever more types; a generic routine that calls itself has to pass on its own type parameters",
+            template.routine.name
+        ),
+    )
+}
+
+fn is_too_nested(type_table: &LoweredTypeTable, bindings: &GenericBindings) -> bool {
+    bindings
+        .values()
+        .any(|type_id| type_nesting(type_table, *type_id, 0) > MAX_TYPE_NESTING)
+}
+
+/// How many type arguments and containers are nested in a type, counted up to
+/// just above the limit.
+fn type_nesting(type_table: &LoweredTypeTable, type_id: LoweredTypeId, depth: usize) -> usize {
+    if depth > MAX_TYPE_NESTING {
+        return depth;
+    }
+    let inner = |type_id: &LoweredTypeId| type_nesting(type_table, *type_id, depth + 1);
+    match type_table.get(type_id) {
+        Some(
+            LoweredType::Array { element_type, .. }
+            | LoweredType::Vector { element_type }
+            | LoweredType::Sequence { element_type }
+            | LoweredType::Channel { element_type }
+            | LoweredType::ChannelSender { element_type }
+            | LoweredType::ChannelReceiver { element_type },
+        ) => inner(element_type),
+        Some(
+            LoweredType::Owned { inner: target }
+            | LoweredType::Optional { inner: target }
+            | LoweredType::Error {
+                inner: Some(target),
+            }
+            | LoweredType::Pointer { target, .. },
+        ) => inner(target),
+        Some(LoweredType::Set { member_types }) => {
+            member_types.iter().map(inner).max().unwrap_or(depth)
+        }
+        Some(LoweredType::Map {
+            key_type,
+            value_type,
+        }) => inner(key_type).max(inner(value_type)),
+        Some(LoweredType::Record { .. }) => type_table
+            .record_instance_args(type_id)
+            .into_iter()
+            .flatten()
+            .map(inner)
+            .max()
+            .unwrap_or(depth),
+        _ => depth,
+    }
+}
 
 fn reconcile_concrete_packages(packages: &mut BTreeMap<PackageIdentity, LoweredPackage>) {
     for package in packages.values_mut() {
@@ -46,6 +106,7 @@ pub(crate) fn monomorphize_generic_receiver_routines(
     packages: &mut BTreeMap<PackageIdentity, LoweredPackage>,
     type_table: &mut LoweredTypeTable,
     next_routine_index: &mut usize,
+    origin_of: &dyn Fn(&PackageIdentity, SymbolId) -> Option<SyntaxOrigin>,
 ) -> LoweringResult<()> {
     let templates = collect_templates(packages, type_table);
     if templates.is_empty() {
@@ -97,25 +158,16 @@ pub(crate) fn monomorphize_generic_receiver_routines(
             let concrete_id = match instantiations.get(&key) {
                 Some(existing) => *existing,
                 None => {
-                    if depth >= MAX_MONO_DEPTH {
-                        errors.push(LoweringError::with_kind(
-                            LoweringErrorKind::Unsupported,
-                            format!(
-                                "monomorphization depth limit ({MAX_MONO_DEPTH}) exceeded while instantiating '{}'",
-                                template.routine.name
-                            ),
-                        ));
-                        continue;
-                    }
                     let count = per_template_counts.entry(site.template_id).or_insert(0);
-                    if *count >= MAX_INSTANTIATIONS_PER_TEMPLATE {
-                        errors.push(LoweringError::with_kind(
-                            LoweringErrorKind::Unsupported,
-                            format!(
-                                "monomorphization instantiation limit ({MAX_INSTANTIATIONS_PER_TEMPLATE}) exceeded for '{}'",
-                                template.routine.name
-                            ),
-                        ));
+                    if depth >= MAX_MONO_DEPTH
+                        || *count >= MAX_INSTANTIATIONS_PER_TEMPLATE
+                        || is_too_nested(type_table, &bindings)
+                    {
+                        let origin = template
+                            .routine
+                            .symbol_id
+                            .and_then(|symbol| origin_of(&template.owner, symbol));
+                        errors.push(endless_instances_error(template).with_fallback_origin(origin));
                         continue;
                     }
                     match instantiate_template(
@@ -232,25 +284,12 @@ pub(crate) fn monomorphize_all_generic_routines(
             let concrete_id = match instantiations.get(&key) {
                 Some(existing) => *existing,
                 None => {
-                    if depth >= MAX_MONO_DEPTH {
-                        errors.push(LoweringError::with_kind(
-                            LoweringErrorKind::Unsupported,
-                            format!(
-                                "monomorphization depth limit ({MAX_MONO_DEPTH}) exceeded while instantiating '{}'",
-                                template.routine.name
-                            ),
-                        ));
-                        continue;
-                    }
                     let count = per_template_counts.entry(site.template_id).or_insert(0);
-                    if *count >= MAX_INSTANTIATIONS_PER_TEMPLATE {
-                        errors.push(LoweringError::with_kind(
-                            LoweringErrorKind::Unsupported,
-                            format!(
-                                "monomorphization instantiation limit ({MAX_INSTANTIATIONS_PER_TEMPLATE}) exceeded for '{}'",
-                                template.routine.name
-                            ),
-                        ));
+                    if depth >= MAX_MONO_DEPTH
+                        || *count >= MAX_INSTANTIATIONS_PER_TEMPLATE
+                        || is_too_nested(type_table, &bindings)
+                    {
+                        errors.push(endless_instances_error(template));
                         continue;
                     }
                     match instantiate_template(

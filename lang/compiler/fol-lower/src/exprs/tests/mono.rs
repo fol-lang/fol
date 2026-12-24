@@ -1051,7 +1051,9 @@ fn monomorphize_all_generics_rejects_polymorphic_recursion_depth_exceeded() {
         errors
             .iter()
             .any(|err| err.kind() == LoweringErrorKind::Unsupported
-                && err.message().contains("monomorphization depth limit")),
-        "expected monomorphization depth limit error, got: {errors:?}"
+                && err
+                    .message()
+                    .contains("the generic routine 'poly' needs itself for ever more types")),
+        "expected an endless instance error, got: {errors:?}"
     );
 }
