@@ -22,6 +22,7 @@ mod region;
 mod select;
 mod shape;
 mod sieve;
+mod sign;
 mod split;
 mod ssa;
 mod table;
@@ -170,6 +171,10 @@ pub fn optimize(
         tidy(&mut code);
     }
     if equal::settle(&mut code) {
+        tidy(&mut code);
+        passes::merge(&mut code);
+    }
+    if sign::settle(&mut code) {
         tidy(&mut code);
         passes::merge(&mut code);
     }
