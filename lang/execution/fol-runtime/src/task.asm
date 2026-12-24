@@ -194,15 +194,30 @@ fn join_failed(code: i32) -> void {
     ret
 }
 
-// Calls routine(argument); inside a contained task a fault returns from here.
+// Calls routine(argument); inside a contained task a fault returns from here. The
+// frame holds the thread's stack for signal handlers.
 fn run_task(routine: ptr, argument: ptr, contained: u64) -> void {
-    test $contained, $contained
+    push rbx; push r12; push r13
+    sub rsp, 65536
+    mov rbx, $routine
+    mov r12, $argument
+    mov r13, $contained
+    mov rdi, rsp
+    mov esi, 65536
+    call @__fol_rt_signal_stack
+    mov rdi, r12
+    test r13, r13
     jnz .contained
-    mov rax, $routine
-    mov rdi, $argument
-    jmp rax
+    call rbx
+    jmp .done
 .contained:
-    jmp @__fol_rt_attempt_loud
+    mov rdi, rbx
+    mov rsi, r12
+    call @__fol_rt_attempt_loud
+.done:
+    add rsp, 65536
+    pop r13; pop r12; pop rbx
+    ret
 }
 
 // Thread body of a registered task: the finished flag is its last access.
@@ -240,7 +255,7 @@ fn detached_main(task: ptr) -> ptr {
     ret
 }
 
-// Creates a thread with a 2 MiB stack; returns zero or the error number.
+// Creates a thread with a stack of 2 MiB and 64 KiB; returns zero or the error number.
 fn start_thread(handle: ptr, body: ptr, task: ptr) -> i32 {
     push rbx; push r12; push r13
     sub rsp, 64
@@ -253,7 +268,7 @@ fn start_thread(handle: ptr, body: ptr, task: ptr) -> i32 {
     test eax, eax
     jnz .done
     mov rdi, rsp
-    mov esi, 0x200000
+    mov esi, 0x210000
     call @pthread_attr_setstacksize
     test eax, eax
     jnz .destroy

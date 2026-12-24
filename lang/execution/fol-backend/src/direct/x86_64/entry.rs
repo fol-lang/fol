@@ -1125,6 +1125,7 @@ pub fn emit_c_main(ctx: &mut ModuleContext<'_>) -> BackendResult<Function> {
     if ctx.plan.needs_runtime_archive {
         b.call_sym("fol_rt_init_args");
         b.call_sym("fol_rt_ignore_sigpipe");
+        b.call_sym("fol_rt_guard_stack");
         if ctx.imports.is_empty() && ctx.smoke_symbol.is_none() {
             b.call_sym("__fol_rt_heap_alone");
         }

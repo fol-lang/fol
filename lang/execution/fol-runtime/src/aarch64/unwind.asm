@@ -8,6 +8,12 @@
 
 .section .text, align=16
 
+// The stack pointer that a signal interrupted.
+.export fn __fol_rt_signal_rsp(context: ptr) -> u64 {
+    mov rax, [rdi + 408]
+    ret
+}
+
 // Moves the registers of a trace to the calling frame: one, or zero at the
 // outermost frame.
 .export fn __fol_rt_step_out(trace: ptr) -> u64 {

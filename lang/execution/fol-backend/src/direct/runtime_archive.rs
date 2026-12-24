@@ -88,6 +88,7 @@ const LINUX_MODULES: &[(&str, &str)] = runtime_modules![
     "posix_tz",
     "posix_trace",
     "unwind",
+    "stack",
     "console",
 ];
 
@@ -134,6 +135,7 @@ const C_ENTRIES: &[&str] = &[
     "eventual_main",
     "__fol_thread_ended",
     "signal_record",
+    "memory_fault",
 ];
 
 /// The modules of the runtime with their sources.
@@ -225,7 +227,7 @@ fn assemble(name: &str, source: &str, spec: TargetSpec) -> Result<Vec<u8>, Strin
     let mut boundary = CBoundary::default();
     for function in module.functions() {
         if C_ENTRIES.contains(&function.name.as_str()) {
-            boundary.add_entry(&function.name, CShape::with_integers(2), false);
+            boundary.add_entry(&function.name, CShape::with_integers(3), false);
         }
     }
     let translated = translate_to_aarch64(&module, ordering, &boundary)?;

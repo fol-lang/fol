@@ -53,10 +53,13 @@ of bounds or a division by zero, all end the program the same way: the message
 goes to standard error and the exit status is 101. It makes no difference which
 task faulted; a spawned task takes the whole program down with it.
 
-Two cases are different:
+Running out of stack, usually from recursion that never ends, is a fault too:
 
-- inside a routine exported to C, a fault is contained and returned to the caller
-  as `FOL_STATUS_PANIC` (see [Interop](../950_interop/_index.md))
-- a stack overflow, usually from recursion that never ends, is not a fault: the
-  operating system stops the program with a segmentation fault, and no message is
-  printed
+```
+fol runtime fault: stack overflow
+```
+
+Inside a routine exported to C it is different: a fault is contained and returned
+to the caller as `FOL_STATUS_PANIC` (see [Interop](../950_interop/_index.md)). A
+stack overflow in a C program is not caught, and the operating system stops the
+program with a segmentation fault.
