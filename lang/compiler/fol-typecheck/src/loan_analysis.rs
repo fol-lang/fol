@@ -199,12 +199,33 @@ struct Reach {
 
 type ReachCache = RefCell<BTreeMap<CheckedTypeId, Rc<Reach>>>;
 
+/// What routines keep of the borrows that they are given.
+#[derive(Default)]
+struct Stores {
+    /// The parameters of each routine whose stores are all recorded.
+    known: BTreeMap<SymbolId, Vec<String>>,
+    /// A routine, the parameter that keeps a loan, and the one it comes from.
+    kept: BTreeSet<(SymbolId, String, String)>,
+}
+
+/// An argument of a call.
+struct Operand {
+    root: Option<SymbolId>,
+    slot: Option<CheckedTypeId>,
+    loans: Loans,
+    /// The parameter that takes the argument, where it is a single one.
+    param: Option<String>,
+}
+
 struct Analysis<'a> {
     typed: &'a TypedProgram,
     resolved: &'a ResolvedProgram,
     bindings: &'a BindingIndex<'a>,
     pointees: &'a ReachCache,
     components: &'a ReachCache,
+    stores: &'a RefCell<Stores>,
+    /// The declared routine that is walked.
+    current: Option<SymbolId>,
     frames: Vec<Frame<'a>>,
     /// Loans held by operands evaluated before the one being checked.
     temporaries: Vec<Loans>,
@@ -227,6 +248,7 @@ fn binding_key<'a>(origin: &'a SyntaxOrigin, name: &'a str) -> BindingKey<'a> {
 pub(crate) fn validate_loans(typed: &TypedProgram) -> Vec<TypecheckError> {
     let resolved = typed.resolved();
     let mut bindings = BindingIndex::new();
+    let mut declared = BindingIndex::new();
     for (id, symbol) in resolved.symbols.iter_with_ids() {
         let local = matches!(
             symbol.kind,
@@ -235,25 +257,44 @@ pub(crate) fn validate_loans(typed: &TypedProgram) -> Vec<TypecheckError> {
         if let (true, Some(origin)) = (local, symbol.origin.as_ref()) {
             bindings.insert(binding_key(origin, &symbol.name), id);
         }
+        if let (SymbolKind::Routine, Some(origin)) = (symbol.kind, symbol.origin.as_ref()) {
+            declared.insert(binding_key(origin, &symbol.name), id);
+        }
     }
     let pointees = ReachCache::default();
     let components = ReachCache::default();
-    let mut errors = Vec::new();
+    let mut routines = Vec::new();
     for unit in &resolved.syntax().source_units {
-        if unit.kind == ParsedSourceUnitKind::Build {
-            continue;
+        if unit.kind != ParsedSourceUnitKind::Build {
+            for item in &unit.items {
+                collect_routines(&item.node, &mut routines);
+            }
         }
-        let mut routines = Vec::new();
-        for item in &unit.items {
-            collect_routines(&item.node, &mut routines);
-        }
-        for routine in routines {
+    }
+    let routines: Vec<_> = routines
+        .into_iter()
+        .map(|node| (node, declared_routine(resolved, &declared, node)))
+        .collect();
+    let stores = RefCell::new(Stores {
+        known: routines
+            .iter()
+            .filter_map(|&(node, symbol)| Some((symbol?, plain_parameters(node)?)))
+            .collect(),
+        kept: BTreeSet::new(),
+    });
+    // What a routine keeps can depend on the routines that it calls.
+    loop {
+        let known = stores.borrow().kept.len();
+        let mut errors = Vec::new();
+        for &(node, symbol) in &routines {
             let mut analysis = Analysis {
                 typed,
                 resolved,
                 bindings: &bindings,
                 pointees: &pointees,
                 components: &components,
+                stores: &stores,
+                current: symbol,
                 frames: Vec::new(),
                 temporaries: Vec::new(),
                 senders: BTreeMap::new(),
@@ -262,12 +303,53 @@ pub(crate) fn validate_loans(typed: &TypedProgram) -> Vec<TypecheckError> {
                 error_type: None,
                 statement: None,
             };
-            if let Err(error) = analysis.routine(routine) {
+            if let Err(error) = analysis.routine(node) {
                 errors.push(error);
             }
         }
+        if stores.borrow().kept.len() == known {
+            return errors;
+        }
     }
-    errors
+}
+
+/// The symbol that a routine declaration introduces.
+fn declared_routine(
+    resolved: &ResolvedProgram,
+    declared: &BindingIndex<'_>,
+    node: &AstNode,
+) -> Option<SymbolId> {
+    let (AstNode::FunDecl {
+        syntax_id, name, ..
+    }
+    | AstNode::ProDecl {
+        syntax_id, name, ..
+    }) = node
+    else {
+        return None;
+    };
+    let origin = resolved.syntax_index().origin((*syntax_id)?)?;
+    declared.get(&binding_key(origin, name)).copied()
+}
+
+/// The parameters of a routine, unless a closure in it can write through them.
+fn plain_parameters(node: &AstNode) -> Option<Vec<String>> {
+    fn writes(node: &AstNode) -> bool {
+        let mut found = matches!(
+            node,
+            AstNode::AnonymousFun { captures, .. } | AstNode::AnonymousPro { captures, .. }
+                if captures.iter().any(|capture| {
+                    capture.mutable || capture.operation == Some(OwnershipOption::Move)
+                })
+        );
+        node.for_each_child(&mut |child| found = found || writes(child));
+        found
+    }
+    let (AstNode::FunDecl { params, .. } | AstNode::ProDecl { params, .. }) = node else {
+        return None;
+    };
+    let names = params.iter().map(|param| param.name.clone());
+    (!writes(node)).then(|| names.collect())
 }
 
 fn collect_routines<'a>(node: &'a AstNode, routines: &mut Vec<&'a AstNode>) {
@@ -995,6 +1077,7 @@ impl<'a> Analysis<'a> {
                 loan.field = self.only_field_for(holder, loan);
             }
         }
+        self.record_store(holder, &loans);
         for loan in &loans {
             let Some(owner) = loan.owner else {
                 let message = format!(
@@ -1045,6 +1128,49 @@ impl<'a> Analysis<'a> {
             state.held.remove(&holder);
         }
         Ok(())
+    }
+
+    /// Remember which parameters end up holding loans of other ones.
+    fn record_store(&self, holder: SymbolId, loans: &Loans) {
+        let Some(routine) = self.current.filter(|_| self.frame_of(holder) == Some(0)) else {
+            return;
+        };
+        for owner in loans.iter().filter_map(|loan| loan.owner) {
+            if owner != holder && self.frame_of(owner) == Some(0) {
+                let pair = (self.name(holder).to_string(), self.name(owner).to_string());
+                self.stores
+                    .borrow_mut()
+                    .kept
+                    .insert((routine, pair.0, pair.1));
+            }
+        }
+    }
+
+    /// Whether a value of a type has no room for a borrow.
+    fn holds_no_borrow(&self, type_id: CheckedTypeId) -> bool {
+        let inner = self.borrowed(type_id).map_or(type_id, |(inner, _)| inner);
+        let reach = self.reach(inner, true);
+        !reach.opaque && reach.types.is_empty()
+    }
+
+    /// Whether a routine is known not to keep one argument in another.
+    fn leaves_apart(&self, callee: Option<SymbolId>, sink: &Operand, given: &Operand) -> bool {
+        let (Some(callee), Some(into), Some(from)) = (callee, &sink.param, &given.param) else {
+            return false;
+        };
+        let stores = self.stores.borrow();
+        let is_known = stores
+            .known
+            .get(&callee)
+            .is_some_and(|params| params.contains(into) && params.contains(from));
+        let is_plain = given
+            .slot
+            .is_some_and(|slot| self.borrowed(slot).is_some() && self.holds_no_borrow(slot))
+            && given.loans.iter().all(|loan| {
+                loan.owner_type
+                    .is_some_and(|owner| self.holds_no_borrow(owner))
+            });
+        is_known && is_plain && !stores.kept.contains(&(callee, into.clone(), from.clone()))
     }
 
     /// Drop loans whose owner has left scope, refusing one that is still used.
@@ -1466,7 +1592,7 @@ impl<'a> Analysis<'a> {
                 let signature = self
                     .type_of(callee)
                     .and_then(|type_id| self.routine_type(type_id));
-                let values = self.eval_arguments(args, signature, None, state, live)?;
+                let values = self.eval_arguments(None, args, signature, None, state, live)?;
                 add_loans(&mut loans, values);
                 Ok(untagged(loans))
             }
@@ -1992,7 +2118,7 @@ impl<'a> Analysis<'a> {
                         .and_then(|symbol| self.symbol_type(symbol))
                         .and_then(|type_id| self.routine_type(type_id))
                 });
-                let mut loans = self.eval_arguments(args, signature, None, state, live)?;
+                let mut loans = self.eval_arguments(callee, args, signature, None, state, live)?;
                 if let Some(local) = callee.filter(|symbol| self.frame_of(*symbol).is_some()) {
                     self.access(state, live, (local, &[]), Access::Read, node)?;
                     let environment = state.held.get(&local).cloned().unwrap_or_default();
@@ -2024,7 +2150,14 @@ impl<'a> Analysis<'a> {
                         type_id: receiver_type,
                         consumed: !constraint,
                     };
-                    return self.eval_arguments(args, signature, Some(receiver), state, live);
+                    return self.eval_arguments(
+                        Some(target),
+                        args,
+                        signature,
+                        Some(receiver),
+                        state,
+                        live,
+                    );
                 }
                 if self.type_of(object).is_none() && place_root(object).is_some() {
                     return self.eval_constructed(node, Some(method), args, signature, state, live);
@@ -2059,7 +2192,11 @@ impl<'a> Analysis<'a> {
                 let parts = args.iter().map(|arg| (arg, Some(payload), None)).collect();
                 self.eval_parts(parts, state, live)
             }
-            None => self.eval_arguments(args, signature, None, state, live),
+            None => {
+                let callee = Self::call_syntax(node)
+                    .and_then(|id| self.reference(id, ReferenceKind::QualifiedFunctionCall));
+                self.eval_arguments(callee, args, signature, None, state, live)
+            }
         }
     }
 
@@ -2144,10 +2281,29 @@ impl<'a> Analysis<'a> {
         }
     }
 
+    /// The parameter that a single argument fills alone.
+    fn argument_param(
+        signature: Option<&RoutineType>,
+        index: usize,
+        arg: &AstNode,
+    ) -> Option<String> {
+        let signature = signature?;
+        if let AstNode::NamedArgument { name, .. } = strip_comments(arg) {
+            return Some(name.clone());
+        }
+        let is_single = signature.variadic_index.is_none_or(|first| index < first);
+        signature
+            .param_names
+            .get(index)
+            .filter(|_| is_single)
+            .cloned()
+    }
+
     /// Evaluate a call's operands, let every mutable loan among them receive
     /// what the callee may store there, and return what its result may hold.
     fn eval_arguments(
         &mut self,
+        callee: Option<SymbolId>,
         args: &'a [AstNode],
         signature: Option<&RoutineType>,
         receiver: Option<Receiver<'a>>,
@@ -2155,7 +2311,7 @@ impl<'a> Analysis<'a> {
         live: &Live<'_>,
     ) -> Checked<Loans> {
         let depth = self.temporaries.len();
-        let mut operands: Vec<(Option<SymbolId>, Option<CheckedTypeId>, Loans)> = Vec::new();
+        let mut operands: Vec<Operand> = Vec::new();
         let outcome = (|| {
             for (index, arg) in args.iter().enumerate() {
                 let mut later: Vec<&AstNode> = args[index + 1..].iter().collect();
@@ -2167,14 +2323,28 @@ impl<'a> Analysis<'a> {
                 let slot = self.argument_slot(signature, index, arg);
                 let loans = self.eval(arg, slot, Want::Take, state, &rest)?;
                 let loans = self.keep(loans, slot);
-                let lent = ownership(arg).map_or(arg, |(_, operand)| operand);
+                let value = match strip_comments(arg) {
+                    AstNode::NamedArgument { value, .. } => value,
+                    _ => arg,
+                };
+                let lent = ownership(value).map_or(value, |(_, operand)| operand);
                 self.temporaries.push(loans.clone());
-                operands.push((self.root_symbol(lent), slot, loans));
+                operands.push(Operand {
+                    root: self.root_symbol(lent),
+                    slot,
+                    loans,
+                    param: Self::argument_param(signature, index, arg),
+                });
             }
             if let Some(receiver) = &receiver {
                 let loans = self.eval_receiver(receiver, state, live)?;
                 let lent = ownership(receiver.object).map_or(receiver.object, |(_, place)| place);
-                operands.push((self.root_symbol(lent), receiver.type_id, loans));
+                operands.push(Operand {
+                    root: self.root_symbol(lent),
+                    slot: receiver.type_id,
+                    loans,
+                    param: None,
+                });
             }
             Ok(())
         })();
@@ -2183,15 +2353,15 @@ impl<'a> Analysis<'a> {
 
         for index in 0..operands.len() {
             let (Some(root), Some((inner, true))) = (
-                operands[index].0,
-                operands[index].1.and_then(|slot| self.borrowed(slot)),
+                operands[index].root,
+                operands[index].slot.and_then(|slot| self.borrowed(slot)),
             ) else {
                 continue;
             };
             let mut stored = Loans::new();
             for (other, operand) in operands.iter().enumerate() {
-                if other != index {
-                    add_loans(&mut stored, untagged(operand.2.clone()));
+                if other != index && !self.leaves_apart(callee, &operands[index], operand) {
+                    add_loans(&mut stored, untagged(operand.loans.clone()));
                 }
             }
             stored.retain(|loan| loan.owner != Some(root) && self.can_hold(inner, loan));
@@ -2209,7 +2379,7 @@ impl<'a> Analysis<'a> {
             .and_then(|signature| signature.return_type)
             .and_then(|type_id| self.lifetime(type_id));
         let mut result = Loans::new();
-        for (_, slot, loans) in operands {
+        for Operand { slot, loans, .. } in operands {
             let tied = match (lifetime, slot) {
                 (Some(lifetime), Some(slot)) if self.borrowed(slot).is_some() => {
                     self.lifetime(slot) == Some(lifetime)
