@@ -1767,6 +1767,7 @@ fn emit_sqrt(
     em.b.emit2("ucomisd", zero, value.clone());
     em.b.jcc_label("jbe", root.clone());
     em.b.call_sym("fol_rt_sqrt_f64");
+    em.b.emit0("ud2");
     em.b.label(root);
     em.b.emit2("sqrtsd", value.clone(), value);
     if let Some(res) = res {
