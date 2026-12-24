@@ -722,7 +722,15 @@ pub fn double(code: &mut Code) -> Result<bool, String> {
             .iter()
             .flat_map(|&block| &code.blocks[block as usize].ins);
         let is_short = body.clone().count() <= MOST_CODE;
-        if !is_short || body.clone().any(|ins| ins.op == Op::Call) || all.iter().any(holds_other) {
+        // Values that some way into a phi leaves unset would spread.
+        let is_open = |ins: &Ins| {
+            let set = ins.fixed.iter().flat_map(|fixed| &fixed.uses);
+            ins.op == Op::Phi && set.filter(|(_, val)| *val != NO_VAL).count() < 2
+        };
+        if !is_short
+            || body.clone().any(|ins| ins.op == Op::Call || is_open(ins))
+            || all.iter().any(holds_other)
+        {
             continue;
         }
         let mut home = vec![u32::MAX; code.values()];

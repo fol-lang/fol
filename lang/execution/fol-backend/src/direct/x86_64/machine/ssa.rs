@@ -295,6 +295,7 @@ fn keep_only<T: Clone>(items: &[T], keep: &[bool]) -> Vec<T> {
 pub fn rename(code: &mut Code, vars: &[Val]) -> Result<(), String> {
     let order = Order::new(code);
     let count = code.blocks.len();
+    let first = code.values() as Val;
     let mut slot = vec![NOWHERE; code.values()];
     for (at, &var) in vars.iter().enumerate() {
         slot[var as usize] = at as u32;
@@ -483,7 +484,7 @@ pub fn rename(code: &mut Code, vars: &[Val]) -> Result<(), String> {
         }
         walk.extend(children[block as usize].iter().map(|&child| (child, None)));
     }
-    refuse_unset(code, &harmless)
+    refuse_unset(code, &harmless, first)
 }
 
 /// Whether the variable is a register that calls leave alone.
@@ -532,8 +533,8 @@ fn rename_uses(ins: &mut Ins, slot: &[u32], current: &[Val]) -> Result<(), Strin
 }
 
 /// Makes sure that nothing reads a value that is unset on some path.
-/// The phis of `harmless` may be.
-fn refuse_unset(code: &mut Code, harmless: &[bool]) -> Result<(), String> {
+/// The phis of `harmless` may be, as well as those from before `first`.
+fn refuse_unset(code: &mut Code, harmless: &[bool], first: Val) -> Result<(), String> {
     let mut unset = vec![false; code.values()];
     let mut changed = true;
     let mut any = false;
@@ -544,8 +545,11 @@ fn refuse_unset(code: &mut Code, harmless: &[bool]) -> Result<(), String> {
             if ins.op != Op::Phi || unset[ins.def as usize] || may_be {
                 continue;
             }
+            let is_old = ins.def < first;
             let mut open = false;
-            ins.each_use(|val| open |= val == NO_VAL || unset[val as usize]);
+            ins.each_use(|val| {
+                open |= val == NO_VAL && !is_old || unset.get(val as usize) == Some(&true)
+            });
             if open {
                 unset[ins.def as usize] = true;
                 changed = true;
