@@ -2936,7 +2936,12 @@ fn validate_call_site_borrows(
                     continue;
                 }
             }
-            if bound_arg_references_symbol(resolved, &BoundCallArg::Explicit(arg), *owner) {
+            let accessed = if *mutable {
+                bound_arg_references_symbol(resolved, &BoundCallArg::Explicit(arg), *owner)
+            } else {
+                references_unlent_symbol(resolved, arg, *owner)
+            };
+            if accessed {
                 return Err(TypecheckError::with_origin(
                     TypecheckErrorKind::BorrowConflict,
                     format!(
@@ -3219,6 +3224,28 @@ fn bound_arg_references_symbol(
             .any(|arg| node_references_symbol(resolved, arg, symbol)),
         BoundCallArg::Default => false,
     }
+}
+
+/// Whether `node` names `symbol` anywhere but in a place that it lends
+/// read-only.
+fn references_unlent_symbol(resolved: &ResolvedProgram, node: &AstNode, symbol: SymbolId) -> bool {
+    use fol_parser::ast::OwnershipOption;
+    let node = strip_comments(node);
+    if let AstNode::OwnershipOp { options, .. } = node {
+        if options.contains(&OwnershipOption::Borrow)
+            && !options.contains(&OwnershipOption::Mutable)
+            && super::bindings::borrow_source_symbol(resolved, node) == Some(symbol)
+        {
+            return false;
+        }
+    }
+    let mut parts = false;
+    let mut accessed = false;
+    node.for_each_child(&mut |child| {
+        parts = true;
+        accessed = accessed || references_unlent_symbol(resolved, child, symbol);
+    });
+    accessed || !parts && node_references_symbol(resolved, node, symbol)
 }
 
 fn node_references_symbol(resolved: &ResolvedProgram, node: &AstNode, symbol: SymbolId) -> bool {

@@ -1330,8 +1330,14 @@ pub(crate) fn type_return(
     // the routine returns, so it is rejected. Borrows of already-borrowed
     // sources are handled by the reborrow rule elsewhere, and a borrow that is
     // read out of the value holding it is followed by the loan analysis.
+    let place = match super::helpers::strip_comments(value) {
+        AstNode::OwnershipOp {
+            options, operand, ..
+        } if options.contains(&fol_parser::ast::OwnershipOption::Borrow) => operand,
+        value => value,
+    };
     let read_out = matches!(
-        super::helpers::strip_comments(value),
+        super::helpers::strip_comments(place),
         AstNode::FieldAccess { .. } | AstNode::IndexAccess { .. } | AstNode::PatternAccess { .. }
     );
     if !read_out

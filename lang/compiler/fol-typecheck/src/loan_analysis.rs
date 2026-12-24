@@ -54,7 +54,8 @@ enum Span {
 struct Loan {
     span: Span,
     owner: Option<SymbolId>,
-    owner_type: Option<CheckedTypeId>,
+    /// The type of the lent part.
+    lent_type: Option<CheckedTypeId>,
     mutable: bool,
     /// The fields that lead from the owner to the lent part.
     place: Vec<String>,
@@ -195,6 +196,8 @@ enum Use<'l> {
     Deferred(&'l AstNode),
     Finalizer,
     Pending,
+    /// The caller gets the holder back.
+    Caller,
 }
 
 /// Which held loans a store overwrites.
@@ -239,6 +242,8 @@ enum Kind {
     Components,
     /// The components that a value stores itself.
     Stored,
+    /// The components that a value stores itself or has a mutable borrow of.
+    Exclusive,
 }
 
 type ReachCache = RefCell<BTreeMap<(Kind, CheckedTypeId), Rc<Reach>>>;
@@ -555,6 +560,34 @@ fn outer_place(node: &AstNode) -> Option<&AstNode> {
     }
 }
 
+/// Whether a statement can leave the routine around it.
+fn leaves_early(node: &AstNode) -> bool {
+    let mut found = match node {
+        AstNode::Return { .. } => true,
+        AstNode::FunctionCall { name, .. } => name == "report",
+        _ => false,
+    };
+    if !matches!(
+        node,
+        AstNode::AnonymousFun { .. } | AstNode::AnonymousPro { .. }
+    ) {
+        node.for_each_child(&mut |child| found = found || leaves_early(child));
+    }
+    found
+}
+
+/// Whether a statement can leave the loop around it.
+fn leaves_loop(node: &AstNode) -> bool {
+    let mut found = matches!(node, AstNode::Break);
+    if !matches!(
+        node,
+        AstNode::Loop { .. } | AstNode::AnonymousFun { .. } | AstNode::AnonymousPro { .. }
+    ) {
+        node.for_each_child(&mut |child| found = found || leaves_loop(child));
+    }
+    found
+}
+
 /// How a message names a place.
 fn place_text(node: &AstNode) -> String {
     match strip_comments(node) {
@@ -666,6 +699,7 @@ impl<'a> Analysis<'a> {
                     .extend(apparent_type_id(self.typed, *inner).ok());
             }
             Some(CheckedType::Borrowed { .. }) if kind == Kind::Stored => return,
+            Some(CheckedType::Borrowed { mutable: false, .. }) if kind == Kind::Exclusive => return,
             Some(CheckedType::Routine(_)) | Some(CheckedType::Eventual { .. }) => {
                 reach.opaque = true;
             }
@@ -779,6 +813,20 @@ impl<'a> Analysis<'a> {
         }
     }
 
+    /// Whether borrows lead to the value of a place, and if so, whether all of
+    /// them are mutable.
+    fn crossed(&self, place: &AstNode) -> Option<bool> {
+        let outer = outer_place(place).and_then(|outer| self.crossed(outer));
+        let own = self
+            .type_of(place)
+            .and_then(|type_id| self.borrowed(type_id))
+            .map(|(_, mutable)| mutable);
+        match (outer, own) {
+            (Some(outer), Some(own)) => Some(outer && own),
+            (outer, own) => outer.or(own),
+        }
+    }
+
     /// Whether a mutable borrow leads to a place or is its value.
     fn behind_borrow(&self, place: &AstNode) -> bool {
         self.type_of(place)
@@ -786,37 +834,53 @@ impl<'a> Analysis<'a> {
             || outer_place(place).is_some_and(|outer| self.behind_borrow(outer))
     }
 
-    /// Whether a value of `sink` has room for `loan`.
-    fn can_hold(&self, sink: CheckedTypeId, loan: &Loan) -> bool {
+    /// How a value of `sink` holds `loan`, when it has room for it.
+    fn held_as(&self, sink: CheckedTypeId, loan: &Loan) -> Option<Span> {
         let pointees = self.reach(sink, Kind::Pointees);
         if pointees.opaque {
-            return true;
+            return Some(loan.span);
         }
         if pointees.types.is_empty() {
-            return false;
+            return None;
         }
-        let Some(owner_type) = loan.owner_type else {
-            return true;
+        let Some(lent) = loan.lent_type else {
+            return Some(loan.span);
         };
-        // What an owned value borrows itself has loans of its own.
-        let owned =
-            loan.span == Span::Owner && loan.owner.is_some() && self.borrowed(owner_type).is_none();
-        let kind = if owned {
-            Kind::Stored
-        } else {
-            Kind::Components
+        let lent = self.borrowed(lent).map_or(lent, |(inner, _)| inner);
+        let leads = |kind| {
+            let components = self.reach(lent, kind);
+            components.opaque
+                || pointees
+                    .types
+                    .iter()
+                    .any(|pointee| components.types.contains(pointee))
         };
-        let components = self.reach(owner_type, kind);
-        components.opaque
-            || pointees
-                .types
-                .iter()
-                .any(|pointee| components.types.contains(pointee))
+        // What a value borrows itself has loans of its own. The value only
+        // rests while something behind its mutable borrows is lent on.
+        match loan.span {
+            Span::Owner if leads(Kind::Stored) => Some(Span::Owner),
+            Span::Owner if leads(Kind::Exclusive) => {
+                let owned = loan
+                    .owner
+                    .is_some_and(|owner| !self.symbol_is_borrowed(owner));
+                Some(if owned { Span::Copied } else { Span::Owner })
+            }
+            Span::Owner => None,
+            Span::Copied => leads(Kind::Exclusive).then_some(Span::Copied),
+            Span::Sender | Span::Beyond => leads(Kind::Components).then_some(loan.span),
+        }
     }
 
     fn keep(&self, mut loans: Loans, sink: Option<CheckedTypeId>) -> Loans {
         if let Some(sink) = sink {
-            loans.retain(|loan| self.can_hold(sink, loan));
+            loans.retain_mut(|loan| {
+                let span = self.held_as(sink, loan);
+                loan.span = span.unwrap_or(loan.span);
+                span.is_some()
+            });
+            if !self.carries(sink).0 && !self.reach(sink, Kind::Components).opaque {
+                loans.iter_mut().for_each(|loan| loan.mutable = false);
+            }
         }
         loans
     }
@@ -1029,8 +1093,9 @@ impl<'a> Analysis<'a> {
             }
             AstNode::Assignment { target, value } => {
                 let writes_holder = names_holder(target)
-                    || matches!(strip_comments(target), AstNode::FieldAccess { object, .. }
-                        if names_holder(object) && !self.symbol_is_borrowed(holder));
+                    || matches!(strip_comments(target), AstNode::FieldAccess { object, field: written }
+                        if names_holder(object)
+                            && (!self.symbol_is_borrowed(holder) || field == Some(written.as_str())));
                 if writes_holder {
                     return self.uses(value, holder, field);
                 }
@@ -1081,10 +1146,14 @@ impl<'a> Analysis<'a> {
             if self.uses(statement, holder, field) {
                 return BodyUse::Used(statement);
             }
+            if leaves_loop(statement) {
+                return BodyUse::Untouched;
+            }
             match statement {
                 AstNode::Return { .. } => return BodyUse::Replaced,
-                AstNode::Assignment { target, .. } if !self.symbol_is_borrowed(holder) => {
-                    let whole = self.local_symbol(target) == Some(holder);
+                AstNode::Assignment { target, .. } => {
+                    let whole = self.local_symbol(target) == Some(holder)
+                        && !self.symbol_is_borrowed(holder);
                     let part = field.is_some()
                         && direct_field(target) == field
                         && self.root_symbol(target) == Some(holder);
@@ -1127,6 +1196,28 @@ impl<'a> Analysis<'a> {
         self.symbol_type(holder)
             .is_some_and(|type_id| type_is_eventual(self.typed, type_id))
             .then_some(Use::Pending)
+    }
+
+    /// Whether the caller of the routine gets `holder` back with `loan` in it.
+    fn caller_sees(&self, holder: SymbolId, loan: &Loan, live: &Live<'_>) -> bool {
+        let shared = self.frame_of(holder) == Some(0)
+            && loan.owner != Some(holder)
+            && (self.outlives_routine(holder)
+                || self
+                    .symbol_type(holder)
+                    .is_some_and(|type_id| self.carries(type_id) != (false, false)));
+        let mut point = Some(live).filter(|_| shared);
+        while let Some(current) = point {
+            if let Rest::Body(body) = &current.rest {
+                let left = body.iter().any(|statement| leaves_early(statement));
+                let used = self.body_use(body, holder, loan.field.as_deref());
+                if !left && matches!(used, BodyUse::Replaced) {
+                    return false;
+                }
+            }
+            point = current.next;
+        }
+        shared
     }
 
     /// The first statement after `live` that reaches a held loan.
@@ -1198,7 +1289,8 @@ impl<'a> Analysis<'a> {
             return format!("; one part of '{name}' holds a borrow of another part");
         }
         let held = match (loan.span, loan.mutable) {
-            (Span::Copied, _) => "a copy of the mutable borrow in it",
+            (Span::Copied, true) => "a copy of the mutable borrow in it",
+            (Span::Copied, false) => "a borrow taken through it",
             (_, true) => "a mutable borrow of it",
             (_, false) => "a borrow of it",
         };
@@ -1212,6 +1304,10 @@ impl<'a> Analysis<'a> {
                 format!("let '{name}' hold a copy instead"),
             ),
             Some(Use::Pending) => ("its task is still pending", format!("await '{name}' first")),
+            Some(Use::Caller) => (
+                "the caller of the routine gets it back",
+                format!("let '{name}' hold a copy instead"),
+            ),
             _ => (
                 "is used later",
                 format!("finish with '{name}' first, or let it hold a copy"),
@@ -1317,7 +1413,12 @@ impl<'a> Analysis<'a> {
                     return None;
                 }
                 loans.iter().filter(|loan| blocks(loan)).find_map(|loan| {
-                    let later = self.live_use(*holder, loan.field.as_deref(), live);
+                    let later = self
+                        .live_use(*holder, loan.field.as_deref(), live)
+                        .or_else(|| {
+                            let seen = self.caller_sees(*holder, loan, live);
+                            seen.then_some(Use::Caller)
+                        });
                     (later.is_some() || own && whole).then_some((loan, *holder, later))
                 })
             })
@@ -1401,6 +1502,8 @@ impl<'a> Analysis<'a> {
         node: &AstNode,
         slot: Option<CheckedTypeId>,
         loans: &mut Loans,
+        state: &State,
+        live: &Live<'_>,
     ) -> Checked<()> {
         let type_id = self.type_of(node);
         if !slot
@@ -1461,6 +1564,8 @@ impl<'a> Analysis<'a> {
                 "taken here first",
             ));
         }
+        let access = Access::Borrow { mutable: true };
+        self.access(state, live, (root, &copy.place), access, node)?;
         loans.push(copy);
         Ok(())
     }
@@ -1557,7 +1662,7 @@ impl<'a> Analysis<'a> {
         };
         let mut roomy = fields
             .iter()
-            .filter(|(_, field)| self.can_hold(**field, loan));
+            .filter(|(_, field)| self.held_as(**field, loan).is_some());
         match (roomy.next(), roomy.next()) {
             (Some((name, _)), None) => Some(name.clone()),
             _ => None,
@@ -1665,6 +1770,7 @@ impl<'a> Analysis<'a> {
                     let kept = self.keep(given.clone(), self.symbol_type(owner));
                     self.record_store(owner, &kept);
                     self.check_stored(owner, &kept, true, node)?;
+                    add_loans(state.held.entry(owner).or_default(), kept);
                 }
                 Span::Owner | Span::Sender => {
                     let mut kept = given.clone();
@@ -1702,7 +1808,7 @@ impl<'a> Analysis<'a> {
         if let Some(root) = direct {
             given.retain(|loan| {
                 loan.owner != Some(root)
-                    && through.is_none_or(|(inner, _)| self.can_hold(inner, loan))
+                    && through.is_none_or(|(inner, _)| self.held_as(inner, loan).is_some())
             });
             if given.is_empty() {
                 return Ok(());
@@ -1844,7 +1950,7 @@ impl<'a> Analysis<'a> {
             .slot
             .is_some_and(|slot| self.borrowed(slot).is_some() && self.holds_no_borrow(slot))
             && given.loans.iter().all(|loan| {
-                loan.owner_type
+                loan.lent_type
                     .is_some_and(|owner| self.holds_no_borrow(owner))
             });
         is_known && is_plain && !stores.kept.contains(&(callee, into.clone(), from.clone()))
@@ -1978,7 +2084,7 @@ impl<'a> Analysis<'a> {
         Loan {
             span: Span::Owner,
             owner: Some(owner),
-            owner_type: self.symbol_type(owner),
+            lent_type: self.symbol_type(owner),
             mutable,
             place,
             field: None,
@@ -2148,7 +2254,7 @@ impl<'a> Analysis<'a> {
         };
         for loan in loans
             .iter()
-            .filter(|loan| slot.is_none_or(|slot| self.can_hold(slot, loan)))
+            .filter(|loan| slot.is_none_or(|slot| self.held_as(slot, loan).is_some()))
         {
             let message = match loan.owner {
                 None => format!(
@@ -2246,13 +2352,13 @@ impl<'a> Analysis<'a> {
                 let type_id = self.type_of(node);
                 self.take_place(node, type_id, want, state, live)?;
                 let loans = untagged(self.keep(loans, type_id));
-                self.read_out(node, loans, expected, want)
+                self.read_out(node, loans, expected, want, state, live)
             }
             AstNode::IndexAccess { container, index } => {
                 let loans = self.eval(container, None, Want::Read, state, live)?;
                 self.eval(index, None, Want::Read, state, live)?;
                 let loans = untagged(self.keep(loans, self.type_of(node)));
-                self.read_out(node, loans, expected, want)
+                self.read_out(node, loans, expected, want, state, live)
             }
             AstNode::SliceAccess {
                 container,
@@ -2275,7 +2381,7 @@ impl<'a> Analysis<'a> {
                     self.eval(pattern, None, Want::Read, state, live)?;
                 }
                 let loans = untagged(self.keep(loans, self.type_of(node)));
-                self.read_out(node, loans, expected, want)
+                self.read_out(node, loans, expected, want, state, live)
             }
             AstNode::ChannelAccess { channel, endpoint } => {
                 let mut loans = self.eval(channel, None, Want::Read, state, live)?;
@@ -2309,7 +2415,7 @@ impl<'a> Analysis<'a> {
                 UnaryOperator::Deref => {
                     let loans = self.eval(operand, None, Want::Read, state, live)?;
                     let loans = untagged(self.keep(loans, self.type_of(node)));
-                    self.read_out(node, loans, expected, want)
+                    self.read_out(node, loans, expected, want, state, live)
                 }
             },
             AstNode::BinaryOp { op, left, right } => {
@@ -2527,10 +2633,12 @@ impl<'a> Analysis<'a> {
         mut loans: Loans,
         slot: Option<CheckedTypeId>,
         want: Want,
+        state: &State,
+        live: &Live<'_>,
     ) -> Checked<Loans> {
         self.detach(node, &mut loans);
         if want == Want::Take {
-            self.copy_out(node, slot, &mut loans)?;
+            self.copy_out(node, slot, &mut loans, state, live)?;
         }
         Ok(loans)
     }
@@ -2560,7 +2668,7 @@ impl<'a> Analysis<'a> {
             if slot.is_some_and(|slot| self.expected_borrow(slot).is_none()) {
                 self.detach(node, &mut loans);
             }
-            self.copy_out(node, slot, &mut loans)?;
+            self.copy_out(node, slot, &mut loans, state, live)?;
         }
         if self.is_mutex_guard(symbol) {
             loans.push(self.loan(symbol, Vec::new(), false, self.origin(node)));
@@ -2608,7 +2716,7 @@ impl<'a> Analysis<'a> {
                 loans.push(Loan {
                     span: Span::Owner,
                     owner: None,
-                    owner_type,
+                    lent_type: owner_type,
                     mutable,
                     place: Vec::new(),
                     field: None,
@@ -2635,7 +2743,21 @@ impl<'a> Analysis<'a> {
                 loan.mutable = false;
             }
         }
-        loans.push(self.loan(symbol, fields, mutable, origin));
+        // What a held borrow leads to is not storage of its holder, which only
+        // rests while a mutable one is lent on.
+        let span = match self.crossed(place) {
+            Some(false) => {
+                self.detach(place, &mut loans);
+                return Ok(untagged(loans));
+            }
+            Some(true) if !self.symbol_is_borrowed(symbol) => Span::Copied,
+            _ => Span::Owner,
+        };
+        loans.push(Loan {
+            span,
+            lent_type: self.type_of(place).or_else(|| self.symbol_type(symbol)),
+            ..self.loan(symbol, fields, mutable, origin)
+        });
         Ok(untagged(loans))
     }
 
@@ -2658,7 +2780,7 @@ impl<'a> Analysis<'a> {
             // Without a borrowed slot, a copy of a borrow is a copy of its value.
             let place = self.type_of(operand);
             if slot.is_some() || place.is_none_or(|place| self.borrowed(place).is_none()) {
-                self.copy_out(operand, slot, &mut loans)?;
+                self.copy_out(operand, slot, &mut loans, state, live)?;
             }
             return Ok(loans);
         }
@@ -2900,7 +3022,14 @@ impl<'a> Analysis<'a> {
                         loan.mutable = loan.mutable && mutable;
                     }
                 }
-                _ => self.access(state, live, (symbol, &[]), Access::Read, node)?,
+                _ => {
+                    let access = if shared {
+                        Access::Borrow { mutable: true }
+                    } else {
+                        Access::Read
+                    };
+                    self.access(state, live, (symbol, &[]), access, node)?;
+                }
             }
             add_loans(&mut loans, untagged(held));
         }
@@ -3212,7 +3341,7 @@ impl<'a> Analysis<'a> {
                     add_loans(&mut given, untagged(operand.loans.clone()));
                 }
             }
-            given.retain(|loan| matches!(loan.span, Span::Owner | Span::Beyond));
+            given.retain(|loan| loan.span != Span::Sender);
             let receives = open && index + 1 == operands.len();
             let generic = [sink.slot, self.type_of(sink.node)]
                 .into_iter()
@@ -3314,7 +3443,7 @@ impl<'a> Analysis<'a> {
         };
         let mut selected = self.eval(selector, None, Want::Read, state, &arms)?;
         if cases.iter().any(|case| self.pattern_binder(case).is_some()) {
-            self.copy_out(selector, None, &mut selected)?;
+            self.copy_out(selector, None, &mut selected, state, live)?;
         }
         let mut result = Loans::new();
         let mut paths = Vec::new();
@@ -3355,7 +3484,7 @@ impl<'a> Analysis<'a> {
         let mut binder = None;
         if let LoopCondition::Iteration { var, iterable, .. } = condition {
             let mut loans = self.eval(iterable, None, Want::Read, state, live)?;
-            self.copy_out(iterable, None, &mut loans)?;
+            self.copy_out(iterable, None, &mut loans, state, live)?;
             binder = self
                 .scope_binder(syntax_id, var)
                 .map(|symbol| (symbol, untagged(loans)));
@@ -3450,6 +3579,7 @@ impl<'a> Analysis<'a> {
         let whole = identifier_name(target).is_some();
         let (access, overwrite) = match (through, whole, direct_field(target)) {
             (Some((_, false)), true, _) => (None, Overwrite::All),
+            (Some(_), false, Some(field)) => (Some(Access::Write), Overwrite::Field(field)),
             (Some(_), _, _) => (Some(Access::Write), Overwrite::Nothing),
             (None, true, _) => (Some(Access::Replace), Overwrite::All),
             (None, false, Some(field)) => (Some(Access::Write), Overwrite::Field(field)),
