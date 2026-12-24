@@ -4,6 +4,7 @@ mod resolve;
 mod scope;
 
 pub use node::{traverse_node, traverse_top_level_item};
+pub use resolve::closest_name;
 
 use crate::{
     collect::top_level_scope_id, model::ResolvedProgram, ResolverError, ResolverSession,

@@ -595,7 +595,6 @@ fn closest_visible_symbol_name(
     name: &str,
     allowed_kinds: &[SymbolKind],
 ) -> Option<String> {
-    let needle = fol_types::canonical_identifier_key(name);
     let mut candidates = std::collections::BTreeSet::new();
     let mut current_scope = Some(starting_scope);
 
@@ -624,6 +623,12 @@ fn closest_visible_symbol_name(
         current_scope = program.scope(scope_id).and_then(|scope| scope.parent);
     }
 
+    closest_name(name, candidates)
+}
+
+/// The candidate that is most likely meant by a misspelled `name`.
+pub fn closest_name(name: &str, candidates: impl IntoIterator<Item = String>) -> Option<String> {
+    let needle = fol_types::canonical_identifier_key(name);
     candidates
         .into_iter()
         .filter(|candidate| fol_types::canonical_identifier_key(candidate) != needle)
