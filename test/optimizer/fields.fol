@@ -1,0 +1,55 @@
+typ Cell: rec = {
+    letter: u32,
+    front: i32,
+    back: i32,
+    flags: u32,
+    line: i32,
+    level: u8,
+    kind: u8,
+    link: u16,
+    more: u64,
+};
+
+fun[] cell_of(letter: int, front: int, flags: int, line: int, link: int): Cell = {
+    return {
+        letter = .narrow(letter) || 0, front = .narrow(front) || 0, back = .narrow(0 - front) || 0,
+        flags = .narrow(flags) || 0, line = .narrow(line) || 0, level = .narrow(letter % 256) || 0,
+        kind = .narrow(link % 7) || 0, link = .narrow(link) || 0, more = .narrow(flags * 5) || 0,
+    };
+};
+
+fun[] weight(cell: Cell): int = {
+    var letter: int = .widen(cell.letter);
+    var front: int = .widen(cell.front);
+    var back: int = .widen(cell.back);
+    var flags: int = .widen(cell.flags);
+    var line: int = .widen(cell.line);
+    var level: int = .widen(cell.level);
+    var kind: int = .widen(cell.kind);
+    var link: int = .widen(cell.link);
+    return letter + front * 3 + back * 5 + flags * 7 + line * 11 + level * 13 + kind * 17 + link * 19;
+};
+
+pro[] main(): int = {
+    var[mut] cells: vec[Cell] = {};
+    var[mut] letter: int = 0;
+    var[mut] model: Cell = cell_of(32, 0 - 1, 4294967295, 0 - 7, 65535);
+    loop (letter < 600) {
+        model.letter = .narrow(letter * 7919) || 0;
+        if (letter % 3 == 0) { model = cell_of(letter, letter - 300, letter * 8388608, 0 - letter, letter); };
+        if (letter % 5 == 0) { model.level = 255; };
+        if (letter % 7 == 0) { model.link = 40000; };
+        if (letter % 11 == 0) { model.front = .narrow(0 - 2) || 0; };
+        cells.push(model);
+        letter = letter + 1;
+    };
+    var[mut] sum: int = 0;
+    letter = 0;
+    loop (letter < .len(cells)) {
+        sum = (sum * 31 + weight(cells[letter])) % 1000000007;
+        if (letter % 97 == 0) { .echo(sum); };
+        letter = letter + 1;
+    };
+    .echo(sum);
+    return 0;
+};

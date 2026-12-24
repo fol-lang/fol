@@ -157,6 +157,16 @@ fn sorted_numbers_are_in_order() {
 }
 
 #[test]
+fn records_of_narrow_fields_keep_each_field() {
+    compare("fields.fol", 0);
+}
+
+#[test]
+fn long_blocks_are_used_again_whole() {
+    compare("reuse.fol", 0);
+}
+
+#[test]
 fn digests_of_all_lengths_are_right() {
     compare("digests.fol", 0);
 }
