@@ -196,6 +196,10 @@ fun[exp] to_lower(text: str): str = {
 fun[exp] repeat(text: str, times: int): str = {
     var chunk: vec[u8] = .str_bytes(text);
     var[mut] built: vec[u8] = {};
+    if (.len(chunk) == 0) {
+        return "";
+    } else {
+    };
     var[mut] i: int = 0;
     loop (i < times) {
         each (byte in chunk) {
@@ -208,21 +212,21 @@ fun[exp] repeat(text: str, times: int): str = {
 
 // Padding counts CHARACTERS, since the point is display width.
 fun[exp] pad_left(text: str, width: int, fill: str): str = {
-    var missing: int = width - .str_char_len(text);
-    if (missing <= 0) {
+    var have: int = .str_char_len(text);
+    if (width <= have) {
         return text;
     } else {
     };
-    return repeat(fill, missing) + text;
+    return repeat(fill, width - have) + text;
 };
 
 fun[exp] pad_right(text: str, width: int, fill: str): str = {
-    var missing: int = width - .str_char_len(text);
-    if (missing <= 0) {
+    var have: int = .str_char_len(text);
+    if (width <= have) {
         return text;
     } else {
     };
-    return text + repeat(fill, missing);
+    return text + repeat(fill, width - have);
 };
 
 fun[exp] last_index_of(text: str, needle: str): int = {
