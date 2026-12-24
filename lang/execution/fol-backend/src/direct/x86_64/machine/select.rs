@@ -39,7 +39,7 @@ fn through(code: &Code, from: u32, to: u32) -> (u32, u32) {
 }
 
 /// What the phis of a block read when it is entered from `pred`.
-fn inputs(block: &Block, pred: u32) -> Option<Vec<Val>> {
+pub fn inputs(block: &Block, pred: u32) -> Option<Vec<Val>> {
     let mut places = (0..block.preds.len()).filter(|&at| block.preds[at] == pred);
     let place = places.next()?;
     if places.next().is_some() {

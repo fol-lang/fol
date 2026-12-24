@@ -137,6 +137,8 @@ pub enum Op {
     Bit(&'static str),
     Cmp,
     Test,
+    /// Tells whether a bit of the first operand is set, by its number.
+    Has,
     FCmp(&'static str),
     Set(Cond),
     Cmov(Cond),
@@ -214,7 +216,7 @@ impl Ins {
     pub fn sets_flags(&self) -> bool {
         match self.op {
             Op::Alu(_) | Op::AluMem(_) | Op::Neg | Op::Shift(_) | Op::Mul | Op::Bit(_) => true,
-            Op::Cmp | Op::Test | Op::FCmp(_) | Op::Call => true,
+            Op::Cmp | Op::Test | Op::Has | Op::FCmp(_) | Op::Call => true,
             Op::Wide(name) => !matches!(name, "cqo" | "cdq" | "cwd" | "cbw"),
             _ => false,
         }

@@ -652,6 +652,10 @@ impl<'a> Encoder<'a> {
                 }
                 self.two(name, one, two);
             }
+            Op::Has => {
+                let (set, number) = (self.arg(first, bits), self.arg(second, bits));
+                self.two("bt", set, number);
+            }
             Op::FCmp(name) => {
                 let (one, two) = (self.vector_arg(first), self.vector_arg(second));
                 self.two(name, one, two);

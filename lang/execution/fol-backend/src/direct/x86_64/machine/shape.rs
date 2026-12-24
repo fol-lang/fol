@@ -1,7 +1,8 @@
 //! Changes which way the code goes from block to block.
 
 use super::code::{Alu, Arg, Base, Block, Class, Code, Cond, Ins, Mem, Op, Term, Val, NO_VAL};
-use super::ssa::{loops, rename, split_edges, Order};
+use super::select::inputs;
+use super::ssa::{loops, prune, rename, split_edges, Order};
 use super::table::HashSet;
 
 /// Copies small blocks that end in a branch to the ends of the blocks before
@@ -322,6 +323,7 @@ pub fn search(code: &mut Code) {
         plant(code, chain);
     }
     code.link_like_before();
+    prune(code);
 }
 
 /// The comparison and the ways at the end of a block.
@@ -404,11 +406,106 @@ fn plant(code: &mut Code, chain: Chain) {
     rename_pred(&mut code.blocks[other as usize], last, miss);
     let signed = |imm: i64| imm << (64 - bits) >> (64 - bits);
     cases.sort_unstable_by_key(|&(imm, _)| signed(imm));
-    let root = match spread(code, &cases, miss, val, bits, depth) {
-        Some(root) => root,
-        None => grow(code, &cases, miss, depth),
-    };
+    let root = sift(code, &cases, miss, val, bits, depth)
+        .or_else(|| spread(code, &cases, miss, val, bits, depth))
+        .unwrap_or_else(|| grow(code, &cases, miss, depth));
     code.blocks[first as usize].term = Term::Jump(root);
+}
+
+/// A block, what its phis read, and the cases that lead there with their blocks.
+type Way = (u32, Vec<Val>, Vec<(i64, u32)>);
+
+/// The block that a way leads to past all empty ones, and the last before it.
+fn end_of(code: &Code, mut from: u32, mut to: u32) -> (u32, u32) {
+    const MOST: usize = 64;
+    for _ in 0..MOST {
+        let block = &code.blocks[to as usize];
+        match block.term {
+            Term::Jump(next) if block.ins.is_empty() => (from, to) = (to, next),
+            _ => break,
+        }
+    }
+    (to, from)
+}
+
+/// Tests all cases that lead to the same place with one mask.
+fn sift(
+    code: &mut Code,
+    cases: &[(i64, u32)],
+    miss: u32,
+    val: Val,
+    bits: u16,
+    depth: u32,
+) -> Option<u32> {
+    /// The fewest cases that are worth it for one, two and three places.
+    const FEWEST: [usize; 3] = [3, 5, 6];
+    const WIDTH: i64 = 64;
+    let (least, most) = (cases.first()?.0, cases.last()?.0);
+    let from = if least >= 0 && most < WIDTH { 0 } else { least };
+    let span = most.checked_sub(from)?;
+    if bits < 32 || span >= WIDTH || i32::try_from(from).is_err() {
+        return None;
+    }
+    let mut ways: Vec<Way> = Vec::new();
+    for &(case, block) in cases {
+        let (.., hit, _) = case_of(code, block)?;
+        let (to, pred) = end_of(code, block, hit);
+        let taken = inputs(&code.blocks[to as usize], pred)?;
+        match ways.iter_mut().find(|way| (way.0, &way.1) == (to, &taken)) {
+            Some(way) => way.2.push((case, block)),
+            None => ways.push((to, taken, vec![(case, block)])),
+        }
+    }
+    if cases.len() < *FEWEST.get(ways.len() - 1)? {
+        return None;
+    }
+    // The place with the most cases is tested first.
+    ways.sort_by_key(|way| way.2.len());
+    let number = code.fresh(Class::Gpr);
+    let mut next = miss;
+    for (_, _, members) in ways {
+        let (_, keeper) = members[0];
+        let (.., hit, _) = case_of(code, keeper)?;
+        if members.len() == 1 {
+            code.blocks[keeper as usize].term = Term::Branch(Cond::E, hit, next);
+            next = keeper;
+            continue;
+        }
+        let mut set = 0;
+        for (case, block) in members {
+            set |= 1 << (case - from);
+            code.blocks[block as usize].ins.clear();
+            code.blocks[block as usize].term = Term::Trap;
+        }
+        code.blocks[keeper as usize].term = Term::Jump(hit);
+        let mask = code.fresh(Class::Gpr);
+        let number = [Arg::Val(mask), Arg::Val(number), Arg::None];
+        code.blocks.push(Block {
+            ins: vec![
+                Ins::new(Op::Mov, 64, mask, [Arg::Imm(set), Arg::None, Arg::None]),
+                Ins::new(Op::Has, 64, NO_VAL, number),
+            ],
+            term: Term::Branch(Cond(2), keeper, next),
+            preds: Vec::new(),
+            depth,
+        });
+        next = code.blocks.len() as u32 - 1;
+    }
+    let (op, by) = match from {
+        0 => (Op::Mov, Arg::None),
+        _ => (Op::Alu(Alu::Add), Arg::Imm(-from)),
+    };
+    let limit = [Arg::Val(number), Arg::Imm(span), Arg::None];
+    code.blocks.push(Block {
+        ins: vec![
+            Ins::new(op, bits, number, [Arg::Val(val), by, Arg::None]),
+            Ins::new(Op::Cmp, bits, NO_VAL, limit),
+        ],
+        term: Term::Branch(Cond(7), miss, next),
+        preds: Vec::new(),
+        depth,
+    });
+    Some(code.blocks.len() as u32 - 1)
 }
 
 /// Builds a table of jumps for cases that lie close together.
