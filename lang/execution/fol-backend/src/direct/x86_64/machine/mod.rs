@@ -13,6 +13,7 @@ mod inline;
 mod pack;
 mod passes;
 mod place;
+mod recall;
 mod region;
 mod select;
 mod shape;
@@ -221,7 +222,9 @@ pub fn optimize(
     let cold = alloc::cold(&code);
     let often = alloc::frequencies(&code, &order, &cold);
     let layout = encode::layout(&code, &order.blocks, &cold, &often);
-    let homes = alloc::allocate(&mut code, &layout, &often)?;
+    let slots = code.objects.len();
+    let mut homes = alloc::allocate(&mut code, &layout, &often)?;
+    recall::recall(&mut code, &mut homes, slots);
     frame::drop_dead(&mut code);
     encode::encode(&mut code, &homes, &layout, &often, name)
 }
