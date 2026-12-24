@@ -10,6 +10,7 @@ const ZERO: u8 = 8;
 const UNKNOWN: u8 = 9;
 const SAME: Order = [0, 1, 2, 3, 4, 5, 6, 7];
 const TURNED: Order = [7, 6, 5, 4, 3, 2, 1, 0];
+const HALF_TURNED: Order = [3, 2, 1, 0, ZERO, ZERO, ZERO, ZERO];
 
 /// Replaces operations that turn the bytes of a number around.
 pub fn turn(code: &mut Code) -> bool {
@@ -29,10 +30,15 @@ pub fn turn(code: &mut Code) -> bool {
                 continue;
             };
             known[ins.def as usize] = Some((from, order));
-            if order == TURNED && !flags && ins.op == Op::Alu(Alu::Or) {
+            let bits = match order {
+                TURNED => 64,
+                HALF_TURNED => 32,
+                _ => continue,
+            };
+            if !flags && ins.op == Op::Alu(Alu::Or) {
                 *ins = Ins::new(
                     Op::Turn,
-                    64,
+                    bits,
                     ins.def,
                     [Arg::Val(from), Arg::None, Arg::None],
                 );
@@ -58,18 +64,25 @@ fn moved(
         Arg::Val(val) => constants[val as usize],
         _ => None,
     };
-    if ins.bits != 64 {
-        return None;
-    }
+    // A narrow operation reads the lowest bytes and clears the others.
+    let width = match ins.op {
+        Op::Zext => usize::from(ins.from / 8),
+        _ if matches!(ins.bits, 32 | 64) => usize::from(ins.bits / 8),
+        _ => return None,
+    };
+    let cut = |order: Order| each(|byte| Some(if byte < width { order[byte] } else { ZERO }));
     let (from, order) = input(0)?;
+    let order = cut(order)?;
     let placed = match ins.op {
+        Op::Zext | Op::Mov => order,
         Op::Shift(kind) => {
-            let by = number(1).filter(|by| by % 8 == 0 && (0..64).contains(by))? as usize / 8;
+            let by = number(1).filter(|by| by % 8 == 0 && (0..8 * width as i64).contains(by))?;
+            let by = by as usize / 8;
             let at = |byte: usize| match kind {
                 "shl" if byte < by => Some(ZERO),
                 "shl" => Some(order[byte - by]),
-                "shr" if byte + by > 7 => Some(ZERO),
-                "sar" if byte + by > 7 => Some(UNKNOWN),
+                "shr" if byte + by >= width => Some(ZERO),
+                "sar" if byte + by >= width => Some(UNKNOWN),
                 "shr" | "sar" => Some(order[byte + by]),
                 _ => None,
             };
@@ -85,6 +98,7 @@ fn moved(
         }
         Op::Alu(Alu::Or) => {
             let (other, second) = input(1)?;
+            let second = cut(second)?;
             if other != from {
                 return None;
             }
@@ -95,7 +109,7 @@ fn moved(
         }
         _ => return None,
     };
-    Some((from, placed))
+    Some((from, cut(placed)?))
 }
 
 fn each(at: impl Fn(usize) -> Option<u8>) -> Option<Order> {

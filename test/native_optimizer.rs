@@ -77,6 +77,11 @@ fn sets_of_ranges_are_told_apart() {
 }
 
 #[test]
+fn bytes_that_trade_places_keep_their_values() {
+    compare("swaps.fol", 0);
+}
+
+#[test]
 fn repeated_arithmetic_keeps_its_checks() {
     compare("checked.fol", 101);
 }

@@ -617,7 +617,7 @@ impl<'a> Encoder<'a> {
                 self.two(alu_name(kind), to, from);
             }
             Op::Turn => {
-                let to = self.reg(ins.def, 64);
+                let to = self.reg(ins.def, bits);
                 self.out.push(inst1("bswap", to));
             }
             Op::Not | Op::Neg => {
