@@ -347,6 +347,12 @@ mod typecheck_threads;
 
 #[path = "test_typecheck_generic_types_v2.rs"]
 mod typecheck_generic_types_v2;
+
+#[path = "test_typecheck_types.rs"]
+mod typecheck_types;
+
+#[path = "test_typecheck_types_programs.rs"]
+mod typecheck_types_programs;
 #[cfg(test)]
 #[path = "test_typecheck_generics_m1.rs"]
 mod typecheck_generics_m1;
