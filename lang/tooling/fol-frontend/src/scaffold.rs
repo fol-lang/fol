@@ -1,9 +1,9 @@
 use crate::{
-    FrontendArtifactKind, FrontendArtifactSummary, FrontendCommandResult, FrontendResult,
-    WORKSPACE_FILE_NAME,
+    FrontendArtifactKind, FrontendArtifactSummary, FrontendCommandResult, FrontendError,
+    FrontendErrorKind, FrontendResult, WORKSPACE_FILE_NAME,
 };
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackageTargetKind {
@@ -27,16 +27,17 @@ pub fn init_package_root(
     root: &Path,
     target: PackageTargetKind,
 ) -> FrontendResult<FrontendCommandResult> {
-    fs::create_dir_all(root.join("src"))?;
     let source_file = match target {
         PackageTargetKind::Bin => "main.fol",
         PackageTargetKind::Lib => "lib.fol",
     };
-    fs::write(
-        root.join("src").join(source_file),
-        starter_source_template(target),
-    )?;
-    fs::write(root.join("build.fol"), starter_build_file(root, target))?;
+    write_starter_files(&[
+        (
+            root.join("src").join(source_file),
+            starter_source_template(target).to_string(),
+        ),
+        (root.join("build.fol"), starter_build_file(root, target)),
+    ])?;
 
     Ok(
         FrontendCommandResult::new("init", "initialized current directory").with_artifact(
@@ -50,8 +51,7 @@ pub fn init_package_root(
 }
 
 pub fn init_workspace_root(root: &Path) -> FrontendResult<FrontendCommandResult> {
-    std::fs::create_dir_all(root)?;
-    std::fs::write(root.join(WORKSPACE_FILE_NAME), "")?;
+    write_starter_files(&[(root.join(WORKSPACE_FILE_NAME), String::new())])?;
 
     Ok(
         FrontendCommandResult::new("init", "initialized workspace root").with_artifact(
@@ -62,6 +62,30 @@ pub fn init_workspace_root(root: &Path) -> FrontendResult<FrontendCommandResult>
             ),
         ),
     )
+}
+
+/// Writes the starter files, or none of them when one would replace other text.
+fn write_starter_files(files: &[(PathBuf, String)]) -> FrontendResult<()> {
+    for (path, text) in files {
+        let taken = match fs::read(path) {
+            Ok(present) => present != text.as_bytes(),
+            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        };
+        if taken {
+            return Err(FrontendError::new(
+                FrontendErrorKind::InvalidInput,
+                format!("'{}' already exists; nothing was written", path.display()),
+            )
+            .with_note("choose an empty directory, or move the file away first"));
+        }
+    }
+    for (path, text) in files {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, text)?;
+    }
+    Ok(())
 }
 
 pub fn init_root(
@@ -86,6 +110,16 @@ pub fn new_project_with_mode(
     workspace: bool,
     target: PackageTargetKind,
 ) -> FrontendResult<FrontendCommandResult> {
+    let mut parts = Path::new(name).components();
+    if !matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(_)), None)
+    ) {
+        return Err(FrontendError::new(
+            FrontendErrorKind::InvalidInput,
+            format!("'{name}' is not a project name; give the name of one new directory"),
+        ));
+    }
     let root = parent.join(name);
     init_root(&root, workspace, target).map(|result| FrontendCommandResult {
         command: "new".to_string(),
