@@ -10772,6 +10772,15 @@ fn emit_channel_receiver(
     );
     em.b.call_sym("fol_rt_chan_acquire_receiver");
     em.b.store_gpr_to_mem(RBP, res_off, RAX, 8);
+    // A receive that finds no receiver gives up the channel's own sender.
+    let ch_ty = ctx.peel_owned_and_borrowed(em.local_type(channel)?)?;
+    if let Some(LoweredType::Channel { element_type }) = ctx.workspace.type_table().get(ch_ty) {
+        let size = ctx.layout.layout_of(*element_type)?.size;
+        em.b.mov_rr(RDI, RAX);
+        em.b.mov_ri(RSI, 0);
+        em.b.mov_ri(RDX, size as i64);
+        em.b.call_sym("fol_rt_chan_try_recv");
+    }
     Ok(())
 }
 
