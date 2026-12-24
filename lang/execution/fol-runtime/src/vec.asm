@@ -641,6 +641,29 @@ fn __fol_rt_sort_key(elem: u64) -> u64 {
     jb .insert_next
     jmp .done
 .radix:
+    // Find the bits that differ between keys, and whether the keys rise.
+    mov rax, [rbx]
+    call @__fol_rt_sort_key
+    mov r8, rax
+    mov rdx, rax
+    xor r14d, r14d
+    xor edi, edi
+    mov esi, 1
+.scan:
+    mov rax, [rbx + rsi*8]
+    call @__fol_rt_sort_key
+    xor r9d, r9d
+    cmp rax, rdx
+    setb r9b
+    or edi, r9d
+    mov rdx, rax
+    xor rax, r8
+    or r14, rax
+    inc rsi
+    cmp rsi, r12
+    jb .scan
+    test edi, edi
+    jz .done
     mov [rsp + 2048], rbx
     mov rdi, r12
     shl rdi, 3
@@ -651,6 +674,11 @@ fn __fol_rt_sort_key(elem: u64) -> u64 {
     xor r13d, r13d
 .pass:
     // Count the current digit of every key.
+    mov ecx, r13d
+    mov rax, r14
+    shr rax, cl
+    test al, al
+    jz .pass_done
     mov rdi, rsp
     mov esi, 2048
     call @__fol_rt_zero
@@ -665,8 +693,6 @@ fn __fol_rt_sort_key(elem: u64) -> u64 {
     inc rsi
     cmp rsi, r12
     jb .count
-    cmp [rsp + rax*8], r12
-    je .pass_done
     // Turn counts into starting positions.
     xor eax, eax
     xor edx, edx

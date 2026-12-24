@@ -150,3 +150,8 @@ fn truths_and_bytes_in_records_are_tested() {
 fn doubled_rounds_end_where_single_ones_do() {
     compare("rounds.fol", 101);
 }
+
+#[test]
+fn sorted_numbers_are_in_order() {
+    compare("sorting.fol", 0);
+}

@@ -1,0 +1,51 @@
+use std: pkg = {"std"};
+
+// The number of neighbours in the wrong order, and one more for a changed sum.
+pro[] wrong(values: vec[int]): int = {
+    var[mut] sorted: vec[int] = {};
+    var[mut] before: int = 0;
+    var[mut] i: int = 0;
+    loop (i < .len(values)) {
+        sorted.push(values[i]);
+        before = before + values[i] % 100003;
+        i = i + 1;
+    };
+    sorted.sort();
+    var[mut] after: int = sorted[0] % 100003;
+    var[mut] found: int = 0;
+    i = 1;
+    loop (i < .len(sorted)) {
+        if (sorted[i - 1] > sorted[i]) { found = found + 1; };
+        after = after + sorted[i] % 100003;
+        i = i + 1;
+    };
+    if (before != after) { found = found + 1; };
+    .echo(found);
+    return found;
+};
+
+pro[] main(): int = {
+    var[mut] rising: vec[int] = {};
+    var[mut] falling: vec[int] = {};
+    var[mut] few: vec[int] = {};
+    var[mut] apart: vec[int] = {};
+    var[mut] mixed: vec[int] = {};
+    var[mut] same: vec[int] = {};
+    var[mut] last: vec[int] = {};
+    var[mut] i: int = 0;
+    var[mut] state: int = 12345;
+    loop (i < 3000) {
+        state = (state * 1103515245 + 12345) % 2147483648;
+        rising.push(i - 1500);
+        falling.push(1500 - i);
+        few.push(state % 7 - 3);
+        apart.push(state % 5 * 72057594037927936 + 9);
+        mixed.push(state * 4294967296 - 4611686018427387904 + state);
+        same.push(-4);
+        last.push(i);
+        i = i + 1;
+    };
+    last.push(-9000000000000000000);
+    return wrong(rising) + wrong(falling) + wrong(few) + wrong(apart)
+        + wrong(mixed) + wrong(same) + wrong(last);
+};
