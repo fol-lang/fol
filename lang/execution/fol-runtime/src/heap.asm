@@ -154,6 +154,8 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
     add r14, rax
     lea r13, [rax + 1]
     shl r13, cl
+    // An odd number of cache lines spreads blocks of a class over the cache.
+    add r13, 64
 .classed:
     // Pick a shard from the thread pointer: mov rax, fs:[0]
     .byte 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0
