@@ -321,6 +321,41 @@ msg_char_oob:
 
 // Length of the longest well-formed UTF-8 prefix.
 .export fn __fol_rt_utf8_prefix(p: ptr, len: u64) -> u64 {
+    // A short text without a wide character is whole.
+    cmp rsi, 16
+    jae .long
+    cmp rsi, 8
+    jb .below_8
+    mov rax, [rdi]
+    or rax, [rdi + rsi - 8]
+    mov rcx, 0x8080808080808080
+    test rax, rcx
+    jnz .long
+    mov rax, rsi
+    ret
+.below_8:
+    cmp rsi, 4
+    jb .below_4
+    mov eax, [rdi]
+    or eax, [rdi + rsi - 4]
+    test eax, 0x80808080
+    jnz .long
+    mov rax, rsi
+    ret
+.below_4:
+    mov rax, rsi
+    test rsi, rsi
+    jz .none
+    mov rcx, rsi
+    shr rcx, 1
+    movzx edx, byte ptr [rdi]
+    or dl, byte ptr [rdi + rcx]
+    or dl, byte ptr [rdi + rsi - 1]
+    test dl, 0x80
+    jnz .long
+.none:
+    ret
+.long:
     sub rsp, 8
     mov r11, rdi
     lea r10, [rdi + rsi]
@@ -355,6 +390,22 @@ msg_char_oob:
     add rdi, rax
     sub rsi, rax
 .wide:
+    cmp rsi, 2
+    jb .any
+    movzx eax, word ptr [rdi]
+    mov ecx, eax
+    and ecx, 0xc0e0
+    cmp ecx, 0x80c0
+    jne .any
+    test eax, 0x1e
+    jz .any
+    add rdi, 2
+    sub rsi, 2
+    jz .end
+    cmp byte ptr [rdi], 0
+    jl .wide
+    jmp .scan
+.any:
     call @__fol_rt_utf8_next
     test ecx, ecx
     jnz .end
@@ -476,7 +527,7 @@ msg_char_oob:
     mov [rbx + 8], rax
     mov qword ptr [rbx + 16], 0
     mov rsi, rax
-    call @__fol_rt_utf8_prefix
+    call @__fol_rt_str_whole
     cmp rax, [rbx + 8]
     jne .malformed
     pop rbx
@@ -595,6 +646,10 @@ fn repair(view: ptr) -> void {
 .front:
     test r12, r12
     jz .done
+    movzx eax, byte ptr [rbx]
+    sub eax, 0x21
+    cmp eax, 0x5e
+    jb .back
     mov rdi, rbx
     mov rsi, r12
     call @__fol_rt_utf8_next
@@ -607,6 +662,10 @@ fn repair(view: ptr) -> void {
     jmp .front
 .back:
     lea rdi, [rbx + r12]
+    movzx eax, byte ptr [rdi - 1]
+    sub eax, 0x21
+    cmp eax, 0x5e
+    jb .done
     xor esi, esi
 .step:
     dec rdi
@@ -662,6 +721,33 @@ fn repair(view: ptr) -> void {
     pshuflw xmm3, xmm3, 0
     pshufd xmm3, xmm3, 0
 .block:
+    lea rax, [r15 + 47]
+    cmp rax, r14
+    ja .narrow
+    lea rcx, [rbx + r15]
+    movdqu xmm0, [rcx]
+    movdqu xmm1, [rcx + r13 - 1]
+    pcmpeqb xmm0, xmm2
+    pcmpeqb xmm1, xmm3
+    pand xmm0, xmm1
+    movdqu xmm4, [rcx + 16]
+    movdqu xmm1, [rcx + r13 + 15]
+    pcmpeqb xmm4, xmm2
+    pcmpeqb xmm1, xmm3
+    pand xmm4, xmm1
+    movdqu xmm5, [rcx + 32]
+    movdqu xmm1, [rcx + r13 + 31]
+    pcmpeqb xmm5, xmm2
+    pcmpeqb xmm1, xmm3
+    pand xmm5, xmm1
+    por xmm4, xmm0
+    por xmm4, xmm5
+    pmovmskb eax, xmm4
+    test eax, eax
+    jnz .narrow
+    add r15, 48
+    jmp .block
+.narrow:
     lea rax, [r15 + 15]
     cmp rax, r14
     ja .single
@@ -931,7 +1017,7 @@ fn repair(view: ptr) -> void {
     call @__fol_rt_slice_len
     mov r12, rax
     mov rsi, rax
-    call @__fol_rt_utf8_prefix
+    call @__fol_rt_str_whole
     xor r13d, r13d
     cmp rax, r12
     jne .malformed
@@ -1613,6 +1699,26 @@ fn repair(view: ptr) -> void {
     dec r12
     jmp .char
 .wide:
+    cmp r12, 2
+    jb .any
+    movzx ecx, word ptr [rbx]
+    mov edx, ecx
+    and edx, 0xc0e0
+    cmp edx, 0x80c0
+    jne .any
+    test ecx, 0x1e
+    jz .any
+    and eax, 0x1f
+    shl eax, 6
+    shr ecx, 8
+    and ecx, 0x3f
+    or eax, ecx
+    mov [r14], eax
+    add r14, 4
+    add rbx, 2
+    sub r12, 2
+    jmp .block
+.any:
     mov rdi, rbx
     mov rsi, r12
     call @__fol_rt_utf8_next

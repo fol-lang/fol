@@ -12,9 +12,10 @@
 //
 // A slab holds blocks of one size after a 64-byte header: +0 reciprocal of the
 // block size scaled by 2^40, +8 block size, +16 shard, +24 size class slot.
-// A block is an 8-byte reference count followed by the payload. The count is 0
-// for a free block, whose next pointer is at +8, and negative for a pinned one.
-// A large segment holds +0 the count, +8 the mapped length, +64 the payload.
+// A block is a 4-byte reference count, the length of the payload known to be
+// valid UTF-8, and the payload at +8. The count is 0 for a free block, whose next
+// pointer is at +8, and negative for a pinned one. A large segment holds +0 the
+// count, +4 the known length, +8 the mapped length, +64 the payload.
 
 .section .rodata, align=8
 empty_text:
@@ -38,6 +39,9 @@ small_cursor:
     .zero 8
 small_end:
     .zero 8
+// The payload and length that were found whole last, until any payload is freed.
+whole_text:
+    .zero 16
 // One once fork takes the locks of this heap.
 fork_ready:
     .zero 8
@@ -413,6 +417,64 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
     ret
 }
 
+// Returns how many bytes of p[0..len] come before the first malformed UTF-8, and
+// notes in the block of a payload how much of it was found whole.
+.export fn __fol_rt_str_whole(p: ptr, len: u64) -> u64 {
+    cmp $len, 128
+    jb .short
+    cmp $p, [rip + @whole_text]
+    jne .look
+    cmp $len, [rip + @whole_text + 8]
+    jne .look
+    mov rax, $len
+    ret
+.look:
+    push rbx
+    push r12
+    push rdi
+    mov r12, $len
+    call @locate
+    mov rbx, rax
+    test rax, rax
+    jz .scan
+    add rax, 8
+    add rdx, 64
+    cmp rcx, 2
+    cmova rax, rdx
+    cmp rax, rdi
+    jne .unknown
+    mov ecx, [rbx + 4]
+    cmp rcx, r12
+    je .known
+    mov rax, r12
+    shr rax, 32
+    jz .scan
+.unknown:
+    xor ebx, ebx
+.scan:
+    mov rsi, r12
+    call @__fol_rt_utf8_prefix
+    cmp rax, r12
+    jne .done
+    test rbx, rbx
+    jz .done
+    mov [rbx + 4], eax
+.known:
+    mov rax, r12
+    cmp qword ptr [rip + @__fol_rt_alone], 0
+    je .done
+    mov rdi, [rsp]
+    mov [rip + @whole_text], rdi
+    mov [rip + @whole_text + 8], r12
+.done:
+    add rsp, 8
+    pop r12
+    pop rbx
+    ret
+.short:
+    jmp @__fol_rt_utf8_prefix
+}
+
 // Keeps the payload that holds p for the rest of the process.
 .export fn fol_rt_str_pin(p: ptr) -> void {
     sub rsp, 8
@@ -445,6 +507,7 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
     ret
 .last:
     // Without other threads the block goes back without a lock.
+    mov qword ptr [rip + @whole_text], 0
     cmp rcx, 2
     ja .free
     mov [rax], esi
@@ -468,6 +531,10 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
     sub rsp, 8
     mov rbx, rax
     mov r12, rdx
+    cmp qword ptr [rip + @whole_text], 0
+    je .forgotten
+    mov qword ptr [rip + @whole_text], 0
+.forgotten:
     cmp rcx, 2
     ja .large
     mov dword ptr [rbx], 0
