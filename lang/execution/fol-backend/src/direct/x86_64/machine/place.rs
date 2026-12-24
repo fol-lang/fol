@@ -128,6 +128,55 @@ fn filler(mut bytes: usize) -> FunctionItem {
     FunctionItem::Data(DataItem::Bytes(all))
 }
 
+/// Whether an instruction means the same with a segment in front of it that
+/// the processor passes over, and has room for some.
+fn stretches(item: &FunctionItem) -> bool {
+    const NAMES: [&str; 28] = [
+        "mov", "movzx", "movsx", "movsxd", "lea", "add", "sub", "and", "or", "xor", "imul", "cmp",
+        "test", "shl", "shr", "sar", "inc", "dec", "neg", "not", "movsd", "movss", "addsd",
+        "subsd", "mulsd", "divsd", "movaps", "movups",
+    ];
+    let FunctionItem::Inst(inst) = item else {
+        return false;
+    };
+    let is_imm = |operand: &Operand| matches!(operand, Operand::Imm(_));
+    let has_imm = inst.operands.iter().any(is_imm);
+    let fits = inst.operands.iter().all(|operand| match operand {
+        Operand::Reg(_) | Operand::Imm(_) => true,
+        Operand::Mem(mem) => !has_imm && mem.symbol.is_none() && !mem.rip_relative,
+        _ => false,
+    });
+    fits && !inst.lock && inst.raw_bytes.is_empty() && NAMES.contains(&inst.mnemonic.as_str())
+}
+
+/// Fills up the bytes before an item. The instructions that run right before
+/// it take as many as they can.
+fn stretch(
+    items: &[FunctionItem],
+    before: usize,
+    mut bytes: usize,
+    fill: &mut Vec<(usize, FunctionItem)>,
+) {
+    const PASSED_OVER: u8 = 0x2e;
+    const MOST: usize = 5;
+    let run = items[..before].iter().rposition(|item| !stretches(item));
+    let first = run.map_or(0, |at| at + 1);
+    let mut longer = Vec::new();
+    for at in (first..before).rev() {
+        let size = bytes.min(MOST);
+        if size == 0 {
+            break;
+        }
+        let prefix = DataItem::Bytes(vec![PASSED_OVER; size]);
+        longer.push((at, FunctionItem::Data(prefix)));
+        bytes -= size;
+    }
+    fill.extend(longer.into_iter().rev());
+    if bytes > 0 {
+        fill.push((before, filler(bytes)));
+    }
+}
+
 /// Whether the processor may join the instruction with a jump after it.
 fn joins(item: &FunctionItem) -> bool {
     let FunctionItem::Inst(inst) = item else {
@@ -183,7 +232,7 @@ pub fn spread_jumps(
         marked.push(label_item(labels[2 * at + 1].clone()));
     }
     let (_, places) = offsets(marked, labels.iter())?;
-    let mut fill: Vec<(usize, usize)> = Vec::new();
+    let mut fill: Vec<(usize, FunctionItem)> = Vec::new();
     let mut shift = 0;
     for (at, &(first, _)) in spans.iter().enumerate() {
         let (start, end) = (places[2 * at] as usize, places[2 * at + 1] as usize);
@@ -191,14 +240,14 @@ pub fn spread_jumps(
         if let FunctionItem::Align { bytes, .. } = &items[first] {
             let next = now.next_multiple_of(*bytes as usize);
             if next > now {
-                fill.push((first, next - now));
+                fill.push((first, filler(next - now)));
             }
             shift = next - end;
             continue;
         }
         if now / WAY != (end + shift) / WAY {
             let room = WAY - now % WAY;
-            fill.push((first, room));
+            stretch(&items, first, room, &mut fill);
             shift += room;
         }
     }
@@ -206,8 +255,8 @@ pub fn spread_jumps(
     let mut fill = fill.into_iter().peekable();
     let mut moved = Vec::new();
     for (at, item) in items.into_iter().enumerate() {
-        if let Some((_, bytes)) = fill.next_if(|&(place, _)| place == at) {
-            out.push(filler(bytes));
+        if let Some((_, filler)) = fill.next_if(|(place, _)| *place == at) {
+            out.push(filler);
             moved.push(at);
         }
         out.push(item);
