@@ -217,11 +217,23 @@ pub fn loops(code: &mut Code, order: &Order) -> Vec<Loop> {
 }
 
 /// Whether each value is set once and ahead of its uses, with the phis at the
-/// starts of their blocks.
+/// starts of their blocks, and whether the blocks know what leads to them.
 pub fn is_sound(code: &Code) -> bool {
     let order = Order::new(code);
     let mut home = vec![NOWHERE; code.values()];
     let mut sound = true;
+    let mut ways = vec![0; code.blocks.len()];
+    for &at in &order.blocks {
+        for to in code.blocks[at as usize].term.targets() {
+            ways[to as usize] += 1;
+            sound &= code.blocks[to as usize].preds.contains(&at);
+        }
+    }
+    for &at in &order.blocks {
+        let preds = &code.blocks[at as usize].preds;
+        let reached = |pred: &&u32| order.at[**pred as usize] != NOWHERE;
+        sound &= preds.iter().filter(reached).count() == ways[at as usize];
+    }
     for &at in &order.blocks {
         let body = &code.blocks[at as usize].ins;
         let phis = body.iter().take_while(|ins| ins.op == Op::Phi).count();
@@ -239,6 +251,7 @@ pub fn is_sound(code: &Code) -> bool {
         let from = home.get(val as usize).copied().unwrap_or(NOWHERE);
         from == NOWHERE || order.at[at as usize] == NOWHERE || order.dominates(from, at)
     };
+    let mut seen = vec![false; code.values()];
     for &at in &order.blocks {
         let block = &code.blocks[at as usize];
         for ins in &block.ins {
@@ -247,9 +260,23 @@ pub fn is_sound(code: &Code) -> bool {
                     let from = block.preds.get(input as usize);
                     sound &= from.is_some_and(|&from| reaches(val, from));
                 }
+                let inputs = ins
+                    .fixed
+                    .iter()
+                    .map(|fixed| fixed.uses.len())
+                    .sum::<usize>();
+                sound &= inputs == block.preds.len();
             } else {
-                ins.each_use(|val| sound &= reaches(val, at));
+                ins.each_use(|val| {
+                    let here = home.get(val as usize) == Some(&at);
+                    sound &= reaches(val, at) && (!here || seen[val as usize]);
+                });
             }
+            ins.each_def(|val| {
+                if val != NO_VAL {
+                    seen[val as usize] = true;
+                }
+            });
         }
     }
     sound

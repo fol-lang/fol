@@ -5,6 +5,7 @@ mod alloc;
 mod bounds;
 mod bytes;
 mod carry;
+mod check;
 mod code;
 mod copies;
 mod count;
@@ -279,6 +280,10 @@ pub fn optimize(
     let layout = encode::layout(&code, &order.blocks, &cold, &often);
     let slots = code.objects.len();
     let mut homes = alloc::allocate(&mut code, &layout, &often)?;
+    debug_assert!(
+        check::keeps_values(&code, &homes),
+        "a register was given out twice"
+    );
     recall::recall(&mut code, &mut homes, slots);
     frame::drop_dead(&mut code);
     copies::forward(&mut code, &mut homes);
