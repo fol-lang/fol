@@ -167,6 +167,11 @@ fn halves_of_even_numbers_are_exact() {
 }
 
 #[test]
+fn numbers_are_read_digit_by_digit() {
+    compare("digits.fol", 0);
+}
+
+#[test]
 fn long_blocks_are_used_again_whole() {
     compare("reuse.fol", 0);
 }

@@ -109,7 +109,9 @@ pub fn simplify(code: &mut Code) -> bool {
     }
     // The same constant from everywhere.
     for block in &mut code.blocks {
-        let phis = block.ins.iter().take_while(|ins| ins.op == Op::Phi).count();
+        // Dropped ones still stand between those that stay.
+        let last = block.ins.iter().rposition(|ins| ins.op == Op::Phi);
+        let phis = last.map_or(0, |last| last + 1);
         let mut constants = Vec::new();
         for phi in &mut block.ins[..phis] {
             let mut known: Option<Made> = None;
