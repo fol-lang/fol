@@ -247,3 +247,57 @@ pro[] main(): int = {
     let message = "index out of bounds: the len is 1 but the index is 4";
     faults(source, "part", message);
 }
+
+/// The message names the size asked for.
+#[test]
+fn exhausted_memory_is_reported() {
+    let growing = [
+        ("var[mut] items: vec[int] = {};", "items.push(count);"),
+        (
+            "var[mut] items: vec[str] = {};",
+            "items.push(\"a text that needs a block \" + .int_to_str(count));",
+        ),
+        (
+            "var[mut] known: map[int, int] = {};",
+            "var old: opt[int] = known.insert(count, count);",
+        ),
+        (
+            "var[mut] text: str = \"0123456789\";",
+            "text = text + text;",
+        ),
+    ];
+    for (state, step) in growing {
+        let source = format!(
+            r#"
+pro[] main(): int = {{
+    {state}
+    .write("part");
+    var[mut] count: int = 0;
+    loop (count < 1000000000) {{
+        {step}
+        count = count + 1;
+    }};
+    return 0;
+}};
+"#
+        );
+        for arguments in [&[][..], &["--release"]] {
+            let fixture = TempFixture::new("native_runtime_faults");
+            let program = build(&fixture, &source, arguments);
+            let output = Command::new("sh")
+                .args(["-c", "ulimit -v 200000; exec \"$0\""])
+                .arg(program)
+                .output()
+                .expect("run the program");
+            let error = String::from_utf8_lossy(&output.stderr).into_owned();
+            let (message, place) = error.split_once(": the size is ").expect(&error);
+            assert!(message.ends_with("allocation failed"), "{error}{source}");
+            assert!(
+                place.ends_with("\n  at src/main.fol:7\n"),
+                "{error}{source}"
+            );
+            assert_eq!(output.stdout, b"part", "{source}");
+            assert_eq!(output.status.code(), Some(101), "{source}");
+        }
+    }
+}

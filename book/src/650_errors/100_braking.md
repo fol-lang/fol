@@ -65,6 +65,13 @@ fol runtime fault: stack overflow
   at src/main.fol:6
 ```
 
+So is running out of memory:
+
+```
+fol runtime fault: allocation failed: the size is 4096
+  at src/main.fol:4
+```
+
 Inside a routine exported to C it is different: a fault is contained and returned
 to the caller as `FOL_STATUS_PANIC` (see [Interop](../950_interop/_index.md)). A
 stack overflow in a C program is not caught, and the operating system stops the

@@ -36,6 +36,14 @@ places_image:
     ret
 }
 
+// Whether this is a program with a table and not a library in another one.
+.export fn __fol_rt_is_program() -> u64 {
+    xor eax, eax
+    cmp qword ptr [rip + @places_table], 0
+    setne al
+    ret
+}
+
 // The place of the call that returns to an address, or zero.
 fn find_place(address: u64) -> u64 {
     mov rdx, [rip + @places_table]

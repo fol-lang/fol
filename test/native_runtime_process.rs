@@ -371,7 +371,7 @@ fn exhausted_state_aborts() {
         assert_eq!(outcome.signal, Some(6), "{case}: {outcome:?}");
         assert_eq!(
             without_size(&outcome.stderr),
-            "memory allocation of # bytes failed\n",
+            "fol runtime fault: allocation failed: the size is #\n",
             "{case}"
         );
     }
@@ -397,7 +397,10 @@ fn a_first_attempt_without_memory_aborts() {
     let outcome = child_run::<Api>("thread_child", case);
     assert_eq!(outcome.signal, Some(6), "{outcome:?}");
     let text = without_size(&outcome.stderr);
-    assert_eq!(text, "memory allocation of # bytes failed\n");
+    assert_eq!(
+        text,
+        "fol runtime fault: allocation failed: the size is #\n"
+    );
 }
 
 #[test]

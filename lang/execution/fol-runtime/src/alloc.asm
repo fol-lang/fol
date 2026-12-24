@@ -10,10 +10,6 @@ msg_failed:
     .ascii "fol runtime fault: allocation failed: the size is \0"
 msg_realloc_failed:
     .ascii "fol runtime fault: reallocation failed: the size is \0"
-msg_memory:
-    .ascii "memory allocation of \0"
-msg_bytes_failed:
-    .ascii " bytes failed\0"
 
 .section .text, align=16
 
@@ -54,26 +50,32 @@ msg_bytes_failed:
     jmp @__fol_rt_fault
 }
 
-// Reports that size bytes of runtime state could not be allocated and aborts.
+// Reports that size bytes of runtime state could not be allocated and ends the
+// process, also inside an attempt: a program with status 101 and any other
+// process by SIGABRT.
 .export fn __fol_rt_out_of_memory(size: u64) -> void {
     push rbx
     sub rsp, 96
     mov rbx, $size
     mov rdi, rsp
-    lea rsi, [rip + @msg_memory]
+    lea rsi, [rip + @msg_failed]
     call @__fol_rt_fmt_str
     mov rdi, rax
     mov rsi, rbx
     xor edx, edx
     call @__fol_rt_fmt_u128
-    mov rdi, rax
-    lea rsi, [rip + @msg_bytes_failed]
-    call @__fol_rt_fmt_str
     mov byte ptr [rax], 0
     mov rdi, rsp
     xor esi, esi
     xor edx, edx
     call @__fol_rt_report
+    call @__fol_rt_report_place
+    call @__fol_rt_is_program
+    test eax, eax
+    jz .abort
+    mov edi, 101
+    call @__fol_rt_exit
+.abort:
     call @__fol_rt_abort
     add rsp, 96
     pop rbx
