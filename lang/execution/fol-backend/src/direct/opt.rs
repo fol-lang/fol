@@ -43,6 +43,9 @@ pub fn optimize_direct_workspace(
     let pointer_width = workspace.pointer_width();
 
     write_out_constants(workspace, &type_info);
+    if profile.is_release() {
+        shorten_routines(workspace, plan, &type_info);
+    }
     let inlined_any = inline_small_routines(workspace, plan, &type_info, profile);
     if inlined_any {
         recompute_reachable_routines(workspace, plan);
@@ -86,6 +89,28 @@ pub fn optimize_direct_workspace(
         }
     }
     hints
+}
+
+/// Leaves out what routines need not do, so that more of them can be inlined.
+fn shorten_routines(
+    workspace: &mut LoweredWorkspace,
+    plan: &DirectEligibilityPlan,
+    type_info: &TypeInfo,
+) {
+    for package in workspace.packages_mut() {
+        let identity = package.identity.clone();
+        for (rid, routine) in &mut package.routine_decls {
+            let is_own = classify_hosted_std_fast_path(&identity, routine, &type_info.table)
+                .is_none()
+                && routine.asm_spec.is_none();
+            if plan.reachable_routines.contains(rid) && !routine.blocks.is_empty() && is_own {
+                simplify_cfg(routine);
+                read_values_in_place(routine, type_info);
+                propagate_copies_and_dce(routine, type_info);
+                simplify_cfg(routine);
+            }
+        }
+    }
 }
 
 /// Replaces the loads of globals that always hold the same number by the number.
@@ -239,6 +264,39 @@ impl TypeInfo {
     /// Whether a value may be copied and forgotten without further ado.
     fn is_plain(&self, type_id: LoweredTypeId) -> bool {
         !self.needs_drop(type_id) && !self.needs_clone(type_id) && !self.is_mut_borrowed(type_id)
+    }
+
+    /// Whether nothing can observe the release of a value.
+    fn is_released_quietly(&self, type_id: LoweredTypeId) -> bool {
+        let mut seen = HashSet::new();
+        let mut open = vec![type_id];
+        while let Some(type_id) = open.pop() {
+            let Some(type_id) = self.resolve(type_id) else {
+                return false;
+            };
+            if !seen.insert(type_id) || self.is_plain(type_id) {
+                continue;
+            }
+            match self.table.get(type_id) {
+                Some(LoweredType::Builtin(LoweredBuiltinType::Str)) => {}
+                Some(
+                    LoweredType::Array { element_type, .. }
+                    | LoweredType::Vector { element_type }
+                    | LoweredType::Sequence { element_type },
+                ) => open.push(*element_type),
+                Some(LoweredType::Optional { inner }) => open.push(*inner),
+                Some(LoweredType::Record {
+                    fields,
+                    finalized: false,
+                    ..
+                }) => open.extend(fields.values()),
+                Some(LoweredType::Entry { variants }) => {
+                    open.extend(variants.values().flatten());
+                }
+                _ => return false,
+            }
+        }
+        true
     }
 
     /// Whether a value is plain or a text, whose release nothing can observe.
@@ -555,6 +613,35 @@ fn live_instr_count(routine: &LoweredRoutine) -> usize {
     routine.blocks.iter().map(|b| b.instructions.len()).sum()
 }
 
+/// The parameters of a routine and the locals that its blocks read or set.
+fn locals_in_use(routine: &LoweredRoutine) -> HashSet<LoweredLocalId> {
+    let mut used = routine.params.clone();
+    for block in routine.blocks.iter() {
+        let placed = block.instructions.iter();
+        for instr in placed.filter_map(|&id| routine.instructions.get(id)) {
+            collect_instr_reads(&instr.kind, &mut used);
+            used.extend(instr.result);
+            if let LoweredInstrKind::StoreLocal { local, .. }
+            | LoweredInstrKind::DropLocal { local } = instr.kind
+            {
+                used.push(local);
+            }
+        }
+        if let Some(terminator) = &block.terminator {
+            collect_term_reads(terminator, &mut used);
+        }
+        if let Some(LoweredTerminator::Switch { cases, .. }) = &block.terminator {
+            used.extend(cases.iter().filter_map(|(case, _)| match case {
+                LoweredSwitchCase::EntryVariant {
+                    payload_binding, ..
+                } => *payload_binding,
+                _ => None,
+            }));
+        }
+    }
+    used.into_iter().collect()
+}
+
 fn is_inline_candidate(
     routine: &LoweredRoutine,
     plan: &DirectEligibilityPlan,
@@ -579,8 +666,10 @@ fn is_inline_candidate(
         Some(LoweredType::Routine(_)) => {}
         _ => return false,
     }
+    let is_once = max_instrs == MOST_CALLED_ONCE;
     let is_plain = |ty| match leaf_only {
         true => type_info.is_plain(ty),
+        false if is_once => type_info.is_released_quietly(ty),
         false => type_info.is_plain_or_text(ty),
     };
     let fails_plainly = routine.instructions.iter().all(|instr| match &instr.kind {
@@ -592,8 +681,12 @@ fn is_inline_candidate(
         return false;
     }
 
+    let used = locals_in_use(routine);
     for local in routine.locals.iter() {
-        let Some(ty) = local.type_id else {
+        let Some(ty) = local
+            .type_id
+            .filter(|_| !is_once || used.contains(&local.id))
+        else {
             continue;
         };
         let is_borrowed = type_info.is_mut_borrowed(ty);
@@ -779,7 +872,7 @@ fn mark_instr_written(instr: &LoweredInstr, defined: &mut HashSet<LoweredLocalId
 const ALWAYS_SMALL: usize = 24;
 
 /// The most instructions of a routine that is written out at its only call.
-const MOST_CALLED_ONCE: usize = 200;
+const MOST_CALLED_ONCE: usize = 1500;
 
 /// The routines that a single instruction of the program calls.
 fn routines_called_once(
@@ -811,7 +904,7 @@ fn inline_small_routines(
     profile: BackendBuildProfile,
 ) -> bool {
     let (rounds, max_callee_instrs, max_caller_instrs, leaf_only) = if profile.is_release() {
-        (4usize, 40usize, 1500usize, false)
+        (4usize, 26usize, 4000usize, false)
     } else {
         (1usize, 20usize, 400usize, true)
     };
