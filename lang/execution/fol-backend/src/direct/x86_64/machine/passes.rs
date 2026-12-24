@@ -398,10 +398,13 @@ impl Simplifier {
                         Alu::Xor => one ^ two,
                         Alu::Adc | Alu::Sbb => return false,
                     };
-                    if bits < 32 {
-                        return false;
-                    }
-                    *ins = constant(ins.def, low(result, bits));
+                    // The bits above a short operation stay as they were.
+                    let rest = match bits {
+                        32 | 64 => 0,
+                        _ if (0..1 << 31).contains(&one) => one & !low(-1, bits),
+                        _ => return false,
+                    };
+                    *ins = constant(ins.def, low(result, bits) | rest);
                     return true;
                 }
                 let swaps = matches!(kind, Alu::Add | Alu::And | Alu::Or | Alu::Xor);
@@ -1795,6 +1798,17 @@ pub fn fuse(code: &mut Code) -> bool {
         let (Op::Set(cond), Arg::None, Some(origin)) =
             (known.op, known.args[0], compared.get(&source))
         else {
+            // Bits that are all equal leave nothing after an exclusive or.
+            let known = made[val as usize];
+            if let (Op::Alu(Alu::Xor), [inner @ Arg::Val(_), Arg::Imm(imm), _]) =
+                (known.op, known.args)
+            {
+                if known.bits >= test.bits {
+                    let args = [inner, Arg::Imm(signed(imm, test.bits)), Arg::None];
+                    block.ins[place] = Ins::new(Op::Cmp, test.bits, NO_VAL, args);
+                    changed = true;
+                }
+            }
             continue;
         };
         // A wider test must not see the unset bits.

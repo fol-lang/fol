@@ -16,6 +16,7 @@ fn swaps(op: Op) -> bool {
 fn reads(ins: &Ins) -> Option<u16> {
     match ins.op {
         Op::Alu(_) | Op::Mul | Op::Cmov(_) | Op::Cmp if ins.bits >= 32 => Some(ins.bits),
+        Op::Cmp if ins.bits == 8 => Some(8),
         Op::FAlu(name) | Op::FCmp(name) if name.ends_with("sd") => Some(64),
         Op::FAlu(name) | Op::FCmp(name) if name.ends_with("ss") => Some(32),
         _ => None,
@@ -27,12 +28,16 @@ fn folded(user: &Ins, val: Val, load: &Ins) -> Option<Ins> {
     let place = load.args[0];
     let [first, second, third] = user.args;
     let mut ins = user.clone();
-    if user.op == Op::Test && first == second && user.bits == load.bits {
+    let width = match load.op {
+        Op::Zext => load.from,
+        _ => load.bits,
+    };
+    if user.op == Op::Test && first == second && user.bits == width {
         ins.op = Op::Cmp;
         ins.args = [place, Arg::Imm(0), Arg::None];
         return Some(ins);
     }
-    if reads(user) != Some(load.bits) || third != Arg::None || user.fixed.is_some() {
+    if reads(user) != Some(width) || third != Arg::None || user.fixed.is_some() {
         return None;
     }
     ins.args = match (first, second) {
@@ -79,8 +84,10 @@ pub fn loads(code: &mut Code) {
         }
         for index in 0..code.blocks[at].ins.len() {
             let load = &code.blocks[at].ins[index];
-            let plain = load.op == Op::Mov && load.fixed.is_none() && load.def != NO_VAL;
-            if !plain || !matches!(load.args[0], Arg::Mem(_)) || load.bits < 32 {
+            let plain = load.fixed.is_none() && load.def != NO_VAL;
+            let whole = load.op == Op::Mov && load.bits >= 32;
+            let byte = load.op == Op::Zext && load.from == 8;
+            if !plain || !matches!(load.args[0], Arg::Mem(_)) || !whole && !byte {
                 continue;
             }
             let load = load.clone();
