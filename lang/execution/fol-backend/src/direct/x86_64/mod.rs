@@ -213,6 +213,7 @@ pub fn emit_native_object(
         ctx.text.functions.push(init_fn);
     }
     instr::emit_all_type_helpers(&mut ctx)?;
+    finish::finish_routines(&mut ctx);
     logic::drain_logic_helpers(&mut ctx)?;
 
     let init = "__fol_init_globals";
