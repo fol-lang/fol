@@ -1,6 +1,8 @@
 //! The order of the blocks and the renaming of variables to values.
 
-use super::code::{Arg, Block, Class, Code, Ins, Op, Term, Val, CALL_CLOBBERS, NO_VAL};
+use super::code::{
+    Arg, Block, Class, Code, Ins, Op, Term, Val, CALL_CLOBBERS, FIRST_VALUE, NO_VAL,
+};
 
 /// Sets of small numbers, one row for each block.
 pub struct Rows {
@@ -212,6 +214,45 @@ pub fn loops(code: &mut Code, order: &Order) -> Vec<Loop> {
     }
     found.sort_by_key(|found| found.blocks.len());
     found
+}
+
+/// Whether each value is set once and ahead of its uses, with the phis at the
+/// starts of their blocks.
+pub fn is_sound(code: &Code) -> bool {
+    let order = Order::new(code);
+    let mut home = vec![NOWHERE; code.values()];
+    let mut sound = true;
+    for &at in &order.blocks {
+        let body = &code.blocks[at as usize].ins;
+        let phis = body.iter().take_while(|ins| ins.op == Op::Phi).count();
+        sound &= body[phis..].iter().all(|ins| ins.op != Op::Phi);
+        for ins in body {
+            ins.each_def(|val| {
+                if val >= FIRST_VALUE && val != NO_VAL {
+                    sound &= home[val as usize] == NOWHERE;
+                    home[val as usize] = at;
+                }
+            });
+        }
+    }
+    let reaches = |val: Val, at: u32| {
+        let from = home.get(val as usize).copied().unwrap_or(NOWHERE);
+        from == NOWHERE || order.at[at as usize] == NOWHERE || order.dominates(from, at)
+    };
+    for &at in &order.blocks {
+        let block = &code.blocks[at as usize];
+        for ins in &block.ins {
+            if ins.op == Op::Phi {
+                for &(input, val) in ins.fixed.iter().flat_map(|fixed| &fixed.uses) {
+                    let from = block.preds.get(input as usize);
+                    sound &= from.is_some_and(|&from| reaches(val, from));
+                }
+            } else {
+                ins.each_use(|val| sound &= reaches(val, at));
+            }
+        }
+    }
+    sound
 }
 
 /// Removes the blocks that nothing reaches, and their inputs to phis.

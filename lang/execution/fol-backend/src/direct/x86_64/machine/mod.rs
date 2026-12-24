@@ -271,6 +271,7 @@ pub fn optimize(
 
     let order = ssa::Order::new(&code);
     ssa::loops(&mut code, &order);
+    debug_assert!(ssa::is_sound(&code), "a pass broke the code");
     alloc::lower(&mut code);
     let order = ssa::Order::new(&code);
     let cold = alloc::cold(&code);
@@ -302,6 +303,7 @@ fn tidy(code: &mut code::Code) {
         changed |= passes::fuse(code);
         changed |= passes::reuse(code);
         passes::sweep(code);
+        debug_assert!(ssa::is_sound(code), "a pass broke the code");
         if !changed {
             break;
         }
