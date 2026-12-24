@@ -13,6 +13,7 @@ In the above example, the program will terminate immediately when it encounters 
 It prints the message to standard error and exits with status 101:
 ```
 fol runtime fault: Hello
+  at src/main.fol:2
 ```
 
 Trying to acces an out of bound element of array:
@@ -26,6 +27,7 @@ pro main(): int = {
 Output:
 ```
 fol runtime fault: index out of bounds: the len is 3 but the index is 10
+  at src/main.fol:3
 ```
 A program can invoke `panic` if business rules are violated, for example: if the value assigned to the variable is odd it throws an error:
 ```
@@ -44,19 +46,23 @@ pro main(): int = {
 Output:
 ```
 fol runtime fault: NOT_AN_EVEN
+  at src/main.fol:7
 ```
 
 ## What a fault does
 
 A `panic`, a failed `assert`, and a fault the runtime raises, such as an index out
 of bounds or a division by zero, all end the program the same way: the message
-goes to standard error and the exit status is 101. It makes no difference which
+goes to standard error and the exit status is 101. The line after the message
+names the source line: the file as seen from the root of its package, after the
+name of the package when it is not the program's own. It makes no difference which
 task faulted; a spawned task takes the whole program down with it.
 
 Running out of stack, usually from recursion that never ends, is a fault too:
 
 ```
 fol runtime fault: stack overflow
+  at src/main.fol:6
 ```
 
 Inside a routine exported to C it is different: a fault is contained and returned

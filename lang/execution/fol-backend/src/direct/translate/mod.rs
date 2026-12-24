@@ -3,7 +3,7 @@
 mod aarch64;
 pub mod boundary;
 mod depth;
-mod flags;
+pub mod flags;
 
 #[cfg(test)]
 mod tests;

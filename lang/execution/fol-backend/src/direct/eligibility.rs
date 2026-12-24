@@ -3639,7 +3639,7 @@ impl<'a> EligibilityChecker<'a> {
             | LoweredTerminator::Return { .. }
             | LoweredTerminator::Report { .. }
             | LoweredTerminator::Unreachable => Ok(()),
-            LoweredTerminator::Panic { value } => {
+            LoweredTerminator::Panic { value, .. } => {
                 if !is_pure_fol_arch(self.arch) && !self.abi_trap_containment {
                     self.needs_runtime_archive = true;
                 }

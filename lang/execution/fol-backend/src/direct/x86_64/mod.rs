@@ -13,6 +13,8 @@ pub mod instr;
 pub mod logic;
 mod machine;
 mod owned;
+pub mod places;
+pub mod rows;
 
 use super::eligibility::DirectEligibilityPlan;
 use super::layout::{
@@ -32,7 +34,7 @@ use fol_abi::{LinkedImport, LinkedImportSet};
 use fol_lower::{
     LoweredAsmArm, LoweredAsmSpec, LoweredBuiltinType, LoweredGlobal, LoweredGlobalId,
     LoweredRoutine, LoweredRoutineId, LoweredRoutineType, LoweredType, LoweredTypeId,
-    LoweredWorkspace,
+    LoweredWorkspace, SourcePlace,
 };
 use fol_resolver::{PackageIdentity, SymbolId};
 use fol_types::{FloatWidth, IntWidth, TargetArch};
@@ -220,6 +222,7 @@ pub fn emit_native_object(
     if ctx.text.functions.iter().any(|item| item.name == init) {
         ctx.c_boundary.add_entry(init, CShape::registers(), false);
     }
+    let files = ctx.files.shown(&workspace);
     let mut module = Module::new(Arch::X86_64, CallingConv::SysV64);
     // Every routine ends where the next may start, for loops that are aligned.
     if ctx.optimizes {
@@ -251,8 +254,14 @@ pub fn emit_native_object(
         }
         _ => TargetSpec::X86_64_LINUX_ELF,
     };
-    let assembled =
+    let mut assembled =
         asma::assemble_module(&module).map_err(|error| emission_failure("assembly", &error))?;
+    if ctx.arch == Arch::X86_64 {
+        rows::follow_flow(&module, &mut assembled);
+    }
+    if opt_plan.entry_routine.is_some() && opt_plan.needs_runtime_archive {
+        places::add_table(&module, &mut assembled, &files);
+    }
     let mut obj_bytes = asma::object::emit_object(&assembled, target)
         .map_err(|error| emission_failure("ELF emission", &error))?;
     if !public_abi_symbols.is_empty() {
@@ -337,6 +346,8 @@ pub struct ModuleContext<'a> {
     pub unfinished: Vec<finish::Unfinished>,
     /// The assembly routines that are written into their callers, by symbol.
     pub inlines: HashMap<String, machine::InlineBody>,
+    /// The source files that calls come from.
+    pub files: places::Files,
     pub abi_trap_containment: bool,
     /// Whether routines link cleanup records to the attempt they run in.
     pub contained_cleanup: bool,
@@ -423,6 +434,7 @@ impl<'a> ModuleContext<'a> {
             optimizes: false,
             unfinished: Vec::new(),
             inlines: HashMap::new(),
+            files: places::Files::default(),
             layout: LayoutCache::new(workspace),
             routines,
             routine_packages,
@@ -701,6 +713,11 @@ impl<'a> ModuleContext<'a> {
             self.pending_logic_call_thunks.push(routine_id);
         }
         logic::logic_call_thunk_symbol(routine_id)
+    }
+
+    /// A source place as an instruction carries it.
+    pub fn place(&mut self, place: Option<&SourcePlace>) -> Option<asma::diag::Span> {
+        place.map(|place| self.files.span(place))
     }
 
     pub fn intern_str(&mut self, bytes: &[u8]) -> String {

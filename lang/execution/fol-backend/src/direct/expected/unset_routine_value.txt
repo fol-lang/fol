@@ -1,2 +1,3 @@
-exit 101, 0 + 47
+exit 101, 0 + 63
 fol runtime fault: uninitialized routine value
+  at main.fol:4

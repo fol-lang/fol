@@ -8,6 +8,7 @@ use super::boundary::{call_adapter, depth_mark, entry_adapter, CBoundary, CShape
 use super::depth::depths;
 use super::flags::{condition, Carry, Flags, Kind, CF, SF, ZF};
 use super::Ordering;
+use crate::direct::x86_64::places::{mark, place_of};
 use asma::arch::aarch64::bitmask::encode_bitmask_imm;
 use asma::ir::{DataItem, Function, FunctionItem, Instruction, MemAddr, Operand, Reg, RegClass};
 use asma::target::CallingConv;
@@ -1720,7 +1721,13 @@ impl<'a> Translator<'a> {
                 self.write(&ops[0], right, width)?;
                 self.write(&ops[1], 13, width)
             }
-            "call" => self.call(&ops[0]),
+            "call" => {
+                if let Some(place) = place_of(inst) {
+                    self.next_label += 1;
+                    put!(self, "{}:", mark(self.next_label, place));
+                }
+                self.call(&ops[0])
+            }
             "jmp" => self.jump(&ops[0]),
             "ret" => {
                 self.return_address();

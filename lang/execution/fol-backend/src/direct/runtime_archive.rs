@@ -3,6 +3,7 @@
 use super::link::{normalize_ar_archive_determinism, resolve_archiver};
 use super::translate::boundary::{CBoundary, CShape};
 use super::translate::{translate_to_aarch64, Ordering};
+use super::x86_64::rows::follow_flow;
 use crate::{BackendBuildPaths, BackendError, BackendErrorKind, BackendResult, ResolvedTarget};
 use asma::target::{Arch, TargetSpec};
 use fol_types::{TargetArch, TargetOs};
@@ -87,8 +88,10 @@ const LINUX_MODULES: &[(&str, &str)] = runtime_modules![
     "posix_sock",
     "posix_tz",
     "posix_trace",
+    "image",
     "unwind",
     "stack",
+    "place",
     "console",
 ];
 
@@ -154,6 +157,7 @@ const TRANSLATOR: &str = concat!(
     include_str!("translate/boundary.rs"),
     include_str!("translate/depth.rs"),
     include_str!("translate/flags.rs"),
+    include_str!("x86_64/rows.rs"),
 );
 
 /// The runtime archive for `machine_target`, assembled on first use. With
@@ -215,10 +219,20 @@ fn runtime_target(machine_target: &ResolvedTarget) -> BackendResult<TargetSpec> 
 
 /// Assembles a runtime module, translating it when the target is not x86-64.
 fn assemble(name: &str, source: &str, spec: TargetSpec) -> Result<Vec<u8>, String> {
-    if spec.arch == Arch::X86_64 || name == AARCH64_NATIVE.0 {
+    if name == AARCH64_NATIVE.0 {
         return asma::assemble_source_to_object(source, spec).map_err(|error| error.to_string());
     }
     let module = asma::syntax::parse_module(source).map_err(|error| error.to_string())?;
+    if spec.arch == Arch::X86_64 {
+        let report = asma::analyze::analyze_module(&module);
+        if report.has_errors() {
+            let error = asma::diag::AsmaError::Diagnostics(report.diagnostics);
+            return Err(error.to_string());
+        }
+        let mut assembled = asma::assemble_module(&module).map_err(|error| error.to_string())?;
+        follow_flow(&module, &mut assembled);
+        return asma::object::emit_object(&assembled, spec).map_err(|error| error.to_string());
+    }
     let ordering = if UNSHARED_MODULES.contains(&name) {
         Ordering::Symbols
     } else {

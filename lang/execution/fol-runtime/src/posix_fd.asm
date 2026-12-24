@@ -22,17 +22,6 @@ fd_standard:
 
 .section .text, align=16
 
-.export fn __fol_rt_zlen(text: ptr) -> u64 {
-    xor eax, eax
-.scan:
-    cmp byte ptr [rdi + rax], 0
-    je .done
-    inc rax
-    jmp .scan
-.done:
-    ret
-}
-
 // Closes a descriptor, ignoring negative ones and the outcome.
 .export fn __fol_rt_close(fd: i32) -> void {
     test edi, edi

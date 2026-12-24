@@ -8,9 +8,14 @@
 
 .section .text, align=16
 
-// The stack pointer that a signal interrupted.
-.export fn __fol_rt_signal_rsp(context: ptr) -> u64 {
+// Fills a trace with the stack pointer that a signal interrupted and the last
+// address a call returns to: zero, since that call may have ended.
+.export fn __fol_rt_signal_trace(context: ptr, trace: ptr) -> u64 {
     mov rax, [rdi + 408]
+    mov [rsi + 56], rax
+    mov rax, [rdi + 424]
+    mov [rsi + 128], rax
+    xor eax, eax
     ret
 }
 

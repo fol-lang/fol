@@ -824,13 +824,44 @@ pub(crate) fn lower_panic_terminator(
         false,
     )?;
     if !cursor.current_block_terminated()? {
-        cursor.terminate_current_block(crate::LoweredTerminator::Panic { value: lowered })?;
+        cursor.terminate_current_block(crate::LoweredTerminator::Panic {
+            value: lowered,
+            place: cursor.place.clone(),
+        })?;
     }
     Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn lower_body_node(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    node: &AstNode,
+) -> Result<Option<super::cursor::LoweredValue>, LoweringError> {
+    let outer = cursor.enter_node(typed_package, node);
+    let lowered = lower_body_node_inner(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        node,
+    );
+    cursor.place = outer;
+    lowered
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lower_body_node_inner(
     typed_package: &fol_typecheck::TypedPackage,
     type_table: &crate::LoweredTypeTable,
     checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,

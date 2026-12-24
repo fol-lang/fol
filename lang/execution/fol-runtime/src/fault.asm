@@ -169,10 +169,19 @@ fn unwind_attempt(frame: ptr, thread: ptr) -> void {
     ret
 }
 
-// Ends the process after its fault was printed: by SIGABRT, naming the provider
-// symbol, when a callback is running on this thread, else with status 101. A
-// loud attempt is unwound instead.
+// Prints the place of a fault after its message and ends the process.
 .export fn __fol_rt_die() -> void {
+    sub rsp, 8
+    call @__fol_rt_report_place
+    call @__fol_rt_end
+    add rsp, 8
+    ret
+}
+
+// Ends the process after a fault: by SIGABRT, naming the provider symbol, when a
+// callback is running on this thread, else with status 101. A loud attempt is
+// unwound instead.
+.export fn __fol_rt_end() -> void {
     sub rsp, 8
     call @__fol_rt_thread_find
     test rax, rax

@@ -182,7 +182,7 @@ fn terminator_uses(t: &LoweredTerminator) -> Vec<LoweredLocalId> {
         LoweredTerminator::Switch { scrutinee, .. } => vec![*scrutinee],
         LoweredTerminator::Return { value }
         | LoweredTerminator::Report { value }
-        | LoweredTerminator::Panic { value } => value.iter().copied().collect(),
+        | LoweredTerminator::Panic { value, .. } => value.iter().copied().collect(),
         _ => Vec::new(),
     }
 }

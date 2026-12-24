@@ -432,9 +432,36 @@ fn find_row(trace: ptr) -> u64 {
     ret
 }
 
-// The stack pointer that a signal interrupted.
-.export fn __fol_rt_signal_rsp(context: ptr) -> u64 {
+// Fills a trace with the registers that a signal interrupted, as if the code had
+// been called from there: one, since its callers can be found.
+.export fn __fol_rt_signal_trace(context: ptr, trace: ptr) -> u64 {
+    // The context has r8 to r15, rdi, rsi, rbp, rbx, rdx, rax, rcx, rsp and rip.
+    mov ecx, 8
+.numbered:
+    mov rax, [rdi + rcx*8 + 32]
+    mov [rsi + rcx*8 + 56], rax
+    dec ecx
+    jnz .numbered
+    mov rax, [rdi + 104]
+    mov [rsi + 40], rax
+    mov rax, [rdi + 112]
+    mov [rsi + 32], rax
+    mov rax, [rdi + 120]
+    mov [rsi + 48], rax
+    mov rax, [rdi + 128]
+    mov [rsi + 24], rax
+    mov rax, [rdi + 136]
+    mov [rsi + 8], rax
+    mov rax, [rdi + 144]
+    mov [rsi], rax
+    mov rax, [rdi + 152]
+    mov [rsi + 16], rax
     mov rax, [rdi + 160]
+    mov [rsi + 56], rax
+    mov rax, [rdi + 168]
+    inc rax
+    mov [rsi + 128], rax
+    mov eax, 1
     ret
 }
 

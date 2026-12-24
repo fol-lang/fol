@@ -4,6 +4,7 @@
 use super::inline::InlineBody;
 use super::region::Kind;
 use super::CallNote;
+use asma::diag::Span;
 use asma::ir::{FunctionItem, Instruction, MemAddr, Operand, Reg, RegClass};
 use std::collections::HashMap;
 
@@ -171,6 +172,8 @@ pub struct Fixed {
     pub guessed: bool,
     /// Whether no address that a call gets is still known after it.
     pub forgets: bool,
+    /// The source place of a call.
+    pub place: Option<Span>,
 }
 
 #[derive(Clone, Debug)]
@@ -1232,6 +1235,7 @@ impl Decoder<'_> {
             clobbers,
             guessed: shape.is_none(),
             forgets,
+            place: inst.span,
         }));
         out.push(call);
         Ok(())

@@ -1227,6 +1227,7 @@ pub fn emit_routine_with_name(
             {
                 let consumed = fused_alu.consumed;
                 let alu_iid = fused_alu.alu_iid;
+                em.b.place = ctx.place(routine.place(alu_iid));
                 emit_fused_hoisted_index_alu(ctx, &mut em, fused_alu)?;
                 for &lid in drops_after.get(&alu_iid).into_iter().flatten() {
                     emit_end_local(ctx, &mut em, lid)?;
@@ -1247,6 +1248,7 @@ pub fn emit_routine_with_name(
                     continue;
                 }
             }
+            em.b.place = ctx.place(routine.place(instr_id));
             em.ending = em.owned.takeable(instr);
             emit_instruction(ctx, &mut em, instr)?;
             emit_default_emptied(ctx, &mut em)?;
@@ -4130,7 +4132,10 @@ fn emit_terminator(
             em.b.jmp_label(epilogue);
             Ok(())
         }
-        LoweredTerminator::Panic { value } => emit_panic_terminator(ctx, em, *value),
+        LoweredTerminator::Panic { value, place } => {
+            em.b.place = ctx.place(place.as_ref());
+            emit_panic_terminator(ctx, em, *value)
+        }
         LoweredTerminator::Unreachable => {
             em.b.emit0("ud2");
             Ok(())
@@ -7001,7 +7006,7 @@ fn needs_cleanup_record(ctx: &ModuleContext<'_>, em: &RoutineEmitter<'_>) -> Bac
     let panics_with_value = em.routine.blocks.iter().any(|block| {
         matches!(
             block.terminator,
-            Some(LoweredTerminator::Panic { value: Some(_) })
+            Some(LoweredTerminator::Panic { value: Some(_), .. })
         )
     });
     Ok(starts_task || panics_with_value || routine_owns_values(ctx, em)?)
@@ -11853,7 +11858,7 @@ fn collect_terminator_reads(term: &LoweredTerminator, out: &mut Vec<LoweredLocal
     match term {
         LoweredTerminator::Return { value }
         | LoweredTerminator::Report { value }
-        | LoweredTerminator::Panic { value } => {
+        | LoweredTerminator::Panic { value, .. } => {
             if let Some(v) = value {
                 out.push(*v);
             }

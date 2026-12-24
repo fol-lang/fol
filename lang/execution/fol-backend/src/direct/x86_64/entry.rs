@@ -1126,6 +1126,10 @@ pub fn emit_c_main(ctx: &mut ModuleContext<'_>) -> BackendResult<Function> {
         b.call_sym("fol_rt_init_args");
         b.call_sym("fol_rt_ignore_sigpipe");
         b.call_sym("fol_rt_guard_stack");
+        b.lea_sym(RDI, super::places::TABLE);
+        b.lea_sym(RSI, super::places::CODE);
+        b.lea_sym(RDX, super::places::IMAGE);
+        b.call_sym("fol_rt_set_places");
         if ctx.imports.is_empty() && ctx.smoke_symbol.is_none() {
             b.call_sym("__fol_rt_heap_alone");
         }

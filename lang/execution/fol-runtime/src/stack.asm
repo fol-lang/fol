@@ -77,19 +77,29 @@ fn[naked] memory_fault_return() -> void {
 fn memory_fault(signum: i32, info: ptr, context: ptr) -> void {
     push rbx
     push r12
-    sub rsp, 40
+    sub rsp, 1784
     mov rbx, $info
     mov rdi, $context
-    call @__fol_rt_signal_rsp
+    mov rsi, rsp
+    call @__fol_rt_signal_trace
+    mov r12, rax
     mov rcx, [rbx + 16]
-    sub rcx, rax
+    sub rcx, [rsp + 56]
     add rcx, 65536
     cmp rcx, 131072
     jae .other
     call @__fol_rt_attempt_abort
     lea rdi, [rip + @msg_overflow]
     call @__fol_rt_write_z
-    call @__fol_rt_die
+    test r12, r12
+    jz .near
+    mov rdi, rsp
+    call @__fol_rt_trace_place
+    call @__fol_rt_end
+.near:
+    mov rdi, [rsp + 128]
+    call @__fol_rt_write_place
+    call @__fol_rt_end
 .other:
     // rt_sigaction(SIGSEGV, SIG_DFL)
     xor eax, eax
@@ -117,7 +127,7 @@ fn memory_fault(signum: i32, info: ptr, context: ptr) -> void {
     mov eax, 234
     syscall
 .done:
-    add rsp, 40
+    add rsp, 1784
     pop r12
     pop rbx
     ret

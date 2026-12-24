@@ -76,8 +76,10 @@ pro[] build(): non = {
     lib.add_asm("src/posix_sock.asm");
     lib.add_asm("src/posix_tz.asm");
     lib.add_asm("src/posix_trace.asm");
+    lib.add_asm("src/image.asm");
     lib.add_asm("src/unwind.asm");
     lib.add_asm("src/stack.asm");
+    lib.add_asm("src/place.asm");
     lib.add_asm("src/console.asm");
     graph.install(lib);
     return;

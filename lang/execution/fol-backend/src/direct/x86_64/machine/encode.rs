@@ -1,7 +1,7 @@
 //! Writes the values of a routine as instructions.
 
 use super::super::emit::{
-    inst0, inst1, inst2, inst3, label_item, reg16, reg32, reg64, reg8, reg_xmm, RSP,
+    call_from, inst0, inst1, inst2, inst3, label_item, reg16, reg32, reg64, reg8, reg_xmm, RSP,
 };
 use super::alloc::{kept, NO_REG};
 use super::code::{Alu, Arg, Base, Class, Code, Ins, Mem, Op, Term, Val, NO_VAL, RCX, RDX};
@@ -935,7 +935,8 @@ impl<'a> Encoder<'a> {
             }
             Op::Call => {
                 let target = self.arg(first, 64);
-                self.out.push(inst1("call", target));
+                let place = ins.fixed.as_ref().and_then(|fixed| fixed.place);
+                self.out.push(call_from(target, place));
             }
             Op::Pick => {
                 let (Arg::Val(table), Arg::Val(number)) = (first, second) else {

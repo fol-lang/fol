@@ -319,7 +319,7 @@ pub(super) fn validate_routine(
     for block in routine.blocks.iter() {
         if matches!(
             block.terminator,
-            Some(LoweredTerminator::Panic { value: Some(_) })
+            Some(LoweredTerminator::Panic { value: Some(_), .. })
         ) {
             return Err(reject(format!(
                 "does not support a formatted panic in '{}'",

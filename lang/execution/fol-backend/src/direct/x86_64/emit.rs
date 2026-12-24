@@ -3,6 +3,7 @@
 use super::super::layout::{TypeLayout, ValueClass};
 use super::machine::{CallNote, Kind};
 use asma::arch::x86_64::regs::{gpr16, gpr32, gpr64, gpr8, xmm};
+use asma::diag::Span;
 use asma::ir::{FunctionItem, Instruction, MemAddr, Operand, Reg, SymbolRef};
 use asma::target::Arch;
 use std::collections::HashMap;
@@ -117,6 +118,12 @@ pub fn inst3(mnemonic: &str, a: Operand, b: Operand, c: Operand) -> FunctionItem
     FunctionItem::Inst(Instruction::new(Arch::X86_64, mnemonic, vec![a, b, c]))
 }
 
+/// A call from a source place.
+pub fn call_from(target: Operand, place: Option<Span>) -> FunctionItem {
+    let call = Instruction::new(Arch::X86_64, "call", vec![target]);
+    FunctionItem::Inst(call.with_span(place))
+}
+
 pub fn label_item(name: impl Into<String>) -> FunctionItem {
     FunctionItem::Label {
         name: name.into(),
@@ -137,6 +144,9 @@ pub struct FnBuilder {
     pub kinds: HashMap<usize, Kind>,
     /// Whether records of some size are copied and cleared without a loop.
     pub straight: bool,
+    /// The source place of the calls that follow: its line and, as the offset,
+    /// the number of its file.
+    pub place: Option<Span>,
     next_lbl: usize,
 }
 
@@ -151,6 +161,7 @@ impl FnBuilder {
             call_notes: HashMap::new(),
             kinds: HashMap::new(),
             straight: false,
+            place: None,
             next_lbl: 0,
         }
     }
@@ -359,11 +370,13 @@ impl FnBuilder {
     }
 
     pub fn call_sym(&mut self, sym: impl Into<String>) {
-        self.emit1("call", Operand::Symbol(SymbolRef::plain(sym)));
+        let target = Operand::Symbol(SymbolRef::plain(sym));
+        self.items.push(call_from(target, self.place));
     }
 
     pub fn call_reg(&mut self, reg: u8) {
-        self.emit1("call", Operand::Reg(reg64(reg)));
+        self.items
+            .push(call_from(Operand::Reg(reg64(reg)), self.place));
     }
 
     pub fn jmp_label(&mut self, lbl: impl Into<String>) {

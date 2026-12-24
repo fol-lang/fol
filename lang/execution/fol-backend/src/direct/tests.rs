@@ -240,7 +240,8 @@ pro[] main(): int = {
         compile_direct_with_profile("panic_values", &workspace, BackendBuildProfile::Debug, &[]);
     assert_eq!(native.0, Some(101));
     assert!(native.1.starts_with("Whole {"), "{}", native.1);
-    assert_eq!(native.2, format!("fol runtime fault: {}", native.1));
+    let message = format!("fol runtime fault: {}  at main.fol:19\n", native.1);
+    assert_eq!(native.2, message);
     if let Some(aarch64) = run_on_aarch64("panic_values", &session, &[]) {
         assert_eq!(native, aarch64);
     }

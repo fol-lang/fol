@@ -1403,6 +1403,7 @@ fn perform_inline(
             if callee.proven_safe_instrs.contains(&old_iid) {
                 caller.proven_safe_instrs.insert(new_iid);
             }
+            caller.set_place(new_iid, callee.place(old_iid).cloned());
             new_instrs.push(new_iid);
         }
 
@@ -1466,8 +1467,9 @@ fn perform_inline(
                     .collect(),
                 default: default.map(|d| block_map[&d]),
             },
-            LoweredTerminator::Panic { value } => LoweredTerminator::Panic {
+            LoweredTerminator::Panic { value, place } => LoweredTerminator::Panic {
                 value: value.map(|v| local_map[&v]),
+                place: place.clone(),
             },
             LoweredTerminator::Unreachable => LoweredTerminator::Unreachable,
         };
@@ -1922,6 +1924,7 @@ fn compact_blocks_and_instrs(routine: &mut LoweredRoutine) -> bool {
     let mut instr_map: HashMap<LoweredInstrId, LoweredInstrId> = HashMap::new();
     let mut new_instrs = IdTable::new();
     let mut new_proven_safe = BTreeSet::new();
+    let mut new_places = Vec::new();
 
     for blk in routine.blocks.iter() {
         if reachable[blk.id.0] {
@@ -1950,6 +1953,7 @@ fn compact_blocks_and_instrs(routine: &mut LoweredRoutine) -> bool {
                 if routine.proven_safe_instrs.contains(&old_iid) {
                     new_proven_safe.insert(nid);
                 }
+                new_places.push(routine.place(old_iid).cloned());
                 instr_map.insert(old_iid, nid);
                 nid
             };
@@ -2000,6 +2004,7 @@ fn compact_blocks_and_instrs(routine: &mut LoweredRoutine) -> bool {
     routine.blocks = new_blocks;
     routine.instructions = new_instrs;
     routine.proven_safe_instrs = new_proven_safe;
+    routine.set_places(new_places);
     true
 }
 
@@ -4677,7 +4682,7 @@ fn rewrite_term_reads(
         LoweredTerminator::Switch { scrutinee, .. } => rewrite_local(scrutinee, alias),
         LoweredTerminator::Return { value }
         | LoweredTerminator::Report { value }
-        | LoweredTerminator::Panic { value } => {
+        | LoweredTerminator::Panic { value, .. } => {
             value.as_mut().is_some_and(|v| rewrite_local(v, alias))
         }
     }
@@ -4857,7 +4862,7 @@ pub(crate) fn collect_term_reads(term: &LoweredTerminator, out: &mut Vec<Lowered
         LoweredTerminator::Switch { scrutinee, .. } => out.push(*scrutinee),
         LoweredTerminator::Return { value }
         | LoweredTerminator::Report { value }
-        | LoweredTerminator::Panic { value } => {
+        | LoweredTerminator::Panic { value, .. } => {
             if let Some(local) = value {
                 out.push(*local);
             }

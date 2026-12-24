@@ -615,6 +615,13 @@ pub enum LoweredInstrKind {
     },
 }
 
+/// The source line that code was lowered from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SourcePlace {
+    pub file: std::sync::Arc<str>,
+    pub line: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoweredInstr {
     pub id: LoweredInstrId,
@@ -654,6 +661,7 @@ pub enum LoweredTerminator {
     },
     Panic {
         value: Option<LoweredLocalId>,
+        place: Option<SourcePlace>,
     },
     Unreachable,
 }
@@ -718,6 +726,8 @@ pub struct LoweredRoutine {
     pub generic_bounds: BTreeMap<String, BTreeSet<String>>,
     /// Instructions proved fault-free by an axiom-free kernel proof (`--proof-opt`).
     pub proven_safe_instrs: BTreeSet<LoweredInstrId>,
+    /// The source places of the instructions, by their ids.
+    places: Vec<Option<SourcePlace>>,
     /// Native assembly specification when this routine is declared with `asm`; bypasses Rust codegen.
     pub asm_spec: Option<LoweredAsmSpec>,
     recoverable_locals: RecoverableLocals,
@@ -763,9 +773,30 @@ impl LoweredRoutine {
             loop_headers: Vec::new(),
             generic_bounds: BTreeMap::new(),
             proven_safe_instrs: BTreeSet::new(),
+            places: Vec::new(),
             asm_spec: None,
             recoverable_locals: RecoverableLocals::default(),
         }
+    }
+
+    /// The source place an instruction was lowered from.
+    pub fn place(&self, instr: LoweredInstrId) -> Option<&SourcePlace> {
+        self.places.get(instr.0)?.as_ref()
+    }
+
+    pub fn set_place(&mut self, instr: LoweredInstrId, place: Option<SourcePlace>) {
+        if self.places.len() <= instr.0 {
+            if place.is_none() {
+                return;
+            }
+            self.places.resize(instr.0 + 1, None);
+        }
+        self.places[instr.0] = place;
+    }
+
+    /// Replaces the places of all instructions, in the order of their ids.
+    pub fn set_places(&mut self, places: Vec<Option<SourcePlace>>) {
+        self.places = places;
     }
 
     /// The error type `local_id` carries when it holds a still-wrapped

@@ -25,17 +25,6 @@ suffix_translated:
 
 .section .text, align=16
 
-// Section number index of the mapped file.
-.export fn __fol_rt_elf_section(trace: ptr, index: u64) -> ptr {
-    mov rax, [rdi + 1696]
-    mov rcx, [rax + 40]
-    add rcx, rax
-    mov rax, rsi
-    shl rax, 6
-    add rax, rcx
-    ret
-}
-
 // Reads hexadecimal digits: rax is the number and rdx the text after it.
 fn read_hex(p: ptr) -> u64 {
     mov rdx, rdi
@@ -62,7 +51,6 @@ fn read_hex(p: ptr) -> u64 {
 // Maps the file that holds a code address: one, or zero when there is none.
 fn map_file(trace: ptr, address: u64) -> u64 {
     push rbx; push rbp; push r12; push r13; push r14
-    sub rsp, 144
     mov rbx, rdi
     mov r12, rsi
     mov rdi, [rbx + 1720]
@@ -107,38 +95,12 @@ fn map_file(trace: ptr, address: u64) -> u64 {
     mov byte ptr [rdx - 1], 0
     mov rsi, rdi
     lea r13, [rdx - 1]
-    mov edi, 2
-    mov edx, 0x80000
-    xor ecx, ecx
-    call @__fol_rt_retry
+    mov rdi, rbx
+    call @__fol_rt_map_image
     mov byte ptr [r13], 10
-    test rax, rax
-    js .missing
-    mov ebp, eax
-    mov edi, eax
-    mov rsi, rsp
-    mov eax, 5
-    syscall
-    mov r13, [rsp + 48]
-    xor edi, edi
-    mov rsi, r13
-    mov edx, 1
-    mov r10d, 2
-    mov r8d, ebp
-    xor r9d, r9d
-    mov eax, 9
-    syscall
-    mov r14, rax
-    mov edi, ebp
-    call @__fol_rt_close
-    test r14, r14
-    js .missing
-    mov [rbx + 1696], r14
-    mov [rbx + 1704], r13
-    cmp r13, 64
-    jb .unmap
-    cmp dword ptr [r14], 0x464c457f
-    jne .unmap
+    test eax, eax
+    jz .missing
+    mov r14, [rbx + 1696]
     // The loaded segment with this position gives its address.
     movzx ecx, word ptr [r14 + 56]
     mov rdx, [r14 + 32]
@@ -163,20 +125,11 @@ fn map_file(trace: ptr, address: u64) -> u64 {
     jmp .done
 .unmap:
     mov rdi, rbx
-    call @unmap_file
+    call @__fol_rt_unmap_image
 .missing:
     xor eax, eax
 .done:
-    add rsp, 144
     pop r14; pop r13; pop r12; pop rbp; pop rbx
-    ret
-}
-
-fn unmap_file(trace: ptr) -> void {
-    mov rsi, [rdi + 1704]
-    mov rdi, [rdi + 1696]
-    mov eax, 11
-    syscall
     ret
 }
 
@@ -377,7 +330,7 @@ fn append_frame(trace: ptr, number: u64, name: ptr, len: u64) -> void {
     call @__fol_rt_step_out
     mov r14d, eax
     mov rdi, rbx
-    call @unmap_file
+    call @__fol_rt_unmap_image
     test r14d, r14d
     jz .store
     inc r13d

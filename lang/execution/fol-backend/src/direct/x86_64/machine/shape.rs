@@ -5,6 +5,7 @@ use super::passes::{flags_live_in, flags_needed};
 use super::select::{end_of, inputs};
 use super::ssa::{loops, prune, rename, split_edges, Loop, Order};
 use super::table::HashSet;
+use asma::diag::Span;
 
 /// Copies small blocks that end in a branch to the ends of the blocks before
 /// them where the branch is likely to become simpler there. Loops come to test
@@ -1059,9 +1060,9 @@ pub fn sink_results(code: &mut Code) {
     }
 }
 
-/// Lets equal faults that read nothing share one block.
+/// Lets equal faults of one source place that read nothing share one block.
 pub fn share_faults(code: &mut Code) {
-    let mut known: Vec<(Arg, u32)> = Vec::new();
+    let mut known: Vec<(Arg, Option<Span>, u32)> = Vec::new();
     for at in 1..code.blocks.len() {
         let block = &code.blocks[at];
         let [call] = &block.ins[..] else {
@@ -1075,8 +1076,12 @@ pub fn share_faults(code: &mut Code) {
         if !is_fault || !matches!(call.args[0], Arg::Symbol(_)) {
             continue;
         }
-        let Some(&(_, first)) = known.iter().find(|(target, _)| *target == call.args[0]) else {
-            known.push((call.args[0], at as u32));
+        let place = call.fixed.as_ref().and_then(|fixed| fixed.place);
+        let same = |(target, from, _): &&(Arg, Option<Span>, u32)| {
+            *target == call.args[0] && *from == place
+        };
+        let Some(&(_, _, first)) = known.iter().find(same) else {
+            known.push((call.args[0], place, at as u32));
             continue;
         };
         for pred in std::mem::take(&mut code.blocks[at].preds) {

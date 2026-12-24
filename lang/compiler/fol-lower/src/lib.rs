@@ -22,7 +22,7 @@ pub use control::{
     LoweredBinaryOp, LoweredBlock, LoweredForeignCall, LoweredInstr, LoweredInstrKind,
     LoweredLinearKind, LoweredLocal, LoweredOperand, LoweredPlaceProj, LoweredQuery,
     LoweredQueryRelation, LoweredRoutine, LoweredSwitchCase, LoweredTerminator, LoweredUnaryOp,
-    RelationOp,
+    RelationOp, SourcePlace,
 };
 pub use errors::{LoweringError, LoweringErrorKind};
 pub use ids::{

@@ -2,7 +2,7 @@ use crate::{
     control::{LoweredInstr, LoweredInstrKind, LoweredLocal, LoweredOperand},
     ids::{LoweredBlockId, LoweredInstrId, LoweredLocalId, LoweredTypeId},
     LoweredGlobalId, LoweredPackage, LoweredRoutine, LoweredRoutineId, LoweringError,
-    LoweringErrorKind,
+    LoweringErrorKind, SourcePlace,
 };
 use fol_parser::ast::{AstNode, Literal};
 use fol_resolver::{
@@ -535,6 +535,8 @@ pub(crate) struct RoutineCursor<'a> {
     /// Set for a block or statement whose value is taken, with the type that
     /// the value has to have where one is known.
     pub(crate) taken_value: Option<Option<LoweredTypeId>>,
+    /// Where the code that is being lowered stands in the source.
+    pub(crate) place: Option<SourcePlace>,
 }
 
 #[derive(Debug, Clone)]
@@ -606,6 +608,28 @@ impl<'a> RoutineCursor<'a> {
             taken_value: None,
             anonymous_routines: Vec::new(),
             next_routine_index: 0,
+            place: None,
+        }
+    }
+
+    /// Moves to the place of a node, if it is known, and returns the last place.
+    pub(crate) fn enter_node(
+        &mut self,
+        typed_package: &fol_typecheck::TypedPackage,
+        node: &AstNode,
+    ) -> Option<SourcePlace> {
+        const NESTED: usize = 8;
+        let syntax = typed_package.program.resolved().syntax();
+        let origin = first_syntax_id(node, NESTED).and_then(|id| syntax.syntax_index.origin(id));
+        let place = origin.and_then(|origin| {
+            Some(SourcePlace {
+                file: origin.file.clone()?,
+                line: u32::try_from(origin.line).ok()?,
+            })
+        });
+        match place {
+            Some(place) => self.place.replace(place),
+            None => self.place.clone(),
         }
     }
 
@@ -973,6 +997,7 @@ impl<'a> RoutineCursor<'a> {
             kind,
         });
         self.next_instr_index += 1;
+        self.routine.set_place(instr_id, self.place.clone());
         let Some(block) = self.routine.blocks.get_mut(self.block_id) else {
             return Err(LoweringError::with_kind(
                 LoweringErrorKind::InvalidInput,
@@ -1139,6 +1164,19 @@ impl<'a> RoutineCursor<'a> {
             ),
         ))
     }
+}
+
+/// The syntax node of a node or of the first one within it that has one.
+fn first_syntax_id(node: &AstNode, nested: usize) -> Option<fol_parser::ast::SyntaxNodeId> {
+    let mut found = node.syntax_id();
+    if found.is_none() && nested > 0 {
+        node.for_each_child(&mut |child| {
+            if found.is_none() {
+                found = first_syntax_id(child, nested - 1);
+            }
+        });
+    }
+    found
 }
 
 pub(crate) fn canonical_symbol_key(

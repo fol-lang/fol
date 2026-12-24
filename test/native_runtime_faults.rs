@@ -44,8 +44,12 @@ fn run(source: &str, arguments: &[&str]) -> Output {
     Command::new(program).output().expect("run the program")
 }
 
-/// Runs both builds, which have to print the texts and end with status 101.
+/// Runs both builds, which have to print the texts and end with status 101. The
+/// message names the line that `@` marks in the source.
 fn faults(source: &str, printed: &str, message: &str) {
+    let line = source.split('@').next().expect("text").lines().count();
+    let message = format!("fol runtime fault: {message}\n  at src/main.fol:{line}\n");
+    let source = &source.replace('@', "");
     for arguments in [&[][..], &["--release"]] {
         let output = run(source, arguments);
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
@@ -55,12 +59,12 @@ fn faults(source: &str, printed: &str, message: &str) {
     }
 }
 
-const OVERFLOW: &str = "fol runtime fault: stack overflow\n";
+const OVERFLOW: &str = "stack overflow";
 
 const DEEP: &str = r#"
 fun[] deep(n: int): int = {
     if (n == 0) { return 0; };
-    return 1 + deep(n - 1) * 3 % 7;
+    return 1 + @deep(n - 1) * 3 % 7;
 };
 "#;
 
@@ -80,8 +84,7 @@ pro[] main(): int = {
 fn a_stack_overflow_inside_the_runtime_is_reported() {
     let source = r#"
 fun[] deep(n: int, text: str): int = {
-    var longer: str = text + "x";
-    return 1 + deep(n + 1, longer) % 7;
+    return 1 + deep(n + 1, @text + "x") % 7;
 };
 pro[] main(): int = {
     .write("part");
@@ -121,8 +124,126 @@ pro[] main(): int = {
     return 0;
 };
 "#;
+    let source = format!("{DEEP}{main}").replace('@', "");
     for arguments in [&[][..], &["--release"]] {
-        let output = run(&format!("{DEEP}{main}"), arguments);
+        let output = run(&source, arguments);
         assert_eq!(output.status.code(), Some(0), "{output:?}");
     }
+}
+
+#[test]
+fn a_fault_names_its_line() {
+    let cases = [
+        (
+            r#"
+pro[] main(): int = {
+    var count: int = 64;
+    .write("part");
+    return @.shl(1, count);
+};
+"#,
+            "shift out of range: the count is 64",
+        ),
+        (
+            r#"
+pro[] main(): int = {
+    var value: int = 0 - 1;
+    .write("part");
+    return @.chr_to_int(.int_to_chr(value));
+};
+"#,
+            "invalid Unicode code point: -1",
+        ),
+        (
+            r#"
+pro[] main(): int = {
+    var items: vec[int] = {1, 2, 3};
+    var place: int = 3;
+    .write("part");
+    return @items[place];
+};
+"#,
+            "index out of bounds: the len is 3 but the index is 3",
+        ),
+        (
+            r#"
+pro[] main(): int = {
+    var items: vec[int] = {1, 2, 3};
+    var place: int = 7;
+    .write("part");
+    @items.insert_at(place, 4);
+    return 0;
+};
+"#,
+            "insert index out of bounds: the len is 3 but the index is 7",
+        ),
+        (
+            r#"
+fun[] third(items: vec[int], by: int): int = {
+    var kept: int = items[0];
+    return kept
+        + items[1]
+        + @items[2] / by;
+};
+pro[] main(): int = {
+    .write("part");
+    return third({1, 2, 3}, 0);
+};
+"#,
+            "division by zero",
+        ),
+        (
+            r#"
+fun[] twice(n: int): int = {
+    return @n
+        + n;
+};
+pro[] main(): int = {
+    .write("part");
+    return twice(9223372036854775807);
+};
+"#,
+            "integer arithmetic overflowed",
+        ),
+        (
+            r#"
+pro[] main(): int = {
+    .write("part");
+    @panic "gave up";
+};
+"#,
+            "gave up",
+        ),
+        (
+            r#"
+pro[] main(): int = {
+    var count: int = 3;
+    .write("part");
+    @assert count == 2, "not two";
+    return 0;
+};
+"#,
+            "assertion failed: not two",
+        ),
+    ];
+    for (source, message) in cases {
+        faults(source, "part", message);
+    }
+}
+
+#[test]
+fn a_fault_in_a_task_names_its_line() {
+    let source = r#"
+fun[] item(items: vec[int], place: int): int = {
+    return @items[place];
+};
+pro[] main(): int = {
+    .write("part");
+    var items: vec[int] = {1};
+    var task: evt[int] = item(items, 4) | async;
+    return task | await;
+};
+"#;
+    let message = "index out of bounds: the len is 1 but the index is 4";
+    faults(source, "part", message);
 }

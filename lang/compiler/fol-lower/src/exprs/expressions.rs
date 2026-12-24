@@ -639,7 +639,8 @@ pub(crate) fn lower_expression_observed(
 ) -> Result<LoweredValue, LoweringError> {
     // Expression lowering recurses with the AST; grow the stack in segments
     // so deep (but legal) nesting cannot overflow worker-thread stacks.
-    fol_stack::maybe_grow(256 * 1024, 4 * 1024 * 1024, || {
+    let outer = cursor.enter_node(typed_package, node);
+    let lowered = fol_stack::maybe_grow(256 * 1024, 4 * 1024 * 1024, || {
         lower_expression_observed_inner(
             typed_package,
             type_table,
@@ -652,7 +653,9 @@ pub(crate) fn lower_expression_observed(
             expected_type,
             node,
         )
-    })
+    });
+    cursor.place = outer;
+    lowered
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3070,6 +3073,7 @@ pub(crate) fn lower_anonymous_routine(
     })?;
     let mut anon_cursor = RoutineCursor::new(&mut anon_routine, entry_block);
     anon_cursor.next_routine_index = cursor.next_routine_index;
+    anon_cursor.place = cursor.place.clone();
     anon_cursor.routine.body_result = lower_body_sequence(
         typed_package,
         type_table,

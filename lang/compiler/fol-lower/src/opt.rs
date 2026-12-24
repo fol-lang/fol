@@ -620,7 +620,7 @@ fn collect_term_reads(term: &LoweredTerminator, out: &mut Vec<LoweredLocalId>) {
         LoweredTerminator::Switch { scrutinee, .. } => out.push(*scrutinee),
         LoweredTerminator::Return { value }
         | LoweredTerminator::Report { value }
-        | LoweredTerminator::Panic { value } => {
+        | LoweredTerminator::Panic { value, .. } => {
             if let Some(l) = value {
                 out.push(*l);
             }
@@ -818,7 +818,7 @@ fn mark_term_reads(term: &LoweredTerminator, used: &mut [bool]) {
         LoweredTerminator::Switch { scrutinee, .. } => mark(*scrutinee, used),
         LoweredTerminator::Return { value }
         | LoweredTerminator::Report { value }
-        | LoweredTerminator::Panic { value } => {
+        | LoweredTerminator::Panic { value, .. } => {
             if let Some(local) = value {
                 mark(*local, used);
             }

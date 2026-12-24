@@ -855,10 +855,11 @@ A failing assert produces a normal runtime fault:
 
 ```text
 fol runtime fault: assertion failed: a ledger total went negative
+  at src/main.fol:12
 ```
 
-Every runtime fault of an ordinary program has this form: the message on
-standard error, then exit status 101, whichever task faulted.
+Every runtime fault of an ordinary program has this form: the message and
+its source line on standard error, then exit status 101, whichever task faulted.
 
 The bare form works in every capability model. The message form takes a `str`
 and so needs `memo`, since `str` does not exist below it.

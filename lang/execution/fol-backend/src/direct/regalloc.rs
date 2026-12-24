@@ -2165,7 +2165,7 @@ fn disqualify_for_term(
                 }
             }
         }
-        LoweredTerminator::Report { value } | LoweredTerminator::Panic { value } => {
+        LoweredTerminator::Report { value } | LoweredTerminator::Panic { value, .. } => {
             if let Some(val_id) = value {
                 gpr_disq.insert(*val_id);
                 xmm_disq.insert(*val_id);

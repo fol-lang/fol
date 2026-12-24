@@ -92,8 +92,8 @@ checks. `release-fast` also drops the remaining overflow checks on `+`, `-`, and
 `*`; see [Optimize](../055_build/400_options.md#optimize). Call sites to
 `fun[req = ...]` routines are statically verified by default.
 
-In every profile, a panic or runtime fault prints `fol runtime fault: ...` to
-standard error and ends the program with exit status 101.
+In every profile, a panic or runtime fault prints `fol runtime fault: ...` and
+its source line to standard error and ends the program with exit status 101.
 
 Use `code` for:
 
