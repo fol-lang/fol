@@ -176,13 +176,14 @@ const EXHAUSTED: &[Case<Api>] = &[
     }),
 ];
 
-/// Blocks the compiled program asked for, inside an attempt and outside one.
+/// Blocks the compiled program asked for, inside an attempt and outside one,
+/// with the message of the fault that is reported.
 const BLOCKS: &[(&str, bool, &str)] = &[
-    ("block", false, "allocation failed"),
-    ("contained block", true, "allocation failed"),
-    ("grown block", false, "reallocation failed"),
-    ("contained grown block", true, "reallocation failed"),
-    ("contained vector", true, "reallocation failed"),
+    ("block", false, "allocation failed: the size is #"),
+    ("contained block", true, ""),
+    ("grown block", false, "reallocation failed: the size is #"),
+    ("contained grown block", true, ""),
+    ("contained vector", true, ""),
 ];
 
 const BLOCK_CASES: &[Case<Api>] = &[
@@ -351,13 +352,15 @@ fn thread_child() {
 
 /// The text of a failed allocation with its size replaced.
 fn without_size(stderr: &str) -> String {
-    let text: String = stderr
-        .chars()
-        .map(|letter| if letter.is_ascii_digit() { '#' } else { letter })
-        .collect();
-    text.replace("##", "#")
-        .replace("##", "#")
-        .replace("##", "#")
+    let mut text = String::new();
+    for letter in stderr.chars() {
+        match letter.is_ascii_digit() {
+            true if text.ends_with('#') => {}
+            true => text.push('#'),
+            false => text.push(letter),
+        }
+    }
+    text
 }
 
 /// State that cannot grow aborts the process, with an attempt around it or not.
@@ -384,7 +387,7 @@ fn exhausted_blocks_fault() {
             false => (101, format!("fol runtime fault: {text}\n")),
         };
         assert_eq!(actual.code, Some(code), "{case}: {actual:?}");
-        assert_eq!(actual.stderr, expected, "{case}");
+        assert_eq!(without_size(&actual.stderr), expected, "{case}");
     }
 }
 

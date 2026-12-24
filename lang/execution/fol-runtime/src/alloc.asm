@@ -7,9 +7,9 @@ msg_align:
 msg_layout:
     .ascii "fol runtime fault: invalid allocation layout\0"
 msg_failed:
-    .ascii "fol runtime fault: allocation failed\0"
+    .ascii "fol runtime fault: allocation failed: the size is \0"
 msg_realloc_failed:
-    .ascii "fol runtime fault: reallocation failed\0"
+    .ascii "fol runtime fault: reallocation failed: the size is \0"
 msg_memory:
     .ascii "memory allocation of \0"
 msg_bytes_failed:
@@ -103,15 +103,16 @@ fn new_block(size: u64, align: u64, zero: u64) -> ptr {
     jae .checked
     test rax, $align
     jnz .checked
-    sub rsp, 8
+    push $size
     call @__fol_rt_heap_alloc
-    add rsp, 8
+    pop rsi
     test rax, rax
     jz .refused
     ret
 .refused:
+    xor edx, edx
     lea rdi, [rip + @msg_failed]
-    jmp @__fol_rt_fault
+    jmp @__fol_rt_fault_i128
 .checked:
     push rbx
     push r12
@@ -138,8 +139,10 @@ fn new_block(size: u64, align: u64, zero: u64) -> ptr {
     pop rbx
     ret
 .failed:
+    mov rsi, rbx
+    xor edx, edx
     lea rdi, [rip + @msg_failed]
-    call @__fol_rt_fault
+    call @__fol_rt_fault_i128
     jmp .done
 }
 
@@ -213,15 +216,16 @@ fn resized_block(p: ptr, old_size: u64, new_size: u64, align: u64, zero: u64) ->
     jnz .checked
     test $p, $p
     jz .checked
-    sub rsp, 8
+    push $new_size
     call @__fol_rt_heap_resize
-    add rsp, 8
+    pop rsi
     test rax, rax
     jz .refused
     ret
 .refused:
+    xor edx, edx
     lea rdi, [rip + @msg_realloc_failed]
-    jmp @__fol_rt_fault
+    jmp @__fol_rt_fault_i128
 .checked:
     push rbx; push r12; push r13; push r14; push r15
     mov rbx, $p
@@ -266,8 +270,10 @@ fn resized_block(p: ptr, old_size: u64, new_size: u64, align: u64, zero: u64) ->
     pop r15; pop r14; pop r13; pop r12; pop rbx
     ret
 .failed:
+    mov rsi, r13
+    xor edx, edx
     lea rdi, [rip + @msg_realloc_failed]
-    call @__fol_rt_fault
+    call @__fol_rt_fault_i128
     jmp .done
 }
 

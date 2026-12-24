@@ -4,8 +4,6 @@
 .section .rodata, align=8
 msg_div_zero:
     .ascii "fol runtime fault: division by zero\0"
-msg_mod_zero:
-    .ascii "fol runtime fault: modulo by zero\0"
 msg_div_over:
     .ascii "fol runtime fault: integer division overflowed\0"
 msg_rem_over:
@@ -220,7 +218,7 @@ fn __fol_idivmod128(a_lo: u64, a_hi: i64, b_lo: u64, b_hi: i64) -> u64 {
     jmp @__fol_store128
 .by_zero:
     pop rbx
-    lea rdi, [rip + @msg_mod_zero]
+    lea rdi, [rip + @msg_div_zero]
     jmp @__fol_rt_fault
 }
 
@@ -289,7 +287,7 @@ fn __fol_i128_div_overflows(a_lo: u64, a_hi: i64, b_lo: u64, b_hi: i64) -> u64 {
     jmp @__fol_store128
 .by_zero:
     pop rbx
-    lea rdi, [rip + @msg_mod_zero]
+    lea rdi, [rip + @msg_div_zero]
     jmp @__fol_rt_fault
 .overflow:
     pop rbx

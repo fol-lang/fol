@@ -4,7 +4,7 @@ fol runtime fault: invalid alignment
 
 [alloc_huge]
 exit 101
-fol runtime fault: allocation failed
+fol runtime fault: allocation failed: the size is 1152921504606846976
 
 [alloc_layout]
 exit 101
@@ -216,7 +216,7 @@ fol runtime fault: integer remainder overflowed
 
 [i128_mod_zero]
 exit 101
-fol runtime fault: modulo by zero
+fol runtime fault: division by zero
 
 [i128_pow_negative]
 exit 101
@@ -338,7 +338,7 @@ fol runtime fault: weak reference count overflow
 
 [realloc_huge]
 exit 101
-fol runtime fault: reallocation failed
+fol runtime fault: reallocation failed: the size is 1152921504606846976
 
 [rec_contains_null]
 exit 101
@@ -438,7 +438,7 @@ fol runtime fault: division by zero
 
 [u128_mod_zero]
 exit 101
-fol runtime fault: modulo by zero
+fol runtime fault: division by zero
 
 [u128_pow_over]
 exit 101

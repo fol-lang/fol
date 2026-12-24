@@ -435,10 +435,8 @@ pub fn emit_runtime_hook(
             em.b.emit2("cmp", Operand::Reg(reg64(RCX)), Operand::Imm(64));
             let ok_lbl = em.b.fresh_label("sh_ok");
             em.b.jcc_label("jb", ok_lbl.clone());
-            let msg_sym = ctx.intern_str(b"shift out of range");
-            em.b.lea_sym(RDI, msg_sym);
-            em.b.mov_ri(RSI, 18);
-            em.b.call_sym(ctx.trap_symbol("fol_rt_panic_msg"));
+            em.b.mov_rr(RDI, RCX);
+            em.b.call_sym(ctx.trap_symbol("fol_rt_panic_shift"));
             em.b.emit0("ud2");
             em.b.label(ok_lbl);
             if let Some(res_id) = res {
@@ -667,10 +665,8 @@ pub fn emit_runtime_hook(
             em.b.emit2("cmp", Operand::Reg(reg64(RCX)), Operand::Imm(0x0800));
             em.b.jcc_label("jae", ok_lbl.clone());
             em.b.label(bad_lbl);
-            let msg_sym = ctx.intern_str(b"invalid Unicode code point");
-            em.b.lea_sym(RDI, msg_sym);
-            em.b.mov_ri(RSI, 26);
-            em.b.call_sym(ctx.trap_symbol("fol_rt_panic_msg"));
+            em.b.mov_rr(RDI, RAX);
+            em.b.call_sym(ctx.trap_symbol("fol_rt_panic_code_point"));
             em.b.emit0("ud2");
             em.b.label(ok_lbl);
             if let Some(res_id) = res {
