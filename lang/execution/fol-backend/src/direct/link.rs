@@ -224,14 +224,15 @@ fn c_driver(target: &ResolvedTarget) -> BackendResult<String> {
 /// What a reader needs when the C compiler that links could not be started.
 fn missing_c_driver(target: &ResolvedTarget, cc: &str, error: &std::io::Error) -> String {
     let triple = target.rust_target_triple();
-    let variable = if target.runs_on_host().unwrap_or(false) {
-        "CC".to_string()
+    let own = format!("CC_{}", triple.replace('-', "_"));
+    let way_out = if target.runs_on_host().unwrap_or(false) {
+        format!("install 'cc', or set CC to one, or {own} for this target alone")
     } else {
-        format!("CC_{}", triple.replace('-', "_"))
+        format!("set {own} to one")
     };
     format!(
         "no C compiler for '{triple}' was found: '{cc}' did not start ({error}); \
-         a program is linked with one, so install 'cc' or set {variable} to one"
+         a program is linked with one, so {way_out}"
     )
 }
 
