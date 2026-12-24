@@ -3,7 +3,7 @@
 use super::code::{Alu, Arg, Base, Block, Class, Code, Cond, Ins, Mem, Op, Term, Val, NO_VAL};
 use super::passes::{flags_live_in, flags_needed};
 use super::select::{end_of, inputs};
-use super::ssa::{loops, prune, rename, split_edges, Order};
+use super::ssa::{loops, prune, rename, split_edges, Loop, Order};
 use super::table::HashSet;
 
 /// Copies small blocks that end in a branch to the ends of the blocks before
@@ -683,17 +683,62 @@ pub fn unroll(code: &mut Code) -> Result<bool, String> {
             .iter()
             .map(|&block| code.blocks[block as usize].ins.len() + 1)
             .sum();
-        let Some((test, rounds)) = rounds_of(code, &order, found.header, &found.blocks, &home)
+        let most = MOST_ROUNDS;
+        let Some((test, rounds)) =
+            rounds_of(code, &order, found.header, &found.blocks, &home, most)
         else {
             continue;
         };
-        if rounds > MOST_ROUNDS || rounds * size > MOST_CODE {
+        if rounds * size > MOST_CODE {
             continue;
         }
-        write_out(code, found.header, test, &found.blocks, rounds)?;
+        write_out(code, found.header, test, &found.blocks, rounds, None)?;
         return Ok(true);
     }
     Ok(false)
+}
+
+/// Writes two rounds of short loops after each other when the number of rounds
+/// is known. Only one of the two tests whether the loop ends.
+pub fn double(code: &mut Code) -> Result<bool, String> {
+    const FEWEST_ROUNDS: usize = 8;
+    const MOST_ROUNDS: usize = 1 << 14;
+    const MOST_CODE: usize = 40;
+    const MOST_LOOPS: usize = 32;
+    split_edges(code);
+    prune(code);
+    let order = Order::new(code);
+    let headers: Vec<u32> = loops(code, &order).iter().map(|one| one.header).collect();
+    let mut changed = false;
+    for &header in headers.iter().take(MOST_LOOPS) {
+        let order = Order::new(code);
+        let all = loops(code, &order);
+        let Some(found) = all.iter().find(|one| one.header == header) else {
+            continue;
+        };
+        let holds_other = |one: &Loop| one.header != header && found.blocks.contains(&one.header);
+        let body = found
+            .blocks
+            .iter()
+            .flat_map(|&block| &code.blocks[block as usize].ins);
+        let is_short = body.clone().count() <= MOST_CODE;
+        if !is_short || body.clone().any(|ins| ins.op == Op::Call) || all.iter().any(holds_other) {
+            continue;
+        }
+        let mut home = vec![u32::MAX; code.values()];
+        for (at, block) in code.blocks.iter().enumerate() {
+            for ins in &block.ins {
+                ins.each_def(|val| home[val as usize] = at as u32);
+            }
+        }
+        let counted = rounds_of(code, &order, header, &found.blocks, &home, MOST_ROUNDS);
+        if let Some((test, rounds @ FEWEST_ROUNDS..)) = counted {
+            let kept = (rounds - 1) % 2;
+            write_out(code, header, test, &found.blocks, 2, Some(kept))?;
+            changed = true;
+        }
+    }
+    Ok(changed)
 }
 
 /// The block that ends a loop and the number of rounds it starts.
@@ -703,6 +748,7 @@ fn rounds_of(
     header: u32,
     blocks: &[u32],
     home: &[u32],
+    most: usize,
 ) -> Option<(u32, usize)> {
     let head = &code.blocks[header as usize];
     let [one, two] = head.preds[..] else {
@@ -720,7 +766,10 @@ fn rounds_of(
     blocks
         .iter()
         .filter(|&&test| order.dominates(test, head.preds[latch]))
-        .find_map(|&test| Some((test, rounds_until(code, header, latch, blocks, home, test)?)))
+        .find_map(|&test| {
+            let rounds = rounds_until(code, header, latch, blocks, home, test, most)?;
+            Some((test, rounds))
+        })
 }
 
 /// The number of rounds after which a test leaves the loop.
@@ -731,8 +780,8 @@ fn rounds_until(
     blocks: &[u32],
     home: &[u32],
     test: u32,
+    most: usize,
 ) -> Option<usize> {
-    const MOST: usize = 64;
     let head = &code.blocks[header as usize];
     let before = 1 - latch;
     let block = &code.blocks[test as usize];
@@ -789,7 +838,7 @@ fn rounds_until(
         return None;
     }
     let mut now = start;
-    for round in 1..=MOST {
+    for round in 1..=most {
         let holds = super::passes::decide(Op::Cmp, 64, now.wrapping_add(ahead), limit, cond)?;
         if holds != stays {
             return Some(round);
@@ -799,13 +848,15 @@ fn rounds_until(
     None
 }
 
-/// Puts the rounds of a loop one after the other.
+/// Puts the rounds of a loop one after the other. They repeat when one of them
+/// is given that keeps its test.
 fn write_out(
     code: &mut Code,
     header: u32,
     test: u32,
     blocks: &[u32],
     rounds: usize,
+    kept: Option<usize>,
 ) -> Result<(), String> {
     let mut vars: Vec<Val> = Vec::new();
     for &block in blocks {
@@ -855,6 +906,11 @@ fn write_out(
             _ => block,
         }
     };
+    if kept.is_some() {
+        code.blocks[header as usize]
+            .preds
+            .push(copy_of(latch, rounds - 1));
+    }
     for round in 0..rounds {
         for (&block, original) in blocks.iter().zip(&originals) {
             let at = copy_of(block, round);
@@ -872,12 +928,14 @@ fn write_out(
                 }
             }
             let is_last = round + 1 == rounds;
-            if block == test {
+            if block == test && kept != Some(round) {
+                let is_last = is_last && kept.is_none();
                 let to = if is_last { leave } else { copy_of(stay, round) };
                 code.blocks[at as usize].term = Term::Jump(to);
             }
             if block == latch {
                 code.blocks[at as usize].term = match is_last {
+                    true if kept.is_some() => Term::Jump(header),
                     true => Term::Trap,
                     false => Term::Jump(copy_of(header, round + 1)),
                 };

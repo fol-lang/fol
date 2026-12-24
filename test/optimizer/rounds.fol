@@ -1,0 +1,61 @@
+use std: pkg = {"std"};
+
+pro[] up_to_eight(values: vec[int]): int = {
+    var[mut] sum: int = 0;
+    var[mut] i: int = 0;
+    loop (i < 8) { sum = sum * 3 + values[i]; i = i + 1; };
+    return sum + i;
+};
+
+pro[] up_to_forty_one(values: vec[int]): int = {
+    var[mut] sum: int = 0;
+    var[mut] before: int = 5;
+    var[mut] i: int = 0;
+    loop (i < 41) { sum = sum + values[i] * before; before = values[i]; i = i + 1; };
+    return sum * 100 + before + i;
+};
+
+pro[] in_steps(values: vec[int]): int = {
+    var[mut] sum: int = 0;
+    var[mut] i: int = 2;
+    loop (i < 200) { sum = sum + values[i % 50] * i; i = i + 3; };
+    return sum + i;
+};
+
+pro[] downwards(values: vec[int]): int = {
+    var[mut] sum: int = 0;
+    var[mut] i: int = 49;
+    loop (i >= 0) { sum = sum * 2 % 1000003 + values[i]; i = i - 1; };
+    return sum + i;
+};
+
+pro[] until(values: vec[int], end: int): int = {
+    var[mut] i: int = 0;
+    loop (i < 50) {
+        if (values[i] == end) { break; };
+        i = i + 1;
+    };
+    return i;
+};
+
+pro[] too_far(values: vec[int]): int = {
+    var[mut] sum: int = 0;
+    var[mut] i: int = 0;
+    loop (i < 52) { sum = sum + values[i]; i = i + 1; };
+    return sum;
+};
+
+pro[] main(): int = {
+    var[mut] values: vec[int] = {};
+    var[mut] i: int = 0;
+    loop (i < 51) { values.push(i * 7 % 53 - 11); i = i + 1; };
+    .echo(up_to_eight(values));
+    .echo(up_to_forty_one(values));
+    .echo(in_steps(values));
+    .echo(downwards(values));
+    .echo(until(values, 3));
+    .echo(until(values, 10));
+    .echo(until(values, 1000));
+    .echo(too_far(values));
+    return 0;
+};

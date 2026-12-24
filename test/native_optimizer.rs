@@ -145,3 +145,8 @@ fn growing_vectors_keep_their_elements() {
 fn truths_and_bytes_in_records_are_tested() {
     compare("flags.fol", 0);
 }
+
+#[test]
+fn doubled_rounds_end_where_single_ones_do() {
+    compare("rounds.fol", 101);
+}

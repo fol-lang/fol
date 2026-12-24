@@ -208,6 +208,11 @@ pub fn optimize(
         }
         settle(&mut code, false);
     }
+    if shape::double(&mut code)? {
+        tidy(&mut code);
+        passes::merge(&mut code);
+        settle(&mut code, false);
+    }
     if passes::hoist(&mut code) {
         tidy(&mut code);
     }
