@@ -11,6 +11,7 @@ pub fn dispatch_cli(
     cli: &FrontendCli,
     config: &FrontendConfig,
 ) -> FrontendResult<FrontendCommandResult> {
+    require_std_root(cli, config)?;
     if let Some(input) = &cli.input {
         return crate::run_direct_compile(
             &DirectCompileConfig {
@@ -144,6 +145,41 @@ pub fn dispatch_cli(
         Some(FrontendCommand::Complete(command)) => {
             crate::internal_complete_command_with_tokens(&command.tokens)
         }
+    }
+}
+
+/// Refuses a chosen standard library directory that does not exist.
+fn require_std_root(cli: &FrontendCli, config: &FrontendConfig) -> FrontendResult<()> {
+    let roots = match cli.command.as_ref() {
+        Some(FrontendCommand::Code(command)) => match &command.command {
+            CodeSubcommand::Build(command) => Some(&command.roots),
+            CodeSubcommand::Run(command) => Some(&command.roots),
+            CodeSubcommand::Test(command) => Some(&command.roots),
+            CodeSubcommand::Check(command) => Some(&command.roots),
+            CodeSubcommand::Emit(command) => match &command.command {
+                EmitSubcommand::Lowered(emit) => Some(&emit.roots),
+            },
+            CodeSubcommand::Explain(_) => return Ok(()),
+        },
+        Some(FrontendCommand::Pack(command)) => match &command.command {
+            PackSubcommand::Fetch(command) => Some(&command.roots),
+            PackSubcommand::Update(command) => Some(&command.roots),
+        },
+        None if cli.input.is_some() => None,
+        _ => return Ok(()),
+    };
+    let chosen = roots
+        .and_then(|roots| roots.std_root.as_ref().map(std::path::PathBuf::from))
+        .or_else(|| config.std_root_override.clone());
+    match chosen {
+        Some(path)
+            if !fol_package::std_package_root(&path)
+                .join("build.fol")
+                .is_file() =>
+        {
+            Err(crate::fetch::missing_std_root(&path))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -514,8 +550,9 @@ where
         }
         Err(error) => {
             let output = FrontendOutput::new(FrontendOutputConfig::default());
+            let note = cli::advice::parse_error_note(&args, &error);
             let error = FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
-                .with_note("run `fol --help` to inspect the available workflow commands");
+                .with_note(note);
             match output.render_error(&error) {
                 Ok(rendered) => {
                     let _ = writeln!(stderr, "{rendered}");
@@ -528,6 +565,9 @@ where
         }
         Ok(cli) if cli.input.is_some() => {
             let config = crate::frontend_config_from_cli(&cli, None);
+            if let Err(error) = require_std_root(&cli, &config) {
+                return report_error(&error, config.output, stdout);
+            }
             crate::run_direct_compile_with_io(
                 &DirectCompileConfig {
                     input: cli.input.clone().unwrap_or_default(),
@@ -630,20 +670,26 @@ where
                         1
                     }
                 },
-                Err(error) => {
-                    match output.render_error(&error) {
-                        Ok(rendered) => {
-                            let _ = writeln!(stderr, "{rendered}");
-                        }
-                        Err(render_error) => {
-                            let _ = writeln!(stderr, "FrontendInternal: {render_error}");
-                        }
-                    }
-                    // A launched program's own status belongs to the caller;
-                    // everything else is the frontend's own failure.
-                    error.process_exit_code().unwrap_or(1)
-                }
+                Err(error) => report_error(&error, config.output, stderr),
             }
         }
     }
+}
+
+/// Prints an error and returns the status to exit with: the status of a
+/// launched program when there is one, and otherwise 1.
+fn report_error(
+    error: &FrontendError,
+    output: FrontendOutputConfig,
+    stderr: &mut impl std::io::Write,
+) -> i32 {
+    match FrontendOutput::new(output).render_error(error) {
+        Ok(rendered) => {
+            let _ = writeln!(stderr, "{rendered}");
+        }
+        Err(render_error) => {
+            let _ = writeln!(stderr, "FrontendInternal: {render_error}");
+        }
+    }
+    error.process_exit_code().unwrap_or(1)
 }

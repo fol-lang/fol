@@ -485,11 +485,14 @@ fn compile_file_with_axioms(
 ) -> Result<LoweredWorkspace, ()> {
     let path = Path::new(file_path);
     if !path.exists() {
-        diagnostics.add_coded_error(
+        let mut missing = fol_diagnostics::Diagnostic::error(
             FrontendErrorKind::CommandFailed.diagnostic_code(),
             format!("File not found: {}", file_path),
-            None,
         );
+        if path.extension().is_none() && path.components().count() == 1 {
+            missing = missing.with_help(crate::cli::advice::unknown_command_note(file_path));
+        }
+        diagnostics.add_diagnostic(missing);
         return Err(());
     }
 

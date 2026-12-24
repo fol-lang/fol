@@ -163,9 +163,9 @@ where
         .into_iter()
         .map(|a| a.into().into_string().unwrap_or_default())
         .collect();
-    let cli = FrontendCli::try_parse_from(args).map_err(|error| {
+    let cli = FrontendCli::try_parse_from(args.clone()).map_err(|error| {
         FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
-            .with_note("run `fol --help` to inspect the available workflow commands")
+            .with_note(cli::advice::parse_error_note(&args, &error))
     })?;
     let config = frontend_config_from_cli(&cli, None);
     let output = FrontendOutput::new(config.output);
@@ -185,9 +185,9 @@ where
         .into_iter()
         .map(|a| a.into().into_string().unwrap_or_default())
         .collect();
-    let cli = FrontendCli::try_parse_from(args).map_err(|error| {
+    let cli = FrontendCli::try_parse_from(args.clone()).map_err(|error| {
         FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
-            .with_note("run `fol --help` to inspect the available workflow commands")
+            .with_note(cli::advice::parse_error_note(&args, &error))
     })?;
     let config = frontend_config_from_cli(&cli, Some(working_directory.into()));
     let output = FrontendOutput::new(config.output);
