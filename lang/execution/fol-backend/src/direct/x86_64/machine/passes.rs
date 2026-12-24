@@ -617,7 +617,7 @@ pub fn narrow(code: &mut Code) -> bool {
             let result = match ins.op {
                 // The operands of these matter as far as the result does.
                 Op::Phi | Op::Mov | Op::Insert => wide[ins.def as usize],
-                Op::Alu(Alu::And | Alu::Or | Alu::Xor | Alu::Add | Alu::Sub)
+                Op::Alu(Alu::And | Alu::Or | Alu::Xor | Alu::Add | Alu::Sub) | Op::Mul
                     if ins.bits >= 32 && !flags =>
                 {
                     wide[ins.def as usize].max(1)
@@ -654,7 +654,31 @@ pub fn narrow(code: &mut Code) -> bool {
         }
     }
     let mut any = false;
-    for ins in code.blocks.iter_mut().flat_map(|block| &mut block.ins) {
+    let mut cut = vec![false; code.values()];
+    for ins in code.blocks.iter().flat_map(|block| &block.ins) {
+        if let (Op::Zext, 32, Arg::Val(val)) = (ins.op, ins.from, ins.args[0]) {
+            cut[val as usize] = wide[val as usize] <= 32;
+        }
+    }
+    let all = code.blocks.iter_mut().zip(&needed);
+    for (ins, &flags) in all.flat_map(|(block, flags)| block.ins.iter_mut().zip(flags)) {
+        let is_whole = matches!(
+            ins.op,
+            Op::Alu(Alu::And | Alu::Or | Alu::Xor | Alu::Add | Alu::Sub) | Op::Mul
+        );
+        // Arithmetic that is cut to 32 bits right after needs no more of them.
+        if is_whole && ins.bits == 64 && !flags && ins.def != NO_VAL && cut[ins.def as usize] {
+            let loads = ins.args.iter().any(|arg| matches!(arg, Arg::Mem(_)));
+            if !loads && ins.fixed.is_none() {
+                ins.bits = 32;
+                for arg in &mut ins.args {
+                    if let Arg::Imm(imm) = arg {
+                        *imm = signed(*imm, 32);
+                    }
+                }
+                any = true;
+            }
+        }
         let bits = if matches!(ins.op, Op::Set(_)) {
             8
         } else {
