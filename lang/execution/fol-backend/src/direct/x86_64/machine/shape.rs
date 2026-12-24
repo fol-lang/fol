@@ -902,6 +902,9 @@ fn write_out(
     code.blocks[header as usize].ins.drain(..phis);
     code.blocks[header as usize].preds = vec![before];
     set_all(code, latch, &again);
+    for ins in &code.blocks[latch as usize].ins {
+        ins.each_def(|val| vars.push(val));
+    }
     let originals: Vec<Block> = blocks
         .iter()
         .map(|&block| code.blocks[block as usize].clone())
