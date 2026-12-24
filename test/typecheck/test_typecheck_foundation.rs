@@ -2446,7 +2446,7 @@ fn when_cases_require_matching_equality_safe_types() {
                 error.kind() == TypecheckErrorKind::InvalidInput
                     && error
                         .message()
-                        .contains("binary operator 'Eq' is not valid")
+                        .contains("operator '==' does not work on")
                     && error.message().contains(expected_type)
             }),
             "when equality must reject {surface}: {errors:#?}"
@@ -2467,7 +2467,7 @@ fn when_cases_require_matching_equality_safe_types() {
             error.kind() == TypecheckErrorKind::IncompatibleType
                 && error
                     .message()
-                    .contains("when condition expects 'int' but got 'bol'")
+                    .contains("the condition has to be a 'bol' but it is 'int'")
         }),
         "when cases must match the selector type: {errors:#?}"
     );
@@ -7503,7 +7503,7 @@ fn statement_position_expressions_keep_every_operand() {
         errors.iter().any(|error| {
             error
                 .message()
-                .contains("binary operator 'Add' is not valid")
+                .contains("operator '+' does not work on 'int' and 'str'")
         }),
         "the discarded operand must reach typecheck: {errors:#?}"
     );

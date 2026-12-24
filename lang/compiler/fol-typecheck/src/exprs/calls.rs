@@ -122,7 +122,14 @@ pub(crate) fn type_dot_intrinsic_call(
     let entry = select_intrinsic(IntrinsicSurface::DotRootCall, name).map_err(|error| {
         let message = match error.kind {
             IntrinsicSelectionErrorKind::UnknownName => {
-                fol_intrinsics::unknown_intrinsic_message(error.surface, name)
+                let known = fol_intrinsics::intrinsic_registry()
+                    .iter()
+                    .filter(|entry| entry.surface == error.surface)
+                    .map(|entry| entry.name.to_string());
+                let near = fol_resolver::closest_name(name, known)
+                    .map(|near| format!("; did you mean '.{near}(...)'?"))
+                    .unwrap_or_default();
+                fol_intrinsics::unknown_intrinsic_message(error.surface, name) + &near
             }
             IntrinsicSelectionErrorKind::WrongSurface => {
                 format!("'.{name}(...)' is reserved for a different intrinsic surface")
@@ -1440,6 +1447,7 @@ pub(crate) fn type_qualified_function_call(
     path: &QualifiedPath,
     type_args: &[fol_parser::ast::FolType],
     args: &[AstNode],
+    expected_type: Option<CheckedTypeId>,
 ) -> Result<TypedExpr, TypecheckError> {
     let syntax_id = path.syntax_id().ok_or_else(|| {
         TypecheckError::new(
@@ -1494,6 +1502,23 @@ pub(crate) fn type_qualified_function_call(
                     &lowered_args,
                     origin.clone(),
                 )?
+            } else if let Some(instance) =
+                super::helpers::expected_instance(typed, symbol_id, expected_type)
+            {
+                instance
+            } else if has_generic_params {
+                let owner = path.segments[..path.segments.len() - 1].join("::");
+                let error = TypecheckError::new(
+                    TypecheckErrorKind::InvalidInput,
+                    format!(
+                        "the type arguments of '{owner}' are not known here; name them as in '{}::[int](...)'",
+                        path.joined()
+                    ),
+                );
+                return Err(match origin {
+                    Some(origin) => error.with_fallback_origin(origin),
+                    None => error,
+                });
             } else {
                 typed
                     .typed_symbol(symbol_id)
@@ -1526,9 +1551,11 @@ pub(crate) fn type_qualified_function_call(
                 });
             };
             let Some(payload_opt) = variants.get(variant_name).copied() else {
-                let message = format!(
-                    "entry type '{}' does not expose a variant named '{variant_name}'",
-                    describe_type(typed, entry_type)
+                let message = super::helpers::unknown_variant_message(
+                    typed,
+                    entry_type,
+                    variant_name,
+                    &variants,
                 );
                 return Err(match origin {
                     Some(origin) => TypecheckError::with_origin(
@@ -2027,7 +2054,13 @@ fn routine_signature_for_symbol(
         }
         _ => Err(TypecheckError::with_origin(
             TypecheckErrorKind::InvalidInput,
-            format!("resolved routine symbol {} is not callable", symbol_id.0),
+            format!(
+                "'{}' has the type '{}' and cannot be called",
+                resolved
+                    .symbol(symbol_id)
+                    .map_or("this value", |symbol| symbol.name.as_str()),
+                describe_type(typed, type_id)
+            ),
             origin.unwrap_or(SyntaxOrigin {
                 file: None,
                 line: 1,
@@ -2036,6 +2069,47 @@ fn routine_signature_for_symbol(
             }),
         )),
     }
+}
+
+/// The message for a method that the type of a receiver does not have.
+fn unknown_method_message(
+    typed: &TypedProgram,
+    method: &str,
+    object_type: crate::CheckedTypeId,
+) -> Result<String, TypecheckError> {
+    let receiver = super::bindings::owned_or_borrowed_inner(typed, object_type);
+    let mut message = format!(
+        "method '{method}' is not available for the receiver type '{}'",
+        describe_type(typed, receiver)
+    );
+    let apparent = apparent_type_id(typed, receiver)?;
+    if let Some(crate::CheckedType::Record { fields }) = typed.type_table().get(apparent) {
+        if let Some(field_type) = fields.get(method) {
+            let routine_field = matches!(
+                typed
+                    .type_table()
+                    .get(apparent_type_id(typed, *field_type)?),
+                Some(crate::CheckedType::Routine(_))
+            );
+            message.push_str(&if routine_field {
+                format!("; '{method}' is a field that holds a routine: bind it to a name and call that name")
+            } else {
+                format!("; '{method}' is a field, so read it without '(...)'")
+            });
+            return Ok(message);
+        }
+    }
+    let methods = typed.all_typed_symbols().filter_map(|symbol| {
+        let owner = super::bindings::owned_or_borrowed_inner(typed, symbol.receiver_type?);
+        (owner == receiver)
+            .then(|| typed.resolved().symbol(symbol.symbol_id))
+            .flatten()
+            .map(|symbol| symbol.name.clone())
+    });
+    if let Some(closest) = fol_resolver::closest_name(method, methods) {
+        message.push_str(&format!("; did you mean '{closest}'?"));
+    }
+    Ok(message)
 }
 
 fn routine_signature_for_method(
@@ -2279,21 +2353,15 @@ fn routine_signature_for_method(
             }
             Ok(signature)
         }
-        0 => Err(origin.clone().map_or_else(
-            || {
-                TypecheckError::new(
-                    TypecheckErrorKind::InvalidInput,
-                    format!("method '{method}' is not available for the receiver type"),
-                )
-            },
-            |origin| {
-                TypecheckError::with_origin(
-                    TypecheckErrorKind::InvalidInput,
-                    format!("method '{method}' is not available for the receiver type"),
-                    origin,
-                )
-            },
-        )),
+        0 => {
+            let message = unknown_method_message(typed, method, object_type)?;
+            Err(match origin {
+                Some(origin) => {
+                    TypecheckError::with_origin(TypecheckErrorKind::InvalidInput, message, origin)
+                }
+                None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
+            })
+        }
         _ => {
             let _ = generic_receiver_matches;
             let message = format!("method '{method}' is ambiguous for the receiver type");
@@ -2430,7 +2498,13 @@ pub(crate) fn check_call_arguments(
                         &mut generic_bindings,
                         format!("call to '{callee}'"),
                         arg_origin.clone(),
-                    )?;
+                    )
+                    .map_err(|error| match strip_comments(arg) {
+                        AstNode::ContainerLiteral { .. } => error.with_note(&format!(
+                            "; name the element type as in '{callee}::[int](...)', or bind the literal to a typed name first"
+                        )),
+                        _ => error,
+                    })?;
                     deferred_generic_checks.push((param_index, false, actual, arg_origin));
                 } else {
                     ensure_assignable(
@@ -2438,8 +2512,16 @@ pub(crate) fn check_call_arguments(
                         *expected,
                         actual,
                         format!("call to '{callee}'"),
-                        origin.clone(),
-                    )?;
+                        node_origin(resolved, arg).or_else(|| origin.clone()),
+                    )
+                    .map_err(|error| {
+                        match signature.param_names.get(param_index) {
+                            Some(name) if !name.is_empty() => {
+                                error.with_note(&format!(" (parameter '{name}')"))
+                            }
+                            _ => error,
+                        }
+                    })?;
                 }
                 let extracts_sender = matches!(
                     (
@@ -3708,7 +3790,7 @@ fn substitute_generic_type(
             TypecheckError::with_origin(
                 TypecheckErrorKind::Unsupported,
                 format!(
-                    "call to '{callee}' leaves generic parameter '{generic_name}' underconstrained; inference only uses call arguments, so add an argument whose type mentions '{generic_name}' or make the routine stop depending on '{generic_name}' outside the argument list"
+                    "call to '{callee}' leaves generic parameter '{generic_name}' underconstrained; inference only uses call arguments, so name the type as in '{callee}::[int](...)' or add an argument whose type mentions '{generic_name}'"
                 ),
                 origin.unwrap_or(SyntaxOrigin {
                     file: None,
@@ -3988,7 +4070,8 @@ pub(super) fn bind_call_arguments<'a>(
         .any(|arg| matches!(arg, AstNode::NamedArgument { .. }));
     if signature.params.len() != args.len() && !has_named_args && !allow_defaults {
         return Err(call_arity_error(
-            signature.params.len(),
+            signature,
+            allow_defaults,
             args.len(),
             callee,
             origin,
@@ -4004,7 +4087,8 @@ pub(super) fn bind_call_arguments<'a>(
             .any(Option::is_none)
     {
         return Err(call_arity_error(
-            signature.params.len(),
+            signature,
+            allow_defaults,
             args.len(),
             callee,
             origin,
@@ -4037,7 +4121,14 @@ pub(super) fn bind_call_arguments<'a>(
                 else {
                     return Err(TypecheckError::with_origin(
                         TypecheckErrorKind::InvalidInput,
-                        format!("call to '{callee}' does not have a parameter named '{name}'"),
+                        format!(
+                            "call to '{callee}' does not have a parameter named '{name}'{}",
+                            super::helpers::known_names_hint(
+                                name,
+                                "parameters",
+                                signature.param_names.clone()
+                            )
+                        ),
                         origin.clone().unwrap_or(SyntaxOrigin {
                             file: None,
                             line: 1,
@@ -4109,7 +4200,8 @@ pub(super) fn bind_call_arguments<'a>(
                 }
                 if next_positional >= ordered_args.len() {
                     return Err(call_arity_error(
-                        signature.params.len(),
+                        signature,
+                        allow_defaults,
                         args.len(),
                         callee,
                         origin,
@@ -4172,11 +4264,25 @@ pub(super) fn bind_call_arguments<'a>(
 }
 
 fn call_arity_error(
-    expected: usize,
+    signature: &RoutineType,
+    allow_defaults: bool,
     actual: usize,
     callee: &str,
     origin: Option<SyntaxOrigin>,
 ) -> TypecheckError {
+    let expected = signature.params.len();
+    let required = signature
+        .param_defaults
+        .iter()
+        .take(expected)
+        .rposition(Option::is_none)
+        .map_or(0, |last| last + 1);
+    let expected = if allow_defaults && !signature.param_defaults.is_empty() && required < expected
+    {
+        format!("{required} to {expected}")
+    } else {
+        expected.to_string()
+    };
     TypecheckError::with_origin(
         TypecheckErrorKind::InvalidInput,
         format!("call to '{callee}' expects {expected} args but got {actual}"),
@@ -4321,6 +4427,20 @@ pub(crate) fn symbol_type(
                     symbol.name
                 ),
                 symbol.origin.clone().unwrap_or(fallback_origin),
+            ));
+        }
+    }
+
+    if let Some(symbol) = resolved.symbol(symbol_id) {
+        let described = match symbol.kind {
+            SymbolKind::ImportAlias => Some("an imported package"),
+            _ => None,
+        };
+        if let Some(described) = described {
+            return Err(TypecheckError::with_origin(
+                TypecheckErrorKind::InvalidInput,
+                format!("'{}' is {described}, not a value", symbol.name),
+                fallback_origin,
             ));
         }
     }

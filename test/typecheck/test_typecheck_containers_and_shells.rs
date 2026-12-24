@@ -341,7 +341,7 @@ fn operator_typing_rejects_invalid_scalar_pairs_and_pointer_operators() {
             error.kind() == TypecheckErrorKind::InvalidInput
                 && error
                     .message()
-                    .contains("binary operator 'Add' is not valid")
+                    .contains("operator '+' does not work on 'bol' and 'int'")
         }),
         "Expected an invalid arithmetic-operator diagnostic, got: {errors:?}"
     );
@@ -350,7 +350,7 @@ fn operator_typing_rejects_invalid_scalar_pairs_and_pointer_operators() {
             error.kind() == TypecheckErrorKind::InvalidInput
                 && error
                     .message()
-                    .contains("binary operator 'And' is not valid")
+                    .contains("operator 'and' does not work on 'int' and 'int'")
         }),
         "Expected an invalid logical-operator diagnostic, got: {errors:?}"
     );

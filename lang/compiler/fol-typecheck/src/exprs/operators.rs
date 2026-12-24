@@ -298,8 +298,21 @@ pub(crate) fn type_binary_op(
     // one-character text literal is a `chr`, so `text == "a"` was rejected for
     // comparing a `str` with a `chr` even though `text + "a"` was accepted. Only
     // literal operands are reshaped; anything else types exactly as before.
-    let left_is_literal = matches!(super::helpers::strip_comments(left), AstNode::Literal(_));
-    let right_is_literal = matches!(super::helpers::strip_comments(right), AstNode::Literal(_));
+    let left_is_literal = super::helpers::is_constant_operand(left);
+    let right_is_literal = super::helpers::is_constant_operand(right);
+    let destination = expected_type
+        .map(|expected| super::literals::stored_value_type(typed, expected))
+        .filter(|stored| {
+            super::helpers::is_arithmetic(op)
+                && matches!(
+                    typed.type_table().get(*stored),
+                    Some(CheckedType::Builtin(
+                        crate::BuiltinType::Int(_)
+                            | crate::BuiltinType::Float(_)
+                            | crate::BuiltinType::Str
+                    ))
+                )
+        });
     let type_operand = |typed: &mut TypedProgram,
                         node: &AstNode,
                         shape: Option<crate::CheckedTypeId>|
@@ -325,8 +338,9 @@ pub(crate) fn type_binary_op(
         let left_expr = type_operand(typed, left, shape)?;
         (left_expr, right_expr)
     } else {
-        let left_expr = type_operand(typed, left, None)?;
-        let right_expr = type_operand(typed, right, None)?;
+        let shape = destination.filter(|_| left_is_literal && right_is_literal);
+        let left_expr = type_operand(typed, left, shape)?;
+        let right_expr = type_operand(typed, right, shape)?;
         (left_expr, right_expr)
     };
     let left_type =
@@ -717,7 +731,17 @@ pub(crate) fn type_pipe_or(
         return result;
     }
 
-    let fallback = type_node_with_expectation(typed, resolved, context, right, Some(success_type))?;
+    let fallback = match stripped_right {
+        AstNode::Block { statements, .. } => super::type_inline_body(
+            typed,
+            resolved,
+            context,
+            statements,
+            true,
+            Some(success_type),
+        )?,
+        _ => type_node_with_expectation(typed, resolved, context, right, Some(success_type))?,
+    };
     let fallback = plain_value_expr(
         typed,
         context,

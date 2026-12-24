@@ -596,17 +596,17 @@ fn when_result_typing_rejects_branch_type_mismatches() {
         "var yes: int = 1;\n\
          var no: bol = false;\n\
          fun[] demo(flag: bol): int = {\n\
-             when(flag) {\n\
-                 case(true) { yes }\n\
+             return when(flag) {\n\
+                 is (true) { yes }\n\
                  * { no }\n\
-             }\n\
+             };\n\
          };\n",
     )]);
 
     assert!(
         errors.iter().any(|error| {
             error.kind() == TypecheckErrorKind::IncompatibleType
-                && error.message().contains("when branch expects")
+                && error.message().contains("when branch expects 'int' but got 'bol'")
         }),
         "Expected a when-branch mismatch diagnostic, got: {errors:?}"
     );
@@ -1191,7 +1191,7 @@ fn entry_value_typing_rejects_unknown_variants() {
             error.kind() == TypecheckErrorKind::InvalidInput
                 && error
                     .message()
-                    .contains("entry receiver does not expose a variant named 'BLACK'")
+                    .contains("entry type 'Color' does not expose a variant named 'BLACK'")
         }),
         "Expected an unknown-entry-variant diagnostic, got: {errors:?}"
     );

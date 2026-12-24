@@ -1006,8 +1006,9 @@ impl<'a> Lowering<'a> {
                     BinaryOperator::Div => ArithOp::Div,
                     BinaryOperator::Mod => ArithOp::Rem,
                     _ => {
+                        let op = crate::exprs::helpers::binary_operator_text(op);
                         return Err(outside(format!(
-                            "'{op:?}' has no rule reading; clause arithmetic is '+', '-', '*', '/', and '%' on integers"
+                            "'{op}' has no rule reading; clause arithmetic is '+', '-', '*', '/', and '%' on integers"
                         )))
                     }
                 };

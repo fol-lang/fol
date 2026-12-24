@@ -1495,26 +1495,20 @@ pub(crate) fn type_record_init(
     for field in fields {
         let field_origin = node_origin(resolved, &field.value);
         let Some(field_type) = expected_fields.get(&field.name).copied() else {
-            return Err(field_origin.clone().map_or_else(
-                || {
-                    TypecheckError::new(
-                        TypecheckErrorKind::InvalidInput,
-                        format!(
-                            "record initializer does not define a field named '{}'",
-                            field.name
-                        ),
+            return Err(super::helpers::with_node_origin(
+                resolved,
+                &field.value,
+                TypecheckErrorKind::InvalidInput,
+                format!(
+                    "the record type '{}' does not define a field named '{}'{}",
+                    describe_type(typed, expected_type),
+                    field.name,
+                    super::helpers::known_names_hint(
+                        &field.name,
+                        "fields",
+                        expected_fields.keys().cloned().collect()
                     )
-                },
-                |origin| {
-                    TypecheckError::with_origin(
-                        TypecheckErrorKind::InvalidInput,
-                        format!(
-                            "record initializer does not define a field named '{}'",
-                            field.name
-                        ),
-                        origin,
-                    )
-                },
+                ),
             ));
         };
         if !seen.insert(field.name.clone()) {

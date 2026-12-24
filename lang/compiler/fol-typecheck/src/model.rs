@@ -403,6 +403,14 @@ pub struct TypedProgram {
     type_decl_scopes: std::collections::HashMap<(SourceUnitId, ScopeId), Vec<ScopeId>>,
     contains_full_channel_cache: TypeQueryCache,
     moves_on_transfer_cache: TypeQueryCache,
+    /// Errors found so far in constructs whose siblings are still checked.
+    reported_errors: Vec<crate::TypecheckError>,
+    /// How many constructs have failed so far.
+    failures: usize,
+    /// Bindings whose declaration failed before they got a type.
+    failed_bindings: BTreeSet<SymbolId>,
+    /// Bindings named by a failed statement, so their ownership is unsure.
+    disturbed_bindings: BTreeSet<SymbolId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1386,7 +1394,60 @@ impl TypedProgram {
             type_decl_scopes,
             contains_full_channel_cache: TypeQueryCache::default(),
             moves_on_transfer_cache: TypeQueryCache::default(),
+            reported_errors: Vec::new(),
+            failures: 0,
+            failed_bindings: BTreeSet::new(),
+            disturbed_bindings: BTreeSet::new(),
         }
+    }
+
+    /// Keeps an error while the checking goes on.
+    pub(crate) fn report_error(&mut self, error: crate::TypecheckError) {
+        self.failures += 1;
+        if error.kind() != crate::TypecheckErrorKind::Reported
+            && !self.reported_errors.contains(&error)
+        {
+            self.reported_errors.push(error);
+        }
+    }
+
+    /// Gives the errors reported since `first` a place where they have none.
+    pub(crate) fn locate_reported_errors(
+        &mut self,
+        first: usize,
+        locate: impl Fn(crate::TypecheckError) -> crate::TypecheckError,
+    ) {
+        for error in self.reported_errors.split_off(first) {
+            self.reported_errors.push(locate(error));
+        }
+    }
+
+    pub(crate) fn reported_error_count(&self) -> usize {
+        self.reported_errors.len()
+    }
+
+    pub(crate) fn failure_count(&self) -> usize {
+        self.failures
+    }
+
+    pub(crate) fn take_reported_errors(&mut self) -> Vec<crate::TypecheckError> {
+        std::mem::take(&mut self.reported_errors)
+    }
+
+    pub(crate) fn mark_failed_binding(&mut self, symbol: SymbolId) {
+        self.failed_bindings.insert(symbol);
+    }
+
+    pub(crate) fn is_failed_binding(&self, symbol: SymbolId) -> bool {
+        self.failed_bindings.contains(&symbol)
+    }
+
+    pub(crate) fn mark_disturbed_binding(&mut self, symbol: SymbolId) {
+        self.disturbed_bindings.insert(symbol);
+    }
+
+    pub(crate) fn is_disturbed_binding(&self, symbol: SymbolId) -> bool {
+        self.disturbed_bindings.contains(&symbol)
     }
 
     pub(crate) fn invalidate_type_query_caches(&self) {
@@ -1503,6 +1564,18 @@ impl TypedProgram {
     }
 
     /// The ordered field layout for a record type, if one was recorded.
+    /// The fields of a record in declaration order, also when `type_id` is the
+    /// name of the record.
+    pub fn named_record_layout(&self, type_id: CheckedTypeId) -> Option<&[RecordFieldLayout]> {
+        self.record_layout(type_id).or_else(|| {
+            let crate::CheckedType::Declared { symbol, .. } = self.type_table().get(type_id)?
+            else {
+                return None;
+            };
+            self.record_layout(self.typed_symbol(*symbol)?.declared_type?)
+        })
+    }
+
     pub fn record_layout(&self, type_id: CheckedTypeId) -> Option<&[RecordFieldLayout]> {
         self.record_layouts
             .get(&type_id)
@@ -1537,7 +1610,7 @@ impl TypedProgram {
         self.routine_exit_types.get(&syntax_id).copied()
     }
 
-    pub(crate) fn call_signature(&self, syntax_id: SyntaxNodeId) -> Option<&RoutineType> {
+    pub fn call_signature(&self, syntax_id: SyntaxNodeId) -> Option<&RoutineType> {
         self.call_signatures.get(&syntax_id)
     }
 

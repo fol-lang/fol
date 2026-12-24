@@ -212,13 +212,14 @@ pub(crate) fn type_field_access(
         typed.type_table().get(resolved_type),
         Some(CheckedType::Record { .. })
     ) {
-        if let AstNode::Identifier {
-            syntax_id: Some(object_syntax),
-            name,
-        } = strip_comments(object)
-        {
+        let named = match strip_comments(object) {
+            AstNode::Identifier { name, syntax_id } => Some((name.clone(), *syntax_id)),
+            AstNode::QualifiedIdentifier { path } => Some((path.joined(), path.syntax_id())),
+            _ => None,
+        };
+        if let Some((name, Some(object_syntax))) = named {
             let names_type_symbol = resolved
-                .references_at(*object_syntax)
+                .references_at(object_syntax)
                 .next()
                 .and_then(|reference| reference.resolved)
                 .and_then(|symbol| resolved.symbol(symbol))
@@ -263,14 +264,34 @@ pub(crate) fn type_field_access(
             .ok_or_else(|| {
                 TypecheckError::new(
                     TypecheckErrorKind::InvalidInput,
-                    format!("record receiver does not expose a field named '{field}'"),
+                    super::helpers::unknown_field_message(typed, object_type, field, fields),
                 )
             }),
         Some(CheckedType::Entry { variants }) => {
+            if let AstNode::Identifier { name, syntax_id } = strip_comments(object) {
+                let is_generic = syntax_id
+                    .and_then(|syntax_id| resolved.references_at(syntax_id).next())
+                    .and_then(|reference| reference.resolved)
+                    .and_then(|symbol_id| typed.typed_symbol(symbol_id))
+                    .is_some_and(|symbol| {
+                        symbol.kind == fol_resolver::SymbolKind::Type
+                            && !symbol.generic_params.is_empty()
+                    });
+                if is_generic {
+                    return Err(with_node_origin(
+                        resolved,
+                        object,
+                        TypecheckErrorKind::InvalidInput,
+                        format!(
+                            "a variant of the generic type '{name}' is written '{name}::{field}'"
+                        ),
+                    ));
+                }
+            }
             if !variants.contains_key(field) {
                 return Err(TypecheckError::new(
                     TypecheckErrorKind::InvalidInput,
-                    format!("entry receiver does not expose a variant named '{field}'"),
+                    super::helpers::unknown_variant_message(typed, object_type, field, variants),
                 ));
             }
             let payload = variants.get(field).copied().flatten();
@@ -300,7 +321,19 @@ pub(crate) fn type_field_access(
             if let Some(expected_type) = expected_type {
                 let expected_apparent = apparent_type_id(typed, expected_type)?;
                 if expected_apparent == resolved_type {
-                    return Ok(TypedExpr::value(expected_type)
+                    let owned = matches!(
+                        typed.type_table().get(expected_type),
+                        Some(CheckedType::Owned { .. })
+                    );
+                    return Ok(
+                        TypedExpr::value(if owned { object_type } else { expected_type })
+                            .with_optional_effect(object_expr.recoverable_effect),
+                    );
+                }
+                if let Some(inner) =
+                    super::helpers::shell_payload_of_shape(typed, expected_type, resolved_type)?
+                {
+                    return Ok(TypedExpr::value(inner)
                         .with_optional_effect(object_expr.recoverable_effect));
                 }
                 if let Some(payload) = variants.get(field).copied().flatten() {
@@ -318,6 +351,35 @@ pub(crate) fn type_field_access(
             ),
         )),
     }
+}
+
+/// Rejects a literal index that no element of a fixed-size array has.
+fn reject_index_outside_array(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    container_type: crate::CheckedTypeId,
+    container: &AstNode,
+    index: &AstNode,
+) -> Result<(), TypecheckError> {
+    let Some(CheckedType::Array {
+        size: Some(size), ..
+    }) = typed.type_table().get(container_type)
+    else {
+        return Ok(());
+    };
+    let Some(value) = super::literals::bare_integer_literal(strip_comments(index)) else {
+        return Ok(());
+    };
+    if usize::try_from(value).is_ok_and(|value| value < *size) {
+        return Ok(());
+    }
+    let last = size.saturating_sub(1);
+    Err(with_node_origin(
+        resolved,
+        container,
+        TypecheckErrorKind::InvalidInput,
+        format!("index {value} is outside an array of {size} elements, whose last index is {last}"),
+    ))
 }
 
 fn direct_mutex_identifier(
@@ -401,8 +463,9 @@ pub(crate) fn type_index_access(
                 typed.builtin_types().int,
                 index_type,
                 "container index".to_string(),
-                None,
+                node_origin(resolved, index),
             )?;
+            reject_index_outside_array(typed, resolved, resolved_type, container, index)?;
             reject_move_only_index_result(typed, resolved, container, index, element_type)?;
             Ok(TypedExpr::value(element_type).with_optional_effect(merged_effect))
         }
@@ -412,7 +475,13 @@ pub(crate) fn type_index_access(
         }) => {
             let key_type = *key_type;
             let value_type = *value_type;
-            ensure_assignable(typed, key_type, index_type, "map key".to_string(), None)?;
+            ensure_assignable(
+                typed,
+                key_type,
+                index_type,
+                "map key".to_string(),
+                node_origin(resolved, index),
+            )?;
             reject_move_only_index_result(typed, resolved, container, index, value_type)?;
             Ok(TypedExpr::value(value_type).with_optional_effect(merged_effect))
         }
@@ -422,7 +491,7 @@ pub(crate) fn type_index_access(
                 typed.builtin_types().int,
                 index_type,
                 "set index".to_string(),
-                None,
+                node_origin(resolved, index),
             )?;
             let result_type = type_set_index_access(typed, member_types, index)?;
             if let Some(result_type) = result_type {

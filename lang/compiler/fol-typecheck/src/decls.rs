@@ -50,11 +50,14 @@ pub fn lower_declaration_signatures(typed: &mut TypedProgram) -> TypecheckResult
                     mark_erased_item(typed, &resolved, source_unit_id, item);
                     continue;
                 }
-                if let Err(error) =
-                    lower_top_level_declaration(typed, &resolved, source_unit_id, item)
-                {
-                    errors.push(locate_at_item(&resolved, item, error));
-                }
+                let result = lower_top_level_declaration(typed, &resolved, source_unit_id, item);
+                let reported = typed.take_reported_errors();
+                errors.extend(
+                    reported
+                        .into_iter()
+                        .chain(result.err())
+                        .map(|error| locate_at_item(&resolved, item, error)),
+                );
             }
         }
     }
@@ -157,6 +160,7 @@ fn lower_record_field_layout(
                 field_projection_root: false,
                 direct_spawn_anonymous: false,
                 direct_binding_anonymous: false,
+                discards_value: false,
             };
             let typed_default = crate::exprs::type_node_with_expectation(
                 typed,
@@ -1020,6 +1024,15 @@ fn lower_top_level_declaration(
                 .ok_or_else(|| internal_error("resolved alias symbol disappeared", None))?;
             let target_type = lower_type(typed, resolved, symbol_scope, target)?;
             record_symbol_type(typed, symbol_id, target_type)?;
+            let mut visited = std::collections::BTreeSet::new();
+            if checked_type_references_symbol(typed, target_type, symbol_id, &mut visited) {
+                return Err(TypecheckError::new(
+                    TypecheckErrorKind::InvalidInput,
+                    format!(
+                        "the alias '{name}' is defined in terms of itself; an alias has to lead to a type that does not need the alias"
+                    ),
+                ));
+            }
         }
         _ => {}
     }
@@ -1035,7 +1048,14 @@ fn lower_nested_declarations_in_nodes(
     nodes: &[AstNode],
 ) -> Result<(), TypecheckError> {
     for node in nodes {
-        lower_nested_declarations_in_node(typed, resolved, source_unit_id, current_scope, node)?;
+        let result =
+            lower_nested_declarations_in_node(typed, resolved, source_unit_id, current_scope, node);
+        if let Err(error) = result {
+            typed.report_error(match node_origin(resolved, node) {
+                Some(origin) => error.with_fallback_origin(origin),
+                None => error,
+            });
+        }
     }
     Ok(())
 }
@@ -2092,7 +2112,7 @@ fn lower_standard_symbol_for_contract(
 ) -> Result<SymbolId, TypecheckError> {
     let display_name = contract
         .named_text()
-        .unwrap_or_else(|| format!("{contract:?}"));
+        .unwrap_or_else(|| "this type".to_string());
     let syntax_id = match contract {
         FolType::Named { syntax_id, .. } => *syntax_id,
         FolType::QualifiedNamed { path } => path.syntax_id(),
@@ -3529,7 +3549,7 @@ fn lower_type_inner(
                     type_origin(resolved, typ),
                 )?
             };
-            lower_declared_symbol(typed.type_table_mut(), resolved, symbol_id)
+            lower_plain_type_name(typed, resolved, symbol_id, typ)
         }
         FolType::QualifiedNamed { path } => {
             let joined = path.joined();
@@ -3595,7 +3615,7 @@ fn lower_type_inner(
                     type_origin(resolved, typ),
                 )?
             };
-            lower_declared_symbol(typed.type_table_mut(), resolved, symbol_id)
+            lower_plain_type_name(typed, resolved, symbol_id, typ)
         }
         FolType::Array { element_type, size } => {
             let element_type = lower_type(typed, resolved, scope_id, element_type)?;
@@ -4509,16 +4529,27 @@ fn checked_type_references_symbol(
         CheckedType::Array { element_type, .. }
         | CheckedType::Vector { element_type }
         | CheckedType::Sequence { element_type } => refers(element_type, visited),
-        // A channel stores transport handles rather than embedding a message
-        // value inline, so it also breaks recursive value layout.
-        CheckedType::Channel { .. }
-        | CheckedType::ChannelSender { .. }
-        | CheckedType::ChannelReceiver { .. }
-        | CheckedType::Eventual { .. } => false,
+        CheckedType::Channel { element_type }
+        | CheckedType::ChannelSender { element_type }
+        | CheckedType::ChannelReceiver { element_type } => refers(element_type, visited),
+        CheckedType::Eventual {
+            value_type,
+            error_type,
+        } => refers(value_type, visited) || error_type.is_some_and(|error| refers(error, visited)),
         CheckedType::Set { member_types } => {
             member_types.iter().any(|member| refers(*member, visited))
         }
         CheckedType::Relation { .. } => false,
+        // A routine type spells its whole signature, so its types are part of
+        // the shape.
+        CheckedType::Routine(signature) => {
+            signature.params.iter().any(|param| refers(*param, visited))
+                || signature
+                    .return_type
+                    .iter()
+                    .chain(&signature.error_type)
+                    .any(|part| refers(*part, visited))
+        }
         CheckedType::Map {
             key_type,
             value_type,
@@ -4532,9 +4563,7 @@ fn checked_type_references_symbol(
         CheckedType::Borrowed { inner, .. } => refers(inner, visited),
         CheckedType::Error { inner } => inner.is_some_and(|inner| refers(inner, visited)),
         // An opaque handle has no inner type to reach through.
-        CheckedType::ForeignHandle { .. } | CheckedType::Builtin(_) | CheckedType::Routine(_) => {
-            false
-        }
+        CheckedType::ForeignHandle { .. } | CheckedType::Builtin(_) => false,
     }
 }
 
@@ -5229,6 +5258,39 @@ fn reject_heap_backed_type_in_core(
 
     let message = format!("{label} requires heap support and is unavailable in 'fol_model = core'");
     Err(match type_origin(resolved, typ).or(fallback_origin) {
+        Some(origin) => {
+            TypecheckError::with_origin(TypecheckErrorKind::Unsupported, message, origin)
+        }
+        None => TypecheckError::new(TypecheckErrorKind::Unsupported, message),
+    })
+}
+
+/// Lowers a type name that is written without type arguments.
+fn lower_plain_type_name(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    symbol_id: SymbolId,
+    typ: &FolType,
+) -> Result<CheckedTypeId, TypecheckError> {
+    let origin = type_origin(resolved, typ);
+    let missing = typed
+        .typed_symbol(symbol_id)
+        .map_or(0, |symbol| symbol.generic_params.len());
+    let symbol = resolved.symbol(symbol_id);
+    let name = symbol.map_or("", |symbol| symbol.name.as_str());
+    let message = if symbol.is_some_and(|symbol| symbol.kind == SymbolKind::Standard) {
+        format!(
+            "standard '{name}' is a static contract, not a value type; use it as a generic constraint instead"
+        )
+    } else if missing > 0 {
+        format!(
+            "the generic type '{name}' needs {missing} type argument(s), as in '{name}[{}]'",
+            vec!["int"; missing].join(", ")
+        )
+    } else {
+        return lower_declared_symbol(typed.type_table_mut(), resolved, symbol_id);
+    };
+    Err(match origin {
         Some(origin) => {
             TypecheckError::with_origin(TypecheckErrorKind::Unsupported, message, origin)
         }

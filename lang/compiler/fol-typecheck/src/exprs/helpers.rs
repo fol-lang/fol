@@ -5,7 +5,7 @@ use crate::{
 use fol_parser::ast::{AstNode, SyntaxNodeId, SyntaxOrigin};
 use fol_resolver::{ReferenceKind, ResolvedProgram, ScopeId, SourceUnitId, SymbolId, SymbolKind};
 use fol_types::{FloatWidth, IntWidth};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{ErrorCallMode, TypeContext, TypedExpr};
 
@@ -739,7 +739,7 @@ pub(crate) fn reject_recoverable_plain_use(
 ) -> Result<(), TypecheckError> {
     let usage = usage.into();
     let message = format!(
-        "{usage} cannot use '/ ErrorType' routine results as plain values; handle them immediately with '||' or check(...), or use err[...] when you need a storable value"
+        "{usage} cannot use '/ ErrorType' routine results as plain values; handle them immediately with '||' or check(...)"
     );
     Err(match origin {
         Some(origin) => {
@@ -1628,7 +1628,28 @@ pub(crate) fn describe_type(typed: &TypedProgram, type_id: CheckedTypeId) -> Str
     // Render every type through the shared renderer so diagnostics read as
     // FOL surface syntax (`int`, `bol`, `vec[int]`, `Point`) rather than the
     // internal Rust `Debug` form (`Builtin(Int)`, `Vector { element_type: .. }`).
+    let shape = typed.type_table().get(type_id);
+    if matches!(
+        shape,
+        Some(CheckedType::Entry { .. } | CheckedType::Record { .. })
+    ) {
+        if let Some(name) = declared_name_of_shape(typed, type_id) {
+            return name;
+        }
+    }
     typed.type_table().render_type(type_id)
+}
+
+/// The name of the one type declaration that has this record or entry shape.
+fn declared_name_of_shape(typed: &TypedProgram, shape: CheckedTypeId) -> Option<String> {
+    let resolved = typed.resolved();
+    let mut names = typed
+        .all_typed_symbols()
+        .filter(|symbol| symbol.declared_type == Some(shape))
+        .filter_map(|symbol| resolved.symbol(symbol.symbol_id))
+        .filter(|symbol| symbol.kind == SymbolKind::Type)
+        .map(|symbol| symbol.name.clone());
+    names.next().filter(|_| names.next().is_none())
 }
 
 pub(crate) fn is_equality_type(typed: &TypedProgram, type_id: CheckedTypeId) -> bool {
@@ -1743,7 +1764,10 @@ pub(crate) fn walk_place_path_type(
                 let Some(field_type) = fields.get(*field).copied() else {
                     return Err(TypecheckError::new(
                         TypecheckErrorKind::InvalidInput,
-                        format!("'{root_name}' does not expose a field named '{field}'"),
+                        format!(
+                            "'{root_name}' does not expose a field named '{field}'{}",
+                            known_names_hint(field, "fields", fields.keys().cloned().collect())
+                        ),
                     ));
                 };
                 current = field_type;
@@ -2389,15 +2413,244 @@ pub(crate) fn invalid_binary_operator_error(
     left: CheckedTypeId,
     right: CheckedTypeId,
 ) -> TypecheckError {
-    TypecheckError::new(
-        TypecheckErrorKind::InvalidInput,
-        format!(
-            "binary operator '{:?}' is not valid for '{}' and '{}'",
-            op,
-            describe_type(typed, left),
-            describe_type(typed, right)
-        ),
+    let mut message = format!(
+        "operator '{}' does not work on '{}' and '{}'",
+        binary_operator_text(op),
+        describe_type(typed, left),
+        describe_type(typed, right)
+    );
+    if let Some(advice) = binary_operator_advice(typed, op, left, right) {
+        message.push_str("; ");
+        message.push_str(&advice);
+    }
+    TypecheckError::new(TypecheckErrorKind::InvalidInput, message)
+}
+
+/// The ending of a message about the unknown `name`: the closest known name,
+/// or else all of a few known names.
+pub(crate) fn known_names_hint(name: &str, plural: &str, known: Vec<String>) -> String {
+    if let Some(closest) = fol_resolver::closest_name(name, known.iter().cloned()) {
+        return format!("; did you mean '{closest}'?");
+    }
+    if known.is_empty() || known.len() > 8 {
+        return String::new();
+    }
+    format!("; its {plural} are '{}'", known.join("', '"))
+}
+
+/// The message for a field that a record type does not have.
+pub(crate) fn unknown_field_message(
+    typed: &TypedProgram,
+    record: CheckedTypeId,
+    field: &str,
+    fields: &BTreeMap<String, CheckedTypeId>,
+) -> String {
+    format!(
+        "'{}' does not expose a field named '{field}'{}",
+        describe_type(typed, record),
+        known_names_hint(field, "fields", fields.keys().cloned().collect())
     )
+}
+
+/// The message for a variant that an entry type does not have.
+/// The type inside an expected `opt` or `err` when it has the shape `apparent`.
+pub(crate) fn shell_payload_of_shape(
+    typed: &TypedProgram,
+    expected: CheckedTypeId,
+    apparent: CheckedTypeId,
+) -> Result<Option<CheckedTypeId>, TypecheckError> {
+    let Some(inner) = super::literals::expected_shell_payload(typed, Some(expected)) else {
+        return Ok(None);
+    };
+    Ok((apparent_type_id(typed, inner)? == apparent).then_some(inner))
+}
+
+/// The instance of the generic type `symbol_id` that a destination asks for.
+pub(crate) fn expected_instance(
+    typed: &TypedProgram,
+    symbol_id: fol_resolver::SymbolId,
+    expected: Option<CheckedTypeId>,
+) -> Option<CheckedTypeId> {
+    let expected = super::literals::expected_shell_payload(typed, expected)?;
+    match typed.type_table().get(expected) {
+        Some(CheckedType::Declared { symbol, args, .. })
+            if *symbol == symbol_id && !args.is_empty() =>
+        {
+            Some(expected)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn unknown_variant_message(
+    typed: &TypedProgram,
+    entry: CheckedTypeId,
+    variant: &str,
+    variants: &BTreeMap<String, Option<CheckedTypeId>>,
+) -> String {
+    format!(
+        "entry type '{}' does not expose a variant named '{variant}'{}",
+        describe_type(typed, entry),
+        known_names_hint(variant, "variants", variants.keys().cloned().collect())
+    )
+}
+
+/// Whether an operand is a literal, a negated number, or arithmetic on number
+/// literals. Such an operand takes its type from the place it is used in.
+pub fn is_constant_operand(node: &AstNode) -> bool {
+    matches!(strip_comments(node), AstNode::Literal(_)) || is_number_constant(node)
+}
+
+fn is_number_constant(node: &AstNode) -> bool {
+    use fol_parser::ast::{Literal, UnaryOperator};
+    match strip_comments(node) {
+        AstNode::Literal(Literal::Integer(_) | Literal::Float(_)) => true,
+        AstNode::UnaryOp {
+            op: UnaryOperator::Neg,
+            operand,
+        } => is_number_constant(operand),
+        AstNode::BinaryOp { op, left, right } => {
+            is_arithmetic(op) && is_number_constant(left) && is_number_constant(right)
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn is_arithmetic(op: &fol_parser::ast::BinaryOperator) -> bool {
+    use fol_parser::ast::BinaryOperator as Op;
+    matches!(
+        op,
+        Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Pow
+    )
+}
+
+/// The spelling of a binary operator in source.
+pub(crate) fn binary_operator_text(op: &fol_parser::ast::BinaryOperator) -> &'static str {
+    use fol_parser::ast::BinaryOperator as Op;
+    match op {
+        Op::Add => "+",
+        Op::Sub => "-",
+        Op::Mul => "*",
+        Op::Div => "/",
+        Op::Mod => "%",
+        Op::Pow => "^",
+        Op::Eq => "==",
+        Op::Ne => "!=",
+        Op::Lt => "<",
+        Op::Le => "<=",
+        Op::Gt => ">",
+        Op::Ge => ">=",
+        Op::And => "and",
+        Op::Or => "or",
+        Op::Xor => "xor",
+        Op::In => "in",
+        Op::Has => "has",
+        Op::Is => "is",
+        Op::Pipe => "|",
+        Op::PipeOr => "||",
+    }
+}
+
+/// What to write instead of an operator that does not take its operands.
+fn binary_operator_advice(
+    typed: &TypedProgram,
+    op: &fol_parser::ast::BinaryOperator,
+    left: CheckedTypeId,
+    right: CheckedTypeId,
+) -> Option<String> {
+    use crate::BuiltinType;
+    use fol_parser::ast::BinaryOperator as Op;
+    let apparent = |type_id| {
+        let inner = super::bindings::owned_or_borrowed_inner(typed, type_id);
+        apparent_type_id(typed, inner)
+            .ok()
+            .and_then(|type_id| typed.type_table().get(type_id))
+    };
+    let (left_shape, right_shape) = (apparent(left)?, apparent(right)?);
+    let either = |test: &dyn Fn(&CheckedType) -> bool| test(left_shape) || test(right_shape);
+    let is_generic = |shape: &CheckedType| {
+        matches!(
+            shape,
+            CheckedType::Declared {
+                kind: crate::DeclaredTypeKind::GenericParameter,
+                ..
+            }
+        )
+    };
+    let equality = matches!(op, Op::Eq | Op::Ne);
+    let comparison = equality || matches!(op, Op::Lt | Op::Le | Op::Gt | Op::Ge);
+    if matches!(op, Op::And | Op::Or | Op::Xor) {
+        return Some("it takes two 'bol' values".to_string());
+    }
+    if either(&|shape| {
+        matches!(
+            shape,
+            CheckedType::Optional { .. } | CheckedType::Error { .. }
+        )
+    }) {
+        return Some(
+            "take the value out first with 'when (shell) { on (value) { ... } * { ... } }'"
+                .to_string(),
+        );
+    }
+    if either(&is_generic) {
+        return Some(if comparison {
+            "a generic type can be compared when its parameter is declared as '(T: ord)'"
+                .to_string()
+        } else {
+            "a generic type has no arithmetic; take the operation as a routine parameter"
+                .to_string()
+        });
+    }
+    match (left_shape, right_shape) {
+        (CheckedType::Builtin(BuiltinType::Int(_)), CheckedType::Builtin(BuiltinType::Int(_)))
+            if left_shape != right_shape =>
+        {
+            Some(
+                "integer widths never mix; convert one side with '.widen(...)' or '.narrow(...)'"
+                    .to_string(),
+            )
+        }
+        (
+            CheckedType::Builtin(BuiltinType::Int(_)),
+            CheckedType::Builtin(BuiltinType::Float(_)),
+        )
+        | (
+            CheckedType::Builtin(BuiltinType::Float(_)),
+            CheckedType::Builtin(BuiltinType::Int(_)),
+        ) => Some("convert the integer with '.int_to_flt(...)'".to_string()),
+        (
+            CheckedType::Builtin(BuiltinType::Char(_)),
+            CheckedType::Builtin(BuiltinType::Char(_)),
+        ) if *op == Op::Add => Some("turn one side into text with '.chr_to_str(...)'".to_string()),
+        (CheckedType::Builtin(BuiltinType::Bool), CheckedType::Builtin(BuiltinType::Bool))
+            if comparison =>
+        {
+            Some("'bol' values have no order".to_string())
+        }
+        (CheckedType::Entry { .. }, CheckedType::Entry { .. }) if comparison && !equality => {
+            Some("the variants of an entry have no order".to_string())
+        }
+        (CheckedType::Record { .. }, CheckedType::Record { .. }) if comparison => {
+            Some("compare the fields of the records".to_string())
+        }
+        (
+            CheckedType::Array { .. }
+            | CheckedType::Vector { .. }
+            | CheckedType::Sequence { .. }
+            | CheckedType::Set { .. }
+            | CheckedType::Map { .. },
+            CheckedType::Array { .. }
+            | CheckedType::Vector { .. }
+            | CheckedType::Sequence { .. }
+            | CheckedType::Set { .. }
+            | CheckedType::Map { .. },
+        ) if comparison => Some("compare the elements of the containers".to_string()),
+        (CheckedType::Routine(_), CheckedType::Routine(_)) if comparison => {
+            Some("routines cannot be compared".to_string())
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn invalid_unary_operator_error(
@@ -2405,14 +2658,34 @@ pub(crate) fn invalid_unary_operator_error(
     op: &fol_parser::ast::UnaryOperator,
     operand: CheckedTypeId,
 ) -> TypecheckError {
-    TypecheckError::new(
-        TypecheckErrorKind::InvalidInput,
-        format!(
-            "unary operator '{:?}' is not valid for '{}'",
-            op,
-            describe_type(typed, operand)
-        ),
-    )
+    let mut message = format!(
+        "operator '{}' does not work on '{}'",
+        unary_operator_text(op),
+        describe_type(typed, operand)
+    );
+    let unsigned = apparent_type_id(typed, operand).is_ok_and(|apparent| {
+        matches!(
+            typed.type_table().get(apparent),
+            Some(CheckedType::Builtin(crate::BuiltinType::Int(width))) if !width.is_signed()
+        )
+    });
+    if unsigned && *op == fol_parser::ast::UnaryOperator::Neg {
+        message.push_str("; an unsigned type has no negative values");
+    }
+    TypecheckError::new(TypecheckErrorKind::InvalidInput, message)
+}
+
+/// The spelling of a unary operator in source.
+pub(crate) fn unary_operator_text(op: &fol_parser::ast::UnaryOperator) -> &'static str {
+    use fol_parser::ast::UnaryOperator as Op;
+    match op {
+        Op::Neg => "-",
+        Op::Not => "not",
+        Op::Ref => "[ref]",
+        Op::Deref => "[drf]",
+        Op::GiveBack => "[end]",
+        Op::Unwrap => "[]",
+    }
 }
 
 pub(crate) fn unsupported_binary_surface(

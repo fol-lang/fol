@@ -36,7 +36,8 @@ pub use editor::{
     EditorTypeFamily,
 };
 pub use errors::{TypecheckError, TypecheckErrorKind};
-pub use exprs::helpers::{float_width_of, int_width_of};
+pub use exprs::globals::check_global_initializers;
+pub use exprs::helpers::{float_width_of, int_width_of, is_constant_operand};
 pub use fol_parser::ast::ParsedSourceUnitKind;
 pub use logic::{
     ImportedRelation, LogParam, LogSignature, LogicTarget, QueryArg, TypedLogic, TypedLogicQuery,
