@@ -124,6 +124,9 @@ pub fn label_item(name: impl Into<String>) -> FunctionItem {
     }
 }
 
+/// The bytes that a loop copies or clears in one round.
+const ROUND: u64 = 32;
+
 pub struct FnBuilder {
     pub items: Vec<FunctionItem>,
     pub fn_name: String,
@@ -570,106 +573,57 @@ impl FnBuilder {
             self.mov_rr(R10, dst_reg);
         }
 
-        if size <= self.most_straight() {
-            let mut off = 0i64;
-            let mut rem = size;
-            if self.straight && rem >= 16 {
-                self.emit1("push", Operand::Reg(reg64(RBX)));
-                while rem >= 16 {
-                    for (reg, at) in [(RAX, off), (RBX, off + 8)] {
-                        let from = Operand::Mem(mem_base(R11, at, Some(64)));
-                        self.emit2("mov", Operand::Reg(reg64(reg)), from);
-                    }
-                    for (reg, at) in [(RAX, off), (RBX, off + 8)] {
-                        let to = Operand::Mem(mem_base(R10, at, Some(64)));
-                        self.emit2("mov", to, Operand::Reg(reg64(reg)));
-                    }
-                    off += 16;
-                    rem -= 16;
-                }
-                self.emit1("pop", Operand::Reg(reg64(RBX)));
-            }
-            while rem >= 8 {
-                self.emit2(
-                    "mov",
-                    Operand::Reg(reg64(RAX)),
-                    Operand::Mem(mem_base(R11, off, Some(64))),
-                );
-                self.emit2(
-                    "mov",
-                    Operand::Mem(mem_base(R10, off, Some(64))),
-                    Operand::Reg(reg64(RAX)),
-                );
-                off += 8;
-                rem -= 8;
-            }
-            if rem >= 4 {
-                self.emit2(
-                    "mov",
-                    Operand::Reg(reg32(RAX)),
-                    Operand::Mem(mem_base(R11, off, Some(32))),
-                );
-                self.emit2(
-                    "mov",
-                    Operand::Mem(mem_base(R10, off, Some(32))),
-                    Operand::Reg(reg32(RAX)),
-                );
-                off += 4;
-                rem -= 4;
-            }
-            if rem >= 2 {
-                self.emit2(
-                    "mov",
-                    Operand::Reg(reg16(RAX)),
-                    Operand::Mem(mem_base(R11, off, Some(16))),
-                );
-                self.emit2(
-                    "mov",
-                    Operand::Mem(mem_base(R10, off, Some(16))),
-                    Operand::Reg(reg16(RAX)),
-                );
-                off += 2;
-                rem -= 2;
-            }
-            if rem == 1 {
-                self.emit2(
-                    "mov",
-                    Operand::Reg(reg8(RAX)),
-                    Operand::Mem(mem_base(R11, off, Some(8))),
-                );
-                self.emit2(
-                    "mov",
-                    Operand::Mem(mem_base(R10, off, Some(8))),
-                    Operand::Reg(reg8(RAX)),
-                );
-            }
-            return;
+        if size > self.most_straight() {
+            let loop_lbl = self.fresh_label("cpy");
+            self.emit1("push", Operand::Reg(reg64(RBX)));
+            self.mov_ri(RBX, (size / ROUND) as i64);
+            self.label(loop_lbl.clone());
+            self.copy_straight(ROUND);
+            self.emit2("add", Operand::Reg(reg64(R11)), Operand::Imm(ROUND as i64));
+            self.emit2("add", Operand::Reg(reg64(R10)), Operand::Imm(ROUND as i64));
+            self.emit2("sub", Operand::Reg(reg64(RBX)), Operand::Imm(1));
+            self.jcc_label("jnz", loop_lbl);
+            self.emit1("pop", Operand::Reg(reg64(RBX)));
+            self.copy_straight(size % ROUND);
+        } else {
+            self.copy_straight(size);
         }
+    }
 
-        let qwords = size / 8;
-        let tail = size % 8;
-        let loop_lbl = self.fresh_label("cpy");
-        self.emit1("push", Operand::Reg(reg64(RBX)));
-        self.mov_ri(RBX, qwords as i64);
-        self.label(loop_lbl.clone());
-        self.emit2(
-            "mov",
-            Operand::Reg(reg64(RAX)),
-            Operand::Mem(mem_base(R11, 0, Some(64))),
-        );
-        self.emit2(
-            "mov",
-            Operand::Mem(mem_base(R10, 0, Some(64))),
-            Operand::Reg(reg64(RAX)),
-        );
-        self.emit2("add", Operand::Reg(reg64(R11)), Operand::Imm(8));
-        self.emit2("add", Operand::Reg(reg64(R10)), Operand::Imm(8));
-        self.emit2("sub", Operand::Reg(reg64(RBX)), Operand::Imm(1));
-        self.jcc_label("jnz", loop_lbl);
-        self.emit1("pop", Operand::Reg(reg64(RBX)));
-
+    /// Copies `size` bytes from `[r11]` to `[r10]` without a loop, through `rax`.
+    fn copy_straight(&mut self, size: u64) {
         let mut off = 0i64;
-        let mut rem = tail;
+        let mut rem = size;
+        if self.straight && rem >= 16 {
+            self.emit1("push", Operand::Reg(reg64(RBX)));
+            while rem >= 16 {
+                for (reg, at) in [(RAX, off), (RBX, off + 8)] {
+                    let from = Operand::Mem(mem_base(R11, at, Some(64)));
+                    self.emit2("mov", Operand::Reg(reg64(reg)), from);
+                }
+                for (reg, at) in [(RAX, off), (RBX, off + 8)] {
+                    let to = Operand::Mem(mem_base(R10, at, Some(64)));
+                    self.emit2("mov", to, Operand::Reg(reg64(reg)));
+                }
+                off += 16;
+                rem -= 16;
+            }
+            self.emit1("pop", Operand::Reg(reg64(RBX)));
+        }
+        while rem >= 8 {
+            self.emit2(
+                "mov",
+                Operand::Reg(reg64(RAX)),
+                Operand::Mem(mem_base(R11, off, Some(64))),
+            );
+            self.emit2(
+                "mov",
+                Operand::Mem(mem_base(R10, off, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+            off += 8;
+            rem -= 8;
+        }
         if rem >= 4 {
             self.emit2(
                 "mov",
@@ -719,61 +673,33 @@ impl FnBuilder {
         }
         self.mov_rr(R10, dst_reg);
         self.mov_ri(RAX, 0);
-        if size <= self.most_straight() {
-            let mut off = 0i64;
-            let mut rem = size;
-            while rem >= 8 {
-                self.emit2(
-                    "mov",
-                    Operand::Mem(mem_base(R10, off, Some(64))),
-                    Operand::Reg(reg64(RAX)),
-                );
-                off += 8;
-                rem -= 8;
-            }
-            if rem >= 4 {
-                self.emit2(
-                    "mov",
-                    Operand::Mem(mem_base(R10, off, Some(32))),
-                    Operand::Reg(reg32(RAX)),
-                );
-                off += 4;
-                rem -= 4;
-            }
-            if rem >= 2 {
-                self.emit2(
-                    "mov",
-                    Operand::Mem(mem_base(R10, off, Some(16))),
-                    Operand::Reg(reg16(RAX)),
-                );
-                off += 2;
-                rem -= 2;
-            }
-            if rem == 1 {
-                self.emit2(
-                    "mov",
-                    Operand::Mem(mem_base(R10, off, Some(8))),
-                    Operand::Reg(reg8(RAX)),
-                );
-            }
-            return;
+        if size > self.most_straight() {
+            let loop_lbl = self.fresh_label("zero");
+            self.mov_ri(R11, (size / ROUND) as i64);
+            self.label(loop_lbl.clone());
+            self.zero_straight(ROUND);
+            self.emit2("add", Operand::Reg(reg64(R10)), Operand::Imm(ROUND as i64));
+            self.emit2("sub", Operand::Reg(reg64(R11)), Operand::Imm(1));
+            self.jcc_label("jnz", loop_lbl);
+            self.zero_straight(size % ROUND);
+        } else {
+            self.zero_straight(size);
         }
-        let qwords = size / 8;
-        let tail = size % 8;
-        let loop_lbl = self.fresh_label("zero");
-        self.mov_ri(R11, qwords as i64);
-        self.label(loop_lbl.clone());
-        self.emit2(
-            "mov",
-            Operand::Mem(mem_base(R10, 0, Some(64))),
-            Operand::Reg(reg64(RAX)),
-        );
-        self.emit2("add", Operand::Reg(reg64(R10)), Operand::Imm(8));
-        self.emit2("sub", Operand::Reg(reg64(R11)), Operand::Imm(1));
-        self.jcc_label("jnz", loop_lbl);
+    }
 
+    /// Zeroes `size` bytes at `[r10]` without a loop, from the zero in `rax`.
+    fn zero_straight(&mut self, size: u64) {
         let mut off = 0i64;
-        let mut rem = tail;
+        let mut rem = size;
+        while rem >= 8 {
+            self.emit2(
+                "mov",
+                Operand::Mem(mem_base(R10, off, Some(64))),
+                Operand::Reg(reg64(RAX)),
+            );
+            off += 8;
+            rem -= 8;
+        }
         if rem >= 4 {
             self.emit2(
                 "mov",

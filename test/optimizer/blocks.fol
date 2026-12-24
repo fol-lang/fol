@@ -1,0 +1,104 @@
+typ Marks: rec = {
+    var marks: arr[bol, 261];
+    var last: bol;
+};
+
+typ Wide: rec = {
+    var head: bol;
+    var words: arr[int, 41];
+    var tail: arr[bol, 27];
+};
+
+typ Pair: rec = {
+    var wide: Wide;
+    var marks: Marks;
+    var after: int;
+};
+
+fun[] marks_of(seed: int): Marks = {
+    var[mut] marks: arr[bol, 261];
+    var[mut] at_now: int = 0;
+    loop (at_now < 261) {
+        marks[at_now] = (at_now * seed) % 7 < 3;
+        at_now = at_now + 1;
+    };
+    return { marks = marks, last = seed % 2 == 1 };
+};
+
+fun[] wide_of(seed: int): Wide = {
+    var[mut] words: arr[int, 41];
+    var[mut] tail: arr[bol, 27];
+    var[mut] at_now: int = 0;
+    loop (at_now < 41) {
+        words[at_now] = seed * 31 + at_now;
+        at_now = at_now + 1;
+    };
+    at_now = 0;
+    loop (at_now < 27) {
+        tail[at_now] = (at_now + seed) % 3 == 0;
+        at_now = at_now + 1;
+    };
+    return { head = seed % 2 == 0, words = words, tail = tail };
+};
+
+fun[] marked(marks: Marks): int = {
+    var[mut] sum: int = 1;
+    var[mut] at_now: int = 0;
+    loop (at_now < 261) {
+        if (marks.marks[at_now]) { sum = (sum * 3 + at_now) % 1000003; };
+        at_now = at_now + 1;
+    };
+    if (marks.last) { sum = sum + 5000000; };
+    return sum;
+};
+
+fun[] weight(wide: Wide): int = {
+    var[mut] sum: int = 0;
+    var[mut] at_now: int = 0;
+    loop (at_now < 41) {
+        sum = (sum * 7 + wide.words[at_now]) % 1000003;
+        at_now = at_now + 1;
+    };
+    at_now = 0;
+    loop (at_now < 27) {
+        if (wide.tail[at_now]) { sum = sum * 2 % 1000003 + at_now; };
+        at_now = at_now + 1;
+    };
+    if (wide.head) { sum = sum + 9000000; };
+    return sum;
+};
+
+fun[] cleared(): int = {
+    var[mut] words: arr[int, 35];
+    var[mut] marks: arr[bol, 263];
+    var[mut] sum: int = 0;
+    var[mut] at_now: int = 0;
+    loop (at_now < 35) {
+        sum = sum + words[at_now];
+        at_now = at_now + 1;
+    };
+    at_now = 0;
+    loop (at_now < 263) {
+        if (marks[at_now]) { sum = sum + 1; };
+        at_now = at_now + 1;
+    };
+    words[34] = sum;
+    marks[262] = true;
+    return words[34];
+};
+
+pro[] main(): int = {
+    var[mut] sum: int = 0;
+    var[mut] round: int = 0;
+    loop (round < 50) {
+        var pair: Pair = { wide = wide_of(round), marks = marks_of(round), after = round * 11 };
+        var[mut] other: Pair = pair;
+        other.after = other.after + 1;
+        sum = (sum * 31 + weight(pair.wide) + marked(other.marks)) % 1000003;
+        sum = sum + other.after - pair.after + cleared();
+        round = round + 1;
+    };
+    .echo(sum);
+    .echo(weight(wide_of(4))); .echo(marked(marks_of(9))); .echo(cleared());
+    return 0;
+};

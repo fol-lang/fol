@@ -82,6 +82,11 @@ fn bytes_that_trade_places_keep_their_values() {
 }
 
 #[test]
+fn large_records_are_copied_and_cleared_whole() {
+    compare("blocks.fol", 0);
+}
+
+#[test]
 fn repeated_arithmetic_keeps_its_checks() {
     compare("checked.fol", 101);
 }
