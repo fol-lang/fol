@@ -66,6 +66,9 @@ pub(crate) struct FinalizeEntry {
     /// Set when the value at the end of `path` is a container: its elements are
     /// finalized by iteration rather than a direct call.
     pub form: Option<crate::FinalizeEachForm>,
+    /// Set when the value at the end of `path` is a channel handle: the messages
+    /// nobody received are taken out and finalized one by one.
+    pub messages: bool,
 }
 
 #[derive(Debug, Clone)]

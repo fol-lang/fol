@@ -68,6 +68,21 @@ pub(crate) struct FinPath {
     pub type_id: CheckedTypeId,
     pub secondary_type_id: Option<CheckedTypeId>,
     pub form: Option<FinalizeEachForm>,
+    /// Whether the values are the messages still queued in a channel.
+    pub messages: bool,
+}
+
+/// The element type of a channel handle that owns queued `fin` messages.
+fn queued_fin_type(typed_package: &TypedPackage, type_id: CheckedTypeId) -> Option<CheckedTypeId> {
+    match structural_type(typed_package, type_id)? {
+        CheckedType::Channel { element_type } | CheckedType::ChannelReceiver { element_type } => {
+            typed_package
+                .program
+                .type_resolves_to_fin(element_type)
+                .then_some(element_type)
+        }
+        _ => None,
+    }
 }
 
 /// The single-pass container finalization plan for a type whose elements are `fin`.
@@ -134,12 +149,23 @@ fn collect(
     if !visiting.insert(type_id) {
         return Ok(());
     }
-    if let Some((form, element_type, secondary_type_id)) = container_form(typed_package, type_id)? {
+    if let Some(element_type) = queued_fin_type(typed_package, type_id) {
+        found.push(FinPath {
+            path: path.clone(),
+            type_id: element_type,
+            secondary_type_id: None,
+            form: None,
+            messages: true,
+        });
+    } else if let Some((form, element_type, secondary_type_id)) =
+        container_form(typed_package, type_id)?
+    {
         found.push(FinPath {
             path: path.clone(),
             type_id: element_type,
             secondary_type_id,
             form: Some(form),
+            messages: false,
         });
     } else if let Some(CheckedType::Record { fields }) = structural_type(typed_package, type_id) {
         for (name, field_type) in fields {
@@ -150,6 +176,7 @@ fn collect(
                     type_id: field_type,
                     secondary_type_id: None,
                     form: None,
+                    messages: false,
                 });
             } else {
                 collect(typed_package, field_type, path, visiting, found)?;

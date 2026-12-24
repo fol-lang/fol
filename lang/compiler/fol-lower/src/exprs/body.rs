@@ -360,6 +360,7 @@ fn register_fin_params(
                 secondary_callee: None,
                 path: Vec::new(),
                 form: None,
+                messages: false,
             },
         )?;
     }
@@ -432,11 +433,83 @@ fn register_fin_params(
                     secondary_callee,
                     path: fin_path.path,
                     form: fin_path.form,
+                    messages: fin_path.messages,
                 },
             )?;
         }
     }
     Ok(())
+}
+
+/// Receive every message still queued in `channel` and finalize it.
+fn finalize_queued_messages(
+    type_table: &crate::LoweredTypeTable,
+    cursor: &mut RoutineCursor<'_>,
+    channel: crate::LoweredLocalId,
+    callee: crate::LoweredRoutineId,
+) -> Result<(), LoweringError> {
+    let missing = |what: &str| {
+        LoweringError::with_kind(
+            LoweringErrorKind::InvalidInput,
+            format!("a channel of 'fin' messages has no lowered {what} type"),
+        )
+    };
+    let element_type = cursor
+        .routine
+        .locals
+        .get(channel)
+        .and_then(|local| local.type_id)
+        .and_then(|type_id| super::expressions::receivable_element_type(type_table, type_id))
+        .ok_or_else(|| missing("message"))?;
+    let optional_type = type_table
+        .find(&crate::LoweredType::Optional {
+            inner: element_type,
+        })
+        .ok_or_else(|| missing("receive"))?;
+    let bool_type = type_table
+        .find(&crate::LoweredType::Builtin(
+            crate::LoweredBuiltinType::Bool,
+        ))
+        .ok_or_else(|| missing("condition"))?;
+
+    let take_block = cursor.create_block();
+    let finalize_block = cursor.create_block();
+    let done_block = cursor.create_block();
+    cursor.terminate_current_block(crate::LoweredTerminator::Jump { target: take_block })?;
+
+    cursor.switch_block(take_block)?;
+    let received = cursor.allocate_local(optional_type, None);
+    cursor.push_instr(
+        Some(received),
+        crate::LoweredInstrKind::ChannelTryReceive { channel },
+    )?;
+    let has_value = cursor.allocate_local(bool_type, None);
+    cursor.push_instr(
+        Some(has_value),
+        crate::LoweredInstrKind::OptionalHasValue { operand: received },
+    )?;
+    cursor.terminate_current_block(crate::LoweredTerminator::Branch {
+        condition: has_value,
+        then_block: finalize_block,
+        else_block: done_block,
+    })?;
+
+    cursor.switch_block(finalize_block)?;
+    let message = cursor.allocate_local(element_type, None);
+    cursor.push_instr(
+        Some(message),
+        crate::LoweredInstrKind::UnwrapShell { operand: received },
+    )?;
+    cursor.push_instr(
+        None,
+        crate::LoweredInstrKind::Call {
+            callee,
+            args: vec![message],
+            error_type: None,
+        },
+    )?;
+    cursor.terminate_current_block(crate::LoweredTerminator::Jump { target: take_block })?;
+    cursor.switch_block(done_block)
 }
 
 fn emit_single_finalization(
@@ -473,6 +546,9 @@ fn emit_single_finalization(
             },
         )?;
         target = step;
+    }
+    if entry.messages {
+        return finalize_queued_messages(type_table, cursor, target, entry.callee);
     }
     match entry.form {
         Some(form) => drop(cursor.push_instr(

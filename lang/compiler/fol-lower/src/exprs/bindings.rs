@@ -186,7 +186,11 @@ pub(crate) fn register_binding_cleanup(
         }
     };
     let holds_nested_fin = !claims_fin && !nested_fin_paths.is_empty();
-    if type_table.moves_on_transfer(type_id) && !claims_fin && !holds_nested_fin {
+    let holds_messages = nested_fin_paths
+        .iter()
+        .any(|fin_path| fin_path.messages && fin_path.path.is_empty());
+    if type_table.moves_on_transfer(type_id) && !claims_fin && (!holds_nested_fin || holds_messages)
+    {
         cursor.register_lexical_drop(local_id)?;
     }
 
@@ -234,6 +238,7 @@ pub(crate) fn register_binding_cleanup(
                 secondary_callee,
                 path: fin_path.path.clone(),
                 form: fin_path.form,
+                messages: fin_path.messages,
             },
         )?;
     }
@@ -257,6 +262,7 @@ pub(crate) fn register_binding_cleanup(
                 secondary_callee: None,
                 path: Vec::new(),
                 form: None,
+                messages: false,
             },
         )?;
     }
