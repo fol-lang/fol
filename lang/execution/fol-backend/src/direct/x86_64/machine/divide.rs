@@ -2,17 +2,17 @@
 
 use super::code::{Alu, Arg, Class, Code, Cond, Fixed, Ins, Op, Val, NO_VAL, RAX, RDX};
 use super::passes::flags_needed;
-use std::collections::HashMap;
+use super::table::HashMap;
 
 /// Replaces divisions of 64-bit numbers by constants.
 pub fn by_constants(code: &mut Code) -> bool {
-    let mut constants: HashMap<Val, i64> = HashMap::new();
+    let mut constants: HashMap<Val, i64> = HashMap::default();
     for ins in code.blocks.iter().flat_map(|block| &block.ins) {
         if let (Op::Mov, Arg::Imm(imm)) = (ins.op, ins.args[0]) {
             constants.insert(ins.def, imm);
         }
     }
-    let mut shifts: HashMap<Val, (&'static str, Arg, i64)> = HashMap::new();
+    let mut shifts: HashMap<Val, (&'static str, Arg, i64)> = HashMap::default();
     for ins in code.blocks.iter().flat_map(|block| &block.ins) {
         if let (Op::Shift(kind), Arg::Imm(by), 64) = (ins.op, ins.args[1], ins.bits) {
             shifts.insert(ins.def, (kind, ins.args[0], by));

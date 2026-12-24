@@ -2,7 +2,7 @@
 
 use super::code::{Alu, Arg, Base, Block, Class, Code, Cond, Ins, Mem, Op, Term, Val, NO_VAL};
 use super::ssa::{loops, rename, split_edges, Order};
-use std::collections::HashSet;
+use super::table::HashSet;
 
 /// Copies small blocks that end in a branch to the ends of the blocks before
 /// them where the branch is likely to become simpler there. Loops come to test
@@ -38,7 +38,7 @@ pub fn thread(code: &mut Code) -> Result<bool, String> {
                     | Some((Op::Zext | Op::Alu(Alu::And | Alu::Xor), _))
             )
     };
-    let mut changed: HashSet<Val> = HashSet::new();
+    let mut changed: HashSet<Val> = HashSet::default();
     let mut copies = 0;
     let mut touched = vec![false; code.blocks.len()];
     for at in 1..code.blocks.len() {

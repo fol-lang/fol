@@ -2,7 +2,7 @@
 
 use super::code::{Arg, Block, Class, Code, Ins, Mem, Op, Val, NO_VAL};
 use super::passes::{sweep, Places};
-use std::collections::HashMap;
+use super::table::HashMap;
 
 /// Two values in one register.
 #[derive(Clone, Copy)]
@@ -73,7 +73,7 @@ fn packed(code: &Code, places: &Places, reads: &[u32], block: &Block) -> Option<
     if stores.is_empty() {
         return None;
     }
-    let mut made = HashMap::new();
+    let mut made = HashMap::default();
     for (at, ins) in block.ins.iter().enumerate() {
         ins.each_def(|val| {
             made.insert(val, at);
@@ -84,7 +84,7 @@ fn packed(code: &Code, places: &Places, reads: &[u32], block: &Block) -> Option<
         places,
         body: &block.ins,
         made,
-        known: HashMap::new(),
+        known: HashMap::default(),
         list: Vec::new(),
     };
     let mut roots = Vec::new();
@@ -225,7 +225,7 @@ impl Pairs<'_> {
 
     /// Marks what only the marked instructions need.
     fn drop_unread(&self, gone: &mut [bool], reads: &[u32]) {
-        let mut left: HashMap<Val, u32> = HashMap::new();
+        let mut left: HashMap<Val, u32> = HashMap::default();
         let mut use_of = |val: Val, change: i64| {
             let left = left.entry(val).or_insert(reads[val as usize]);
             *left = (i64::from(*left) + change) as u32;

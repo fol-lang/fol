@@ -2,7 +2,8 @@
 
 use super::code::{Alu, Arg, Base, Block, Class, Code, Cond, Ins, Mem, Op, Term, Val, NO_VAL};
 use super::ssa::Order;
-use std::collections::{BTreeSet, HashMap};
+use super::table::HashMap;
+use std::collections::BTreeSet;
 
 /// A comparison of a value, moved by some distance, with a constant.
 #[derive(Clone, Copy)]
@@ -108,7 +109,7 @@ fn gather(code: &Code, root: u32, uses: &[u32], used: &[bool]) -> Option<Group> 
         val: first.val,
         bits: first.bits,
         root,
-        members: HashMap::from([(root, Some(first))]),
+        members: HashMap::from_iter([(root, Some(first))]),
     };
     let mut open = vec![root];
     while let Some(at) = open.pop() {

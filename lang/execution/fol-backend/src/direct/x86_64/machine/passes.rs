@@ -3,8 +3,8 @@
 use super::code::{Alu, Arg, Base, Block, Class, Code, Cond, Ins, Mem, Op, Term, Val, NO_VAL};
 use super::region::{Kind, Regions};
 use super::ssa::{loops, prune, rename, Order};
+use super::table::{HashMap, HashSet};
 use crate::direct::x86_64::emit::RDI;
-use std::collections::{HashMap, HashSet};
 
 /// How a value is made, without its operands in given registers.
 #[derive(Clone, Copy)]
@@ -775,10 +775,10 @@ pub fn promote(code: &mut Code) -> Result<bool, String> {
     let mut indexed = vec![false; code.objects.len()];
     let mut accesses: Vec<(u32, i64, u16, bool, u32, bool)> = Vec::new();
     // The reads that a shift can come before.
-    let mut calm: HashSet<(u32, i64)> = HashSet::new();
-    let mut busy: HashSet<(u32, i64)> = HashSet::new();
+    let mut calm: HashSet<(u32, i64)> = HashSet::default();
+    let mut busy: HashSet<(u32, i64)> = HashSet::default();
     let wants = flags_live_in(code);
-    let mut changed_in_place: HashSet<(u32, i64)> = HashSet::new();
+    let mut changed_in_place: HashSet<(u32, i64)> = HashSet::default();
     for block in &code.blocks {
         let weight = 1 << (3 * block.depth.min(6));
         let mut waiting = matches!(block.term, Term::Branch(..))
@@ -1442,7 +1442,7 @@ pub fn reuse(code: &mut Code) -> bool {
         .collect();
     let children = order.children();
     let mut same: Vec<Val> = (0..code.values() as Val).collect();
-    let mut table: HashMap<Key, Val> = HashMap::new();
+    let mut table: HashMap<Key, Val> = HashMap::default();
     let mut undo: Vec<(Key, Option<Val>)> = Vec::new();
     let mut known_at: Vec<Known> = vec![Vec::new(); code.blocks.len()];
     let mut changed = false;
@@ -1696,7 +1696,7 @@ pub fn hoist(code: &mut Code) -> bool {
 pub fn fuse(code: &mut Code) -> bool {
     let mut made: Vec<Made> = vec![UNKNOWN; code.values()];
     // The comparison whose flags each `Set` reads.
-    let mut compared: HashMap<Val, Ins> = HashMap::new();
+    let mut compared: HashMap<Val, Ins> = HashMap::default();
     for block in &code.blocks {
         let mut last: Option<&Ins> = None;
         for ins in &block.ins {
@@ -1911,7 +1911,7 @@ pub fn pair(code: &mut Code) {
     };
     for at in 0..code.blocks.len() {
         let mut body = std::mem::take(&mut code.blocks[at].ins);
-        let mut loads: HashMap<Val, usize> = HashMap::new();
+        let mut loads: HashMap<Val, usize> = HashMap::default();
         let mut gone = vec![false; body.len()];
         let mut clear = None;
         let mut place = 0;

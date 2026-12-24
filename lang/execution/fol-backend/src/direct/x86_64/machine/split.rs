@@ -3,7 +3,7 @@
 
 use super::code::{Arg, Base, Class, Code, Ins, Mem, Op, Val, NO_VAL};
 use super::passes::{escaped, is_vector_access};
-use std::collections::{HashMap, HashSet};
+use super::table::{HashMap, HashSet};
 
 type Window = (u32, i64);
 
@@ -45,7 +45,7 @@ fn find_copies(code: &Code) -> Vec<Copy> {
     }
     let mut copies = Vec::new();
     for (at, block) in code.blocks.iter().enumerate() {
-        let mut loads: HashMap<Val, u32> = HashMap::new();
+        let mut loads: HashMap<Val, u32> = HashMap::default();
         for (place, ins) in block.ins.iter().enumerate() {
             if let (Op::Mov, 64, Arg::Mem(_)) = (ins.op, ins.bits, ins.args[0]) {
                 if uses[ins.def as usize] == 1 && code.class(ins.def) == Class::Gpr {
@@ -133,7 +133,7 @@ fn split_once(code: &mut Code) -> bool {
         .flat_map(|copy| [(copy.block, copy.load), (copy.block, copy.store)])
         .collect();
     // The windows of all wide accesses first, then what lies in them.
-    let mut windows: HashMap<Window, Touched> = HashMap::new();
+    let mut windows: HashMap<Window, Touched> = HashMap::default();
     for copy in &copies {
         let body = &code.blocks[copy.block as usize].ins;
         for at in [copy.load, copy.store] {
@@ -191,7 +191,7 @@ fn split_once(code: &mut Code) -> bool {
         Arg::Mem(mem) => window(mem).and_then(|window| splits.get(&window)),
         _ => None,
     };
-    let mut new: HashMap<(u32, u32), Vec<Ins>> = HashMap::new();
+    let mut new: HashMap<(u32, u32), Vec<Ins>> = HashMap::default();
     for copy in &copies {
         let load = parts_at(code, copy.block, copy.load);
         let Some(parts) = load.or_else(|| parts_at(code, copy.block, copy.store)) else {

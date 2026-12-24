@@ -3,7 +3,7 @@
 use super::code::{Alu, Arg, Base, Block, Class, Code, Cond, Ins, Mem, Op, Term, Val, NO_VAL};
 use super::passes::{flags_live_in, flags_needed, sweep};
 use super::ssa::{loops, prune, Order};
-use std::collections::HashMap;
+use super::table::HashMap;
 
 const BE: Cond = Cond(6);
 
@@ -274,7 +274,7 @@ pub fn share_constants(code: &mut Code) {
     let order = Order::new(code);
     let found = loops(code, &order);
     let wants = flags_live_in(code);
-    let mut constants: HashMap<Val, i64> = HashMap::new();
+    let mut constants: HashMap<Val, i64> = HashMap::default();
     for ins in code.blocks.iter().flat_map(|block| &block.ins) {
         if let (Op::Mov, Arg::Imm(imm), 32..) = (ins.op, ins.args[0], ins.bits) {
             constants.insert(ins.def, imm);

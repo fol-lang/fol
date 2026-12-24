@@ -1,8 +1,8 @@
 //! Tells apart addresses by what the memory that they lead to holds.
 
 use super::code::{Alu, Arg, Base, Code, Ins, Mem, Op, Val, NO_VAL};
+use super::table::HashMap;
 use crate::direct::x86_64::emit::RDI;
-use std::collections::HashMap;
 
 /// What the emitter knows about an access to the memory.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -73,8 +73,8 @@ impl Regions {
     pub fn new(code: &Code) -> Self {
         let mut regions = Self {
             of: vec![Known::Open; code.values()],
-            heads: HashMap::new(),
-            named: HashMap::new(),
+            heads: HashMap::default(),
+            named: HashMap::default(),
         };
         let body = || code.blocks.iter().flat_map(|block| &block.ins);
         if body().all(|ins| ins.kind == Kind::Unknown) && code.records == 0 {

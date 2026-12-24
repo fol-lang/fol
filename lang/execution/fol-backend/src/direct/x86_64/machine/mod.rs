@@ -19,6 +19,7 @@ mod shape;
 mod sieve;
 mod split;
 mod ssa;
+mod table;
 
 use super::super::layout::{ParamLoc, ReturnLoc, RoutineAbi};
 use super::super::runtime_archive::runtime_sources;

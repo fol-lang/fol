@@ -5,8 +5,9 @@ use super::code::{
 };
 use super::passes::flags_needed;
 use super::ssa::{split_edges, Order, Rows};
+use super::table::HashMap;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BinaryHeap};
 
 pub const NO_REG: u8 = u8::MAX;
 /// The registers in the order they are tried: first the ones that calls lose.
@@ -468,7 +469,7 @@ pub fn allocate(code: &mut Code, layout: &[u32], often: &[f32]) -> Result<Vec<u8
     const MOST_ROUNDS: usize = 24;
     let mut progress = Progress {
         levels: vec![Level::Whole; code.values()],
-        slots: HashMap::new(),
+        slots: HashMap::default(),
     };
     for _ in 0..MOST_ROUNDS {
         let lost = match give(code, layout, often, &progress.levels) {
@@ -705,7 +706,7 @@ fn give(
         }
     }
     copies.sort_by(|one, two| two.0.total_cmp(&one.0));
-    let mut hints: HashMap<Val, Vec<(Val, f32)>> = HashMap::new();
+    let mut hints: HashMap<Val, Vec<(Val, f32)>> = HashMap::default();
     for &(weight, def, from) in &copies {
         let (one, two) = (find(&mut parent, def), find(&mut parent, from));
         if one == two {
@@ -738,7 +739,7 @@ fn give(
             }
         }
     }
-    let mut wishes: HashMap<Val, Vec<(Val, f32)>> = HashMap::new();
+    let mut wishes: HashMap<Val, Vec<(Val, f32)>> = HashMap::default();
     for (val, list) in hints {
         wishes
             .entry(find(&mut parent, val))
@@ -820,7 +821,7 @@ fn give(
         }
         return Ok(homes);
     }
-    let mut groups: HashMap<Val, Vec<Val>> = HashMap::new();
+    let mut groups: HashMap<Val, Vec<Val>> = HashMap::default();
     spilled.iter().for_each(|&val| {
         groups.insert(val, Vec::new());
     });
@@ -994,7 +995,7 @@ fn spill(code: &mut Code, layout: &[u32], groups: &[Group], progress: &mut Progr
     for &val in groups.iter().flat_map(|group| &group.values) {
         lost[val as usize] = true;
     }
-    let mut again: HashMap<Val, Option<Ins>> = HashMap::new();
+    let mut again: HashMap<Val, Option<Ins>> = HashMap::default();
     for ins in code.blocks.iter().flat_map(|block| &block.ins) {
         ins.each_def(|val| {
             if !lost[val as usize] {
@@ -1006,10 +1007,10 @@ fn spill(code: &mut Code, layout: &[u32], groups: &[Group], progress: &mut Progr
         });
     }
     let mut spilled = Spilled {
-        slot: HashMap::new(),
-        again: HashMap::new(),
+        slot: HashMap::default(),
+        again: HashMap::default(),
     };
-    let mut same: HashMap<Val, Val> = HashMap::new();
+    let mut same: HashMap<Val, Val> = HashMap::default();
     for group in groups {
         let mut shared = None;
         for &val in &group.values {

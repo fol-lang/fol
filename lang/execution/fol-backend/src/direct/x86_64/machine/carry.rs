@@ -4,7 +4,7 @@
 use super::code::{Arg, Base, Class, Code, Ins, Mem, Op, Term, Val, NO_VAL};
 use super::passes::{given, is_vector_access, written, Places};
 use super::ssa::{loops, rename, split_edges, Order};
-use std::collections::{HashMap, HashSet};
+use super::table::{HashMap, HashSet};
 
 type Key = (Mem, u16);
 
@@ -100,7 +100,7 @@ pub fn carry(code: &mut Code) -> Result<bool, String> {
     let often = super::alloc::frequencies(code, &order, &cold);
     let plans = {
         let carrier = Carrier::new(code);
-        let mut wanted: HashMap<Key, Vec<(u32, u32)>> = HashMap::new();
+        let mut wanted: HashMap<Key, Vec<(u32, u32)>> = HashMap::default();
         let mut keys: Vec<Key> = Vec::new();
         for &block in &order.blocks {
             for (nth, event) in carrier.events[block as usize].iter().enumerate() {
@@ -125,9 +125,9 @@ pub fn carry(code: &mut Code) -> Result<bool, String> {
         return Ok(false);
     }
     let mut vars = Vec::new();
-    let mut before: HashMap<(u32, u32), Vec<Ins>> = HashMap::new();
-    let mut after: HashMap<(u32, u32), Vec<Ins>> = HashMap::new();
-    let mut ends: HashMap<u32, Vec<Ins>> = HashMap::new();
+    let mut before: HashMap<(u32, u32), Vec<Ins>> = HashMap::default();
+    let mut after: HashMap<(u32, u32), Vec<Ins>> = HashMap::default();
+    let mut ends: HashMap<u32, Vec<Ins>> = HashMap::default();
     for plan in plans {
         let var = code.fresh(Class::Gpr);
         vars.push(var);
