@@ -94,7 +94,9 @@ or returned, yet never duplicated, so a channel keeps exactly one receiver.
 blocking receive, receiver iteration, or selected arm transfers the payload to
 its destination without cloning it; the blocking receive delivers it inside the
 `opt[T]` shell. Unique pointers are supported this way; values containing
-`ptr[shared, T]` remain barred from OS-thread boundaries.
+`ptr[shared, T]` remain barred from OS-thread boundaries. Messages that are still
+queued when the receiver ends are dropped with it, in the order they were sent;
+a `fin` message, which stays in its own thread, is finalized then.
 
 The first `c[rx]` acquisition relinquishes that channel binding's local
 transmitter capability. Clone or capture every needed `c[tx]` handle before
