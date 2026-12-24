@@ -57,6 +57,14 @@ impl AstParser {
         Ok(names)
     }
 
+    /// Split a parameter type into the type it guards and whether it is `mux[T]`.
+    fn split_mutex_type(param_type: FolType) -> (FolType, bool) {
+        match param_type {
+            FolType::Mutex { inner } => (*inner, true),
+            other => (other, false),
+        }
+    }
+
     fn parse_parameter_options(
         &self,
         tokens: &mut fol_lexer::lexer::stage3::Elements,
@@ -333,10 +341,7 @@ impl AstParser {
             // A `mux[T]` parameter type marks a mutex parameter and lowers to a
             // guard over the inner `T` (V3_MEM §8.3). This replaces the removed
             // `name[mux]: T` parameter option; the two never coexist.
-            let (effective_type, type_is_mutex) = match &param_type {
-                FolType::Mutex { inner } => ((**inner).clone(), true),
-                other => (other.clone(), false),
-            };
+            let (effective_type, type_is_mutex) = Self::split_mutex_type(param_type);
             for (name, name_syntax_id, is_borrowable, is_mutable_borrow, is_mutex) in names {
                 params.push(Parameter {
                     name: name.clone(),
@@ -888,14 +893,15 @@ impl AstParser {
                 ));
             }
 
+            let (effective_type, type_is_mutex) = Self::split_mutex_type(param_type);
             for (param_name, name_syntax_id, is_borrowable, is_mutable_borrow, is_mutex) in names {
                 params.push(Parameter {
                     name: param_name.clone(),
-                    param_type: param_type.clone(),
+                    param_type: effective_type.clone(),
                     is_variadic,
                     is_borrowable,
                     is_mutable_borrow,
-                    is_mutex,
+                    is_mutex: is_mutex || type_is_mutex,
                     default: default.clone(),
                     syntax_id: name_syntax_id,
                 });
