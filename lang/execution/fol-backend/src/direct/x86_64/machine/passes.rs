@@ -1661,7 +1661,7 @@ pub fn hoist(code: &mut Code) -> bool {
             .collect();
         let mut blocks = found.blocks.clone();
         blocks.sort_unstable_by_key(|&block| order.at[block as usize]);
-        let mut touched: Vec<(Val, i64)> = Vec::new();
+        let mut touched: Vec<Mem> = Vec::new();
         for &block in &blocks {
             let always = leaves.iter().all(|&leave| order.dominates(block, leave));
             let needed = needed_in(&code.blocks[block as usize], &wants);
@@ -1676,15 +1676,7 @@ pub fn hoist(code: &mut Code) -> bool {
                     Arg::Mem(mem) if ins.op != Op::Lea => Some(*mem),
                     _ => None,
                 });
-                let reach = match place {
-                    Some(Mem {
-                        base: Base::Val(base),
-                        index: NO_VAL,
-                        disp,
-                        ..
-                    }) => Some((base, disp)),
-                    _ => None,
-                };
+                let reach = place.filter(|mem| matches!(mem.base, Base::Val(_)));
                 if let (true, Some(reach)) = (always, reach) {
                     touched.push(reach);
                 }
@@ -1705,11 +1697,12 @@ pub fn hoist(code: &mut Code) -> bool {
                     let safe = always
                         || matches!(mem.base, Base::Object(_) | Base::Symbol(_))
                             && mem.index == NO_VAL
-                        || reach.is_some_and(|(base, disp)| {
-                            disp >= 0
-                                && touched
-                                    .iter()
-                                    .any(|&(other, far)| other == base && far >= disp)
+                        || reach.is_some_and(|mem| {
+                            let is_near = |far: &Mem| {
+                                let disp = far.disp;
+                                disp >= mem.disp && *far == Mem { disp, ..mem }
+                            };
+                            mem.disp >= 0 && touched.iter().any(is_near)
                         });
                     if !safe || writes.touch(code, &places, &mem, ins.memory_bits()) {
                         continue;

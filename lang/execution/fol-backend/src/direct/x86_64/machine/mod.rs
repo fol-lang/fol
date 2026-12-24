@@ -1,5 +1,6 @@
 //! Optimizes the code of a routine after it was emitted.
 
+mod ahead;
 mod alloc;
 mod bounds;
 mod bytes;
@@ -193,6 +194,15 @@ pub fn optimize(
         settle(&mut code, false);
     }
     if passes::hoist(&mut code) {
+        tidy(&mut code);
+    }
+    const MOST_AHEAD: usize = 6;
+    for _ in 0..MOST_AHEAD {
+        if !ahead::tests(&mut code) {
+            break;
+        }
+        passes::merge(&mut code);
+        passes::hoist(&mut code);
         tidy(&mut code);
     }
     const MOST_CARRIED: usize = 2;

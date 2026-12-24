@@ -1,0 +1,86 @@
+fun[] grid(high: int, wide: int): vec[vec[flt]] = {
+    var[mut] rows: vec[vec[flt]] = {};
+    var[mut] y: int = 0;
+    loop (y < high) {
+        var[mut] row: vec[flt] = {};
+        var[mut] x: int = 0;
+        loop (x < wide) { row.push(.int_to_flt((y * 7 + x * 3) % 11) / 4.0); x = x + 1; };
+        rows.push([mov]row);
+        y = y + 1;
+    };
+    return rows;
+};
+
+// The row lies outside when no round runs.
+fun[] row_sum(rows[bor]: vec[vec[flt]], row: int, count: int): flt = {
+    var[mut] sum: flt = 0.0;
+    var[mut] x: int = 0;
+    loop (x < count) { sum = sum + rows[row][x]; x = x + 1; };
+    return sum;
+};
+
+fun[] product(one[bor]: vec[vec[flt]], two[bor]: vec[vec[flt]], size: int): flt = {
+    var[mut] total: flt = 0.0;
+    var[mut] i: int = 0;
+    loop (i < size) {
+        var[mut] j: int = 0;
+        loop (j < size) {
+            var[mut] sum: flt = 0.0;
+            var[mut] k: int = 0;
+            loop (k < size) { sum = sum + one[i][k] * two[k][j]; k = k + 1; };
+            total = total + sum;
+            j = j + 1;
+        };
+        i = i + 1;
+    };
+    return total;
+};
+
+fun[] steps(count: int, over: int, more: int): int = {
+    if (count < 2) { return count + over; };
+    if (over > 40) { return more; };
+    return steps(count - 1, over + 1, more) + steps(count - 2, over, more + count) - more;
+};
+
+fun[] named(count: int, name: str): str = {
+    if (count == 0) { return name; };
+    if (count < 0) { return "none"; };
+    return named(count - 1, name + "-") + .int_to_str(count);
+};
+
+pro[] moved(cells[mut, bor]: vec[flt], from: int, count: int): int = {
+    var[mut] x: int = 0;
+    loop (x < count) {
+        .echo(x);
+        cells[x] = cells[from] + cells[x] * 0.5;
+        x = x + 1;
+    };
+    return x;
+};
+
+pro[] main(): int = {
+    var rows: vec[vec[flt]] = grid(9, 9);
+    var more: vec[vec[flt]] = grid(12, 10);
+    .echo(row_sum([bor]rows, 4, 9));
+    .echo(row_sum([bor]rows, 99, 0));
+    .echo(row_sum([bor]rows, -1, -5));
+    .echo(product([bor]rows, [bor]more, 9));
+    .echo(product([bor]more, [bor]rows, 0));
+    .echo(steps(17, 0, 3));
+    .echo(steps(1, 5, 3));
+    .echo(steps(9, 41, 3));
+    .echo(named(6, "ab"));
+    .echo(named(-1, "ab"));
+    var[mut] roots: flt = 0.0;
+    var[mut] x: int = 0;
+    loop (x < 100) { roots = roots + .sqrt(.int_to_flt(x) * roots); roots = roots + 0.25; x = x + 1; };
+    .echo(roots);
+    var[mut] cells: vec[flt] = {};
+    x = 0;
+    loop (x < 8) { cells.push(.int_to_flt(x)); x = x + 1; };
+    .echo(moved([mut, bor]cells, 7, 8));
+    .echo(cells[3]);
+    .echo(moved([mut, bor]cells, 8, 0));
+    .echo(moved([mut, bor]cells, 8, 8));
+    return 0;
+};
