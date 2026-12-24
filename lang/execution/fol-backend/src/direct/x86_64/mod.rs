@@ -652,6 +652,18 @@ impl<'a> ModuleContext<'a> {
     }
 
     pub fn queue_ord_type(&mut self, type_id: LoweredTypeId) -> BackendResult<String> {
+        let layout = self.layout.layout_of(type_id)?;
+        if (layout.class, layout.size)
+            == (
+                ValueClass::Int {
+                    bits: 64,
+                    signed: true,
+                },
+                8,
+            )
+        {
+            return Ok("fol_rt_ord_i64".to_string());
+        }
         let key = self.layout.resolve_preserve_decl(type_id)?;
         if self.queued_ord_types.insert(key) {
             self.pending_ord_types.push(key);

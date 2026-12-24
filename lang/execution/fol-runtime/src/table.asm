@@ -137,9 +137,83 @@ msg_item_align:
     ret
 }
 
+// Orders two signed words.
+.export fn fol_rt_ord_i64(a: ptr, b: ptr) -> i32 {
+    mov rdx, [$a]
+    xor eax, eax
+    xor ecx, ecx
+    cmp rdx, [$b]
+    setg al
+    setl cl
+    sub eax, ecx
+    ret
+}
+
+// Finds a signed word like __fol_tab_find.
+fn find_word(tab: ptr, key: ptr) -> u64 {
+    mov r8, [$key]
+    mov r9, [$tab + 8]
+    mov r10, [$tab + 16]
+    // The last chunk whose first key is not above the word.
+    xor r11d, r11d
+.chunk:
+    cmp r11, r10
+    jae .chosen
+    lea rcx, [r11 + r10]
+    shr rcx, 1
+    mov rax, rcx
+    shl rax, 5
+    mov rax, [r9 + rax + 16]
+    cmp r8, [rax]
+    jl .below
+    lea r11, [rcx + 1]
+    jmp .chunk
+.below:
+    mov r10, rcx
+    jmp .chunk
+.chosen:
+    xor edx, edx
+    xor ecx, ecx
+    mov rax, r11
+    sub rax, 1
+    jb .none
+    // The last key in it that is not above the word.
+    mov r10, rax
+    shl r10, 5
+    add r9, r10
+    mov r10, [r9]
+    mov r9, [r9 + 16]
+.key:
+    cmp r10, 1
+    jbe .found
+    mov rcx, r10
+    shr rcx, 1
+    lea r11, [rdx + rcx]
+    cmp r8, [r9 + r11*8]
+    cmovge rdx, r11
+    sub r10, rcx
+    jmp .key
+.found:
+    xor ecx, ecx
+    cmp [r9 + rdx*8], r8
+    sete cl
+    xor ecx, 1
+    add rdx, rcx
+    xor ecx, 1
+    ret
+.none:
+    xor eax, eax
+    ret
+}
+
 // Locates a key: rax chunk index, rdx position in the chunk, rcx one when the
 // key is present. An absent key yields its insertion point.
 .export fn __fol_tab_find(tab: ptr, key: ptr) -> u64 {
+    lea rax, [rip + @fol_rt_ord_i64]
+    cmp [$tab + 80], rax
+    jne .general
+    jmp @find_word
+.general:
     push rbx; push rbp; push r12; push r13; push r14; push r15
     sub rsp, 8
     mov rbx, $tab
