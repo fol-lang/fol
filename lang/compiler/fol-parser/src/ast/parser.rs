@@ -89,6 +89,19 @@ impl ParseError {
 }
 
 impl ParseErrorKind {
+    /// The kind that reports under `code`; any other code is a syntax error.
+    pub fn from_code(code: &str) -> Self {
+        [
+            Self::FileRoot,
+            Self::Context,
+            Self::Literal,
+            Self::Unsupported,
+        ]
+        .into_iter()
+        .find(|kind| kind.diagnostic_code() == code)
+        .unwrap_or(Self::Syntax)
+    }
+
     pub fn diagnostic_code(self) -> &'static str {
         match self {
             Self::Syntax => "P1001",

@@ -8,7 +8,7 @@ use crate::{
     PackageIdentity, PackageSourceKind, PreparedPackage,
 };
 use fol_lexer::lexer::stage3::Elements;
-use fol_parser::ast::{AstParser, ParsedPackage, SyntaxOrigin, UsePathSegment};
+use fol_parser::ast::{AstParser, ParseErrorKind, ParsedPackage, SyntaxOrigin, UsePathSegment};
 use fol_stream::{FileStream, Source, SourceType};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -783,9 +783,10 @@ fn parse_filtered_directory_package_syntax(
             first.message,
             root.display()
         );
+        let kind = PackageErrorKind::Syntax(ParseErrorKind::from_code(first.code.as_str()));
         let mut error = match origin {
-            Some(origin) => PackageError::with_origin(PackageErrorKind::Syntax, message, origin),
-            None => PackageError::new(PackageErrorKind::Syntax, message),
+            Some(origin) => PackageError::with_origin(kind, message, origin),
+            None => PackageError::new(kind, message),
         };
         // Everything the parser reports AFTER the first failure in the same
         // file is recovery noise -- one missing `;` used to drag along eleven

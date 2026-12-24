@@ -4,7 +4,7 @@ use fol_diagnostics::{
     ToDiagnosticLocation,
 };
 use fol_package::PackageError;
-use fol_parser::ast::SyntaxOrigin;
+use fol_parser::ast::{ParseErrorKind, SyntaxOrigin};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResolverErrorKind {
@@ -15,9 +15,8 @@ pub enum ResolverErrorKind {
     AmbiguousReference,
     ImportCycle,
     Internal,
-    /// A source file did not parse. Carried through so the author sees a
-    /// syntax diagnostic rather than a name-resolution one.
-    Syntax,
+    /// A source file did not parse; it reports under the code of the parser.
+    Syntax(ParseErrorKind),
 }
 
 impl ResolverErrorKind {
@@ -30,9 +29,7 @@ impl ResolverErrorKind {
             Self::AmbiguousReference => DiagnosticCode::new("R1005"),
             Self::ImportCycle => DiagnosticCode::new("R1006"),
             Self::Internal => DiagnosticCode::new("R1099"),
-            // The parser's own code: a syntax slip is not a naming problem, and
-            // `explain P1001` is the help the author actually needs.
-            Self::Syntax => DiagnosticCode::new("P1001"),
+            Self::Syntax(kind) => DiagnosticCode::new(kind.diagnostic_code()),
         }
     }
 }
@@ -180,9 +177,9 @@ impl From<PackageError> for ResolverError {
             fol_package::PackageErrorKind::Unsupported => ResolverErrorKind::Unsupported,
             fol_package::PackageErrorKind::ImportCycle => ResolverErrorKind::ImportCycle,
             fol_package::PackageErrorKind::Internal => ResolverErrorKind::Internal,
-            fol_package::PackageErrorKind::Syntax => ResolverErrorKind::Syntax,
+            fol_package::PackageErrorKind::Syntax(kind) => ResolverErrorKind::Syntax(kind),
         };
-        let message = if matches!(kind, ResolverErrorKind::Syntax) {
+        let message = if matches!(kind, ResolverErrorKind::Syntax(_)) {
             error.message().to_string()
         } else {
             resolver_package_message(error.message())
