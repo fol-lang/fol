@@ -24,6 +24,7 @@ pub fn decide_branches(code: &mut Code, last: bool) -> bool {
     const MOST: usize = 80;
     const EXACT: usize = 2;
     const STEPPED: usize = 7;
+    const PLAIN: usize = 12;
     split_edges(code);
     let order = Order::new(code);
     let children = order.children();
@@ -31,7 +32,8 @@ pub fn decide_branches(code: &mut Code, last: bool) -> bool {
     let mut assumed = vec![None; code.values()];
     let mut stable = false;
     for round in 0..MOST {
-        let seen = Walk::new(code, &assumed).run(&children).seen;
+        let aim = if round < PLAIN { Aim::Ranges } else { Aim::Far };
+        let seen = Walk::new(code, &assumed, aim).run(&children).seen;
         stable = true;
         for (old, new) in assumed.iter_mut().zip(seen) {
             let grown = join(*old, new);
@@ -60,7 +62,9 @@ pub fn decide_branches(code: &mut Code, last: bool) -> bool {
         chosen,
         repeated,
         ..
-    } = Walk::new(code, &closer).knowing(&merged).run(&children);
+    } = Walk::new(code, &closer, Aim::Ways)
+        .knowing(&merged)
+        .run(&children);
     let wanted = flags_live_in(code);
     for (block, at) in repeated.into_iter().filter(|_| last) {
         let body = &code.blocks[block as usize];
@@ -97,7 +101,7 @@ fn tighten(
 ) -> (Vec<Option<Range>>, BTreeMap<Val, Vec<Below>>) {
     const STEPS: usize = 3;
     const REPAIRS: usize = 4;
-    let first = Walk::new(code, &known).run(children);
+    let first = Walk::new(code, &known, Aim::Limits).run(children);
     let (mut next, mut below) = (first.seen, first.below);
     for _ in 0..STEPS {
         if next == known {
@@ -105,7 +109,7 @@ fn tighten(
         }
         let mut found = None;
         for _ in 0..REPAIRS {
-            let walk = Walk::new(code, &next).run(children);
+            let walk = Walk::new(code, &next, Aim::Limits).run(children);
             let (seen, limits) = (walk.seen, walk.below);
             let mut holds = true;
             for ((new, seen), old) in next.iter_mut().zip(&seen).zip(&known) {
@@ -199,8 +203,22 @@ fn exact(low: i128, high: i128) -> Range {
     }
 }
 
+/// What a walk is made for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Aim {
+    /// The ranges of phis only.
+    Ranges,
+    /// The same, with what the walk found on the way to a phi.
+    Far,
+    /// Also what the inputs of phis are less than.
+    Limits,
+    /// The branches and comparisons that the ranges settle.
+    Ways,
+}
+
 struct Walk<'a> {
     code: &'a Code,
+    aim: Aim,
     /// The ranges on the way to the current block.
     now: Vec<Option<Range>>,
     assumed: &'a [Option<Range>],
@@ -224,9 +242,10 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    fn new(code: &'a Code, assumed: &'a [Option<Range>]) -> Self {
+    fn new(code: &'a Code, assumed: &'a [Option<Range>], aim: Aim) -> Self {
         Self {
             code,
+            aim,
             now: vec![None; code.values()],
             assumed,
             seen: vec![None; code.values()],
@@ -428,7 +447,11 @@ impl<'a> Walk<'a> {
         let mut test = None;
         for (at, ins) in body.ins.iter().enumerate() {
             if ins.op == Op::Phi {
-                self.now[ins.def as usize] = self.assumed[ins.def as usize];
+                let found = match self.aim {
+                    Aim::Far => self.seen[ins.def as usize],
+                    _ => None,
+                };
+                self.now[ins.def as usize] = join(self.assumed[ins.def as usize], found);
             } else if let (Op::Cmov(cond), Some(test)) = (ins.op, test) {
                 let chosen = self.holds(test, cond);
                 self.chosen
@@ -438,7 +461,8 @@ impl<'a> Walk<'a> {
                 self.now[ins.def as usize] = self.range_of(ins);
                 self.offsets[ins.def as usize] = offset_of(ins);
             }
-            if test.is_some_and(|before| self.repeats(before, ins, body, at)) {
+            let is_last = self.aim == Aim::Ways;
+            if test.is_some_and(|before| is_last && self.repeats(before, ins, body, at)) {
                 self.repeated.push((block, at));
             }
             if ins.sets_flags() {
@@ -450,7 +474,9 @@ impl<'a> Walk<'a> {
                 }
             }
         }
-        self.settle(block);
+        if self.aim == Aim::Ways {
+            self.settle(block);
+        }
         for to in body.term.targets() {
             let next = &self.code.blocks[to as usize];
             for phi in next.ins.iter().take_while(|ins| ins.op == Op::Phi) {
@@ -464,7 +490,7 @@ impl<'a> Walk<'a> {
                         };
                         let seen = &mut self.seen[phi.def as usize];
                         *seen = join(*seen, range);
-                        if val != NO_VAL && phi.bits == 64 {
+                        if val != NO_VAL && phi.bits == 64 && self.aim == Aim::Limits {
                             let limits = self.limits_of(val);
                             self.below
                                 .entry(phi.def)
