@@ -10,7 +10,7 @@ use super::finish::{add_helper, Unfinished};
 use super::helpers;
 use super::hooks::{self, CmpKind};
 use super::logic;
-use super::machine::{shape_of, CallNote, Kind, Region, Shape};
+use super::machine::{shape_of, CallNote, CallShape, Kind, Region, Shape};
 use super::owned::{bound_locals, local_owns, Bits, Facts, OwnedPlan};
 use super::{make_asma_function, ModuleContext};
 use crate::direct::eligibility::{classify_hosted_std_fast_path, StdFastPathKind};
@@ -6827,7 +6827,11 @@ pub fn emit_all_type_helpers(ctx: &mut ModuleContext<'_>) -> BackendResult<()> {
             b.mov_rr(R10, RDI);
             emit_drop_body(ctx, &mut b, ty, R10)?;
             b.emit_epilogue(0);
-            add_helper(ctx, make_asma_function(sym, false, b.items), 1, false);
+            add_helper(
+                ctx,
+                make_asma_function(sym, false, b.items),
+                CallShape::of(1, false),
+            );
         }
         while let Some((ok_ty, err_ty)) = ctx.pending_drop_recovers.pop() {
             let sym = ModuleContext::drop_recover_symbol(ok_ty, err_ty);
@@ -6862,7 +6866,11 @@ pub fn emit_all_type_helpers(ctx: &mut ModuleContext<'_>) -> BackendResult<()> {
             }
             b.label(done_lbl);
             b.emit_epilogue(0);
-            add_helper(ctx, make_asma_function(sym, false, b.items), 1, false);
+            add_helper(
+                ctx,
+                make_asma_function(sym, false, b.items),
+                CallShape::of(1, false),
+            );
         }
         while let Some(ty) = ctx.pending_inc_types.pop() {
             let sym = ModuleContext::inc_type_symbol(ty);
@@ -6872,7 +6880,11 @@ pub fn emit_all_type_helpers(ctx: &mut ModuleContext<'_>) -> BackendResult<()> {
             b.mov_rr(R10, RDI);
             emit_rc_inc_body(ctx, &mut b, ty, R10)?;
             b.emit_epilogue(0);
-            add_helper(ctx, make_asma_function(sym, false, b.items), 1, false);
+            add_helper(
+                ctx,
+                make_asma_function(sym, false, b.items),
+                CallShape::of(1, false),
+            );
         }
         while let Some(ty) = ctx.pending_clone_types.pop() {
             let sym = ModuleContext::clone_type_symbol(ty);
@@ -6883,15 +6895,19 @@ pub fn emit_all_type_helpers(ctx: &mut ModuleContext<'_>) -> BackendResult<()> {
             b.mov_rr(R11, RSI);
             emit_clone_body(ctx, &mut b, ty, R10, R11)?;
             b.emit_epilogue(0);
-            add_helper(ctx, make_asma_function(sym, false, b.items), 2, false);
+            add_helper(
+                ctx,
+                make_asma_function(sym, false, b.items),
+                CallShape::of(2, false),
+            );
         }
         while let Some(ty) = ctx.pending_cmp_types.pop() {
             let func = helpers::emit_cmp_type_fn(ctx, ty)?;
-            add_helper(ctx, func, 2, true);
+            add_helper(ctx, func, CallShape::of(2, true));
         }
         while let Some(ty) = ctx.pending_ord_types.pop() {
             let func = helpers::emit_ord_type_fn(ctx, ty)?;
-            add_helper(ctx, func, 2, true);
+            add_helper(ctx, func, CallShape::of(2, true));
         }
         while let Some(ty) = ctx.pending_fmt_types.pop() {
             let func = helpers::emit_fmt_type_fn(ctx, ty)?;
@@ -6899,7 +6915,7 @@ pub fn emit_all_type_helpers(ctx: &mut ModuleContext<'_>) -> BackendResult<()> {
         }
         while let Some(ty) = ctx.pending_default_types.pop() {
             let func = emit_default_type_fn(ctx, ty)?;
-            add_helper(ctx, func, 1, false);
+            add_helper(ctx, func, CallShape::of(1, false));
         }
     }
     Ok(())

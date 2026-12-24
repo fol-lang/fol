@@ -1,9 +1,10 @@
 //! Optimizes routines after all of them were emitted, some at the same time.
 
+use super::emit::RSP;
 use super::instr::wrap_body;
-use super::machine::{known_shape, optimize, CallNote, CallShape, Class, Frame, InlineBody, Kind};
+use super::machine::{known_shape, optimize, CallNote, CallShape, Frame, InlineBody, Kind};
 use super::ModuleContext;
-use asma::ir::{Function, FunctionItem};
+use asma::ir::{Function, FunctionItem, Operand};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -43,25 +44,21 @@ impl Unfinished {
     }
 }
 
-/// Adds a helper that gets `general` addresses, and leaves its body unfinished
-/// if the optimizer may read it.
-pub fn add_helper(ctx: &mut ModuleContext<'_>, mut helper: Function, general: u8, returns: bool) {
-    let shape = CallShape {
-        general,
-        vector: 0,
-        returns: returns.then_some(Class::Gpr),
-    };
+/// Adds a helper, and leaves its body unfinished if the optimizer may read it.
+pub fn add_helper(ctx: &mut ModuleContext<'_>, mut helper: Function, entry: CallShape) {
     if ctx.optimizes {
-        if let Some((items, epilogue)) = bare_body(&helper.items) {
+        if let Some((items, frame_size, epilogue)) = bare_body(&helper.items) {
+            const SAVED: i64 = 16;
+            let frame = (-(SAVED + frame_size as i64), frame_size);
             helper.items = Vec::new();
             ctx.unfinished.push(Unfinished {
                 name: helper.name.clone(),
                 items,
-                frame_size: 0,
-                locals: Vec::new(),
+                frame_size,
+                locals: (frame_size > 0).then_some(frame).into_iter().collect(),
                 notes: HashMap::new(),
                 kinds: HashMap::new(),
-                entry: shape,
+                entry,
                 lent: 0,
                 records: 0,
                 returns_into: false,
@@ -72,9 +69,9 @@ pub fn add_helper(ctx: &mut ModuleContext<'_>, mut helper: Function, general: u8
     ctx.text.functions.push(helper);
 }
 
-/// The items between a prologue and an epilogue without a frame, and the label
-/// of the epilogue.
-fn bare_body(items: &[FunctionItem]) -> Option<(Vec<FunctionItem>, String)> {
+/// The items between a prologue and an epilogue, the size of the frame, and the
+/// label of the epilogue.
+fn bare_body(items: &[FunctionItem]) -> Option<(Vec<FunctionItem>, u64, String)> {
     const ENTER: [&str; 4] = ["push", "mov", "push", "push"];
     const LEAVE: [&str; 4] = ["pop", "pop", "pop", "ret"];
     let are = |items: &[FunctionItem], names: [&str; 4]| {
@@ -83,12 +80,27 @@ fn bare_body(items: &[FunctionItem]) -> Option<(Vec<FunctionItem>, String)> {
             .zip(names)
             .all(|(item, name)| matches!(item, FunctionItem::Inst(inst) if inst.mnemonic == name))
     };
+    let moved = |item: &FunctionItem, name: &str| match item {
+        FunctionItem::Inst(inst) if inst.mnemonic == name => match inst.operands.as_slice() {
+            [Operand::Reg(reg), Operand::Imm(by)] if reg.id == RSP => u64::try_from(*by).ok(),
+            _ => None,
+        },
+        _ => None,
+    };
     let (enter, rest) = items.split_at_checked(ENTER.len())?;
     let (rest, leave) = rest.split_at_checked(rest.len().checked_sub(LEAVE.len())?)?;
-    let (last, body) = rest.split_last()?;
-    match last {
+    let (last, mut body) = rest.split_last()?;
+    let mut label = last;
+    let mut size = 0;
+    if let Some(frame) = moved(last, "add") {
+        (label, body) = body.split_last()?;
+        let (first, inner) = body.split_first()?;
+        size = moved(first, "sub").filter(|&taken| taken == frame)?;
+        body = inner;
+    }
+    match label {
         FunctionItem::Label { name, .. } if are(enter, ENTER) && are(leave, LEAVE) => {
-            Some((body.to_vec(), name.clone()))
+            Some((body.to_vec(), size, name.clone()))
         }
         _ => None,
     }

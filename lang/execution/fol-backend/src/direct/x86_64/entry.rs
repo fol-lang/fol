@@ -4,10 +4,12 @@ use super::emit::{
     mem_rbp, mem_rip_sym, mem_rsp, reg32, reg64, reg_xmm, FnBuilder, R10, R11, R12, R8, R9, RAX,
     RBP, RBX, RCX, RDI, RDX, RSI, RSP, SYSV_GPR_ARGS,
 };
+use super::finish::add_helper;
 use super::instr::{
     emit_deep_clone_value_at, emit_drop_value_at, emit_rc_inc_value_at, emit_store_operand_to_mem,
     type_needs_clone, type_needs_drop,
 };
+use super::machine::{shape_of, CallShape};
 use super::{make_asma_function, return_is_int_type, ModuleContext};
 use crate::direct::layout::{
     align_up, checked_align_up, ParamLoc, ReturnLoc, RoutineAbi, TypeLayout, ValueClass,
@@ -24,16 +26,14 @@ use std::collections::HashSet;
 pub fn emit_all_thunks(ctx: &mut ModuleContext<'_>) -> BackendResult<()> {
     let routine_ids: Vec<LoweredRoutineId> = ctx.routine_thunks.iter().copied().collect();
     for rid in routine_ids {
-        let func = emit_routine_thunk(ctx, rid)?;
-        ctx.text.functions.push(func);
+        emit_routine_thunk(ctx, rid)?;
     }
     let closure_specs: Vec<(LoweredRoutineId, usize)> =
         ctx.closure_thunks.iter().copied().collect();
     for (rid, env_len) in closure_specs {
-        let func = emit_closure_thunk(ctx, rid, env_len)?;
-        ctx.text.functions.push(func);
+        emit_closure_thunk(ctx, rid, env_len)?;
         let func = emit_closure_drop(ctx, rid, env_len)?;
-        ctx.text.functions.push(func);
+        add_helper(ctx, func, CallShape::of(1, false));
     }
     let spawn_ids: Vec<LoweredRoutineId> = ctx.spawn_thunks.iter().copied().collect();
     for rid in spawn_ids {
@@ -324,7 +324,7 @@ fn emit_async_thunk(
 fn emit_routine_thunk(
     ctx: &mut ModuleContext<'_>,
     routine_id: LoweredRoutineId,
-) -> BackendResult<Function> {
+) -> BackendResult<()> {
     let routine = ctx.routine(routine_id)?;
     let sig_id = routine.signature.ok_or_else(|| {
         BackendError::new(
@@ -362,7 +362,7 @@ fn emit_closure_thunk(
     ctx: &mut ModuleContext<'_>,
     routine_id: LoweredRoutineId,
     env_len: usize,
-) -> BackendResult<Function> {
+) -> BackendResult<()> {
     let routine = ctx.routine(routine_id)?;
     let sig_id = routine.signature.ok_or_else(|| {
         BackendError::new(
@@ -447,7 +447,7 @@ fn emit_forwarding_thunk(
     outgoing_abi: &RoutineAbi,
     env_types: &[LoweredTypeId],
     env_fields: &[(u64, crate::direct::layout::TypeLayout)],
-) -> BackendResult<Function> {
+) -> BackendResult<()> {
     let vis_count = incoming_abi.params.len().saturating_sub(1);
     let mut cursor = 16u64 + (vis_count as u64) * 8;
 
@@ -632,7 +632,9 @@ fn emit_forwarding_thunk(
         b.emit_add_rsp(out_stack);
     }
     b.emit_epilogue(frame_size);
-    Ok(make_asma_function(thunk_name, false, b.items))
+    let thunk = make_asma_function(thunk_name, false, b.items);
+    add_helper(ctx, thunk, shape_of(incoming_abi));
+    Ok(())
 }
 
 /// Put an initialization guard in front of every exported routine of a library.

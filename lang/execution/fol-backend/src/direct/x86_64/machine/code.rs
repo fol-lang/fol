@@ -466,6 +466,17 @@ pub struct CallShape {
     pub returns: Option<Class>,
 }
 
+impl CallShape {
+    /// A routine that gets addresses, and may return a number.
+    pub fn of(general: u8, returns: bool) -> Self {
+        Self {
+            general,
+            vector: 0,
+            returns: returns.then_some(Class::Gpr),
+        }
+    }
+}
+
 pub const ARG_REGS: [u8; 6] = [7, 6, 2, 1, 8, 9];
 /// Registers that a call does not preserve.
 pub const CALL_CLOBBERS: u32 = 0xffff_0fc7;
