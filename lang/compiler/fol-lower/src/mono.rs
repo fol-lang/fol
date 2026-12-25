@@ -10,8 +10,8 @@
 //! routines. The templates themselves are removed once every call is rewritten.
 
 use crate::{
-    control::{FinalizeEachForm, LoweredInstrKind, LoweredRoutine},
-    ids::{LoweredInstrId, LoweredRoutineId, LoweredTypeId},
+    control::{FinalizeEachForm, LoweredInstr, LoweredInstrKind, LoweredLocal, LoweredRoutine},
+    ids::{LoweredInstrId, LoweredLocalId, LoweredRoutineId, LoweredTypeId},
     types::{LoweredRoutineType, LoweredType, LoweredTypeTable},
     LoweredFieldLayout, LoweredPackage, LoweredTypeDecl, LoweredTypeDeclKind, LoweredVariantLayout,
     LoweringError, LoweringErrorKind, LoweringResult,
@@ -1855,18 +1855,23 @@ fn receiver_instantiates(
             .all(|bound| !type_contains_generic_parameter(type_table, *bound))
 }
 
+/// The routine that a call through a constraint reaches.
+struct ResolvedCall {
+    instr: LoweredInstrId,
+    callee: LoweredRoutineId,
+    args: Vec<LoweredLocalId>,
+    error_type: Option<LoweredTypeId>,
+    /// Whether the callee borrows its receiver.
+    is_lent: bool,
+}
+
 fn resolve_constraint_calls(
     packages: &BTreeMap<PackageIdentity, LoweredPackage>,
-    type_table: &LoweredTypeTable,
+    type_table: &mut LoweredTypeTable,
     template: &Template,
     routine: &mut LoweredRoutine,
 ) -> Result<(), LoweringError> {
-    let mut rewrites: Vec<(
-        usize,
-        LoweredRoutineId,
-        Vec<crate::ids::LoweredLocalId>,
-        Option<LoweredTypeId>,
-    )> = Vec::new();
+    let mut rewrites: Vec<ResolvedCall> = Vec::new();
     for (index, instr) in routine.instructions.iter().enumerate() {
         let LoweredInstrKind::ConstraintCall {
             method,
@@ -1904,12 +1909,26 @@ fn resolve_constraint_calls(
         // standard's resolved default body is the fallback.
         let mut explicit_target: Option<LoweredRoutineId> = None;
         let mut generic_target: Option<LoweredRoutineId> = None;
+        let mut lent_target: Option<LoweredRoutineId> = None;
+        let mut changes_receiver = false;
         for package in packages.values() {
             for candidate in package.routine_decls.values() {
                 if candidate.name != *method {
                     continue;
                 }
+                let lent = candidate
+                    .receiver_type
+                    .and_then(|receiver| match type_table.get(receiver) {
+                        Some(LoweredType::Borrowed { inner, mutable }) => Some((*inner, *mutable)),
+                        _ => None,
+                    })
+                    .filter(|(inner, _)| {
+                        *inner == receiver_type
+                            || receiver_instantiates(type_table, *inner, receiver_type)
+                    });
                 match candidate.receiver_type {
+                    _ if lent.is_some_and(|(_, mutable)| mutable) => changes_receiver = true,
+                    _ if lent.is_some() => lent_target = Some(candidate.id),
                     Some(candidate_receiver) if candidate_receiver == receiver_type => {
                         explicit_target = Some(candidate.id);
                     }
@@ -1923,6 +1942,17 @@ fn resolve_constraint_calls(
             }
         }
         let explicit_target = explicit_target.or(generic_target);
+        let is_lent = explicit_target.is_none() && lent_target.is_some();
+        let explicit_target = explicit_target.or(lent_target);
+        if explicit_target.is_none() && changes_receiver {
+            return Err(LoweringError::with_kind(
+                LoweringErrorKind::Unsupported,
+                format!(
+                    "'{}' calls '{method}' through a constraint, but the routine of this type takes a '[mut, bor]' receiver, which such a call cannot lend; give it a '[bor]' or owned receiver",
+                    template.routine.name
+                ),
+            ));
+        }
         let (callee, call_args) = match (explicit_target, *default_callee) {
             (Some(callee), _) => (callee, args.clone()),
             (None, Some(callee)) => (callee, args[1..].to_vec()),
@@ -1936,11 +1966,26 @@ fn resolve_constraint_calls(
                 ))
             }
         };
-        rewrites.push((index, callee, call_args, *error_type));
+        rewrites.push(ResolvedCall {
+            instr: LoweredInstrId(index),
+            callee,
+            args: call_args,
+            error_type: *error_type,
+            is_lent,
+        });
     }
 
-    for (index, callee, args, error_type) in rewrites {
-        let instr_id = crate::ids::LoweredInstrId(index);
+    for call in rewrites {
+        let ResolvedCall {
+            instr: instr_id,
+            callee,
+            mut args,
+            error_type,
+            is_lent,
+        } = call;
+        if is_lent {
+            lend_receiver(type_table, routine, instr_id, &mut args[0]);
+        }
         if let Some(instr) = routine.instructions.get_mut(instr_id) {
             instr.kind = LoweredInstrKind::Call {
                 callee,
@@ -1950,6 +1995,43 @@ fn resolve_constraint_calls(
         }
     }
     Ok(())
+}
+
+/// Borrows the receiver of a call right before the call.
+fn lend_receiver(
+    type_table: &mut LoweredTypeTable,
+    routine: &mut LoweredRoutine,
+    call: LoweredInstrId,
+    receiver: &mut LoweredLocalId,
+) {
+    let Some(inner) = routine.locals.get(*receiver).and_then(|it| it.type_id) else {
+        return;
+    };
+    let type_id = type_table.intern(LoweredType::Borrowed {
+        inner,
+        mutable: false,
+    });
+    let borrow = routine.locals.push(LoweredLocal {
+        id: LoweredLocalId(routine.locals.len()),
+        type_id: Some(type_id),
+        name: None,
+    });
+    let instr = routine.instructions.push(LoweredInstr {
+        id: LoweredInstrId(routine.instructions.len()),
+        result: Some(borrow),
+        kind: LoweredInstrKind::ConstructBorrow {
+            type_id,
+            owner: *receiver,
+            path: Vec::new(),
+            mutable: false,
+        },
+    });
+    for block in routine.blocks.iter_mut() {
+        if let Some(at) = block.instructions.iter().position(|&id| id == call) {
+            block.instructions.insert(at, instr);
+        }
+    }
+    *receiver = borrow;
 }
 
 /// Substitution can produce concrete record/entry shapes that no call site
