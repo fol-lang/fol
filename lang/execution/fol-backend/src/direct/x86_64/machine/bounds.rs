@@ -3,6 +3,7 @@
 
 use super::code::{Alu, Arg, Base, Block, Code, Cond, Ins, Mem, Op, Term, Val, NO_VAL, RAX, RDX};
 use super::passes::flags_live_in;
+use super::region::{Kind, Shape};
 use super::ssa::{prune, split_edges, Order};
 use super::table::HashMap;
 use std::cell::RefCell;
@@ -941,11 +942,17 @@ impl<'a> Walk<'a> {
             _ => Some(FULL),
         };
         let range = match ins.op {
-            Op::Mov => within(input(0)?),
+            Op::Mov => match (ins.kind, ins.args[0]) {
+                (Kind::Count(shape) | Kind::EarlyCount(shape), Arg::Mem(_)) if ins.bits == 64 => {
+                    count_of(shape)
+                }
+                _ => within(input(0)?),
+            },
             Op::Lea => match ins.args[0] {
                 Arg::Mem(mem) => within(self.address(&mem)?),
                 _ => all,
             },
+            Op::Zext if ins.kind.is_truth() && matches!(ins.args[0], Arg::Mem(_)) => (0, 1),
             Op::Zext => {
                 let most = match ins.from {
                     8 | 16 | 32 => (1i64 << ins.from) - 1,
@@ -1011,6 +1018,16 @@ impl<'a> Walk<'a> {
             _ => all,
         };
         Some(range)
+    }
+}
+
+/// How many elements a vector can have. Those with a size lie in the memory.
+fn count_of(shape: Shape) -> Range {
+    const ADDRESS_BITS: u32 = 56;
+    let Shape(_, size) = shape;
+    match size {
+        0 => (0, i64::MAX),
+        _ => (0, 1 << ADDRESS_BITS),
     }
 }
 
@@ -1113,7 +1130,7 @@ fn settled(cond: Cond, a: Range, b: Range) -> Option<bool> {
 }
 
 /// Whether one comparison of the same values decides another.
-fn implies(known: Cond, asked: Cond) -> Option<bool> {
+pub fn implies(known: Cond, asked: Cond) -> Option<bool> {
     let yes = |known: Cond, asked: Cond| {
         known == asked
             || matches!(

@@ -438,6 +438,9 @@ impl FnBuilder {
             }
             | ValueClass::Bool => {
                 addr.size_hint = Some(8);
+                if layout.class == ValueClass::Bool {
+                    self.note(Kind::Truth);
+                }
                 self.emit2("movzx", Operand::Reg(reg32(dst)), Operand::Mem(addr));
             }
             ValueClass::Int {

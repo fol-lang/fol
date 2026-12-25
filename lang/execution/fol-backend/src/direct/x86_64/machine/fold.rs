@@ -91,9 +91,12 @@ pub fn loads(code: &mut Code) {
                 continue;
             }
             let load = load.clone();
-            let Some((user, ins, faults)) = target(code, at as u32, index, &load, &uses) else {
+            let Some((user, mut ins, faults)) = target(code, at as u32, index, &load, &uses) else {
                 continue;
             };
+            if load.kind.is_truth() {
+                ins.kind = load.kind;
+            }
             code.blocks[at].ins[user] = ins;
             code.blocks[at].ins[index].op = Op::Nop;
             code.blocks[at].ins[index].args = [Arg::None; 3];

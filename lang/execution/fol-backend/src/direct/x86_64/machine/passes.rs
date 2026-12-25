@@ -14,6 +14,8 @@ struct Made {
     bits: u16,
     from: u16,
     args: [Arg; 3],
+    /// Whether it is a truth value from the memory.
+    is_flag: bool,
 }
 
 const UNKNOWN: Made = Made {
@@ -21,6 +23,7 @@ const UNKNOWN: Made = Made {
     bits: 0,
     from: 0,
     args: [Arg::None; 3],
+    is_flag: false,
 };
 
 fn made(ins: &Ins) -> Made {
@@ -29,6 +32,7 @@ fn made(ins: &Ins) -> Made {
         bits: ins.bits,
         from: ins.from,
         args: ins.args,
+        is_flag: ins.kind.is_truth() && ins.op == Op::Zext && matches!(ins.args[0], Arg::Mem(_)),
     }
 }
 
@@ -1755,6 +1759,9 @@ pub fn reuse(code: &mut Code) -> bool {
     let mut undo: Vec<(Key, Option<Val>)> = Vec::new();
     let mut known_at: Vec<Known> = vec![Vec::new(); code.blocks.len()];
     let mut changed = false;
+    // The kinds of loads, and those that others take a value from.
+    let mut kinds: HashMap<Val, Kind> = HashMap::default();
+    let mut shared: HashSet<Val> = HashSet::default();
     let mut walk: Vec<(u32, Option<usize>)> = vec![(0, None)];
     // The last block for which each one was found to be on the way.
     let mut met = vec![u32::MAX; code.blocks.len()];
@@ -1824,6 +1831,12 @@ pub fn reuse(code: &mut Code) -> bool {
                         .find(|(place, width, _)| *place == mem && *width == bits);
                     if let Some(&(_, _, val)) = hit {
                         if (code.class(val) == Class::Xmm) == vector {
+                            if kinds
+                                .get(&val)
+                                .is_some_and(|&kind| kind != ins.kind.early())
+                            {
+                                shared.insert(val);
+                            }
                             *arg = Arg::Val(val);
                             changed = true;
                         }
@@ -1832,6 +1845,9 @@ pub fn reuse(code: &mut Code) -> bool {
                 if let (Op::Mov | Op::Zext, Arg::Mem(mem)) = (ins.op, ins.args[0]) {
                     if ins.op == Op::Mov || ins.from < 64 {
                         known.push((mem, bits, ins.def));
+                        if ins.kind.shared() != ins.kind {
+                            kinds.insert(ins.def, ins.kind);
+                        }
                     }
                 }
             }
@@ -1880,6 +1896,9 @@ pub fn reuse(code: &mut Code) -> bool {
     }
     for ins in code.blocks.iter_mut().flat_map(|block| &mut block.ins) {
         ins.each_use_mut(|val| *val = root(&same, *val));
+        if shared.contains(&ins.def) {
+            ins.kind = ins.kind.shared();
+        }
     }
     changed
 }
@@ -1992,6 +2011,9 @@ pub fn hoist(code: &mut Code) -> bool {
                     }
                 }
                 home[ins.def as usize] = before;
+                if !always {
+                    ins.kind = ins.kind.early();
+                }
                 let gone = Ins::new(Op::Nop, 64, NO_VAL, [Arg::None; 3]);
                 moved.push(std::mem::replace(ins, gone));
                 changed = true;
@@ -2089,12 +2111,14 @@ pub fn fuse(code: &mut Code) -> bool {
                 continue;
             }
         }
-        if !zero || read || !matches!(cond, Cond::E | Cond::NE) {
+        let one =
+            (test.op, test.bits, against) == (Op::Cmp, 8, Arg::Imm(1)) && is_truth(&made, val);
+        if !(zero || one) || read || !matches!(cond, Cond::E | Cond::NE) {
             continue;
         }
         // Looks through copies of the stored result.
         let mut source = val;
-        let mut flip = cond == Cond::E;
+        let mut flip = (cond == Cond::E) == zero;
         for _ in 0..8 {
             let known = made[source as usize];
             source = match (known.op, known.args) {
@@ -2115,6 +2139,13 @@ pub fn fuse(code: &mut Code) -> bool {
             };
         }
         let known = made[source as usize];
+        if known.is_flag && (one || source != val) {
+            let args = [Arg::Val(source), Arg::Imm(0), Arg::None];
+            block.ins[place] = Ins::new(Op::Cmp, 8, NO_VAL, args);
+            block.term = Term::Branch(if flip { Cond::E } else { Cond::NE }, then, other);
+            changed = true;
+            continue;
+        }
         let (Op::Set(cond), Arg::None, Some(origin)) =
             (known.op, known.args[0], compared.get(&source))
         else {
@@ -2123,7 +2154,7 @@ pub fn fuse(code: &mut Code) -> bool {
             if let (Op::Alu(Alu::Xor), [inner @ Arg::Val(_), Arg::Imm(imm), _]) =
                 (known.op, known.args)
             {
-                if known.bits >= test.bits {
+                if zero && known.bits >= test.bits {
                     let args = [inner, Arg::Imm(signed(imm, test.bits)), Arg::None];
                     block.ins[place] = Ins::new(Op::Cmp, test.bits, NO_VAL, args);
                     changed = true;
@@ -2186,6 +2217,7 @@ fn is_truth(made: &[Made], mut val: Val) -> bool {
     for _ in 0..8 {
         let known = made[val as usize];
         val = match (known.op, known.args) {
+            _ if known.is_flag => return true,
             (Op::Set(_), _) => return true,
             (Op::Zext | Op::Mov, [Arg::Val(inner), ..]) => inner,
             (Op::Insert, [_, Arg::Val(inner), _]) => inner,

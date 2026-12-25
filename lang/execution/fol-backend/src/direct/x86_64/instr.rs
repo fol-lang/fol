@@ -7374,7 +7374,7 @@ fn emit_index_step(
 
     if is_heap {
         if !proven_safe {
-            em.b.note(Kind::Head(shape_of_elements(ctx, elem_ty)?));
+            em.b.note(Kind::Count(shape_of_elements(ctx, elem_ty)?));
             em.b.emit2(
                 "mov",
                 Operand::Reg(reg64(RDX)),
@@ -7489,7 +7489,7 @@ fn emit_length_from_addr(
             | LoweredType::Vector { .. }
             | LoweredType::Sequence { .. }),
         ) => {
-            b.note(Kind::Head(match vector {
+            b.note(Kind::Count(match vector {
                 LoweredType::Vector { element_type } | LoweredType::Sequence { element_type } => {
                     shape_of_elements(ctx, *element_type)?
                 }
@@ -7553,7 +7553,7 @@ fn emit_vec_push(ctx: &ModuleContext<'_>, b: &mut FnBuilder, align: u64, shape: 
     let kept = |off| Operand::Mem(mem_rsp(off, Some(64)));
     let reg = |reg| Operand::Reg(reg64(reg));
     let room = b.fresh_label("room");
-    b.note(Kind::Head(shape));
+    b.note(Kind::Count(shape));
     b.emit2("mov", reg(RAX), field(8));
     b.note(Kind::Head(shape));
     b.emit2("cmp", reg(RAX), field(16));
@@ -7570,7 +7570,7 @@ fn emit_vec_push(ctx: &ModuleContext<'_>, b: &mut FnBuilder, align: u64, shape: 
     b.emit2("mov", reg(RSI), kept(8));
     b.emit_add_rsp(16);
     b.label(room);
-    b.note(Kind::Head(shape));
+    b.note(Kind::Count(shape));
     b.emit2("mov", reg(R8), field(8));
     b.emit2("lea", reg(RAX), Operand::Mem(mem_base(R8, 1, Some(64))));
     b.note(Kind::Head(shape));

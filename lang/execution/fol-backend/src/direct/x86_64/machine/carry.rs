@@ -158,7 +158,8 @@ pub fn carry(code: &mut Code) -> Result<bool, String> {
             if done.contains(&(block, at)) {
                 continue;
             }
-            let ins = &code.blocks[block as usize].ins[at as usize];
+            let ins = &mut code.blocks[block as usize].ins[at as usize];
+            ins.kind = ins.kind.shared();
             let copy = match ins.op {
                 Op::Store => set(ins.args[1]),
                 Op::Mov | Op::Zext | Op::Sext => set(Arg::Val(ins.def)),

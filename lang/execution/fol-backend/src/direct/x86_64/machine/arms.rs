@@ -54,6 +54,9 @@ fn apply(code: &mut Code, at: u32, choice: Choice) {
     let mut made = Vec::new();
     for arm in [kept.arm, other.arm].into_iter().flatten() {
         let arm = &mut code.blocks[arm as usize];
+        arm.ins
+            .iter_mut()
+            .for_each(|ins| ins.kind = ins.kind.early());
         made.append(&mut arm.ins);
         arm.term = Term::Trap;
     }
@@ -96,7 +99,7 @@ fn way(code: &Code, at: u32, to: u32) -> Way {
 }
 
 /// Whether an operation only makes a value and takes about one step.
-fn is_light(code: &Code, ins: &Ins, reached: &[(Val, Reach)]) -> bool {
+pub fn is_light(code: &Code, ins: &Ins, reached: &[(Val, Reach)]) -> bool {
     let quick = match ins.op {
         Op::Mov | Op::Zext | Op::Sext | Op::Lea | Op::Insert => true,
         Op::Set(_) | Op::Cmov(_) | Op::Cmp | Op::Test | Op::Shift(_) => true,

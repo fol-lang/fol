@@ -11,11 +11,43 @@ pub enum Kind {
     Unknown,
     /// It touches the address, length or room of a vector.
     Head(Shape),
+    /// It loads the number of elements of a vector.
+    Count(Shape),
     /// It loads the address of the elements of a vector.
     Leads(Shape),
     /// It is a call that moves the elements of the vector at its first operand
     /// and changes no other memory than what describes them.
     Moves(Shape),
+    /// It loads a truth value.
+    Truth,
+    /// The same as the ones above, where the program may not get to the load.
+    EarlyCount(Shape),
+    EarlyTruth,
+}
+
+impl Kind {
+    /// The kind of a load that moves to where the program may not load.
+    pub fn early(self) -> Self {
+        match self {
+            Self::Count(shape) => Self::EarlyCount(shape),
+            Self::Truth => Self::EarlyTruth,
+            kind => kind,
+        }
+    }
+
+    /// The kind of an early load that others share, which may take what is
+    /// there for something else.
+    pub fn shared(self) -> Self {
+        match self {
+            Self::EarlyCount(shape) => Self::Head(shape),
+            Self::EarlyTruth => Self::Unknown,
+            kind => kind,
+        }
+    }
+
+    pub fn is_truth(self) -> bool {
+        matches!(self, Self::Truth | Self::EarlyTruth)
+    }
 }
 
 /// What the elements of a vector are and how many bytes each one takes.
@@ -77,7 +109,7 @@ impl Regions {
             named: HashMap::default(),
         };
         let body = || code.blocks.iter().flat_map(|block| &block.ins);
-        if body().all(|ins| ins.kind == Kind::Unknown) && code.records == 0 {
+        if body().all(|ins| ins.kind == Kind::Unknown || ins.kind.is_truth()) && code.records == 0 {
             regions.of.fill(Known::Nothing);
             return regions;
         }
@@ -90,7 +122,14 @@ impl Regions {
                 (Op::Lea, _, Some(mem)) if ins.bits == 64 => {
                     regions.named.insert(ins.def, mem);
                 }
-                (_, Kind::Head(shape) | Kind::Leads(shape), Some(mem)) => {
+                (
+                    _,
+                    Kind::Head(shape)
+                    | Kind::Count(shape)
+                    | Kind::EarlyCount(shape)
+                    | Kind::Leads(shape),
+                    Some(mem),
+                ) => {
                     regions.heads.insert(mem, shape);
                 }
                 _ => {}
