@@ -852,7 +852,6 @@ impl TypeFacts {
             ..TypeFact::default()
         };
         let mut seen = HashSet::new();
-        let whole = ctx.layout.resolve_type_id(ty)?;
         let mut open = vec![(ty, false)];
         while let Some((ty, written)) = open.pop() {
             let ty = ctx.layout.resolve_type_id(ty)?;
@@ -908,11 +907,6 @@ impl TypeFacts {
                 // A sender ends after its last use.
                 Some(LoweredType::ChannelSender { element_type }) => {
                     open.push((*element_type, true));
-                }
-                // A routine with borrowed captures stays in a local of its own.
-                Some(LoweredType::Routine(_)) => {
-                    fact.plain = false;
-                    address = ty == whole;
                 }
                 _ => {
                     fact.plain = false;
