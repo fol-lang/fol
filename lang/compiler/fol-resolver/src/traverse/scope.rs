@@ -84,8 +84,16 @@ pub fn insert_local_symbol_with_origin(
         let existing_site = existing
             .origin
             .as_ref()
-            .map(format_origin_brief)
-            .unwrap_or_else(|| "an unknown location".to_string());
+            .map(|origin| format!(" first declared at {}", format_origin_brief(origin)))
+            .unwrap_or_default();
+        let same_name = if existing.name == name {
+            String::new()
+        } else {
+            format!(
+                "; '{}' and '{name}' are one name, because case and underscores do not count",
+                existing.name
+            )
+        };
         let primary_origin =
             origin
                 .or_else(|| existing.origin.clone())
@@ -107,10 +115,8 @@ pub fn insert_local_symbol_with_origin(
         return Err(ResolverError::with_origin(
             ResolverErrorKind::DuplicateSymbol,
             format!(
-                "duplicate local symbol '{}' conflicts with existing {} declaration first declared at {}",
-                name,
+                "duplicate local symbol '{name}' conflicts with existing {} declaration{existing_site}{same_name}",
                 symbol_kind_label(existing.kind),
-                existing_site
             ),
             primary_origin,
         )
