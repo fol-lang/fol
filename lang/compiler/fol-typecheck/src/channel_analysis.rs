@@ -201,6 +201,7 @@ fn collect_routines<'a>(
                 resolved,
                 source_unit,
                 name,
+                *syntax_id,
                 receiver_type.as_ref(),
                 params,
             )?;

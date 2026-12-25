@@ -1690,7 +1690,8 @@ fn lower_log_signature(
     generics: &[Generic],
     params: &[Parameter],
 ) -> Result<(), TypecheckError> {
-    let symbol_id = find_routine_symbol_id(resolved, source_unit_id, name, None, params)?;
+    let symbol_id =
+        find_routine_symbol_id(resolved, source_unit_id, name, syntax_id, None, params)?;
     let header_origin = syntax_id.and_then(|id| resolved.syntax_index().origin(id).cloned());
     let located =
         |kind: TypecheckErrorKind, message: String, origin: Option<SyntaxOrigin>| match origin
@@ -1809,7 +1810,14 @@ fn lower_named_routine_signature(
     error_type: Option<&FolType>,
     procedure: bool,
 ) -> Result<ScopeId, TypecheckError> {
-    let symbol_id = find_routine_symbol_id(resolved, source_unit_id, name, receiver_type, params)?;
+    let symbol_id = find_routine_symbol_id(
+        resolved,
+        source_unit_id,
+        name,
+        syntax_id,
+        receiver_type,
+        params,
+    )?;
     if let Some(symbol) = typed.typed_symbol_mut(symbol_id) {
         symbol.is_procedure = procedure;
     }
@@ -5368,13 +5376,30 @@ pub(crate) fn find_symbol_id(
         })
 }
 
+/// Finds the symbol of a routine declaration: by where it is declared, and
+/// by its signature for a declaration without a place of its own.
 pub(crate) fn find_routine_symbol_id(
     resolved: &ResolvedProgram,
     source_unit_id: SourceUnitId,
     name: &str,
+    syntax_id: Option<SyntaxNodeId>,
     receiver_type: Option<&FolType>,
     params: &[Parameter],
 ) -> Result<SymbolId, TypecheckError> {
+    if let Some(declared_at) = syntax_id.and_then(|id| resolved.syntax_index().origin(id)) {
+        let declared = resolved
+            .unmounted_symbols_for(source_unit_id, SymbolKind::Routine, name)
+            .iter()
+            .copied()
+            .find(|&id| {
+                resolved
+                    .symbol(id)
+                    .is_some_and(|symbol| symbol.origin.as_ref() == Some(declared_at))
+            });
+        if let Some(symbol_id) = declared {
+            return Ok(symbol_id);
+        }
+    }
     let canonical_name = canonical_identifier_key(name);
     let receiver = receiver_type
         .map(routine_type_key)

@@ -107,6 +107,7 @@ fn collect_logs<'a>(typed: &TypedProgram, resolved: &'a ResolvedProgram) -> Vec<
             }
             let AstNode::LogDecl {
                 name,
+                syntax_id,
                 params,
                 clauses,
                 ..
@@ -115,9 +116,14 @@ fn collect_logs<'a>(typed: &TypedProgram, resolved: &'a ResolvedProgram) -> Vec<
                 continue;
             };
             let source_unit = SourceUnitId(index);
-            let Ok(symbol) =
-                crate::decls::find_routine_symbol_id(resolved, source_unit, name, None, params)
-            else {
+            let Ok(symbol) = crate::decls::find_routine_symbol_id(
+                resolved,
+                source_unit,
+                name,
+                *syntax_id,
+                None,
+                params,
+            ) else {
                 continue;
             };
             let Some(signature) = typed.log_signature(symbol).cloned() else {

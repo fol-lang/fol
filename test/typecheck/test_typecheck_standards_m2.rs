@@ -195,6 +195,23 @@ fn standards_m2_accept_multi_standard_conformance_on_one_type() {
 }
 
 #[test]
+fn standards_m2_accept_one_routine_name_in_two_standards() {
+    let typed = typecheck_fixture_folder(&[(
+        "main.fol",
+        "std geo: pro = { fun area(): int; };\n\
+         std sized: pro = { fun area(): int; fun size(): int; };\n\
+         typ Rect()(geo, sized): rec = { width: int };\n\
+         fun (Rect)area(): int = { return 1; };\n\
+         fun (Rect)size(): int = { return 2; };\n\
+         fun near(T: geo)(value: T): int = { return value.area(); };\n\
+         fun far(T: sized)(value: T): int = { return value.area(); };\n",
+    )]);
+
+    let (_type_symbol, rect) = find_typed_symbol(&typed, "Rect", SymbolKind::Type);
+    assert!(rect.declared_type.is_some());
+}
+
+#[test]
 fn standards_m2_reject_multi_standard_conformance_when_one_protocol_is_missing() {
     let errors = typecheck_fixture_folder_errors(&[(
         "main.fol",
