@@ -370,6 +370,25 @@ fn __fol_map_find_value(map: ptr, key: ptr, null_msg: ptr) -> ptr {
     jmp .done
 }
 
+// Returns the slot of the value under a key, which stays valid until the map
+// changes. Faults when the key is absent.
+.export fn fol_rt_map_at(map: ptr, key: ptr) -> ptr {
+    sub rsp, 8
+    test $map, $map
+    jz .missing
+    lea rdx, [rip + @msg_map_lookup]
+    call @__fol_map_find_value
+    test rax, rax
+    jz .missing
+.done:
+    add rsp, 8
+    ret
+.missing:
+    lea rdi, [rip + @msg_map_missing]
+    call @__fol_rt_fault
+    jmp .done
+}
+
 .export fn fol_rt_map_remove(map: ptr, key: ptr, out_opt: ptr, offset: u64) -> void {
     mov r9, $offset
     mov r8, $out_opt

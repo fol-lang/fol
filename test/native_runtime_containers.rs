@@ -55,6 +55,7 @@ api! {
     i128_pow = fol_rt_i128_pow(u64, u64, u64, u64, *mut u8);
     init_args = fol_rt_init_args(i32, *const *const c_char);
     logic_attempt = fol_rt_logic_attempt(Visit, *mut u8) -> u8;
+    map_at = fol_rt_map_at(*mut u8, *const u8) -> *mut u8;
     map_clear = fol_rt_map_clear(*mut u8);
     map_clone = fol_rt_map_clone(*mut u8) -> *mut u8;
     map_contains = fol_rt_map_contains(*mut u8, *const u8) -> u8;
@@ -496,6 +497,8 @@ fn maps_match_on_random_operations() {
                         7 => {
                             if (api.map_contains)(map, key.ptr()) == 1 {
                                 (api.map_lookup)(map, key.ptr(), out.mut_ptr());
+                                let slot = (api.map_at)(map, key.ptr());
+                                unsafe { item.ptr().copy_to(slot, value.0 as usize) };
                             }
                         }
                         8 | 9 => (api.map_remove)(map, key.ptr(), out.mut_ptr(), offset),
@@ -1672,6 +1675,15 @@ const FAULTS: &[Case<Api>] = &[
             Cell::new().mut_ptr(),
             (1 << 63) - 4,
         )
+    }),
+    ("map_at_null", |api| {
+        (api.map_at)(map_of(api), null());
+    }),
+    ("map_at_missing", |api| {
+        (api.map_at)(map_of(api), Cell::of(3, 8).ptr());
+    }),
+    ("map_at_no_map", |api| {
+        (api.map_at)(null_mut(), null());
     }),
     ("map_lookup_null", |api| {
         (api.map_lookup)(map_of(api), null(), null_mut())

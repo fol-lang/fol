@@ -355,6 +355,12 @@ pub extern "C" fn fol_rt_map_lookup(map: *mut u8, key: *const u8, out: *mut u8) 
     store(&map.entries[&map.key(key)], out);
 }
 
+pub extern "C" fn fol_rt_map_at(map: *mut u8, key: *const u8) -> *mut u8 {
+    let map = lend::<Map>(map).unwrap();
+    let key = map.key(key);
+    map.entries.get_mut(&key).unwrap().as_mut_ptr()
+}
+
 pub extern "C" fn fol_rt_map_contains(map: *mut u8, key: *const u8) -> u8 {
     u8::from(lend::<Map>(map).is_some_and(|map| map.entries.contains_key(&map.key(key))))
 }

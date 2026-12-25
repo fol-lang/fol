@@ -226,6 +226,18 @@ fol runtime fault: negative integer exponent: -170141183460469231731687303715884
 exit 101
 fol runtime fault: integer exponentiation overflowed
 
+[map_at_missing]
+exit 101
+fol runtime fault: map key not found
+
+[map_at_no_map]
+exit 101
+fol runtime fault: map key not found
+
+[map_at_null]
+exit 101
+fol runtime fault: null key pointer in map_lookup
+
 [map_contains_null]
 exit 101
 fol runtime fault: null key pointer in map_contains
