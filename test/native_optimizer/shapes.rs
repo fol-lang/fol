@@ -588,6 +588,76 @@ pro[] {name}_silent(): non = {{\nloop (true) {{}};\nreturn;\n}};"
         }
     }
 
+    /// Changes a map and checks it against a row of the same values.
+    fn maps(&mut self, name: &str) {
+        let (key, spelled) = [
+            ("int", "k * 7919 - 9"),
+            ("i32", ".narrow(k - 8) || 0"),
+            ("u8", ".narrow(k * 16) || 0"),
+            ("str", "\"key\" + .int_to_str(k)"),
+        ][self.below(4)];
+        let (value, made, read) = [
+            ("int", "sum", "got"),
+            ("i16", ".narrow(sum % 30000) || 0", "of_i16(got)"),
+            ("str", "\"v\" + .int_to_str(sum % 77)", ".len(got)"),
+            (
+                "Two",
+                "{ one = 1.5, two = .int_to_flt(i), three = 0.0, four = -1.0 }",
+                "bits(got.two)",
+            ),
+        ][self.below(4)];
+        let mut body = String::new();
+        for _ in 0..2 + self.below(5) {
+            let (part, at) = (2 + self.below(6), self.below(2));
+            let (change, set) = self.pick_pair(&[
+                ("held.insert(key, fresh)", "row[k] = i;"),
+                ("held.insert(key, fresh)", "row[k] = i;"),
+                ("held.remove(key)", "row[k] = -1;"),
+                ("held.get(key)", ""),
+            ]);
+            let _ = writeln!(
+                body,
+                "if (i % {part} == {at}) {{ var before: opt[{value}] = {change}; when(before) {{ on(got) {{ sum = mix(sum, {read}); if (row[k] < 0) {{ wrong = wrong + 1; }}; }} * {{ if (row[k] >= 0) {{ wrong = wrong + 1; }}; }} }}; {set} }};"
+            );
+        }
+        if self.below(3) == 0 {
+            body += "if (i == 40) { held.clear(); loop (k in some) { row[k] = -1; }; };\n";
+        }
+        let some: Vec<String> = (0..16).map(|at| at.to_string()).collect();
+        let _ = writeln!(
+            self.text,
+            "pro[] {name}(x: int): int = {{
+var[mut] held: map[{key}, {value}] = {{}};
+var some: vec[int] = {{ {some} }};
+var[mut] row: vec[int] = {{ {none} }};
+var[mut] sum: int = x;
+var[mut] wrong: int = 0;
+var[mut] i: int = 0;
+loop (i < {rounds}) {{
+var k: int = .bit_and(mix(sum, i), 15);
+var key: {key} = {spelled};
+var fresh: {value} = {made};
+{body}i = i + 1;
+}};
+var[mut] count: int = 0;
+loop (k in some) {{ var key: {key} = {spelled}; if (row[k] >= 0) {{ count = count + 1; }}; if (held.contains(key) != (row[k] >= 0)) {{ wrong = wrong + 1; }}; }};
+if (.len(held) != count or .len(held.keys()) != count or .len(held.values()) != count) {{ wrong = wrong + 1; }};
+if (wrong > 0) {{ .echo(\"wrong map\"); }};
+.echo(held.keys());
+.echo(held);
+return sum;
+}};",
+            some = some.join(", "),
+            none = vec!["-1"; 16].join(", "),
+            rounds = 20 + self.random.below(100),
+        );
+        let _ = writeln!(self.main, ".echo({name}(3));\n.echo({name}(-77));");
+    }
+
+    fn pick_pair<'a>(&mut self, items: &[(&'a str, &'a str)]) -> (&'a str, &'a str) {
+        items[self.below(items.len())]
+    }
+
     /// Writes routines that call each other in a ring, or down a ladder on which
     /// each calls the next one more than once.
     fn rings(&mut self, name: &str) {
@@ -695,7 +765,7 @@ pub fn program(seed: u64) -> String {
 pro[] tell(row[mut, bor]: vec[int], i: int): non = { row[i] = row[i] / 2 + 1; };
 fun[] told(text: str, i: int): str = { if (i % 3 == 1) { return text; }; return .int_to_str(i) + text; };
 "#;
-    const SHAPES: [fn(&mut Writer, &str); 11] = [
+    const SHAPES: [fn(&mut Writer, &str); 12] = [
         Writer::cases,
         Writer::divisions,
         Writer::moved_bytes,
@@ -706,6 +776,7 @@ fun[] told(text: str, i: int): str = { if (i % 3 == 1) { return text; }; return 
         Writer::places,
         Writer::endless,
         Writer::rings,
+        Writer::maps,
         Writer::counted,
     ];
     for _ in 0..10 {
