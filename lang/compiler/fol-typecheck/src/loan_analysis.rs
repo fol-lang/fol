@@ -3785,9 +3785,7 @@ impl<'a> Analysis<'a> {
                 .map(|symbol| (symbol, untagged(loans)));
         }
         let endless = condition.is_always_true();
-        let repeats = !body
-            .iter()
-            .any(|statement| matches!(statement, AstNode::Break | AstNode::Return { .. }));
+        let repeats = !crate::leaving::body_always_leaves(self.typed, body);
         let again = Live {
             rest: if repeats {
                 Rest::Loop {
