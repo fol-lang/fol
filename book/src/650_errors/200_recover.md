@@ -28,7 +28,9 @@ This means:
 - the call result is not a storable plain value
 
 `report expr` must match the declared error type. A routine that declares one
-needs both exits — a `return` for the value and a `report` for the error:
+needs both exits — a `return` for the value and a `report` for the error. Only
+one that runs an [endless loop](../200_expressions/200_sta/100_control.md#endless-loops)
+may do without the `return`:
 
 ```fol
 fun read_code(path: str): int / str = {
@@ -140,6 +142,35 @@ fun must_succeed(path: str): int = {
     return read_code(path) || panic "read failed"
 };
 ```
+
+### Calls that give nothing
+
+A `non / ErrorType` routine either succeeds without a value or fails. Its calls
+are handled in the same ways, except that the fallback has no value to stand in
+for: it handles the error and goes on, or it leaves.
+
+```fol
+pro[] store(count: int): non / str = {
+    if (count > 9) { report "full"; };
+    return;
+};
+
+pro[] store_all(counts: vec[int]): non / str = {
+    for (count in counts) { store(count) || report; };
+    return;
+};
+
+pro[] main(): int = {
+    store(3) || panic "has room";
+    store(12) || on(err) { .echo(err); };
+    store(12) || { .echo("skipped"); };
+    store(12) || store(4) || return 1;
+    if (check(store_all({ 1, 20 }))) { return 2; };
+    return 0;
+};
+```
+
+A fallback that gives a value, such as `store(12) || 0`, is refused.
 
 ## `err[...]` is the storable error form
 

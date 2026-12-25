@@ -33,6 +33,18 @@ pub(crate) fn describe_unary_operator(op: &fol_parser::ast::UnaryOperator) -> &'
     }
 }
 
+/// The type of a call's result: its own, or for a call that gives nothing but
+/// can fail the empty type, whose local keeps the error.
+pub(crate) fn call_result_type(
+    typed_package: &fol_typecheck::TypedPackage,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    result_type: Option<LoweredTypeId>,
+    error_type: Option<LoweredTypeId>,
+) -> Option<LoweredTypeId> {
+    let nothing = typed_package.program.builtin_types().nothing;
+    result_type.or_else(|| error_type.and(checked_type_map.get(&nothing).copied()))
+}
+
 pub(crate) fn describe_binary_operator(op: &fol_parser::ast::BinaryOperator) -> &'static str {
     match op {
         fol_parser::ast::BinaryOperator::Add => "add",

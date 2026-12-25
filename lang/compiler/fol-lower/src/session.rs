@@ -1212,7 +1212,7 @@ fn lower_builtin(builtin: BuiltinType) -> LoweredBuiltinType {
         BuiltinType::Bool => LoweredBuiltinType::Bool,
         BuiltinType::Char(encoding) => LoweredBuiltinType::Char(encoding),
         BuiltinType::Str => LoweredBuiltinType::Str,
-        BuiltinType::Never => LoweredBuiltinType::Never,
+        BuiltinType::Never | BuiltinType::Nothing => LoweredBuiltinType::Never,
     }
 }
 

@@ -67,6 +67,22 @@ awaiting routine; neither step clones it. Unique pointers are one shipped
 example of this rule. A result containing `ptr[shared, T]` is still rejected
 because its non-atomic reference count cannot cross the OS-thread boundary.
 
+A `non` routine can run as a task too. Its eventual is an `evt[non]` or, when it
+can fail, an `evt[non / E]`, and awaiting it gives no value:
+
+```fol
+pro[] store(count: int): non / str = {
+    if (count > 9) { report "full"; };
+    return;
+};
+
+pro[] main(): int = {
+    var pending: evt[non / str] = store(12) | async;
+    pending | await || on(err) { .echo(err); };
+    return 0;
+};
+```
+
 Error behavior stays identical to the synchronous call. An infallible call
 awaits to `T`. A routine declared as `T / E` remains recoverable after await and
 must be handled with the existing `check(...)` or `||` surfaces. Async and await

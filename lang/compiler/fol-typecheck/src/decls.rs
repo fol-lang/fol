@@ -4002,7 +4002,10 @@ fn lower_type_inner(
             // Namable eventual: `evt[T]`, `evt[T / E]`, `evt[L, T]`, and
             // `evt[L, T / E]` all denote the same one-shot eventual that a
             // `| async` stage produces.
-            let value_type = lower_type(typed, resolved, scope_id, value_type)?;
+            let value_type = match value_type.as_ref() {
+                FolType::None => typed.builtin_types().nothing,
+                value_type => lower_type(typed, resolved, scope_id, value_type)?,
+            };
             let error_type = error_type
                 .as_ref()
                 .map(|error_type| lower_type(typed, resolved, scope_id, error_type))

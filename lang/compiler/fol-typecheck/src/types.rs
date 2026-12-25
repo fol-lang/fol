@@ -21,6 +21,8 @@ pub enum BuiltinType {
     Char(fol_types::CharEncoding),
     Str,
     Never,
+    /// What a `non` call gives, as the value type of its eventual.
+    Nothing,
 }
 
 impl BuiltinType {
@@ -32,6 +34,7 @@ impl BuiltinType {
             Self::Char(encoding) => encoding.fol_spelling(),
             Self::Str => "str",
             Self::Never => "never",
+            Self::Nothing => "non",
         }
     }
 

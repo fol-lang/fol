@@ -1428,7 +1428,6 @@ fn type_check_call(
     }
 
     let observed = type_node(typed, resolved, observe_context(context), &args[0])?;
-    super::helpers::require_recoverable_value(resolved, &args[0], &observed, "check(...)")?;
     if observed.recoverable_effect.is_none() {
         let message = if observed
             .value_type

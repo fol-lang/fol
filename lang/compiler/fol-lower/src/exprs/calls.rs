@@ -690,6 +690,7 @@ pub(crate) fn lower_pipe_or_expression(
     let arm_recover = fallback_value
         .as_ref()
         .and_then(|value| value.recoverable_error_type);
+    let keeps_value = arm_recover.is_some() || !gives_nothing(type_table, observed_left.type_id);
     let result_local = if arm_recover.is_some() {
         let carrier = fallback_value
             .as_ref()
@@ -706,7 +707,7 @@ pub(crate) fn lower_pipe_or_expression(
         cursor.allocate_local(observed_left.type_id, None)
     };
 
-    if let Some(fallback_value) = &fallback_value {
+    if let Some(fallback_value) = fallback_value.as_ref().filter(|_| keeps_value) {
         cursor.push_instr(
             None,
             LoweredInstrKind::StoreLocal {
@@ -714,6 +715,8 @@ pub(crate) fn lower_pipe_or_expression(
                 value: fallback_value.local_id,
             },
         )?;
+    }
+    if !cursor.current_block_terminated()? {
         cursor.terminate_current_block(crate::LoweredTerminator::Jump { target: join_block })?;
     }
 
@@ -727,7 +730,7 @@ pub(crate) fn lower_pipe_or_expression(
                 value: observed_left.local_id,
             },
         )?;
-    } else {
+    } else if keeps_value {
         let success_value = cursor.allocate_local(observed_left.type_id, None);
         cursor.push_instr(
             Some(success_value),
@@ -753,6 +756,16 @@ pub(crate) fn lower_pipe_or_expression(
     })
 }
 
+/// Whether a type is the empty one of a call that gives nothing.
+fn gives_nothing(type_table: &crate::LoweredTypeTable, type_id: LoweredTypeId) -> bool {
+    matches!(
+        type_table.get(type_id),
+        Some(crate::LoweredType::Builtin(
+            crate::LoweredBuiltinType::Never
+        ))
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn lower_pipe_or_fallback(
     typed_package: &fol_typecheck::TypedPackage,
@@ -767,6 +780,7 @@ fn lower_pipe_or_fallback(
     right: &AstNode,
 ) -> Result<Option<LoweredValue>, LoweringError> {
     let expected_type = observed_left.type_id;
+    let nothing = gives_nothing(type_table, expected_type);
     match right {
         AstNode::FunctionCall { name, args, .. } if name == "report" => {
             let lowered = match args.as_slice() {
@@ -867,6 +881,21 @@ fn lower_pipe_or_fallback(
                 .local_symbols
                 .insert(binding_symbol, err_local);
             cursor.register_next_scope_cleanup(type_table, decl_index, err_local, error_type);
+            if nothing {
+                super::body::lower_body_sequence(
+                    typed_package,
+                    type_table,
+                    checked_type_map,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    source_unit_id,
+                    handler_scope,
+                    body,
+                    super::cursor::DeferScopeKind::Ordinary,
+                )?;
+                return Ok(None);
+            }
             cursor.taken_value = Some(Some(expected_type));
             let value = super::body::lower_value_sequence(
                 typed_package,
@@ -896,6 +925,21 @@ fn lower_pipe_or_fallback(
         AstNode::Block { statements, .. } => {
             let block_scope = super::flow::inline_body_scope(typed_package, scope_id, statements)
                 .unwrap_or(scope_id);
+            if nothing {
+                super::body::lower_body_sequence(
+                    typed_package,
+                    type_table,
+                    checked_type_map,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    source_unit_id,
+                    block_scope,
+                    statements,
+                    super::cursor::DeferScopeKind::Ordinary,
+                )?;
+                return Ok(None);
+            }
             cursor.taken_value = Some(Some(expected_type));
             super::body::lower_value_sequence(
                 typed_package,
@@ -945,6 +989,17 @@ fn lower_pipe_or_fallback(
             )?;
             Ok(None)
         }
+        _ if nothing => super::body::lower_body_node(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            right,
+        ),
         // A fallback arm may itself be recoverable (chained `a || b || c`);
         // the caller decides how to join it, so lower it observed.
         _ => lower_expression_observed(
@@ -1278,7 +1333,13 @@ pub(crate) fn lower_function_call(
                     )?;
                     lowered_args.push(lowered.local_id);
                 }
-                return match signature.return_type {
+                let result_type = super::helpers::call_result_type(
+                    typed_package,
+                    checked_type_map,
+                    signature.return_type,
+                    signature.error_type,
+                );
+                return match result_type {
                     Some(result_type) => {
                         let result_local = cursor.allocate_local(result_type, None);
                         cursor.push_instr(
@@ -1351,9 +1412,21 @@ pub(crate) fn lower_function_call(
         ));
     }
     let callee = callee_opt.unwrap();
-    let Some(result_type) =
-        resolve_reference_type_id(typed_package, checked_type_map, syntax_id, kind)
-    else {
+    // Prefer the call-site's recorded recoverable effect — this is the
+    // monomorphized error type, which matters when the routine has a
+    // generic error (e.g., `fun echo(T)(...): T / T`). Fall back to the
+    // declared error type when no effect is recorded.
+    let call_error_type = syntax_id
+        .and_then(|syntax_id| typed_package.program.typed_node(syntax_id))
+        .and_then(|node| node.recoverable_effect)
+        .and_then(|effect| checked_type_map.get(&effect.error_type).copied())
+        .or_else(|| lowered_symbol_error_type(typed_package, checked_type_map, resolved_symbol.id));
+    let Some(result_type) = super::helpers::call_result_type(
+        typed_package,
+        checked_type_map,
+        resolve_reference_type_id(typed_package, checked_type_map, syntax_id, kind),
+        call_error_type,
+    ) else {
         return Err(LoweringError::with_kind(
             LoweringErrorKind::Unsupported,
             format!(
@@ -1465,15 +1538,6 @@ pub(crate) fn lower_function_call(
             .map(|value| value.local_id)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    // Prefer the call-site's recorded recoverable effect — this is the
-    // monomorphized error type, which matters when the routine has a
-    // generic error (e.g., `fun echo(T)(...): T / T`). Fall back to the
-    // declared error type when no effect is recorded.
-    let call_error_type = syntax_id
-        .and_then(|syntax_id| typed_package.program.typed_node(syntax_id))
-        .and_then(|node| node.recoverable_effect)
-        .and_then(|effect| checked_type_map.get(&effect.error_type).copied())
-        .or_else(|| lowered_symbol_error_type(typed_package, checked_type_map, resolved_symbol.id));
     let result_local = cursor.allocate_local(result_type, None);
     cursor.push_instr(
         Some(result_local),
@@ -1938,16 +2002,16 @@ pub(crate) fn lower_async_call(
         .and_then(|syntax_id| typed_package.program.typed_node(syntax_id));
     let value_type = typed_node
         .and_then(|node| node.inferred_type)
-        .and_then(|checked| checked_type_map.get(&checked).copied())
-        .ok_or_else(|| {
-            LoweringError::with_kind(
-                LoweringErrorKind::InvalidInput,
-                format!(
-                    "async target '{}' does not retain a result type",
-                    direct.display_name
-                ),
-            )
-        })?;
+        .unwrap_or(typed_package.program.builtin_types().nothing);
+    let value_type = checked_type_map.get(&value_type).copied().ok_or_else(|| {
+        LoweringError::with_kind(
+            LoweringErrorKind::InvalidInput,
+            format!(
+                "async target '{}' does not retain a result type",
+                direct.display_name
+            ),
+        )
+    })?;
     let error_type = typed_node
         .and_then(|node| node.recoverable_effect)
         .and_then(|effect| checked_type_map.get(&effect.error_type).copied());
@@ -2138,6 +2202,12 @@ pub(crate) fn lower_statement_free_call(
         .collect::<Result<Vec<_>, _>>()?;
     let call_error_type =
         lowered_symbol_error_type(typed_package, checked_type_map, resolved_symbol.id);
+    let result_type = super::helpers::call_result_type(
+        typed_package,
+        checked_type_map,
+        result_type,
+        call_error_type,
+    );
     match result_type {
         Some(result_type) => {
             let result_local = cursor.allocate_local(result_type, None);

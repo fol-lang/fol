@@ -1434,6 +1434,12 @@ fn lower_body_node_inner(
                     receiver.type_id,
                     *syntax_id,
                 );
+                let result_type = super::helpers::call_result_type(
+                    typed_package,
+                    checked_type_map,
+                    result_type,
+                    error_type,
+                );
                 let result_local =
                     result_type.map(|result_type| cursor.allocate_local(result_type, None));
                 cursor.push_instr(
@@ -1600,6 +1606,12 @@ fn lower_body_node_inner(
             if let Some((borrow_local, instruction)) = deferred_receiver_borrow {
                 cursor.push_instr(Some(borrow_local), instruction)?;
             }
+            let result_type = super::helpers::call_result_type(
+                typed_package,
+                checked_type_map,
+                result_type,
+                error_type,
+            );
             match result_type {
                 Some(result_type) => {
                     let result_local = cursor.allocate_local(result_type, None);

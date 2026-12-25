@@ -1402,7 +1402,13 @@ fn lower_expression_observed_inner(
                     method,
                     args,
                 )?);
-                let result_type = result_type.ok_or_else(|| {
+                let result_type = super::helpers::call_result_type(
+                    typed_package,
+                    checked_type_map,
+                    result_type,
+                    error_type,
+                )
+                .ok_or_else(|| {
                     LoweringError::with_kind(
                         LoweringErrorKind::Unsupported,
                         format!(
@@ -1447,10 +1453,18 @@ fn lower_expression_observed_inner(
             )?;
             let typed_node =
                 syntax_id.and_then(|syntax_id| typed_package.program.typed_node(syntax_id));
-            let result_type = typed_node
-                .and_then(|node| node.inferred_type)
-                .and_then(|checked_type| checked_type_map.get(&checked_type).copied())
-                .ok_or_else(|| {
+            let error_type = typed_node
+                .and_then(|node| node.recoverable_effect)
+                .and_then(|effect| checked_type_map.get(&effect.error_type).copied());
+            let result_type = super::helpers::call_result_type(
+                typed_package,
+                checked_type_map,
+                typed_node
+                    .and_then(|node| node.inferred_type)
+                    .and_then(|checked_type| checked_type_map.get(&checked_type).copied()),
+                error_type,
+            )
+            .ok_or_else(|| {
                 LoweringError::with_kind(
                     LoweringErrorKind::Unsupported,
                     format!(
@@ -1458,9 +1472,6 @@ fn lower_expression_observed_inner(
                     ),
                 )
             })?;
-            let error_type = typed_node
-                .and_then(|node| node.recoverable_effect)
-                .and_then(|effect| checked_type_map.get(&effect.error_type).copied());
             let callee_has_receiver =
                 decl_index.routine_has_receiver(&callee_identity, callee);
             let receiver_skip: usize = if callee_has_receiver { 1 } else { 0 };
@@ -3446,7 +3457,13 @@ pub(crate) fn lower_invoke(
     }
 
     // Emit CallIndirect instruction
-    match signature.return_type {
+    let result_type = super::helpers::call_result_type(
+        typed_package,
+        checked_type_map,
+        signature.return_type,
+        signature.error_type,
+    );
+    match result_type {
         Some(result_type) => {
             let result_local = cursor.allocate_local(result_type, None);
             cursor.push_instr(

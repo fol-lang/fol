@@ -871,27 +871,6 @@ pub(crate) fn observe_context(context: TypeContext) -> TypeContext {
     }
 }
 
-/// Refuses a call that may fail but gives nothing when it succeeds, which
-/// neither '||' nor check(...) can take.
-pub(crate) fn require_recoverable_value(
-    resolved: &ResolvedProgram,
-    node: &AstNode,
-    observed: &TypedExpr,
-    handler: &str,
-) -> Result<(), TypecheckError> {
-    if observed.recoverable_effect.is_none() || observed.value_type.is_some() {
-        return Ok(());
-    }
-    Err(with_node_origin(
-        resolved,
-        node,
-        TypecheckErrorKind::Unsupported,
-        format!(
-            "{handler} cannot handle a 'non / ErrorType' call yet, because it gives no value when it succeeds; let the routine return one, such as a 'bol'"
-        ),
-    ))
-}
-
 pub(crate) fn reject_recoverable_plain_use(
     origin: Option<SyntaxOrigin>,
     usage: impl Into<String>,

@@ -205,12 +205,7 @@ pub(crate) fn type_binary_op(
             )?;
             // A `| async` stage produces a scoped eventual; it is never detached.
             super::apply_spawn_argument_boundary(typed, resolved, left, false)?;
-            let value_type = observed.value_type.ok_or_else(|| {
-                TypecheckError::new(
-                    TypecheckErrorKind::InvalidInput,
-                    "| async requires a call that yields a value",
-                )
-            })?;
+            let value_type = observed.value_type.unwrap_or(typed.builtin_types().nothing);
             let error_type = observed.recoverable_effect.map(|effect| effect.error_type);
             let blocker = std::iter::once(value_type)
                 .chain(error_type)
@@ -283,7 +278,8 @@ pub(crate) fn type_binary_op(
                 node_origin(resolved, left),
             )?;
             mark_awaited_eventual_binding(typed, resolved, left)?;
-            return Ok(TypedExpr::value(value_type).with_optional_effect(
+            let awaited = (value_type != typed.builtin_types().nothing).then_some(value_type);
+            return Ok(TypedExpr::maybe_value(awaited).with_optional_effect(
                 error_type.map(|error_type| crate::RecoverableCallEffect { error_type }),
             ));
         }
@@ -567,7 +563,6 @@ pub(crate) fn type_pipe_or(
         left,
         expected_type,
     )?;
-    super::helpers::require_recoverable_value(resolved, left, &observed_left, "'||'")?;
     let Some(left_effect) = observed_left.recoverable_effect else {
         let left_type = match observed_left.value_type {
             Some(type_id) => typed.type_table().get(apparent_type_id(typed, type_id)?),
@@ -586,7 +581,8 @@ pub(crate) fn type_pipe_or(
         ));
     };
 
-    let success_type = observed_left.required_value("left side of '||' does not have a type")?;
+    let success_type = observed_left.value_type;
+    let success = TypedExpr::maybe_value(success_type);
 
     // The fallback executes only when the observed call reports an error.
     // Preserve the post-call success flow as its own continuation so a
@@ -641,7 +637,7 @@ pub(crate) fn type_pipe_or(
                 "reporting from the routine",
             )?;
             typed.restore_ownership_flow(&success_flow);
-            return Ok(TypedExpr::value(success_type));
+            return Ok(success);
         }
     }
 
@@ -673,6 +669,7 @@ pub(crate) fn type_pipe_or(
         crate::decls::record_symbol_type(typed, binding_symbol, left_effect.error_type)?;
         let handler_context = TypeContext {
             scope_id: handler_scope,
+            discards_value: context.discards_value || success_type.is_none(),
             ..context
         };
         let fallback = super::type_body_with_expectation(
@@ -680,11 +677,14 @@ pub(crate) fn type_pipe_or(
             resolved,
             handler_context,
             body,
+            success_type.is_some(),
             true,
-            true,
-            Some(success_type),
+            success_type,
         )
         .map_err(fallback_origin)?;
+        if success_type.is_none() {
+            reject_fallback_value(resolved, body)?;
+        }
         let fallback = plain_value_expr(
             typed,
             handler_context,
@@ -696,11 +696,12 @@ pub(crate) fn type_pipe_or(
         if !fallback.is_never(typed) {
             continuation_flows.push(typed.ownership_flow_state());
         }
-        let result = match fallback.value_type {
-            Some(actual) if actual == typed.builtin_types().never => {
-                Ok(TypedExpr::value(success_type).with_optional_effect(fallback.recoverable_effect))
+        let result = match (fallback.value_type, success_type) {
+            (Some(actual), _) if actual == typed.builtin_types().never => {
+                Ok(success.with_optional_effect(fallback.recoverable_effect))
             }
-            Some(actual) => {
+            (_, None) => Ok(success.with_optional_effect(fallback.recoverable_effect)),
+            (Some(actual), Some(success_type)) => {
                 super::helpers::ensure_assignable(
                     typed,
                     success_type,
@@ -708,9 +709,9 @@ pub(crate) fn type_pipe_or(
                     "'|| on(...)' handler".to_string(),
                     origin,
                 )?;
-                Ok(TypedExpr::value(success_type).with_optional_effect(fallback.recoverable_effect))
+                Ok(success.with_optional_effect(fallback.recoverable_effect))
             }
-            None => Err(origin.map_or_else(
+            (None, Some(_)) => Err(origin.map_or_else(
                 || {
                     TypecheckError::new(
                         TypecheckErrorKind::InvalidInput,
@@ -734,14 +735,24 @@ pub(crate) fn type_pipe_or(
         AstNode::Block { statements, .. } => super::type_inline_body(
             typed,
             resolved,
-            context,
+            TypeContext {
+                discards_value: context.discards_value || success_type.is_none(),
+                ..context
+            },
             statements,
-            true,
-            Some(success_type),
+            success_type.is_some(),
+            success_type,
         ),
-        _ => type_node_with_expectation(typed, resolved, context, right, Some(success_type)),
+        _ => type_node_with_expectation(typed, resolved, context, right, success_type),
     }
     .map_err(fallback_origin)?;
+    let gives_value = fallback.value_type.is_some() && !fallback.is_never(typed);
+    match stripped_right {
+        _ if success_type.is_some() => {}
+        AstNode::Block { statements, .. } => reject_fallback_value(resolved, statements)?,
+        _ if gives_value => return Err(fallback_value_error(resolved, right)),
+        _ => {}
+    }
     let fallback = plain_value_expr(
         typed,
         context,
@@ -750,11 +761,12 @@ pub(crate) fn type_pipe_or(
         "recoverable-error fallback",
     )?;
 
-    let result = match fallback.value_type {
-        Some(actual) if actual == typed.builtin_types().never => {
-            Ok(TypedExpr::value(success_type).with_optional_effect(fallback.recoverable_effect))
+    let result = match (fallback.value_type, success_type) {
+        (Some(actual), _) if actual == typed.builtin_types().never => {
+            Ok(success.with_optional_effect(fallback.recoverable_effect))
         }
-        Some(actual) => {
+        (_, None) => Ok(success.with_optional_effect(fallback.recoverable_effect)),
+        (Some(actual), Some(success_type)) => {
             super::helpers::ensure_assignable(
                 typed,
                 success_type,
@@ -762,9 +774,9 @@ pub(crate) fn type_pipe_or(
                 "recoverable-error fallback".to_string(),
                 node_origin(resolved, right),
             )?;
-            Ok(TypedExpr::value(success_type).with_optional_effect(fallback.recoverable_effect))
+            Ok(success.with_optional_effect(fallback.recoverable_effect))
         }
-        None => Err(node_origin(resolved, right).map_or_else(
+        (None, Some(_)) => Err(node_origin(resolved, right).map_or_else(
             || {
                 TypecheckError::new(
                     TypecheckErrorKind::InvalidInput,
@@ -787,6 +799,29 @@ pub(crate) fn type_pipe_or(
     }
     typed.merge_ownership_flows(&success_flow, &continuation_flows);
     Ok(result)
+}
+
+/// Refuses a fallback block that ends in a value nobody takes.
+fn reject_fallback_value(
+    resolved: &ResolvedProgram,
+    body: &[AstNode],
+) -> Result<(), TypecheckError> {
+    let last = body
+        .iter()
+        .rfind(|node| !matches!(node, AstNode::Comment { .. }));
+    match last {
+        Some(node) if super::is_pure_read(node) => Err(fallback_value_error(resolved, node)),
+        _ => Ok(()),
+    }
+}
+
+fn fallback_value_error(resolved: &ResolvedProgram, node: &AstNode) -> TypecheckError {
+    with_node_origin(
+        resolved,
+        node,
+        TypecheckErrorKind::InvalidInput,
+        "the call before '||' gives no value when it succeeds, so its fallback cannot give one; handle the error in a block, as in '|| on (e) { ... }', or leave with 'report', 'return' or 'panic'",
+    )
 }
 
 fn mark_awaited_eventual_binding(
