@@ -46,6 +46,32 @@ impl Unfinished {
     }
 }
 
+/// Puts each routine behind the first one that calls it.
+pub fn follow_calls(functions: &mut Vec<Function>) {
+    let names = functions.iter().enumerate();
+    let place: HashMap<String, usize> = names.map(|(at, one)| (one.name.clone(), at)).collect();
+    let mut left: Vec<Option<Function>> = functions.drain(..).map(Some).collect();
+    for start in 0..left.len() {
+        let mut open = vec![start];
+        while let Some(at) = open.pop() {
+            let Some(function) = left[at].take() else {
+                continue;
+            };
+            let called = function.items.iter().rev().filter_map(|item| match item {
+                FunctionItem::Inst(inst) if matches!(&*inst.mnemonic, "call" | "jmp") => {
+                    match inst.operands.first() {
+                        Some(Operand::Symbol(symbol)) => place.get(&symbol.name).copied(),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            });
+            open.extend(called);
+            functions.push(function);
+        }
+    }
+}
+
 /// Adds a helper, and leaves its body unfinished if the optimizer may read it.
 pub fn add_helper(ctx: &mut ModuleContext<'_>, mut helper: Function, entry: CallShape) {
     if ctx.optimizes {

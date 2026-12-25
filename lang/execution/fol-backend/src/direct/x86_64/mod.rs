@@ -228,6 +228,7 @@ pub fn emit_native_object(
     // Every routine ends where the next may start, for loops that are aligned.
     if ctx.optimizes {
         const LEAST: u64 = 32;
+        finish::follow_calls(&mut ctx.text.functions);
         let starts = ctx.text.functions.iter().skip(1).map(|function| {
             let borders = function.items.iter().filter_map(|item| match item {
                 asma::ir::FunctionItem::Align { bytes, .. } => Some(*bytes),
