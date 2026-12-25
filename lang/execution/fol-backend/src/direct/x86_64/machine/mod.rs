@@ -23,6 +23,8 @@ mod equal;
 mod fold;
 mod frame;
 mod inline;
+#[cfg(test)]
+mod joins;
 mod keep;
 mod multiply;
 mod pack;
@@ -38,6 +40,7 @@ mod split;
 mod ssa;
 mod table;
 mod twins;
+mod unite;
 
 use super::super::layout::{ParamLoc, ReturnLoc, RoutineAbi};
 use super::super::runtime_archive::runtime_sources;
@@ -271,6 +274,10 @@ pub fn optimize(
         if !arms::choose(&mut code) {
             break;
         }
+        passes::merge(&mut code);
+        tidy(&mut code);
+    }
+    if unite::unite(&mut code) {
         passes::merge(&mut code);
         tidy(&mut code);
     }
