@@ -1,7 +1,7 @@
 use crate::model::ActiveBorrow;
 use crate::{CheckedType, TypecheckError, TypecheckErrorKind, TypedProgram};
 use fol_parser::ast::AstNode;
-use fol_resolver::{ReferenceKind, ResolvedProgram, SymbolId};
+use fol_resolver::{ReferenceKind, ResolvedProgram, SymbolId, SymbolKind};
 use std::collections::BTreeSet;
 
 use super::helpers::{
@@ -1214,6 +1214,13 @@ fn track_move_only_field_transfer(
     let symbol = resolved
         .reference_at(syntax_id, fol_resolver::ReferenceKind::Identifier)
         .and_then(|reference| reference.resolved);
+    // A variant that is named through its type is a new value each time.
+    let names_type = symbol
+        .and_then(|symbol| resolved.symbol(symbol))
+        .is_some_and(|symbol| matches!(symbol.kind, SymbolKind::Type | SymbolKind::Alias));
+    if names_type {
+        return Ok(());
+    }
     let root_symbol = symbol.and_then(|symbol| typed.typed_symbol(symbol));
     let borrowed_root = root_symbol
         .and_then(|symbol| symbol.declared_type)
