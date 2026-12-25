@@ -4369,6 +4369,7 @@ fn lower_finalize_op(
         scope_id,
         operand,
     )?;
+    cursor.routine.released.insert(value.local_id);
     cursor.push_instr(
         None,
         LoweredInstrKind::DropLocal {

@@ -763,7 +763,17 @@ pub struct LoweredRoutine {
     places: Vec<Option<SourcePlace>>,
     /// Native assembly specification when this routine is declared with `asm`; bypasses Rust codegen.
     pub asm_spec: Option<LoweredAsmSpec>,
+    /// The values that the source releases with `[fin]`.
+    pub released: BTreeSet<LoweredLocalId>,
+    pub origins: RoutineOrigins,
     recoverable_locals: RecoverableLocals,
+}
+
+/// Where a generic routine and the bindings in its locals are declared.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RoutineOrigins {
+    pub routine: Option<fol_parser::ast::SyntaxOrigin>,
+    pub locals: BTreeMap<LoweredLocalId, fol_parser::ast::SyntaxOrigin>,
 }
 
 /// The error type of each local holding a still-wrapped recoverable result,
@@ -809,6 +819,8 @@ impl LoweredRoutine {
             proven_safe_instrs: BTreeSet::new(),
             places: Vec::new(),
             asm_spec: None,
+            released: BTreeSet::new(),
+            origins: RoutineOrigins::default(),
             recoverable_locals: RecoverableLocals::default(),
         }
     }

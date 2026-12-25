@@ -9,6 +9,7 @@
 //! observed at the call site, so the backend only ever sees ordinary concrete
 //! routines. The templates themselves are removed once every call is rewritten.
 
+mod linear;
 mod receivers;
 
 use crate::{
@@ -208,7 +209,9 @@ pub(crate) fn monomorphize_generic_receiver_routines(
                             concrete_id
                         }
                         Err(error) => {
-                            errors.push(error);
+                            if !errors.contains(&error) {
+                                errors.push(error);
+                            }
                             continue;
                         }
                     }
@@ -382,7 +385,9 @@ pub(crate) fn monomorphize_all_generic_routines(
                             concrete_id
                         }
                         Err(error) => {
-                            errors.push(error);
+                            if !errors.contains(&error) {
+                                errors.push(error);
+                            }
                             continue;
                         }
                     }
@@ -424,6 +429,10 @@ fn collect_templates(
     packages: &BTreeMap<PackageIdentity, LoweredPackage>,
     type_table: &LoweredTypeTable,
 ) -> BTreeMap<LoweredRoutineId, Template> {
+    // Every instance is made here when one of them may lose a linear value.
+    if type_table.has_linear() {
+        return collect_all_generic_templates(packages, type_table);
+    }
     let mut templates = BTreeMap::new();
     for (identity, package) in packages {
         for routine in package.routine_decls.values() {
@@ -1576,6 +1585,7 @@ fn instantiate_template(
     }
 
     receivers::resolve_constraint_calls(packages, type_table, template, &mut routine)?;
+    linear::refuse_lost_values(packages, type_table, template, bindings, &routine)?;
     synthesize_missing_structural_decls(packages, type_table, template, &routine)?;
 
     let routine_id = routine.id;

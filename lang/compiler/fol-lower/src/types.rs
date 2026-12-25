@@ -169,6 +169,9 @@ pub struct LoweredTypeTable {
     record_instances: BTreeMap<LoweredTypeId, Vec<LoweredTypeId>>,
     /// The declared records and entries by `nominal` key and type arguments.
     declared: BTreeMap<(String, Vec<LoweredTypeId>), LoweredTypeId>,
+    /// The `nominal` keys of the types that claim `lin`, and the names of the
+    /// foreign handles with a release.
+    linear: BTreeSet<String>,
 }
 
 /// A field of a declared record, or a variant of a declared entry with its tag.
@@ -222,6 +225,39 @@ fn moves_itself(ty: &LoweredType) -> Option<bool> {
 impl LoweredTypeTable {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Notes that the type declared as `nominal` claims `lin`.
+    pub fn note_linear(&mut self, nominal: &str) {
+        self.linear.insert(nominal.to_string());
+    }
+
+    /// Notes that a value of the foreign handle `alias::domain` has a release.
+    pub fn note_linear_handle(&mut self, alias: &str, domain: &str) {
+        self.linear.insert(format!("{alias}::{domain}"));
+    }
+
+    /// Whether any type claims `lin`.
+    pub(crate) fn has_linear(&self) -> bool {
+        !self.linear.is_empty()
+    }
+
+    /// Whether a routine has to give away or release each value of `ty` itself.
+    pub fn is_linear(&self, ty: &LoweredType) -> bool {
+        match ty {
+            LoweredType::Record {
+                nominal: Some(nominal),
+                ..
+            }
+            | LoweredType::Entry {
+                nominal: Some(nominal),
+                ..
+            } => self.linear.contains(nominal),
+            LoweredType::ForeignHandle { alias, domain } => {
+                !self.linear.is_empty() && self.linear.contains(&format!("{alias}::{domain}"))
+            }
+            _ => false,
+        }
     }
 
     /// Records the type arguments of the generic record instance `type_id`.

@@ -75,7 +75,7 @@ pub(crate) struct WorkspaceDeclIndex<'a> {
     alias_targets: BTreeMap<(PackageIdentity, SymbolId), LoweredTypeId>,
     record_fields: BTreeMap<(PackageIdentity, SymbolId, String), LoweredTypeId>,
     record_runtime_types: BTreeMap<(PackageIdentity, SymbolId), LoweredTypeId>,
-    has_finalizers: std::cell::OnceCell<bool>,
+    needs_releases: std::cell::OnceCell<bool>,
     finalizer_owners: std::cell::RefCell<BTreeMap<LoweredTypeId, bool>>,
 }
 
@@ -396,8 +396,8 @@ impl<'a> WorkspaceDeclIndex<'a> {
         type_id: LoweredTypeId,
     ) -> bool {
         if !*self
-            .has_finalizers
-            .get_or_init(|| crate::finalize::has_finalizers(type_table))
+            .needs_releases
+            .get_or_init(|| crate::finalize::needs_releases(type_table))
         {
             return false;
         }

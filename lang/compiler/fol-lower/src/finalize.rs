@@ -11,7 +11,7 @@ use crate::{
         LoweredTerminator,
     },
     ids::{LoweredBlockId, LoweredInstrId, LoweredLocalId, LoweredRoutineId, LoweredTypeId},
-    payloads::{payload_origins, Origin},
+    payloads::{payload_origins, tested_origins, Origin},
     types::{LoweredBuiltinType, LoweredRoutineType, LoweredType, LoweredTypeTable},
     LoweredPackage, LoweredTypeDeclKind, LoweringError, LoweringErrorKind, LoweringResult,
 };
@@ -20,15 +20,13 @@ use fol_resolver::{PackageIdentity, SymbolId};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 
-type NamedTypes = BTreeMap<(PackageIdentity, SymbolId), LoweredTypeId>;
+pub(crate) type NamedTypes = BTreeMap<(PackageIdentity, SymbolId), LoweredTypeId>;
 
-/// Whether `table` holds any type with a finalizer.
-pub(crate) fn has_finalizers(table: &LoweredTypeTable) -> bool {
-    (0..table.len()).any(|index| {
-        table
-            .get(LoweredTypeId(index))
-            .is_some_and(LoweredType::is_finalized)
-    })
+/// Whether the end of a value matters for any type in `table`.
+pub(crate) fn needs_releases(table: &LoweredTypeTable) -> bool {
+    (0..table.len())
+        .filter_map(|index| table.get(LoweredTypeId(index)))
+        .any(|found| found.is_finalized() || table.is_linear(found))
 }
 
 /// Whether releasing a value of `type_id` may run a finalizer. A generic
@@ -38,6 +36,42 @@ pub(crate) fn owns_finalizer(
     resolve: &dyn Fn(LoweredTypeId) -> LoweredTypeId,
     type_id: LoweredTypeId,
 ) -> bool {
+    owns(table, resolve, type_id, Tracked::Finalized)
+}
+
+/// The values whose places a flow follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tracked {
+    /// Those with a finalizer.
+    Finalized,
+    /// Those that a routine has to give away or release itself.
+    Linear,
+}
+
+impl Tracked {
+    /// Whether a value of the type `found` is one, or `None` when its parts
+    /// decide.
+    fn includes(self, table: &LoweredTypeTable, found: &LoweredType) -> Option<bool> {
+        match (self, found) {
+            (Tracked::Finalized, LoweredType::GenericParameter { .. }) => Some(true),
+            (Tracked::Finalized, found) => found.is_finalized().then_some(true),
+            (Tracked::Linear, found) if table.is_linear(found) => Some(true),
+            (
+                Tracked::Linear,
+                LoweredType::Channel { .. } | LoweredType::ChannelReceiver { .. },
+            ) => Some(false),
+            (Tracked::Linear, found) => found.is_finalized().then_some(false),
+        }
+    }
+}
+
+/// Whether a value of `type_id` is or owns a tracked one.
+fn owns(
+    table: &LoweredTypeTable,
+    resolve: &dyn Fn(LoweredTypeId) -> LoweredTypeId,
+    type_id: LoweredTypeId,
+    tracked: Tracked,
+) -> bool {
     let mut seen = BTreeSet::new();
     let mut work = vec![type_id];
     while let Some(next) = work.pop() {
@@ -45,9 +79,15 @@ pub(crate) fn owns_finalizer(
         if !seen.insert(id) {
             continue;
         }
+        match table
+            .get(id)
+            .and_then(|found| tracked.includes(table, found))
+        {
+            Some(true) => return true,
+            Some(false) => continue,
+            None => {}
+        }
         match table.get(id) {
-            Some(LoweredType::GenericParameter { .. }) => return true,
-            Some(found) if found.is_finalized() => return true,
             Some(LoweredType::Record { fields, .. }) => work.extend(fields.values()),
             Some(LoweredType::Entry { variants, .. }) => work.extend(variants.values().flatten()),
             Some(LoweredType::Set { member_types }) => work.extend(member_types),
@@ -97,7 +137,7 @@ pub(crate) fn insert_finalizers(
     done: &BTreeSet<LoweredRoutineId>,
     origin_of: &dyn Fn(&str) -> Option<SyntaxOrigin>,
 ) -> LoweringResult<()> {
-    if !has_finalizers(table) {
+    if !needs_releases(table) {
         return Ok(());
     }
     let bool_type = table.intern_builtin(LoweredBuiltinType::Bool);
@@ -192,7 +232,7 @@ pub(crate) fn runs_finalizer(
     owns_finalizer(table, &|id| resolve_named(table, &named, id), type_id)
 }
 
-fn named_types(packages: &BTreeMap<PackageIdentity, LoweredPackage>) -> NamedTypes {
+pub(crate) fn named_types(packages: &BTreeMap<PackageIdentity, LoweredPackage>) -> NamedTypes {
     let mut named = BTreeMap::new();
     for (identity, package) in packages {
         for (symbol, decl) in &package.type_decls {
@@ -206,6 +246,16 @@ fn named_types(packages: &BTreeMap<PackageIdentity, LoweredPackage>) -> NamedTyp
     named
 }
 
+/// The fields that `path` names before its first index.
+fn leading_fields(path: &[LoweredPlaceProj]) -> Vec<String> {
+    path.iter()
+        .map_while(|step| match step {
+            LoweredPlaceProj::Field(name) => Some(name.clone()),
+            LoweredPlaceProj::Index(_) => None,
+        })
+        .collect()
+}
+
 /// The receiver type of `routine` when it is the finalizer of a `fin` type.
 fn finalizer_receiver(table: &LoweredTypeTable, routine: &LoweredRoutine) -> Option<LoweredTypeId> {
     let receiver = routine.receiver_type?;
@@ -217,7 +267,7 @@ fn finalizer_receiver(table: &LoweredTypeTable, routine: &LoweredRoutine) -> Opt
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Release {
     /// The value's own finalizer.
-    Finalizer,
+    Itself,
     /// The finalizer of everything a container or shell holds.
     Each(FinalizeEachForm),
     /// The release of the pointee.
@@ -322,13 +372,28 @@ struct Inserter<'a> {
     created: Vec<LoweredRoutine>,
 }
 
-impl Inserter<'_> {
-    fn resolve(&self, id: LoweredTypeId) -> LoweredTypeId {
-        resolve_named(self.table, &self.named, id)
+/// Which values of each type are tracked.
+pub(crate) struct Owners<'a> {
+    table: &'a LoweredTypeTable,
+    named: &'a NamedTypes,
+    tracked: Tracked,
+}
+
+impl<'a> Owners<'a> {
+    pub(crate) fn linear(table: &'a LoweredTypeTable, named: &'a NamedTypes) -> Self {
+        Self {
+            table,
+            named,
+            tracked: Tracked::Linear,
+        }
     }
 
-    fn owns(&self, id: LoweredTypeId) -> bool {
-        owns_finalizer(self.table, &|id| self.resolve(id), id)
+    fn resolve(&self, id: LoweredTypeId) -> LoweredTypeId {
+        resolve_named(self.table, self.named, id)
+    }
+
+    pub(crate) fn owns(&self, id: LoweredTypeId) -> bool {
+        owns(self.table, &|id| self.resolve(id), id, self.tracked)
     }
 
     /// The target of the pointer behind `id`, through borrows and boxes.
@@ -343,6 +408,23 @@ impl Inserter<'_> {
         }
     }
 
+    /// The variants with a tracked payload of the entry behind `id`.
+    fn owning_variants(&self, mut id: LoweredTypeId) -> Option<BTreeSet<String>> {
+        loop {
+            id = self.resolve(id);
+            match self.table.get(id)? {
+                LoweredType::Owned { inner } | LoweredType::Borrowed { inner, .. } => id = *inner,
+                LoweredType::Entry { variants, .. } => {
+                    let owning = variants
+                        .iter()
+                        .filter(|(_, payload)| payload.is_some_and(|payload| self.owns(payload)));
+                    return Some(owning.map(|(variant, _)| variant.clone()).collect());
+                }
+                _ => return None,
+            }
+        }
+    }
+
     /// Collects the places a value of `type_id` owns, in field order.
     fn places_of(
         &self,
@@ -352,7 +434,9 @@ impl Inserter<'_> {
     ) -> Result<(), LoweringError> {
         let id = self.resolve(type_id);
         let release = match self.table.get(id) {
-            Some(found) if found.is_finalized() => Release::Finalizer,
+            Some(found) if self.tracked.includes(self.table, found) == Some(true) => {
+                Release::Itself
+            }
             Some(LoweredType::Record { fields, .. }) => {
                 for (name, field) in fields {
                     if self.owns(*field) {
@@ -399,13 +483,31 @@ impl Inserter<'_> {
         }
         Ok(())
     }
+}
+
+impl Inserter<'_> {
+    fn owners(&self) -> Owners<'_> {
+        Owners {
+            table: self.table,
+            named: &self.named,
+            tracked: Tracked::Finalized,
+        }
+    }
+
+    fn resolve(&self, id: LoweredTypeId) -> LoweredTypeId {
+        self.owners().resolve(id)
+    }
+
+    fn owns(&self, id: LoweredTypeId) -> bool {
+        self.owners().owns(id)
+    }
 
     fn rewrite(
         &mut self,
         routine: &LoweredRoutine,
     ) -> Result<Option<LoweredRoutine>, LoweringError> {
         let source = routine.clone();
-        let flow = Flow::build(self, &source)?;
+        let flow = Flow::build(&self.owners(), &source)?;
         let marked = source
             .instructions
             .iter()
@@ -531,8 +633,95 @@ impl Inserter<'_> {
     }
 }
 
+/// How a routine loses a value that it has to give away or release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LossKind {
+    /// Its lifetime ends on every way to this point.
+    Ends,
+    /// Its lifetime ends on some of the ways to this point.
+    MayEnd,
+    Replaced,
+    Captured,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Loss {
+    pub local: LoweredLocalId,
+    pub path: Vec<String>,
+    pub kind: LossKind,
+}
+
+/// The values of types with `lin` that `routine` loses.
+pub(crate) fn linear_losses(
+    owners: &Owners<'_>,
+    routine: &LoweredRoutine,
+) -> Result<Vec<Loss>, LoweringError> {
+    let flow = Flow::build(owners, routine)?;
+    let mut losses = Vec::new();
+    if flow.places.is_empty() {
+        return Ok(losses);
+    }
+    let states = flow.solve(routine);
+    let doomed = doomed_blocks(routine);
+    for block in routine.blocks.iter() {
+        let Some(mut state) = states[block.id.0].clone() else {
+            continue;
+        };
+        if doomed.contains(&block.id) {
+            continue;
+        }
+        for id in &block.instructions {
+            let Some(instr) = routine.instructions.get(*id) else {
+                continue;
+            };
+            let steps = flow.steps(routine, instr);
+            for step in &steps.before {
+                losses.extend(flow.loss(owners, routine, instr, &state, step)?);
+            }
+            if let LoweredInstrKind::ClosureRef { env, .. } = &instr.kind {
+                losses.extend(
+                    env.iter()
+                        .filter(|held| flow.owners.contains_key(held))
+                        .map(|held| Loss {
+                            local: *held,
+                            path: Vec::new(),
+                            kind: LossKind::Captured,
+                        }),
+                );
+            }
+            for step in &steps.after {
+                state.apply(step);
+            }
+        }
+    }
+    Ok(losses)
+}
+
+/// The blocks from which every way ends the program.
+fn doomed_blocks(routine: &LoweredRoutine) -> BTreeSet<LoweredBlockId> {
+    let mut doomed = BTreeSet::new();
+    loop {
+        let before = doomed.len();
+        for block in routine.blocks.iter() {
+            let ends = match &block.terminator {
+                Some(LoweredTerminator::Panic { .. } | LoweredTerminator::Unreachable) => true,
+                Some(LoweredTerminator::Return { .. } | LoweredTerminator::Report { .. })
+                | None => false,
+                Some(_) => successors(block).iter().all(|next| doomed.contains(next)),
+            };
+            if ends {
+                doomed.insert(block.id);
+            }
+        }
+        if doomed.len() == before {
+            return doomed;
+        }
+    }
+}
+
 /// The places of one routine and how its instructions move them.
 struct Flow {
+    tracked: Tracked,
     places: Vec<Place>,
     of: BTreeMap<LoweredLocalId, Range<usize>>,
     /// The mutable borrows whose target may own finalized values.
@@ -550,11 +739,17 @@ struct Flow {
     kept: BTreeSet<LoweredLocalId>,
     /// An owned linear receiver, whose own finalizer runs only when asked for.
     linear: Option<LoweredLocalId>,
+    /// The places of the shells and entries that branches look into.
+    tested: BTreeMap<LoweredLocalId, Origin>,
+    /// The variants with a tracked payload of each entry that a switch reads.
+    payloads: BTreeMap<LoweredLocalId, BTreeSet<String>>,
 }
 
 impl Flow {
-    fn build(inserter: &Inserter<'_>, routine: &LoweredRoutine) -> Result<Self, LoweringError> {
+    fn build(owners: &Owners<'_>, routine: &LoweredRoutine) -> Result<Self, LoweringError> {
+        let tracked = owners.tracked;
         let mut flow = Self {
+            tracked,
             places: Vec::new(),
             of: BTreeMap::new(),
             borrows: BTreeMap::new(),
@@ -562,15 +757,36 @@ impl Flow {
             carriers: BTreeMap::new(),
             errors: BTreeMap::new(),
             pointees: BTreeMap::new(),
-            origins: payload_origins(inserter.table, routine),
+            origins: payload_origins(owners.table, routine),
             kept: BTreeSet::new(),
             linear: None,
+            tested: match tracked {
+                Tracked::Finalized => BTreeMap::new(),
+                Tracked::Linear => tested_origins(owners.table, routine),
+            },
+            payloads: BTreeMap::new(),
         };
-        let mut own_receiver = finalizer_receiver(inserter.table, routine);
-        if own_receiver.is_none() && routine.linear_receiver.is_some() {
+        for scrutinee in flow.tested.keys() {
+            let owning = routine
+                .locals
+                .get(*scrutinee)
+                .and_then(|local| owners.owning_variants(local.type_id?));
+            flow.payloads
+                .extend(owning.map(|owning| (*scrutinee, owning)));
+        }
+        let mut own_receiver = finalizer_receiver(owners.table, routine);
+        let given_up = routine
+            .receiver_type
+            .and_then(|receiver| owners.table.get(owners.resolve(receiver)))
+            .filter(|receiver| tracked == Tracked::Linear && owners.table.is_linear(receiver))
+            .and(routine.params.first().copied());
+        if tracked == Tracked::Finalized
+            && own_receiver.is_none()
+            && routine.linear_receiver.is_some()
+        {
             own_receiver = routine
                 .receiver_type
-                .map(|receiver| inserter.resolve(receiver));
+                .map(|receiver| owners.resolve(receiver));
             flow.linear = routine.params.first().copied();
         }
         let linear_fields = routine
@@ -584,18 +800,18 @@ impl Flow {
             let Some(type_id) = local.type_id else {
                 continue;
             };
-            if routine.mutex_params.contains(&local.id) {
+            if routine.mutex_params.contains(&local.id) || given_up == Some(local.id) {
                 flow.kept.insert(local.id);
                 continue;
             }
-            if let Some(target) = inserter.pointee(type_id) {
+            if let Some(target) = owners.pointee(type_id) {
                 flow.pointees.insert(local.id, target);
             }
             let mut found = Vec::new();
             let carried = routine.recoverable_error_type(local.id);
             let sides = (
-                inserter.owns(type_id),
-                carried.is_some_and(|error| inserter.owns(error)),
+                owners.owns(type_id),
+                carried.is_some_and(|error| owners.owns(error)),
             );
             if let Some(error) = carried {
                 if sides.0 || sides.1 {
@@ -606,20 +822,20 @@ impl Flow {
             } else if let Some((_, receiver)) =
                 own_receiver.filter(|(receiver, _)| *receiver == local.id)
             {
-                match inserter.table.get(receiver) {
+                match owners.table.get(receiver) {
                     Some(LoweredType::Record { fields, .. }) => {
                         for (name, field) in fields {
                             if linear_fields.contains(name) {
                                 continue;
                             }
-                            inserter.places_of(*field, &mut vec![name.clone()], &mut found)?;
+                            owners.places_of(*field, &mut vec![name.clone()], &mut found)?;
                         }
                     }
                     Some(LoweredType::Entry { variants, .. })
                         if variants
                             .values()
                             .flatten()
-                            .any(|payload| inserter.owns(*payload)) =>
+                            .any(|payload| owners.owns(*payload)) =>
                     {
                         found.push((Vec::new(), Release::Payload));
                     }
@@ -628,19 +844,19 @@ impl Flow {
             } else if let Some(LoweredType::Borrowed {
                 inner,
                 mutable: true,
-            }) = inserter.table.get(inserter.resolve(type_id))
+            }) = owners.table.get(owners.resolve(type_id))
             {
-                if inserter.owns(*inner) {
+                if owners.owns(*inner) {
                     flow.borrows.insert(local.id, *inner);
                 }
             } else {
-                inserter.places_of(type_id, &mut Vec::new(), &mut found)?;
+                owners.places_of(type_id, &mut Vec::new(), &mut found)?;
             }
             let ends_itself = found
                 .iter()
                 .all(|(path, release)| path.is_empty() && *release == Release::Messages);
             if ends_itself
-                && inserter.table.moves_on_transfer(type_id)
+                && owners.table.moves_on_transfer(type_id)
                 && local.name.is_some()
                 && !routine.params.contains(&local.id)
             {
@@ -725,6 +941,10 @@ impl Flow {
         };
         let make = |after: &mut Vec<Step>| after.extend(result.iter().copied().map(Step::Make));
         let view = |after: &mut Vec<Step>| after.extend(result.iter().copied().map(Step::Kill));
+        if self.tracked == Tracked::Linear && self.is_empty_value(instr) {
+            view(after);
+            return steps;
+        }
 
         match &instr.kind {
             LoweredInstrKind::DropLocal { local } => {
@@ -848,16 +1068,21 @@ impl Flow {
                 mutable: true,
                 ..
             } => {
-                let fields: Vec<String> = path
-                    .iter()
-                    .map_while(|step| match step {
-                        LoweredPlaceProj::Field(name) => Some(name.clone()),
-                        LoweredPlaceProj::Index(_) => None,
-                    })
-                    .collect();
-                after.extend(self.under(*owner, &fields).into_iter().map(Step::Make));
+                let lent = self.under(*owner, &leading_fields(path));
+                after.extend(lent.into_iter().map(Step::Make));
             }
-            LoweredInstrKind::ContainerMutate { op, args, .. } => {
+            LoweredInstrKind::ContainerMutate {
+                base,
+                path,
+                op,
+                args,
+            } => {
+                if self.tracked == Tracked::Linear
+                    && args.iter().any(|arg| self.owners.contains_key(arg))
+                {
+                    let holder = self.under(*base, &leading_fields(path));
+                    after.extend(holder.into_iter().map(Step::Make));
+                }
                 kill(&mut args.iter(), after);
                 match op {
                     ContainerMutateOp::VecPop
@@ -899,6 +1124,10 @@ impl Flow {
                 kill(&mut value.iter(), after);
                 make(after);
             }
+            LoweredInstrKind::ChannelSend { value, .. } if self.tracked == Tracked::Linear => {
+                kill(&mut [*value].iter(), after);
+                view(after);
+            }
             LoweredInstrKind::ConstructPointer { value, .. }
             | LoweredInstrKind::StoreGlobal { value, .. }
             | LoweredInstrKind::StoreMutexValue { value, .. }
@@ -913,6 +1142,73 @@ impl Flow {
             _ => view(after),
         }
         steps
+    }
+
+    /// The value that is lost where `step` releases a tracked one.
+    fn loss(
+        &self,
+        owners: &Owners<'_>,
+        routine: &LoweredRoutine,
+        instr: &LoweredInstr,
+        state: &State,
+        step: &Step,
+    ) -> Result<Option<Loss>, LoweringError> {
+        let ends = match instr.kind {
+            LoweredInstrKind::DropLocal { local } if routine.released.contains(&local) => {
+                return Ok(None)
+            }
+            LoweredInstrKind::DropLocal { .. } => true,
+            _ => false,
+        };
+        Ok(match step {
+            Step::Release(place) if state.live[*place] => {
+                let Place { local, path, .. } = self.places[*place].clone();
+                let kind = match (ends, state.dead[*place]) {
+                    (false, _) => LossKind::Replaced,
+                    (true, false) => LossKind::Ends,
+                    (true, true) => LossKind::MayEnd,
+                };
+                Some(Loss { local, path, kind })
+            }
+            Step::Replace {
+                old,
+                type_id,
+                guard,
+            } if guard.is_none_or(|place| state.live[place]) => {
+                let mut held = Vec::new();
+                owners.places_of(*type_id, &mut Vec::new(), &mut held)?;
+                let (local, path) = match old {
+                    Replaced::Through(local) | Replaced::Pointee(local) => (*local, Vec::new()),
+                    Replaced::At(local, path) => (*local, leading_fields(path)),
+                };
+                held.iter()
+                    .any(|(_, release)| *release == Release::Itself)
+                    .then_some(Loss {
+                        local,
+                        path,
+                        kind: LossKind::Replaced,
+                    })
+            }
+            _ => None,
+        })
+    }
+
+    /// Whether `instr` makes a shell, entry or container that holds nothing.
+    fn is_empty_value(&self, instr: &LoweredInstr) -> bool {
+        let is_itself = instr.result.is_some_and(|result| {
+            self.all(result)
+                .any(|place| self.places[place].release == Release::Itself)
+        });
+        !is_itself
+            && match &instr.kind {
+                LoweredInstrKind::ConstructOptional { value, .. }
+                | LoweredInstrKind::ConstructError { value, .. }
+                | LoweredInstrKind::ConstructEntry { payload: value, .. } => value.is_none(),
+                LoweredInstrKind::ConstructLinear { elements, .. } => elements.is_empty(),
+                LoweredInstrKind::ConstructSet { members, .. } => members.is_empty(),
+                LoweredInstrKind::ConstructMap { entries, .. } => entries.is_empty(),
+                _ => false,
+            }
     }
 
     fn store_field(
@@ -959,13 +1255,18 @@ impl Flow {
         block: &LoweredBlock,
         next: LoweredBlockId,
     ) -> Vec<usize> {
-        let Some(LoweredTerminator::Branch {
-            condition,
-            then_block,
-            else_block,
-        }) = &block.terminator
-        else {
-            return Vec::new();
+        let (condition, then_block, else_block) = match &block.terminator {
+            Some(LoweredTerminator::Branch {
+                condition,
+                then_block,
+                else_block,
+            }) => (condition, then_block, else_block),
+            Some(LoweredTerminator::Switch {
+                scrutinee,
+                cases,
+                default,
+            }) => return self.without_payload(*scrutinee, cases, *default, next),
+            _ => return Vec::new(),
         };
         if then_block == else_block {
             return Vec::new();
@@ -988,6 +1289,14 @@ impl Flow {
                     },
                 )
             }
+            Some(LoweredInstrKind::OptionalHasValue { operand })
+                if self.tested.contains_key(operand) =>
+            {
+                return match next == *else_block {
+                    true => self.tested_places(*operand),
+                    false => Vec::new(),
+                };
+            }
             Some(LoweredInstrKind::OptionalHasValue { operand }) => (
                 *operand,
                 next == *else_block
@@ -1003,6 +1312,44 @@ impl Flow {
         } else {
             Vec::new()
         }
+    }
+
+    /// The places that a branch finds empty when its test of `operand` fails.
+    fn tested_places(&self, operand: LoweredLocalId) -> Vec<usize> {
+        self.tested
+            .get(&operand)
+            .filter(|origin| !origin.lent)
+            .map(|origin| self.under(origin.owner, &origin.fields))
+            .unwrap_or_default()
+    }
+
+    /// The places of the entry `scrutinee` when no variant that leads to
+    /// `next` has a tracked payload.
+    fn without_payload(
+        &self,
+        scrutinee: LoweredLocalId,
+        cases: &[(LoweredSwitchCase, LoweredBlockId)],
+        default: Option<LoweredBlockId>,
+        next: LoweredBlockId,
+    ) -> Vec<usize> {
+        let Some(owning) = self.payloads.get(&scrutinee) else {
+            return Vec::new();
+        };
+        let variant = |case: &LoweredSwitchCase| match case {
+            LoweredSwitchCase::EntryVariant { variant, .. } => Some(variant.clone()),
+            _ => None,
+        };
+        let leads = cases
+            .iter()
+            .filter(|(_, target)| *target == next)
+            .any(|(case, _)| variant(case).is_none_or(|variant| owning.contains(&variant)));
+        let named: BTreeSet<_> = cases.iter().filter_map(|(case, _)| variant(case)).collect();
+        if leads || default == Some(next) && !owning.is_subset(&named) {
+            return Vec::new();
+        }
+        let mut places = self.tested_places(scrutinee);
+        places.retain(|place| self.places[*place].release == Release::Payload);
+        places
     }
 
     /// The state at the start of each reachable block.
@@ -1031,6 +1378,9 @@ impl Flow {
                 }
             }
             for next in successors(block) {
+                if self.tracked == Tracked::Linear && !leads_on(routine, block, next) {
+                    continue;
+                }
                 let mut out = state.clone();
                 for place in self.emptied(routine, block, next) {
                     out.apply(&Step::Kill(place));
@@ -1102,6 +1452,34 @@ fn field_path(path: &[LoweredPlaceProj]) -> Option<Vec<String>> {
             LoweredPlaceProj::Index(_) => None,
         })
         .collect()
+}
+
+/// Whether `block` can go on to `next`, which the end of a `loop (true)` cannot.
+fn leads_on(routine: &LoweredRoutine, block: &LoweredBlock, next: LoweredBlockId) -> bool {
+    let is_head = routine
+        .loop_headers
+        .iter()
+        .any(|(_, header)| *header == block.id);
+    let Some(LoweredTerminator::Branch {
+        condition,
+        then_block,
+        ..
+    }) = &block.terminator
+    else {
+        return true;
+    };
+    let always = block
+        .instructions
+        .iter()
+        .filter_map(|id| routine.instructions.get(*id))
+        .any(|instr| {
+            instr.result == Some(*condition)
+                && matches!(
+                    instr.kind,
+                    LoweredInstrKind::Const(LoweredOperand::Bool(true))
+                )
+        });
+    !is_head || !always || next == *then_block
 }
 
 fn successors(block: &LoweredBlock) -> Vec<LoweredBlockId> {
@@ -1295,6 +1673,7 @@ impl Writer<'_, '_> {
     ) -> Result<(), LoweringError> {
         let mut found = Vec::new();
         self.inserter
+            .owners()
             .places_of(type_id, &mut Vec::new(), &mut found)?;
         for (path, release) in found.into_iter().rev() {
             self.release_at(value, type_id, &path, release)?;
@@ -1342,7 +1721,7 @@ impl Writer<'_, '_> {
         }
         let resolved = self.inserter.resolve(type_id);
         match release {
-            Release::Finalizer => {
+            Release::Itself => {
                 let callee = self.inserter.finalizer(resolved)?;
                 self.push(
                     None,

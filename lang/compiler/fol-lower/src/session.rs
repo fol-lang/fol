@@ -130,6 +130,12 @@ impl LoweringSession {
             )?;
         }
 
+        for package in self.typed.packages() {
+            if let Some(lowered) = packages.get_mut(&package.identity) {
+                note_origins(package, &type_table, lowered);
+            }
+        }
+
         crate::mono::monomorphize_generic_receiver_routines(
             &mut packages,
             &mut type_table,
@@ -547,6 +553,28 @@ fn nominal_declaration(nominal: &str) -> Option<(&str, fol_resolver::SymbolId)> 
     Some((root, fol_resolver::SymbolId(symbol.parse().ok()?)))
 }
 
+/// Notes where the generic routines of `package` and their bindings are declared.
+fn note_origins(
+    package: &fol_typecheck::TypedPackage,
+    lowered_types: &LoweredTypeTable,
+    lowered: &mut LoweredPackage,
+) {
+    let resolved = package.program.resolved();
+    let origin_of = |symbol| resolved.symbol(symbol)?.origin.clone();
+    for routine in lowered.routine_decls.values_mut() {
+        if !crate::mono::routine_is_generic(lowered_types, routine) {
+            continue;
+        }
+        let bindings = routine.local_symbols.iter();
+        routine.origins = crate::control::RoutineOrigins {
+            routine: routine.symbol_id.and_then(origin_of),
+            locals: bindings
+                .filter_map(|(symbol, local)| Some((*local, origin_of(*symbol)?)))
+                .collect(),
+        };
+    }
+}
+
 /// Interns the borrows through which a `when` or a comparison reads the
 /// move-only entries, options and errors from `first` on.
 fn intern_views(lowered_types: &mut LoweredTypeTable, first: usize) {
@@ -635,6 +663,9 @@ fn translate_declared(
     let outer = std::mem::take(&mut cache.open);
 
     let finalized = program.type_resolves_to_fin(checked_type_id);
+    if program.type_resolves_to_lin(checked_type_id) {
+        lowered_types.note_linear(&nominal);
+    }
     let nominal = Some(nominal);
     let definition = match members {
         CheckedType::Entry { variants } => LoweredType::Entry {
@@ -761,7 +792,15 @@ fn translate_type_shape(
 
     Ok(match checked_type {
         CheckedType::Builtin(builtin) => lowered_types.intern_builtin(lower_builtin(builtin)),
-        CheckedType::ForeignHandle { alias, domain, .. } => {
+        CheckedType::ForeignHandle {
+            alias,
+            domain,
+            released,
+            ..
+        } => {
+            if released {
+                lowered_types.note_linear_handle(&alias, &domain);
+            }
             lowered_types.intern(LoweredType::ForeignHandle { alias, domain })
         }
         CheckedType::Declared {
