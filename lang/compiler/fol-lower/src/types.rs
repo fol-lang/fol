@@ -172,6 +172,8 @@ pub struct LoweredTypeTable {
     /// The `nominal` keys of the types that claim `lin`, and the names of the
     /// foreign handles with a release.
     linear: BTreeSet<String>,
+    /// What the types that stand only for a declaration mean.
+    named_targets: BTreeMap<LoweredTypeId, LoweredTypeId>,
 }
 
 /// A field of a declared record, or a variant of a declared entry with its tag.
@@ -225,6 +227,16 @@ fn moves_itself(ty: &LoweredType) -> Option<bool> {
 impl LoweredTypeTable {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Notes what each type that stands only for a declaration means.
+    pub(crate) fn note_named_targets(&mut self, targets: BTreeMap<LoweredTypeId, LoweredTypeId>) {
+        self.named_targets = targets;
+    }
+
+    /// The type that `id` means, which has the parts of the declared type.
+    pub(crate) fn meant_type(&self, id: LoweredTypeId) -> LoweredTypeId {
+        self.named_targets.get(&id).copied().unwrap_or(id)
     }
 
     /// Notes that the type declared as `nominal` claims `lin`.

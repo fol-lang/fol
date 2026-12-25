@@ -384,7 +384,7 @@ pub(crate) fn lower_dot_intrinsic_call(
                 recoverable_error_type: None,
             });
         }
-        if let Some((base, path, _)) = super::expressions::lower_local_place_path(
+        if let Some((base, path, _)) = super::expressions::lower_lent_place_path(
             typed_package,
             type_table,
             checked_type_map,

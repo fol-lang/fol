@@ -11216,6 +11216,59 @@ pro[] main(): int = {
 };
 "#;
 
+const LENT_PAYLOADS: &str = r#"
+typ Pair: rec = { x: int, y: int };
+typ Held: rec = { tag: int, pair: opt[Pair] };
+typ View: rec = { tag: int, pair: Pair[mut, bor] };
+
+pro[] grow(p[mut, bor]: Pair): non = {
+    p.x = p.x + 1;
+    p.y = p.y + 10;
+    return;
+};
+
+pro[] grow_int(v[mut, bor]: int): non = {
+    v = v + 5;
+    return;
+};
+
+fun[] sum(p[bor]: Pair): int = {
+    return p.x + p.y;
+};
+
+pro[] grow_held(h[mut, bor]: Held): non = {
+    grow([mut, bor]h.pair[]);
+    grow_int([mut, bor]h.pair[].x);
+    return;
+};
+
+pro[] main(): int = {
+    var seed: Pair = { x = 1, y = 2 };
+    var[mut] none: opt[Pair] = seed;
+    grow([mut, bor]none[]);
+    var[mut] total: int = sum([bor]none[]);
+
+    var[mut] held: Held = { tag = 7, pair = seed };
+    grow_held([mut, bor]held);
+    total = total + sum([bor]held.pair[]);
+
+    var[mut] rows: arr[opt[Pair], 2] = { seed, seed };
+    var last: int = 1;
+    grow([mut, bor]rows[last][]);
+    grow_int([mut, bor]rows[last][].y);
+    total = total + sum([bor]rows[last][]) + sum([bor]rows[0][]);
+
+    var[mut] owner: Pair = seed;
+    {
+        var[mut] view: View = { tag = 1, pair = [mut, bor]owner };
+        grow_int([mut, bor]view.pair.y);
+        grow([mut, bor]view.pair);
+        view.pair.x = view.pair.x + 2;
+    };
+    return total + sum([bor]owner) + 8;
+};
+"#;
+
 const NESTED_GLOBALS: &str = r#"
 typ Inner: rec = { v: int = 7; w: i16 };
 typ Kind: ent = { con[tag = 50] FIRST; con[tag = 10] HELD: Inner; con[tag = 30] PLAIN: int = 5; };
@@ -14779,6 +14832,19 @@ pro[] main(): int = {
     }
 
     #[test]
+    fn riscv64_qemu_loans_of_payloads() {
+        let status = compile_and_run_riscv64("rv_lent_payloads", LENT_PAYLOADS);
+        assert_eq!(status.code(), Some(84));
+        let empty = LENT_PAYLOADS.replace(
+            "var[mut] none: opt[Pair] = seed;",
+            "var[mut] none: opt[Pair] = nil;",
+        );
+        assert_ne!(empty, LENT_PAYLOADS);
+        let status = compile_and_run_riscv64("rv_lent_nil", &empty);
+        assert_eq!(status.code(), None, "a loan out of nil has to trap");
+    }
+
+    #[test]
     fn riscv64_qemu_nested_global_constants() {
         let status = compile_and_run_riscv64("rv_nested_globals", NESTED_GLOBALS);
         assert_eq!(status.code(), Some(9));
@@ -16575,6 +16641,17 @@ assertEq(call(5), -9223372036854775808n, "flt_to_int(-1e30) saturates to i64::MI
             "wasm_endless",
             &bytes,
             "assertEq(call(0), 112n, \"endless loops and procedures\");",
+        );
+    }
+
+    #[test]
+    fn wasm32_direct_loans_of_payloads() {
+        let source = LENT_PAYLOADS.replace("main()", "main(op, a, b, c: int)");
+        let bytes = compile_wasm32_module("wasm_lent_payloads", &source);
+        run_wasm_js(
+            "wasm_lent_payloads",
+            &bytes,
+            "assertEq(call(0), 84n, \"loans of payloads\");",
         );
     }
 

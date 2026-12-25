@@ -1,7 +1,7 @@
 //! Calls of the routines that a constraint requires of a type parameter.
 
 use super::cursor::{LoweredValue, RoutineCursor, WorkspaceDeclIndex};
-use super::expressions::{lent_type, lower_expression, lower_local_place_path};
+use super::expressions::{lent_type, lower_expression, lower_lent_place_path, place_can_change};
 use crate::{
     ConstraintReceiver, LoweredInstrKind, LoweredLocalId, LoweredType, LoweredTypeId,
     LoweringError, LoweringErrorKind,
@@ -22,16 +22,28 @@ fn receiver_place(object: &AstNode) -> &AstNode {
     }
 }
 
-/// The text and the root of a place made of a name and its fields.
-fn named_place(place: &AstNode) -> Option<(String, &AstNode)> {
+/// The text of a place made of a name and its fields.
+fn named_place(place: &AstNode) -> Option<String> {
     match place {
         AstNode::Commented { node, .. } => named_place(node),
-        AstNode::FieldAccess { object, field } => {
-            let (object, root) = named_place(object)?;
-            Some((format!("{object}.{field}"), root))
-        }
-        AstNode::Identifier { name, .. } => Some((name.clone(), place)),
+        AstNode::FieldAccess { object, field } => Some(format!("{}.{field}", named_place(object)?)),
+        AstNode::Identifier { name, .. } => Some(name.clone()),
         _ => None,
+    }
+}
+
+/// The name that a place starts at.
+fn place_root(place: &AstNode) -> &AstNode {
+    match place {
+        AstNode::Commented { node: inner, .. }
+        | AstNode::FieldAccess { object: inner, .. }
+        | AstNode::IndexAccess {
+            container: inner, ..
+        }
+        | AstNode::PatternAccess {
+            container: inner, ..
+        } => place_root(inner),
+        other => other,
     }
 }
 
@@ -66,8 +78,7 @@ pub(crate) fn lower_constraint_call(
     args: &[AstNode],
 ) -> Result<Option<LoweredValue>, LoweringError> {
     let place = receiver_place(object);
-    let named = named_place(place);
-    let found = lower_local_place_path(
+    let found = lower_lent_place_path(
         typed_package,
         type_table,
         checked_type_map,
@@ -105,13 +116,19 @@ pub(crate) fn lower_constraint_call(
         .and_then(|type_id| type_table.get(type_id));
     let receiver = ConstraintReceiver {
         method: method.to_string(),
-        mutable: match (root_type, &named) {
-            (Some(LoweredType::Borrowed { mutable, .. }), _) => *mutable,
-            (_, Some((_, node))) if is_place => owner_is_mutable(typed_package, node),
-            _ => true,
+        mutable: match root_type {
+            _ if !is_place => true,
+            Some(LoweredType::Borrowed { mutable: false, .. }) => false,
+            Some(LoweredType::Borrowed { .. }) => {
+                place_can_change(typed_package, type_table, decl_index, cursor, place)
+            }
+            _ => {
+                owner_is_mutable(typed_package, place_root(place))
+                    && place_can_change(typed_package, type_table, decl_index, cursor, place)
+            }
         },
         payload: super::payloads::payload_place(cursor, root).filter(|_| path.is_empty()),
-        name: named.filter(|_| is_place).map(|(name, _)| name),
+        name: named_place(place).filter(|_| is_place),
         parameter: type_table.render_type(type_id),
         origin: syntax_id.or_else(|| place.syntax_id()).and_then(|id| {
             typed_package

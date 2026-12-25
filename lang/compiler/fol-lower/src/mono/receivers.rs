@@ -125,6 +125,11 @@ enum Passed {
         owner: LoweredLocalId,
         fields: Vec<String>,
     },
+    /// The value that the shell or pointer at `fields` holds, which goes too.
+    Opened {
+        fields: Vec<String>,
+        shell: LoweredTypeId,
+    },
     Payload {
         place: PayloadPlace,
         /// The place that is empty once the payload is gone.
@@ -295,24 +300,59 @@ fn pass_value(
     if lent(root) {
         return refuse("it is only borrowed here");
     }
-    let Some(fields) = field_names(&receiver.path) else {
+    let (fields, opened) = match receiver.path.split_last() {
+        Some((LoweredPlaceProj::Payload, holder)) => (field_names(holder), true),
+        _ => (field_names(&receiver.path), false),
+    };
+    let shell = fields
+        .as_ref()
+        .filter(|_| opened)
+        .and_then(|fields| field_type(type_table, routine, root, fields));
+    let shared = matches!(
+        shell.and_then(|shell| type_table.get(shell)),
+        Some(LoweredType::Pointer { shared: true, .. })
+    );
+    let Some(fields) = fields.filter(|_| !shared && shell.is_some() == opened) else {
         return refuse("it is an element that stays where it is");
     };
     if leaves_a_finalized_value(type_table, routine, root, &fields) {
         return refuse("it is a field of a value with a finalizer");
     }
-    Ok(Passed::Taken {
-        owner: root,
-        fields,
+    Ok(match shell {
+        Some(shell) => Passed::Opened { fields, shell },
+        None => Passed::Taken {
+            owner: root,
+            fields,
+        },
     })
+}
+
+/// The type of the place at `fields` of the owned value in `root`.
+fn field_type(
+    type_table: &LoweredTypeTable,
+    routine: &LoweredRoutine,
+    root: LoweredLocalId,
+    fields: &[String],
+) -> Option<LoweredTypeId> {
+    let owned = |mut type_id: LoweredTypeId| {
+        while let Some(LoweredType::Owned { inner }) = type_table.get(type_id) {
+            type_id = *inner;
+        }
+        type_table.meant_type(type_id)
+    };
+    let mut place = owned(routine.locals.get(root)?.type_id?);
+    for field in fields {
+        let Some(LoweredType::Record { fields, .. }) = type_table.get(place) else {
+            return None;
+        };
+        place = owned(*fields.get(field)?);
+    }
+    Some(place)
 }
 
 fn field_names(path: &[LoweredPlaceProj]) -> Option<Vec<String>> {
     path.iter()
-        .map(|step| match step {
-            LoweredPlaceProj::Field(name) => Some(name.clone()),
-            LoweredPlaceProj::Index(_) => None,
-        })
+        .map(|step| step.field_name().map(str::to_string))
         .collect()
 }
 
@@ -410,6 +450,20 @@ impl Rewrite {
             Passed::Taken { owner, fields } => {
                 args[0] = insert_before(routine, call, type_id, read(&receiver.path));
                 take = Some((owner, fields, Vec::new()));
+            }
+            Passed::Opened { fields, shell } => {
+                let is_pointer = matches!(type_table.get(shell), Some(LoweredType::Pointer { .. }));
+                let holder = &receiver.path[..fields.len()];
+                let operand = insert_before(routine, call, shell, read(holder));
+                let kind = match is_pointer {
+                    true => LoweredInstrKind::DerefPointer {
+                        pointer: operand,
+                        consuming: true,
+                    },
+                    false => LoweredInstrKind::UnwrapShell { operand },
+                };
+                args[0] = insert_before(routine, call, type_id, kind);
+                take = Some((root, fields, Vec::new()));
             }
             Passed::Payload {
                 place,
@@ -556,7 +610,9 @@ fn touch(instr: &LoweredInstr, local: LoweredLocalId, fields: &[String]) -> Touc
     let overlaps = |path: &[LoweredPlaceProj]| {
         path.iter().zip(fields).all(|(step, field)| match step {
             LoweredPlaceProj::Field(name) => name == field,
-            LoweredPlaceProj::Index(_) => true,
+            LoweredPlaceProj::Index(_) | LoweredPlaceProj::Key(_) | LoweredPlaceProj::Payload => {
+                true
+            }
         })
     };
     let mut reads = Vec::new();

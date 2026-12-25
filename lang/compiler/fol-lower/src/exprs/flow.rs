@@ -1791,7 +1791,7 @@ fn lower_switch_scrutinee(
     } = strip_comments_ast(expr)
     {
         if options.contains(&fol_parser::ast::OwnershipOption::Borrow) {
-            if let Some((owner, path, target_ty)) = super::expressions::lower_local_place_path(
+            if let Some((owner, path, target_ty)) = super::expressions::lower_lent_place_path(
                 typed_package,
                 type_table,
                 checked_type_map,

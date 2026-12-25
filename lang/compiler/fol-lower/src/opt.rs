@@ -516,11 +516,7 @@ fn dominates(doms: &[Vec<u64>], a: LoweredBlockId, b: LoweredBlockId) -> bool {
 }
 
 fn collect_place_reads(path: &[LoweredPlaceProj], out: &mut Vec<LoweredLocalId>) {
-    for proj in path {
-        if let LoweredPlaceProj::Index(idx) = proj {
-            out.push(*idx);
-        }
-    }
+    out.extend(path.iter().filter_map(LoweredPlaceProj::selector));
 }
 
 pub(crate) fn collect_instr_reads(kind: &LoweredInstrKind, out: &mut Vec<LoweredLocalId>) {
@@ -698,10 +694,8 @@ pub(crate) fn collect_term_reads(term: &LoweredTerminator, out: &mut Vec<Lowered
 }
 
 fn mark_place(path: &[LoweredPlaceProj], used: &mut [bool]) {
-    for proj in path {
-        if let LoweredPlaceProj::Index(idx) = proj {
-            mark(*idx, used);
-        }
+    for selector in path.iter().filter_map(LoweredPlaceProj::selector) {
+        mark(selector, used);
     }
 }
 

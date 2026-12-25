@@ -681,6 +681,15 @@ fn is_pure_fol_arch(arch: TargetArch) -> bool {
     matches!(arch, TargetArch::Riscv64Gc | TargetArch::Wasm32)
 }
 
+/// Whether a step of a place path checks something that may fail.
+fn can_fault(path: &[LoweredPlaceProj], proven_safe: bool) -> bool {
+    path.iter().any(|step| match step {
+        LoweredPlaceProj::Field(_) => false,
+        LoweredPlaceProj::Index(_) => !proven_safe,
+        LoweredPlaceProj::Key(_) | LoweredPlaceProj::Payload => true,
+    })
+}
+
 fn is_browser_wasm_hook(name: &str) -> bool {
     matches!(
         name,
@@ -2936,10 +2945,7 @@ impl<'a> EligibilityChecker<'a> {
             | LoweredInstrKind::LengthOfPlace { path, .. } => {
                 if !is_pure_fol_arch(self.arch)
                     && !self.abi_trap_containment
-                    && !proven_safe
-                    && path
-                        .iter()
-                        .any(|step| matches!(step, LoweredPlaceProj::Index(_)))
+                    && can_fault(path, proven_safe)
                 {
                     self.needs_runtime_archive = true;
                 }
@@ -3329,10 +3335,7 @@ impl<'a> EligibilityChecker<'a> {
                 self.validate_type(*type_id)?;
                 if !is_pure_fol_arch(self.arch)
                     && !self.abi_trap_containment
-                    && !proven_safe
-                    && path
-                        .iter()
-                        .any(|step| matches!(step, LoweredPlaceProj::Index(_)))
+                    && can_fault(path, proven_safe)
                 {
                     self.needs_runtime_archive = true;
                 }

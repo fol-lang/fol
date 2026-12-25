@@ -468,7 +468,7 @@ fn borrowed_shell_content(
     let explicit = matches!(place, AstNode::OwnershipOp { options, .. }
         if options.contains(&fol_parser::ast::OwnershipOption::Borrow));
     let implicit = || {
-        validate_local_place_path(typed_package, type_table, decl_index, cursor, place).is_some_and(
+        validate_lent_place_path(typed_package, type_table, decl_index, cursor, place).is_some_and(
             |(_, _, place_type)| {
                 decl_index.resolve_named(type_table, place_type)
                     == decl_index.resolve_named(type_table, *inner)
@@ -575,7 +575,7 @@ fn lower_direct_borrow_reference(
         },
         _ => return Ok(None),
     };
-    let Some((owner, path, place_type)) = lower_local_place_path(
+    let Some((owner, path, place_type)) = lower_lent_place_path(
         typed_package,
         type_table,
         checked_type_map,
@@ -2205,7 +2205,7 @@ fn lower_expression_observed_inner(
                 .is_some_and(|checked| {
                     matches!(checked, fol_typecheck::CheckedType::Pointer { .. })
                 })
-                || validate_local_place_path(typed_package, type_table, decl_index, cursor, container)
+                || validate_lent_place_path(typed_package, type_table, decl_index, cursor, container)
                     .is_some_and(|(_, _, type_id)| {
                         let type_id = lent_type(type_table, type_id);
                         matches!(type_table.get(type_id), Some(LoweredType::Pointer { .. }))
@@ -2348,7 +2348,7 @@ fn lower_observed_payload(
         })
     };
     let Some((_, _, shell_type)) =
-        validate_local_place_path(typed_package, type_table, decl_index, cursor, container)
+        validate_lent_place_path(typed_package, type_table, decl_index, cursor, container)
     else {
         return Ok(None);
     };
@@ -2373,7 +2373,7 @@ fn lower_observed_payload(
     let (Some(shell_view), Some(type_id)) = (borrow_of(shell_type), observed_type) else {
         return Ok(None);
     };
-    let Some((owner, path, _)) = lower_local_place_path(
+    let Some((owner, path, _)) = lower_lent_place_path(
         typed_package,
         type_table,
         checked_type_map,
@@ -2417,15 +2417,99 @@ fn lower_observed_payload(
 enum RawPlaceStep<'a> {
     Field(String),
     Index(&'a AstNode),
+    Key(&'a AstNode, LoweredTypeId),
+    Payload,
 }
+
+/// Which steps a place path may take.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlaceReach {
+    /// Fields and the elements of arrays and vectors.
+    Inline,
+    /// Everything that a loan can point into.
+    Lent,
+}
+
+type RawPlace<'a> = (LoweredValue, Vec<RawPlaceStep<'a>>, LoweredTypeId);
+
+type LoweredPlace = (LoweredLocalId, Vec<crate::LoweredPlaceProj>, LoweredTypeId);
 
 fn validate_local_place_path<'a>(
     typed_package: &fol_typecheck::TypedPackage,
     type_table: &crate::LoweredTypeTable,
     decl_index: &WorkspaceDeclIndex,
     cursor: &RoutineCursor<'_>,
+    node: &'a AstNode,
+) -> Option<RawPlace<'a>> {
+    let reach = PlaceReach::Inline;
+    validate_place_path(typed_package, type_table, decl_index, cursor, reach, node)
+}
+
+fn validate_lent_place_path<'a>(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &RoutineCursor<'_>,
+    node: &'a AstNode,
+) -> Option<RawPlace<'a>> {
+    let reach = PlaceReach::Lent;
+    validate_place_path(typed_package, type_table, decl_index, cursor, reach, node)
+}
+
+/// Whether nothing on the way to a place forbids changes: a shared pointer, an
+/// immutable loan or a sequence.
+pub(crate) fn place_can_change(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &RoutineCursor<'_>,
+    mut place: &AstNode,
+) -> bool {
+    while let AstNode::Commented { node: holder, .. }
+    | AstNode::FieldAccess { object: holder, .. }
+    | AstNode::IndexAccess {
+        container: holder, ..
+    }
+    | AstNode::PatternAccess {
+        container: holder, ..
+    } = place
+    {
+        let mut shape =
+            validate_lent_place_path(typed_package, type_table, decl_index, cursor, holder)
+                .and_then(|(_, _, type_id)| type_table.get(type_id));
+        while let Some(
+            LoweredType::Owned { inner }
+            | LoweredType::Borrowed {
+                inner,
+                mutable: true,
+            },
+        ) = shape
+        {
+            shape = type_table.get(*inner);
+        }
+        if matches!(
+            shape,
+            Some(
+                LoweredType::Borrowed { .. }
+                    | LoweredType::Pointer { shared: true, .. }
+                    | LoweredType::Sequence { .. }
+            )
+        ) {
+            return false;
+        }
+        place = holder;
+    }
+    true
+}
+
+fn validate_place_path<'a>(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &RoutineCursor<'_>,
+    reach: PlaceReach,
     mut node: &'a AstNode,
-) -> Option<(LoweredValue, Vec<RawPlaceStep<'a>>, LoweredTypeId)> {
+) -> Option<RawPlace<'a>> {
     let mut raw_steps = Vec::new();
     loop {
         match node {
@@ -2438,13 +2522,17 @@ fn validate_local_place_path<'a>(
                 raw_steps.push(RawPlaceStep::Index(index.as_ref()));
                 node = container;
             }
+            AstNode::PatternAccess { container, .. } if reach == PlaceReach::Lent => {
+                raw_steps.push(RawPlaceStep::Payload);
+                node = container;
+            }
             _ => break,
         }
     }
     let owner = direct_local_identifier_value(typed_package, cursor, node)?;
     raw_steps.reverse();
     let mut shape = owner.type_id;
-    for step in &raw_steps {
+    for step in &mut raw_steps {
         while let Some(LoweredType::Owned { inner } | LoweredType::Borrowed { inner, .. }) =
             type_table.get(shape)
         {
@@ -2460,12 +2548,29 @@ fn validate_local_place_path<'a>(
                 }
                 _ => return None,
             },
-            RawPlaceStep::Index(_) => match type_table.get(shape)? {
+            RawPlaceStep::Index(index) => match type_table.get(shape)? {
                 LoweredType::Vector { element_type } | LoweredType::Array { element_type, .. } => {
                     *element_type
                 }
+                LoweredType::Sequence { element_type } if reach == PlaceReach::Lent => {
+                    *element_type
+                }
+                LoweredType::Map {
+                    key_type,
+                    value_type,
+                } if reach == PlaceReach::Lent => {
+                    *step = RawPlaceStep::Key(index, *key_type);
+                    *value_type
+                }
                 _ => return None,
             },
+            RawPlaceStep::Payload => match type_table.get(shape)? {
+                LoweredType::Pointer { target: inner, .. }
+                | LoweredType::Optional { inner }
+                | LoweredType::Error { inner: Some(inner) } => *inner,
+                _ => return None,
+            },
+            RawPlaceStep::Key(..) => return None,
         };
     }
     Some((owner, raw_steps, shape))
@@ -2482,9 +2587,63 @@ pub(crate) fn lower_local_place_path(
     source_unit_id: SourceUnitId,
     scope_id: ScopeId,
     node: &AstNode,
-) -> Result<Option<(LoweredLocalId, Vec<crate::LoweredPlaceProj>, LoweredTypeId)>, LoweringError> {
+) -> Result<Option<LoweredPlace>, LoweringError> {
+    lower_place_path(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        PlaceReach::Inline,
+        node,
+    )
+}
+
+/// Lower a place for a loan or another look at it, which leaves it untouched.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lower_lent_place_path(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    node: &AstNode,
+) -> Result<Option<LoweredPlace>, LoweringError> {
+    lower_place_path(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        PlaceReach::Lent,
+        node,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lower_place_path(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    reach: PlaceReach,
+    node: &AstNode,
+) -> Result<Option<LoweredPlace>, LoweringError> {
     let Some((owner, raw_steps, leaf_type)) =
-        validate_local_place_path(typed_package, type_table, decl_index, cursor, node)
+        validate_place_path(typed_package, type_table, decl_index, cursor, reach, node)
     else {
         return Ok(None);
     };
@@ -2495,6 +2654,7 @@ pub(crate) fn lower_local_place_path(
     for step in raw_steps {
         match step {
             RawPlaceStep::Field(field) => path.push(crate::LoweredPlaceProj::Field(field)),
+            RawPlaceStep::Payload => path.push(crate::LoweredPlaceProj::Payload),
             RawPlaceStep::Index(index_node) => {
                 let lowered_idx = lower_expression_expected(
                     typed_package,
@@ -2509,6 +2669,24 @@ pub(crate) fn lower_local_place_path(
                     index_node,
                 )?;
                 path.push(crate::LoweredPlaceProj::Index(lowered_idx.local_id));
+            }
+            RawPlaceStep::Key(key_node, key_type) => {
+                let key = match direct_local_identifier_value(typed_package, cursor, key_node) {
+                    Some(key) => key,
+                    None => lower_expression_expected(
+                        typed_package,
+                        type_table,
+                        checked_type_map,
+                        current_identity,
+                        decl_index,
+                        cursor,
+                        source_unit_id,
+                        scope_id,
+                        Some(key_type),
+                        key_node,
+                    )?,
+                };
+                path.push(crate::LoweredPlaceProj::Key(key.local_id));
             }
         }
     }
@@ -2526,7 +2704,7 @@ fn lower_multi_hop_read_place(
     source_unit_id: SourceUnitId,
     scope_id: ScopeId,
     node: &AstNode,
-) -> Result<Option<(LoweredLocalId, Vec<crate::LoweredPlaceProj>, LoweredTypeId)>, LoweringError> {
+) -> Result<Option<LoweredPlace>, LoweringError> {
     let Some((_, raw_steps, _)) =
         validate_local_place_path(typed_package, type_table, decl_index, cursor, node)
     else {
@@ -2687,7 +2865,7 @@ pub(crate) fn leave_place(
     object: &AstNode,
 ) {
     let place = borrow_operand(object);
-    if validate_local_place_path(typed_package, type_table, decl_index, cursor, place).is_some() {
+    if validate_lent_place_path(typed_package, type_table, decl_index, cursor, place).is_some() {
         cursor.discard_instructions_after(mark);
     }
 }
@@ -2719,10 +2897,10 @@ pub(crate) fn lower_method_receiver(
     let type_id = lent_receiver_type(type_table, cursor, value, type_id, *mutable);
     let target = borrow_operand(object);
     let is_place =
-        validate_local_place_path(typed_package, type_table, decl_index, cursor, target).is_some();
+        validate_lent_place_path(typed_package, type_table, decl_index, cursor, target).is_some();
     let (owner, path) = if is_place {
         cursor.discard_instructions_after(mark);
-        let Some((owner, path, _)) = lower_local_place_path(
+        let Some((owner, path, _)) = lower_lent_place_path(
             typed_package,
             type_table,
             checked_type_map,
@@ -4471,7 +4649,21 @@ fn lower_pointer_deref(
         )?,
         None => None,
     };
-    let pointer = taken.or(place).map_or_else(
+    let viewed = match place {
+        Some(_) => None,
+        None => lower_pointer_view(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            operand,
+        )?,
+    };
+    let pointer = taken.or(place).or(viewed).map_or_else(
         || {
             lower_expression(
                 typed_package,
@@ -4502,15 +4694,46 @@ fn lower_pointer_deref(
             ))
         }
     };
-    // Nominal lowered types intentionally preserve their declaration identity
-    // rather than expanding their fields, so LoweredTypeTable alone cannot
-    // always tell whether a pointee contains unique ownership. Recover the
-    // compiler-owned checked classification for this exact pointer type.
     let lent = matches!(
         type_table.get(pointer.type_id),
         Some(LoweredType::Borrowed { .. })
     );
-    let moves = checked_type_map
+    let consuming = !lent
+        && pointee_moves(
+            typed_package,
+            type_table,
+            checked_type_map,
+            pointer_type,
+            target,
+        );
+    let result_local = cursor.allocate_local(target, None);
+    cursor.push_instr(
+        Some(result_local),
+        LoweredInstrKind::DerefPointer {
+            pointer: pointer.local_id,
+            consuming,
+        },
+    )?;
+    Ok(LoweredValue {
+        local_id: result_local,
+        type_id: target,
+        recoverable_error_type: None,
+    })
+}
+
+/// Whether reading the `target` of a pointer takes it out of there.
+fn pointee_moves(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    pointer_type: LoweredTypeId,
+    target: LoweredTypeId,
+) -> bool {
+    // Nominal lowered types intentionally preserve their declaration identity
+    // rather than expanding their fields, so LoweredTypeTable alone cannot
+    // always tell whether a pointee contains unique ownership. Recover the
+    // compiler-owned checked classification for this exact pointer type.
+    checked_type_map
         .iter()
         .filter(|(_, lowered)| **lowered == pointer_type)
         .filter_map(
@@ -4528,21 +4751,76 @@ fn lower_pointer_deref(
             },
         )
         .any(|moves| moves)
-        || type_table.moves_on_transfer(target);
-    let consuming = moves && !lent;
-    let result_local = cursor.allocate_local(target, None);
+        || type_table.moves_on_transfer(target)
+}
+
+/// Lower a pointer inside another place as a loan, when what it points to is
+/// copied out and the pointer stays.
+#[allow(clippy::too_many_arguments)]
+fn lower_pointer_view(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    operand: &AstNode,
+) -> Result<Option<LoweredValue>, LoweringError> {
+    let Some((_, _, pointer_type)) =
+        validate_lent_place_path(typed_package, type_table, decl_index, cursor, operand)
+    else {
+        return Ok(None);
+    };
+    let Some(LoweredType::Pointer { target, .. }) = type_table.get(pointer_type) else {
+        return Ok(None);
+    };
+    let view_type = type_table.find(&LoweredType::Borrowed {
+        inner: pointer_type,
+        mutable: false,
+    });
+    let (Some(type_id), false) = (
+        view_type,
+        pointee_moves(
+            typed_package,
+            type_table,
+            checked_type_map,
+            pointer_type,
+            *target,
+        ),
+    ) else {
+        return Ok(None);
+    };
+    let Some((owner, path, _)) = lower_lent_place_path(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        operand,
+    )?
+    else {
+        return Ok(None);
+    };
+    let local_id = cursor.allocate_local(type_id, None);
     cursor.push_instr(
-        Some(result_local),
-        LoweredInstrKind::DerefPointer {
-            pointer: pointer.local_id,
-            consuming,
+        Some(local_id),
+        LoweredInstrKind::ConstructBorrow {
+            type_id,
+            owner,
+            path,
+            mutable: false,
         },
     )?;
-    Ok(LoweredValue {
-        local_id: result_local,
-        type_id: target,
+    Ok(Some(LoweredValue {
+        local_id,
+        type_id,
         recoverable_error_type: None,
-    })
+    }))
 }
 
 fn resolve_entry_variant_for_symbol<'a>(

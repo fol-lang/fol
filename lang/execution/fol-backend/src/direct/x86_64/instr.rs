@@ -7268,7 +7268,8 @@ fn resolve_place_addr(
     }
 
     for step in path {
-        cur_ty = peel_place_derefs(ctx, &mut em.b, cur_ty, dst_reg, true, true)?;
+        let through_pointers = !matches!(step, LoweredPlaceProj::Payload);
+        cur_ty = peel_place_derefs(ctx, &mut em.b, cur_ty, dst_reg, true, through_pointers)?;
         match step {
             LoweredPlaceProj::Field(field_name) => {
                 let rec = ctx.layout.record_layout(cur_ty)?;
@@ -7285,6 +7286,12 @@ fn resolve_place_addr(
             }
             LoweredPlaceProj::Index(index_local) => {
                 cur_ty = emit_index_step(ctx, em, cur_ty, *index_local, proven_safe, dst_reg)?;
+            }
+            LoweredPlaceProj::Key(key) => {
+                cur_ty = emit_key_step(ctx, em, cur_ty, *key, dst_reg)?;
+            }
+            LoweredPlaceProj::Payload => {
+                cur_ty = emit_payload_step(ctx, em, cur_ty, dst_reg)?;
             }
         }
     }
@@ -7340,6 +7347,81 @@ fn peel_place_derefs(
             _ => return Ok(ty),
         }
     }
+}
+
+/// Advances `addr_reg` from the address of a pointer or shell to the address of
+/// what it leads to or holds, whose type it returns.
+fn emit_payload_step(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    holder_ty: LoweredTypeId,
+    addr_reg: u8,
+) -> BackendResult<LoweredTypeId> {
+    let resolved = ctx.layout.resolve_type_id(holder_ty)?;
+    let (payload_ty, trap) = match ctx.workspace.type_table().get(resolved) {
+        Some(LoweredType::Pointer { target, .. }) => {
+            let target = *target;
+            em.b.emit2(
+                "mov",
+                Operand::Reg(reg64(addr_reg)),
+                Operand::Mem(mem_base(addr_reg, 0, Some(64))),
+            );
+            return Ok(target);
+        }
+        Some(LoweredType::Optional { inner }) => (*inner, "fol_rt_panic_unwrap_opt"),
+        Some(LoweredType::Error { inner: Some(inner) }) => (*inner, "fol_rt_panic_unwrap_err"),
+        other => {
+            return Err(BackendError::new(
+                BackendErrorKind::InvalidInput,
+                format!("payload projection on {other:?}"),
+            ));
+        }
+    };
+    let shell = ctx.layout.shell_layout(resolved)?;
+    em.b.emit2(
+        "cmp",
+        Operand::Mem(mem_base(addr_reg, 0, Some(8))),
+        Operand::Imm(0),
+    );
+    let ok_lbl = em.b.fresh_label("held_ok");
+    em.b.jcc_label("jne", ok_lbl.clone());
+    em.b.call_sym(ctx.trap_symbol(trap));
+    em.b.emit0("ud2");
+    em.b.label(ok_lbl);
+    em.b.lea_base(addr_reg, addr_reg, shell.payload_offset as i64);
+    Ok(payload_ty)
+}
+
+/// Advances `addr_reg` from the address of a map to the address of the value it
+/// holds under a key, whose type it returns. Calls the runtime.
+fn emit_key_step(
+    ctx: &mut ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    map_ty: LoweredTypeId,
+    key: LoweredLocalId,
+    addr_reg: u8,
+) -> BackendResult<LoweredTypeId> {
+    let resolved = ctx.layout.resolve_type_id(map_ty)?;
+    let Some(LoweredType::Map {
+        key_type,
+        value_type,
+    }) = ctx.workspace.type_table().get(resolved)
+    else {
+        return Err(BackendError::new(
+            BackendErrorKind::InvalidInput,
+            "key projection on something other than a map",
+        ));
+    };
+    let (key_type, value_type) = (*key_type, *value_type);
+    em.b.emit2(
+        "mov",
+        Operand::Reg(reg64(RDI)),
+        Operand::Mem(mem_base(addr_reg, 0, Some(64))),
+    );
+    let _ = emit_load_arg_of_type_addr(ctx, em, key, key_type, RSI)?;
+    em.b.call_sym("fol_rt_map_at");
+    em.b.mov_rr(addr_reg, RAX);
+    Ok(value_type)
 }
 
 /// Advances `addr_reg` from container address to element address; returns element type.
@@ -11101,11 +11183,7 @@ fn instr_written_local(instr: &LoweredInstr) -> Option<LoweredLocalId> {
 }
 
 fn collect_path_reads(path: &[LoweredPlaceProj], out: &mut Vec<LoweredLocalId>) {
-    for step in path {
-        if let LoweredPlaceProj::Index(idx) = step {
-            out.push(*idx);
-        }
-    }
+    out.extend(path.iter().filter_map(LoweredPlaceProj::selector));
 }
 
 fn collect_sender_reads(instr: &LoweredInstr, out: &mut Vec<LoweredLocalId>) {

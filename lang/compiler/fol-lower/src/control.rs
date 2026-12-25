@@ -112,7 +112,37 @@ pub enum LoweredQueryRelation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoweredPlaceProj {
     Field(String),
+    /// An element of an array, vector or sequence.
     Index(LoweredLocalId),
+    /// The value that a map holds under a key. Faults if there is none.
+    Key(LoweredLocalId),
+    /// What a pointer points to, or what a shell holds. Faults on an empty shell.
+    Payload,
+}
+
+impl LoweredPlaceProj {
+    /// The local that says which element the step goes to.
+    pub fn selector(&self) -> Option<LoweredLocalId> {
+        match self {
+            Self::Index(local) | Self::Key(local) => Some(*local),
+            Self::Field(_) | Self::Payload => None,
+        }
+    }
+
+    pub fn selector_mut(&mut self) -> Option<&mut LoweredLocalId> {
+        match self {
+            Self::Index(local) | Self::Key(local) => Some(local),
+            Self::Field(_) | Self::Payload => None,
+        }
+    }
+
+    /// The name of the field that the step goes to.
+    pub fn field_name(&self) -> Option<&str> {
+        match self {
+            Self::Field(name) => Some(name),
+            Self::Index(_) | Self::Key(_) | Self::Payload => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

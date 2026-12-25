@@ -2083,6 +2083,21 @@ impl Tx<'_> {
         }
     }
 
+    /// The type of what an optional holds.
+    fn payload_type_of(&self, ty: LoweredTypeId) -> R<LoweredTypeId> {
+        match self.ws.type_table().get(self.peel_shell(ty)) {
+            Some(LoweredType::Optional { inner }) => Ok(*inner),
+            _ => Err(self.err(
+                "loan",
+                "a loan of what a pointer or an error shell holds is not supported in proofs",
+            )),
+        }
+    }
+
+    fn unsupported_key(&self) -> ReflectError {
+        self.err("loan", "a loan of a map value is not supported in proofs")
+    }
+
     fn read_path_with(
         &mut self,
         cur_val: ExprId,
@@ -2136,6 +2151,22 @@ impl Tx<'_> {
                 let on_false = self.e.k.store.mk_lambda_fvars(&[hn], brk);
                 Ok(self.dec_rec(p, inst, on_false, on_true))
             }
+            fol_lower::LoweredPlaceProj::Payload => {
+                let next_ty = self.payload_type_of(cur_ty)?;
+                let shell = self.infer(cur_val)?;
+                let inner = self.type_arg(shell)?;
+                let mark = self.ctx.len();
+                let x = self.e.mk_local("held", inner, BinderInfo::Default);
+                self.push(x, "held", LocalKind::Param);
+                let mut env2 = env.clone();
+                let body = self.read_path_with(x, next_ty, rest, &mut env2, cont);
+                self.ctx.truncate(mark);
+                let body = body?;
+                let k = self.e.k.store.mk_lambda_fvars(&[x], body);
+                let (r, e) = (self.r_ty, self.e_ty);
+                Ok(self.capp("opt.bind", &[inner, r, e, cur_val, k]))
+            }
+            fol_lower::LoweredPlaceProj::Key(_) => Err(self.unsupported_key()),
         }
     }
 
@@ -2294,6 +2325,32 @@ impl Tx<'_> {
                 let on_false = self.e.k.store.mk_lambda_fvars(&[hn], brk);
                 Ok(self.dec_rec(p, inst, on_false, on_true))
             }
+            fol_lower::LoweredPlaceProj::Payload => {
+                let next_ty = self.payload_type_of(cur_ty)?;
+                let shell = self.infer(cur_val)?;
+                let inner = self.type_arg(shell)?;
+                let mark = self.ctx.len();
+                let x = self.e.mk_local("held", inner, BinderInfo::Default);
+                self.push(x, "held", LocalKind::Param);
+                let mut env2 = env.clone();
+                let body = self.update_path_with(
+                    x,
+                    next_ty,
+                    rest,
+                    new_leaf,
+                    &mut env2,
+                    &mut |me, updated, env| {
+                        let refilled = me.capp("opt.som", &[inner, updated]);
+                        cont(me, refilled, env)
+                    },
+                );
+                self.ctx.truncate(mark);
+                let body = body?;
+                let k = self.e.k.store.mk_lambda_fvars(&[x], body);
+                let (r, e) = (self.r_ty, self.e_ty);
+                Ok(self.capp("opt.bind", &[inner, r, e, cur_val, k]))
+            }
+            fol_lower::LoweredPlaceProj::Key(_) => Err(self.unsupported_key()),
         }
     }
 

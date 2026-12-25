@@ -284,6 +284,37 @@ fn emit_copy_local_to_addr(
     Ok(())
 }
 
+/// Whether `ty` is a loan of something that is itself a loan.
+fn lends_a_borrow(ctx: &ModuleContext<'_>, ty: LoweredTypeId) -> BackendResult<bool> {
+    match ctx
+        .workspace
+        .type_table()
+        .get(ctx.layout.resolve_type_id(ty)?)
+    {
+        Some(LoweredType::Borrowed { inner, .. }) => ctx.is_borrowed_type(*inner),
+        _ => Ok(false),
+    }
+}
+
+/// Turns the address of a loan into the address of what is lent, and returns
+/// the type of that.
+fn emit_follow_borrows(
+    ctx: &ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+    mut ty: LoweredTypeId,
+    addr_reg: u8,
+) -> BackendResult<LoweredTypeId> {
+    while let Some(LoweredType::Borrowed { inner, .. }) = ctx
+        .workspace
+        .type_table()
+        .get(ctx.layout.resolve_type_id(ty)?)
+    {
+        em.b.load_u64_from_mem(addr_reg, addr_reg, 0);
+        ty = *inner;
+    }
+    Ok(ty)
+}
+
 /// Resolves `base + path` into `dst_reg` (must not be `T0` or `T2`), returning the leaf type.
 fn emit_resolve_place_addr(
     ctx: &mut ModuleContext<'_>,
@@ -297,7 +328,7 @@ fn emit_resolve_place_addr(
     debug_assert_ne!(dst_reg, T2);
     let mut cur_ty = emit_load_value_addr(ctx, em, base, dst_reg)?;
     for step in path {
-        let cur_peeled = ctx.peel_borrowed_preserve_named(cur_ty);
+        let cur_peeled = emit_follow_borrows(ctx, em, cur_ty, dst_reg)?;
         match step {
             LoweredPlaceProj::Field(field_name) => {
                 let rec = ctx.layout.record_layout(cur_peeled)?;
@@ -343,6 +374,39 @@ fn emit_resolve_place_addr(
                     Operand::Reg(rgpr(T2)),
                 );
                 cur_ty = elem_ty;
+            }
+            LoweredPlaceProj::Payload => {
+                let resolved = ctx.layout.resolve_type_id(cur_peeled)?;
+                match ctx.workspace.type_table().get(resolved) {
+                    Some(LoweredType::Pointer { target, .. }) => {
+                        cur_ty = *target;
+                        em.b.load_u64_from_mem(dst_reg, dst_reg, 0);
+                    }
+                    Some(
+                        LoweredType::Optional { inner } | LoweredType::Error { inner: Some(inner) },
+                    ) => {
+                        cur_ty = *inner;
+                        let shell = ctx.layout.shell_layout(resolved)?;
+                        let held = em.b.fresh_label("held_ok");
+                        em.b.load_u8_from_mem(T0, dst_reg, 0);
+                        em.b.b_short("bne", T0, ZERO, held.clone());
+                        em.b.emit_trap();
+                        em.b.label(held);
+                        em.b.emit_base_addr(dst_reg, dst_reg, shell.payload_offset as i64);
+                    }
+                    other => {
+                        return Err(BackendError::new(
+                            BackendErrorKind::Unsupported,
+                            format!("unsupported loan out of {other:?} on riscv64"),
+                        ));
+                    }
+                }
+            }
+            LoweredPlaceProj::Key(_) => {
+                return Err(BackendError::new(
+                    BackendErrorKind::Unsupported,
+                    "a loan of a map value is unsupported on riscv64",
+                ));
             }
         }
     }
@@ -752,9 +816,8 @@ fn emit_instruction(
             value,
         } => {
             let cur_ty = emit_resolve_place_addr(ctx, em, *base, path, T1, proven_safe)?;
-            let rec = ctx
-                .layout
-                .record_layout(ctx.peel_borrowed_preserve_named(cur_ty))?;
+            let cur_ty = emit_follow_borrows(ctx, em, cur_ty, T1)?;
+            let rec = ctx.layout.record_layout(cur_ty)?;
             let f = rec.field(field).ok_or_else(|| {
                 BackendError::new(
                     BackendErrorKind::InvalidInput,
@@ -818,7 +881,8 @@ fn emit_instruction(
             value,
         } => {
             let cur_ty = emit_resolve_place_addr(ctx, em, *base, path, T1, proven_safe)?;
-            let resolved = ctx.layout.resolve_type_id(ctx.peel_borrowed(cur_ty)?)?;
+            let cur_ty = emit_follow_borrows(ctx, em, cur_ty, T1)?;
+            let resolved = ctx.layout.resolve_type_id(cur_ty)?;
             let (elem_ty, arr_len) = match ctx.workspace.type_table().get(resolved) {
                 Some(LoweredType::Array {
                     element_type,
@@ -861,6 +925,9 @@ fn emit_instruction(
             if ctx.is_borrowed_type(res_ty)? && !ctx.is_borrowed_type(leaf_ty)? {
                 em.b.store_gpr_to_mem(S0, res_off, T1, 8);
             } else {
+                if !ctx.is_borrowed_type(res_ty)? {
+                    emit_follow_borrows(ctx, em, leaf_ty, T1)?;
+                }
                 let layout = em.local_layout(res_id)?;
                 if layout.size > 0 {
                     em.b.mov_rr(T2, T1);
@@ -927,7 +994,10 @@ fn emit_instruction(
             let Some(res_id) = instr.result else {
                 return Ok(());
             };
-            let _ = emit_resolve_place_addr(ctx, em, *owner, path, T1, proven_safe)?;
+            let lent_ty = emit_resolve_place_addr(ctx, em, *owner, path, T1, proven_safe)?;
+            if !lends_a_borrow(ctx, em.local_type(res_id)?)? {
+                emit_follow_borrows(ctx, em, lent_ty, T1)?;
+            }
             let res_off = em.local_off(res_id)?;
             em.b.store_gpr_to_mem(S0, res_off, T1, 8);
             Ok(())

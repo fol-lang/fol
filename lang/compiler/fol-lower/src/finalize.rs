@@ -221,6 +221,19 @@ fn resolve_named(
     id
 }
 
+/// What the types of `table` mean that stand only for a declaration.
+pub(crate) fn named_targets(
+    packages: &BTreeMap<PackageIdentity, LoweredPackage>,
+    table: &LoweredTypeTable,
+) -> BTreeMap<LoweredTypeId, LoweredTypeId> {
+    let named = named_types(packages);
+    (0..table.len())
+        .map(LoweredTypeId)
+        .map(|id| (id, resolve_named(table, &named, id)))
+        .filter(|(id, target)| id != target)
+        .collect()
+}
+
 /// Whether releasing a value of `type_id`, a type of `packages`, may run a
 /// finalizer.
 pub(crate) fn runs_finalizer(
@@ -246,13 +259,10 @@ pub(crate) fn named_types(packages: &BTreeMap<PackageIdentity, LoweredPackage>) 
     named
 }
 
-/// The fields that `path` names before its first index.
+/// The fields that `path` names before its first other step.
 fn leading_fields(path: &[LoweredPlaceProj]) -> Vec<String> {
     path.iter()
-        .map_while(|step| match step {
-            LoweredPlaceProj::Field(name) => Some(name.clone()),
-            LoweredPlaceProj::Index(_) => None,
-        })
+        .map_while(|step| step.field_name().map(str::to_string))
         .collect()
 }
 
@@ -1447,10 +1457,7 @@ impl Flow {
 
 fn field_path(path: &[LoweredPlaceProj]) -> Option<Vec<String>> {
     path.iter()
-        .map(|step| match step {
-            LoweredPlaceProj::Field(name) => Some(name.clone()),
-            LoweredPlaceProj::Index(_) => None,
-        })
+        .map(|step| step.field_name().map(str::to_string))
         .collect()
 }
 

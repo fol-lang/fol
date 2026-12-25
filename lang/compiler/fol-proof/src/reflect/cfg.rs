@@ -78,11 +78,10 @@ pub fn uses_defs(
 ) -> (Vec<LoweredLocalId>, Vec<LoweredLocalId>) {
     use LoweredInstrKind as K;
     let push_path = |locals: &mut Vec<LoweredLocalId>, path: &[fol_lower::LoweredPlaceProj]| {
-        for step in path {
-            if let fol_lower::LoweredPlaceProj::Index(idx) = step {
-                locals.push(*idx);
-            }
-        }
+        locals.extend(
+            path.iter()
+                .filter_map(fol_lower::LoweredPlaceProj::selector),
+        );
     };
     let mut defs: Vec<LoweredLocalId> = result.into_iter().collect();
     let uses: Vec<LoweredLocalId> = match kind {

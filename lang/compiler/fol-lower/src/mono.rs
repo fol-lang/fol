@@ -115,6 +115,7 @@ pub(crate) fn monomorphize_generic_receiver_routines(
     if templates.is_empty() {
         return Ok(());
     }
+    type_table.note_named_targets(crate::finalize::named_targets(packages, type_table));
 
     let mut worklist: Vec<(PackageIdentity, LoweredRoutineId, usize)> = packages
         .iter()
@@ -304,6 +305,7 @@ pub(crate) fn monomorphize_all_generic_routines(
         reconcile_concrete_packages(packages);
         return Ok(());
     }
+    type_table.note_named_targets(crate::finalize::named_targets(packages, type_table));
 
     let mut next_routine_index = packages
         .values()
@@ -1232,6 +1234,7 @@ fn unify_template_type(
 
     match (template, concrete) {
         (LoweredType::GenericParameter { name }, _) => {
+            let concrete_type = type_table.meant_type(concrete_type);
             if let Some(existing) = bindings.get(name) {
                 if *existing != concrete_type {
                     return Err(format!(

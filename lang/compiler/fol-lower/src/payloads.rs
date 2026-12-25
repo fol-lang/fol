@@ -1,9 +1,7 @@
 //! Where the payloads that the arms of a `when` look at come from.
 
 use crate::{
-    control::{
-        LoweredInstrKind, LoweredPlaceProj, LoweredRoutine, LoweredSwitchCase, LoweredTerminator,
-    },
+    control::{LoweredInstrKind, LoweredRoutine, LoweredSwitchCase, LoweredTerminator},
     ids::LoweredLocalId,
     types::{LoweredType, LoweredTypeTable},
 };
@@ -119,10 +117,7 @@ fn trace_origins(
                 Some(LoweredInstrKind::ConstructBorrow { owner, path, .. }) => {
                     let fields: Option<Vec<String>> = path
                         .iter()
-                        .map(|step| match step {
-                            LoweredPlaceProj::Field(name) => Some(name.clone()),
-                            LoweredPlaceProj::Index(_) => None,
-                        })
+                        .map(|step| step.field_name().map(str::to_string))
                         .collect();
                     let Some(mut fields) = fields else {
                         break;

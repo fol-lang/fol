@@ -1479,6 +1479,8 @@ fn remap_place(
         .map(|proj| match proj {
             LoweredPlaceProj::Field(name) => LoweredPlaceProj::Field(name.clone()),
             LoweredPlaceProj::Index(idx) => LoweredPlaceProj::Index(map[idx]),
+            LoweredPlaceProj::Key(key) => LoweredPlaceProj::Key(map[key]),
+            LoweredPlaceProj::Payload => LoweredPlaceProj::Payload,
         })
         .collect()
 }
@@ -4429,10 +4431,8 @@ fn rewrite_place(
     alias: &HashMap<LoweredLocalId, LoweredLocalId>,
 ) -> bool {
     let mut changed = false;
-    for proj in path {
-        if let LoweredPlaceProj::Index(idx) = proj {
-            changed |= rewrite_local(idx, alias);
-        }
+    for selector in path.iter_mut().filter_map(LoweredPlaceProj::selector_mut) {
+        changed |= rewrite_local(selector, alias);
     }
     changed
 }
@@ -4620,11 +4620,7 @@ fn rewrite_term_reads(
 }
 
 pub(crate) fn collect_place_reads(path: &[LoweredPlaceProj], out: &mut Vec<LoweredLocalId>) {
-    for proj in path {
-        if let LoweredPlaceProj::Index(idx) = proj {
-            out.push(*idx);
-        }
-    }
+    out.extend(path.iter().filter_map(LoweredPlaceProj::selector));
 }
 
 pub(crate) fn collect_instr_reads(kind: &LoweredInstrKind, out: &mut Vec<LoweredLocalId>) {
