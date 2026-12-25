@@ -128,7 +128,28 @@ pub(crate) fn monomorphize_generic_receiver_routines(
     let mut per_template_counts: BTreeMap<LoweredRoutineId, usize> = BTreeMap::new();
     let mut errors = Vec::new();
 
-    while let Some((identity, routine_id, depth)) = worklist.pop() {
+    while let Some((identity, routine_id, depth)) = worklist.pop().or_else(|| {
+        let missing = missing_finalizer(packages, type_table, &templates)?;
+        let (template, bindings) = missing;
+        if is_too_nested(type_table, &bindings) {
+            errors.push(endless_instances_error(template));
+            return None;
+        }
+        match instantiate_template(
+            packages,
+            type_table,
+            next_routine_index,
+            template,
+            &bindings,
+            false,
+        ) {
+            Ok(concrete_id) => Some((template.owner.clone(), concrete_id, 0)),
+            Err(error) => {
+                errors.push(error);
+                None
+            }
+        }
+    }) {
         let call_sites = match collect_template_call_sites(
             packages, type_table, &identity, routine_id, &templates, false,
         ) {
@@ -215,6 +236,51 @@ pub(crate) fn monomorphize_generic_receiver_routines(
     } else {
         Err(errors)
     }
+}
+
+/// The template and bindings of a finalizer that an instance of a generic
+/// `fin` record still lacks.
+fn missing_finalizer<'a>(
+    packages: &BTreeMap<PackageIdentity, LoweredPackage>,
+    type_table: &LoweredTypeTable,
+    templates: &'a BTreeMap<LoweredRoutineId, Template>,
+) -> Option<(&'a Template, GenericBindings)> {
+    let nominal_of = |type_id: LoweredTypeId| match type_table.get(type_id) {
+        Some(LoweredType::Record {
+            nominal: Some(nominal),
+            finalized: true,
+            ..
+        }) => Some(nominal.as_str()),
+        _ => None,
+    };
+    let finalizers: BTreeMap<&str, (&Template, LoweredTypeId)> = templates
+        .values()
+        .filter(|template| template.routine.name == "finalize")
+        .filter_map(|template| {
+            let receiver = template.routine.receiver_type?;
+            Some((nominal_of(receiver)?, (template, receiver)))
+        })
+        .collect();
+    if finalizers.is_empty() {
+        return None;
+    }
+    let done: BTreeSet<LoweredTypeId> = packages
+        .values()
+        .flat_map(|package| package.routine_decls.values())
+        .filter(|routine| routine.name == "finalize")
+        .filter_map(|routine| routine.receiver_type)
+        .collect();
+    (0..type_table.len())
+        .map(LoweredTypeId)
+        .find_map(|type_id| {
+            let (template, receiver) = *finalizers.get(nominal_of(type_id)?)?;
+            if done.contains(&type_id) || type_contains_generic_parameter(type_table, type_id) {
+                return None;
+            }
+            let mut bindings = GenericBindings::new();
+            unify_template_type(type_table, receiver, type_id, &mut bindings).ok()?;
+            Some((template, bindings))
+        })
 }
 
 pub(crate) fn monomorphize_all_generic_routines(

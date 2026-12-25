@@ -1830,7 +1830,16 @@ fn lower_named_routine_signature(
     let lowered_receiver = receiver_type
         .as_ref()
         .map(|ty| lower_type(typed, resolved, signature_scope, ty))
-        .transpose()?;
+        .transpose()
+        .map_err(|error| {
+            let unknown = "could not resolve generic type argument";
+            if !error.message().starts_with(unknown) {
+                return error;
+            }
+            error.with_note(&format!(
+                "; a type parameter of the receiver is declared after the routine name, as in '{name}(T)()'"
+            ))
+        })?;
     if let Some(receiver_checked) = lowered_receiver {
         let self_symbol_id = find_symbol_id_in_scope(
             resolved,
