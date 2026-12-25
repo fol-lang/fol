@@ -150,6 +150,42 @@ impl Entries {
             }
         }
     }
+
+    /// The entries as numbers that count from the entry before, padded to words.
+    fn packed(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let (mut address, mut line, mut file) = (0, 0, 0);
+        for &(to, place) in &self.list {
+            write_number(&mut bytes, to - address);
+            address = to;
+            let alone = u32::from(place & ALONE != 0);
+            let place = place & !ALONE;
+            if place == 0 {
+                write_number(&mut bytes, alone);
+                continue;
+            }
+            let (next_file, next_line) = (place >> LINE_BITS, place & ((1 << LINE_BITS) - 1));
+            let by = next_line as i32 - line;
+            let step = ((by << 1) ^ (by >> 31)) as u32 + 1;
+            let moves = u32::from(next_file != file);
+            write_number(&mut bytes, step << 2 | moves << 1 | alone);
+            if next_file != file {
+                write_number(&mut bytes, next_file);
+            }
+            (line, file) = (next_line as i32, next_file);
+        }
+        bytes.resize(bytes.len().next_multiple_of(4), 0);
+        bytes
+    }
+}
+
+/// Appends a number in groups of seven bits, the lowest first.
+fn write_number(bytes: &mut Vec<u8>, mut number: u32) {
+    while number > 0x7f {
+        bytes.push(number as u8 | 0x80);
+        number >>= 7;
+    }
+    bytes.push(number as u8);
 }
 
 /// The offsets after the calls to symbols in the code.
@@ -198,15 +234,13 @@ pub fn add_table(module: &Module, assembled: &mut AssembledModule, files: &[Stri
     }
     text.symbols.push(data_symbol(CODE, 0));
 
-    let names_at = 8 + 8 * entries.list.len();
+    let packed = entries.packed();
+    let names_at = 8 + packed.len();
     let mut table = Vec::new();
+    table.extend_from_slice(&(entries.list.len() as u32).to_le_bytes());
+    table.extend_from_slice(&(names_at as u32).to_le_bytes());
+    table.extend_from_slice(&packed);
     let mut word = |value: u32| table.extend_from_slice(&value.to_le_bytes());
-    word(entries.list.len() as u32);
-    word(names_at as u32);
-    for (address, place) in entries.list {
-        word(address);
-        word(place);
-    }
     let mut name_at = names_at + 4 * files.len();
     for name in files {
         word(name_at as u32);

@@ -5,12 +5,17 @@
 // happened.
 //
 // Table: +0 count of entries, +4 offset of the file names, +8 entries by
-// ascending return address: +0 its offset from the start of the program's code
-// and +4 the place. An entry also stands for the calls after the entry before
-// it, unless bit 31 of its place is set. Bits 20 to 30 of a place number the
-// file and bits 0 to 19 the line, which is zero for an unknown place. The names
-// start with an offset for each file and lie as NUL-terminated texts at those
-// offsets from the start of the table.
+// ascending return address. An entry is two or three numbers in groups of seven
+// bits, the lowest first, with bit 7 set in all bytes but the last:
+//   1. how far its address lies after the one before, from the start of the code
+//   2. bit 0: the entry stands for its own call alone, and otherwise also for
+//      the calls after the entry before it; bit 1: a third number follows; the
+//      rest: zero for an unknown place, or one more than the zigzag form of the
+//      distance from the last known line
+//   3. the number of the file, if it is another one than before
+// The names start with an offset for each file and lie as NUL-terminated texts
+// at those offsets from the start of the table. In registers, bits 20 to 30 of
+// a place number the file and bits 0 to 19 the line.
 
 .section .rodata, align=8
 path_self:
@@ -44,44 +49,77 @@ places_image:
     ret
 }
 
+// Reads the number at rsi and moves rsi behind it. Changes only rax and rcx.
+fn read_number() -> u64 {
+    push rbx
+    xor eax, eax
+    xor ecx, ecx
+.group:
+    movzx ebx, byte ptr [rsi]
+    and ebx, 127
+    shl ebx, cl
+    or eax, ebx
+    add ecx, 7
+    inc rsi
+    test byte ptr [rsi - 1], 128
+    jnz .group
+    pop rbx
+    ret
+}
+
 // The place of the call that returns to an address, or zero.
 fn find_place(address: u64) -> u64 {
+    sub rsp, 8
     mov rdx, [rip + @places_table]
-    xor eax, eax
     test rdx, rdx
-    jz .done
+    jz .none
     sub rdi, [rip + @places_code]
     mov rcx, rdi
     shr rcx, 32
-    jnz .done
-    // r8 becomes the first entry that does not lie before the address.
-    xor r8d, r8d
-    mov r9d, [rdx]
-.search:
-    cmp r8, r9
-    jae .found
-    lea rcx, [r8 + r9]
-    shr rcx, 1
-    cmp [rdx + rcx*8 + 8], edi
-    jb .above
-    mov r9, rcx
-    jmp .search
-.above:
-    lea r8, [rcx + 1]
-    jmp .search
-.found:
-    mov r9d, [rdx]
-    cmp r8, r9
-    jae .done
-    mov ecx, [rdx + r8*8 + 12]
-    btr ecx, 31
-    jnc .take
-    cmp [rdx + r8*8 + 8], edi
-    jne .done
-.take:
-    test ecx, 0xfffff
-    cmovnz eax, ecx
+    jnz .none
+    // r8 counts the entries left; r9, r10 and r11 are the address, line and file.
+    mov r8d, [rdx]
+    lea rsi, [rdx + 8]
+    xor r9d, r9d
+    xor r10d, r10d
+    xor r11d, r11d
+.entry:
+    test r8d, r8d
+    jz .none
+    dec r8d
+    call @read_number
+    add r9d, eax
+    call @read_number
+    mov edx, eax
+    test edx, 2
+    jz .same_file
+    call @read_number
+    mov r11d, eax
+.same_file:
+    xor eax, eax
+    mov ecx, edx
+    shr ecx, 2
+    jz .placed
+    dec ecx
+    mov eax, ecx
+    and eax, 1
+    neg eax
+    shr ecx, 1
+    xor ecx, eax
+    add r10d, ecx
+    mov eax, r11d
+    shl eax, 20
+    or eax, r10d
+.placed:
+    cmp r9d, edi
+    jb .entry
+    je .done
+    test edx, 1
+    jz .done
+.none:
+    xor eax, eax
 .done:
+    add rsp, 8
     ret
 }
 
@@ -91,7 +129,7 @@ fn find_place(address: u64) -> u64 {
     push rbx; push r12
     sub rsp, 1096
     call @find_place
-    test eax, eax
+    test eax, 0xfffff
     jz .done
     mov ebx, eax
     mov rdi, rsp
