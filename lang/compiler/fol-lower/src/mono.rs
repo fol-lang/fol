@@ -12,6 +12,8 @@
 mod linear;
 mod receivers;
 
+pub(crate) use linear::refuse_losing_routines;
+
 use crate::{
     control::{FinalizeEachForm, LoweredInstrKind, LoweredRoutine},
     ids::{LoweredInstrId, LoweredRoutineId, LoweredTypeId},

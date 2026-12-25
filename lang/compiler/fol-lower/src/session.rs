@@ -148,6 +148,11 @@ impl LoweringSession {
                 package.program.resolved().symbol(symbol)?.origin.clone()
             },
         )?;
+        crate::mono::refuse_losing_routines(
+            &packages,
+            &type_table,
+            &std::collections::BTreeSet::new(),
+        )?;
         crate::finalize::insert_finalizers(
             &mut packages,
             &mut type_table,
@@ -576,7 +581,7 @@ fn note_origins(
 }
 
 /// Interns the borrows through which a `when` or a comparison reads the
-/// move-only entries, options and errors from `first` on.
+/// move-only entries, options, errors and pointers from `first` on.
 fn intern_views(lowered_types: &mut LoweredTypeTable, first: usize) {
     let moves = lowered_types.moving_types();
     for id in (first..moves.len()).map(LoweredTypeId) {
@@ -587,6 +592,7 @@ fn intern_views(lowered_types: &mut LoweredTypeTable, first: usize) {
             Some(LoweredType::Optional { inner } | LoweredType::Error { inner: Some(inner) }) => {
                 vec![id, *inner]
             }
+            Some(LoweredType::Pointer { shared: false, .. }) => vec![id],
             _ => continue,
         };
         if moves[id.0] {

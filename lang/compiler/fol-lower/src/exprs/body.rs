@@ -410,7 +410,7 @@ fn register_owned_params(
             .locals
             .get(param)
             .and_then(|local| local.type_id)
-            .is_some_and(|type_id| decl_index.owns_finalizer(type_table, type_id));
+            .is_some_and(|type_id| decl_index.owns_release(type_table, type_id));
         if owned && !cursor.routine.mutex_params.contains(&param) {
             cursor.register_lexical_drop(param)?;
         }

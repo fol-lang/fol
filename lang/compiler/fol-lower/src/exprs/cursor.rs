@@ -76,7 +76,7 @@ pub(crate) struct WorkspaceDeclIndex<'a> {
     record_fields: BTreeMap<(PackageIdentity, SymbolId, String), LoweredTypeId>,
     record_runtime_types: BTreeMap<(PackageIdentity, SymbolId), LoweredTypeId>,
     needs_releases: std::cell::OnceCell<bool>,
-    finalizer_owners: std::cell::RefCell<BTreeMap<LoweredTypeId, bool>>,
+    release_owners: std::cell::RefCell<BTreeMap<LoweredTypeId, bool>>,
 }
 
 impl<'a> WorkspaceDeclIndex<'a> {
@@ -389,8 +389,8 @@ impl<'a> WorkspaceDeclIndex<'a> {
         type_id
     }
 
-    /// Whether releasing a value of `type_id` may run a finalizer.
-    pub(crate) fn owns_finalizer(
+    /// Whether the end of a value of `type_id` matters.
+    pub(crate) fn owns_release(
         &self,
         type_table: &crate::LoweredTypeTable,
         type_id: LoweredTypeId,
@@ -401,15 +401,15 @@ impl<'a> WorkspaceDeclIndex<'a> {
         {
             return false;
         }
-        if let Some(known) = self.finalizer_owners.borrow().get(&type_id) {
+        if let Some(known) = self.release_owners.borrow().get(&type_id) {
             return *known;
         }
-        let owns = crate::finalize::owns_finalizer(
+        let owns = crate::finalize::owns_release(
             type_table,
             &|id| self.resolve_named(type_table, id),
             type_id,
         );
-        self.finalizer_owners.borrow_mut().insert(type_id, owns);
+        self.release_owners.borrow_mut().insert(type_id, owns);
         owns
     }
 
@@ -735,14 +735,14 @@ impl<'a> RoutineCursor<'a> {
         local: LoweredLocalId,
         type_id: LoweredTypeId,
     ) -> Result<(), LoweringError> {
-        if type_table.moves_on_transfer(type_id) || decl_index.owns_finalizer(type_table, type_id) {
+        if type_table.moves_on_transfer(type_id) || decl_index.owns_release(type_table, type_id) {
             self.register_lexical_drop(local)?;
         }
         Ok(())
     }
 
-    /// Releases `local` at the exit of the next scope that opens, when its type
-    /// has a finalizer.
+    /// Releases `local` at the exit of the next scope that opens, when its end
+    /// matters.
     pub(crate) fn register_next_scope_cleanup(
         &mut self,
         type_table: &crate::LoweredTypeTable,
@@ -750,7 +750,7 @@ impl<'a> RoutineCursor<'a> {
         local: LoweredLocalId,
         type_id: LoweredTypeId,
     ) {
-        if decl_index.owns_finalizer(type_table, type_id) {
+        if decl_index.owns_release(type_table, type_id) {
             self.next_scope_drops.push(local);
         }
     }
@@ -767,8 +767,7 @@ impl<'a> RoutineCursor<'a> {
         }
     }
 
-    /// The unnamed locals from `from` on whose release may run a finalizer,
-    /// newest first.
+    /// The unnamed locals from `from` on whose end matters, newest first.
     pub(crate) fn temporaries(
         &self,
         type_table: &crate::LoweredTypeTable,
@@ -785,7 +784,7 @@ impl<'a> RoutineCursor<'a> {
                         .type_id
                         .into_iter()
                         .chain(self.carriers.get(&local.id).copied())
-                        .any(|type_id| decl_index.owns_finalizer(type_table, type_id))
+                        .any(|type_id| decl_index.owns_release(type_table, type_id))
             })
             .map(|local| local.id)
             .collect()

@@ -29,9 +29,28 @@ pub(crate) fn needs_releases(table: &LoweredTypeTable) -> bool {
         .any(|found| found.is_finalized() || table.is_linear(found))
 }
 
+/// Whether the end of a value of `type_id` matters: it may run a finalizer, as
+/// the instances of a generic parameter do, or lose a linear value.
+pub(crate) fn owns_release(
+    table: &LoweredTypeTable,
+    resolve: &dyn Fn(LoweredTypeId) -> LoweredTypeId,
+    type_id: LoweredTypeId,
+) -> bool {
+    owns(table, resolve, type_id, Tracked::Finalized) || owns_linear(table, resolve, type_id)
+}
+
+/// Whether a value of `type_id` is or holds a linear one.
+fn owns_linear(
+    table: &LoweredTypeTable,
+    resolve: &dyn Fn(LoweredTypeId) -> LoweredTypeId,
+    type_id: LoweredTypeId,
+) -> bool {
+    table.has_linear() && owns(table, resolve, type_id, Tracked::Linear)
+}
+
 /// Whether releasing a value of `type_id` may run a finalizer. A generic
 /// parameter counts, since its instances may.
-pub(crate) fn owns_finalizer(
+fn owns_finalizer(
     table: &LoweredTypeTable,
     resolve: &dyn Fn(LoweredTypeId) -> LoweredTypeId,
     type_id: LoweredTypeId,
@@ -91,6 +110,13 @@ fn owns(
             Some(LoweredType::Record { fields, .. }) => work.extend(fields.values()),
             Some(LoweredType::Entry { variants, .. }) => work.extend(variants.values().flatten()),
             Some(LoweredType::Set { member_types }) => work.extend(member_types),
+            Some(LoweredType::Eventual {
+                value_type,
+                error_type,
+            }) if tracked == Tracked::Linear => {
+                work.push(*value_type);
+                work.extend(error_type);
+            }
             Some(LoweredType::Map {
                 key_type,
                 value_type,
@@ -406,6 +432,27 @@ impl<'a> Owners<'a> {
         owns(self.table, &|id| self.resolve(id), id, self.tracked)
     }
 
+    /// The type of the messages with tracked values that the channel or the
+    /// endpoint behind `id` carries.
+    pub(crate) fn linear_message(&self, mut id: LoweredTypeId) -> Option<LoweredTypeId> {
+        loop {
+            id = self.resolve(id);
+            match self.table.get(id)? {
+                LoweredType::Owned { inner } | LoweredType::Borrowed { inner, .. } => id = *inner,
+                LoweredType::Channel { element_type }
+                | LoweredType::ChannelSender { element_type }
+                | LoweredType::ChannelReceiver { element_type } => {
+                    return self.owns(*element_type).then_some(*element_type);
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    pub(crate) fn render(&self, id: LoweredTypeId) -> String {
+        self.table.render_type(id)
+    }
+
     /// The target of the pointer behind `id`, through borrows and boxes.
     fn pointee(&self, mut id: LoweredTypeId) -> Option<LoweredTypeId> {
         loop {
@@ -443,10 +490,15 @@ impl<'a> Owners<'a> {
         found: &mut Vec<(Vec<String>, Release)>,
     ) -> Result<(), LoweringError> {
         let id = self.resolve(type_id);
+        let included = self
+            .table
+            .get(id)
+            .and_then(|found| self.tracked.includes(self.table, found));
+        if included == Some(false) {
+            return Ok(());
+        }
         let release = match self.table.get(id) {
-            Some(found) if self.tracked.includes(self.table, found) == Some(true) => {
-                Release::Itself
-            }
+            Some(_) if included == Some(true) => Release::Itself,
             Some(LoweredType::Record { fields, .. }) => {
                 for (name, field) in fields {
                     if self.owns(*field) {
@@ -459,6 +511,7 @@ impl<'a> Owners<'a> {
             }
             Some(LoweredType::Owned { inner }) => return self.places_of(*inner, path, found),
             Some(LoweredType::Pointer { .. }) => Release::Pointer,
+            Some(LoweredType::Eventual { .. }) => Release::Carrier,
             Some(LoweredType::Entry { .. }) => Release::Payload,
             Some(LoweredType::Channel { .. } | LoweredType::ChannelReceiver { .. }) => {
                 Release::Messages
@@ -1145,8 +1198,11 @@ impl Flow {
                 kill(&mut [*value].iter(), after);
                 make(after);
             }
+            LoweredInstrKind::AwaitEventual { eventual, .. } => {
+                kill(&mut [*eventual].iter(), after);
+                make(after);
+            }
             LoweredInstrKind::CloneLocal { .. }
-            | LoweredInstrKind::AwaitEventual { .. }
             | LoweredInstrKind::ChannelReceiveOptional { .. }
             | LoweredInstrKind::ChannelTryReceive { .. } => make(after),
             _ => view(after),

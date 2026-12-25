@@ -532,6 +532,7 @@ impl LoweredWorkspace {
             .flat_map(|package| package.routine_decls.keys().copied())
             .collect();
         crate::mono::monomorphize_all_generic_routines(&mut packages, &mut type_table)?;
+        crate::mono::refuse_losing_routines(&packages, &type_table, &finished)?;
         let mut next_routine_index = packages
             .values()
             .flat_map(|package| {
