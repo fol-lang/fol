@@ -177,20 +177,39 @@ pub fn cold(code: &Code) -> Vec<bool> {
     cold
 }
 
-/// How likely a condition holds after an instruction: numbers are seldom
-/// negative or equal to a constant.
-fn likely(test: Option<&Ins>, cond: Cond) -> f32 {
+/// How likely a condition holds at the end of a block: numbers are seldom
+/// negative, equal to a constant or above a great one, and flags in the memory
+/// and single bits are seldom set.
+fn likely(body: &[Ins], cond: Cond) -> f32 {
     const SELDOM: f32 = 0.35;
-    let Some(test) = test else {
+    const HARDLY: f32 = 0.1;
+    const GREAT: i64 = 4096;
+    let Some(test) = body.iter().rev().find(|ins| ins.sets_flags()) else {
         return 0.5;
     };
+    let is_flag = |arg: Arg| match arg {
+        Arg::Val(val) => body.iter().any(|ins| ins.def == val && ins.kind.is_truth()),
+        _ => test.kind.is_truth(),
+    };
+    let is_bit = matches!((test.op, test.args[1]), (Op::Test, Arg::Imm(_)));
+    if is_bit || test.bits == 8 && is_flag(test.args[0]) {
+        let is_one = matches!((test.op, test.args[1]), (Op::Cmp, Arg::Imm(1)));
+        return match cond.0 ^ u8::from(is_one) {
+            4 => 1.0 - SELDOM,
+            5 => SELDOM,
+            _ => 0.5,
+        };
+    }
     let with_zero = match (test.op, test.args) {
         (Op::Test, [one, two, _]) => one == two,
         (Op::Cmp, [_, Arg::Imm(0), _]) => true,
         _ => false,
     };
     let with_number = with_zero || matches!((test.op, test.args[1]), (Op::Cmp, Arg::Imm(_)));
+    let with_great = matches!((test.op, test.args[1]), (Op::Cmp, Arg::Imm(GREAT..)));
     match cond.name() {
+        "l" | "le" | "b" | "be" if with_great => 1.0 - HARDLY,
+        "g" | "ge" | "a" | "ae" if with_great => HARDLY,
         "e" if with_number && test.bits > 8 => SELDOM,
         "ne" if with_number && test.bits > 8 => 1.0 - SELDOM,
         "l" | "s" | "le" if with_zero && test.bits > 8 => SELDOM,
@@ -227,7 +246,9 @@ fn turns_back(code: &Code, from: u32, to: u32, cold: &[bool]) -> bool {
         }
         let is_start = |at: u32| code.blocks[at as usize].preds.iter().any(begins);
         let is_last = |to: u32| match code.blocks[to as usize].term {
-            Term::Jump(next) => code.blocks[to as usize].depth == depth && is_start(next),
+            _ if code.blocks[to as usize].depth != depth => false,
+            _ if is_start(to) => true,
+            Term::Jump(next) => is_start(next),
             _ => false,
         };
         if !is_start(at) && !block.term.targets().any(is_last) {
@@ -266,7 +287,7 @@ pub fn ways(
             (true, _) => 0.95,
             (_, true) => 0.05,
             _ => {
-                let guess = likely(from.ins.iter().rev().find(|ins| ins.sets_flags()), cond);
+                let guess = likely(&from.ins, cond);
                 let is_range = matches!(cond.name(), "b" | "be" | "a" | "ae");
                 let turns = |to| is_range && turns_back(code, block, to, cold);
                 match (turns(then), turns(other)) {

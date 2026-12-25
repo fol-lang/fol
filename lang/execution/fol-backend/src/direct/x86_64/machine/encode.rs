@@ -71,6 +71,8 @@ pub fn layout(code: &Code, order: &Order, cold: &[bool], often: &[f32]) -> Vec<u
     }
     let through: Vec<u32> = (0..count as u32).map(|at| behind(code, at)).collect();
     insert_rows(&mut rows, &mut row_of, &follows, &through);
+    let turns = Turns::new(code, cold, often);
+    rows.iter_mut().for_each(|row| turns.turn(row));
     let first = row_of[0];
     let mut placed = std::mem::take(&mut rows[first as usize]);
     for wanted in [false, true] {
@@ -177,6 +179,85 @@ fn insert_rows(
         }
         if !changed {
             break;
+        }
+    }
+}
+
+/// The ways between blocks, to weigh in which order loops are written.
+struct Turns<'a> {
+    code: &'a Code,
+    ways: Vec<Vec<(u32, f32)>>,
+}
+
+impl<'a> Turns<'a> {
+    fn new(code: &'a Code, cold: &[bool], often: &[f32]) -> Self {
+        let blocks = 0..code.blocks.len() as u32;
+        let ways = blocks.map(|at| super::alloc::ways(code, at, cold, often).collect());
+        Self {
+            code,
+            ways: ways.collect(),
+        }
+    }
+
+    /// What the end of a block costs before another one: ways that are taken
+    /// and jumps that stand behind branches.
+    fn cost(&self, block: u32, next: Option<u32>) -> f32 {
+        const JUMP: f32 = 0.5;
+        let is_next = |way: &&(u32, f32)| Some(way.0) == next;
+        let ways = &self.ways[block as usize];
+        let taken: f32 = ways
+            .iter()
+            .filter(|way| !is_next(way))
+            .map(|way| way.1)
+            .sum();
+        let jumps = match self.code.blocks[block as usize].term {
+            Term::Jump(_) => taken,
+            Term::Branch(..) if !ways.iter().any(|way| is_next(&way)) => {
+                ways.iter().map(|way| way.1).fold(f32::MAX, f32::min)
+            }
+            _ => 0.0,
+        };
+        taken + JUMP * jumps
+    }
+
+    /// Lets the loops in a row start at the block where that costs the least.
+    fn turn(&self, row: &mut [u32]) {
+        const LONGEST: usize = 64;
+        for end in 1..row.len() {
+            let Term::Jump(to) = self.code.blocks[row[end] as usize].term else {
+                continue;
+            };
+            let least = end.saturating_sub(LONGEST);
+            let Some(start) = (least..end).rev().find(|&at| row[at] == to) else {
+                continue;
+            };
+            let is_table =
+                |&at: &u32| matches!(self.code.blocks[at as usize].term, Term::Entry(..));
+            let (before, after) = (start.checked_sub(1).map(|at| row[at]), row.get(end + 1));
+            let around = row[start..=end].iter().chain(&before);
+            if row[start] == 0 || around.into_iter().any(is_table) {
+                continue;
+            }
+            let cost = |first: usize| {
+                let turned = row[first..=end].iter().chain(&row[start..first]);
+                let blocks: Vec<u32> = before.iter().chain(turned).chain(after).copied().collect();
+                let pairs = blocks.windows(2);
+                let last = after
+                    .is_none()
+                    .then(|| self.cost(blocks[blocks.len() - 1], None));
+                pairs
+                    .map(|pair| self.cost(pair[0], Some(pair[1])))
+                    .sum::<f32>()
+                    + last.unwrap_or(0.0)
+            };
+            let mut best = (cost(start), start);
+            for first in start + 1..=end {
+                let new = cost(first);
+                if new < best.0 * 0.999 {
+                    best = (new, first);
+                }
+            }
+            row[start..=end].rotate_left(best.1 - start);
         }
     }
 }
