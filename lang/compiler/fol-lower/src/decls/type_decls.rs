@@ -330,6 +330,7 @@ pub fn synthesize_structural_runtime_type_declarations(
         .map(|type_decl| type_decl.runtime_type)
         .collect::<BTreeSet<_>>();
     let mut errors = Vec::new();
+    let mut without_parameters = BTreeSet::new();
 
     for (checked_type_id, runtime_type) in lowered_package.checked_type_map.clone() {
         if existing_runtime_types.contains(&runtime_type) {
@@ -369,7 +370,11 @@ pub fn synthesize_structural_runtime_type_declarations(
                 }
             }
         }
-        if checked_type_contains_generic_parameter(&checked_type, &typed_package.program) {
+        if checked_type_contains_generic_parameter(
+            &checked_type,
+            &typed_package.program,
+            &mut without_parameters,
+        ) {
             continue;
         }
 
@@ -788,30 +793,35 @@ fn symbol_has_generic_params(program: &fol_typecheck::TypedProgram, symbol_id: S
         .is_some_and(|typed_symbol| !typed_symbol.generic_params.is_empty())
 }
 
+/// Adds every type that has no parameter to `without`, which it also skips.
 fn checked_type_contains_generic_parameter(
     checked_type: &CheckedType,
     program: &fol_typecheck::TypedProgram,
+    without: &mut BTreeSet<fol_typecheck::CheckedTypeId>,
 ) -> bool {
+    struct Visited<'a> {
+        without: &'a BTreeSet<fol_typecheck::CheckedTypeId>,
+        new: BTreeSet<fol_typecheck::CheckedTypeId>,
+    }
+
     fn contains_type_id(
         type_id: fol_typecheck::CheckedTypeId,
         program: &fol_typecheck::TypedProgram,
-        visiting: &mut BTreeSet<fol_typecheck::CheckedTypeId>,
+        visiting: &mut Visited,
     ) -> bool {
-        if !visiting.insert(type_id) {
+        if visiting.without.contains(&type_id) || !visiting.new.insert(type_id) {
             return false;
         }
-        let contains = program
+        program
             .type_table()
             .get(type_id)
-            .is_some_and(|checked| contains(checked, program, visiting));
-        visiting.remove(&type_id);
-        contains
+            .is_some_and(|checked| contains(checked, program, visiting))
     }
 
     fn contains(
         checked_type: &CheckedType,
         program: &fol_typecheck::TypedProgram,
-        visiting: &mut BTreeSet<fol_typecheck::CheckedTypeId>,
+        visiting: &mut Visited,
     ) -> bool {
         match checked_type {
             CheckedType::Declared {
@@ -895,7 +905,16 @@ fn checked_type_contains_generic_parameter(
         }
     }
 
-    contains(checked_type, program, &mut BTreeSet::new())
+    let mut visited = Visited {
+        without,
+        new: BTreeSet::new(),
+    };
+    let found = contains(checked_type, program, &mut visited);
+    let new = visited.new;
+    if !found {
+        without.extend(new);
+    }
+    found
 }
 
 fn lower_entry_decl(
