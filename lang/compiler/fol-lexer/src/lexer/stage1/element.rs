@@ -34,6 +34,33 @@ impl fmt::Display for Element {
     }
 }
 
+/// The message for a character that starts no token.
+fn unknown_character(character: char) -> String {
+    match character {
+        '“' | '”' | '„' | '«' | '»' => {
+            format!("'{character}' is not a recognized character: text stands between '\"' quotes")
+        }
+        '‘' | '’' | '‚' => {
+            format!("'{character}' is not a recognized character: raw text stands between ''' quotes")
+        }
+        _ if character.is_alphabetic() => format!(
+            "'{character}' is not a recognized character: names consist of ASCII letters, digits and '_'"
+        ),
+        '\u{a0}' | '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202f}' | '\u{feff}' => {
+            invisible(character)
+        }
+        _ if character.is_control() || character.is_whitespace() => invisible(character),
+        _ => format!("'{character}' is not a recognized character"),
+    }
+}
+
+fn invisible(character: char) -> String {
+    format!(
+        "the invisible character U+{:04X} is not a recognized character",
+        u32::from(character)
+    )
+}
+
 impl Element {
     pub fn init(key: KEYWORD, loc: point::Location, con: String) -> Self {
         Self { key, loc, con }
@@ -87,7 +114,7 @@ impl Element {
         } else {
             let (character, location) = code.curr()?;
             return Err(LexerError::new(
-                format!("'{character}' is not a recognized character"),
+                unknown_character(stage0::source_char(character)),
                 Some(location),
             ));
         }
@@ -493,14 +520,14 @@ impl Element {
     }
 
     pub fn push(&mut self, code: &mut stage0::Elements) -> Vod {
-        self.con.push(code.curr_char()?);
+        self.con.push(stage0::source_char(code.curr_char()?));
         Ok(())
     }
 
     pub fn bump(&mut self, code: &mut stage0::Elements) -> Vod {
         code.bump_void();
         self.loc.set_len(self.loc.len() + 1);
-        self.con.push(code.curr_char()?);
+        self.con.push(stage0::source_char(code.curr_char()?));
         Ok(())
     }
 }

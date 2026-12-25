@@ -177,11 +177,7 @@ impl Element {
             elem.append(&el.peek(1, false)?);
             self.bump(el);
             return Err(LexerError::new(
-                format!(
-                    "Expected {} but {} was given",
-                    KEYWORD::Void(VOID::Space),
-                    elem.key()
-                ),
+                "a number has at most one '.'",
                 Some(elem.loc().clone()),
             ));
         }

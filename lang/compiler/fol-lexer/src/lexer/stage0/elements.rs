@@ -12,6 +12,18 @@ type Part<T> = (T, point::Location);
 
 pub const SOURCE_BOUNDARY_CHAR: char = '\u{001D}';
 
+/// Stand-ins for the two characters of a source that mark the end of a file
+/// in the window.
+const MARKS: [(char, char); 2] = [('\0', '\u{FDD0}'), (SOURCE_BOUNDARY_CHAR, '\u{FDD1}')];
+
+/// The character of the source behind a stand-in.
+pub fn source_char(ch: char) -> char {
+    MARKS
+        .iter()
+        .find(|(_, stand_in)| *stand_in == ch)
+        .map_or(ch, |(original, _)| *original)
+}
+
 pub struct Elements {
     chars: Box<dyn Iterator<Item = Con<Part<char>>>>,
     prev: VecDeque<Con<Part<char>>>,
@@ -36,6 +48,10 @@ impl Iterator for Gen {
         }
 
         if let Some((ch, stream_loc)) = self.file.next_char() {
+            let ch = MARKS
+                .iter()
+                .find(|(original, _)| *original == ch)
+                .map_or(ch, |(_, stand_in)| *stand_in);
             let current_file = stream_loc.file.clone();
             let loc = point::Location::from_stream_location(&stream_loc);
 
