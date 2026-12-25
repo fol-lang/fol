@@ -2183,7 +2183,19 @@ fn type_node_with_expectation_inner(
             node,
             "template instantiation is not yet supported",
         )),
-        AstNode::StdDecl { .. } => Ok(TypedExpr::none()),
+        // A default body is typed like the body of any other routine.
+        AstNode::StdDecl { body, .. } => {
+            for member in body {
+                if let AstNode::FunDecl { body, .. } | AstNode::ProDecl { body, .. } =
+                    helpers::strip_comments(member)
+                {
+                    if !body.is_empty() {
+                        type_node(typed, resolved, context, member)?;
+                    }
+                }
+            }
+            Ok(TypedExpr::none())
+        }
         // Declaration-level constructs: type their children but produce no value.
         AstNode::DestructureDecl {
             pattern,
