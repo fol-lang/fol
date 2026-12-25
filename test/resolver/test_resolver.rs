@@ -143,6 +143,9 @@ mod std_resolution;
 #[path = "test_resolver_parts/surface_audit.rs"]
 mod surface_audit;
 #[cfg(test)]
+#[path = "test_resolver_parts/syntax_hidden.rs"]
+mod syntax_hidden;
+#[cfg(test)]
 #[path = "test_resolver_parts/syntax_names.rs"]
 mod syntax_names;
 #[cfg(test)]

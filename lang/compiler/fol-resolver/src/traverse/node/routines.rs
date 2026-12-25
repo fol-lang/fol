@@ -25,6 +25,7 @@ pub fn declare_parameters(
 ) -> Result<(), ResolverError> {
     for param in params {
         resolve_type_reference(session, program, source_unit_id, scope, &param.param_type)?;
+        reject_names_in_default(program, param, param.default.as_ref())?;
     }
     for param in params {
         let origin = param
@@ -46,6 +47,47 @@ pub fn declare_parameters(
         )?;
     }
     Ok(())
+}
+
+/// The default of a parameter is a value that needs no name or call.
+fn reject_names_in_default(
+    program: &ResolvedProgram,
+    param: &Parameter,
+    default: Option<&AstNode>,
+) -> Result<(), ResolverError> {
+    use fol_parser::ast::CallSurface;
+    let Some(default) = default else {
+        return Ok(());
+    };
+    let used = match default {
+        AstNode::Identifier { name, .. } => Some(name.clone()),
+        AstNode::FunctionCall { name, surface, .. } if *surface != CallSurface::DotIntrinsic => {
+            Some(name.clone())
+        }
+        AstNode::QualifiedIdentifier { path } | AstNode::QualifiedFunctionCall { path, .. } => {
+            Some(path.joined())
+        }
+        _ => None,
+    };
+    if let Some(used) = used {
+        let origin = default
+            .syntax_id()
+            .or(param.syntax_id)
+            .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
+            .cloned();
+        return Err(crate::traverse::resolve::error_with_optional_origin(
+            crate::ResolverErrorKind::Unsupported,
+            format!(
+                "the default of the parameter '{}' uses '{used}'; a default can only be made of literals",
+                param.name
+            ),
+            origin,
+        ));
+    }
+    default
+        .children()
+        .into_iter()
+        .try_for_each(|child| reject_names_in_default(program, param, Some(child)))
 }
 
 fn declare_generics(
@@ -315,6 +357,7 @@ pub fn traverse_named_routine(
             routine_scope,
             &param.param_type,
         )?;
+        reject_names_in_default(program, param, param.default.as_ref())?;
     }
     if let Some(return_type) = return_type {
         resolve_type_reference(session, program, source_unit_id, routine_scope, return_type)?;
@@ -438,6 +481,7 @@ pub fn traverse_anonymous_routine(
             routine_scope,
             &param.param_type,
         )?;
+        reject_names_in_default(program, param, param.default.as_ref())?;
     }
     if let Some(return_type) = return_type {
         resolve_type_reference(session, program, source_unit_id, routine_scope, return_type)?;

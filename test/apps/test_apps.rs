@@ -677,7 +677,7 @@ fn same_folder_hidden_visibility_fixture_fails_cleanly() {
     let fixture = fixture_root("same_folder_hidden_visibility");
     let output = compile_app_expect_failure(&fixture);
 
-    assert_output_contains(&output, "could not resolve");
+    assert_output_contains(&output, "'secret_value' is declared 'hid'");
 }
 
 #[test]
@@ -1335,7 +1335,7 @@ fn fail_hidden_cross_file_fixture_fails_cleanly() {
     let fixture = fixture_root("fail_hidden_cross_file");
 
     let output = compile_app_expect_failure(&fixture);
-    assert_output_contains(&output, "could not resolve");
+    assert_output_contains(&output, "'secret' is declared 'hid'");
 }
 
 #[test]

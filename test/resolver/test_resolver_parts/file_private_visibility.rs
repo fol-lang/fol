@@ -127,7 +127,7 @@ fn test_resolver_sibling_files_cannot_resolve_hidden_values() {
     assert!(
         errors.iter().any(|error| {
             error.kind() == ResolverErrorKind::UnresolvedName
-                && error.to_string().contains("could not resolve name 'hidden'")
+                && error.to_string().contains("'hidden' is declared 'hid'")
         }),
         "Hidden values should stay file-private even inside the same package"
     );
@@ -164,7 +164,7 @@ fn test_resolver_other_namespaces_cannot_resolve_hidden_routines() {
             error.kind() == ResolverErrorKind::UnresolvedName
                 && error
                     .to_string()
-                    .contains("could not resolve qualified callable routine 'api::helper'")
+                    .contains("'api::helper' is declared 'hid'")
         }),
         "Hidden routines should stay file-private even when addressed through namespace roots"
     );
