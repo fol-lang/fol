@@ -42,7 +42,6 @@ The current compiler recognizes two intrinsic surfaces.
 
 These are written with a leading dot:
 
-<!-- fol: fragment -->
 ```fol
 .eq(a, b)
 .not(flag)
@@ -111,7 +110,6 @@ In the current implementation that means:
 
 ### Comparison
 
-<!-- fol: fragment -->
 ```fol
 .eq(left, right)
 .nq(left, right)
@@ -183,7 +181,6 @@ Current `V1` rule:
 
 ### Introspection
 
-<!-- fol: fragment -->
 ```fol
 .type_name(value)
 .size_of(value)

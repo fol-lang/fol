@@ -90,9 +90,13 @@ impl AstParser {
         ))
     }
 
+    /// Parses 'report', 'panic', 'check' or 'assert' and the values behind it.
+    /// As a pipe stage it has one value, and one in brackets ends in front of
+    /// the next stage.
     pub(super) fn parse_builtin_call_stmt(
         &self,
         tokens: &mut fol_lexer::lexer::stage3::Elements,
+        most_values: usize,
     ) -> Result<AstNode, ParseError> {
         let keyword_token = tokens.curr(false)?;
         let syntax_id = self.record_syntax_origin(&keyword_token);
@@ -115,11 +119,16 @@ impl AstParser {
 
         let mut args = Vec::new();
         if let Ok(token) = tokens.curr(false) {
-            if !token.key().is_terminal() {
-                let expr = self.parse_logical_expression(tokens)?;
+            if !Self::ends_value(&token.key()) {
+                let in_stage = most_values == 1;
+                let expr = if in_stage && matches!(token.key(), KEYWORD::Symbol(SYMBOL::RoundO)) {
+                    self.parse_logical_or_expression(tokens)?
+                } else {
+                    self.parse_logical_expression(tokens)?
+                };
                 args.push(expr);
 
-                loop {
+                while args.len() < most_values {
                     self.skip_ignorable(tokens)?;
                     let comma = match tokens.curr(false) {
                         Ok(token) => token,
@@ -1038,115 +1047,6 @@ impl AstParser {
             }
         } else {
             target
-        })
-    }
-
-    pub(super) fn parse_call_stmt(
-        &self,
-        tokens: &mut fol_lexer::lexer::stage3::Elements,
-    ) -> Result<AstNode, ParseError> {
-        let call = if self.lookahead_is_method_call(tokens) {
-            self.parse_method_call_expr(tokens)?
-        } else {
-            self.parse_call_expr(tokens)?
-        };
-
-        // A call in statement position keeps its postfix chain: `a.b(x).c(y);`
-        // and `f().g();` are single statements, matching expression position.
-        self.parse_postfix_expression(tokens, call)
-    }
-
-    pub(super) fn parse_invoke_stmt(
-        &self,
-        tokens: &mut fol_lexer::lexer::stage3::Elements,
-    ) -> Result<AstNode, ParseError> {
-        let start_token = tokens.curr(false)?;
-        let expr = self.parse_logical_expression(tokens)?;
-        if !matches!(
-            expr,
-            AstNode::FunctionCall { .. }
-                | AstNode::QualifiedFunctionCall { .. }
-                | AstNode::MethodCall { .. }
-                | AstNode::Invoke { .. }
-        ) {
-            return Err(ParseError::from_token(
-                &start_token,
-                "Expected invocable statement expression".to_string(),
-            ));
-        }
-
-        Ok(expr)
-    }
-
-    pub(super) fn parse_call_expr(
-        &self,
-        tokens: &mut fol_lexer::lexer::stage3::Elements,
-    ) -> Result<AstNode, ParseError> {
-        let path = self.parse_qualified_path(
-            tokens,
-            "Expected identifier for function call",
-            "Expected name after '::' in function call",
-        )?;
-        let args =
-            self.parse_open_paren_and_call_args(tokens, "Expected '(' after function name")?;
-
-        Ok(if path.is_qualified() {
-            AstNode::QualifiedFunctionCall {
-                path,
-                type_args: Vec::new(),
-                args,
-            }
-        } else {
-            AstNode::FunctionCall {
-                syntax_id: path.syntax_id(),
-                surface: crate::ast::CallSurface::Plain,
-                name: path.joined(),
-                type_args: Vec::new(),
-                args,
-            }
-        })
-    }
-
-    pub(super) fn parse_method_call_expr(
-        &self,
-        tokens: &mut fol_lexer::lexer::stage3::Elements,
-    ) -> Result<AstNode, ParseError> {
-        let path = self.parse_qualified_path(
-            tokens,
-            "Expected object identifier for method call",
-            "Expected name after '::' in method call",
-        )?;
-        let object = if path.is_qualified() {
-            AstNode::QualifiedIdentifier { path }
-        } else {
-            AstNode::Identifier {
-                syntax_id: path.syntax_id(),
-                name: path.joined(),
-            }
-        };
-        self.skip_ignorable(tokens)?;
-
-        let dot = tokens.curr(false)?;
-        if !matches!(dot.key(), KEYWORD::Symbol(SYMBOL::Dot)) {
-            return Err(ParseError::from_token(
-                &dot,
-                "Expected '.' after object identifier".to_string(),
-            ));
-        }
-        let _ = tokens.bump();
-        self.skip_ignorable(tokens)?;
-
-        let method_token = tokens.curr(false)?;
-        let method = Self::expect_named_label(&method_token, "Expected method name after '.'")
-            .map_err(ParseError::unfinished_member)?;
-        let _ = tokens.bump();
-        let args = self.parse_open_paren_and_call_args(tokens, "Expected '(' after method name")?;
-
-        Ok(AstNode::MethodCall {
-            syntax_id: self.record_syntax_origin(&method_token),
-            object: Box::new(object),
-            method,
-            args,
         })
     }
 

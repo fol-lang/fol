@@ -188,29 +188,16 @@ impl AstParser {
     ) -> Result<Vec<AstNode>, ParseError> {
         let mut args = Vec::new();
         let mut seen_named_arg = false;
-        let mut closed = false;
-        for _ in 0..256 {
+        loop {
             self.skip_layout(tokens)?;
             let pending_comments = self.collect_comment_nodes(tokens)?;
             let token = tokens.curr(false)?;
 
-            if !pending_comments.is_empty()
-                && matches!(
-                    token.key(),
-                    KEYWORD::Symbol(SYMBOL::Comma) | KEYWORD::Symbol(SYMBOL::Semi)
-                )
-            {
-                args.extend(pending_comments);
-                let _ = tokens.bump();
-                continue;
-            }
-
             if matches!(token.key(), KEYWORD::Symbol(SYMBOL::RoundC)) {
-                if !pending_comments.is_empty() {
-                    args.extend(pending_comments);
+                if let Some(last) = args.pop() {
+                    args.push(self.attach_trailing_comments(last, pending_comments));
                 }
                 let _ = tokens.bump();
-                closed = true;
                 break;
             }
 
@@ -250,7 +237,6 @@ impl AstParser {
                 let next = tokens.curr(false)?;
                 if matches!(next.key(), KEYWORD::Symbol(SYMBOL::RoundC)) {
                     let _ = tokens.bump();
-                    closed = true;
                     break;
                 }
                 if matches!(sep.key(), KEYWORD::Symbol(SYMBOL::Semi))
@@ -266,21 +252,12 @@ impl AstParser {
             }
             if matches!(sep.key(), KEYWORD::Symbol(SYMBOL::RoundC)) {
                 let _ = tokens.bump();
-                closed = true;
                 break;
             }
 
             return Err(ParseError::from_token(
                 &sep,
                 "Expected ',', ';', or ')' in call arguments".to_string(),
-            ));
-        }
-
-        if !closed {
-            let token = tokens.curr(false)?;
-            return Err(ParseError::from_token(
-                &token,
-                "Call argument list exceeded 256-argument parser limit".to_string(),
             ));
         }
 

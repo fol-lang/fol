@@ -558,6 +558,19 @@ pub enum WhenCase {
     },
 }
 
+impl WhenCase {
+    pub fn body(&self) -> &[AstNode] {
+        match self {
+            Self::Case { body, .. }
+            | Self::Is { body, .. }
+            | Self::In { body, .. }
+            | Self::Has { body, .. }
+            | Self::Of { body, .. }
+            | Self::On { body, .. } => body,
+        }
+    }
+}
+
 /// Loop condition types
 #[derive(Debug, Clone, PartialEq)]
 pub enum LoopCondition {

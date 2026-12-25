@@ -291,7 +291,7 @@ impl AstParser {
         self.skip_ignorable(tokens)?;
 
         let value = match tokens.curr(false) {
-            Ok(token) if token.key().is_terminal() => None,
+            Ok(token) if Self::ends_value(&token.key()) => None,
             Ok(_) => Some(Box::new(self.parse_logical_expression(tokens)?)),
             Err(_) => None,
         };

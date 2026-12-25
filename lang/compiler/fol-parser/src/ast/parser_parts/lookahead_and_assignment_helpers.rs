@@ -213,57 +213,6 @@ impl AstParser {
         false
     }
 
-    pub(super) fn lookahead_is_method_call(
-        &self,
-        tokens: &fol_lexer::lexer::stage3::Elements,
-    ) -> bool {
-        let mut saw_dot = false;
-        let mut allow_path_segment = false;
-        for candidate in tokens.next_slice() {
-            let token = match candidate {
-                Ok(token) => token,
-                Err(_) => continue,
-            };
-
-            let key = token.key();
-            if Self::key_is_soft_ignorable(&key) {
-                continue;
-            }
-
-            if allow_path_segment {
-                if Self::token_can_be_logical_name(&key) || key.is_textual_literal() {
-                    allow_path_segment = false;
-                    continue;
-                }
-                return false;
-            }
-
-            if !saw_dot {
-                if matches!(key, KEYWORD::Operator(OPERATOR::Path)) {
-                    allow_path_segment = true;
-                    continue;
-                }
-                if matches!(key, KEYWORD::Symbol(SYMBOL::Dot)) {
-                    saw_dot = true;
-                    continue;
-                }
-                return false;
-            }
-
-            if key.is_illegal() {
-                return true;
-            }
-
-            if Self::token_can_be_logical_name(&key) || key.is_textual_literal() {
-                continue;
-            }
-
-            return matches!(key, KEYWORD::Symbol(SYMBOL::RoundO));
-        }
-
-        false
-    }
-
     pub(super) fn lookahead_is_general_invoke(
         &self,
         tokens: &fol_lexer::lexer::stage3::Elements,

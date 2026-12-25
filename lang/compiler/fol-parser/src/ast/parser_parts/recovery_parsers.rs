@@ -57,6 +57,30 @@ fn significant(token: &Con<Element>) -> Option<&Element> {
         .filter(|token| !AstParser::key_is_soft_ignorable(&token.key()))
 }
 
+/// Whether a statement with blocks ends one of them in a value without effect.
+fn ends_in_value(node: &AstNode) -> bool {
+    let body_ends = |body: &[AstNode]| {
+        body.iter()
+            .rfind(|node| !matches!(node, AstNode::Comment { .. }))
+            .is_some_and(ends_in_value)
+    };
+    match node {
+        AstNode::Commented { node, .. } => ends_in_value(node),
+        AstNode::Block { statements, .. } => body_ends(statements),
+        AstNode::When { cases, default, .. } => {
+            cases.iter().any(|case| body_ends(case.body()))
+                || default.as_deref().is_some_and(body_ends)
+        }
+        AstNode::Literal(_)
+        | AstNode::Identifier { .. }
+        | AstNode::QualifiedIdentifier { .. }
+        | AstNode::FieldAccess { .. }
+        | AstNode::BinaryOp { .. } => true,
+        AstNode::UnaryOp { op, .. } => matches!(op, UnaryOperator::Neg | UnaryOperator::Not),
+        _ => false,
+    }
+}
+
 /// The row and the column after the last character of a token.
 fn token_end(token: &Element) -> (usize, usize) {
     let text = token.con().trim_end();
@@ -239,6 +263,17 @@ impl ParseError {
 impl AstParser {
     pub(super) fn starts_statement(token: &Element) -> bool {
         is_statement_key(&token.key())
+    }
+
+    /// Whether no value can start at a token because it closes something.
+    pub(super) fn ends_value(key: &KEYWORD) -> bool {
+        key.is_terminal()
+            || matches!(
+                key,
+                KEYWORD::Symbol(
+                    SYMBOL::CurlyC | SYMBOL::RoundC | SYMBOL::SquarC | SYMBOL::Comma | SYMBOL::Star
+                ) | KEYWORD::Operator(OPERATOR::Flow | OPERATOR::Flow2)
+            )
     }
 
     /// Whether a token stands on the line that the token before it ends on.
@@ -628,7 +663,13 @@ impl AstParser {
                         _ => self.parse_statement(tokens),
                     }
                     .and_then(|(nodes, needs_semicolon)| {
+                        if !needs_semicolon && nodes.last().is_some_and(ends_in_value) {
+                            self.reject_sign_behind_choice(tokens)?;
+                        }
                         body.extend(nodes);
+                        body.extend(self.collect_comments_before(tokens, |key| {
+                            matches!(key, KEYWORD::Symbol(SYMBOL::Semi | SYMBOL::CurlyC))
+                        })?);
                         if needs_semicolon {
                             self.consume_required_semicolon(tokens)?;
                         }
@@ -651,6 +692,31 @@ impl AstParser {
                 let _ = tokens.bump();
             }
         }
+    }
+
+    /// A '-' or '+' behind the closing brace of a choice does not compute with
+    /// its value.
+    fn reject_sign_behind_choice(&self, tokens: &mut Elements) -> Result<(), ParseError> {
+        self.skip_layout(tokens)?;
+        if self.lookahead_binding_alternative(tokens).is_some() {
+            return Ok(());
+        }
+        let Ok(sign) = tokens.curr(false) else {
+            return Ok(());
+        };
+        if !matches!(
+            sign.key(),
+            KEYWORD::Symbol(SYMBOL::Minus | SYMBOL::Plus)
+                | KEYWORD::Operator(OPERATOR::Abstract | OPERATOR::Add)
+        ) {
+            return Ok(());
+        }
+        let message = format!(
+            "The '{}' starts a new statement, so the value in front of it is not used",
+            sign.con().trim()
+        );
+        Err(ParseError::from_token(&sign, message)
+            .with_help("write ';' in front of it if that value is not needed"))
     }
 
     fn parse_body_inquiry(
@@ -701,11 +767,68 @@ impl AstParser {
             }
             BUILDIN::Ali => self.parse_alias_decl(tokens).map(one),
             BUILDIN::Def => self.parse_def_decl(tokens).map(one),
+            BUILDIN::Fun | BUILDIN::Pro if self.lookahead_is_unnamed_routine(tokens) => Ok(None),
             BUILDIN::Fun => self.parse_fun_decl(tokens).map(one),
             BUILDIN::Log => self.parse_log_decl(tokens).map(one),
             BUILDIN::Pro => self.parse_pro_decl(tokens).map(one),
             _ => Ok(None),
         }
+    }
+
+    /// Whether 'fun' or 'pro' starts a routine value: its parameters have types
+    /// and are followed by a type, captures or a body and not by a name.
+    fn lookahead_is_unnamed_routine(&self, tokens: &Elements) -> bool {
+        let mut rest = tokens
+            .next_slice()
+            .iter()
+            .filter_map(significant)
+            .map(|token| token.key());
+        if !matches!(rest.next(), Some(KEYWORD::Symbol(SYMBOL::RoundO))) {
+            return false;
+        }
+        let mut depth = 1usize;
+        let mut names = false;
+        let mut types = false;
+        while depth > 0 {
+            match rest.next() {
+                Some(KEYWORD::Symbol(SYMBOL::Colon)) => types = true,
+                Some(KEYWORD::Identifier) => names = true,
+                Some(KEYWORD::Symbol(SYMBOL::RoundO)) => depth += 1,
+                Some(KEYWORD::Symbol(SYMBOL::RoundC)) => depth -= 1,
+                Some(_) => {}
+                None => return false,
+            }
+        }
+        (types || !names)
+            && matches!(
+                rest.next(),
+                Some(
+                    KEYWORD::Symbol(SYMBOL::Colon | SYMBOL::SquarO | SYMBOL::CurlyO)
+                        | KEYWORD::Operator(OPERATOR::Flow)
+                )
+            )
+    }
+
+    /// Whether 'if' or 'when' chooses between values: its first arm has '->'.
+    fn lookahead_is_arrow_choice(&self, tokens: &Elements) -> bool {
+        if !self.lookahead_is_match_expression(tokens) {
+            return false;
+        }
+        let mut depth = 0usize;
+        let mut arms = false;
+        for token in tokens.next_slice().iter().filter_map(significant) {
+            match token.key() {
+                KEYWORD::Symbol(SYMBOL::CurlyO) if depth == 0 && !arms => arms = true,
+                KEYWORD::Operator(OPERATOR::Flow2) if depth == 0 && arms => return true,
+                KEYWORD::Symbol(SYMBOL::Semi | SYMBOL::CurlyC) if depth == 0 => return false,
+                KEYWORD::Symbol(SYMBOL::RoundO | SYMBOL::SquarO | SYMBOL::CurlyO) => depth += 1,
+                KEYWORD::Symbol(SYMBOL::RoundC | SYMBOL::SquarC | SYMBOL::CurlyC) => {
+                    depth = depth.saturating_sub(1);
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Parses one statement without its semicolon, and tells if it needs one.
@@ -754,6 +877,9 @@ impl AstParser {
         if let Some(nodes) = self.parse_declaration(tokens, &key)? {
             return Ok(Some((nodes, true)));
         }
+        if self.lookahead_is_arrow_choice(tokens) {
+            return Ok(None);
+        }
         if let KEYWORD::Keyword(keyword) = &key {
             let simple = match keyword {
                 BUILDIN::Return => Some(self.parse_return_stmt(tokens)?),
@@ -762,7 +888,7 @@ impl AstParser {
                 BUILDIN::Dfr => Some(self.parse_dfr_stmt(tokens)?),
                 BUILDIN::Edf => Some(self.parse_edf_stmt(tokens)?),
                 BUILDIN::Panic | BUILDIN::Report | BUILDIN::Check | BUILDIN::Assert => {
-                    Some(self.parse_builtin_call_stmt(tokens)?)
+                    Some(self.parse_builtin_call_stmt(tokens, usize::MAX)?)
                 }
                 _ => None,
             };
@@ -791,32 +917,31 @@ impl AstParser {
     /// Parses an assignment, a call or another expression.
     fn parse_action(&self, tokens: &mut Elements, token: &Element) -> Result<AstNode, ParseError> {
         let key = token.key();
-        if matches!(key, KEYWORD::Symbol(SYMBOL::Dot)) && self.lookahead_is_dot_builtin_call(tokens)
+        let place = Self::token_can_be_logical_name(&key)
+            || key.is_textual_literal()
+            || matches!(key, KEYWORD::Symbol(SYMBOL::Star))
+            || self.peek_is_deref_bracket(tokens);
+        if place
+            && self.lookahead_is_assignment(tokens)
+            && !self.lookahead_has_top_level_pipe(tokens)
         {
-            return self.parse_dot_builtin_call_expr(tokens);
-        }
-        let dereferences = self.peek_is_deref_bracket(tokens);
-        let assigns = self.lookahead_is_assignment(tokens);
-        if (self.lookahead_is_ownership_operation(tokens) && !(dereferences && assigns))
-            || self.lookahead_is_spawn_expression(tokens)
-            || self.lookahead_has_top_level_pipe(tokens)
-        {
-            return self.parse_logical_expression(tokens);
-        }
-        let named = Self::token_can_be_logical_name(&key) || key.is_textual_literal();
-        if assigns && (named || dereferences || matches!(key, KEYWORD::Symbol(SYMBOL::Star))) {
             return self.parse_assignment_stmt(tokens);
         }
-        if named && (self.lookahead_is_call(tokens) || self.lookahead_is_method_call(tokens)) {
-            return self.parse_call_stmt(tokens);
+        let value = self.parse_logical_expression(tokens)?;
+        self.skip_layout(tokens)?;
+        if let Ok(next) = tokens.curr(false) {
+            let key = next.key();
+            if matches!(key, KEYWORD::Symbol(SYMBOL::Equal))
+                || self.compound_assignment_op(&key).is_some()
+            {
+                return Err(ParseError::from_token(
+                    token,
+                    "This value is not a place that can be assigned".to_string(),
+                )
+                .with_help("assign to a variable, a field or an element"));
+            }
         }
-        let grouped = matches!(key, KEYWORD::Symbol(SYMBOL::RoundO));
-        if (named || grouped || matches!(key, KEYWORD::Symbol(SYMBOL::Dot)))
-            && self.lookahead_is_general_invoke(tokens, grouped)
-        {
-            return self.parse_invoke_stmt(tokens);
-        }
-        self.parse_logical_expression(tokens)
+        Ok(value)
     }
 
     /// The error for a statement that ends without a semicolon in front of

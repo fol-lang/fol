@@ -518,6 +518,17 @@ impl AstParser {
         Ok(lhs)
     }
 
+    /// Whether a '*' is the default arm of the choice around this value.
+    fn star_starts_default_arm(&self, tokens: &fol_lexer::lexer::stage3::Elements) -> bool {
+        matches!(
+            self.next_significant_key_from_window(tokens),
+            Some(
+                KEYWORD::Symbol(SYMBOL::CurlyO)
+                    | KEYWORD::Operator(OPERATOR::Flow | OPERATOR::Flow2)
+            )
+        )
+    }
+
     pub(super) fn parse_mul_div_expression(
         &self,
         tokens: &mut fol_lexer::lexer::stage3::Elements,
@@ -551,7 +562,9 @@ impl AstParser {
             };
 
             let binary_op = match op_token.key() {
-                KEYWORD::Operator(OPERATOR::Multiply) | KEYWORD::Symbol(SYMBOL::Star) => {
+                KEYWORD::Operator(OPERATOR::Multiply) | KEYWORD::Symbol(SYMBOL::Star)
+                    if !self.star_starts_default_arm(tokens) =>
+                {
                     Some(BinaryOperator::Mul)
                 }
                 KEYWORD::Operator(OPERATOR::Divide) | KEYWORD::Symbol(SYMBOL::Root) => {

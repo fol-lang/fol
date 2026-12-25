@@ -383,19 +383,6 @@ impl AstParser {
         }
     }
 
-    pub(super) fn consume_optional_semicolon(
-        &self,
-        tokens: &mut fol_lexer::lexer::stage3::Elements,
-    ) -> Result<(), ParseError> {
-        self.skip_layout(tokens)?;
-        if let Ok(token) = tokens.curr(false) {
-            if matches!(token.key(), KEYWORD::Symbol(SYMBOL::Semi)) {
-                let _ = tokens.bump();
-            }
-        }
-        Ok(())
-    }
-
     pub(super) fn consume_required_semicolon(
         &self,
         tokens: &mut fol_lexer::lexer::stage3::Elements,

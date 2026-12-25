@@ -56,6 +56,8 @@ fn a_missing_sign_is_named() {
     expect(&body("var x int = 1;"), (2, 11), "Expected ':'", "");
     expect(&body("var x: int 1;"), (2, 16), "Expected '='", "");
     expect(&body("b(1, 2;"), (2, 11), "Expected ')'", "");
+    expect(&body("5 = 3;"), (2, 5), "not a place", "a variable");
+    expect(&body("a + 1 += 3;"), (2, 5), "not a place", "a variable");
     expect(&body("/* open"), (2, 5), "no matching '*/'", "");
 }
 

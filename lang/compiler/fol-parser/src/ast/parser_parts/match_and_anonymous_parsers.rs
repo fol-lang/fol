@@ -133,7 +133,7 @@ impl AstParser {
         tokens: &mut fol_lexer::lexer::stage3::Elements,
     ) -> Result<AstNode, ParseError> {
         let mut members = Vec::new();
-        for _ in 0..64 {
+        loop {
             members.push(self.parse_logical_expression(tokens)?);
             self.skip_ignorable(tokens)?;
 
