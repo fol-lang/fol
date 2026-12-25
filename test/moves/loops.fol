@@ -1,0 +1,130 @@
+use std: pkg = {"std"};
+
+typ File()(fin): rec = { id: int, tag: ptr[int] };
+pro (File)finalize(): non = { .echo(200000 + self.id); return; };
+typ Pair: rec = { left: File, right: File };
+
+pro[] make(id: int): File = { .echo(100000 + id); return { id = id, tag = [ref]id }; };
+pro[] try_make(id: int): File / int = {
+    if (id % 2 == 0) { report id; } else {};
+    return make(id);
+};
+pro[] next(file[bor]: File): opt[File] = {
+    if (file.id % 10 == 3) { return nil; } else {};
+    return make(file.id + 1);
+};
+pro[] eat(file: File): int = { return file.id; };
+pro[] below(file: File, limit: int): bol = { return file.id < limit; };
+
+pro[] whole(): int = {
+    var[mut] file: File = make(1);
+    var[mut] sum: int = 0;
+    var[mut] n: int = 1;
+    loop (n < 4) {
+        n = n + 1;
+        sum = sum + eat([mov]file);
+        file = make(n);
+    };
+    return sum;
+};
+
+pro[] parts(): int = {
+    var[mut] pair: Pair = { left = make(11), right = make(12) };
+    var[mut] sum: int = 0;
+    loop (true) {
+        sum = sum + eat([mov]pair.left);
+        if (sum > 20) { break; } else {};
+        pair.left = make(13);
+    };
+    return sum;
+};
+
+pro[] walk(): int = {
+    var[mut] entry: opt[File] = make(21);
+    var[mut] more: bol = true;
+    var[mut] rounds: int = 0;
+    loop (more) {
+        more = false;
+        var[mut] after: opt[File] = nil;
+        when (entry) { on (e) { more = true; after = next([bor]e); } * {} };
+        entry = [mov]after;
+        rounds = rounds + 1;
+    };
+    return rounds;
+};
+
+pro[] nested(): int = {
+    var[mut] file: File = make(31);
+    var[mut] sum: int = 0;
+    var numbers: vec[int] = {32, 34, 36};
+    for (number in numbers) {
+        loop (true) {
+            sum = sum + eat([mov]file);
+            if (sum > 60) { return sum; } else {};
+            file = make(number);
+            break;
+        };
+        when (number) {
+            is (32) { sum = sum + eat([mov]file); file = make(33); }
+            * { file = make(35); }
+        };
+    };
+    return 0;
+};
+
+pro[] condition(): int = {
+    var[mut] file: File = make(41);
+    var[mut] n: int = 41;
+    loop (below([mov]file, 44)) { n = n + 1; file = make(n); };
+    return n;
+};
+
+pro[] deferred(): int = {
+    var[mut] file: File = make(51);
+    var[mut] n: int = 51;
+    loop (n < 53) {
+        dfr[file[mov]] { .echo(file.id); };
+        n = n + 1;
+        file = make(n);
+    };
+    return eat([mov]file);
+};
+
+pro[] fallback(): int = {
+    var[mut] spare: File = make(61);
+    var[mut] n: int = 61;
+    loop (n < 65) {
+        n = n + 1;
+        var file: File = try_make(n) || on(e) { [mov]spare };
+        spare = make(n + 10);
+    };
+    return spare.id;
+};
+
+pro[] selected(): int = {
+    var queue: chn[int];
+    var first: err[int] = 81 | queue[tx];
+    var second: err[int] = 82 | queue[tx];
+    var[mut] file: File = make(80);
+    var[mut] sum: int = 0;
+    loop (true) {
+        sum = sum + eat([mov]file);
+        select {
+            when queue[rx] as id { file = make(id); }
+            * { break; }
+        };
+    };
+    return sum;
+};
+
+pro[] main(): int = {
+    .echo(whole());
+    .echo(parts());
+    .echo(walk());
+    .echo(nested());
+    .echo(condition());
+    .echo(deferred());
+    .echo(fallback());
+    .echo(selected());
+    return 0;
+};

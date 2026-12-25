@@ -165,3 +165,102 @@ fn refused_captures_say_what_works() {
         "pass 'a' to the routine value as a '[bor]' parameter instead",
     )]);
 }
+
+const LOOPED: &str = "is moved in a loop, and the next round would find it empty";
+
+#[test]
+fn loops_can_move_what_they_fill_again() {
+    assert_accepted(&[
+        "loop(t.k < 3) { eat([mov]a); a = make(1); }; eat([mov]a);",
+        "loop(t.k < 3) { a = make(1); eat([mov]a); }; a = make(2); eat([mov]a);",
+        "loop(true) { eat([mov]t.l); t.l = make(1); if(k == 2) { break; } else {}; }; eat([mov]t.l);",
+        "loop(t.k < 3) { eat([mov]t.l); eat([mov]t.r); t = { l = make(1), r = make(2), k = 0 }; };",
+        "loop(t.k < 3) { eat([mov]a); when(k) { is(1) { a = make(1); } * { a = make(2); } }; };",
+        "loop(t.k < 3) { loop(true) { eat([mov]a); break; }; a = make(1); };",
+        "loop(t.k < 3) { loop(t.k < 2) { eat([mov]a); a = make(1); }; eat([mov]a); a = make(2); };",
+        "var v: vec[int] = {1, 2}; for(x in v) { eat([mov]a); a = make(x); };",
+        "var[mut] o: opt[Item] = make(1); loop(t.k < 3) { var[mut] p: opt[Item] = nil; \
+         when(o) { on(e) { p = make(read([bor]e)); } * {} }; o = [mov]p; };",
+        "loop(t.k < 3) { dfr[a[mov]] { var n: int = a.n; }; a = make(1); };",
+        "var o: opt[Item] = make(1); loop(t.k < 3) { when([bor]o) { on(e) { k; } * {} }; };",
+    ]);
+}
+
+#[test]
+fn loops_cannot_find_a_moved_value_in_the_next_round() {
+    assert_refused(&[
+        ("loop(t.k < 3) { eat([mov]a); };", LOOPED),
+        ("loop(t.k < 3) { eat([mov]t.l); };", "'t.l' is moved in a loop"),
+        ("loop(t.k < 3) { var n: int = read([bor]a); eat([mov]a); };", LOOPED),
+        ("loop(t.k < 3) { eat([mov]a); if(k == 1) { a = make(1); } else {}; };", LOOPED),
+        ("loop(t.k < 3) { loop(true) { eat([mov]a); break; }; };", LOOPED),
+        ("loop(t.k < 3) { loop(t.k < 2) { eat([mov]a); }; a = make(1); };", LOOPED),
+        ("var v: vec[int] = {1, 2}; for(x in v) { eat([mov]a); };", LOOPED),
+        ("var v: vec[int] = {1, 2}; for(x in v when read([bor]a) > 0) { eat([mov]a); };", LOOPED),
+        ("var o: opt[Item] = make(1); loop(t.k < 3) { when(o) { on(e) { k; } * {} }; };", LOOPED),
+        ("loop(t.k < 3) { dfr[a[mov]] { var n: int = a.n; }; };", LOOPED),
+    ]);
+}
+
+#[test]
+fn a_move_before_leaving_a_loop_counts_only_after_it() {
+    assert_accepted(&[
+        "loop(true) { eat([mov]a); break; };",
+        "loop(true) { eat([mov]a); break; }; a = make(1); eat([mov]a);",
+        "loop(t.k < 3) { if(k == 2) { eat([mov]a); return 1; } else {}; }; eat([mov]a);",
+        "loop(t.k < 3) { if(k == 2) { eat([mov]a); panic(\"x\"); } else {}; }; eat([mov]a);",
+        "loop(true) { eat([mov]t.l); break; }; eat([mov]t.r);",
+        "loop(true) { if(k == 2) { a = make(1); break; } else {}; eat([mov]a); a = make(3); }; eat([mov]a);",
+    ]);
+    assert_refused(&[
+        ("loop(true) { eat([mov]a); break; }; eat([mov]a);", "use of moved"),
+        ("loop(true) { eat([mov]t.l); break; }; eat([mov]t.l);", "use of moved field 't.l'"),
+        (
+            "loop(true) { eat([mov]a); if(k == 2) { break; } else {}; a = make(1); }; eat([mov]a);",
+            "use of moved",
+        ),
+        ("loop(t.k < 3) { a = make(1); eat([mov]a); }; eat([mov]a);", "use of moved"),
+    ]);
+}
+
+#[test]
+fn moves_in_failure_handlers_are_remembered() {
+    let source = |after: &str| {
+        format!(
+            "typ Item: rec = {{ n: int, t: ptr[int] }};
+             pro[] eat(v: Item): non = {{ return; }};
+             pro[] make(n: int): Item / int = {{
+                 if(n == 0) {{ report 1; }} else {{}};
+                 return {{ n = n, t = [ref]n }};
+             }};
+             pro[] main(a: Item): int = {{
+                 var b: Item = make(1) || on(e) {{ [mov]a }};
+                 {after}
+                 return 0;
+             }};"
+        )
+    };
+    for (after, refused) in [("", false), ("eat([mov]b);", false), ("eat([mov]a);", true)] {
+        let root = unique_temp_dir("moves");
+        write_fixture_files(root.path(), &[("app/main.fol", source(after).as_str())]);
+        let errors =
+            typecheck_fixture_entry_with_config(root.path(), "app", ResolverConfig::default())
+                .err()
+                .unwrap_or_default();
+        assert_eq!(!errors.is_empty(), refused, "{after}: {errors:#?}");
+    }
+}
+
+#[test]
+fn moved_bindings_cannot_be_captured() {
+    assert_refused(&[
+        (
+            "eat([mov]a); dfr[a[mov]] { k; };",
+            "'a' cannot be captured, because its value was already moved",
+        ),
+        (
+            "eat([mov]t.l); dfr[t[mov]] { k; };",
+            "'t' cannot be captured, because its field '.l' was already moved",
+        ),
+    ]);
+}

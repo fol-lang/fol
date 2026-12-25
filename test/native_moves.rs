@@ -71,9 +71,8 @@ fn run_every_way(name: &str) -> Vec<String> {
     plain
 }
 
-#[test]
-fn every_value_is_finalized_exactly_once() {
-    let lines = run_every_way("drops.fol");
+/// Checks that the program makes `count` values and drops each of them once.
+fn assert_dropped_once(lines: &[String], count: usize) {
     let mut events: BTreeMap<u64, String> = BTreeMap::new();
     for number in lines.iter().filter_map(|line| line.parse::<u64>().ok()) {
         let event = match number / 100_000 {
@@ -83,10 +82,27 @@ fn every_value_is_finalized_exactly_once() {
         };
         events.entry(number % 100_000).or_default().push_str(event);
     }
-    assert_eq!(events.len(), 68, "{lines:?}");
+    assert_eq!(events.len(), count, "{lines:?}");
     for (value, events) in events {
         assert_eq!(events, "made dropped ", "value {value}: {lines:?}");
     }
+}
+
+#[test]
+fn every_value_is_finalized_exactly_once() {
+    assert_dropped_once(&run_every_way("drops.fol"), 68);
+}
+
+#[test]
+fn loops_move_and_fill_outer_bindings() {
+    let lines = run_every_way("loops.fol");
+    assert_dropped_once(&lines, 30);
+    let rest: Vec<&str> = lines
+        .iter()
+        .filter(|line| line.len() < 6)
+        .map(String::as_str)
+        .collect();
+    assert_eq!(rest.join(" "), "6 24 4 96 44 51 52 53 75 243");
 }
 
 #[test]
