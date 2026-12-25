@@ -1725,6 +1725,22 @@ pub(crate) fn type_method_call(
     method: &str,
     args: &[AstNode],
 ) -> Result<TypedExpr, TypecheckError> {
+    // `Type.Variant(..)` where the payload form `Type::Variant(..)` is meant.
+    if let AstNode::Identifier { name, syntax_id } = strip_comments(object) {
+        if super::references::reject_name_of_a_type(resolved, name, *syntax_id).is_err()
+            && super::access::shadowed_entry_type(typed, resolved, context, object, method)
+                .is_some()
+        {
+            return Err(with_node_origin(
+                resolved,
+                object,
+                TypecheckErrorKind::InvalidInput,
+                format!(
+                    "a variant with a payload is written with '::', as in '{name}::{method}(...)'"
+                ),
+            ));
+        }
+    }
     let mutex_receiver = (method == "lock" || method == "unlock")
         .then(|| {
             // The lock receiver may be a bare mutex identifier (`state.lock()`,

@@ -134,6 +134,7 @@ fn misspelled_names_get_the_closest_name() {
         ("var n: Node = { value = 1, name = \"aa\" }; .echo(n.totl());", "for the receiver type 'Node'; did you mean 'total'?"),
         (".echo(pair(coun = 1, name = \"aa\"));", "a parameter named 'coun'; did you mean 'count'?"),
         (".ecko(1);", "unknown dot-root intrinsic '.ecko(...)'; did you mean '.echo(...)'?"),
+        ("var c: Color = Color.Red(1);", "a variant with a payload is written with '::', as in 'Color::Red(...)'"),
         ("var c: Color = Color.Black;", "its variants are 'Blue', 'Green', 'Red'"),
     ] {
         assert_errors("", body, &[expected]);

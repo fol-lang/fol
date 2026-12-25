@@ -120,7 +120,7 @@ pub(crate) fn type_inner_place_access(
 /// `Some` only when the identifier resolves to a type whose entry exposes
 /// `field` as a variant — never for an arbitrary same-named type, so a genuine
 /// field read on an instance is never redirected.
-fn shadowed_entry_type(
+pub(super) fn shadowed_entry_type(
     typed: &TypedProgram,
     resolved: &ResolvedProgram,
     context: TypeContext,
