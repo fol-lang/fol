@@ -765,6 +765,12 @@ impl ResolvedProgram {
             .find(|reference| reference.kind == kind)
     }
 
+    /// The binding of the enclosing scope that `capture` names.
+    pub fn captured_symbol(&self, capture: &fol_parser::ast::RoutineCapture) -> Option<SymbolId> {
+        self.reference_at(capture.syntax_id?, ReferenceKind::Identifier)?
+            .resolved
+    }
+
     pub fn reference_count(&self) -> usize {
         self.references.len()
     }

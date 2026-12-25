@@ -519,8 +519,7 @@ pub fn traverse_anonymous_routine(
 /// after) shadows the outer name inside the routine body, so without this
 /// reference the outer binding and its captures form disconnected symbol
 /// clusters and editor rename/references miss the capture site entirely.
-/// Resolution failures are left for typecheck to report; the reference is
-/// purely navigational.
+/// Resolution failures are left for typecheck to report.
 fn record_capture_source_reference(
     program: &mut ResolvedProgram,
     source_unit_id: SourceUnitId,
@@ -537,6 +536,8 @@ fn record_capture_source_reference(
         &capture.name,
         &[
             SymbolKind::ValueBinding,
+            SymbolKind::DestructureBinding,
+            SymbolKind::LoopBinder,
             SymbolKind::Parameter,
             SymbolKind::Capture,
         ],

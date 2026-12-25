@@ -860,40 +860,12 @@ fn validate_endpoint_node(
 ) -> Result<(), TypecheckError> {
     let node = strip_comments(node);
     match node {
-        AstNode::AnonymousFun {
-            syntax_id,
-            captures,
-            ..
-        }
-        | AstNode::AnonymousPro {
-            syntax_id,
-            captures,
-            ..
-        } => {
-            let capture_scope = syntax_id
-                .and_then(|syntax_id| resolved.scope_for_syntax(syntax_id))
-                .and_then(|routine_scope| resolved.scope(routine_scope))
-                .and_then(|scope| scope.parent)
-                .unwrap_or(info.scope);
+        AstNode::AnonymousFun { captures, .. } | AstNode::AnonymousPro { captures, .. } => {
             for capture in captures {
                 if !matches!(capture.endpoint, Some(ChannelEndpoint::Tx)) {
                     continue;
                 }
-                let symbol = [
-                    SymbolKind::ValueBinding,
-                    SymbolKind::Parameter,
-                    SymbolKind::Capture,
-                ]
-                .into_iter()
-                .find_map(|kind| {
-                    crate::exprs::helpers::find_symbol_in_scope_chain(
-                        resolved,
-                        info.source_unit,
-                        capture_scope,
-                        &capture.name,
-                        kind,
-                    )
-                });
+                let symbol = resolved.captured_symbol(capture);
                 if let Some(origins) = symbol.and_then(|symbol| aliases.get(&symbol)) {
                     reject_consumed_tx(resolved, node, &capture.name, origins, consumed)?;
                 }
@@ -1038,39 +1010,12 @@ fn first_full_channel_use<'a>(
 ) -> Option<&'a AstNode> {
     let node = strip_comments(node);
     match node {
-        AstNode::AnonymousFun {
-            syntax_id,
-            captures,
-            ..
-        }
-        | AstNode::AnonymousPro {
-            syntax_id,
-            captures,
-            ..
-        } => {
-            let capture_scope = syntax_id
-                .and_then(|syntax_id| resolved.scope_for_syntax(syntax_id))
-                .and_then(|routine_scope| resolved.scope(routine_scope))
-                .and_then(|scope| scope.parent)
-                .unwrap_or(info.scope);
+        AstNode::AnonymousFun { captures, .. } | AstNode::AnonymousPro { captures, .. } => {
             let captures_endpoint = captures.iter().any(|capture| {
                 capture.endpoint.is_some()
-                    && [
-                        SymbolKind::ValueBinding,
-                        SymbolKind::Parameter,
-                        SymbolKind::Capture,
-                    ]
-                    .into_iter()
-                    .find_map(|kind| {
-                        crate::exprs::helpers::find_symbol_in_scope_chain(
-                            resolved,
-                            info.source_unit,
-                            capture_scope,
-                            &capture.name,
-                            kind,
-                        )
-                    })
-                    .is_some_and(|symbol| aliases.contains_key(&symbol))
+                    && resolved
+                        .captured_symbol(capture)
+                        .is_some_and(|symbol| aliases.contains_key(&symbol))
             });
             return captures_endpoint.then_some(node);
         }

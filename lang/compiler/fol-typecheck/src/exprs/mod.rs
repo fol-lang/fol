@@ -1222,8 +1222,7 @@ fn type_node_with_expectation_inner(
                         ),
                     ));
                 }
-                let outer_symbol = outer_capture_symbol(resolved, context, &capture.name)
-                .ok_or_else(|| {
+                let outer_symbol = resolved.captured_symbol(capture).ok_or_else(|| {
                     internal_error(
                         format!("capture '{}' lost its outer binding", capture.name),
                         node_origin(resolved, node),
@@ -2108,7 +2107,7 @@ fn type_node_with_expectation_inner(
                 },
                 body,
             )?;
-            let captured_modes = apply_deferred_captures(typed, resolved, context, node, captures)?;
+            let captured_modes = apply_deferred_captures(typed, resolved, node, captures)?;
             let captured_symbols = captured_modes
                 .keys()
                 .copied()
@@ -3147,7 +3146,6 @@ fn take_deferred_transfer_error(
 fn apply_deferred_captures(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,
-    context: TypeContext,
     node: &AstNode,
     captures: &[fol_parser::ast::RoutineCapture],
 ) -> Result<std::collections::BTreeMap<fol_resolver::SymbolId, bool>, TypecheckError> {
@@ -3185,22 +3183,7 @@ fn apply_deferred_captures(
                 ),
             ));
         };
-        let outer_symbol = [
-            fol_resolver::SymbolKind::ValueBinding,
-            fol_resolver::SymbolKind::Parameter,
-            fol_resolver::SymbolKind::Capture,
-        ]
-        .into_iter()
-        .find_map(|kind| {
-            helpers::find_symbol_in_scope_chain(
-                resolved,
-                context.source_unit_id,
-                context.scope_id,
-                &capture.name,
-                kind,
-            )
-        })
-        .ok_or_else(|| {
+        let outer_symbol = resolved.captured_symbol(capture).ok_or_else(|| {
             with_node_origin(
                 resolved,
                 node,
