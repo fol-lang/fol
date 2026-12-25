@@ -1449,6 +1449,7 @@ fn diverging_dfr_body_does_not_double_terminate_enclosing_return() {
                 value: None,
             }],
             false,
+            Vec::new(),
         )
         .expect("register diverging defer");
 

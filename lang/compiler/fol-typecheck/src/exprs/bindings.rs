@@ -1072,8 +1072,78 @@ pub(crate) fn track_value_transfer(
         AstNode::IndexAccess { .. } if ownership_moves_on_transfer(typed, actual_type) => {
             reject_move_only_projection_transfer(resolved, value, "indexed projection")
         }
+        AstNode::PatternAccess {
+            container,
+            patterns,
+        } if patterns.is_empty() && ownership_moves_on_transfer(typed, actual_type) => {
+            track_payload_transfer(typed, resolved, context, value, container, actual_type)
+        }
         _ => Ok(()),
     }
+}
+
+/// Record the read-only views of a shell and of its payload, and return the
+/// view of the payload.
+pub(crate) fn intern_views(
+    typed: &mut TypedProgram,
+    shell: crate::CheckedTypeId,
+    payload: crate::CheckedTypeId,
+) -> crate::CheckedTypeId {
+    let shell = match typed.type_table().get(shell) {
+        Some(CheckedType::Borrowed { inner, .. }) => *inner,
+        _ => shell,
+    };
+    let mut view = |inner| {
+        typed.type_table_mut().intern(CheckedType::Borrowed {
+            inner,
+            mutable: false,
+            lifetime: None,
+        })
+    };
+    view(shell);
+    view(payload)
+}
+
+/// Moving the payload out of `container[]` consumes the shell or unique pointer
+/// that held it.
+fn track_payload_transfer(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    value: &AstNode,
+    container: &AstNode,
+    payload_type: crate::CheckedTypeId,
+) -> Result<(), TypecheckError> {
+    let holder = match super::helpers::strip_comments(container) {
+        AstNode::Identifier {
+            syntax_id: Some(syntax_id),
+            name,
+        } => resolved
+            .reference_at(*syntax_id, fol_resolver::ReferenceKind::Identifier)
+            .and_then(|reference| reference.resolved)
+            .and_then(|symbol| typed.typed_symbol(symbol))
+            .and_then(|symbol| symbol.declared_type)
+            .map(|declared| (name, declared)),
+        _ => None,
+    };
+    let Some((name, declared)) = holder else {
+        return track_value_transfer(typed, resolved, context, Some(container), payload_type);
+    };
+    let apparent = super::helpers::apparent_type_id(typed, declared)?;
+    if matches!(
+        typed.type_table().get(apparent),
+        Some(CheckedType::Pointer { shared: true, .. })
+    ) {
+        return Err(super::helpers::with_node_origin(
+            resolved,
+            value,
+            TypecheckErrorKind::Ownership,
+            format!(
+                "cannot move the value out of the shared pointer '{name}', which other owners can still read; read a field through '{name}[]', or copy the value with '[cln]'"
+            ),
+        ));
+    }
+    track_value_transfer(typed, resolved, context, Some(container), declared)
 }
 
 fn track_identifier_transfer(

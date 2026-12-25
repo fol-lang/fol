@@ -1859,8 +1859,7 @@ fn type_node_with_expectation_inner(
                         )
                     })?
             } else {
-                type_node(typed, resolved, context, target)?
-                    .required_value("assignment target does not have a type")?
+                type_assignment_place(typed, resolved, context, target)?
             };
             let actual =
                 type_node_with_expectation(typed, resolved, context, value, Some(expected))?
@@ -1881,6 +1880,9 @@ fn type_node_with_expectation_inner(
                 )?;
             }
             bindings::track_value_transfer(typed, resolved, context, Some(value), actual)?;
+            if let Some((symbol, field)) = direct_field_target(resolved, target) {
+                typed.mark_field_reinitialized(symbol, field, node_origin(resolved, target));
+            }
             if let Some(symbol) = whole_target {
                 typed.mark_binding_reinitialized(symbol, node_origin(resolved, target));
                 bindings::register_recoverable_eventual_binding(
@@ -2463,6 +2465,48 @@ fn whole_binding_assignment_symbol(
     resolved
         .reference_at(syntax_id, kind)
         .and_then(|reference| reference.resolved)
+}
+
+/// The binding and field of a target written `binding.field`.
+fn direct_field_target<'a>(
+    resolved: &ResolvedProgram,
+    target: &'a AstNode,
+) -> Option<(SymbolId, &'a str)> {
+    match helpers::strip_comments(target) {
+        AstNode::FieldAccess { object, field } => {
+            whole_binding_assignment_symbol(resolved, object).map(|symbol| (symbol, field.as_str()))
+        }
+        _ => None,
+    }
+}
+
+/// Type the place an assignment writes, which may be a moved field and which
+/// takes nothing out of a pointer.
+fn type_assignment_place(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    target: &AstNode,
+) -> Result<CheckedTypeId, TypecheckError> {
+    let through_pointer = matches!(
+        helpers::strip_comments(target),
+        AstNode::UnaryOp {
+            op: fol_parser::ast::UnaryOperator::Deref,
+            ..
+        }
+    );
+    let entry_flow = typed.ownership_flow_state();
+    if let Some((symbol, field)) =
+        direct_field_target(resolved, target).filter(|_| !context.inside_deferred_block)
+    {
+        typed.take_moved_field(symbol, field);
+    } else if !through_pointer {
+        return type_node(typed, resolved, context, target)?
+            .required_value("assignment target does not have a type");
+    }
+    let place = type_node(typed, resolved, context, target);
+    typed.restore_ownership_flow(&entry_flow);
+    place?.required_value("assignment target does not have a type")
 }
 
 /// The root binding of an assignment target: peels field/index projections to
@@ -3180,16 +3224,16 @@ fn apply_deferred_captures(
                     format!("dfr/edf capture '{}' does not retain a type", capture.name),
                 )
             })?;
+        let reference = capture
+            .syntax_id
+            .and_then(|syntax_id| resolved.reference_at(syntax_id, ReferenceKind::Identifier))
+            .and_then(|reference| typed.typed_reference_mut(reference.id));
+        if let Some(reference) = reference {
+            reference.resolved_type = Some(capture_type);
+        }
         match operation {
             OwnershipOption::Borrow => {}
             OwnershipOption::Move => {
-                // A delayed block does not carry the value out of the frame, so
-                // a `fin` capture is still finalized at scope exit — unless the
-                // block body itself moved it onward, which typed first and is
-                // visible here as an already-moved binding.
-                if typed.moved_binding_origin(outer_symbol).is_none() {
-                    typed.mark_binding_deferred_owned(outer_symbol);
-                }
                 if let Some(origin) = node_origin(resolved, node) {
                     typed.mark_binding_moved(outer_symbol, origin);
                 }

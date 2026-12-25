@@ -92,6 +92,10 @@ var many: vec[Holder] = { { file = { descriptor = 3 } } };
 Hold such a value directly, or give it its own binding and transfer it with
 `[mov]`.
 
+A `fin` value behind a `ptr[shared, T]`, a `ptr[weak, T]` or a mutex is refused
+for the same reason: no single scope owns it, so nothing would run its
+finalizer. A unique `ptr[T]` and a heap `@T` own their value and finalize it.
+
 ## Early finalization
 
 `[fin]value` runs the finalizer immediately and invalidates the source. The

@@ -709,6 +709,9 @@ pub struct LoweredRoutine {
     pub source_unit_id: Option<SourceUnitId>,
     pub signature: Option<LoweredTypeId>,
     pub receiver_type: Option<LoweredTypeId>,
+    /// The linear fields of an owned linear receiver, which the routine gives
+    /// up without a finalizer, as it does the receiver itself.
+    pub linear_receiver: Option<BTreeSet<String>>,
     pub params: Vec<LoweredLocalId>,
     pub mutex_params: BTreeSet<LoweredLocalId>,
     pub local_symbols: BTreeMap<SymbolId, LoweredLocalId>,
@@ -762,6 +765,7 @@ impl LoweredRoutine {
             source_unit_id: None,
             signature: None,
             receiver_type: None,
+            linear_receiver: None,
             params: Vec::new(),
             mutex_params: BTreeSet::new(),
             local_symbols: BTreeMap::new(),

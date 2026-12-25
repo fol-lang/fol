@@ -82,9 +82,20 @@ pub(crate) fn type_inner_place_access(
             TypecheckErrorKind::Ownership,
             "a weak pointer 'ptr[weak, T]' cannot be accessed directly; upgrade it with '[upg]' to 'opt[ptr[shared, T]]' first",
         )),
-        Some(CheckedType::Pointer { target, .. }) => Ok(TypedExpr::value(*target)),
-        Some(CheckedType::Optional { inner }) => Ok(TypedExpr::value(*inner)),
-        Some(CheckedType::Error { inner: Some(inner) }) => Ok(TypedExpr::value(*inner)),
+        Some(CheckedType::Pointer { target, .. }) => {
+            let target = *target;
+            if super::bindings::ownership_moves_on_transfer(typed, target) {
+                super::bindings::intern_views(typed, container_type, target);
+            }
+            Ok(TypedExpr::value(target))
+        }
+        Some(CheckedType::Optional { inner } | CheckedType::Error { inner: Some(inner) }) => {
+            let inner = *inner;
+            if super::bindings::ownership_moves_on_transfer(typed, inner) {
+                super::bindings::intern_views(typed, container_type, inner);
+            }
+            Ok(TypedExpr::value(inner))
+        }
         Some(CheckedType::Error { inner: None }) => Err(with_node_origin(
             resolved,
             container,

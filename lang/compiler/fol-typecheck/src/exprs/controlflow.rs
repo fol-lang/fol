@@ -15,6 +15,22 @@ use super::{
 };
 use super::{TypeContext, TypedExpr};
 
+/// Whether an `on(v)` arm only looks at its payload: the scrutinee is a borrow,
+/// or a field or element that its owner keeps.
+fn scrutinee_keeps_payload(
+    typed: &TypedProgram,
+    scrutinee: &AstNode,
+    selector_type: crate::CheckedTypeId,
+) -> bool {
+    matches!(
+        typed.type_table().get(selector_type),
+        Some(crate::CheckedType::Borrowed { .. })
+    ) || matches!(
+        super::helpers::strip_comments(scrutinee),
+        AstNode::FieldAccess { .. } | AstNode::IndexAccess { .. }
+    )
+}
+
 pub(crate) fn type_when(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,
@@ -163,12 +179,28 @@ pub(crate) fn type_when(
                         ));
                     }
                 };
-                decls::record_symbol_type(typed, symbol, payload_type)?;
+                let moves = super::bindings::ownership_moves_on_transfer(typed, payload_type);
+                let viewed = moves && scrutinee_keeps_payload(typed, expr, selector_type);
+                let binding_type = if viewed {
+                    super::bindings::intern_views(typed, selector_type, payload_type)
+                } else {
+                    payload_type
+                };
+                decls::record_symbol_type(typed, symbol, binding_type)?;
                 let body_context = TypeContext {
                     scope_id: on_scope,
                     ..context
                 };
                 let body_entry_flow = typed.ownership_flow_state();
+                if moves && !viewed {
+                    super::bindings::track_value_transfer(
+                        typed,
+                        resolved,
+                        context,
+                        Some(expr),
+                        selector_type,
+                    )?;
+                }
                 let body_type = type_body_with_expectation(
                     typed,
                     resolved,
@@ -979,7 +1011,11 @@ pub(crate) fn type_loop(
                 )?
                 .required_value("loop iterable does not have a type")?;
                 let element_type = iterable_element_type(typed, iterable_type)?;
-                if super::bindings::ownership_moves_on_transfer(typed, iterable_type) {
+                let collection_type = match typed.type_table().get(iterable_type) {
+                    Some(crate::CheckedType::Borrowed { inner, .. }) => *inner,
+                    _ => iterable_type,
+                };
+                if super::bindings::ownership_moves_on_transfer(typed, collection_type) {
                     return Err(with_node_origin(
                         resolved,
                         iterable,

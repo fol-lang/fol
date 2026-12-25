@@ -521,7 +521,28 @@ impl LoweredWorkspace {
     pub fn monomorphize_all_generics(&self) -> crate::LoweringResult<Self> {
         let mut packages = self.packages.clone();
         let mut type_table = self.type_table.clone();
+        let finished: std::collections::BTreeSet<_> = packages
+            .values()
+            .flat_map(|package| package.routine_decls.keys().copied())
+            .collect();
         crate::mono::monomorphize_all_generic_routines(&mut packages, &mut type_table)?;
+        let mut next_routine_index = packages
+            .values()
+            .flat_map(|package| {
+                package
+                    .routine_decls
+                    .keys()
+                    .chain(package.generic_routines.keys())
+            })
+            .map(|id| id.0 + 1)
+            .max()
+            .unwrap_or(0);
+        crate::finalize::insert_finalizers(
+            &mut packages,
+            &mut type_table,
+            &mut next_routine_index,
+            &finished,
+        )?;
         crate::session::prune_unused_synthetic_type_decls(&mut packages, &type_table);
         let result = Self::new(
             self.entry_identity.clone(),

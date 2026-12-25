@@ -140,6 +140,12 @@ impl LoweringSession {
                 package.program.resolved().symbol(symbol)?.origin.clone()
             },
         )?;
+        crate::finalize::insert_finalizers(
+            &mut packages,
+            &mut type_table,
+            &mut next_routine_index,
+            &std::collections::BTreeSet::new(),
+        )?;
         prune_unused_synthetic_type_decls(&mut packages, &type_table);
 
         let source_map = build_workspace_source_map(&self.typed, &packages);

@@ -457,9 +457,11 @@ pub(crate) fn type_contains_fin(typed: &TypedProgram, type_id: CheckedTypeId) ->
                 }) => {
                     contains(typed, *key_type, visiting) || contains(typed, *value_type, visiting)
                 }
-                Some(CheckedType::Optional { inner }) | Some(CheckedType::Owned { inner }) => {
-                    contains(typed, *inner, visiting)
-                }
+                Some(
+                    CheckedType::Optional { inner }
+                    | CheckedType::Owned { inner }
+                    | CheckedType::Error { inner: Some(inner) },
+                ) => contains(typed, *inner, visiting),
                 _ => false,
             }
         };
@@ -668,7 +670,11 @@ pub(crate) fn type_has_nested_fin(typed: &TypedProgram, type_id: CheckedTypeId) 
                         !typed.type_resolves_to_fin(*part) && type_contains_fin(typed, *part)
                     });
                 }
-                Some(CheckedType::Optional { inner }) | Some(CheckedType::Owned { inner }) => {
+                Some(
+                    CheckedType::Optional { inner }
+                    | CheckedType::Owned { inner }
+                    | CheckedType::Error { inner: Some(inner) },
+                ) => {
                     let inner = *inner;
                     return !typed.type_resolves_to_fin(inner) && type_contains_fin(typed, inner);
                 }
@@ -680,6 +686,69 @@ pub(crate) fn type_has_nested_fin(typed: &TypedProgram, type_id: CheckedTypeId) 
     walk(typed, type_id, &mut BTreeSet::new())
 }
 
+/// Whether a value of `type_id` holds a `fin` value behind a shared or weak
+/// pointer.
+fn type_shares_fin(typed: &TypedProgram, type_id: CheckedTypeId) -> bool {
+    fn shares(
+        typed: &TypedProgram,
+        type_id: CheckedTypeId,
+        visited: &mut BTreeSet<CheckedTypeId>,
+    ) -> bool {
+        if !visited.insert(type_id) {
+            return false;
+        }
+        if let Some(apparent) = typed.apparent_type_override(type_id) {
+            return shares(typed, apparent, visited);
+        }
+        let parts: Vec<CheckedTypeId> = match typed.type_table().get(type_id) {
+            Some(CheckedType::Pointer { raw: true, .. }) => return false,
+            Some(CheckedType::Pointer {
+                target,
+                shared,
+                weak,
+                ..
+            }) => {
+                if (*shared || *weak) && type_contains_fin(typed, *target) {
+                    return true;
+                }
+                vec![*target]
+            }
+            Some(CheckedType::Declared { symbol, args, .. }) => typed
+                .typed_symbol(*symbol)
+                .and_then(|symbol| symbol.declared_type)
+                .into_iter()
+                .chain(args.iter().copied())
+                .collect(),
+            Some(CheckedType::Record { fields }) => fields.values().copied().collect(),
+            Some(CheckedType::Entry { variants }) => variants.values().flatten().copied().collect(),
+            Some(CheckedType::Set { member_types }) => member_types.clone(),
+            Some(CheckedType::Map {
+                key_type,
+                value_type,
+            }) => vec![*key_type, *value_type],
+            Some(
+                CheckedType::Array {
+                    element_type: inner,
+                    ..
+                }
+                | CheckedType::Vector {
+                    element_type: inner,
+                }
+                | CheckedType::Sequence {
+                    element_type: inner,
+                }
+                | CheckedType::Optional { inner }
+                | CheckedType::Owned { inner }
+                | CheckedType::Error { inner: Some(inner) },
+            ) => vec![*inner],
+            _ => Vec::new(),
+        };
+        parts.into_iter().any(|part| shares(typed, part, visited))
+    }
+
+    typed.has_fin_types() && shares(typed, type_id, &mut BTreeSet::new())
+}
+
 /// Reject a storage position that would swallow a nested `fin` value. Silently
 /// skipping a finalizer is worse than refusing the program: the source reads as
 /// if the resource is released (V3_MEM §6).
@@ -689,13 +758,19 @@ pub(crate) fn reject_nested_fin_storage(
     origin: Option<SyntaxOrigin>,
     subject: &str,
 ) -> Result<(), TypecheckError> {
-    if !type_has_nested_fin(typed, type_id) {
+    let message = if type_shares_fin(typed, type_id) {
+        format!(
+            "{subject} holds a 'fin' value behind a shared pointer in '{}'; its finalizer would never run, because no single scope owns a shared value — own it through 'ptr[T]' or a plain binding, and lend it with '[bor]'",
+            describe_type(typed, type_id)
+        )
+    } else if type_has_nested_fin(typed, type_id) {
+        format!(
+            "{subject} holds a 'fin' value buried inside '{}'; a 'fin' binding, record field, or container *element* is finalized at scope exit, but reaching one nested deeper than that — inside a container's element, an entry variant, or a generic argument — would need a per-element walk the compiler cannot emit, so the finalizer would never run — hold the 'fin' value directly, or give it its own binding and transfer it with '[mov]'",
+            describe_type(typed, type_id)
+        )
+    } else {
         return Ok(());
-    }
-    let message = format!(
-        "{subject} holds a 'fin' value buried inside '{}'; a 'fin' binding, record field, or container *element* is finalized at scope exit, but reaching one nested deeper than that — inside a container's element, an entry variant, or a generic argument — would need a per-element walk the compiler cannot emit, so the finalizer would never run — hold the 'fin' value directly, or give it its own binding and transfer it with '[mov]'",
-        describe_type(typed, type_id)
-    );
+    };
     Err(match origin {
         Some(origin) => {
             TypecheckError::with_origin(TypecheckErrorKind::Unsupported, message, origin)
@@ -1151,7 +1226,7 @@ pub(crate) fn origin_for(
 /// anonymously, so they are located through the references recorded inside
 /// the body; bodies that declare bindings are found via the declared symbol's
 /// scope instead.
-pub(crate) fn inline_body_block_scope(
+pub fn inline_body_block_scope(
     resolved: &ResolvedProgram,
     source_unit_id: SourceUnitId,
     parent_scope_id: ScopeId,

@@ -1,4 +1,3 @@
-use super::body::lower_body_sequence;
 use super::calls::{
     lower_dot_intrinsic_call, lower_function_call, lower_keyword_intrinsic_expression,
     lower_pipe_or_expression, reference_type_id, resolve_method_target, resolve_reference_symbol,
@@ -7,7 +6,7 @@ use super::containers::{
     apply_expected_shell_wrap, field_access_type, index_access_type, lower_container_literal,
     lower_nil_literal, lower_record_initializer, slice_access_type,
 };
-use super::cursor::{DeferScopeKind, LoweredValue, RoutineCursor, WorkspaceDeclIndex};
+use super::cursor::{LoweredValue, RoutineCursor, WorkspaceDeclIndex};
 use super::flow::lower_when_expression;
 use super::helpers::{
     describe_binary_operator, describe_unary_operator, literal_type_id, lower_assignment_target,
@@ -1222,20 +1221,14 @@ fn lower_expression_observed_inner(
                 target_type,
                 value,
             )?;
-            let assigned = lower_assignment_target(
+            lower_assignment_target(
                 typed_package,
                 current_identity,
                 decl_index,
                 cursor,
                 target,
                 lowered_value,
-            )?;
-            if let Some(symbol) = target_symbol {
-                if matches!(target.as_ref(), AstNode::Identifier { .. }) {
-                    cursor.mark_symbol_reassigned(symbol.id)?;
-                }
-            }
-            Ok(assigned)
+            )
         }
         AstNode::FunctionCall {
             surface: CallSurface::DotIntrinsic,
@@ -1643,7 +1636,21 @@ fn lower_expression_observed_inner(
                     },
                 );
             }
-            let base = direct_local_identifier_value(typed_package, cursor, object).map_or_else(
+            let direct = match direct_local_identifier_value(typed_package, cursor, object) {
+                Some(local) => Some(local),
+                None => lower_observed_payload(
+                    typed_package,
+                    type_table,
+                    checked_type_map,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    source_unit_id,
+                    scope_id,
+                    object,
+                )?,
+            };
+            let base = direct.map_or_else(
                 || {
                     lower_expression(
                         typed_package,
@@ -1846,28 +1853,6 @@ fn lower_expression_observed_inner(
                     result_type,
                 );
             }
-            if cursor.routine.local_symbols.contains_key(&symbol_id) {
-                if let Some(origin) = typed_package
-                    .program
-                    .resolved()
-                    .syntax_index()
-                    .origin(syntax_id)
-                {
-                    if let Some(file) = origin.file.as_deref() {
-                        if typed_package
-                            .program
-                            .moved_binding_origin_at(symbol_id, file, origin.line, origin.column)
-                            .is_some_and(|moved| {
-                                moved.file.as_deref() == Some(file)
-                                    && moved.line == origin.line
-                                    && moved.column == origin.column
-                            })
-                        {
-                            cursor.mark_symbol_moved(symbol_id)?;
-                        }
-                    }
-                }
-            }
             cursor.lower_identifier_reference(
                 current_identity,
                 decl_index,
@@ -1965,28 +1950,6 @@ fn lower_expression_observed_inner(
                     crate::control::LoweredOperand::Int(constant.value),
                     result_type,
                 );
-            }
-            if cursor.routine.local_symbols.contains_key(&symbol_id) {
-                if let Some(origin) = typed_package
-                    .program
-                    .resolved()
-                    .syntax_index()
-                    .origin(syntax_id)
-                {
-                    if let Some(file) = origin.file.as_deref() {
-                        if typed_package
-                            .program
-                            .moved_binding_origin_at(symbol_id, file, origin.line, origin.column)
-                            .is_some_and(|moved| {
-                                moved.file.as_deref() == Some(file)
-                                    && moved.line == origin.line
-                                    && moved.column == origin.column
-                            })
-                        {
-                            cursor.mark_symbol_moved(symbol_id)?;
-                        }
-                    }
-                }
             }
             cursor.lower_identifier_reference(
                 current_identity,
@@ -2217,7 +2180,11 @@ fn lower_expression_observed_inner(
                 .and_then(|checked| typed_package.program.type_table().get(checked))
                 .is_some_and(|checked| {
                     matches!(checked, fol_typecheck::CheckedType::Pointer { .. })
-                });
+                })
+                || validate_local_place_path(typed_package, type_table, decl_index, cursor, container)
+                    .is_some_and(|(_, _, type_id)| {
+                        matches!(type_table.get(type_id), Some(LoweredType::Pointer { .. }))
+                    });
             if container_is_pointer {
                 lower_pointer_deref(
                     typed_package,
@@ -2319,6 +2286,95 @@ fn borrow_operand(node: &AstNode) -> &AstNode {
         } if options.contains(&fol_parser::ast::OwnershipOption::Borrow) => borrow_operand(operand),
         other => other,
     }
+}
+
+/// Lower `place[]` for a field read through it, which leaves the payload with
+/// the shell or pointer that holds it.
+#[allow(clippy::too_many_arguments)]
+fn lower_observed_payload(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    node: &AstNode,
+) -> Result<Option<LoweredValue>, LoweringError> {
+    let AstNode::PatternAccess { container, .. } = borrow_operand(node) else {
+        return Ok(None);
+    };
+    let borrow_of = |inner| {
+        type_table.find(&LoweredType::Borrowed {
+            inner,
+            mutable: false,
+        })
+    };
+    let Some((_, _, shell_type)) =
+        validate_local_place_path(typed_package, type_table, decl_index, cursor, container)
+    else {
+        return Ok(None);
+    };
+    let payload_type = match type_table.get(shell_type) {
+        Some(
+            LoweredType::Optional { inner }
+            | LoweredType::Error { inner: Some(inner) }
+            | LoweredType::Pointer { target: inner, .. },
+        ) => *inner,
+        _ => return Ok(None),
+    };
+    let through_pointer = matches!(
+        type_table.get(shell_type),
+        Some(LoweredType::Pointer { .. })
+    );
+    let observed_type = if through_pointer {
+        Some(payload_type)
+    } else {
+        borrow_of(payload_type)
+    };
+    let (Some(shell_view), Some(type_id)) = (borrow_of(shell_type), observed_type) else {
+        return Ok(None);
+    };
+    let Some((owner, path, _)) = lower_local_place_path(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        container,
+    )?
+    else {
+        return Ok(None);
+    };
+    let shell = cursor.allocate_local(shell_view, None);
+    cursor.push_instr(
+        Some(shell),
+        LoweredInstrKind::ConstructBorrow {
+            type_id: shell_view,
+            owner,
+            path,
+            mutable: false,
+        },
+    )?;
+    let kind = if through_pointer {
+        LoweredInstrKind::DerefPointer {
+            pointer: shell,
+            consuming: false,
+        }
+    } else {
+        LoweredInstrKind::UnwrapShell { operand: shell }
+    };
+    let payload = cursor.allocate_local(type_id, None);
+    cursor.push_instr(Some(payload), kind)?;
+    Ok(Some(LoweredValue {
+        local_id: payload,
+        type_id,
+        recoverable_error_type: None,
+    }))
 }
 
 enum RawPlaceStep<'a> {
@@ -3085,7 +3141,7 @@ pub(crate) fn lower_anonymous_routine(
     let mut anon_cursor = RoutineCursor::new(&mut anon_routine, entry_block);
     anon_cursor.next_routine_index = cursor.next_routine_index;
     anon_cursor.place = cursor.place.clone();
-    anon_cursor.routine.body_result = lower_body_sequence(
+    anon_cursor.routine.body_result = super::body::lower_value_sequence(
         typed_package,
         type_table,
         checked_type_map,
@@ -3095,7 +3151,6 @@ pub(crate) fn lower_anonymous_routine(
         source_unit_id,
         scope_id,
         body,
-        DeferScopeKind::Ordinary,
     )?
     .map(|value| value.local_id);
     if !anon_cursor.current_block_terminated()? && lowered_return_type.is_none() {
@@ -3117,7 +3172,7 @@ pub(crate) fn lower_anonymous_routine(
         for (capture, (_, capture_type, capture_name)) in
             captures.iter().zip(capture_lowered_types.iter())
         {
-            let (outer_symbol, outer_local) = super::calls::resolve_capture_outer_local(
+            let outer_local = super::calls::resolve_capture_outer_local(
                 typed_package,
                 cursor,
                 enclosing_scope_id,
@@ -3129,9 +3184,6 @@ pub(crate) fn lower_anonymous_routine(
                     format!("closure capture '{capture_name}' does not retain an outer local"),
                 )
             })?;
-            if capture.operation == Some(fol_parser::ast::OwnershipOption::Move) {
-                cursor.mark_symbol_moved(outer_symbol)?;
-            }
             let env_local = cursor.allocate_local(*capture_type, None);
             cursor.push_instr(
                 Some(env_local),
@@ -3426,7 +3478,6 @@ fn lower_short_circuit_expression(
         else_block,
     })?;
 
-    let fin_before_right = cursor.snapshot_fin_state();
     cursor.switch_block(right_block)?;
     let right_value = lower_expression_observed(
         typed_package,
@@ -3442,12 +3493,7 @@ fn lower_short_circuit_expression(
     )?;
     let right_value =
         apply_expected_shell_wrap(type_table, decl_index, cursor, Some(bool_type), right_value)?;
-    let mut fin_at_join = Some(fin_before_right.clone());
     if !cursor.current_block_terminated()? {
-        super::cursor::PathFinState::merge_fallthrough(
-            &mut fin_at_join,
-            &cursor.snapshot_fin_state(),
-        );
         cursor.push_instr(
             None,
             LoweredInstrKind::StoreLocal {
@@ -3457,7 +3503,6 @@ fn lower_short_circuit_expression(
         )?;
         cursor.terminate_current_block(crate::LoweredTerminator::Jump { target: join_block })?;
     }
-    cursor.restore_fin_state(fin_at_join.unwrap_or(fin_before_right));
 
     cursor.switch_block(join_block)?;
     Ok(LoweredValue {
@@ -4062,36 +4107,12 @@ fn lower_finalize_op(
         scope_id,
         operand,
     )?;
-    let (_callee_identity, callee) = super::calls::resolve_method_target(
-        typed_package,
-        checked_type_map,
-        current_identity,
-        decl_index,
-        "finalize",
-        value.type_id,
-        None,
-    )?;
     cursor.push_instr(
         None,
-        LoweredInstrKind::Call {
-            callee,
-            args: vec![value.local_id],
-            error_type: None,
+        LoweredInstrKind::DropLocal {
+            local: value.local_id,
         },
     )?;
-    // The value is spent. Remember the BINDING it came from -- the operand
-    // lowers through a temp, so the temp's id says nothing about what the scope
-    // exit will try to finalize. A sibling arm that never ran `[fin]` still
-    // finalizes at its own exit, which is why this is restored when an arm ends.
-    if let AstNode::Identifier { syntax_id, name } = operand {
-        let symbol = resolve_reference_symbol(
-            typed_package,
-            *syntax_id,
-            ReferenceKind::Identifier,
-            name.as_str(),
-        )?;
-        cursor.mark_symbol_early_finalized(symbol.id)?;
-    }
     // `[fin]value` yields nothing usable; the value is returned only so the
     // statement position has a well-formed (and immediately discarded) result.
     Ok(value)
@@ -4122,6 +4143,12 @@ fn lower_pointer_address(
         operand,
     )?;
     let pointer_type = expected_type
+        .map(|type_id| match type_table.get(type_id) {
+            Some(LoweredType::Optional { inner } | LoweredType::Error { inner: Some(inner) }) => {
+                *inner
+            }
+            _ => type_id,
+        })
         .filter(|type_id| matches!(type_table.get(*type_id), Some(LoweredType::Pointer { .. })))
         .or_else(|| {
             type_table.find(&LoweredType::Pointer {

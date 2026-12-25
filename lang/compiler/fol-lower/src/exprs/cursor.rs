@@ -45,30 +45,9 @@ pub(crate) struct DeferredBody {
     pub scope_id: fol_resolver::ScopeId,
     pub body: Vec<AstNode>,
     pub error_only: bool,
-}
-
-/// A `fin` local that must run its custom finalizer at scope exit (V3_MEM §6),
-/// unless the value has been moved out of its declaring scope (then its new
-/// owner finalizes it). `symbol` lets scope-exit lowering consult the typed
-/// move state to skip a moved-out local.
-#[derive(Debug, Clone)]
-pub(crate) struct FinalizeEntry {
-    pub local: LoweredLocalId,
-    pub symbol: SymbolId,
-    pub callee: LoweredRoutineId,
-    pub secondary_callee: Option<LoweredRoutineId>,
-    /// Field names from the local down to the `fin` value, empty when the local
-    /// *is* the value. A record holding a `fin` field is finalized through this
-    /// path at scope exit: the field is read out and consumed, which is why the
-    /// holder's structural lexical drop is suppressed (the partial move makes a
-    /// whole-value drop invalid).
-    pub path: Vec<String>,
-    /// Set when the value at the end of `path` is a container: its elements are
-    /// finalized by iteration rather than a direct call.
-    pub form: Option<crate::FinalizeEachForm>,
-    /// Set when the value at the end of `path` is a channel handle: the messages
-    /// nobody received are taken out and finalized one by one.
-    pub messages: bool,
+    /// The outer bindings that the block took by value, with the local that
+    /// holds each one for it.
+    pub captured: Vec<(SymbolId, LoweredLocalId)>,
 }
 
 #[derive(Debug, Clone)]
@@ -76,8 +55,9 @@ pub(crate) struct ActiveDeferScope {
     pub kind: DeferScopeKind,
     pub entries: Vec<DeferredBody>,
     pub mutex_guards: Vec<LoweredLocalId>,
-    pub finalizations: Vec<FinalizeEntry>,
     pub lexical_drops: Vec<LoweredLocalId>,
+    /// The first local that the running statement of this scope may allocate.
+    pub statement_from: usize,
 }
 
 #[derive(Debug, Default)]
@@ -95,6 +75,8 @@ pub(crate) struct WorkspaceDeclIndex<'a> {
     alias_targets: BTreeMap<(PackageIdentity, SymbolId), LoweredTypeId>,
     record_fields: BTreeMap<(PackageIdentity, SymbolId, String), LoweredTypeId>,
     record_runtime_types: BTreeMap<(PackageIdentity, SymbolId), LoweredTypeId>,
+    has_finalizers: std::cell::OnceCell<bool>,
+    finalizer_owners: std::cell::RefCell<BTreeMap<LoweredTypeId, bool>>,
 }
 
 impl<'a> WorkspaceDeclIndex<'a> {
@@ -407,6 +389,30 @@ impl<'a> WorkspaceDeclIndex<'a> {
         type_id
     }
 
+    /// Whether releasing a value of `type_id` may run a finalizer.
+    pub(crate) fn owns_finalizer(
+        &self,
+        type_table: &crate::LoweredTypeTable,
+        type_id: LoweredTypeId,
+    ) -> bool {
+        if !*self
+            .has_finalizers
+            .get_or_init(|| crate::finalize::has_finalizers(type_table))
+        {
+            return false;
+        }
+        if let Some(known) = self.finalizer_owners.borrow().get(&type_id) {
+            return *known;
+        }
+        let owns = crate::finalize::owns_finalizer(
+            type_table,
+            &|id| self.resolve_named(type_table, id),
+            type_id,
+        );
+        self.finalizer_owners.borrow_mut().insert(type_id, owns);
+        owns
+    }
+
     pub(crate) fn alias_target(
         &self,
         identity: &PackageIdentity,
@@ -520,74 +526,18 @@ pub(crate) struct RoutineCursor<'a> {
     next_instr_index: usize,
     next_block_index: usize,
     pub(crate) loop_exit_blocks: Vec<LoweredBlockId>,
-    loop_break_fin: Vec<Option<PathFinState>>,
     pub(crate) defer_scopes: Vec<ActiveDeferScope>,
     pub(crate) anonymous_routines: Vec<LoweredRoutine>,
     pub(crate) next_routine_index: usize,
-    /// Bindings already consumed by an explicit `[fin]value` on the current path.
-    pub(crate) early_finalized: std::collections::BTreeSet<SymbolId>,
-    /// Bindings moved out of their local slot on the current path.
-    pub(crate) moved_symbols: std::collections::BTreeSet<SymbolId>,
-    /// Bindings consumed on some merged predecessor paths but live on others.
-    pub(crate) maybe_consumed: std::collections::BTreeSet<SymbolId>,
-    /// Per-binding runtime `bol` drop-flag local (`true` while live).
-    pub(crate) fin_drop_flags: std::collections::BTreeMap<SymbolId, LoweredLocalId>,
+    /// Locals whose cleanup belongs to the next scope that opens.
+    next_scope_drops: Vec<LoweredLocalId>,
+    /// The error type of each local that holds a still-wrapped result.
+    carriers: BTreeMap<LoweredLocalId, LoweredTypeId>,
     /// Set for a block or statement whose value is taken, with the type that
     /// the value has to have where one is known.
     pub(crate) taken_value: Option<Option<LoweredTypeId>>,
     /// Where the code that is being lowered stands in the source.
     pub(crate) place: Option<SourcePlace>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct PathFinState {
-    pub(crate) early_finalized: std::collections::BTreeSet<SymbolId>,
-    pub(crate) moved_symbols: std::collections::BTreeSet<SymbolId>,
-    pub(crate) maybe_consumed: std::collections::BTreeSet<SymbolId>,
-}
-
-impl PathFinState {
-    pub(crate) fn is_definitely_consumed(&self, symbol: &SymbolId) -> bool {
-        !self.maybe_consumed.contains(symbol)
-            && (self.early_finalized.contains(symbol) || self.moved_symbols.contains(symbol))
-    }
-
-    pub(crate) fn merge_fallthrough(acc: &mut Option<Self>, branch: &Self) {
-        match acc {
-            None => *acc = Some(branch.clone()),
-            Some(existing) => {
-                let mut all_symbols = std::collections::BTreeSet::new();
-                all_symbols.extend(existing.early_finalized.iter().copied());
-                all_symbols.extend(existing.moved_symbols.iter().copied());
-                all_symbols.extend(existing.maybe_consumed.iter().copied());
-                all_symbols.extend(branch.early_finalized.iter().copied());
-                all_symbols.extend(branch.moved_symbols.iter().copied());
-                all_symbols.extend(branch.maybe_consumed.iter().copied());
-
-                let mut next_early = std::collections::BTreeSet::new();
-                let mut next_moved = std::collections::BTreeSet::new();
-                let mut next_maybe = std::collections::BTreeSet::new();
-                for symbol in all_symbols {
-                    if existing.is_definitely_consumed(&symbol)
-                        && branch.is_definitely_consumed(&symbol)
-                    {
-                        if existing.moved_symbols.contains(&symbol)
-                            && branch.moved_symbols.contains(&symbol)
-                        {
-                            next_moved.insert(symbol);
-                        } else {
-                            next_early.insert(symbol);
-                        }
-                    } else {
-                        next_maybe.insert(symbol);
-                    }
-                }
-                existing.early_finalized = next_early;
-                existing.moved_symbols = next_moved;
-                existing.maybe_consumed = next_maybe;
-            }
-        }
-    }
 }
 
 impl<'a> RoutineCursor<'a> {
@@ -599,15 +549,12 @@ impl<'a> RoutineCursor<'a> {
             routine,
             block_id,
             loop_exit_blocks: Vec::new(),
-            loop_break_fin: Vec::new(),
             defer_scopes: Vec::new(),
-            early_finalized: std::collections::BTreeSet::new(),
-            moved_symbols: std::collections::BTreeSet::new(),
-            maybe_consumed: std::collections::BTreeSet::new(),
-            fin_drop_flags: std::collections::BTreeMap::new(),
             taken_value: None,
             anonymous_routines: Vec::new(),
             next_routine_index: 0,
+            next_scope_drops: Vec::new(),
+            carriers: BTreeMap::new(),
             place: None,
         }
     }
@@ -631,77 +578,6 @@ impl<'a> RoutineCursor<'a> {
             Some(place) => self.place.replace(place),
             None => self.place.clone(),
         }
-    }
-
-    pub(crate) fn snapshot_fin_state(&self) -> PathFinState {
-        PathFinState {
-            early_finalized: self.early_finalized.clone(),
-            moved_symbols: self.moved_symbols.clone(),
-            maybe_consumed: self.maybe_consumed.clone(),
-        }
-    }
-
-    pub(crate) fn restore_fin_state(&mut self, state: PathFinState) {
-        self.early_finalized = state.early_finalized;
-        self.moved_symbols = state.moved_symbols;
-        self.maybe_consumed = state.maybe_consumed;
-    }
-
-    pub(crate) fn is_definitely_consumed(&self, symbol: &SymbolId) -> bool {
-        !self.maybe_consumed.contains(symbol)
-            && (self.early_finalized.contains(symbol) || self.moved_symbols.contains(symbol))
-    }
-
-    fn set_fin_drop_flag(&mut self, symbol: SymbolId, live: bool) -> Result<(), LoweringError> {
-        let Some(flag_local) = self.fin_drop_flags.get(&symbol).copied() else {
-            return Ok(());
-        };
-        if self.current_block_terminated()? {
-            return Ok(());
-        }
-        let Some(bool_type) = self
-            .routine
-            .locals
-            .get(flag_local)
-            .and_then(|local| local.type_id)
-        else {
-            return Ok(());
-        };
-        let flag_val = self.allocate_local(bool_type, None);
-        self.push_instr(
-            Some(flag_val),
-            LoweredInstrKind::Const(crate::LoweredOperand::Bool(live)),
-        )?;
-        self.push_instr(
-            None,
-            LoweredInstrKind::StoreLocal {
-                local: flag_local,
-                value: flag_val,
-            },
-        )?;
-        Ok(())
-    }
-
-    pub(crate) fn mark_symbol_moved(&mut self, symbol: SymbolId) -> Result<(), LoweringError> {
-        self.moved_symbols.insert(symbol);
-        self.maybe_consumed.remove(&symbol);
-        self.set_fin_drop_flag(symbol, false)
-    }
-
-    pub(crate) fn mark_symbol_early_finalized(
-        &mut self,
-        symbol: SymbolId,
-    ) -> Result<(), LoweringError> {
-        self.early_finalized.insert(symbol);
-        self.maybe_consumed.remove(&symbol);
-        self.set_fin_drop_flag(symbol, false)
-    }
-
-    pub(crate) fn mark_symbol_reassigned(&mut self, symbol: SymbolId) -> Result<(), LoweringError> {
-        self.moved_symbols.remove(&symbol);
-        self.early_finalized.remove(&symbol);
-        self.maybe_consumed.remove(&symbol);
-        self.set_fin_drop_flag(symbol, true)
     }
 
     /// Where the current block ends right now, so instructions appended after
@@ -761,19 +637,10 @@ impl<'a> RoutineCursor<'a> {
 
     pub(crate) fn push_loop_exit(&mut self, block_id: LoweredBlockId) {
         self.loop_exit_blocks.push(block_id);
-        self.loop_break_fin.push(None);
     }
 
-    pub(crate) fn pop_loop_exit_with_fin(&mut self) -> Option<PathFinState> {
+    pub(crate) fn pop_loop_exit(&mut self) {
         self.loop_exit_blocks.pop();
-        self.loop_break_fin.pop().flatten()
-    }
-
-    pub(crate) fn record_loop_break_fin(&mut self) {
-        let state = self.snapshot_fin_state();
-        if let Some(slot) = self.loop_break_fin.last_mut() {
-            PathFinState::merge_fallthrough(slot, &state);
-        }
     }
 
     pub(crate) fn current_loop_exit(&self) -> Option<LoweredBlockId> {
@@ -785,8 +652,8 @@ impl<'a> RoutineCursor<'a> {
             kind,
             entries: Vec::new(),
             mutex_guards: Vec::new(),
-            finalizations: Vec::new(),
-            lexical_drops: Vec::new(),
+            lexical_drops: std::mem::take(&mut self.next_scope_drops),
+            statement_from: self.next_local_index,
         });
     }
 
@@ -822,6 +689,7 @@ impl<'a> RoutineCursor<'a> {
         scope_id: fol_resolver::ScopeId,
         body: &[AstNode],
         error_only: bool,
+        captured: Vec<(SymbolId, LoweredLocalId)>,
     ) -> Result<(), LoweringError> {
         let Some(scope) = self.defer_scopes.last_mut() else {
             return Err(LoweringError::with_kind(
@@ -834,6 +702,7 @@ impl<'a> RoutineCursor<'a> {
             scope_id,
             body: body.to_vec(),
             error_only,
+            captured,
         });
         Ok(())
     }
@@ -852,38 +721,68 @@ impl<'a> RoutineCursor<'a> {
         Ok(())
     }
 
-    pub(crate) fn register_finalization(
+    /// Releases `local` at the exit of the current scope, when its type needs it.
+    pub(crate) fn register_cleanup(
         &mut self,
         type_table: &crate::LoweredTypeTable,
-        entry: FinalizeEntry,
+        decl_index: &WorkspaceDeclIndex,
+        local: LoweredLocalId,
+        type_id: LoweredTypeId,
     ) -> Result<(), LoweringError> {
-        let symbol = entry.symbol;
-        let already_in_scope = self
-            .defer_scopes
-            .last()
-            .is_some_and(|scope| scope.finalizations.iter().any(|e| e.symbol == symbol));
-        let Some(scope) = self.defer_scopes.last_mut() else {
-            return Err(LoweringError::with_kind(
-                LoweringErrorKind::InvalidInput,
-                "fin local registration requires an active lexical scope",
-            ));
-        };
-        scope.finalizations.push(entry);
-        if !already_in_scope {
-            if !self.fin_drop_flags.contains_key(&symbol) {
-                if let Some(bool_type) = type_table.find(&crate::LoweredType::Builtin(
-                    crate::LoweredBuiltinType::Bool,
-                )) {
-                    let flag_local = self.allocate_local(bool_type, None);
-                    self.fin_drop_flags.insert(symbol, flag_local);
-                }
-            }
-            self.moved_symbols.remove(&symbol);
-            self.early_finalized.remove(&symbol);
-            self.maybe_consumed.remove(&symbol);
-            self.set_fin_drop_flag(symbol, true)?;
+        if type_table.moves_on_transfer(type_id) || decl_index.owns_finalizer(type_table, type_id) {
+            self.register_lexical_drop(local)?;
         }
         Ok(())
+    }
+
+    /// Releases `local` at the exit of the next scope that opens, when its type
+    /// has a finalizer.
+    pub(crate) fn register_next_scope_cleanup(
+        &mut self,
+        type_table: &crate::LoweredTypeTable,
+        decl_index: &WorkspaceDeclIndex,
+        local: LoweredLocalId,
+        type_id: LoweredTypeId,
+    ) {
+        if decl_index.owns_finalizer(type_table, type_id) {
+            self.next_scope_drops.push(local);
+        }
+    }
+
+    /// The number of locals so far, which is where the next one goes.
+    pub(crate) fn local_mark(&self) -> usize {
+        self.next_local_index
+    }
+
+    pub(crate) fn begin_statement(&mut self) {
+        let from = self.next_local_index;
+        if let Some(scope) = self.defer_scopes.last_mut() {
+            scope.statement_from = from;
+        }
+    }
+
+    /// The unnamed locals from `from` on whose release may run a finalizer,
+    /// newest first.
+    pub(crate) fn temporaries(
+        &self,
+        type_table: &crate::LoweredTypeTable,
+        decl_index: &WorkspaceDeclIndex,
+        from: usize,
+    ) -> Vec<LoweredLocalId> {
+        (from..self.next_local_index)
+            .rev()
+            .filter_map(|index| self.routine.locals.get(LoweredLocalId(index)))
+            .filter(|local| {
+                local.name.is_none()
+                    && !self.routine.mutex_params.contains(&local.id)
+                    && local
+                        .type_id
+                        .into_iter()
+                        .chain(self.carriers.get(&local.id).copied())
+                        .any(|type_id| decl_index.owns_finalizer(type_table, type_id))
+            })
+            .map(|local| local.id)
+            .collect()
     }
 
     pub(crate) fn register_mutex_guard(
@@ -991,6 +890,18 @@ impl<'a> RoutineCursor<'a> {
                 ),
             ));
         }
+        let carried = match &kind {
+            LoweredInstrKind::Call { error_type, .. }
+            | LoweredInstrKind::CallIndirect { error_type, .. }
+            | LoweredInstrKind::ConstraintCall { error_type, .. }
+            | LoweredInstrKind::AwaitEventual { error_type, .. } => result.zip(*error_type),
+            LoweredInstrKind::StoreLocal { local, value } => self
+                .carriers
+                .get(value)
+                .map(|error_type| (*local, *error_type)),
+            _ => None,
+        };
+        self.carriers.extend(carried);
         let instr_id = self.routine.instructions.push(LoweredInstr {
             id: LoweredInstrId(self.next_instr_index),
             result,

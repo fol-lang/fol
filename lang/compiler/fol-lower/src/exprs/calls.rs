@@ -669,7 +669,6 @@ pub(crate) fn lower_pipe_or_expression(
     // Lower the fallback arm first: a recoverable arm (chained `a || b || c`)
     // re-wraps the whole expression as recoverable, which changes the join
     // carrier from the plain value to the still-wrapped recoverable.
-    let fin_before_pipe_or = cursor.snapshot_fin_state();
     cursor.switch_block(error_block)?;
     let fallback_value = lower_pipe_or_fallback(
         typed_package,
@@ -683,12 +682,6 @@ pub(crate) fn lower_pipe_or_expression(
         &observed_left,
         right,
     )?;
-    let fin_after_fallback = cursor.snapshot_fin_state();
-    let mut fin_at_join = Some(fin_before_pipe_or.clone());
-    if fallback_value.is_some() {
-        super::cursor::PathFinState::merge_fallthrough(&mut fin_at_join, &fin_after_fallback);
-    }
-    cursor.restore_fin_state(fin_before_pipe_or);
 
     let arm_recover = fallback_value
         .as_ref()
@@ -749,9 +742,6 @@ pub(crate) fn lower_pipe_or_expression(
     cursor.terminate_current_block(crate::LoweredTerminator::Jump { target: join_block })?;
 
     cursor.switch_block(join_block)?;
-    if let Some(merged) = fin_at_join {
-        cursor.restore_fin_state(merged);
-    }
     Ok(LoweredValue {
         local_id: result_local,
         type_id: observed_left.type_id,
@@ -872,8 +862,9 @@ fn lower_pipe_or_fallback(
                 .routine
                 .local_symbols
                 .insert(binding_symbol, err_local);
+            cursor.register_next_scope_cleanup(type_table, decl_index, err_local, error_type);
             cursor.taken_value = Some(Some(expected_type));
-            let value = super::body::lower_body_sequence(
+            let value = super::body::lower_value_sequence(
                 typed_package,
                 type_table,
                 checked_type_map,
@@ -883,7 +874,6 @@ fn lower_pipe_or_fallback(
                 source_unit_id,
                 handler_scope,
                 body,
-                super::cursor::DeferScopeKind::Ordinary,
             )?;
             match value {
                 Some(val) => {
@@ -900,10 +890,11 @@ fn lower_pipe_or_fallback(
             }
         }
         AstNode::Block { statements, .. } => {
-            let block_scope = super::flow::inline_body_scope(typed_package, scope_id, statements)
-                .unwrap_or(scope_id);
+            let block_scope =
+                super::flow::inline_body_scope(typed_package, source_unit_id, scope_id, statements)
+                    .unwrap_or(scope_id);
             cursor.taken_value = Some(Some(expected_type));
-            super::body::lower_body_sequence(
+            super::body::lower_value_sequence(
                 typed_package,
                 type_table,
                 checked_type_map,
@@ -913,7 +904,6 @@ fn lower_pipe_or_fallback(
                 source_unit_id,
                 block_scope,
                 statements,
-                super::cursor::DeferScopeKind::Ordinary,
             )
         }
         AstNode::FunctionCall { name, args, .. } if name == "panic" => {
@@ -1572,21 +1562,16 @@ pub(crate) fn lower_spawn_call(
             })?;
         let mut capture_args = Vec::with_capacity(captures.len());
         for (capture_index, capture) in captures.iter().enumerate() {
-            let (outer_symbol, outer_local) =
-                resolve_capture_outer_local(typed_package, cursor, scope_id, capture).ok_or_else(
-                    || {
-                        LoweringError::with_kind(
-                            LoweringErrorKind::InvalidInput,
-                            format!(
-                                "spawn capture '{}' does not retain an outer local",
-                                capture.name
-                            ),
-                        )
-                    },
-                )?;
-            if capture.operation == Some(fol_parser::ast::OwnershipOption::Move) {
-                cursor.mark_symbol_moved(outer_symbol)?;
-            }
+            let outer_local = resolve_capture_outer_local(typed_package, cursor, scope_id, capture)
+                .ok_or_else(|| {
+                    LoweringError::with_kind(
+                        LoweringErrorKind::InvalidInput,
+                        format!(
+                            "spawn capture '{}' does not retain an outer local",
+                            capture.name
+                        ),
+                    )
+                })?;
             let capture_type = cursor
                 .anonymous_routines
                 .iter()
@@ -2447,7 +2432,7 @@ pub(crate) fn resolve_capture_outer_local(
     cursor: &RoutineCursor<'_>,
     enclosing_scope: ScopeId,
     capture: &fol_parser::ast::RoutineCapture,
-) -> Option<(fol_resolver::SymbolId, crate::LoweredLocalId)> {
+) -> Option<crate::LoweredLocalId> {
     let resolved = typed_package.program.resolved();
     if let Some(outer_symbol) = capture
         .syntax_id
@@ -2455,7 +2440,7 @@ pub(crate) fn resolve_capture_outer_local(
         .and_then(|reference| reference.resolved)
     {
         if let Some(&local_id) = cursor.routine.local_symbols.get(&outer_symbol) {
-            return Some((outer_symbol, local_id));
+            return Some(local_id);
         }
     }
     let canonical_name = fol_types::canonical_identifier_key(&capture.name);
@@ -2471,7 +2456,7 @@ pub(crate) fn resolve_capture_outer_local(
                     | SymbolKind::LabelBinding
             ) {
                 if let Some(&local_id) = cursor.routine.local_symbols.get(&symbol.id) {
-                    return Some((symbol.id, local_id));
+                    return Some(local_id);
                 }
             }
         }

@@ -379,11 +379,6 @@ pub struct TypedProgram {
     bor_env_closures: BTreeSet<SymbolId>,
     /// Symbols of ghost and proof declarations, which exec typechecking skips.
     erased_symbols: BTreeSet<SymbolId>,
-    /// Bindings whose ownership was transferred into a `dfr`/`edf` environment
-    /// by a `[mov]` capture. The delayed block runs in-frame at scope exit, so
-    /// the value never leaves the routine: its finalizer still runs here, after
-    /// the block body, even though the binding reads as moved.
-    deferred_owned_bindings: BTreeSet<SymbolId>,
     deferred_transfer_conflict: Option<DeferredTransferConflict>,
     /// Compiler-owned capability standards (`copy`/`clone`/`fin`/`send`/`share`)
     /// claimed by each type declaration via its conformance list. Structural
@@ -674,6 +669,33 @@ impl TypedProgram {
             .or_insert(origin);
     }
 
+    /// Forget that `symbol.field` was moved and return where that happened.
+    pub(crate) fn take_moved_field(
+        &mut self,
+        symbol: SymbolId,
+        field: &str,
+    ) -> Option<SyntaxOrigin> {
+        let fields = self.moved_fields.get_mut(&symbol)?;
+        let origin = fields.remove(field);
+        if fields.is_empty() {
+            self.moved_fields.remove(&symbol);
+        }
+        origin
+    }
+
+    /// Record that a moved field holds a value again.
+    pub(crate) fn mark_field_reinitialized(
+        &mut self,
+        symbol: SymbolId,
+        field: &str,
+        origin: Option<SyntaxOrigin>,
+    ) {
+        self.take_moved_field(symbol, field);
+        if let Some(origin) = origin.filter(|_| !self.moved_fields.contains_key(&symbol)) {
+            self.record_ownership_event(symbol, OwnershipEventKind::Reinitialize, origin);
+        }
+    }
+
     /// Origin at which `symbol.field` was moved, if it is currently moved.
     pub fn moved_field_origin(&self, symbol: SymbolId, field: &str) -> Option<&SyntaxOrigin> {
         self.moved_fields
@@ -826,18 +848,6 @@ impl TypedProgram {
         self.erased_symbols.contains(&symbol)
     }
 
-    /// Record that a `[mov]` capture handed `symbol` to a `dfr`/`edf`
-    /// environment. The block replays in-frame, so lowering keeps the
-    /// scope-exit finalizer for the binding instead of treating the move as a
-    /// transfer to another owner (V3_MEM §6.1).
-    pub(crate) fn mark_binding_deferred_owned(&mut self, symbol: SymbolId) {
-        self.deferred_owned_bindings.insert(symbol);
-    }
-
-    pub fn binding_owned_by_deferred_block(&self, symbol: SymbolId) -> bool {
-        self.deferred_owned_bindings.contains(&symbol)
-    }
-
     pub(crate) fn first_task_borrow(&self, symbol: SymbolId) -> Option<&TaskBorrow> {
         self.task_borrowed_bindings
             .get(&symbol)
@@ -911,7 +921,7 @@ impl TypedProgram {
     }
 
     /// Whether `type_id` resolves to a `fin`-claiming type after peeling
-    /// owned/borrowed shells and following `Declared` references to the
+    /// owned shells and following `Declared` references to the
     /// underlying declaration. A binding or receiver type is often a `Declared`
     /// reference rather than the interned record id recorded at declaration.
     pub fn type_resolves_to_fin(&self, type_id: CheckedTypeId) -> bool {
@@ -926,10 +936,7 @@ impl TypedProgram {
                 return true;
             }
             match program.type_table().get(type_id) {
-                Some(crate::CheckedType::Owned { inner })
-                | Some(crate::CheckedType::Borrowed { inner, .. }) => {
-                    resolve(program, *inner, depth + 1)
-                }
+                Some(crate::CheckedType::Owned { inner }) => resolve(program, *inner, depth + 1),
                 Some(crate::CheckedType::Declared { symbol, .. }) => program
                     .typed_symbol(*symbol)
                     .and_then(|declared| declared.declared_type)
@@ -1401,7 +1408,6 @@ impl TypedProgram {
             task_borrowed_bindings: BTreeMap::new(),
             bor_env_closures: BTreeSet::new(),
             erased_symbols: BTreeSet::new(),
-            deferred_owned_bindings: BTreeSet::new(),
             deferred_transfer_conflict: None,
             capability_claims: BTreeMap::new(),
             generic_capability_constraints: BTreeMap::new(),

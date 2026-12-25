@@ -7,6 +7,7 @@ pub mod control;
 pub mod decls;
 mod errors;
 pub mod exprs;
+mod finalize;
 pub mod ids;
 pub mod model;
 mod mono;
