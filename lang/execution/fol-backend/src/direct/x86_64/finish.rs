@@ -2,7 +2,7 @@
 
 use super::emit::RSP;
 use super::instr::wrap_body;
-use super::machine::{known_shape, optimize, CallNote, CallShape, Frame, InlineBody, Kind};
+use super::machine::{known_shape, optimize, CallNote, CallShape, Frame, InlineBody, Kind, Reach};
 use super::ModuleContext;
 use asma::ir::{Function, FunctionItem, Operand};
 use std::collections::HashMap;
@@ -20,6 +20,7 @@ pub struct Unfinished {
     pub entry: CallShape,
     pub lent: u32,
     pub records: u32,
+    pub reaches: Vec<Reach>,
     pub returns_into: bool,
     pub epilogue: String,
 }
@@ -36,6 +37,7 @@ impl Unfinished {
             returns: self.entry.returns,
             lent: self.lent,
             records: self.records,
+            reaches: self.reaches,
             returns_into: self.returns_into,
             epilogue: &self.epilogue,
         };
@@ -61,6 +63,7 @@ pub fn add_helper(ctx: &mut ModuleContext<'_>, mut helper: Function, entry: Call
                 entry,
                 lent: 0,
                 records: 0,
+                reaches: Vec::new(),
                 returns_into: false,
                 epilogue,
             });

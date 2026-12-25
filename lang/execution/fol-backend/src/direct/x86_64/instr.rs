@@ -10,7 +10,7 @@ use super::finish::{add_helper, Unfinished};
 use super::helpers;
 use super::hooks::{self, CmpKind};
 use super::logic;
-use super::machine::{shape_of, CallNote, CallShape, Kind, Region, Shape};
+use super::machine::{shape_of, CallNote, CallShape, Kind, Reach, Region, Shape};
 use super::owned::{bound_locals, local_owns, Bits, Facts, OwnedPlan};
 use super::{make_asma_function, ModuleContext};
 use crate::direct::eligibility::{classify_hosted_std_fast_path, StdFastPathKind};
@@ -1212,6 +1212,7 @@ pub fn emit_routine_with_name(
             entry: shape_of(&em.frame.abi),
             lent: lent_registers(ctx, &em.frame.abi, |_| Ok(true))?,
             records: lent_registers(ctx, &em.frame.abi, |ty| leads_to_record(ctx, ty))?,
+            reaches: lent_memory(ctx, &em.frame.abi)?,
             returns_into: em.frame.abi.has_sret,
             epilogue: em.b.epilogue_label,
         };
@@ -7049,13 +7050,14 @@ fn leads_to_record(ctx: &ModuleContext<'_>, ty: LoweredTypeId) -> BackendResult<
     ))
 }
 
+const ARG_REGS: [u8; 6] = [RDI, RSI, RDX, RCX, R8, R9];
+
 /// The registers that hold the addresses of lent parameters that fit.
 fn lent_registers(
     ctx: &ModuleContext<'_>,
     abi: &RoutineAbi,
     fits: impl Fn(LoweredTypeId) -> BackendResult<bool>,
 ) -> BackendResult<u32> {
-    const ARG_REGS: [u8; 6] = [RDI, RSI, RDX, RCX, R8, R9];
     let mut lent = 0;
     for param in &abi.params {
         if let ParamLoc::RegGpr(at) = param.loc {
@@ -7065,6 +7067,32 @@ fn lent_registers(
         }
     }
     Ok(lent)
+}
+
+/// The memory that lent parameters lead to. The place for the result may lie in
+/// it as well.
+fn lent_memory(ctx: &mut ModuleContext<'_>, abi: &RoutineAbi) -> BackendResult<Vec<Reach>> {
+    let mut reaches = Vec::new();
+    let registers = lent_registers(ctx, abi, |ty| leads_to_record(ctx, ty))?;
+    for param in &abi.params {
+        let ParamLoc::RegGpr(at) = param.loc else {
+            continue;
+        };
+        let reg = ARG_REGS[at as usize];
+        let ty = ctx.layout.resolve_type_id(param.type_id)?;
+        let (inner, mutable) = match ctx.workspace.type_table().get(ty) {
+            Some(LoweredType::Borrowed { inner, mutable }) if registers >> reg & 1 != 0 => {
+                (*inner, *mutable)
+            }
+            _ => continue,
+        };
+        reaches.push(Reach {
+            reg,
+            size: ctx.layout.layout_of(inner)?.size,
+            steady: !mutable && !abi.has_sret,
+        });
+    }
+    Ok(reaches)
 }
 
 /// Emits the function that drops what the routine owns when an attempt gives it

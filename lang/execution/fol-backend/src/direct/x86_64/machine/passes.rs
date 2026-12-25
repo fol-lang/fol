@@ -1,6 +1,7 @@
 //! Simplifies the values of a routine.
 
-use super::code::{Alu, Arg, Base, Block, Class, Code, Cond, Ins, Mem, Op, Term, Val, NO_VAL};
+use super::code::{Alu, Arg, Base, Block, Class, Code, Cond, Ins, Mem, Op, Term, Val};
+use super::code::{Reach, NO_VAL};
 use super::region::{Kind, Regions};
 use super::ssa::{loops, prune, rename, Order};
 use super::table::{HashMap, HashSet};
@@ -1177,6 +1178,7 @@ pub struct Places {
     /// For each value the lent parameter it comes from, if it comes from one.
     /// `MIXED` may come from any.
     from: Vec<Val>,
+    reached: Vec<(Val, Reach)>,
     regions: Regions,
 }
 
@@ -1217,6 +1219,7 @@ impl Places {
             kept,
             points,
             from,
+            reached: code.reached(),
             regions: Regions::new(code),
         };
         places.without_leaks(code, &slots, &lent)
@@ -1325,6 +1328,16 @@ impl Places {
             .fold(NO_VAL, |known, val| join(known, self.from[val as usize]))
     }
 
+    /// Whether nothing changes the memory while the routine runs.
+    fn is_steady(&self, mem: &Mem) -> bool {
+        reach(&self.reached, mem).is_some_and(|reach| reach.steady)
+    }
+
+    /// Whether the memory can be read at any time.
+    pub fn is_readable(&self, mem: &Mem) -> bool {
+        is_readable(&self.reached, mem)
+    }
+
     /// Whether calls that get the given values leave the memory as it is.
     fn survives(&self, code: &Code, given: &[Val], mem: &Mem) -> bool {
         match mem.base {
@@ -1332,7 +1345,7 @@ impl Places {
                 !self.kept[object as usize] && !given.iter().any(|&val| self.reaches(val, object))
             }
             Base::Symbol(id) => code.symbols[id as usize].starts_with("__fol_ro_"),
-            _ => false,
+            _ => self.is_steady(mem),
         }
     }
 
@@ -1349,6 +1362,9 @@ impl Places {
     pub fn outlives(&self, code: &Code, call: &Ins, given: &[Val], mem: &Mem) -> bool {
         if !matches!(mem.base, Base::Val(_)) {
             return self.survives(code, given, mem);
+        }
+        if self.is_steady(mem) {
+            return true;
         }
         let lent = self.origin(mem);
         let forgets = call.fixed.as_ref().is_some_and(|fixed| fixed.forgets);
@@ -1546,6 +1562,21 @@ impl Slots {
     }
 }
 
+/// What is known about a place in memory that is there all the while.
+fn reach(reached: &[(Val, Reach)], mem: &Mem) -> Option<Reach> {
+    let leads = |&&(val, reach): &&(Val, Reach)| {
+        mem.base == Base::Val(val) && (0..reach.size as i64).contains(&mem.disp)
+    };
+    let found = reached.iter().find(leads);
+    found.filter(|_| mem.index == NO_VAL).map(|found| found.1)
+}
+
+/// Whether a place in memory can be read at any time.
+pub fn is_readable(reached: &[(Val, Reach)], mem: &Mem) -> bool {
+    let own = matches!(mem.base, Base::Object(_) | Base::Symbol(_));
+    own && mem.index == NO_VAL || reach(reached, mem).is_some()
+}
+
 /// Whether two accesses can touch the same bytes.
 pub fn may_alias(places: &Places, one: (&Mem, u16), two: (&Mem, u16)) -> bool {
     let ((a, a_bits), (b, b_bits)) = (one, two);
@@ -1560,7 +1591,7 @@ pub fn may_alias(places: &Places, one: (&Mem, u16), two: (&Mem, u16)) -> bool {
         (Base::Val(_) | Base::None, Base::Val(_) | Base::None) if places.are_apart(a, b) => false,
         (x, y) => !(x == y && same_index && apart()),
     };
-    may_meet && !places.regions.are_apart(a, b)
+    may_meet && !places.regions.are_apart(a, b) && !places.is_steady(a) && !places.is_steady(b)
 }
 
 /// The memory that an instruction writes.
@@ -1892,8 +1923,7 @@ pub fn hoist(code: &mut Code) -> bool {
                 }
                 if let Some(mem) = place {
                     let safe = always
-                        || matches!(mem.base, Base::Object(_) | Base::Symbol(_))
-                            && mem.index == NO_VAL
+                        || places.is_readable(&mem)
                         || reach.is_some_and(|mem| {
                             let is_near = |far: &Mem| {
                                 let disp = far.disp;

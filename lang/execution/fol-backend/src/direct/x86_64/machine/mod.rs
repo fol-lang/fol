@@ -39,7 +39,7 @@ use super::super::layout::{ParamLoc, ReturnLoc, RoutineAbi};
 use super::super::runtime_archive::runtime_sources;
 use asma::ir::FunctionItem;
 use code::decode;
-pub use code::{CallShape, Class, Frame};
+pub use code::{CallShape, Class, Frame, Reach};
 pub use inline::InlineBody;
 pub use place::{fill_borders, keep_borders};
 pub use region::{Kind, Region, Shape};

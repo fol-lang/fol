@@ -425,12 +425,24 @@ pub enum Class {
     Xmm,
 }
 
+/// Memory that a register leads to at the start and that is there until the
+/// routine returns.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Reach {
+    pub reg: u8,
+    pub size: u64,
+    /// Whether nothing changes it meanwhile.
+    pub steady: bool,
+}
+
 pub struct Code {
     pub blocks: Vec<Block>,
     /// The registers that hold the addresses of lent parameters at the start.
     pub lent: u32,
     /// Those of them that lead to a record or container.
     pub records: u32,
+    /// What the lent parameters lead to.
+    pub reaches: Vec<Reach>,
     /// Whether `rdi` holds the address for the result at the start.
     pub returns_into: bool,
     pub objects: Vec<Object>,
@@ -456,6 +468,18 @@ impl Code {
 
     pub fn values(&self) -> usize {
         FIRST_VALUE as usize + self.classes.len()
+    }
+
+    /// The values that lead to such memory.
+    pub fn reached(&self) -> Vec<(Val, Reach)> {
+        let entry = self.blocks[0].ins.iter().find(|ins| ins.op == Op::Entry);
+        let defs = entry.iter().flat_map(|ins| &ins.fixed);
+        let defs = defs.flat_map(|fixed| &fixed.defs);
+        let reach = |&(reg, val): &(u16, Val)| {
+            let known = self.reaches.iter().find(|r| u16::from(r.reg) == reg);
+            Some((val, *known?))
+        };
+        defs.filter_map(reach).collect()
     }
 
     /// Recomputes who jumps to each block that has no phis; the others have to
@@ -529,6 +553,8 @@ pub struct Frame<'a> {
     pub lent: u32,
     /// Those of them that lead to a record or container.
     pub records: u32,
+    /// What the lent parameters lead to.
+    pub reaches: Vec<Reach>,
     /// Whether `rdi` holds the address for the result at the start.
     pub returns_into: bool,
     pub epilogue: &'a str,
@@ -565,6 +591,7 @@ pub fn decode(items: &[FunctionItem], frame: &Frame<'_>) -> Result<Code, String>
             blocks: Vec::new(),
             lent: frame.lent,
             records: frame.records,
+            reaches: frame.reaches.clone(),
             returns_into: frame.returns_into,
             objects: Vec::new(),
             symbols: Vec::new(),

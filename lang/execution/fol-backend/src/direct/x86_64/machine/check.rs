@@ -130,6 +130,7 @@ mod tests {
             }],
             lent: 0,
             records: 0,
+            reaches: Vec::new(),
             returns_into: false,
             objects: Vec::new(),
             symbols: Vec::new(),

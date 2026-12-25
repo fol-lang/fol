@@ -60,6 +60,7 @@ fn routine(lent: u32, body: Vec<Ins>) -> Code {
         }],
         lent,
         records: 0,
+        reaches: Vec::new(),
         returns_into: false,
         objects: vec![object(), object()],
         symbols: Vec::new(),

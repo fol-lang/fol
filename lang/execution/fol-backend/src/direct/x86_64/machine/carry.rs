@@ -422,7 +422,7 @@ impl<'a> Carrier<'a> {
         let Some(&home) = homes.last() else {
             return false;
         };
-        if reads.iter().any(|&(block, _)| block == to) {
+        if self.places.is_readable(&key.0) || reads.iter().any(|&(block, _)| block == to) {
             return true;
         }
         // A place further on in the same memory was used before.
