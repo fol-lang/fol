@@ -3,7 +3,7 @@
 use super::cursor::{LoweredValue, RoutineCursor, WorkspaceDeclIndex};
 use crate::{
     LoweredInstrKind, LoweredLocalId, LoweredPlaceProj, LoweredTypeId, LoweringError,
-    LoweringErrorKind,
+    LoweringErrorKind, PayloadPlace,
 };
 use fol_parser::ast::SyntaxNodeId;
 use fol_resolver::SymbolId;
@@ -167,6 +167,31 @@ pub(crate) fn split_payload(
         )?;
     }
     Ok(Some(rest))
+}
+
+/// Where the payload lies that the view `local` looks at, when an arm may take it.
+pub(crate) fn payload_place(
+    cursor: &RoutineCursor<'_>,
+    local: LoweredLocalId,
+) -> Option<PayloadPlace> {
+    match &cursor.payload_views.get(&local)?.source {
+        PayloadSource::Shell { owner, .. } if cursor.payload_views.contains_key(owner) => None,
+        PayloadSource::Shell {
+            owner,
+            fields,
+            shell,
+        } => Some(PayloadPlace {
+            owner: *owner,
+            fields: fields.clone(),
+            shell: Some(*shell),
+        }),
+        PayloadSource::Local(held) => Some(PayloadPlace {
+            owner: *held,
+            fields: Vec::new(),
+            shell: None,
+        }),
+        PayloadSource::Lent => None,
+    }
 }
 
 /// Moves the payload behind the view `local` out of what holds it.

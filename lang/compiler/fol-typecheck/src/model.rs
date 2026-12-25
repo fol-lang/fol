@@ -2009,6 +2009,14 @@ impl TypedProgram {
         self.standards.values()
     }
 
+    /// Whether `symbol_id` is a routine that a standard requires.
+    pub fn is_standard_requirement(&self, symbol_id: SymbolId) -> bool {
+        self.standards
+            .values()
+            .flat_map(|standard| &standard.required_routines)
+            .any(|requirement| requirement.symbol_id == symbol_id)
+    }
+
     pub fn typed_conformance(&self, symbol_id: SymbolId) -> Option<&TypedConformance> {
         self.conformances.get(&symbol_id)
     }

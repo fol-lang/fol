@@ -1384,6 +1384,26 @@ fn lower_body_node_inner(
                 | super::helpers::ContainerCallOutcome::Value(_) => return Ok(None),
                 super::helpers::ContainerCallOutcome::NotContainer => {}
             }
+            // The callee of a call through a constraint is known once the type
+            // parameters are.
+            if syntax_id
+                .is_some_and(|syntax_id| typed_package.program.is_constraint_call_site(syntax_id))
+            {
+                return super::constraints::lower_constraint_call(
+                    typed_package,
+                    type_table,
+                    checked_type_map,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    source_unit_id,
+                    scope_id,
+                    *syntax_id,
+                    object,
+                    method,
+                    args,
+                );
+            }
             // The callee is only known after the object is lowered, so the
             // object's value is computed before anyone can say whether it is
             // needed. Remember where it starts in case it is not.
@@ -1399,69 +1419,6 @@ fn lower_body_node_inner(
                 scope_id,
                 object,
             )?;
-            // Constraint calls on generic parameters defer callee resolution
-            // to monomorphization; emit the placeholder instruction instead
-            // of resolving a concrete routine here.
-            if syntax_id
-                .is_some_and(|syntax_id| typed_package.program.is_constraint_call_site(syntax_id))
-            {
-                let typed_node =
-                    syntax_id.and_then(|syntax_id| typed_package.program.typed_node(syntax_id));
-                let result_type = typed_node
-                    .and_then(|node| node.inferred_type)
-                    .and_then(|checked_type| checked_type_map.get(&checked_type).copied());
-                let error_type = typed_node
-                    .and_then(|node| node.recoverable_effect)
-                    .and_then(|effect| checked_type_map.get(&effect.error_type).copied());
-                let mut lowered_args = vec![receiver.local_id];
-                lowered_args.extend(super::calls::lower_constraint_arguments(
-                    typed_package,
-                    type_table,
-                    checked_type_map,
-                    current_identity,
-                    decl_index,
-                    cursor,
-                    source_unit_id,
-                    scope_id,
-                    *syntax_id,
-                    method,
-                    args,
-                )?);
-                let default_callee = super::calls::resolve_constraint_default_callee(
-                    typed_package,
-                    type_table,
-                    current_identity,
-                    decl_index,
-                    cursor,
-                    method,
-                    receiver.type_id,
-                    *syntax_id,
-                );
-                let result_type = super::helpers::call_result_type(
-                    typed_package,
-                    checked_type_map,
-                    result_type,
-                    error_type,
-                );
-                let result_local =
-                    result_type.map(|result_type| cursor.allocate_local(result_type, None));
-                cursor.push_instr(
-                    result_local,
-                    crate::control::LoweredInstrKind::ConstraintCall {
-                        method: method.clone(),
-                        args: lowered_args,
-                        error_type,
-                        default_callee,
-                    },
-                )?;
-                return Ok(result_local
-                    .zip(result_type)
-                    .map(|(local_id, type_id)| LoweredValue {
-                        local_id,
-                        type_id,
-                        recoverable_error_type: error_type,
-                    }));
-            }
             let (callee_identity, callee) = resolve_method_target(
                 typed_package,
                 checked_type_map,
@@ -1488,21 +1445,35 @@ fn lower_body_node_inner(
                     )
                 })?
                 .to_vec();
-            let (receiver_arg, deferred_receiver_borrow) = lower_method_receiver(
-                typed_package,
-                type_table,
-                checked_type_map,
-                current_identity,
-                decl_index,
-                cursor,
-                source_unit_id,
-                scope_id,
-                receiver_mark,
-                object,
-                receiver.local_id,
-                param_types.first().copied(),
-            )?;
-            let mut lowered_args = vec![receiver_arg];
+            let has_receiver = decl_index.routine_has_receiver(&callee_identity, callee);
+            let skipped = usize::from(has_receiver);
+            let (mut lowered_args, deferred_receiver_borrow) = if has_receiver {
+                let (receiver_arg, deferred) = lower_method_receiver(
+                    typed_package,
+                    type_table,
+                    checked_type_map,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    source_unit_id,
+                    scope_id,
+                    receiver_mark,
+                    object,
+                    receiver.local_id,
+                    param_types.first().copied(),
+                )?;
+                (vec![receiver_arg], deferred)
+            } else {
+                super::expressions::leave_place(
+                    typed_package,
+                    type_table,
+                    decl_index,
+                    cursor,
+                    receiver_mark,
+                    object,
+                );
+                (Vec::new(), None)
+            };
             let param_names = decl_index
                 .routine_param_names(&callee_identity, callee)
                 .ok_or_else(|| {
@@ -1522,11 +1493,11 @@ fn lower_body_node_inner(
                 })?;
             let ordered_args = super::calls::bind_lowered_call_arguments(
                 args,
-                param_names.get(1..).unwrap_or(&[]),
-                param_defaults.defaults.get(1..).unwrap_or(&[]),
+                param_names.get(skipped..).unwrap_or(&[]),
+                param_defaults.defaults.get(skipped..).unwrap_or(&[]),
                 param_defaults
                     .variadic_index
-                    .map(|index| index.saturating_sub(1)),
+                    .map(|index| index.saturating_sub(skipped)),
                 method,
             )?;
             lowered_args.extend(
@@ -1540,7 +1511,7 @@ fn lower_body_node_inner(
                             checked_type_map,
                             *syntax_id,
                             index,
-                            param_types.get(index + 1).copied(),
+                            param_types.get(index + skipped).copied(),
                         );
                         match arg {
                             super::calls::BoundLoweredCallArg::Explicit(arg) => {
@@ -1565,7 +1536,7 @@ fn lower_body_node_inner(
                                     cursor,
                                     &callee_identity,
                                     callee,
-                                    param_index + 1,
+                                    param_index + skipped,
                                     expected,
                                 )
                             }

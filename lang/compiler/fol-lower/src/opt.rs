@@ -523,7 +523,7 @@ fn collect_place_reads(path: &[LoweredPlaceProj], out: &mut Vec<LoweredLocalId>)
     }
 }
 
-fn collect_instr_reads(kind: &LoweredInstrKind, out: &mut Vec<LoweredLocalId>) {
+pub(crate) fn collect_instr_reads(kind: &LoweredInstrKind, out: &mut Vec<LoweredLocalId>) {
     match kind {
         LoweredInstrKind::Const(LoweredOperand::Local(l)) => out.push(*l),
         LoweredInstrKind::Const(_)
@@ -682,7 +682,7 @@ fn collect_instr_reads(kind: &LoweredInstrKind, out: &mut Vec<LoweredLocalId>) {
     }
 }
 
-fn collect_term_reads(term: &LoweredTerminator, out: &mut Vec<LoweredLocalId>) {
+pub(crate) fn collect_term_reads(term: &LoweredTerminator, out: &mut Vec<LoweredLocalId>) {
     match term {
         LoweredTerminator::Jump { .. } | LoweredTerminator::Unreachable => {}
         LoweredTerminator::Branch { condition, .. } => out.push(*condition),

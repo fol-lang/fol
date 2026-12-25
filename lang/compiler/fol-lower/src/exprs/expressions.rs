@@ -1360,6 +1360,27 @@ fn lower_expression_observed_inner(
                 }
                 super::helpers::ContainerCallOutcome::NotContainer => {}
             }
+            // The callee of a call through a constraint is known once the type
+            // parameters are.
+            if syntax_id
+                .is_some_and(|syntax_id| typed_package.program.is_constraint_call_site(syntax_id))
+            {
+                return super::constraints::lower_constraint_call(
+                    typed_package,
+                    type_table,
+                    checked_type_map,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    source_unit_id,
+                    scope_id,
+                    *syntax_id,
+                    object,
+                    method,
+                    args,
+                )?
+                .ok_or_else(|| super::constraints::no_value_error(method));
+            }
             // The callee is only known after the object is lowered, so the
             // object's value is computed before anyone can say whether it is
             // needed. Remember where it starts in case it is not.
@@ -1375,73 +1396,6 @@ fn lower_expression_observed_inner(
                 scope_id,
                 object,
             )?;
-            // Constraint calls on generic parameters defer callee resolution
-            // to monomorphization.
-            if syntax_id
-                .is_some_and(|syntax_id| typed_package.program.is_constraint_call_site(syntax_id))
-            {
-                let typed_node =
-                    syntax_id.and_then(|syntax_id| typed_package.program.typed_node(syntax_id));
-                let result_type = typed_node
-                    .and_then(|node| node.inferred_type)
-                    .and_then(|checked_type| checked_type_map.get(&checked_type).copied());
-                let error_type = typed_node
-                    .and_then(|node| node.recoverable_effect)
-                    .and_then(|effect| checked_type_map.get(&effect.error_type).copied());
-                let mut lowered_args = vec![receiver.local_id];
-                lowered_args.extend(super::calls::lower_constraint_arguments(
-                    typed_package,
-                    type_table,
-                    checked_type_map,
-                    current_identity,
-                    decl_index,
-                    cursor,
-                    source_unit_id,
-                    scope_id,
-                    *syntax_id,
-                    method,
-                    args,
-                )?);
-                let result_type = super::helpers::call_result_type(
-                    typed_package,
-                    checked_type_map,
-                    result_type,
-                    error_type,
-                )
-                .ok_or_else(|| {
-                    LoweringError::with_kind(
-                        LoweringErrorKind::Unsupported,
-                        format!(
-                            "constraint call '{method}' cannot be used as an expression without a result type"
-                        ),
-                    )
-                })?;
-                let default_callee = super::calls::resolve_constraint_default_callee(
-                    typed_package,
-                    type_table,
-                    current_identity,
-                    decl_index,
-                    cursor,
-                    method,
-                    receiver.type_id,
-                    *syntax_id,
-                );
-                let result_local = cursor.allocate_local(result_type, None);
-                cursor.push_instr(
-                    Some(result_local),
-                    crate::control::LoweredInstrKind::ConstraintCall {
-                        method: method.clone(),
-                        args: lowered_args,
-                        error_type,
-                        default_callee,
-                    },
-                )?;
-                return Ok(LoweredValue {
-                    local_id: result_local,
-                    type_id: result_type,
-                    recoverable_error_type: error_type,
-                });
-            }
             let (callee_identity, callee) = resolve_method_target(
                 typed_package,
                 checked_type_map,
@@ -1501,6 +1455,14 @@ fn lower_expression_observed_inner(
                 )?;
                 (vec![receiver_arg], deferred)
             } else {
+                leave_place(
+                    typed_package,
+                    type_table,
+                    decl_index,
+                    cursor,
+                    receiver_mark,
+                    object,
+                );
                 (Vec::new(), None)
             };
             let param_names = decl_index
@@ -2712,6 +2674,22 @@ pub(crate) fn lower_entry_view(
         recoverable_error_type: None,
     };
     Ok(Some((value, entry)))
+}
+
+/// Leaves the value of the place `object` where it is, for a callee without a
+/// receiver, by dropping the read that began at `mark`.
+pub(crate) fn leave_place(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    mark: (LoweredBlockId, usize),
+    object: &AstNode,
+) {
+    let place = borrow_operand(object);
+    if validate_local_place_path(typed_package, type_table, decl_index, cursor, place).is_some() {
+        cursor.discard_instructions_after(mark);
+    }
 }
 
 type ReceiverArgument = (LoweredLocalId, Option<(LoweredLocalId, LoweredInstrKind)>);

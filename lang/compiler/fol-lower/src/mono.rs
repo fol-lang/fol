@@ -9,9 +9,11 @@
 //! observed at the call site, so the backend only ever sees ordinary concrete
 //! routines. The templates themselves are removed once every call is rewritten.
 
+mod receivers;
+
 use crate::{
-    control::{FinalizeEachForm, LoweredInstr, LoweredInstrKind, LoweredLocal, LoweredRoutine},
-    ids::{LoweredInstrId, LoweredLocalId, LoweredRoutineId, LoweredTypeId},
+    control::{FinalizeEachForm, LoweredInstrKind, LoweredRoutine},
+    ids::{LoweredInstrId, LoweredRoutineId, LoweredTypeId},
     types::{LoweredRoutineType, LoweredType, LoweredTypeTable},
     LoweredFieldLayout, LoweredPackage, LoweredTypeDecl, LoweredTypeDeclKind, LoweredVariantLayout,
     LoweringError, LoweringErrorKind, LoweringResult,
@@ -151,7 +153,7 @@ pub(crate) fn monomorphize_generic_receiver_routines(
         }
     }) {
         let call_sites = match collect_template_call_sites(
-            packages, type_table, &identity, routine_id, &templates, false,
+            packages, type_table, &identity, routine_id, &templates,
         ) {
             Ok(call_sites) => call_sites,
             Err(error) => {
@@ -329,7 +331,7 @@ pub(crate) fn monomorphize_all_generic_routines(
 
     while let Some((identity, routine_id, depth)) = worklist.pop() {
         let use_sites = match collect_template_call_sites(
-            packages, type_table, &identity, routine_id, &templates, true,
+            packages, type_table, &identity, routine_id, &templates,
         ) {
             Ok(use_sites) => use_sites,
             Err(error) => {
@@ -550,6 +552,8 @@ fn collect_templates(
                         LoweredInstrKind::Call { callee, .. }
                             | LoweredInstrKind::SpawnCall { callee, .. }
                             | LoweredInstrKind::AsyncCall { callee, .. }
+                            | LoweredInstrKind::RoutineRef { routine: callee }
+                            | LoweredInstrKind::ClosureRef { routine: callee, .. }
                             if templates.contains_key(callee)
                     )
                 });
@@ -737,7 +741,6 @@ fn collect_template_call_sites(
     identity: &PackageIdentity,
     routine_id: LoweredRoutineId,
     templates: &BTreeMap<LoweredRoutineId, Template>,
-    allow_indirect_and_finalize: bool,
 ) -> Result<Vec<TemplateUseSite>, LoweringError> {
     let Some(routine) = packages
         .get(identity)
@@ -839,15 +842,6 @@ fn collect_template_call_sites(
                 });
             }
             LoweredInstrKind::RoutineRef { routine: target } if templates.contains_key(target) => {
-                if !allow_indirect_and_finalize {
-                    return Err(LoweringError::with_kind(
-                        LoweringErrorKind::Unsupported,
-                        format!(
-                            "generic receiver routine '{}' cannot be referenced as a value",
-                            templates[target].routine.name
-                        ),
-                    ));
-                }
                 let result_type = result_type.ok_or_else(|| {
                     LoweringError::with_kind(
                         LoweringErrorKind::InvalidInput,
@@ -866,7 +860,7 @@ fn collect_template_call_sites(
             LoweredInstrKind::ClosureRef {
                 routine: target,
                 env,
-            } if allow_indirect_and_finalize && templates.contains_key(target) => {
+            } if templates.contains_key(target) => {
                 let env_types = env
                     .iter()
                     .map(|cap| {
@@ -902,9 +896,8 @@ fn collect_template_call_sites(
                 callee,
                 secondary_callee,
                 form,
-            } if allow_indirect_and_finalize
-                && (templates.contains_key(callee)
-                    || secondary_callee.is_some_and(|sec| templates.contains_key(&sec))) =>
+            } if templates.contains_key(callee)
+                || secondary_callee.is_some_and(|sec| templates.contains_key(&sec)) =>
             {
                 let container_type = local_type_of(
                     *container,
@@ -1528,11 +1521,27 @@ fn instantiate_template(
             | LoweredInstrKind::AsyncCall { error_type, .. }
             | LoweredInstrKind::AwaitEventual { error_type, .. }
             | LoweredInstrKind::RuntimeHook { error_type, .. }
-            | LoweredInstrKind::CallIndirect { error_type, .. }
-            | LoweredInstrKind::ConstraintCall { error_type, .. } => {
+            | LoweredInstrKind::CallIndirect { error_type, .. } => {
                 *error_type = error_type
                     .map(|type_id| substitute_type(type_table, bindings, &mut memo, type_id))
                     .transpose()?;
+            }
+            LoweredInstrKind::ConstraintCall {
+                error_type,
+                receiver,
+                ..
+            } => {
+                let shell = receiver
+                    .payload
+                    .as_mut()
+                    .and_then(|place| place.shell.as_mut());
+                for type_id in error_type
+                    .iter_mut()
+                    .chain([&mut receiver.type_id])
+                    .chain(shell)
+                {
+                    *type_id = substitute_type(type_table, bindings, &mut memo, *type_id)?;
+                }
             }
             LoweredInstrKind::ForeignCall(fc) => {
                 fc.error_type = fc
@@ -1566,7 +1575,7 @@ fn instantiate_template(
         routine.generic_bounds.clear();
     }
 
-    resolve_constraint_calls(packages, type_table, template, &mut routine)?;
+    receivers::resolve_constraint_calls(packages, type_table, template, &mut routine)?;
     synthesize_missing_structural_decls(packages, type_table, template, &routine)?;
 
     let routine_id = routine.id;
@@ -1869,268 +1878,6 @@ fn substitute_type(
 
     memo.insert(type_id, substituted);
     Ok(substituted)
-}
-
-/// Rewrite every deferred constraint call in a freshly instantiated clone
-/// into an ordinary direct call: the receiver argument's substituted type is
-/// now concrete, so the conformer's receiver routine (or the standard's
-/// default body) can be looked up directly.
-/// True when the generic receiver `template` (`Box[T]`) has `concrete`
-/// (`Box[int]`) as an instance: the same declared record, with its generic
-/// parameters bound to concrete types.
-fn receiver_instantiates(
-    type_table: &LoweredTypeTable,
-    template: LoweredTypeId,
-    concrete: LoweredTypeId,
-) -> bool {
-    if !type_table.contains_generic_parameter(template) {
-        return false;
-    }
-    let nominal = |id: LoweredTypeId| {
-        let id = match type_table.get(id) {
-            Some(LoweredType::Borrowed { inner, .. }) => *inner,
-            _ => id,
-        };
-        match type_table.get(id) {
-            Some(LoweredType::Record { nominal, .. } | LoweredType::Entry { nominal, .. }) => {
-                nominal.clone()
-            }
-            _ => None,
-        }
-    };
-    if nominal(template) != nominal(concrete) {
-        return false;
-    }
-    let mut bindings = GenericBindings::new();
-    unify_template_type(type_table, template, concrete, &mut bindings).is_ok()
-        && bindings
-            .values()
-            .all(|bound| !type_table.contains_generic_parameter(*bound))
-}
-
-/// The routine that a call through a constraint reaches.
-struct ResolvedCall {
-    instr: LoweredInstrId,
-    callee: LoweredRoutineId,
-    args: Vec<LoweredLocalId>,
-    error_type: Option<LoweredTypeId>,
-    /// How the receiver reaches the callee.
-    receiver: ReceiverPass,
-}
-
-enum ReceiverPass {
-    /// As the call has it.
-    Same,
-    /// Behind a borrow made for the call.
-    Lent,
-    /// As a copy of what a borrow shows.
-    Copied(LoweredTypeId),
-}
-
-fn resolve_constraint_calls(
-    packages: &BTreeMap<PackageIdentity, LoweredPackage>,
-    type_table: &mut LoweredTypeTable,
-    template: &Template,
-    routine: &mut LoweredRoutine,
-) -> Result<(), LoweringError> {
-    let mut rewrites: Vec<ResolvedCall> = Vec::new();
-    for (index, instr) in routine.instructions.iter().enumerate() {
-        let LoweredInstrKind::ConstraintCall {
-            method,
-            args,
-            error_type,
-            default_callee,
-        } = &instr.kind
-        else {
-            continue;
-        };
-        let receiver_local = args.first().copied().ok_or_else(|| {
-            LoweringError::with_kind(
-                LoweringErrorKind::InvalidInput,
-                format!(
-                    "constraint call '{method}' in routine '{}' has no receiver argument",
-                    template.routine.name
-                ),
-            )
-        })?;
-        let receiver_type = routine
-            .locals
-            .get(receiver_local)
-            .and_then(|local| local.type_id)
-            .ok_or_else(|| {
-                LoweringError::with_kind(
-                    LoweringErrorKind::InvalidInput,
-                    format!(
-                        "constraint call '{method}' in routine '{}' has an untyped receiver",
-                        template.routine.name
-                    ),
-                )
-            })?;
-        let (receiver_type, viewed) = match type_table.get(receiver_type) {
-            Some(LoweredType::Borrowed { inner, .. }) => (*inner, true),
-            _ => (receiver_type, false),
-        };
-
-        // Explicit receiver routines on the concrete conformer win; the
-        // standard's resolved default body is the fallback.
-        let mut explicit_target: Option<LoweredRoutineId> = None;
-        let mut generic_target: Option<LoweredRoutineId> = None;
-        let mut lent_target: Option<LoweredRoutineId> = None;
-        let mut changes_receiver = false;
-        for package in packages.values() {
-            for candidate in package.routine_decls.values() {
-                if candidate.name != *method {
-                    continue;
-                }
-                let lent = candidate
-                    .receiver_type
-                    .and_then(|receiver| match type_table.get(receiver) {
-                        Some(LoweredType::Borrowed { inner, mutable }) => Some((*inner, *mutable)),
-                        _ => None,
-                    })
-                    .filter(|(inner, _)| {
-                        *inner == receiver_type
-                            || receiver_instantiates(type_table, *inner, receiver_type)
-                    });
-                match candidate.receiver_type {
-                    _ if lent.is_some_and(|(_, mutable)| mutable) => changes_receiver = true,
-                    _ if lent.is_some() => lent_target = Some(candidate.id),
-                    Some(candidate_receiver) if candidate_receiver == receiver_type => {
-                        explicit_target = Some(candidate.id);
-                    }
-                    Some(candidate_receiver)
-                        if receiver_instantiates(type_table, candidate_receiver, receiver_type) =>
-                    {
-                        generic_target.get_or_insert(candidate.id);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let explicit_target = explicit_target.or(generic_target);
-        let is_lent = explicit_target.is_none() && lent_target.is_some();
-        let explicit_target = explicit_target.or(lent_target);
-        if explicit_target.is_none() && changes_receiver {
-            return Err(LoweringError::with_kind(
-                LoweringErrorKind::Unsupported,
-                format!(
-                    "'{}' calls '{method}' through a constraint, but the routine of this type takes a '[mut, bor]' receiver, which such a call cannot lend; give it a '[bor]' or owned receiver",
-                    template.routine.name
-                ),
-            ));
-        }
-        let (callee, call_args) = match (explicit_target, *default_callee) {
-            (Some(callee), _) => (callee, args.clone()),
-            (None, Some(callee)) => (callee, args[1..].to_vec()),
-            (None, None) => {
-                return Err(LoweringError::with_kind(
-                    LoweringErrorKind::InvalidInput,
-                    format!(
-                        "constraint call '{method}' in routine '{}' does not resolve to a conformer routine or standard default body after monomorphization",
-                        template.routine.name
-                    ),
-                ))
-            }
-        };
-        let receiver = match (is_lent, viewed) {
-            _ if explicit_target.is_none() => ReceiverPass::Same,
-            (true, true) | (false, false) => ReceiverPass::Same,
-            (true, false) => ReceiverPass::Lent,
-            (false, true) => ReceiverPass::Copied(receiver_type),
-        };
-        if matches!(receiver, ReceiverPass::Copied(_))
-            && crate::finalize::owns_finalizer(type_table, &|id| id, receiver_type)
-        {
-            return Err(LoweringError::with_kind(
-                LoweringErrorKind::Unsupported,
-                format!(
-                    "'{}' calls '{method}' through a constraint on a value that it only looks at, but the routine of this type takes the value itself and would finalize it; give it a '[bor]' receiver",
-                    template.routine.name
-                ),
-            ));
-        }
-        rewrites.push(ResolvedCall {
-            instr: LoweredInstrId(index),
-            callee,
-            args: call_args,
-            error_type: *error_type,
-            receiver,
-        });
-    }
-
-    for call in rewrites {
-        let ResolvedCall {
-            instr: instr_id,
-            callee,
-            mut args,
-            error_type,
-            receiver,
-        } = call;
-        match receiver {
-            ReceiverPass::Same => {}
-            ReceiverPass::Lent => lend_receiver(type_table, routine, instr_id, &mut args[0]),
-            ReceiverPass::Copied(type_id) => {
-                let copy = LoweredInstrKind::CloneLocal { local: args[0] };
-                args[0] = insert_before(routine, instr_id, type_id, copy);
-            }
-        }
-        if let Some(instr) = routine.instructions.get_mut(instr_id) {
-            instr.kind = LoweredInstrKind::Call {
-                callee,
-                args,
-                error_type,
-            };
-        }
-    }
-    Ok(())
-}
-
-/// Borrows the receiver of a call right before the call.
-fn lend_receiver(
-    type_table: &mut LoweredTypeTable,
-    routine: &mut LoweredRoutine,
-    call: LoweredInstrId,
-    receiver: &mut LoweredLocalId,
-) {
-    let Some(inner) = routine.locals.get(*receiver).and_then(|it| it.type_id) else {
-        return;
-    };
-    let type_id = type_table.intern(LoweredType::Borrowed {
-        inner,
-        mutable: false,
-    });
-    let borrow = LoweredInstrKind::ConstructBorrow {
-        type_id,
-        owner: *receiver,
-        path: Vec::new(),
-        mutable: false,
-    };
-    *receiver = insert_before(routine, call, type_id, borrow);
-}
-
-/// Puts an instruction right before `next` and returns the local of its result.
-fn insert_before(
-    routine: &mut LoweredRoutine,
-    next: LoweredInstrId,
-    type_id: LoweredTypeId,
-    kind: LoweredInstrKind,
-) -> LoweredLocalId {
-    let result = routine.locals.push(LoweredLocal {
-        id: LoweredLocalId(routine.locals.len()),
-        type_id: Some(type_id),
-        name: None,
-    });
-    let instr = routine.instructions.push(LoweredInstr {
-        id: LoweredInstrId(routine.instructions.len()),
-        result: Some(result),
-        kind,
-    });
-    for block in routine.blocks.iter_mut() {
-        if let Some(at) = block.instructions.iter().position(|&id| id == next) {
-            block.instructions.insert(at, instr);
-        }
-    }
-    result
 }
 
 /// Substitution can produce concrete record/entry shapes that no call site

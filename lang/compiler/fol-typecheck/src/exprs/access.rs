@@ -51,6 +51,43 @@ fn reject_moved_field_projection(
     Ok(())
 }
 
+/// Refuse a receiver that stays where it is while an argument of the same call
+/// has moved it or the field that holds it.
+pub(crate) fn reject_moved_place(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    receiver: &AstNode,
+) -> Result<(), TypecheckError> {
+    let Some(symbol) = super::bindings::borrow_source_symbol(resolved, receiver) else {
+        return Ok(());
+    };
+    let name = resolved
+        .symbol(symbol)
+        .map(|symbol| symbol.name.as_str())
+        .unwrap_or_default();
+    let whole = typed.moved_binding_origin(symbol).map(|origin| {
+        let message = super::helpers::moved_binding_message(typed, symbol, name, origin);
+        (message, origin)
+    });
+    let part = || match super::bindings::borrow_source_field(receiver) {
+        Some(field) => typed.moved_field_origin(symbol, field).map(|origin| {
+            let place = format!("{name}.{field}");
+            let message = super::helpers::moved_field_message(typed, symbol, &place, origin);
+            (message, origin)
+        }),
+        None => typed.first_moved_field(symbol).map(|(field, origin)| {
+            let message =
+                format!("use of partially moved binding '{name}'; field '.{field}' was moved");
+            (message, origin)
+        }),
+    };
+    let Some((message, origin)) = whole.or_else(part) else {
+        return Ok(());
+    };
+    let error = with_node_origin(resolved, receiver, TypecheckErrorKind::Ownership, message);
+    Err(error.with_related_origin(origin.clone(), "moved by an argument of the same call"))
+}
+
 /// Uniform inner-place access `container[]` (V3_MEM §3.3): reads the payload of
 /// a pointer, an `opt[T]`, or an `err[T]`. Direct access asserts the payload
 /// exists (panics otherwise); the safe form uses `when` choice syntax.

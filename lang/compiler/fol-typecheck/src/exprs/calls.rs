@@ -1926,21 +1926,14 @@ pub(crate) fn type_method_call(
     // Method syntax is value-receiver sugar: the receiver is the first value
     // passed to the routine. Record that transfer before checking the explicit
     // arguments so the same move-only binding cannot be used twice in one call.
-    //
-    // An owned generic receiver is the exception. A standard's requirement
-    // cannot declare a receiver at all, so it never asks for ownership -- yet a
-    // generic value is conservatively move-only, so counting the call as a
-    // transfer consumed the receiver on the FIRST requirement call and left any
-    // standard with two requirements unusable on one value.
-    //
-    let constraint_call = node
-        .syntax_id()
-        .is_some_and(|syntax_id| typed.is_constraint_call_site(syntax_id))
-        && !matches!(
-            typed.type_table().get(object_type),
-            Some(CheckedType::Borrowed { .. })
-        );
-    if !constraint_call && receiver_borrow.is_none() {
+    // The routine that a standard requires names no receiver. Its default body
+    // has none, and what a conformer takes is checked for each type.
+    let leaves_receiver = receiver_borrow.is_some()
+        || node
+            .syntax_id()
+            .and_then(|syntax_id| typed.method_call_target(syntax_id))
+            .is_some_and(|target| typed.is_standard_requirement(target));
+    if !leaves_receiver {
         super::bindings::track_value_transfer(typed, resolved, context, Some(object), object_type)?;
     }
     let (signature, arg_effect) = check_call_arguments(
@@ -1955,6 +1948,9 @@ pub(crate) fn type_method_call(
         true,
         false,
     )?;
+    if leaves_receiver && !args.is_empty() {
+        super::access::reject_moved_place(typed, resolved, object)?;
+    }
     let merged = merge_recoverable_effects(
         typed,
         origin,

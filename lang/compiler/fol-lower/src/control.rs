@@ -3,6 +3,7 @@ use crate::ids::{
     LoweredTypeId,
 };
 use fol_intrinsics::IntrinsicId;
+use fol_parser::ast::SyntaxOrigin;
 use fol_resolver::{PackageIdentity, SourceUnitId, SymbolId};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -605,14 +606,43 @@ pub enum LoweredInstrKind {
         error_type: Option<LoweredTypeId>,
     },
     /// A method call on a constrained generic parameter. The concrete callee
-    /// is resolved during monomorphization (args[0] is the receiver); this
-    /// variant must never survive into backend emission.
+    /// is resolved during monomorphization (args[0] is the root of the
+    /// receiver's place); this variant must never survive into backend emission.
     ConstraintCall {
         method: String,
+        receiver: Box<ConstraintReceiver>,
         args: Vec<LoweredLocalId>,
         error_type: Option<LoweredTypeId>,
         default_callee: Option<LoweredRoutineId>,
     },
+}
+
+/// The receiver of a call through a constraint, before it is known whether the
+/// callee borrows it or takes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConstraintReceiver {
+    /// The way to the receiver inside the first argument of the call.
+    pub path: Vec<LoweredPlaceProj>,
+    pub type_id: LoweredTypeId,
+    /// Whether the place may be lent to a routine that changes it.
+    pub mutable: bool,
+    /// Where the payload lies that the first argument looks at.
+    pub payload: Option<PayloadPlace>,
+    /// The receiver as the program writes it, when it names a place.
+    pub name: Option<String>,
+    /// The type parameter of the receiver.
+    pub parameter: String,
+    pub origin: Option<SyntaxOrigin>,
+}
+
+/// Where the payload lies that an arm of a `when` looks at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PayloadPlace {
+    pub owner: LoweredLocalId,
+    /// The fields that lead to the shell inside `owner`.
+    pub fields: Vec<String>,
+    /// The type of the shell; without one, `owner` is the payload itself.
+    pub shell: Option<LoweredTypeId>,
 }
 
 /// The source line that code was lowered from.

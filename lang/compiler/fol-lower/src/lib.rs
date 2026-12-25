@@ -19,11 +19,11 @@ mod verify;
 
 pub use boundaries::{v1_lowering_boundaries, UnsupportedLoweringSurface};
 pub use control::{
-    ContainerMutateOp, FinalizeEachForm, ForeignCallbacks, LoweredAsmArm, LoweredAsmSpec,
-    LoweredBinaryOp, LoweredBlock, LoweredForeignCall, LoweredInstr, LoweredInstrKind,
-    LoweredLinearKind, LoweredLocal, LoweredOperand, LoweredPlaceProj, LoweredQuery,
-    LoweredQueryRelation, LoweredRoutine, LoweredSwitchCase, LoweredTerminator, LoweredUnaryOp,
-    RelationOp, SourcePlace,
+    ConstraintReceiver, ContainerMutateOp, FinalizeEachForm, ForeignCallbacks, LoweredAsmArm,
+    LoweredAsmSpec, LoweredBinaryOp, LoweredBlock, LoweredForeignCall, LoweredInstr,
+    LoweredInstrKind, LoweredLinearKind, LoweredLocal, LoweredOperand, LoweredPlaceProj,
+    LoweredQuery, LoweredQueryRelation, LoweredRoutine, LoweredSwitchCase, LoweredTerminator,
+    LoweredUnaryOp, PayloadPlace, RelationOp, SourcePlace,
 };
 pub use errors::{LoweringError, LoweringErrorKind};
 pub use ids::{
