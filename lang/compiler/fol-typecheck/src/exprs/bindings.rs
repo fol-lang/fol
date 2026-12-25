@@ -1200,11 +1200,7 @@ fn track_move_only_field_transfer(
     let symbol = resolved
         .reference_at(syntax_id, fol_resolver::ReferenceKind::Identifier)
         .and_then(|reference| reference.resolved);
-    // A variant that is named through its type is a new value each time.
-    let names_type = symbol
-        .and_then(|symbol| resolved.symbol(symbol))
-        .is_some_and(|symbol| matches!(symbol.kind, SymbolKind::Type | SymbolKind::Alias));
-    if names_type {
+    if symbol.is_some_and(|symbol| names_type(resolved, symbol)) {
         return Ok(());
     }
     let root_symbol = symbol.and_then(|symbol| typed.typed_symbol(symbol));
@@ -1263,6 +1259,13 @@ fn track_move_only_field_transfer(
     // A deeper projection (`base.inner.field`) has no single-level place we can
     // track precisely; conservatively consume the entire root binding.
     track_identifier_transfer(typed, resolved, root, syntax_id, name, actual_type)
+}
+
+/// Whether `symbol` is a type, whose variants are values made anew.
+pub(crate) fn names_type(resolved: &ResolvedProgram, symbol: SymbolId) -> bool {
+    resolved
+        .symbol(symbol)
+        .is_some_and(|symbol| matches!(symbol.kind, SymbolKind::Type | SymbolKind::Alias))
 }
 
 /// Whether the binding's declared type is (or peels/resolves to) a type that

@@ -1201,7 +1201,9 @@ pub(crate) fn type_ownership_op(
                     if let (Some(symbol), Some(origin)) =
                         (resolve_symbol(*syntax_id), node_origin(resolved, operand))
                     {
-                        typed.mark_field_moved(symbol, field, origin);
+                        if !super::bindings::names_type(resolved, symbol) {
+                            typed.mark_field_moved(symbol, field, origin);
+                        }
                     }
                 }
             }

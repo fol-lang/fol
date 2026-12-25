@@ -1781,6 +1781,19 @@ fn lower_switch_scrutinee(
         }
     }
     let stripped = strip_comments_ast(expr);
+    if let Some((view, _)) = super::expressions::lower_entry_view(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        stripped,
+    )? {
+        return Ok(view);
+    }
     if matches!(
         stripped,
         AstNode::FieldAccess { .. } | AstNode::IndexAccess { .. }

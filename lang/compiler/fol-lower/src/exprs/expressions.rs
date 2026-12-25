@@ -2525,6 +2525,72 @@ fn lower_multi_hop_read_place(
     )
 }
 
+/// Reads the move-only entry that the binding or field `node` holds without
+/// taking it, and names the type of the entry.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lower_entry_view(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    node: &AstNode,
+) -> Result<Option<(LoweredValue, LoweredTypeId)>, LoweringError> {
+    let Some((owner, steps, entry)) =
+        validate_local_place_path(typed_package, type_table, decl_index, cursor, node)
+    else {
+        return Ok(None);
+    };
+    if !matches!(type_table.get(entry), Some(LoweredType::Entry { .. }))
+        || !type_table.moves_on_transfer(entry)
+        || cursor.routine.mutex_params.contains(&owner.local_id)
+    {
+        return Ok(None);
+    }
+    if steps.is_empty() {
+        return Ok(Some((owner, entry)));
+    }
+    let Some(view_type) = type_table.find(&LoweredType::Borrowed {
+        inner: entry,
+        mutable: false,
+    }) else {
+        return Ok(None);
+    };
+    let Some((owner, path, _)) = lower_local_place_path(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        node,
+    )?
+    else {
+        return Ok(None);
+    };
+    let view = cursor.allocate_local(view_type, None);
+    cursor.push_instr(
+        Some(view),
+        LoweredInstrKind::ConstructBorrow {
+            type_id: view_type,
+            owner,
+            path,
+            mutable: false,
+        },
+    )?;
+    let value = LoweredValue {
+        local_id: view,
+        type_id: view_type,
+        recoverable_error_type: None,
+    };
+    Ok(Some((value, entry)))
+}
+
 type ReceiverArgument = (LoweredLocalId, Option<(LoweredLocalId, LoweredInstrKind)>);
 
 /// Borrow a receiver place; delay mutable loans until after argument lowering.
@@ -3624,6 +3690,26 @@ fn lower_binary_op(
             | LoweredBinaryOp::Gt
             | LoweredBinaryOp::Ge
     );
+    let mut view_entry = |node: &AstNode, is_variant: bool| {
+        if !is_comparison || is_variant {
+            return Ok(None);
+        }
+        lower_entry_view(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            node,
+        )
+    };
+    let views = (
+        view_entry(left, left_variant)?,
+        view_entry(right, right_variant)?,
+    );
     let direct_non_mutex = |node: &AstNode| -> Option<LoweredValue> {
         direct_local_identifier_value(typed_package, cursor, node)
             .filter(|val| !cursor.routine.mutex_params.contains(&val.local_id))
@@ -3663,7 +3749,25 @@ fn lower_binary_op(
         }
         super::flow::read_lent_number(type_table, decl_index, cursor, value)
     };
-    let (left_val, right_val) = if literal_left && is_literal_operand(right) {
+    let (left_val, right_val) = if views.0.is_some() || views.1.is_some() {
+        let expected = views.0.or(views.1).map(|(_, entry)| entry);
+        let mut viewed = |view: Option<(LoweredValue, LoweredTypeId)>, node: &AstNode| match view {
+            Some((value, _)) => Ok(value),
+            None => lower_expression_expected(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                expected,
+                node,
+            ),
+        };
+        (viewed(views.0, left)?, viewed(views.1, right)?)
+    } else if literal_left && is_literal_operand(right) {
         let mut lower_constant = |node: &AstNode| {
             lower_expression_expected(
                 typed_package,
