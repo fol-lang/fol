@@ -252,17 +252,11 @@ pub(crate) fn type_field_access(
     let object_type = object_expr.required_value(format!(
         "field access '.{field}' does not have a typed receiver"
     ))?;
-    if matches!(strip_comments(object), AstNode::FieldAccess { .. })
+    if !context.lends_place
+        && matches!(strip_comments(object), AstNode::FieldAccess { .. })
         && super::bindings::ownership_moves_on_transfer(typed, object_type)
     {
-        return Err(with_node_origin(
-            resolved,
-            object,
-            TypecheckErrorKind::Ownership,
-            format!(
-                "nested field access through a move-only intermediate is not supported; partial moves are not supported, so bind the part first, as in 'var[bor] part: T = owner.inner;', and read 'part.{field}'"
-            ),
-        ));
+        return Err(super::places::unread_part(resolved, object, field));
     }
     let resolved_type = apparent_type_id(typed, object_type)?;
     // A record TYPE reference is not a value: `Point.x` must reject at the
@@ -534,7 +528,9 @@ pub(crate) fn type_index_access(
     )?;
     let index_type =
         index_expr.required_value("index access does not have a typed index expression")?;
-    reject_move_only_index_projection(typed, resolved, container, container_type, "receiver")?;
+    if !context.lends_place {
+        reject_move_only_index_projection(typed, resolved, container, container_type, "receiver")?;
+    }
     reject_move_only_index_projection(typed, resolved, index, index_type, "key")?;
     let merged_effect = merge_recoverable_effects(
         typed,
@@ -558,7 +554,7 @@ pub(crate) fn type_index_access(
                 node_origin(resolved, index),
             )?;
             reject_index_outside_array(typed, resolved, resolved_type, container, index)?;
-            reject_move_only_index_result(typed, resolved, container, index, element_type)?;
+            reject_move_only_index_result(typed, resolved, context, container, element_type)?;
             Ok(TypedExpr::value(element_type).with_optional_effect(merged_effect))
         }
         Some(CheckedType::Map {
@@ -574,7 +570,7 @@ pub(crate) fn type_index_access(
                 "map key".to_string(),
                 node_origin(resolved, index),
             )?;
-            reject_move_only_index_result(typed, resolved, container, index, value_type)?;
+            reject_move_only_index_result(typed, resolved, context, container, value_type)?;
             Ok(TypedExpr::value(value_type).with_optional_effect(merged_effect))
         }
         Some(CheckedType::Set { member_types }) => {
@@ -587,7 +583,7 @@ pub(crate) fn type_index_access(
             )?;
             let result_type = type_set_index_access(typed, member_types, index)?;
             if let Some(result_type) = result_type {
-                reject_move_only_index_result(typed, resolved, container, index, result_type)?;
+                reject_move_only_index_result(typed, resolved, context, container, result_type)?;
             }
             Ok(TypedExpr::maybe_value(result_type).with_optional_effect(merged_effect))
         }
@@ -626,20 +622,14 @@ fn reject_move_only_index_projection(
 fn reject_move_only_index_result(
     typed: &TypedProgram,
     resolved: &ResolvedProgram,
+    context: TypeContext,
     container: &AstNode,
-    index: &AstNode,
     result_type: crate::CheckedTypeId,
 ) -> Result<(), TypecheckError> {
-    if !super::bindings::ownership_moves_on_transfer(typed, result_type) {
+    if context.lends_place || !super::bindings::ownership_moves_on_transfer(typed, result_type) {
         return Ok(());
     }
-    let message = "move-only indexed projection cannot be read; partial moves are not supported, so take the element out with '.pop()' to use it";
-    Err(node_origin(resolved, container)
-        .or_else(|| node_origin(resolved, index))
-        .map_or_else(
-            || TypecheckError::new(TypecheckErrorKind::Ownership, message),
-            |origin| TypecheckError::with_origin(TypecheckErrorKind::Ownership, message, origin),
-        ))
+    Err(super::places::unread_element(resolved, container))
 }
 
 pub(crate) fn type_slice_access(

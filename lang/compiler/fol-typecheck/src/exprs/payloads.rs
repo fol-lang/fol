@@ -74,7 +74,7 @@ fn is_borrow(typed: &TypedProgram, type_id: CheckedTypeId) -> bool {
     )
 }
 
-fn place_text(node: &AstNode) -> String {
+pub(crate) fn place_text(node: &AstNode) -> String {
     match strip_comments(node) {
         AstNode::Identifier { name, .. } => name.clone(),
         AstNode::FieldAccess { object, field } => format!("{}.{field}", place_text(object)),

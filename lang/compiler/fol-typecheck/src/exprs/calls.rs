@@ -1871,7 +1871,11 @@ pub(crate) fn type_method_call(
     )? {
         return Ok(result);
     }
-    let receiver_raw = type_node(typed, resolved, context, object)?;
+    let receiver_context = TypeContext {
+        lends_place: true,
+        ..context
+    };
+    let receiver_raw = type_node(typed, resolved, receiver_context, object)?;
     let receiver_expr = plain_value_expr(
         typed,
         context,
@@ -1910,6 +1914,9 @@ pub(crate) fn type_method_call(
                 ),
             ));
         }
+        if mutable {
+            super::places::reject_change_through(typed, resolved, object, origin.clone())?;
+        }
         if let Some(conflict) = typed
             .active_borrow_of_field(owner, super::bindings::borrow_source_field(object))
             .filter(|conflict| mutable || conflict.mutable)
@@ -1934,6 +1941,7 @@ pub(crate) fn type_method_call(
             .and_then(|syntax_id| typed.method_call_target(syntax_id))
             .is_some_and(|target| typed.is_standard_requirement(target));
     if !leaves_receiver {
+        super::places::reject_taken_part(typed, resolved, object)?;
         super::bindings::track_value_transfer(typed, resolved, context, Some(object), object_type)?;
     }
     let (signature, arg_effect) = check_call_arguments(
@@ -3206,10 +3214,15 @@ pub(crate) fn is_borrow_of_temporary(arg: &AstNode) -> bool {
         } if options.contains(&fol_parser::ast::OwnershipOption::Borrow) => operand.as_ref(),
         _ => return false,
     };
-    !matches!(
-        strip_comments(operand),
-        AstNode::Identifier { .. } | AstNode::FieldAccess { .. } | AstNode::IndexAccess { .. }
-    )
+    match strip_comments(operand) {
+        AstNode::Identifier { .. } | AstNode::FieldAccess { .. } | AstNode::IndexAccess { .. } => {
+            false
+        }
+        AstNode::PatternAccess { .. } => {
+            super::bindings::borrow_source_identifier(operand).is_none()
+        }
+        _ => true,
+    }
 }
 
 fn borrow_from_owner(resolved: &ResolvedProgram, arg: &AstNode) -> Option<SymbolId> {
@@ -3229,16 +3242,8 @@ fn borrowed_place(
     resolved: &ResolvedProgram,
     arg: &AstNode,
 ) -> Option<(SymbolId, bool)> {
-    let (name, steps) = super::helpers::unwind_place_path(arg)?;
-    if steps.is_empty() {
-        return None;
-    }
+    let place = super::places::type_inside(typed, resolved, arg)?;
     let owner = super::bindings::borrow_source_symbol(resolved, strip_comments(arg))?;
-    let root = typed.typed_symbol(owner)?.declared_type?;
-    let root = super::bindings::owned_or_borrowed_inner(typed, root);
-    let place =
-        super::helpers::declared_place_type(typed, &name, root, &steps, "borrowed argument")
-            .ok()?;
     match typed.type_table().get(place) {
         Some(CheckedType::Borrowed { mutable, .. }) => Some((owner, *mutable)),
         _ => None,

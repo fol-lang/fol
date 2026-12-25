@@ -1094,6 +1094,9 @@ pub(crate) fn type_ownership_op(
                 origin,
             ));
         }
+        if mutable {
+            super::places::reject_change_through(typed, resolved, operand, Some(origin.clone()))?;
+        }
         super::bindings::reject_reborrow_source(typed, symbol, origin)?;
         let owner_type = typed
             .typed_symbol(symbol)

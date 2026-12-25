@@ -490,7 +490,9 @@ fn is_borrow_from_expression(node: &AstNode) -> bool {
     false
 }
 
-fn borrow_source_identifier(node: &AstNode) -> Option<(&AstNode, fol_parser::ast::SyntaxNodeId)> {
+pub(crate) fn borrow_source_identifier(
+    node: &AstNode,
+) -> Option<(&AstNode, fol_parser::ast::SyntaxNodeId)> {
     let node = match node {
         // The borrow operation `[bor]owner` / `[mut, bor]owner` peels to its
         // owner operand.
@@ -712,6 +714,9 @@ fn type_borrow_source(
         return None;
     }
     let symbol = borrow_source_symbol(resolved, value)?;
+    if super::places::is_module_level(resolved, symbol) {
+        return None;
+    }
     let type_id = typed.typed_symbol(symbol)?.declared_type?;
     Some(Ok(TypedExpr::value(owned_or_borrowed_inner(
         typed, type_id,
@@ -954,6 +959,10 @@ fn register_borrow_binding(
             owners
         }
     };
+
+    if mutable && direct_owner.is_some() {
+        super::places::reject_change_through(typed, resolved, value, Some(origin.clone()))?;
+    }
 
     for owner in &owners {
         if let Some(move_origin) = typed.moved_binding_origin(*owner).cloned() {

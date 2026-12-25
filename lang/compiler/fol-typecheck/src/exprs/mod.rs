@@ -9,6 +9,7 @@ pub mod literals;
 pub(crate) mod logic;
 pub mod operators;
 pub(crate) mod payloads;
+pub(crate) mod places;
 pub(crate) mod recovery;
 pub mod references;
 
@@ -699,6 +700,16 @@ fn type_node_with_expectation_inner(
     let context = TypeContext {
         discards_value: context.discards_value
             && matches!(node, AstNode::Commented { .. } | AstNode::When { .. }),
+        lends_place: context.lends_place
+            && matches!(
+                node,
+                AstNode::Commented { .. }
+                    | AstNode::Identifier { .. }
+                    | AstNode::QualifiedIdentifier { .. }
+                    | AstNode::FieldAccess { .. }
+                    | AstNode::IndexAccess { .. }
+                    | AstNode::PatternAccess { .. }
+            ),
         ..context
     };
     match node {
@@ -1751,21 +1762,8 @@ fn type_node_with_expectation_inner(
             // §5.3: module-level values are immutable static values; shared
             // mutable state goes through `mux[T]`.
             if let Some(symbol) = assignment_root_symbol(resolved, target) {
-                let module_level = resolved.symbol(symbol).is_some_and(|resolved_symbol| {
-                    matches!(
-                        resolved_symbol.kind,
-                        fol_resolver::SymbolKind::ValueBinding
-                            | fol_resolver::SymbolKind::LabelBinding
-                    ) && nearest_routine_scope(resolved, resolved_symbol.scope).is_none()
-                });
-                if module_level {
-                    let name = resolved
-                        .symbol(symbol)
-                        .map(|resolved_symbol| resolved_symbol.name.as_str())
-                        .unwrap_or("<unknown>");
-                    let message = format!(
-                        "module-level binding '{name}' is immutable; use mux[T] for shared mutable state"
-                    );
+                if places::is_module_level(resolved, symbol) {
+                    let message = places::immutable_module_binding(resolved, symbol);
                     return Err(node_origin(resolved, target).map_or_else(
                         || TypecheckError::new(TypecheckErrorKind::Ownership, message.clone()),
                         |origin| {
