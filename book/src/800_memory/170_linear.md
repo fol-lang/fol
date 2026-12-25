@@ -70,6 +70,26 @@ stayed with the owner. `fun peek(h: Handle[bor]): int` is an ordinary routine.
 An owned `lin` parameter is the opposite: the caller transferred the resource,
 so the routine now owes the release.
 
+## Generic routines
+
+A generic body is checked for each type it is used with. With a linear type, it
+owes what a routine that names the type owes:
+
+```fol
+pro forget(T)(value: T): non = { return; };
+pro finish(T: Ends)(value: T): non = { value.end(); return; };
+
+forget(1);              // fine: an int is dropped
+finish([mov]handle);    // fine: 'end' takes the value
+forget([mov]handle);    // refused: with 'Handle' for 'T', 'value' is still held
+```
+
+The same holds for a value in a local, a shell, an entry, a container, a
+pointer, or a field of a generic record, and for the by-value `self` of a
+generic method. The error names the type, the parameter and the binding.
+A shell or an entry holds nothing after `nil`, a variant without a payload, or
+the arm of a `when` that finds it empty.
+
 ## Reporting while holding one
 
 A scope that still holds an unreleased linear resource **may not `report`**:

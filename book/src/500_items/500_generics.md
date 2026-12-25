@@ -45,6 +45,9 @@ Current milestone note:
   finalizer or cannot be cloned, so an instance that uses the value again is
   refused at the call. A default body of the standard has no receiver and leaves
   the value alone
+- an instance with a `lin` type has to release or pass on each of its values on
+  every path, as [linear resources](../800_memory/170_linear.md) describes. A
+  body that drops one is refused for that type and stays usable for others
 - an unresolved generic parameter cannot cross `[>]` or `| async` until FOL
   defines a thread-safety and lifetime contract for generics; calls whose
   arguments infer concrete thread-safe types remain valid
