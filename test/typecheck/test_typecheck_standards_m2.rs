@@ -1234,7 +1234,7 @@ fn standards_m2_generic_instance_claims_the_generic_standard_at_its_arguments() 
     assert!(
         errors.iter().any(|error| error
             .message()
-            .contains("requires type 'Box[str]' to satisfy standard 'holder'")),
+            .contains("requires type 'Box[str]' to satisfy standard 'holder[int]'")),
         "{errors:?}"
     );
 }
