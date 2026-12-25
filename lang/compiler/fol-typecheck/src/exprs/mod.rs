@@ -24,11 +24,11 @@ use fol_resolver::{ReferenceKind, ResolvedProgram, ScopeId, SourceUnitId, Symbol
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+pub(crate) use helpers::loop_body_scope;
 use helpers::{
     binding_kind_for, describe_type, ensure_assignable, ensure_assignable_target, internal_error,
     node_origin, origin_for, plain_value_expr, unsupported_node_surface, with_node_origin,
 };
-pub(crate) use helpers::{inline_body_block_scope, loop_body_scope};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ErrorCallMode {
@@ -2678,7 +2678,7 @@ pub(crate) fn type_inline_body(
     transfer_final_value: bool,
     expected_final_type: Option<CheckedTypeId>,
 ) -> Result<TypedExpr, TypecheckError> {
-    let scope = inline_body_block_scope(resolved, context.source_unit_id, context.scope_id, nodes);
+    let scope = resolved.body_scope(context.scope_id, nodes);
     let body_context = scope
         .map(|scope_id| TypeContext {
             scope_id,
@@ -2737,8 +2737,11 @@ fn type_body_inner(
     let result = (|| {
         let mut final_expr = TypedExpr::none();
         let mut pending_value = None;
+        let last = nodes
+            .iter()
+            .rposition(|node| !matches!(node, AstNode::Comment { .. }));
         for (stmt_index, node) in nodes.iter().enumerate() {
-            let is_last = stmt_index + 1 == nodes.len();
+            let is_last = last == Some(stmt_index);
             let statement_context = TypeContext {
                 discards_value: context.discards_value || !(is_last && transfer_final_value),
                 ..context
@@ -2935,6 +2938,7 @@ fn reject_effectless_statement(
     // just `a`), and claiming the whole statement is a name misreads the source
     // back to the author.
     let description = match node {
+        AstNode::Commented { node, .. } => return reject_effectless_statement(resolved, node),
         AstNode::Literal(_) => "reads a literal".to_string(),
         AstNode::Identifier { name, .. } => format!("reads '{name}'"),
         AstNode::QualifiedIdentifier { path } => format!("reads '{}'", path.joined()),

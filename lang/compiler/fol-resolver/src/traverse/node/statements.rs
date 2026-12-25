@@ -57,6 +57,7 @@ pub fn traverse_when_node(
                 // Every bare name in a ghost constructor pattern is bound for
                 // the arm body; constructor names resolve in the elaborator.
                 let arm_scope = program.add_scope(ScopeKind::Block, scope_id, source_unit_id);
+                program.record_body_scope(body, arm_scope);
                 for (name, syntax_id) in pattern.names() {
                     let origin = syntax_id
                         .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
@@ -123,6 +124,7 @@ pub fn traverse_when_node(
                 if is_entry_pattern {
                     let arm_scope = program.add_scope(ScopeKind::Block, scope_id, source_unit_id);
                     program.record_scope_for_syntax(path.syntax_id(), arm_scope);
+                    program.record_body_scope(body, arm_scope);
                     if let [arg] = args.as_slice() {
                         match arg {
                             AstNode::Identifier {
@@ -252,6 +254,7 @@ pub fn traverse_when_node(
                     // could not be found at all.
                     let on_scope = program.add_scope(ScopeKind::Block, scope_id, source_unit_id);
                     program.record_scope_for_syntax(Some(syntax_id), on_scope);
+                    program.record_body_scope(body, on_scope);
                     insert_local_symbol(
                         program,
                         source_unit_id,

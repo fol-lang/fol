@@ -3,7 +3,7 @@ use crate::session::{LoadedPackage, PackageIdentity};
 use crate::{ResolverError, ResolverErrorKind};
 use fol_package::PreparedPackage;
 use fol_parser::ast::{
-    FolType, ParsedDeclScope, ParsedDeclVisibility, ParsedPackage, ParsedSourceUnitKind,
+    AstNode, FolType, ParsedDeclScope, ParsedDeclVisibility, ParsedPackage, ParsedSourceUnitKind,
     SyntaxIndex, SyntaxNodeId, SyntaxOrigin, UsePathSegment,
 };
 use std::collections::BTreeMap;
@@ -428,6 +428,9 @@ pub struct ResolvedProgram {
     imports_by_scope: BTreeMap<ScopeId, Vec<ImportId>>,
     unmounted_symbol_index: UnmountedSymbolIndex,
     withheld_symbols: Vec<WithheldSymbol>,
+    /// The scopes of the bodies without a syntax id of their own, by the first
+    /// id inside of them. Bodies that start with each other share an id.
+    body_scopes: BTreeMap<SyntaxNodeId, Vec<ScopeId>>,
 }
 
 impl WithheldSymbol {
@@ -539,7 +542,30 @@ impl ResolvedProgram {
             imports_by_scope: BTreeMap::new(),
             unmounted_symbol_index: UnmountedSymbolIndex::default(),
             withheld_symbols: Vec::new(),
+            body_scopes: BTreeMap::new(),
         }
+    }
+
+    pub(crate) fn record_body_scope(&mut self, body: &[AstNode], scope_id: ScopeId) {
+        if let Some(first) = body.iter().find_map(AstNode::first_syntax_id) {
+            self.body_scopes.entry(first).or_default().push(scope_id);
+        }
+    }
+
+    /// The block scope below `parent` that belongs to `body`. A body in which
+    /// nothing has a syntax id has none.
+    pub fn body_scope(&self, parent: ScopeId, body: &[AstNode]) -> Option<ScopeId> {
+        let first = body.iter().find_map(AstNode::first_syntax_id)?;
+        self.body_scopes.get(&first)?.iter().find_map(|scope_id| {
+            let mut scope_id = *scope_id;
+            loop {
+                let above = self.scope(scope_id)?.parent?;
+                if above == parent {
+                    return Some(scope_id);
+                }
+                scope_id = above;
+            }
+        })
     }
 
     /// The declaration that a lookup of `name` in `scope_id` would find if it

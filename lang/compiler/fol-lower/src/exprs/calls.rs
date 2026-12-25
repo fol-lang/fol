@@ -890,9 +890,8 @@ fn lower_pipe_or_fallback(
             }
         }
         AstNode::Block { statements, .. } => {
-            let block_scope =
-                super::flow::inline_body_scope(typed_package, source_unit_id, scope_id, statements)
-                    .unwrap_or(scope_id);
+            let block_scope = super::flow::inline_body_scope(typed_package, scope_id, statements)
+                .unwrap_or(scope_id);
             cursor.taken_value = Some(Some(expected_type));
             super::body::lower_value_sequence(
                 typed_package,

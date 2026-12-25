@@ -1070,6 +1070,7 @@ fn traverse_node_inner(
                 )?;
                 let select_scope = program.add_scope(ScopeKind::Block, scope_id, source_unit_id);
                 program.record_scope_for_syntax(arm.binding_syntax_id, select_scope);
+                program.record_body_scope(&arm.body, select_scope);
                 let binding_origin = arm
                     .binding_syntax_id
                     .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
@@ -1101,6 +1102,7 @@ fn traverse_node_inner(
             if let Some(default) = default {
                 let default_scope = program.add_scope(ScopeKind::Block, scope_id, source_unit_id);
                 program.record_scope_for_syntax(*syntax_id, default_scope);
+                program.record_body_scope(default, default_scope);
                 for statement in default {
                     traverse_node(
                         session,
@@ -1341,6 +1343,7 @@ pub fn traverse_block_body(
 ) -> Result<(), ResolverError> {
     let block_scope = program.add_scope(ScopeKind::Block, parent_scope, source_unit_id);
     program.record_scope_for_syntax(syntax_id, block_scope);
+    program.record_body_scope(statements, block_scope);
     for statement in statements {
         traverse_node(
             session,

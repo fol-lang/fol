@@ -1370,14 +1370,7 @@ fn lower_nested_declarations_in_node(
             }
             for (explicit_scope, body) in bodies {
                 let body_scope = explicit_scope
-                    .or_else(|| {
-                        crate::exprs::inline_body_block_scope(
-                            resolved,
-                            source_unit_id,
-                            current_scope,
-                            body,
-                        )
-                    })
+                    .or_else(|| resolved.body_scope(current_scope, body))
                     .unwrap_or(current_scope);
                 lower_nested_declarations_in_nodes(
                     typed,
@@ -1408,13 +1401,9 @@ fn lower_nested_declarations_in_node(
                 bodies.push(default);
             }
             for body in bodies {
-                let body_scope = crate::exprs::inline_body_block_scope(
-                    resolved,
-                    source_unit_id,
-                    current_scope,
-                    body,
-                )
-                .unwrap_or(current_scope);
+                let body_scope = resolved
+                    .body_scope(current_scope, body)
+                    .unwrap_or(current_scope);
                 lower_nested_declarations_in_nodes(
                     typed,
                     resolved,

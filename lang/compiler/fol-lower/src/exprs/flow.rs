@@ -14,34 +14,15 @@ use std::collections::BTreeMap;
 
 /// The block scope the resolver created for an inline body such as a `when`
 /// arm.
-///
-/// Arm bodies carry no syntax id of their own, so the scope is found from the
-/// inside out: any statement that owns a scope (a `dfr`/`edf` body, a loop, a
-/// nested block) sits under the arm's scope, so walking up from it lands on the
-/// arm.
 pub(super) fn inline_body_scope(
     typed_package: &fol_typecheck::TypedPackage,
-    source_unit_id: SourceUnitId,
     parent_scope: ScopeId,
     body: &[AstNode],
 ) -> Option<ScopeId> {
-    fol_typecheck::exprs::helpers::inline_body_block_scope(
-        typed_package.program.resolved(),
-        source_unit_id,
-        parent_scope,
-        body,
-    )
-}
-
-pub(crate) fn when_case_body(case: &fol_parser::ast::WhenCase) -> &[AstNode] {
-    match case {
-        fol_parser::ast::WhenCase::Case { body, .. }
-        | fol_parser::ast::WhenCase::Is { body, .. }
-        | fol_parser::ast::WhenCase::In { body, .. }
-        | fol_parser::ast::WhenCase::Has { body, .. }
-        | fol_parser::ast::WhenCase::On { body, .. }
-        | fol_parser::ast::WhenCase::Of { body, .. } => body.as_slice(),
-    }
+    typed_package
+        .program
+        .resolved()
+        .body_scope(parent_scope, body)
 }
 
 pub(crate) fn when_always_terminates(
@@ -49,9 +30,7 @@ pub(crate) fn when_always_terminates(
     default: Option<&[AstNode]>,
 ) -> bool {
     !cases.is_empty()
-        && cases
-            .iter()
-            .all(|case| body_always_terminates(when_case_body(case)))
+        && cases.iter().all(|case| body_always_terminates(case.body()))
         && default.is_none_or(body_always_terminates)
 }
 
@@ -129,8 +108,8 @@ pub(crate) fn lower_when_statement(
         })?;
         cursor.switch_block(body_block)?;
         if let Some(default) = default {
-            let default_scope = inline_body_scope(typed_package, source_unit_id, scope_id, default)
-                .unwrap_or(scope_id);
+            let default_scope =
+                inline_body_scope(typed_package, scope_id, default).unwrap_or(scope_id);
             lower_body_sequence(
                 typed_package,
                 type_table,
@@ -215,8 +194,7 @@ pub(crate) fn lower_when_statement(
         if let Some((symbol, payload_type)) = on_payload {
             bind_on_payload(type_table, cursor, &subject, symbol, payload_type)?;
         }
-        let body_scope =
-            inline_body_scope(typed_package, source_unit_id, scope_id, body).unwrap_or(scope_id);
+        let body_scope = inline_body_scope(typed_package, scope_id, body).unwrap_or(scope_id);
         lower_body_sequence(
             typed_package,
             type_table,
@@ -1177,8 +1155,7 @@ fn lower_default_when_body(
     default: &[AstNode],
     after_block: &mut Option<LoweredBlockId>,
 ) -> Result<(), LoweringError> {
-    let default_scope =
-        inline_body_scope(typed_package, source_unit_id, scope_id, default).unwrap_or(scope_id);
+    let default_scope = inline_body_scope(typed_package, scope_id, default).unwrap_or(scope_id);
     lower_body_sequence(
         typed_package,
         type_table,
@@ -1321,8 +1298,7 @@ pub(crate) fn lower_when_expression(
         if let Some((symbol, payload_type)) = on_payload {
             bind_on_payload(type_table, cursor, &subject, symbol, payload_type)?;
         }
-        let body_scope =
-            inline_body_scope(typed_package, source_unit_id, scope_id, body).unwrap_or(scope_id);
+        let body_scope = inline_body_scope(typed_package, scope_id, body).unwrap_or(scope_id);
         cursor.taken_value = Some(expected_type);
         let branch_value = lower_value_sequence(
             typed_package,
@@ -1342,8 +1318,7 @@ pub(crate) fn lower_when_expression(
         }
     }
 
-    let default_scope =
-        inline_body_scope(typed_package, source_unit_id, scope_id, default).unwrap_or(scope_id);
+    let default_scope = inline_body_scope(typed_package, scope_id, default).unwrap_or(scope_id);
     cursor.taken_value = Some(expected_type);
     let default_value = lower_value_sequence(
         typed_package,
@@ -2175,8 +2150,7 @@ fn try_lower_when_statement_switch(
         let (body, body_scope) = match arm {
             PlannedSwitchArm::Int { body, .. } => (
                 *body,
-                inline_body_scope(typed_package, source_unit_id, scope_id, body)
-                    .unwrap_or(scope_id),
+                inline_body_scope(typed_package, scope_id, body).unwrap_or(scope_id),
             ),
             PlannedSwitchArm::Entry {
                 binding,
@@ -2188,7 +2162,7 @@ fn try_lower_when_statement_switch(
                 binding
                     .map(|(_, _, scope)| scope)
                     .or(*arm_scope)
-                    .or_else(|| inline_body_scope(typed_package, source_unit_id, scope_id, body))
+                    .or_else(|| inline_body_scope(typed_package, scope_id, body))
                     .unwrap_or(scope_id),
             ),
         };
@@ -2295,8 +2269,7 @@ fn try_lower_when_expression_switch(
         let (body, body_scope) = match arm {
             PlannedSwitchArm::Int { body, .. } => (
                 *body,
-                inline_body_scope(typed_package, source_unit_id, scope_id, body)
-                    .unwrap_or(scope_id),
+                inline_body_scope(typed_package, scope_id, body).unwrap_or(scope_id),
             ),
             PlannedSwitchArm::Entry {
                 binding,
@@ -2308,7 +2281,7 @@ fn try_lower_when_expression_switch(
                 binding
                     .map(|(_, _, scope)| scope)
                     .or(*arm_scope)
-                    .or_else(|| inline_body_scope(typed_package, source_unit_id, scope_id, body))
+                    .or_else(|| inline_body_scope(typed_package, scope_id, body))
                     .unwrap_or(scope_id),
             ),
         };
@@ -2330,8 +2303,7 @@ fn try_lower_when_expression_switch(
     if let (Some(default_body), Some(default_block)) = (default, default_block) {
         cursor.switch_block(default_block)?;
         let default_scope =
-            inline_body_scope(typed_package, source_unit_id, scope_id, default_body)
-                .unwrap_or(scope_id);
+            inline_body_scope(typed_package, scope_id, default_body).unwrap_or(scope_id);
         cursor.taken_value = Some(expected_type);
         let default_value = lower_value_sequence(
             typed_package,

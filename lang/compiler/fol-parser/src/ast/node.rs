@@ -1270,6 +1270,15 @@ impl AstNode {
         }
     }
 
+    /// The first `SyntaxNodeId` on the way down through the first children.
+    pub fn first_syntax_id(&self) -> Option<SyntaxNodeId> {
+        self.syntax_id().or_else(|| {
+            self.children()
+                .into_iter()
+                .find_map(AstNode::first_syntax_id)
+        })
+    }
+
     /// Return the minimum `SyntaxNodeId` in this subtree without heap allocations.
     pub fn min_syntax_id(&self) -> Option<SyntaxNodeId> {
         fn walk(node: &AstNode, best: &mut Option<SyntaxNodeId>) {
