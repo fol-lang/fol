@@ -536,11 +536,20 @@ impl LoweredTypeTable {
         self.intern(LoweredType::Builtin(builtin))
     }
 
+    /// Whether values of `ty` move whatever their parts are, or `None` when the
+    /// parts decide.
+    fn moves_whole(&self, ty: &LoweredType) -> Option<bool> {
+        match self.is_linear(ty) {
+            true => Some(true),
+            false => moves_itself(ty),
+        }
+    }
+
     /// Whether transferring a value of `id` consumes its source. Uniqueness is
     /// transitive: an aggregate containing an owned value, unique pointer,
     /// eventual, or receiver endpoint must move as a whole rather than clone.
     pub fn moves_on_transfer(&self, id: LoweredTypeId) -> bool {
-        self.any_part(id, |_, ty| moves_itself(ty))
+        self.any_part(id, |_, ty| self.moves_whole(ty))
     }
 
     /// For every type of the table, whether `moves_on_transfer` holds.
@@ -549,7 +558,7 @@ impl LoweredTypeTable {
         let mut holders = vec![Vec::new(); self.len()];
         let mut open = Vec::new();
         for id in (0..self.len()).map(LoweredTypeId) {
-            match self.get(id).map(moves_itself) {
+            match self.get(id).map(|ty| self.moves_whole(ty)) {
                 Some(Some(true)) => open.push(id),
                 Some(None) => {
                     for part in self.parts(id) {

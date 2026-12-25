@@ -446,8 +446,18 @@ fn walk_statement(
             value,
             ..
         } => {
+            let symbol = index.binding_symbol(resolved, routine, name, *syntax_id, false);
+            let lends = symbol
+                .and_then(|symbol| typed.typed_symbol(symbol)?.declared_type)
+                .is_some_and(|type_id| {
+                    matches!(
+                        typed.type_table().get(type_id),
+                        Some(CheckedType::Borrowed { .. })
+                    )
+                });
+            let walk = if lends { walk_place } else { walk_expr };
             if let Some(value) = value {
-                if !walk_expr(
+                if !walk(
                     typed,
                     resolved,
                     index,
@@ -460,7 +470,7 @@ fn walk_statement(
                     return Ok(None);
                 }
             }
-            if let Some(symbol) = index.binding_symbol(resolved, routine, name, *syntax_id, false) {
+            if let Some(symbol) = symbol {
                 if symbol_is_linear(typed, symbol) {
                     state.insert(
                         symbol,
@@ -1404,6 +1414,59 @@ fn walk_expr(
     }
 
     match node {
+        AstNode::OwnershipOp { options, .. } if options.contains(&OwnershipOption::Borrow) => {
+            return walk_place(
+                typed,
+                resolved,
+                index,
+                routine,
+                context,
+                node,
+                state,
+                break_exits,
+            );
+        }
+        AstNode::FieldAccess { .. } | AstNode::IndexAccess { .. } => {
+            return walk_place(
+                typed,
+                resolved,
+                index,
+                routine,
+                context,
+                node,
+                state,
+                break_exits,
+            );
+        }
+        AstNode::MethodCall { object, args, .. } if lends_receiver(typed, node) => {
+            if !walk_place(
+                typed,
+                resolved,
+                index,
+                routine,
+                context,
+                object,
+                state,
+                break_exits.as_deref_mut(),
+            )? {
+                return Ok(false);
+            }
+            for arg in args {
+                if !walk_expr(
+                    typed,
+                    resolved,
+                    index,
+                    routine,
+                    context,
+                    arg,
+                    state,
+                    break_exits.as_deref_mut(),
+                )? {
+                    return Ok(false);
+                }
+            }
+            return Ok(!crate::leaving::never_returns(typed, node));
+        }
         AstNode::FunctionCall { name, args, .. } if name == "report" => {
             for arg in args {
                 if !walk_expr(
@@ -1808,6 +1871,84 @@ fn walk_expr(
     Ok(!crate::leaving::never_returns(typed, node))
 }
 
+/// Walks a place that is only looked at, so the shell or pointer on the way to
+/// it keeps what it holds.
+#[allow(clippy::too_many_arguments)]
+fn walk_place(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    index: &SymbolIndex,
+    routine: &RoutineScope,
+    context: &Context,
+    place: &AstNode,
+    state: &mut State,
+    mut break_exits: Option<&mut Vec<State>>,
+) -> Result<bool, TypecheckError> {
+    let holder = match strip_comments(place) {
+        AstNode::OwnershipOp {
+            options, operand, ..
+        } if options.contains(&OwnershipOption::Borrow) => operand,
+        AstNode::FieldAccess { object, .. } => object,
+        AstNode::PatternAccess {
+            container,
+            patterns,
+        } if patterns.is_empty() => container,
+        AstNode::IndexAccess {
+            container,
+            index: at,
+        } => {
+            if !walk_expr(
+                typed,
+                resolved,
+                index,
+                routine,
+                context,
+                at,
+                state,
+                break_exits.as_deref_mut(),
+            )? {
+                return Ok(false);
+            }
+            container
+        }
+        value => {
+            return walk_expr(
+                typed,
+                resolved,
+                index,
+                routine,
+                context,
+                value,
+                state,
+                break_exits,
+            )
+        }
+    };
+    walk_place(
+        typed,
+        resolved,
+        index,
+        routine,
+        context,
+        holder,
+        state,
+        break_exits,
+    )
+}
+
+/// Whether the method that `call` reaches borrows its receiver.
+fn lends_receiver(typed: &TypedProgram, call: &AstNode) -> bool {
+    call.syntax_id()
+        .and_then(|syntax_id| typed.method_call_target(syntax_id))
+        .and_then(|target| typed.typed_symbol(target)?.receiver_type)
+        .is_some_and(|receiver| {
+            matches!(
+                typed.type_table().get(receiver),
+                Some(CheckedType::Borrowed { .. })
+            )
+        })
+}
+
 fn consume(context: &Context, state: &mut State, symbol: SymbolId) -> Result<(), TypecheckError> {
     let slot = state.get_mut(&symbol).expect("checked by the caller");
     if !slot.held {
@@ -2140,7 +2281,7 @@ fun[] bad(flag: bol): int = {{
     }
 
     #[test]
-    fn destructure_decl_tracks_linear_bindings() {
+    fn destructuring_linear_elements_is_rejected() {
         let source = r#"
 typ Tok()(lin): rec = { id: int };
 fun[] pair(): set[Tok, int] = { return { { id = 1 }, 2 }; };
@@ -2151,7 +2292,8 @@ fun[] bad(): int = {
 "#;
         let err = check(source).unwrap_err();
         assert!(
-            err.iter().any(|e| e.message().contains("linear resource")),
+            err.iter()
+                .any(|e| e.message().contains("move-only elements are not supported")),
             "{err:?}"
         );
     }

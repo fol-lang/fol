@@ -1430,7 +1430,7 @@ fn ownership_moves_on_transfer_inner(
         return false;
     }
     let mut child_cycle = false;
-    let moves = if typed.type_claims_fin(type_id) {
+    let moves = if typed.type_claims_fin(type_id) || typed.type_claims_lin(type_id) {
         true
     } else if let Some(apparent) = typed.apparent_type_override(type_id) {
         ownership_moves_on_transfer_inner(typed, apparent, visited, &mut child_cycle)
