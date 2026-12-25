@@ -1162,25 +1162,35 @@ impl<'a> Analysis<'a> {
         holder: SymbolId,
         field: Option<&str>,
     ) -> BodyUse<'n> {
+        // Where the loop may have been left, the loan can still be used after it.
+        let mut leaves = false;
         for statement in body.iter().map(strip_comments) {
-            if self.uses(statement, holder, field) {
-                return BodyUse::Used(statement);
+            let block = match statement {
+                AstNode::Block { statements, .. } => self.body_use(statements, holder, field),
+                _ if self.uses(statement, holder, field) => BodyUse::Used(statement),
+                _ => BodyUse::Untouched,
+            };
+            if matches!(block, BodyUse::Used(_)) {
+                return block;
             }
-            if leaves_loop(statement) {
-                return BodyUse::Untouched;
-            }
-            match statement {
-                AstNode::Return { .. } => return BodyUse::Replaced,
+            leaves = leaves || leaves_loop(statement);
+            let replaced = match statement {
+                AstNode::Block { .. } => matches!(block, BodyUse::Replaced),
+                AstNode::Break => return BodyUse::Untouched,
+                AstNode::Return { .. } => true,
                 AstNode::Assignment { target, .. } => {
                     let whole = self.local_symbol(target) == Some(holder)
                         && !self.symbol_is_borrowed(holder);
                     let part = field.is_some()
                         && direct_field(target) == field
                         && self.root_symbol(target) == Some(holder);
-                    if whole || part {
-                        return BodyUse::Replaced;
-                    }
+                    whole || part
                 }
+                _ => false,
+            };
+            match (replaced, leaves) {
+                (true, true) => return BodyUse::Untouched,
+                (true, false) => return BodyUse::Replaced,
                 _ => {}
             }
         }
@@ -2784,11 +2794,19 @@ impl<'a> Analysis<'a> {
         let Some(link) = link.filter(|_| self.borrowed(lent).is_none()) else {
             return Ok(Loans::new());
         };
-        let mut loans = self.eval(link, None, Want::Read, state, live)?;
+        let mut loans = match self.root_symbol(link) {
+            Some(root) => {
+                let mut loans = state.held.get(&root).cloned().unwrap_or_default();
+                let field = first_field(link);
+                loans.retain(|loan| {
+                    !loan.names(root) && (loan.field.is_none() || loan.field.as_deref() == field)
+                });
+                untagged(loans)
+            }
+            None => self.eval(link, None, Want::Read, state, live)?,
+        };
         let mut pointees = BTreeSet::from([lent]);
         pointees.extend(apparent_type_id(self.typed, lent).ok());
-        let root = self.root_symbol(link);
-        loans.retain(|loan| root.is_none_or(|root| !loan.names(root)));
         retain_led(&mut loans, |loan| self.led_to(&pointees, loan));
         Ok(loans)
     }
@@ -3697,6 +3715,17 @@ impl<'a> Analysis<'a> {
         if let Some(access) = access {
             let place = (root, &place_fields(target)[..]);
             self.access(state, live, place, access, target)?;
+            let own = loans.iter().find(|loan| {
+                loan.owner == Some(root) && !loan.rests_in(root) && loan.overlaps(place.1)
+            });
+            if let Some(loan) = own {
+                let message = format!(
+                    "cannot assign to '{name}' a value that borrows from '{name}'; the assignment replaces what it borrows",
+                    name = place_text(target)
+                );
+                let kind = TypecheckErrorKind::OwnerBorrowed;
+                return Err(self.error(kind, message, target, loan, "borrow created here"));
+            }
         }
         let written = matches!(access, Some(Access::Write))
             && (whole || outer_place(target).is_some_and(|outer| self.behind_borrow(outer)));
