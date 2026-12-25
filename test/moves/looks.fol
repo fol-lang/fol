@@ -82,6 +82,15 @@ pro[] parts(): non = {
     return;
 };
 
+pro[] pointed(): non = {
+    var kept: File = file(55);
+    var shell: opt[ptr[File]] = [ref]kept;
+    when (shell) { on (it) { see([bor]it[]); .echo(it[].id); } * {} };
+    when (shell) { on (it) { var got: File = [drf]it; .echo(got.close()); } * {} };
+    .echo("pointed");
+    return;
+};
+
 pro[] rounds(): non = {
     var[mut] shell: opt[File] = file(61);
     var[mut] turn: int = 61;
@@ -118,6 +127,7 @@ pro[] main(): int = {
     var lent: opt[File] = file(42);
     .echo(given([mov]shell, [bor]lent));
     parts();
+    pointed();
     rounds();
     entries();
     var small: opt[int] = 5;

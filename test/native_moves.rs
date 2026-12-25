@@ -173,6 +173,7 @@ fn arms_look_at_payloads_and_leave_them_in_place() {
          3011 1011 3021 1021 refill 1031 2031 taken \
          kept kept refill 1012 1022 1032 2032 taken \
          41 42 later 4041 1041 42 155 1051 1052 107 parts 1054 1053 \
+         55 55 1055 2055 pointed \
          61 61 3061 1061 63 rounds 1063 71 3071 72 3072 72 \
          some 5 some 1082 end 1081 1042"
     );
