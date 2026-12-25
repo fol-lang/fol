@@ -154,7 +154,10 @@ fn receiver_container_type(
         &binding_name,
         &[
             SymbolKind::Capture,
+            SymbolKind::DestructureBinding,
             SymbolKind::ValueBinding,
+            SymbolKind::LoopBinder,
+            SymbolKind::RollingBinder,
             SymbolKind::Parameter,
         ],
     )

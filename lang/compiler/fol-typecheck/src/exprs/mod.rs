@@ -3067,6 +3067,8 @@ fn outer_capture_symbol(
 ) -> Option<fol_resolver::SymbolId> {
     [
         fol_resolver::SymbolKind::ValueBinding,
+        fol_resolver::SymbolKind::DestructureBinding,
+        fol_resolver::SymbolKind::LoopBinder,
         fol_resolver::SymbolKind::Parameter,
         fol_resolver::SymbolKind::Capture,
     ]

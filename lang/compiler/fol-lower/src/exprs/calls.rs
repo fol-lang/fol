@@ -2457,6 +2457,7 @@ pub(crate) fn resolve_capture_outer_local(
                     | SymbolKind::Capture
                     | SymbolKind::DestructureBinding
                     | SymbolKind::LabelBinding
+                    | SymbolKind::LoopBinder
             ) {
                 if let Some(&local_id) = cursor.routine.local_symbols.get(&symbol.id) {
                     return Some(local_id);

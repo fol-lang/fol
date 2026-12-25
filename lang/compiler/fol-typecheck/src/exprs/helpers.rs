@@ -1917,6 +1917,8 @@ pub(crate) fn ensure_assignable_target(
                     SymbolKind::Capture,
                     SymbolKind::DestructureBinding,
                     SymbolKind::ValueBinding,
+                    SymbolKind::LoopBinder,
+                    SymbolKind::RollingBinder,
                     SymbolKind::Parameter,
                 ],
             );
@@ -1985,6 +1987,8 @@ pub(crate) fn ensure_assignable_target(
                     SymbolKind::Capture,
                     SymbolKind::DestructureBinding,
                     SymbolKind::ValueBinding,
+                    SymbolKind::LoopBinder,
+                    SymbolKind::RollingBinder,
                     SymbolKind::Parameter,
                 ],
             );
@@ -2159,6 +2163,8 @@ fn ensure_binding_reassignable(
             SymbolKind::DestructureBinding,
             SymbolKind::ValueBinding,
             SymbolKind::LabelBinding,
+            SymbolKind::LoopBinder,
+            SymbolKind::RollingBinder,
             SymbolKind::Parameter,
         ],
     )
@@ -2259,6 +2265,8 @@ pub(crate) fn resolve_container_method_receiver(
             SymbolKind::Capture,
             SymbolKind::DestructureBinding,
             SymbolKind::ValueBinding,
+            SymbolKind::LoopBinder,
+            SymbolKind::RollingBinder,
             SymbolKind::Parameter,
         ],
     );
@@ -2316,6 +2324,18 @@ pub(crate) fn resolve_container_method_receiver(
                 format!(
                     "cannot '.{method}' through the shared loan '{binding_name}'; \
                      a '[bor]' view is read-only"
+                ),
+            ));
+        }
+        if symbol
+            .and_then(|symbol| resolved.symbol(symbol))
+            .is_some_and(|symbol| symbol.kind == SymbolKind::LoopBinder)
+        {
+            return Err(TypecheckError::new(
+                TypecheckErrorKind::InvalidInput,
+                format!(
+                    "cannot '.{method}' through '{binding_name}', which holds a copy of each \
+                     element; change the container by index, or a 'var[mut]' copy"
                 ),
             ));
         }
@@ -2452,6 +2472,8 @@ fn binding_is_mutable_by_name(
             SymbolKind::DestructureBinding,
             SymbolKind::ValueBinding,
             SymbolKind::LabelBinding,
+            SymbolKind::LoopBinder,
+            SymbolKind::RollingBinder,
             SymbolKind::Parameter,
         ],
     )
