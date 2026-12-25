@@ -408,7 +408,7 @@ fn add_shared_helpers(g: &mut GrammarSpec) {
             sym("while_stmt"),
             sym("yield_stmt"),
             sym("break_stmt"),
-            sym("report_stmt"),
+            alias(sym("report_value"), "report_stmt"),
             sym("return_stmt"),
             sym("panic_stmt"),
             alias(sym("nested_fun_decl"), "fun_decl"),
@@ -1598,6 +1598,12 @@ fn add_statement_rules(g: &mut GrammarSpec) {
         "report_stmt",
         prec_right(0, seq([s("report"), opt(sep1(sym("expr"), s(",")))])),
     );
+    // As a fallback or a pipe stage 'report' has one value: a comma behind it
+    // belongs to the list around it.
+    g.rule(
+        "report_value",
+        prec_right(0, seq([s("report"), opt(sym("expr"))])),
+    );
     g.rule(
         "panic_stmt",
         prec_right(0, seq([s("panic"), opt(sym("expr"))])),
@@ -1907,7 +1913,7 @@ fn add_expression_rules(g: &mut GrammarSpec) {
         "_pipe_or_rhs",
         choice([
             sym("expr"),
-            sym("report_stmt"),
+            alias(sym("report_value"), "report_stmt"),
             sym("return_stmt"),
             sym("panic_stmt"),
             sym("pipe_or_handler"),

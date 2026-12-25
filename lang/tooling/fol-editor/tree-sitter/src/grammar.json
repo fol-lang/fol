@@ -5772,6 +5772,31 @@
         ]
       }
     },
+    "report_value": {
+      "type": "PREC_RIGHT",
+      "value": 0,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "STRING",
+            "value": "report"
+          },
+          {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "expr"
+              },
+              {
+                "type": "BLANK"
+              }
+            ]
+          }
+        ]
+      }
+    },
     "panic_stmt": {
       "type": "PREC_RIGHT",
       "value": 0,
@@ -7005,8 +7030,13 @@
           "name": "expr"
         },
         {
-          "type": "SYMBOL",
-          "name": "report_stmt"
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "report_value"
+          },
+          "named": true,
+          "value": "report_stmt"
         },
         {
           "type": "SYMBOL",
@@ -10195,8 +10225,13 @@
           "name": "break_stmt"
         },
         {
-          "type": "SYMBOL",
-          "name": "report_stmt"
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "report_value"
+          },
+          "named": true,
+          "value": "report_stmt"
         },
         {
           "type": "SYMBOL",

@@ -1,0 +1,32 @@
+// Expressions in places where one ends and the next thing starts.
+fun[] call_plus(): int = { return f(1) || on(e) { f(e) + 1 } };
+pro[] stmt_or(): int = { f(1) || g(2) + 1; f() || 5; return 0; };
+fun[] unnamed(): int = { when (x) { case (1) { fun (x: int): int = { return x; } } * { fun (x: int): int = { return 1; } } }; return 0; };
+fun[] arrow_when(): int = { return f(1) || on(e) { when (e) { is 7 -> 5; * -> 6; } - 1 }; };
+fun[] arrow_if(): int = { return f(1) || on(e) { if (e) { is 7 -> 5; * -> 6; } }; };
+fun[] comment_semi(): int = { return 5 /* c */; };
+fun[] comment_semi2(): int = { return 5 // c
+; };
+fun[] comment_rec(): int = { var r: R = { /* c */ x = 1, y = 2 }; return r.x; };
+fun[] comment_arg(): int = { return f(/* c */ 1 /* d */, /* e */ 2 /* f */); };
+fun[] comment_noarg(): int = { return f(/* c */); };
+fun[] rec_report(): int / int = { return { r = g() || report 4, n = 2 }; };
+fun[] semi_if(): int / int = { if (a == 7) { report 9; }; return mke(a) || mk(3); };
+fun[] ret_nosemi(): int = { if (a == 7) { return 1 } else { return 2 }; };
+pro[] or_ret(): int = { bad(1) || return 1; return 2; };
+fun[] neg(): int = { return bad(1) || on(e) { -99 }; };
+fun[] neg2(): int = { var x: int = - 99; x = -5; x -= -2; return -x - -x; };
+fun[] or_grp(): int = { return bad(1) || (4); };
+fun[] report_bare(): int / int = { return secint(bad(1) || report, 2); };
+pro[] compound(): int = { v[seen(0) + 1] += 10; p[1].w[f(1)] -= 9; return 0; };
+fun[] block_val(): int = { return bad(1) || on(e) { var z: int = 1; z /* c */ }; };
+fun[] notcmp(): bol = { return not a == b and -x ^ 2 < 3 or [drf]p.x > 1; };
+pro[] range(): int = { for (i in 1..5) { f(i); }; for (i in { -1, 2 - 3, -f(2), }) { f(i); }; return 0; };
+fun[] calls(): int = { return f(1)(2).g(3)[4].h; };
+fun[] chain_nl(): int = { return f(1)
+  .g(2)
+  .h(3); };
+fun[] nl_minus(): int = { return f(1)
+  - 1; };
+pro[] stmts_dot(): int = { .echo(1); .len(v) + 1; return 0; };
+fun[] if_plus(): int = { var x: int = if (a) { is 7 -> 1; * -> 2; } + 1; return x; };
