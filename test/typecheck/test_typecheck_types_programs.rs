@@ -432,3 +432,87 @@ fn globals_hold_nested_records_and_entry_variants() {
         ],
     );
 }
+
+#[test]
+fn a_set_with_several_member_types_is_refused_with_its_place() {
+    let refused = build_and_run("", "var parts: set[int, str] = { 1, \"a\" };")
+        .expect_err("such a set cannot run");
+    assert!(
+        refused.contains("a set with several member types, 'set[int, str]', cannot run"),
+        "{refused}"
+    );
+    assert!(refused.contains("use a record with one field"), "{refused}");
+    assert!(refused.contains("main.fol:2"), "{refused}");
+}
+
+#[test]
+fn a_generic_fin_type_has_a_finalizer_for_each_instance() {
+    assert_prints(
+        "typ Held(T)(fin): rec = { v: T, n: int };\n\
+         typ Outer: rec = { held: Held[int] };\n\
+         pro (Held[T])finalize(T)(): non = { .echo(self.n); };\n\
+         pro[] make(T)(x: T): non = { var held: Held[T] = { v = x, n = 5 }; .echo(\"made\"); };",
+        "var many: vec[Held[int]] = { { v = 1, n = 1 }, { v = 2, n = 2 } };\n\
+         make(3); make(\"s\");\n\
+         var maybe: opt[Held[bol]] = { v = true, n = 3 };\n\
+         var outer: Outer = { held = { v = 9, n = 4 } };",
+        &["made", "5", "made", "5", "4", "3", "1", "2"],
+    );
+    assert_refused(
+        "typ Held(T)(fin): rec = { v: T }; pro (Held[T])finalize(): non = { return; };",
+        "",
+        "a type parameter of the receiver is declared after the routine name, as in 'finalize(T)()'",
+    );
+}
+
+#[test]
+fn a_literal_of_one_letter_is_text_where_text_is_wanted() {
+    assert_prints(
+        "fun[] first(T)(x: T, y: T): T = { return x; };",
+        "var[mut] text: str = \"zz\"; text = \"1\"; .echo(text);\n\
+         .echo(.len(\"a\")); .echo(.len(\"ab\"));\n\
+         .echo(first(\"ab\", \"c\")); .echo(first(\"c\", \"ab\")); .echo(first(\"c\", text));",
+        &["1", "1", "2", "ab", "c", "c"],
+    );
+}
+
+#[test]
+fn literals_take_the_width_of_the_value_beside_them() {
+    assert_prints(
+        "fun[] first(T)(x: T, y: T): T = { return x; };",
+        "var q: i8 = 5; var f: f32 = 5.0;\n\
+         .echo(q >= -10); .echo(-10 <= q); .echo(q == -5); .echo(q + -3); .echo(q - -3);\n\
+         .echo(f >= -10.5); .echo(first(-4, q)); .echo(.type_name(first(7, q)));",
+        &["true", "true", "false", "2", "8", "true", "-4", "i8"],
+    );
+    assert_refused(
+        "",
+        "var q: i8 = 5; .echo(q >= -200);",
+        "the literal -200 does not fit 'i8'",
+    );
+}
+
+#[test]
+fn a_repeated_or_unknown_field_is_reported_at_its_name() {
+    for (field, message) in [
+        ("a", "record initializer repeats the field 'a'"),
+        ("c", "does not define a field named 'c'"),
+    ] {
+        let output = build_and_run(
+            "typ R: rec = { a: int, b: int };",
+            &format!("var r: R = {{ a = 1, b = 2,\n  {field} = 3 }};"),
+        )
+        .expect_err("the initializer is wrong");
+        assert!(output.contains(message), "{output}");
+        assert!(output.contains("main.fol:4:3"), "{output}");
+    }
+}
+
+#[test]
+fn a_discarded_literal_is_named() {
+    assert_refused(
+        "",
+        "7;",
+        "this statement reads the literal 7 and discards it",
+    );
+}
