@@ -227,13 +227,20 @@ pub fn emit_native_object(
     let mut module = Module::new(Arch::X86_64, CallingConv::SysV64);
     // Every routine ends where the next may start, for loops that are aligned.
     if ctx.optimizes {
-        const WAY: u64 = 32;
-        ctx.text.align = ctx.text.align.max(WAY);
-        for function in &mut ctx.text.functions {
-            function.items.push(asma::ir::FunctionItem::Align {
-                bytes: WAY,
-                span: None,
+        const LEAST: u64 = 32;
+        let starts = ctx.text.functions.iter().skip(1).map(|function| {
+            let borders = function.items.iter().filter_map(|item| match item {
+                asma::ir::FunctionItem::Align { bytes, .. } => Some(*bytes),
+                _ => None,
             });
+            borders.fold(LEAST, u64::max)
+        });
+        let starts: Vec<u64> = starts.chain([LEAST]).collect();
+        ctx.text.align = ctx.text.align.max(machine::place::WINDOW);
+        for (function, bytes) in ctx.text.functions.iter_mut().zip(starts) {
+            let span = None;
+            let border = asma::ir::FunctionItem::Align { bytes, span };
+            function.items.push(border);
         }
     }
     module.sections.push(ctx.text);

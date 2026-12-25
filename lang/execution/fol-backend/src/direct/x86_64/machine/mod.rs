@@ -29,7 +29,7 @@ mod keep;
 mod multiply;
 mod pack;
 mod passes;
-mod place;
+pub mod place;
 mod recall;
 mod region;
 mod select;

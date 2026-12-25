@@ -18,17 +18,21 @@ pub enum Hot {
     Yes,
 }
 
+/// The bytes whose instructions the processor keeps together.
+pub const WINDOW: u64 = 64;
+
 pub fn border() -> FunctionItem {
     FunctionItem::Align {
-        bytes: WAY as u64,
+        bytes: WINDOW,
         span: None,
     }
 }
 
 /// The blocks of short loops without others inside that usually run in each
-/// round.
+/// round. Loops that run far less often than the routine are left out.
 pub fn hot_loops(code: &Code, order: &[u32], loops: &[Loop], often: &[f32]) -> Vec<Hot> {
     const MOST: usize = 100;
+    const LEAST: f32 = 0.1;
     let mut place = vec![usize::MAX; code.blocks.len()];
     for (at, &block) in order.iter().enumerate() {
         place[block as usize] = at;
@@ -47,6 +51,9 @@ pub fn hot_loops(code: &Code, order: &[u32], loops: &[Loop], often: &[f32]) -> V
         }
         let most = found.blocks.iter().map(|&block| often[block as usize]);
         let most = most.fold(0.0, f32::max);
+        if most < LEAST {
+            continue;
+        }
         let usual = found.blocks.iter().copied().filter(|&block| {
             place[block as usize] != usize::MAX && often[block as usize] > most * 0.1
         });
