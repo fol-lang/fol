@@ -197,7 +197,11 @@ pub fn optimize(
     const MOST_THREADED: usize = 16;
     const MOST_AHEAD: usize = 2;
     for round in 0..MOST_THREADED {
-        if !shape::thread(&mut code, round < MOST_AHEAD)? {
+        let which = match round < MOST_AHEAD {
+            true => shape::Copies::All,
+            false => shape::Copies::Inside,
+        };
+        if !shape::thread(&mut code, which)? {
             break;
         }
         tidy(&mut code);
@@ -207,6 +211,14 @@ pub fn optimize(
         tidy(&mut code);
     }
     settle(&mut code, false);
+    const MOST_AGAIN: usize = 3;
+    for _ in 0..MOST_AGAIN {
+        if !shape::thread(&mut code, shape::Copies::Settled)? {
+            break;
+        }
+        tidy(&mut code);
+        settle(&mut code, false);
+    }
     if count::cancel(&mut code) {
         tidy(&mut code);
         passes::merge(&mut code);

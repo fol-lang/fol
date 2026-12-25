@@ -1,5 +1,6 @@
 //! Changes which way the code goes from block to block.
 
+use super::bounds::implies;
 use super::code::{Alu, Arg, Base, Block, Class, Code, Cond, Ins, Mem, Op, Term, Val, NO_VAL};
 use super::passes::{flags_live_in, flags_needed};
 use super::select::{end_of, inputs};
@@ -7,11 +8,21 @@ use super::ssa::{loops, prune, rename, split_edges, Loop, Order};
 use super::table::HashSet;
 use asma::diag::Span;
 
+/// Which blocks are copied to the ends of the ones before them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Copies {
+    /// All that may become simpler, also in front of loops.
+    All,
+    /// The same, but not in front of loops.
+    Inside,
+    /// Only those whose branch a branch before them has settled.
+    Settled,
+}
+
 /// Copies small blocks that end in a branch to the ends of the blocks before
 /// them where the branch is likely to become simpler there. Loops come to test
 /// at their end.
-/// Loops only get copies in front of them if `ahead` says so.
-pub fn thread(code: &mut Code, ahead: bool) -> Result<bool, String> {
+pub fn thread(code: &mut Code, which: Copies) -> Result<bool, String> {
     const MOST_COPIED: usize = 8;
     const MOST_COPIES: usize = 400;
     split_edges(code);
@@ -85,11 +96,12 @@ pub fn thread(code: &mut Code, ahead: bool) -> Result<bool, String> {
                 });
                 let is_back = order.dominates(at as u32, preds[input]);
                 let latch = heads[at] && is_back;
-                (ahead || is_back || !starts[at])
+                let gains = which != Copies::Settled && (simpler || latch);
+                (which == Copies::All || is_back || !starts[at])
                     && from != at
                     && !touched[from]
                     && matches!(code.blocks[from].term, Term::Jump(_))
-                    && (simpler || latch)
+                    && (gains || is_settled(code, &order, at, input))
             })
             .collect();
         if chosen.is_empty() {
@@ -116,6 +128,56 @@ pub fn thread(code: &mut Code, ahead: bool) -> Result<bool, String> {
     vars.sort_unstable();
     rename(code, &vars)?;
     Ok(true)
+}
+
+/// Whether a branch on the way to a block already tells which way the block
+/// goes after one of those before it.
+fn is_settled(code: &Code, order: &Order, at: usize, input: usize) -> bool {
+    const MOST_STEPS: usize = 32;
+    let test_of = |block: &Block| {
+        let test = block.ins.iter().rposition(Ins::sets_flags)?;
+        let Term::Branch(cond, then, other) = block.term else {
+            return None;
+        };
+        let ins = &block.ins[test];
+        let fits = matches!(ins.op, Op::Cmp | Op::Test) && then != other;
+        let plain = !ins.args.iter().any(|arg| matches!(arg, Arg::Mem(_)));
+        (fits && plain).then_some((cond, then, ins.op, ins.args, ins.bits))
+    };
+    let block = &code.blocks[at];
+    let Some((asked, _, op, mut args, bits)) = test_of(block) else {
+        return false;
+    };
+    for arg in &mut args {
+        let Arg::Val(val) = arg else {
+            continue;
+        };
+        let made = block.ins.iter().find(|ins| ins.def == *val);
+        *val = match made.map(|ins| (ins.is_phi(), ins.fixed.as_ref())) {
+            None => *val,
+            Some((true, Some(fixed))) if fixed.uses[input].1 != NO_VAL => fixed.uses[input].1,
+            _ => return false,
+        };
+    }
+    let mut below = block.preds[input];
+    for _ in 0..MOST_STEPS {
+        let above = order.idom[below as usize];
+        if above == below {
+            break;
+        }
+        if code.blocks[below as usize].preds[..] == [above] {
+            let known = test_of(&code.blocks[above as usize]);
+            let same = known.filter(|known| (known.2, known.3, known.4) == (op, args, bits));
+            if let Some((cond, then, ..)) = same {
+                let cond = if then == below { cond } else { cond.not() };
+                if implies(cond, asked).is_some() {
+                    return true;
+                }
+            }
+        }
+        below = above;
+    }
+    false
 }
 
 /// Gives the ways that leave a routine at its start an end of their own.
