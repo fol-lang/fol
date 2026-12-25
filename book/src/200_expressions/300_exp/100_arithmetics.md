@@ -113,10 +113,10 @@ assert (not true) == false;
 
 Current evaluation note:
 
-- `and`/`or` evaluate both operands eagerly; they do NOT short-circuit, so
-  the right operand runs even when the left already decides the result
-  (`(false) and (1/0 > 0)` still evaluates `1/0`). Guard side-effecting or
-  fallible right operands explicitly.
+- `and`/`or` short-circuit: the left operand runs first, and the right one
+  runs only when the left has not decided the result yet. `false and x` is
+  `false` and `true or x` is `true` without evaluating `x`, so
+  `d != 0 and n / d > 2` never divides by zero.
 
 
 
