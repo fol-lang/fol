@@ -649,12 +649,13 @@ pub(crate) fn generic_record(
     else {
         return None;
     };
-    let (root, short) = n.rsplit_once("::")?;
+    let (root, declaration, short) = fol_lower::split_nominal(n)?;
     let p = ws
         .packages()
         .find(|p| p.identity.canonical_root.as_str() == root)?;
     let g = p.generic_types.values().find(|g| {
         g.decl.name == short
+            && declaration.is_none_or(|symbol| g.decl.symbol_id == symbol)
             && match &g.decl.kind {
                 fol_lower::LoweredTypeDeclKind::Record { fields: fs } => {
                     fs.len() == fields.len() && fs.iter().all(|f| fields.contains_key(&f.name))
@@ -691,20 +692,35 @@ pub fn type_path(ws: &LoweredWorkspace, t: LoweredTypeId) -> Option<String> {
         }
         fol_lower::LoweredType::Record {
             nominal: Some(n), ..
-        } => (n.rsplit_once("::").map(|(r, _)| r.to_string()), t),
-        fol_lower::LoweredType::Entry { .. } => (None, t),
+        } => (fol_lower::split_nominal(n).map(|(r, ..)| r.to_string()), t),
+        fol_lower::LoweredType::Entry { nominal, .. } => (
+            nominal
+                .as_deref()
+                .and_then(fol_lower::split_nominal)
+                .map(|(r, ..)| r.to_string()),
+            t,
+        ),
         _ => return None,
     };
+    let table = ws.type_table();
+    let args = table
+        .record_instance_args(target)
+        .filter(|args| !args.iter().any(|a| types::has_generic(table, *a)))
+        .map(|args| {
+            let shown: Vec<String> = args.iter().map(|a| table.render_type(*a)).collect();
+            format!("[{}]", shown.join(", "))
+        })
+        .unwrap_or_default();
     let mut fallback = None;
     for p in ws.packages() {
         for d in p.type_decls.values().filter(|d| d.runtime_type == target) {
             if root.as_deref() == Some(p.identity.canonical_root.as_str()) {
-                return decl_path(p, d);
+                return decl_path(p, d).map(|path| path + &args);
             }
             fallback = fallback.or_else(|| decl_path(p, d));
         }
     }
-    fallback
+    fallback.map(|path| path + &args)
 }
 
 /// Reflects `routine` at `path`; with `supplied_for`, as the required routine

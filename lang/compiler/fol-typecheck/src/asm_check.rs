@@ -200,7 +200,7 @@ pub fn collect_layout_constants_in_scope(
             continue;
         };
         let ordered_fields: Vec<(String, CheckedTypeId)> = typed
-            .record_layout(decl_ty)
+            .declared_record_layout(sym.symbol_id)
             .map(|layout| {
                 layout
                     .iter()
@@ -315,31 +315,19 @@ fn type_size_align(
         return None;
     }
     let res = match typed.type_table().get(id)? {
-        CheckedType::Declared { symbol, .. } => {
-            let target = typed.typed_symbol(*symbol)?.declared_type?;
-            type_size_align(typed, target, visiting)
-        }
+        CheckedType::Declared { symbol, .. } => match typed.record_layout(id) {
+            Some(layout) => {
+                let fields = layout.iter().map(|field| field.type_id).collect::<Vec<_>>();
+                record_size_align(typed, &fields, visiting)
+            }
+            None => {
+                let target = typed.typed_symbol(*symbol)?.declared_type?;
+                type_size_align(typed, target, visiting)
+            }
+        },
         CheckedType::Record { fields } => {
-            let ordered: Vec<CheckedTypeId> = typed
-                .record_layout(id)
-                .map(|l| l.iter().map(|f| f.type_id).collect())
-                .unwrap_or_else(|| fields.values().copied().collect());
-            let mut offset = 0u64;
-            let mut max_align = 1u64;
-            for ft in ordered {
-                let (sz, al) = type_size_align(typed, ft, visiting)?;
-                max_align = max_align.max(al);
-                let rem = offset % al;
-                if rem != 0 {
-                    offset = offset.checked_add(al - rem)?;
-                }
-                offset = offset.checked_add(sz)?;
-            }
-            let rem = offset % max_align;
-            if rem != 0 {
-                offset = offset.checked_add(max_align - rem)?;
-            }
-            Some((offset, max_align))
+            let fields = fields.values().copied().collect::<Vec<_>>();
+            record_size_align(typed, &fields, visiting)
         }
         CheckedType::Array {
             element_type,
@@ -352,6 +340,30 @@ fn type_size_align(
     };
     visiting.remove(&id);
     res
+}
+
+/// The size and alignment of a record with `fields` in this order.
+fn record_size_align(
+    typed: &TypedProgram,
+    fields: &[CheckedTypeId],
+    visiting: &mut HashSet<CheckedTypeId>,
+) -> Option<(u64, u64)> {
+    let mut offset = 0u64;
+    let mut max_align = 1u64;
+    for ft in fields {
+        let (sz, al) = type_size_align(typed, *ft, visiting)?;
+        max_align = max_align.max(al);
+        let rem = offset % al;
+        if rem != 0 {
+            offset = offset.checked_add(al - rem)?;
+        }
+        offset = offset.checked_add(sz)?;
+    }
+    let rem = offset % max_align;
+    if rem != 0 {
+        offset = offset.checked_add(max_align - rem)?;
+    }
+    Some((offset, max_align))
 }
 
 /// Statically validates a standalone `.asm` module file during `folc check`.

@@ -861,12 +861,13 @@ impl LoweredWorkspace {
         else {
             return None;
         };
-        let (root, short) = n.rsplit_once("::")?;
+        let (root, declaration, short) = crate::split_nominal(n)?;
         let p = self
             .packages()
             .find(|p| p.identity.canonical_root.as_str() == root)?;
         let g = p.generic_types.values().find(|g| {
             g.decl.name == short
+                && declaration.is_none_or(|symbol| g.decl.symbol_id == symbol)
                 && match &g.decl.kind {
                     crate::LoweredTypeDeclKind::Record { fields: fs } => {
                         fs.len() == fields.len() && fs.iter().all(|f| fields.contains_key(&f.name))
@@ -909,7 +910,7 @@ impl LoweredWorkspace {
                         .chain(args.iter())
                         .any(|&f| walk(table, f, seen))
                 }
-                crate::types::LoweredType::Entry { variants } => {
+                crate::types::LoweredType::Entry { variants, .. } => {
                     variants.values().flatten().any(|&v| walk(table, v, seen))
                 }
                 crate::types::LoweredType::Routine(r) => r
@@ -956,7 +957,10 @@ impl LoweredWorkspace {
             }
             crate::types::LoweredType::Record {
                 nominal: Some(n), ..
-            } => (n.rsplit_once("::").map(|(r, _)| r.to_string()), ty),
+            }
+            | crate::types::LoweredType::Entry {
+                nominal: Some(n), ..
+            } => (crate::split_nominal(n).map(|(r, ..)| r.to_string()), ty),
             crate::types::LoweredType::Entry { .. } => (None, ty),
             _ => return None,
         };

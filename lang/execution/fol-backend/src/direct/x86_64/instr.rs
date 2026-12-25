@@ -4460,7 +4460,7 @@ fn type_needs_drop_inner(
             }
             Ok(false)
         }
-        LoweredType::Entry { variants } => {
+        LoweredType::Entry { variants, .. } => {
             for payload in variants.values().flatten() {
                 if type_needs_drop_inner(ctx, *payload, visited)? {
                     return Ok(true);
@@ -4524,7 +4524,7 @@ fn type_needs_clone_inner(
             }
             Ok(false)
         }
-        LoweredType::Entry { variants } => {
+        LoweredType::Entry { variants, .. } => {
             for payload in variants.values().flatten() {
                 if type_needs_clone_inner(ctx, *payload, visited)? {
                     return Ok(true);
@@ -4561,7 +4561,7 @@ fn owned_parts(ctx: &mut ModuleContext<'_>, type_id: LoweredTypeId) -> BackendRe
         Some(LoweredType::ForeignRecord { fields, .. }) => {
             within.extend(fields.iter().map(|(_, ty)| *ty));
         }
-        Some(LoweredType::Entry { variants }) => within.extend(variants.values().flatten()),
+        Some(LoweredType::Entry { variants, .. }) => within.extend(variants.values().flatten()),
         Some(LoweredType::Array { element_type, .. }) => within.push(*element_type),
         Some(_) => parts = 3,
     }

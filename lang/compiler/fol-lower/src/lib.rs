@@ -40,7 +40,9 @@ pub use model::{
 };
 pub use render::render_lowered_workspace;
 pub use session::LoweringSession;
-pub use types::{LoweredBuiltinType, LoweredRoutineType, LoweredType, LoweredTypeTable};
+pub use types::{
+    split_nominal, LoweredBuiltinType, LoweredRoutineType, LoweredType, LoweredTypeTable,
+};
 
 pub type LoweringResult<T> = Result<T, Vec<LoweringError>>;
 

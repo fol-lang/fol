@@ -1024,7 +1024,7 @@ fn type_mentions_generic(
         Some(LoweredType::ForeignRecord { fields, .. }) => fields
             .iter()
             .any(|(_, fty)| type_mentions_generic(workspace, *fty, memo, active)),
-        Some(LoweredType::Entry { variants }) => variants
+        Some(LoweredType::Entry { variants, .. }) => variants
             .values()
             .flatten()
             .any(|&pty| type_mentions_generic(workspace, pty, memo, active)),
@@ -2762,7 +2762,7 @@ impl<'a> EligibilityChecker<'a> {
                     self.validate_global_storage_type(*field_ty, active)?;
                 }
             }
-            LoweredType::Entry { variants } => {
+            LoweredType::Entry { variants, .. } => {
                 for payload in variants.values().flatten() {
                     self.validate_global_storage_type(*payload, active)?;
                 }
@@ -3881,7 +3881,7 @@ impl<'a> EligibilityChecker<'a> {
                     self.validate_type_inner(*field_ty, active)?;
                 }
             }
-            LoweredType::Entry { variants } => {
+            LoweredType::Entry { variants, .. } => {
                 for payload_ty in variants.values().flatten() {
                     self.validate_type_inner(*payload_ty, active)?;
                 }
@@ -4051,7 +4051,7 @@ impl<'a> EligibilityChecker<'a> {
             Some(LoweredType::ForeignRecord { fields, .. }) => fields
                 .iter()
                 .any(|(_, fty)| self.type_contains_str(*fty, seen)),
-            Some(LoweredType::Entry { variants }) => variants
+            Some(LoweredType::Entry { variants, .. }) => variants
                 .values()
                 .flatten()
                 .any(|&pty| self.type_contains_str(pty, seen)),
@@ -4114,7 +4114,7 @@ impl<'a> EligibilityChecker<'a> {
             Some(LoweredType::ForeignRecord { fields, .. }) => fields
                 .iter()
                 .any(|(_, fty)| self.type_contains_unformattable_concurrency(*fty, seen)),
-            Some(LoweredType::Entry { variants }) => variants
+            Some(LoweredType::Entry { variants, .. }) => variants
                 .values()
                 .flatten()
                 .any(|&pty| self.type_contains_unformattable_concurrency(pty, seen)),
@@ -4178,7 +4178,7 @@ impl<'a> EligibilityChecker<'a> {
             Some(LoweredType::ForeignRecord { fields, .. }) => fields
                 .iter()
                 .any(|(_, fty)| self.type_contains_concurrency_handle(*fty, seen)),
-            Some(LoweredType::Entry { variants }) => variants
+            Some(LoweredType::Entry { variants, .. }) => variants
                 .values()
                 .flatten()
                 .any(|&pty| self.type_contains_concurrency_handle(pty, seen)),
@@ -5838,6 +5838,7 @@ mod tests {
         let ws = synthetic_single_routine_workspace(|table, pkg, _| {
             let ent_ty = table.intern(LoweredType::Entry {
                 variants: BTreeMap::from([("A".to_string(), None), ("B".to_string(), None)]),
+                nominal: None,
             });
             pkg.type_decls.insert(
                 SymbolId(1),

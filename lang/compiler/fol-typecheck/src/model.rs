@@ -356,8 +356,8 @@ pub struct TypedProgram {
     routine_exit_types: BTreeMap<SyntaxNodeId, RoutineExitTypes>,
     constraint_call_sites: std::collections::BTreeSet<SyntaxNodeId>,
     procedure_invokes: std::collections::BTreeSet<SyntaxNodeId>,
-    record_layouts: BTreeMap<CheckedTypeId, Vec<RecordFieldLayout>>,
-    entry_layouts: BTreeMap<CheckedTypeId, Vec<EntryVariantLayout>>,
+    record_layouts: BTreeMap<SymbolId, Vec<RecordFieldLayout>>,
+    entry_layouts: BTreeMap<SymbolId, Vec<EntryVariantLayout>>,
     /// Generic instantiations whose structural shape is currently being
     /// computed. Recursive value instantiation reaches its own node while
     /// expanding; this guard breaks the cycle so the checker can issue the
@@ -1562,50 +1562,82 @@ impl TypedProgram {
         self.logic.as_ref()
     }
 
-    /// Store the ordered field layout (with defaults) for a record type. Keyed
-    /// by the interned record `CheckedTypeId` so record-initializer checking and
-    /// lowering can recover declaration order and per-field defaults.
-    pub(crate) fn set_record_layout(
-        &mut self,
-        type_id: CheckedTypeId,
-        layout: Vec<RecordFieldLayout>,
-    ) {
-        self.record_layouts.insert(type_id, layout);
+    /// Stores the fields of the record declared as `symbol`, in declaration
+    /// order and with their defaults.
+    pub(crate) fn set_record_layout(&mut self, symbol: SymbolId, layout: Vec<RecordFieldLayout>) {
+        self.record_layouts.insert(symbol, layout);
     }
 
-    /// Record an entry's variants in declaration order with their tags.
-    pub(crate) fn set_entry_layout(
-        &mut self,
-        type_id: CheckedTypeId,
-        layout: Vec<EntryVariantLayout>,
-    ) {
-        self.entry_layouts.insert(type_id, layout);
+    /// Stores the variants of the entry declared as `symbol`, in declaration
+    /// order and with their tags.
+    pub(crate) fn set_entry_layout(&mut self, symbol: SymbolId, layout: Vec<EntryVariantLayout>) {
+        self.entry_layouts.insert(symbol, layout);
     }
 
-    /// The ordered variant layout for an entry type, if one was recorded.
-    pub fn entry_layout(&self, type_id: CheckedTypeId) -> Option<&[EntryVariantLayout]> {
-        self.entry_layouts
-            .get(&type_id)
-            .map(|variants| variants.as_slice())
+    /// Gives the mounted declaration `local` the layout that `symbol` has in
+    /// the package that declares it.
+    pub(crate) fn copy_layout(&mut self, source: &TypedProgram, symbol: SymbolId, local: SymbolId) {
+        if let Some(layout) = source.record_layouts.get(&symbol) {
+            self.record_layouts.insert(local, layout.clone());
+        }
+        if let Some(layout) = source.entry_layouts.get(&symbol) {
+            self.entry_layouts.insert(local, layout.clone());
+        }
     }
 
-    /// The ordered field layout for a record type, if one was recorded.
-    /// The fields of a record in declaration order, also when `type_id` is the
-    /// name of the record.
-    pub fn named_record_layout(&self, type_id: CheckedTypeId) -> Option<&[RecordFieldLayout]> {
-        self.record_layout(type_id).or_else(|| {
-            let crate::CheckedType::Declared { symbol, .. } = self.type_table().get(type_id)?
-            else {
-                return None;
-            };
-            self.record_layout(self.typed_symbol(*symbol)?.declared_type?)
-        })
+    /// The variants of the entry that `type_id` names, in declaration order.
+    pub fn entry_layout(&self, type_id: CheckedTypeId) -> Option<Vec<EntryVariantLayout>> {
+        let (symbol, _) = crate::exprs::helpers::nominal_aggregate(self, type_id)?;
+        let shape = crate::exprs::helpers::apparent_type_id(self, type_id).ok()?;
+        self.entry_layout_as(symbol, shape)
     }
 
-    pub fn record_layout(&self, type_id: CheckedTypeId) -> Option<&[RecordFieldLayout]> {
-        self.record_layouts
-            .get(&type_id)
-            .map(|fields| fields.as_slice())
+    /// The variants of the entry declared as `symbol`.
+    pub fn declared_entry_layout(&self, symbol: SymbolId) -> Option<Vec<EntryVariantLayout>> {
+        self.entry_layout_as(symbol, self.typed_symbol(symbol)?.declared_type?)
+    }
+
+    fn entry_layout_as(
+        &self,
+        symbol: SymbolId,
+        shape: CheckedTypeId,
+    ) -> Option<Vec<EntryVariantLayout>> {
+        let mut layout = self.entry_layouts.get(&symbol)?.clone();
+        let crate::CheckedType::Entry { variants } = self.type_table().get(shape)? else {
+            return None;
+        };
+        for variant in &mut layout {
+            variant.payload = variants.get(&variant.name).copied().flatten();
+        }
+        Some(layout)
+    }
+
+    /// The fields of the record that `type_id` names, in declaration order and
+    /// with the types that they have in this instance.
+    pub fn record_layout(&self, type_id: CheckedTypeId) -> Option<Vec<RecordFieldLayout>> {
+        let (symbol, _) = crate::exprs::helpers::nominal_aggregate(self, type_id)?;
+        let shape = crate::exprs::helpers::apparent_type_id(self, type_id).ok()?;
+        self.record_layout_as(symbol, shape)
+    }
+
+    /// The fields of the record declared as `symbol`.
+    pub fn declared_record_layout(&self, symbol: SymbolId) -> Option<Vec<RecordFieldLayout>> {
+        self.record_layout_as(symbol, self.typed_symbol(symbol)?.declared_type?)
+    }
+
+    fn record_layout_as(
+        &self,
+        symbol: SymbolId,
+        shape: CheckedTypeId,
+    ) -> Option<Vec<RecordFieldLayout>> {
+        let mut layout = self.record_layouts.get(&symbol)?.clone();
+        let crate::CheckedType::Record { fields } = self.type_table().get(shape)? else {
+            return None;
+        };
+        for field in &mut layout {
+            field.type_id = *fields.get(&field.name)?;
+        }
+        Some(layout)
     }
 
     pub fn record_method_call_target(&mut self, syntax_id: SyntaxNodeId, symbol_id: SymbolId) {

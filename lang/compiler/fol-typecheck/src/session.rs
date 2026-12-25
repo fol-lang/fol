@@ -535,6 +535,11 @@ impl TypecheckSession {
                 typed.record_capability_claim(local_symbol_id, capability);
             }
         }
+        typed.copy_layout(
+            &foreign_package.program,
+            provenance.foreign_symbol,
+            local_symbol_id,
+        );
         let typed_symbol = typed.typed_symbol_mut(local_symbol_id).ok_or_else(|| {
             TypecheckError::new(
                 TypecheckErrorKind::SymbolTableCorrupted,
@@ -750,6 +755,7 @@ impl TypecheckSession {
                             target_program.record_capability_claim(local_symbol, capability);
                         }
                     }
+                    target_program.copy_layout(source_program, symbol, local_symbol);
                     let shell_type =
                         target_program
                             .type_table_mut()
@@ -1064,32 +1070,9 @@ impl TypecheckSession {
                         )?,
                     );
                 }
-                let interned = target_program.type_table_mut().intern(CheckedType::Record {
-                    fields: translated_fields.clone(),
-                });
-                if let Some(source_layout) = source_program.record_layout(source_type_id) {
-                    let mut translated_layout = Vec::with_capacity(source_layout.len());
-                    for field in source_layout {
-                        let type_id = match translated_fields.get(&field.name).copied() {
-                            Some(id) => id,
-                            None => self.import_type_id(
-                                target_program,
-                                source_identity,
-                                source_program,
-                                field.type_id,
-                                mounted_symbol_map,
-                                imported_cache,
-                            )?,
-                        };
-                        translated_layout.push(crate::RecordFieldLayout {
-                            name: field.name.clone(),
-                            type_id,
-                            default: field.default.clone(),
-                        });
-                    }
-                    target_program.set_record_layout(interned, translated_layout);
-                }
-                interned
+                target_program.type_table_mut().intern(CheckedType::Record {
+                    fields: translated_fields,
+                })
             }
             CheckedType::Entry { variants } => {
                 let mut translated_variants = BTreeMap::new();
@@ -1110,23 +1093,9 @@ impl TypecheckSession {
                             .transpose()?,
                     );
                 }
-                let interned = target_program.type_table_mut().intern(CheckedType::Entry {
-                    variants: translated_variants.clone(),
-                });
-                if let Some(source_layout) = source_program.entry_layout(source_type_id) {
-                    let translated_layout = source_layout
-                        .iter()
-                        .map(|variant| crate::EntryVariantLayout {
-                            name: variant.name.clone(),
-                            payload: translated_variants.get(&variant.name).copied().flatten(),
-                            discriminant: variant.discriminant,
-                            explicit: variant.explicit,
-                            has_default: variant.has_default,
-                        })
-                        .collect();
-                    target_program.set_entry_layout(interned, translated_layout);
-                }
-                interned
+                target_program.type_table_mut().intern(CheckedType::Entry {
+                    variants: translated_variants,
+                })
             }
             CheckedType::Routine(signature) => {
                 let params = signature

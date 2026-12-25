@@ -223,7 +223,6 @@ pub(crate) fn type_when(
                     resolved,
                     context,
                     selector_type,
-                    selector_apparent,
                     selector_entry_variants.as_ref(),
                     value,
                     body,
@@ -362,8 +361,7 @@ pub(crate) fn type_when(
         }
         Some(default_expr)
     } else if let Some(variants) = &selector_entry_variants {
-        let ordered_names: Vec<String> = if let Some(layout) = typed.entry_layout(selector_apparent)
-        {
+        let ordered_names: Vec<String> = if let Some(layout) = typed.entry_layout(selector_type) {
             layout.iter().map(|variant| variant.name.clone()).collect()
         } else {
             variants.keys().cloned().collect()
@@ -429,6 +427,36 @@ pub(crate) fn type_when(
     };
     let value_type = common_arm_type(typed, resolved, expr, &arm_types, expected_type)?;
     Ok(TypedExpr::maybe_value(value_type).with_optional_effect(merged))
+}
+
+/// The entry type that the pattern `path` names, with the arguments of the
+/// matched value where the type is generic.
+fn named_pattern_entry(
+    typed: &mut TypedProgram,
+    selector_type: crate::CheckedTypeId,
+    symbol_id: fol_resolver::SymbolId,
+    path: &str,
+) -> Result<crate::CheckedTypeId, TypecheckError> {
+    let selector_value = super::bindings::owned_or_borrowed_inner(typed, selector_type);
+    if let Some(crate::CheckedType::Declared { symbol, .. }) =
+        typed.type_table().get(selector_value)
+    {
+        if *symbol == symbol_id {
+            return Ok(selector_value);
+        }
+    }
+    super::helpers::declared_type_of_name(typed, symbol_id)
+        .or_else(|| {
+            typed
+                .typed_symbol(symbol_id)
+                .and_then(|symbol| symbol.declared_type)
+        })
+        .ok_or_else(|| {
+            TypecheckError::new(
+                TypecheckErrorKind::Internal,
+                format!("entry pattern '{path}' lost its checked type"),
+            )
+        })
 }
 
 fn is_true_literal(node: &AstNode) -> bool {
@@ -557,7 +585,6 @@ fn try_type_entry_is_case(
     resolved: &ResolvedProgram,
     context: TypeContext,
     selector_type: crate::CheckedTypeId,
-    selector_apparent: crate::CheckedTypeId,
     selector_entry_variants: Option<
         &std::collections::BTreeMap<String, Option<crate::CheckedTypeId>>,
     >,
@@ -641,26 +668,10 @@ fn try_type_entry_is_case(
                     &lowered_args,
                     origin.clone(),
                 )?
-            } else if has_generic_params
-                && matches!(
-                    typed.type_table().get(selector_type),
-                    Some(crate::CheckedType::Declared { symbol, .. }) if *symbol == symbol_id
-                )
-            {
-                selector_type
             } else {
-                typed
-                    .typed_symbol(symbol_id)
-                    .and_then(|symbol| symbol.declared_type)
-                    .ok_or_else(|| {
-                        TypecheckError::new(
-                            TypecheckErrorKind::Internal,
-                            format!("entry pattern '{}' lost its checked type", path.joined()),
-                        )
-                    })?
+                named_pattern_entry(typed, selector_type, symbol_id, &path.joined())?
             };
-            let entry_apparent = apparent_type_id(typed, entry_type)?;
-            if entry_apparent != selector_apparent {
+            if !super::helpers::same_assignment_type(typed, selector_type, entry_type)? {
                 let message = format!(
                     "entry pattern '{}' matches '{}', not scrutinee type '{}'",
                     path.joined(),
@@ -818,28 +829,8 @@ fn try_type_entry_is_case(
             let Some(variants) = selector_entry_variants else {
                 return Ok(None);
             };
-            let has_generic_params = typed
-                .typed_symbol(symbol_id)
-                .is_some_and(|symbol| !symbol.generic_params.is_empty());
-            let entry_type = if has_generic_params
-                && matches!(
-                    typed.type_table().get(selector_type),
-                    Some(crate::CheckedType::Declared { symbol, .. }) if *symbol == symbol_id
-                ) {
-                selector_type
-            } else {
-                typed
-                    .typed_symbol(symbol_id)
-                    .and_then(|symbol| symbol.declared_type)
-                    .ok_or_else(|| {
-                        TypecheckError::new(
-                            TypecheckErrorKind::Internal,
-                            format!("entry pattern '{}' lost its checked type", path.joined()),
-                        )
-                    })?
-            };
-            let entry_apparent = apparent_type_id(typed, entry_type)?;
-            if entry_apparent != selector_apparent {
+            let entry_type = named_pattern_entry(typed, selector_type, symbol_id, &path.joined())?;
+            if !super::helpers::same_assignment_type(typed, selector_type, entry_type)? {
                 let message = format!(
                     "entry pattern '{}' matches '{}', not scrutinee type '{}'",
                     path.joined(),
@@ -872,7 +863,7 @@ fn try_type_entry_is_case(
                     None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
                 });
             };
-            let has_default = typed.entry_layout(entry_apparent).is_none_or(|layout| {
+            let has_default = typed.entry_layout(entry_type).is_none_or(|layout| {
                 layout
                     .iter()
                     .find(|v| v.name == variant_name)

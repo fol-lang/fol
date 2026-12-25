@@ -264,16 +264,19 @@ fn type_comparison_intrinsic(
         left_apparent,
         right_apparent,
     );
-    let valid = left_apparent == right_apparent
-        && match comparison_operand_contract(entry) {
-            Some(ComparisonOperandContract::EqualityScalar) => {
-                super::helpers::is_equality_type(typed, left_apparent)
-            }
-            Some(ComparisonOperandContract::OrderedScalar) => {
-                super::helpers::is_ordered_type(typed, left_apparent)
-            }
-            None => false,
-        };
+    let valid = super::helpers::same_operand_type(
+        typed,
+        (left_type, left_apparent),
+        (right_type, right_apparent),
+    )? && match comparison_operand_contract(entry) {
+        Some(ComparisonOperandContract::EqualityScalar) => {
+            super::helpers::is_equality_type(typed, left_apparent)
+        }
+        Some(ComparisonOperandContract::OrderedScalar) => {
+            super::helpers::is_ordered_type(typed, left_apparent)
+        }
+        None => false,
+    };
     if !valid {
         let actual = format!(
             "'{}' and '{}'",
@@ -1521,6 +1524,8 @@ pub(crate) fn type_qualified_function_call(
                     Some(origin) => error.with_fallback_origin(origin),
                     None => error,
                 });
+            } else if let Some(named) = super::helpers::declared_type_of_name(typed, symbol_id) {
+                named
             } else {
                 typed
                     .typed_symbol(symbol_id)

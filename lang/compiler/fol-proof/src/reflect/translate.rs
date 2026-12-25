@@ -265,7 +265,7 @@ fn collect_type_generics(
                 collect_type_generics(table, f, seen, out);
             }
         }
-        LoweredType::Entry { variants } => {
+        LoweredType::Entry { variants, .. } => {
             for pt in variants.values().flatten() {
                 collect_type_generics(table, *pt, seen, out);
             }

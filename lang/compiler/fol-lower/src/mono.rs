@@ -74,7 +74,7 @@ fn type_nesting(type_table: &LoweredTypeTable, type_id: LoweredTypeId, depth: us
             key_type,
             value_type,
         }) => inner(key_type).max(inner(value_type)),
-        Some(LoweredType::Record { .. }) => type_table
+        Some(LoweredType::Record { .. } | LoweredType::Entry { .. }) => type_table
             .record_instance_args(type_id)
             .into_iter()
             .flatten()
@@ -1345,26 +1345,16 @@ fn unify_template_type(
                 }
                 unify_template_type(type_table, *template_field, *concrete_field, bindings)?;
             }
-            if let (Some(template_args), Some(concrete_args)) = (
-                type_table.record_instance_args(template_type),
-                type_table.record_instance_args(concrete_type),
-            ) {
-                if template_args.len() == concrete_args.len() {
-                    for (template_arg, concrete_arg) in
-                        template_args.iter().zip(concrete_args.iter())
-                    {
-                        unify_template_type(type_table, *template_arg, *concrete_arg, bindings)?;
-                    }
-                }
-            }
-            Ok(())
+            unify_instance_args(type_table, template_type, concrete_type, bindings)
         }
         (
             LoweredType::Entry {
                 variants: template_variants,
+                ..
             },
             LoweredType::Entry {
                 variants: concrete_variants,
+                ..
             },
         ) if template_variants.len() == concrete_variants.len() => {
             for ((template_name, template_payload), (concrete_name, concrete_payload)) in
@@ -1392,7 +1382,7 @@ fn unify_template_type(
                     }
                 }
             }
-            Ok(())
+            unify_instance_args(type_table, template_type, concrete_type, bindings)
         }
         (LoweredType::Routine(template_signature), LoweredType::Routine(concrete_signature))
             if template_signature.params.len() == concrete_signature.params.len() =>
@@ -1518,6 +1508,46 @@ fn instantiate_template(
         package.routines.push(routine_id);
     }
     Ok(routine_id)
+}
+
+/// The type arguments that the instance `type_id` has after substitution.
+fn substitute_instance_args(
+    type_table: &mut LoweredTypeTable,
+    bindings: &GenericBindings,
+    memo: &mut BTreeMap<LoweredTypeId, LoweredTypeId>,
+    type_id: LoweredTypeId,
+) -> Result<Option<Vec<LoweredTypeId>>, LoweringError> {
+    let Some(args) = type_table
+        .record_instance_args(type_id)
+        .map(<[LoweredTypeId]>::to_vec)
+    else {
+        return Ok(None);
+    };
+    args.into_iter()
+        .map(|arg| substitute_type(type_table, bindings, memo, arg))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+/// Binds the type arguments of a template instance to those of a concrete one.
+fn unify_instance_args(
+    type_table: &LoweredTypeTable,
+    template_type: LoweredTypeId,
+    concrete_type: LoweredTypeId,
+    bindings: &mut GenericBindings,
+) -> Result<(), String> {
+    let (Some(template_args), Some(concrete_args)) = (
+        type_table.record_instance_args(template_type),
+        type_table.record_instance_args(concrete_type),
+    ) else {
+        return Ok(());
+    };
+    if template_args.len() == concrete_args.len() {
+        for (template_arg, concrete_arg) in template_args.iter().zip(concrete_args) {
+            unify_template_type(type_table, *template_arg, *concrete_arg, bindings)?;
+        }
+    }
+    Ok(())
 }
 
 fn substitute_type(
@@ -1666,15 +1696,7 @@ fn substitute_type(
                         .map(|field_type| (field_name, field_type))
                 })
                 .collect::<Result<BTreeMap<_, _>, _>>()?;
-            let args = type_table
-                .record_instance_args(type_id)
-                .map(<[LoweredTypeId]>::to_vec)
-                .map(|args| {
-                    args.into_iter()
-                        .map(|arg| substitute_type(type_table, bindings, memo, arg))
-                        .collect::<Result<Vec<_>, _>>()
-                })
-                .transpose()?;
+            let args = substitute_instance_args(type_table, bindings, memo, type_id)?;
             let instance = type_table.intern(LoweredType::Record {
                 fields,
                 finalized,
@@ -1685,7 +1707,7 @@ fn substitute_type(
             }
             instance
         }
-        LoweredType::Entry { variants } => {
+        LoweredType::Entry { variants, nominal } => {
             let variants = variants
                 .into_iter()
                 .map(|(variant_name, variant_type)| {
@@ -1697,7 +1719,12 @@ fn substitute_type(
                         .map(|variant_type| (variant_name, variant_type))
                 })
                 .collect::<Result<BTreeMap<_, _>, _>>()?;
-            type_table.intern(LoweredType::Entry { variants })
+            let args = substitute_instance_args(type_table, bindings, memo, type_id)?;
+            let instance = type_table.intern(LoweredType::Entry { variants, nominal });
+            if let Some(args) = args {
+                type_table.note_record_instance(instance, args);
+            }
+            instance
         }
         LoweredType::Routine(signature) => {
             let params = signature
@@ -1746,7 +1773,9 @@ fn receiver_instantiates(
             _ => id,
         };
         match type_table.get(id) {
-            Some(LoweredType::Record { nominal, .. }) => nominal.clone(),
+            Some(LoweredType::Record { nominal, .. } | LoweredType::Entry { nominal, .. }) => {
+                nominal.clone()
+            }
             _ => None,
         }
     };
@@ -1913,7 +1942,7 @@ fn synthesize_missing_structural_decls(
         };
         let (name, kind) = match lowered_type {
             LoweredType::Record { fields, .. } => (
-                format!("record_t{}", type_id.0),
+                synthetic_type_name(type_table, "record", type_id),
                 LoweredTypeDeclKind::Record {
                     fields: fields
                         .iter()
@@ -1924,8 +1953,8 @@ fn synthesize_missing_structural_decls(
                         .collect(),
                 },
             ),
-            LoweredType::Entry { variants } => (
-                format!("entry_t{}", type_id.0),
+            LoweredType::Entry { variants, .. } => (
+                synthetic_type_name(type_table, "entry", type_id),
                 LoweredTypeDeclKind::Entry {
                     variants: variants
                         .iter()
@@ -1961,6 +1990,17 @@ fn synthesize_missing_structural_decls(
     Ok(())
 }
 
+/// The declared name of an instance, or a numbered name for a type without one.
+fn synthetic_type_name(
+    type_table: &LoweredTypeTable,
+    kind: &str,
+    type_id: LoweredTypeId,
+) -> String {
+    type_table
+        .declared_name(type_id)
+        .map_or_else(|| format!("{kind}_t{}", type_id.0), str::to_string)
+}
+
 fn collect_named_structural_types(
     type_table: &LoweredTypeTable,
     type_id: LoweredTypeId,
@@ -1977,7 +2017,7 @@ fn collect_named_structural_types(
                 }
             }
         }
-        LoweredType::Entry { variants } => {
+        LoweredType::Entry { variants, .. } => {
             if out.insert(type_id) {
                 for variant_type in variants.values().flatten() {
                     collect_named_structural_types(type_table, *variant_type, out);
@@ -2161,9 +2201,15 @@ fn type_contains_generic_parameter(type_table: &LoweredTypeTable, type_id: Lower
                     .flatten()
                     .any(|arg| type_contains_generic_parameter(type_table, *arg))
         }
-        LoweredType::Entry { variants } => variants
+        LoweredType::Entry { variants, .. } => variants
             .values()
             .flatten()
+            .chain(
+                type_table
+                    .record_instance_args(type_id)
+                    .into_iter()
+                    .flatten(),
+            )
             .any(|variant_type| type_contains_generic_parameter(type_table, *variant_type)),
         LoweredType::Routine(signature) => {
             signature

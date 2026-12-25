@@ -305,7 +305,8 @@ pub(crate) fn type_qualified_identifier_reference(
             let declared_type = typed
                 .typed_symbol(symbol_id)
                 .and_then(|symbol| symbol.declared_type);
-            let entry_type = instance.or(declared_type).ok_or_else(|| {
+            let named_type = super::helpers::declared_type_of_name(typed, symbol_id);
+            let entry_type = instance.or(named_type).or(declared_type).ok_or_else(|| {
                 TypecheckError::new(
                     TypecheckErrorKind::Internal,
                     format!(
@@ -348,7 +349,7 @@ pub(crate) fn type_qualified_identifier_reference(
                     None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
                 });
             };
-            let has_default = typed.entry_layout(apparent).is_none_or(|layout| {
+            let has_default = typed.entry_layout(entry_type).is_none_or(|layout| {
                 layout
                     .iter()
                     .find(|v| v.name == variant_name)
@@ -388,12 +389,17 @@ pub(crate) fn type_qualified_identifier_reference(
             }
             let result_type = if let Some(expected_type) = expected_type {
                 let expected_apparent = super::helpers::apparent_type_id(typed, expected_type)?;
-                if expected_apparent == apparent {
+                if super::helpers::same_assignment_type(typed, expected_type, entry_type)? {
                     expected_type
                 } else if let Some(inner) =
-                    super::helpers::shell_payload_of_shape(typed, expected_type, apparent)?
+                    super::helpers::shell_payload_of_shape(typed, expected_type, entry_type)?
                 {
                     inner
+                } else if matches!(
+                    typed.type_table().get(expected_apparent),
+                    Some(crate::CheckedType::Entry { .. })
+                ) {
+                    entry_type
                 } else if let Some(payload_type) = payload {
                     payload_type
                 } else {

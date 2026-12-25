@@ -132,6 +132,8 @@ pub enum LoweredType {
     },
     Entry {
         variants: BTreeMap<String, Option<LoweredTypeId>>,
+        /// The declaring type's qualified name, as for a record.
+        nominal: Option<String>,
     },
     Routine(LoweredRoutineType),
 }
@@ -140,19 +142,23 @@ pub enum LoweredType {
 pub struct LoweredTypeTable {
     types: Vec<LoweredType>,
     canonical_ids: HashMap<LoweredType, LoweredTypeId>,
-    /// Declared names for `ent` types, purely so `.type_name(x)` can answer
-    /// `Shade` instead of `ent { DARK: int, LIGHT: int }`.
-    ///
-    /// A side table rather than a `nominal` field on the variant, because that
-    /// field is part of the interning key: adding one would make two
-    /// structurally identical `ent` declarations distinct types and change
-    /// dispatch. This is display metadata and changes nothing about identity —
-    /// with the matching limitation that two such declarations share an id, so
-    /// the first name recorded is what both report.
-    declared_entry_names: BTreeMap<LoweredTypeId, String>,
-    /// The type arguments of each generic record instance, `Box[int]` to
-    /// `[int]`, keyed by the instance's nominal record. First record wins.
+    /// The type arguments of each instance of a generic record or entry,
+    /// `Box[int]` to `[int]`, keyed by the instance's nominal type. First
+    /// record wins.
     record_instances: BTreeMap<LoweredTypeId, Vec<LoweredTypeId>>,
+}
+
+/// The root of the declaring package, the declaration's symbol where it is
+/// known, and the name in the key of a declared type.
+pub fn split_nominal(nominal: &str) -> Option<(&str, Option<fol_resolver::SymbolId>, &str)> {
+    let (declaration, name) = nominal.rsplit_once("::")?;
+    let numbered = declaration
+        .rsplit_once('#')
+        .and_then(|(root, symbol)| Some((root, symbol.parse().ok()?)));
+    Some(match numbered {
+        Some((root, symbol)) => (root, Some(fol_resolver::SymbolId(symbol)), name),
+        None => (declaration, None, name),
+    })
 }
 
 impl LoweredTypeTable {
@@ -182,12 +188,14 @@ impl LoweredTypeTable {
         self.types.get(id.0)
     }
 
-    /// Records the source name of a declared `ent` type. First name wins, so
-    /// the result does not depend on lowering order.
-    pub fn note_declared_entry_name(&mut self, type_id: LoweredTypeId, name: impl Into<String>) {
-        self.declared_entry_names
-            .entry(type_id)
-            .or_insert_with(|| name.into());
+    /// The declared name of a record or entry type, without its package.
+    pub fn declared_name(&self, type_id: LoweredTypeId) -> Option<&str> {
+        match self.get(type_id)? {
+            LoweredType::Record { nominal, .. } | LoweredType::Entry { nominal, .. } => nominal
+                .as_deref()
+                .map(|name| name.rsplit("::").next().unwrap_or(name)),
+            _ => None,
+        }
     }
 
     /// The FOL surface spelling of a lowered type, for `.type_name(x)`.
@@ -323,9 +331,12 @@ impl LoweredTypeTable {
                     format!("rec {{ {rendered} }}")
                 }
             },
-            Some(LoweredType::Entry { variants }) => {
-                if let Some(name) = self.declared_entry_names.get(&type_id) {
-                    return name.clone();
+            Some(LoweredType::Entry { variants, .. }) => {
+                if let Some(name) = self.declared_name(type_id) {
+                    return match self.record_instances.get(&type_id) {
+                        Some(args) => format!("{name}[{}]", join(args)),
+                        None => name.to_string(),
+                    };
                 }
                 let rendered = variants
                     .iter()
@@ -440,7 +451,7 @@ impl LoweredTypeTable {
                 }) => {
                     *finalized || fields.values().any(|field| moves(table, *field, visiting))
                 }
-                Some(LoweredType::Entry { variants }) => variants
+                Some(LoweredType::Entry { variants, .. }) => variants
                     .values()
                     .flatten()
                     .any(|variant| moves(table, *variant, visiting)),
@@ -539,7 +550,7 @@ impl LoweredTypeTable {
                 Some(LoweredType::Record { fields, .. }) => fields
                     .values()
                     .any(|field| contains(table, *field, predicate, visiting)),
-                Some(LoweredType::Entry { variants }) => variants
+                Some(LoweredType::Entry { variants, .. }) => variants
                     .values()
                     .flatten()
                     .any(|variant| contains(table, *variant, predicate, visiting)),
@@ -625,9 +636,10 @@ impl LoweredTypeTable {
                         .flatten()
                         .any(|arg| self.contains_generic_parameter(*arg))
             }
-            LoweredType::Entry { variants } => variants
+            LoweredType::Entry { variants, .. } => variants
                 .values()
                 .flatten()
+                .chain(self.record_instance_args(id).into_iter().flatten())
                 .any(|variant_type| self.contains_generic_parameter(*variant_type)),
             LoweredType::Routine(signature) => {
                 signature
@@ -799,9 +811,12 @@ impl LoweredTypeTable {
                     self.collect_generic_parameter_names(*arg, out);
                 }
             }
-            LoweredType::Entry { variants } => {
+            LoweredType::Entry { variants, .. } => {
                 for variant_type in variants.values().flatten() {
                     self.collect_generic_parameter_names(*variant_type, out);
+                }
+                for arg in self.record_instance_args(id).into_iter().flatten() {
+                    self.collect_generic_parameter_names(*arg, out);
                 }
             }
             LoweredType::Routine(signature) => {
@@ -1086,18 +1101,27 @@ mod render_type_tests {
     }
 
     #[test]
-    fn entries_prefer_a_noted_declared_name_over_their_variants() {
+    fn entries_of_one_shape_keep_their_declared_names_apart() {
         let mut table = LoweredTypeTable::new();
         let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
-        let entry = table.intern(LoweredType::Entry {
-            variants: BTreeMap::from([("DARK".to_string(), Some(int_id))]),
-        });
-        assert_eq!(table.render_type(entry), "ent { DARK: int }");
-        table.note_declared_entry_name(entry, "Shade");
-        assert_eq!(table.render_type(entry), "Shade");
-        // First name wins, so lowering order cannot change the answer.
-        table.note_declared_entry_name(entry, "Other");
-        assert_eq!(table.render_type(entry), "Shade");
+        let variants = BTreeMap::from([("DARK".to_string(), Some(int_id))]);
+        let mut entry = |nominal: Option<&str>| {
+            table.intern(LoweredType::Entry {
+                variants: variants.clone(),
+                nominal: nominal.map(str::to_string),
+            })
+        };
+        let (plain, shade, other) = (
+            entry(None),
+            entry(Some("app::Shade")),
+            entry(Some("app::Other")),
+        );
+        assert_ne!(shade, other);
+        assert_eq!(table.render_type(plain), "ent { DARK: int }");
+        assert_eq!(table.render_type(shade), "Shade");
+        assert_eq!(table.render_type(other), "Other");
+        table.note_record_instance(other, vec![int_id]);
+        assert_eq!(table.render_type(other), "Other[int]");
     }
 
     // Borrows are peeled at the call site, not here, so the renderer must still

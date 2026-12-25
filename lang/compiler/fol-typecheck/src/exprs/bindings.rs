@@ -1720,7 +1720,7 @@ pub(crate) fn type_record_init(
     // Fields carrying a declared default may be omitted; the default fills
     // them during lowering. Only fields without a default stay required.
     let defaulted: BTreeSet<String> = typed
-        .record_layout(apparent)
+        .record_layout(expected_type)
         .map(|layout| {
             layout
                 .iter()

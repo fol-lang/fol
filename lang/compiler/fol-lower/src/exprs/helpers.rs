@@ -99,7 +99,7 @@ fn entry_declares_variant(
 ) -> bool {
     matches!(
         type_table.get(lowered_type),
-        Some(crate::LoweredType::Entry { variants }) if variants.contains_key(field)
+        Some(crate::LoweredType::Entry { variants, .. }) if variants.contains_key(field)
     )
 }
 

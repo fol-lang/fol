@@ -291,7 +291,7 @@ impl TypeInfo {
                     finalized: false,
                     ..
                 }) => open.extend(fields.values()),
-                Some(LoweredType::Entry { variants }) => {
+                Some(LoweredType::Entry { variants, .. }) => {
                     open.extend(variants.values().flatten());
                 }
                 _ => return false,
@@ -490,7 +490,7 @@ impl TypeInfo {
             Some(LoweredType::ForeignRecord { fields, .. }) => fields
                 .iter()
                 .any(|(_, fty)| self.needs_drop_inner(*fty, visited)),
-            Some(LoweredType::Entry { variants }) => variants
+            Some(LoweredType::Entry { variants, .. }) => variants
                 .values()
                 .flatten()
                 .any(|&pty| self.needs_drop_inner(pty, visited)),
@@ -545,7 +545,7 @@ impl TypeInfo {
             Some(LoweredType::ForeignRecord { fields, .. }) => fields
                 .iter()
                 .any(|(_, fty)| self.needs_clone_inner(*fty, visited)),
-            Some(LoweredType::Entry { variants }) => variants
+            Some(LoweredType::Entry { variants, .. }) => variants
                 .values()
                 .flatten()
                 .any(|&pty| self.needs_clone_inner(pty, visited)),

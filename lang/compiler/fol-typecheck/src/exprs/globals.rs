@@ -121,7 +121,7 @@ fn is_constant(typed: &TypedProgram, type_id: CheckedTypeId, value: &AstNode) ->
             fields
                 .iter()
                 .all(|field| is_scalar_literal(strip_comments(&field.value)))
-                && typed.named_record_layout(type_id).is_some_and(|layout| {
+                && typed.record_layout(type_id).is_some_and(|layout| {
                     layout
                         .iter()
                         .all(|field| written(&field.name) || has_scalar_default(field))
@@ -141,7 +141,7 @@ fn is_constant(typed: &TypedProgram, type_id: CheckedTypeId, value: &AstNode) ->
                     }
                     element => is_scalar_literal(element),
                 }),
-                _ => typed.named_record_layout(type_id).is_some_and(|layout| {
+                _ => typed.record_layout(type_id).is_some_and(|layout| {
                     layout.iter().all(|field| match elements.next() {
                         Some(value) => is_scalar_literal(value),
                         None => has_scalar_default(field),

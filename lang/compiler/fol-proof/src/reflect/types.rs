@@ -75,7 +75,7 @@ pub(crate) fn kernel_type(
             let c = e.k.store.mk_const(model.ind, &[]);
             e.app(c, &model.params)
         }
-        LoweredType::Entry { variants } => {
+        LoweredType::Entry { variants, .. } => {
             let model = entry_model(e, ws, st, routine, t, &variants)?;
             let c = e.k.store.mk_const(model.ind, &[]);
             e.app(c, &model.params)
@@ -169,7 +169,7 @@ pub(crate) fn has_generic(table: &LoweredTypeTable, t: LoweredTypeId) -> bool {
                     .chain(args.iter())
                     .any(|&f| walk(table, f, seen))
             }
-            LoweredType::Entry { variants } => {
+            LoweredType::Entry { variants, .. } => {
                 variants.values().flatten().any(|&v| walk(table, v, seen))
             }
             LoweredType::Routine(r) => r
@@ -388,9 +388,12 @@ fn record_model(
         fields.iter().map(|(k, v)| (k.clone(), *v)).collect();
     if let Some(nm) = nominal {
         let short = nm.rsplit("::").next().unwrap_or(nm);
+        let declared = ws
+            .packages()
+            .any(|p| p.type_decls.values().any(|d| d.runtime_type == t));
         for p in ws.packages() {
             for d in p.type_decls.values() {
-                if d.runtime_type == t || d.name == short {
+                if d.runtime_type == t || (!declared && d.name == short) {
                     if let LoweredTypeDeclKind::Record { fields: fs } = &d.kind {
                         if fs.len() == order.len()
                             && fs.iter().all(|f| fields.contains_key(&f.name))

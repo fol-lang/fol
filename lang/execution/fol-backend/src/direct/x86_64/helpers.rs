@@ -1029,7 +1029,7 @@ fn type_contains_routine(
         Some(LoweredType::ForeignRecord { fields, .. }) => fields
             .iter()
             .any(|(_, fty)| type_contains_routine(ctx, *fty, seen)),
-        Some(LoweredType::Entry { variants }) => variants
+        Some(LoweredType::Entry { variants, .. }) => variants
             .values()
             .flatten()
             .any(|&pty| type_contains_routine(ctx, pty, seen)),

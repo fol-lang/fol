@@ -136,32 +136,15 @@ pub(crate) fn lower_record_initializer(
 
 /// Recover the ordered record field layout (declaration order plus defaults)
 /// for a lowered record type by reversing the checked-to-lowered type map.
-fn checked_record_layout<'a>(
-    typed_package: &'a fol_typecheck::TypedPackage,
+fn checked_record_layout(
+    typed_package: &fol_typecheck::TypedPackage,
     checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
     lowered_type_id: LoweredTypeId,
-) -> Option<&'a [fol_typecheck::RecordFieldLayout]> {
+) -> Option<Vec<fol_typecheck::RecordFieldLayout>> {
     checked_type_map
         .iter()
         .filter(|(_, lowered_id)| **lowered_id == lowered_type_id)
-        .find_map(|(checked_id, _)| {
-            typed_package
-                .program
-                .record_layout(*checked_id)
-                .or_else(|| {
-                    // A named record's lowered id comes from its `Declared`
-                    // node, but the field layout is registered on the
-                    // structural record underneath it.
-                    match typed_package.program.type_table().get(*checked_id) {
-                        Some(fol_typecheck::CheckedType::Declared { symbol, .. }) => typed_package
-                            .program
-                            .typed_symbol(*symbol)
-                            .and_then(|typed_symbol| typed_symbol.declared_type)
-                            .and_then(|declared| typed_package.program.record_layout(declared)),
-                        _ => None,
-                    }
-                })
-        })
+        .find_map(|(checked_id, _)| typed_package.program.record_layout(*checked_id))
 }
 
 /// Lower positional (ordered) record initialization `{ v0, v1, ... }`. Values
@@ -198,7 +181,6 @@ fn lower_positional_record_literal(
             "positional record initialization requires a named record type",
         ));
     };
-    let layout = layout.to_vec();
 
     let element_nodes = container_elements(elements);
     let mut lowered_fields = Vec::with_capacity(layout.len());
@@ -889,7 +871,7 @@ pub(crate) fn field_access_type(
             .iter()
             .find(|(name, _)| name == field)
             .map(|(_, type_id)| *type_id),
-        Some(crate::LoweredType::Entry { variants }) => variants.get(field).copied().flatten(),
+        Some(crate::LoweredType::Entry { variants, .. }) => variants.get(field).copied().flatten(),
         Some(crate::LoweredType::Owned { inner })
         | Some(crate::LoweredType::Borrowed { inner, .. }) => {
             field_access_type(type_table, decl_index, *inner, field)

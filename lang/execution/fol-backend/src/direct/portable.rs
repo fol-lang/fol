@@ -176,7 +176,7 @@ fn validate_type(
         }) => fields
             .values()
             .try_for_each(|field| validate_type(workspace, environment, *field, seen)),
-        Some(LoweredType::Entry { variants }) => variants
+        Some(LoweredType::Entry { variants, .. }) => variants
             .values()
             .flatten()
             .try_for_each(|field| validate_type(workspace, environment, *field, seen)),

@@ -349,6 +349,8 @@ pub(crate) fn type_binary_op(
         right_expr.required_value("binary operator right operand does not have a type")?;
     let left_apparent = apparent_type_id(typed, left_type)?;
     let right_apparent = apparent_type_id(typed, right_type)?;
+    let (left_apparent, right_apparent) =
+        narrow_entry_variant_reads(typed, left, right, left_apparent, right_apparent);
     let merged_effect = merge_recoverable_effects(
         typed,
         node_origin(resolved, left).or_else(|| node_origin(resolved, right)),
@@ -424,9 +426,12 @@ pub(crate) fn type_binary_op(
             )),
         },
         BinaryOperator::Eq | BinaryOperator::Ne => {
-            let (left_apparent, right_apparent) =
-                narrow_entry_variant_reads(typed, left, right, left_apparent, right_apparent);
-            if left_apparent == right_apparent && is_equality_type(typed, left_apparent) {
+            if super::helpers::same_operand_type(
+                typed,
+                (left_type, left_apparent),
+                (right_type, right_apparent),
+            )? && is_equality_type(typed, left_apparent)
+            {
                 Ok(TypedExpr::value(typed.builtin_types().bool_)
                     .with_optional_effect(merged_effect))
             } else {
@@ -436,8 +441,6 @@ pub(crate) fn type_binary_op(
             }
         }
         BinaryOperator::Lt | BinaryOperator::Le | BinaryOperator::Gt | BinaryOperator::Ge => {
-            let (left_apparent, right_apparent) =
-                narrow_entry_variant_reads(typed, left, right, left_apparent, right_apparent);
             if left_apparent == right_apparent && is_ordered_type(typed, left_apparent) {
                 Ok(TypedExpr::value(typed.builtin_types().bool_)
                     .with_optional_effect(merged_effect))

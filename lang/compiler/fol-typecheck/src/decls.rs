@@ -123,7 +123,7 @@ fn lower_record_field_layout(
     resolved: &ResolvedProgram,
     source_unit_id: SourceUnitId,
     type_scope: ScopeId,
-    record_type_id: CheckedTypeId,
+    symbol_id: SymbolId,
     fields: &HashMap<String, FolType>,
     field_meta: &HashMap<String, RecordFieldMeta>,
     field_order: &[String],
@@ -193,7 +193,7 @@ fn lower_record_field_layout(
             default,
         });
     }
-    typed.set_record_layout(record_type_id, layout);
+    typed.set_record_layout(symbol_id, layout);
     Ok(())
 }
 
@@ -602,7 +602,7 @@ fn lower_top_level_declaration(
                         resolved,
                         source_unit_id,
                         type_scope,
-                        record_type_id,
+                        symbol_id,
                         fields,
                         field_meta,
                         field_order,
@@ -664,7 +664,7 @@ fn lower_top_level_declaration(
                     let entry_type_id = typed
                         .type_table_mut()
                         .intern(CheckedType::Entry { variants: lowered });
-                    typed.set_entry_layout(entry_type_id, layout);
+                    typed.set_entry_layout(symbol_id, layout);
                     entry_type_id
                 }
             };
@@ -685,6 +685,8 @@ fn lower_top_level_declaration(
                 )?;
             }
             record_symbol_type(typed, symbol_id, type_id)?;
+            // The declaration has its own type also where nothing names it.
+            crate::exprs::helpers::declared_type_of_name(typed, symbol_id);
             // Directly value-recursive definitions (`typ Node(T) = { next:
             // Node[T] }`, `typ Tree = { kids: vec[Tree] }`) have no finite
             // shape. V3's shipped recursive path uses explicit `@`-owned

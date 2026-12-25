@@ -122,11 +122,11 @@ fn shadowed_entry_type(
     context: TypeContext,
     object: &AstNode,
     field: &str,
-) -> Option<crate::CheckedTypeId> {
+) -> Option<(fol_resolver::SymbolId, crate::CheckedTypeId)> {
     let AstNode::Identifier { name, .. } = strip_comments(object) else {
         return None;
     };
-    let declared = [
+    let symbol_id = [
         fol_resolver::SymbolKind::Type,
         fol_resolver::SymbolKind::Alias,
     ]
@@ -139,12 +139,13 @@ fn shadowed_entry_type(
             name,
             kind,
         )
-    })
-    .and_then(|symbol| typed.typed_symbol(symbol))
-    .and_then(|symbol| symbol.declared_type)?;
+    })?;
+    let declared = typed.typed_symbol(symbol_id)?.declared_type?;
     let apparent = apparent_type_id(typed, declared).ok()?;
     match typed.type_table().get(apparent) {
-        Some(CheckedType::Entry { variants }) if variants.contains_key(field) => Some(apparent),
+        Some(CheckedType::Entry { variants }) if variants.contains_key(field) => {
+            Some((symbol_id, apparent))
+        }
         _ => None,
     }
 }
@@ -263,14 +264,33 @@ pub(crate) fn type_field_access(
     // that is right; but when the value has no such field and a TYPE of that
     // name exposes it as a member, the author meant the type. Falling back only
     // in that order keeps `node.field` on a real instance untouched.
-    let resolved_type = shadowed_entry_type(typed, resolved, context, object, field)
+    let shadowed = shadowed_entry_type(typed, resolved, context, object, field).filter(|_| {
+        !matches!(
+            typed.type_table().get(resolved_type),
+            Some(CheckedType::Record { .. }) | Some(CheckedType::Entry { .. })
+        )
+    });
+    let resolved_type = shadowed.map_or(resolved_type, |(_, entry)| entry);
+    let entry_name = shadowed.map(|(symbol, _)| symbol).or_else(|| {
+        let syntax_id = match strip_comments(object) {
+            AstNode::Identifier { syntax_id, .. } => *syntax_id,
+            AstNode::QualifiedIdentifier { path } => path.syntax_id(),
+            _ => None,
+        }?;
+        resolved
+            .references_at(syntax_id)
+            .next()
+            .and_then(|reference| reference.resolved)
+    });
+    let object_type = entry_name
         .filter(|_| {
-            !matches!(
+            matches!(
                 typed.type_table().get(resolved_type),
-                Some(CheckedType::Record { .. }) | Some(CheckedType::Entry { .. })
+                Some(CheckedType::Entry { .. })
             )
         })
-        .unwrap_or(resolved_type);
+        .and_then(|symbol| super::helpers::declared_type_of_name(typed, symbol))
+        .unwrap_or(object_type);
     match typed.type_table().get(resolved_type) {
         Some(CheckedType::Record { fields }) => fields
             .get(field)
@@ -312,7 +332,7 @@ pub(crate) fn type_field_access(
                 ));
             }
             let payload = variants.get(field).copied().flatten();
-            let has_default = typed.entry_layout(resolved_type).is_none_or(|layout| {
+            let has_default = typed.entry_layout(object_type).is_none_or(|layout| {
                 layout
                     .iter()
                     .find(|v| v.name == field)
@@ -337,7 +357,7 @@ pub(crate) fn type_field_access(
             // inference and ordinary assignability both need.
             if let Some(expected_type) = expected_type {
                 let expected_apparent = apparent_type_id(typed, expected_type)?;
-                if expected_apparent == resolved_type {
+                if super::helpers::same_assignment_type(typed, expected_type, object_type)? {
                     let owned = matches!(
                         typed.type_table().get(expected_type),
                         Some(CheckedType::Owned { .. })
@@ -348,12 +368,16 @@ pub(crate) fn type_field_access(
                     );
                 }
                 if let Some(inner) =
-                    super::helpers::shell_payload_of_shape(typed, expected_type, resolved_type)?
+                    super::helpers::shell_payload_of_shape(typed, expected_type, object_type)?
                 {
                     return Ok(TypedExpr::value(inner)
                         .with_optional_effect(object_expr.recoverable_effect));
                 }
-                if let Some(payload) = variants.get(field).copied().flatten() {
+                let expects_entry = matches!(
+                    typed.type_table().get(expected_apparent),
+                    Some(CheckedType::Entry { .. })
+                );
+                if let Some(payload) = payload.filter(|_| !expects_entry) {
                     return Ok(TypedExpr::value(payload)
                         .with_optional_effect(object_expr.recoverable_effect));
                 }

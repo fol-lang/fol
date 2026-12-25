@@ -1518,7 +1518,34 @@ pub(crate) fn nominal_aggregate(
     }
 }
 
-fn same_assignment_type(
+/// The declared type that a type name or an alias of it stands for. A generic
+/// type has none, its arguments are not part of the name.
+pub(crate) fn declared_type_of_name(
+    typed: &mut TypedProgram,
+    symbol_id: SymbolId,
+) -> Option<CheckedTypeId> {
+    let symbol = typed.typed_symbol(symbol_id)?;
+    match symbol.kind {
+        SymbolKind::Type if symbol.generic_params.is_empty() => {
+            let name = typed.resolved().symbol(symbol_id)?.name.clone();
+            Some(typed.type_table_mut().intern(CheckedType::Declared {
+                symbol: symbol_id,
+                name,
+                kind: crate::DeclaredTypeKind::Type,
+                args: Vec::new(),
+            }))
+        }
+        SymbolKind::Alias => symbol.declared_type.filter(|target| {
+            matches!(
+                typed.type_table().get(*target),
+                Some(CheckedType::Declared { .. })
+            )
+        }),
+        _ => None,
+    }
+}
+
+pub(crate) fn same_assignment_type(
     typed: &TypedProgram,
     expected: CheckedTypeId,
     actual: CheckedTypeId,
@@ -1581,6 +1608,25 @@ fn declared_name_of_shape(typed: &TypedProgram, shape: CheckedTypeId) -> Option<
         .filter(|symbol| symbol.kind == SymbolKind::Type)
         .map(|symbol| symbol.name.clone());
     names.next().filter(|_| names.next().is_none())
+}
+
+/// Whether two operands with the shapes `left_shape` and `right_shape` have the
+/// same type; entries of one shape differ when their declarations do.
+pub(crate) fn same_operand_type(
+    typed: &TypedProgram,
+    (left, left_shape): (CheckedTypeId, CheckedTypeId),
+    (right, right_shape): (CheckedTypeId, CheckedTypeId),
+) -> Result<bool, TypecheckError> {
+    if left_shape != right_shape {
+        return Ok(false);
+    }
+    if matches!(
+        typed.type_table().get(left_shape),
+        Some(CheckedType::Entry { .. })
+    ) {
+        return same_assignment_type(typed, left, right);
+    }
+    Ok(true)
 }
 
 pub(crate) fn is_equality_type(typed: &TypedProgram, type_id: CheckedTypeId) -> bool {
@@ -2395,17 +2441,16 @@ pub(crate) fn unknown_field_message(
     )
 }
 
-/// The message for a variant that an entry type does not have.
-/// The type inside an expected `opt` or `err` when it has the shape `apparent`.
+/// The type inside an expected `opt` or `err` when it is the type `entry`.
 pub(crate) fn shell_payload_of_shape(
     typed: &TypedProgram,
     expected: CheckedTypeId,
-    apparent: CheckedTypeId,
+    entry: CheckedTypeId,
 ) -> Result<Option<CheckedTypeId>, TypecheckError> {
     let Some(inner) = super::literals::expected_shell_payload(typed, Some(expected)) else {
         return Ok(None);
     };
-    Ok((apparent_type_id(typed, inner)? == apparent).then_some(inner))
+    Ok(same_assignment_type(typed, inner, entry)?.then_some(inner))
 }
 
 /// The instance of the generic type `symbol_id` that a destination asks for.
@@ -2425,6 +2470,7 @@ pub(crate) fn expected_instance(
     }
 }
 
+/// The message for a variant that an entry type does not have.
 pub(crate) fn unknown_variant_message(
     typed: &TypedProgram,
     entry: CheckedTypeId,
@@ -2570,6 +2616,11 @@ fn binary_operator_advice(
             if comparison =>
         {
             Some("'bol' values have no order".to_string())
+        }
+        (CheckedType::Entry { .. }, CheckedType::Entry { .. })
+            if comparison && !same_assignment_type(typed, left, right).unwrap_or(true) =>
+        {
+            Some("an entry compares only with values of its own type".to_string())
         }
         (CheckedType::Entry { .. }, CheckedType::Entry { .. }) if comparison && !equality => {
             Some("the variants of an entry have no order".to_string())

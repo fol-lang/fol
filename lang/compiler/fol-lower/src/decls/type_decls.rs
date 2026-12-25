@@ -354,7 +354,11 @@ pub fn synthesize_structural_runtime_type_declarations(
         // A generic instantiation (`Box[int]`) is a nominal `Declared` node;
         // its runtime struct is its substituted structural record, reached via
         // the apparent override. Synthesize the decl from that shape.
-        if matches!(&checked_type, CheckedType::Declared { args, .. } if !args.is_empty()) {
+        let instance_name = match &checked_type {
+            CheckedType::Declared { name, args, .. } if !args.is_empty() => Some(name.clone()),
+            _ => None,
+        };
+        if instance_name.is_some() {
             if let Some(apparent_id) = typed_package
                 .program
                 .apparent_type_override(checked_type_id)
@@ -374,6 +378,7 @@ pub fn synthesize_structural_runtime_type_declarations(
             checked_type,
             runtime_type,
             source_unit_id,
+            instance_name,
         ) else {
             continue;
         };
@@ -617,11 +622,11 @@ fn lower_record_decl(
     // declared `{zulu, alpha, mike}` lowered as `{alpha, mike, zulu}`.
     let declared_order: Vec<(String, fol_typecheck::CheckedTypeId)> = typed_package
         .program
-        .record_layout(checked_type)
+        .declared_record_layout(symbol_id)
         .map(|layout| {
             layout
-                .iter()
-                .map(|field| (field.name.clone(), field.type_id))
+                .into_iter()
+                .map(|field| (field.name, field.type_id))
                 .collect()
         })
         .unwrap_or_else(|| fields.clone().into_iter().collect());
@@ -663,6 +668,7 @@ fn synthesize_structural_type_decl(
     checked_type: CheckedType,
     runtime_type: crate::LoweredTypeId,
     source_unit_id: SourceUnitId,
+    declared_name: Option<String>,
 ) -> Option<LoweredTypeDecl> {
     let symbol_id = synthetic_type_decl_symbol_id(runtime_type);
     match checked_type {
@@ -679,7 +685,7 @@ fn synthesize_structural_type_decl(
             Some(LoweredTypeDecl {
                 symbol_id,
                 source_unit_id,
-                name: format!("record_t{}", runtime_type.0),
+                name: declared_name.unwrap_or_else(|| format!("record_t{}", runtime_type.0)),
                 runtime_type,
                 kind: LoweredTypeDeclKind::Record {
                     fields: lowered_fields,
@@ -711,7 +717,7 @@ fn synthesize_structural_type_decl(
             Some(LoweredTypeDecl {
                 symbol_id,
                 source_unit_id,
-                name: format!("entry_t{}", runtime_type.0),
+                name: declared_name.unwrap_or_else(|| format!("entry_t{}", runtime_type.0)),
                 runtime_type,
                 kind: LoweredTypeDeclKind::Entry {
                     variants: lowered_variants,
@@ -893,10 +899,8 @@ fn lower_entry_decl(
                 ),
             )
         })?;
-    let runtime_type = lowered_package
-        .checked_type_map
-        .get(&checked_type)
-        .copied()
+    let runtime_type = declared_node_runtime_type(typed_package, lowered_package, symbol_id, name)
+        .or_else(|| lowered_package.checked_type_map.get(&checked_type).copied())
         .ok_or_else(|| {
             LoweringError::with_kind(
                 LoweringErrorKind::InvalidInput,
@@ -934,13 +938,13 @@ fn lower_entry_decl(
     // variants alphabetically and number them by that order.
     let declared: Vec<(String, Option<fol_typecheck::CheckedTypeId>, i64, bool)> = typed_package
         .program
-        .entry_layout(checked_type)
+        .declared_entry_layout(symbol_id)
         .map(|layout| {
             layout
-                .iter()
+                .into_iter()
                 .map(|variant| {
                     (
-                        variant.name.clone(),
+                        variant.name,
                         variant.payload,
                         variant.discriminant,
                         variant.explicit,
@@ -1126,7 +1130,7 @@ pub(super) fn lower_global_decl(
                 .map(|field| (field.name.as_str(), &field.value))
                 .collect::<BTreeMap<_, _>>();
             let layout = program
-                .named_record_layout(checked_type)
+                .record_layout(checked_type)
                 .ok_or_else(unsupported_initializer)?;
             let mut lowered_fields = Vec::with_capacity(layout.len());
             for field in layout {
@@ -1140,10 +1144,10 @@ pub(super) fn lower_global_decl(
             })
         }
         Some(AstNode::ContainerLiteral { elements, .. })
-            if program.named_record_layout(checked_type).is_some() =>
+            if program.record_layout(checked_type).is_some() =>
         {
             let layout = program
-                .named_record_layout(checked_type)
+                .record_layout(checked_type)
                 .ok_or_else(unsupported_initializer)?;
             let values = crate::exprs::containers::container_elements(elements);
             let mut lowered_fields = Vec::with_capacity(layout.len());

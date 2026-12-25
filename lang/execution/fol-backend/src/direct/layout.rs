@@ -1285,7 +1285,7 @@ impl<'a> LayoutCache<'a> {
                 self.records.insert(type_id, layout);
                 Ok(type_layout)
             }
-            LoweredType::Entry { variants } => {
+            LoweredType::Entry { variants, .. } => {
                 let ordered = self
                     .entry_decls_by_type
                     .get(&type_id)
@@ -1565,7 +1565,7 @@ impl<'a> LayoutCache<'a> {
                 }
                 Ok(false)
             }
-            Some(LoweredType::Entry { variants }) if !variants.is_empty() => {
+            Some(LoweredType::Entry { variants, .. }) if !variants.is_empty() => {
                 for payload in variants.values() {
                     match payload {
                         Some(payload) if self.default_holds(*payload, target, seen)? => {}
@@ -2082,6 +2082,7 @@ mod tests {
         let t_str = table.intern_builtin(LoweredBuiltinType::Str);
 
         let ent_ty = table.intern(LoweredType::Entry {
+            nominal: None,
             variants: BTreeMap::from([
                 ("EMPTY".to_string(), None),
                 ("NUM".to_string(), Some(t_i64)),

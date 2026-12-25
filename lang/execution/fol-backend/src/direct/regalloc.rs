@@ -930,7 +930,7 @@ fn type_contains_channel_sender(ctx: &ModuleContext<'_>, ty_id: fol_lower::Lower
                     work.push(f);
                 }
             }
-            Some(LoweredType::Entry { variants }) => {
+            Some(LoweredType::Entry { variants, .. }) => {
                 for v in variants.values().flatten() {
                     work.push(*v);
                 }

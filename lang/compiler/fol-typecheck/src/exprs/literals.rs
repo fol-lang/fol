@@ -171,9 +171,7 @@ pub(crate) fn type_container_literal(
             typed.type_table().get(apparent),
             Some(CheckedType::Record { .. })
         ) {
-            return type_positional_record_init(
-                typed, resolved, context, elements, expected, apparent,
-            );
+            return type_positional_record_init(typed, resolved, context, elements, expected);
         }
         if let Some(CheckedType::Relation { columns }) = typed.type_table().get(apparent) {
             let columns = columns.clone();
@@ -307,14 +305,13 @@ fn type_positional_record_init(
     context: TypeContext,
     elements: &[AstNode],
     expected_type: CheckedTypeId,
-    apparent: CheckedTypeId,
 ) -> Result<TypedExpr, TypecheckError> {
     let element_nodes = container_elements(elements);
     let origin = element_nodes
         .first()
         .and_then(|node| node_origin(resolved, node));
 
-    let Some(layout) = typed.record_layout(apparent) else {
+    let Some(layout) = typed.record_layout(expected_type) else {
         return Err(origin.map_or_else(
             || {
                 TypecheckError::new(
@@ -331,7 +328,6 @@ fn type_positional_record_init(
             },
         ));
     };
-    let layout = layout.to_vec();
 
     if element_nodes.len() > layout.len() {
         return Err(origin.map_or_else(

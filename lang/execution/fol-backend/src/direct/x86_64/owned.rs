@@ -901,7 +901,7 @@ impl TypeFacts {
                     fact.plain &= !finalized;
                     fields.values().copied().for_each(part);
                 }
-                Some(LoweredType::Entry { variants }) => {
+                Some(LoweredType::Entry { variants, .. }) => {
                     variants.values().flatten().copied().for_each(part);
                 }
                 // A sender ends after its last use.

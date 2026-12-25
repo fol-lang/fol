@@ -363,7 +363,7 @@ pub(crate) fn prune_unused_synthetic_type_decls(
                     push_child(*field_ty);
                 }
             }
-            LoweredType::Entry { variants } => {
+            LoweredType::Entry { variants, .. } => {
                 for payload in variants.values().flatten() {
                     push_child(*payload);
                 }
@@ -491,6 +491,27 @@ fn build_workspace_source_map(
     source_map
 }
 
+/// The key of a declared type: the package that declares it, the declaration
+/// in that package, and its name. Every package that sees the type gets the
+/// same key.
+fn nominal_name(
+    program: &fol_typecheck::TypedProgram,
+    package: &PackageIdentity,
+    symbol: fol_resolver::SymbolId,
+    name: &str,
+) -> String {
+    let (root, declaration) = program
+        .declaration_origin(symbol)
+        .map(|origin| {
+            (
+                origin.package_identity.canonical_root.as_str(),
+                origin.foreign_symbol,
+            )
+        })
+        .unwrap_or((package.canonical_root.as_str(), symbol));
+    format!("{root}#{}::{name}", declaration.0)
+}
+
 fn translate_checked_type(
     lowered_types: &mut LoweredTypeTable,
     cache: &mut BTreeMap<(PackageIdentity, CheckedTypeId), Option<LoweredTypeId>>,
@@ -601,12 +622,24 @@ fn translate_checked_type(
                 if kind == DeclaredTypeKind::Type
                     && (!args.is_empty() || program.external_declaration(symbol).is_some())
                 {
-                    if let Some(LoweredType::Record {
-                        fields,
-                        nominal: None,
-                        ..
-                    }) = lowered_types.get(lowered).cloned()
-                    {
+                    let nominal = Some(nominal_name(program, package_identity, symbol, &name));
+                    let instance = match lowered_types.get(lowered).cloned() {
+                        Some(LoweredType::Record {
+                            fields,
+                            nominal: None,
+                            ..
+                        }) => Some(LoweredType::Record {
+                            fields,
+                            finalized: program.type_resolves_to_fin(checked_type_id),
+                            nominal,
+                        }),
+                        Some(LoweredType::Entry {
+                            variants,
+                            nominal: None,
+                        }) => Some(LoweredType::Entry { variants, nominal }),
+                        _ => None,
+                    };
+                    if let Some(instance) = instance {
                         let mut lowered_args = Vec::new();
                         for arg in &args {
                             lowered_args.push(translate_checked_type(
@@ -617,15 +650,7 @@ fn translate_checked_type(
                                 *arg,
                             )?);
                         }
-                        let declaring_root = program
-                            .declaration_origin(symbol)
-                            .map(|provenance| provenance.package_identity.canonical_root.clone())
-                            .unwrap_or_else(|| package_identity.canonical_root.clone());
-                        lowered = lowered_types.intern(LoweredType::Record {
-                            fields,
-                            finalized: program.type_resolves_to_fin(checked_type_id),
-                            nominal: Some(format!("{declaring_root}::{name}")),
-                        });
+                        lowered = lowered_types.intern(instance);
                         if !lowered_args.is_empty() {
                             lowered_types.note_record_instance(lowered, lowered_args);
                         }
@@ -687,10 +712,7 @@ fn translate_checked_type(
             // the same field list intern to one id, and constraint dispatch --
             // which matches a conformer by its receiver's lowered type -- calls
             // whichever one it happens to find first.
-            let declaring_root = program
-                .declaration_origin(symbol)
-                .map(|provenance| provenance.package_identity.canonical_root.clone())
-                .unwrap_or_else(|| package_identity.canonical_root.clone());
+            let nominal = Some(nominal_name(program, package_identity, symbol, &name));
             match lowered_types.get(lowered) {
                 Some(LoweredType::Record {
                     fields,
@@ -704,14 +726,15 @@ fn translate_checked_type(
                         // Key on the package that *declares* the type, not the
                         // one doing the lowering: an imported record must come
                         // out as the same type in every package that sees it.
-                        nominal: Some(format!("{}::{name}", declaring_root)),
+                        nominal,
                     })
                 }
-                // Entries keep their structural identity; the declared name is
-                // recorded beside the table so `.type_name` can report it.
-                Some(LoweredType::Entry { .. }) => {
-                    lowered_types.note_declared_entry_name(lowered, name);
-                    lowered
+                Some(LoweredType::Entry {
+                    variants,
+                    nominal: None,
+                }) => {
+                    let variants = variants.clone();
+                    lowered_types.intern(LoweredType::Entry { variants, nominal })
                 }
                 _ => lowered,
             }
@@ -969,7 +992,10 @@ fn translate_checked_type(
                         .map(|lowered_variant_type| (variant_name, lowered_variant_type))
                 })
                 .collect::<Result<BTreeMap<_, _>, _>>()?;
-            lowered_types.intern(LoweredType::Entry { variants })
+            lowered_types.intern(LoweredType::Entry {
+                variants,
+                nominal: None,
+            })
         }
         CheckedType::Routine(signature) => {
             let params = signature

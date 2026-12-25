@@ -16,12 +16,25 @@ pro[] build(): non = {
 /// Builds `declarations` with a `main` that runs `body`. Gives the printed
 /// lines, or the output of the compiler when it refuses the program.
 fn build_and_run(declarations: &str, body: &str) -> Result<Vec<String>, String> {
+    build_and_run_with(&[], declarations, body)
+}
+
+/// Like `build_and_run`, with more source files below `src`.
+fn build_and_run_with(
+    files: &[(&str, &str)],
+    declarations: &str,
+    body: &str,
+) -> Result<Vec<String>, String> {
     let root = unique_temp_dir("types_programs");
+    let main = format!("{declarations}\npro[] main(): int = {{\n{body}\nreturn 0;\n}};\n");
     std::fs::create_dir_all(root.path().join("src")).expect("the package folder should be created");
     std::fs::write(root.path().join("build.fol"), BUILD).expect("build.fol should be written");
-    let source =
-        format!("{declarations}\npro[] main(): int = {{\n{body}\nreturn 0;\n}};\n");
-    std::fs::write(root.path().join("src/main.fol"), source).expect("main.fol should be written");
+    for (path, source) in files.iter().copied().chain([("main.fol", main.as_str())]) {
+        let path = root.path().join("src").join(path);
+        std::fs::create_dir_all(path.parent().expect("a source file is in a folder"))
+            .expect("the source folder should be created");
+        std::fs::write(path, source).expect("the source file should be written");
+    }
     let build = Command::new(env!("CARGO_BIN_EXE_folc"))
         .args(["code", "build", "--output", "plain", "--std-root"])
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/lang/library"))
@@ -222,5 +235,133 @@ fn a_generic_routine_that_grows_its_own_type_is_refused() {
          fun[] grow(T)(x: T): int = { var b: Box[T] = { value = x }; return grow(b); };",
         ".echo(grow(0));",
         "the generic routine 'grow' needs itself for ever more types",
+    );
+}
+
+#[test]
+fn entries_of_one_shape_are_different_types() {
+    assert_prints(
+        "std seen: pro = { fun look(): int; };\n\
+         typ A1()(seen): ent = { con V0; con V1; };\n\
+         typ B1()(seen): ent = { con V0; con V1; };\n\
+         typ Both: rec = { a: A1, b: B1 };\n\
+         ali Same: A1;\n\
+         fun (A1)look(): int = { return 6; };\n\
+         fun (B1)look(): int = { return 205; };\n\
+         fun[] ask(T: seen)(k: T): int = { return k.look(); };\n\
+         fun[] name(T)(k: T): str = { return .type_name(k); };",
+        "var a: A1 = A1.V0; var b: B1 = B1.V0;\n\
+         .echo(ask(a)); .echo(ask(b)); .echo(ask(A1.V0)); .echo(ask(B1::V0));\n\
+         .echo(A1.V0); .echo(b); .echo(name(a)); .echo(name(b));\n\
+         var both: Both = { a = A1.V1, b = B1.V1 }; .echo(both);\n\
+         var va: vec[A1] = { A1.V0 }; var vb: vec[B1] = { B1.V0 }; .echo(va); .echo(vb);\n\
+         var ma: map[A1, int] = {{A1.V1, 1}}; var mb: map[B1, int] = {{B1.V1, 2}};\n\
+         .echo(ma[A1.V1]); .echo(mb[B1.V1]); .echo(mb);\n\
+         var sb: set[B1] = { B1.V0 }; .echo(sb);\n\
+         var other: Same = A1.V0; .echo(other == a); .echo(other);",
+        &[
+            "6",
+            "205",
+            "6",
+            "205",
+            "A1.V0",
+            "B1.V0",
+            "A1",
+            "B1",
+            "Both { a: A1.V1, b: B1.V1 }",
+            "vec[A1.V0]",
+            "vec[B1.V0]",
+            "1",
+            "2",
+            "map{B1.V1: 2}",
+            "set{B1.V0}",
+            "true",
+            "A1.V0",
+        ],
+    );
+}
+
+#[test]
+fn types_of_one_name_in_two_folders_are_different_types() {
+    let part = |look: i32, first: &str, second: &str| {
+        let source = format!(
+            "typ[exp] Kind()(st::seen): ent = {{ con {first}: int = {look}; con {second}: int = 0; }};\n\
+             typ[exp] Item()(st::seen): rec = {{ {first}: int = {look}, {second}: int }};\n\
+             fun[exp] (Kind)look(): int = {{ return {look}; }};\n\
+             fun[exp] (Item)look(): int = {{ return {look} + 1; }};\n"
+        );
+        "use st: loc = {\"../st\"};\n".to_string() + &source
+    };
+    let printed = build_and_run_with(
+        &[
+            (
+                "st/lib.fol",
+                "std[exp] seen: pro = { fun look(): int; };\n",
+            ),
+            ("one/lib.fol", &part(10, "x", "y")),
+            ("two/lib.fol", &part(20, "y", "x")),
+        ],
+        "use st: loc = {\"st\"};\nuse one: loc = {\"one\"};\nuse two: loc = {\"two\"};\n\
+         fun[] ask(T: st::seen)(k: T): int = { return k.look(); };",
+        ".echo(ask(one::Kind.x)); .echo(ask(two::Kind.x));\n\
+         var a: one::Item = { 3, 4 }; var b: two::Item = { 3, 4 };\n\
+         .echo(ask(a)); .echo(ask(b)); .echo(a.x); .echo(b.x);\n\
+         var c: two::Item = { x = 1 }; .echo(c.y); .echo(two::Kind.y);",
+    );
+    let expected = [
+        "10",
+        "20",
+        "11",
+        "21",
+        "3",
+        "4",
+        "20",
+        "Kind.y { payload: 20 }",
+    ];
+    assert_eq!(printed, Ok(expected.map(str::to_string).to_vec()));
+}
+
+#[test]
+fn records_of_one_shape_keep_their_own_order_and_defaults() {
+    assert_prints(
+        "typ I: rec = { v: int = 7 }; typ J: rec = { v: int = 9 };\n\
+         typ P: rec = { x: int, y: int }; typ Q: rec = { y: int, x: int };\n\
+         typ Box(T): rec = { v: T, n: int = 3 }; typ Cup(T): rec = { v: T, n: int = 4 };\n\
+         var gi: I = {}; var gp: P = { 1, 2 }; var gq: Q = { 1, 2 };",
+        "var i: I = {}; var j: J = {}; .echo(i); .echo(j); .echo(gi);\n\
+         var p: P = { 1, 2 }; var q: Q = { 1, 2 };\n\
+         .echo(p.x); .echo(q.x); .echo(gp.x); .echo(gq.x);\n\
+         var b: Box[int] = { 1 }; var c: Cup[int] = { v = 1 }; .echo(b.n); .echo(c.n);",
+        &[
+            "I { v: 7 }",
+            "J { v: 9 }",
+            "I { v: 7 }",
+            "1",
+            "2",
+            "1",
+            "2",
+            "3",
+            "4",
+        ],
+    );
+}
+
+#[test]
+fn values_of_generic_types_show_the_declared_name() {
+    assert_prints(
+        "typ Box(T): rec = { value: T }; typ Maybe(T): ent = { con Some: T; con None; };\n\
+         typ Other(T): ent = { con Some: T; con None; };",
+        "var a: Box[int] = { value = 3 }; var b: Box[Box[str]] = { value = { value = \"k\" } };\n\
+         .echo(a); .echo(b);\n\
+         var c: Maybe[int] = Maybe::Some(3); var d: Other[str] = Other::None;\n\
+         .echo(c); .echo(d); .echo(.type_name(c)); .echo(.type_name(d));",
+        &[
+            "Box { value: 3 }",
+            "Box { value: Box { value: k } }",
+            "Maybe.Some { payload: 3 }",
+            "Other.None",
+            "Maybe[int]",
+            "Other[str]",
+        ],
     );
 }

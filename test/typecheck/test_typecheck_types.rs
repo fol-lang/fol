@@ -326,3 +326,34 @@ fn the_arms_of_a_when_take_the_expected_type() {
         ("fun[] pick(x: int): opt[str] = { return when (x) { is (3) -> \"a\"; * -> nil; }; };", ""),
     ]);
 }
+
+#[test]
+fn entries_of_one_shape_do_not_mix() {
+    let declarations = "typ A1: ent = { con R; con G: int; }; typ B1: ent = { con R; con G: int; };\n\
+                        pro[] take(b: B1): non = { return; };";
+    assert_errors(
+        declarations,
+        "var a: B1 = A1.R; var b: B1 = A1::G(3); var c: vec[A1] = {B1.R}; take(A1.R);\n\
+         var d: A1 = A1.R; var e: bol = d == B1.R; var f: bol = .eq(d, B1.R);\n\
+         when (d) { is (B1.R) {} * {} };",
+        &[
+            "initializer for 'a' expects 'B1' but got 'A1'",
+            "initializer for 'b' expects 'B1' but got 'A1'",
+            "container element expects 'A1' but got 'B1'",
+            "call to 'take' expects 'B1' but got 'A1'",
+            "operator '==' does not work on 'A1' and 'B1'; an entry compares only with values of its own type",
+            ".eq(...) expects two comparable scalar operands but got 'A1' and 'B1'",
+            "when condition expects 'A1' but got 'B1'",
+        ],
+    );
+    assert_errors(
+        declarations,
+        "var a: A1 = A1.R; when (a) { is (B1::G(v)) {} * {} };",
+        &["entry pattern 'B1::G' matches 'B1', not scrutinee type 'A1'"],
+    );
+    assert_errors(
+        "typ A1: ent = { con R: int = 1; }; typ B1: ent = { con R: int; };",
+        "var a: A1 = A1.R; var b: B1 = B1.R;",
+        &["entry variant 'R' requires a payload"],
+    );
+}
