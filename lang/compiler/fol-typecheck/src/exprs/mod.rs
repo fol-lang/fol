@@ -1169,7 +1169,7 @@ fn type_node_with_expectation_inner(
                 }
             }
             for typ in return_type.as_ref().into_iter().chain(error_type.as_ref()) {
-                if !anonymous_routine_type_is_lowerable(typ) {
+                if !matches!(typ, FolType::None) && !anonymous_routine_type_is_lowerable(typ) {
                     return Err(unsupported_node_surface(
                         resolved,
                         node,

@@ -1373,7 +1373,10 @@ fn lower_nested_declarations_in_node(
             for param in params {
                 let _ = lower_type(typed, resolved, current_scope, &param.param_type)?;
             }
-            if let Some(return_type) = return_type {
+            if let Some(return_type) = return_type
+                .as_ref()
+                .filter(|written| !matches!(written, FolType::None))
+            {
                 let _ = lower_type(typed, resolved, current_scope, return_type)?;
             }
             if let Some(error_type) = error_type {

@@ -1245,6 +1245,92 @@ fn lower_keyword_panic_terminator(
     Ok(())
 }
 
+/// Calls the routine that a local or parameter holds. The outer result is
+/// `None` for a name that holds no routine, the inner one for a call that
+/// returns nothing.
+#[allow(clippy::too_many_arguments)]
+fn lower_local_routine_call(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    symbol_id: SymbolId,
+    display_name: &str,
+    args: &[AstNode],
+) -> Result<Option<Option<LoweredValue>>, LoweringError> {
+    let Some(local_id) = cursor.routine.local_symbols.get(&symbol_id).copied() else {
+        return Ok(None);
+    };
+    let invalid = |problem: &str| {
+        LoweringError::with_kind(
+            LoweringErrorKind::InvalidInput,
+            format!("call target '{display_name}' {problem}"),
+        )
+    };
+    let local = cursor
+        .routine
+        .locals
+        .get(local_id)
+        .ok_or_else(|| invalid("maps to missing local"))?;
+    let local_type_id = local
+        .type_id
+        .ok_or_else(|| invalid("local does not have a type"))?;
+    let local_type = type_table
+        .get(local_type_id)
+        .ok_or_else(|| invalid("local type not found in type table"))?;
+    let crate::LoweredType::Routine(signature) = local_type else {
+        return Ok(None);
+    };
+    let signature = signature.clone();
+    let callee_local = cursor.allocate_local(local_type_id, None);
+    cursor.push_instr(
+        Some(callee_local),
+        LoweredInstrKind::LoadLocal { local: local_id },
+    )?;
+    let mut lowered_args = Vec::with_capacity(args.len());
+    for (index, arg) in args.iter().enumerate() {
+        let lowered = lower_expression_expected(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            signature.params.get(index).copied(),
+            arg,
+        )?;
+        lowered_args.push(lowered.local_id);
+    }
+    let result_type = super::helpers::call_result_type(
+        typed_package,
+        checked_type_map,
+        signature.return_type,
+        signature.error_type,
+    );
+    let result_local = result_type.map(|type_id| cursor.allocate_local(type_id, None));
+    cursor.push_instr(
+        result_local,
+        LoweredInstrKind::CallIndirect {
+            callee: callee_local,
+            args: lowered_args,
+            error_type: signature.error_type,
+        },
+    )?;
+    Ok(Some(result_local.zip(result_type).map(
+        |(local_id, type_id)| LoweredValue {
+            local_id,
+            type_id,
+            recoverable_error_type: signature.error_type,
+        },
+    )))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn lower_function_call(
     typed_package: &fol_typecheck::TypedPackage,
@@ -1285,93 +1371,25 @@ pub(crate) fn lower_function_call(
 
     // If the symbol is not a top-level routine, check if it's a function-typed local/parameter
     if callee_opt.is_none() {
-        if let Some(local_id) = cursor
-            .routine
-            .local_symbols
-            .get(&resolved_symbol.id)
-            .copied()
-        {
-            let local = cursor.routine.locals.get(local_id).ok_or_else(|| {
+        if let Some(called) = lower_local_routine_call(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            resolved_symbol.id,
+            display_name,
+            args,
+        )? {
+            return called.ok_or_else(|| {
                 LoweringError::with_kind(
-                    LoweringErrorKind::InvalidInput,
-                    format!("call target '{display_name}' maps to missing local"),
+                    LoweringErrorKind::Unsupported,
+                    format!("call to function-typed '{display_name}' with no return type cannot be used as a value"),
                 )
-            })?;
-            let local_type_id = local.type_id.ok_or_else(|| {
-                LoweringError::with_kind(
-                    LoweringErrorKind::InvalidInput,
-                    format!("call target '{display_name}' local does not have a type"),
-                )
-            })?;
-            let local_type = type_table.get(local_type_id).ok_or_else(|| {
-                LoweringError::with_kind(
-                    LoweringErrorKind::InvalidInput,
-                    format!("call target '{display_name}' local type not found in type table"),
-                )
-            })?;
-            if let crate::LoweredType::Routine(signature) = local_type {
-                let signature = signature.clone();
-                let callee_local = cursor.allocate_local(local_type_id, None);
-                cursor.push_instr(
-                    Some(callee_local),
-                    LoweredInstrKind::LoadLocal { local: local_id },
-                )?;
-                let mut lowered_args = Vec::with_capacity(args.len());
-                for (index, arg) in args.iter().enumerate() {
-                    let expected = signature.params.get(index).copied();
-                    let lowered = lower_expression_expected(
-                        typed_package,
-                        type_table,
-                        checked_type_map,
-                        current_identity,
-                        decl_index,
-                        cursor,
-                        source_unit_id,
-                        scope_id,
-                        expected,
-                        arg,
-                    )?;
-                    lowered_args.push(lowered.local_id);
-                }
-                let result_type = super::helpers::call_result_type(
-                    typed_package,
-                    checked_type_map,
-                    signature.return_type,
-                    signature.error_type,
-                );
-                return match result_type {
-                    Some(result_type) => {
-                        let result_local = cursor.allocate_local(result_type, None);
-                        cursor.push_instr(
-                            Some(result_local),
-                            LoweredInstrKind::CallIndirect {
-                                callee: callee_local,
-                                args: lowered_args,
-                                error_type: signature.error_type,
-                            },
-                        )?;
-                        Ok(LoweredValue {
-                            local_id: result_local,
-                            type_id: result_type,
-                            recoverable_error_type: signature.error_type,
-                        })
-                    }
-                    None => {
-                        cursor.push_instr(
-                            None,
-                            LoweredInstrKind::CallIndirect {
-                                callee: callee_local,
-                                args: lowered_args,
-                                error_type: signature.error_type,
-                            },
-                        )?;
-                        Err(LoweringError::with_kind(
-                            LoweringErrorKind::Unsupported,
-                            format!("call to function-typed '{display_name}' with no return type cannot be used as a value"),
-                        ))
-                    }
-                };
-            }
+            });
         }
         // An imported C routine has no lowered definition by construction:
         // the body is in the provider, not in this workspace.
@@ -2071,6 +2089,21 @@ pub(crate) fn lower_statement_free_call(
         resolved_symbol.id,
     );
     let Some(callee) = decl_index.routine_id_for_symbol(&owning_identity, owning_symbol_id) else {
+        if let Some(called) = lower_local_routine_call(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            resolved_symbol.id,
+            display_name,
+            args,
+        )? {
+            return Ok(called);
+        }
         // A foreign routine has no FOL declaration to find. Statement position
         // reaches here for the calls whose result is nothing -- a destroy, for
         // instance -- which is exactly the shape a handle domain needs.
