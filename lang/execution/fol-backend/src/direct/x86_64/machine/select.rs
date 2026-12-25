@@ -426,42 +426,6 @@ fn both_tests(code: &Code, at: u32) -> Option<(Span, u32, u32, u32)> {
     None
 }
 
-/// Chooses between two values with a conditional move where a branch did
-/// nothing else.
-pub fn choose(code: &mut Code) {
-    for at in 0..code.blocks.len() as u32 {
-        let Some(choice) = choice_at(code, at) else {
-            continue;
-        };
-        let Choice {
-            side,
-            next,
-            cond,
-            phi,
-            one,
-            two,
-        } = choice;
-        let mut set = std::mem::take(&mut code.blocks[side as usize].ins);
-        code.blocks[side as usize].term = Term::Trap;
-        let def = code.fresh(Class::Gpr);
-        let block = &mut code.blocks[at as usize];
-        let place = block.ins.iter().rposition(Ins::sets_flags).unwrap_or(0);
-        set.extend(block.ins.drain(place..));
-        block.ins.append(&mut set);
-        let args = [Arg::Val(one), Arg::Val(two), Arg::None];
-        block.ins.push(Ins::new(Op::Cmov(cond), 64, def, args));
-        block.term = Term::Jump(next);
-        let (join, pred) = through(code, at, next);
-        let join = &mut code.blocks[join as usize];
-        let input = join.preds.iter().position(|&from| from == pred);
-        let uses = join.ins[phi].fixed.as_mut().map(|fixed| &mut fixed.uses);
-        if let (Some(input), Some(uses)) = (input, uses) {
-            uses[input].1 = def;
-        }
-    }
-    prune(code);
-}
-
 /// Sets the constants that conditional moves in a loop choose once before it.
 pub fn share_constants(code: &mut Code) {
     let order = Order::new(code);
@@ -526,61 +490,6 @@ pub fn share_constants(code: &mut Code) {
         }
     }
     sweep(code);
-}
-
-struct Choice {
-    /// The block that only makes the other value.
-    side: u32,
-    /// The way on.
-    next: u32,
-    /// When the block at the side is taken.
-    cond: Cond,
-    phi: usize,
-    one: Val,
-    two: Val,
-}
-
-fn choice_at(code: &Code, at: u32) -> Option<Choice> {
-    let block = &code.blocks[at as usize];
-    let Term::Branch(cond, then, other) = block.term else {
-        return None;
-    };
-    block.ins.iter().rev().find(|ins| ins.sets_flags())?;
-    for (side, next, cond) in [(then, other, cond), (other, then, cond.not())] {
-        let aside = &code.blocks[side as usize];
-        let Term::Jump(join) = aside.term else {
-            continue;
-        };
-        let is_constant = |ins: &Ins| matches!((ins.op, ins.args[0]), (Op::Mov, Arg::Imm(_)));
-        let (to, pred) = through(code, at, next);
-        if aside.preds.len() != 1 || aside.ins.len() > 1 || !aside.ins.iter().all(is_constant) {
-            continue;
-        }
-        if to != join || next == side || join == at {
-            continue;
-        }
-        let target = &code.blocks[join as usize];
-        let (Some(one), Some(two)) = (inputs(target, pred), inputs(target, side)) else {
-            continue;
-        };
-        let mut apart = (0..one.len()).filter(|&phi| one[phi] != two[phi]);
-        let (Some(phi), None) = (apart.next(), apart.next()) else {
-            continue;
-        };
-        let (one, two) = (one[phi], two[phi]);
-        let whole = |val: Val| val != NO_VAL && code.class(val) == Class::Gpr;
-        if whole(one) && whole(two) {
-            return Some(Choice {
-                side,
-                next,
-                cond,
-                phi,
-                one,
-                two,
-            });
-        }
-    }
-    None
 }
 
 #[cfg(test)]

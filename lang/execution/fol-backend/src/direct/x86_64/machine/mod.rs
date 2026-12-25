@@ -4,6 +4,7 @@ mod ahead;
 #[cfg(test)]
 mod aliasing;
 mod alloc;
+mod arms;
 #[cfg(test)]
 mod borders;
 mod bounds;
@@ -250,7 +251,14 @@ pub fn optimize(
         tidy(&mut code);
     }
     select::join_tests(&mut code);
-    select::choose(&mut code);
+    const MOST_CHOSEN: usize = 4;
+    for _ in 0..MOST_CHOSEN {
+        if !arms::choose(&mut code) {
+            break;
+        }
+        passes::merge(&mut code);
+        tidy(&mut code);
+    }
     shape::part_exits(&mut code)?;
     passes::merge(&mut code);
     tidy(&mut code);

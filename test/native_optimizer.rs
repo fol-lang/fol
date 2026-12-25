@@ -267,6 +267,11 @@ fn generic_routines_do_what_plain_ones_do() {
 }
 
 #[test]
+fn small_choices_read_only_what_is_there() {
+    compare("choices.fol", 0);
+}
+
+#[test]
 fn loops_up_to_the_lesser_number_keep_their_checks() {
     compare("limits.fol", 101);
 }
