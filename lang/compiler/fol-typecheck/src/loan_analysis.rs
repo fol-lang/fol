@@ -287,6 +287,8 @@ struct Operand<'a> {
     loans: Loans,
     /// The parameter that takes the argument, where it is a single one.
     param: Option<String>,
+    /// Whether this is the receiver of a method that is known.
+    receives: bool,
 }
 
 struct Analysis<'a> {
@@ -423,10 +425,21 @@ fn plain_parameters(node: &AstNode) -> Option<Vec<String>> {
         node.for_each_child(&mut |child| found = found || writes(child));
         found
     }
-    let (AstNode::FunDecl { params, .. } | AstNode::ProDecl { params, .. }) = node else {
+    let (AstNode::FunDecl {
+        params,
+        receiver_type,
+        ..
+    }
+    | AstNode::ProDecl {
+        params,
+        receiver_type,
+        ..
+    }) = node
+    else {
         return None;
     };
     let names = params.iter().map(|param| param.name.clone());
+    let names = names.chain(receiver_type.iter().map(|_| "self".to_string()));
     (!writes(node)).then(|| names.collect())
 }
 
@@ -2064,7 +2077,10 @@ impl<'a> Analysis<'a> {
         sink: &Operand<'_>,
         given: &Operand<'_>,
     ) -> bool {
-        let (Some(callee), Some(into), Some(from)) = (callee, &sink.param, &given.param) else {
+        let receiver = "self".to_string();
+        let into = sink.param.as_ref();
+        let into = into.or_else(|| sink.receives.then_some(&receiver));
+        let (Some(callee), Some(into), Some(from)) = (callee, into, &given.param) else {
             return false;
         };
         let stores = self.stores.borrow();
@@ -2072,14 +2088,16 @@ impl<'a> Analysis<'a> {
             .known
             .get(&callee)
             .is_some_and(|params| params.contains(into) && params.contains(from));
-        let is_plain = given
-            .slot
-            .is_some_and(|slot| self.borrowed(slot).is_some() && self.holds_no_borrow(slot))
-            && given.loans.iter().all(|loan| {
+        // What a value behind a borrow holds is not told apart from its storage.
+        let is_told = given.slot.is_some_and(|slot| {
+            let plain = |loan: &Loan| {
                 loan.lent_type
-                    .is_some_and(|owner| self.holds_no_borrow(owner))
-            });
-        is_known && is_plain && !stores.kept.contains(&(callee, into.clone(), from.clone()))
+                    .is_some_and(|lent| self.holds_no_borrow(lent))
+            };
+            self.borrowed(slot).is_none()
+                || self.holds_no_borrow(slot) && given.loans.iter().all(plain)
+        });
+        is_known && is_told && !stores.kept.contains(&(callee, into.clone(), from.clone()))
     }
 
     /// Drop loans whose owner has left scope, refusing one that is still used.
@@ -2168,13 +2186,14 @@ impl<'a> Analysis<'a> {
             {
                 let loan = self.loan(symbol.id, Vec::new(), mutable, None);
                 state.held.insert(symbol.id, vec![loan]);
-            } else if self
+            } else if let Some(type_id) = self
                 .symbol_type(symbol.id)
-                .is_some_and(|type_id| self.carries(type_id) != (false, false))
+                .filter(|type_id| !self.holds_no_borrow(*type_id))
             {
+                let carries = self.carries(type_id) != (false, false);
                 let loan = Loan {
                     span: Span::Beyond,
-                    ..self.loan(symbol.id, Vec::new(), true, None)
+                    ..self.loan(symbol.id, Vec::new(), carries, None)
                 };
                 state.held.insert(symbol.id, vec![loan]);
             }
@@ -2857,7 +2876,8 @@ impl<'a> Analysis<'a> {
                 let mut loans = state.held.get(&root).cloned().unwrap_or_default();
                 let field = first_field(link);
                 loans.retain(|loan| {
-                    !loan.names(root) && (loan.field.is_none() || loan.field.as_deref() == field)
+                    let marker = loan.names(root) && loan.span == Span::Owner;
+                    !marker && (loan.field.is_none() || loan.field.as_deref() == field)
                 });
                 untagged(loans)
             }
@@ -3490,6 +3510,7 @@ impl<'a> Analysis<'a> {
                     slot,
                     loans,
                     param: Self::argument_param(signature, index, arg),
+                    receives: false,
                 });
             }
             if let Some(receiver) = &receiver {
@@ -3501,6 +3522,7 @@ impl<'a> Analysis<'a> {
                     slot: receiver.type_id.or_else(|| self.type_of(lent)),
                     loans,
                     param: None,
+                    receives: !receiver.open,
                 });
             }
             Ok(())
