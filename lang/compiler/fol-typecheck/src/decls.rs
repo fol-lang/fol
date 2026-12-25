@@ -2769,7 +2769,7 @@ fn check_standard_conformance(
 }
 
 pub(crate) fn validate_generic_bindings_against_constraints(
-    typed: &TypedProgram,
+    typed: &mut TypedProgram,
     bindings: &BTreeMap<SymbolId, CheckedTypeId>,
     generic_constraints: &BTreeMap<SymbolId, Vec<GenericConstraint>>,
     surface: String,
@@ -2780,12 +2780,14 @@ pub(crate) fn validate_generic_bindings_against_constraints(
             continue;
         };
         for constraint in constraints {
-            if checked_type_satisfies_standard(
-                typed,
-                actual_type,
-                constraint.standard,
-                &constraint.args,
-            ) {
+            // The arguments of a bound may name other type parameters.
+            let args = constraint
+                .args
+                .iter()
+                .map(|arg| substitute_generic_checked_type(typed, *arg, bindings, None))
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap_or_else(|_| constraint.args.clone());
+            if checked_type_satisfies_standard(typed, actual_type, constraint.standard, &args) {
                 continue;
             }
             let generic_name = typed
@@ -2798,6 +2800,15 @@ pub(crate) fn validate_generic_bindings_against_constraints(
                 .symbol(constraint.standard)
                 .map(|symbol| symbol.name.as_str())
                 .unwrap_or("standard");
+            let standard_name = if args.is_empty() {
+                standard_name.to_string()
+            } else {
+                let args: Vec<_> = args
+                    .iter()
+                    .map(|arg| typed.type_table().render_type(*arg))
+                    .collect();
+                format!("{standard_name}[{}]", args.join(", "))
+            };
             let actual_name = typed.type_table().render_type(actual_type);
             let message = format!(
                 "{surface} requires type '{actual_name}' to satisfy standard '{standard_name}' for generic parameter '{generic_name}'; add an explicit conformance header for '{standard_name}' on '{actual_name}' and implement the required routines"
