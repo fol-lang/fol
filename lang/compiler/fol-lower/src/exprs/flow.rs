@@ -1725,6 +1725,7 @@ fn bind_on_payload(
 fn view_entry_payload(
     typed_package: &fol_typecheck::TypedPackage,
     type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
     cursor: &mut RoutineCursor<'_>,
     binding: Option<(SymbolId, LoweredTypeId, ScopeId)>,
 ) -> Result<(), LoweringError> {
@@ -1734,7 +1735,15 @@ fn view_entry_payload(
         return Ok(());
     };
     if let Some(local) = cursor.routine.local_symbols.get(&symbol).copied() {
-        super::payloads::view_local(type_table, cursor, symbol, local, payload)?;
+        super::payloads::view_local(
+            typed_package,
+            type_table,
+            decl_index,
+            cursor,
+            symbol,
+            local,
+            payload,
+        )?;
     }
     Ok(())
 }
@@ -2275,7 +2284,7 @@ fn try_lower_when_statement_switch(
                 body,
                 ..
             } => {
-                view_entry_payload(typed_package, type_table, cursor, *binding)?;
+                view_entry_payload(typed_package, type_table, decl_index, cursor, *binding)?;
                 let scope = binding
                     .map(|(_, _, scope)| scope)
                     .or(*arm_scope)
@@ -2395,7 +2404,7 @@ fn try_lower_when_expression_switch(
                 body,
                 ..
             } => {
-                view_entry_payload(typed_package, type_table, cursor, *binding)?;
+                view_entry_payload(typed_package, type_table, decl_index, cursor, *binding)?;
                 let scope = binding
                     .map(|(_, _, scope)| scope)
                     .or(*arm_scope)

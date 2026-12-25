@@ -11,9 +11,10 @@ use crate::{
         ConstraintReceiver, LoweredInstr, LoweredInstrKind, LoweredLocal, LoweredPlaceProj,
         LoweredRoutine, LoweredSwitchCase, LoweredTerminator, PayloadPlace,
     },
-    finalize::owns_finalizer,
+    finalize::runs_finalizer,
     ids::{LoweredBlockId, LoweredInstrId, LoweredLocalId, LoweredRoutineId, LoweredTypeId},
     opt::{collect_instr_reads, collect_term_reads},
+    payloads::{payload_origins, Origin},
     types::{LoweredType, LoweredTypeTable},
     LoweredPackage, LoweringError, LoweringErrorKind,
 };
@@ -110,8 +111,8 @@ struct Take {
     receiver: ConstraintReceiver,
     owner: LoweredLocalId,
     fields: Vec<String>,
-    /// The local that looks at the value which is taken.
-    view: Option<LoweredLocalId>,
+    /// The locals that stand for a payload which is taken.
+    views: Vec<LoweredLocalId>,
 }
 
 /// What the callee is given for its receiver.
@@ -125,7 +126,12 @@ enum Passed {
         owner: LoweredLocalId,
         fields: Vec<String>,
     },
-    Payload(PayloadPlace),
+    Payload {
+        place: PayloadPlace,
+        /// The place that is empty once the payload is gone.
+        owner: LoweredLocalId,
+        fields: Vec<String>,
+    },
 }
 
 struct Rewrite {
@@ -182,7 +188,9 @@ pub(super) fn resolve_constraint_calls(
                 (callee, Passed::Lent { mutable })
             }
             Target::Taking { callee, linear } => {
-                let passed = pass_value(type_table, routine, root, method, receiver, linear)?;
+                let passed = pass_value(
+                    packages, type_table, routine, root, method, receiver, linear,
+                )?;
                 (callee, passed)
             }
         };
@@ -201,7 +209,7 @@ pub(super) fn resolve_constraint_calls(
         .collect();
     let refused = takes
         .iter()
-        .find_map(|take| Some((take, take.used_again(routine)?)));
+        .find_map(|take| Some((take, take.used_again(&takes, routine)?)));
     match refused {
         Some((take, reason)) => Err(cannot_take(
             type_table,
@@ -260,6 +268,7 @@ fn cannot_change(
 
 /// How a routine that takes its receiver gets the one at the place of a call.
 fn pass_value(
+    packages: &BTreeMap<PackageIdentity, LoweredPackage>,
     type_table: &LoweredTypeTable,
     routine: &LoweredRoutine,
     root: LoweredLocalId,
@@ -267,7 +276,8 @@ fn pass_value(
     receiver: &ConstraintReceiver,
     linear: bool,
 ) -> Result<Passed, LoweringError> {
-    let resources = linear || owns_finalizer(type_table, &|id| id, receiver.type_id);
+    let moves = type_table.moves_on_transfer(receiver.type_id);
+    let resources = linear || (moves && runs_finalizer(packages, type_table, receiver.type_id));
     let lent = |local: LoweredLocalId| {
         let type_id = routine.locals.get(local).and_then(|local| local.type_id);
         matches!(
@@ -275,15 +285,26 @@ fn pass_value(
             Some(LoweredType::Borrowed { .. })
         )
     };
-    if !resources && (lent(root) || !type_table.moves_on_transfer(receiver.type_id)) {
+    if !resources && (lent(root) || !moves) {
         return Ok(Passed::Copied);
     }
     let refuse = |reason: &str| Err(cannot_take(type_table, method, receiver, reason));
     if let Some(payload) = &receiver.payload {
-        if lent(payload.owner) {
+        let origin = payload_origins(type_table, routine)
+            .remove(&payload.owner)
+            .unwrap_or_else(|| Origin {
+                owner: payload.owner,
+                fields: payload.fields.clone(),
+                lent: lent(payload.owner),
+            });
+        if origin.lent {
             return refuse("it is only borrowed here");
         }
-        return Ok(Passed::Payload(payload.clone()));
+        return Ok(Passed::Payload {
+            place: payload.clone(),
+            owner: origin.owner,
+            fields: origin.fields,
+        });
     }
     if lent(root) {
         return refuse("it is only borrowed here");
@@ -403,22 +424,23 @@ impl Rewrite {
             }
             Passed::Taken { owner, fields } => {
                 args[0] = insert_before(routine, call, type_id, read(&receiver.path));
-                take = Some((owner, fields, None));
+                take = Some((owner, fields, Vec::new()));
             }
-            Passed::Payload(PayloadPlace {
+            Passed::Payload {
+                place,
                 owner,
                 fields,
-                shell,
-            }) => {
-                let kind = match shell {
-                    None => LoweredInstrKind::LoadLocal { local: owner },
-                    Some(_) if fields.is_empty() => {
-                        LoweredInstrKind::UnwrapShell { operand: owner }
+            } => {
+                let held = place.owner;
+                let kind = match place.shell {
+                    None => LoweredInstrKind::LoadLocal { local: held },
+                    Some(_) if place.fields.is_empty() => {
+                        LoweredInstrKind::UnwrapShell { operand: held }
                     }
                     Some(shell) => {
-                        let path = fields.iter().cloned().map(LoweredPlaceProj::Field);
+                        let path = place.fields.into_iter().map(LoweredPlaceProj::Field);
                         let whole = LoweredInstrKind::ReadPlace {
-                            base: owner,
+                            base: held,
                             path: path.collect(),
                         };
                         LoweredInstrKind::UnwrapShell {
@@ -427,7 +449,7 @@ impl Rewrite {
                     }
                 };
                 args[0] = insert_before(routine, call, type_id, kind);
-                take = Some((owner, fields, Some(root)));
+                take = Some((owner, fields, vec![root, held]));
             }
         }
         if let Some(instr) = routine.instructions.get_mut(call) {
@@ -437,13 +459,13 @@ impl Rewrite {
                 error_type,
             };
         }
-        take.map(|(owner, fields, view)| Take {
+        take.map(|(owner, fields, views)| Take {
             call,
             method,
             receiver,
             owner,
             fields,
-            view,
+            views,
         })
     }
 }
@@ -456,16 +478,20 @@ enum Touch {
 }
 
 impl Take {
-    /// What a way from the call uses although the call took it.
-    fn used_again(&self, routine: &LoweredRoutine) -> Option<&'static str> {
-        let itself = self
-            .view
-            .is_some_and(|view| self.reaches_use(routine, view, &[]));
-        let whole = self.reaches_use(routine, self.owner, &self.fields);
-        match (itself || self.view.is_none(), whole) {
-            (true, _) if itself || whole => Some("it is used again afterwards"),
-            (false, true) => Some("what held it is used again afterwards"),
-            _ => None,
+    /// What a way from the call uses although the call, one of `takes`, took it.
+    fn used_again(&self, takes: &[Self], routine: &LoweredRoutine) -> Option<&'static str> {
+        let itself = "it is used again afterwards";
+        let mut views = self.views.iter().filter(|view| **view != self.owner);
+        if views.any(|view| self.reaches_use(routine, *view, &[])) {
+            return Some(itself);
+        }
+        if !self.reaches_use(routine, self.owner, &self.fields) {
+            return None;
+        }
+        let same = takes.iter().filter(|take| take.views == self.views);
+        match self.views.is_empty() || same.count() > 1 {
+            true => Some(itself),
+            false => Some("what held it is used again afterwards"),
         }
     }
 

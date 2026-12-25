@@ -448,7 +448,15 @@ pub(crate) fn unwind_defer_scopes_to_depth(
                 let held = cursor.routine.locals.get(local);
                 if let Some(type_id) = held.and_then(|local| local.type_id) {
                     if typed_package.program.payload_view(symbol).is_some() {
-                        super::payloads::view_local(type_table, cursor, symbol, local, type_id)?;
+                        super::payloads::view_local(
+                            typed_package,
+                            type_table,
+                            decl_index,
+                            cursor,
+                            symbol,
+                            local,
+                            type_id,
+                        )?;
                     }
                     cursor.register_next_scope_cleanup(type_table, decl_index, local, type_id);
                 }

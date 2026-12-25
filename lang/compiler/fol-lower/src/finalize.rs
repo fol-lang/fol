@@ -7,9 +7,11 @@
 use crate::{
     control::{
         ContainerMutateOp, FinalizeEachForm, LoweredBlock, LoweredInstr, LoweredInstrKind,
-        LoweredLocal, LoweredOperand, LoweredPlaceProj, LoweredRoutine, LoweredTerminator,
+        LoweredLocal, LoweredOperand, LoweredPlaceProj, LoweredRoutine, LoweredSwitchCase,
+        LoweredTerminator,
     },
     ids::{LoweredBlockId, LoweredInstrId, LoweredLocalId, LoweredRoutineId, LoweredTypeId},
+    payloads::{payload_origins, Origin},
     types::{LoweredBuiltinType, LoweredRoutineType, LoweredType, LoweredTypeTable},
     LoweredPackage, LoweredTypeDeclKind, LoweringError, LoweringErrorKind, LoweringResult,
 };
@@ -47,6 +49,7 @@ pub(crate) fn owns_finalizer(
             Some(LoweredType::GenericParameter { .. }) => return true,
             Some(found) if found.is_finalized() => return true,
             Some(LoweredType::Record { fields, .. }) => work.extend(fields.values()),
+            Some(LoweredType::Entry { variants, .. }) => work.extend(variants.values().flatten()),
             Some(LoweredType::Set { member_types }) => work.extend(member_types),
             Some(LoweredType::Map {
                 key_type,
@@ -160,6 +163,35 @@ fn nominal_of(found: &LoweredType) -> Option<&String> {
     }
 }
 
+/// The type that `id` stands for once its names are looked up.
+fn resolve_named(
+    table: &LoweredTypeTable,
+    named: &NamedTypes,
+    mut id: LoweredTypeId,
+) -> LoweredTypeId {
+    while let Some(LoweredType::Named {
+        package, symbol, ..
+    }) = table.get(id)
+    {
+        match named.get(&(package.clone(), *symbol)) {
+            Some(target) if *target != id => id = *target,
+            _ => break,
+        }
+    }
+    id
+}
+
+/// Whether releasing a value of `type_id`, a type of `packages`, may run a
+/// finalizer.
+pub(crate) fn runs_finalizer(
+    packages: &BTreeMap<PackageIdentity, LoweredPackage>,
+    table: &LoweredTypeTable,
+    type_id: LoweredTypeId,
+) -> bool {
+    let named = named_types(packages);
+    owns_finalizer(table, &|id| resolve_named(table, &named, id), type_id)
+}
+
 fn named_types(packages: &BTreeMap<PackageIdentity, LoweredPackage>) -> NamedTypes {
     let mut named = BTreeMap::new();
     for (identity, package) in packages {
@@ -190,6 +222,8 @@ enum Release {
     Each(FinalizeEachForm),
     /// The release of the pointee.
     Pointer,
+    /// The release of the payload of the variant that an entry holds.
+    Payload,
     /// The release of every message still queued in a channel.
     Messages,
     /// The release of whichever side a recoverable result carries.
@@ -289,17 +323,8 @@ struct Inserter<'a> {
 }
 
 impl Inserter<'_> {
-    fn resolve(&self, mut id: LoweredTypeId) -> LoweredTypeId {
-        while let Some(LoweredType::Named {
-            package, symbol, ..
-        }) = self.table.get(id)
-        {
-            match self.named.get(&(package.clone(), *symbol)) {
-                Some(target) if *target != id => id = *target,
-                _ => break,
-            }
-        }
-        id
+    fn resolve(&self, id: LoweredTypeId) -> LoweredTypeId {
+        resolve_named(self.table, &self.named, id)
     }
 
     fn owns(&self, id: LoweredTypeId) -> bool {
@@ -340,6 +365,7 @@ impl Inserter<'_> {
             }
             Some(LoweredType::Owned { inner }) => return self.places_of(*inner, path, found),
             Some(LoweredType::Pointer { .. }) => Release::Pointer,
+            Some(LoweredType::Entry { .. }) => Release::Payload,
             Some(LoweredType::Channel { .. } | LoweredType::ChannelReceiver { .. }) => {
                 Release::Messages
             }
@@ -436,7 +462,7 @@ impl Inserter<'_> {
         Ok(Some(writer.routine))
     }
 
-    /// The routine that releases one container element of `type_id`.
+    /// The routine that releases one value of `type_id`.
     fn element_releaser(
         &mut self,
         type_id: LoweredTypeId,
@@ -518,6 +544,8 @@ struct Flow {
     errors: BTreeMap<LoweredLocalId, LoweredTypeId>,
     /// What each pointer local points at.
     pointees: BTreeMap<LoweredLocalId, LoweredTypeId>,
+    /// The places that hold the payloads which switches bind.
+    origins: BTreeMap<LoweredLocalId, Origin>,
     /// The locals a `DropLocal` keeps after its finalizers have run.
     kept: BTreeSet<LoweredLocalId>,
     /// An owned linear receiver, whose own finalizer runs only when asked for.
@@ -534,6 +562,7 @@ impl Flow {
             carriers: BTreeMap::new(),
             errors: BTreeMap::new(),
             pointees: BTreeMap::new(),
+            origins: payload_origins(inserter.table, routine),
             kept: BTreeSet::new(),
             linear: None,
         };
@@ -577,13 +606,24 @@ impl Flow {
             } else if let Some((_, receiver)) =
                 own_receiver.filter(|(receiver, _)| *receiver == local.id)
             {
-                if let Some(LoweredType::Record { fields, .. }) = inserter.table.get(receiver) {
-                    for (name, field) in fields {
-                        if linear_fields.contains(name) {
-                            continue;
+                match inserter.table.get(receiver) {
+                    Some(LoweredType::Record { fields, .. }) => {
+                        for (name, field) in fields {
+                            if linear_fields.contains(name) {
+                                continue;
+                            }
+                            inserter.places_of(*field, &mut vec![name.clone()], &mut found)?;
                         }
-                        inserter.places_of(*field, &mut vec![name.clone()], &mut found)?;
                     }
+                    Some(LoweredType::Entry { variants, .. })
+                        if variants
+                            .values()
+                            .flatten()
+                            .any(|payload| inserter.owns(*payload)) =>
+                    {
+                        found.push((Vec::new(), Release::Payload));
+                    }
+                    _ => {}
                 }
             } else if let Some(LoweredType::Borrowed {
                 inner,
@@ -661,16 +701,16 @@ impl Flow {
         steps.extend(from.into_iter().map(Step::Kill));
     }
 
-    /// Takes the content of the shell, pointer or carrier in `from` into `to`.
-    fn opened(&self, from: LoweredLocalId, to: Vec<usize>, steps: &mut Vec<Step>) {
-        let holder = self.all(from);
-        match holder.clone().next() {
-            Some(place) if holder.len() == 1 => {
-                steps.extend(to.into_iter().map(|to| Step::Copy { from: place, to }));
+    /// Takes the content of the shell, pointer, entry or carrier at the places
+    /// `from` into `to`.
+    fn opened(&self, from: Vec<usize>, to: Vec<usize>, steps: &mut Vec<Step>) {
+        match from.as_slice() {
+            [place] => {
+                steps.extend(to.into_iter().map(|to| Step::Copy { from: *place, to }));
             }
             _ => steps.extend(to.into_iter().map(Step::Kill)),
         }
-        steps.extend(holder.map(Step::Kill));
+        steps.extend(from.into_iter().map(Step::Kill));
     }
 
     fn steps(&self, routine: &LoweredRoutine, instr: &LoweredInstr) -> Steps {
@@ -699,6 +739,13 @@ impl Flow {
             {
                 after.extend(result.into_iter().map(Step::Make));
                 after.extend(self.all(*local).map(Step::Kill));
+            }
+            LoweredInstrKind::LoadLocal { local } if self.origins.contains_key(local) => {
+                let holder = self.origins.get(local).filter(|origin| !origin.lent);
+                let places = holder
+                    .map(|origin| self.under(origin.owner, &origin.fields))
+                    .unwrap_or_default();
+                self.opened(places, result, after);
             }
             LoweredInstrKind::LoadLocal { local }
             | LoweredInstrKind::Const(LoweredOperand::Local(local))
@@ -782,7 +829,7 @@ impl Flow {
             | LoweredInstrKind::DerefPointer {
                 pointer: operand,
                 consuming: true,
-            } => self.opened(*operand, result, after),
+            } => self.opened(whole(operand), result, after),
             LoweredInstrKind::IndexAccess { container, .. } => {
                 let bound = instr
                     .result
@@ -1318,12 +1365,74 @@ impl Writer<'_, '_> {
                             consuming: true,
                         },
                     );
-                    self.release_value(pointee, target)?;
+                    self.call_releaser(pointee, target)?;
                 }
             }
+            Release::Payload => self.release_payload(value, resolved)?,
             Release::Messages => self.release_messages(value, resolved)?,
             Release::Carrier => {}
         }
+        Ok(())
+    }
+
+    /// Releases `value` in a routine of its own.
+    fn call_releaser(
+        &mut self,
+        value: LoweredLocalId,
+        type_id: LoweredTypeId,
+    ) -> Result<(), LoweringError> {
+        let unit = self.routine.source_unit_id;
+        let callee = self.inserter.element_releaser(type_id, unit)?;
+        self.push(
+            None,
+            LoweredInstrKind::Call {
+                callee,
+                args: vec![value],
+                error_type: None,
+            },
+        );
+        Ok(())
+    }
+
+    /// Releases the payload of the variant that `entry` holds.
+    fn release_payload(
+        &mut self,
+        entry: LoweredLocalId,
+        type_id: LoweredTypeId,
+    ) -> Result<(), LoweringError> {
+        let Some(LoweredType::Entry { variants, .. }) = self.inserter.table.get(type_id) else {
+            return Ok(());
+        };
+        let owning: Vec<(String, LoweredTypeId)> = variants
+            .iter()
+            .filter_map(|(variant, payload)| Some((variant.clone(), (*payload)?)))
+            .filter(|(_, payload)| self.inserter.owns(*payload))
+            .collect();
+        let after = self.new_block();
+        let mut cases = Vec::new();
+        let mut arms = Vec::new();
+        for (variant, type_id) in owning {
+            let (payload, block) = (self.local(type_id), self.new_block());
+            cases.push((
+                LoweredSwitchCase::EntryVariant {
+                    variant,
+                    payload_binding: Some(payload),
+                },
+                block,
+            ));
+            arms.push((block, payload, type_id));
+        }
+        self.finish_block(Some(LoweredTerminator::Switch {
+            scrutinee: entry,
+            cases,
+            default: Some(after),
+        }));
+        for (block, payload, type_id) in arms {
+            self.block = block;
+            self.call_releaser(payload, type_id)?;
+            self.finish_block(Some(LoweredTerminator::Jump { target: after }));
+        }
+        self.block = after;
         Ok(())
     }
 

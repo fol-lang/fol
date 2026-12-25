@@ -49,9 +49,28 @@ fn view_type(
         })
 }
 
+/// The local for the rest of the payload `symbol` when an arm moves a part of it.
+fn split_local(
+    typed_package: &TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    symbol: SymbolId,
+    payload: LoweredTypeId,
+) -> Option<LoweredLocalId> {
+    if !typed_package.program.is_payload_split(symbol) {
+        return None;
+    }
+    let rest = cursor.allocate_local(payload, None);
+    cursor.register_next_scope_cleanup(type_table, decl_index, rest, payload);
+    Some(rest)
+}
+
 /// Makes `symbol` a view of the payload that `local` holds.
 pub(crate) fn view_local(
+    typed_package: &TypedPackage,
     type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
     cursor: &mut RoutineCursor<'_>,
     symbol: SymbolId,
     local: LoweredLocalId,
@@ -68,12 +87,20 @@ pub(crate) fn view_local(
             mutable: false,
         },
     )?;
+    let split = split_local(
+        typed_package,
+        type_table,
+        decl_index,
+        cursor,
+        symbol,
+        payload,
+    );
     cursor.payload_views.insert(
         view,
         PayloadView {
             payload,
             source: PayloadSource::Local(local),
-            split: Some(local),
+            split,
         },
     );
     cursor.routine.local_symbols.insert(symbol, view);
@@ -110,11 +137,14 @@ pub(crate) fn note_view(
         }
         _ => None,
     };
-    let split = program.is_payload_split(symbol).then(|| {
-        let rest = cursor.allocate_local(payload, None);
-        cursor.register_next_scope_cleanup(type_table, decl_index, rest, payload);
-        rest
-    });
+    let split = split_local(
+        typed_package,
+        type_table,
+        decl_index,
+        cursor,
+        symbol,
+        payload,
+    );
     cursor.payload_views.insert(
         view,
         PayloadView {
@@ -156,7 +186,7 @@ pub(crate) fn split_payload(
     let Some(rest) = view.split else {
         return Ok(None);
     };
-    if first && !matches!(view.source, PayloadSource::Local(held) if held == rest) {
+    if first {
         let whole = take(cursor, local)?;
         cursor.push_instr(
             None,
