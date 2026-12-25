@@ -107,7 +107,6 @@ fn find_target(
 /// A value that a call takes out of a place.
 struct Take {
     call: LoweredInstrId,
-    method: String,
     receiver: ConstraintReceiver,
     owner: LoweredLocalId,
     fields: Vec<String>,
@@ -137,7 +136,6 @@ enum Passed {
 struct Rewrite {
     call: LoweredInstrId,
     callee: LoweredRoutineId,
-    method: String,
     receiver: ConstraintReceiver,
     passed: Passed,
 }
@@ -153,7 +151,6 @@ pub(super) fn resolve_constraint_calls(
     let mut rewrites = Vec::new();
     for (index, instr) in routine.instructions.iter().enumerate() {
         let LoweredInstrKind::ConstraintCall {
-            method,
             receiver,
             args,
             default_callee,
@@ -162,6 +159,7 @@ pub(super) fn resolve_constraint_calls(
         else {
             continue;
         };
+        let method = &receiver.method;
         let invalid = |detail: &str| {
             LoweringError::with_kind(
                 LoweringErrorKind::InvalidInput,
@@ -183,21 +181,18 @@ pub(super) fn resolve_constraint_calls(
             Target::Default(callee) => (callee, Passed::Nothing),
             Target::Borrowing { callee, mutable } => {
                 if mutable && !receiver.mutable {
-                    return Err(cannot_change(type_table, method, receiver));
+                    return Err(cannot_change(type_table, receiver));
                 }
                 (callee, Passed::Lent { mutable })
             }
             Target::Taking { callee, linear } => {
-                let passed = pass_value(
-                    packages, type_table, routine, root, method, receiver, linear,
-                )?;
+                let passed = pass_value(packages, type_table, routine, root, receiver, linear)?;
                 (callee, passed)
             }
         };
         rewrites.push(Rewrite {
             call: LoweredInstrId(index),
             callee,
-            method: method.clone(),
             receiver: receiver.as_ref().clone(),
             passed,
         });
@@ -211,12 +206,7 @@ pub(super) fn resolve_constraint_calls(
         .iter()
         .find_map(|take| Some((take, take.used_again(&takes, routine)?)));
     match refused {
-        Some((take, reason)) => Err(cannot_take(
-            type_table,
-            &take.method,
-            &take.receiver,
-            reason,
-        )),
+        Some((take, reason)) => Err(cannot_take(type_table, &take.receiver, reason)),
         None => Ok(()),
     }
 }
@@ -232,7 +222,6 @@ fn receiver_text(receiver: &ConstraintReceiver) -> String {
 /// The error for a receiver that a routine takes and the call cannot give.
 fn cannot_take(
     type_table: &LoweredTypeTable,
-    method: &str,
     receiver: &ConstraintReceiver,
     reason: &str,
 ) -> LoweringError {
@@ -242,6 +231,7 @@ fn cannot_take(
             "with '{concrete}' for '{}', '{method}' takes {} itself, but {reason}; give '{method}' of '{concrete}' a '[bor]' receiver",
             receiver.parameter,
             receiver_text(receiver),
+            method = receiver.method,
             concrete = type_table.render_type(receiver.type_id),
         ),
     )
@@ -249,11 +239,7 @@ fn cannot_take(
 }
 
 /// The error for a receiver that a routine changes in an immutable place.
-fn cannot_change(
-    type_table: &LoweredTypeTable,
-    method: &str,
-    receiver: &ConstraintReceiver,
-) -> LoweringError {
+fn cannot_change(type_table: &LoweredTypeTable, receiver: &ConstraintReceiver) -> LoweringError {
     LoweringError::with_kind(
         LoweringErrorKind::Ownership,
         format!(
@@ -261,6 +247,7 @@ fn cannot_change(
             type_table.render_type(receiver.type_id),
             receiver.parameter,
             receiver_text(receiver),
+            method = receiver.method,
         ),
     )
     .with_fallback_origin(receiver.origin.clone())
@@ -272,7 +259,6 @@ fn pass_value(
     type_table: &LoweredTypeTable,
     routine: &LoweredRoutine,
     root: LoweredLocalId,
-    method: &str,
     receiver: &ConstraintReceiver,
     linear: bool,
 ) -> Result<Passed, LoweringError> {
@@ -288,7 +274,7 @@ fn pass_value(
     if !resources && (lent(root) || !moves) {
         return Ok(Passed::Copied);
     }
-    let refuse = |reason: &str| Err(cannot_take(type_table, method, receiver, reason));
+    let refuse = |reason: &str| Err(cannot_take(type_table, receiver, reason));
     if let Some(payload) = &receiver.payload {
         let origin = payload_origins(type_table, routine)
             .remove(&payload.owner)
@@ -372,7 +358,6 @@ impl Rewrite {
         let Self {
             call,
             callee,
-            method,
             receiver,
             passed,
         } = self;
@@ -461,7 +446,6 @@ impl Rewrite {
         }
         take.map(|(owner, fields, views)| Take {
             call,
-            method,
             receiver,
             owner,
             fields,

@@ -104,6 +104,7 @@ pub(crate) fn lower_constraint_call(
         .and_then(|local| local.type_id)
         .and_then(|type_id| type_table.get(type_id));
     let receiver = ConstraintReceiver {
+        method: method.to_string(),
         mutable: match (root_type, &named) {
             (Some(LoweredType::Borrowed { mutable, .. }), _) => *mutable,
             (_, Some((_, node))) if is_place => owner_is_mutable(typed_package, node),
@@ -164,7 +165,6 @@ pub(crate) fn lower_constraint_call(
     cursor.push_instr(
         result.map(|(local, _)| local),
         LoweredInstrKind::ConstraintCall {
-            method: method.to_string(),
             receiver: Box::new(receiver),
             args: lowered_args,
             error_type,

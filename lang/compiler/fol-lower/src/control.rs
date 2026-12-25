@@ -609,7 +609,6 @@ pub enum LoweredInstrKind {
     /// is resolved during monomorphization (args[0] is the root of the
     /// receiver's place); this variant must never survive into backend emission.
     ConstraintCall {
-        method: String,
         receiver: Box<ConstraintReceiver>,
         args: Vec<LoweredLocalId>,
         error_type: Option<LoweredTypeId>,
@@ -621,6 +620,7 @@ pub enum LoweredInstrKind {
 /// callee borrows it or takes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConstraintReceiver {
+    pub method: String,
     /// The way to the receiver inside the first argument of the call.
     pub path: Vec<LoweredPlaceProj>,
     pub type_id: LoweredTypeId,
