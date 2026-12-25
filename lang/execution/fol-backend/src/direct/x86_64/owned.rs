@@ -149,6 +149,7 @@ impl OwnedPlan {
                 | LoweredInstrKind::ConstructOptional { .. }
                 | LoweredInstrKind::ConstructError { .. }
                 | LoweredInstrKind::ConstructLinear { .. }
+                | LoweredInstrKind::ConstructMap { .. }
                 | LoweredInstrKind::ConstructOwned { .. }
                 | LoweredInstrKind::ConstructPointer { .. }
                 | LoweredInstrKind::ConsumeOwned { .. }
@@ -157,7 +158,9 @@ impl OwnedPlan {
                 | LoweredInstrKind::ExtractRecoverableError { .. }
                 | LoweredInstrKind::UnwrapShell { .. }
         );
-        if !takes {
+        // A set leaves out a member that it already has.
+        let lone_member = matches!(&instr.kind, LoweredInstrKind::ConstructSet { members, .. } if members.len() == 1);
+        if !takes && !lone_member {
             return Vec::new();
         }
         let mut reads = Vec::new();
