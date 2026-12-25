@@ -1,0 +1,167 @@
+use super::*;
+
+const PRELUDE: &str = "\
+typ Item: rec = { n: int, t: ptr[int] };
+typ Two: rec = { l: Item, r: Item, k: int };
+typ View: rec = { item: Item[bor] };
+typ Edit: rec = { item: Item[mut, bor] };
+typ Hold: rec = { m: opt[Item] };
+typ File()(fin): rec = { id: int };
+typ Plain: rec = { id: int };
+pro (File)finalize(): non = { return; };
+pro[] make(n: int): Item = { return { n = n, t = [ref]n }; };
+pro[] eat(v: Item): non = { return; };
+pro[] read(v[bor]: Item): int = { return v.n; };
+pro[] bump(v[mut, bor]: Item): non = { v.n = v.n + 1; return; };
+pro[] both(a[mut, bor]: Item, b[mut, bor]: Item): non = { a.n = b.n; return; };
+";
+
+fn check(body: &str) -> Vec<TypecheckError> {
+    let source = format!(
+        "{PRELUDE}\n\
+         pro[] main(): int = {{\n\
+             var[mut] t: Two = {{ l = make(1), r = make(2), k = 0 }};\n\
+             var[mut] a: Item = make(3);\n\
+             var k: int = 1;\n\
+             {body}\n\
+             return 0;\n\
+         }};\n"
+    );
+    let root = unique_temp_dir("moves");
+    write_fixture_files(root.path(), &[("app/main.fol", source.as_str())]);
+    typecheck_fixture_entry_with_config(root.path(), "app", ResolverConfig::default())
+        .err()
+        .unwrap_or_default()
+}
+
+fn assert_accepted(bodies: &[&str]) {
+    for body in bodies {
+        let errors = check(body);
+        assert!(errors.is_empty(), "expected no errors for:\n{body}\ngot: {errors:#?}");
+    }
+}
+
+/// Checks that each body gets one error, with the given text in it.
+fn assert_refused(cases: &[(&str, &str)]) {
+    for (body, message) in cases {
+        let errors = check(body);
+        assert!(
+            matches!(errors.as_slice(), [error] if error.message().contains(message)),
+            "expected only '{message}' for:\n{body}\ngot: {errors:#?}"
+        );
+    }
+}
+
+#[test]
+fn different_fields_can_be_lent_at_once() {
+    assert_accepted(&[
+        "var[mut, bor] x: Item = t.l; var[mut, bor] y: Item = t.r; x.n = 1; y.n = 2;",
+        "var[mut, bor] x: Item = [mut, bor]t.l; var[bor] y: Item = [bor]t.r; x.n = y.n;",
+        "var[mut, bor] x: Item = t.l; bump([mut, bor]t.r); x.n = 1;",
+        "both([mut, bor]t.l, [mut, bor]t.r);",
+        "var[mut, bor] w: Two = t; var[mut, bor] x: Item = w.l; var[mut, bor] y: Item = w.r; x.n = 1; y.n = 2;",
+    ]);
+}
+
+#[test]
+fn a_lent_field_keeps_the_rest_of_its_owner_closed() {
+    let lent = "owner 't' is inaccessible while borrowed";
+    assert_refused(&[
+        ("var[mut, bor] x: Item = t.l; var[mut, bor] y: Item = t.l; x.n = 1;", lent),
+        ("var[mut, bor] x: Item = t.l; var[bor] y: Two = t; x.n = 1;", "same owner 't'"),
+        ("var[bor] w: Two = t; var[mut, bor] x: Item = t.l; var n: int = w.k;", lent),
+        ("var[mut, bor] x: Item = t.l; var n: int = t.k; x.n = 1;", lent),
+        ("var[mut, bor] x: Item = t.l; t.r = make(4); x.n = 1;", lent),
+        ("var[mut, bor] x: Item = t.l; eat([mov]t.r); x.n = 1;", lent),
+        ("var[mut, bor] x: Item = t.l; var u: Two = [mov]t; x.n = 1;", lent),
+        ("both([mut, bor]t.l, [mut, bor]t.l);", "aliases the same owner 't'"),
+        ("both([mut, bor]t, [mut, bor]t.l);", "aliases the same owner 't'"),
+    ]);
+}
+
+#[test]
+fn borrows_held_in_fields_are_passed_as_they_are() {
+    assert_accepted(&[
+        "var v: View = { item = [bor]a }; var n: int = read(v.item) + read([bor]v.item);",
+        "var e: Edit = { item = [mut, bor]a }; bump(e.item); var n: int = read(e.item);",
+    ]);
+    assert_refused(&[
+        ("var v: View = { item = [bor]a }; bump(v.item);", "must pass '[mut, bor]owner'"),
+        ("var e: Edit = { item = [mut, bor]a }; both(e.item, e.item);", "aliases the same owner 'e'"),
+        ("var n: int = read(t.l);", "must pass '[bor]owner'"),
+    ]);
+}
+
+#[test]
+fn moved_fields_can_be_filled_again() {
+    assert_accepted(&[
+        "eat([mov]t.l); t.l = make(5); var u: Two = [mov]t;",
+        "eat([mov]a); a = make(5); eat([mov]a);",
+        "var[mut] p: ptr[Item] = [ref]a; [drf]p = make(5); [drf]p = make(6);",
+    ]);
+    assert_refused(&[
+        ("eat([mov]t.l); var u: Two = [mov]t;", "field '.l' was moved"),
+        ("eat([mov]t.l); t.r = make(5); eat([mov]t.l);", "use of moved field 't.l'"),
+    ]);
+}
+
+#[test]
+fn payloads_move_only_out_of_a_holder_that_is_given_up() {
+    assert_accepted(&[
+        "var o: opt[Item] = [mov]a; when(o) { on(i) { eat([mov]i); } * {} };",
+        "var h: Hold = { m = [mov]a }; when([mov]h.m) { on(i) { eat([mov]i); } * {} };",
+        "var h: Hold = { m = [mov]a }; when(h.m) { on(i) { var n: int = i.n; } * {} }; when(h.m) { on(i) { var n: int = i.n; } * {} };",
+    ]);
+    assert_refused(&[
+        ("var o: opt[Item] = [mov]a; when(o) { on(i) { eat([mov]i); } * {} }; when(o) { on(i) { var n: int = i.n; } * {} };", "moved heap-owned binding 'o'"),
+        ("var h: Hold = { m = [mov]a }; when(h.m) { on(i) { eat([mov]i); } * {} };", "use it through the borrow, or move it from its owner"),
+        ("var o: opt[Item] = [mov]a; var x: Item = o[]; var y: Item = o[];", "'o'"),
+    ]);
+}
+
+#[test]
+fn values_with_finalizers_stay_where_the_finalizer_runs() {
+    let shared = check("var f: File = { id = 1 }; var p: ptr[shared, File] = [ref]f;");
+    assert!(
+        shared.iter().any(|error| error.message().contains("fin")),
+        "{shared:#?}"
+    );
+    let mutex = check("var m: mux[File] = { id = 1 };");
+    assert!(
+        mutex.iter().any(|error| error.message().contains("fin")),
+        "{mutex:#?}"
+    );
+}
+
+#[test]
+fn records_with_the_fields_of_a_claiming_type_claim_nothing() {
+    assert_accepted(&["var p: Plain = { id = 1 }; var q: Plain = p; var n: int = p.id + q.id;"]);
+    assert_refused(&[(
+        "var f: File = { id = 1 }; var g: File = f;",
+        "transferred into 'g' must state its operation",
+    )]);
+}
+
+#[test]
+fn deferred_blocks_in_arms_of_arms_find_their_scope() {
+    assert_accepted(&[
+        "when(k) { is(1) { when(k) { is(1) { dfr[k[cpy]] { var n: int = k; }; } * { edf { var n: int = 1; }; } }; } * {} };",
+    ]);
+}
+
+#[test]
+fn borrows_of_moved_owners_name_the_owner() {
+    let moved = "cannot borrow from 'a', whose value was already moved";
+    assert_refused(&[
+        ("eat([mov]a); var n: int = read([bor]a);", moved),
+        ("eat([mov]a); var[bor] x: Item = a;", moved),
+    ]);
+}
+
+#[test]
+fn refused_captures_say_what_works() {
+    assert_refused(&[(
+        "var f: {fun (n: int): int} = fun(n: int)[a[bor]]: int = { return n + a.n; };",
+        "pass 'a' to the routine value as a '[bor]' parameter instead",
+    )]);
+}

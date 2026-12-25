@@ -1,0 +1,49 @@
+use std: pkg = {"std"};
+
+typ File()(fin): rec = { d: int };
+pro (File)finalize(): non = { .echo(200 + self.d); return; };
+typ Sock()(fin): rec = { d: int };
+pro (Sock)finalize(): non = { .echo(300 + self.d); return; };
+typ Plain: rec = { d: int };
+ali Doc: File;
+typ Docs: rec = { l: Doc, r: File, p: Plain };
+
+typ Handle()(lin, fin): rec = { d: int };
+pro (Handle)finalize(): non = { .echo(400 + self.d); return; };
+fun (Handle)close(): int / int = {
+    when(self.d) { is(0) { report 7; } * {} };
+    return self.d;
+};
+pro (Handle)drop(): int = { [fin]self; return 1; };
+pro (Handle)pass(): int = { return [mov]self.close() || 4; };
+
+typ Holder()(lin, fin): rec = { file: File, inner: Handle, d: int };
+pro (Holder)finalize(): non = { .echo(500 + self.d); return; };
+pro (Holder)close(): int = { return self.d; };
+
+pro[] main(): int = {
+    {
+        var f: File = { d = 1 };
+        var s: Sock = { d = 2 };
+        var p: Plain = { d = 3 };
+        var q: Plain = p;
+        .echo(p.d + q.d);
+    };
+    {
+        var docs: Docs = { l = { d = 4 }, r = { d = 5 }, p = { d = 6 } };
+        .echo(docs.p.d);
+    };
+    var a: Handle = { d = 1 };
+    .echo([mov]a.close() || 9);
+    var b: Handle = { d = 0 };
+    .echo([mov]b.close() || 9);
+    var c: Handle = { d = 3 };
+    .echo([mov]c.drop());
+    var e: Handle = { d = 5 };
+    .echo([mov]e.pass());
+    var spare: Handle = { d = 6 };
+    [fin]spare;
+    var h: Holder = { file = { d = 7 }, inner = { d = 8 }, d = 9 };
+    .echo([mov]h.close());
+    return 0;
+};

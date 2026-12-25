@@ -128,6 +128,11 @@ path = "test/std_library.rs"
 name = "native_runtime_faults"
 path = "test/native_runtime_faults.rs"
 
+# Programs that move, lend and drop values, in every kind of build.
+[[test]]
+name = "native_moves"
+path = "test/native_moves.rs"
+
 [[test]]
 name = "native_runtime_logic"
 path = "test/native_runtime_logic.rs"

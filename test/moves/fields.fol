@@ -1,0 +1,80 @@
+use std: pkg = {"std"};
+
+typ Item: rec = { n: int, t: ptr[int] };
+typ Two: rec = { l: Item, r: Item };
+typ View: rec = { item: Item[bor] };
+typ Edit: rec = { item: Item[mut, bor] };
+typ Memory: rec = { nodes: vec[int], index: int, tag: str };
+
+pro[] make(n: int): Item = { return { n = n, t = [ref]n }; };
+pro[] read(v[bor]: Item): int = { return v.n; };
+pro[] bump(v[mut, bor]: Item): non = { v.n = v.n + 1; return; };
+pro[] both(a[mut, bor]: Item, b[mut, bor]: Item): non = { a.n = a.n + b.n; b.n = a.n; return; };
+pro[] inner(v[bor]: View): int = { return read(v.item); };
+
+pro[] set(v: vec[int], i: int, x: int): vec[int] = {
+    var[mut] w: vec[int] = [mov]v;
+    w[i] = x;
+    return [mov]w;
+};
+pro[] memory(n: int): Memory = {
+    var[mut] v: vec[int] = {};
+    var[mut] i: int = 0;
+    loop(i < n) { v.push(i); i = i + 1; };
+    return { nodes = [mov]v, index = 9, tag = "tag" };
+};
+pro[] length(m: Memory, k: int): int = {
+    var a: vec[int] = m.nodes;
+    if (k == 1) { return .len(a); };
+    return m.index + .len(a);
+};
+
+pro[] main(): int = {
+    var[mut] t: Two = { l = make(1), r = make(2) };
+    {
+        var[mut, bor] x: Item = t.l;
+        var[mut, bor] y: Item = t.r;
+        x.n = 10;
+        y.n = 20;
+    };
+    {
+        var[mut, bor] x: Item = t.l;
+        bump([mut, bor]t.r);
+        x.n = x.n + read([bor]t.r);
+    };
+    t.r = make(4);
+    both([mut, bor]t.l, [mut, bor]t.r);
+    .echo(read([bor]t.l));
+    .echo(read([bor]t.r));
+
+    var[mut] a: Item = make(7);
+    {
+        var e: Edit = { item = [mut, bor]a };
+        bump(e.item);
+        .echo(read(e.item));
+    };
+    var v: View = { item = [bor]a };
+    .echo(read(v.item));
+    .echo(inner([bor]v));
+
+    var[mut] m: Memory = memory(1000);
+    var[mut] i: int = 0;
+    loop(i < 1000) {
+        m.nodes = set([mov]m.nodes, i, m.index + i);
+        i = i + 1;
+    };
+    .echo(m.nodes[999]);
+    .echo(m.nodes[0]);
+    .echo(m.tag);
+    var one: vec[int] = m.nodes;
+    var two: vec[int] = m.nodes;
+    m.nodes = { 5 };
+    .echo(.len(one) + .len(two) + .len(m.nodes));
+    .echo(length(memory(3), 1));
+    .echo(length(memory(3), 2));
+    var last: Memory = memory(4);
+    var out: vec[int] = set([mov]last.nodes, 1, last.index);
+    .echo(out[1]);
+    .echo(last.tag);
+    return 0;
+};

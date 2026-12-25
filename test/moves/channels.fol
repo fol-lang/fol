@@ -1,0 +1,91 @@
+use std: pkg = {"std"};
+
+typ File()(fin): rec = { id: int, tag: ptr[int] };
+pro (File)finalize(): non = { .echo(self.id); return; };
+pro[] file(id: int): File = { return { id = id, tag = [ref]id }; };
+pro[] checked(id: int): File / int = {
+    if (id > 100) { report id; } else {};
+    return file(id);
+};
+
+pro[] line(T)(message: T): int = {
+    var one: chn[T];
+    var sent: err[T] = [mov]message | one[tx];
+    return 3;
+};
+
+pro[] filled(id: int): chn[rx, File] = {
+    var one: chn[File];
+    var sent: err[File] = file(id) | one[tx];
+    return one[rx];
+};
+
+pro[] selected(): int = {
+    var one: chn[File];
+    var first: err[File] = file(11) | one[tx];
+    var second: err[File] = file(12) | one[tx];
+    select {
+        when one[rx] as taken { return taken.id; }
+        * { .echo("empty"); }
+    };
+    return 1;
+};
+
+pro[] kept(): non = {
+    var one: chn[File];
+    var other: chn[File];
+    var sent: err[File] = file(21) | other[tx];
+    var[mut] last: File = file(22);
+    select {
+        when one[rx] as taken { last = taken; }
+        when other[rx] as taken { last = taken; }
+    };
+    .echo("selected");
+    return;
+};
+
+pro[] drained(): non = {
+    var[mut] turn: int = 0;
+    var one: chn[File];
+    loop (turn < 3) {
+        turn = turn + 1;
+        var sent: err[File] = file(30 + turn) | one[tx];
+    };
+    for (taken in one[rx]) {
+        if (taken.id == 32) { break; } else {};
+    };
+    .echo("left");
+    return;
+};
+
+pro[] refused(): non = {
+    var one: chn[File];
+    var out: chn[tx, File] = one[tx];
+    { var input: chn[rx, File] = one[rx]; };
+    var back: err[File] = file(41) | out;
+    .echo("refused");
+    return;
+};
+
+pro[] blocks(): non = {
+    var some: opt[File] = when(1) {
+        is (1) { var other: File = file(51); file(52); }
+        * { nil; }
+    };
+    var heap: @File = when(1) { is (2) { file(53); } * { file(54); } };
+    var saved: opt[File] = checked(101) || { var other: File = file(55); file(56); };
+    .echo("blocks");
+    return;
+};
+
+pro[] main(): int = {
+    var input: chn[rx, File] = filled(1);
+    .echo("returned");
+    .echo(line(file(2)));
+    .echo(selected());
+    kept();
+    drained();
+    refused();
+    blocks();
+    return 0;
+};
