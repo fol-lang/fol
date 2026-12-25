@@ -209,13 +209,13 @@ impl TypeInfo {
     fn resolve(&self, mut type_id: LoweredTypeId) -> Option<LoweredTypeId> {
         let mut visited = HashSet::new();
         loop {
-            if !visited.insert(type_id) {
-                return None;
-            }
             match self.table.get(type_id)? {
                 LoweredType::Named {
                     package, symbol, ..
                 } => {
+                    if !visited.insert(type_id) {
+                        return None;
+                    }
                     type_id = *self.named_targets.get(&(package.clone(), *symbol))?;
                 }
                 _ => return Some(type_id),
@@ -1014,6 +1014,8 @@ fn inline_calls_in_routine(
     own_instrs: usize,
 ) -> bool {
     let mut caller_recoverable = compute_recoverable_locals(caller);
+    // The candidates that hold no recoverable value themselves.
+    let mut plain: HashMap<LoweredRoutineId, bool> = HashMap::new();
     let mut changed = false;
     let mut caller_size = live_instr_count(caller);
     let mut b_idx = 0usize;
@@ -1086,12 +1088,18 @@ fn inline_calls_in_routine(
 
         if let Some(site) = found_site {
             let callee = &candidates[&site.callee];
+            let adds_none = site.fallible.is_none()
+                && *plain
+                    .entry(site.callee)
+                    .or_insert_with(|| compute_recoverable_locals(callee).is_empty());
             let outcome = match site.fallible {
                 Some(fallible) => fallible.split(caller, site.result),
                 None => Outcome::plain(site.result),
             };
             perform_inline(caller, block_id, site.pos, callee, &site.args, outcome);
-            caller_recoverable = compute_recoverable_locals(caller);
+            if !adds_none {
+                caller_recoverable = compute_recoverable_locals(caller);
+            }
             caller_size = live_instr_count(caller);
             changed = true;
             // Re-scan newly created after_call block in subsequent iterations.
@@ -2106,7 +2114,7 @@ fn propagate_copies_and_dce(routine: &mut LoweredRoutine, type_info: &TypeInfo) 
             .unwrap()
             .instructions
             .clone();
-        let mut alias: HashMap<LoweredLocalId, LoweredLocalId> = HashMap::new();
+        let mut alias = Aliases::default();
 
         for &iid in &instr_ids {
             let rewritten = {
@@ -2120,8 +2128,8 @@ fn propagate_copies_and_dce(routine: &mut LoweredRoutine, type_info: &TypeInfo) 
                         r = true;
                     }
                 }
-                if !alias.is_empty() {
-                    r |= rewrite_instr_reads(&mut instr.kind, &alias);
+                if !alias.of.is_empty() {
+                    r |= rewrite_instr_reads(&mut instr.kind, &alias.of);
                 }
                 r
             };
@@ -2142,21 +2150,23 @@ fn propagate_copies_and_dce(routine: &mut LoweredRoutine, type_info: &TypeInfo) 
 
             if let Some((dst, src)) = copy_edge {
                 if dst != src && can_alias_copy(routine, &recoverable, type_info, dst, src) {
-                    let root = alias.get(&src).copied().unwrap_or(src);
+                    let root = alias.of.get(&src).copied().unwrap_or(src);
                     if root != dst {
-                        alias.insert(dst, root);
+                        alias.of.insert(dst, root);
+                        alias.sources.insert(root);
+                        alias.is_checked = false;
                     }
                 }
             }
         }
 
-        if !alias.is_empty() {
+        if !alias.of.is_empty() {
             if let Some(term) = routine
                 .blocks
                 .get_mut(LoweredBlockId(b_idx))
                 .and_then(|b| b.terminator.as_mut())
             {
-                if rewrite_term_reads(term, &alias) {
+                if rewrite_term_reads(term, &alias.of) {
                     changed = true;
                 }
             }
@@ -2516,26 +2526,42 @@ fn can_alias_copy(
     true
 }
 
+/// The locals of a block that hold the same as another one.
+#[derive(Default)]
+struct Aliases {
+    of: HashMap<LoweredLocalId, LoweredLocalId>,
+    /// All locals that were ever the other one.
+    sources: HashSet<LoweredLocalId>,
+    /// Whether no alias was added since memory changed.
+    is_checked: bool,
+}
+
+impl Aliases {
+    fn forget(&mut self, local: LoweredLocalId) {
+        self.of.remove(&local);
+        if self.sources.remove(&local) {
+            self.of.retain(|_, source| *source != local);
+        }
+    }
+}
+
 fn invalidate_aliases_for_instr(
     instr: &LoweredInstr,
-    alias: &mut HashMap<LoweredLocalId, LoweredLocalId>,
+    alias: &mut Aliases,
     address_taken: &[bool],
     routine: &LoweredRoutine,
     type_info: &TypeInfo,
 ) {
-    if alias.is_empty() {
+    if alias.of.is_empty() {
         return;
     }
     if let Some(res) = instr.result {
-        alias.retain(|&k, &mut v| k != res && v != res);
+        alias.forget(res);
     }
-    let mut clobber_local = |target: LoweredLocalId| {
-        alias.retain(|&k, &mut v| k != target && v != target);
-    };
     let mut may_mutate_memory = false;
     match &instr.kind {
         LoweredInstrKind::StoreLocal { local, .. } => {
-            clobber_local(*local);
+            alias.forget(*local);
             if routine
                 .locals
                 .get(*local)
@@ -2552,7 +2578,7 @@ fn invalidate_aliases_for_instr(
         | LoweredInstrKind::ConstructBorrow { owner: base, .. }
         | LoweredInstrKind::StoreMutexValue { mutex: base, .. }
         | LoweredInstrKind::DropLocal { local: base } => {
-            clobber_local(*base);
+            alias.forget(*base);
             may_mutate_memory = true;
         }
         LoweredInstrKind::Call { .. }
@@ -2569,8 +2595,8 @@ fn invalidate_aliases_for_instr(
         }
         _ => {}
     }
-    if may_mutate_memory {
-        alias.retain(|_, &mut v| {
+    if may_mutate_memory && !std::mem::replace(&mut alias.is_checked, true) {
+        alias.of.retain(|_, &mut v| {
             let is_addr_taken = address_taken.get(v.0).copied().unwrap_or(true);
             let is_ptr_or_bor = routine
                 .locals

@@ -12,7 +12,7 @@ use fol_lower::{
     LoweredInstrKind, LoweredLocalId, LoweredOperand, LoweredRoutine, LoweredSwitchCase,
     LoweredTerminator, LoweredType, LoweredUnaryOp,
 };
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 
 pub const ALLOCATABLE_REGS_SRET: [u8; 3] = [R13, R14, R15];
 pub const ALLOCATABLE_REGS_NO_SRET: [u8; 4] = [R13, R14, R15, R12];
@@ -522,18 +522,17 @@ pub fn allocate_routine_registers_with_drops(
     let mut used_callee_regs: Vec<u8> = Vec::new();
 
     let mut gpr_assigned: Vec<Option<u8>> = vec![None; n_gpr_total];
-    let mut gpr_visited = vec![false; n_gpr_total];
-
-    while let Some(u) = (0..n_gpr_total)
-        .filter(|&idx| !gpr_visited[idx] && node_scores[idx] >= 2)
-        .max_by(|&a, &b| {
-            node_scores[a]
-                .cmp(&node_scores[b])
-                .then_with(|| (a >= n_gpr).cmp(&(b >= n_gpr)))
-                .then_with(|| b.cmp(&a))
-        })
-    {
-        gpr_visited[u] = true;
+    // The best score first, then hoisted pointers, then the lowest number.
+    let turn = |score: u64, u: usize| (score, u >= n_gpr, std::cmp::Reverse(u));
+    let mut turns: BinaryHeap<_> = (0..n_gpr_total).map(|u| turn(node_scores[u], u)).collect();
+    while let Some((score, _, std::cmp::Reverse(u))) = turns.pop() {
+        if score != node_scores[u] {
+            turns.push(turn(node_scores[u], u));
+            continue;
+        }
+        if score < 2 {
+            break;
+        }
         let mut forbidden = 0u32;
         interferes[u].for_each_set(|v| {
             if v < n_gpr_total {
