@@ -2054,22 +2054,10 @@ fn routine_signature_for_symbol(
                 })?;
             Ok(signature)
         }
-        _ => Err(TypecheckError::with_origin(
-            TypecheckErrorKind::InvalidInput,
-            format!(
-                "'{}' has the type '{}' and cannot be called",
-                resolved
-                    .symbol(symbol_id)
-                    .map_or("this value", |symbol| symbol.name.as_str()),
-                describe_type(typed, type_id)
-            ),
-            origin.unwrap_or(SyntaxOrigin {
-                file: None,
-                line: 1,
-                column: 1,
-                length: 1,
-            }),
-        )),
+        _ => {
+            let kind = describe_type(typed, type_id);
+            Err(not_callable_error(resolved, symbol_id, &kind, origin))
+        }
     }
 }
 
@@ -2112,6 +2100,50 @@ fn unknown_method_message(
         message.push_str(&format!("; did you mean '{closest}'?"));
     }
     Ok(message)
+}
+
+/// The error for a call whose name belongs to a value. Shows the value and the
+/// routines that it hides.
+fn not_callable_error(
+    resolved: &ResolvedProgram,
+    symbol_id: SymbolId,
+    kind: &str,
+    origin: Option<SyntaxOrigin>,
+) -> TypecheckError {
+    let Some(symbol) = resolved.symbol(symbol_id) else {
+        return internal_error("a call lost its resolved symbol", origin);
+    };
+    let message = format!(
+        "'{}' has the type '{kind}' and cannot be called",
+        symbol.name
+    );
+    let mut error = match origin.or_else(|| symbol.origin.clone()) {
+        Some(origin) => {
+            TypecheckError::with_origin(TypecheckErrorKind::InvalidInput, message, origin)
+        }
+        None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
+    };
+    if let Some(declared) = symbol.origin.clone() {
+        error = error.with_related_origin(declared, format!("'{}' is declared here", symbol.name));
+    }
+    let mut scope = resolved.scope(symbol.scope).and_then(|scope| scope.parent);
+    while let Some(current) = scope {
+        let hidden = resolved
+            .symbols_named_in_scope(current, &symbol.canonical_name)
+            .into_iter()
+            .filter(|other| other.kind == SymbolKind::Routine);
+        for routine in hidden {
+            if let Some(declared) = routine.origin.clone() {
+                let label = format!(
+                    "it hides the routine '{}': names that differ only in case or '_' are equal",
+                    routine.name
+                );
+                error = error.with_related_origin(declared, label);
+            }
+        }
+        scope = resolved.scope(current).and_then(|scope| scope.parent);
+    }
+    error
 }
 
 fn routine_signature_for_method(
