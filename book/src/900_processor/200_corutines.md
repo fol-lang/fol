@@ -51,6 +51,8 @@ The spawn boundary follows the `V3` memory rules:
   move into the task and leave the sender moved-out
 - borrowed values cross only as explicit `[bor]` captures of a scoped task,
   which freeze their owner until the scope joins
+- values that hold a borrow or a routine value do not cross; capture a copy of
+  the borrowed value, or call a named routine in the task
 - `ptr[shared, T]` values do not cross the boundary because their
   reference count is not atomic
 - unresolved generic parameters do not cross until FOL has a thread-safety and
