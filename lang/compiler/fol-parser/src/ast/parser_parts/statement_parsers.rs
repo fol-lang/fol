@@ -546,7 +546,11 @@ impl AstParser {
                 let else_target = tokens.curr(false)?;
                 if matches!(else_target.key(), KEYWORD::Keyword(BUILDIN::If)) {
                     let _branch = self.enter_else_if(tokens)?;
-                    Some(vec![self.parse_if_stmt(tokens)?])
+                    Some(vec![fol_stack::maybe_grow(
+                        256 * 1024,
+                        4 * 1024 * 1024,
+                        || self.parse_if_stmt(tokens),
+                    )?])
                 } else if matches!(
                     else_target.key(),
                     KEYWORD::Symbol(SYMBOL::CurlyO) | KEYWORD::Operator(OPERATOR::Flow)
