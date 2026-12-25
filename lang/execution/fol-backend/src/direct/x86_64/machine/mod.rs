@@ -282,7 +282,7 @@ pub fn optimize(
     let order = ssa::Order::new(&code);
     let cold = alloc::cold(&code);
     let often = alloc::frequencies(&code, &order, &cold);
-    let layout = encode::layout(&code, &order.blocks, &cold, &often);
+    let layout = encode::layout(&code, &order, &cold, &often);
     let slots = code.objects.len();
     let mut homes = alloc::allocate(&mut code, &layout, &often)?;
     debug_assert!(

@@ -16,13 +16,15 @@ const PAGE: u64 = 4096;
 const R11: u8 = 11;
 /// How the names of routines start that only pass a call on.
 const THUNK: &str = "__fol_cthunk_";
+/// The share of a way that is taken nearly each time.
+const USUAL: f32 = 0.8;
 
 /// The order in which the blocks are written: blocks that often follow each
 /// other stand together, and the ones that rarely run at the end.
-pub fn layout(code: &Code, order: &[u32], cold: &[bool], often: &[f32]) -> Vec<u32> {
+pub fn layout(code: &Code, order: &Order, cold: &[bool], often: &[f32]) -> Vec<u32> {
     let count = code.blocks.len();
-    let mut edges: Vec<(f32, u32, u32)> = Vec::with_capacity(2 * order.len());
-    for &from in order {
+    let mut edges: Vec<(f32, u32, u32)> = Vec::with_capacity(2 * order.blocks.len());
+    for &from in &order.blocks {
         for (to, weight) in super::alloc::ways(code, from, cold, often) {
             let next = match code.blocks[from as usize].term {
                 Term::Entry(_, then, other) => match is_pick(code, from) {
@@ -43,14 +45,21 @@ pub fn layout(code: &Code, order: &[u32], cold: &[bool], often: &[f32]) -> Vec<u
             }
         }
     }
-    edges.sort_by(|one, two| two.0.total_cmp(&one.0));
     let follows = edges.clone();
+    let mut edges: Vec<(bool, f32, u32, u32)> = edges
+        .into_iter()
+        .map(|(weight, from, to)| {
+            let is_usual = weight > often[from as usize] * USUAL;
+            let leaps = !is_usual && leaps(code, order, cold, from, to);
+            (leaps, weight, from, to)
+        })
+        .collect();
+    edges.sort_by(|one, two| one.0.cmp(&two.0).then(two.1.total_cmp(&one.1)));
     let mut rows: Vec<Vec<u32>> = vec![Vec::new(); count];
     let mut row_of: Vec<u32> = (0..count as u32).collect();
-    order
-        .iter()
-        .for_each(|&block| rows[block as usize].push(block));
-    for (_, from, to) in edges {
+    let all = order.blocks.iter();
+    all.for_each(|&block| rows[block as usize].push(block));
+    for (_, _, from, to) in edges {
         let (one, two) = (row_of[from as usize], row_of[to as usize]);
         let joins =
             rows[one as usize].last() == Some(&from) && rows[two as usize].first() == Some(&to);
@@ -65,13 +74,27 @@ pub fn layout(code: &Code, order: &[u32], cold: &[bool], often: &[f32]) -> Vec<u
     let first = row_of[0];
     let mut placed = std::mem::take(&mut rows[first as usize]);
     for wanted in [false, true] {
-        for &block in order {
+        for &block in &order.blocks {
             if cold[block as usize] == wanted {
                 placed.append(&mut rows[row_of[block as usize] as usize]);
             }
         }
     }
     placed
+}
+
+/// Whether a way passes over blocks that lead to the same place.
+fn leaps(code: &Code, order: &Order, cold: &[bool], from: u32, to: u32) -> bool {
+    let place = |block: u32| order.at[block as usize];
+    let is_between = |pred: u32| {
+        pred != from
+            && !cold[pred as usize]
+            && place(pred) > place(from)
+            && order.dominates(from, pred)
+    };
+    let end = behind(code, to);
+    let preds = &code.blocks[end as usize].preds;
+    place(end) > place(from) && preds.iter().any(|&pred| pred != to && is_between(pred))
 }
 
 /// Where a block leads that does nothing but copy values, or the block itself.
