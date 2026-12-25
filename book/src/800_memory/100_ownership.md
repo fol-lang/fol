@@ -269,6 +269,9 @@ if (done) {
 inspect(view);
 ```
 
+An `[end]view` on only some of the ways is the exception: the loan then stays in
+place on the others until the scope ends.
+
 While a borrow is active:
 
 - the owner cannot be read, written, moved, or borrowed incompatibly

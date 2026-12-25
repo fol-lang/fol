@@ -6,7 +6,7 @@ use crate::{
     loan_analysis::{case_parts, loop_test},
     CheckedType, TypedProgram,
 };
-use fol_parser::ast::{AstNode, LoopCondition, RoutineCapture};
+use fol_parser::ast::{AstNode, LoopCondition, RoutineCapture, UnaryOperator};
 use fol_resolver::{ReferenceKind, ResolvedProgram, SymbolId};
 
 /// The key of a statement in the bodies that are being typed.
@@ -15,7 +15,8 @@ pub(crate) fn statement_key(statement: &AstNode) -> usize {
 }
 
 /// The keys of the statements at any depth of `rest` from which no way leads to
-/// a use of `binding`.
+/// a use of `binding`. There are none for a loan that `[end]` gives back on some
+/// ways only.
 pub(crate) fn statements_after_loan(
     typed: &TypedProgram,
     resolved: &ResolvedProgram,
@@ -29,7 +30,8 @@ pub(crate) fn statements_after_loan(
         noting: true,
         over: Vec::new(),
     };
-    if !rest.iter().any(|node| walk.defers_use(node)) {
+    let holds = |node| walk.defers_use(node) || walk.may_give_back(strip_comments(node));
+    if !rest.iter().any(holds) {
         walk.body(rest, false, false);
     }
     walk.over
@@ -103,6 +105,20 @@ impl Walk<'_> {
         }
         let mut found = false;
         node.for_each_child(&mut |child| found = found || self.defers_use(child));
+        found
+    }
+
+    /// Whether `statement` gives the loan back with `[end]` on some of its ways,
+    /// which leaves the loan in place on the others.
+    fn may_give_back(&self, statement: &AstNode) -> bool {
+        let mut found = false;
+        statement.for_each_child(&mut |child| {
+            let child = strip_comments(child);
+            found = found
+                || matches!(child, AstNode::UnaryOp { op: UnaryOperator::GiveBack, operand }
+                    if self.uses(operand))
+                || self.may_give_back(child);
+        });
         found
     }
 
