@@ -233,7 +233,8 @@ impl AstParser {
                     return Err(ParseError::from_token(
                         &name_token,
                         format!("Expected binder name after '{}'", quantifier.keyword()),
-                    ));
+                    )
+                    .about_keyword(quantifier.keyword()));
                 }
                 names.push((
                     name_token.con().trim().to_string(),

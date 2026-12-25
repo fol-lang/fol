@@ -34,6 +34,10 @@ pub(super) struct ErrorDetail {
     pub(super) restart: Option<Place>,
     /// A member name after a '.' is not written yet.
     pub(super) unfinished: bool,
+    /// The keyword that the error is about.
+    pub(super) keyword: Option<String>,
+    /// The keyword stands where a name belongs.
+    pub(super) misnamed: bool,
 }
 
 /// An error that has been reported already, and the token it was found at.
@@ -216,6 +220,16 @@ impl ParseError {
         self
     }
 
+    /// Says that the error follows from reading a word as the keyword it is.
+    pub(super) fn about_keyword(mut self, word: &str) -> Self {
+        let detail = self.detail_mut();
+        detail.keyword = Some(word.to_string());
+        detail.helps = vec![format!(
+            "'{word}' is a keyword; a variable needs another name"
+        )];
+        self
+    }
+
     /// Shows the first of two things that exclude each other.
     pub(super) fn with_first(mut self, first: &Element, label: &str) -> Self {
         let place = (token_location(first), label.to_string());
@@ -241,6 +255,17 @@ impl ParseError {
             self.detail_mut()
                 .helps
                 .push("compare two values with '=='".to_string());
+        }
+        if matches!(token.key(), KEYWORD::Keyword(_)) {
+            let word = token.con().trim().to_string();
+            let wants_name = expects && self.message.contains(" name");
+            if wants_name {
+                self.detail_mut()
+                    .helps
+                    .push(format!("'{word}' is a keyword; choose another name"));
+            }
+            self.detail_mut().misnamed = wants_name || self.message.contains("cannot name");
+            self.detail_mut().keyword = Some(word);
         }
         let behind_type = self.message.starts_with("Expected ';' to terminate")
             || self.message.contains("after parameter");
@@ -357,7 +382,16 @@ impl AstParser {
                 .borrow_mut()
                 .retain(|entry| entry.position < restart.1);
         }
-        if !detail.quiet {
+        let repeats = !detail.misnamed
+            && self.recorded.borrow().iter().any(|entry| {
+                let first = entry.error.detail();
+                let word = first.keyword.filter(|_| first.misnamed);
+                word.is_some_and(|word| {
+                    detail.keyword.as_ref() == Some(&word)
+                        || error.message.contains(&format!("'{word}'"))
+                })
+            });
+        if !detail.quiet && !repeats {
             self.record(tokens, error);
         }
         if self.recorded.borrow().len() >= ERROR_LIMIT {
@@ -960,7 +994,36 @@ impl AstParser {
             error.detail_mut().resumes = true;
             return error;
         }
-        ParseError::from_token(next, message)
+        let error = ParseError::from_token(next, message);
+        if matches!(key, KEYWORD::Symbol(SYMBOL::Comma)) && Self::follows_field(tokens) {
+            return error.with_help(
+                "a '{' opens a block here; give the record a name first, as in 'var value: Type = { ... };'",
+            );
+        }
+        error
+    }
+
+    /// Whether the block that the tokens before are in starts like a record
+    /// literal, with a name and a '='.
+    fn follows_field(tokens: &Elements) -> bool {
+        let mut inside = Vec::new();
+        for token in tokens
+            .before()
+            .iter()
+            .rev()
+            .filter_map(significant)
+            .take(64)
+        {
+            if matches!(token.key(), KEYWORD::Symbol(SYMBOL::CurlyO)) {
+                break;
+            }
+            inside.push(token);
+        }
+        let mut first = inside.iter().rev();
+        first.next().is_some_and(|name| name.key().is_ident())
+            && first
+                .next()
+                .is_some_and(|equal| matches!(equal.key(), KEYWORD::Symbol(SYMBOL::Equal)))
     }
 
     /// Adds advice for a statement that starts with a word of another language.
