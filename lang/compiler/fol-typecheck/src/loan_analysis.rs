@@ -1168,17 +1168,13 @@ impl<'a> Analysis<'a> {
         // Where the loop may have been left, the loan can still be used after it.
         let mut leaves = false;
         for statement in body.iter().map(strip_comments) {
-            let block = match statement {
-                AstNode::Block { statements, .. } => self.body_use(statements, holder, field),
-                _ if self.uses(statement, holder, field) => BodyUse::Used(statement),
-                _ => BodyUse::Untouched,
-            };
-            if matches!(block, BodyUse::Used(_)) {
-                return block;
+            let inner = self.statement_use(statement, holder, field);
+            if matches!(inner, BodyUse::Used(_)) {
+                return inner;
             }
             leaves = leaves || leaves_loop(statement);
             let replaced = match statement {
-                AstNode::Block { .. } => matches!(block, BodyUse::Replaced),
+                AstNode::Block { .. } | AstNode::When { .. } => matches!(inner, BodyUse::Replaced),
                 AstNode::Break => return BodyUse::Untouched,
                 AstNode::Return { .. } => true,
                 AstNode::Assignment { target, .. } => {
@@ -1198,6 +1194,61 @@ impl<'a> Analysis<'a> {
             }
         }
         BodyUse::Untouched
+    }
+
+    /// How the ways through one statement treat the loan.
+    fn statement_use<'n>(
+        &self,
+        statement: &'n AstNode,
+        holder: SymbolId,
+        field: Option<&str>,
+    ) -> BodyUse<'n> {
+        let (heads, bodies, covers): (Vec<&AstNode>, Vec<&[AstNode]>, bool) = match statement {
+            AstNode::Block { statements, .. } => return self.body_use(statements, holder, field),
+            AstNode::When {
+                expr,
+                cases,
+                default,
+            } => {
+                let parts = cases.iter().map(case_parts);
+                let (tests, mut bodies): (Vec<_>, Vec<_>) = parts.unzip();
+                bodies.extend(default.as_deref());
+                let heads = std::iter::once(expr.as_ref()).chain(tests.into_iter().flatten());
+                (heads.collect(), bodies, default.is_some())
+            }
+            AstNode::Loop {
+                condition, body, ..
+            } => {
+                let heads = match condition.as_ref() {
+                    LoopCondition::Condition(test) => vec![test.as_ref()],
+                    LoopCondition::Iteration {
+                        iterable,
+                        condition,
+                        ..
+                    } => std::iter::once(iterable.as_ref())
+                        .chain(condition.as_deref())
+                        .collect(),
+                };
+                (heads, vec![body.as_slice()], false)
+            }
+            _ => (vec![statement], Vec::new(), false),
+        };
+        if heads.iter().any(|head| self.uses(head, holder, field)) {
+            return BodyUse::Used(statement);
+        }
+        let mut replaced = covers;
+        for body in bodies {
+            match self.body_use(body, holder, field) {
+                BodyUse::Used(node) => return BodyUse::Used(node),
+                BodyUse::Replaced => {}
+                BodyUse::Untouched => replaced = false,
+            }
+        }
+        if replaced {
+            BodyUse::Replaced
+        } else {
+            BodyUse::Untouched
+        }
     }
 
     fn finalized(&self, holder: SymbolId) -> bool {
