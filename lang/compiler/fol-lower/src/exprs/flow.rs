@@ -25,6 +25,20 @@ pub(super) fn inline_body_scope(
         .body_scope(parent_scope, body)
 }
 
+/// The arms of a `when` with its last arm as the default one where the arms
+/// `is (true)` and `is (false)` take every value.
+fn settle_bool_arms<'a>(
+    cases: &'a [fol_parser::ast::WhenCase],
+    default: Option<&'a [AstNode]>,
+) -> (&'a [fol_parser::ast::WhenCase], Option<&'a [AstNode]>) {
+    match cases.split_last() {
+        Some((last, rest)) if default.is_none() && fol_typecheck::bool_arms_cover(cases) => {
+            (rest, Some(last.body()))
+        }
+        _ => (cases, default),
+    }
+}
+
 pub(crate) fn when_always_terminates(
     cases: &[fol_parser::ast::WhenCase],
     default: Option<&[AstNode]>,
@@ -68,6 +82,7 @@ pub(crate) fn lower_when_statement(
     cases: &[fol_parser::ast::WhenCase],
     default: Option<&[AstNode]>,
 ) -> Result<(), LoweringError> {
+    let (cases, default) = settle_bool_arms(cases, default);
     let subject = lower_switch_scrutinee(
         typed_package,
         type_table,
@@ -1199,6 +1214,7 @@ pub(crate) fn lower_when_expression(
     default: Option<&[AstNode]>,
     expected_type: Option<LoweredTypeId>,
 ) -> Result<LoweredValue, LoweringError> {
+    let (cases, default) = settle_bool_arms(cases, default);
     let subject = lower_switch_scrutinee(
         typed_package,
         type_table,

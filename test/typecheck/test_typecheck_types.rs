@@ -357,3 +357,17 @@ fn entries_of_one_shape_do_not_mix() {
         &["entry variant 'R' requires a payload"],
     );
 }
+
+#[test]
+fn a_when_over_a_bol_needs_both_arms_or_a_default() {
+    assert_accepted(&[(
+        "",
+        "when (true) { is (true) {} is (false) {} };\n\
+         var a: int = when (true) { is (false) -> 1; is (true) -> 2; };",
+    )]);
+    assert_errors(
+        "",
+        "when (true) { is (true) {} };",
+        &["when expressions require a default branch"],
+    );
+}

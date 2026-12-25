@@ -365,3 +365,14 @@ fn values_of_generic_types_show_the_declared_name() {
         ],
     );
 }
+
+#[test]
+fn a_when_over_a_bol_with_both_arms_needs_no_default() {
+    assert_prints(
+        "fun[] pick(b: bol): int = { when (b) { is (true) { return 1; } is (false) { return 2; } } };\n\
+         fun[] give(b: bol): int = { return when (b) { is (false) -> 3; is (true) -> 4; }; };",
+        ".echo(pick(true)); .echo(pick(false)); .echo(give(true)); .echo(give(false));\n\
+         when (3 > 4) { is (true) { .echo(5); } is (false) { .echo(6); } };",
+        &["1", "2", "4", "3", "6"],
+    );
+}

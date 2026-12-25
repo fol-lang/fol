@@ -385,6 +385,8 @@ pub(crate) fn type_when(
             ));
         }
         None
+    } else if bool_arms_cover(cases) {
+        None
     } else {
         return Err(unsupported_node_surface(
             resolved,
@@ -427,6 +429,21 @@ pub(crate) fn type_when(
     };
     let value_type = common_arm_type(typed, resolved, expr, &arm_types, expected_type)?;
     Ok(TypedExpr::maybe_value(value_type).with_optional_effect(merged))
+}
+
+/// Whether the arms `is (true)` and `is (false)` are both among `cases`.
+pub fn bool_arms_cover(cases: &[WhenCase]) -> bool {
+    [true, false].iter().all(|wanted| {
+        cases.iter().any(|case| {
+            matches!(
+                case,
+                WhenCase::Is { value, .. } if matches!(
+                    super::helpers::strip_comments(value),
+                    AstNode::Literal(fol_parser::ast::Literal::Boolean(value)) if value == wanted
+                )
+            )
+        })
+    })
 }
 
 /// The entry type that the pattern `path` names, with the arguments of the
