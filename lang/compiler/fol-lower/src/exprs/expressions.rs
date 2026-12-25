@@ -4527,7 +4527,11 @@ fn lower_pointer_deref(
     // rather than expanding their fields, so LoweredTypeTable alone cannot
     // always tell whether a pointee contains unique ownership. Recover the
     // compiler-owned checked classification for this exact pointer type.
-    let consuming = checked_type_map
+    let lent = matches!(
+        type_table.get(pointer.type_id),
+        Some(LoweredType::Borrowed { .. })
+    );
+    let moves = checked_type_map
         .iter()
         .filter(|(_, lowered)| **lowered == pointer_type)
         .filter_map(
@@ -4546,6 +4550,7 @@ fn lower_pointer_deref(
         )
         .any(|moves| moves)
         || type_table.moves_on_transfer(target);
+    let consuming = moves && !lent;
     let result_local = cursor.allocate_local(target, None);
     cursor.push_instr(
         Some(result_local),

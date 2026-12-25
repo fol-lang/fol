@@ -1489,6 +1489,8 @@ pub(crate) fn type_unary_op(
     )?;
     let operand_type =
         operand_expr.required_value("unary operator operand does not have a type")?;
+    let operand_type =
+        super::payloads::viewed_payload_type(typed, resolved, operand).unwrap_or(operand_type);
     let apparent = apparent_type_id(typed, operand_type)?;
 
     match op {
