@@ -566,8 +566,9 @@ fn note_origins(
 ) {
     let resolved = package.program.resolved();
     let origin_of = |symbol| resolved.symbol(symbol)?.origin.clone();
+    let linear = lowered_types.has_linear();
     for routine in lowered.routine_decls.values_mut() {
-        if !crate::mono::routine_is_generic(lowered_types, routine) {
+        if !linear && !crate::mono::routine_is_generic(lowered_types, routine) {
             continue;
         }
         let bindings = routine.local_symbols.iter();

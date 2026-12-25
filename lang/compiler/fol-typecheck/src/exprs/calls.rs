@@ -1444,6 +1444,16 @@ fn type_check_call(
             |origin| TypecheckError::with_origin(TypecheckErrorKind::InvalidInput, message, origin),
         ));
     }
+    if observed
+        .value_type
+        .is_some_and(|type_id| typed.type_resolves_to_lin(type_id))
+    {
+        let message = "check(...) keeps only whether the call failed, so the linear resource that it gives on success would be lost; take the value, as in 'var value = call() || return ...', and release it";
+        return Err(node_origin(resolved, &args[0]).map_or_else(
+            || TypecheckError::new(TypecheckErrorKind::Ownership, message),
+            |origin| TypecheckError::with_origin(TypecheckErrorKind::Ownership, message, origin),
+        ));
+    }
 
     if let Some(syntax_id) = syntax_id {
         typed.record_node_type(

@@ -291,6 +291,12 @@ pro[] main(): int = { return f(1); };",
 pro[] main(): int = { return f(1); };",
         "initializer for 'x' does not have a type",
     ),
+    (
+        "typ Handle()(lin): rec = { id: int };
+pro[] make(id: int): Handle / str = { if (id > 5) { report \"big\"; } else {}; return { id = id }; };
+pro[] main(): int = { .echo(check(make(1))); return 0; };",
+        "the linear resource that it gives on success would be lost",
+    ),
 ];
 
 #[test]
