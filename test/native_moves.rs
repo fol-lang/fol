@@ -405,7 +405,7 @@ fn a_loan_of_a_part_is_the_part_itself() {
 #[test]
 fn a_loan_of_a_part_follows_the_rules_of_its_owner() {
     let shared = "'held' is a shared pointer, whose value is read-only";
-    let read_only = "'view.page' is a read-only '[bor]' loan";
+    let read_only = "cannot change 'view.page' through the read-only borrow";
     let element = "an element of 'held', a 'seq[int]', cannot be changed in place";
     let module = "module-level binding 'total' is immutable";
     let taken = "lend the element, as in 'var[bor] part: T = held[i];'";

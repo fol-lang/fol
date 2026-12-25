@@ -141,26 +141,6 @@ pub(crate) fn reject_change_through(
     let Some((_, hops)) = hops(typed, resolved, place) else {
         return Ok(());
     };
-    let passed = hops.iter().map(|hop| (hop.from, hop.from_type));
-    let reached = hops.first().map(|hop| (hop.node, hop.to_type));
-    for (holder, holder_type) in reached.into_iter().chain(passed) {
-        let mut layer = holder_type;
-        while let Some(CheckedType::Owned { inner } | CheckedType::Borrowed { inner, .. }) =
-            typed.type_table().get(layer)
-        {
-            let read_only = matches!(
-                typed.type_table().get(layer),
-                Some(CheckedType::Borrowed { mutable: false, .. })
-            );
-            if read_only {
-                return refuse(format!(
-                    "'{}' is a read-only '[bor]' loan, so nothing behind it can be lent as '[mut, bor]'; lend it as '[bor]'",
-                    super::payloads::place_text(holder)
-                ));
-            }
-            layer = *inner;
-        }
-    }
     for hop in &hops {
         let holder = apparent_type_id(typed, hop.from_type)?;
         let text = super::payloads::place_text(hop.from);
