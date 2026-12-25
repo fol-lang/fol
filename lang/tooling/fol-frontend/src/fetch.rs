@@ -613,6 +613,23 @@ pub fn prepare_workspace_packages_with_config(
     })
 }
 
+/// What the summary of a fetch says about a lockfile it cannot read and
+/// therefore replaces.
+fn damaged_lockfile_summary(path: &Path) -> String {
+    if !path.is_file() {
+        return String::new();
+    }
+    match fol_package::read_package_lockfile(path) {
+        Ok(_) => String::new(),
+        Err(error) => format!(
+            "; replaced the damaged lockfile '{}' (line {}: {}), its pinned revisions are lost",
+            path.display(),
+            error.origin().map_or(1, |origin| origin.line),
+            error.message()
+        ),
+    }
+}
+
 fn write_package_lockfile(
     path: &Path,
     lockfile: &fol_package::PackageLockfile,
@@ -641,7 +658,9 @@ pub fn fetch_workspace_with_config(
     let resolution = resolve_workspace_fetch(workspace, config)
         .map_err(|error| with_fetch_guidance(error, config))?;
     progress.set_stage(crate::progress::StageKind::Install, "fol.lock", None, true);
+    let mut replaced_lockfile = String::new();
     if !config.locked_fetch {
+        replaced_lockfile = damaged_lockfile_summary(&resolution.lockfile_path);
         write_package_lockfile(&resolution.lockfile_path, &resolution.lockfile)?;
     }
     let stale_pruned = prune_stale_git_materializations(workspace, config, &resolution.lockfile)?;
@@ -650,7 +669,7 @@ pub fn fetch_workspace_with_config(
     let mut result = FrontendCommandResult::new(
         "fetch",
         format!(
-            "prepared {} workspace package(s) and resolved {} package root(s) into {}{}{}{}",
+            "prepared {} workspace package(s) and resolved {} package root(s) into {}{}{}{}{replaced_lockfile}",
             resolution.preparation.packages.len(),
             resolution.resolved_packages.len(),
             resolution.package_store_root.display(),
@@ -1064,18 +1083,17 @@ fn load_existing_lockfile(
     workspace: &FrontendWorkspace,
 ) -> FrontendResult<fol_package::PackageLockfile> {
     let path = lockfile_path(workspace);
-    let raw = std::fs::read_to_string(&path).map_err(|error| {
-        FrontendError::new(
+    if !path.is_file() {
+        return Err(FrontendError::new(
             crate::FrontendErrorKind::InvalidInput,
             format!(
-                "locked fetch requires an existing fol.lock at '{}': {}",
-                path.display(),
-                error
+                "locked fetch requires an existing fol.lock at '{}'",
+                path.display()
             ),
         )
-        .with_note("run `fol pack fetch` first to create fol.lock")
-    })?;
-    fol_package::parse_package_lockfile(&raw).map_err(FrontendError::from)
+        .with_note("run `fol pack fetch` first to create fol.lock"));
+    }
+    fol_package::read_package_lockfile(&path).map_err(FrontendError::from)
 }
 
 fn lock_mismatch_error(message: impl Into<String>) -> FrontendError {
