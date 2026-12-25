@@ -8,7 +8,7 @@ use super::expressions::{
     direct_local_identifier_value, lower_channel_send, lower_expression, lower_expression_expected,
     lower_invoke, lower_method_receiver,
 };
-use super::flow::{lower_loop_statement, lower_when_statement, when_always_terminates};
+use super::flow::{lower_loop_statement, lower_when_statement};
 use crate::{ids::LoweredTypeId, LoweredPackage, LoweredRoutine, LoweringError, LoweringErrorKind};
 use fol_intrinsics::{select_intrinsic, IntrinsicSurface};
 use fol_parser::ast::{AstNode, BinaryOperator, ChannelEndpoint};
@@ -305,6 +305,10 @@ fn lower_sequence(
                 .and_then(|syntax_id| resolved.syntax_index().origin(syntax_id).cloned());
             error.with_fallback_origin(origin)
         })?;
+        let diverges = fol_typecheck::never_returns(&typed_package.program, node);
+        if diverges && !cursor.current_block_terminated()? {
+            cursor.terminate_current_block(crate::LoweredTerminator::Unreachable)?;
+        }
         if value.is_some() {
             final_value = value;
         }
@@ -1191,7 +1195,11 @@ fn lower_body_node_inner(
             default,
         } if taken_value.is_none()
             || cases.is_empty()
-            || when_always_terminates(cases, default.as_deref()) =>
+            || fol_typecheck::arms_always_leave(
+                &typed_package.program,
+                cases,
+                default.as_deref(),
+            ) =>
         {
             lower_when_statement(
                 typed_package,

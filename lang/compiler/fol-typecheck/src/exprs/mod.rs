@@ -969,7 +969,7 @@ fn type_node_with_expectation_inner(
             }
             // Functions with T/E must use both 'return' and 'report'
             if expected_error_type.is_some() {
-                if !body_contains_return(body) {
+                if !body_contains_return(body) && !body_runs_forever(body) {
                     let err = TypecheckError::new(
                         TypecheckErrorKind::InvalidInput,
                         format!("routine '{name}' declares an error type — both 'return' and 'report' are required"),
@@ -1617,7 +1617,7 @@ fn type_node_with_expectation_inner(
             }
             // Anonymous routines with T/E must use both 'return' and 'report'
             if expected_error_type.is_some() {
-                if !body_contains_return(body) {
+                if !body_contains_return(body) && !body_runs_forever(body) {
                     let err = TypecheckError::new(
                         TypecheckErrorKind::InvalidInput,
                         "anonymous routine declares an error type — both 'return' and 'report' are required",
@@ -2612,6 +2612,18 @@ fn node_contains_return(node: &AstNode) -> bool {
             .iter()
             .any(|child| node_contains_return(child)),
     }
+}
+
+/// Whether a statement of the body is a loop that never ends.
+fn body_runs_forever(nodes: &[AstNode]) -> bool {
+    nodes.iter().any(|node| match node {
+        AstNode::Commented { node, .. } => body_runs_forever(std::slice::from_ref(node)),
+        AstNode::Block { statements, .. } => body_runs_forever(statements),
+        AstNode::Loop {
+            condition, body, ..
+        } => condition.never_ends(body),
+        _ => false,
+    })
 }
 
 /// Check whether an AST body contains at least one `report(...)` call (non-recursive into nested routines).

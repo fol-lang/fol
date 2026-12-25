@@ -14,6 +14,7 @@ pub mod editor;
 mod effect_analysis;
 pub mod errors;
 pub mod exprs;
+mod leaving;
 mod linear_analysis;
 mod loan_analysis;
 pub mod logic;
@@ -43,6 +44,7 @@ pub use exprs::globals::{
 };
 pub use exprs::helpers::{float_width_of, int_width_of, is_constant_operand, only_reads};
 pub use fol_parser::ast::ParsedSourceUnitKind;
+pub use leaving::{arms_always_leave, never_returns};
 pub use logic::{
     ImportedRelation, LogParam, LogSignature, LogicTarget, QueryArg, TypedLogic, TypedLogicQuery,
 };

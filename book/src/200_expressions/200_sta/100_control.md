@@ -114,6 +114,25 @@ loop( x == 5 ){
 };
 ```
 
+### Endless loops
+A loop whose condition is the literal `true`, also in parentheses, and that no
+`break` leaves never falls through. It ends the path it stands on, as `return`
+does, so nothing has to follow it:
+
+```fol
+fun[] side_over(limit: int): int = {
+    var[mut] side: int = 0;
+    loop (true) {
+        side = side + 1;
+        if (side * side > limit) { return side; };
+    };
+};
+```
+
+A `break` that leaves a nested loop does not count. One inside an `if`, `when`
+or `select` of the loop does, and then the routine needs a `return` after the
+loop. Any other condition can end the loop, even one that is always true.
+
 ### Enumeration 
 ```
 loop( x in {..100}){

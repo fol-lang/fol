@@ -421,17 +421,6 @@ fn collect_pattern_bindings<'a>(
     }
 }
 
-fn is_unconditional_loop(condition: &fol_parser::ast::LoopCondition) -> bool {
-    matches!(
-        condition,
-        fol_parser::ast::LoopCondition::Condition(expr)
-            if matches!(
-                strip_comments(expr),
-                AstNode::Literal(fol_parser::ast::Literal::Boolean(true))
-            )
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 fn walk_statement(
     typed: &TypedProgram,
@@ -852,7 +841,7 @@ fn walk_statement(
                 }
             }
             let mut exits = Vec::new();
-            if !is_unconditional_loop(condition) {
+            if !condition.is_always_true() {
                 exits.push(state);
             }
             exits.extend(loop_breaks);
@@ -1816,7 +1805,7 @@ fn walk_expr(
             return Ok(false);
         }
     }
-    Ok(true)
+    Ok(!crate::leaving::never_returns(typed, node))
 }
 
 fn consume(context: &Context, state: &mut State, symbol: SymbolId) -> Result<(), TypecheckError> {

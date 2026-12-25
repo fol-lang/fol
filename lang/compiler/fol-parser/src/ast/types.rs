@@ -594,6 +594,26 @@ pub enum LoopCondition {
     },
 }
 
+impl LoopCondition {
+    /// Whether the condition is the literal `true`.
+    pub fn is_always_true(&self) -> bool {
+        let Self::Condition(condition) = self else {
+            return false;
+        };
+        let mut condition = condition.as_ref();
+        while let AstNode::Commented { node, .. } = condition {
+            condition = node;
+        }
+        matches!(condition, AstNode::Literal(super::Literal::Boolean(true)))
+    }
+
+    /// Whether a loop with this condition and `body` never falls through: the
+    /// condition always holds and no `break` leaves the loop.
+    pub fn never_ends(&self, body: &[AstNode]) -> bool {
+        self.is_always_true() && !body.iter().any(AstNode::breaks_loop)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChannelEndpoint {
     Tx,

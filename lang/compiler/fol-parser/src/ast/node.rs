@@ -582,6 +582,27 @@ impl AstNode {
         }
     }
 
+    /// Whether a `break` at or below this node leaves the loop around it.
+    /// Nested loops and routines keep their own.
+    pub fn breaks_loop(&self) -> bool {
+        match self {
+            AstNode::Break => true,
+            AstNode::Loop { .. }
+            | AstNode::FunDecl { .. }
+            | AstNode::ProDecl { .. }
+            | AstNode::AsmDecl { .. }
+            | AstNode::LogDecl { .. }
+            | AstNode::ThmDecl { .. }
+            | AstNode::AnonymousFun { .. }
+            | AstNode::AnonymousPro { .. } => false,
+            _ => {
+                let mut found = false;
+                self.for_each_child(&mut |child| found = found || child.breaks_loop());
+                found
+            }
+        }
+    }
+
     /// Return the direct body nodes for routine-like AST nodes.
     pub fn routine_body(&self) -> Option<&[AstNode]> {
         match self {

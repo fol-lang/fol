@@ -239,7 +239,9 @@ fun[] add(el1, el2: int[64]): int[64] = {
 
 There is no short form that omits the return type, no implicitly declared
 `result` variable, and no last-expression return: a routine body that falls off
-the end without `return` does not produce a value.
+the end without `return` does not produce a value. Every path has to end in
+`return`, `report`, `panic`, a call of a `nev` routine, or an
+[endless loop](../../200_expressions/200_sta/100_control.md#endless-loops).
 
 > **Info**
 >

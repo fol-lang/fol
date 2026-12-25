@@ -39,35 +39,6 @@ fn settle_bool_arms<'a>(
     }
 }
 
-pub(crate) fn when_always_terminates(
-    cases: &[fol_parser::ast::WhenCase],
-    default: Option<&[AstNode]>,
-) -> bool {
-    !cases.is_empty()
-        && cases.iter().all(|case| body_always_terminates(case.body()))
-        && default.is_none_or(body_always_terminates)
-}
-
-fn body_always_terminates(nodes: &[AstNode]) -> bool {
-    nodes
-        .iter()
-        .rev()
-        .find(|node| !matches!(node, AstNode::Comment { .. }))
-        .is_some_and(node_always_terminates)
-}
-
-fn node_always_terminates(node: &AstNode) -> bool {
-    match node {
-        AstNode::Comment { .. } => false,
-        AstNode::Commented { node, .. } => node_always_terminates(node),
-        AstNode::Return { .. } | AstNode::Break => true,
-        AstNode::FunctionCall { name, .. } if name == "report" || name == "panic" => true,
-        AstNode::Block { statements, .. } => body_always_terminates(statements),
-        AstNode::When { cases, default, .. } => when_always_terminates(cases, default.as_deref()),
-        _ => false,
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn lower_when_statement(
     typed_package: &fol_typecheck::TypedPackage,
@@ -280,7 +251,36 @@ pub(crate) fn lower_loop_statement(
                 "loop body does not retain its exact resolved scope",
             )
         })?;
+    let never_ends = condition.never_ends(body);
     match condition {
+        LoopCondition::Condition(_) if never_ends => {
+            let header_block = cursor.create_block();
+            if let Some(syntax_id) = syntax_id {
+                cursor.routine.loop_headers.push((syntax_id, header_block));
+            }
+            cursor.terminate_current_block(crate::LoweredTerminator::Jump {
+                target: header_block,
+            })?;
+            cursor.switch_block(header_block)?;
+            lower_body_sequence(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                body_scope_id,
+                body,
+                DeferScopeKind::Loop,
+            )?;
+            if !cursor.current_block_terminated()? {
+                cursor.terminate_current_block(crate::LoweredTerminator::Jump {
+                    target: header_block,
+                })?;
+            }
+            Ok(())
+        }
         LoopCondition::Condition(condition) => {
             let header_block = cursor.create_block();
             if let Some(syntax_id) = syntax_id {

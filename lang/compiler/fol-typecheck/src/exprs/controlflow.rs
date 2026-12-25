@@ -932,6 +932,8 @@ pub(crate) fn type_loop(
     body: &[AstNode],
 ) -> Result<TypedExpr, TypecheckError> {
     let body_scope = loop_body_scope(resolved, syntax_id)?;
+    let endless = condition.is_always_true();
+    let never_ends = condition.never_ends(body);
     match condition {
         LoopCondition::Condition(condition) => {
             let loop_context = TypeContext {
@@ -943,7 +945,6 @@ pub(crate) fn type_loop(
                 scope_id: context.scope_id,
                 ..loop_context
             };
-            let endless = is_true_literal(condition);
             type_loop_rounds(typed, resolved, body_scope, endless, |typed| {
                 let condition_raw = type_node(typed, resolved, condition_context, condition)?;
                 let condition_type = plain_value_expr(
@@ -1127,7 +1128,11 @@ pub(crate) fn type_loop(
         }
     }
 
-    Ok(TypedExpr::none())
+    Ok(if never_ends {
+        TypedExpr::value(typed.builtin_types().never)
+    } else {
+        TypedExpr::none()
+    })
 }
 
 /// The ownership at the edges of one round of a loop.

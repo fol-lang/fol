@@ -611,18 +611,6 @@ fn leaves_early(node: &AstNode) -> bool {
     found
 }
 
-/// Whether a statement can leave the loop around it.
-fn leaves_loop(node: &AstNode) -> bool {
-    let mut found = matches!(node, AstNode::Break);
-    if !matches!(
-        node,
-        AstNode::Loop { .. } | AstNode::AnonymousFun { .. } | AstNode::AnonymousPro { .. }
-    ) {
-        node.for_each_child(&mut |child| found = found || leaves_loop(child));
-    }
-    found
-}
-
 /// How a message names a place.
 fn place_text(node: &AstNode) -> String {
     match strip_comments(node) {
@@ -1204,11 +1192,14 @@ impl<'a> Analysis<'a> {
             if matches!(inner, BodyUse::Used(_)) {
                 return inner;
             }
-            leaves = leaves || leaves_loop(statement);
+            leaves = leaves || statement.breaks_loop();
             let replaced = match statement {
                 AstNode::Block { .. } | AstNode::When { .. } => matches!(inner, BodyUse::Replaced),
                 AstNode::Break => return BodyUse::Untouched,
                 AstNode::Return { .. } => true,
+                AstNode::Loop {
+                    condition, body, ..
+                } => condition.never_ends(body),
                 AstNode::Assignment { target, .. } => {
                     let whole =
                         self.local_symbol(target) == Some(holder) && !self.writes_behind(holder);
@@ -2616,6 +2607,7 @@ impl<'a> Analysis<'a> {
             | AstNode::QualifiedFunctionCall { .. }
             | AstNode::MethodCall { .. } => {
                 let loans = self.eval_call(node, state, live)?;
+                state.dead |= crate::leaving::never_returns(self.typed, node);
                 Ok(untagged(self.keep(loans, self.type_of(node))))
             }
             AstNode::Invoke { callee, args } => {
@@ -3721,11 +3713,7 @@ impl<'a> Analysis<'a> {
                 .scope_binder(syntax_id, var)
                 .map(|symbol| (symbol, untagged(loans)));
         }
-        let endless = matches!(
-            condition,
-            LoopCondition::Condition(test)
-                if matches!(strip_comments(test), AstNode::Literal(Literal::Boolean(true)))
-        );
+        let endless = condition.is_always_true();
         let repeats = !body
             .iter()
             .any(|statement| matches!(statement, AstNode::Break | AstNode::Return { .. }));
