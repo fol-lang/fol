@@ -390,7 +390,7 @@ fn illegal_word_reason(word: &str) -> Option<String> {
     Some(match characters.find(|ch| !ch.is_digit(radix)) {
         Some(wrong) => format!("'{wrong}' is not a {kind} digit"),
         None if digits.chars().all(|ch| ch == '_') => {
-            format!("'{}' needs a {kind} digit after it", &word[..2])
+            format!("'{}' needs at least one {kind} digit after it", &word[..2])
         }
         None => "an underscore in a number stands between two digits".to_string(),
     })
