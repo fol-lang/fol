@@ -390,6 +390,11 @@ fn pointers_are_put_into_optional_places() {
 }
 
 #[test]
+fn tests_with_one_way_out_are_joined() {
+    compare("joined.fol", 0);
+}
+
+#[test]
 fn entries_with_a_finalizer_are_built_and_finished() {
     let lines = [
         "finished", "finished", "end", "finished", "finished", "finished", "finished",
