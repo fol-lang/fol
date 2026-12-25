@@ -5235,6 +5235,7 @@ fn direct_phase7a_entry_switch_payload_on_const_initialized_local() {
     let mut variants_map = BTreeMap::new();
     variants_map.insert("NUM".to_string(), Some(i64_ty));
     let entry_runtime_ty = types.intern(LoweredType::Entry {
+        finalized: false,
         nominal: None,
         variants: variants_map,
     });
@@ -12024,6 +12025,7 @@ pro[] main(): int = {
         let t_opt = table.intern(LoweredType::Optional { inner: t_i64 });
         let t_ent = table.intern(LoweredType::Entry {
             variants: BTreeMap::from([("First".to_string(), None), ("Second".to_string(), None)]),
+            finalized: false,
             nominal: None,
         });
         let t_arr = table.intern(LoweredType::Array {
@@ -14127,6 +14129,7 @@ pro[] main(): int = {
         let t_opt = table.intern(LoweredType::Optional { inner: t_i64 });
         let t_ent = table.intern(LoweredType::Entry {
             variants: BTreeMap::from([("First".to_string(), None), ("Second".to_string(), None)]),
+            finalized: false,
             nominal: None,
         });
         let t_arr = table.intern(LoweredType::Array {
@@ -16830,6 +16833,7 @@ assertEq(call(2), 4n, "pages == 4");
         });
         let t_ent = table.intern(LoweredType::Entry {
             variants: BTreeMap::from([("First".to_string(), None), ("Second".to_string(), None)]),
+            finalized: false,
             nominal: None,
         });
         let t_main_sig = table.intern(LoweredType::Routine(LoweredRoutineType {

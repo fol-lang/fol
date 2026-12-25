@@ -239,18 +239,25 @@ pub(crate) fn monomorphize_generic_receiver_routines(
 }
 
 /// The template and bindings of a finalizer that an instance of a generic
-/// `fin` record still lacks.
+/// `fin` type still lacks.
 fn missing_finalizer<'a>(
     packages: &BTreeMap<PackageIdentity, LoweredPackage>,
     type_table: &LoweredTypeTable,
     templates: &'a BTreeMap<LoweredRoutineId, Template>,
 ) -> Option<(&'a Template, GenericBindings)> {
     let nominal_of = |type_id: LoweredTypeId| match type_table.get(type_id) {
-        Some(LoweredType::Record {
-            nominal: Some(nominal),
-            finalized: true,
-            ..
-        }) => Some(nominal.as_str()),
+        Some(
+            LoweredType::Record {
+                nominal: Some(nominal),
+                finalized: true,
+                ..
+            }
+            | LoweredType::Entry {
+                nominal: Some(nominal),
+                finalized: true,
+                ..
+            },
+        ) => Some(nominal.as_str()),
         _ => None,
     };
     let finalizers: BTreeMap<&str, (&Template, LoweredTypeId)> = templates
@@ -1773,7 +1780,11 @@ fn substitute_type(
             }
             instance
         }
-        LoweredType::Entry { variants, nominal } => {
+        LoweredType::Entry {
+            variants,
+            finalized,
+            nominal,
+        } => {
             let variants = variants
                 .into_iter()
                 .map(|(variant_name, variant_type)| {
@@ -1786,7 +1797,11 @@ fn substitute_type(
                 })
                 .collect::<Result<BTreeMap<_, _>, _>>()?;
             let args = substitute_instance_args(type_table, bindings, memo, type_id)?;
-            let instance = type_table.intern(LoweredType::Entry { variants, nominal });
+            let instance = type_table.intern(LoweredType::Entry {
+                variants,
+                finalized,
+                nominal,
+            });
             if let Some(args) = args {
                 type_table.note_record_instance(instance, args);
             }

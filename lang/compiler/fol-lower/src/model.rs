@@ -548,6 +548,7 @@ impl LoweredWorkspace {
             &mut type_table,
             &mut next_routine_index,
             &finished,
+            &|_| None,
         )?;
         crate::session::prune_unused_synthetic_type_decls(&mut packages, &type_table);
         let result = Self::new(

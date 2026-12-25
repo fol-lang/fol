@@ -132,10 +132,28 @@ pub enum LoweredType {
     },
     Entry {
         variants: BTreeMap<String, Option<LoweredTypeId>>,
+        /// Whether the entry's type claims `fin`, as for a record.
+        finalized: bool,
         /// The declaring type's qualified name, as for a record.
         nominal: Option<String>,
     },
     Routine(LoweredRoutineType),
+}
+
+impl LoweredType {
+    /// Whether the type is declared with a finalizer of its own.
+    pub fn is_finalized(&self) -> bool {
+        matches!(
+            self,
+            Self::Record {
+                finalized: true,
+                ..
+            } | Self::Entry {
+                finalized: true,
+                ..
+            }
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -478,10 +496,17 @@ impl LoweredTypeTable {
                 }) => {
                     *finalized || fields.values().any(|field| moves(table, *field, visiting))
                 }
-                Some(LoweredType::Entry { variants, .. }) => variants
-                    .values()
-                    .flatten()
-                    .any(|variant| moves(table, *variant, visiting)),
+                Some(LoweredType::Entry {
+                    variants,
+                    finalized,
+                    ..
+                }) => {
+                    *finalized
+                        || variants
+                            .values()
+                            .flatten()
+                            .any(|variant| moves(table, *variant, visiting))
+                }
                 Some(LoweredType::Builtin(_))
                 | Some(LoweredType::Named { .. })
                 | Some(LoweredType::Borrowed { .. })
@@ -1135,6 +1160,7 @@ mod render_type_tests {
         let mut entry = |nominal: Option<&str>| {
             table.intern(LoweredType::Entry {
                 variants: variants.clone(),
+                finalized: false,
                 nominal: nominal.map(str::to_string),
             })
         };

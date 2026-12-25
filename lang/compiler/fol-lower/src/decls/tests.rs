@@ -461,6 +461,7 @@ fn declaration_lowering_records_explicit_entry_variant_layouts() {
     assert_eq!(
         lowered_workspace.type_table().get(entry_decl.runtime_type),
         Some(&LoweredType::Entry {
+            finalized: false,
             nominal: Some(nominal_of(typed_package, "Outcome")),
             variants: std::collections::BTreeMap::from([
                 (

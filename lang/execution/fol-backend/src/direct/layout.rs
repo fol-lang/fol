@@ -2082,6 +2082,7 @@ mod tests {
         let t_str = table.intern_builtin(LoweredBuiltinType::Str);
 
         let ent_ty = table.intern(LoweredType::Entry {
+            finalized: false,
             nominal: None,
             variants: BTreeMap::from([
                 ("EMPTY".to_string(), None),

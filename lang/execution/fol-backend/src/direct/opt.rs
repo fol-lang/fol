@@ -291,7 +291,11 @@ impl TypeInfo {
                     finalized: false,
                     ..
                 }) => open.extend(fields.values()),
-                Some(LoweredType::Entry { variants, .. }) => {
+                Some(LoweredType::Entry {
+                    variants,
+                    finalized: false,
+                    ..
+                }) => {
                     open.extend(variants.values().flatten());
                 }
                 _ => return false,

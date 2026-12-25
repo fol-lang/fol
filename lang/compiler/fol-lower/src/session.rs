@@ -145,6 +145,14 @@ impl LoweringSession {
             &mut type_table,
             &mut next_routine_index,
             &std::collections::BTreeSet::new(),
+            &|nominal| {
+                let (root, symbol) = nominal_declaration(nominal)?;
+                let package = self
+                    .typed
+                    .packages()
+                    .find(|typed| typed.identity.canonical_root == root)?;
+                package.program.resolved().symbol(symbol)?.origin.clone()
+            },
         )?;
         prune_unused_synthetic_type_decls(&mut packages, &type_table);
 
@@ -530,6 +538,24 @@ fn nominal_name(
     format!("{root}#{}::{name}", declaration.0)
 }
 
+/// The root of the declaring package and the declaration in a `nominal_name`.
+fn nominal_declaration(nominal: &str) -> Option<(&str, fol_resolver::SymbolId)> {
+    let (declaration, _) = nominal.rsplit_once("::")?;
+    let (root, symbol) = declaration.rsplit_once('#')?;
+    Some((root, fol_resolver::SymbolId(symbol.parse().ok()?)))
+}
+
+/// Interns the borrow through which a `when` or a comparison reads a move-only
+/// entry in a field.
+fn intern_entry_view(lowered_types: &mut LoweredTypeTable, entry: LoweredTypeId) {
+    if lowered_types.moves_on_transfer(entry) {
+        lowered_types.intern(LoweredType::Borrowed {
+            inner: entry,
+            mutable: false,
+        });
+    }
+}
+
 /// Notes the declaration order and tags of the record or entry `type_id`.
 fn note_declared_members(
     lowered_types: &mut LoweredTypeTable,
@@ -694,7 +720,12 @@ fn translate_checked_type(
                         Some(LoweredType::Entry {
                             variants,
                             nominal: None,
-                        }) => Some(LoweredType::Entry { variants, nominal }),
+                            ..
+                        }) => Some(LoweredType::Entry {
+                            variants,
+                            finalized: program.type_resolves_to_fin(checked_type_id),
+                            nominal,
+                        }),
                         _ => None,
                     };
                     if let Some(instance) = instance {
@@ -709,6 +740,7 @@ fn translate_checked_type(
                             )?);
                         }
                         lowered = lowered_types.intern(instance);
+                        intern_entry_view(lowered_types, lowered);
                         if !lowered_args.is_empty() {
                             lowered_types.note_record_instance(lowered, lowered_args);
                         }
@@ -792,9 +824,16 @@ fn translate_checked_type(
                 Some(LoweredType::Entry {
                     variants,
                     nominal: None,
+                    ..
                 }) => {
                     let variants = variants.clone();
-                    lowered_types.intern(LoweredType::Entry { variants, nominal })
+                    let entry = lowered_types.intern(LoweredType::Entry {
+                        variants,
+                        finalized: program.type_resolves_to_fin(checked_type_id),
+                        nominal,
+                    });
+                    intern_entry_view(lowered_types, entry);
+                    entry
                 }
                 _ => lowered,
             }
@@ -1054,6 +1093,7 @@ fn translate_checked_type(
                 .collect::<Result<BTreeMap<_, _>, _>>()?;
             lowered_types.intern(LoweredType::Entry {
                 variants,
+                finalized: false,
                 nominal: None,
             })
         }

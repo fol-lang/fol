@@ -5894,6 +5894,7 @@ mod tests {
         let ws = synthetic_single_routine_workspace(|table, pkg, _| {
             let ent_ty = table.intern(LoweredType::Entry {
                 variants: BTreeMap::from([("A".to_string(), None), ("B".to_string(), None)]),
+                finalized: false,
                 nominal: None,
             });
             pkg.type_decls.insert(

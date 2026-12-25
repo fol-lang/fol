@@ -13,6 +13,7 @@ use crate::{
     types::{LoweredBuiltinType, LoweredRoutineType, LoweredType, LoweredTypeTable},
     LoweredPackage, LoweredTypeDeclKind, LoweringError, LoweringErrorKind, LoweringResult,
 };
+use fol_parser::ast::SyntaxOrigin;
 use fol_resolver::{PackageIdentity, SymbolId};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
@@ -22,13 +23,9 @@ type NamedTypes = BTreeMap<(PackageIdentity, SymbolId), LoweredTypeId>;
 /// Whether `table` holds any type with a finalizer.
 pub(crate) fn has_finalizers(table: &LoweredTypeTable) -> bool {
     (0..table.len()).any(|index| {
-        matches!(
-            table.get(LoweredTypeId(index)),
-            Some(LoweredType::Record {
-                finalized: true,
-                ..
-            })
-        )
+        table
+            .get(LoweredTypeId(index))
+            .is_some_and(LoweredType::is_finalized)
     })
 }
 
@@ -47,10 +44,8 @@ pub(crate) fn owns_finalizer(
             continue;
         }
         match table.get(id) {
-            Some(LoweredType::GenericParameter { .. })
-            | Some(LoweredType::Record {
-                finalized: true, ..
-            }) => return true,
+            Some(LoweredType::GenericParameter { .. }) => return true,
+            Some(found) if found.is_finalized() => return true,
             Some(LoweredType::Record { fields, .. }) => work.extend(fields.values()),
             Some(LoweredType::Set { member_types }) => work.extend(member_types),
             Some(LoweredType::Map {
@@ -97,6 +92,7 @@ pub(crate) fn insert_finalizers(
     table: &mut LoweredTypeTable,
     next_routine_index: &mut usize,
     done: &BTreeSet<LoweredRoutineId>,
+    origin_of: &dyn Fn(&str) -> Option<SyntaxOrigin>,
 ) -> LoweringResult<()> {
     if !has_finalizers(table) {
         return Ok(());
@@ -104,6 +100,7 @@ pub(crate) fn insert_finalizers(
     let bool_type = table.intern_builtin(LoweredBuiltinType::Bool);
     let mut inserter = Inserter {
         table,
+        origin_of,
         named: named_types(packages),
         finalizers: BTreeMap::new(),
         releasers: BTreeMap::new(),
@@ -138,6 +135,7 @@ pub(crate) fn insert_finalizers(
         match inserter.rewrite(routine) {
             Ok(Some(rewritten)) => *routine = rewritten,
             Ok(None) => {}
+            Err(error) if errors.contains(&error) => {}
             Err(error) => errors.push(error),
         }
         for created in std::mem::take(&mut inserter.created) {
@@ -150,6 +148,15 @@ pub(crate) fn insert_finalizers(
         Ok(())
     } else {
         Err(errors)
+    }
+}
+
+fn nominal_of(found: &LoweredType) -> Option<&String> {
+    match found {
+        LoweredType::Record { nominal, .. } | LoweredType::Entry { nominal, .. } => {
+            nominal.as_ref()
+        }
+        _ => None,
     }
 }
 
@@ -167,18 +174,11 @@ fn named_types(packages: &BTreeMap<PackageIdentity, LoweredPackage>) -> NamedTyp
     named
 }
 
-/// The receiver type of `routine` when it is the finalizer of a `fin` record.
+/// The receiver type of `routine` when it is the finalizer of a `fin` type.
 fn finalizer_receiver(table: &LoweredTypeTable, routine: &LoweredRoutine) -> Option<LoweredTypeId> {
     let receiver = routine.receiver_type?;
-    (routine.name == "finalize"
-        && matches!(
-            table.get(receiver),
-            Some(LoweredType::Record {
-                finalized: true,
-                ..
-            })
-        ))
-    .then_some(receiver)
+    (routine.name == "finalize" && table.get(receiver).is_some_and(LoweredType::is_finalized))
+        .then_some(receiver)
 }
 
 /// What releasing a place runs.
@@ -278,6 +278,8 @@ struct Steps {
 
 struct Inserter<'a> {
     table: &'a mut LoweredTypeTable,
+    /// Where the type with a `nominal` key is declared.
+    origin_of: &'a dyn Fn(&str) -> Option<SyntaxOrigin>,
     named: NamedTypes,
     finalizers: BTreeMap<LoweredTypeId, LoweredRoutineId>,
     releasers: BTreeMap<LoweredTypeId, LoweredRoutineId>,
@@ -325,9 +327,7 @@ impl Inserter<'_> {
     ) -> Result<(), LoweringError> {
         let id = self.resolve(type_id);
         let release = match self.table.get(id) {
-            Some(LoweredType::Record {
-                finalized: true, ..
-            }) => Release::Finalizer,
+            Some(found) if found.is_finalized() => Release::Finalizer,
             Some(LoweredType::Record { fields, .. }) => {
                 for (name, field) in fields {
                     if self.owns(*field) {
@@ -443,13 +443,11 @@ impl Inserter<'_> {
         source_unit_id: Option<fol_resolver::SourceUnitId>,
     ) -> Result<LoweredRoutineId, LoweringError> {
         let resolved = self.resolve(type_id);
-        if matches!(
-            self.table.get(resolved),
-            Some(LoweredType::Record {
-                finalized: true,
-                ..
-            })
-        ) {
+        if self
+            .table
+            .get(resolved)
+            .is_some_and(LoweredType::is_finalized)
+        {
             return self.finalizer(resolved);
         }
         if let Some(existing) = self.releasers.get(&resolved) {
@@ -496,6 +494,12 @@ impl Inserter<'_> {
                         "no concrete 'finalize' exists for the 'fin' type '{}'",
                         self.table.render_type(type_id)
                     ),
+                )
+                .with_fallback_origin(
+                    self.table
+                        .get(self.resolve(type_id))
+                        .and_then(nominal_of)
+                        .and_then(|nominal| (self.origin_of)(nominal)),
                 )
             })
     }
