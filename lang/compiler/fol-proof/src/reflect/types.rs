@@ -68,15 +68,21 @@ pub(crate) fn kernel_type(
         LoweredType::Record {
             fields, nominal, ..
         } => {
+            open_type(ws, st, routine, t)?;
             let model = match super::generic_record(ws, t) {
-                Some(_) => instance_model(e, ws, st, routine, t)?,
-                None => record_model(e, ws, st, routine, t, &fields, nominal.as_deref())?,
+                Some(_) => instance_model(e, ws, st, routine, t),
+                None => record_model(e, ws, st, routine, t, &fields, nominal.as_deref()),
             };
+            st.open_types.remove(&t);
+            let model = model?;
             let c = e.k.store.mk_const(model.ind, &[]);
             e.app(c, &model.params)
         }
         LoweredType::Entry { variants, .. } => {
-            let model = entry_model(e, ws, st, routine, t, &variants)?;
+            open_type(ws, st, routine, t)?;
+            let model = entry_model(e, ws, st, routine, t, &variants);
+            st.open_types.remove(&t);
+            let model = model?;
             let c = e.k.store.mk_const(model.ind, &[]);
             e.app(c, &model.params)
         }
@@ -117,6 +123,25 @@ pub(crate) fn kernel_type(
     };
     st.types.insert(t, k);
     Ok(k)
+}
+
+/// Notes that the members of `t` are being modelled, and refuses a type that
+/// is one of its own members.
+fn open_type(
+    ws: &LoweredWorkspace,
+    st: &mut ReflectState,
+    routine: &str,
+    t: LoweredTypeId,
+) -> Result<(), ReflectError> {
+    if st.open_types.insert(t) {
+        return Ok(());
+    }
+    let name = ws.type_table().render_type(t);
+    Err(ReflectError::new(
+        routine,
+        "recursive type",
+        format!("`{name}` holds more of itself, and such types are not reflectable yet"),
+    ))
 }
 
 fn shape_name(t: &LoweredType) -> &'static str {

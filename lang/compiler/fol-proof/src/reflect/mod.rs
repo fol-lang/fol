@@ -202,6 +202,8 @@ pub(crate) struct ReflectState {
     pub types: BTreeMap<LoweredTypeId, fol_kernel::ExprId>,
     pub records: BTreeMap<LoweredTypeId, RecordModel>,
     pub entries: BTreeMap<LoweredTypeId, EntryModel>,
+    /// The records and entries whose members are being modelled.
+    pub open_types: BTreeSet<LoweredTypeId>,
     /// The generic parameters in scope, innermost last, with their kernel
     /// type variables.
     pub generic_env: Vec<(String, fol_kernel::ExprId)>,
