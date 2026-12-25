@@ -1,0 +1,15 @@
+Shape.Named { payload: map{x: Shape.One { payload: b }, y: Shape.Many { payload: vec[Shape.One { payload: b }, Shape.Empty, Shape.One { payload: a }] }} }
+vec[b, b, a]
+true
+false
+34
+set{Label { text: t, within: vec[] }}
+34
+Folder { name: inner, folders: vec[], files: map{n: File { size: 7, versions: seq[File { size: 5, versions: seq[], tags: set{} }], tags: set{Label { text: t, within: vec[] }} }}, parent: some(Label { text: outer, within: vec[] }) }
+jobs
+1
+2
+3
+4
+done
+exit 0

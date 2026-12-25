@@ -11212,6 +11212,20 @@ fun[] main(): int = {
 };
 "#;
 
+const RECURSIVE_TREE: &str = r#"
+typ Tree: rec = {
+    value: int,
+    below: vec[Tree],
+    named: map[int, Tree],
+};
+fun[] main(): int = {
+    var leaf: Tree = { value = 1, below = {}, named = {} };
+    var[mut] top: Tree = { value = 2, below = { [cln]leaf }, named = { { 7, [cln]leaf } } };
+    top.below.push([cln]top);
+    return .len(top.below) + top.below[1].named[7].value + top.value;
+};
+"#;
+
 mod aarch64_qemu_tests {
     use super::*;
     use crate::direct::{check_direct_eligibility, emit_native_object};
@@ -12604,6 +12618,12 @@ pro[] main(): int = {
             compile_and_run_x86_64_code("a64_nested_globals", NESTED_GLOBALS),
             9
         );
+    }
+
+    #[test]
+    fn aarch64_qemu_recursive_type_in_containers() {
+        let status = compile_and_run_aarch64("a64_recursive_tree", RECURSIVE_TREE);
+        assert_eq!(status.code(), Some(5));
     }
 
     #[test]
@@ -14706,6 +14726,22 @@ pro[] main(): int = {
     }
 
     #[test]
+    fn riscv64_refuses_a_recursive_type_in_containers() {
+        let folder = fol_testkit::TempFixture::new("rv_recursive_tree");
+        fs::create_dir_all(folder.path()).expect("source folder");
+        let entry = folder.path().join("main.fol");
+        fs::write(&entry, RECURSIVE_TREE).expect("source file");
+        let session = BackendSession::new(lowered_workspace_from_entry_path(&entry));
+        let cfg = BackendConfig {
+            machine_target: ResolvedTarget::resolve("riscv64gc-unknown-none-elf").unwrap(),
+            ..BackendConfig::default()
+        };
+        let error = check_riscv64_object_entry_eligibility(&session, &cfg)
+            .expect_err("growing containers need the hosted runtime");
+        assert!(error.to_string().contains("hosted runtime"), "{error}");
+    }
+
+    #[test]
     fn riscv64_qemu_frame_zero_opt_global_void_recover_and_bor_ptr_deref() {
         let src = r#"
 con G_OPT_SOME: opt[int] = 42;
@@ -16481,6 +16517,20 @@ assertEq(call(5), -9223372036854775808n, "flt_to_int(-1e30) saturates to i64::MI
             &bytes,
             "assertEq(call(0), 9n, \"nested global constants\");",
         );
+    }
+
+    #[test]
+    fn wasm32_refuses_a_recursive_type_in_containers() {
+        let folder = fol_testkit::TempFixture::new("wasm_recursive_tree");
+        fs::create_dir_all(folder.path()).expect("source folder");
+        let entry = folder.path().join("main.fol");
+        let source = RECURSIVE_TREE.replace("main()", "main(op, a, b, c: int)");
+        fs::write(&entry, source).expect("source file");
+        let workspace = lowered_workspace_from_browser_wasm_entry_path(&entry);
+        let session = BackendSession::new(workspace);
+        let error = check_wasm32_direct_eligibility(&session, &wasm32_config("app"))
+            .expect_err("growing containers need the hosted runtime");
+        assert!(error.to_string().contains("hosted runtime"), "{error}");
     }
 
     #[test]

@@ -20,7 +20,7 @@ fn build_and_run(declarations: &str, body: &str) -> Result<Vec<String>, String> 
 }
 
 /// Like `build_and_run`, with more source files below `src`.
-fn build_and_run_with(
+pub(super) fn build_and_run_with(
     files: &[(&str, &str)],
     declarations: &str,
     body: &str,
@@ -59,7 +59,7 @@ fn build_and_run_with(
         .collect())
 }
 
-fn assert_prints(declarations: &str, body: &str, expected: &[&str]) {
+pub(super) fn assert_prints(declarations: &str, body: &str, expected: &[&str]) {
     match build_and_run(declarations, body) {
         Ok(lines) => assert_eq!(lines, expected, "{declarations}\n{body}"),
         Err(output) => panic!("{declarations}\n{body}\nwas refused: {output}"),
@@ -67,7 +67,7 @@ fn assert_prints(declarations: &str, body: &str, expected: &[&str]) {
 }
 
 /// Checks that the compiler refuses the program with a located `message`.
-fn assert_refused(declarations: &str, body: &str, message: &str) {
+pub(super) fn assert_refused(declarations: &str, body: &str, message: &str) {
     match build_and_run(declarations, body) {
         Ok(lines) => panic!("{declarations}\n{body}\nwas accepted and printed {lines:?}"),
         Err(output) => assert!(

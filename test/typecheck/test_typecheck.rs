@@ -363,6 +363,9 @@ mod typecheck_plain_reads;
 
 #[path = "test_typecheck_types_programs.rs"]
 mod typecheck_types_programs;
+
+#[path = "test_typecheck_types_recursive.rs"]
+mod typecheck_types_recursive;
 #[cfg(test)]
 #[path = "test_typecheck_generics_m1.rs"]
 mod typecheck_generics_m1;
