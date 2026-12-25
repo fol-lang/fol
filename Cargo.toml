@@ -99,6 +99,11 @@ path = "test/native_runtime_containers.rs"
 name = "native_runtime_str"
 path = "test/native_runtime_str.rs"
 
+# Broken variants of the sources in the repository.
+[[test]]
+name = "syntax_fuzz"
+path = "test/syntax_fuzz.rs"
+
 # The elementary functions of the runtime against the standard library by
 # distance in units in the last place, and its generated tables.
 [[test]]
