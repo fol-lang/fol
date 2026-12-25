@@ -8,9 +8,9 @@ use fol_lower::{
     FinalizeEachForm, LoweredAsmSpec, LoweredBinaryOp, LoweredBuiltinType, LoweredForeignCall,
     LoweredGlobal, LoweredGlobalId, LoweredGlobalInit, LoweredInstr, LoweredInstrKind,
     LoweredLinearKind, LoweredLocalId, LoweredOperand, LoweredPackage, LoweredPlaceProj,
-    LoweredQueryRelation, LoweredRoutine, LoweredRoutineId, LoweredTerminator, LoweredType,
-    LoweredTypeDeclKind, LoweredTypeId, LoweredUnaryOp, LoweredVariantLayout, LoweredWorkspace,
-    RelationOp,
+    LoweredQueryRelation, LoweredRoutine, LoweredRoutineId, LoweredSourceSymbol, LoweredTerminator,
+    LoweredType, LoweredTypeDeclKind, LoweredTypeId, LoweredUnaryOp, LoweredVariantLayout,
+    LoweredWorkspace, RelationOp,
 };
 use fol_resolver::{PackageIdentity, SymbolId};
 use fol_types::{FloatWidth, IntWidth, ObjectFormat, TargetArch, TargetExecution};
@@ -1920,16 +1920,43 @@ impl<'a> EligibilityChecker<'a> {
         })
     }
 
+    /// Adds where the declaration stands that uses an unsupported set.
+    fn locate_set_reason(
+        &self,
+        reason: DirectIneligibleReason,
+        symbol: LoweredSourceSymbol,
+    ) -> DirectIneligibleReason {
+        if reason.code != "type-set-heterogeneous" {
+            return reason;
+        }
+        let mut entries = self.workspace.source_map().entries().iter();
+        let origin = entries
+            .find(|entry| entry.symbol == symbol)
+            .map(|entry| &entry.origin);
+        let message = match origin {
+            Some(origin) => {
+                let file = origin.file.as_deref().unwrap_or_default();
+                format!("{}\n  = used in {file}:{}", reason.message, origin.line)
+            }
+            None => reason.message,
+        };
+        DirectIneligibleReason::new(reason.code, message)
+    }
+
     fn walk_pending(&mut self) -> Result<(), DirectIneligibleReason> {
         while !self.pending_routines.is_empty()
             || !self.pending_globals.is_empty()
             || !self.pending_logic_relations.is_empty()
         {
             while let Some(rid) = self.pending_routines.pop_front() {
-                self.inspect_routine(rid)?;
+                let symbol = LoweredSourceSymbol::Routine(rid);
+                self.inspect_routine(rid)
+                    .map_err(|reason| self.locate_set_reason(reason, symbol))?;
             }
             while let Some(gid) = self.pending_globals.pop_front() {
-                self.inspect_global(gid)?;
+                let symbol = LoweredSourceSymbol::Global(gid);
+                self.inspect_global(gid)
+                    .map_err(|reason| self.locate_set_reason(reason, symbol))?;
             }
             while let Some((pkg_id, rel_id)) = self.pending_logic_relations.pop_front() {
                 self.inspect_logic_relation(&pkg_id, rel_id)?;
@@ -3842,7 +3869,10 @@ impl<'a> EligibilityChecker<'a> {
                 let [element_type] = member_types.as_slice() else {
                     return Err(DirectIneligibleReason::new(
                         "type-set-heterogeneous",
-                        "heterogeneous sets are unsupported",
+                        format!(
+                            "a set with several member types, '{}', cannot run; use a record with one field for each member",
+                            self.workspace.type_table().render_type(type_id)
+                        ),
                     ));
                 };
                 if self.type_contains_concurrency_handle(*element_type, &mut HashSet::new()) {

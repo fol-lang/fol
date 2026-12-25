@@ -486,6 +486,24 @@ fn build_workspace_source_map(
                 }
             }
         }
+        let routines = lowered_package
+            .routine_decls
+            .values()
+            .map(|routine| (LoweredSourceSymbol::Routine(routine.id), routine.symbol_id));
+        let globals = lowered_package.global_decls.values().map(|global| {
+            (
+                LoweredSourceSymbol::Global(global.id),
+                Some(global.symbol_id),
+            )
+        });
+        for (symbol, declared) in routines.chain(globals) {
+            let origin = declared
+                .and_then(|declared| typed_package.program.resolved().symbol(declared))
+                .and_then(|declared| declared.origin.clone());
+            if let Some(origin) = origin {
+                source_map.push(LoweredSourceMapEntry { symbol, origin });
+            }
+        }
     }
 
     source_map
