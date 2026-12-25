@@ -1178,8 +1178,8 @@ impl<'a> Analysis<'a> {
                 AstNode::Break => return BodyUse::Untouched,
                 AstNode::Return { .. } => true,
                 AstNode::Assignment { target, .. } => {
-                    let whole = self.local_symbol(target) == Some(holder)
-                        && !self.writes_behind(holder);
+                    let whole =
+                        self.local_symbol(target) == Some(holder) && !self.writes_behind(holder);
                     let part = field.is_some()
                         && direct_field(target) == field
                         && self.root_symbol(target) == Some(holder);
@@ -2023,20 +2023,24 @@ impl<'a> Analysis<'a> {
         let Some((inner, true)) = sink.slot.and_then(|slot| self.borrowed(slot)) else {
             return;
         };
-        let apart = callee.zip(sink.param.as_ref()).is_some_and(|(callee, param)| {
-            let stores = self.stores.borrow();
-            stores.known.contains_key(&callee)
-                && !stores
-                    .kept
-                    .contains(&(callee, param.clone(), param.clone()))
-        });
+        let apart = callee
+            .zip(sink.param.as_ref())
+            .is_some_and(|(callee, param)| {
+                let stores = self.stores.borrow();
+                stores.known.contains_key(&callee)
+                    && !stores
+                        .kept
+                        .contains(&(callee, param.clone(), param.clone()))
+            });
         let within = self.reach(inner, Kind::Pointees);
         let stored = self.reach(inner, Kind::Stored);
         if apart || within.types.is_disjoint(&stored.types) {
             return;
         }
         for loan in &sink.loans {
-            let Some(owner) = loan.owner.filter(|_| loan.mutable && loan.span == Span::Owner)
+            let Some(owner) = loan
+                .owner
+                .filter(|_| loan.mutable && loan.span == Span::Owner)
             else {
                 continue;
             };
@@ -3149,8 +3153,7 @@ impl<'a> Analysis<'a> {
     ) -> Checked<Loans> {
         let mut loans = Loans::new();
         for capture in captures {
-            let (Some(symbol), Some(operation)) =
-                (self.captured_local(capture), capture.operation)
+            let (Some(symbol), Some(operation)) = (self.captured_local(capture), capture.operation)
             else {
                 continue;
             };
