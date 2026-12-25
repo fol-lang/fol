@@ -576,6 +576,7 @@ impl AstNode {
             | AstNode::Quantified { syntax_id, .. }
             | AstNode::Wildcard { syntax_id }
             | AstNode::Block { syntax_id, .. } => *syntax_id,
+            AstNode::DestructureDecl { pattern, .. } => pattern.syntax_id(),
             AstNode::Commented { node, .. } => node.syntax_id(),
             _ => None,
         }

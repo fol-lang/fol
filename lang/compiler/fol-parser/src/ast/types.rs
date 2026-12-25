@@ -289,6 +289,15 @@ impl BindingPattern {
             }
         }
     }
+
+    /// The syntax id of the first name.
+    pub fn syntax_id(&self) -> Option<SyntaxNodeId> {
+        match self {
+            BindingPattern::Name(_, syntax_id) => *syntax_id,
+            BindingPattern::Rest(_) => None,
+            BindingPattern::Sequence(parts) => parts.iter().find_map(BindingPattern::syntax_id),
+        }
+    }
 }
 
 /// Function/Procedure parameters
