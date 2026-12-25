@@ -348,6 +348,10 @@ mod typecheck_threads;
 #[path = "test_typecheck_moves.rs"]
 mod typecheck_moves;
 
+#[cfg(test)]
+#[path = "test_typecheck_loans_attack.rs"]
+mod typecheck_loans_attack;
+
 #[path = "test_typecheck_generic_types_v2.rs"]
 mod typecheck_generic_types_v2;
 
