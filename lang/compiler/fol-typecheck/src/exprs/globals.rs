@@ -119,7 +119,7 @@ fn leads_back(references: &BTreeMap<SymbolId, SymbolId>, start: SymbolId) -> boo
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConstantValue {
     /// A literal or negated number stored in a slot of this type.
-    Scalar(CheckedTypeId, AstNode),
+    Scalar(CheckedTypeId, Box<AstNode>),
     /// The fields that have a value; the others start out as zero.
     Record(Vec<(String, ConstantValue)>),
     Entry {
@@ -140,7 +140,7 @@ pub fn constant_value(
 ) -> Option<ConstantValue> {
     let value = strip_comments(value);
     if is_scalar_literal(value) {
-        return Some(ConstantValue::Scalar(type_id, value.clone()));
+        return Some(ConstantValue::Scalar(type_id, Box::new(value.clone())));
     }
     if is_boxed(typed, type_id) {
         return None;
@@ -166,7 +166,7 @@ pub fn constant_value(
         AstNode::ContainerLiteral { elements, .. } => {
             let elements = written_elements(elements);
             if let Some(CheckedType::Relation { columns }) = typed.type_table().get(type_id) {
-                return relation_constant(typed, columns, &elements);
+                return relation_constant(columns, &elements);
             }
             let layout = typed.record_layout(type_id)?;
             record_constant(typed, &layout, |index, _| elements.get(index).copied())
@@ -227,11 +227,7 @@ fn record_constant<'a>(
     Some(ConstantValue::Record(fields))
 }
 
-fn relation_constant(
-    typed: &TypedProgram,
-    columns: &[CheckedTypeId],
-    elements: &[&AstNode],
-) -> Option<ConstantValue> {
+fn relation_constant(columns: &[CheckedTypeId], elements: &[&AstNode]) -> Option<ConstantValue> {
     let tuples = elements.iter().map(|element| {
         let values = match element {
             AstNode::ContainerLiteral { elements, .. } if columns.len() != 1 => {
@@ -244,7 +240,8 @@ fn relation_constant(
             .into_iter()
             .zip(columns)
             .map(|(value, column)| {
-                is_scalar_literal(value).then(|| ConstantValue::Scalar(*column, value.clone()))
+                is_scalar_literal(value)
+                    .then(|| ConstantValue::Scalar(*column, Box::new(value.clone())))
             })
             .collect()
     });

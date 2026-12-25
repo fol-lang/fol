@@ -5,7 +5,7 @@ use crate::{
 use fol_parser::ast::{AstNode, ParsedSourceUnitKind, TypeDefinition};
 use fol_resolver::{SourceUnitId, SymbolId, SymbolKind};
 use fol_typecheck::CheckedType;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use super::symbol_lookup::find_local_symbol_id;
 
