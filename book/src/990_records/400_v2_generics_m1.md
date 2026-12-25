@@ -231,10 +231,9 @@ The shipped narrow `V2` surface still keeps these limits explicit:
   solver-style inference
 - generic routines are not first-class routine values
 - generic error shells remain unsupported in the Milestone 1 routine subset
-- recursive value edges remain rejected, including recursive generic
-  instantiation through an inline container; V3 owned heap edges such as
-  `opt @Node` are now legal and lower to an optional heap pointer; the
-  remaining boundary is pinned by `examples/fail_generic_recursive_m1m2`
+- recursive value edges remain rejected; V3 owned heap edges such as
+  `opt @Node` and edges through a container such as `vec[Tree[T]]` are legal;
+  the boundary is pinned by `examples/fail_generic_recursive_m1m2`
 
 If any of these limits change, they should move through a dedicated
 implementation slice with parser, typecheck, editor, doc, and example updates

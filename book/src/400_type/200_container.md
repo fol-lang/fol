@@ -202,6 +202,49 @@ and `values` only read, so they do not require a mutable binding.
 `set[T]` have no method surface either: `set[...]` is the tuple-member form, where
 each position has its own type, and asking it to `.insert(...)` says so.
 
+### Recursive types
+
+The elements of `vec[...]`, `seq[...]`, `set[...]` and `map[...]` live on the
+heap, so a type may hold more of itself in them:
+
+```fol
+typ Tree: rec = {
+    value: int,
+    below: vec[Tree],
+};
+
+typ Json: ent = {
+    con Null;
+    con Number: int;
+    con List: vec[Json];
+    con Fields: map[str, Json];
+};
+```
+
+This also works when the container is nested (`opt[vec[Tree]]`), when several
+types hold each other, in any order and over files, and for generic types
+(`typ Tree(T): rec = { value: T, below: vec[Tree[T]] }`). As a set member or a map
+key the type needs an order, like every other member and key.
+
+By value, or through `opt[...]`, `arr[...]` or another record alone, the type
+would have no finite size. The compiler refuses it and names the way back:
+
+```fol
+typ One: rec = { a: Two };        // 'One.a' holds 'Two'
+typ Two: rec = { b: opt[One] };   // and 'Two.b' holds 'One'
+```
+
+A generic type that holds ever larger instances of itself, such as
+`typ Grow(T): rec = { next: vec[Grow[vec[T]]] }`, is refused as well.
+
+Cloning, comparing, printing and releasing a value go down level by level and
+use the stack. With a stack of 8 MiB a `Tree` may be 50,000 levels deep, and
+fewer when the type has more members or the value belongs to a spawned task. A deeper value ends
+the program with `fol runtime fault: stack overflow` and exit code 101.
+
+The `riscv64` and `wasm32` targets have no growing containers, and a recursive
+type does not cross the C boundary.
+
 ### SIMD
 Matrixes are of type SIMD (single instruction, multiple data )
 

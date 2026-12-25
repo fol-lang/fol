@@ -76,11 +76,13 @@ Current milestone note:
   examples without claiming broader generic-aware completion than the shipped
   editor currently provides
 - generic error shells remain outside the current shipped Milestone 1 routine subset
-- recursive value edges remain rejected because they have no finite inline
-  layout. V3 owned heap recursion is now supported: an edge such as
-  `opt @Node` lowers to an optional pointer to a heap `Node`. Recursive generic
-  instantiation through an inline container remains outside the shipped generic
-  subset, pinned by `examples/fail_generic_recursive_m1m2`
+- a generic type may hold more of itself in a container, such as
+  `typ Tree(T): rec = { value: T, below: vec[Tree[T]] }`, or behind an owned
+  edge such as `opt @Tree[T]`. By value it has no finite layout and is refused,
+  pinned by `examples/fail_generic_recursive_m1m2`; see
+  [Recursive types](../400_type/200_container.md#recursive-types)
+- a parameter that becomes a set member or a map key declares its order:
+  `typ Bag(T: ord): rec = { seen: set[T] }`
 - generic types are not part of `V1`; they now belong to the shipped narrow
   full-`V2` contract instead
 - examples here should be read as:

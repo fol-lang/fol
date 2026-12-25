@@ -101,8 +101,8 @@ var v: Value = Value::Int(42);
 var u: Value = Value::Nil;
 ```
 
-Recursive entries guard recursive edges with `@T` and must include at least one
-unit or non-recursive base variant so values can be constructed and
+Recursive entries guard recursive edges with `@T` or a container such as
+`vec[T]`, and must include at least one unit or non-recursive base variant so values can be constructed and
 default-initialized safely.
 
 #### ABI discriminants

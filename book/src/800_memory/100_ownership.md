@@ -186,7 +186,11 @@ In type position, `@Node` means an owned heap `Node`. The example above lowers
 to one fixed-size layout whose recursive field is an optional pointer to another
 heap `Node`.
 
-A recursive value edge without owned indirection is still invalid:
+A container whose elements live on the heap does the same, so
+`below: vec[Node]` is a finite recursive field too. See
+[Recursive types](../400_type/200_container.md#recursive-types).
+
+A recursive edge by value is invalid:
 
 ```fol
 typ Bad: rec = {
@@ -194,8 +198,8 @@ typ Bad: rec = {
 };
 ```
 
-Such a type has no finite value layout. The compiler recommends an owned edge
-such as `opt @Bad` instead.
+Such a type has no finite value layout. The compiler recommends a container
+such as `vec[Bad]` or an owned edge such as `opt @Bad` instead.
 
 ## Borrowing
 
