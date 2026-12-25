@@ -142,10 +142,21 @@ pub enum LoweredType {
 pub struct LoweredTypeTable {
     types: Vec<LoweredType>,
     canonical_ids: HashMap<LoweredType, LoweredTypeId>,
+    /// The members of each declared record or entry in declaration order, by
+    /// its `nominal` key.
+    declared_members: BTreeMap<String, Vec<DeclaredMember>>,
     /// The type arguments of each instance of a generic record or entry,
     /// `Box[int]` to `[int]`, keyed by the instance's nominal type. First
     /// record wins.
     record_instances: BTreeMap<LoweredTypeId, Vec<LoweredTypeId>>,
+}
+
+/// A field of a declared record, or a variant of a declared entry with its tag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredMember {
+    pub name: String,
+    pub discriminant: i64,
+    pub explicit: bool,
 }
 
 /// The root of the declaring package, the declaration's symbol where it is
@@ -186,6 +197,22 @@ impl LoweredTypeTable {
 
     pub fn get(&self, id: LoweredTypeId) -> Option<&LoweredType> {
         self.types.get(id.0)
+    }
+
+    /// Records the members of the type declared as `nominal`, in order.
+    pub fn note_declared_members(&mut self, nominal: &str, members: Vec<DeclaredMember>) {
+        self.declared_members.insert(nominal.to_string(), members);
+    }
+
+    /// The members of a declared record or entry in declaration order.
+    pub fn declared_members(&self, type_id: LoweredTypeId) -> Option<&[DeclaredMember]> {
+        match self.get(type_id)? {
+            LoweredType::Record { nominal, .. } | LoweredType::Entry { nominal, .. } => self
+                .declared_members
+                .get(nominal.as_ref()?)
+                .map(Vec::as_slice),
+            _ => None,
+        }
     }
 
     /// The declared name of a record or entry type, without its package.

@@ -512,6 +512,44 @@ fn nominal_name(
     format!("{root}#{}::{name}", declaration.0)
 }
 
+/// Notes the declaration order and tags of the record or entry `type_id`.
+fn note_declared_members(
+    lowered_types: &mut LoweredTypeTable,
+    program: &fol_typecheck::TypedProgram,
+    type_id: fol_typecheck::CheckedTypeId,
+    nominal: &str,
+) {
+    let fields = program.record_layout(type_id).map(|fields| {
+        fields
+            .into_iter()
+            .map(|field| (field.name, 0, false))
+            .collect::<Vec<_>>()
+    });
+    let members = fields.or_else(|| {
+        let variants = program.entry_layout(type_id)?;
+        Some(
+            variants
+                .into_iter()
+                .map(|variant| (variant.name, variant.discriminant, variant.explicit))
+                .collect(),
+        )
+    });
+    let Some(members) = members else {
+        return;
+    };
+    let members = members
+        .into_iter()
+        .map(
+            |(name, discriminant, explicit)| crate::types::DeclaredMember {
+                name,
+                discriminant,
+                explicit,
+            },
+        )
+        .collect();
+    lowered_types.note_declared_members(nominal, members);
+}
+
 fn translate_checked_type(
     lowered_types: &mut LoweredTypeTable,
     cache: &mut BTreeMap<(PackageIdentity, CheckedTypeId), Option<LoweredTypeId>>,
@@ -622,7 +660,9 @@ fn translate_checked_type(
                 if kind == DeclaredTypeKind::Type
                     && (!args.is_empty() || program.external_declaration(symbol).is_some())
                 {
-                    let nominal = Some(nominal_name(program, package_identity, symbol, &name));
+                    let nominal = nominal_name(program, package_identity, symbol, &name);
+                    note_declared_members(lowered_types, program, checked_type_id, &nominal);
+                    let nominal = Some(nominal);
                     let instance = match lowered_types.get(lowered).cloned() {
                         Some(LoweredType::Record {
                             fields,
@@ -712,7 +752,9 @@ fn translate_checked_type(
             // the same field list intern to one id, and constraint dispatch --
             // which matches a conformer by its receiver's lowered type -- calls
             // whichever one it happens to find first.
-            let nominal = Some(nominal_name(program, package_identity, symbol, &name));
+            let nominal = nominal_name(program, package_identity, symbol, &name);
+            note_declared_members(lowered_types, program, checked_type_id, &nominal);
+            let nominal = Some(nominal);
             match lowered_types.get(lowered) {
                 Some(LoweredType::Record {
                     fields,

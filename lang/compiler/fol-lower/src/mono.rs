@@ -1944,32 +1944,54 @@ fn synthesize_missing_structural_decls(
             LoweredType::Record { fields, .. } => (
                 synthetic_type_name(type_table, "record", type_id),
                 LoweredTypeDeclKind::Record {
-                    fields: fields
-                        .iter()
-                        .map(|(field_name, field_type)| LoweredFieldLayout {
-                            name: field_name.clone(),
-                            type_id: *field_type,
-                        })
-                        .collect(),
+                    fields: match type_table.declared_members(type_id) {
+                        Some(members) => members
+                            .iter()
+                            .filter_map(|member| {
+                                Some(LoweredFieldLayout {
+                                    name: member.name.clone(),
+                                    type_id: *fields.get(&member.name)?,
+                                })
+                            })
+                            .collect(),
+                        None => fields
+                            .iter()
+                            .map(|(field_name, field_type)| LoweredFieldLayout {
+                                name: field_name.clone(),
+                                type_id: *field_type,
+                            })
+                            .collect(),
+                    },
                 },
             ),
             LoweredType::Entry { variants, .. } => (
                 synthetic_type_name(type_table, "entry", type_id),
                 LoweredTypeDeclKind::Entry {
-                    variants: variants
-                        .iter()
-                        .enumerate()
-                        .map(
-                            |(index, (variant_name, variant_type))| LoweredVariantLayout {
-                                name: variant_name.clone(),
-                                payload_type: *variant_type,
-                                // A monomorphized entry is synthesized rather than
-                                // declared, so there is no source tag to preserve.
-                                discriminant: index as i64,
-                                explicit: false,
-                            },
-                        )
-                        .collect(),
+                    variants: match type_table.declared_members(type_id) {
+                        Some(members) => members
+                            .iter()
+                            .filter_map(|member| {
+                                Some(LoweredVariantLayout {
+                                    name: member.name.clone(),
+                                    payload_type: *variants.get(&member.name)?,
+                                    discriminant: member.discriminant,
+                                    explicit: member.explicit,
+                                })
+                            })
+                            .collect(),
+                        None => variants
+                            .iter()
+                            .enumerate()
+                            .map(
+                                |(index, (variant_name, variant_type))| LoweredVariantLayout {
+                                    name: variant_name.clone(),
+                                    payload_type: *variant_type,
+                                    discriminant: index as i64,
+                                    explicit: false,
+                                },
+                            )
+                            .collect(),
+                    },
                 },
             ),
             _ => continue,
