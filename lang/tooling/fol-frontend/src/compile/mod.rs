@@ -3426,15 +3426,17 @@ fn announce_selected_artifact(
         fol_backend::BackendFolModel::Memo => "memo",
         fol_backend::BackendFolModel::Std => "std",
     };
-    let line = format!(
-        "{} {} {} {} {} {}",
-        "building".cyan().bold(),
-        selection.label.as_str().bold(),
-        format!("[{kind}]").yellow(),
-        "for".dim(),
-        selection.target.as_str().bright_black(),
-        format!("({model})").dim(),
-    );
+    let line = crate::ansi::for_stderr(|| {
+        format!(
+            "{} {} {} {} {} {}",
+            "building".cyan().bold(),
+            selection.label.as_str().bold(),
+            format!("[{kind}]").yellow(),
+            "for".dim(),
+            selection.target.as_str().bright_black(),
+            format!("({model})").dim(),
+        )
+    });
     crate::progress::emit_above(&line);
 }
 

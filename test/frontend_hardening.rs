@@ -75,6 +75,30 @@ fn build_of(build: &str, main: &str) -> Ran {
 }
 
 #[test]
+fn output_to_a_file_or_pipe_has_no_colors() {
+    let broken = MAIN.replace("return 0", "return missing");
+    for (main, code) in [(MAIN, 0), (broken.as_str(), 1)] {
+        let root = package(BUILD, main);
+        let coloured = |forced: bool| {
+            let mut command = folc(&root);
+            command
+                .args(["code", "build"])
+                .env_remove("NO_COLOR")
+                .env_remove("FORCE_COLOR")
+                .env_remove("CLICOLOR_FORCE");
+            if forced {
+                command.env("CLICOLOR_FORCE", "1");
+            }
+            let ran = Ran::new(command.output().unwrap());
+            assert_eq!(ran.code, Some(code), "{}", ran.text);
+            ran.text.contains('\u{1b}')
+        };
+        assert!(!coloured(false));
+        assert!(coloured(true));
+    }
+}
+
+#[test]
 fn misspelt_words_get_the_nearest_one_and_the_right_help() {
     let root = package(BUILD, MAIN);
     for (args, near, help) in [

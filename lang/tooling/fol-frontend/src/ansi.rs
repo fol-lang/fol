@@ -24,6 +24,17 @@ pub fn enabled() -> bool {
     ENABLED.with(Cell::get)
 }
 
+/// Runs `work` with the colors that suit a line written to stderr.
+pub fn for_stderr<R>(work: impl FnOnce() -> R) -> R {
+    let before = enabled();
+    set_enabled(default_enabled_for_terminal(
+        std::io::stderr().is_terminal(),
+    ));
+    let result = work();
+    set_enabled(before);
+    result
+}
+
 // ── SGR codes ───────────────────────────────────────────────────────
 
 const RESET: &str = "\x1b[0m";

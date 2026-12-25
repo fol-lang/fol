@@ -1,6 +1,7 @@
 use crate::ansi::Colored;
 use crate::{FrontendCommandResult, FrontendError, FrontendOutputConfig, OutputMode};
 use fol_diagnostics::{DiagnosticReport, OutputFormat, ToDiagnostic};
+use std::io::IsTerminal;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrontendOutput {
@@ -9,8 +10,9 @@ pub struct FrontendOutput {
 
 impl FrontendOutput {
     pub fn new(config: FrontendOutputConfig) -> Self {
-        let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
-        crate::ansi::set_enabled(matches!(config.mode, OutputMode::Human) && !no_color);
+        let stdout_color =
+            crate::ansi::default_enabled_for_terminal(std::io::stdout().is_terminal());
+        crate::ansi::set_enabled(matches!(config.mode, OutputMode::Human) && stdout_color);
         Self { config }
     }
 
@@ -260,7 +262,7 @@ impl FrontendOutput {
 
     pub fn render_error(&self, error: &FrontendError) -> Result<String, fol_json::Error> {
         match self.config.mode {
-            OutputMode::Human => Ok(self.render_human_error(error)),
+            OutputMode::Human => Ok(crate::ansi::for_stderr(|| self.render_human_error(error))),
             OutputMode::Plain => Ok(self.render_plain_error(error)),
             OutputMode::Json => self.render_json_error(error),
         }
