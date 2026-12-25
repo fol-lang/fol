@@ -72,7 +72,7 @@ fn builtin_type_tables_install_v1_scalar_types_canonically() {
     let builtins = BuiltinTypeIds::install(&mut table);
 
     // Every width is its own interned type: the twelve integer widths, the
-    // three float widths, and bol/chr/str/never.
+    // three float widths, and bol/chr/str/never/non.
     assert_eq!(table.len(), scalar_type_count());
     assert_eq!(
         table.get(builtins.int),
@@ -7527,9 +7527,9 @@ fn statement_position_expressions_keep_every_operand() {
 }
 
 /// How many distinct types `BuiltinTypeIds::install` interns: one per integer
-/// width, one per float width, and one each for bol, chr, str, and never.
+/// width, one per float width, and one each for bol, chr, str, never, and non.
 fn scalar_type_count() -> usize {
-    fol_types::IntWidth::ALL.len() + fol_types::FloatWidth::ALL.len() + 4
+    fol_types::IntWidth::ALL.len() + fol_types::FloatWidth::ALL.len() + 5
 }
 
 // `.widen(...)` takes its result width from the context, and the direction is
