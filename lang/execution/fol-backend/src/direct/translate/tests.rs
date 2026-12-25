@@ -314,26 +314,25 @@ impl Case<'_> {
                 self.record(&["o", "no"]);
             }
             18 => {
-                let from = self.register(wide);
-                let word = if wide == 0 {
-                    self.random.pick(&["mul", "imul"])
-                } else {
-                    "mul"
-                };
+                let from = self.register(size);
+                let word = self.random.pick(&["mul", "imul"]);
                 self.line(format_args!("{word} {from}"));
                 self.record(&["o", "no"]);
             }
             19 => {
-                let by = self.plain_register(wide);
+                let by = self.plain_register(size);
                 self.line(format_args!("or {by}, 1"));
-                self.line(format_args!("xor edx, edx"));
+                match size {
+                    3 => self.line(format_args!("movzx eax, al")),
+                    _ => self.line(format_args!("xor edx, edx")),
+                }
                 self.line(format_args!("div {by}"));
             }
             20 => {
-                let by = self.plain_register(wide);
+                let by = self.plain_register(size);
                 self.line(format_args!("or {by}, 1"));
-                self.line(format_args!("sar {}, 1", REGISTERS[0][wide]));
-                self.line(format_args!("{}", ["cqo", "cdq"][wide]));
+                self.line(format_args!("sar {}, 1", REGISTERS[0][size]));
+                self.line(format_args!("{}", ["cqo", "cdq", "cwd", "cbw"][size]));
                 self.line(format_args!("idiv {by}"));
             }
             21 => {

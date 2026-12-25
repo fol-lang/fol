@@ -1077,6 +1077,22 @@ impl<'a> Translator<'a> {
         self.finish_target(&ops[0], result, width)
     }
 
+    /// Replaces the low 16 bits of a register.
+    fn set_low_half(&mut self, to: u8, from: u8) {
+        let registers = u32::from(from) << 5 | u32::from(to);
+        put!(self, ".u32 {}", 0xb340_0000_u32 | (15 << 10) | registers);
+    }
+
+    /// Clears Z when a product does not fit the width of its factors.
+    fn mark_wide(&mut self, product: u8, width: u16, signed: bool) {
+        if self.live != 0 {
+            self.extend(64, SCRATCH, product, width, signed);
+            let size = if width == 32 { 64 } else { 32 };
+            let (product, low) = (name(size, product), name(size, SCRATCH));
+            put!(self, "subs {}, {product}, {low}", name(size, ZR));
+        }
+    }
+
     fn multiply(&mut self, inst: &Instruction) -> Translated<()> {
         let ops = &inst.operands;
         let width = width_of(ops)?;
@@ -1099,30 +1115,24 @@ impl<'a> Translator<'a> {
                         }
                     }
                 }
-                32 if !signed => {
-                    put!(self, "mov w11, w{right}");
-                    put!(self, "mov w8, w8");
-                    put!(self, "mul x8, x8, x11");
-                    put!(self, "lsr x2, x8, #32");
-                    put!(self, "mov w8, w8");
-                    if self.live != 0 {
-                        put!(self, "ands xzr, x2, x2");
-                    }
+                32 => {
+                    self.extend(64, 11, right, 32, signed);
+                    self.extend(64, 13, HOMES[0], 32, signed);
+                    put!(self, "mul x11, x13, x11");
+                    self.mark_wide(11, 32, signed);
+                    put!(self, "lsr x2, x11, #32");
+                    put!(self, "mov w8, w11");
                 }
-                8 if !signed => {
-                    self.extend(32, 11, HOMES[0], 8, false);
+                _ => {
+                    self.extend(32, 11, HOMES[0], width, signed);
                     put!(self, "mul w11, w11, w{right}");
-                    if self.live != 0 {
-                        put!(self, "lsr w{SCRATCH}, w11, #8");
-                        put!(self, "ands wzr, w{SCRATCH}, w{SCRATCH}");
+                    self.mark_wide(11, width, signed);
+                    self.set_low_half(8, 11);
+                    if width == 16 {
+                        put!(self, "lsr w11, w11, #16");
+                        self.set_low_half(2, 11);
                     }
-                    put!(
-                        self,
-                        ".u32 {}",
-                        0xb340_0000_u32 | (15 << 10) | (11 << 5) | 8
-                    );
                 }
-                _ => return Err(format!("{width}-bit widening multiplication")),
             }
             return Ok(());
         }
@@ -1218,16 +1228,8 @@ impl<'a> Translator<'a> {
                 put!(self, "orr w13, w13, w2, lsl #16");
                 put!(self, "{word} w14, w13, w{divisor}");
                 put!(self, "msub w13, w14, w{divisor}, w13");
-                put!(
-                    self,
-                    ".u32 {}",
-                    0xb340_0000_u32 | (15 << 10) | (14 << 5) | 8
-                );
-                put!(
-                    self,
-                    ".u32 {}",
-                    0xb340_0000_u32 | (15 << 10) | (13 << 5) | 2
-                );
+                self.set_low_half(8, 14);
+                self.set_low_half(2, 13);
             }
             _ => {
                 // al and ah are the quotient and remainder of ax.
@@ -1236,11 +1238,7 @@ impl<'a> Translator<'a> {
                 put!(self, "msub w13, w14, w{divisor}, w13");
                 put!(self, "ubfx w14, w14, #0, #8");
                 put!(self, "orr w14, w14, w13, lsl #8");
-                put!(
-                    self,
-                    ".u32 {}",
-                    0xb340_0000_u32 | (15 << 10) | (14 << 5) | 8
-                );
+                self.set_low_half(8, 14);
             }
         }
         Ok(())
@@ -1469,11 +1467,7 @@ impl<'a> Translator<'a> {
             }
             "cbw" => {
                 self.extend(32, 11, 8, 8, true);
-                put!(
-                    self,
-                    ".u32 {}",
-                    0xb340_0000_u32 | (15 << 10) | (11 << 5) | 8
-                );
+                self.set_low_half(8, 11);
                 Ok(())
             }
             "cwde" => {
@@ -1487,11 +1481,7 @@ impl<'a> Translator<'a> {
             "cwd" => {
                 self.extend(32, 11, 8, 16, true);
                 put!(self, "asr w11, w11, #16");
-                put!(
-                    self,
-                    ".u32 {}",
-                    0xb340_0000_u32 | (15 << 10) | (11 << 5) | 2
-                );
+                self.set_low_half(2, 11);
                 Ok(())
             }
             "cdq" => {
