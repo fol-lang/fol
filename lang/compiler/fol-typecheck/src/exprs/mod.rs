@@ -6,6 +6,7 @@ pub mod controlflow;
 pub mod globals;
 pub mod helpers;
 pub mod literals;
+mod loan_ends;
 pub(crate) mod logic;
 pub mod operators;
 pub(crate) mod payloads;
@@ -24,7 +25,7 @@ use fol_parser::ast::{
 };
 use fol_resolver::{ReferenceKind, ResolvedProgram, ScopeId, SourceUnitId, SymbolId, SymbolKind};
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) use helpers::loop_body_scope;
 use helpers::{
@@ -2766,6 +2767,8 @@ fn type_body_inner(
     // top-level statement, which keeps the release conservative (a statement is
     // never split), so this is sound without a full CFG.
     let mut last_use: Option<BTreeMap<SymbolId, usize>> = None;
+    let mut followed = BTreeSet::new();
+    let mut paused = Vec::new();
     let mut failed = false;
     let result = (|| {
         let mut final_expr = TypedExpr::none();
@@ -2775,6 +2778,7 @@ fn type_body_inner(
             .rposition(|node| !matches!(node, AstNode::Comment { .. }));
         for (stmt_index, node) in nodes.iter().enumerate() {
             let is_last = last == Some(stmt_index);
+            paused.extend(typed.pause_ended_loans(loan_ends::statement_key(node)));
             let statement_context = TypeContext {
                 discards_value: context.discards_value || !(is_last && transfer_final_value),
                 ..context
@@ -2813,6 +2817,14 @@ fn type_body_inner(
                     }
                 });
                 typed.release_scope_borrows_dead_after(context.scope_id, stmt_index, table);
+                for binding in typed.borrow_bindings_in_scope(context.scope_id) {
+                    if followed.insert(binding) {
+                        let rest = &nodes[stmt_index + 1..];
+                        let ended =
+                            loan_ends::statements_after_loan(typed, resolved, rest, binding);
+                        typed.note_ended_loans(binding, ended);
+                    }
+                }
             }
         }
         if failed {
@@ -2835,6 +2847,8 @@ fn type_body_inner(
         }
         other => other,
     };
+    typed.resume_loans(paused);
+    typed.forget_ended_loans(&followed);
     if owns_scope {
         typed.release_borrows_in_scope(context.scope_id);
         typed.release_mutex_guards_in_scope(context.scope_id);

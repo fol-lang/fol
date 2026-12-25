@@ -452,6 +452,8 @@ pub struct TypedProgram {
     ownership_history: BTreeMap<SymbolId, Vec<OwnershipEvent>>,
     active_borrows: BTreeMap<SymbolId, Vec<ActiveBorrow>>,
     borrow_bindings: BTreeMap<SymbolId, ActiveBorrow>,
+    /// The borrow bindings that no way from a statement uses, by its key.
+    ended_loans: BTreeMap<usize, Vec<SymbolId>>,
     borrow_history: BTreeMap<SymbolId, ActiveBorrow>,
     owner_borrow_history: BTreeMap<SymbolId, ActiveBorrow>,
     returned_borrows: BTreeMap<SymbolId, SyntaxOrigin>,
@@ -1361,6 +1363,59 @@ impl TypedProgram {
         }
     }
 
+    /// The borrow bindings of `scope` that still lock their owners.
+    pub(crate) fn borrow_bindings_in_scope(&self, scope: ScopeId) -> Vec<SymbolId> {
+        self.borrow_bindings
+            .iter()
+            .filter(|(_, borrow)| borrow.scope == scope)
+            .map(|(binding, _)| *binding)
+            .collect()
+    }
+
+    /// Notes the keys of the statements that no use of `binding` follows.
+    pub(crate) fn note_ended_loans(&mut self, binding: SymbolId, statements: Vec<usize>) {
+        for statement in statements {
+            self.ended_loans.entry(statement).or_default().push(binding);
+        }
+    }
+
+    pub(crate) fn forget_ended_loans(&mut self, bindings: &BTreeSet<SymbolId>) {
+        self.ended_loans.retain(|_, ended| {
+            ended.retain(|binding| !bindings.contains(binding));
+            !ended.is_empty()
+        });
+    }
+
+    /// Unlocks the owners of the loans that are over at a statement and returns
+    /// these loans.
+    pub(crate) fn pause_ended_loans(&mut self, statement: usize) -> Vec<ActiveBorrow> {
+        let mut paused = Vec::new();
+        let Some(ended) = self.ended_loans.get(&statement) else {
+            return paused;
+        };
+        self.active_borrows.retain(|_, borrows| {
+            borrows.retain(|borrow| {
+                let over = ended.contains(&borrow.binding);
+                if over {
+                    paused.push(borrow.clone());
+                }
+                !over
+            });
+            !borrows.is_empty()
+        });
+        paused
+    }
+
+    /// Locks the owners of paused loans again.
+    pub(crate) fn resume_loans(&mut self, paused: Vec<ActiveBorrow>) {
+        for borrow in paused {
+            let active = self.active_borrows.entry(borrow.owner).or_default();
+            if !active.contains(&borrow) {
+                active.push(borrow);
+            }
+        }
+    }
+
     pub(crate) fn release_borrows_in_scope(&mut self, scope: ScopeId) {
         let bindings = self
             .borrow_bindings
@@ -1563,6 +1618,7 @@ impl TypedProgram {
             ownership_history: BTreeMap::new(),
             active_borrows: BTreeMap::new(),
             borrow_bindings: BTreeMap::new(),
+            ended_loans: BTreeMap::new(),
             borrow_history: BTreeMap::new(),
             owner_borrow_history: BTreeMap::new(),
             returned_borrows: BTreeMap::new(),

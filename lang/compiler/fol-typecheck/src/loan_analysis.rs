@@ -691,14 +691,14 @@ fn place_text(node: &AstNode) -> String {
 }
 
 /// What a loop checks before each round.
-fn loop_test(condition: &LoopCondition) -> Option<&AstNode> {
+pub(crate) fn loop_test(condition: &LoopCondition) -> Option<&AstNode> {
     match condition {
         LoopCondition::Condition(test) => Some(test),
         LoopCondition::Iteration { condition, .. } => condition.as_deref(),
     }
 }
 
-fn case_parts(case: &WhenCase) -> (Option<&AstNode>, &[AstNode]) {
+pub(crate) fn case_parts(case: &WhenCase) -> (Option<&AstNode>, &[AstNode]) {
     match case {
         WhenCase::Case { condition, body } => (Some(condition), body),
         WhenCase::Is { value, body } => (Some(value), body),
