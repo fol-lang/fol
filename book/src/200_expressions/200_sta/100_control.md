@@ -26,7 +26,10 @@ Current boundary:
   default body runs only when the selector is `true`; arbitrary values are not
   coerced to truth values
 - an `on(value)` arm binds the value inside an `opt[...]` or `err[...]` shell
-  and runs when the shell holds one; `*` covers the empty or error case
+  and runs when the shell holds one; `*` covers the empty or error case. A
+  value that must be moved stays in its shell, and `value` only looks at it
+  until the arm takes it, see
+  [Ownership](../../800_memory/100_ownership.md#looking-into-a-shell-or-an-entry)
 - `in` (range/set matching), `has` (membership), and `of` (type matching) are
   declared matching syntax whose semantics are later-milestone work; the
   compiler rejects them with explicit boundary diagnostics

@@ -171,6 +171,43 @@ V3. The assignment runs only at scope exit, so applying its ownership effect
 when the deferred body is registered would unsafely expose the binding before
 the new value exists.
 
+## Looking into a shell or an entry
+
+`on(name)` and `is(Type::Variant(name))` give an arm a name for a payload. When
+the payload must be moved, the name only looks at it. The owner keeps the
+payload, can be matched again, and finalizes it at the end of its own scope:
+
+```fol
+var found: opt[File] = open(1);
+when(found) { on(file) { observe([bor]file); } * { } };
+when(found) { on(file) { observe([bor]file); } * { } };
+// `found` is finalized where its scope ends
+```
+
+This is the same for a local, a parameter, a field and a borrowed place. While
+the name is still used, the owner cannot be moved, reset or changed (`O2001`).
+
+The arm takes the payload when it moves the name:
+
+```fol
+when(found) {
+    on(file) {
+        if(wanted) { keep([mov]file); } else { observe([bor]file); };
+    }
+    * { }
+};
+```
+
+Only the way that takes the payload moves it out of the owner. After the arms
+join, `found` counts as moved, as after any other move in a branch, and needs a
+new value before its next use. Moving a single part, as in `[mov]file.tag`,
+takes the whole payload out of the owner, and the arm finalizes the rest.
+
+A payload cannot be taken out of a `[bor]` or `[mut, bor]` place, nor out of a
+field of a value with a finalizer (`O1001`). A value without an owner, such as
+the result of a call, belongs to the arm. So does the payload of
+`when([mov]found)`. A `lin` payload still has to be released in the arm.
+
 ## Recursive owned data
 
 Owned heap indirection gives recursive types a finite runtime shape:

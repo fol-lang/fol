@@ -194,6 +194,8 @@ fun unwrap(value: Failure): str = {
 
 Because it is nil-able, an `err[T]` scrutinee also drives `when ... on ... *`:
 `on(payload)` binds the stored error and `*` takes the `nil` (no-error) branch.
+A payload that must be moved stays in the shell until the arm takes it with
+`[mov]payload`.
 Postfix `[uwp]value` and inner-place `value[]` unwrap the stored error and panic on
 `nil`.
 

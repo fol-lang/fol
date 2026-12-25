@@ -7,7 +7,9 @@ Current boundary:
 - `when(v)` over an `ent` sum type supports payload destructuring with
   `is(Type::Variant(binding))`, wildcard `is(Type::Variant(_))`, and unit
   `is(Type::Unit)`. Covering every variant makes `*` optional; omitting a
-  variant without `*` is a compile error listing the missing variants. Matching
+  variant without `*` is a compile error listing the missing variants. A
+  binding looks at a payload that must be moved, and the entry keeps it until
+  the arm takes it with `[mov]`. Matching
   `[bor]v` or a `[bor]` parameter avoids cloning the scrutinee. Multi-arm `ent`
   and integer-constant `when` blocks compile to a single jump-table `match`.
 - `in` (range/set matching) and `has` (membership) arms are declared syntax
