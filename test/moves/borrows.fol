@@ -1,0 +1,73 @@
+use std: pkg = {"std"};
+
+typ Box: rec = { n: int, s: str };
+pro[] look(b[bor]: Box): non = { .echo(b.n); return; };
+pro[] eat(b: Box): non = { .echo(b.n + 100); return; };
+fun[] box(n: int): Box = { return { n = n, s = "t" }; };
+
+pro[] changes(c: bol): non = {
+    var[mut] owner: Box = box(1);
+    var[bor] seen: Box = owner;
+    if (c) {
+        look(seen);
+        owner = box(2);
+        look([bor]owner);
+        return;
+    } else {};
+    look(seen);
+    return;
+};
+
+pro[] other_way(c: bol): non = {
+    var[mut] owner: Box = box(3);
+    var[mut, bor] open: Box = owner;
+    if (c) { owner = box(4); owner.n = 5; look([bor]owner); } else { open.n = 6; look(open); };
+    return;
+};
+
+pro[] rounds(c: bol): non = {
+    var[mut] owner: Box = box(7);
+    var[mut] round: int = 0;
+    var[bor] seen: Box = owner;
+    loop (true) {
+        if (c) { owner = box(8); break; } else {};
+        look(seen);
+        round = round + 1;
+        if (round == 2) { return; } else {};
+    };
+    look([bor]owner);
+    return;
+};
+
+pro[] takes(c: bol): non = {
+    var[mut] owner: Box = box(9);
+    var[bor] seen: Box = owner;
+    when (c) { is (true) { eat([mov]owner); return; } * {} };
+    look(seen);
+    return;
+};
+
+pro[] nested(c: bol): non = {
+    var[mut] owner: Box = box(10);
+    var[bor] seen: Box = owner;
+    if (c) {
+        { var[mut, bor] open: Box = owner; open.n = 11; };
+        if (owner.n == 11) { owner = box(12); look([bor]owner); return; } else {};
+        return;
+    } else {};
+    look(seen);
+    owner = box(13);
+    look([bor]owner);
+    return;
+};
+
+pro[] main(): int = {
+    for (c in {true, false}) {
+        changes(c);
+        other_way(c);
+        rounds(c);
+        takes(c);
+        nested(c);
+    };
+    return 0;
+};

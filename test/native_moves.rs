@@ -389,6 +389,40 @@ fn a_loan_of_a_part_follows_the_rules_of_its_owner() {
 }
 
 #[test]
+fn a_loan_is_over_where_no_way_uses_it() {
+    let printed = run_every_way("borrows.fol").join(" ");
+    assert_eq!(printed, "1 2 5 8 109 12 1 6 7 7 9 10 13");
+    let owner = "owner 'q' is inaccessible while borrowed";
+    for body in [
+        "if (c) { q = b(2); } else {}; look(r);",
+        "if (c) { q = b(2); look(r); return; } else {}; look(r);",
+        "if (c) { q = b(2); if (c) { return; } else {}; } else {}; look(r);",
+        "if (c) { q = b(2); } else { return; }; look(r);",
+        "for (i in {1, 2}) { look(r); q = b(2); };",
+        "for (i in {1, 2}) { if (i == 2) { look(r); } else { q = b(2); }; };",
+        "loop (true) { if (c) { q = b(2); break; } else {}; look(r); return; }; look(r);",
+        "dfr[r[bor]] { look(r); }; if (c) { q = b(2); return; } else {}; look(r);",
+        "if (c) { dfr[r[bor]] { look(r); }; q = b(2); return; } else {}; look(r);",
+        "var[bor] s: Box = r; if (c) { q = b(2); look(s); return; } else {}; look(r);",
+        "var v: View = { seen = r }; if (c) { q = b(2); look(v.seen); return; } else {}; look(r);",
+    ] {
+        let source = format!(
+            "typ Box: rec = {{ n: int, s: str }};\n\
+             typ View: rec = {{ seen: Box[bor] }};\n\
+             pro[] look(b[bor]: Box): non = {{ return; }};\n\
+             fun[] b(n: int): Box = {{ return {{ n = n, s = \"t\" }}; }};\n\
+             pro[] run(c: bol): non = {{\n\
+                 var[mut] q: Box = b(1); var[bor] r: Box = q; {body} return;\n\
+             }};\n\
+             pro[] main(): int = {{ run(true); return 0; }};\n"
+        );
+        let message = refusal(&source, "check");
+        assert!(message.contains("O2001"), "{body}: {message}");
+        assert!(message.contains(owner), "{body}: {message}");
+    }
+}
+
+#[test]
 fn a_task_calls_through_a_constraint() {
     assert_eq!(run("tasks.fol", &[]), ["26"]);
     assert_eq!(run("tasks.fol", &["--release"]), ["26"]);

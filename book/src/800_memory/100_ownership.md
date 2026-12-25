@@ -257,7 +257,17 @@ var[bor] view: Node = [bor]owner;
 Borrowing is non-lexical. A borrow stays active only until its last use, not
 until the end of the lexical scope where its binding was created. Once a loan's
 final read has passed, the owner becomes usable again in the same scope with no
-explicit give-back.
+explicit give-back. Each way through the code counts on its own, so the owner is
+usable in an arm that leaves the routine or the loop before any later use:
+
+```fol
+var[bor] view: Node = owner;
+if (done) {
+    owner = other;
+    return;
+} else {};
+inspect(view);
+```
 
 While a borrow is active:
 
