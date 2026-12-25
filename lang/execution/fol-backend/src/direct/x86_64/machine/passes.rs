@@ -148,6 +148,62 @@ pub fn simplify(code: &mut Code) -> bool {
     changed
 }
 
+/// Joins sums with the shifts and sums that only they read into one address
+/// calculation. Tells whether anything changed.
+pub fn join_sums(code: &mut Code) -> bool {
+    let needed = flags_needed(code);
+    let mut uses = vec![0u32; code.values()];
+    for ins in code.blocks.iter().flat_map(|block| &block.ins) {
+        ins.each_use(|val| uses[val as usize] += 1);
+    }
+    let mut parts = Simplifier {
+        same: Vec::new(),
+        made: vec![UNKNOWN; code.values()],
+        changed: false,
+    };
+    for (block, needed) in code.blocks.iter().zip(&needed) {
+        for (ins, needed) in block.ins.iter().zip(needed) {
+            let alone = ins.def != NO_VAL && uses[ins.def as usize] == 1;
+            if alone && !needed && ins.fixed.is_none() && ins.bits == 64 {
+                parts.made[ins.def as usize] = made(ins);
+            }
+        }
+    }
+    for (block, needed) in code.blocks.iter_mut().zip(&needed) {
+        for (ins, needed) in block.ins.iter_mut().zip(needed) {
+            let (Op::Alu(Alu::Add), 64, false, [Arg::Val(one), Arg::Val(two), _]) =
+                (ins.op, ins.bits, *needed, ins.args)
+            else {
+                continue;
+            };
+            let ways = [(one, two), (two, one)].map(|(base, index)| {
+                let mut sum = Mem {
+                    base: Base::Val(base),
+                    index,
+                    scale: 1,
+                    disp: 0,
+                };
+                let mut steps = 0;
+                while steps < 8 && parts.fold_address_once(&mut sum) {
+                    steps += 1;
+                }
+                (steps, sum)
+            });
+            let (steps, sum) = if ways[1].0 > ways[0].0 {
+                ways[1]
+            } else {
+                ways[0]
+            };
+            if steps > 0 {
+                ins.op = Op::Lea;
+                ins.args = [Arg::Mem(sum), Arg::None, Arg::None];
+                parts.changed = true;
+            }
+        }
+    }
+    parts.changed
+}
+
 fn root(same: &[Val], mut val: Val) -> Val {
     while val != NO_VAL && same[val as usize] != val {
         val = same[val as usize];
