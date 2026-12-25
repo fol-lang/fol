@@ -120,6 +120,11 @@ path = "test/native_runtime_math.rs"
 name = "native_optimizer"
 path = "test/native_optimizer.rs"
 
+# Types that hold more of themselves in containers.
+[[test]]
+name = "native_recursive_types"
+path = "test/native_recursive_types.rs"
+
 # Tasks, channels and mutexes in built programs.
 [[test]]
 name = "native_threads"
