@@ -60,13 +60,34 @@ Every path out of a scope is checked:
 | one `when` arm releases and another does not | refused — the join has no single answer |
 | a resource from outside a loop is released inside it | refused, unless every way back to the start puts a new one in its place — the second iteration would release it again |
 | a call returns one and nobody binds the result | refused |
-| released twice | refused by the ownership checker, at the first move |
+| released twice | refused by the ownership checker, at the second use |
+| given away without `[mov]` | refused — a linear value moves, whatever its fields are |
 | `[cpy]` or `[cln]` of one | refused — a duplicate owes a release nothing tracks |
 | captured by a closure or spawned task | refused — the obligation would leave the scope that owes it |
 | released inside `dfr` or `edf` | refused — those run at scope exit, with no caller for a failed release |
 
+The same holds for a value inside something else. A field of a generic record
+such as `Hold[Handle]`, the payload of a generic entry, an `err[Handle]`, a
+vector of such records, and the result of an `evt[Handle]` that is never awaited
+all owe the release:
+
+```fol
+var hold: Hold[Handle] = { item = { descriptor = 3 } };
+[fin]hold.item;          // without this line the scope ends holding 'hold.item'
+
+var work: evt[Handle] = open() | async;
+var opened: Handle = work | await;   // 'opened' owes the release now
+[fin]opened;
+```
+
+A channel cannot carry a linear value, because a message that nobody receives
+would be dropped with the channel. Pass the value to the task as an argument, or
+return it from the task.
+
 A **borrow** of a linear value carries no obligation, because the obligation
 stayed with the owner. `fun peek(h: Handle[bor]): int` is an ordinary routine.
+A place can be lent too: `owner[].descriptor` and a `[bor]` method on `owner[]`
+only look at the value and leave it with `owner`.
 An owned `lin` parameter is the opposite: the caller transferred the resource,
 so the routine now owes the release.
 

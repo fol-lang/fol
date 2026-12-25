@@ -1,0 +1,59 @@
+use std: pkg = {"std"};
+
+typ Tok()(lin): rec = { id: int };
+pro (Tok)end(): non = { .echo(self.id); return; };
+pro (Tok[bor])look(): non = { .echo(100 + self.id); return; };
+pro (Tok[mut, bor])step(): non = { self.id = self.id + 1; return; };
+pro[] tok(id: int): Tok = { return { id = id }; };
+pro[] kept(id: int): ptr[Tok] = { var made: Tok = tok(id); return [ref][mov]made; };
+
+typ Safe()(lin, fin): rec = { id: int };
+pro (Safe)finalize(): non = { .echo(1000 + self.id); return; };
+
+typ Slot(T): ent = { con FREE; con FULL: T; };
+typ Hold(T): rec = { item: T, count: int };
+
+pro[] hold(id: int): Hold[Tok] = { return { item = tok(id), count = 1 }; };
+pro[] finish(held: Hold[Tok]): non = { [mov]held.item.end(); return; };
+pro[] seen(held[bor]: Hold[Tok]): int = { return held.count; };
+
+pro[] ways(way: int): int / int = {
+    var held: Hold[Tok] = hold(way);
+    if (way == 1) { [mov]held.item.end(); report 9; } else {};
+    for (round in {1, 2}) {
+        var inner: Hold[Tok] = hold(10 + round);
+        [mov]inner.item.end();
+    };
+    finish([mov]held);
+    return 8;
+};
+
+pro[] main(): int = {
+    var held: Hold[Tok] = hold(1);
+    .echo(seen([bor]held));
+    [mov]held.item.end();
+    .echo(ways(1) || 7);
+    .echo(ways(2) || 7);
+
+    var slot: Slot[Tok] = Slot::FULL(tok(3));
+    when(slot) { is(Slot::FULL(inner)) { [mov]inner.end(); } * {} };
+    var free: Slot[Tok] = Slot::FREE;
+    var maybe: err[Tok] = tok(4);
+    when(maybe) { on(inner) { [mov]inner.end(); } * {} };
+
+    var owner: ptr[Tok] = kept(6);
+    owner[].look();
+    owner[].step();
+    .echo(owner[].id);
+    { var[mut, bor] view: Tok = owner[]; view.id = 8; };
+    var taken: Tok = owner[];
+    [mov]taken.end();
+
+    var shell: opt[ptr[Tok]] = kept(9);
+    .echo(shell[][].id);
+    when(shell) { on(inner) { inner[].end(); } * {} };
+
+    var safe: Hold[Safe] = { item = { id = 1 }, count = 1 };
+    [fin]safe.item;
+    return 0;
+};

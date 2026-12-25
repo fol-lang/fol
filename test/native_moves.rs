@@ -303,6 +303,62 @@ fn an_instance_cannot_lose_a_linear_value() {
     }
 }
 
+#[test]
+fn holders_of_linear_values_give_them_away() {
+    let printed = run_every_way("holders.fol").join(" ");
+    assert_eq!(printed, "1 1 1 7 11 12 2 8 3 4 106 7 8 9 9 1001");
+    assert_eq!(run("awaited.fol", &[]), ["5"]);
+    assert_eq!(run("awaited.fol", &["--release"]), ["5"]);
+}
+
+#[test]
+fn a_routine_cannot_lose_a_linear_value_in_a_holder() {
+    let ends = |place: &str| {
+        format!("the scope ends while still holding the linear resource '{place}'; release it with a consuming call or pass it on")
+    };
+    let may_end = |place: &str| {
+        format!("the scope may end while still holding the linear resource '{place}'; every path must release it or pass it on")
+    };
+    let queued = |channel: &str, message: &str| {
+        format!("the channel '{channel}' cannot carry '{message}', a linear resource: a message that nobody receives would be dropped without a release")
+    };
+    let discards = "'main' discards a linear resource; bind it so it can be released";
+    let states = "must state its operation: use '[mov]', '[cpy]', or '[cln]'";
+    let hold = "var h: Hold[Tok] = { item = [mov]t };";
+    let work = "[mov]t.end(); var e: evt[Tok] = tok() | async;";
+    for (body, reason) in [
+        (format!("{hold} return 0;"), ends("h.item")),
+        (format!("{hold} if (h.count == 1) {{ [mov]h.item.end(); }} else {{}}; return 0;"), may_end("h.item")),
+        (format!("{hold} h.item = tok(); [mov]h.item.end(); return 0;").replace("var h", "var[mut] h"), "assigning over 'h.item' would drop a linear resource".to_string()),
+        ("var h: Hold[Hold[Tok]] = { item = { item = [mov]t } }; return 0;".to_string(), ends("h.item.item")),
+        ("var s: Slot[Tok] = Slot::FULL([mov]t); return 0;".to_string(), ends("s")),
+        ("var s: err[Tok] = [mov]t; return 0;".to_string(), ends("s")),
+        ("var s: vec[Hold[Tok]] = {{ item = [mov]t }}; return 0;".to_string(), ends("s")),
+        ("[mov]t.end(); hold(); return 0;".to_string(), discards.to_string()),
+        ("[mov]t.end(); tok() | async; return 0;".to_string(), discards.to_string()),
+        (format!("{work} return 0;"), ends("e")),
+        (format!("{work} if (1 == 1) {{ var d: Tok = e | await; [mov]d.end(); }} else {{}}; return 0;"), may_end("e")),
+        ("[mov]t.end(); var c: chn[Tok]; return 0;".to_string(), queued("c", "Tok")),
+        ("[mov]t.end(); var c: chn[Hold[Tok]]; return 0;".to_string(), queued("c", "Hold[Tok]")),
+        ("var u: Tok = t; [mov]t.end(); [mov]u.end(); return 0;".to_string(), states.to_string()),
+        ("eat(t); [mov]t.end(); return 0;".to_string(), states.to_string()),
+        (format!("{hold} drop([mov]h); return 0;\n}};\npro[] drop(d: Hold[Tok]): non = {{ return;"), ends("d.item")),
+        ("take([bor]t); [mov]t.end(); return 0;\n};\npro[] take(d[bor]: Tok): non = { var u: Tok = d; [mov]u.end(); return;".to_string(), "cannot be transferred out of borrow binding 'd'".to_string()),
+    ] {
+        let source = linear_program(&format!("var t: Tok = {{ id = 1 }}; {body}"))
+            .replace("item: T }", "item: T, count: int }")
+            .replace("[mov]t }", "[mov]t, count = 1 }")
+            .replace("{ item = [mov]t, count = 1 } }", "{ item = [mov]t, count = 1 }, count = 1 }")
+            + "pro[] tok(): Tok = { return { id = 2 }; };\n\
+               pro[] hold(): Hold[Tok] = { return { item = tok(), count = 1 }; };\n";
+        for command in ["check", "build"] {
+            let message = refusal(&source, command);
+            assert!(message.contains(&reason), "{body}: {message}");
+            assert!(message.contains("O1001"), "{body}: {message}");
+        }
+    }
+}
+
 /// A program with a linear type, whose `main` starts with `body`.
 fn linear_program(body: &str) -> String {
     format!(
