@@ -1,0 +1,137 @@
+use std: pkg = {"std"};
+
+typ BankError: ent = {
+    con NoAccount: int;
+    con Insufficient: Shortfall;
+    con Frozen: str;
+    con BadAmount;
+};
+
+typ Shortfall: rec = { needed: int, available: int };
+
+typ Account: rec = {
+    id: int,
+    owner: str,
+    balance: int,
+    frozen: bol = false,
+    history: vec[Entry],
+};
+
+typ Entry: rec = { kind: str, amount: int, after: int };
+
+typ Bank: rec = {
+    accounts: vec[Account],
+    fees: int,
+};
+
+fun[] explain(problem: BankError): str = {
+    when (problem) {
+        is (BankError::NoAccount(id)) { return "no account " + std::fmt::int_to_str(id); }
+        is (BankError::Insufficient(gap)) {
+            return "needs " + std::fmt::int_to_str(gap.needed) + " but has " + std::fmt::int_to_str(gap.available);
+        }
+        is (BankError::Frozen(owner)) { return owner + " is frozen"; }
+        is (BankError::BadAmount) { return "bad amount"; }
+    };
+};
+
+fun (Bank[bor])find(id: int): int / BankError = {
+    var[mut] index: int = 0;
+    while (index < .len(self.accounts)) {
+        if (self.accounts[index].id == id) { return index; };
+        index = index + 1;
+    };
+    report BankError::NoAccount(id);
+};
+
+pro (Bank[mut, bor])open(owner: str, balance: int): int = {
+    var id: int = 100 + .len(self.accounts);
+    self.accounts.push({ id = id, owner = owner, balance = balance, history = {} });
+    return id;
+};
+
+pro (Bank[mut, bor])deposit(id: int, amount: int): int / BankError = {
+    if (amount <= 0) { report BankError::BadAmount; };
+    var pos: int = self.find(id) || report;
+    self.accounts[pos].balance = self.accounts[pos].balance + amount;
+    var after: int = self.accounts[pos].balance;
+    self.accounts[pos].history.push({ kind = "in", amount = amount, after = after });
+    return after;
+};
+
+pro (Bank[mut, bor])withdraw(id: int, amount: int): int / BankError = {
+    if (amount <= 0) { report BankError::BadAmount; };
+    var pos: int = self.find(id) || report;
+    var account: Account = self.accounts[pos];
+    if (account.frozen) { report BankError::Frozen(account.owner); };
+    if (account.balance < amount) {
+        report BankError::Insufficient({ needed = amount, available = account.balance });
+    };
+    self.accounts[pos].balance = account.balance - amount;
+    self.accounts[pos].history.push({ kind = "out", amount = amount, after = account.balance - amount });
+    return account.balance - amount;
+};
+
+pro (Bank[mut, bor])transfer(from: int, to: int, amount: int): int / BankError = {
+    var target: int = self.find(to) || report;
+    var fee: int = std::math::div_ceil(amount, 100);
+    var left: int = self.withdraw(from, amount + fee) || report;
+    var gained: int = self.deposit(to, amount) || report;
+    self.fees = self.fees + fee;
+    return gained;
+};
+
+pro (Bank[mut, bor])freeze(id: int): bol = {
+    var pos: int = self.find(id) || 0 - 1;
+    if (pos < 0) { return false; };
+    self.accounts[pos].frozen = true;
+    return true;
+};
+
+fun (Bank[bor])total(): int = {
+    var[mut] sum: int = self.fees;
+    for (account in self.accounts) { sum = sum + account.balance; };
+    return sum;
+};
+
+pro[] attempt(label: str, bank[mut, bor]: Bank, from: int, to: int, amount: int): non = {
+    var[mut] text: str = "ok";
+    var gained: int = bank.transfer(from, to, amount) || on (problem) {
+        text = explain(problem);
+        0;
+    };
+    std::io::echo_str(label + ": " + text);
+    return;
+};
+
+pro[] main(): int = {
+    var[mut] bank: Bank = { accounts = {}, fees = 0 };
+    var ada: int = bank.open("ada", 10000);
+    var bob: int = bank.open("bob", 500);
+    var cyd: int = bank.open("cyd", 0);
+    var before: int = bank.total();
+
+    attempt("rent", [mut, bor]bank, ada, bob, 2500);
+    attempt("lunch", [mut, bor]bank, bob, cyd, 1250);
+    attempt("too much", [mut, bor]bank, cyd, ada, 5000);
+    attempt("ghost", [mut, bor]bank, ada, 999, 10);
+    attempt("negative", [mut, bor]bank, ada, bob, 0 - 5);
+    std::io::echo_bool(bank.freeze(bob));
+    std::io::echo_bool(bank.freeze(42));
+    attempt("frozen", [mut, bor]bank, bob, ada, 1);
+
+    var balance: int = bank.deposit(cyd, 50) || on (problem) { 0; };
+    std::io::echo_int(balance);
+    std::io::echo_bool(check(bank.deposit(cyd, 0)));
+    std::io::echo_int(bank.total() - before);
+
+    for (account in bank.accounts) {
+        std::io::echo_str(account.owner + " " + std::fmt::int_to_str(account.balance));
+        for (entry in account.history) {
+            std::io::echo_str("  " + entry.kind + " " + std::fmt::int_to_str(entry.amount)
+                + " -> " + std::fmt::int_to_str(entry.after));
+        };
+    };
+    std::io::echo_int(bank.fees);
+    return 0;
+};

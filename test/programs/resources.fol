@@ -1,0 +1,136 @@
+use std: pkg = {"std"};
+
+typ Handle()(fin): rec = { id: int, name: str };
+
+pro (Handle)finalize(): non = {
+    std::io::echo_str("close " + self.name + "#" + std::fmt::int_to_str(self.id));
+    return;
+};
+
+typ Ticket()(lin, fin): rec = { seat: int };
+
+pro (Ticket)finalize(): non = {
+    std::io::echo_str("refund seat " + std::fmt::int_to_str(self.seat));
+    return;
+};
+
+fun (Ticket)redeem(): int / str = {
+    if (self.seat < 0) { report "invalid seat"; };
+    return self.seat * 10;
+};
+
+typ Session: rec = { user: str, log_file: Handle, socket: Handle };
+
+typ Pool: rec = { idle: opt[Handle], made: int };
+
+typ Taken: rec = { pool: Pool, handle: Handle };
+
+pro[] acquire(pool: Pool): Taken = {
+    var made: int = pool.made;
+    var[mut] rest: Pool = [mov]pool;
+    when ([mov]rest.idle) {
+        on (handle) {
+            return { pool = { idle = nil, made = made }, handle = [mov]handle };
+        }
+        * {
+            return {
+                pool = { idle = nil, made = made + 1 },
+                handle = { id = made + 1, name = "pooled" },
+            };
+        }
+    };
+};
+
+pro (Pool[mut, bor])release(handle: Handle): non = {
+    self.idle = [mov]handle;
+    return;
+};
+
+pro[] open(id: int, name: str): Handle / str = {
+    if (id == 13) { report "cannot open " + name; };
+    std::io::echo_str("open " + name + "#" + std::fmt::int_to_str(id));
+    return { id = id, name = name };
+};
+
+pro[] start(user: str, id: int): Session / str = {
+    var log_file: Handle = open(id, user + ".log") || report;
+    var socket: Handle = open(id + 1, user + ".sock") || report;
+    return { user = user, log_file = [mov]log_file, socket = [mov]socket };
+};
+
+pro[] visit(user: str, id: int): int / str = {
+    var session: Session = start(user, id) || report;
+    std::io::echo_str("hello " + session.user);
+    return .len(session.user);
+};
+
+pro[] describe(handle[bor]: Handle): str = {
+    return handle.name + "/" + std::fmt::int_to_str(handle.id);
+};
+
+pro[] use_pool(): int = {
+    var[mut] pool: Pool = { idle = nil, made = 0 };
+    {
+        var[mut] taken: Taken = acquire([mov]pool);
+        var first: Handle = [mov]taken.handle;
+        var[mut] again: Taken = acquire([mov]taken.pool);
+        var second: Handle = [mov]again.handle;
+        pool = [mov]again.pool;
+        std::io::echo_str(describe([bor]first) + " " + describe([bor]second));
+        pool.release([mov]first);
+        std::io::echo_str("block ends");
+    };
+    var[mut] last: Taken = acquire([mov]pool);
+    var third: Handle = [mov]last.handle;
+    pool = [mov]last.pool;
+    std::io::echo_str("third is " + describe([bor]third));
+    pool.release([mov]third);
+    return pool.made;
+};
+
+pro[] sell(seats: int): int = {
+    var[mut] income: int = 0;
+    var[mut] seat: int = 0 - 1;
+    while (seat < seats) {
+        var ticket: Ticket = { seat = seat };
+        if (seat % 2 == 0) {
+            income = income + ([mov]ticket.redeem() || 0);
+        } else if (seat < 0) {
+            income = income + ([mov]ticket.redeem() || on (reason) {
+                std::io::echo_str("refused: " + reason);
+                0 - 1;
+            });
+        } else {
+            [fin]ticket;
+        };
+        seat = seat + 1;
+    };
+    return income;
+};
+
+pro[] nested(depth: int): int = {
+    var here: Handle = { id = depth, name = "level" };
+    if (depth == 0) { return 0; };
+    dfr[depth[cpy]] { std::io::echo_str("leave " + std::fmt::int_to_str(depth)); };
+    return nested(depth - 1) + here.id;
+};
+
+pro[] main(): int = {
+    var length: int = visit("ada", 1) || 0;
+    std::io::echo_int(length);
+    var failed: int = visit("bob", 12) || on (reason) {
+        std::io::echo_str("error: " + reason);
+        0;
+    };
+    std::io::echo_int(failed);
+    std::io::echo_int(use_pool());
+    std::io::echo_int(sell(4));
+    std::io::echo_int(nested(3));
+    var[mut] current: Handle = { id = 100, name = "old" };
+    current = { id = 101, name = "new" };
+    std::io::echo_str("after swap");
+    var maybe: opt[Handle] = { id = 102, name = "maybe" };
+    when ([bor]maybe) { on (handle) { std::io::echo_int(handle.id); } * {} };
+    std::io::echo_str("end");
+    return 0;
+};

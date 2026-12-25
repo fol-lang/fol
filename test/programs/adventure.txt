@@ -1,0 +1,44 @@
+> look
+you see lamp, rope
+> take gold
+no gold here
+> take lamp
+taken: lamp
+> go south
+you are in the cellar
+> take key
+it is too dark
+> Use Lamp
+light
+> take key
+taken: key
+> go east
+the vault is locked
+> use key
+click
+> go east
+you are in the vault
+> take gold
+taken: gold
+> look
+nothing here
+> dance wildly now
+cannot 'dance wildly now'
+> go up
+cannot 'go up'
+> go west
+you are in the cellar
+> go north
+you are in the hall
+> go north
+you are in the garden
+> use rope
+you have no rope
+> go west
+you are in the outside
+> look
+nothing here
+> quit
+lamp+key+gold
+6
+exit 0

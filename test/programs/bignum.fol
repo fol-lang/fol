@@ -1,0 +1,166 @@
+use std: pkg = {"std"};
+
+typ Big: rec = { digits: vec[int], negative: bol };
+typ Ratio: rec = { top: int, bottom: int };
+
+con BASE: int = 10000;
+
+fun[] trimmed(digits: vec[int], negative: bol): Big = {
+    var[mut] kept: vec[int] = digits;
+    while (.len(kept) > 1 and kept[.len(kept) - 1] == 0) { var gone: opt[int] = kept.pop(); };
+    var zero: bol = .len(kept) == 1 and kept[0] == 0;
+    return { digits = kept, negative = negative and not zero };
+};
+
+fun[] big(value: int): Big = {
+    var[mut] rest: int = .abs(value);
+    var[mut] digits: vec[int] = { rest % BASE };
+    rest = rest / BASE;
+    while (rest > 0) { digits.push(rest % BASE); rest = rest / BASE; };
+    return trimmed(digits, value < 0);
+};
+
+fun[] digit(value: Big, index: int): int = {
+    if (index < .len(value.digits)) { return value.digits[index]; };
+    return 0;
+};
+
+fun[] compare_size(left, right: Big): int = {
+    if (.len(left.digits) != .len(right.digits)) { return .len(left.digits) - .len(right.digits); };
+    var[mut] index: int = .len(left.digits) - 1;
+    while (index >= 0) {
+        if (left.digits[index] != right.digits[index]) { return left.digits[index] - right.digits[index]; };
+        index = index - 1;
+    };
+    return 0;
+};
+
+fun[] add_sizes(left, right: Big): vec[int] = {
+    var[mut] out: vec[int] = {};
+    var[mut] carry: int = 0;
+    var[mut] index: int = 0;
+    while (index < .max(.len(left.digits), .len(right.digits)) or carry > 0) {
+        var sum: int = digit(left, index) + digit(right, index) + carry;
+        out.push(sum % BASE);
+        carry = sum / BASE;
+        index = index + 1;
+    };
+    return out;
+};
+
+fun[] subtract_sizes(large, small: Big): vec[int] = {
+    var[mut] out: vec[int] = {};
+    var[mut] borrow: int = 0;
+    for (index in std::vecs::range_int(0, .len(large.digits))) {
+        var[mut] difference: int = digit(large, index) - digit(small, index) - borrow;
+        borrow = 0;
+        if (difference < 0) { difference = difference + BASE; borrow = 1; };
+        out.push(difference);
+    };
+    return out;
+};
+
+fun (Big)plus(other: Big): Big = {
+    if (self.negative == other.negative) { return trimmed(add_sizes(self, other), self.negative); };
+    if (compare_size(self, other) >= 0) { return trimmed(subtract_sizes(self, other), self.negative); };
+    return trimmed(subtract_sizes(other, self), other.negative);
+};
+
+fun (Big)negated(): Big = { return trimmed(self.digits, not self.negative); };
+fun (Big)minus(other: Big): Big = { return self.plus(other.negated()); };
+
+fun (Big)times(other: Big): Big = {
+    var[mut] out: vec[int] = std::vecs::fill(.len(self.digits) + .len(other.digits), 0);
+    for (row in std::vecs::range_int(0, .len(self.digits))) {
+        var[mut] carry: int = 0;
+        for (col in std::vecs::range_int(0, .len(other.digits))) {
+            var sum: int = out[row + col] + self.digits[row] * other.digits[col] + carry;
+            out[row + col] = sum % BASE;
+            carry = sum / BASE;
+        };
+        out[row + .len(other.digits)] = out[row + .len(other.digits)] + carry;
+    };
+    return trimmed(out, self.negative != other.negative);
+};
+
+fun (Big)text(): str = {
+    var[mut] out: str = std::fmt::int_to_str(self.digits[.len(self.digits) - 1]);
+    var[mut] index: int = .len(self.digits) - 2;
+    while (index >= 0) { out = out + std::fmt::pad_int(self.digits[index], 4); index = index - 1; };
+    if (self.negative) { return "-" + out; };
+    return out;
+};
+
+fun[] parse_big(text: str): Big / str = {
+    var[mut] value: Big = big(0);
+    var negative: bol = std::strn::starts_with(text, "-");
+    var[mut] index: int = 0;
+    if (negative) { index = 1; };
+    if (index == .len(text)) { report "no digits"; };
+    while (index < .len(text)) {
+        var next: int = std::strn::byte_at(text, index) - 48;
+        if (next < 0 or next > 9) { report "bad digit at " + std::fmt::int_to_str(index); };
+        value = value.times(big(10)).plus(big(next));
+        index = index + 1;
+    };
+    if (negative) { return value.negated(); };
+    return value;
+};
+
+fun[] factorial(n: int): Big = {
+    if (n < 2) { return big(1); };
+    return factorial(n - 1).times(big(n));
+};
+
+fun[] fibonacci(n: int): Big = {
+    var[mut] now: Big = big(0);
+    var[mut] next: Big = big(1);
+    for (step in std::vecs::range_int(0, n)) {
+        var sum: Big = now.plus(next);
+        now = next;
+        next = sum;
+    };
+    return now;
+};
+
+fun[] ratio(top, bottom: int): Ratio / str = {
+    if (bottom == 0) { report "division by zero"; };
+    var common: int = std::nums::gcd(.abs(top), .abs(bottom)) * std::nums::sign_int(bottom);
+    return { top = top / common, bottom = bottom / common };
+};
+
+fun[] zero_ratio(): Ratio = { return { top = 0, bottom = 1 }; };
+
+fun (Ratio)add(other: Ratio): Ratio / str = {
+    return ratio(self.top * other.bottom + other.top * self.bottom, self.bottom * other.bottom) || report;
+};
+
+fun (Ratio)text(): str = { return std::fmt::int_to_str(self.top) + "/" + std::fmt::int_to_str(self.bottom); };
+
+fun[] harmonic(n: int): Ratio / str = {
+    var[mut] sum: Ratio = { top = 0, bottom = 1 };
+    for (k in std::vecs::range_int(1, n + 1)) {
+        var part: Ratio = ratio(1, k) || report;
+        sum = sum.add(part) || report;
+    };
+    return sum;
+};
+
+pro[] main(): int = {
+    std::io::echo_str(factorial(25).text());
+    std::io::echo_str(fibonacci(100).text());
+    var huge: Big = parse_big("123456789012345678901234567890") || big(0);
+    std::io::echo_str(huge.times(huge).text());
+    std::io::echo_str(huge.minus(huge.plus(big(1))).text());
+    std::io::echo_str(big(10000).minus(big(1)).text() + " " + big(-20000).plus(big(5)).text());
+    std::io::echo_str(huge.minus(huge).text());
+    var bad: Big = parse_big("12x4") || on (reason) { std::io::echo_str(reason); big(-1); };
+    std::io::echo_str(bad.text());
+    var sum: Ratio = harmonic(10) || zero_ratio();
+    std::io::echo_str(sum.text());
+    var half: Ratio = ratio(-3, -6) || zero_ratio();
+    var third: Ratio = ratio(1, -3) || zero_ratio();
+    std::io::echo_str((half.add(third) || half).text());
+    var none: Ratio = ratio(1, 0) || on (reason) { std::io::echo_str(reason); return 4; };
+    return 0;
+};

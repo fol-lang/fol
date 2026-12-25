@@ -1,0 +1,159 @@
+use std: pkg = {"std"};
+
+typ Vec2: rec = { x: flt, y: flt };
+
+typ Kind: ent = { con Player; con Enemy: int; con Bullet: Vec2; con Wall; };
+
+typ Entity: rec = {
+    id: int,
+    kind: Kind,
+    position: Vec2,
+    velocity: Vec2,
+    health: int = 100,
+    alive: bol = true,
+};
+
+typ World: rec = {
+    entities: vec[Entity],
+    next_id: int,
+    events: vec[str],
+    time: flt,
+};
+
+fun[] add(a, b: Vec2): Vec2 = { return { x = a.x + b.x, y = a.y + b.y }; };
+fun[] scale(a: Vec2, k: flt): Vec2 = { return { x = a.x * k, y = a.y * k }; };
+fun[] distance(a, b: Vec2): flt = {
+    var dx: flt = a.x - b.x;
+    var dy: flt = a.y - b.y;
+    return .sqrt(dx * dx + dy * dy);
+};
+
+fun[] kind_name(kind: Kind): str = {
+    when (kind) {
+        is (Kind::Player) { return "player"; }
+        is (Kind::Enemy(level)) { return "enemy" + std::fmt::int_to_str(level); }
+        is (Kind::Bullet(_)) { return "bullet"; }
+        is (Kind::Wall) { return "wall"; }
+    };
+};
+
+pro (World[mut, bor])spawn(kind: Kind, position: Vec2, velocity: Vec2): int = {
+    var id: int = self.next_id;
+    self.next_id = id + 1;
+    self.entities.push({ id = id, kind = kind, position = position, velocity = velocity });
+    return id;
+};
+
+fun (World[bor])index_of(id: int): opt[int] = {
+    var[mut] index: int = 0;
+    for (entity in self.entities) {
+        if (entity.id == id) { return index; };
+        index = index + 1;
+    };
+    return nil;
+};
+
+pro (World[mut, bor])hurt(index: int, amount: int): non = {
+    self.entities[index].health = self.entities[index].health - amount;
+    if (self.entities[index].health <= 0 and self.entities[index].alive) {
+        self.entities[index].alive = false;
+        self.events.push(kind_name(self.entities[index].kind) + " died");
+    };
+    return;
+};
+
+pro (World[mut, bor])move_all(delta: flt): non = {
+    var[mut] index: int = 0;
+    while (index < .len(self.entities)) {
+        var entity: Entity = self.entities[index];
+        self.entities[index].position = add(entity.position, scale(entity.velocity, delta));
+        when (entity.kind) {
+            is (Kind::Bullet(start)) {
+                if (distance(start, self.entities[index].position) > 10.0) {
+                    self.entities[index].alive = false;
+                };
+            }
+            * {}
+        };
+        index = index + 1;
+    };
+    self.time = self.time + delta;
+    return;
+};
+
+pro (World[mut, bor])collide(): non = {
+    var[mut] a: int = 0;
+    while (a < .len(self.entities)) {
+        var[mut] b: int = a + 1;
+        while (b < .len(self.entities)) {
+            var left: Entity = self.entities[a];
+            var right: Entity = self.entities[b];
+            if (left.alive and right.alive and distance(left.position, right.position) < 1.0) {
+                when (left.kind) {
+                    is (Kind::Bullet(_)) { self.entities[a].alive = false; self.hurt(b, 60); }
+                    is (Kind::Enemy(level)) {
+                        when (right.kind) {
+                            is (Kind::Bullet(_)) { self.entities[b].alive = false; self.hurt(a, 60 - level * 10); }
+                            is (Kind::Player) { self.hurt(b, level * 5); }
+                            * {}
+                        };
+                    }
+                    is (Kind::Player) {
+                        when (right.kind) { is (Kind::Enemy(level)) { self.hurt(a, level * 5); } * {} };
+                    }
+                    is (Kind::Wall) {}
+                };
+            };
+            b = b + 1;
+        };
+        a = a + 1;
+    };
+    return;
+};
+
+pro (World[mut, bor])sweep(): int = {
+    var[mut] kept: vec[Entity] = {};
+    var before: int = .len(self.entities);
+    for (entity in self.entities) {
+        if (entity.alive) { kept.push(entity); };
+    };
+    self.entities = kept;
+    return before - .len(self.entities);
+};
+
+pro[] main(): int = {
+    var[mut] world: World = { entities = {}, next_id = 1, events = {}, time = 0.0 };
+    var still: Vec2 = { x = 0.0, y = 0.0 };
+    var player: int = world.spawn(Kind::Player, still, { x = 1.0, y = 0.0 });
+    var weak_enemy: int = world.spawn(Kind::Enemy(1), { x = 5.0, y = 0.0 }, { x = -0.5, y = 0.0 });
+    var strong: int = world.spawn(Kind::Enemy(4), { x = 0.0, y = 9.0 }, still);
+    var wall: int = world.spawn(Kind::Wall, { x = 0.0, y = -5.0 }, still);
+    var[mut] step: int = 0;
+    var[mut] removed: int = 0;
+    while (step < 24) {
+        if (step % 4 == 0) {
+            var place: opt[int] = world.index_of(player);
+            when (place) {
+                on (index) {
+                    var from: Vec2 = world.entities[index].position;
+                    world.spawn(Kind::Bullet(from), from, { x = 6.0, y = 0.0 });
+                    world.spawn(Kind::Bullet(from), from, { x = 0.0, y = 8.0 });
+                }
+                * {}
+            };
+        };
+        world.move_all(0.25);
+        world.collide();
+        removed = removed + world.sweep();
+        step = step + 1;
+    };
+    for (entity in world.entities) {
+        std::io::echo_str(kind_name(entity.kind) + " " + std::fmt::int_to_str(entity.health) + " "
+            + std::fmt::float_to_str(entity.position.x, 2) + "," + std::fmt::float_to_str(entity.position.y, 2));
+    };
+    for (event in world.events) { std::io::echo_str(event); };
+    std::io::echo_int(removed);
+    std::io::echo_str(std::fmt::float_to_str(world.time, 2));
+    when (world.index_of(weak_enemy)) { on (index) { std::io::echo_int(index); } * { std::io::echo_str("weak enemy gone"); } };
+    return .len(world.entities);
+};

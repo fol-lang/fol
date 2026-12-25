@@ -1,0 +1,196 @@
+use std: pkg = {"std"};
+
+typ Direction: ent = { con North; con South; con East; con West; };
+
+typ Room: ent = { con Hall; con Cellar; con Garden; con Vault; con Outside; };
+
+typ Command: ent = {
+    con Go: Direction;
+    con Take: str;
+    con Use: str;
+    con Look;
+    con Quit;
+    con Unknown: str;
+};
+
+typ Player: rec = {
+    room: Room,
+    bag: vec[str],
+    moves: int = 0,
+    lamp: bol = false,
+};
+
+typ World: rec = {
+    player: Player,
+    things: map[str, str],
+    vault_open: bol,
+};
+
+fun[] room_name(room: Room): str = {
+    return when (room) {
+        is (Room::Hall) -> "hall";
+        is (Room::Cellar) -> "cellar";
+        is (Room::Garden) -> "garden";
+        is (Room::Vault) -> "vault";
+        is (Room::Outside) -> "outside";
+        * -> "nowhere";
+    };
+};
+
+fun[] parse_direction(word: str): opt[Direction] = {
+    when (word) {
+        is ("north") { return Direction::North; }
+        is ("south") { return Direction::South; }
+        is ("east") { return Direction::East; }
+        is ("west") { return Direction::West; }
+        * { return nil; }
+    };
+};
+
+fun[] parse_command(line: str): Command = {
+    var words: vec[str] = std::strn::split(std::strn::trim(std::strn::to_lower(line)), " ");
+    if (.len(words) == 1) {
+        when (words[0]) {
+            is ("look") { return Command::Look; }
+            is ("quit") { return Command::Quit; }
+            * { return Command::Unknown(line); }
+        };
+    };
+    if (.len(words) == 2) {
+        when (words[0]) {
+            is ("go") {
+                var direction: opt[Direction] = parse_direction(words[1]);
+                when (direction) {
+                    on (way) { return Command::Go(way); }
+                    * { return Command::Unknown(line); }
+                };
+            }
+            is ("take") { return Command::Take(words[1]); }
+            is ("use") { return Command::Use(words[1]); }
+            * {}
+        };
+    };
+    return Command::Unknown(line);
+};
+
+fun[] neighbour(room: Room, way: Direction): opt[Room] = {
+    when (room) {
+        is (Room::Hall) {
+            when (way) {
+                is (Direction::North) { return Room::Garden; }
+                is (Direction::South) { return Room::Cellar; }
+                * { return nil; }
+            };
+        }
+        is (Room::Cellar) {
+            when (way) {
+                is (Direction::North) { return Room::Hall; }
+                is (Direction::East) { return Room::Vault; }
+                * { return nil; }
+            };
+        }
+        is (Room::Garden) {
+            when (way) {
+                is (Direction::South) { return Room::Hall; }
+                is (Direction::West) { return Room::Outside; }
+                * { return nil; }
+            };
+        }
+        is (Room::Vault) {
+            when (way) { is (Direction::West) { return Room::Cellar; } * { return nil; } };
+        }
+        is (Room::Outside) { return nil; }
+    };
+};
+
+fun (Player[bor])carries(thing: str): bol = {
+    return std::vecs::contains(self.bag, thing);
+};
+
+pro (World[mut, bor])go(way: Direction): str = {
+    var target: opt[Room] = neighbour(self.player.room, way);
+    when (target) {
+        on (room) {
+            if (room_name(room) == "vault" and not self.vault_open) {
+                return "the vault is locked";
+            };
+            self.player.room = room;
+            self.player.moves = self.player.moves + 1;
+            return "you are in the " + room_name(room);
+        }
+        * { return "there is a wall"; }
+    };
+};
+
+pro (World[mut, bor])take(thing: str): str = {
+    var place: opt[str] = self.things.get(thing);
+    when (place) {
+        on (room) {
+            if (room != room_name(self.player.room)) { return "no " + thing + " here"; };
+            if (room == "cellar" and not self.player.lamp) { return "it is too dark"; };
+            self.player.bag.push(thing);
+            var old: opt[str] = self.things.remove(thing);
+            return "taken: " + thing;
+        }
+        * { return "what is a " + thing + "?"; }
+    };
+};
+
+pro (World[mut, bor])use_thing(thing: str): str = {
+    if (not self.player.carries(thing)) { return "you have no " + thing; };
+    if (thing == "lamp") {
+        self.player.lamp = not self.player.lamp;
+        return when (self.player.lamp) { is true -> "light"; * -> "dark"; };
+    };
+    if (thing == "key" and room_name(self.player.room) == "cellar") {
+        self.vault_open = true;
+        return "click";
+    };
+    return "nothing happens";
+};
+
+pro (World[mut, bor])step(command: Command): opt[str] = {
+    when (command) {
+        is (Command::Go(way)) { return self.go(way); }
+        is (Command::Take(thing)) { return self.take(thing); }
+        is (Command::Use(thing)) { return self.use_thing(thing); }
+        is (Command::Look) {
+            var[mut] seen: vec[str] = {};
+            for (thing in self.things.keys()) {
+                if (self.things[thing] == room_name(self.player.room)) { seen.push(thing); };
+            };
+            if (.len(seen) == 0) { return "nothing here"; };
+            return "you see " + std::strn::join(seen, ", ");
+        }
+        is (Command::Quit) { return nil; }
+        is (Command::Unknown(line)) { return "cannot '" + line + "'"; }
+    };
+};
+
+pro[] main(): int = {
+    var[mut] world: World = {
+        player = { room = Room::Hall, bag = {} },
+        things = { {"lamp", "hall"}, {"key", "cellar"}, {"gold", "vault"}, {"rope", "hall"} },
+        vault_open = false,
+    };
+    var script: vec[str] = {
+        "look", "take gold", "take lamp", "go south", "take key", "Use Lamp", "take key",
+        "go east", "use key", "go east", "take gold", "look", "dance wildly now", "go up",
+        "go west", "go north", "go north", "use rope", "go west", "look", "quit", "look",
+    };
+    var[mut] running: bol = true;
+    var[mut] index: int = 0;
+    while (running and index < .len(script)) {
+        std::io::write("> " + script[index] + "\n");
+        var answer: opt[str] = world.step(parse_command(script[index]));
+        when (answer) {
+            on (text) { std::io::write(text + "\n"); }
+            * { running = false; }
+        };
+        index = index + 1;
+    };
+    std::io::echo_str(std::strn::join(world.player.bag, "+"));
+    std::io::echo_int(world.player.moves);
+    if (world.player.carries("gold")) { return 0; };
+    return 1;
+};

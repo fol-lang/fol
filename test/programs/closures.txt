@@ -1,0 +1,9 @@
+3 9 15 21
+40 100 160 220
+20
+2 4 8 10 14 16 20
+63
+1 2 fizz 4 buzz fizz 7 8 fizz buzz 11 fizz 13 14 fizzbuzz
+1.414214
+no step nothing
+exit 22

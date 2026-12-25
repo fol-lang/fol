@@ -1,0 +1,152 @@
+use std: pkg = {"std"};
+
+std describe: pro = {
+    fun label(): str;
+    fun weight(): int;
+};
+
+typ Stack(T): rec = { items: vec[T] };
+typ Pair(A, B): rec = { first: A, second: B };
+typ Queue(T): rec = { front: vec[T], back: vec[T] };
+
+fun[] empty_stack(T: clone)(sample: T): Stack[T] = {
+    var none: vec[T] = {};
+    return { items = none };
+};
+
+pro (Stack[T][mut, bor])push(T: clone)(item: T): int = {
+    self.items.push(item);
+    return .len(self.items);
+};
+
+pro (Stack[T][mut, bor])pop(T: clone)(): opt[T] = {
+    return self.items.pop();
+};
+
+fun (Stack[T][bor])size(T: clone)(): int = { return .len(self.items); };
+
+fun (Stack[T][bor])top(T: clone)(fallback: T): T = {
+    if (.len(self.items) == 0) { return fallback; };
+    return self.items[.len(self.items) - 1];
+};
+
+pro (Queue[T][mut, bor])enqueue(T: clone)(item: T): non = {
+    self.back.push(item);
+    return;
+};
+
+pro (Queue[T][mut, bor])dequeue(T: clone)(): opt[T] = {
+    if (.len(self.front) == 0) {
+        while (.len(self.back) > 0) {
+            var moved: opt[T] = self.back.pop();
+            self.front.push(moved[]);
+        };
+    };
+    return self.front.pop();
+};
+
+fun[] swap_pair(A: clone, B: clone)(pair: Pair[A, B]): Pair[B, A] = {
+    return { first = pair.second, second = pair.first };
+};
+
+fun[] zip(A: clone, B: clone)(left: vec[A], right: vec[B]): vec[Pair[A, B]] = {
+    var[mut] out: vec[Pair[A, B]] = {};
+    var[mut] index: int = 0;
+    while (index < .len(left) and index < .len(right)) {
+        var pair: Pair[A, B] = { first = left[index], second = right[index] };
+        out.push(pair);
+        index = index + 1;
+    };
+    return out;
+};
+
+fun[] largest(T: ord + clone)(values: vec[T], start: T): T = {
+    var[mut] best: T = start;
+    for (value in values) {
+        if (value > best) { best = value; };
+    };
+    return best;
+};
+
+fun[] group_by_length(words: vec[str]): map[int, vec[str]] = {
+    var[mut] groups: map[int, vec[str]] = {};
+    for (word in words) {
+        var[mut] group: vec[str] = {};
+        var known: opt[vec[str]] = groups.get(.len(word));
+        when (known) { on (members) { group = members; } * {} };
+        group.push(word);
+        var old: opt[vec[str]] = groups.insert(.len(word), group);
+    };
+    return groups;
+};
+
+typ Apple()(describe): rec = { grams: int };
+typ Crate()(describe): rec = { apples: vec[Apple], tag: str };
+
+fun (Apple)label(): str = { return "apple"; };
+fun (Apple)weight(): int = { return self.grams; };
+fun (Crate)label(): str = { return "crate " + self.tag; };
+fun (Crate)weight(): int = {
+    var[mut] sum: int = 500;
+    for (apple in self.apples) { sum = sum + apple.weight(); };
+    return sum;
+};
+
+fun[] heavier(A: describe + clone, B: describe + clone)(left: A, right: B): str = {
+    if (left.weight() >= right.weight()) { return left.label(); };
+    return right.label();
+};
+
+fun[] total_weight(T: describe + clone)(things: vec[T]): int = {
+    var[mut] sum: int = 0;
+    for (thing in things) { sum = sum + thing.weight(); };
+    return sum;
+};
+
+pro[] main(): int = {
+    var[mut] numbers: Stack[int] = empty_stack(0);
+    for (n in { 3, 1, 4, 1, 5, 9 }) { numbers.push(n * n); };
+    std::io::echo_int(numbers.size());
+    std::io::echo_int(numbers.top(0));
+    var popped: opt[int] = numbers.pop();
+    std::io::echo_int(popped[] + numbers.size());
+
+    var[mut] words: Stack[str] = empty_stack("");
+    words.push("alpha");
+    words.push("beta");
+    std::io::echo_str(words.top("none"));
+    var first: opt[str] = words.pop();
+    var second: opt[str] = words.pop();
+    std::io::echo_str(words.top("none"));
+    when (words.pop()) { on (word) { std::io::echo_str("odd " + word); } * { std::io::echo_str("empty"); } };
+
+    var[mut] line: Queue[str] = { front = {}, back = {} };
+    line.enqueue("a");
+    line.enqueue("b");
+    std::io::echo_str(line.dequeue()[]);
+    line.enqueue("c");
+    std::io::echo_str(line.dequeue()[] + line.dequeue()[]);
+    when (line.dequeue()) { on (item) { return 9; } * {} };
+
+    var names: vec[str] = { "x", "yy", "zzz" };
+    var sizes: vec[int] = { 1, 2 };
+    for (pair in zip(names, sizes)) {
+        var turned: Pair[int, str] = swap_pair(pair);
+        std::io::echo_str(std::fmt::int_to_str(turned.first) + turned.second);
+    };
+    std::io::echo_str(largest(names, ""));
+    std::io::echo_int(largest::[int]({ 3, 8, 2 }, 0));
+
+    var groups: map[int, vec[str]] = group_by_length({ "to", "be", "or", "not", "that", "is", "all" });
+    for (size in groups.keys()) {
+        std::io::echo_str(std::fmt::int_to_str(size) + ":" + std::strn::join(groups[size], ","));
+    };
+
+    var apple: Apple = { grams = 150 };
+    var crate: Crate = { apples = { { grams = 100 }, { grams = 120 } }, tag = "north" };
+    var light: Apple = { grams = 10 };
+    std::io::echo_str(heavier(apple, crate));
+    std::io::echo_str(heavier(apple, light));
+    std::io::echo_int(total_weight(crate.apples) + total_weight::[Apple]({ apple, light }));
+    return 0;
+};

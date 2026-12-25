@@ -1,0 +1,161 @@
+use std: pkg = {"std"};
+
+typ Op: ent = {
+    con Push: int;
+    con Load: int;
+    con Store: int;
+    con Add;
+    con Sub;
+    con Mul;
+    con Less;
+    con Jump: int;
+    con JumpIfZero: int;
+    con Call: int;
+    con Return;
+    con Print;
+    con Halt;
+};
+
+typ Fault: ent = {
+    con Underflow: int;
+    con BadJump: int;
+    con TooLong;
+};
+
+typ Machine: rec = {
+    code: vec[Op],
+    stack: vec[int],
+    calls: vec[int],
+    slots: arr[int, 8],
+    pc: int,
+    steps: int,
+    output: vec[str],
+};
+
+fun[] machine(code: vec[Op]): Machine = {
+    return {
+        code = code,
+        stack = {},
+        calls = {},
+        slots = { 0, 0, 0, 0, 0, 0, 0, 0 },
+        pc = 0,
+        steps = 0,
+        output = {},
+    };
+};
+
+pro (Machine[mut, bor])pop(): int / Fault = {
+    var top: opt[int] = self.stack.pop();
+    when (top) {
+        on (value) { return value; }
+        * { report Fault::Underflow(self.pc); }
+    };
+};
+
+pro (Machine[mut, bor])binary(op: Op): int / Fault = {
+    var right: int = self.pop() || report;
+    var left: int = self.pop() || report;
+    var result: int = when (op) {
+        is (Op::Add) -> left + right;
+        is (Op::Sub) -> left - right;
+        is (Op::Mul) -> left * right;
+        * -> 0;
+    };
+    self.stack.push(result);
+    return result;
+};
+
+pro (Machine[mut, bor])step(): bol / Fault = {
+    if (self.pc < 0 or self.pc >= .len(self.code)) { report Fault::BadJump(self.pc); };
+    var op: Op = self.code[self.pc];
+    self.pc = self.pc + 1;
+    self.steps = self.steps + 1;
+    if (self.steps > 10000) { report Fault::TooLong; };
+    when (op) {
+        is (Op::Push(value)) { self.stack.push(value); }
+        is (Op::Load(slot)) { self.stack.push(self.slots[slot]); }
+        is (Op::Store(slot)) {
+            var value: int = self.pop() || report;
+            self.slots[slot] = value;
+        }
+        is (Op::Add) { var done: int = self.binary(op) || report; }
+        is (Op::Sub) { var done: int = self.binary(op) || report; }
+        is (Op::Mul) { var done: int = self.binary(op) || report; }
+        is (Op::Less) {
+            var right: int = self.pop() || report;
+            var left: int = self.pop() || report;
+            if (left < right) { self.stack.push(1); } else { self.stack.push(0); };
+        }
+        is (Op::Jump(target)) { self.pc = target; }
+        is (Op::JumpIfZero(target)) {
+            var value: int = self.pop() || report;
+            if (value == 0) { self.pc = target; };
+        }
+        is (Op::Call(target)) {
+            self.calls.push(self.pc);
+            self.pc = target;
+        }
+        is (Op::Return) {
+            var back: opt[int] = self.calls.pop();
+            when (back) {
+                on (place) { self.pc = place; }
+                * { return false; }
+            };
+        }
+        is (Op::Print) {
+            var value: int = self.pop() || report;
+            self.output.push(std::fmt::int_to_str(value));
+        }
+        is (Op::Halt) { return false; }
+    };
+    return true;
+};
+
+pro (Machine[mut, bor])run(): int / Fault = {
+    var[mut] going: bol = true;
+    while (going) {
+        going = self.step() || report;
+    };
+    return self.steps;
+};
+
+fun[] fault_text(fault: Fault): str = {
+    when (fault) {
+        is (Fault::Underflow(pos)) { return "underflow at " + std::fmt::int_to_str(pos); }
+        is (Fault::BadJump(pos)) { return "bad jump to " + std::fmt::int_to_str(pos); }
+        is (Fault::TooLong) { return "too long"; }
+    };
+};
+
+fun[] factorials(): vec[Op] = {
+    return {
+        Op::Push(1), Op::Store(0),
+        Op::Push(1), Op::Store(1),
+        Op::Load(0), Op::Push(11), Op::Less, Op::JumpIfZero(17),
+        Op::Load(1), Op::Load(0), Op::Mul, Op::Store(1),
+        Op::Call(18),
+        Op::Load(0), Op::Push(1), Op::Add, Op::Jump(22),
+        Op::Halt,
+        Op::Load(1), Op::Print, Op::Return, Op::Halt,
+        Op::Store(0), Op::Jump(4),
+    };
+};
+
+pro[] execute(name: str, code: vec[Op]): int = {
+    var[mut] vm: Machine = machine(code);
+    var steps: int = vm.run() || on (fault) {
+        std::io::echo_str(name + ": " + fault_text(fault));
+        0 - 1;
+    };
+    std::io::echo_str(name + " [" + std::strn::join(vm.output, " ") + "] " + std::fmt::int_to_str(steps));
+    return steps;
+};
+
+pro[] main(): int = {
+    var steps: int = execute("factorials", factorials());
+    execute("underflow", { Op::Push(1), Op::Add });
+    execute("wild", { Op::Jump(77) });
+    execute("spin", { Op::Jump(0) });
+    execute("sub", { Op::Push(3), Op::Push(10), Op::Sub, Op::Print, Op::Halt });
+    return steps % 256;
+};

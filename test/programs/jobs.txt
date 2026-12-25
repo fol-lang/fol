@@ -1,0 +1,32 @@
+job 00 by 0 = 385
+job 01 by 0 = 8
+job 02 by 0 = 0
+job 03 by 0 = 22140
+job 04 by 0 = 15
+job 05 by 0 = 0
+job 06 by 1 = 116795
+job 07 by 1 = 22
+job 08 by 1 = 0
+job 09 by 1 = 338350
+job 10 by 1 = 29
+job 11 by 1 = 0
+job 12 by 2 = 740805
+job 13 by 2 = 34
+job 14 by 2 = 0
+job 15 by 2 = 1378160
+job 16 by 2 = 39
+job 17 by 2 = 0
+job 18 by 3 = 2304415
+job 19 by 3 = 46
+job 20 by 3 = 0
+job 21 by 3 = 3573570
+job 22 by 3 = 50
+job 23 by 3 = 0
+16
+8
+8474863
+async failed: negative
+49
+5
+word
+exit 0

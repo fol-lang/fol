@@ -1,0 +1,116 @@
+use std: pkg = {"std"};
+
+typ Token: ent = { con Word: str; con Number: int; con Sign: str; con Text: str; con End; };
+typ Spot: rec = { row: int, col: int };
+typ Lexeme: rec = { token: Token, spot: Spot };
+typ State: ent = { con Start; con InWord; con InNumber; con InText; con InComment; };
+typ Scanner: rec = { source: str, place: int, spot: Spot, state: State, held: str, from: Spot };
+
+fun[] is_letter(byte: int): bol = { return (byte >= 97 and byte <= 122) or (byte >= 65 and byte <= 90) or byte == 95; };
+fun[] is_digit(byte: int): bol = { return byte >= 48 and byte <= 57; };
+
+pro (Scanner[mut, bor])advance(): str = {
+    var letter: str = std::strn::sub(self.source, self.place, 1);
+    self.place = self.place + 1;
+    if (letter == "\n") { self.spot = { row = self.spot.row + 1, col = 1 }; } else { self.spot.col = self.spot.col + 1; };
+    return letter;
+};
+
+pro (Scanner[mut, bor])finish(token: Token): Lexeme = {
+    self.state = State::Start;
+    self.held = "";
+    return { token = token, spot = self.from };
+};
+
+pro (Scanner[mut, bor])next(): Lexeme / str = {
+    loop (true) {
+        var ended: bol = self.place >= .len(self.source);
+        var byte: int = when (ended) { is true -> 0; * -> std::strn::byte_at(self.source, self.place); };
+        when (self.state) {
+            is (State::Start) {
+                self.from = self.spot;
+                if (ended) { return self.finish(Token::End); };
+                var letter: str = self.advance();
+                if (is_letter(byte)) { self.state = State::InWord; self.held = letter; }
+                else if (is_digit(byte)) { self.state = State::InNumber; self.held = letter; }
+                else if (byte == 34) { self.state = State::InText; }
+                else if (byte == 35) { self.state = State::InComment; }
+                else if (std::strn::contains("+-*/=<>(){};,", letter)) {
+                    var pair: str = letter + std::strn::sub(self.source, self.place, 1);
+                    if (std::vecs::contains({ "==", "<=", ">=" }, pair)) {
+                        var second: str = self.advance();
+                        return self.finish(Token::Sign(pair));
+                    };
+                    return self.finish(Token::Sign(letter));
+                }
+                else if (not std::strn::is_space_byte(byte)) {
+                    report "stray '" + letter + "' at " + std::fmt::int_to_str(self.from.row) + ":" + std::fmt::int_to_str(self.from.col);
+                };
+            }
+            is (State::InWord) {
+                if (is_letter(byte) or is_digit(byte)) { self.held = self.held + self.advance(); }
+                else { return self.finish(Token::Word(self.held)); };
+            }
+            is (State::InNumber) {
+                if (is_digit(byte)) { self.held = self.held + self.advance(); }
+                else if (is_letter(byte)) { report "number runs into a word"; }
+                else { return self.finish(Token::Number(std::strn::to_int(self.held, 0))); };
+            }
+            is (State::InText) {
+                if (ended) { report "text from line " + std::fmt::int_to_str(self.from.row) + " never ends"; };
+                var letter: str = self.advance();
+                if (letter == "\"") { return self.finish(Token::Text(self.held)); };
+                self.held = self.held + letter;
+            }
+            is (State::InComment) {
+                if (ended) { self.state = State::Start; }
+                else if (self.advance() == "\n") { self.state = State::Start; };
+            }
+        };
+    };
+    report "unreachable";
+};
+
+pro[] scan(source: str): vec[Lexeme] / str = {
+    var[mut] scanner: Scanner = {
+        source = source, place = 0, spot = { row = 1, col = 1 }, state = State::Start, held = "", from = { row = 1, col = 1 },
+    };
+    var[mut] all_of: vec[Lexeme] = {};
+    loop (true) {
+        var lexeme: Lexeme = scanner.next() || report;
+        when (lexeme.token) { is (Token::End) { return all_of; } * { all_of.push(lexeme); } };
+    };
+    report "unreachable";
+};
+
+fun[] show(lexeme: Lexeme): str = {
+    var spot: str = std::fmt::int_to_str(lexeme.spot.row) + ":" + std::fmt::int_to_str(lexeme.spot.col) + " ";
+    when (lexeme.token) {
+        is (Token::Word(word)) { return spot + word; }
+        is (Token::Number(number)) { return spot + "#" + std::fmt::int_to_str(number); }
+        is (Token::Sign(sign)) { return spot + "<" + sign + ">"; }
+        is (Token::Text(text)) { return spot + "'" + text + "'"; }
+        is (Token::End) { return spot + "end"; }
+    };
+};
+
+fun[] words_in(lexemes: vec[Lexeme]): map[str, int] = {
+    var[mut] counts: map[str, int] = {};
+    for (lexeme in lexemes) {
+        when (lexeme.token) { is (Token::Word(word)) { counts = std::maps::bump(counts, word, 1); } * {} };
+    };
+    return counts;
+};
+
+pro[] main(): int = {
+    var source: str = "let x1 = 42; # answer\nif (x1 >= 40) {\n  print(\"big # one\", x1);\n}\n# end";
+    var lexemes: vec[Lexeme] = scan(source) || on (reason) { std::io::echo_str(reason); return 1; };
+    for (lexeme in lexemes) { std::io::echo_str(show(lexeme)); };
+    var counts: map[str, int] = words_in(lexemes);
+    for (word in counts.keys()) { std::io::write(word + "=" + std::fmt::int_to_str(counts[word]) + " "); };
+    std::io::write("\n");
+    for (wrong in { "a\n  $", "\"open", "12ab" }) {
+        var none: vec[Lexeme] = scan(wrong) || on (reason) { std::io::echo_str(reason); lexemes; };
+    };
+    return .len(lexemes);
+};

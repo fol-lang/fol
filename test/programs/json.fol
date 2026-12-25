@@ -1,0 +1,215 @@
+use std: pkg = {"std"};
+
+typ Value: ent = {
+    con Null;
+    con Flag: bol;
+    con Number: int;
+    con Text: str;
+    con List: vec[int];
+    con Object: vec[Member];
+};
+
+typ Member: rec = { name: str, value: int };
+
+typ Reader: rec = { text: str, place: int, nodes: vec[Value] };
+typ Doc: rec = { nodes: vec[Value], root: int };
+
+pro (Reader[mut, bor])keep(value: Value): int = {
+    self.nodes.push(value);
+    return .len(self.nodes) - 1;
+};
+
+pro (Reader[mut, bor])blank(): non = {
+    while (self.place < .len(self.text) and std::strn::is_space_byte(std::strn::byte_at(self.text, self.place))) {
+        self.place = self.place + 1;
+    };
+    return;
+};
+
+pro (Reader[mut, bor])peek(): int = {
+    self.blank();
+    if (self.place >= .len(self.text)) { return 0 - 1; };
+    return std::strn::byte_at(self.text, self.place);
+};
+
+pro (Reader[mut, bor])accept(symbol: int): bol = {
+    if (self.peek() != symbol) { return false; };
+    self.place = self.place + 1;
+    return true;
+};
+
+pro (Reader[mut, bor])expect(symbol: int): bol / str = {
+    if (self.accept(symbol)) { return true; };
+    report "expected '" + std::strn::from_byte(symbol) + "' at " + std::fmt::int_to_str(self.place);
+};
+
+pro (Reader[mut, bor])word(name: str): bol = {
+    if (std::strn::starts_with(std::strn::sub(self.text, self.place, .len(self.text) - self.place), name)) {
+        self.place = self.place + .len(name);
+        return true;
+    };
+    return false;
+};
+
+pro (Reader[mut, bor])text_value(): str / str = {
+    self.expect(34) || report;
+    var[mut] out: str = "";
+    while (self.place < .len(self.text)) {
+        var byte: int = std::strn::byte_at(self.text, self.place);
+        self.place = self.place + 1;
+        when (byte) {
+            case (34) { return out; }
+            case (92) {
+                var escaped: int = std::strn::byte_at(self.text, self.place);
+                self.place = self.place + 1;
+                when (escaped) {
+                    case (110) { out = out + "\n"; }
+                    case (116) { out = out + "\t"; }
+                    * { out = out + std::strn::from_byte(escaped); }
+                };
+            }
+            * { out = out + std::strn::from_byte(byte); }
+        };
+    };
+    report "the text never ends";
+};
+
+pro (Reader[mut, bor])number(): int / str = {
+    var negative: bol = self.accept(45);
+    var from: int = self.place;
+    var[mut] value: int = 0;
+    while (self.place < .len(self.text)) {
+        var digit: int = std::strn::byte_at(self.text, self.place) - 48;
+        if (digit < 0 or digit > 9) { break; };
+        value = value * 10 + digit;
+        self.place = self.place + 1;
+    };
+    if (self.place == from) { report "expected a value at " + std::fmt::int_to_str(from); };
+    if (negative) { return 0 - value; };
+    return value;
+};
+
+pro (Reader[mut, bor])value(): int / str = {
+    var next: int = self.peek();
+    if (next == 123) {
+        self.place = self.place + 1;
+        var[mut] members: vec[Member] = {};
+        if (self.accept(125)) { return self.keep(Value::Object(members)); };
+        loop (true) {
+            self.blank();
+            var name: str = self.text_value() || report;
+            self.expect(58) || report;
+            var value: int = self.value() || report;
+            members.push({ name = name, value = value });
+            if (not self.accept(44)) { break; };
+        };
+        self.expect(125) || report;
+        return self.keep(Value::Object(members));
+    };
+    if (next == 91) {
+        self.place = self.place + 1;
+        var[mut] items: vec[int] = {};
+        if (self.accept(93)) { return self.keep(Value::List(items)); };
+        loop (true) {
+            items.push(self.value() || report);
+            if (not self.accept(44)) { break; };
+        };
+        self.expect(93) || report;
+        return self.keep(Value::List(items));
+    };
+    if (next == 34) { return self.keep(Value::Text(self.text_value() || report)); };
+    if (self.word("true")) { return self.keep(Value::Flag(true)); };
+    if (self.word("false")) { return self.keep(Value::Flag(false)); };
+    if (self.word("null")) { return self.keep(Value::Null); };
+    return self.keep(Value::Number(self.number() || report));
+};
+
+pro[] parse(text: str): Doc / str = {
+    var[mut] reader: Reader = { text = text, place = 0, nodes = {} };
+    var root: int = reader.value() || report;
+    if (reader.peek() >= 0) { report "extra text at " + std::fmt::int_to_str(reader.place); };
+    return { nodes = reader.nodes, root = root };
+};
+
+fun[] render(doc: Doc, place: int): str = {
+    when (doc.nodes[place]) {
+        is (Value::Null) { return "null"; }
+        is (Value::Flag(flag)) { return std::fmt::bol_to_str(flag); }
+        is (Value::Number(number)) { return std::fmt::int_to_str(number); }
+        is (Value::Text(text)) { return std::json::encode_string(text); }
+        is (Value::List(items)) {
+            var[mut] parts: vec[str] = {};
+            for (item in items) { parts.push(render(doc, item)); };
+            return "[" + std::strn::join(parts, ",") + "]";
+        }
+        is (Value::Object(members)) {
+            var[mut] parts: vec[str] = {};
+            for (member in members) {
+                parts.push(std::json::encode_string(member.name) + ":" + render(doc, member.value));
+            };
+            return "{" + std::strn::join(parts, ",") + "}";
+        }
+    };
+};
+
+fun[] lookup(doc: Doc, path: str): opt[int] = {
+    var[mut] current: int = doc.root;
+    for (part in std::strn::split(path, ".")) {
+        var[mut] found: opt[int] = nil;
+        when (doc.nodes[current]) {
+            is (Value::Object(members)) {
+                for (member in members) { if (member.name == part) { found = member.value; }; };
+            }
+            is (Value::List(items)) {
+                var index: int = std::strn::to_int(part, 0 - 1);
+                if (index >= 0 and index < .len(items)) { found = items[index]; };
+            }
+            * {}
+        };
+        when (found) { on (next) { current = next; } * { return nil; } };
+    };
+    return current;
+};
+
+fun[] total(doc: Doc, place: int): int = {
+    when (doc.nodes[place]) {
+        is (Value::Number(number)) { return number; }
+        is (Value::List(items)) {
+            var[mut] sum: int = 0;
+            for (item in items) { sum = sum + total(doc, item); };
+            return sum;
+        }
+        is (Value::Object(members)) {
+            var[mut] sum: int = 0;
+            for (member in members) { sum = sum + total(doc, member.value); };
+            return sum;
+        }
+        * { return 0; }
+    };
+};
+
+pro[] show(doc: Doc, path: str): non = {
+    when (lookup(doc, path)) {
+        on (found) { std::io::echo_str(path + " = " + render(doc, found)); }
+        * { std::io::echo_str(path + " is missing"); }
+    };
+    return;
+};
+
+pro[] main(): int = {
+    var source: str = " { \"name\" : \"fol\", \"tags\":[\"a\\n\", \"b\\\"q\"], \"sizes\": [1, -20, [300, {\"x\": 4000}]], \"on\":true, \"off\" :false, \"none\":null, \"empty\": {} , \"list\":[]} ";
+    var value: Doc = parse(source) || on (reason) { std::io::echo_str(reason); return 1; };
+    std::io::echo_str(render(value, value.root));
+    show(value, "name");
+    show(value, "sizes.2.1.x");
+    show(value, "tags.1");
+    show(value, "tags.2");
+    show(value, "name.first");
+    std::io::echo_int(total(value, value.root));
+    var twice: Doc = parse(render(value, value.root)) || value;
+    std::io::echo_bool(render(twice, twice.root) == render(value, value.root));
+    for (wrong in { "{\"a\" 1}", "[1, 2", "[1,]", "\"open", "12 13", "" }) {
+        var ignored: Doc = parse(wrong) || on (reason) { std::io::echo_str(reason); value; };
+    };
+    return 0;
+};

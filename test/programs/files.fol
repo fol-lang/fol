@@ -1,0 +1,109 @@
+use std: pkg = {"std"};
+
+typ Entry: rec = { name: str, size: int, words: int, sum: str };
+
+typ Work: rec = { root: str, made: vec[str] };
+
+pro (Work[mut, bor])save(name: str, text: str): bol / str = {
+    var target: str = std::path::join(self.root, name);
+    if (std::fs::write_file(target, text) < 0) { report "cannot write " + name; };
+    self.made.push(target);
+    return true;
+};
+
+pro[] load(path: str): str / str = {
+    var text: str = std::fs::read_file(path);
+    if (std::os::failed()) {
+        if (std::os::not_found()) { report std::path::file_name(path) + " does not exist"; };
+        report "cannot read " + std::path::file_name(path);
+    };
+    return text;
+};
+
+fun[] count_words(text: str): int = {
+    var[mut] count: int = 0;
+    var[mut] inside: bol = false;
+    var[mut] index: int = 0;
+    while (index < .len(text)) {
+        var blank: bol = std::strn::is_space_byte(std::strn::byte_at(text, index));
+        if (not blank and not inside) { count = count + 1; };
+        inside = not blank;
+        index = index + 1;
+    };
+    return count;
+};
+
+pro[] describe(path: str): Entry / str = {
+    var text: str = load(path) || report;
+    return {
+        name = std::path::file_name(path), size = .len(text),
+        words = count_words(text), sum = std::codec::crc32_hex(text),
+    };
+};
+
+pro[] copy_in_chunks(from, to: str, size: int): int / str = {
+    var source: int = std::fs::open_read(from);
+    if (source < 0) { report "no source"; };
+    dfr[source[cpy]] { std::fs::close(source); };
+    var target: int = std::fs::open_write(to);
+    if (target < 0) { report "no target"; };
+    dfr[target[cpy]] { std::fs::close(target); };
+    var[mut] copied: int = 0;
+    loop (true) {
+        var chunk: vec[u8] = std::fs::read_chunk(source, size);
+        if (.len(chunk) == 0) { break; };
+        copied = copied + std::fs::write_chunk(target, chunk);
+    };
+    return copied;
+};
+
+pro[] run_filter(text: str): str = {
+    var feeding: vec[int] = std::fs::pipe();
+    var reading: vec[int] = std::fs::pipe();
+    var child: int = std::os::spawn_io("sort", { "-r" }, { feeding[0], reading[1], 0 - 1 });
+    std::fs::close(feeding[0]);
+    std::fs::close(reading[1]);
+    std::fs::write_text(feeding[1], text);
+    std::fs::close(feeding[1]);
+    var[mut] decoder: std::fs::Decoder = std::fs::decoder();
+    var[mut] result: vec[u8] = {};
+    loop (true) {
+        var chunk: vec[u8] = std::fs::read_chunk(reading[0], 64);
+        if (.len(chunk) == 0) { break; };
+        decoder = std::fs::feed(decoder, chunk);
+        for (byte in chunk) { result.push(byte); };
+    };
+    std::fs::close(reading[0]);
+    var code: int = std::os::await_child(child);
+    return decoder.text + "code " + std::fmt::int_to_str(code) + " bytes " + std::fmt::int_to_str(.len(result));
+};
+
+pro[] main(): int = {
+    var root: str = std::fs::temp_path("compat") + ".d";
+    std::os::shell("mkdir -p '" + root + "'");
+    dfr[root[cln]] { std::os::shell("rm -r '" + root + "'"); };
+    var[mut] work: Work = { root = root, made = {} };
+    work.save("poem.txt", "one two\nthree  four\n") || on (reason) { std::io::echo_str(reason); false; };
+    work.save("empty.txt", "") || false;
+    work.save("numbers.txt", "10\n9\n8\n") || false;
+    work.save("missing/file.txt", "x") || on (reason) { std::io::echo_str(reason); false; };
+    for (path in std::vecs::sort(work.made)) {
+        var entry: Entry = describe(path) || on (reason) { std::io::echo_str(reason); return 1; };
+        std::io::echo_str(std::strn::pad_right(entry.name, 12, ".") + std::fmt::int_to_str(entry.size) + " "
+            + std::fmt::int_to_str(entry.words) + " " + entry.sum);
+    };
+    var nothing: str = load(std::path::join(root, "nope.txt")) || on (reason) { std::io::echo_str(reason); ""; };
+    var copy: str = std::path::join(root, "copy.txt");
+    var copied: int = copy_in_chunks(work.made[0], copy, 7) || 0 - 1;
+    std::io::echo_int(copied);
+    var same: bol = (load(copy) || "a") == (load(work.made[0]) || "b");
+    std::io::echo_bool(same);
+    var handle: int = std::fs::open_append(copy);
+    std::fs::write_text(handle, "five\n");
+    std::fs::close(handle);
+    for (line in std::strn::split(std::strn::trim(load(copy) || ""), "\n")) { std::io::echo_str("> " + line); };
+    std::io::echo_str(run_filter("pear\napple\nfig\n"));
+    std::io::echo_int(std::os::shell("exit 7"));
+    std::io::echo_str(std::path::extension(copy) + " " + std::path::file_stem(copy));
+    return 0;
+};

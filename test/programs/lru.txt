@@ -1,0 +1,20 @@
+miss one
+  one
+miss two
+  two one
+miss three
+  three two one
+hit one 3
+  one three two
+miss four, evicts two
+  four one three
+miss two, evicts three
+  two four one
+hit one 3
+  one two four
+2
+5
+/b /
+home2
+about is gone
+exit 0

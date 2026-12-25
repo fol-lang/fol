@@ -1,0 +1,10 @@
+player 100 6.00,0.00
+enemy4 100 0.00,9.00
+wall 100 0.00,-5.00
+bullet 100 11.00,0.00
+bullet 100 5.00,8.00
+enemy1 died
+11
+6.00
+weak enemy gone
+exit 5

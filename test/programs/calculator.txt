@@ -1,0 +1,35 @@
+('+' 1 ('*' 2 3))
+('+' 1 ('*' 2 3))
+1 + 2 * 3 => 7
+('*' ('+' 1 2) 3)
+('*' ('+' 1 2) 3)
+(1 + 2) * 3 => 9
+('-' ('*' width h2) (neg 4))
+('-' ('*' width h2) (neg 4))
+width * h2 - -4 => 88
+('%' ('/' 100 7) 5)
+('%' ('/' 100 7) 5)
+100 / 7 % 5 => 4
+('*' (neg ('+' 2 3)) (neg 4))
+('*' (neg ('+' 2 3)) (neg 4))
+-(2 + 3) * -(4) => 20
+error: expected ')' but found end
+2 * (3 + 4 => -1
+('+' depth 1)
+('+' depth 1)
+error: unknown name depth
+depth + 1 => -1
+error: unexpected '$' at 2
+7 $ 2 => -1
+('/' 1 ('-' 3 3))
+('/' 1 ('-' 3 3))
+error: division by zero
+1 / (3 - 3) => -1
+error: unexpected end
+ => -1
+error: trailing number 2
+1 2 => -1
+42
+42
+((((42)))) => 42
+exit 6

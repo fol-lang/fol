@@ -1,0 +1,17 @@
+7
+lambda/1
+3628800
+42
+144
+11
+true
+builtin +
+error: unknown name foo
+error: not a function
+error: missing )
+error: unexpected )
+error: wrong number of values
+error: if needs a condition
+error: not a number
+1679
+exit 0

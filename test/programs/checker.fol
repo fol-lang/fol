@@ -1,0 +1,152 @@
+use std: pkg = {"std"};
+
+typ Type: ent = { con Num; con Bool; con Text; con Func: int; };
+typ Shape: rec = { param: Type, result: Type };
+typ Term: ent = {
+    con Int: int; con Truth: bol; con Word: str; con Name: str;
+    con Plus: Two; con Less: Two; con Choose: Three; con Let: Named; con Lambda: Bound; con Apply: Two;
+};
+typ Two: rec = { left: int, right: int };
+typ Three: rec = { test: int, yes: int, no: int };
+typ Named: rec = { name: str, value: int, body: int };
+typ Bound: rec = { name: str, kind: Type, body: int };
+typ Binding: rec = { name: str, kind: Type };
+typ Checker: rec = { terms: vec[Term], shapes: vec[Shape], steps: int };
+
+pro (Checker[mut, bor])term(value: Term): int = {
+    self.terms.push(value);
+    return .len(self.terms) - 1;
+};
+
+fun (Checker[bor])name_of(kind: Type): str = {
+    when (kind) {
+        is (Type::Num) { return "num"; }
+        is (Type::Bool) { return "bool"; }
+        is (Type::Text) { return "text"; }
+        is (Type::Func(index)) {
+            var shape: Shape = self.shapes[index];
+            return "(" + self.name_of(shape.param) + " -> " + self.name_of(shape.result) + ")";
+        }
+    };
+};
+
+fun (Checker[bor])same(left: Type, right: Type): bol = {
+    return self.name_of(left) == self.name_of(right);
+};
+
+pro (Checker[mut, bor])function(param: Type, result: Type): Type = {
+    self.shapes.push({ param = param, result = result });
+    return Type::Func(.len(self.shapes) - 1);
+};
+
+pro (Checker[mut, bor])need(term: int, wanted: Type, scope: vec[Binding], what: str): bol / str = {
+    var found: Type = self.infer(term, scope) || report;
+    if (not self.same(found, wanted)) {
+        report what + " must be " + self.name_of(wanted) + ", not " + self.name_of(found);
+    };
+    return true;
+};
+
+pro (Checker[mut, bor])infer(term: int, scope: vec[Binding]): Type / str = {
+    self.steps = self.steps + 1;
+    when (self.terms[term]) {
+        is (Term::Int(_)) { return Type::Num; }
+        is (Term::Truth(_)) { return Type::Bool; }
+        is (Term::Word(_)) { return Type::Text; }
+        is (Term::Name(name)) {
+            for (binding in std::vecs::reverse(scope)) { if (binding.name == name) { return binding.kind; }; };
+            report "unknown " + name;
+        }
+        is (Term::Plus(two)) {
+            var left: Type = self.infer(two.left, scope) || report;
+            when (left) {
+                is (Type::Text) { self.need(two.right, Type::Text, scope, "right of +") || report; return left; }
+                * {
+                    self.need(two.left, Type::Num, scope, "left of +") || report;
+                    self.need(two.right, Type::Num, scope, "right of +") || report;
+                    return left;
+                }
+            };
+        }
+        is (Term::Less(two)) {
+            self.need(two.left, Type::Num, scope, "left of <") || report;
+            self.need(two.right, Type::Num, scope, "right of <") || report;
+            return Type::Bool;
+        }
+        is (Term::Choose(three)) {
+            self.need(three.test, Type::Bool, scope, "condition") || report;
+            var yes: Type = self.infer(three.yes, scope) || report;
+            self.need(three.no, yes, scope, "else") || report;
+            return yes;
+        }
+        is (Term::Let(named)) {
+            var value: Type = self.infer(named.value, scope) || report;
+            var[mut] inner: vec[Binding] = scope;
+            inner.push({ name = named.name, kind = value });
+            return self.infer(named.body, inner) || report;
+        }
+        is (Term::Lambda(bound)) {
+            var[mut] inner: vec[Binding] = scope;
+            inner.push({ name = bound.name, kind = bound.kind });
+            var result: Type = self.infer(bound.body, inner) || report;
+            return self.function(bound.kind, result);
+        }
+        is (Term::Apply(two)) {
+            var callee: Type = self.infer(two.left, scope) || report;
+            when (callee) {
+                is (Type::Func(index)) {
+                    var shape: Shape = self.shapes[index];
+                    self.need(two.right, shape.param, scope, "argument") || report;
+                    return shape.result;
+                }
+                * { report self.name_of(callee) + " is not a function"; }
+            };
+        }
+    };
+};
+
+pro[] show(checker[mut, bor]: Checker, term: int): non = {
+    var none: vec[Binding] = {};
+    var kind: Type = checker.infer(term, none) || on (reason) { std::io::echo_str("error: " + reason); return; };
+    std::io::echo_str(checker.name_of(kind));
+    return;
+};
+
+pro[] main(): int = {
+    var[mut] t: int = 0;
+    var[mut] c: Checker = { terms = {}, shapes = {}, steps = 0 };
+    var one: int = c.term(Term::Int(1));
+    var yes: int = c.term(Term::Truth(true));
+    var word: int = c.term(Term::Word("w"));
+    var x: int = c.term(Term::Name("x"));
+    var f: int = c.term(Term::Name("f"));
+    var sum: int = c.term(Term::Plus({ left = x, right = one }));
+    show([mut, bor]c, sum);
+    var next: int = c.term(Term::Lambda({ name = "x", kind = Type::Num, body = sum }));
+    show([mut, bor]c, next);
+    t = c.term(Term::Apply({ left = next, right = one }));
+    show([mut, bor]c, t);
+    t = c.term(Term::Apply({ left = next, right = yes }));
+    show([mut, bor]c, t);
+    t = c.term(Term::Apply({ left = one, right = yes }));
+    show([mut, bor]c, t);
+    t = c.term(Term::Plus({ left = word, right = word }));
+    show([mut, bor]c, t);
+    t = c.term(Term::Plus({ left = word, right = one }));
+    show([mut, bor]c, t);
+    var small: int = c.term(Term::Less({ left = x, right = one }));
+    var pick: int = c.term(Term::Choose({ test = small, yes = word, no = word }));
+    t = c.term(Term::Let({ name = "x", value = one, body = pick }));
+    show([mut, bor]c, t);
+    t = c.term(Term::Let({ name = "x", value = yes, body = pick }));
+    show([mut, bor]c, t);
+    t = c.term(Term::Choose({ test = yes, yes = one, no = word }));
+    show([mut, bor]c, t);
+    var arrow: Type = c.function(Type::Num, Type::Num);
+    var twice: int = c.term(Term::Apply({ left = f, right = c.term(Term::Apply({ left = f, right = one })) }));
+    var higher: int = c.term(Term::Lambda({ name = "f", kind = arrow, body = twice }));
+    show([mut, bor]c, higher);
+    t = c.term(Term::Apply({ left = higher, right = next }));
+    show([mut, bor]c, t);
+    return c.steps;
+};

@@ -1,0 +1,124 @@
+use std: pkg = {"std"};
+
+typ Edge: rec = { to: int, cost: int };
+typ Graph: rec = { names: vec[str], edges: vec[vec[Edge]] };
+typ Visit: rec = { distance: int, node: int };
+typ Route: rec = { distance: vec[int], previous: vec[int] };
+
+con FAR: int = 1000000;
+
+fun[] new_graph(names: vec[str]): Graph = {
+    var[mut] edges: vec[vec[Edge]] = {};
+    for (name in names) { edges.push({}); };
+    return { names = names, edges = edges };
+};
+
+pro (Graph[mut, bor])connect(from: int, to: int, cost: int): non = {
+    self.edges[from].push({ to = to, cost = cost });
+    self.edges[to].push({ to = from, cost = cost });
+    return;
+};
+
+fun (Graph[bor])breadth(start: int): vec[int] = {
+    var[mut] seen: vec[bol] = std::vecs::fill(.len(self.names), false);
+    var[mut] order: vec[int] = {};
+    var[mut] queue: vec[int] = { start };
+    seen[start] = true;
+    while (.len(queue) > 0) {
+        var node: int = queue.remove_at(0)[];
+        order.push(node);
+        for (edge in self.edges[node]) {
+            if (not seen[edge.to]) {
+                seen[edge.to] = true;
+                queue.push(edge.to);
+            };
+        };
+    };
+    return order;
+};
+
+pro (Graph[bor])depth(node: int, seen[mut, bor]: vec[bol], order[mut, bor]: vec[int]): non = {
+    seen[node] = true;
+    order.push(node);
+    for (edge in self.edges[node]) {
+        if (not seen[edge.to]) {
+            self.depth(edge.to, seen, order);
+        };
+    };
+    return;
+};
+
+fun (Graph[bor])dijkstra(start: int): Route = {
+    var size: int = .len(self.names);
+    var[mut] distance: vec[int] = std::vecs::fill(size, FAR);
+    var[mut] previous: vec[int] = std::vecs::fill(size, 0 - 1);
+    distance[start] = 0;
+    var first: Visit = { distance = 0, node = start };
+    var[mut] heap: vec[Visit] = { first };
+    while (.len(heap) > 0) {
+        var next: Visit = std::heap::heap_peek(heap, first);
+        heap = std::heap::heap_pop(heap);
+        if (next.distance <= distance[next.node]) {
+            for (edge in self.edges[next.node]) {
+                var through: int = next.distance + edge.cost;
+                if (through < distance[edge.to]) {
+                    distance[edge.to] = through;
+                    previous[edge.to] = next.node;
+                    var reached: Visit = { distance = through, node = edge.to };
+                    heap = std::heap::heap_push(heap, reached);
+                };
+            };
+        };
+    };
+    return { distance = distance, previous = previous };
+};
+
+fun[] path_to(route: Route, target: int): vec[int] = {
+    var[mut] path: vec[int] = {};
+    var[mut] pos: int = target;
+    while (pos >= 0) {
+        path.insert_at(0, pos);
+        pos = route.previous[pos];
+    };
+    return path;
+};
+
+fun (Graph[bor])label(nodes: vec[int]): str = {
+    var[mut] words: vec[str] = {};
+    for (node in nodes) { words.push(self.names[node]); };
+    return std::strn::join(words, " > ");
+};
+
+pro[] main(): int = {
+    var[mut] graph: Graph = new_graph({ "oslo", "bergen", "hamar", "bodo", "tromso", "alta", "moon" });
+    graph.connect(0, 1, 460);
+    graph.connect(0, 2, 125);
+    graph.connect(2, 3, 1000);
+    graph.connect(1, 3, 1400);
+    graph.connect(3, 4, 550);
+    graph.connect(4, 5, 290);
+    graph.connect(2, 5, 2100);
+
+    std::io::echo_str(graph.label(graph.breadth(0)));
+    var[mut] seen: vec[bol] = std::vecs::fill(7, false);
+    var[mut] order: vec[int] = {};
+    graph.depth(0, [mut, bor]seen, [mut, bor]order);
+    std::io::echo_str(graph.label(order));
+
+    var route: Route = graph.dijkstra(0);
+    var[mut] city: int = 0;
+    while (city < .len(graph.names)) {
+        if (route.distance[city] == FAR) {
+            std::io::echo_str(graph.names[city] + " unreachable");
+        } else {
+            std::io::echo_str(std::strn::pad_right(graph.names[city], 8, ".")
+                + std::fmt::int_to_str(route.distance[city]) + " "
+                + graph.label(path_to(route, city)));
+        };
+        city = city + 1;
+    };
+
+    var[mut] islands: int = 0;
+    for (known in seen) { if (not known) { islands = islands + 1; }; };
+    return islands;
+};

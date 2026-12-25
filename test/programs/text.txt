@@ -1,0 +1,20 @@
+name    |  price|  note   
+========+=======+=========
+tea     |   3.20|   hot   
+lemonad~|  12.00|         
+bread   |      1|  fresh  
+[the quick brown.]
+[fox jumps over..]
+[the lazy dog and]
+[runs far away...]
+<h1>Title <b>one</b></h1>
+<p>first line second &lt; line</p>
+<ul><li>a</li><li><b>b</b> &amp; c</li></ul>
+<h2>Next</h2>
+<pre>if x &gt; 1
+
+# no</pre>
+<p>last</p>
+Khoor, Zruog abc
+Hello, World xyz
+exit 6

@@ -1,0 +1,10 @@
+oslo > bergen > hamar > bodo > alta > tromso
+oslo > bergen > bodo > hamar > alta > tromso
+oslo....0 oslo
+bergen..460 oslo > bergen
+hamar...125 oslo > hamar
+bodo....1125 oslo > hamar > bodo
+tromso..1675 oslo > hamar > bodo > tromso
+alta....1965 oslo > hamar > bodo > tromso > alta
+moon unreachable
+exit 1

@@ -1,0 +1,18 @@
+line 4: units 'x' is not a number
+line 7: expected 5 fields, got 4
+line 9: nothing sold
+product         | units |      value
+----------------+-------+-----------
+the "big" table |     2 |     500.00
+chair           |     5 |     429.00
+lamp, small     |    13 |     162.50
+region | units |      value
+-------+-------+-----------
+east   |     2 |     500.00
+north  |     7 |     377.50
+south  |    11 |     214.00
+2024-01-02,"the ""big"" table",50000
+2024-01-03,"lamp, small",12500
+2024-01-04,chair,34000
+the "big" table
+exit 53

@@ -1,0 +1,15 @@
+web: 8 false '/var/www' fast+public 30s
+jobs: -2 true /srv  never
+none: 8 false /srv  never
+web.root = '/var/www'
+web.tags = [fast, public]
+web.timeout = 30
+jobs.tags = []
+jobs.verbose = on
+jobs.workers = -2
+line 2: expected name = value
+line 1: a: empty value
+line 3: x appears twice
+line 2: l: list without an end
+line 1: expected name = value
+exit 2

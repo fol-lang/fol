@@ -138,6 +138,11 @@ path = "test/native_runtime_faults.rs"
 name = "native_moves"
 path = "test/native_moves.rs"
 
+# Ordinary programs with their expected output, and the messages of mistakes.
+[[test]]
+name = "native_programs"
+path = "test/native_programs.rs"
+
 [[test]]
 name = "native_runtime_logic"
 path = "test/native_runtime_logic.rs"
