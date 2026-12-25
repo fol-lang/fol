@@ -4,9 +4,8 @@ use fol_resolver::{ReferenceKind, ResolvedProgram};
 
 use super::helpers::{
     apparent_type_id, invalid_binary_operator_error, invalid_unary_operator_error,
-    is_equality_type, is_error_shell_type, is_ordered_type, merge_recoverable_effects, node_origin,
-    observe_context, plain_value_expr, unsupported_binary_surface, unwrap_shell_result_type,
-    with_node_origin,
+    is_equality_type, is_ordered_type, merge_recoverable_effects, node_origin, observe_context,
+    plain_value_expr, unsupported_binary_surface, unwrap_shell_result_type, with_node_origin,
 };
 use super::type_node;
 use super::type_node_with_expectation;
@@ -570,12 +569,13 @@ pub(crate) fn type_pipe_or(
     )?;
     super::helpers::require_recoverable_value(resolved, left, &observed_left, "'||'")?;
     let Some(left_effect) = observed_left.recoverable_effect else {
-        let message = if observed_left
-            .value_type
-            .map(|type_id| is_error_shell_type(typed, type_id))
-            .transpose()?
-            .unwrap_or(false)
-        {
+        let left_type = match observed_left.value_type {
+            Some(type_id) => typed.type_table().get(apparent_type_id(typed, type_id)?),
+            None => None,
+        };
+        let message = if matches!(left_type, Some(CheckedType::Optional { .. })) {
+            "'||' answers a call that can fail, not an optional; take the optional apart with 'when (value) { on (held) { ... } * { ... } }'"
+        } else if matches!(left_type, Some(CheckedType::Error { .. })) {
             "'||' handles recoverable '/ ErrorType' expressions (direct calls or awaited recoverable eventuals), not err[...] shell values"
         } else {
             "'||' requires a recoverable expression with '/ ErrorType' on the left (a direct call or awaited recoverable eventual)"

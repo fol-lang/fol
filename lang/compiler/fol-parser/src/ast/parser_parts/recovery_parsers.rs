@@ -164,7 +164,9 @@ pub(super) fn token_name(token: &Element) -> Option<String> {
 fn token_advice(token: &Element) -> Option<&'static str> {
     Some(match token.key() {
         KEYWORD::Symbol(SYMBOL::And) => "write 'and' for a logical and, and '[bor]x' for a borrow",
-        KEYWORD::Symbol(SYMBOL::Bang) => "write 'not' to negate a condition",
+        KEYWORD::Symbol(SYMBOL::Bang) => {
+            "write 'not' to negate a condition, and 'value[]' to take what an optional holds"
+        }
         KEYWORD::Symbol(SYMBOL::Query) => {
             "FOL has no '?:'; choose with 'if (...) { ... } else { ... }'"
         }
