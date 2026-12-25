@@ -232,9 +232,64 @@ pro[] main(): int = {
         "cannot '.push' through 'b', which holds a copy of each element",
     ),
     (
+        "var[mut] rows: vec[vec[int]] = { { 1 } };
+for (row in rows) { row[0] = 2; };
+return 0;",
+        "cannot assign into an element through 'row', which holds a copy of each element",
+    ),
+    (
+        "typ B: rec = { size: int };
+pro[] main(): int = {
+    var bs: vec[B] = { { size = 1 } };
+    for (b in bs) { b.size = 2; };
+    return 0;
+};",
+        "change the container by index, or a 'var[mut]' copy",
+    ),
+    (
         "pro[] f(n: int): non / str = { if (n > 0) { report \"no\"; }; return; };
-pro[] main(): int = { f(1) || on (e) { .echo(e); }; return 0; };",
-        "'||' cannot handle a 'non / ErrorType' call yet",
+pro[] main(): int = { f(1) || 5; return 0; };",
+        "the call before '||' gives no value when it succeeds, so its fallback cannot give one",
+    ),
+    (
+        "pro[] f(n: int): non / str = { if (n > 0) { report \"no\"; }; return; };
+pro[] main(): int = { f(1) || on (e) { e; }; return 0; };",
+        "the call before '||' gives no value when it succeeds, so its fallback cannot give one",
+    ),
+    (
+        "pro[] f(n: int): non / str = { if (n > 0) { report \"no\"; }; return; };
+pro[] main(): int = { f(1); return 0; };",
+        "handle them immediately with '||' or check(...)",
+    ),
+    (
+        "pro[] f(n: int): non / str = { if (n > 0) { report \"no\"; }; return; };
+pro[] main(): int = { var x = f(1) || panic \"no\"; return 0; };",
+        "it gives no value, as a call of a routine without a result",
+    ),
+    (
+        "fun[] f(n: int): int = { loop (true) { if (n > 3) { break; }; return 2; }; };
+pro[] main(): int = { return f(1); };",
+        "routine 'f' declares a return type but not all code paths use 'return'",
+    ),
+    (
+        "fun[] f(n: int): int = {
+    loop (true) { when (n) { is (1) { { break; }; } * { return 3; } }; };
+};
+pro[] main(): int = { return f(1); };",
+        "routine 'f' declares a return type but not all code paths use 'return'",
+    ),
+    (
+        "fun[] f(n: int): int = { loop (n > 0) { return 1; }; };
+pro[] main(): int = { return f(1); };",
+        "routine 'f' declares a return type but not all code paths use 'return'",
+    ),
+    (
+        "fun[] f(n: int): int = {
+    var x: int = when (n) { is (1) { 5; } * { loop (true) { if (n > 2) { break; }; }; } };
+    return x;
+};
+pro[] main(): int = { return f(1); };",
+        "initializer for 'x' does not have a type",
     ),
 ];
 

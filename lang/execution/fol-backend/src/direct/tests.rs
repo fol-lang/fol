@@ -11176,6 +11176,46 @@ int64_t ffi_pair_cstr(const char *a, const char *b) {
 }
 
 /// Counts the globals that start out with their nested constant.
+const ENDLESS_AND_PROCEDURES: &str = r#"
+fun[] over(limit: int): int = {
+    var[mut] square: int = 0;
+    var[mut] side: int = 0;
+    loop (true) {
+        side = side + 1;
+        square = side * side;
+        if (square > limit) { return side; };
+    };
+};
+
+fun[] pick(n: int): int = {
+    var found: int = when (n) {
+        is (1) { 5; }
+        * { while (true) { if (n > 0) { return 20; }; return 30; }; }
+    };
+    return found;
+};
+
+pro[] check_small(n: int): non / int = {
+    if (n > 2) { report n * 10; };
+    return;
+};
+
+pro[] forward(n: int): non / int = {
+    check_small(n) || report;
+    return;
+};
+
+pro[] main(): int = {
+    var[mut] total: int = over(10) + pick(1) + pick(2);
+    check_small(1) || on (code) { total = total + 1000; };
+    check_small(3) || on (code) { total = total + code; };
+    forward(4) || { total = total + 2; };
+    if (check(forward(9))) { total = total + 1; };
+    check_small(3) || forward(5) || on (code) { total = total + code; };
+    return total;
+};
+"#;
+
 const NESTED_GLOBALS: &str = r#"
 typ Inner: rec = { v: int = 7; w: i16 };
 typ Kind: ent = { con[tag = 50] FIRST; con[tag = 10] HELD: Inner; con[tag = 30] PLAIN: int = 5; };
@@ -12605,6 +12645,19 @@ pro[] main(): int = {
         );
         assert_eq!(arm_code, 22);
         assert_eq!(Some(arm_code), x64_out.0);
+    }
+
+    #[test]
+    fn aarch64_qemu_endless_loops_and_handled_procedures() {
+        if !can_link() {
+            return;
+        }
+        let status = compile_and_run_aarch64("a64_endless", ENDLESS_AND_PROCEDURES);
+        assert_eq!(status.code(), Some(112));
+        assert_eq!(
+            compile_and_run_x86_64_code("a64_endless", ENDLESS_AND_PROCEDURES),
+            112
+        );
     }
 
     #[test]
@@ -14720,6 +14773,12 @@ pro[] main(): int = {
     }
 
     #[test]
+    fn riscv64_qemu_endless_loops_and_handled_procedures() {
+        let status = compile_and_run_riscv64("rv_endless", ENDLESS_AND_PROCEDURES);
+        assert_eq!(status.code(), Some(112));
+    }
+
+    #[test]
     fn riscv64_qemu_nested_global_constants() {
         let status = compile_and_run_riscv64("rv_nested_globals", NESTED_GLOBALS);
         assert_eq!(status.code(), Some(9));
@@ -16505,6 +16564,17 @@ assertEq(call(3), -9223372036854775808n, "flt_to_int(-inf) saturates to i64::MIN
 assertEq(call(4), 9223372036854775807n, "flt_to_int(1e30) saturates to i64::MAX");
 assertEq(call(5), -9223372036854775808n, "flt_to_int(-1e30) saturates to i64::MIN");
 "#,
+        );
+    }
+
+    #[test]
+    fn wasm32_direct_endless_loops_and_handled_procedures() {
+        let source = ENDLESS_AND_PROCEDURES.replace("main()", "main(op, a, b, c: int)");
+        let bytes = compile_wasm32_module("wasm_endless", &source);
+        run_wasm_js(
+            "wasm_endless",
+            &bytes,
+            "assertEq(call(0), 112n, \"endless loops and procedures\");",
         );
     }
 

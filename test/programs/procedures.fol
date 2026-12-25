@@ -1,0 +1,103 @@
+use std: pkg = {"std"};
+
+typ Account: rec = { owner: str, cents: int };
+
+typ Door()(fin): rec = { name: str };
+
+pro (Door)finalize(): non = {
+    std::io::echo_str("close " + self.name);
+    return;
+};
+
+std Sink: pro = { pro put(value: int): non / str; };
+
+typ Bounded()(Sink): rec = { limit: int };
+
+pro (Bounded)put(value: int): non / str = {
+    if (value > self.limit) { report "over " + std::fmt::int_to_str(self.limit); };
+    std::io::echo_str("put " + std::fmt::int_to_str(value));
+    return;
+};
+
+pro[] fill(S: Sink)(sink: S, values: vec[int]): non / str = {
+    for (value in values) { sink.put(value) || report; };
+    return;
+};
+
+pro (Account[mut, bor])withdraw(cents: int): non / str = {
+    if (cents > self.cents) { report self.owner + " lacks " + std::fmt::int_to_str(cents - self.cents); };
+    self.cents = self.cents - cents;
+    return;
+};
+
+pro[] expect(T: clone, U: clone)(good: bol, wrong: T, note: U): non / T = {
+    if (not good) { report [cln]wrong; };
+    return;
+};
+
+pro[] enter(name: str): non / str = {
+    var door: Door = { name = name };
+    if (name == "vault") { report "locked " + name; };
+    std::io::echo_str("inside " + name);
+    return;
+};
+
+pro[] tour(names: vec[str]): non / str = {
+    var gate: Door = { name = "gate" };
+    for (name in names) {
+        enter(name) || on (reason) { report "tour ends: " + reason; };
+    };
+    return;
+};
+
+pro[] visits(names: vec[str]): int = {
+    var[mut] count: int = 0;
+    for (name in names) {
+        enter(name) || break;
+        count = count + 1;
+    };
+    enter("hall") || return -1;
+    return count;
+};
+
+pro[] note(text: str): non = {
+    std::io::echo_str("note " + text);
+    return;
+};
+
+pro[] twice(step: {pro (name: str): non / str}): int = {
+    step("attic") || panic "attic is open";
+    step("vault") || on (reason) { .echo("caught " + reason); };
+    if (check(step("vault"))) { return 1; };
+    return 0;
+};
+
+pro[] main(): int = {
+    var[mut] account: Account = { owner = "ada", cents = 500 };
+    account.withdraw(120) || panic "enough money";
+    account.withdraw(900) || on (reason) { .echo(reason); };
+    account.withdraw(900) || { .echo("still not"); };
+    account.withdraw(900) || account.withdraw(80) || panic "enough money";
+    account.withdraw(900) || account.withdraw(800) || on (reason) { .echo("last: " + reason); };
+    .echo(account.cents);
+
+    var bounded: Bounded = { limit = 5 };
+    fill(bounded, { 1, 2 }) || panic "small values";
+    fill(bounded, { 3, 8, 4 }) || on (reason) { .echo(reason); };
+
+    expect(false, 42, "number") || on (wrong) { .echo(wrong + 1); };
+    expect(false, "text", 1) || on (wrong) { .echo(wrong); };
+    expect(true, "text", 1) || panic "is good";
+
+    tour({ "hall", "vault", "roof" }) || on (reason) { .echo(reason); };
+    .echo(visits({ "hall", "attic", "vault", "roof" }));
+    .echo(twice(enter));
+
+    var pending = enter("cellar") | async;
+    pending | await || panic "cellar is open";
+    var refused: evt[non / str] = enter("vault") | async;
+    refused | await || on (reason) { .echo("later " + reason); };
+    var noted: evt[non] = note("done") | async;
+    noted | await;
+    return 0;
+};
