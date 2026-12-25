@@ -1,0 +1,171 @@
+use std: pkg = {"std"};
+
+std Shown: pro = { fun shown(): int; };
+std Named: pro = {
+    fun number(): int;
+    pro twice(): non = { .echo("twice"); return; };
+    pro plus(more: int): int = { return more + 1; };
+};
+std Counted: pro = { pro count(): int; };
+std Joined(U): pro = { fun joined(other: U): int; };
+
+typ Lent()(fin, Shown, Named, Joined[Lent]): rec = { id: int, tag: ptr[int] };
+pro (Lent)finalize(): non = { .echo(1000 + self.id); return; };
+fun (Lent[bor])shown(): int = { return self.id; };
+fun (Lent[bor])number(): int = { return self.id; };
+fun (Lent[bor])joined(other: Lent): int = { return self.id * 10 + other.id; };
+pro[] lent(id: int): Lent = { return { id = id, tag = [ref]id }; };
+
+typ Taken()(fin, Shown): rec = { id: int };
+pro (Taken)finalize(): non = { .echo(2000 + self.id); return; };
+fun (Taken)shown(): int = { return self.id; };
+
+pro[] taken(id: int): Taken = { return { id = id }; };
+
+typ Plain()(Shown, clone): rec = { id: int };
+fun (Plain)shown(): int = { return self.id; };
+
+pro[] plain(id: int): Plain = { return { id = id }; };
+
+typ Tagged()(Shown): rec = { id: int, tag: ptr[int] };
+fun (Tagged)shown(): int = { return self.id; };
+pro[] tagged(id: int): Tagged = { return { id = id, tag = [ref]id }; };
+
+typ Pointed()(Shown): rec = { file: ptr[Lent] };
+fun (Pointed)shown(): int = { return self.file[].id; };
+pro[] pointed(id: int): Pointed = { return { file = [ref]lent(id) }; };
+
+typ Counter()(fin, Counted): rec = { id: int };
+pro (Counter)finalize(): non = { .echo(3000 + self.id); return; };
+pro (Counter[mut, bor])count(): int = { self.id = self.id + 1; return self.id; };
+
+typ Ticket()(lin, Shown): rec = { id: int };
+fun (Ticket)shown(): int = { return self.id; };
+
+pro[] ticket(id: int): Ticket = { return { id = id }; };
+
+typ Holder(T): rec = { item: T, count: int };
+fun (Holder[T][bor])both(T: Shown)(): int = { return self.item.shown() + self.item.shown(); };
+typ Choice(T): ent = { con EMPTY; con FULL: T; };
+
+pro looked(T: Shown)(value: T): non = {
+    .echo(value.shown());
+    .echo(value.shown());
+    return;
+};
+pro given(T: Shown)(value: T): non = { .echo(value.shown()); return; };
+pro borrowed(T: Shown)(value[bor]: T): non = {
+    .echo(value.shown());
+    .echo(value.shown());
+    return;
+};
+pro around(T: Shown)(value: T): non = {
+    borrowed([bor]value);
+    .echo(value.shown());
+    looked([mov]value);
+    return;
+};
+pro branched(T: Shown)(value: T, take: bol): non = {
+    if (take) { .echo(value.shown()); } else { .echo("kept"); };
+    .echo("after");
+    return;
+};
+pro renewed(T: Shown)(first: T, second: T): non = {
+    var[mut] value: T = [mov]first;
+    .echo(value.shown());
+    value = [mov]second;
+    .echo(value.shown());
+    return;
+};
+pro field(T: Shown)(holder: Holder[T]): non = {
+    .echo(holder.item.shown());
+    .echo(holder.count);
+    return;
+};
+pro payload(T: Shown)(value: T): non = {
+    var shell: opt[T] = [mov]value;
+    when(shell) { on(inner) { .echo(inner.shown()); } * {} };
+    .echo("shell");
+    return;
+};
+pro variant(T: Shown)(value: T): non = {
+    var choice: Choice[T] = Choice::FULL([mov]value);
+    when(choice) { is(Choice::FULL(inner)) { .echo(inner.shown()); } * {} };
+    .echo("choice");
+    return;
+};
+pro delayed(T: Shown)(value: T): non = {
+    dfr[value[mov]] { .echo(value.shown()); };
+    .echo("first");
+    return;
+};
+pro called(T: Shown)(value: T): non = {
+    var show: {fun (item: T): int} = fun(item: T): int = { return item.shown(); };
+    .echo(show([mov]value));
+    return;
+};
+pro captured(T: Shown + clone)(value: T): non = {
+    var show: {fun (): int} = fun()[value[cln]]: int = { return value.shown() + value.shown(); };
+    .echo(show());
+    .echo(show());
+    return;
+};
+pro named(T: Named)(value: T): non = {
+    value.twice();
+    value.twice();
+    .echo(value.plus(4));
+    .echo(value.number());
+    return;
+};
+pro counted(T: Counted)(value: T): non = {
+    var[mut] own: T = [mov]value;
+    .echo(own.count());
+    .echo(own.count());
+    return;
+};
+pro counted_in_place(T: Counted)(value[mut, bor]: T): non = { .echo(value.count()); return; };
+pro together(T: Joined[T])(first: T, second: T): non = {
+    .echo(first.joined([mov]second));
+    return;
+};
+
+pro[] main(): int = {
+    looked(lent(1));
+    looked(plain(2));
+    given(lent(3));
+    given(taken(4));
+    given(tagged(5));
+    given(ticket(6));
+    var kept: Tagged = tagged(7);
+    borrowed([bor]kept);
+    around(lent(8));
+    branched(taken(9), true);
+    branched(taken(10), false);
+    renewed(taken(11), taken(12));
+    renewed(lent(13), lent(14));
+    .echo("fields");
+    var held: Holder[Lent] = { item = lent(15), count = 1 };
+    .echo(held.both());
+    field([mov]held);
+    var other: Holder[Taken] = { item = taken(16), count = 2 };
+    field([mov]other);
+    payload(lent(17));
+    payload(taken(18));
+    variant(pointed(19));
+    variant(tagged(20));
+    delayed(lent(21));
+    delayed(taken(22));
+    called(lent(23));
+    called(taken(24));
+    captured(plain(25));
+    .echo("defaults");
+    named(lent(27));
+    var whole: Lent = lent(28);
+    whole.twice();
+    .echo(whole.number());
+    var[mut] counter: Counter = { id = 30 };
+    counted_in_place([mut, bor]counter);
+    counted([mov]counter);
+    together(lent(4), lent(2));
+    return 0;
+};

@@ -59,6 +59,24 @@ fn run(name: &str, arguments: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// What `folc code <command>` says about a program that it refuses.
+fn refusal(source: &str, command: &str) -> String {
+    let fixture = TempFixture::new("native_moves");
+    std::fs::create_dir_all(fixture.path().join("src")).expect("package");
+    std::fs::write(fixture.path().join("build.fol"), BUILD).expect("build file");
+    std::fs::write(fixture.path().join("src/main.fol"), source).expect("program");
+    let output = Command::new(env!("CARGO_BIN_EXE_folc"))
+        .args(["code", command, "--std-root"])
+        .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lang/library"))
+        .current_dir(fixture.path())
+        .env("NO_COLOR", "1")
+        .env("FOL_CACHE_DIR", fixture.path().join("cache"))
+        .output()
+        .expect("run folc");
+    assert!(!output.status.success(), "accepted: {source}");
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
 /// Checks that every build prints the same and returns the lines.
 fn run_every_way(name: &str) -> Vec<String> {
     let plain = run(name, &[]);
@@ -145,20 +163,7 @@ fn a_missing_finalizer_names_the_type() {
     ] {
         let source =
             format!("{declaration}\npro[] main(): int = {{ var lost: {value}; return 0; }};\n");
-        let fixture = TempFixture::new("native_moves");
-        std::fs::create_dir_all(fixture.path().join("src")).expect("package");
-        std::fs::write(fixture.path().join("build.fol"), BUILD).expect("build file");
-        std::fs::write(fixture.path().join("src/main.fol"), source).expect("program");
-        let build = Command::new(env!("CARGO_BIN_EXE_folc"))
-            .args(["code", "build", "--std-root"])
-            .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lang/library"))
-            .current_dir(fixture.path())
-            .env("NO_COLOR", "1")
-            .env("FOL_CACHE_DIR", fixture.path().join("cache"))
-            .output()
-            .expect("run folc");
-        let message = String::from_utf8_lossy(&build.stderr);
-        assert!(!build.status.success(), "{declaration}");
+        let message = refusal(&source, "build");
         assert!(message.contains("L1001"), "{message}");
         assert!(message.contains("src/main.fol:1:5"), "{message}");
     }
@@ -176,6 +181,82 @@ fn arms_look_at_payloads_and_leave_them_in_place() {
          55 55 1055 2055 pointed \
          61 61 3061 1061 63 rounds 1063 71 3071 72 3072 72 \
          some 5 some 1082 end 1081 1042"
+    );
+}
+
+#[test]
+fn constraint_calls_lend_or_take_their_receiver() {
+    let printed = run_every_way("constraints.fol").join(" ");
+    assert_eq!(
+        printed,
+        "1 1 1001 2 2 3 1003 2004 4 5 6 7 7 8 8 8 8 8 1008 \
+         2009 9 after kept after 2010 2011 11 2012 12 13 1013 14 1014 \
+         fields 30 15 1 1015 2016 16 2 17 shell 1017 2018 18 shell \
+         1019 19 choice 20 choice first 21 1021 first 2022 22 1023 23 2024 24 50 50 \
+         defaults twice twice 5 27 1027 twice 28 31 32 33 3033 1002 42 1004 1028"
+    );
+}
+
+/// A generic body is refused for the types whose routine takes the receiver.
+#[test]
+fn an_instance_cannot_use_a_receiver_that_a_call_took() {
+    let used = "it is used again afterwards";
+    let held = "what held it is used again afterwards";
+    let lent = "it is only borrowed here";
+    for (body, reason) in [
+        ("(x: T): non = { x.use(); x.use(); return; };", used),
+        ("(x: T): non = { for (i in {1, 2}) { x.use(); }; return; };", used),
+        ("(x: T): non = { if (true) { x.use(); } else {}; x.use(); return; };", used),
+        ("(x: T): T = { x.use(); return [mov]x; };", used),
+        ("(x: T): non = { look([bor]x); return; };\npro look(T: Used)(x[bor]: T): non = { x.use(); return; };", lent),
+        ("(x: T): non = { var o: opt[T] = [mov]x; when(o) { on(y) { y.use(); y.use(); } * {} }; return; };", used),
+        ("(x: T): non = { var o: opt[T] = [mov]x; when(o) { on(y) { y.use(); } * {} }; when(o) { on(y) {} * {} }; return; };", held),
+        ("(x: T): non = { var o: Slot[T] = Slot::FULL([mov]x); when(o) { is(Slot::FULL(y)) { y.use(); y.use(); } * {} }; return; };", used),
+        ("(x: T): non = { var o: Slot[T] = Slot::FULL([mov]x); when(o) { is(Slot::FULL(y)) { y.use(); } * {} }; when(o) { is(Slot::FULL(y)) {} * {} }; return; };", held),
+        ("(x: T): non = { var h: Hold[T] = { item = [mov]x }; h.item.use(); return; };", "it is a field of a value with a finalizer"),
+    ] {
+        let source = format!(
+            "std Used: pro = {{ pro use(): non; }};\n\
+             typ File()(fin): rec = {{ id: int }};\n\
+             pro (File)finalize(): non = {{ return; }};\n\
+             typ Desk()(Used): rec = {{ file: ptr[File] }};\n\
+             pro (Desk)use(): non = {{ return; }};\n\
+             typ Slot(T): ent = {{ con FREE; con FULL: T; }};\n\
+             typ Hold(T)(fin): rec = {{ item: T }};\n\
+             pro (Hold[T])finalize(T)(): non = {{ return; }};\n\
+             pro[] main(): int = {{\n\
+                 var file: File = {{ id = 1 }};\n\
+                 var desk: Desk = {{ file = [ref]file }};\n\
+                 go([mov]desk);\n\
+                 return 0;\n\
+             }};\n\
+             pro go(T: Used){body}\n"
+        );
+        let message = refusal(&source, "check");
+        assert!(message.contains("O1001"), "{body}: {message}");
+        assert!(
+            message.contains("with 'Desk' for 'T', 'use' takes") && message.contains(reason),
+            "{body}: {message}"
+        );
+        assert!(message.contains("src/main.fol:1"), "{body}: {message}");
+    }
+}
+
+#[test]
+fn a_task_calls_through_a_constraint() {
+    assert_eq!(run("tasks.fol", &[]), ["26"]);
+    assert_eq!(run("tasks.fol", &["--release"]), ["26"]);
+}
+
+#[test]
+fn entries_finalize_what_their_pointers_own() {
+    let printed = run_every_way("pointers.fol").join(" ");
+    assert_eq!(
+        printed,
+        "held 1017 open 1016 1015 1014 1012 1013 1010 1011 1009 1008 1006 1005 1003 1004 1002 1001 \
+         moved 1021 22 22 eat 1022 1023 arm split 1024 1025 1026 inner 27 1027 1028 0 1029 \
+         kept 1021 22 22 eat 1022 arm split 1024 1025 1026 inner 27 1027 1028 29 1023 \
+         cell 1030 cell chain 1032 1031"
     );
 }
 

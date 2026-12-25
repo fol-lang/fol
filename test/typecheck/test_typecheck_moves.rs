@@ -1,7 +1,8 @@
 use super::*;
 
 const PRELUDE: &str = "\
-typ Item: rec = { n: int, t: ptr[int] };
+std Doubled: pro = { fun sum(other: Item): int; fun twice(): int = { return 2; }; };
+typ Item()(Doubled): rec = { n: int, t: ptr[int] };
 typ Two: rec = { l: Item, r: Item, k: int };
 typ View: rec = { item: Item[bor] };
 typ Edit: rec = { item: Item[mut, bor] };
@@ -13,6 +14,7 @@ typ Plain: rec = { id: int };
 pro (File)finalize(): non = { return; };
 pro (Kept)finalize(): non = { return; };
 pro[] make(n: int): Item = { return { n = n, t = [ref]n }; };
+fun (Item[bor])sum(other: Item): int = { return self.n + other.n; };
 pro[] eat(v: Item): non = { return; };
 pro[] read(v[bor]: Item): int = { return v.n; };
 pro[] bump(v[mut, bor]: Item): non = { v.n = v.n + 1; return; };
@@ -105,6 +107,18 @@ fn moved_fields_can_be_filled_again() {
     assert_refused(&[
         ("eat([mov]t.l); var u: Two = [mov]t;", "field '.l' was moved"),
         ("eat([mov]t.l); t.r = make(5); eat([mov]t.l);", "use of moved field 't.l'"),
+    ]);
+}
+
+#[test]
+fn a_receiver_is_not_an_argument_of_its_own_call() {
+    assert_accepted(&[
+        "var n: int = a.sum([mov]t.l);",
+        "var n: int = a.twice(); var m: int = a.twice(); eat([mov]a);",
+    ]);
+    assert_refused(&[
+        ("var n: int = a.sum([mov]a);", "use of moved binding 'a'"),
+        ("eat([mov]a); var n: int = a.twice();", "use of moved binding 'a'"),
     ]);
 }
 

@@ -1,0 +1,15 @@
+use std: pkg = {"std"};
+
+std Shown: pro = { pro shown(): int; };
+typ Plain()(Shown, send): rec = { id: int };
+pro (Plain)shown(): int = { .echo(self.id); return self.id; };
+
+pro spawned(T: Shown + send)(value: T): non = {
+    [>]pro()[value[mov]] = { value.shown(); };
+    return;
+};
+
+pro[] main(): int = {
+    { var plain: Plain = { id = 26 }; spawned(plain); };
+    return 0;
+};
