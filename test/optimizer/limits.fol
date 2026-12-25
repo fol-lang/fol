@@ -1,0 +1,56 @@
+use std: pkg = {"std"};
+
+// Loops up to the lesser of two numbers, the last of which goes too far.
+
+fun[] within(cells[bor]: vec[int], count: int): int = {
+    var end: int = .min(count, .len(cells));
+    var[mut] sum: int = 0;
+    var[mut] place: int = 0;
+    loop (place < end) { sum = sum * 3 % 10007 + cells[place]; place = place + 1; };
+    return sum;
+};
+
+fun[] between(cells[bor]: vec[int], from: int, count: int): int = {
+    var end: int = .min(.len(cells), count);
+    var[mut] sum: int = 0;
+    var[mut] place: int = .max(from, 0);
+    loop (place < end) {
+        if (cells[place] % 2 == 0) { place = place + 1; };
+        if (place < end) { sum = sum + cells[place]; };
+        place = place + 1;
+    };
+    return sum;
+};
+
+// Each of these can leave the vector.
+fun[] past(cells[bor]: vec[int], count: int): int = {
+    var end: int = .min(count, .len(cells) + 1);
+    var[mut] sum: int = 0;
+    var[mut] place: int = 0;
+    loop (place < end) { sum = sum + cells[place]; place = place + 1; };
+    return sum;
+};
+
+fun[] most(cells[bor]: vec[int], count: int): int = {
+    var end: int = .max(count, .len(cells));
+    var[mut] sum: int = 0;
+    var[mut] place: int = 0;
+    loop (place < end) { sum = sum + cells[place]; place = place + 1; };
+    return sum;
+};
+
+pro[] main(): int = {
+    var[mut] cells: vec[int] = {};
+    var[mut] i: int = 0;
+    loop (i < 30) { cells.push(i * i % 17); i = i + 1; };
+    i = 0 - 3;
+    loop (i < 40) {
+        .echo(within([bor]cells, i));
+        .echo(between([bor]cells, i - 5, i + 9));
+        i = i + 1;
+    };
+    .echo(past([bor]cells, 30));
+    .echo(most([bor]cells, 30));
+    .echo(past([bor]cells, 31));
+    return 0;
+};

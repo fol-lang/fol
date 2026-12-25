@@ -222,6 +222,8 @@ struct Plan<'a> {
     /// The number of each value that is a phi.
     number: Vec<u32>,
     phis: usize,
+    /// The values that are the lesser of two others, read with signs.
+    lesser: HashMap<Val, [Arg; 2]>,
     room: RefCell<Room>,
 }
 
@@ -256,9 +258,35 @@ impl<'a> Plan<'a> {
             children: order.children(),
             number,
             phis: phis as usize,
+            lesser: lesser_of(code),
             room: RefCell::new(room),
         }
     }
+}
+
+/// Finds the conditional moves that choose the lesser of what was compared.
+fn lesser_of(code: &Code) -> HashMap<Val, [Arg; 2]> {
+    let mut lesser = HashMap::default();
+    for block in &code.blocks {
+        let mut test = None;
+        for ins in &block.ins {
+            if let (Op::Cmov(cond), 64, Some((one, two))) = (ins.op, ins.bits, test) {
+                let [other, taken, _] = ins.args;
+                let is_lesser = match cond.name() {
+                    "l" | "le" => (taken, other) == (one, two),
+                    "g" | "ge" => (taken, other) == (two, one),
+                    _ => false,
+                };
+                if is_lesser {
+                    lesser.insert(ins.def, [one, two]);
+                }
+            }
+            if ins.sets_flags() {
+                test = compared(ins).filter(|_| ins.bits == 64);
+            }
+        }
+    }
+    lesser
 }
 
 /// The comparisons that hold on the way to a block, and those among them that
@@ -548,6 +576,23 @@ impl<'a> Walk<'a> {
         Some(if fits { (from, by) } else { (val, 0) })
     }
 
+    /// Whether a value is never above another one, read with signs.
+    fn is_at_most(&self, one: Arg, two: Arg) -> bool {
+        const DEEPEST: usize = 4;
+        let mut open = vec![one];
+        for _ in 0..DEEPEST {
+            if open.contains(&two) {
+                return true;
+            }
+            let lesser = open.iter().filter_map(|arg| match arg {
+                Arg::Val(val) => self.plan.lesser.get(val),
+                _ => None,
+            });
+            open = lesser.flatten().copied().collect();
+        }
+        false
+    }
+
     /// Whether a known comparison of a value nearby shows that `one` is less.
     fn is_less(&self, test: &Ins, cond: Cond, one: Arg, two: Arg) -> Option<bool> {
         let asked = cond.0 & !1;
@@ -568,12 +613,12 @@ impl<'a> Walk<'a> {
         };
         let shown = self.facts.about(from).any(|&(known, a, b, bits)| {
             let (known, a, b) = match known.swapped() {
-                Some(turned) if a == two => (turned, b, a),
+                Some(turned) if a == two || turned.0 == L => (turned, b, a),
                 _ => (known, a, b),
             };
             bits == 64
                 && same(known.0)
-                && b == two
+                && (b == two || known.0 == L && self.is_at_most(b, two))
                 && self
                     .origin(a)
                     .is_some_and(|(other, more)| other == from && more >= by)
@@ -1090,8 +1135,9 @@ fn implies(known: Cond, asked: Cond) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{implies, refine, settled, Range};
-    use crate::direct::x86_64::machine::code::{Cond, Op};
+    use super::{implies, lesser_of, refine, settled, Range};
+    use crate::direct::x86_64::machine::code::{Arg, Block, Class, Code, Cond, Ins, Op, Term};
+    use crate::direct::x86_64::machine::code::{FIRST_VALUE, NO_VAL};
     use crate::direct::x86_64::machine::passes::decide;
 
     const CONDS: [u8; 10] = [2, 3, 4, 5, 6, 7, 12, 13, 14, 15];
@@ -1126,6 +1172,43 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_choice_is_the_lesser_only_if_it_always_is() {
+        let (one, two, chosen) = (FIRST_VALUE, FIRST_VALUE + 1, FIRST_VALUE + 2);
+        let args = |a, b| [Arg::Val(a), Arg::Val(b), Arg::None];
+        for cond in CONDS.map(Cond) {
+            for (other, taken) in [(one, two), (two, one)] {
+                let code = Code {
+                    blocks: vec![Block {
+                        ins: vec![
+                            Ins::new(Op::Cmp, 64, NO_VAL, args(one, two)),
+                            Ins::new(Op::Cmov(cond), 64, chosen, args(other, taken)),
+                        ],
+                        term: Term::Return,
+                        preds: Vec::new(),
+                        depth: 0,
+                    }],
+                    lent: 0,
+                    records: 0,
+                    reaches: Vec::new(),
+                    returns_into: false,
+                    objects: Vec::new(),
+                    symbols: Vec::new(),
+                    inlines: std::collections::HashMap::new(),
+                    classes: vec![Class::Gpr; 3],
+                };
+                let pairs = (-3..=3).flat_map(|x| (-3..=3).map(move |y| (x, y)));
+                let always = pairs.into_iter().all(|(x, y): (i64, i64)| {
+                    let takes = decide(Op::Cmp, 64, x, y, cond) == Some(true);
+                    let of = |val| if val == one { x } else { y };
+                    of(if takes { taken } else { other }) == x.min(y)
+                });
+                let found = lesser_of(&code).contains_key(&chosen);
+                assert_eq!(found, always, "{cond:?} {other} {taken}");
             }
         }
     }

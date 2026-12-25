@@ -267,6 +267,16 @@ fn generic_routines_do_what_plain_ones_do() {
 }
 
 #[test]
+fn loops_up_to_the_lesser_number_keep_their_checks() {
+    compare("limits.fol", 101);
+}
+
+#[test]
+fn loops_up_to_the_greater_number_keep_their_checks() {
+    compare("heights.fol", 101);
+}
+
+#[test]
 fn numbers_near_the_least_short_one_are_told_apart() {
     compare("least.fol", 0);
 }
