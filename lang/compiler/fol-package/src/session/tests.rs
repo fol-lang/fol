@@ -225,7 +225,7 @@ fn canonical_directory_root_rejects_file_targets() {
     assert_eq!(error.kind(), crate::PackageErrorKind::InvalidInput);
     assert!(error
         .to_string()
-        .contains("must point to a directory, not a file"));
+        .contains("must be a directory, not a file"));
 }
 
 #[test]
@@ -730,9 +730,7 @@ fn package_session_rejects_pkg_roots_without_required_build_file() {
         .expect_err("Package session should reject installed package roots without build.fol");
 
     assert_eq!(error.kind(), crate::PackageErrorKind::InvalidInput);
-    assert!(error
-        .to_string()
-        .contains("missing required package build file"));
+    assert!(error.to_string().contains("is missing its build file"));
 
     fs::remove_dir_all(&temp_root)
         .expect("Temporary package-store fixture should be removable after the test");

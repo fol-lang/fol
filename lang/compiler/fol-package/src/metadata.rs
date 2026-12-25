@@ -149,10 +149,7 @@ fn parse_build_package_for_metadata(path: &Path) -> Result<ParsedPackage, Packag
         )
     })?;
     let mut stream = FileStream::from_file(path_str).map_err(|error| {
-        let context = format!(
-            "package loader could not read package build file '{}'",
-            path.display()
-        );
+        let context = format!("could not read the build file '{}'", path.display());
         PackageError::from_stream(&error, &context)
     })?;
     let mut lexer = Elements::init(&mut stream);

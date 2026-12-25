@@ -51,7 +51,7 @@ pub fn resolve_import_target(
                 .symbol(import.alias_symbol)
                 .and_then(|symbol| symbol.origin.clone());
             let message = format!(
-                "resolver does not support '{}' imports yet",
+                "'{}' imports are not supported yet",
                 import_kind_label(&import.path_type)
             );
             match origin {
@@ -231,7 +231,7 @@ fn resolve_package_target_from_store(
                 ResolverError::new(
                     ResolverErrorKind::InvalidInput,
                     format!(
-                        "resolver pkg import '{}' requires an explicit package store root",
+                        "the import of the package '{}' requires an explicit package store root",
                         import.import_target
                     ),
                 )
@@ -253,10 +253,7 @@ fn resolve_package_target_from_store(
                     program,
                     import.alias_symbol,
                     ResolverErrorKind::UnresolvedName,
-                    format!(
-                        "resolver pkg import target '{}': {message}",
-                        import.import_target
-                    ),
+                    format!("cannot import '{}': {message}", import.import_target),
                 )
             })
     } else {

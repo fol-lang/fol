@@ -80,7 +80,7 @@ impl PackageSession {
                 PackageError::new(
                     PackageErrorKind::InvalidInput,
                     format!(
-                        "package loader could not derive a package name from '{}'",
+                        "could not derive a package name from '{}'",
                         canonical_root.display()
                     ),
                 )
@@ -134,7 +134,7 @@ impl PackageSession {
             return Err(PackageError::new(
                 PackageErrorKind::InvalidInput,
                 format!(
-                    "package pkg import target '{}' is missing required package build file '{}'",
+                    "the package '{}' is missing its build file '{}'",
                     canonical_root.display(),
                     build_path.display()
                 ),
@@ -203,7 +203,7 @@ impl PackageSession {
         Err(PackageError::new(
             PackageErrorKind::InvalidInput,
             format!(
-                "package pkg import target '{}' is missing required package build file '{}'",
+                "the package '{}' is missing its build file '{}'",
                 canonical_root.display(),
                 build_path.display()
             ),
@@ -358,7 +358,7 @@ impl PackageSession {
             return Err(PackageError::new(
                 PackageErrorKind::InvalidInput,
                 format!(
-                    "package pkg import target '{}' is missing required package build file '{}'",
+                    "the package '{}' is missing its build file '{}'",
                     canonical_root.display(),
                     build_path.display()
                 ),
@@ -601,7 +601,7 @@ pub fn infer_package_root(syntax: &ParsedPackage) -> Result<PathBuf, PackageErro
     let Some(mut common_root) = parents.next() else {
         return Err(PackageError::new(
             PackageErrorKind::InvalidInput,
-            "package loading requires at least one parsed source unit",
+            "a package needs at least one source file",
         ));
     };
 
@@ -610,7 +610,7 @@ pub fn infer_package_root(syntax: &ParsedPackage) -> Result<PathBuf, PackageErro
             if !common_root.pop() {
                 return Err(PackageError::new(
                     PackageErrorKind::Internal,
-                    "package loading could not infer a common package root from parsed source paths",
+                    "the source files have no common package directory",
                 ));
             }
         }
@@ -651,7 +651,7 @@ fn parse_filtered_directory_package_syntax(
             PackageError::new(
                 PackageErrorKind::InvalidInput,
                 format!(
-                    "package loader could not resolve package source root '{}': {}",
+                    "could not find the source directory '{}': {}",
                     root.display(),
                     error
                 ),
@@ -678,11 +678,15 @@ fn parse_filtered_directory_package_syntax(
         .map_err(|error| {
             PackageError::new(
                 PackageErrorKind::InvalidInput,
-                format!(
-                    "package loader could not initialize package sources from '{}': {}",
-                    root.display(),
-                    error
-                ),
+                match error {
+                    fol_stream::StreamError::NoSourceFiles => {
+                        format!("the directory '{}' has no '.fol' files", root.display())
+                    }
+                    error => format!(
+                        "could not read the sources in '{}': {error}",
+                        root.display()
+                    ),
+                },
             )
         })?;
     if !excluded_files.is_empty() || !excluded_dirs.is_empty() {
@@ -739,7 +743,7 @@ fn parse_filtered_directory_package_syntax(
         return Err(PackageError::new(
             PackageErrorKind::InvalidInput,
             format!(
-                "package loader found no library source files under '{}'",
+                "the package '{}' has no library source files",
                 root.display()
             ),
         ));
@@ -747,10 +751,7 @@ fn parse_filtered_directory_package_syntax(
     let timings = std::env::var_os("FOL_TIMINGS").is_some();
     let t_stream_0 = std::time::Instant::now();
     let mut stream = FileStream::from_sources(sources).map_err(|error| {
-        let context = format!(
-            "package loader could not read package sources from '{}'",
-            root.display()
-        );
+        let context = format!("could not read the package sources in '{}'", root.display());
         PackageError::from_stream(&error, &context)
     })?;
     let t_stream = t_stream_0.elapsed();
@@ -813,16 +814,13 @@ pub fn canonical_directory_root(
         if error.kind() == std::io::ErrorKind::NotFound {
             PackageError::new(
                 PackageErrorKind::InvalidInput,
-                format!(
-                    "package {label} import target '{}' does not exist",
-                    directory.display(),
-                ),
+                format!("the {label} '{}' does not exist", directory.display(),),
             )
         } else {
             PackageError::new(
                 PackageErrorKind::InvalidInput,
                 format!(
-                    "package loader could not inspect {label} import target '{}': {}",
+                    "could not read the {label} '{}': {}",
                     directory.display(),
                     error
                 ),
@@ -831,13 +829,9 @@ pub fn canonical_directory_root(
     })?;
 
     if metadata.is_file() {
-        let label = import_source_label(source_kind);
         return Err(PackageError::new(
             PackageErrorKind::InvalidInput,
-            format!(
-                "package {label} import target '{}' must point to a directory, not a file",
-                directory.display(),
-            ),
+            format!("'{}' must be a directory, not a file", directory.display(),),
         ));
     }
 
@@ -845,10 +839,7 @@ pub fn canonical_directory_root(
         let label = import_source_label(source_kind);
         return Err(PackageError::new(
             PackageErrorKind::InvalidInput,
-            format!(
-                "package {label} import target '{}' must point to a directory",
-                directory.display(),
-            ),
+            format!("the {label} '{}' must be a directory", directory.display(),),
         ));
     }
 
@@ -856,7 +847,7 @@ pub fn canonical_directory_root(
         PackageError::new(
             PackageErrorKind::InvalidInput,
             format!(
-                "package loader could not canonicalize {} import target '{}': {}",
+                "could not resolve the {} '{}': {}",
                 import_source_label(source_kind),
                 directory.display(),
                 error
@@ -959,10 +950,10 @@ fn import_target_segments(import_target: &str) -> Vec<&str> {
 
 fn import_source_label(source_kind: PackageSourceKind) -> &'static str {
     match source_kind {
-        PackageSourceKind::Local => "loc",
-        PackageSourceKind::Standard => "std",
-        PackageSourceKind::Package => "pkg",
-        PackageSourceKind::Entry => "entry",
+        PackageSourceKind::Local => "imported directory",
+        PackageSourceKind::Standard => "standard library directory",
+        PackageSourceKind::Package => "package directory",
+        PackageSourceKind::Entry => "source directory",
     }
 }
 
@@ -979,7 +970,7 @@ fn reject_formal_package_roots_for_directory_imports(
         return Err(PackageError::new(
             PackageErrorKind::InvalidInput,
             format!(
-                "package loc import target '{}' contains '{}'; formal package roots must be imported with pkg instead of loc",
+                "'{}' is a package with the build file '{}'; it must be imported with pkg instead of loc",
                 root.display(),
                 build_path.display()
             ),

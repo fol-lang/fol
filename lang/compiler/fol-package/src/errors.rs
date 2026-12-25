@@ -363,7 +363,7 @@ mod tests {
     fn package_error_to_diagnostic_adds_help_for_formal_packages_imported_via_loc() {
         let diagnostic = PackageError::new(
             PackageErrorKind::InvalidInput,
-            "package loc import target '/tmp/formal_pkg' contains '/tmp/formal_pkg/build.fol'; formal package roots must be imported with pkg instead of loc",
+            "'/tmp/formal_pkg' is a package with the build file '/tmp/formal_pkg/build.fol'; it must be imported with pkg instead of loc",
         )
         .to_diagnostic();
 

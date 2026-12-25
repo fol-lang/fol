@@ -252,7 +252,7 @@ fn test_resolver_reports_missing_use_loc_targets() {
             error.kind() == ResolverErrorKind::InvalidInput
                 && error
                     .to_string()
-                    .contains("resolver loc import target")
+                    .contains("the imported directory")
                 && error.to_string().contains("does not exist")
         }),
         "Resolver should report missing directory targets explicitly"
@@ -293,7 +293,7 @@ fn test_resolver_rejects_use_loc_file_targets_explicitly() {
             error.kind() == ResolverErrorKind::InvalidInput
                 && error
                     .to_string()
-                    .contains("must point to a directory, not a file")
+                    .contains("must be a directory, not a file")
         }),
         "Resolver should report direct file loc imports explicitly"
     );

@@ -309,7 +309,7 @@ mod tests {
         let missing = Diagnostic::new(
             Severity::Error,
             "R1001",
-            "resolver pkg import target '/w/.fol/pkg/std' does not exist",
+            "the package directory '/w/.fol/pkg/std' does not exist",
         );
         let error = FrontendError::from_errors(vec![missing]);
         let output = FrontendOutput::new(FrontendOutputConfig {

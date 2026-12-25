@@ -3599,7 +3599,7 @@ fn test_build_rejects_std_imports_without_declared_dependency() {
     assert!(
         stderr.contains("requires hosted std support")
             || stderr.contains(".fol/pkg/std")
-            || stderr.contains("resolver pkg import target"),
+            || stderr.contains("the package directory"),
         "memo std-import app should fail because bundled std is dependency-backed: stdout=\n{}\nstderr=\n{}",
         String::from_utf8_lossy(&build.stdout),
         stderr

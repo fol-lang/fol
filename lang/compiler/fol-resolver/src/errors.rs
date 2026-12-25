@@ -195,7 +195,9 @@ impl ToDiagnostic for ResolverError {
         for suggestion in &self.suggestions {
             diagnostic = diagnostic.with_suggestion(suggestion.clone());
         }
-        if self.kind == ResolverErrorKind::Unsupported && self.message.contains("imports yet") {
+        if self.kind == ResolverErrorKind::Unsupported
+            && self.message.contains("imports are not supported yet")
+        {
             diagnostic = diagnostic.with_note("supported import source kinds are loc and pkg");
         }
         if self.message.contains("requires an explicit std root")
@@ -226,11 +228,7 @@ impl From<PackageError> for ResolverError {
             fol_package::PackageErrorKind::Internal => ResolverErrorKind::Internal,
             fol_package::PackageErrorKind::Syntax(kind) => ResolverErrorKind::Syntax(kind),
         };
-        let message = if matches!(kind, ResolverErrorKind::Syntax(_)) {
-            error.message().to_string()
-        } else {
-            resolver_package_message(error.message())
-        };
+        let message = error.message().to_string();
         let mut resolved = match error.origin().cloned() {
             Some(origin) => ResolverError::with_origin(kind, message, origin),
             None => ResolverError::new(kind, message),
@@ -240,28 +238,6 @@ impl From<PackageError> for ResolverError {
         }
         resolved
     }
-}
-
-fn resolver_package_message(message: &str) -> String {
-    if let Some(rest) = message.strip_prefix("package loader ") {
-        return format!("resolver {rest}");
-    }
-    if let Some(rest) = message.strip_prefix("package loading ") {
-        return format!("resolver {rest}");
-    }
-    if let Some(rest) = message.strip_prefix("package loc import target ") {
-        return format!("resolver loc import target {rest}");
-    }
-    if let Some(rest) = message.strip_prefix("package std import target ") {
-        return format!("resolver std import target {rest}");
-    }
-    if let Some(rest) = message.strip_prefix("package pkg import target ") {
-        return format!("resolver pkg import target {rest}");
-    }
-    if let Some(rest) = message.strip_prefix("package entry import target ") {
-        return format!("resolver entry import target {rest}");
-    }
-    message.to_string()
 }
 
 pub(crate) fn format_origin_brief(origin: &SyntaxOrigin) -> String {
@@ -295,7 +271,7 @@ pub(crate) fn symbol_kind_label(kind: SymbolKind) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{resolver_package_message, ResolverError, ResolverErrorKind};
+    use super::{ResolverError, ResolverErrorKind};
     use fol_diagnostics::{DiagnosticCode, DiagnosticReport, ToDiagnostic};
     use fol_parser::ast::SyntaxOrigin;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -357,20 +333,6 @@ mod tests {
         assert!(rendered.contains("duplicate symbol `value`"));
         assert!(rendered.contains("pkg/main.fol"));
         assert!(rendered.contains("\"line\": 7"));
-    }
-
-    #[test]
-    fn resolver_error_translation_rewrites_package_loader_prefixes() {
-        assert_eq!(
-            resolver_package_message(
-                "package loader could not inspect loc import target '/tmp/x': nope"
-            ),
-            "resolver could not inspect loc import target '/tmp/x': nope"
-        );
-        assert_eq!(
-            resolver_package_message("package std import target '/tmp/std/fmt' does not exist"),
-            "resolver std import target '/tmp/std/fmt' does not exist"
-        );
     }
 
     #[test]
@@ -495,7 +457,7 @@ mod tests {
     fn resolver_error_to_diagnostic_adds_help_for_missing_bundled_std_or_override() {
         let diagnostic = ResolverError::new(
             ResolverErrorKind::InvalidInput,
-            "resolver std import 'fmt' requires bundled std at '/tmp/std' or an explicit --std-root <DIR> override",
+            "the import of 'fmt' requires bundled std at '/tmp/std' or an explicit --std-root <DIR> override",
         )
         .to_diagnostic();
 
@@ -509,7 +471,7 @@ mod tests {
     fn resolver_error_to_diagnostic_adds_note_for_unsupported_import_kinds() {
         let diagnostic = ResolverError::new(
             ResolverErrorKind::Unsupported,
-            "resolver does not support 'url' imports yet",
+            "'url' imports are not supported yet",
         )
         .to_diagnostic();
 
@@ -523,7 +485,7 @@ mod tests {
     fn resolver_error_to_diagnostic_adds_help_for_formal_packages_imported_via_loc() {
         let diagnostic = ResolverError::new(
             ResolverErrorKind::InvalidInput,
-            "resolver loc import target '/tmp/formal_pkg' contains '/tmp/formal_pkg/build.fol'; formal package roots must be imported with pkg instead of loc",
+            "'/tmp/formal_pkg' is a package with the build file '/tmp/formal_pkg/build.fol'; it must be imported with pkg instead of loc",
         )
         .to_diagnostic();
 

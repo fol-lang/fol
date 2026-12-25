@@ -448,7 +448,7 @@ fn test_cli_json_resolver_errors_report_missing_bundled_std_modules() {
     let message = diagnostic["message"]
         .as_str()
         .expect("Resolver diagnostic message should stay a string");
-    assert!(message.contains("resolver pkg import target"));
+    assert!(message.contains("cannot import"));
     assert!(message.contains("std/missing_mod"));
 
     fs::remove_dir_all(&temp_root).ok();
@@ -502,7 +502,7 @@ fn test_cli_json_resolver_errors_keep_exact_bundled_std_module_paths() {
     let message = diagnostic["message"]
         .as_str()
         .expect("Resolver diagnostic message should stay a string");
-    assert!(message.contains("resolver pkg import target"));
+    assert!(message.contains("cannot import"));
     assert!(message.contains("std/fmt/missing"));
 
     fs::remove_dir_all(&temp_root).ok();

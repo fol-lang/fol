@@ -122,6 +122,8 @@ fn overlay_fol_files_under(directory: &Path) -> Vec<String> {
 #[derive(Debug, Clone)]
 pub enum StreamError {
     NoSources,
+    /// A directory without '.fol' files.
+    NoSourceFiles,
     ReadFailed(String),
     /// A file with bytes that are not UTF-8, and the place of the first one.
     InvalidText {
@@ -137,6 +139,7 @@ impl std::fmt::Display for StreamError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             StreamError::NoSources => write!(f, "No sources provided"),
+            StreamError::NoSourceFiles => write!(f, "No .fol files found"),
             StreamError::ReadFailed(msg) => write!(f, "{msg}"),
             StreamError::InvalidText { path, .. } => {
                 write!(f, "The file {path} is not valid UTF-8 text")
@@ -420,7 +423,7 @@ fn source(
                 discovered_files.sort();
             }
             if discovered_files.is_empty() {
-                return Err(StreamError::InvalidPath("No .fol files found".to_string()));
+                return Err(StreamError::NoSourceFiles);
             }
 
             for file_path in discovered_files {
