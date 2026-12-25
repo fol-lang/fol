@@ -113,10 +113,33 @@ fn payloads_move_only_out_of_a_holder_that_is_given_up() {
         "var h: Hold = { m = [mov]a }; when(h.m) { on(i) { var n: int = i.n; } * {} }; when(h.m) { on(i) { var n: int = i.n; } * {} };",
     ]);
     assert_refused(&[
-        ("var o: opt[Item] = [mov]a; when(o) { on(i) { eat([mov]i); } * {} }; when(o) { on(i) { var n: int = i.n; } * {} };", "moved heap-owned binding 'o'"),
+        ("var o: opt[Item] = [mov]a; when(o) { on(i) { eat([mov]i); } * {} }; when(o) { on(i) { var n: int = i.n; } * {} };", "use of moved binding 'o'"),
         ("var h: Hold = { m = [mov]a }; when(h.m) { on(i) { eat([mov]i); } * {} };", "use it through the borrow, or move it from its owner"),
         ("var o: opt[Item] = [mov]a; var x: Item = o[]; var y: Item = o[];", "'o'"),
     ]);
+}
+
+#[test]
+fn a_use_after_a_move_names_a_way_that_the_type_allows() {
+    assert_accepted(&[
+        "var o: opt[Item] = [mov]a; when([bor]o) { on(i) { var n: int = i.n; } * {} }; when(o) { on(i) { eat([mov]i); } * {} };",
+        "var s: str = \"x\"; var u: str = [cln]s; var v: str = s;",
+        "var u: int = [cpy]k; var v: int = k;",
+        "eat([cln]a); eat([mov]a);",
+    ]);
+    assert_refused(&[
+        ("var o: opt[Item] = [mov]a; when(o) { on(i) { var n: int = i.n; } * {} }; when(o) { on(i) { var n: int = i.n; } * {} };", "use of moved binding 'o'; to keep it, only look at the value with 'when ([bor]o)'"),
+        ("var o: opt[Item] = [mov]a; loop(k < 3) { when(o) { on(i) { var n: int = i.n; } * {} }; };", "only look at the value with 'when ([bor]o)', or declare it"),
+        ("var j: int = 1; var u: int = [mov]j; var v: int = j;", "use of moved binding 'j'; to keep it, pass '[cpy]j' instead of '[mov]j'"),
+        ("eat([mov]a); eat([mov]a);", "to keep it, pass '[cln]a' instead of '[mov]a'"),
+        ("var j: int = 1; loop(k < 3) { var u: int = [mov]j; };", "pass '[cpy]j' instead of '[mov]j', or declare it"),
+    ]);
+    let kept = check("var f: File = { id = 1 }; var g: File = [mov]f; var h: File = [mov]f;");
+    assert!(
+        kept.iter()
+            .any(|error| error.message() == "use of moved binding 'f'"),
+        "{kept:#?}"
+    );
 }
 
 #[test]

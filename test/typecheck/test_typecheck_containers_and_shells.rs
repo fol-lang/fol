@@ -1223,7 +1223,8 @@ fn container_methods_reject_a_moved_receiver() {
     assert!(
         errors.iter().any(|error| {
             error.kind() == TypecheckErrorKind::Ownership
-                && error.message() == "use of moved binding 'cells'"
+                && error.message()
+                    == "use of moved binding 'cells'; to keep it, pass '[cln]cells' instead of '[mov]cells'"
         }),
         "Expected a moved-receiver diagnostic, got: {errors:?}"
     );

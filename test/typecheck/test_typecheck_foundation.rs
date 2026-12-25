@@ -1703,7 +1703,7 @@ fn optional_and_error_owned_shell_transfers_move_the_source() {
                     && error.to_diagnostic().code == DiagnosticCode::new("O1001")
                     && error
                         .message()
-                        .contains("use of moved heap-owned binding 'first'")
+                        .contains("use of moved binding 'first'")
             }),
             "{shell}[@Item] transfer must move its source: {errors:#?}"
         );
@@ -1729,7 +1729,7 @@ fn move_only_shell_unwrap_consumes_the_shell_binding() {
                 error.kind() == TypecheckErrorKind::Ownership
                     && error
                         .message()
-                        .contains("use of moved heap-owned binding 'wrapped'")
+                        .contains("use of moved binding 'wrapped'")
             }),
             "{shell}[ptr[int]] must be consumed by its first unwrap: {errors:#?}"
         );
@@ -2250,7 +2250,7 @@ fn discarded_move_only_expressions_are_transfers() {
             error.kind() == TypecheckErrorKind::Ownership
                 && error
                     .message()
-                    .contains("use of moved heap-owned binding 'value'")
+                    .contains("use of moved binding 'value'")
         }),
         "discarded generic values must be conservative for move-only instantiations: {generic_errors:#?}"
     );

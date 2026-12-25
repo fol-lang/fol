@@ -226,7 +226,7 @@ pub(crate) const V3_MEM_M1_FAILURES: &[V3FailureExample] = &[
     v3_failure!(
         "examples/fail_mem_fin_reuse_m1",
         "O1001",
-        "use of moved heap-owned binding 'handle'",
+        "use of moved binding 'handle'",
         false,
         true
     ),
