@@ -1,6 +1,7 @@
 // FOL Diagnostics - Error formatting and output
 mod codes;
 mod explain;
+mod foreign;
 pub mod lsp;
 mod model;
 mod render_human;
@@ -9,6 +10,7 @@ pub mod source;
 
 pub use codes::DiagnosticCode;
 pub use explain::{explanation, family_for_code, registered_codes, Explanation};
+pub use foreign::{foreign_name_advice, foreign_word_advice};
 pub use model::{
     Diagnostic, DiagnosticLabel, DiagnosticLabelKind, DiagnosticLocation, DiagnosticReport,
     DiagnosticSuggestion, Severity,
