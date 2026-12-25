@@ -1,0 +1,131 @@
+use std: pkg = {"std"};
+
+std Counts: pro = { pro see(): non; pro grow(): non; };
+
+typ File()(fin): rec = { id: int };
+pro (File)finalize(): non = { .echo(1000 + self.id); return; };
+
+typ Page()(fin, Counts): rec = { n: int, file: ptr[File] };
+pro (Page)finalize(): non = { .echo(2000 + self.n); return; };
+pro (Page[bor])see(): non = { .echo(self.n); return; };
+pro (Page[mut, bor])grow(): non = { self.n = self.n + 1; return; };
+
+typ Note: rec = { n: int, text: str };
+typ Plain: rec = { n: int, m: int };
+typ Desk(T): rec = { tag: int, item: T };
+typ Link: rec = { n: int, next: opt[ptr[Link]] };
+typ Cell(T): ent = { con NONE; con SOME: T; };
+
+pro[] page(n: int): Page = {
+    var file: File = { id = n };
+    return { n = n, file = [ref]file };
+};
+pro[] look(p[bor]: Page): non = { .echo(p.n); return; };
+pro[] add(p[mut, bor]: Page): non = { p.n = p.n + 1; return; };
+pro[] raise(p[mut, bor]: Plain): non = { p.n = p.n + 1; p.m = p.m + 10; return; };
+pro[] write(p[mut, bor]: Note): non = { p.n = p.n + 1; p.text = "new " + p.text; return; };
+pro[] step(n[mut, bor]: int): non = { n = n + 1; return; };
+pro counted(T: Counts)(p[mut, bor]: ptr[T]): non = { p[].see(); p[].grow(); p[].see(); return; };
+pro listed(T: Counts)(p[mut, bor]: vec[T]): non = { p[0].grow(); p[0].see(); return; };
+fun[] number(p[bor]: Page): int = { return p.n; };
+fun shown(T)(p[bor]: ptr[T], read: {fun (seen[bor]: T): int}): int = { return read([bor]p[]); };
+
+pro[] pointers(): non = {
+    var made: Page = page(1);
+    var held: ptr[Page] = [ref][mov]made;
+    look([bor]held[]);
+    look([bor]held[]);
+    add([mut, bor]held[]);
+    held[].grow();
+    { var[bor] seen: Page = held[]; look(seen); .echo(seen.n); };
+    { var[mut, bor] open: Page = held[]; add(open); open.n = open.n + 1; };
+    counted([mut, bor]held);
+    .echo(shown([bor]held, number));
+    .echo("end");
+    return;
+};
+
+pro[] shells(): non = {
+    var made: Page = page(11);
+    var held: opt[Page] = [mov]made;
+    look([bor]held[]);
+    add([mut, bor]held[]);
+    { var[bor] seen: Page = held[]; look(seen); };
+    var other: Page = page(21);
+    var failed: err[Page] = [mov]other;
+    add([mut, bor]failed[]);
+    failed[].see();
+    .echo("end");
+    return;
+};
+
+pro[] parts(): non = {
+    var made: Page = page(31);
+    var desk: Desk[ptr[Page]] = { tag = 1, item = [ref][mov]made };
+    add([mut, bor]desk.item[]);
+    step([mut, bor]desk.item[].n);
+    look([bor]desk.item[]);
+    var cell: Cell[ptr[Page]] = Cell::SOME([ref]page(41));
+    when (cell) {
+        is (Cell::SOME(inner)) { look([bor]inner[]); look([bor]inner[]); }
+        * {}
+    };
+    .echo("end");
+    return;
+};
+
+pro[] elements(): non = {
+    var note: Note = { n = 1, text = "text" };
+    var notes: vec[Note] = { note, note };
+    write([mut, bor]notes[1]);
+    .echo(notes[0].text);
+    .echo(notes[1].text);
+    var named: map[str, Note] = { {"a", note}, {"b", note} };
+    write([mut, bor]named["b"]);
+    { var[mut, bor] open: Note = named["b"]; open.n = open.n + 5; };
+    .echo(named["a"].n);
+    .echo(named["b"].n);
+    .echo(named["b"].text);
+    var deep: vec[opt[Note]] = { note, nil };
+    write([mut, bor]deep[0][]);
+    .echo(deep[0][].text);
+    var rows: arr[Plain, 2] = { { n = 1, m = 1 }, { n = 2, m = 2 } };
+    var[mut] row: int = 0;
+    loop (row < 2) {
+        raise([mut, bor]rows[row]);
+        .echo(rows[row].n + rows[row].m);
+        row = row + 1;
+    };
+    return;
+};
+
+pro[] lists(): non = {
+    var last: Link = { n = 3, next = nil };
+    var mid: Link = { n = 2, next = [ref][mov]last };
+    var first: Link = { n = 1, next = [ref][mov]mid };
+    step([mut, bor]first.next[][].n);
+    { var[mut, bor] far: Link = first.next[][].next[][]; far.n = far.n + 10; };
+    .echo(first.next[][].n);
+    .echo(first.next[][].next[][].n);
+    return;
+};
+
+pro taken(T: Counts)(p: opt[T]): non = { p[].see(); return; };
+
+pro[] main(): int = {
+    pointers();
+    shells();
+    parts();
+    elements();
+    lists();
+    var made: Page = page(51);
+    var held: opt[Page] = [mov]made;
+    taken([mov]held);
+    var plain: Plain = { n = 1, m = 1 };
+    var boxed: ptr[Plain] = [ref]plain;
+    raise([mut, bor]boxed[]);
+    raise([mut, bor]boxed[]);
+    .echo(boxed[].n + boxed[].m);
+    .echo(plain.n);
+    return 0;
+};

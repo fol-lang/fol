@@ -315,6 +315,32 @@ move unique data out of it. Attempting a mutable borrow from `var[imu]`, or
 creating another borrow while a mutable borrow is active, is an `O####`
 ownership diagnostic.
 
+## Lending a part of a value
+
+A loan can point at any place inside an owner: a field, an element of an array
+or a vector, the value of a map key, what a pointer holds, the payload of an
+`opt` or `err` shell, and every nesting of them:
+
+```fol
+var node: Node = { value = 7, next = nil };
+var held: ptr[Node] = [ref][mov]node;
+inspect([bor]held[]);
+update([mut, bor]held[]);
+var[bor] view: Node = held[];
+```
+
+The loan is the place itself. Nothing is copied or moved, a write through a
+`[mut, bor]` loan changes the owner, and the owner finalizes the value once, at
+its own end. This holds for a move-only value too, so an element that cannot be
+read out of its container can still be lent. The whole owner is lent while the
+loan is used.
+
+A loan out of `nil`, a missing map key, or an index past the end is a runtime
+fault, like a read of the same place. A place cannot be lent as `[mut, bor]`
+(`O2003`) when it is reached through a `[bor]` loan or a `ptr[shared, T]`, when
+it is an element of a `seq` or a `set`, or when it belongs to a module-level
+binding. A `[bor]` loan of these is allowed.
+
 ## Borrows inside other values
 
 A record field, an entry payload, a container element, an `opt` or `err` shell,

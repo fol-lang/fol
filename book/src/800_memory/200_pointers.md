@@ -84,6 +84,10 @@ pointee through the borrow. A borrowed `ptr[ptr[int]]` therefore cannot produce
 the inner `ptr[int]` by value. Write-through also requires a direct mutable
 unique-pointer binding; a borrowed pointer is not such a binding.
 
+The pointee can be lent without the pointer: `[bor]pointer[]` and
+`[mut, bor]pointer[]` refer to the value on the heap, which stays there. See
+[Lending a part of a value](100_ownership.md#lending-a-part-of-a-value).
+
 ## Shared recursive graphs
 
 Shared pointer indirection gives recursive graph edges a finite layout:

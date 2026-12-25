@@ -336,6 +336,59 @@ fn a_change_that_leaves_the_arm_ends_its_look() {
 }
 
 #[test]
+fn a_loan_of_a_part_is_the_part_itself() {
+    let printed = run_every_way("lends.fol").join(" ");
+    assert_eq!(
+        printed,
+        "1 1 3 3 5 6 6 end 2006 1001 11 12 22 end 2022 1021 2012 1011 \
+         33 41 41 end 2041 1041 2033 1031 \
+         text new text 1 7 new text new text 13 15 3 13 51 2051 1051 24 1"
+    );
+}
+
+#[test]
+fn a_loan_of_a_part_follows_the_rules_of_its_owner() {
+    let shared = "'held' is a shared pointer, whose value is read-only";
+    let read_only = "'view.page' is a read-only '[bor]' loan";
+    let element = "an element of 'held', a 'seq[int]', cannot be changed in place";
+    let module = "module-level binding 'total' is immutable";
+    let taken = "lend the element, as in 'var[bor] part: T = held[i];'";
+    let used = "owner 'held' is inaccessible while borrowed";
+    for (body, code, reason) in [
+        ("var[imu] held: ptr[Page] = [ref][mov]made; add([mut, bor]held[]);", "O2003", "var[mut]"),
+        ("var held: ptr[shared, Page] = [ref][mov]made; add([mut, bor]held[]);", "O2003", shared),
+        ("var view: View = { page = [bor]made }; add([mut, bor]view.page);", "O2003", read_only),
+        ("var held: seq[int] = {1, 2}; step([mut, bor]held[0]);", "O2003", element),
+        ("step([mut, bor]total);", "O2003", module),
+        ("var held: ptr[Page] = [ref][mov]made; both([mut, bor]held[], [bor]held[]);", "O2002", "aliases the same owner 'held'"),
+        ("var held: ptr[Page] = [ref][mov]made; var[bor] seen: Page = held[]; eat([mov]held); look(seen);", "O2001", used),
+        ("var held: vec[Page] = {[mov]made}; var[bor] seen: Page = held[0]; held.push(page()); look(seen);", "O2001", used),
+        ("var held: opt[Page] = [mov]made; var[bor] seen: Page = held[]; held = nil; look(seen);", "O2001", used),
+        ("var held: vec[Page] = {[mov]made}; var out: Page = held[0];", "O1001", taken),
+        ("return 0;\n};\nfun[] first(p: Page): Page[bor] = { var held: ptr[Page] = [ref][mov]p; return [bor]held[];", "O1001", "cannot return a borrow of the owned local 'held'"),
+    ] {
+        let end = if body.contains("fun[] first") { "" } else { " return 0;" };
+        let source = format!(
+            "typ File()(fin): rec = {{ id: int }};\n\
+             pro (File)finalize(): non = {{ return; }};\n\
+             typ Page: rec = {{ n: int, file: ptr[File] }};\n\
+             typ View: rec = {{ page: Page[bor] }};\n\
+             var total: int = 1;\n\
+             pro[] page(): Page = {{ var file: File = {{ id = 1 }}; return {{ n = 1, file = [ref]file }}; }};\n\
+             pro[] look(p[bor]: Page): non = {{ return; }};\n\
+             pro[] add(p[mut, bor]: Page): non = {{ p.n = p.n + 1; return; }};\n\
+             pro[] both(p[mut, bor]: Page, q[bor]: Page): non = {{ return; }};\n\
+             pro[] eat(p: ptr[Page]): non = {{ return; }};\n\
+             pro[] step(n[mut, bor]: int): non = {{ n = n + 1; return; }};\n\
+             pro[] main(): int = {{ var made: Page = page(); {body}{end} }};\n"
+        );
+        let message = refusal(&source, "check");
+        assert!(message.contains(code), "{body}: {message}");
+        assert!(message.contains(reason), "{body}: {message}");
+    }
+}
+
+#[test]
 fn a_task_calls_through_a_constraint() {
     assert_eq!(run("tasks.fol", &[]), ["26"]);
     assert_eq!(run("tasks.fol", &["--release"]), ["26"]);
