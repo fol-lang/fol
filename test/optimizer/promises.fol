@@ -1,0 +1,67 @@
+use std: pkg = {"std"};
+
+// Routines that a standard asks for: with lent receivers and default bodies.
+
+std seen: pro = {
+    fun look(x: int): int;
+    fun name(): str;
+    pro grow(v: vec[int], by[bor]: str, more: opt[int]): int = {
+        var[mut] sum: int = 0;
+        loop (x in v) { sum = sum + x; };
+        when(more) { on(n) { sum = sum + n; } * { sum = sum + 1000; } };
+        return sum + .len(by);
+    };
+};
+
+typ Eye()(seen): rec = { n: int, v: vec[int], s: str };
+fun (Eye[bor])look(x: int): int = { return self.n + x + self.v[1]; };
+fun (Eye[bor])name(): str = { return self.s + "!"; };
+
+typ Own()(seen): rec = { n: int };
+fun (Own)look(x: int): int = { return self.n * x; };
+fun (Own)name(): str = { return "own"; };
+
+std sized: pro = { fun size(x: int): int; };
+typ Box(T)(sized): rec = { item: T, n: int };
+fun (Box[T][bor])size(T)(x: int): int = { return self.n + x; };
+
+pro[] use(T: seen)(k: T): int = {
+    .echo(k.name());
+    var sum: int = k.look(5) + k.look(6);
+    .echo(k.name());
+    return sum;
+};
+pro[] grown(T: seen)(k: T): int = {
+    var word: str = "four";
+    return k.grow({1, 2, 3}, [bor]word, nil) * 10000 + k.grow({4}, [bor]word, 9);
+};
+pro[] measure(T: sized)(k: T): int = { return k.size(1) + k.size(2); };
+
+fun[] first(T)(a: T, b: T): T = { return a; };
+pro[] mixes(p[mut, bor]: int, q[bor]: int, r: int, s[bor]: str): int = {
+    .echo(first(p, r));
+    .echo(first(r, p));
+    .echo(first(q, p));
+    .echo(first(3, q));
+    .echo(first(s, "plain"));
+    .echo(first("plain", s));
+    return first(q, r);
+};
+
+pro[] main(): int = {
+    var eye: Eye = { n = 3, v = {1, 20}, s = "eye" };
+    .echo(use(eye));
+    var shown: Own = { n = 3 };
+    .echo(use(shown));
+    var own: Own = { n = 3 };
+    .echo(grown(own));
+    var number: Box[int] = { item = 3, n = 10 };
+    var word: Box[str] = { item = "a", n = 20 };
+    .echo(measure(number));
+    .echo(measure(word));
+    var[mut] a: int = 9;
+    var b: int = 4;
+    var text: str = "lent";
+    .echo(mixes([mut, bor]a, [bor]b, 7, [bor]text));
+    return 0;
+};

@@ -304,3 +304,54 @@ fn long_blocks_are_used_again_whole() {
 fn digests_of_all_lengths_are_right() {
     compare("digests.fol", 0);
 }
+
+#[test]
+fn fallbacks_may_leave_the_routine() {
+    compare("enders.fol", 101);
+}
+
+#[test]
+fn lent_numbers_are_operands_and_selectors() {
+    let lines = [
+        "more", "4", "-9", "nine", "eight", "nine", "both", "1", "-72", "19", "33", "-3", "true",
+        "true", "15", "3", "12", "true", "4", "true", "10", "ababx",
+    ];
+    compare_lines("numbers.fol", &lines.map(String::from));
+}
+
+#[test]
+fn plain_reads_come_before_the_call() {
+    let lines = [
+        "33",
+        "7",
+        "15",
+        "159",
+        "a longer name than a word 5/new",
+        "new",
+        "vec[1, 8, 1]",
+        "s77/s77zz/s77",
+        "s77zz/s77zzzz/s77zzk",
+        "abcdefghijklmnopqrstuvwxyz4",
+        "27",
+        "vec[gone, b]",
+    ];
+    compare_lines("copies.fol", &lines.map(String::from));
+}
+
+#[test]
+fn promised_routines_are_found_through_borrows() {
+    let lines = [
+        "eye!", "eye!", "57", "own", "own", "33", "10100017", "23", "43", "9", "7", "4", "3",
+        "lent", "plain", "4",
+    ];
+    compare_lines("promises.fol", &lines.map(String::from));
+}
+
+#[test]
+fn pointers_and_finalized_entries_are_built() {
+    let lines = [
+        "3", "linked", "7", "8", "-1", "finished", "finished", "end", "finished", "finished",
+        "finished", "finished",
+    ];
+    compare_lines("chains.fol", &lines.map(String::from));
+}

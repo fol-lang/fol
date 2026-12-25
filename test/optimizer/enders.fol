@@ -1,0 +1,62 @@
+use std: pkg = {"std"};
+
+// A fallback that leaves the routine, the loop or the program.
+
+fun[] tries(x: int): int / int = {
+    if (x > 5) { report x * 10; };
+    return x + 1;
+};
+
+pro[] returns(x: int): int = {
+    var kept: int = tries(x) || on(e) { .echo(e); return 4; };
+    return kept + 100;
+};
+
+pro[] reports(x: int): int / str = {
+    var kept: int = tries(x) || on(e) { report "code " + .int_to_str(e); };
+    if (kept == 1) { report "one"; };
+    return kept;
+};
+
+pro[] breaks(limit: int): int = {
+    var[mut] total: int = 0;
+    var[mut] at_step: int = 0;
+    loop (true) {
+        at_step = at_step + 1;
+        var kept: int = tries(at_step) || on(e) { total = total + e; break; };
+        total = total + kept;
+    };
+    return total + limit;
+};
+
+pro[] chooses(x: int): int = {
+    var kept: int = tries(x) || on(e) {
+        when(e) {
+            is(60) { return 1; }
+            is(70) { .echo("seventy"); return 2; }
+            * { if (e > 90) { return 3; } else { return 4; }; }
+        }
+    };
+    return kept + 200;
+};
+
+pro[] stops(x: int): int = {
+    var kept: int = tries(x) || on(e) { panic "stopped"; };
+    return kept;
+};
+
+pro[] main(): int = {
+    .echo(returns(2));
+    .echo(returns(9));
+    .echo(reports(3) || on(e) { .echo(e); 0 });
+    .echo(reports(0) || on(e) { .echo(e); 0 });
+    .echo(reports(7) || on(e) { .echo(e); 0 });
+    .echo(breaks(1000));
+    .echo(chooses(1));
+    .echo(chooses(6));
+    .echo(chooses(7));
+    .echo(chooses(8));
+    .echo(chooses(10));
+    .echo(stops(4));
+    return stops(8);
+};

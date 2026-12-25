@@ -1,0 +1,41 @@
+use std: pkg = {"std"};
+
+// Pointers put into optional places, and entries with a finalizer.
+
+typ Node: rec = { value: int, next: opt[ptr[Node]] };
+typ Leaf: rec = { value: int };
+typ Stem: rec = { leaf: opt[ptr[Leaf]] };
+
+typ State()(fin): ent = { var IDLE; var BUSY: int = 4; };
+pro (State)finalize(): non = { .echo("finished"); };
+
+fun[] idle(): State = { return State.IDLE; };
+
+pro[] show(stem: Stem): int = {
+    when(stem.leaf) { on(n) { return ([drf]n).value; } * { return -1; } };
+};
+
+pro[] main(): int = {
+    var last: Node = { value = 1, next = nil };
+    var middle: Node = { value = 2, next = [ref]last };
+    var[mut] head: Node = { value = 3, next = nil };
+    head.next = [ref]middle;
+    .echo(head.value);
+    when(head.next) { on(n) { .echo("linked"); } * { .echo("alone"); } };
+    var leaf: Leaf = { value = 7 };
+    var place: opt[ptr[Leaf]] = [ref]leaf;
+    when(place) { on(n) { .echo(([drf]n).value); } * { .echo("none"); } };
+    var other: Leaf = { value = 8 };
+    var full: Stem = { leaf = [ref]other };
+    var empty: Stem = { leaf = nil };
+    .echo(show([mov]full));
+    .echo(show([mov]empty));
+    var a: State = State.IDLE;
+    var b: State = State::IDLE;
+    var c: State = State.BUSY;
+    var d: State = idle();
+    var[mut] turns: int = 0;
+    loop (turns < 2) { var e: State = State.BUSY; turns = turns + 1; };
+    .echo("end");
+    return 0;
+};
