@@ -60,6 +60,12 @@ fn a_missing_sign_is_named() {
 }
 
 #[test]
+fn a_refused_type_is_shown_as_written() {
+    expect("def a: non = 1;\n", (1, 8), "found 'non'", "");
+    expect("seg a: arr[int, 2] = {};\n", (1, 8), "found 'arr'", "");
+}
+
+#[test]
 fn an_open_brace_is_shown_with_the_next_declaration() {
     let text = "fun[] a(): int = {\n    if (true) {\n        return 1;\n    return 2;\n};\n\n\
                 fun[] b(): int = {\n    return 1;\n};\n";

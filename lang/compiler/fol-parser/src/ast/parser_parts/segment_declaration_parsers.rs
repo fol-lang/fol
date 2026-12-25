@@ -33,13 +33,14 @@ impl AstParser {
         let _ = tokens.bump();
         self.skip_ignorable(tokens)?;
 
+        let def_type_token = tokens.curr(false)?;
         let def_type = self.parse_type_reference_tokens(tokens)?;
         if !matches!(def_type, FolType::Module { .. }) {
             return Err(ParseError::from_token(
-                &seg_token,
+                &def_type_token,
                 format!(
                     "Segment declarations require module types, found '{}'",
-                    Self::fol_type_label(&def_type)
+                    def_type_token.con().trim()
                 ),
             ));
         }

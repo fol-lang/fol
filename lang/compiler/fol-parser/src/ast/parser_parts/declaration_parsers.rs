@@ -103,7 +103,7 @@ impl AstParser {
                 &def_type_token,
                 format!(
                     "Definition declarations currently support only mod[...], blk[...], tst[...], pkg, loc, mac, alt, or def[] types, found '{}'",
-                    Self::fol_type_label(&def_type)
+                    def_type_token.con().trim()
                 ),
             ));
         }

@@ -550,7 +550,7 @@ fn workspace_route_planner_rejects_broken_modern_builds() {
     assert_eq!(error.kind(), crate::FrontendErrorKind::PackageFailed);
     assert!(error
         .message()
-        .contains("Expected '}' to close routine body"));
+        .contains("Expected '}' to close procedure body"));
 
     fs::remove_dir_all(root).ok();
 }

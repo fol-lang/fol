@@ -233,7 +233,7 @@ mod tests {
             parse_package_build(&build_path).expect_err("Old def build headers should fail");
 
         assert!(matches!(error.kind(), PackageErrorKind::Syntax(_)));
-        assert!(error.to_string().contains("Expected"), "{error}");
+        assert!(error.to_string().contains("found 'non'"), "{error}");
 
         fs::remove_dir_all(build_path.parent().unwrap()).ok();
     }
@@ -278,7 +278,7 @@ mod tests {
         let error = parse_package_build(&build_path)
             .expect_err("Malformed build files should preserve parse-error origins");
 
-        assert_eq!(error.kind(), PackageErrorKind::InvalidInput);
+        assert!(matches!(error.kind(), PackageErrorKind::Syntax(_)));
         let origin = error
             .origin()
             .expect("Malformed build parse failures should keep exact origins");
