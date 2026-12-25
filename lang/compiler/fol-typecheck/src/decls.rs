@@ -36,30 +36,19 @@ pub fn lower_declaration_signatures(typed: &mut TypedProgram) -> TypecheckResult
     // declarations. Routine signatures and eager binding hints may instantiate
     // generic type templates declared in a later-ordered source unit, so the
     // templates must be recorded first regardless of unit ordering.
-    for type_decls_only in [true, false] {
-        for (source_unit_index, source_unit) in syntax.source_units.iter().enumerate() {
-            if source_unit.kind == ParsedSourceUnitKind::Build {
-                continue;
-            }
-            let source_unit_id = SourceUnitId(source_unit_index);
-            for item in &source_unit.items {
-                if is_type_decl_item(&item.node) != type_decls_only {
-                    continue;
-                }
-                if item.node.is_erased_declaration() {
-                    mark_erased_item(typed, &resolved, source_unit_id, item);
-                    continue;
-                }
-                let result = lower_top_level_declaration(typed, &resolved, source_unit_id, item);
-                let reported = typed.take_reported_errors();
-                errors.extend(
-                    reported
-                        .into_iter()
-                        .chain(result.err())
-                        .map(|error| locate_at_item(&resolved, item, error)),
-                );
-            }
+    for (source_unit_id, item) in declarations_in_order(&resolved, syntax) {
+        if item.node.is_erased_declaration() {
+            mark_erased_item(typed, &resolved, source_unit_id, item);
+            continue;
         }
+        let result = lower_top_level_declaration(typed, &resolved, source_unit_id, item);
+        let reported = typed.take_reported_errors();
+        errors.extend(
+            reported
+                .into_iter()
+                .chain(result.err())
+                .map(|error| locate_at_item(&resolved, item, error)),
+        );
     }
 
     if let Err(mut conformance_errors) = check_standard_conformance(typed, &resolved, syntax) {
@@ -76,6 +65,102 @@ pub fn lower_declaration_signatures(typed: &mut TypedProgram) -> TypecheckResult
         Ok(())
     } else {
         Err(errors)
+    }
+}
+
+/// The type declarations of all source units, then the other declarations. A
+/// generic type comes before the types that instantiate it.
+fn declarations_in_order<'a>(
+    resolved: &ResolvedProgram,
+    syntax: &'a fol_parser::ast::ParsedPackage,
+) -> Vec<(SourceUnitId, &'a ParsedTopLevel)> {
+    let (types, others): (Vec<_>, Vec<_>) = syntax
+        .source_units
+        .iter()
+        .enumerate()
+        .filter(|(_, unit)| unit.kind != ParsedSourceUnitKind::Build)
+        .flat_map(|(index, unit)| {
+            unit.items
+                .iter()
+                .map(move |item| (SourceUnitId(index), item))
+        })
+        .partition(|(_, item)| is_type_decl_item(&item.node));
+
+    // The syntax ids of a declaration follow the id of its name.
+    let mut starts: Vec<(SyntaxNodeId, Option<usize>)> = types
+        .iter()
+        .enumerate()
+        .map(|(place, (_, item))| (item.node_id, Some(place)))
+        .chain(others.iter().map(|(_, item)| (item.node_id, None)))
+        .collect();
+    starts.sort_by_key(|(start, _)| *start);
+    let place_of = |origin: &SyntaxOrigin| (origin.file.clone(), origin.line, origin.column);
+    let generic_types: HashMap<_, usize> = types
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, item))| is_generic_type_decl(&item.node))
+        .filter_map(|(place, (_, item))| {
+            let origin = resolved.syntax_index().origin(item.node_id)?;
+            Some((place_of(origin), place))
+        })
+        .collect();
+
+    let mut needs = vec![Vec::new(); types.len()];
+    if !generic_types.is_empty() {
+        for (_, reference) in resolved.references_with_ids() {
+            let (Some(syntax_id), Some(symbol)) = (
+                reference.syntax_id,
+                reference
+                    .resolved
+                    .and_then(|symbol| resolved.symbol(symbol)),
+            ) else {
+                continue;
+            };
+            if symbol.kind != SymbolKind::Type || symbol.mounted_from.is_some() {
+                continue;
+            }
+            let Some(needed) = symbol
+                .origin
+                .as_ref()
+                .and_then(|origin| generic_types.get(&place_of(origin)))
+            else {
+                continue;
+            };
+            let after = starts.partition_point(|(start, _)| *start <= syntax_id);
+            if let Some((_, Some(user))) = after.checked_sub(1).and_then(|at| starts.get(at)) {
+                needs[*user].push(*needed);
+            }
+        }
+    }
+
+    let mut order = Vec::with_capacity(types.len());
+    let mut seen = vec![false; types.len()];
+    for first in 0..types.len() {
+        let mut open = vec![(first, 0)];
+        while let Some((place, next)) = open.pop() {
+            if next == 0 && std::mem::replace(&mut seen[place], true) {
+                continue;
+            }
+            match needs[place].get(next) {
+                Some(needed) => {
+                    open.push((place, next + 1));
+                    if !seen[*needed] {
+                        open.push((*needed, 0));
+                    }
+                }
+                None => order.push(types[place]),
+            }
+        }
+    }
+    order.extend(others);
+    order
+}
+
+fn is_generic_type_decl(node: &AstNode) -> bool {
+    match node {
+        AstNode::TypeDecl { generics, .. } => !generics.is_empty(),
+        AstNode::Commented { node, .. } => is_generic_type_decl(node),
+        _ => false,
     }
 }
 
