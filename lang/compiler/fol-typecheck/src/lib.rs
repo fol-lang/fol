@@ -22,6 +22,7 @@ pub mod model;
 #[cfg(test)]
 mod mutex_scope_tests;
 pub mod session;
+mod type_shapes;
 pub mod types;
 
 pub use builtins::BuiltinTypeIds;

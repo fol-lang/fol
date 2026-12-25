@@ -36,20 +36,18 @@ pub fn lower_declaration_signatures(typed: &mut TypedProgram) -> TypecheckResult
     // declarations. Routine signatures and eager binding hints may instantiate
     // generic type templates declared in a later-ordered source unit, so the
     // templates must be recorded first regardless of unit ordering.
-    for (source_unit_id, item) in declarations_in_order(&resolved, syntax) {
-        if item.node.is_erased_declaration() {
-            mark_erased_item(typed, &resolved, source_unit_id, item);
-            continue;
-        }
-        let result = lower_top_level_declaration(typed, &resolved, source_unit_id, item);
-        let reported = typed.take_reported_errors();
-        errors.extend(
-            reported
-                .into_iter()
-                .chain(result.err())
-                .map(|error| locate_at_item(&resolved, item, error)),
-        );
+    let order = declarations_in_order(&resolved, syntax);
+    let shaped = order.partition_point(|(_, item)| names_type_item(&item.node));
+    for (source_unit_id, item) in &order[..shaped] {
+        // A failure here is reported when the declaration itself is lowered.
+        let _ = note_generic_params(typed, &resolved, *source_unit_id, item, &item.node);
     }
+    let (naming, others) = order.split_at(shaped);
+    lower_declarations(typed, &resolved, naming, &mut errors);
+    errors.extend(crate::type_shapes::check_type_shapes(
+        typed, &resolved, naming,
+    ));
+    lower_declarations(typed, &resolved, others, &mut errors);
 
     if let Err(mut conformance_errors) = check_standard_conformance(typed, &resolved, syntax) {
         errors.append(&mut conformance_errors);
@@ -68,8 +66,30 @@ pub fn lower_declaration_signatures(typed: &mut TypedProgram) -> TypecheckResult
     }
 }
 
-/// The type declarations of all source units, then the other declarations. A
-/// generic type comes before the types that instantiate it.
+fn lower_declarations(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    items: &[(SourceUnitId, &ParsedTopLevel)],
+    errors: &mut Vec<TypecheckError>,
+) {
+    for (source_unit_id, item) in items.iter().copied() {
+        if item.node.is_erased_declaration() {
+            mark_erased_item(typed, resolved, source_unit_id, item);
+            continue;
+        }
+        let result = lower_top_level_declaration(typed, resolved, source_unit_id, item);
+        let reported = typed.take_reported_errors();
+        errors.extend(
+            reported
+                .into_iter()
+                .chain(result.err())
+                .map(|error| locate_at_item(resolved, item, error)),
+        );
+    }
+}
+
+/// The type declarations of all source units, then the aliases, then the other
+/// declarations. A generic type comes before the types that instantiate it.
 fn declarations_in_order<'a>(
     resolved: &ResolvedProgram,
     syntax: &'a fol_parser::ast::ParsedPackage,
@@ -152,8 +172,44 @@ fn declarations_in_order<'a>(
             }
         }
     }
+    let (aliases, others): (Vec<_>, Vec<_>) = others
+        .into_iter()
+        .partition(|(_, item)| names_type_item(&item.node));
+    order.extend(aliases);
     order.extend(others);
     order
+}
+
+/// Records the parameters of a generic type before any definition names it.
+fn note_generic_params(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    source_unit_id: SourceUnitId,
+    item: &ParsedTopLevel,
+    node: &AstNode,
+) -> Result<(), TypecheckError> {
+    match node {
+        AstNode::Commented { node, .. } => {
+            note_generic_params(typed, resolved, source_unit_id, item, node)
+        }
+        AstNode::TypeDecl { generics, name, .. } if !generics.is_empty() => {
+            let symbol = find_symbol_id(resolved, source_unit_id, &[SymbolKind::Type], name)?;
+            let scope =
+                find_top_level_type_decl_scope(typed, resolved, source_unit_id, item, symbol)?;
+            let params = generic_params_in_scope(resolved, scope, item, generics)?;
+            record_symbol_generic_params(typed, symbol, params)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether an item gives a type a name.
+fn names_type_item(node: &AstNode) -> bool {
+    match node {
+        AstNode::TypeDecl { .. } | AstNode::AliasDecl { .. } => true,
+        AstNode::Commented { node, .. } => names_type_item(node),
+        _ => false,
+    }
 }
 
 fn is_generic_type_decl(node: &AstNode) -> bool {
@@ -772,30 +828,6 @@ fn lower_top_level_declaration(
             record_symbol_type(typed, symbol_id, type_id)?;
             // The declaration has its own type also where nothing names it.
             crate::exprs::helpers::declared_type_of_name(typed, symbol_id);
-            // Directly value-recursive definitions (`typ Node(T) = { next:
-            // Node[T] }`, `typ Tree = { kids: vec[Tree] }`) have no finite
-            // shape. V3's shipped recursive path uses explicit `@`-owned
-            // indirection, which the check below permits. Reject only the
-            // unguarded value-recursive form with a located diagnostic instead
-            // of looping forever in lowering.
-            let recursion_origin = node_origin(resolved, &item.node)
-                .or_else(|| resolved.syntax_index().origin(item.node_id).cloned());
-            reject_recursive_type_definition(
-                typed,
-                symbol_id,
-                type_id,
-                recursion_origin.clone(),
-                resolved,
-            )?;
-            if matches!(type_def, TypeDefinition::Entry { .. }) {
-                reject_unconstructible_recursive_entry(
-                    typed,
-                    symbol_id,
-                    type_id,
-                    name,
-                    recursion_origin,
-                )?;
-            }
             if !explicit_contracts.is_empty() {
                 let mut standard_symbol_ids = Vec::new();
                 let mut claims = Vec::new();
@@ -1101,8 +1133,8 @@ fn lower_top_level_declaration(
                 .ok_or_else(|| internal_error("resolved alias symbol disappeared", None))?;
             let target_type = lower_type(typed, resolved, symbol_scope, target)?;
             record_symbol_type(typed, symbol_id, target_type)?;
-            let mut visited = std::collections::BTreeSet::new();
-            if checked_type_references_symbol(typed, target_type, symbol_id, &mut visited) {
+            let mut seen = std::collections::BTreeSet::new();
+            if crate::type_shapes::names_itself(typed, target_type, symbol_id, &mut seen) {
                 return Err(TypecheckError::new(
                     TypecheckErrorKind::InvalidInput,
                     format!(
@@ -4421,6 +4453,7 @@ pub(crate) fn instantiate_declared_generic_type(
     let Some(template) = template else {
         return Ok(instance);
     };
+    check_instantiation_depth(typed, instance, origin.clone())?;
     if !typed.begin_instantiation(instance) {
         return Ok(instance);
     }
@@ -4458,199 +4491,27 @@ pub(crate) fn instantiate_declared_generic_type(
     Ok(instance)
 }
 
-/// Reject value-recursive types while allowing recursion guarded by owned heap
-/// indirection (`@T`). A bare self-reference has infinite size; `@T` lowers to
-/// a finite `Box<T>` edge and is therefore legal.
-fn reject_recursive_type_definition(
+/// Refuses a generic type whose definition needs a larger instance of the type
+/// each time.
+fn check_instantiation_depth(
     typed: &TypedProgram,
-    symbol_id: SymbolId,
-    type_id: CheckedTypeId,
-    origin: Option<SyntaxOrigin>,
-    resolved: &ResolvedProgram,
-) -> Result<(), TypecheckError> {
-    let mut visited = std::collections::BTreeSet::new();
-    if !checked_type_references_symbol(typed, type_id, symbol_id, &mut visited) {
-        return Ok(());
-    }
-    let name = resolved
-        .symbol(symbol_id)
-        .map(|symbol| symbol.name.clone())
-        .unwrap_or_else(|| "?".to_string());
-    let message = format!(
-        "recursive value type '{name}' has no finite runtime shape; guard the recursive edge \
-         with owned heap indirection such as 'opt @{name}'"
-    );
-    Err(match origin {
-        Some(origin) => {
-            TypecheckError::with_origin(TypecheckErrorKind::Unsupported, message, origin)
-        }
-        None => TypecheckError::new(TypecheckErrorKind::Unsupported, message),
-    })
-}
-
-fn reject_unconstructible_recursive_entry(
-    typed: &TypedProgram,
-    symbol_id: SymbolId,
-    entry_type: CheckedTypeId,
-    type_name: &str,
+    instance: CheckedTypeId,
     origin: Option<SyntaxOrigin>,
 ) -> Result<(), TypecheckError> {
-    let Some(CheckedType::Entry { variants }) = typed.type_table().get(entry_type) else {
-        return Ok(());
-    };
-    if variants.is_empty() {
+    const MOST_NESTED: usize = 100;
+    if typed.instantiation_depth() < MOST_NESTED {
         return Ok(());
     }
-    let has_base_variant = variants.values().any(|payload| {
-        let Some(payload_type) = payload else {
-            return true;
-        };
-        let mut visited = std::collections::BTreeSet::new();
-        !checked_type_default_recurses_to(typed, *payload_type, symbol_id, &mut visited)
-    });
-    if has_base_variant {
-        return Ok(());
-    }
-    let message = format!(
-        "entry type '{type_name}' has no non-recursive base variant and cannot be constructed or default-initialized"
-    );
-    Err(match origin {
-        Some(origin) => {
-            TypecheckError::with_origin(TypecheckErrorKind::InvalidInput, message, origin)
-        }
-        None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
-    })
-}
-
-fn checked_type_default_recurses_to(
-    typed: &TypedProgram,
-    type_id: CheckedTypeId,
-    target: SymbolId,
-    visited: &mut std::collections::BTreeSet<CheckedTypeId>,
-) -> bool {
-    if !visited.insert(type_id) {
-        return false;
-    }
-    let Some(checked) = typed.type_table().get(type_id).cloned() else {
-        return false;
+    let name = match typed.type_table().get(instance) {
+        Some(CheckedType::Declared { name, .. }) => name.as_str(),
+        _ => "?",
     };
-    match checked {
-        CheckedType::Declared { symbol, kind, .. } => {
-            if matches!(kind, DeclaredTypeKind::Type | DeclaredTypeKind::Alias) && symbol == target
-            {
-                return true;
-            }
-            let inner = typed
-                .apparent_type_override(type_id)
-                .or_else(|| typed.typed_symbol(symbol).and_then(|s| s.declared_type));
-            inner.is_some_and(|inner| {
-                checked_type_default_recurses_to(typed, inner, target, visited)
-            })
-        }
-        CheckedType::Owned { inner } => {
-            checked_type_default_recurses_to(typed, inner, target, visited)
-        }
-        CheckedType::Record { fields } => fields
-            .values()
-            .any(|field| checked_type_default_recurses_to(typed, *field, target, visited)),
-        CheckedType::Entry { variants } => {
-            !variants.is_empty()
-                && variants.values().all(|payload| {
-                    payload.is_some_and(|payload| {
-                        checked_type_default_recurses_to(typed, payload, target, visited)
-                    })
-                })
-        }
-        CheckedType::Array {
-            element_type,
-            size: Some(size),
-        } if size > 0 => checked_type_default_recurses_to(typed, element_type, target, visited),
-        _ => false,
-    }
-}
-
-/// Walk a checked type's structure looking for a reference back to `target`.
-/// Follows record fields, entry variants, container element/member/key/value
-/// types, optional/error inner types, generic arguments, and — for a nested
-/// declared type — that type's own structural body (for mutual recursion). The
-/// `visited` set keeps the walk finite.
-fn checked_type_references_symbol(
-    typed: &TypedProgram,
-    type_id: CheckedTypeId,
-    target: SymbolId,
-    visited: &mut std::collections::BTreeSet<CheckedTypeId>,
-) -> bool {
-    if !visited.insert(type_id) {
-        return false;
-    }
-    let Some(checked) = typed.type_table().get(type_id).cloned() else {
-        return false;
-    };
-    let refers = |inner: CheckedTypeId, visited: &mut std::collections::BTreeSet<CheckedTypeId>| {
-        checked_type_references_symbol(typed, inner, target, visited)
-    };
-    match checked {
-        CheckedType::Declared {
-            symbol, kind, args, ..
-        } => {
-            if matches!(kind, DeclaredTypeKind::Type | DeclaredTypeKind::Alias) && symbol == target
-            {
-                return true;
-            }
-            if args.iter().any(|arg| refers(*arg, visited)) {
-                return true;
-            }
-            // Descend into the referenced type's structural body (mutual
-            // recursion), preferring the concrete apparent shape when present.
-            let inner = typed
-                .apparent_type_override(type_id)
-                .or_else(|| typed.typed_symbol(symbol).and_then(|s| s.declared_type));
-            inner.is_some_and(|inner| refers(inner, visited))
-        }
-        CheckedType::Record { fields } => fields.values().any(|field| refers(*field, visited)),
-        CheckedType::Entry { variants } => variants
-            .values()
-            .filter_map(|variant| *variant)
-            .any(|variant| refers(variant, visited)),
-        CheckedType::Array { element_type, .. }
-        | CheckedType::Vector { element_type }
-        | CheckedType::Sequence { element_type } => refers(element_type, visited),
-        CheckedType::Channel { element_type }
-        | CheckedType::ChannelSender { element_type }
-        | CheckedType::ChannelReceiver { element_type } => refers(element_type, visited),
-        CheckedType::Eventual {
-            value_type,
-            error_type,
-        } => refers(value_type, visited) || error_type.is_some_and(|error| refers(error, visited)),
-        CheckedType::Set { member_types } => {
-            member_types.iter().any(|member| refers(*member, visited))
-        }
-        CheckedType::Relation { .. } => false,
-        // A routine type spells its whole signature, so its types are part of
-        // the shape.
-        CheckedType::Routine(signature) => {
-            signature.params.iter().any(|param| refers(*param, visited))
-                || signature
-                    .return_type
-                    .iter()
-                    .chain(&signature.error_type)
-                    .any(|part| refers(*part, visited))
-        }
-        CheckedType::Map {
-            key_type,
-            value_type,
-        } => refers(key_type, visited) || refers(value_type, visited),
-        CheckedType::Optional { inner } => refers(inner, visited),
-        // Owned heap indirection gives recursion a finite runtime shape.
-        CheckedType::Owned { .. } => false,
-        // Unique/shared pointers are heap indirection too; their target is not
-        // embedded inline in the enclosing value.
-        CheckedType::Pointer { .. } => false,
-        CheckedType::Borrowed { inner, .. } => refers(inner, visited),
-        CheckedType::Error { inner } => inner.is_some_and(|inner| refers(inner, visited)),
-        // An opaque handle has no inner type to reach through.
-        CheckedType::ForeignHandle { .. } | CheckedType::Builtin(_) => false,
-    }
+    Err(invalid_input_error(
+        format!(
+            "generic type '{name}' needs an endless number of instances, because each one holds an instance with a larger type argument; pass the type parameter on as it is"
+        ),
+        origin,
+    ))
 }
 
 /// Whether `type_id` cannot be a set member or map key because it transitively
@@ -4658,7 +4519,7 @@ fn checked_type_references_symbol(
 /// routine values. Sets and maps keep their members and keys sorted. The walk
 /// descends through aggregates, nominal bodies, and non-weak pointers (ordered
 /// only when their target is), with a `visited` cycle guard.
-fn unorderable_container_member_error(
+pub(crate) fn unorderable_container_member_error(
     typed: &TypedProgram,
     type_id: CheckedTypeId,
     role: &str,
@@ -4666,12 +4527,7 @@ fn unorderable_container_member_error(
 ) -> TypecheckError {
     // An unbounded generic parameter is a different fix from a `flt` member:
     // the author declares the promise rather than changing the type.
-    let message = if let Some(CheckedType::Declared {
-        name,
-        kind: crate::DeclaredTypeKind::GenericParameter,
-        ..
-    }) = typed.type_table().get(type_id)
-    {
+    let message = if let Some(name) = crate::type_shapes::unordered_parameter(typed, type_id) {
         format!(
             "{role} must be orderable, but the generic parameter '{name}' promises no ordering; \
              declare it as '({name}: ord)' so each call site is checked"
@@ -4813,8 +4669,10 @@ pub(crate) fn substitute_generic_checked_type(
             // (`typ Node(T) = { next: Node[T] }`) reaches its own instantiation
             // while substituting its body, and the interned nominal node is the
             // fixpoint the recursion resolves to.
+            check_instantiation_depth(typed, instance, origin.clone())?;
             if let Some(template) = template {
                 if generic_params.len() == substituted_args.len()
+                    && typed.apparent_type_override(instance).is_none()
                     && typed.begin_instantiation(instance)
                 {
                     let inner: BTreeMap<SymbolId, CheckedTypeId> =
@@ -5470,7 +5328,7 @@ fn resolved_symbol_for_syntax(
         })
 }
 
-fn find_symbol_id(
+pub(crate) fn find_symbol_id(
     resolved: &ResolvedProgram,
     source_unit_id: SourceUnitId,
     allowed_kinds: &[SymbolKind],
@@ -6376,6 +6234,11 @@ fn lower_generic_constraints_for_params(
             })
             .collect::<Result<Vec<_>, _>>()?;
         if !lowered_constraints.is_empty() {
+            if let Some(param_symbol) = typed.typed_symbol_mut(symbol_id) {
+                param_symbol
+                    .generic_constraints
+                    .insert(symbol_id, lowered_constraints.clone());
+            }
             generic_constraints.insert(symbol_id, lowered_constraints);
         }
     }

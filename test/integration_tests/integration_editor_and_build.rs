@@ -1084,9 +1084,8 @@ fn test_generic_receiver_cross_file_m1_example_builds_and_runs() {
 
 #[test]
 fn test_fail_generic_recursive_m1m2_example_rejects_cleanly() {
-    // A recursive generic type (`typ Tree(T) = { kids: vec[Tree[T]] }`) has no
-    // finite runtime shape: the checker rejects it with an honest boundary
-    // diagnostic instead of overflowing the stack during lowering.
+    // A generic type that holds itself by value (`kids: arr[Tree[T], 2]`) has
+    // no finite runtime shape.
     let root = temp_example_root("examples/fail_generic_recursive_m1m2");
 
     let check = run_fol_in_dir(&root, &["code", "check"]);

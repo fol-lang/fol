@@ -2036,9 +2036,12 @@ impl TypedProgram {
         shell_type: CheckedTypeId,
         apparent_type: CheckedTypeId,
     ) {
-        self.apparent_type_overrides
+        let previous = self
+            .apparent_type_overrides
             .insert(shell_type, apparent_type);
-        self.invalidate_type_query_caches();
+        if previous != Some(apparent_type) {
+            self.invalidate_type_query_caches();
+        }
     }
 
     /// Mark a generic instantiation as being expanded. Returns `false` if it is
@@ -2046,6 +2049,11 @@ impl TypedProgram {
     /// expanding and use the interned nominal node instead.
     pub(crate) fn begin_instantiation(&mut self, instance: CheckedTypeId) -> bool {
         self.active_instantiations.insert(instance)
+    }
+
+    /// How many generic instantiations are being expanded inside each other.
+    pub(crate) fn instantiation_depth(&self) -> usize {
+        self.active_instantiations.len()
     }
 
     pub(crate) fn end_instantiation(&mut self, instance: CheckedTypeId) {
