@@ -1,0 +1,96 @@
+use std: pkg = {"std"};
+
+std Ends: pro = { pro end(): non; };
+
+typ Tok()(lin, Ends): rec = { id: int };
+pro (Tok)end(): non = { .echo(self.id); return; };
+pro[] tok(id: int): Tok = { return { id = id }; };
+
+typ Safe()(lin, fin): rec = { id: int };
+pro (Safe)finalize(): non = { .echo(1000 + self.id); return; };
+pro[] safe(id: int): Safe = { return { id = id }; };
+
+typ Slot(T): ent = { con FREE; con FULL: T; };
+typ Hold(T): rec = { item: T, count: int };
+typ Kept(T)(lin): rec = { item: T };
+
+pro eat(T: Ends)(value: T): non = { value.end(); return; };
+pro same(T)(value: T): T = { return [mov]value; };
+
+pro paths(T: Ends)(value: T, way: int): int / int = {
+    when(way) {
+        is(1) { value.end(); }
+        is(2) { eat([mov]value); return 101; }
+        is(3) { value.end(); report 102; }
+        is(4) { panic("never"); }
+        * { var other: T = same([mov]value); other.end(); }
+    };
+    return 103;
+};
+
+pro rounds(T: Ends)(value: T): non = {
+    var[mut] held: T = [mov]value;
+    for (round in {1, 2}) {
+        var next: T = same([mov]held);
+        held = [mov]next;
+    };
+    loop (true) { held.end(); break; };
+    return;
+};
+
+pro shells(T: Ends)(value: T, other: T, way: int): non = {
+    var[mut] held: opt[T] = nil;
+    if (way == 1) { held = [mov]value; } else { value.end(); };
+    when(held) { on(inner) { eat([mov]inner); } * { .echo("empty"); } };
+    held = [mov]other;
+    when(held) { on(inner) { inner.end(); } * {} };
+    held = nil;
+    return;
+};
+
+pro parts(T: Ends)(value: T, other: T): non = {
+    var slot: Slot[T] = Slot::FULL([mov]value);
+    when(slot) { is(Slot::FREE) { .echo("free"); } is(Slot::FULL(inner)) { inner.end(); } };
+    var free: Slot[T] = Slot::FREE;
+    var hold: Hold[T] = { item = [mov]other, count = 1 };
+    eat([mov]hold.item);
+    return;
+};
+
+pro (Hold[T])out(T)(): T = { return [mov]self.item; };
+pro (Kept[T])give(T)(): T = { return [mov]self.item; };
+pro pointed(T: Ends)(value: T): non = {
+    var place: ptr[T] = [ref]value;
+    eat([mov]place[]);
+    return;
+};
+pro later(T: Ends)(value: T): non = {
+    dfr [value[mov]] { value.end(); };
+    .echo("first");
+    return;
+};
+pro asked(T: fin)(value: T): non = { [fin]value; return; };
+pro any(T)(value: T): non = { .echo("any"); return; };
+
+pro[] main(): int = {
+    .echo(paths(tok(1), 1) || 110);
+    .echo(paths(tok(2), 2) || 110);
+    .echo(paths(tok(3), 3) || 110);
+    .echo(paths(tok(4), 5) || 110);
+    rounds(tok(5));
+    shells(tok(6), tok(7), 1);
+    shells(tok(8), tok(9), 2);
+    parts(tok(10), tok(11));
+    var hold: Hold[Tok] = { item = tok(12), count = 1 };
+    var token: Tok = [mov]hold.out();
+    [mov]token.end();
+    var kept: Kept[Tok] = { item = tok(13) };
+    var given: Tok = [mov]kept.give();
+    [mov]given.end();
+    pointed(tok(14));
+    later(tok(15));
+    asked(safe(16));
+    any(1);
+    any("text");
+    return 0;
+};

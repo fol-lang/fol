@@ -242,6 +242,99 @@ fn an_instance_cannot_use_a_receiver_that_a_call_took() {
     }
 }
 
+/// A generic body is refused for the types whose values it would lose.
+#[test]
+fn an_instance_cannot_lose_a_linear_value() {
+    let ends = |place: &str| {
+        format!("the scope ends while still holding the linear resource '{place}'; release it with a consuming call or pass it on")
+    };
+    let may_end = |place: &str| {
+        format!("the scope may end while still holding the linear resource '{place}'; every path must release it or pass it on")
+    };
+    let replaced = |place: &str| {
+        format!("assigning over '{place}' would drop a linear resource without releasing it")
+    };
+    let shell = "var o: opt[T] = [mov]x;";
+    let entry = "var o: Slot[T] = Slot::FULL([mov]x);";
+    let hold = "var h: Hold[T] = { item = [mov]x };";
+    for (body, reason) in [
+        ("return;".to_string(), ends("x")),
+        ("if (k == 1) { x.end(); } else {}; return;".to_string(), may_end("x")),
+        ("if (k == 1) { return; } else {}; x.end(); return;".to_string(), ends("x")),
+        ("when(k) { is(1) { x.end(); } is(2) { eat([mov]x); } * {} }; return;".to_string(), may_end("x")),
+        ("for (i in {1, 2}) { var y: T = [mov]x; break; }; return;".to_string(), ends("y")),
+        ("var y: T = [mov]x; return;".to_string(), ends("y")),
+        ("same([mov]x); return;".to_string(), "'go' discards a linear resource".to_string()),
+        (format!("{shell} return;"), ends("o")),
+        (format!("{shell} when(o) {{ on(y) {{ .echo(k); }} * {{}} }}; return;"), may_end("o")),
+        (format!("{shell} when(o) {{ on(y) {{ if (k == 1) {{ y.end(); }} else {{}}; }} * {{}} }}; return;"), may_end("o")),
+        ("var[mut] o: opt[T] = [mov]x; o = nil; return;".to_string(), replaced("o")),
+        (format!("{entry} return;"), ends("o")),
+        (format!("{entry} when(o) {{ is(Slot::FULL(y)) {{ if (k == 1) {{ y.end(); }} else {{}}; }} * {{}} }}; return;"), may_end("o")),
+        (format!("{hold} return;"), ends("h.item")),
+        (format!("{hold} if (k == 1) {{ eat([mov]h.item); }} else {{}}; return;"), may_end("h.item")),
+        ("var v: vec[T] = {[mov]x}; return;".to_string(), ends("v")),
+        ("var p: ptr[T] = [ref]x; return;".to_string(), ends("p")),
+        ("dfr [x[mov]] { .echo(1); }; return;".to_string(), ends("x")),
+        (format!("{hold} h.drop(); return;\n}};\npro (Hold[T])drop(T)(): non = {{ return;"), ends("self.item")),
+        ("lend([mov]x); return;\n};\npro lend(T)(x: T): non = { return;".to_string(), ends("x")),
+    ] {
+        let source = linear_program(&format!("var t: Tok = {{ id = 1 }}; go([mov]t, 1);\n    return 0;\n}};\npro go(T: Ends)(x: T, k: int): non = {{ {body}"));
+        let message = refusal(&source, "check");
+        assert!(message.contains("O1001"), "{body}: {message}");
+        assert!(
+            message.contains(&format!("with 'Tok' for 'T', {reason}")),
+            "{body}: {message}"
+        );
+        assert!(message.contains("src/main.fol:"), "{body}: {message}");
+    }
+    for (body, reason) in [
+        ("go([mov]t);\n    return 0;\n};\npro go(T: lin)(x: T): non = { return;", "with 'Tok' for 'T', the scope ends"),
+        ("var o: opt[Tok] = [mov]t; go([mov]o);\n    return 0;\n};\npro go(T)(x: T): non = { return;", "with 'opt[Tok]' for 'T', the scope ends"),
+        ("var[mut] u: Tok = { id = 2 }; go([mut, bor]u, [mov]t); [mov]u.end();\n    return 0;\n};\npro go(T)(place[mut, bor]: T, x: T): non = { place = [mov]x; return;", "with 'Tok' for 'T', assigning over 'place'"),
+        ("go([mov]t, 1);\n    return 0;\n};\npro go(T, U)(x: T, y: U): U = { return [mov]y;", "with 'Tok' for 'T', the scope ends"),
+        ("var s: Seal[Tok] = { item = [mov]t };\n    return 0;\n};\ntyp Seal(T)(fin): rec = { item: T };\npro (Seal[T])finalize(T)(): non = { return;", "with 'Tok' for 'T', the scope ends while still holding the linear resource 'self.item'"),
+    ] {
+        let source = linear_program(&format!("var t: Tok = {{ id = 1 }}; {body}"));
+        for command in ["check", "build"] {
+            let message = refusal(&source, command);
+            assert!(message.contains(reason), "{body}: {message}");
+        }
+    }
+}
+
+/// A program with a linear type, whose `main` starts with `body`.
+fn linear_program(body: &str) -> String {
+    format!(
+        "std Ends: pro = {{ pro end(): non; }};\n\
+         typ Tok()(lin, Ends): rec = {{ id: int }};\n\
+         pro (Tok)end(): non = {{ return; }};\n\
+         typ Slot(T): ent = {{ con FREE; con FULL: T; }};\n\
+         typ Hold(T): rec = {{ item: T }};\n\
+         pro eat(T: Ends)(x: T): non = {{ x.end(); return; }};\n\
+         pro same(T)(x: T): T = {{ return [mov]x; }};\n\
+         pro[] main(): int = {{\n    {body}\n}};\n"
+    )
+}
+
+#[test]
+fn instances_release_or_pass_on_linear_values() {
+    let printed = run_every_way("linears.fol").join(" ");
+    assert_eq!(
+        printed,
+        "1 103 2 101 3 110 4 103 5 6 7 8 empty 9 10 11 12 13 14 first 15 1016 any any"
+    );
+}
+
+#[test]
+fn a_change_that_leaves_the_arm_ends_its_look() {
+    let printed = run_every_way("leaves.fol").join(" ");
+    assert_eq!(
+        printed,
+        "1 1001 gone 1 1 1 kept 1001 1002 11 1002 1003 22 2 2 1002 14 4 4 1004 end 1005"
+    );
+}
+
 #[test]
 fn a_task_calls_through_a_constraint() {
     assert_eq!(run("tasks.fol", &[]), ["26"]);

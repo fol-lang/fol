@@ -1,0 +1,62 @@
+use std: pkg = {"std"};
+
+typ Item()(fin): rec = { id: int };
+pro (Item)finalize(): non = { .echo(1000 + self.id); return; };
+pro[] item(id: int): Item = { return { id = id }; };
+pro[] look(value[bor]: Item): non = { .echo(value.id); return; };
+
+pro[] broken(last: int): non = {
+    var[mut] held: opt[Item] = item(1);
+    for (round in {1, 2, 3}) {
+        when(held) {
+            on(value) {
+                if (round == last) { held = nil; break; } else {};
+                look([bor]value);
+            }
+            * { .echo("empty"); }
+        };
+    };
+    when(held) { on(value) { .echo("kept"); } * { .echo("gone"); } };
+    return;
+};
+
+pro[] left(way: int): int / int = {
+    var[mut] held: opt[Item] = item(2);
+    when(held) {
+        on(value) {
+            when(way) {
+                is(1) { held = nil; return 11; }
+                is(2) { held = item(3); if (way == 2) { report 12; } else { return 13; }; }
+                * { look([bor]value); }
+            };
+            look([bor]value);
+        }
+        * {}
+    };
+    return 14;
+};
+
+pro[] inner(): non = {
+    var[mut] held: opt[Item] = item(4);
+    when(held) {
+        on(value) {
+            for (round in {1, 2, 3}) {
+                look([bor]value);
+                if (round == 2) { held = item(5); break; } else {};
+            };
+        }
+        * {}
+    };
+    .echo("end");
+    return;
+};
+
+pro[] main(): int = {
+    broken(2);
+    broken(9);
+    .echo(left(1) || 21);
+    .echo(left(2) || 22);
+    .echo(left(3) || 23);
+    inner();
+    return 0;
+};
