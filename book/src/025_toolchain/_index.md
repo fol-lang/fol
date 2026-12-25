@@ -141,6 +141,11 @@ rename next to the old binary, so a failed or interrupted update leaves the old
 manager working. A `fol` installed by a package manager, in a directory you
 cannot write, is refused with a pointer to that package manager.
 
+Update the manager before you install a toolchain that is newer than it. The
+archive layout can change between releases: a `fol` older than 0.8.0 reports the
+archive of 0.8.0 or later as incomplete, because it expects a `runtime/`
+directory in it.
+
 ## System toolchains
 
 A distribution can ship complete toolchains read-only in
