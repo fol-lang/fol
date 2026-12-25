@@ -13,6 +13,18 @@ pro (File)finalize(): non = {
 };
 ```
 
+An entry claims `fin` in the same way, and its finalizer runs whichever variant
+the value is:
+
+```fol
+typ Slot()(fin): ent = { con FREE; con TAKEN: int; };
+
+pro (Slot)finalize(): non = {
+    when(self) { is(Slot::TAKEN(id)) { release(id); } * {} };
+    return;
+};
+```
+
 The finalizer is a `pro` because releasing a foreign resource is an effect. A
 `fin` type cannot also claim `copy`: a value with cleanup is not trivially
 duplicable.
