@@ -1156,6 +1156,8 @@ pub(crate) fn type_ownership_op(
     )?;
     let operand_type =
         operand_expr.required_value("ownership operation operand does not have a type")?;
+    let operand_type =
+        super::payloads::viewed_payload_type(typed, resolved, operand).unwrap_or(operand_type);
 
     if new && typed.capability_model() == crate::TypecheckCapabilityModel::Core {
         return Err(with_node_origin(

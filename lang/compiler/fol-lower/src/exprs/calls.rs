@@ -1639,6 +1639,13 @@ pub(crate) fn lower_spawn_call(
                         ),
                     )
                 })?;
+            let taken = super::payloads::taken_payload(
+                typed_package,
+                cursor,
+                capture.syntax_id,
+                outer_local,
+            )?;
+            let outer_local = taken.map_or(outer_local, |taken| taken.local_id);
             let capture_type = cursor
                 .anonymous_routines
                 .iter()

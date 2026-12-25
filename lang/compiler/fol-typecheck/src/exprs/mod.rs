@@ -8,6 +8,7 @@ pub mod helpers;
 pub mod literals;
 pub(crate) mod logic;
 pub mod operators;
+pub(crate) mod payloads;
 pub(crate) mod recovery;
 pub mod references;
 
@@ -540,7 +541,9 @@ pub(crate) fn apply_spawn_argument_boundary(
                     .and_then(|syntax_id| typed.typed_node(syntax_id))
                     .and_then(|node| node.inferred_type)
             });
-        let Some(resolved_type) = resolved_type else {
+        let Some(resolved_type) =
+            payloads::viewed_payload_type(typed, resolved, arg).or(resolved_type)
+        else {
             continue;
         };
         if let Some(blocker) = helpers::crossing_blocker(typed, resolved_type) {
@@ -1251,6 +1254,9 @@ fn type_node_with_expectation_inner(
                             format!("capture '{}' does not retain a type", capture.name),
                         )
                     })?;
+                let capture_type = payloads::symbol_payload_type(typed, outer_symbol)
+                    .filter(|_| capture.operation != Some(OwnershipOption::Borrow))
+                    .unwrap_or(capture_type);
                 let capture_symbol = decls::find_symbol_id_in_scope(
                     resolved,
                     context.source_unit_id,
@@ -1329,6 +1335,13 @@ fn type_node_with_expectation_inner(
                         }
                         // §2.2 capture transfer boundary: `[mov]` consumes the
                         // outer binding, so later use is a use-after-move.
+                        payloads::take_payload(
+                            typed,
+                            resolved,
+                            node,
+                            capture.syntax_id,
+                            outer_symbol,
+                        )?;
                         if let Some(origin) = node_origin(resolved, node) {
                             typed.mark_binding_moved(outer_symbol, origin);
                         }
@@ -3288,9 +3301,12 @@ fn apply_deferred_captures(
         if let Some(reference) = reference {
             reference.resolved_type = Some(capture_type);
         }
+        let capture_type =
+            payloads::symbol_payload_type(typed, outer_symbol).unwrap_or(capture_type);
         match operation {
             OwnershipOption::Borrow => {}
             OwnershipOption::Move => {
+                payloads::take_payload(typed, resolved, node, capture.syntax_id, outer_symbol)?;
                 if let Some(origin) = node_origin(resolved, node) {
                     typed.mark_binding_moved(outer_symbol, origin);
                 }

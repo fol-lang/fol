@@ -25,7 +25,8 @@ use crate::exprs::helpers::{
 };
 use crate::types::RoutineType;
 use crate::{
-    BuiltinType, CheckedType, CheckedTypeId, TypecheckError, TypecheckErrorKind, TypedProgram,
+    BuiltinType, CheckedType, CheckedTypeId, PayloadHolder, TypecheckError, TypecheckErrorKind,
+    TypedProgram,
 };
 use fol_parser::ast::{
     AstNode, BinaryOperator, BindingPattern, CallSurface, ChannelEndpoint, Literal, LoopCondition,
@@ -2817,10 +2818,15 @@ impl<'a> Analysis<'a> {
         let Some(symbol) = self.local_symbol(node) else {
             return Ok(Loans::new());
         };
-        let moves = want == Want::Take
-            && self
-                .symbol_type(symbol)
-                .is_some_and(|type_id| ownership_moves_on_transfer(self.typed, type_id));
+        let taken = node
+            .syntax_id()
+            .is_some_and(|syntax_id| self.typed.takes_payload(syntax_id));
+        self.empty_payload(node, symbol, state, live)?;
+        let moves = taken
+            || want == Want::Take
+                && self
+                    .symbol_type(symbol)
+                    .is_some_and(|type_id| ownership_moves_on_transfer(self.typed, type_id));
         if moves {
             self.access(state, live, (symbol, &[]), Access::Move, node)?;
             return Ok(state.held.remove(&symbol).unwrap_or_default());
@@ -2839,19 +2845,67 @@ impl<'a> Analysis<'a> {
         Ok(loans)
     }
 
+    /// Check the owners that lose the payload which `node` takes or splits
+    /// through `symbol`.
+    fn empty_payload(
+        &self,
+        node: &AstNode,
+        symbol: SymbolId,
+        state: &mut State,
+        live: &Live<'_>,
+    ) -> Checked<()> {
+        let name = place_root(node).and_then(AstNode::syntax_id);
+        self.empty_holders(name, symbol, node, state, live)
+    }
+
+    fn empty_holders(
+        &self,
+        name: Option<SyntaxNodeId>,
+        symbol: SymbolId,
+        node: &AstNode,
+        state: &mut State,
+        live: &Live<'_>,
+    ) -> Checked<()> {
+        let takes = name.is_some_and(|name| {
+            self.typed.takes_payload(name) || self.typed.splits_payload(name).is_some()
+        });
+        if !takes {
+            return Ok(());
+        }
+        let mut own = state.held.remove(&symbol).unwrap_or_default();
+        let mut viewer = symbol;
+        while let Some(PayloadHolder::Place { owner, fields }) =
+            self.typed.payload_view(viewer).map(|view| &view.holder)
+        {
+            let access = if fields.is_empty() {
+                Access::Move
+            } else {
+                Access::Write
+            };
+            self.access(state, live, (*owner, fields), access, node)?;
+            own.retain(|loan| loan.owner != Some(*owner));
+            viewer = *owner;
+        }
+        if !own.is_empty() {
+            state.held.insert(symbol, own);
+        }
+        Ok(())
+    }
+
     /// Check a move-only place that a transfer takes out of its owner.
     fn take_place(
         &self,
         node: &AstNode,
         type_id: Option<CheckedTypeId>,
         want: Want,
-        state: &State,
+        state: &mut State,
         live: &Live<'_>,
     ) -> Checked<()> {
         let moves = want == Want::Take
             && type_id.is_some_and(|type_id| ownership_moves_on_transfer(self.typed, type_id));
         match self.root_symbol(node).filter(|_| moves) {
             Some(root) => {
+                self.empty_payload(node, root, state, live)?;
                 let place = (root, &place_fields(node)[..]);
                 self.access(state, live, place, Access::Write, node)
             }
@@ -2994,10 +3048,12 @@ impl<'a> Analysis<'a> {
         }
         let loans = match (self.local_symbol(operand), self.root_symbol(operand)) {
             (Some(symbol), _) => {
+                self.empty_payload(operand, symbol, state, live)?;
                 self.access(state, live, (symbol, &[]), Access::Move, node)?;
                 state.held.remove(&symbol).unwrap_or_default()
             }
             (None, Some(root)) => {
+                self.empty_payload(operand, root, state, live)?;
                 let place = (root, &place_fields(operand)[..]);
                 self.access(state, live, place, Access::Write, node)?;
                 self.eval(operand, None, Want::Read, state, live)?
@@ -3194,6 +3250,9 @@ impl<'a> Analysis<'a> {
             else {
                 continue;
             };
+            if operation == OwnershipOption::Move {
+                self.empty_holders(capture.syntax_id, symbol, node, state, live)?;
+            }
             let mut held = state.held.get(&symbol).cloned().unwrap_or_default();
             let carries = self
                 .symbol_type(symbol)
@@ -3665,8 +3724,20 @@ impl<'a> Analysis<'a> {
             rest: Rest::Nodes(bodies),
             next: Some(live),
         };
-        let mut selected = self.eval(selector, None, Want::Read, state, &arms)?;
-        if cases.iter().any(|case| self.pattern_binder(case).is_some()) {
+        let binders: Vec<SymbolId> = cases
+            .iter()
+            .filter_map(|case| self.pattern_binder(case))
+            .collect();
+        let looks = !is_borrow(selector)
+            && binders
+                .iter()
+                .any(|binder| self.typed.payload_view(*binder).is_some());
+        let mut selected = if looks {
+            self.borrow(selector, selector, false, state, &arms)?
+        } else {
+            self.eval(selector, None, Want::Read, state, &arms)?
+        };
+        if !binders.is_empty() {
             self.copy_out(selector, None, &mut selected, state, live)?;
         }
         let mut result = Loans::new();

@@ -261,7 +261,8 @@ pub(crate) fn lower_unwrap_expression(
         scope_id,
         operand,
     )?;
-    let inner_type = match type_table.get(operand.type_id) {
+    let shell_type = super::expressions::lent_type(type_table, operand.type_id);
+    let inner_type = match type_table.get(shell_type) {
         Some(crate::LoweredType::Optional { inner }) => Some(*inner),
         Some(crate::LoweredType::Error { inner }) => *inner,
         _ => None,

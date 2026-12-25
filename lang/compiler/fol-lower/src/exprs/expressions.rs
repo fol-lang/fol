@@ -1640,6 +1640,19 @@ fn lower_expression_observed_inner(
             )? {
                 return apply_expected_shell_wrap(type_table, decl_index, cursor, expected_type, entry_value);
             }
+            if let Some(part) = lower_payload_part(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                node,
+            )? {
+                return apply_expected_shell_wrap(type_table, decl_index, cursor, expected_type, part);
+            }
             if let Some((base, path, leaf_type)) = lower_multi_hop_read_place(
                 typed_package,
                 type_table,
@@ -1857,6 +1870,23 @@ fn lower_expression_observed_inner(
                     format!("identifier '{name}' does not resolve to a lowered symbol"),
                 ));
             };
+            if let Some(local) = cursor.routine.local_symbols.get(&symbol_id).copied() {
+                let taken = super::payloads::taken_payload(
+                    typed_package,
+                    cursor,
+                    Some(syntax_id),
+                    local,
+                )?;
+                if let Some(taken) = taken {
+                    return apply_expected_shell_wrap(
+                        type_table,
+                        decl_index,
+                        cursor,
+                        expected_type,
+                        taken,
+                    );
+                }
+            }
             let resolved_symbol = typed_package
                 .program
                 .resolved()
@@ -2215,6 +2245,7 @@ fn lower_expression_observed_inner(
                 })
                 || validate_local_place_path(typed_package, type_table, decl_index, cursor, container)
                     .is_some_and(|(_, _, type_id)| {
+                        let type_id = lent_type(type_table, type_id);
                         matches!(type_table.get(type_id), Some(LoweredType::Pointer { .. }))
                     });
             if container_is_pointer {
@@ -2320,6 +2351,17 @@ fn borrow_operand(node: &AstNode) -> &AstNode {
     }
 }
 
+/// The type behind a borrow, or the type itself.
+pub(crate) fn lent_type(
+    type_table: &crate::LoweredTypeTable,
+    type_id: LoweredTypeId,
+) -> LoweredTypeId {
+    match type_table.get(type_id) {
+        Some(LoweredType::Borrowed { inner, .. }) => *inner,
+        _ => type_id,
+    }
+}
+
 /// Lower `place[]` for a field read through it, which leaves the payload with
 /// the shell or pointer that holds it.
 #[allow(clippy::too_many_arguments)]
@@ -2348,6 +2390,7 @@ fn lower_observed_payload(
     else {
         return Ok(None);
     };
+    let shell_type = lent_type(type_table, shell_type);
     let payload_type = match type_table.get(shell_type) {
         Some(
             LoweredType::Optional { inner }
@@ -2541,6 +2584,68 @@ fn lower_multi_hop_read_place(
         scope_id,
         node,
     )
+}
+
+/// Moves the field that `node` names out of the payload which an arm of a
+/// `when` looks at.
+#[allow(clippy::too_many_arguments)]
+fn lower_payload_part(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    node: &AstNode,
+) -> Result<Option<LoweredValue>, LoweringError> {
+    let mut root = node;
+    while let AstNode::FieldAccess { object: inner, .. } | AstNode::Commented { node: inner, .. } =
+        root
+    {
+        root = inner;
+    }
+    let symbol = root
+        .syntax_id()
+        .and_then(|id| {
+            let resolved = typed_package.program.resolved();
+            resolved.reference_at(id, ReferenceKind::Identifier)
+        })
+        .and_then(|reference| reference.resolved);
+    let Some((symbol, view)) = symbol.and_then(|symbol| {
+        let local = cursor.routine.local_symbols.get(&symbol)?;
+        Some((symbol, *local))
+    }) else {
+        return Ok(None);
+    };
+    let Some(rest) = super::payloads::split_payload(typed_package, cursor, root.syntax_id(), view)?
+    else {
+        return Ok(None);
+    };
+    cursor.routine.local_symbols.insert(symbol, rest);
+    let place = lower_local_place_path(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        node,
+    );
+    cursor.routine.local_symbols.insert(symbol, view);
+    let Some((base, path, type_id)) = place? else {
+        return Ok(None);
+    };
+    let local_id = cursor.allocate_local(type_id, None);
+    cursor.push_instr(Some(local_id), LoweredInstrKind::ReadPlace { base, path })?;
+    Ok(Some(LoweredValue {
+        local_id,
+        type_id,
+        recoverable_error_type: None,
+    }))
 }
 
 /// Reads the move-only entry that the binding or field `node` holds without
@@ -4169,7 +4274,11 @@ fn lower_clone_op(
     // Resolve the operand's binding PLACE and its lowered type without emitting
     // instructions. A custom clone override only applies to a named place; for
     // temporaries (no place) the structural clone is used.
-    let place = direct_local_identifier_value(typed_package, cursor, operand);
+    let place =
+        direct_local_identifier_value(typed_package, cursor, operand).map(|value| LoweredValue {
+            type_id: lent_type(type_table, value.type_id),
+            ..value
+        });
     let custom_clone = place.as_ref().and_then(|value| {
         super::calls::try_resolve_receiver_method(
             typed_package,
@@ -4373,7 +4482,17 @@ fn lower_pointer_deref(
     scope_id: ScopeId,
     operand: &AstNode,
 ) -> Result<LoweredValue, LoweringError> {
-    let pointer = direct_local_identifier_value(typed_package, cursor, operand).map_or_else(
+    let place = direct_local_identifier_value(typed_package, cursor, operand);
+    let taken = match place {
+        Some(place) => super::payloads::taken_payload(
+            typed_package,
+            cursor,
+            operand.syntax_id(),
+            place.local_id,
+        )?,
+        None => None,
+    };
+    let pointer = taken.or(place).map_or_else(
         || {
             lower_expression(
                 typed_package,

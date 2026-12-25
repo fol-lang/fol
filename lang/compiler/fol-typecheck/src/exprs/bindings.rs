@@ -236,6 +236,10 @@ pub(crate) fn type_binding_initializer(
             }
             let inferred = inferred_expr
                 .required_value(format!("initializer for '{name}' does not have a type"))?;
+            let inferred = value
+                .filter(|_| !borrowing)
+                .and_then(|node| super::payloads::viewed_payload_type(typed, resolved, node))
+                .unwrap_or(inferred);
             if (heap_owned || borrowing) && type_contains_eventual(typed, inferred) {
                 return Err(value
                     .and_then(|node| node_origin(resolved, node))
@@ -1143,6 +1147,14 @@ fn track_identifier_transfer(
     name: &str,
     actual_type: crate::CheckedTypeId,
 ) -> Result<(), TypecheckError> {
+    let named = resolved
+        .reference_at(syntax_id, fol_resolver::ReferenceKind::Identifier)
+        .and_then(|reference| reference.resolved);
+    if let Some(symbol) = named {
+        if super::payloads::take_payload(typed, resolved, value, Some(syntax_id), symbol)? {
+            return Ok(());
+        }
+    }
     if let Some(CheckedType::Borrowed { inner, .. }) = typed.type_table().get(actual_type) {
         if ownership_moves_on_transfer(typed, *inner) {
             let message =
@@ -1167,11 +1179,7 @@ fn track_identifier_transfer(
     if !eventual && !ownership_move {
         return Ok(());
     }
-    let Some(reference) = resolved.reference_at(syntax_id, fol_resolver::ReferenceKind::Identifier)
-    else {
-        return Ok(());
-    };
-    let Some(symbol) = reference.resolved else {
+    let Some(symbol) = named else {
         return Ok(());
     };
     if let Some(origin) = node_origin(resolved, value) {
@@ -1204,15 +1212,16 @@ fn track_move_only_field_transfer(
         return Ok(());
     }
     let root_symbol = symbol.and_then(|symbol| typed.typed_symbol(symbol));
+    let mutex_root = root_symbol.is_some_and(|symbol| symbol.is_mutex);
+    let payload = symbol.and_then(|symbol| super::payloads::symbol_payload_type(typed, symbol));
     let borrowed_root = root_symbol
-        .and_then(|symbol| symbol.declared_type)
+        .and_then(|symbol| payload.or(symbol.declared_type))
         .is_some_and(|type_id| {
             matches!(
                 typed.type_table().get(type_id),
                 Some(CheckedType::Borrowed { .. })
             )
         });
-    let mutex_root = root_symbol.is_some_and(|symbol| symbol.is_mutex);
     if borrowed_root || mutex_root {
         let surface = if borrowed_root {
             "borrowed"
@@ -1252,7 +1261,14 @@ fn track_move_only_field_transfer(
                     origin,
                 ));
             }
+            super::payloads::take_payload_part(typed, resolved, value, syntax_id, symbol)?;
             typed.mark_field_moved(symbol, field, origin);
+            return Ok(());
+        }
+    }
+    if let (Some(symbol), Some(origin)) = (symbol, node_origin(resolved, value)) {
+        if super::payloads::take_payload_part(typed, resolved, value, syntax_id, symbol)? {
+            typed.mark_binding_moved(symbol, origin);
             return Ok(());
         }
     }
@@ -1271,9 +1287,10 @@ pub(crate) fn names_type(resolved: &ResolvedProgram, symbol: SymbolId) -> bool {
 /// Whether the binding's declared type is (or peels/resolves to) a type that
 /// claims custom finalization, so a partial move out of it must be rejected.
 fn root_binding_type_claims_fin(typed: &TypedProgram, symbol: SymbolId) -> bool {
+    let payload = super::payloads::symbol_payload_type(typed, symbol);
     typed
         .typed_symbol(symbol)
-        .and_then(|symbol| symbol.declared_type)
+        .and_then(|symbol| payload.or(symbol.declared_type))
         .is_some_and(|type_id| typed.type_resolves_to_fin(type_id))
 }
 
@@ -1356,6 +1373,7 @@ pub(crate) fn reject_untagged_owned_transfer(
     describe: &str,
 ) -> Result<(), TypecheckError> {
     reject_escaping_bor_env_closure(typed, resolved, value)?;
+    let actual = super::payloads::viewed_payload_type(typed, resolved, value).unwrap_or(actual);
     if matches!(
         super::helpers::strip_comments(value),
         AstNode::Identifier { .. }

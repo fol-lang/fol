@@ -37,7 +37,8 @@ fn reject_moved_field_projection(
         if let Some(error) = typed.repeated_move_error(symbol, Some(field), &move_origin, used) {
             return Err(error);
         }
-        let message = format!("use of moved field '{name}.{field}'");
+        let place = format!("{name}.{field}");
+        let message = super::helpers::moved_field_message(typed, symbol, &place, &move_origin);
         let mut error = node_origin(resolved, object).map_or_else(
             || TypecheckError::new(TypecheckErrorKind::Ownership, message.clone()),
             |origin| {

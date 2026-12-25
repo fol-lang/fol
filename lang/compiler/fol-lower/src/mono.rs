@@ -1914,8 +1914,17 @@ struct ResolvedCall {
     callee: LoweredRoutineId,
     args: Vec<LoweredLocalId>,
     error_type: Option<LoweredTypeId>,
-    /// Whether the callee borrows its receiver.
-    is_lent: bool,
+    /// How the receiver reaches the callee.
+    receiver: ReceiverPass,
+}
+
+enum ReceiverPass {
+    /// As the call has it.
+    Same,
+    /// Behind a borrow made for the call.
+    Lent,
+    /// As a copy of what a borrow shows.
+    Copied(LoweredTypeId),
 }
 
 fn resolve_constraint_calls(
@@ -1957,6 +1966,10 @@ fn resolve_constraint_calls(
                     ),
                 )
             })?;
+        let (receiver_type, viewed) = match type_table.get(receiver_type) {
+            Some(LoweredType::Borrowed { inner, .. }) => (*inner, true),
+            _ => (receiver_type, false),
+        };
 
         // Explicit receiver routines on the concrete conformer win; the
         // standard's resolved default body is the fallback.
@@ -2019,12 +2032,29 @@ fn resolve_constraint_calls(
                 ))
             }
         };
+        let receiver = match (is_lent, viewed) {
+            _ if explicit_target.is_none() => ReceiverPass::Same,
+            (true, true) | (false, false) => ReceiverPass::Same,
+            (true, false) => ReceiverPass::Lent,
+            (false, true) => ReceiverPass::Copied(receiver_type),
+        };
+        if matches!(receiver, ReceiverPass::Copied(_))
+            && crate::finalize::owns_finalizer(type_table, &|id| id, receiver_type)
+        {
+            return Err(LoweringError::with_kind(
+                LoweringErrorKind::Unsupported,
+                format!(
+                    "'{}' calls '{method}' through a constraint on a value that it only looks at, but the routine of this type takes the value itself and would finalize it; give it a '[bor]' receiver",
+                    template.routine.name
+                ),
+            ));
+        }
         rewrites.push(ResolvedCall {
             instr: LoweredInstrId(index),
             callee,
             args: call_args,
             error_type: *error_type,
-            is_lent,
+            receiver,
         });
     }
 
@@ -2034,10 +2064,15 @@ fn resolve_constraint_calls(
             callee,
             mut args,
             error_type,
-            is_lent,
+            receiver,
         } = call;
-        if is_lent {
-            lend_receiver(type_table, routine, instr_id, &mut args[0]);
+        match receiver {
+            ReceiverPass::Same => {}
+            ReceiverPass::Lent => lend_receiver(type_table, routine, instr_id, &mut args[0]),
+            ReceiverPass::Copied(type_id) => {
+                let copy = LoweredInstrKind::CloneLocal { local: args[0] };
+                args[0] = insert_before(routine, instr_id, type_id, copy);
+            }
         }
         if let Some(instr) = routine.instructions.get_mut(instr_id) {
             instr.kind = LoweredInstrKind::Call {
@@ -2064,27 +2099,38 @@ fn lend_receiver(
         inner,
         mutable: false,
     });
-    let borrow = routine.locals.push(LoweredLocal {
+    let borrow = LoweredInstrKind::ConstructBorrow {
+        type_id,
+        owner: *receiver,
+        path: Vec::new(),
+        mutable: false,
+    };
+    *receiver = insert_before(routine, call, type_id, borrow);
+}
+
+/// Puts an instruction right before `next` and returns the local of its result.
+fn insert_before(
+    routine: &mut LoweredRoutine,
+    next: LoweredInstrId,
+    type_id: LoweredTypeId,
+    kind: LoweredInstrKind,
+) -> LoweredLocalId {
+    let result = routine.locals.push(LoweredLocal {
         id: LoweredLocalId(routine.locals.len()),
         type_id: Some(type_id),
         name: None,
     });
     let instr = routine.instructions.push(LoweredInstr {
         id: LoweredInstrId(routine.instructions.len()),
-        result: Some(borrow),
-        kind: LoweredInstrKind::ConstructBorrow {
-            type_id,
-            owner: *receiver,
-            path: Vec::new(),
-            mutable: false,
-        },
+        result: Some(result),
+        kind,
     });
     for block in routine.blocks.iter_mut() {
-        if let Some(at) = block.instructions.iter().position(|&id| id == call) {
+        if let Some(at) = block.instructions.iter().position(|&id| id == next) {
             block.instructions.insert(at, instr);
         }
     }
-    *receiver = borrow;
+    result
 }
 
 /// Substitution can produce concrete record/entry shapes that no call site

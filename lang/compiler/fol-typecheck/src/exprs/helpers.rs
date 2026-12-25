@@ -619,14 +619,46 @@ pub(crate) fn way_to_keep(
 ) -> Option<String> {
     let name = super::bindings::owner_name(typed.resolved(), symbol);
     match typed.move_way(origin)? {
-        crate::model::MoveWay::Opened => {
-            Some(format!("only look at the value with 'when ([bor]{name})'"))
+        crate::model::MoveWay::Taken(payload) => {
+            let taken = super::bindings::owner_name(typed.resolved(), payload);
+            let type_id = typed.payload_view(payload)?.payload;
+            match duplicate_operator(typed, type_id) {
+                Some(operator) => Some(format!("pass '{operator}{taken}' on in the arm")),
+                None if payload == symbol => None,
+                None => Some(format!("only look at '{taken}' in the arm")),
+            }
         }
         crate::model::MoveWay::Stated => {
             let declared = typed.typed_symbol(symbol)?.declared_type?;
             let operator = duplicate_operator(typed, declared)?;
             Some(format!("pass '{operator}{name}' instead of '[mov]{name}'"))
         }
+    }
+}
+
+/// What to write at the move at `origin` so that a field of `symbol` keeps its
+/// value.
+pub(crate) fn way_to_keep_field(
+    typed: &TypedProgram,
+    symbol: SymbolId,
+    origin: &SyntaxOrigin,
+) -> Option<String> {
+    let crate::model::MoveWay::Taken(payload) = typed.move_way(origin)? else {
+        return None;
+    };
+    way_to_keep(typed, symbol, origin).filter(|_| payload != symbol)
+}
+
+/// The message for a use of the field `place` of `symbol` after the move at `origin`.
+pub(crate) fn moved_field_message(
+    typed: &TypedProgram,
+    symbol: SymbolId,
+    place: &str,
+    origin: &SyntaxOrigin,
+) -> String {
+    match way_to_keep_field(typed, symbol, origin) {
+        Some(keep) => format!("use of moved field '{place}'; to keep it, {keep}"),
+        None => format!("use of moved field '{place}'"),
     }
 }
 
@@ -2275,11 +2307,10 @@ pub(crate) fn resolve_container_method_receiver(
                 {
                     return Err(error);
                 }
-                return Err(TypecheckError::new(
-                    TypecheckErrorKind::Ownership,
-                    format!("use of moved field '{binding_name}.{field}'"),
-                )
-                .with_related_origin(field_origin, "field moved here"));
+                let place = format!("{binding_name}.{field}");
+                let message = moved_field_message(typed, symbol, &place, &field_origin);
+                return Err(TypecheckError::new(TypecheckErrorKind::Ownership, message)
+                    .with_related_origin(field_origin, "field moved here"));
             }
         }
         if let Some(borrow) = typed.active_borrow_for_owner(symbol).cloned() {

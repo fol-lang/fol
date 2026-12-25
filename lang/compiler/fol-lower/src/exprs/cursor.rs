@@ -540,6 +540,8 @@ pub(crate) struct RoutineCursor<'a> {
     pub(crate) place: Option<SourcePlace>,
     /// The indexes of the compound assignment that is being lowered.
     pub(crate) shared_indexes: Vec<super::compound::SharedIndex>,
+    /// The locals of `when` arms that look at a payload.
+    pub(crate) payload_views: BTreeMap<LoweredLocalId, super::payloads::PayloadView>,
 }
 
 impl<'a> RoutineCursor<'a> {
@@ -559,6 +561,7 @@ impl<'a> RoutineCursor<'a> {
             carriers: BTreeMap::new(),
             place: None,
             shared_indexes: Vec::new(),
+            payload_views: BTreeMap::new(),
         }
     }
 

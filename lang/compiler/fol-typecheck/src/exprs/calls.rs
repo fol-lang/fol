@@ -1882,6 +1882,8 @@ pub(crate) fn type_method_call(
     let object_type = receiver_expr.required_value(format!(
         "method receiver for '{method}' does not have a type"
     ))?;
+    let object_type =
+        super::payloads::viewed_payload_type(typed, resolved, object).unwrap_or(object_type);
     let origin = node_origin(resolved, node).or_else(|| node_origin(resolved, object));
     let signature =
         routine_signature_for_method(typed, method, object_type, origin.clone(), node.syntax_id())?;
@@ -2501,6 +2503,24 @@ fn literal_follows_parameter(typed: &TypedProgram, expected: CheckedTypeId, arg:
             && crate::decls::checked_type_contains_generic_param(typed, expected)
 }
 
+/// The type that `arg` gives to a parameter: a name of a `when` arm gives the
+/// payload that it looks at, except to a parameter that borrows.
+fn given_type(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    expected: CheckedTypeId,
+    arg: &AstNode,
+    actual: CheckedTypeId,
+) -> CheckedTypeId {
+    let lends = matches!(
+        typed.type_table().get(expected),
+        Some(CheckedType::Borrowed { .. })
+    );
+    super::payloads::viewed_payload_type(typed, resolved, arg)
+        .filter(|_| !lends)
+        .unwrap_or(actual)
+}
+
 // Call checking combines a routine signature with surface-specific binding
 // policy; a second request type would only mirror these local inputs.
 #[allow(clippy::too_many_arguments)]
@@ -2622,6 +2642,7 @@ pub(crate) fn check_call_arguments(
                 )?;
                 let actual = actual_expr
                     .required_value(format!("argument for '{callee}' does not have a type"))?;
+                let actual = given_type(typed, resolved, *expected, arg, actual);
                 arg_effects.push(actual_expr.recoverable_effect);
                 validate_eventual_call_argument(
                     typed,
@@ -2777,6 +2798,7 @@ pub(crate) fn check_call_arguments(
                     let actual = actual_expr.required_value(format!(
                         "variadic argument for '{callee}' does not have a type"
                     ))?;
+                    let actual = given_type(typed, resolved, element_type, arg, actual);
                     arg_effects.push(actual_expr.recoverable_effect);
                     validate_eventual_call_argument(
                         typed,

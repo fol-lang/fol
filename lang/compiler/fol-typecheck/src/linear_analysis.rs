@@ -1938,9 +1938,14 @@ fn error_at(message: String, origin: Option<SyntaxOrigin>) -> TypecheckError {
 }
 
 fn symbol_is_linear(typed: &TypedProgram, symbol: SymbolId) -> bool {
-    typed
-        .typed_symbol(symbol)
-        .and_then(|symbol| symbol.declared_type)
+    let payload = typed
+        .payload_view(symbol)
+        .filter(|view| {
+            matches!(&view.holder, crate::PayloadHolder::Place { fields, .. } if fields.is_empty())
+        })
+        .map(|view| view.payload);
+    payload
+        .or_else(|| typed.typed_symbol(symbol)?.declared_type)
         .is_some_and(|type_id| typed.type_resolves_to_lin(type_id))
 }
 

@@ -49,9 +49,9 @@ pub use logic::{
     ImportedRelation, LogParam, LogSignature, LogicTarget, QueryArg, TypedLogic, TypedLogicQuery,
 };
 pub use model::{
-    ActiveMutexGuard, EntryVariantLayout, RecordFieldLayout, RecoverableCallEffect,
-    TypedConformance, TypedConformanceClaim, TypedExportMount, TypedNode, TypedPackage,
-    TypedProgram, TypedReference, TypedSourceUnit, TypedStandard, TypedStandardField,
+    ActiveMutexGuard, EntryVariantLayout, PayloadHolder, PayloadView, RecordFieldLayout,
+    RecoverableCallEffect, TypedConformance, TypedConformanceClaim, TypedExportMount, TypedNode,
+    TypedPackage, TypedProgram, TypedReference, TypedSourceUnit, TypedStandard, TypedStandardField,
     TypedStandardRoutine, TypedSymbol, TypedWorkspace,
 };
 pub use types::{

@@ -179,7 +179,15 @@ pub(crate) fn lower_when_statement(
 
         cursor.switch_block(body_block)?;
         if let Some((symbol, payload_type)) = on_payload {
-            bind_on_payload(type_table, cursor, &subject, symbol, payload_type)?;
+            bind_on_payload(
+                typed_package,
+                type_table,
+                decl_index,
+                cursor,
+                &subject,
+                symbol,
+                payload_type,
+            )?;
         }
         let body_scope = inline_body_scope(typed_package, scope_id, body).unwrap_or(scope_id);
         lower_body_sequence(
@@ -1317,7 +1325,15 @@ pub(crate) fn lower_when_expression(
 
         cursor.switch_block(body_block)?;
         if let Some((symbol, payload_type)) = on_payload {
-            bind_on_payload(type_table, cursor, &subject, symbol, payload_type)?;
+            bind_on_payload(
+                typed_package,
+                type_table,
+                decl_index,
+                cursor,
+                &subject,
+                symbol,
+                payload_type,
+            )?;
         }
         let body_scope = inline_body_scope(typed_package, scope_id, body).unwrap_or(scope_id);
         cursor.taken_value = Some(expected_type);
@@ -1630,8 +1646,11 @@ fn is_lowered_int_type(
 
 /// Bind the name of an `on(v)` arm to the payload of the shell in `subject`,
 /// taking the payload out or viewing it as the type of the name says.
+#[allow(clippy::too_many_arguments)]
 fn bind_on_payload(
+    typed_package: &fol_typecheck::TypedPackage,
     type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
     cursor: &mut RoutineCursor<'_>,
     subject: &LoweredValue,
     symbol: SymbolId,
@@ -1687,6 +1706,36 @@ fn bind_on_payload(
         LoweredInstrKind::UnwrapShell { operand: shell },
     )?;
     cursor.routine.local_symbols.insert(symbol, local);
+    if let Some(crate::LoweredType::Borrowed { inner, .. }) = type_table.get(payload) {
+        super::payloads::note_view(
+            typed_package,
+            type_table,
+            decl_index,
+            cursor,
+            symbol,
+            local,
+            shell_type,
+            *inner,
+        );
+    }
+    Ok(())
+}
+
+/// Makes the name of an entry arm look at the payload that the switch bound.
+fn view_entry_payload(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    cursor: &mut RoutineCursor<'_>,
+    binding: Option<(SymbolId, LoweredTypeId, ScopeId)>,
+) -> Result<(), LoweringError> {
+    let Some((symbol, payload, _)) =
+        binding.filter(|(symbol, ..)| typed_package.program.payload_view(*symbol).is_some())
+    else {
+        return Ok(());
+    };
+    if let Some(local) = cursor.routine.local_symbols.get(&symbol).copied() {
+        super::payloads::view_local(type_table, cursor, symbol, local, payload)?;
+    }
     Ok(())
 }
 
@@ -1796,7 +1845,7 @@ fn lower_switch_scrutinee(
     }
     if matches!(
         stripped,
-        AstNode::FieldAccess { .. } | AstNode::IndexAccess { .. }
+        AstNode::Identifier { .. } | AstNode::FieldAccess { .. } | AstNode::IndexAccess { .. }
     ) {
         let mark = cursor.instruction_mark();
         if let Some((owner, path, target_ty)) = super::expressions::lower_local_place_path(
@@ -1810,12 +1859,19 @@ fn lower_switch_scrutinee(
             scope_id,
             stripped,
         )? {
-            let target_is_move_shell = !path.is_empty()
+            let target_is_move_shell = !cursor.routine.mutex_params.contains(&owner)
                 && type_table.moves_on_transfer(target_ty)
                 && matches!(
                     type_table.get(target_ty),
                     Some(crate::LoweredType::Optional { .. } | crate::LoweredType::Error { .. })
                 );
+            if target_is_move_shell && path.is_empty() {
+                return Ok(LoweredValue {
+                    local_id: owner,
+                    type_id: target_ty,
+                    recoverable_error_type: None,
+                });
+            }
             if target_is_move_shell {
                 if let Some(borrow_ty) = type_table.find(&crate::LoweredType::Borrowed {
                     inner: target_ty,
@@ -2045,10 +2101,11 @@ fn plan_entry_switch_arms<'a>(
                                 format!("entry pattern binding '{name}' lost its lowering symbol"),
                             )
                         })?;
-                        let payload_type = typed_package
-                            .program
-                            .typed_symbol(binding_symbol)
-                            .and_then(|s| s.declared_type)
+                        let program = &typed_package.program;
+                        let payload_type = program
+                            .payload_view(binding_symbol)
+                            .map(|view| view.payload)
+                            .or_else(|| program.typed_symbol(binding_symbol)?.declared_type)
                             .and_then(|checked| checked_type_map.get(&checked).copied())
                             .ok_or_else(|| {
                                 LoweringError::with_kind(
@@ -2217,14 +2274,15 @@ fn try_lower_when_statement_switch(
                 arm_scope,
                 body,
                 ..
-            } => (
-                *body,
-                binding
+            } => {
+                view_entry_payload(typed_package, type_table, cursor, *binding)?;
+                let scope = binding
                     .map(|(_, _, scope)| scope)
                     .or(*arm_scope)
                     .or_else(|| inline_body_scope(typed_package, scope_id, body))
-                    .unwrap_or(scope_id),
-            ),
+                    .unwrap_or(scope_id);
+                (*body, scope)
+            }
         };
         lower_body_sequence(
             typed_package,
@@ -2336,14 +2394,15 @@ fn try_lower_when_expression_switch(
                 arm_scope,
                 body,
                 ..
-            } => (
-                *body,
-                binding
+            } => {
+                view_entry_payload(typed_package, type_table, cursor, *binding)?;
+                let scope = binding
                     .map(|(_, _, scope)| scope)
                     .or(*arm_scope)
                     .or_else(|| inline_body_scope(typed_package, scope_id, body))
-                    .unwrap_or(scope_id),
-            ),
+                    .unwrap_or(scope_id);
+                (*body, scope)
+            }
         };
         cursor.taken_value = Some(expected_type);
         let branch_value = lower_value_sequence(

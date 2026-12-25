@@ -265,6 +265,7 @@ pub(crate) struct OwnershipFlowState {
     // the surviving fields stay readable. Keyed by binding then field name; a
     // whole-binding move (moved_bindings) subsumes every field.
     moved_fields: BTreeMap<SymbolId, BTreeMap<String, SyntaxOrigin>>,
+    split_payloads: BTreeMap<SymbolId, bool>,
 }
 
 impl OwnershipFlowState {
@@ -290,6 +291,12 @@ impl OwnershipFlowState {
                 }
             }
         }
+        for symbol in back.split_payloads.keys().filter(|id| outer(**id)) {
+            if !self.split_payloads.contains_key(symbol) {
+                self.split_payloads.insert(*symbol, false);
+                carried = true;
+            }
+        }
         carried
     }
 
@@ -306,10 +313,31 @@ impl OwnershipFlowState {
 /// How a binding was consumed, where that tells how to keep it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MoveWay {
-    /// The `on` arm of a `when` over the binding took its payload.
-    Opened,
+    /// A `when` arm took the payload that the named binding looks at.
+    Taken(SymbolId),
     /// An explicit `[mov]` of the binding.
     Stated,
+}
+
+/// What holds the payload that a `when` arm looks at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PayloadHolder {
+    /// An owned binding, or a field inside it.
+    Place {
+        owner: SymbolId,
+        fields: Vec<String>,
+    },
+    /// A borrowed place, by its name.
+    Lent(String),
+    /// An element of the named container.
+    Element(String),
+}
+
+/// What the binding of a `when` arm looks at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PayloadView {
+    pub holder: PayloadHolder,
+    pub payload: CheckedTypeId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -411,6 +439,14 @@ pub struct TypedProgram {
     moved_bindings: BTreeMap<SymbolId, SyntaxOrigin>,
     move_ways: Vec<(SyntaxOrigin, MoveWay)>,
     moved_fields: BTreeMap<SymbolId, BTreeMap<String, SyntaxOrigin>>,
+    payload_views: BTreeMap<SymbolId, PayloadView>,
+    /// The names at which an arm takes the payload it looks at.
+    payload_takes: BTreeSet<SyntaxNodeId>,
+    /// The names at which an arm moves a part of its payload, and whether that
+    /// is the first part.
+    payload_splits: BTreeMap<SyntaxNodeId, (SymbolId, bool)>,
+    /// The payloads that lost a part, and whether they did on every way.
+    split_payloads: BTreeMap<SymbolId, bool>,
     eventual_moves: BTreeMap<SymbolId, EventualMoveKind>,
     recoverable_eventual_obligations: BTreeMap<SymbolId, RecoverableEventualObligation>,
     ownership_history: BTreeMap<SymbolId, Vec<OwnershipEvent>>,
@@ -567,6 +603,7 @@ impl TypedProgram {
         OwnershipFlowState {
             moved_bindings: self.moved_bindings.clone(),
             moved_fields: self.moved_fields.clone(),
+            split_payloads: self.split_payloads.clone(),
             eventual_moves: self.eventual_moves.clone(),
             recoverable_eventual_obligations: self.recoverable_eventual_obligations.clone(),
             active_borrows: self.active_borrows.clone(),
@@ -578,6 +615,7 @@ impl TypedProgram {
     pub(crate) fn restore_ownership_flow(&mut self, state: &OwnershipFlowState) {
         self.moved_bindings.clone_from(&state.moved_bindings);
         self.moved_fields.clone_from(&state.moved_fields);
+        self.split_payloads.clone_from(&state.split_payloads);
         self.eventual_moves.clone_from(&state.eventual_moves);
         self.recoverable_eventual_obligations
             .clone_from(&state.recoverable_eventual_obligations);
@@ -602,6 +640,16 @@ impl TypedProgram {
         self.active_borrows.clear();
         self.borrow_bindings.clear();
         self.returned_borrows.clear();
+        self.split_payloads = branches
+            .iter()
+            .flat_map(|branch| branch.split_payloads.keys().copied())
+            .map(|symbol| {
+                let everywhere = branches
+                    .iter()
+                    .all(|branch| branch.split_payloads.get(&symbol) == Some(&true));
+                (symbol, everywhere)
+            })
+            .collect();
         for branch in branches {
             for (symbol, origin) in &branch.moved_bindings {
                 self.moved_bindings
@@ -1100,6 +1148,52 @@ impl TypedProgram {
         self.eventual_moves.get(&symbol).copied()
     }
 
+    /// What the binding of a `when` arm looks at.
+    pub fn payload_view(&self, symbol: SymbolId) -> Option<&PayloadView> {
+        self.payload_views.get(&symbol)
+    }
+
+    /// Whether the name at `syntax_id` takes the payload it looks at.
+    pub fn takes_payload(&self, syntax_id: SyntaxNodeId) -> bool {
+        self.payload_takes.contains(&syntax_id)
+    }
+
+    /// Whether the name at `syntax_id` gives up a part of its payload, and if so
+    /// whether that is the first part.
+    pub fn splits_payload(&self, syntax_id: SyntaxNodeId) -> Option<bool> {
+        self.payload_splits.get(&syntax_id).map(|(_, first)| *first)
+    }
+
+    /// Whether some name gives up a part of the payload that `symbol` looks at.
+    pub fn is_payload_split(&self, symbol: SymbolId) -> bool {
+        self.payload_splits
+            .values()
+            .any(|(split, _)| *split == symbol)
+    }
+
+    /// Whether a payload lost a part, and if so whether it did on every way.
+    pub(crate) fn payload_split(&self, symbol: SymbolId) -> Option<bool> {
+        self.split_payloads.get(&symbol).copied()
+    }
+
+    pub(crate) fn record_payload_view(&mut self, symbol: SymbolId, view: PayloadView) {
+        self.payload_views.insert(symbol, view);
+    }
+
+    pub(crate) fn record_payload_take(&mut self, syntax_id: SyntaxNodeId) {
+        self.payload_takes.insert(syntax_id);
+    }
+
+    pub(crate) fn record_payload_split(
+        &mut self,
+        syntax_id: SyntaxNodeId,
+        symbol: SymbolId,
+        first: bool,
+    ) {
+        self.payload_splits.insert(syntax_id, (symbol, first));
+        self.split_payloads.insert(symbol, true);
+    }
+
     /// Notes how the move at `origin` consumes its binding.
     pub(crate) fn note_move_way(&mut self, origin: SyntaxOrigin, way: MoveWay) {
         if self.move_way(&origin) != Some(way) {
@@ -1460,6 +1554,10 @@ impl TypedProgram {
             moved_bindings: BTreeMap::new(),
             move_ways: Vec::new(),
             moved_fields: BTreeMap::new(),
+            payload_views: BTreeMap::new(),
+            payload_takes: BTreeSet::new(),
+            payload_splits: BTreeMap::new(),
+            split_payloads: BTreeMap::new(),
             eventual_moves: BTreeMap::new(),
             recoverable_eventual_obligations: BTreeMap::new(),
             ownership_history: BTreeMap::new(),
@@ -1530,7 +1628,7 @@ impl TypedProgram {
             None => declared.name.clone(),
         };
         let keep = match field {
-            Some(_) => None,
+            Some(_) => crate::exprs::helpers::way_to_keep_field(self, symbol, moved),
             None => crate::exprs::helpers::way_to_keep(self, symbol, moved),
         };
         let keep = keep.map_or_else(String::new, |keep| format!(" {keep},"));

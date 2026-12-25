@@ -15,22 +15,6 @@ use super::{
 };
 use super::{TypeContext, TypedExpr};
 
-/// Whether an `on(v)` arm only looks at its payload: the scrutinee is a borrow,
-/// or a field or element that its owner keeps.
-fn scrutinee_keeps_payload(
-    typed: &TypedProgram,
-    scrutinee: &AstNode,
-    selector_type: crate::CheckedTypeId,
-) -> bool {
-    matches!(
-        typed.type_table().get(selector_type),
-        Some(crate::CheckedType::Borrowed { .. })
-    ) || matches!(
-        super::helpers::strip_comments(scrutinee),
-        AstNode::FieldAccess { .. } | AstNode::IndexAccess { .. }
-    )
-}
-
 pub(crate) fn type_when(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,
@@ -179,26 +163,23 @@ pub(crate) fn type_when(
                         ));
                     }
                 };
-                let moves = super::bindings::ownership_moves_on_transfer(typed, payload_type);
-                let viewed = moves && scrutinee_keeps_payload(typed, expr, selector_type);
-                let binding_type = if viewed {
-                    super::bindings::intern_views(typed, selector_type, payload_type)
-                } else {
-                    payload_type
-                };
-                decls::record_symbol_type(typed, symbol, binding_type)?;
+                let view = super::payloads::bind_payload(
+                    typed,
+                    resolved,
+                    expr,
+                    selector_type,
+                    symbol,
+                    payload_type,
+                );
+                decls::record_symbol_type(typed, symbol, view.unwrap_or(payload_type))?;
                 let body_context = TypeContext {
                     scope_id: on_scope,
                     ..context
                 };
                 let body_entry_flow = typed.ownership_flow_state();
-                if moves && !viewed {
-                    if let (AstNode::Identifier { .. }, Some(origin)) = (
-                        super::helpers::strip_comments(expr),
-                        node_origin(resolved, expr),
-                    ) {
-                        typed.note_move_way(origin, crate::model::MoveWay::Opened);
-                    }
+                if view.is_none()
+                    && super::bindings::ownership_moves_on_transfer(typed, payload_type)
+                {
                     super::bindings::track_value_transfer(
                         typed,
                         resolved,
@@ -228,6 +209,7 @@ pub(crate) fn type_when(
                     typed,
                     resolved,
                     context,
+                    expr,
                     selector_type,
                     selector_entry_variants.as_ref(),
                     value,
@@ -607,6 +589,7 @@ fn try_type_entry_is_case(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,
     context: TypeContext,
+    scrutinee: &AstNode,
     selector_type: crate::CheckedTypeId,
     selector_entry_variants: Option<
         &std::collections::BTreeMap<String, Option<crate::CheckedTypeId>>,
@@ -777,7 +760,15 @@ fn try_type_entry_is_case(
                         &[SymbolKind::ValueBinding],
                         name,
                     )?;
-                    decls::record_symbol_type(typed, symbol, payload_type)?;
+                    let view = super::payloads::bind_payload(
+                        typed,
+                        resolved,
+                        scrutinee,
+                        selector_type,
+                        symbol,
+                        payload_type,
+                    );
+                    decls::record_symbol_type(typed, symbol, view.unwrap_or(payload_type))?;
                     scope
                 }
                 AstNode::Wildcard { .. } => resolved
