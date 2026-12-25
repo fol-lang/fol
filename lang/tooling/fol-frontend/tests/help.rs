@@ -27,6 +27,7 @@ fn help_output_contains_usage_and_options() {
 
 #[test]
 fn human_output_uses_colored_status_blocks() {
+    std::env::remove_var("NO_COLOR");
     let output = FrontendOutput::new(FrontendOutputConfig::default());
 
     let rendered = output.render_human_status("Built", "target/demo/bin");
