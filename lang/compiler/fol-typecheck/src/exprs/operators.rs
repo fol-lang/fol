@@ -110,15 +110,6 @@ pub(crate) fn type_binary_op(
                 unreachable!("channel-send guard preserves the endpoint shape")
             };
             super::helpers::require_direct_channel_binding(resolved, context.scope_id, channel)?;
-            let value_raw = type_node(typed, resolved, context, left)?;
-            let value_type = plain_value_expr(
-                typed,
-                context,
-                value_raw,
-                node_origin(resolved, left),
-                "channel send value",
-            )?
-            .required_value("channel send value does not have a type")?;
             let channel_raw = type_node(typed, resolved, context, channel)?;
             let channel_type = plain_value_expr(
                 typed,
@@ -129,6 +120,16 @@ pub(crate) fn type_binary_op(
             )?
             .required_value("channel send target does not have a type")?;
             let element_type = super::helpers::channel_element_type(typed, channel_type)?;
+            let value_raw =
+                type_node_with_expectation(typed, resolved, context, left, Some(element_type))?;
+            let value_type = plain_value_expr(
+                typed,
+                context,
+                value_raw,
+                node_origin(resolved, left),
+                "channel send value",
+            )?
+            .required_value("channel send value does not have a type")?;
             super::helpers::ensure_assignable(
                 typed,
                 element_type,
@@ -519,7 +520,7 @@ fn type_sender_send(
             ));
         }
     };
-    let value_raw = type_node(typed, resolved, context, left)?;
+    let value_raw = type_node_with_expectation(typed, resolved, context, left, Some(element_type))?;
     let value_type = plain_value_expr(
         typed,
         context,
@@ -567,23 +568,7 @@ pub(crate) fn type_pipe_or(
         left,
         expected_type,
     )?;
-    let Some(success_type) = observed_left.value_type else {
-        return Err(node_origin(resolved, left).map_or_else(
-            || {
-                TypecheckError::new(
-                    TypecheckErrorKind::InvalidInput,
-                    "left side of '||' must produce a value result",
-                )
-            },
-            |origin| {
-                TypecheckError::with_origin(
-                    TypecheckErrorKind::InvalidInput,
-                    "left side of '||' must produce a value result",
-                    origin,
-                )
-            },
-        ));
-    };
+    super::helpers::require_recoverable_value(resolved, left, &observed_left, "'||'")?;
     let Some(left_effect) = observed_left.recoverable_effect else {
         let message = if observed_left
             .value_type
@@ -601,11 +586,17 @@ pub(crate) fn type_pipe_or(
         ));
     };
 
+    let success_type = observed_left.required_value("left side of '||' does not have a type")?;
+
     // The fallback executes only when the observed call reports an error.
     // Preserve the post-call success flow as its own continuation so a
     // fallback-only reinitialization cannot erase a move that remains visible
     // when the call succeeds.
     let success_flow = typed.ownership_flow_state();
+    let fallback_origin = |error: TypecheckError| match node_origin(resolved, left) {
+        Some(origin) => error.with_fallback_origin(origin),
+        None => error,
+    };
     let stripped_right = super::helpers::strip_comments(right);
     if let AstNode::FunctionCall {
         name,
@@ -692,7 +683,8 @@ pub(crate) fn type_pipe_or(
             true,
             true,
             Some(success_type),
-        )?;
+        )
+        .map_err(fallback_origin)?;
         let fallback = plain_value_expr(
             typed,
             handler_context,
@@ -746,9 +738,10 @@ pub(crate) fn type_pipe_or(
             statements,
             true,
             Some(success_type),
-        )?,
-        _ => type_node_with_expectation(typed, resolved, context, right, Some(success_type))?,
-    };
+        ),
+        _ => type_node_with_expectation(typed, resolved, context, right, Some(success_type)),
+    }
+    .map_err(fallback_origin)?;
     let fallback = plain_value_expr(
         typed,
         context,

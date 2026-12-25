@@ -1082,8 +1082,8 @@ fn indexed_element_assignment_rejects_the_shapes_it_cannot_honour() {
              };\n",
         ),
         (
-            "map is growth, not replacement",
-            "container growth",
+            "map takes its keys through insert",
+            "'.insert(key, value)'",
             "fun[] main(): int = {\n\
                  var[mut] ages: map[str, int] = { {\"ada\", 1} };\n\
                  ages[\"ada\"] = 2;\n\
