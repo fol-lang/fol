@@ -40,7 +40,7 @@ Current `V1` note:
   `err[E]` shell value that can be unwrapped with `[uwp]`
 - it produces a recoverable routine result with a success path and an error path
 - use `check(...)` or `expr || fallback` at the call site
-- keep postfix `!` for `opt[...]` and `err[...]` shell values only
+- keep `[uwp]` for `opt[...]` and `err[...]` shell values only
 
 ### Passing values
 

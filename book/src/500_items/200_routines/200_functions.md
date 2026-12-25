@@ -91,7 +91,7 @@ Current `V1` note:
 - it returns through a recoverable routine error path
 - handle that path immediately with `check(...)` or `expr || fallback`
 - plain assignment, return, and ordinary expression use are rejected
-- postfix `!` stays reserved for `opt[...]` and `err[...]` shell values
+- `[uwp]` stays reserved for `opt[...]` and `err[...]` shell values
 > **Warning**
 >
 >
