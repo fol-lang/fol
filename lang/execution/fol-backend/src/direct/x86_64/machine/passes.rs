@@ -1254,7 +1254,7 @@ impl Places {
             for ins in code.blocks.iter().flat_map(|block| &block.ins) {
                 let loads =
                     ins.op != Op::Lea && ins.args.iter().any(|arg| matches!(arg, Arg::Mem(_)));
-                if loads || matches!(ins.op, Op::Call | Op::Entry) {
+                if written(ins).is_some() || matches!(ins.op, Op::Call | Op::Entry) {
                     continue;
                 }
                 let mut source = NO_VAL;
@@ -1271,11 +1271,16 @@ impl Places {
                         add(object);
                     }
                 }
-                ins.each_use(|val| {
+                let see = |val: Val| {
                     if val != NO_VAL {
                         add(points[val as usize]);
                     }
-                });
+                };
+                if loads {
+                    ins.each_operand(see);
+                } else {
+                    ins.each_use(see);
+                }
                 ins.each_def(|val| {
                     let old = points[val as usize];
                     let new = join(old, source);
@@ -1309,6 +1314,17 @@ impl Places {
         self.kept[object as usize] || self.points[val as usize] == object
     }
 
+    /// Whether a place found through an address can lie in the piece of the frame.
+    fn leads_to(&self, mem: &Mem, object: u32) -> bool {
+        self.kept[object as usize] || mem.values().any(|val| self.reaches(val, object))
+    }
+
+    /// The lent parameter that the address of a place comes from.
+    fn origin(&self, mem: &Mem) -> Val {
+        mem.values()
+            .fold(NO_VAL, |known, val| join(known, self.from[val as usize]))
+    }
+
     /// Whether calls that get the given values leave the memory as it is.
     fn survives(&self, code: &Code, given: &[Val], mem: &Mem) -> bool {
         match mem.base {
@@ -1331,10 +1347,10 @@ impl Places {
 
     /// Whether one call leaves the memory as it is.
     pub fn outlives(&self, code: &Code, call: &Ins, given: &[Val], mem: &Mem) -> bool {
-        let Base::Val(base) = mem.base else {
+        if !matches!(mem.base, Base::Val(_)) {
             return self.survives(code, given, mem);
-        };
-        let lent = self.from[base as usize];
+        }
+        let lent = self.origin(mem);
         let forgets = call.fixed.as_ref().is_some_and(|fixed| fixed.forgets);
         forgets
             && lent < MIXED
@@ -1357,7 +1373,12 @@ impl Places {
                 _ => None,
             });
             if let Some(mem) = memory {
-                let source = slots.source(points, from, mem, ins.memory_bits());
+                let mut source = slots.source(points, from, mem, ins.memory_bits());
+                ins.each_operand(|val| {
+                    if val != NO_VAL {
+                        source = join(source, from[val as usize]);
+                    }
+                });
                 ins.each_def(|val| {
                     let new = join(from[val as usize], source);
                     changed |= new != from[val as usize];
@@ -1399,7 +1420,7 @@ impl Places {
                     }
                 }
                 Op::Phi | Op::Cmov(_) => {
-                    let mut all_known = true;
+                    let mut all_known = !ins.args.iter().any(|arg| matches!(arg, Arg::Mem(_)));
                     ins.each_use(|val| {
                         all_known &= val < MIXED && self.from[val as usize] != NO_VAL;
                     });
@@ -1437,8 +1458,8 @@ impl Places {
 
     /// Whether the addresses come from different lent parameters, or one from
     /// such a parameter and one from elsewhere.
-    fn are_apart(&self, one: Val, two: Val) -> bool {
-        let (one, two) = (self.from[one as usize], self.from[two as usize]);
+    fn are_apart(&self, one: &Mem, two: &Mem) -> bool {
+        let (one, two) = (self.origin(one), self.origin(two));
         one != two && one != MIXED && two != MIXED
     }
 }
@@ -1470,7 +1491,6 @@ impl Slots {
                 continue;
             };
             match mem.base {
-                Base::Val(val) => close(points[val as usize]),
                 Base::Object(object) => {
                     let val = match ins.args[1] {
                         Arg::Val(val) => val,
@@ -1480,7 +1500,7 @@ impl Slots {
                         stores.push((mem, bits, val));
                     }
                 }
-                _ => {}
+                _ => mem.values().for_each(|val| close(points[val as usize])),
             }
         }
         Self { stores }
@@ -1495,9 +1515,10 @@ impl Slots {
                 from[val as usize]
             }
         };
-        let (object, exact) = match mem.base {
-            Base::Object(object) => (object, mem.index == NO_VAL),
-            Base::Val(val) if points[val as usize] < MIXED => (points[val as usize], false),
+        let led = mem.values().map(|val| points[val as usize]);
+        let (object, exact) = match (mem.base, led.fold(NO_VAL, join)) {
+            (Base::Object(object), _) => (object, mem.index == NO_VAL),
+            (_, object) if object < MIXED => (object, false),
             _ => return NO_VAL,
         };
         let Some(stores) = &self.stores[object as usize] else {
@@ -1533,12 +1554,10 @@ pub fn may_alias(places: &Places, one: (&Mem, u16), two: (&Mem, u16)) -> bool {
     let same_index = a.index == b.index && a.scale == b.scale;
     let may_meet = match (a.base, b.base) {
         (Base::Object(x), Base::Object(y)) => x == y && !(same_index && apart()),
-        (Base::Object(object), Base::Val(val)) | (Base::Val(val), Base::Object(object)) => {
-            places.reaches(val, object)
-        }
-        (Base::Object(object), _) | (_, Base::Object(object)) => places.kept[object as usize],
+        (Base::Object(object), _) => places.leads_to(b, object),
+        (_, Base::Object(object)) => places.leads_to(a, object),
         (Base::Symbol(x), Base::Symbol(y)) => x == y && !(same_index && apart()),
-        (Base::Val(x), Base::Val(y)) if places.are_apart(x, y) => false,
+        (Base::Val(_) | Base::None, Base::Val(_) | Base::None) if places.are_apart(a, b) => false,
         (x, y) => !(x == y && same_index && apart()),
     };
     may_meet && !places.regions.are_apart(a, b)

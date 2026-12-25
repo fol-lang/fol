@@ -2,6 +2,8 @@
 //! which leaves out the optimizer of the machine code.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
+#[path = "native_optimizer/containers.rs"]
+mod containers;
 #[path = "native_optimizer/generics.rs"]
 mod generics;
 #[path = "native_optimizer/mixed.rs"]
@@ -227,6 +229,16 @@ fn random_programs_do_the_same() {
 #[test]
 fn values_of_every_kind_stay_the_same() {
     compare_random("mixed_programs", 8, &[0, 101], mixed::program);
+}
+
+#[test]
+fn clones_of_containers_share_nothing() {
+    compare("clones.fol", 0);
+}
+
+#[test]
+fn random_clones_of_containers_share_nothing() {
+    compare_random("cloned_programs", 32, &[0], containers::program);
 }
 
 #[test]

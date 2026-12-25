@@ -1,0 +1,105 @@
+use std: pkg = {"std"};
+
+// Containers in arrays in records, cloned and changed on both sides.
+
+typ Maps: rec = { f0: arr[map[int, int], 1] };
+typ Pair: rec = { f0: arr[map[int, int], 2], f1: int };
+typ Named: rec = { f0: arr[map[str, str], 2] };
+typ Sets: rec = { f0: arr[set[int], 1], f1: arr[set[str], 2] };
+typ Rows: rec = { f0: int, f1: arr[vec[int], 3] };
+typ Texts: rec = { f0: arr[str, 2], f1: arr[str, 1] };
+typ Deep: rec = { f0: arr[Rows, 2], f1: arr[arr[map[int, int], 1], 2] };
+
+pro[] maps(n: int): non = {
+    var[mut] a: Maps = { f0 = { {{1, 3}, {n, 4}} } };
+    var[mut] b: Maps = [cln]a;
+    .echo(b);
+    .echo(a);
+    a.f0[0].insert(n + 1, 5);
+    .echo(b);
+    b.f0[0].insert(n + 2, 6);
+    b.f0[0].remove(1);
+    .echo(a);
+    .echo(b);
+};
+
+pro[] pairs(n: int): non = {
+    var[mut] a: Pair = { f0 = { {{1, 3}}, {{n, 4}} }, f1 = n };
+    var[mut] i: int = 0;
+    loop (i < 2) {
+        var[mut] b: Pair = [cln]a;
+        a.f0[i].insert(n + 10, i);
+        b.f0[1 - i].insert(n + 20, i);
+        b.f1 = i;
+        .echo(a);
+        .echo(b);
+        i = i + 1;
+    };
+};
+
+pro[] named(n: int): non = {
+    var[mut] a: Named = { f0 = { {{"one" + .int_to_str(n), "x"}}, {{"two", .int_to_str(n)}} } };
+    var[mut] b: Named = [cln]a;
+    a.f0[0].insert("more", "left");
+    b.f0[0].insert("more", "right" + .int_to_str(n));
+    b.f0[1].remove("two");
+    .echo(a);
+    .echo(b);
+};
+
+pro[] sets(n: int): non = {
+    var[mut] a: Sets = { f0 = { {n} }, f1 = { {"s" + .int_to_str(n)}, {"t"} } };
+    var[mut] b: Sets = [cln]a;
+    .echo(b);
+    .echo(a);
+    a.f0[0] = {n + 1};
+    b.f1[1] = {"u" + .int_to_str(n)};
+    .echo(a);
+    .echo(b);
+};
+
+pro[] rows(n: int): non = {
+    var[mut] a: Rows = { f0 = n, f1 = { {1, n}, {n}, {n, 2, 3} } };
+    var[mut] b: Rows = [cln]a;
+    a.f1[0].push(n + 1);
+    b.f1[0].push(n + 2);
+    b.f1[2][1] = 9;
+    a.f1[1].pop();
+    .echo(a);
+    .echo(b);
+};
+
+pro[] texts(n: int): non = {
+    var[mut] a: Texts = { f0 = { "a longer text than one word " + .int_to_str(n), .int_to_str(n) }, f1 = { "x" } };
+    var[mut] b: Texts = [cln]a;
+    a.f0[0] = a.f0[0] + "left";
+    b.f0[1] = b.f0[1] + "right";
+    b.f1[0] = a.f0[1];
+    .echo(a);
+    .echo(b);
+};
+
+pro[] deep(n: int): non = {
+    var[mut] a: Deep = {
+        f0 = { { f0 = 1, f1 = { {1}, {n}, {3} } }, { f0 = 2, f1 = { {4}, {5}, {n} } } },
+        f1 = { { {{1, n}} }, { {{2, n}} } },
+    };
+    var[mut] b: Deep = [cln]a;
+    a.f0[1].f1[0].push(n);
+    b.f0[0].f1[2].push(n + 1);
+    a.f1[0][0].insert(5, n);
+    b.f1[1][0].insert(6, n);
+    .echo(a);
+    .echo(b);
+};
+
+pro[] main(): int = {
+    maps(2);
+    pairs(3);
+    named(4);
+    sets(5);
+    rows(6);
+    texts(7);
+    deep(8);
+    return 0;
+};

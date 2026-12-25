@@ -39,6 +39,17 @@ pub struct Mem {
     pub disp: i64,
 }
 
+impl Mem {
+    /// The values that the address is made of. Either one can be an address.
+    pub fn values(&self) -> impl Iterator<Item = Val> {
+        let base = match self.base {
+            Base::Val(val) => val,
+            _ => NO_VAL,
+        };
+        [base, self.index].into_iter().filter(|&val| val != NO_VAL)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Arg {
     None,
@@ -266,6 +277,18 @@ impl Ins {
                 self.op,
                 Op::Entry | Op::Return | Op::Pick | Op::Wide("div" | "idiv")
             )
+    }
+
+    /// Visits what it takes from registers apart from addresses.
+    pub fn each_operand(&self, mut seen: impl FnMut(Val)) {
+        for arg in &self.args {
+            if let Arg::Val(val) = arg {
+                seen(*val);
+            }
+        }
+        if let Some(fixed) = &self.fixed {
+            fixed.uses.iter().for_each(|&(_, val)| seen(val));
+        }
     }
 
     pub fn each_use(&self, mut seen: impl FnMut(Val)) {

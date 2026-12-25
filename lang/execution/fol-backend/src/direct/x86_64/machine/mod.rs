@@ -1,6 +1,8 @@
 //! Optimizes the code of a routine after it was emitted.
 
 mod ahead;
+#[cfg(test)]
+mod aliasing;
 mod alloc;
 mod bounds;
 mod bytes;
