@@ -120,6 +120,51 @@ fn types_with_the_same_fields_keep_their_own_claims() {
 }
 
 #[test]
+fn entries_are_finalized_like_records() {
+    let printed = run_every_way("entries.fol").join(" ");
+    assert_eq!(
+        printed,
+        "1001 2002 1002 1018 1004 2005 1005 1007 places \
+         1017 1015 1014 1013 1012 1010 1011 1009 1008 1006 1000 1003 \
+         21 1021 1022 2023 1023 opened deferred 1024 \
+         31 32 apart apart 31 31 2031 1031 32 33 next looked 1033 1032 \
+         state state states state state state state \
+         generic held held 41 handle"
+    );
+}
+
+#[test]
+fn a_missing_finalizer_names_the_type() {
+    for (declaration, value) in [
+        ("typ Lost()(fin): rec = { id: int };", "Lost = { id = 1 }"),
+        ("typ Lost()(fin): ent = { con NONE; };", "Lost = Lost::NONE"),
+        (
+            "typ Lost(T)(fin): ent = { con NONE; con SOME: T; };",
+            "Lost[int] = Lost::SOME(1)",
+        ),
+    ] {
+        let source =
+            format!("{declaration}\npro[] main(): int = {{ var lost: {value}; return 0; }};\n");
+        let fixture = TempFixture::new("native_moves");
+        std::fs::create_dir_all(fixture.path().join("src")).expect("package");
+        std::fs::write(fixture.path().join("build.fol"), BUILD).expect("build file");
+        std::fs::write(fixture.path().join("src/main.fol"), source).expect("program");
+        let build = Command::new(env!("CARGO_BIN_EXE_folc"))
+            .args(["code", "build", "--std-root"])
+            .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lang/library"))
+            .current_dir(fixture.path())
+            .env("NO_COLOR", "1")
+            .env("FOL_CACHE_DIR", fixture.path().join("cache"))
+            .output()
+            .expect("run folc");
+        let message = String::from_utf8_lossy(&build.stderr);
+        assert!(!build.status.success(), "{declaration}");
+        assert!(message.contains("L1001"), "{message}");
+        assert!(message.contains("src/main.fol:1:5"), "{message}");
+    }
+}
+
+#[test]
 fn fields_are_lent_and_moved_apart() {
     assert_eq!(
         run_every_way("fields.fol"),

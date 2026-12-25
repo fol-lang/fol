@@ -1,0 +1,117 @@
+use std: pkg = {"std"};
+
+typ Body: rec = { id: int, tag: ptr[int] };
+typ File()(fin): ent = { con NONE; con OPEN: Body; };
+fun (File[bor])id(): int = {
+    when(self) { is(File::OPEN(body)) { return body.id; } * { return 0; } };
+};
+pro (File)finalize(): non = { .echo(1000 + self.id()); return; };
+pro[] file(id: int): File = { return File::OPEN({ id = id, tag = [ref]id }); };
+pro[] checked(id: int): File / int = {
+    if (id > 100) { report id; } else {};
+    return file(id);
+};
+pro[] eat(taken: File): non = { .echo(2000 + taken.id()); return; };
+pro[] refill(target[mut, bor]: File, id: int): non = { target = file(id); return; };
+
+typ State()(fin): ent = { var IDLE; var BUSY: int = 4; };
+pro (State)finalize(): non = { .echo("state"); return; };
+fun[] idle(): State = { return State.IDLE; };
+
+typ Held(T)(fin): ent = { con EMPTY; con FULL: T; };
+pro (Held[T])finalize(T)(): non = { .echo("held"); return; };
+
+typ Handle()(lin, fin): ent = { con CLOSED; con OPEN: int; };
+pro (Handle)finalize(): non = { .echo("handle"); return; };
+pro (Handle)close(): int = {
+    when(self) { is(Handle::OPEN(id)) { return id; } * { return 0; } };
+};
+
+typ Link: ent = { con END; con NEXT: ptr[int]; };
+
+typ Pair: rec = { left: File, right: File };
+ali Doc: File;
+
+pro[] places(): non = {
+    var[mut] one: File = file(1);
+    one = file(2);
+    eat([mov]one);
+    one = file(18);
+    refill([mut, bor]one, 3);
+    var empty: File = File::NONE;
+    var[mut] pair: Pair = { left = file(4), right = file(5) };
+    pair.left = file(6);
+    eat([mov]pair.right);
+    var[mut] shell: opt[File] = file(7);
+    shell = file(8);
+    var failed: err[File] = file(9);
+    var many: vec[Doc] = { file(10), file(11) };
+    var named: map[int, File] = { { 1, file(12) } };
+    var pointed: ptr[File] = [ref]file(13);
+    @var boxed: File = file(14);
+    var given: File = checked(15) || file(16);
+    var other: File = checked(101) || file(17);
+    .echo("places");
+    return;
+};
+
+pro[] opened(): non = {
+    var shell: opt[File] = file(21);
+    when(shell) { on(taken) { .echo(taken.id()); } * { .echo("nil"); } };
+    var early: File = file(22);
+    [fin]early;
+    dfr { .echo("deferred"); };
+    var queue: chn[File];
+    var first: err[File] = file(23) | queue[tx];
+    var second: err[File] = file(24) | queue[tx];
+    select {
+        when queue[rx] as taken { eat([mov]taken); }
+        * { .echo("empty"); }
+    };
+    .echo("opened");
+    return;
+};
+
+pro[] looked(): non = {
+    var one: File = file(31);
+    var pair: Pair = { left = file(32), right = file(33) };
+    when(one) { is(File::OPEN(body)) { .echo(body.id); } * { .echo("none"); } };
+    when(pair.left) { is(File::OPEN(body)) { .echo(body.id); } * { .echo("none"); } };
+    if (one == pair.left) { .echo("same"); } else { .echo("apart"); };
+    if (pair.right != one) { .echo("apart"); } else { .echo("same"); };
+    var found: int = when(one) { is(File::OPEN(body)) { body.id } * { 0 } };
+    .echo(found);
+    .echo(one.id());
+    eat([mov]one);
+    var link: Link = Link::NEXT([ref]found);
+    for (turn in {1, 2}) {
+        when(link) { is(Link::NEXT(next)) { .echo([drf]next + turn); } * { .echo("end"); } };
+    };
+    if (link == Link::END) { .echo("end"); } else { .echo("next"); };
+    .echo("looked");
+    return;
+};
+
+pro[] main(): int = {
+    places();
+    opened();
+    looked();
+    {
+        var a: State = State.IDLE;
+        var b: State = State::IDLE;
+        var c: State = State.BUSY;
+        var d: State = idle();
+        for (turn in {1, 2}) { var e: State = State.BUSY; };
+        .echo("states");
+    };
+    {
+        var number: Held[int] = Held::FULL(4);
+        var text: Held[str] = Held::EMPTY;
+        .echo("generic");
+    };
+    var handle: Handle = Handle::OPEN(41);
+    .echo([mov]handle.close());
+    var spare: Handle = Handle::CLOSED;
+    [fin]spare;
+    return 0;
+};
