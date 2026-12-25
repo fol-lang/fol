@@ -41,9 +41,43 @@ pub struct ResolverError {
     origin: Option<Box<SyntaxOrigin>>,
     related_origins: Vec<(SyntaxOrigin, String)>,
     suggestions: Vec<DiagnosticSuggestion>,
+    help: Option<Box<str>>,
+    /// The diagnostics of the parser or the package loader behind the error.
+    causes: Box<[Diagnostic]>,
 }
 
 impl ResolverError {
+    /// Places an error without a location at `origin`.
+    pub(crate) fn or_origin(mut self, origin: Option<&SyntaxOrigin>) -> Self {
+        if self.origin.is_none() {
+            self.origin = origin.cloned().map(Box::new);
+        }
+        self
+    }
+
+    /// One error for each cause.
+    pub(crate) fn split(self) -> Vec<Self> {
+        if self.causes.len() < 2 {
+            return vec![self];
+        }
+        self.causes
+            .iter()
+            .map(|cause| Self {
+                message: cause.message.clone(),
+                origin: cause.primary_location().map(|location| {
+                    Box::new(SyntaxOrigin {
+                        file: location.file.as_deref().map(Into::into),
+                        line: location.line,
+                        column: location.column,
+                        length: location.length.unwrap_or(1),
+                    })
+                }),
+                causes: Box::new([cause.clone()]),
+                ..self.clone()
+            })
+            .collect()
+    }
+
     pub fn new(kind: ResolverErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
@@ -51,6 +85,8 @@ impl ResolverError {
             origin: None,
             related_origins: Vec::new(),
             suggestions: Vec::new(),
+            help: None,
+            causes: Box::default(),
         }
     }
 
@@ -65,6 +101,8 @@ impl ResolverError {
             origin: Some(Box::new(origin)),
             related_origins: Vec::new(),
             suggestions: Vec::new(),
+            help: None,
+            causes: Box::default(),
         }
     }
 
@@ -91,6 +129,11 @@ impl ResolverError {
 
     pub fn with_related_origin(mut self, origin: SyntaxOrigin, message: impl Into<String>) -> Self {
         self.related_origins.push((origin, message.into()));
+        self
+    }
+
+    pub fn with_help(mut self, help: impl Into<String>) -> Self {
+        self.help = Some(help.into().into());
         self
     }
 
@@ -130,10 +173,11 @@ impl ToDiagnosticLocation for ResolverError {
 
 impl ToDiagnostic for ResolverError {
     fn to_diagnostic(&self) -> Diagnostic {
-        let mut diagnostic = Diagnostic::error(self.kind.diagnostic_code(), self.to_string());
-        if let Some(location) = self.diagnostic_location() {
-            diagnostic = diagnostic.with_primary_label(location);
-        }
+        let mut diagnostic = match self.causes.first() {
+            Some(cause) => cause.clone(),
+            None => Diagnostic::error(self.kind.diagnostic_code(), self.to_string())
+                .with_optional_primary_label(self.diagnostic_location()),
+        };
         for (origin, message) in &self.related_origins {
             diagnostic = diagnostic.with_secondary_label(
                 DiagnosticLocation {
@@ -144,6 +188,9 @@ impl ToDiagnostic for ResolverError {
                 },
                 message.clone(),
             );
+        }
+        if let Some(help) = &self.help {
+            diagnostic = diagnostic.with_help(help.to_string());
         }
         for suggestion in &self.suggestions {
             diagnostic = diagnostic.with_suggestion(suggestion.clone());
@@ -184,10 +231,14 @@ impl From<PackageError> for ResolverError {
         } else {
             resolver_package_message(error.message())
         };
-        match error.origin().cloned() {
+        let mut resolved = match error.origin().cloned() {
             Some(origin) => ResolverError::with_origin(kind, message, origin),
             None => ResolverError::new(kind, message),
+        };
+        if matches!(kind, ResolverErrorKind::Syntax(_)) {
+            resolved.causes = error.diagnostics().into();
         }
+        resolved
     }
 }
 

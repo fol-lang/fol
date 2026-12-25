@@ -10,6 +10,7 @@ use crate::{
     collect::top_level_scope_id, model::ResolvedProgram, ResolverError, ResolverSession,
     SourceUnitId,
 };
+use std::collections::HashSet;
 
 pub fn collect_routine_scopes(
     session: &mut ResolverSession,
@@ -31,11 +32,18 @@ pub fn collect_routine_scopes(
                     continue;
                 }
             };
-            if let Err(error) =
-                traverse_top_level_item(session, program, source_unit_id, scope_id, item)
-            {
-                errors.push(error);
-            }
+            let outer = std::mem::take(&mut session.failures);
+            let result = traverse_top_level_item(session, program, source_unit_id, scope_id, item);
+            let mut failures = std::mem::replace(&mut session.failures, outer);
+            failures.extend(result.err());
+            let origin = program.syntax_index().origin(item.node_id);
+            let mut messages = HashSet::new();
+            errors.extend(
+                failures
+                    .into_iter()
+                    .filter(|error| messages.insert(error.message().to_string()))
+                    .map(|error| error.or_origin(origin)),
+            );
         }
     }
 

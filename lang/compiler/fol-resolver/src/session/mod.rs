@@ -82,6 +82,8 @@ pub struct ResolverSession {
     /// Nesting depth of ghost and proof declarations being traversed; the
     /// ghost-only built-in type names resolve only inside them.
     pub(crate) ghost_depth: usize,
+    /// The failures in the declaration being traversed.
+    pub(crate) failures: Vec<ResolverError>,
 }
 
 impl ResolverSession {
@@ -101,6 +103,7 @@ impl ResolverSession {
             loading_stack: Vec::new(),
             package_deps_stack: Vec::new(),
             ghost_depth: 0,
+            failures: Vec::new(),
         }
     }
 
@@ -121,7 +124,7 @@ impl ResolverSession {
         let prepared = self
             .package_session
             .prepare_entry_package(syntax)
-            .map_err(|error| vec![error.into()])?;
+            .map_err(|error| ResolverError::from(error).split())?;
         self.resolve_prepared_package(prepared)
     }
 
@@ -132,7 +135,7 @@ impl ResolverSession {
         let prepared = self
             .package_session
             .prepare_entry_package(syntax)
-            .map_err(|error| vec![error.into()])?;
+            .map_err(|error| ResolverError::from(error).split())?;
         self.resolve_prepared_workspace(prepared)
     }
 
@@ -154,7 +157,12 @@ impl ResolverSession {
         let entry_program =
             self.resolve_parsed_package(prepared.syntax.clone(), Some(entry_identity.clone()));
         self.package_deps_stack.pop();
-        let entry_program = entry_program?;
+        let entry_program = entry_program.map_err(|errors| {
+            errors
+                .into_iter()
+                .flat_map(ResolverError::split)
+                .collect::<Vec<_>>()
+        })?;
 
         Ok(ResolvedWorkspace::new(
             entry_identity,

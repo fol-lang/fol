@@ -16,6 +16,17 @@ pub fn resolve_type_reference(
     scope_id: ScopeId,
     typ: &FolType,
 ) -> Result<(), ResolverError> {
+    let found = resolve_type_parts(session, program, source_unit_id, scope_id, typ);
+    super::note_failure(session, found)
+}
+
+fn resolve_type_parts(
+    session: &mut ResolverSession,
+    program: &mut ResolvedProgram,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    typ: &FolType,
+) -> Result<(), ResolverError> {
     match typ {
         typ if typ.is_builtin_str() => {}
         FolType::Named { name, .. }

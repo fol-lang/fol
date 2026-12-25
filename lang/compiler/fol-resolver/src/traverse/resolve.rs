@@ -290,6 +290,8 @@ fn resolve_qualified_from_root(
         &path.joined(),
         missing_role,
         origin.clone(),
+        path.final_syntax_id()
+            .and_then(|syntax_id| program.syntax_index().origin(syntax_id)),
         crosses_import,
     )
 }
@@ -378,6 +380,7 @@ fn resolve_symbol_in_scope(
     full_path: &str,
     missing_role: &str,
     origin: Option<fol_parser::ast::SyntaxOrigin>,
+    name_origin: Option<&fol_parser::ast::SyntaxOrigin>,
     require_exported: bool,
 ) -> Result<SymbolId, ResolverError> {
     let canonical_name = fol_types::canonical_identifier_key(name);
@@ -401,13 +404,17 @@ fn resolve_symbol_in_scope(
             .filter(import_visible_symbol)
             .collect::<Vec<_>>();
         if exported.is_empty() {
-            return Err(error_with_optional_origin(
+            let error = error_with_optional_origin(
                 ResolverErrorKind::UnresolvedName,
                 format!(
                     "'{full_path}' names a declaration that is not exported; mark it '[exp]' in its package to import it"
                 ),
                 origin,
-            ));
+            );
+            return Err(match matching_symbols[0].origin.clone() {
+                Some(declared) => error.with_related_origin(declared, "declared here"),
+                None => error,
+            });
         }
         return match exported.as_slice() {
             [symbol] => Ok(symbol.id),
@@ -430,13 +437,13 @@ fn resolve_symbol_in_scope(
             error_with_optional_origin(
                 ResolverErrorKind::UnresolvedName,
                 format!("could not resolve {} '{}'", missing_role, full_path),
-                origin.clone(),
+                origin,
             ),
             program,
             scope_id,
             name,
             allowed_kinds,
-            origin.as_ref(),
+            name_origin,
         )),
         _ => Err(ambiguity_error_with_optional_origin(
             format!(
@@ -470,6 +477,11 @@ fn with_unresolved_name_suggestion(
     allowed_kinds: &[SymbolKind],
     origin: Option<&fol_parser::ast::SyntaxOrigin>,
 ) -> ResolverError {
+    if let Some(help) = fol_diagnostics::foreign_name_advice(name)
+        .or_else(|| fol_diagnostics::foreign_word_advice(name))
+    {
+        return error.with_help(help);
+    }
     let Some(origin) = origin else {
         return error;
     };
