@@ -30,6 +30,7 @@ use fol_parser::ast::{
     UnaryOperator, WhenCase,
 };
 use fol_resolver::{ReferenceKind, ResolvedProgram, SymbolId, SymbolKind};
+use fol_types::canonical_identifier_key;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
@@ -2113,12 +2114,19 @@ impl<'a> Analysis<'a> {
         if let AstNode::AnonymousFun { captures, .. } | AstNode::AnonymousPro { captures, .. } =
             node
         {
-            for capture in captures {
-                let observes =
-                    capture.operation == Some(OwnershipOption::Borrow) && !capture.mutable;
-                self.observed
-                    .extend(self.captured_local(capture).filter(|_| observes));
-            }
+            let observes = |name: &str| {
+                captures.iter().any(|capture| {
+                    capture.operation == Some(OwnershipOption::Borrow)
+                        && !capture.mutable
+                        && canonical_identifier_key(&capture.name) == canonical_identifier_key(name)
+                })
+            };
+            let symbols = self.resolved.symbols_in_scope(scope).into_iter();
+            self.observed.extend(
+                symbols
+                    .filter(|symbol| symbol.kind == SymbolKind::Capture && observes(&symbol.name))
+                    .map(|symbol| symbol.id),
+            );
         }
         self.block(
             body,
@@ -2779,6 +2787,8 @@ impl<'a> Analysis<'a> {
         let mut loans = self.eval(link, None, Want::Read, state, live)?;
         let mut pointees = BTreeSet::from([lent]);
         pointees.extend(apparent_type_id(self.typed, lent).ok());
+        let root = self.root_symbol(link);
+        loans.retain(|loan| root.is_none_or(|root| !loan.names(root)));
         retain_led(&mut loans, |loan| self.led_to(&pointees, loan));
         Ok(loans)
     }
