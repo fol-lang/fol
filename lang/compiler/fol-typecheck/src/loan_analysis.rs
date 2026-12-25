@@ -152,6 +152,19 @@ impl Live<'_> {
 enum Rest<'l> {
     Nodes(Vec<&'l AstNode>),
     Body(&'l [AstNode]),
+    /// The arms of a `when`, of which the condition of the first may be over.
+    Arms {
+        cases: &'l [WhenCase],
+        default: Option<&'l [AstNode]>,
+        tested: bool,
+    },
+    /// The body of a loop whose condition is being checked.
+    Round {
+        condition: &'l LoopCondition,
+        body: &'l [AstNode],
+    },
+    /// The way out of the innermost loop.
+    Break,
     /// The back edge of a loop whose bindings live in frames from `depth` on.
     Loop {
         condition: &'l LoopCondition,
@@ -160,11 +173,61 @@ enum Rest<'l> {
     },
 }
 
-/// How a statement list treats the loan of one holder.
-enum BodyUse<'l> {
-    Used(&'l AstNode),
-    Replaced,
-    Untouched,
+/// The ways out of some code on which a holder still has its loan.
+#[derive(Clone, Copy, Default)]
+struct Ways {
+    /// On to the code behind it.
+    on: bool,
+    /// Out of the innermost loop.
+    breaks: bool,
+    /// Out of the routine.
+    returns: bool,
+}
+
+impl Ways {
+    const ON: Self = Ways {
+        on: true,
+        breaks: false,
+        returns: false,
+    };
+
+    fn or(self, other: Self) -> Self {
+        Ways {
+            on: self.on || other.on,
+            breaks: self.breaks || other.breaks,
+            returns: self.returns || other.returns,
+        }
+    }
+
+    /// These ways, where the one onwards leads through more code.
+    fn then(self, next: Self) -> Self {
+        Ways { on: false, ..self }.or(next)
+    }
+}
+
+/// A search for what the code ahead does with the loan of one holder.
+struct Search<'n, 'f> {
+    holder: SymbolId,
+    field: Option<&'f str>,
+    /// The first statement that reaches the loan.
+    used: Option<&'n AstNode>,
+    /// Whether the search goes on after the first use.
+    to_the_end: bool,
+}
+
+impl<'f> Search<'_, 'f> {
+    fn new(holder: SymbolId, field: Option<&'f str>, to_the_end: bool) -> Self {
+        Search {
+            holder,
+            field,
+            used: None,
+            to_the_end,
+        }
+    }
+
+    fn is_over(&self) -> bool {
+        self.used.is_some() && !self.to_the_end
+    }
 }
 
 /// What an expression's value is needed for.
@@ -624,6 +687,14 @@ fn place_text(node: &AstNode) -> String {
             place_text(operand)
         }
         _ => "value".to_string(),
+    }
+}
+
+/// What a loop checks before each round.
+fn loop_test(condition: &LoopCondition) -> Option<&AstNode> {
+    match condition {
+        LoopCondition::Condition(test) => Some(test),
+        LoopCondition::Iteration { condition, .. } => condition.as_deref(),
     }
 }
 
@@ -1180,98 +1251,126 @@ impl<'a> Analysis<'a> {
         })
     }
 
-    fn body_use<'n>(
-        &self,
-        body: &'n [AstNode],
-        holder: SymbolId,
-        field: Option<&str>,
-    ) -> BodyUse<'n> {
-        // Where the loop may have been left, the loan can still be used after it.
-        let mut leaves = false;
-        for statement in body.iter().map(strip_comments) {
-            let inner = self.statement_use(statement, holder, field);
-            if matches!(inner, BodyUse::Used(_)) {
-                return inner;
-            }
-            leaves = leaves || statement.breaks_loop();
-            let replaced = match statement {
-                AstNode::Block { .. } | AstNode::When { .. } => matches!(inner, BodyUse::Replaced),
-                AstNode::Break => return BodyUse::Untouched,
-                AstNode::Return { .. } => true,
-                AstNode::Loop {
-                    condition, body, ..
-                } => condition.never_ends(body),
-                AstNode::Assignment { target, .. } => {
-                    let whole =
-                        self.local_symbol(target) == Some(holder) && !self.writes_behind(holder);
-                    let part = field.is_some()
-                        && direct_field(target) == field
-                        && self.root_symbol(target) == Some(holder);
-                    whole || part
-                }
-                _ => false,
-            };
-            match (replaced, leaves) {
-                (true, true) => return BodyUse::Untouched,
-                (true, false) => return BodyUse::Replaced,
-                _ => {}
-            }
+    /// Notes the use of the loan in `node`, which belongs to `statement`.
+    fn note_use<'n>(&self, node: &AstNode, statement: &'n AstNode, search: &mut Search<'n, '_>) {
+        if search.used.is_none() && self.uses(node, search.holder, search.field) {
+            search.used = Some(statement);
         }
-        BodyUse::Untouched
     }
 
-    /// How the ways through one statement treat the loan.
-    fn statement_use<'n>(
-        &self,
-        statement: &'n AstNode,
-        holder: SymbolId,
-        field: Option<&str>,
-    ) -> BodyUse<'n> {
-        let (heads, bodies, covers): (Vec<&AstNode>, Vec<&[AstNode]>, bool) = match statement {
-            AstNode::Block { statements, .. } => return self.body_use(statements, holder, field),
+    fn body_ways<'n>(&self, body: &'n [AstNode], search: &mut Search<'n, '_>) -> Ways {
+        let mut ways = Ways::ON;
+        for statement in body.iter().map(strip_comments) {
+            ways = ways.then(self.statement_ways(statement, search));
+            if !ways.on || search.is_over() {
+                break;
+            }
+        }
+        ways
+    }
+
+    fn statement_ways<'n>(&self, statement: &'n AstNode, search: &mut Search<'n, '_>) -> Ways {
+        match statement {
+            AstNode::Block { statements, .. } => self.body_ways(statements, search),
             AstNode::When {
                 expr,
                 cases,
                 default,
             } => {
-                let parts = cases.iter().map(case_parts);
-                let (tests, mut bodies): (Vec<_>, Vec<_>) = parts.unzip();
-                bodies.extend(default.as_deref());
-                let heads = std::iter::once(expr.as_ref()).chain(tests.into_iter().flatten());
-                (heads.collect(), bodies, default.is_some())
+                self.note_use(expr, statement, search);
+                self.arms_ways(cases, default.as_deref(), false, search)
+            }
+            AstNode::Select { arms, default, .. } => {
+                for arm in arms {
+                    self.note_use(&arm.channel, statement, search);
+                }
+                let mut ways = match default {
+                    Some(body) => self.body_ways(body, search),
+                    None => Ways::ON,
+                };
+                for arm in arms {
+                    ways = ways.or(self.body_ways(&arm.body, search));
+                }
+                ways
             }
             AstNode::Loop {
                 condition, body, ..
             } => {
-                let heads = match condition.as_ref() {
-                    LoopCondition::Condition(test) => vec![test.as_ref()],
-                    LoopCondition::Iteration {
-                        iterable,
-                        condition,
-                        ..
-                    } => std::iter::once(iterable.as_ref())
-                        .chain(condition.as_deref())
-                        .collect(),
-                };
-                (heads, vec![body.as_slice()], false)
+                if let LoopCondition::Iteration { iterable, .. } = condition.as_ref() {
+                    self.note_use(iterable, statement, search);
+                }
+                if let Some(test) = loop_test(condition) {
+                    self.note_use(test, statement, search);
+                }
+                self.round_ways(condition, body, search)
             }
-            _ => (vec![statement], Vec::new(), false),
+            AstNode::Break => Ways {
+                breaks: true,
+                ..Ways::default()
+            },
+            AstNode::Assignment { target, .. } => {
+                self.note_use(statement, statement, search);
+                let whole = self.local_symbol(target) == Some(search.holder)
+                    && !self.writes_behind(search.holder);
+                let part = search.field.is_some()
+                    && direct_field(target) == search.field
+                    && self.root_symbol(target) == Some(search.holder);
+                let ways = self.simple_ways(statement);
+                Ways {
+                    on: ways.on && !whole && !part,
+                    ..ways
+                }
+            }
+            _ => {
+                self.note_use(statement, statement, search);
+                self.simple_ways(statement)
+            }
+        }
+    }
+
+    /// The ways out of a statement without bodies of its own.
+    fn simple_ways(&self, statement: &AstNode) -> Ways {
+        Ways {
+            on: !crate::leaving::always_leaves(self.typed, statement),
+            breaks: statement.breaks_loop(),
+            returns: leaves_early(statement),
+        }
+    }
+
+    fn arms_ways<'n>(
+        &self,
+        cases: &'n [WhenCase],
+        default: Option<&'n [AstNode]>,
+        tested: bool,
+        search: &mut Search<'n, '_>,
+    ) -> Ways {
+        let mut ways = match default {
+            Some(body) => self.body_ways(body, search),
+            None if crate::leaving::arms_always_leave(self.typed, cases, None) => Ways::default(),
+            None => Ways::ON,
         };
-        if heads.iter().any(|head| self.uses(head, holder, field)) {
-            return BodyUse::Used(statement);
-        }
-        let mut replaced = covers;
-        for body in bodies {
-            match self.body_use(body, holder, field) {
-                BodyUse::Used(node) => return BodyUse::Used(node),
-                BodyUse::Replaced => {}
-                BodyUse::Untouched => replaced = false,
+        for (index, case) in cases.iter().enumerate() {
+            let (condition, body) = case_parts(case);
+            if let Some(condition) = condition.filter(|_| index > 0 || !tested) {
+                self.note_use(condition, condition, search);
             }
+            ways = ways.or(self.body_ways(body, search));
         }
-        if replaced {
-            BodyUse::Replaced
-        } else {
-            BodyUse::Untouched
+        ways
+    }
+
+    /// The ways from the start of a round to the code around the loop.
+    fn round_ways<'n>(
+        &self,
+        condition: &LoopCondition,
+        body: &'n [AstNode],
+        search: &mut Search<'n, '_>,
+    ) -> Ways {
+        let round = self.body_ways(body, search);
+        Ways {
+            on: round.breaks || !condition.is_always_true(),
+            breaks: false,
+            returns: round.returns,
         }
     }
 
@@ -1314,18 +1413,7 @@ impl<'a> Analysis<'a> {
                 || self
                     .symbol_type(holder)
                     .is_some_and(|type_id| self.carries(type_id) != (false, false)));
-        let mut point = Some(live).filter(|_| shared);
-        while let Some(current) = point {
-            if let Rest::Body(body) = &current.rest {
-                let left = body.iter().any(leaves_early);
-                let used = self.body_use(body, holder, loan.field.as_deref());
-                if !left && matches!(used, BodyUse::Replaced) {
-                    return false;
-                }
-            }
-            point = current.next;
-        }
-        shared
+        shared && self.ways_ahead(live, &mut Search::new(holder, loan.field.as_deref(), true))
     }
 
     /// The first statement after `live` that reaches a held loan.
@@ -1335,43 +1423,67 @@ impl<'a> Analysis<'a> {
         field: Option<&str>,
         live: &'n Live<'_>,
     ) -> Option<&'n AstNode> {
+        let mut search = Search::new(holder, field, false);
+        self.ways_ahead(live, &mut search);
+        search.used
+    }
+
+    /// Whether a way through the code ahead leaves the routine with the loan.
+    fn ways_ahead<'n>(&self, live: &'n Live<'_>, search: &mut Search<'n, '_>) -> bool {
+        let mut ways = Ways::ON;
         let mut point = Some(live);
         while let Some(current) = point {
-            match &current.rest {
-                Rest::Nodes(nodes) => {
-                    let used = nodes.iter().find(|node| self.uses(node, holder, field));
-                    if let Some(node) = used {
-                        return Some(node);
-                    }
-                }
-                Rest::Body(body) => match self.body_use(body, holder, field) {
-                    BodyUse::Used(node) => return Some(node),
-                    BodyUse::Replaced => return None,
-                    BodyUse::Untouched => {}
-                },
+            ways = match &current.rest {
                 Rest::Loop {
                     condition,
                     body,
                     depth,
                 } => {
-                    let outer = self.frame_of(holder).is_none_or(|frame| frame < *depth);
-                    let test = match condition {
-                        LoopCondition::Condition(condition) => Some(condition.as_ref()),
-                        LoopCondition::Iteration { condition, .. } => condition.as_deref(),
-                    };
-                    if outer {
-                        if let Some(test) = test.filter(|test| self.uses(test, holder, field)) {
-                            return Some(test);
+                    let outer = self
+                        .frame_of(search.holder)
+                        .is_none_or(|frame| frame < *depth);
+                    let mut next = Ways::ON;
+                    if ways.on && outer {
+                        if let Some(test) = loop_test(condition) {
+                            self.note_use(test, test, search);
                         }
-                        if let BodyUse::Used(node) = self.body_use(body, holder, field) {
-                            return Some(node);
-                        }
+                        next = self.round_ways(condition, body, search);
+                    }
+                    Ways {
+                        on: ways.breaks || ways.on && next.on,
+                        breaks: false,
+                        returns: ways.returns || ways.on && next.returns,
                     }
                 }
+                _ if !ways.on => ways,
+                Rest::Nodes(nodes) => {
+                    for node in nodes {
+                        self.note_use(node, node, search);
+                    }
+                    ways
+                }
+                Rest::Body(body) => ways.then(self.body_ways(body, search)),
+                Rest::Arms {
+                    cases,
+                    default,
+                    tested,
+                } => ways.then(self.arms_ways(cases, *default, *tested, search)),
+                Rest::Round { condition, body } => {
+                    let mut round = self.body_ways(body, search);
+                    round.breaks |= !condition.is_always_true();
+                    ways.then(round)
+                }
+                Rest::Break => ways.then(Ways {
+                    breaks: true,
+                    ..Ways::default()
+                }),
+            };
+            if search.is_over() || !ways.on && !ways.breaks {
+                break;
             }
             point = current.next;
         }
-        None
+        ways.on || ways.breaks || ways.returns
     }
 
     /// The innermost expression of `node` that uses a held loan.
@@ -2749,7 +2861,11 @@ impl<'a> Analysis<'a> {
             AstNode::Break => {
                 if let Some(depth) = self.breaks.last().map(|(depth, _)| *depth) {
                     let mut path = state.clone();
-                    self.run_deferred(depth, Loans::new(), false, &mut path, live)?;
+                    let out = Live {
+                        rest: Rest::Break,
+                        next: Some(live),
+                    };
+                    self.run_deferred(depth, Loans::new(), false, &mut path, &out)?;
                     if let Some((_, paths)) = self.breaks.last_mut() {
                         paths.push(path);
                     }
@@ -3715,13 +3831,12 @@ impl<'a> Analysis<'a> {
         state: &mut State,
         live: &Live<'_>,
     ) -> Checked<Loans> {
-        let bodies: Vec<&AstNode> = cases
-            .iter()
-            .flat_map(|case| case_parts(case).1)
-            .chain(default.into_iter().flatten())
-            .collect();
         let arms = Live {
-            rest: Rest::Nodes(bodies),
+            rest: Rest::Arms {
+                cases,
+                default,
+                tested: false,
+            },
             next: Some(live),
         };
         let binders: Vec<SymbolId> = cases
@@ -3742,11 +3857,19 @@ impl<'a> Analysis<'a> {
         }
         let mut result = Loans::new();
         let mut paths = Vec::new();
-        for case in cases {
+        for (index, case) in cases.iter().enumerate() {
             let (condition, body) = case_parts(case);
             let binder = self.pattern_binder(case);
             if let (None, Some(condition)) = (binder, condition) {
-                self.eval(condition, None, Want::Read, state, &arms)?;
+                let ahead = Live {
+                    rest: Rest::Arms {
+                        cases: &cases[index..],
+                        default,
+                        tested: true,
+                    },
+                    next: Some(live),
+                };
+                self.eval(condition, None, Want::Read, state, &ahead)?;
             }
             let mut path = state.clone();
             let binders = binder
@@ -3785,16 +3908,11 @@ impl<'a> Analysis<'a> {
                 .map(|symbol| (symbol, untagged(loans)));
         }
         let endless = condition.is_always_true();
-        let repeats = !crate::leaving::body_always_leaves(self.typed, body);
         let again = Live {
-            rest: if repeats {
-                Rest::Loop {
-                    condition,
-                    body,
-                    depth: self.frames.len(),
-                }
-            } else {
-                Rest::Nodes(Vec::new())
+            rest: Rest::Loop {
+                condition,
+                body,
+                depth: self.frames.len(),
             },
             next: Some(live),
         };
@@ -3802,13 +3920,9 @@ impl<'a> Analysis<'a> {
         let mut exits = loop {
             self.breaks.push((self.frames.len(), Vec::new()));
             let mut current = head.clone();
-            let test = match condition {
-                LoopCondition::Condition(test) => Some(test.as_ref()),
-                LoopCondition::Iteration { condition, .. } => condition.as_deref(),
-            };
-            if let Some(test) = test {
+            if let Some(test) = loop_test(condition) {
                 let ahead = Live {
-                    rest: Rest::Body(body),
+                    rest: Rest::Round { condition, body },
                     next: Some(&again),
                 };
                 self.eval(test, None, Want::Read, &mut current, &ahead)?;

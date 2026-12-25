@@ -22,7 +22,7 @@ pub fn never_returns(typed: &TypedProgram, node: &AstNode) -> bool {
 }
 
 /// Whether a statement of `body` always leaves it.
-pub fn body_always_leaves(typed: &TypedProgram, body: &[AstNode]) -> bool {
+fn body_always_leaves(typed: &TypedProgram, body: &[AstNode]) -> bool {
     body.iter().any(|node| always_leaves(typed, node))
 }
 
@@ -39,7 +39,8 @@ pub fn arms_always_leave(
         && default.is_none_or(|body| body_always_leaves(typed, body))
 }
 
-fn always_leaves(typed: &TypedProgram, node: &AstNode) -> bool {
+/// Whether `node` always leaves the code around it.
+pub(crate) fn always_leaves(typed: &TypedProgram, node: &AstNode) -> bool {
     match node {
         AstNode::Commented { node, .. } => always_leaves(typed, node),
         AstNode::Return { .. } | AstNode::Break => true,

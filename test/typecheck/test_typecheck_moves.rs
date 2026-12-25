@@ -169,6 +169,42 @@ fn an_arm_looks_at_a_payload_until_it_takes_it() {
 }
 
 #[test]
+fn a_change_of_the_owner_counts_only_where_its_path_leads() {
+    let start = "var[mut] o: opt[Item] = make(1);";
+    let look = "var n: int = i.n;";
+    let arm = |body: &str| format!("{start} when(o) {{ on(i) {{ {body} }} * {{}} }};");
+    let round = |body: &str| {
+        format!("{start} for(x in {{1, 2}}) {{ when(o) {{ on(i) {{ {body} }} * {{}} }}; }};")
+    };
+    let accepted = [
+        round(&format!("if(k == 1) {{ o = nil; break; }} else {{}}; {look}")),
+        round(&format!("if(k == 1) {{ o = nil; return 1; }} else {{}}; {look}")),
+        round(&format!("if(k == 1) {{ o = nil; panic(\"x\"); }} else {{}}; {look}")),
+        round(&format!("if(k == 1) {{ o = nil; if(k == 2) {{ break; }} else {{ return 1; }}; }} else {{}}; {look}")),
+        round(&format!("when(k) {{ is(1) {{ o = nil; break; }} is(2) {{ {look} }} * {{ {{ o = nil; }}; return 1; }} }}; {look}")),
+        arm(&format!("if(k == 1) {{ o = nil; return 1; }} else {{}}; {look}")),
+        arm(&format!("for(y in {{1, 2}}) {{ {look} o = nil; break; }};")),
+        arm(&format!("for(y in {{1, 2}}) {{ {look} if(y == k) {{ o = nil; break; }} else {{}}; }};")),
+        arm(&format!("loop(true) {{ {look} if(n == k) {{ o = nil; return 1; }} else {{}}; }};")),
+        arm(&format!("for(y in {{1, 2}}) {{ if(y == k) {{ o = nil; return 1; }} else {{}}; }}; {look}")),
+    ];
+    assert_accepted(&accepted.each_ref().map(String::as_str));
+    let refused = [
+        round(&format!("if(k == 1) {{ o = nil; }} else {{}}; {look}")),
+        round(&format!("if(k == 1) {{ o = nil; if(k == 2) {{ break; }} else {{}}; }} else {{}}; {look}")),
+        round(&format!("when(k) {{ is(1) {{ o = nil; }} * {{ break; }} }}; {look}")),
+        arm(&format!("for(y in {{1, 2}}) {{ if(y == k) {{ o = nil; break; }} else {{}}; }}; {look}")),
+        arm(&format!("for(y in {{1, 2}}) {{ {look} o = nil; }};")),
+        arm(&format!("for(y in {{1, 2}}) {{ {look} if(y == k) {{ o = nil; }} else {{ break; }}; }};")),
+        arm(&format!("loop(true) {{ if(k == 1) {{ o = nil; break; }} else {{}}; }}; {look}")),
+        arm("loop(i.n < 3) { o = nil; };"),
+        arm("dfr [i[bor]] { var n: int = i.n; }; if(k == 1) { o = nil; return 1; } else {};"),
+    ];
+    let held = "is inaccessible while borrowed; 'i' holds a borrow of it";
+    assert_refused(&refused.each_ref().map(|body| (body.as_str(), held)));
+}
+
+#[test]
 fn an_arm_cannot_take_what_its_holder_only_borrows() {
     assert_refused(&[
         ("var h: Hold = { m = make(1) }; var[bor] o: opt[Item] = h.m; when(o) { on(i) { eat([mov]i); } * {} };", "cannot move 'i' out of 'o', which is only borrowed here"),
