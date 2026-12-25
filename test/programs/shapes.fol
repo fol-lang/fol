@@ -9,9 +9,13 @@ pro (Shelf[T][mut, bor])put_at(T: clone)(place: int, item: T): non = {
 
 typ Shelf(T): rec = { slots: vec[Slot[T]] };
 typ Slot(T): rec = { label: str, item: T };
+std source(I): pro = { fun fetch(): I; };
+typ Crate(T)(source[T]): rec = { inside: T };
 typ Order: rec = { id: int, notes: vec[str] };
 typ Bin: rec = { counts: map[str, int], marks: vec[int] };
 
+fun (Crate[T])fetch(T)(): T = { return self.inside; };
+fun[] fetched(T: clone, S: source[T])(from: S, other: T): T = { return from.fetch(); };
 fun[] same(T)(value: T): T = { return value; };
 fun[] joined(T: clone)(left: vec[T], right: vec[T]): vec[T] = {
     var[mut] whole: vec[T] = left;
@@ -65,5 +69,7 @@ pro[] main(): int = {
     var small: int[i8] = 5;
     var wide: opt[int] = .widen(small);
     std::io::echo_int(wide[]);
+    var crate: Crate[int] = { inside = 77 };
+    std::io::echo_int(fetched(crate, 1));
     return 0;
 };

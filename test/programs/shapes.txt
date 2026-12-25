@@ -10,4 +10,5 @@ rush+gift
 2
 3
 5
+77
 exit 0
