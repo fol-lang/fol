@@ -85,6 +85,44 @@ fn borrows_taken_through_a_mutable_borrow_block_its_other_uses() {
 }
 
 #[test]
+fn records_given_to_a_routine_lend_only_what_it_stores() {
+    let look = "pro[] f(g: Bag[mut, bor], v: View): non = { show([bor]v.item); };";
+    let body = "var[mut] g: Bag = { items = {} }; f([mut, bor]g, wrap([bor]a)); a = make(); var n: int = .len(g.items);";
+    assert_accepted(&[(look, body)]);
+    assert_refused(
+        &[
+            ("pro[] f(g: Bag[mut, bor], v: View): non = { g.items.push([bor]v.item); };", body),
+            ("pro[] f(g: Bag[mut, bor], v: View): non = { var w: View = v; add(g, [bor]w.item); };", body),
+            ("pro[] f(g: Bag[mut, bor], v: View): non = { h(g, v); }; pro[] h(g: Bag[mut, bor], v: View): non = { g.items = { v.item }; };", body),
+            ("pro[] f(g: Bag[mut, bor], v: Lent): non = { g.items.push([bor]v.pool.main); };",
+             "var[mut] g: Bag = { items = {} }; f([mut, bor]g, { pool = [bor]p, pos = 0 }); p = fill(); var n: int = .len(g.items);"),
+        ],
+        "'g' holds a borrow of it and is used later",
+    );
+}
+
+#[test]
+fn receivers_keep_only_what_their_method_stores() {
+    let body = "var[mut] g: Bag = { items = {} }; g.f([bor]a); a = make(); var n: int = .len(g.items);";
+    assert_accepted(&[(
+        "pro (Bag[mut, bor])f(x: Item[bor]): non = { show(x); return; };",
+        body,
+    )]);
+    let sink = "std Sink: pro = { pro take_in(g: Bag[mut, bor], x: Item[bor]): int; };
+typ Pusher()(Sink): rec = { n: int };
+pro (Pusher)take_in(g: Bag[mut, bor], x: Item[bor]): int = { g.items.push(x); return 1; };
+pro[] via(T: Sink)(u: T, g: Bag[mut, bor], x: Item[bor]): int = { return u.take_in(g, x); };";
+    assert_refused(
+        &[
+            ("pro (Bag[mut, bor])f(x: Item[bor]): non = { self.items.push(x); return; };", body),
+            ("pro (Bag[mut, bor])f(x: Item[bor]): non = { add(self, x); return; };", body),
+            (sink, "var[mut] g: Bag = { items = {} }; var u: Pusher = { n = 1 }; var k: int = via(u, [mut, bor]g, [bor]a); a = make(); var n: int = .len(g.items);"),
+        ],
+        "'g' holds a borrow of it and is used later",
+    );
+}
+
+#[test]
 fn a_borrow_kept_in_a_parameter_blocks_its_owner_until_the_return() {
     assert_refused(
         &[

@@ -51,6 +51,8 @@ enum Step {
     Aim(usize, Source),
     CopyView(usize),
     Push(Source, bool),
+    /// Give a view to a routine that stores its item in the bag, or shows it.
+    Hand(usize, bool),
     Empty,
     Hook(usize),
     When(usize, Vec<Step>, Vec<Step>),
@@ -126,6 +128,8 @@ fun[] first(bag: Bag[bor], other: Item[bor]): Item[bor] = {{ if (.len(bag.items)
 pro[] change(item: Item[mut, bor], n: int): non = {{ item = make(n); }};
 pro[] aim(view: View[mut, bor], item: Item[bor]): non = {{ view.item = item; }};
 pro[] add(bag: Bag[mut, bor], item: Item[bor]): non = {{ bag.items.push(item); }};
+pro[] keep(bag: Bag[mut, bor], view: View): non = {{ bag.items.push([bor]view.item); }};
+pro[] look(bag: Bag[mut, bor], view: View): non = {{ show([bor]view.item); }};
 pro[] hang(host: Host[mut, bor], item: Item[bor]): non = {{ host.hook = pro()[item[cln]]: int = {{ show(item); return 1; }}; }};
 pro[] call(host: Host[bor]): non = {{ var h: {{pro(): int}} = host.hook; var n: int = h(); }};
 "
@@ -198,7 +202,7 @@ impl Writer {
 
     fn step(&mut self, depth: usize, looped: bool) -> Step {
         let limit = self.random.below(6);
-        match self.random.below(30) {
+        match self.random.below(32) {
             0..=4 => Step::Show(self.slot()),
             5 => Step::ShowBag,
             6 => Step::Call,
@@ -232,6 +236,7 @@ impl Writer {
                 self.lent.pop();
                 Step::Lend(name, owner, body)
             }
+            30 | 31 => Step::Hand(self.random.below(2), limit > 2),
             _ => Step::Set(self.slot(), Source::Owner(self.owner())),
         }
     }
@@ -263,6 +268,8 @@ fn step_text(step: &Step) -> String {
         Step::CopyView(at) => format!("v{at} = v{};", 1 - at),
         Step::Push(source, true) => format!("add([mut, bor]bag, {});", source_text(*source)),
         Step::Push(source, false) => format!("bag.items.push({});", source_text(*source)),
+        Step::Hand(at, true) => format!("keep([mut, bor]bag, v{at});"),
+        Step::Hand(at, false) => format!("look([mut, bor]bag, v{at});"),
         Step::Empty => "bag.items = {};".into(),
         Step::Hook(at) => format!("hang([mut, bor]host, x{at});"),
         Step::When(limit, one, two) => {
@@ -353,6 +360,8 @@ impl Run {
                 let seen = self.source(*source);
                 self.bag.push(seen);
             }
+            Step::Hand(at, true) => self.bag.push(self.views[*at]),
+            Step::Hand(at, false) => self.show(self.views[*at]),
             Step::Empty => self.bag.clear(),
             Step::Hook(at) => self.hook = vec![self.plain[*at]],
             Step::When(limit, one, two) => {
