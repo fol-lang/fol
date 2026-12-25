@@ -305,7 +305,7 @@ impl AstParser {
             tokens.curr(false)?.key(),
             KEYWORD::Symbol(SYMBOL::Semi) | KEYWORD::Symbol(SYMBOL::CurlyO)
         ) {
-            for _ in 0..256 {
+            loop {
                 args.push(self.parse_tactic_arg(tokens)?);
                 self.skip_ignorable(tokens)?;
                 if !matches!(tokens.curr(false)?.key(), KEYWORD::Symbol(SYMBOL::Comma)) {

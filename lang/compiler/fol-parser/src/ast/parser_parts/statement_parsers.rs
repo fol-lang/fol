@@ -206,6 +206,7 @@ impl AstParser {
         let mut cases = Vec::new();
         let mut default = None;
         let mut closed = false;
+        let mut seen_values = HashMap::new();
 
         for _ in 0..1024 {
             self.skip_ignorable(tokens)?;
@@ -241,8 +242,11 @@ impl AstParser {
                     ));
                 }
                 let _ = tokens.bump();
+                self.skip_ignorable(tokens)?;
+                let value_token = tokens.curr(false)?;
 
                 let condition = self.parse_logical_expression(tokens)?;
+                self.note_case(tokens, &mut seen_values, &condition, &value_token);
                 self.skip_ignorable(tokens)?;
                 let close_cond = tokens.curr(false)?;
                 if !matches!(close_cond.key(), KEYWORD::Symbol(SYMBOL::RoundC)) {
@@ -304,7 +308,10 @@ impl AstParser {
                 }
                 let _ = tokens.bump();
 
+                self.skip_ignorable(tokens)?;
+                let value_token = tokens.curr(false)?;
                 let value = self.parse_logical_expression(tokens)?;
+                self.note_case(tokens, &mut seen_values, &value, &value_token);
                 self.skip_ignorable(tokens)?;
                 let close_value = tokens.curr(false)?;
                 if !matches!(close_value.key(), KEYWORD::Symbol(SYMBOL::RoundC)) {
@@ -529,6 +536,7 @@ impl AstParser {
 
                 let else_target = tokens.curr(false)?;
                 if matches!(else_target.key(), KEYWORD::Keyword(BUILDIN::If)) {
+                    let _branch = self.enter_else_if(tokens)?;
                     Some(vec![self.parse_if_stmt(tokens)?])
                 } else if matches!(
                     else_target.key(),
@@ -785,6 +793,9 @@ impl AstParser {
                 return Err(ParseError::from_token(
                     &semi,
                     "Expected ';' after typed iteration binder declaration".to_string(),
+                )
+                .with_help(
+                    "repeat with 'for (item in items) { ... }' or 'loop (condition) { ... }'",
                 ));
             }
             let _ = tokens.bump();

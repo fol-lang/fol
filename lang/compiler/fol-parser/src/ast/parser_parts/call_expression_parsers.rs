@@ -247,13 +247,20 @@ impl AstParser {
             ) {
                 let _ = tokens.bump();
                 self.skip_layout(tokens)?;
-                if matches!(
-                    tokens.curr(false).map(|token| token.key()),
-                    Ok(KEYWORD::Symbol(SYMBOL::RoundC))
-                ) {
+                let next = tokens.curr(false)?;
+                if matches!(next.key(), KEYWORD::Symbol(SYMBOL::RoundC)) {
                     let _ = tokens.bump();
                     closed = true;
                     break;
+                }
+                if matches!(sep.key(), KEYWORD::Symbol(SYMBOL::Semi))
+                    && Self::starts_statement(&next)
+                    && !Self::continues_line(tokens, &next)
+                {
+                    return Err(ParseError::from_token(
+                        &sep,
+                        "Expected ')' to close call arguments".to_string(),
+                    ));
                 }
                 continue;
             }

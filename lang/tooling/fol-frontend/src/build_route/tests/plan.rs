@@ -550,7 +550,7 @@ fn workspace_route_planner_rejects_broken_modern_builds() {
     assert_eq!(error.kind(), crate::FrontendErrorKind::PackageFailed);
     assert!(error
         .message()
-        .contains("package loader could not parse package build file"));
+        .contains("Expected '}' to close routine body"));
 
     fs::remove_dir_all(root).ok();
 }

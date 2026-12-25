@@ -12,6 +12,7 @@ This layer is intentionally narrower than the whole build surface:
 
 The canonical shape is:
 
+<!-- fol: fragment -->
 ```fol
 pro[] build(): non = {
     var build = .build();

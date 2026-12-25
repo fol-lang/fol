@@ -1,6 +1,7 @@
 use super::*;
 
-type ParameterNameGroupEntry = (String, Option<SyntaxNodeId>, bool, bool, bool);
+type NameToken = fol_lexer::lexer::stage3::element::Element;
+type ParameterNameGroupEntry = (String, Option<SyntaxNodeId>, bool, bool, bool, NameToken);
 
 impl AstParser {
     fn parse_parameter_name_group(
@@ -24,6 +25,7 @@ impl AstParser {
             is_borrowable,
             is_mutable_borrow,
             is_mutex,
+            token,
         )];
 
         self.skip_ignorable(tokens)?;
@@ -47,6 +49,7 @@ impl AstParser {
                     is_borrowable,
                     is_mutable_borrow,
                     is_mutex,
+                    name_token,
                 ));
                 self.skip_ignorable(tokens)?;
                 continue;
@@ -253,13 +256,13 @@ impl AstParser {
 
                 return Err(ParseError::from_token(
                     &sep,
-                    "Expected ',', ';', or ')' after generic parameter".to_string(),
+                    "Expected ',', ';', or ')' after parameter".to_string(),
                 ));
             }
 
             let names = self.parse_parameter_name_group(
                 tokens,
-                "Expected generic parameter name",
+                "Expected parameter name",
                 "Expected parameter name after ','",
             )?;
 
@@ -342,7 +345,7 @@ impl AstParser {
             // guard over the inner `T` (V3_MEM §8.3). This replaces the removed
             // `name[mux]: T` parameter option; the two never coexist.
             let (effective_type, type_is_mutex) = Self::split_mutex_type(param_type);
-            for (name, name_syntax_id, is_borrowable, is_mutable_borrow, is_mutex) in names {
+            for (name, name_syntax_id, is_borrowable, is_mutable_borrow, is_mutex, _) in names {
                 params.push(Parameter {
                     name: name.clone(),
                     param_type: effective_type.clone(),
@@ -376,21 +379,14 @@ impl AstParser {
 
             return Err(ParseError::from_token(
                 &sep,
-                "Expected ',', ';', or ')' after generic parameter".to_string(),
+                "Expected ',', ';', or ')' after parameter".to_string(),
             ));
         }
 
         let error = if let Ok(token) = tokens.curr(false) {
             ParseError::from_token(&token, "Generic parsing exceeded safety bound".to_string())
         } else {
-            ParseError {
-                kind: ParseErrorKind::Syntax,
-                message: "Generic parsing exceeded safety bound".to_string(),
-                file: None,
-                line: 0,
-                column: 0,
-                length: 0,
-            }
+            ParseError::at_end("Generic parsing exceeded safety bound".to_string())
         };
         Err(error)
     }
@@ -410,15 +406,9 @@ impl AstParser {
                             "Default values are not allowed in routine generic headers".to_string(),
                         )
                     } else {
-                        ParseError {
-                            kind: ParseErrorKind::Syntax,
-                            message: "Default values are not allowed in routine generic headers"
-                                .to_string(),
-                            file: None,
-                            line: 0,
-                            column: 0,
-                            length: 0,
-                        }
+                        ParseError::at_end(
+                            "Default values are not allowed in routine generic headers".to_string(),
+                        )
                     };
                     return Err(error);
                 }
@@ -431,16 +421,10 @@ impl AstParser {
                                 .to_string(),
                         )
                     } else {
-                        ParseError {
-                            kind: ParseErrorKind::Syntax,
-                            message:
-                                "Variadic parameters are not allowed in routine generic headers"
-                                    .to_string(),
-                            file: None,
-                            line: 0,
-                            column: 0,
-                            length: 0,
-                        }
+                        ParseError::at_end(
+                            "Variadic parameters are not allowed in routine generic headers"
+                                .to_string(),
+                        )
                     };
                     return Err(error);
                 }
@@ -466,26 +450,38 @@ impl AstParser {
         kind: &str,
         tokens: &fol_lexer::lexer::stage3::Elements,
     ) -> Result<(), ParseError> {
-        let mut seen_names = HashSet::new();
+        let index = self.syntax_index.borrow();
+        let place = |param: &Parameter| {
+            let origin = index.as_ref()?.origin(param.syntax_id?)?;
+            Some(DiagnosticLocation {
+                file: origin.file.as_deref().map(str::to_string),
+                line: origin.line,
+                column: origin.column,
+                length: Some(origin.length),
+            })
+        };
+        let mut seen_names = HashMap::new();
         for param in params {
-            if !seen_names.insert(canonical_identifier_key(&param.name)) {
-                let error = if let Ok(token) = tokens.curr(false) {
-                    ParseError::from_token(
-                        &token,
-                        format!("Duplicate {} name '{}'", kind, param.name),
-                    )
-                } else {
-                    ParseError {
-                        kind: ParseErrorKind::Syntax,
-                        message: format!("Duplicate {} name '{}'", kind, param.name),
-                        file: None,
-                        line: 0,
-                        column: 0,
-                        length: 0,
-                    }
-                };
-                return Err(error);
+            let Some(first) = seen_names.insert(canonical_identifier_key(&param.name), param)
+            else {
+                continue;
+            };
+            let message = format!("Duplicate {} name '{}'", kind, param.name);
+            let mut error = match tokens.curr(false) {
+                Ok(token) => ParseError::from_token(&token, message),
+                Err(_) => ParseError::at_end(message),
+            };
+            if let Some(again) = place(param) {
+                error.file = again.file;
+                error.line = again.line;
+                error.column = again.column;
+                error.length = param.name.chars().count();
             }
+            if let Some(first) = place(first) {
+                let label = format!("the first {kind} with this name");
+                error.detail_mut().related.push((first, label));
+            }
+            return Err(error);
         }
         Ok(())
     }
@@ -561,14 +557,7 @@ impl AstParser {
         let error = if let Ok(token) = tokens.curr(false) {
             ParseError::from_token(&token, "Generic parsing exceeded safety bound".to_string())
         } else {
-            ParseError {
-                kind: ParseErrorKind::Syntax,
-                message: "Generic parsing exceeded safety bound".to_string(),
-                file: None,
-                line: 0,
-                column: 0,
-                length: 0,
-            }
+            ParseError::at_end("Generic parsing exceeded safety bound".to_string())
         };
         Err(error)
     }
@@ -611,6 +600,7 @@ impl AstParser {
         let _ = tokens.bump();
 
         let mut options = Vec::new();
+        let mut seen = Vec::new();
         for _ in 0..16 {
             self.skip_ignorable(tokens)?;
             let token = tokens.curr(false)?;
@@ -620,6 +610,7 @@ impl AstParser {
                 let _ = tokens.bump();
                 return Ok(options);
             }
+            Self::check_option(&mut seen, &token, "routine")?;
 
             let logical = surface == RoutineOptionSurface::Logical;
             let ghostable = surface != RoutineOptionSurface::Routine;
@@ -740,14 +731,7 @@ impl AstParser {
         let error = if let Ok(token) = tokens.curr(false) {
             ParseError::from_token(&token, "Routine options exceeded parser limit".to_string())
         } else {
-            ParseError {
-                kind: ParseErrorKind::Syntax,
-                message: "Routine options exceeded parser limit".to_string(),
-                file: None,
-                line: 0,
-                column: 0,
-                length: 0,
-            }
+            ParseError::at_end("Routine options exceeded parser limit".to_string())
         };
         Err(error)
     }
@@ -757,7 +741,7 @@ impl AstParser {
         tokens: &mut fol_lexer::lexer::stage3::Elements,
     ) -> Result<Vec<Parameter>, ParseError> {
         let mut params = Vec::new();
-        let mut seen_names = HashSet::new();
+        let mut seen_names = HashMap::new();
 
         for _ in 0..512 {
             self.skip_ignorable(tokens)?;
@@ -776,11 +760,14 @@ impl AstParser {
                         "Expected named function header in higher-order parameter".to_string(),
                     ));
                 };
-                if !seen_names.insert(canonical_identifier_key(&param_name)) {
+                if let Some(first) =
+                    seen_names.insert(canonical_identifier_key(&param_name), token.clone())
+                {
                     return Err(ParseError::from_token(
                         &token,
                         format!("Duplicate parameter name '{}'", param_name),
-                    ));
+                    )
+                    .with_first(&first, "the first parameter with this name"));
                 }
 
                 params.push(Parameter {
@@ -818,20 +805,15 @@ impl AstParser {
                 "Expected parameter name",
                 "Expected parameter name after ','",
             )?;
-            let first_name = names[0].0.clone();
-            if !seen_names.insert(canonical_identifier_key(&first_name)) {
-                return Err(ParseError::from_token(
-                    &token,
-                    format!("Duplicate parameter name '{}'", first_name),
-                ));
-            }
-            for (grouped_name, _, _, _, _) in names.iter().skip(1) {
-                if !seen_names.insert(canonical_identifier_key(grouped_name)) {
-                    let name_token = tokens.curr(false)?;
+            for (name, _, _, _, _, name_token) in &names {
+                if let Some(first) =
+                    seen_names.insert(canonical_identifier_key(name), name_token.clone())
+                {
                     return Err(ParseError::from_token(
-                        &name_token,
-                        format!("Duplicate parameter name '{}'", grouped_name),
-                    ));
+                        name_token,
+                        format!("Duplicate parameter name '{}'", name),
+                    )
+                    .with_first(&first, "the first parameter with this name"));
                 }
             }
 
@@ -894,7 +876,8 @@ impl AstParser {
             }
 
             let (effective_type, type_is_mutex) = Self::split_mutex_type(param_type);
-            for (param_name, name_syntax_id, is_borrowable, is_mutable_borrow, is_mutex) in names {
+            for (param_name, name_syntax_id, is_borrowable, is_mutable_borrow, is_mutex, _) in names
+            {
                 params.push(Parameter {
                     name: param_name.clone(),
                     param_type: effective_type.clone(),
@@ -938,14 +921,7 @@ impl AstParser {
                 "Parameter parsing exceeded safety bound".to_string(),
             )
         } else {
-            ParseError {
-                kind: ParseErrorKind::Syntax,
-                message: "Parameter parsing exceeded safety bound".to_string(),
-                file: None,
-                line: 0,
-                column: 0,
-                length: 0,
-            }
+            ParseError::at_end("Parameter parsing exceeded safety bound".to_string())
         };
         Err(error)
     }

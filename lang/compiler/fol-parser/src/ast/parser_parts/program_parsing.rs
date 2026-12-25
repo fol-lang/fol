@@ -1,5 +1,6 @@
 use super::*;
 use crate::{ParsedPackage, ParsedTopLevel, SyntaxIndex};
+use fol_lexer::lexer::stage3::{element::Element, Elements};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RootSurface {
@@ -12,40 +13,54 @@ impl AstParser {
         Self {
             routine_depth: Cell::new(0),
             loop_depth: Cell::new(0),
+            else_if_depth: Cell::new(0),
             nesting_depth: Cell::new(0),
             ghost_depth: Cell::new(0),
-            syntax_index: std::cell::RefCell::new(None),
+            syntax_index: RefCell::new(None),
+            recorded: RefCell::new(Vec::new()),
+            suspect: RefCell::new(None),
         }
     }
 
     pub fn parse_package(
         &mut self,
-        tokens: &mut fol_lexer::lexer::stage3::Elements,
+        tokens: &mut Elements,
     ) -> Result<ParsedPackage, Vec<fol_diagnostics::Diagnostic>> {
-        let sources = tokens.sources().to_vec();
-        let (entries, syntax_index) = self
-            .parse_top_level_entries_with_surface(tokens, RootSurface::DeclarationOnly)
-            .map_err(Self::glitch_vec_to_diagnostics)?;
-        Ok(ParsedPackage::from_sources_and_entries(
-            &sources,
-            entries,
-            syntax_index,
-        ))
+        match self.parse_incomplete_package(tokens) {
+            (package, errors) if errors.is_empty() => Ok(package),
+            (_, errors) => Err(errors),
+        }
+    }
+
+    /// Parses a package and leaves its broken parts out, for an editor that
+    /// shows a file while it is written.
+    pub fn parse_incomplete_package(
+        &mut self,
+        tokens: &mut Elements,
+    ) -> (ParsedPackage, Vec<fol_diagnostics::Diagnostic>) {
+        self.parse_package_with_surface(tokens, RootSurface::DeclarationOnly)
     }
 
     pub fn parse_script_package(
         &mut self,
-        tokens: &mut fol_lexer::lexer::stage3::Elements,
+        tokens: &mut Elements,
     ) -> Result<ParsedPackage, Vec<fol_diagnostics::Diagnostic>> {
+        match self.parse_package_with_surface(tokens, RootSurface::MixedProgram) {
+            (package, errors) if errors.is_empty() => Ok(package),
+            (_, errors) => Err(errors),
+        }
+    }
+
+    fn parse_package_with_surface(
+        &mut self,
+        tokens: &mut Elements,
+        surface: RootSurface,
+    ) -> (ParsedPackage, Vec<fol_diagnostics::Diagnostic>) {
         let sources = tokens.sources().to_vec();
-        let (entries, syntax_index) = self
-            .parse_top_level_entries_with_surface(tokens, RootSurface::MixedProgram)
-            .map_err(Self::glitch_vec_to_diagnostics)?;
-        Ok(ParsedPackage::from_sources_and_entries(
-            &sources,
-            entries,
-            syntax_index,
-        ))
+        let (entries, syntax_index) = self.parse_top_level_entries_with_surface(tokens, surface);
+        let errors = Self::glitch_vec_to_diagnostics(self.take_errors());
+        let package = ParsedPackage::from_sources_and_entries(&sources, entries, syntax_index);
+        (package, errors)
     }
 
     fn glitch_vec_to_diagnostics(errors: Vec<ParseError>) -> Vec<fol_diagnostics::Diagnostic> {
@@ -61,7 +76,7 @@ impl AstParser {
     fn push_top_level_entry(
         &self,
         entries: &mut Vec<ParsedTopLevel>,
-        token: &fol_lexer::lexer::stage3::element::Element,
+        token: &Element,
         node: AstNode,
     ) {
         // Prefer the node's own syntax anchor (declaration parsers record it
@@ -78,34 +93,10 @@ impl AstParser {
         });
     }
 
-    fn reject_file_root_form<F>(
-        &mut self,
-        tokens: &mut fol_lexer::lexer::stage3::Elements,
-        token: &fol_lexer::lexer::stage3::element::Element,
-        before: (usize, usize, String),
-        message: &str,
-        errors: &mut Vec<ParseError>,
-        parse: F,
-    ) -> bool
-    where
-        F: FnOnce(&mut Self, &mut fol_lexer::lexer::stage3::Elements) -> Result<(), ParseError>,
-    {
-        match parse(self, tokens) {
-            Ok(()) => errors.push(ParseError::from_token_with_kind(
-                token,
-                ParseErrorKind::FileRoot,
-                message.to_string(),
-            )),
-            Err(error) => errors.push(error),
-        }
-        self.bump_if_no_progress(tokens, before);
-        tokens.curr(false).is_err()
-    }
-
     fn extend_top_level_entries(
         &self,
         entries: &mut Vec<ParsedTopLevel>,
-        token: &fol_lexer::lexer::stage3::element::Element,
+        token: &Element,
         nodes: Vec<AstNode>,
     ) {
         for node in nodes {
@@ -115,1076 +106,214 @@ impl AstParser {
 
     fn parse_top_level_entries_with_surface(
         &mut self,
-        tokens: &mut fol_lexer::lexer::stage3::Elements,
+        tokens: &mut Elements,
         surface: RootSurface,
-    ) -> Result<(Vec<ParsedTopLevel>, SyntaxIndex), Vec<ParseError>> {
+    ) -> (Vec<ParsedTopLevel>, SyntaxIndex) {
         self.start_syntax_tracking();
         let mut entries = Vec::new();
-        let mut errors: Vec<ParseError> = Vec::new();
-        let mut previous = None;
 
         loop {
-            let token = match tokens.curr(false) {
-                Ok(token) => token,
-                Err(error) => {
-                    errors.push(error.into());
-                    break;
-                }
+            let start = tokens.snapshot();
+            let failure = match self.parse_root_item(tokens, surface, &mut entries) {
+                Ok(true) => None,
+                Ok(false) => break,
+                Err(error) => Some(error),
             };
-
-            let key = token.key();
-
-            if key.is_eof() {
-                break;
-            }
-
-            let position = tokens.token_position();
-            if let Some((last_position, last_errors)) = previous.replace((position, errors.len())) {
-                if last_position == position {
-                    if last_errors == errors.len() {
-                        errors.push(ParseError::from_token(
-                            &token,
-                            "Could not advance past file root token".into(),
-                        ));
-                    }
-                    if tokens.bump().is_none() {
-                        break;
-                    }
-                    continue;
-                }
-            }
-
-            if key.is_illegal() {
-                errors.push(ParseError::from_token(
-                    &token,
-                    illegal_token_message(&token),
-                ));
-                if tokens.bump().is_none() {
+            if let Some(error) = failure {
+                let foreign =
+                    error.kind == ParseErrorKind::FileRoot && tokens.token_position() == start.1;
+                if self.recover(tokens, start, error, true).is_err() {
                     break;
                 }
-                continue;
+                if foreign {
+                    tokens.restore(start);
+                    self.skip_to_declaration(tokens);
+                }
             }
-
-            if key.is_comment() {
-                match self.parse_comment_token(&token) {
-                    Ok(node) => self.push_top_level_entry(&mut entries, &token, node),
-                    Err(error) => errors.push(error),
-                }
-                if tokens.bump().is_none() {
-                    break;
-                }
-                if let Err(error) = self.skip_layout(tokens) {
-                    errors.push(error);
-                    break;
-                }
-                continue;
-            }
-
-            if Self::key_is_layout_ignorable(&key) || key.is_boundary() {
-                if tokens.bump().is_none() {
-                    break;
-                }
-                continue;
-            }
-
-            if self.lookahead_binding_alternative(tokens).is_some() {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_binding_alternative_decl(tokens) {
-                    Ok(nodes) => {
-                        if let Err(error) = self.consume_required_semicolon(tokens) {
-                            errors.push(error);
-                            self.sync_to_next_declaration(tokens);
-                        } else {
-                            self.extend_top_level_entries(&mut entries, &token, nodes);
-                            self.bump_if_no_progress(tokens, before);
-                        }
-                    }
-                    Err(error) => {
-                        errors.push(error);
-                        self.sync_to_next_declaration(tokens);
-                    }
-                }
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(key, KEYWORD::Keyword(BUILDIN::Var)) {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_var_decl(tokens) {
-                    Ok(nodes) => {
-                        if let Err(error) = self.consume_required_semicolon(tokens) {
-                            errors.push(error);
-                            self.sync_to_next_declaration(tokens);
-                        } else {
-                            self.extend_top_level_entries(&mut entries, &token, nodes);
-                            self.bump_if_no_progress(tokens, before);
-                        }
-                    }
-                    Err(error) => {
-                        errors.push(error);
-                        self.sync_to_next_declaration(tokens);
-                    }
-                }
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(key, KEYWORD::Keyword(BUILDIN::Con)) {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_con_decl(tokens) {
-                    Ok(nodes) => {
-                        if let Err(error) = self.consume_required_semicolon(tokens) {
-                            errors.push(error);
-                            self.sync_to_next_declaration(tokens);
-                        } else {
-                            self.extend_top_level_entries(&mut entries, &token, nodes);
-                            self.bump_if_no_progress(tokens, before);
-                        }
-                    }
-                    Err(error) => {
-                        errors.push(error);
-                        self.sync_to_next_declaration(tokens);
-                    }
-                }
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(key, KEYWORD::Keyword(BUILDIN::Lab)) {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_lab_decl(tokens) {
-                    Ok(nodes) => {
-                        if let Err(error) = self.consume_required_semicolon(tokens) {
-                            errors.push(error);
-                            self.sync_to_next_declaration(tokens);
-                        } else {
-                            self.extend_top_level_entries(&mut entries, &token, nodes);
-                            self.bump_if_no_progress(tokens, before);
-                        }
-                    }
-                    Err(error) => {
-                        errors.push(error);
-                        self.sync_to_next_declaration(tokens);
-                    }
-                }
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(key, KEYWORD::Keyword(BUILDIN::Use)) {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_use_decl(tokens) {
-                    Ok(nodes) => {
-                        if let Err(error) = self.consume_required_semicolon(tokens) {
-                            errors.push(error);
-                            self.sync_to_next_declaration(tokens);
-                        } else {
-                            self.extend_top_level_entries(&mut entries, &token, nodes);
-                            self.bump_if_no_progress(tokens, before);
-                        }
-                    }
-                    Err(error) => {
-                        errors.push(error);
-                        self.sync_to_next_declaration(tokens);
-                    }
-                }
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if self.lookahead_asm_decl(tokens) {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_asm_decl(tokens) {
-                    Ok(node) => {
-                        if let Err(error) = self.consume_required_semicolon(tokens) {
-                            errors.push(error);
-                            self.sync_to_next_declaration(tokens);
-                        } else {
-                            self.push_top_level_entry(&mut entries, &token, node);
-                            self.bump_if_no_progress(tokens, before);
-                        }
-                    }
-                    Err(error) => {
-                        errors.push(error);
-                        self.sync_to_next_declaration(tokens);
-                    }
-                }
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(key, KEYWORD::Keyword(BUILDIN::Seg)) {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_seg_decl(tokens) {
-                    Ok(node) => {
-                        if let Err(error) = self.consume_required_semicolon(tokens) {
-                            errors.push(error);
-                            self.sync_to_next_declaration(tokens);
-                        } else {
-                            self.push_top_level_entry(&mut entries, &token, node);
-                            self.bump_if_no_progress(tokens, before);
-                        }
-                    }
-                    Err(error) => {
-                        errors.push(error);
-                        self.sync_to_next_declaration(tokens);
-                    }
-                }
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(key, KEYWORD::Keyword(BUILDIN::Std)) && self.lookahead_is_std_decl(tokens) {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_std_decl(tokens) {
-                    Ok(node) => {
-                        if let Err(error) = self.consume_required_semicolon(tokens) {
-                            errors.push(error);
-                            self.sync_to_next_declaration(tokens);
-                        } else {
-                            self.push_top_level_entry(&mut entries, &token, node);
-                            self.bump_if_no_progress(tokens, before);
-                        }
-                    }
-                    Err(error) => {
-                        errors.push(error);
-                        self.sync_to_next_declaration(tokens);
-                    }
-                }
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(key, KEYWORD::Keyword(BUILDIN::Def)) {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_def_decl(tokens) {
-                    Ok(node) => {
-                        if let Err(error) = self.consume_required_semicolon(tokens) {
-                            errors.push(error);
-                            self.sync_to_next_declaration(tokens);
-                        } else {
-                            self.push_top_level_entry(&mut entries, &token, node);
-                            self.bump_if_no_progress(tokens, before);
-                        }
-                    }
-                    Err(error) => {
-                        errors.push(error);
-                        self.sync_to_next_declaration(tokens);
-                    }
-                }
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(key, KEYWORD::Keyword(BUILDIN::Ali)) {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_alias_decl(tokens) {
-                    Ok(node) => {
-                        if let Err(error) = self.consume_required_semicolon(tokens) {
-                            errors.push(error);
-                            self.sync_to_next_declaration(tokens);
-                        } else {
-                            self.push_top_level_entry(&mut entries, &token, node);
-                            self.bump_if_no_progress(tokens, before);
-                        }
-                    }
-                    Err(error) => {
-                        errors.push(error);
-                        self.sync_to_next_declaration(tokens);
-                    }
-                }
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(key, KEYWORD::Keyword(BUILDIN::Typ)) {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_type_decl(tokens) {
-                    Ok(nodes) => {
-                        if let Err(error) = self.consume_required_semicolon(tokens) {
-                            errors.push(error);
-                            self.sync_to_next_declaration(tokens);
-                        } else {
-                            self.extend_top_level_entries(&mut entries, &token, nodes);
-                            self.bump_if_no_progress(tokens, before);
-                        }
-                    }
-                    Err(error) => {
-                        errors.push(error);
-                        self.sync_to_next_declaration(tokens);
-                    }
-                }
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(key, KEYWORD::Keyword(BUILDIN::Fun)) {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_fun_decl(tokens) {
-                    Ok(node) => {
-                        if let Err(error) = self.consume_required_semicolon(tokens) {
-                            errors.push(error);
-                            self.sync_to_next_declaration(tokens);
-                        } else {
-                            self.push_top_level_entry(&mut entries, &token, node);
-                            self.bump_if_no_progress(tokens, before);
-                        }
-                    }
-                    Err(error) => {
-                        errors.push(error);
-                        self.sync_to_next_declaration(tokens);
-                    }
-                }
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(key, KEYWORD::Keyword(BUILDIN::Log)) {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_log_decl(tokens) {
-                    Ok(node) => {
-                        if let Err(error) = self.consume_required_semicolon(tokens) {
-                            errors.push(error);
-                            self.sync_to_next_declaration(tokens);
-                        } else {
-                            self.push_top_level_entry(&mut entries, &token, node);
-                            self.bump_if_no_progress(tokens, before);
-                        }
-                    }
-                    Err(error) => {
-                        errors.push(error);
-                        self.sync_to_next_declaration(tokens);
-                    }
-                }
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(key, KEYWORD::Keyword(BUILDIN::Thm)) {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_thm_decl(tokens) {
-                    Ok(node) => {
-                        if let Err(error) = self.consume_required_semicolon(tokens) {
-                            errors.push(error);
-                            self.sync_to_next_declaration(tokens);
-                        } else {
-                            self.push_top_level_entry(&mut entries, &token, node);
-                            self.bump_if_no_progress(tokens, before);
-                        }
-                    }
-                    Err(error) => {
-                        errors.push(error);
-                        self.sync_to_next_declaration(tokens);
-                    }
-                }
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(key, KEYWORD::Keyword(BUILDIN::Pro)) {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_pro_decl(tokens) {
-                    Ok(node) => {
-                        if let Err(error) = self.consume_required_semicolon(tokens) {
-                            errors.push(error);
-                            self.sync_to_next_declaration(tokens);
-                        } else {
-                            self.push_top_level_entry(&mut entries, &token, node);
-                            self.bump_if_no_progress(tokens, before);
-                        }
-                    }
-                    Err(error) => {
-                        errors.push(error);
-                        self.sync_to_next_declaration(tokens);
-                    }
-                }
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(surface, RootSurface::DeclarationOnly)
-                && (AstParser::token_can_be_logical_name(&key) || key.is_textual_literal())
-                && self.lookahead_is_call(tokens)
-                && self.can_start_assignment(tokens)
-            {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                if self.reject_file_root_form(
-                    tokens,
-                    &token,
-                    before,
-                    "Executable calls are not allowed at file root",
-                    &mut errors,
-                    |parser, tokens| {
-                        parser.parse_call_stmt(tokens)?;
-                        parser.consume_required_semicolon(tokens)?;
-                        Ok(())
-                    },
-                ) {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(surface, RootSurface::DeclarationOnly)
-                && matches!(key, KEYWORD::Symbol(SYMBOL::Dot))
-                && self.lookahead_is_dot_builtin_call(tokens)
-                && self.can_start_assignment(tokens)
-            {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                if self.reject_file_root_form(
-                    tokens,
-                    &token,
-                    before,
-                    "Executable calls are not allowed at file root",
-                    &mut errors,
-                    |parser, tokens| {
-                        parser.parse_dot_builtin_call_expr(tokens)?;
-                        parser.consume_required_semicolon(tokens)?;
-                        Ok(())
-                    },
-                ) {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(surface, RootSurface::DeclarationOnly)
-                && (matches!(
-                    key,
-                    KEYWORD::Symbol(SYMBOL::RoundO) | KEYWORD::Symbol(SYMBOL::Dot)
-                ) || AstParser::token_can_be_logical_name(&key)
-                    || key.is_textual_literal())
-                && self.lookahead_is_general_invoke(
-                    tokens,
-                    matches!(key, KEYWORD::Symbol(SYMBOL::RoundO)),
-                )
-                && self.can_start_assignment(tokens)
-            {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                if self.reject_file_root_form(
-                    tokens,
-                    &token,
-                    before,
-                    "Executable calls are not allowed at file root",
-                    &mut errors,
-                    |parser, tokens| {
-                        parser.parse_invoke_stmt(tokens)?;
-                        parser.consume_required_semicolon(tokens)?;
-                        Ok(())
-                    },
-                ) {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(surface, RootSurface::DeclarationOnly)
-                && matches!(
-                    key,
-                    KEYWORD::Keyword(BUILDIN::Panic)
-                        | KEYWORD::Keyword(BUILDIN::Report)
-                        | KEYWORD::Keyword(BUILDIN::Check)
-                        | KEYWORD::Keyword(BUILDIN::Assert)
-                )
-            {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                if self.reject_file_root_form(
-                    tokens,
-                    &token,
-                    before,
-                    "Executable calls are not allowed at file root",
-                    &mut errors,
-                    |parser, tokens| {
-                        parser.parse_builtin_call_stmt(tokens)?;
-                        parser.consume_required_semicolon(tokens)?;
-                        Ok(())
-                    },
-                ) {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(surface, RootSurface::DeclarationOnly)
-                && (AstParser::token_can_be_logical_name(&key) || key.is_textual_literal())
-                && self.lookahead_is_assignment(tokens)
-                && self.can_start_assignment(tokens)
-            {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                if self.reject_file_root_form(
-                    tokens,
-                    &token,
-                    before,
-                    "Assignments are not allowed at file root",
-                    &mut errors,
-                    |parser, tokens| {
-                        parser.parse_assignment_stmt(tokens)?;
-                        parser.consume_required_semicolon(tokens)?;
-                        Ok(())
-                    },
-                ) {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(surface, RootSurface::DeclarationOnly)
-                && matches!(
-                    key,
-                    KEYWORD::Keyword(BUILDIN::Return)
-                        | KEYWORD::Keyword(BUILDIN::Break)
-                        | KEYWORD::Keyword(BUILDIN::Yield)
-                        | KEYWORD::Keyword(BUILDIN::Dfr)
-                        | KEYWORD::Keyword(BUILDIN::Edf)
-                        | KEYWORD::Keyword(BUILDIN::When)
-                        | KEYWORD::Keyword(BUILDIN::If)
-                        | KEYWORD::Keyword(BUILDIN::Select)
-                        | KEYWORD::Keyword(BUILDIN::While)
-                        | KEYWORD::Keyword(BUILDIN::Loop)
-                        | KEYWORD::Keyword(BUILDIN::For)
-                        | KEYWORD::Keyword(BUILDIN::Each)
-                )
-            {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                let hit_eof = if matches!(key, KEYWORD::Keyword(BUILDIN::Return)) {
-                    self.reject_file_root_form(
-                        tokens,
-                        &token,
-                        before,
-                        "Control-flow statements are not allowed at file root",
-                        &mut errors,
-                        |parser, tokens| parser.parse_return_stmt(tokens).map(|_| ()),
-                    )
-                } else if matches!(key, KEYWORD::Keyword(BUILDIN::Break)) {
-                    self.reject_file_root_form(
-                        tokens,
-                        &token,
-                        before,
-                        "Control-flow statements are not allowed at file root",
-                        &mut errors,
-                        |parser, tokens| parser.parse_break_stmt(tokens).map(|_| ()),
-                    )
-                } else if matches!(key, KEYWORD::Keyword(BUILDIN::Yield)) {
-                    self.reject_file_root_form(
-                        tokens,
-                        &token,
-                        before,
-                        "Control-flow statements are not allowed at file root",
-                        &mut errors,
-                        |parser, tokens| parser.parse_yield_stmt(tokens).map(|_| ()),
-                    )
-                } else if matches!(key, KEYWORD::Keyword(BUILDIN::Dfr)) {
-                    self.reject_file_root_form(
-                        tokens,
-                        &token,
-                        before,
-                        "Control-flow statements are not allowed at file root",
-                        &mut errors,
-                        |parser, tokens| parser.parse_dfr_stmt(tokens).map(|_| ()),
-                    )
-                } else if matches!(key, KEYWORD::Keyword(BUILDIN::Edf)) {
-                    self.reject_file_root_form(
-                        tokens,
-                        &token,
-                        before,
-                        "Control-flow statements are not allowed at file root",
-                        &mut errors,
-                        |parser, tokens| parser.parse_edf_stmt(tokens).map(|_| ()),
-                    )
-                } else if matches!(key, KEYWORD::Keyword(BUILDIN::When)) {
-                    self.reject_file_root_form(
-                        tokens,
-                        &token,
-                        before,
-                        "Control-flow statements are not allowed at file root",
-                        &mut errors,
-                        |parser, tokens| parser.parse_when_stmt(tokens).map(|_| ()),
-                    )
-                } else if matches!(key, KEYWORD::Keyword(BUILDIN::If)) {
-                    self.reject_file_root_form(
-                        tokens,
-                        &token,
-                        before,
-                        "Control-flow statements are not allowed at file root",
-                        &mut errors,
-                        |parser, tokens| parser.parse_if_stmt(tokens).map(|_| ()),
-                    )
-                } else if matches!(key, KEYWORD::Keyword(BUILDIN::Select)) {
-                    self.reject_file_root_form(
-                        tokens,
-                        &token,
-                        before,
-                        "Control-flow statements are not allowed at file root",
-                        &mut errors,
-                        |parser, tokens| parser.parse_select_stmt(tokens).map(|_| ()),
-                    )
-                } else {
-                    self.reject_file_root_form(
-                        tokens,
-                        &token,
-                        before,
-                        "Control-flow statements are not allowed at file root",
-                        &mut errors,
-                        |parser, tokens| parser.parse_loop_stmt(tokens).map(|_| ()),
-                    )
-                };
-                if hit_eof {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(surface, RootSurface::DeclarationOnly)
-                && (key.is_literal()
-                    || matches!(
-                        key,
-                        KEYWORD::Keyword(BUILDIN::True) | KEYWORD::Keyword(BUILDIN::False)
-                    )
-                    || (key.is_ident() && token.con().trim() == "nil"))
-            {
-                errors.push(ParseError::from_token_with_kind(
-                    &token,
-                    ParseErrorKind::FileRoot,
-                    "Literal expressions are not allowed at file root".to_string(),
-                ));
-                if tokens.bump().is_none() {
-                    break;
-                }
-                if let Err(error) = self.skip_layout(tokens) {
-                    errors.push(error);
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(surface, RootSurface::DeclarationOnly) {
-                errors.push(ParseError::from_token_with_kind(
-                    &token,
-                    ParseErrorKind::FileRoot,
-                    "Expected declaration or standalone comment at file root".to_string(),
-                ));
-                if tokens.bump().is_none() {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(key, KEYWORD::Keyword(BUILDIN::Return)) {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_return_stmt(tokens) {
-                    Ok(node) => self.push_top_level_entry(&mut entries, &token, node),
-                    Err(error) => errors.push(error),
-                }
-                self.bump_if_no_progress(tokens, before);
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if (AstParser::token_can_be_logical_name(&key) || key.is_textual_literal())
-                && self.lookahead_is_call(tokens)
-                && self.can_start_assignment(tokens)
-            {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_call_stmt(tokens) {
-                    Ok(node) => self.push_top_level_entry(&mut entries, &token, node),
-                    Err(error) => errors.push(error),
-                }
-                self.bump_if_no_progress(tokens, before);
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(key, KEYWORD::Symbol(SYMBOL::Dot))
-                && self.lookahead_is_dot_builtin_call(tokens)
-                && self.can_start_assignment(tokens)
-            {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_dot_builtin_call_expr(tokens) {
-                    Ok(node) => {
-                        if let Err(error) = self.consume_required_semicolon(tokens) {
-                            errors.push(error);
-                            self.sync_to_next_declaration(tokens);
-                        } else {
-                            self.push_top_level_entry(&mut entries, &token, node);
-                        }
-                    }
-                    Err(error) => errors.push(error),
-                }
-                self.bump_if_no_progress(tokens, before);
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if (matches!(
-                key,
-                KEYWORD::Symbol(SYMBOL::RoundO) | KEYWORD::Symbol(SYMBOL::Dot)
-            ) || AstParser::token_can_be_logical_name(&key)
-                || key.is_textual_literal())
-                && self.lookahead_is_general_invoke(
-                    tokens,
-                    matches!(key, KEYWORD::Symbol(SYMBOL::RoundO)),
-                )
-                && self.can_start_assignment(tokens)
-            {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_invoke_stmt(tokens) {
-                    Ok(node) => self.push_top_level_entry(&mut entries, &token, node),
-                    Err(error) => errors.push(error),
-                }
-                self.bump_if_no_progress(tokens, before);
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(key, KEYWORD::Keyword(BUILDIN::Break)) {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_break_stmt(tokens) {
-                    Ok(node) => self.push_top_level_entry(&mut entries, &token, node),
-                    Err(error) => errors.push(error),
-                }
-                self.bump_if_no_progress(tokens, before);
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(key, KEYWORD::Keyword(BUILDIN::Yield)) {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_yield_stmt(tokens) {
-                    Ok(node) => self.push_top_level_entry(&mut entries, &token, node),
-                    Err(error) => errors.push(error),
-                }
-                self.bump_if_no_progress(tokens, before);
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(
-                key,
-                KEYWORD::Keyword(BUILDIN::Panic)
-                    | KEYWORD::Keyword(BUILDIN::Report)
-                    | KEYWORD::Keyword(BUILDIN::Check)
-                    | KEYWORD::Keyword(BUILDIN::Assert)
-            ) {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_builtin_call_stmt(tokens) {
-                    Ok(node) => self.push_top_level_entry(&mut entries, &token, node),
-                    Err(error) => errors.push(error),
-                }
-                self.bump_if_no_progress(tokens, before);
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(key, KEYWORD::Keyword(BUILDIN::When)) {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_when_stmt(tokens) {
-                    Ok(node) => self.push_top_level_entry(&mut entries, &token, node),
-                    Err(error) => errors.push(error),
-                }
-                self.bump_if_no_progress(tokens, before);
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(key, KEYWORD::Keyword(BUILDIN::If)) {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_if_stmt(tokens) {
-                    Ok(node) => self.push_top_level_entry(&mut entries, &token, node),
-                    Err(error) => errors.push(error),
-                }
-                self.bump_if_no_progress(tokens, before);
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(key, KEYWORD::Keyword(BUILDIN::Select)) {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_select_stmt(tokens) {
-                    Ok(node) => self.push_top_level_entry(&mut entries, &token, node),
-                    Err(error) => errors.push(error),
-                }
-                self.bump_if_no_progress(tokens, before);
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if matches!(
-                key,
-                KEYWORD::Keyword(BUILDIN::While)
-                    | KEYWORD::Keyword(BUILDIN::Loop)
-                    | KEYWORD::Keyword(BUILDIN::For)
-                    | KEYWORD::Keyword(BUILDIN::Each)
-            ) {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_loop_stmt(tokens) {
-                    Ok(node) => self.push_top_level_entry(&mut entries, &token, node),
-                    Err(error) => errors.push(error),
-                }
-                self.bump_if_no_progress(tokens, before);
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if (AstParser::token_can_be_logical_name(&key) || key.is_textual_literal())
-                && self.lookahead_is_assignment(tokens)
-                && self.can_start_assignment(tokens)
-            {
-                let before = (
-                    token.loc().row(),
-                    token.loc().col(),
-                    token.con().to_string(),
-                );
-                match self.parse_assignment_stmt(tokens) {
-                    Ok(node) => self.push_top_level_entry(&mut entries, &token, node),
-                    Err(error) => errors.push(error),
-                }
-                self.bump_if_no_progress(tokens, before);
-                if tokens.curr(false).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if key.is_literal() {
-                match self.parse_lexer_literal(&token) {
-                    Ok(node) => self.push_top_level_entry(&mut entries, &token, node),
-                    Err(error) => errors.push(error),
-                }
-            } else if matches!(key, KEYWORD::Keyword(BUILDIN::True)) {
-                self.push_top_level_entry(
-                    &mut entries,
-                    &token,
-                    AstNode::Literal(Literal::Boolean(true)),
-                );
-            } else if matches!(key, KEYWORD::Keyword(BUILDIN::False)) {
-                self.push_top_level_entry(
-                    &mut entries,
-                    &token,
-                    AstNode::Literal(Literal::Boolean(false)),
-                );
-            } else if key.is_ident() && token.con().trim() == "nil" {
-                self.push_top_level_entry(&mut entries, &token, AstNode::Literal(Literal::Nil));
-            } else if AstParser::is_reserved_keyword(&key) {
-                errors.push(ParseError::from_token_with_kind(
-                    &token,
-                    ParseErrorKind::Unsupported,
-                    format!("Unsupported expression token '{}'", token.con()),
-                ));
-            } else if AstParser::token_can_be_logical_name(&key) {
-                self.push_top_level_entry(
-                    &mut entries,
-                    &token,
-                    AstNode::Identifier {
-                        syntax_id: self.record_syntax_origin(&token),
-                        name: token.con().trim().to_string(),
-                    },
-                );
-                if tokens.bump().is_none() {
-                    break;
-                }
-                continue;
-            }
-
-            if tokens.bump().is_none() {
+            if tokens.token_position() == start.1 && tokens.bump().is_none() {
                 break;
             }
         }
 
-        if errors.is_empty() {
-            match tokens.curr(false) {
-                Ok(token) if token.key().is_eof() => {}
-                Ok(token) => errors.push(ParseError::from_token(
-                    &token,
-                    "File root ended before EOF".into(),
-                )),
-                Err(error) => errors.push(error.into()),
-            }
+        (entries, self.finish_syntax_tracking())
+    }
+
+    /// Parses one item of a file. Returns false at the end of the sources.
+    fn parse_root_item(
+        &self,
+        tokens: &mut Elements,
+        surface: RootSurface,
+        entries: &mut Vec<ParsedTopLevel>,
+    ) -> Result<bool, ParseError> {
+        let token = tokens.curr(false)?;
+        let key = token.key();
+        if key.is_eof() {
+            return Ok(false);
         }
-        let syntax_index = self.finish_syntax_tracking();
-        if errors.is_empty() {
-            Ok((entries, syntax_index))
+        if Self::key_is_layout_ignorable(&key) || key.is_boundary() {
+            let _ = tokens.bump();
+            return Ok(true);
+        }
+        if key.is_comment() {
+            let node = self.parse_comment_token(&token)?;
+            self.push_top_level_entry(entries, &token, node);
+            let _ = tokens.bump();
+            return Ok(true);
+        }
+        Self::reject_illegal_token(&token)?;
+
+        let nodes = if matches!(key, KEYWORD::Keyword(BUILDIN::Thm)) {
+            Some(vec![self.parse_thm_decl(tokens)?])
+        } else if self.lookahead_asm_decl(tokens) {
+            Some(vec![self.parse_asm_decl(tokens)?])
         } else {
-            Err(errors)
+            self.parse_declaration(tokens, &key)?
+        };
+        if let Some(nodes) = nodes {
+            self.consume_required_semicolon(tokens)?;
+            self.extend_top_level_entries(entries, &token, nodes);
+            return Ok(true);
         }
+        match surface {
+            RootSurface::MixedProgram => self.parse_script_item(tokens, &token, entries)?,
+            RootSurface::DeclarationOnly => self.reject_root_statement(tokens, &token)?,
+        }
+        Ok(true)
+    }
+
+    /// The reason why a token that starts no declaration cannot stand at the
+    /// file root.
+    fn reject_root_statement(
+        &self,
+        tokens: &mut Elements,
+        token: &Element,
+    ) -> Result<(), ParseError> {
+        let key = token.key();
+        let grouped = matches!(key, KEYWORD::Symbol(SYMBOL::RoundO));
+        let named = Self::token_can_be_logical_name(&key) || key.is_textual_literal();
+        let dotted = matches!(key, KEYWORD::Symbol(SYMBOL::Dot));
+        let reason = match key {
+            KEYWORD::Keyword(
+                BUILDIN::Return
+                | BUILDIN::Break
+                | BUILDIN::Yield
+                | BUILDIN::Dfr
+                | BUILDIN::Edf
+                | BUILDIN::When
+                | BUILDIN::If
+                | BUILDIN::Select
+                | BUILDIN::While
+                | BUILDIN::Loop
+                | BUILDIN::For
+                | BUILDIN::Each,
+            ) => Some("Control-flow statements are not allowed at file root"),
+            KEYWORD::Keyword(
+                BUILDIN::Panic | BUILDIN::Report | BUILDIN::Check | BUILDIN::Assert,
+            ) => Some("Executable calls are not allowed at file root"),
+            _ if (named && self.lookahead_is_call(tokens))
+                || (dotted && self.lookahead_is_dot_builtin_call(tokens))
+                || ((named || dotted || grouped)
+                    && self.lookahead_is_general_invoke(tokens, grouped)) =>
+            {
+                Some("Executable calls are not allowed at file root")
+            }
+            _ if named && self.lookahead_is_assignment(tokens) => {
+                Some("Assignments are not allowed at file root")
+            }
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            let (_, needs_semicolon) = self.parse_statement(tokens)?;
+            if needs_semicolon {
+                self.consume_required_semicolon(tokens)?;
+            }
+            let mut error = ParseError::from_token_with_kind(
+                token,
+                ParseErrorKind::FileRoot,
+                reason.to_string(),
+            );
+            error.detail_mut().resumes = true;
+            return Err(Self::advise_word(error, token, &[]));
+        }
+        let literal = key.is_literal()
+            || matches!(key, KEYWORD::Keyword(BUILDIN::True | BUILDIN::False))
+            || (key.is_ident() && token.con().trim() == "nil");
+        let message = if literal {
+            "Literal expressions are not allowed at file root"
+        } else {
+            "Expected declaration or standalone comment at file root"
+        };
+        let mut error =
+            ParseError::from_token_with_kind(token, ParseErrorKind::FileRoot, message.to_string());
+        if literal {
+            let row = token.loc().row();
+            while tokens.bump().is_some()
+                && tokens
+                    .curr_ref(false)
+                    .is_some_and(|next| next.key().is_literal() && next.loc().row() == row)
+            {
+            }
+            error.detail_mut().resumes = true;
+        }
+        Err(Self::advise_word(error, token, &[]))
+    }
+
+    /// Parses a statement or a lone value of a script.
+    fn parse_script_item(
+        &self,
+        tokens: &mut Elements,
+        token: &Element,
+        entries: &mut Vec<ParsedTopLevel>,
+    ) -> Result<(), ParseError> {
+        let key = token.key();
+        let grouped = matches!(key, KEYWORD::Symbol(SYMBOL::RoundO));
+        let dotted = matches!(key, KEYWORD::Symbol(SYMBOL::Dot));
+        let named = Self::token_can_be_logical_name(&key) || key.is_textual_literal();
+        if dotted && self.lookahead_is_dot_builtin_call(tokens) {
+            let node = self.parse_dot_builtin_call_expr(tokens)?;
+            self.consume_required_semicolon(tokens)?;
+            self.push_top_level_entry(entries, token, node);
+            return Ok(());
+        }
+        let statement = matches!(
+            key,
+            KEYWORD::Keyword(
+                BUILDIN::Return
+                    | BUILDIN::Break
+                    | BUILDIN::Yield
+                    | BUILDIN::When
+                    | BUILDIN::If
+                    | BUILDIN::Select
+                    | BUILDIN::While
+                    | BUILDIN::Loop
+                    | BUILDIN::For
+                    | BUILDIN::Each
+                    | BUILDIN::Panic
+                    | BUILDIN::Report
+                    | BUILDIN::Check
+                    | BUILDIN::Assert
+            )
+        );
+        let action = (named || grouped || dotted)
+            && self.can_start_assignment(tokens)
+            && (named && (self.lookahead_is_call(tokens) || self.lookahead_is_assignment(tokens))
+                || self.lookahead_is_general_invoke(tokens, grouped));
+        if statement || action {
+            let (nodes, _) = self.parse_statement(tokens)?;
+            self.extend_top_level_entries(entries, token, nodes);
+            return Ok(());
+        }
+        let node = match key {
+            KEYWORD::Keyword(BUILDIN::True | BUILDIN::False) => Some(self.parse_primary(token)?),
+            _ if key.is_literal() || named || Self::is_reserved_keyword(&key) => {
+                Some(self.parse_primary(token)?)
+            }
+            _ => None,
+        };
+        if let Some(node) = node {
+            self.push_top_level_entry(entries, token, node);
+        }
+        let _ = tokens.bump();
+        Ok(())
     }
 }

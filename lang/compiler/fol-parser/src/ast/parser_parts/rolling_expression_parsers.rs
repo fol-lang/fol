@@ -105,14 +105,7 @@ impl AstParser {
                         "Rolling binding list exceeded parser limit".to_string(),
                     )
                 } else {
-                    ParseError {
-                        kind: ParseErrorKind::Syntax,
-                        message: "Rolling binding list exceeded parser limit".to_string(),
-                        file: None,
-                        line: 0,
-                        column: 0,
-                        length: 0,
-                    }
+                    ParseError::at_end("Rolling binding list exceeded parser limit".to_string())
                 };
                 return Err(error);
             }

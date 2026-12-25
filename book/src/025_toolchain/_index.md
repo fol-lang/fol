@@ -88,6 +88,7 @@ explicit or declared store, the download stays in the project.
 A project declares which toolchain it wants on the **first comment line of
 `build.fol`**:
 
+<!-- fol: fragment -->
 ```fol
 //fol 0.2.1
 

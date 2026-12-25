@@ -1,12 +1,15 @@
 use super::*;
 
+/// Largest number of calls, fields and indexes behind one value.
+const MAX_CHAIN_LINKS: usize = 256;
+
 impl AstParser {
     pub(super) fn parse_postfix_expression(
         &self,
         tokens: &mut fol_lexer::lexer::stage3::Elements,
         mut node: AstNode,
     ) -> Result<AstNode, ParseError> {
-        for _ in 0..256 {
+        for step in 0.. {
             let leading_comments = self.collect_comments_before(tokens, |key| {
                 matches!(
                     key,
@@ -23,6 +26,16 @@ impl AstParser {
                 Ok(token) => token,
                 Err(_) => return Ok(node),
             };
+            let chained = matches!(
+                token.key(),
+                KEYWORD::Symbol(SYMBOL::RoundO | SYMBOL::Dot | SYMBOL::SquarO | SYMBOL::Dollar)
+            );
+            if chained && step >= MAX_CHAIN_LINKS {
+                return Err(ParseError::from_token(
+                    &token,
+                    format!("A chain of calls, fields and indexes has at most {MAX_CHAIN_LINKS} links; name a part of it first"),
+                ));
+            }
 
             match token.key() {
                 KEYWORD::Symbol(SYMBOL::RoundO) => {

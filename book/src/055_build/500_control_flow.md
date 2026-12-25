@@ -47,6 +47,7 @@ default body from raw statements.
 
 Any boolean or option value comparison is valid:
 
+<!-- fol: fragment -->
 ```fol
 when(optimize == "release-fast") { { ... } };
 when(strip == true) { { ... } };

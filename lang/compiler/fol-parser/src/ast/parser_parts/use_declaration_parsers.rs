@@ -56,7 +56,7 @@ impl AstParser {
     ) -> Result<Vec<ParsedUsePath>, ParseError> {
         let mut paths = Vec::new();
 
-        for _ in 0..256 {
+        loop {
             self.skip_ignorable(tokens)?;
             let token = tokens.curr(false)?;
             if matches!(token.key(), KEYWORD::Symbol(SYMBOL::CurlyO)) {
@@ -166,7 +166,7 @@ impl AstParser {
         let mut names = Vec::new();
         let mut seen_names = HashSet::new();
 
-        for _ in 0..256 {
+        loop {
             let name_token = tokens.curr(false)?;
             let name = Self::expect_named_label(&name_token, "Expected identifier after 'use'")?;
             if !seen_names.insert(canonical_identifier_key(&name)) {

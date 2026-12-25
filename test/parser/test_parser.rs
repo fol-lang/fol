@@ -494,6 +494,9 @@ mod standard_declarations_options;
 #[path = "test_parser_parts/statement_expression_boundaries.rs"]
 mod statement_expression_boundaries;
 #[cfg(test)]
+#[path = "test_parser_parts/syntax_recovery.rs"]
+mod syntax_recovery;
+#[cfg(test)]
 #[path = "test_parser_parts/template_calls.rs"]
 mod template_calls;
 #[cfg(test)]

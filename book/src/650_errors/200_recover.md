@@ -168,6 +168,7 @@ Postfix `[uwp]value` and inner-place `value[]` unwrap the stored error and panic
 
 This is different from:
 
+<!-- fol: fragment -->
 ```fol
 fun read_code(path: str): int / str = { ... }
 ```

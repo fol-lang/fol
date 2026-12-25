@@ -903,6 +903,7 @@ That `[uwp]` operation is part of shell typing, not the intrinsic registry.
 
 Likewise, recoverable routine calls such as:
 
+<!-- fol: fragment -->
 ```fol
 fun[] read_code(path: str): int / str = { ... }
 ```

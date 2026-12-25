@@ -15,14 +15,7 @@ impl AstParser {
             if let Ok(token) = tokens.curr(false) {
                 ParseError::from_token(&token, message)
             } else {
-                ParseError {
-                    kind: ParseErrorKind::Syntax,
-                    message,
-                    file: None,
-                    line: 0,
-                    column: 0,
-                    length: 0,
-                }
+                ParseError::at_end(message)
             }
         };
 
@@ -137,14 +130,7 @@ impl AstParser {
                 "Declaration options exceeded parser limit".to_string(),
             )
         } else {
-            ParseError {
-                kind: ParseErrorKind::Syntax,
-                message: "Declaration options exceeded parser limit".to_string(),
-                file: None,
-                line: 0,
-                column: 0,
-                length: 0,
-            }
+            ParseError::at_end("Declaration options exceeded parser limit".to_string())
         };
         Err(error)
     }

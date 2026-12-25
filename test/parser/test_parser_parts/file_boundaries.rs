@@ -152,7 +152,7 @@ fn test_block_body_cannot_continue_into_next_file() {
 }
 
 #[test]
-fn test_decl_package_split_binding_reports_boundary_then_second_file_locations() {
+fn test_decl_package_split_binding_reports_the_end_of_the_first_file() {
     let temp_root = unique_temp_root("decl_split_binding_locations");
     write_folder_fixture(
         &temp_root,
@@ -168,8 +168,8 @@ fn test_decl_package_split_binding_reports_boundary_then_second_file_locations()
         "Split bindings should report at least one boundary-token failure"
     );
     assert!(
-        errors[0].message.contains("Unsupported expression token"),
-        "Expected the first error to anchor at the synthetic file-boundary token, got: {}",
+        errors[0].message.contains("Expected an expression, found the end of the file"),
+        "Expected the first error to name the end of the first file, got: {}",
         errors[0].message
     );
     let loc = errors[0]
@@ -178,11 +178,11 @@ fn test_decl_package_split_binding_reports_boundary_then_second_file_locations()
     assert!(
         loc.file
             .as_deref()
-            .is_some_and(|path| path.ends_with("10_b.fol")),
-        "The boundary-token error should identify the incoming second file"
+            .is_some_and(|path| path.ends_with("00_a.fol")),
+        "The error should point into the file that ends too early"
     );
     assert_eq!(loc.line, 1);
-    assert_eq!(loc.column, 0);
+    assert_eq!(loc.column, 8);
 }
 
 #[test]

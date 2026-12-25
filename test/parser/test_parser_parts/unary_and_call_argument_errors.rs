@@ -216,7 +216,7 @@ fn test_missing_call_closing_paren_reports_parse_error() {
 
     assert!(
         first_message.contains("Expected ',', ';', or ')' in call arguments")
-            || first_message.contains("Unsupported expression token '; '"),
+            || first_message.contains("Expected an expression, found ';'"),
         "Missing call ')' should report a call-argument parse error, got: {}",
         first_message
     );
@@ -276,7 +276,7 @@ fn test_top_level_call_with_leading_comma_argument_reports_location() {
         .unwrap_or_else(|| "<no error message>".to_string());
 
     assert!(
-        first_message.contains("Unsupported expression token"),
+        first_message.contains("Expected an expression"),
         "Leading comma argument should report unsupported expression token, got: {}",
         first_message
     );
@@ -370,7 +370,7 @@ fn test_top_level_call_with_double_comma_reports_parse_error() {
         .expect("First parser error should be ParseError");
 
     assert!(
-        first_message.contains("Unsupported expression token"),
+        first_message.contains("Expected an expression"),
         "Top-level call with double comma should report unsupported expression token, got: {}",
         first_message
     );
@@ -403,7 +403,7 @@ fn test_method_call_with_empty_argument_slot_reports_parse_error() {
         .expect("First parser error should be ParseError");
 
     assert!(
-        first_message.contains("Unsupported expression token"),
+        first_message.contains("Expected an expression"),
         "Method call with empty argument slot should report unsupported expression token, got: {}",
         first_message
     );
@@ -436,7 +436,7 @@ fn test_nested_call_with_empty_argument_slot_reports_parse_error() {
         .expect("First parser error should be ParseError");
 
     assert!(
-        first_message.contains("Unsupported expression token"),
+        first_message.contains("Expected an expression"),
         "Nested call with empty argument slot should report unsupported expression token, got: {}",
         first_message
     );
@@ -469,7 +469,7 @@ fn test_method_call_with_nested_empty_argument_slot_reports_parse_error() {
         .expect("First parser error should be ParseError");
 
     assert!(
-            first_message.contains("Unsupported expression token"),
+            first_message.contains("Expected an expression"),
             "Method call with nested empty argument slot should report unsupported expression token, got: {}",
             first_message
         );
@@ -502,7 +502,7 @@ fn test_call_argument_with_dangling_operator_reports_parse_error() {
         .expect("First parser error should be ParseError");
 
     assert!(
-        first_message.contains("Unsupported expression token ','"),
+        first_message.contains("Expected an expression, found ','"),
         "Dangling operator in call argument should report unsupported comma token, got: {}",
         first_message
     );
@@ -535,7 +535,7 @@ fn test_method_call_argument_with_dangling_operator_reports_parse_error() {
         .expect("First parser error should be ParseError");
 
     assert!(
-        first_message.contains("Unsupported expression token ','"),
+        first_message.contains("Expected an expression, found ','"),
         "Dangling operator in method call argument should report unsupported comma token, got: {}",
         first_message
     );
@@ -568,7 +568,7 @@ fn test_method_call_nested_dangling_operator_reports_parse_error() {
         .expect("First parser error should be ParseError");
 
     assert!(
-        first_message.contains("Unsupported expression token ','"),
+        first_message.contains("Expected an expression, found ','"),
         "Nested dangling operator in method call should report unsupported comma token, got: {}",
         first_message
     );
@@ -601,7 +601,7 @@ fn test_function_call_nested_dangling_operator_reports_parse_error() {
         .expect("First parser error should be ParseError");
 
     assert!(
-        first_message.contains("Unsupported expression token ','"),
+        first_message.contains("Expected an expression, found ','"),
         "Nested dangling operator in function call should report unsupported comma token, got: {}",
         first_message
     );
@@ -634,7 +634,7 @@ fn test_top_level_nested_call_with_empty_argument_slot_reports_parse_error() {
         .expect("First parser error should be ParseError");
 
     assert!(
-        first_message.contains("Unsupported expression token"),
+        first_message.contains("Expected an expression"),
         "Top-level nested empty-slot call should report unsupported expression token, got: {}",
         first_message
     );

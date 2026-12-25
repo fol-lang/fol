@@ -62,24 +62,17 @@ impl AstParser {
                     .into_iter()
                     .map(|pattern| match pattern {
                         BindingPattern::Name(name, syntax_id) => Ok((name, syntax_id)),
-                        other => {
+                        _ => {
                             let error = if let Ok(token) = tokens.curr(false) {
                                 ParseError::from_token_with_kind(
                                     &token,
                                     ParseErrorKind::Unsupported,
-                                    format!("Unsupported grouped binding pattern: {other:?}"),
+                                    "This grouped binding takes names only".to_string(),
                                 )
                             } else {
-                                ParseError {
-                                    kind: ParseErrorKind::Unsupported,
-                                    message: format!(
-                                        "Unsupported grouped binding pattern: {other:?}"
-                                    ),
-                                    file: None,
-                                    line: 0,
-                                    column: 0,
-                                    length: 0,
-                                }
+                                ParseError::at_end(
+                                    "This grouped binding takes names only".to_string(),
+                                )
                             };
                             Err(error)
                         }
@@ -115,14 +108,7 @@ impl AstParser {
         let error = if let Ok(token) = tokens.curr(false) {
             ParseError::from_token(&token, "Grouped bindings exceeded parser limit".to_string())
         } else {
-            ParseError {
-                kind: ParseErrorKind::Syntax,
-                message: "Grouped bindings exceeded parser limit".to_string(),
-                file: None,
-                line: 0,
-                column: 0,
-                length: 0,
-            }
+            ParseError::at_end("Grouped bindings exceeded parser limit".to_string())
         };
         Err(error)
     }

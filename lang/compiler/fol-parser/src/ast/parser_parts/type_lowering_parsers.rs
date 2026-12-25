@@ -201,7 +201,7 @@ impl AstParser {
         let mut name = path.joined();
         let _ = tokens.bump();
 
-        for _ in 0..64 {
+        loop {
             self.skip_ignorable(tokens)?;
             let separator = match tokens.curr(false) {
                 Ok(token) => token,

@@ -521,14 +521,7 @@ impl AstParser {
         let error = if let Ok(token) = tokens.curr(false) {
             ParseError::from_token(&token, "Type contracts exceeded parser limit".to_string())
         } else {
-            ParseError {
-                kind: ParseErrorKind::Syntax,
-                message: "Type contracts exceeded parser limit".to_string(),
-                file: None,
-                line: 0,
-                column: 0,
-                length: 0,
-            }
+            ParseError::at_end("Type contracts exceeded parser limit".to_string())
         };
         Err(error)
     }
@@ -549,6 +542,7 @@ impl AstParser {
         let _ = tokens.bump();
 
         let mut options = Vec::new();
+        let mut seen = Vec::new();
         for _ in 0..16 {
             self.skip_ignorable(tokens)?;
             let token = tokens.curr(false)?;
@@ -558,6 +552,7 @@ impl AstParser {
                 let _ = tokens.bump();
                 return Ok(options);
             }
+            Self::check_option(&mut seen, &token, "type")?;
 
             let option = match token.con().trim() {
                 "+" | "exp" => TypeOption::Export,
@@ -649,14 +644,7 @@ impl AstParser {
         let error = if let Ok(token) = tokens.curr(false) {
             ParseError::from_token(&token, "Type options exceeded parser limit".to_string())
         } else {
-            ParseError {
-                kind: ParseErrorKind::Syntax,
-                message: "Type options exceeded parser limit".to_string(),
-                file: None,
-                line: 0,
-                column: 0,
-                length: 0,
-            }
+            ParseError::at_end("Type options exceeded parser limit".to_string())
         };
         Err(error)
     }

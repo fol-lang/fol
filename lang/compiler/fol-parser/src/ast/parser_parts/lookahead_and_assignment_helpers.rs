@@ -469,7 +469,6 @@ impl AstParser {
         false
     }
 
-    /// Skip tokens until we find a declaration-start keyword or EOF.
     /// Guard against skip_ignorable jumping into a different declaration.
     /// If the current token is on a later line than the declaration start
     /// and is a declaration keyword, bail with an error pointing at the
@@ -487,53 +486,6 @@ impl AstParser {
             }
         }
         Ok(())
-    }
-
-    /// Used for error recovery: after a failed declaration parse, advance
-    /// past the junk so the main loop can re-enter on the next declaration.
-    pub(super) fn sync_to_next_declaration(&self, tokens: &mut fol_lexer::lexer::stage3::Elements) {
-        for _ in 0..8_192 {
-            match tokens.curr(false) {
-                Ok(token) => {
-                    let key = token.key();
-                    if key.is_eof() {
-                        break;
-                    }
-                    // is_assign() covers Use, Def, Seg, Var, Fun, Pro, Typ, Ali, Lab, Con.
-                    // Also stop on Std, Log, and Thm, which are declaration
-                    // starters not covered by is_assign().
-                    if key.is_assign()
-                        || matches!(
-                            key,
-                            KEYWORD::Keyword(BUILDIN::Std)
-                                | KEYWORD::Keyword(BUILDIN::Log)
-                                | KEYWORD::Keyword(BUILDIN::Thm)
-                        )
-                    {
-                        break;
-                    }
-                    tokens.bump();
-                }
-                Err(_) => break,
-            }
-        }
-    }
-
-    pub(super) fn bump_if_no_progress(
-        &self,
-        tokens: &mut fol_lexer::lexer::stage3::Elements,
-        before: (usize, usize, String),
-    ) {
-        if let Ok(current) = tokens.curr(false) {
-            let after = (
-                current.loc().row(),
-                current.loc().col(),
-                current.con().to_string(),
-            );
-            if before == after {
-                let _ = tokens.bump();
-            }
-        }
     }
 
     pub(super) fn token_is_word(
