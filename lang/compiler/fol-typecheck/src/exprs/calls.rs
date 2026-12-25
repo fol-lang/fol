@@ -1421,6 +1421,7 @@ fn type_check_call(
     }
 
     let observed = type_node(typed, resolved, observe_context(context), &args[0])?;
+    super::helpers::require_recoverable_value(resolved, &args[0], &observed, "check(...)")?;
     if observed.recoverable_effect.is_none() {
         let message = if observed
             .value_type
@@ -2154,6 +2155,29 @@ fn not_callable_error(
     error
 }
 
+/// The types of a receiver and of the object it is called on, without the loan
+/// when the receiver is lent. `None` when the object cannot be lent that way: a
+/// mutable loan reborrows as a shared one, but not the other way round.
+fn lent_receiver_types(
+    typed: &TypedProgram,
+    receiver_type: crate::CheckedTypeId,
+    object_type: crate::CheckedTypeId,
+) -> Option<(crate::CheckedTypeId, crate::CheckedTypeId)> {
+    let Some(CheckedType::Borrowed {
+        inner,
+        mutable: receiver_mutable,
+        ..
+    }) = typed.type_table().get(receiver_type)
+    else {
+        return Some((receiver_type, object_type));
+    };
+    let (object_inner, object_mutable) = match typed.type_table().get(object_type) {
+        Some(CheckedType::Borrowed { inner, mutable, .. }) => (*inner, *mutable),
+        _ => (object_type, true),
+    };
+    (!receiver_mutable || object_mutable).then_some((*inner, object_inner))
+}
+
 fn routine_signature_for_method(
     typed: &mut TypedProgram,
     method: &str,
@@ -2191,31 +2215,16 @@ fn routine_signature_for_method(
         // `pro (Type[mut, bor])m()`) auto-borrows the object: a call `obj.m()`
         // on an owned `obj: Type` matches when the receiver's borrowed inner
         // type equals the object type (V3_MEM §4.2/§8.3).
-        if let Some(crate::CheckedType::Borrowed {
-            inner,
-            mutable: receiver_mutable,
-            ..
-        }) = typed.type_table().get(receiver_type).cloned()
-        {
-            // The object may itself be a loan -- `self` inside a
-            // `pro (T[mut, bor])` method is one. A mutable loan reborrows as a
-            // shared one, so it can call a `[bor]` method; the reverse cannot.
-            let (object_inner, object_mutable) = match typed.type_table().get(object_type) {
-                Some(crate::CheckedType::Borrowed { inner, mutable, .. }) => (*inner, *mutable),
-                _ => (object_type, true),
-            };
-            if inner == object_inner && (!receiver_mutable || object_mutable) {
-                matches.push((
-                    symbol_id,
-                    routine_signature_for_symbol(
-                        typed,
-                        typed.resolved(),
-                        symbol_id,
-                        origin.clone(),
-                    )?,
-                ));
-                continue;
-            }
+        let Some((template, object)) = lent_receiver_types(typed, receiver_type, object_type)
+        else {
+            continue;
+        };
+        if template == object {
+            matches.push((
+                symbol_id,
+                routine_signature_for_symbol(typed, typed.resolved(), symbol_id, origin.clone())?,
+            ));
+            continue;
         }
         // Try to unify the routine's generic receiver template against the
         // concrete object type. If it unifies, bind the routine generics and
@@ -2228,14 +2237,22 @@ fn routine_signature_for_method(
         }
         let Some(bindings) = crate::decls::unify_receiver_with_object(
             typed,
-            receiver_type,
-            object_type,
+            template,
+            object,
             &signature.generic_params,
         ) else {
             continue;
         };
         let instantiated =
             instantiate_generic_signature(typed, &signature, &bindings, method, origin.clone())?;
+        if let Some(CheckedType::Borrowed { mutable, .. }) = typed.type_table().get(receiver_type) {
+            let lent = CheckedType::Borrowed {
+                inner: object,
+                mutable: *mutable,
+                lifetime: None,
+            };
+            typed.type_table_mut().intern(lent);
+        }
         matches.push((symbol_id, instantiated));
         generic_receiver_matches += 1;
     }
@@ -2433,10 +2450,33 @@ fn generic_symbol(typed: &TypedProgram, type_id: CheckedTypeId) -> Option<Symbol
 /// anything but a literal, and most of all for a single letter.
 fn literal_openness(arg: &AstNode) -> u8 {
     match strip_comments(arg) {
-        AstNode::Literal(fol_parser::ast::Literal::Character(_)) => 2,
+        AstNode::Literal(fol_parser::ast::Literal::Character(_)) => 3,
+        arg if is_shapeless_literal(arg) => 2,
         arg if super::helpers::is_constant_operand(arg) => 1,
         _ => 0,
     }
+}
+
+/// Whether a literal has no type before something expects one.
+fn is_shapeless_literal(arg: &AstNode) -> bool {
+    matches!(
+        strip_comments(arg),
+        AstNode::ContainerLiteral { .. }
+            | AstNode::RecordInit { .. }
+            | AstNode::Literal(fol_parser::ast::Literal::Nil)
+    )
+}
+
+/// Whether a literal takes its type from a parameter that mentions type
+/// parameters. An array literal has a type of its own.
+fn literal_follows_parameter(typed: &TypedProgram, expected: CheckedTypeId, arg: &AstNode) -> bool {
+    literal_openness(arg) > 0 && generic_symbol(typed, expected).is_some()
+        || is_shapeless_literal(arg)
+            && !matches!(
+                typed.type_table().get(expected),
+                Some(CheckedType::Array { .. })
+            )
+            && crate::decls::checked_type_contains_generic_param(typed, expected)
 }
 
 // Call checking combines a routine signature with surface-specific binding
@@ -2499,12 +2539,12 @@ pub(crate) fn check_call_arguments(
         .enumerate()
         .collect();
     // Literals take the type that the other arguments give a type parameter.
-    slots.sort_by_key(
-        |(_, (expected, arg))| match (arg, generic_symbol(typed, **expected)) {
-            (BoundCallArg::Explicit(arg), Some(_)) => literal_openness(arg),
-            _ => 0,
-        },
-    );
+    slots.sort_by_key(|(_, (expected, arg))| match arg {
+        BoundCallArg::Explicit(arg) if literal_follows_parameter(typed, **expected, arg) => {
+            literal_openness(arg)
+        }
+        _ => 0,
+    });
     for (param_index, (expected, arg)) in slots {
         match arg {
             BoundCallArg::Explicit(arg) | BoundCallArg::VariadicUnpack(arg) => {
@@ -2520,9 +2560,12 @@ pub(crate) fn check_call_arguments(
                     ..context
                 };
                 let actual_expr = if contains_generics {
-                    let shape = generic_symbol(typed, *expected)
-                        .filter(|_| literal_openness(arg) > 0)
-                        .and_then(|symbol| generic_bindings.get(&symbol).copied());
+                    let shape = if literal_follows_parameter(typed, *expected, arg) {
+                        substitute_generic_type(typed, *expected, &generic_bindings, callee, None)
+                            .ok()
+                    } else {
+                        None
+                    };
                     type_node_with_expectation(typed, resolved, argument_context, arg, shape)
                 } else {
                     type_node_with_expectation(
@@ -2578,9 +2621,17 @@ pub(crate) fn check_call_arguments(
                         arg_origin.clone(),
                     )
                     .map_err(|error| match strip_comments(arg) {
-                        AstNode::ContainerLiteral { .. } => error.with_note(&format!(
-                            "; name the element type as in '{callee}::[int](...)', or bind the literal to a typed name first"
-                        )),
+                        AstNode::ContainerLiteral { .. } => {
+                            let element = match typed.type_table().get(actual) {
+                                Some(CheckedType::Array { element_type, .. }) => {
+                                    describe_type(typed, *element_type)
+                                }
+                                _ => "int".to_string(),
+                            };
+                            error.with_note(&format!(
+                                "; name the element type as in '{callee}::[{element}](...)', or bind the literal to a typed name first"
+                            ))
+                        }
                         _ => error,
                     })?;
                     deferred_generic_checks.push((param_index, false, actual, arg_origin));

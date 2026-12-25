@@ -1523,7 +1523,14 @@ fn lower_expression_observed_inner(
                     .iter()
                     .enumerate()
                     .map(|(index, arg)| {
-                        let expected = param_types.get(index + receiver_skip).copied();
+                        let expected = super::calls::call_parameter_type(
+                            typed_package,
+                            type_table,
+                            checked_type_map,
+                            *syntax_id,
+                            index,
+                            param_types.get(index + receiver_skip).copied(),
+                        );
                         match arg {
                             super::calls::BoundLoweredCallArg::Explicit(arg) => {
                                 lower_expression_expected(
@@ -2615,6 +2622,7 @@ pub(crate) fn lower_method_receiver(
     let Some(LoweredType::Borrowed { mutable, .. }) = type_table.get(type_id) else {
         return Ok((value, None));
     };
+    let type_id = lent_receiver_type(type_table, cursor, value, type_id, *mutable);
     let target = borrow_operand(object);
     let is_place =
         validate_local_place_path(typed_package, type_table, decl_index, cursor, target).is_some();
@@ -2651,6 +2659,35 @@ pub(crate) fn lower_method_receiver(
         cursor.push_instr(Some(local), instruction)?;
         Ok((local, None))
     }
+}
+
+/// The type of the loan of a receiver. A parameter that mentions a type
+/// parameter of the callee is lent at the type of the receiver itself.
+fn lent_receiver_type(
+    type_table: &crate::LoweredTypeTable,
+    cursor: &RoutineCursor<'_>,
+    value: LoweredLocalId,
+    parameter: LoweredTypeId,
+    mutable: bool,
+) -> LoweredTypeId {
+    if !type_table.contains_generic_parameter(parameter) {
+        return parameter;
+    }
+    let Some(object) = cursor
+        .routine
+        .locals
+        .get(value)
+        .and_then(|local| local.type_id)
+    else {
+        return parameter;
+    };
+    let inner = match type_table.get(object) {
+        Some(LoweredType::Borrowed { inner, .. }) => *inner,
+        _ => object,
+    };
+    type_table
+        .find(&LoweredType::Borrowed { inner, mutable })
+        .unwrap_or(parameter)
 }
 
 pub(crate) fn direct_local_identifier_value(

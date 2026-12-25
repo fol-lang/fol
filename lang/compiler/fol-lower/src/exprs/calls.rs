@@ -74,7 +74,7 @@ fn variadic_pack_expected(
 
 /// The type a call argument is lowered at. A parameter that mentions a type
 /// parameter of the callee takes the type that this call chose for it.
-fn call_parameter_type(
+pub(crate) fn call_parameter_type(
     typed_package: &fol_typecheck::TypedPackage,
     type_table: &crate::LoweredTypeTable,
     checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,

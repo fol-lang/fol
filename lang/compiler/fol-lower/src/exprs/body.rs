@@ -1517,7 +1517,14 @@ fn lower_body_node_inner(
                     .iter()
                     .enumerate()
                     .map(|(index, arg)| {
-                        let expected = param_types.get(index + 1).copied();
+                        let expected = super::calls::call_parameter_type(
+                            typed_package,
+                            type_table,
+                            checked_type_map,
+                            *syntax_id,
+                            index,
+                            param_types.get(index + 1).copied(),
+                        );
                         match arg {
                             super::calls::BoundLoweredCallArg::Explicit(arg) => {
                                 lower_expression_expected(
