@@ -50,9 +50,7 @@ pub(crate) struct TypeContext {
     /// True only while an argument is being passed from one `mux[T]`
     /// parameter to another. Every other whole-value use stays forbidden.
     pub(crate) allow_mutex_handle: bool,
-    /// Exact body scope of the innermost repeating loop. Transfers from
-    /// bindings declared outside this scope would execute more than once and
-    /// therefore cannot consume a move-only value.
+    /// Exact body scope of the innermost repeating loop, which a `break` leaves.
     pub(crate) repeating_loop_scope: Option<ScopeId>,
     /// True while typing a dfr/edf body. Mutex guard transitions are lexical
     /// today and cannot be replayed safely when deferred execution runs.
@@ -1228,6 +1226,7 @@ fn type_node_with_expectation_inner(
                         node_origin(resolved, node),
                     )
                 })?;
+                reject_moved_capture(typed, resolved, node, capture, outer_symbol)?;
                 if typed
                     .typed_symbol(outer_symbol)
                     .is_some_and(|symbol| symbol.is_mutex)
@@ -1328,13 +1327,6 @@ fn type_node_with_expectation_inner(
                                 ),
                             ));
                         }
-                        bindings::reject_repeated_outer_move(
-                            resolved,
-                            context,
-                            node,
-                            outer_symbol,
-                            &capture.name,
-                        )?;
                         // §2.2 capture transfer boundary: `[mov]` consumes the
                         // outer binding, so later use is a use-after-move.
                         if let Some(origin) = node_origin(resolved, node) {
@@ -2057,6 +2049,7 @@ fn type_node_with_expectation_inner(
                     node_origin(resolved, node),
                     "leaving the loop with break",
                 )?;
+                typed.record_loop_break();
             }
             Ok(TypedExpr::value(typed.builtin_types().never))
         }
@@ -2095,6 +2088,11 @@ fn type_node_with_expectation_inner(
                 .ok_or_else(|| {
                     internal_error("dfr/edf block lost its resolved lexical scope", None)
                 })?;
+            for capture in captures {
+                if let Some(owner) = resolved.captured_symbol(capture) {
+                    reject_moved_capture(typed, resolved, node, capture, owner)?;
+                }
+            }
             let _ = type_body(
                 typed,
                 resolved,
@@ -3166,6 +3164,39 @@ fn take_deferred_transfer_error(
     )
 }
 
+/// Refuses a capture of a binding that lost its value or one of its fields.
+fn reject_moved_capture(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    node: &AstNode,
+    capture: &fol_parser::ast::RoutineCapture,
+    owner: fol_resolver::SymbolId,
+) -> Result<(), TypecheckError> {
+    let name = &capture.name;
+    let (field, origin) = if let Some(origin) = typed.moved_binding_origin(owner) {
+        (None, origin)
+    } else if let Some((field, origin)) = typed.first_moved_field(owner) {
+        (Some(field.as_str()), origin)
+    } else {
+        return Ok(());
+    };
+    let used = node_origin(resolved, node);
+    if let Some(error) = typed.repeated_move_error(owner, field, origin, used) {
+        return Err(error);
+    }
+    let lost = field.map_or("its value".to_string(), |field| {
+        format!("its field '.{field}'")
+    });
+    Err(capture_error(
+        resolved,
+        node,
+        capture,
+        TypecheckErrorKind::Ownership,
+        format!("'{name}' cannot be captured, because {lost} was already moved"),
+    )
+    .with_related_origin(origin.clone(), "ownership moved here"))
+}
+
 /// Validate and apply a `dfr[...]`/`edf[...]` capture list (V3_MEM §2.3).
 /// A delayed block runs in-frame at scope exit, so captures do not cross a
 /// thread boundary: `bor` observes the outer binding (the deferred-use
@@ -3452,7 +3483,7 @@ fn register_deferred_outer_binding_uses_in_node(
     Ok(())
 }
 
-fn scope_is_same_or_ancestor(
+pub(crate) fn scope_is_same_or_ancestor(
     resolved: &ResolvedProgram,
     possible_ancestor: ScopeId,
     scope: ScopeId,

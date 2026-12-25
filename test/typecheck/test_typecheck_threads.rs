@@ -278,7 +278,7 @@ fn a_receiver_is_handed_over_once() {
             "var line: chn[int]; var[mut] turn: int = 0; loop (turn < 2) { eat(line[rx]); turn = turn + 1; };",
         )],
         TypecheckErrorKind::Ownership,
-        "cannot be transferred from the loop body",
+        "'line' is moved in a loop, and the next round would find it empty",
     );
 }
 
@@ -291,7 +291,7 @@ fn a_capture_moves_its_owner_once() {
              loop (turn < 2) { [>]pro()[owned[mov]] = { return; }; turn = turn + 1; };",
         )],
         TypecheckErrorKind::Ownership,
-        "cannot be transferred from the loop body",
+        "'owned' is moved in a loop, and the next round would find it empty",
     );
 }
 

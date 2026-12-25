@@ -953,6 +953,11 @@ fn register_borrow_binding(
 
     for owner in &owners {
         if let Some(move_origin) = typed.moved_binding_origin(*owner).cloned() {
+            if let Some(error) =
+                typed.repeated_move_error(*owner, None, &move_origin, Some(origin.clone()))
+            {
+                return Err(error);
+            }
             return Err(TypecheckError::with_origin(
                 TypecheckErrorKind::Ownership,
                 format!(
@@ -1047,27 +1052,11 @@ pub(crate) fn track_value_transfer(
         AstNode::Identifier {
             syntax_id: Some(syntax_id),
             name,
-        } => track_identifier_transfer(
-            typed,
-            resolved,
-            context,
-            value,
-            *syntax_id,
-            name,
-            actual_type,
-        ),
+        } => track_identifier_transfer(typed, resolved, value, *syntax_id, name, actual_type),
         AstNode::FieldAccess { object, field }
             if ownership_moves_on_transfer(typed, actual_type) =>
         {
-            track_move_only_field_transfer(
-                typed,
-                resolved,
-                context,
-                value,
-                object,
-                field,
-                actual_type,
-            )
+            track_move_only_field_transfer(typed, resolved, value, object, field, actual_type)
         }
         AstNode::IndexAccess { .. } if ownership_moves_on_transfer(typed, actual_type) => {
             reject_move_only_projection_transfer(resolved, value, "indexed projection")
@@ -1149,7 +1138,6 @@ fn track_payload_transfer(
 fn track_identifier_transfer(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,
-    context: TypeContext,
     value: &AstNode,
     syntax_id: fol_parser::ast::SyntaxNodeId,
     name: &str,
@@ -1186,7 +1174,6 @@ fn track_identifier_transfer(
     let Some(symbol) = reference.resolved else {
         return Ok(());
     };
-    reject_repeated_outer_move(resolved, context, value, symbol, name)?;
     if let Some(origin) = node_origin(resolved, value) {
         if eventual {
             typed.mark_eventual_transferred(symbol, origin);
@@ -1200,7 +1187,6 @@ fn track_identifier_transfer(
 fn track_move_only_field_transfer(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,
-    context: TypeContext,
     value: &AstNode,
     object: &AstNode,
     field: &str,
@@ -1257,7 +1243,6 @@ fn track_move_only_field_transfer(
     );
     if object_is_direct_identifier {
         if let (Some(symbol), Some(origin)) = (symbol, node_origin(resolved, value)) {
-            reject_repeated_outer_move(resolved, context, value, symbol, name)?;
             // A `fin` value must be moved whole-value; a partial field move is
             // rejected because its finalizer requires the complete value (plan
             // §3). The whole-value move path (below) remains allowed.
@@ -1277,7 +1262,7 @@ fn track_move_only_field_transfer(
     }
     // A deeper projection (`base.inner.field`) has no single-level place we can
     // track precisely; conservatively consume the entire root binding.
-    track_identifier_transfer(typed, resolved, context, root, syntax_id, name, actual_type)
+    track_identifier_transfer(typed, resolved, root, syntax_id, name, actual_type)
 }
 
 /// Whether the binding's declared type is (or peels/resolves to) a type that
@@ -1315,44 +1300,6 @@ fn reject_move_only_projection_transfer(
             TypecheckError::with_origin(TypecheckErrorKind::Ownership, message.clone(), origin)
         },
     ))
-}
-
-pub(crate) fn reject_repeated_outer_move(
-    resolved: &ResolvedProgram,
-    context: TypeContext,
-    value: &AstNode,
-    symbol: SymbolId,
-    name: &str,
-) -> Result<(), TypecheckError> {
-    let Some(loop_scope) = context.repeating_loop_scope else {
-        return Ok(());
-    };
-    let declaration = resolved.symbol(symbol).ok_or_else(|| {
-        internal_error(
-            "resolved move-only binding disappeared before move checking",
-            None,
-        )
-    })?;
-    let declared_inside_loop = std::iter::successors(Some(declaration.scope), |scope_id| {
-        resolved.scope(*scope_id).and_then(|scope| scope.parent)
-    })
-    .any(|scope_id| scope_id == loop_scope);
-    if declared_inside_loop {
-        return Ok(());
-    }
-
-    let message = format!(
-        "move-only binding '{name}' declared outside a repeating loop cannot be transferred from the loop body"
-    );
-    let error = node_origin(resolved, value).map_or_else(
-        || TypecheckError::new(TypecheckErrorKind::Ownership, message.clone()),
-        |origin| {
-            TypecheckError::with_origin(TypecheckErrorKind::Ownership, message.clone(), origin)
-        },
-    );
-    Err(declaration.origin.clone().map_or(error.clone(), |origin| {
-        error.with_related_origin(origin, "move-only binding declared here")
-    }))
 }
 
 /// Rejects a bare borrowed-environment closure identifier escaping its scope.

@@ -142,7 +142,7 @@ pub(crate) const V3_MEM_M1_FAILURES: &[V3FailureExample] = &[
     v3_failure!(
         "examples/fail_mem_loop_move_m1",
         "O1001",
-        "move-only binding 'slot' declared outside a repeating loop cannot be transferred from the loop body",
+        "'slot' is moved in a loop, and the next round would find it empty",
         false,
         true
     ),

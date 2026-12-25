@@ -267,6 +267,42 @@ pub(crate) struct OwnershipFlowState {
     moved_fields: BTreeMap<SymbolId, BTreeMap<String, SyntaxOrigin>>,
 }
 
+impl OwnershipFlowState {
+    /// Takes over the moves of `back` for the bindings that `outer` accepts and
+    /// tells whether any of them is new.
+    pub(crate) fn carry_moves(&mut self, back: &Self, outer: impl Fn(SymbolId) -> bool) -> bool {
+        let mut carried = false;
+        for (symbol, origin) in back.moved_bindings.iter().filter(|(id, _)| outer(**id)) {
+            if !self.moved_bindings.contains_key(symbol) {
+                self.moved_bindings.insert(*symbol, origin.clone());
+                if let Some(kind) = back.eventual_moves.get(symbol) {
+                    self.eventual_moves.insert(*symbol, *kind);
+                }
+                carried = true;
+            }
+        }
+        for (symbol, fields) in back.moved_fields.iter().filter(|(id, _)| outer(**id)) {
+            let known = self.moved_fields.entry(*symbol).or_default();
+            for (field, origin) in fields {
+                if !known.contains_key(field) {
+                    known.insert(field.clone(), origin.clone());
+                    carried = true;
+                }
+            }
+        }
+        carried
+    }
+
+    /// Takes over the loans that `back` has given back.
+    pub(crate) fn carry_returned_borrows(&mut self, back: &Self) {
+        for (binding, origin) in &back.returned_borrows {
+            self.returned_borrows
+                .entry(*binding)
+                .or_insert_with(|| origin.clone());
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EventualMoveKind {
     Transfer,
@@ -411,6 +447,10 @@ pub struct TypedProgram {
     failed_bindings: BTreeSet<SymbolId>,
     /// Bindings named by a failed statement, so their ownership is unsure.
     disturbed_bindings: BTreeSet<SymbolId>,
+    /// The ownership at each `break` of the loops being checked, innermost last.
+    loop_breaks: Vec<Vec<OwnershipFlowState>>,
+    /// How many of those loops are checked with the moves of an earlier round.
+    repeated_rounds: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1424,7 +1464,65 @@ impl TypedProgram {
             failures: 0,
             failed_bindings: BTreeSet::new(),
             disturbed_bindings: BTreeSet::new(),
+            loop_breaks: Vec::new(),
+            repeated_rounds: 0,
         }
+    }
+
+    pub(crate) fn enter_loop_round(&mut self, repeated: bool) {
+        self.loop_breaks.push(Vec::new());
+        self.repeated_rounds += usize::from(repeated);
+    }
+
+    /// Ends a round and returns the ownership at each of its breaks.
+    pub(crate) fn leave_loop_round(&mut self, repeated: bool) -> Vec<OwnershipFlowState> {
+        self.repeated_rounds -= usize::from(repeated);
+        self.loop_breaks.pop().unwrap_or_default()
+    }
+
+    pub(crate) fn record_loop_break(&mut self) {
+        let flow = self.ownership_flow_state();
+        if let Some(breaks) = self.loop_breaks.last_mut() {
+            breaks.push(flow);
+        }
+    }
+
+    /// The error for a use of a binding, or of its `field`, that only fails
+    /// because an earlier round of the loop moved it.
+    pub(crate) fn repeated_move_error(
+        &self,
+        symbol: SymbolId,
+        field: Option<&str>,
+        moved: &SyntaxOrigin,
+        used: Option<SyntaxOrigin>,
+    ) -> Option<crate::TypecheckError> {
+        if self.repeated_rounds == 0 {
+            return None;
+        }
+        let declared = self.resolved.symbol(symbol)?;
+        let place = match field {
+            Some(field) => format!("{}.{field}", declared.name),
+            None => declared.name.clone(),
+        };
+        let mut error = crate::TypecheckError::with_origin(
+            crate::TypecheckErrorKind::Ownership,
+            format!(
+                "'{place}' is moved in a loop, and the next round would find it empty; give it a new value on every way back to the start of the loop, pass a copy with '[cpy]' or '[cln]', or declare it inside the loop"
+            ),
+            moved.clone(),
+        );
+        if let Some(used) = used.filter(|used| used != moved) {
+            error = error.with_related_origin(used, "used here in the next round");
+        }
+        if let Some(origin) = declared.origin.clone() {
+            error = error.with_related_origin(origin, "declared outside the loop here");
+        }
+        Some(error)
+    }
+
+    /// Drops all errors reported since `first` but the first one.
+    pub(crate) fn keep_first_error_since(&mut self, first: usize) {
+        self.reported_errors.truncate(first + 1);
     }
 
     /// Keeps an error while the checking goes on.

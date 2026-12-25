@@ -2184,6 +2184,9 @@ pub(crate) fn resolve_container_method_receiver(
     // already invalidated.
     if let Some(symbol) = symbol {
         if let Some(move_origin) = typed.moved_binding_origin(symbol).cloned() {
+            if let Some(error) = typed.repeated_move_error(symbol, None, &move_origin, None) {
+                return Err(error);
+            }
             let move_only = typed
                 .typed_symbol(symbol)
                 .and_then(|symbol| symbol.declared_type)
@@ -2200,6 +2203,12 @@ pub(crate) fn resolve_container_method_receiver(
         }
         if let Some(field) = &through_field {
             if let Some(field_origin) = typed.moved_field_origin(symbol, field).cloned() {
+                let used = None;
+                if let Some(error) =
+                    typed.repeated_move_error(symbol, Some(field), &field_origin, used)
+                {
+                    return Err(error);
+                }
                 return Err(TypecheckError::new(
                     TypecheckErrorKind::Ownership,
                     format!("use of moved field '{binding_name}.{field}'"),

@@ -89,6 +89,10 @@ pub(crate) fn type_identifier_reference(
             ));
         }
         if let Some(move_origin) = typed.moved_binding_origin(symbol).cloned() {
+            let used = origin_for(resolved, syntax_id);
+            if let Some(error) = typed.repeated_move_error(symbol, None, &move_origin, used) {
+                return Err(error);
+            }
             let eventual = typed
                 .typed_symbol(symbol)
                 .and_then(|symbol| symbol.declared_type)
@@ -159,6 +163,12 @@ pub(crate) fn type_identifier_reference(
                 .first_moved_field(symbol)
                 .map(|(field, origin)| (field.clone(), origin.clone()))
             {
+                let used = origin_for(resolved, syntax_id);
+                if let Some(error) =
+                    typed.repeated_move_error(symbol, Some(&field), &field_origin, used)
+                {
+                    return Err(error);
+                }
                 let message =
                     format!("use of partially moved binding '{name}'; field '.{field}' was moved");
                 let mut error = origin_for(resolved, syntax_id).map_or_else(

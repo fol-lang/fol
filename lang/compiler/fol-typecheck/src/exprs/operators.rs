@@ -282,7 +282,7 @@ pub(crate) fn type_binary_op(
                 "await",
                 node_origin(resolved, left),
             )?;
-            mark_awaited_eventual_binding(typed, resolved, context, left)?;
+            mark_awaited_eventual_binding(typed, resolved, left)?;
             return Ok(TypedExpr::value(value_type).with_optional_effect(
                 error_type.map(|error_type| crate::RecoverableCallEffect { error_type }),
             ));
@@ -700,6 +700,10 @@ pub(crate) fn type_pipe_or(
             origin.clone(),
             "'|| on(...)' handler",
         )?;
+        let mut continuation_flows = vec![success_flow.clone()];
+        if !fallback.is_never(typed) {
+            continuation_flows.push(typed.ownership_flow_state());
+        }
         let result = match fallback.value_type {
             Some(actual) if actual == typed.builtin_types().never => {
                 Ok(TypedExpr::value(success_type).with_optional_effect(fallback.recoverable_effect))
@@ -730,7 +734,7 @@ pub(crate) fn type_pipe_or(
                 },
             )),
         };
-        typed.restore_ownership_flow(&success_flow);
+        typed.merge_ownership_flows(&success_flow, &continuation_flows);
         return result;
     }
 
@@ -795,12 +799,11 @@ pub(crate) fn type_pipe_or(
 fn mark_awaited_eventual_binding(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,
-    context: TypeContext,
     node: &AstNode,
 ) -> Result<(), TypecheckError> {
     let AstNode::Identifier {
         syntax_id: Some(syntax_id),
-        name,
+        ..
     } = super::helpers::strip_comments(node)
     else {
         return Ok(());
@@ -811,7 +814,6 @@ fn mark_awaited_eventual_binding(
     else {
         return Ok(());
     };
-    super::bindings::reject_repeated_outer_move(resolved, context, node, symbol, name)?;
     if let Some(origin) = node_origin(resolved, node) {
         typed.mark_eventual_awaited(symbol, origin);
     }
@@ -1028,6 +1030,11 @@ pub(crate) fn type_ownership_op(
                 )
             })?;
         if let Some(move_origin) = typed.moved_binding_origin(symbol).cloned() {
+            if let Some(error) =
+                typed.repeated_move_error(symbol, None, &move_origin, Some(origin.clone()))
+            {
+                return Err(error);
+            }
             return Err(TypecheckError::with_origin(
                 TypecheckErrorKind::Ownership,
                 format!(

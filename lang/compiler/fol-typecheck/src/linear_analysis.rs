@@ -2059,7 +2059,7 @@ pro[] bad(): non = {{
         let err = check(&double_release).unwrap_err();
         assert!(
             err.iter()
-                .any(|e| e.message().contains("already been released")),
+                .any(|e| e.message().contains("use of moved binding 't'")),
             "{err:?}"
         );
 
@@ -2078,7 +2078,7 @@ pro[] bad_cond(flag: bol): non = {{
         let err = check(&conditional_break).unwrap_err();
         assert!(
             err.iter()
-                .any(|e| e.message().contains("released on some branches")),
+                .any(|e| e.message().contains("use of moved binding 't'")),
             "{err:?}"
         );
     }
@@ -2246,7 +2246,7 @@ pro[] bad_cond(): non = {{
         let err = check(&cond_source).unwrap_err();
         assert!(
             err.iter()
-                .any(|e| e.message().contains("released inside a loop")),
+                .any(|e| e.message().contains("'t' is moved in a loop")),
             "{err:?}"
         );
 
@@ -2262,7 +2262,7 @@ pro[] bad_guard(xs: vec[int]): non = {{
         let err = check(&guard_source).unwrap_err();
         assert!(
             err.iter()
-                .any(|e| e.message().contains("released inside a loop")),
+                .any(|e| e.message().contains("'t' is moved in a loop")),
             "{err:?}"
         );
     }

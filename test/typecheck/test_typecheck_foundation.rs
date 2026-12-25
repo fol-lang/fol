@@ -2697,7 +2697,7 @@ fn outer_move_only_bindings_cannot_be_transferred_from_repeating_loops() {
         errors.iter().any(|error| {
             error.kind() == TypecheckErrorKind::Ownership
                 && error.message().contains(
-                    "move-only binding 'owned' declared outside a repeating loop cannot be transferred",
+                    "'owned' is moved in a loop, and the next round would find it empty",
                 )
         }),
         "outer move-only values must not be consumed on a potentially later iteration: {errors:#?}"
@@ -2717,9 +2717,9 @@ fn outer_move_only_bindings_cannot_move_from_repeated_loop_conditions() {
          };\n",
     )]);
 
-    assert!(errors.iter().any(|error| error.message().contains(
-        "move-only binding 'owned' declared outside a repeating loop cannot be transferred"
-    )));
+    assert!(errors.iter().any(|error| error
+        .message()
+        .contains("'owned' is moved in a loop, and the next round would find it empty")));
 }
 
 #[test]
@@ -4365,9 +4365,9 @@ fn outer_eventuals_cannot_be_awaited_from_repeating_loops() {
             capability_model: TypecheckCapabilityModel::Std,
         },
     );
-    assert!(errors.iter().any(|error| error.message().contains(
-        "move-only binding 'pending' declared outside a repeating loop cannot be transferred"
-    )));
+    assert!(errors.iter().any(|error| error
+        .message()
+        .contains("'pending' is moved in a loop, and the next round would find it empty")));
 }
 
 #[test]
@@ -5266,9 +5266,9 @@ fn outer_channel_receivers_cannot_move_into_consumers_from_repeating_loops() {
             capability_model: TypecheckCapabilityModel::Std,
         },
     );
-    assert!(errors.iter().any(|error| error.message().contains(
-        "move-only binding 'channel' declared outside a repeating loop cannot be transferred"
-    )));
+    assert!(errors.iter().any(|error| error
+        .message()
+        .contains("'channel' is moved in a loop, and the next round would find it empty")));
 }
 
 #[test]

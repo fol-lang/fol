@@ -937,29 +937,32 @@ pub(crate) fn type_loop(
                 scope_id: context.scope_id,
                 ..loop_context
             };
-            let condition_raw = type_node(typed, resolved, condition_context, condition)?;
-            let condition_type = plain_value_expr(
-                typed,
-                condition_context,
-                condition_raw,
-                node_origin(resolved, condition),
-                "loop condition",
-            )?
-            .required_value("loop condition does not have a type")?;
-            ensure_assignable(
-                typed,
-                typed.builtin_types().bool_,
-                condition_type,
-                "loop condition".to_string(),
-                None,
-            )?;
-            let body_entry_flow = typed.ownership_flow_state();
-            let body_expr = type_body(typed, resolved, loop_context, body)?;
-            let mut continuation_flows = vec![body_entry_flow.clone()];
-            if !body_expr.is_never(typed) {
-                continuation_flows.push(typed.ownership_flow_state());
-            }
-            typed.merge_ownership_flows(&body_entry_flow, &continuation_flows);
+            let endless = is_true_literal(condition);
+            type_loop_rounds(typed, resolved, body_scope, endless, |typed| {
+                let condition_raw = type_node(typed, resolved, condition_context, condition)?;
+                let condition_type = plain_value_expr(
+                    typed,
+                    condition_context,
+                    condition_raw,
+                    node_origin(resolved, condition),
+                    "loop condition",
+                )?
+                .required_value("loop condition does not have a type")?;
+                ensure_assignable(
+                    typed,
+                    typed.builtin_types().bool_,
+                    condition_type,
+                    "loop condition".to_string(),
+                    None,
+                )?;
+                let tested = typed.ownership_flow_state();
+                let body_expr = type_body(typed, resolved, loop_context, body)?;
+                let back = (!body_expr.is_never(typed)).then(|| typed.ownership_flow_state());
+                Ok(LoopRound {
+                    tested,
+                    back: back.into_iter().collect(),
+                })
+            })?;
         }
         LoopCondition::Iteration {
             var,
@@ -1081,35 +1084,103 @@ pub(crate) fn type_loop(
                 direct_binding_anonymous: false,
                 discards_value: false,
             };
-            if let Some(condition) = condition.as_deref() {
-                let guard_raw = type_node(typed, resolved, loop_context, condition)?;
-                let condition_type = plain_value_expr(
-                    typed,
-                    loop_context,
-                    guard_raw,
-                    node_origin(resolved, condition),
-                    "loop guard",
-                )?
-                .required_value("loop guard does not have a type")?;
-                ensure_assignable(
-                    typed,
-                    typed.builtin_types().bool_,
-                    condition_type,
-                    "loop guard".to_string(),
-                    None,
-                )?;
-            }
-            let body_entry_flow = typed.ownership_flow_state();
-            let body_expr = type_body(typed, resolved, loop_context, body)?;
-            let mut continuation_flows = vec![body_entry_flow.clone()];
-            if !body_expr.is_never(typed) {
-                continuation_flows.push(typed.ownership_flow_state());
-            }
-            typed.merge_ownership_flows(&body_entry_flow, &continuation_flows);
+            let received = match super::helpers::strip_comments(iterable) {
+                AstNode::ChannelAccess { channel, .. } => Some(channel),
+                _ => None,
+            };
+            type_loop_rounds(typed, resolved, body_scope, false, |typed| {
+                if let Some(channel) = received {
+                    type_node(typed, resolved, context, channel)?;
+                }
+                if let Some(condition) = condition.as_deref() {
+                    let guard_raw = type_node(typed, resolved, loop_context, condition)?;
+                    let condition_type = plain_value_expr(
+                        typed,
+                        loop_context,
+                        guard_raw,
+                        node_origin(resolved, condition),
+                        "loop guard",
+                    )?
+                    .required_value("loop guard does not have a type")?;
+                    ensure_assignable(
+                        typed,
+                        typed.builtin_types().bool_,
+                        condition_type,
+                        "loop guard".to_string(),
+                        None,
+                    )?;
+                }
+                let tested = typed.ownership_flow_state();
+                let mut back = vec![tested.clone()];
+                let body_expr = type_body(typed, resolved, loop_context, body)?;
+                if !body_expr.is_never(typed) {
+                    back.push(typed.ownership_flow_state());
+                }
+                Ok(LoopRound { tested, back })
+            })?;
         }
     }
 
     Ok(TypedExpr::none())
+}
+
+/// The ownership at the edges of one round of a loop.
+struct LoopRound {
+    /// After the condition or guard, before the body.
+    tested: crate::model::OwnershipFlowState,
+    /// On each way back to the start.
+    back: Vec<crate::model::OwnershipFlowState>,
+}
+
+/// Types the rounds of a loop: one from the ownership before the loop and, when
+/// a way back to the start carries a move of an outer binding, one that starts
+/// with that move. Continues with the ownership of every way out.
+fn type_loop_rounds(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    loop_scope: fol_resolver::ScopeId,
+    endless: bool,
+    mut round: impl FnMut(&mut TypedProgram) -> Result<LoopRound, TypecheckError>,
+) -> Result<(), TypecheckError> {
+    let mut start = typed.ownership_flow_state();
+    let failures = typed.failure_count();
+    typed.enter_loop_round(false);
+    let first = round(typed);
+    let mut exits = typed.leave_loop_round(false);
+    let mut last = first?;
+
+    let outer = |symbol| {
+        resolved.symbol(symbol).is_some_and(|symbol| {
+            !super::scope_is_same_or_ancestor(resolved, loop_scope, symbol.scope)
+        })
+    };
+    let mut carried = false;
+    for back in &last.back {
+        carried |= start.carry_moves(back, outer);
+    }
+    if carried && typed.failure_count() == failures {
+        let reported = typed.reported_error_count();
+        typed.restore_ownership_flow(&start);
+        typed.enter_loop_round(true);
+        let repeated = round(typed);
+        exits = typed.leave_loop_round(true);
+        typed.keep_first_error_since(reported);
+        last = repeated?;
+    }
+
+    if endless {
+        for (exit, back) in exits
+            .iter_mut()
+            .flat_map(|exit| last.back.first().map(|back| (exit, back)))
+        {
+            exit.carry_returned_borrows(back);
+        }
+    } else {
+        exits.push(last.tested.clone());
+        exits.append(&mut last.back);
+    }
+    typed.merge_ownership_flows(&last.tested, &exits);
+    Ok(())
 }
 
 pub(crate) fn type_select(
@@ -1264,7 +1335,11 @@ pub(crate) fn type_select(
         branch_flows.push(entry_flow.clone());
     }
     typed.merge_ownership_flows(&entry_flow, &branch_flows);
-    Ok(TypedExpr::none())
+    Ok(if branch_flows.is_empty() {
+        TypedExpr::value(typed.builtin_types().never)
+    } else {
+        TypedExpr::none()
+    })
 }
 
 pub(crate) fn type_return(
