@@ -1027,7 +1027,10 @@ pub(crate) fn type_ownership_op(
         if let Some(move_origin) = typed.moved_binding_origin(symbol).cloned() {
             return Err(TypecheckError::with_origin(
                 TypecheckErrorKind::Ownership,
-                "cannot borrow from an owner whose value was already moved",
+                format!(
+                    "cannot borrow from '{0}', whose value was already moved; borrow it before the move, or give '{0}' a new value first",
+                    super::bindings::owner_name(resolved, symbol)
+                ),
                 origin,
             )
             .with_related_origin(move_origin, "ownership moved here"));
@@ -1037,7 +1040,10 @@ pub(crate) fn type_ownership_op(
             if conflict.mutable || mutable {
                 return Err(TypecheckError::with_origin(
                     TypecheckErrorKind::BorrowConflict,
-                    "borrow conflicts with an active borrow of the same owner",
+                    format!(
+                        "borrow conflicts with an active borrow of the same owner '{}'",
+                        super::bindings::owner_name(resolved, symbol)
+                    ),
                     origin,
                 )
                 .with_related_origin(conflict.origin, "conflicting borrow created here"));

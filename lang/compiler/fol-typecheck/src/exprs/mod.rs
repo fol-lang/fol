@@ -1442,10 +1442,17 @@ fn type_node_with_expectation_inner(
                                 node,
                                 capture,
                                 TypecheckErrorKind::Ownership,
-                                format!(
-                                    "borrowed capture '{}[bor]' requires a clone-safe owner; use '{}[mov]' to transfer a move-only value into the task",
-                                    capture.name, capture.name
-                                ),
+                                if value_position {
+                                    format!(
+                                        "borrowed capture '{}[bor]' requires a clone-safe owner; pass '{}' to the routine value as a '[bor]' parameter instead",
+                                        capture.name, capture.name
+                                    )
+                                } else {
+                                    format!(
+                                        "borrowed capture '{}[bor]' requires a clone-safe owner; use '{}[mov]' to transfer a move-only value into the task",
+                                        capture.name, capture.name
+                                    )
+                                },
                             ));
                         }
                         if !value_position

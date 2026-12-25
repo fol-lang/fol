@@ -2900,7 +2900,7 @@ fn borrow_bindings_cannot_borrow_an_owner_after_it_moves() {
                 error.kind() == TypecheckErrorKind::Ownership
                     && error
                         .message()
-                        .contains("cannot borrow from an owner whose value was already moved")
+                        .contains("whose value was already moved")
             }),
             "borrow initializer '{initializer}' must reject a moved owner: {errors:#?}"
         );

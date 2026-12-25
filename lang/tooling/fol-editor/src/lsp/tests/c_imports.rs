@@ -38,7 +38,7 @@ const HANDLE_MISUSE_EXAMPLES: &[(&str, &str)] = &[
     ("examples/fail_v4_c_handle_double_free", "use of moved"),
     (
         "examples/fail_v4_c_handle_use_after_free",
-        "cannot borrow from an owner whose value was already moved",
+        "whose value was already moved",
     ),
     (
         "examples/fail_v4_c_handle_duplicate",

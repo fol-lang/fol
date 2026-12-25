@@ -205,7 +205,9 @@ pub(crate) fn type_field_access(
             resolved,
             object,
             TypecheckErrorKind::Ownership,
-            "nested field access through a move-only intermediate is not supported; partial moves are not supported",
+            format!(
+                "nested field access through a move-only intermediate is not supported; partial moves are not supported, so bind the part first, as in 'var[bor] part: T = owner.inner;', and read 'part.{field}'"
+            ),
         ));
     }
     let resolved_type = apparent_type_id(typed, object_type)?;
@@ -554,7 +556,7 @@ fn reject_move_only_index_result(
     if !super::bindings::ownership_moves_on_transfer(typed, result_type) {
         return Ok(());
     }
-    let message = "move-only indexed projection cannot be read; partial moves are not supported and clone-based reads would duplicate ownership";
+    let message = "move-only indexed projection cannot be read; partial moves are not supported, so take the element out with '.pop()' to use it";
     Err(node_origin(resolved, container)
         .or_else(|| node_origin(resolved, index))
         .map_or_else(

@@ -955,7 +955,10 @@ fn register_borrow_binding(
         if let Some(move_origin) = typed.moved_binding_origin(*owner).cloned() {
             return Err(TypecheckError::with_origin(
                 TypecheckErrorKind::Ownership,
-                "cannot borrow from an owner whose value was already moved",
+                format!(
+                    "cannot borrow from '{0}', whose value was already moved; borrow it before the move, or give '{0}' a new value first",
+                    owner_name(resolved, *owner)
+                ),
                 origin,
             )
             .with_related_origin(move_origin, "ownership moved here"));
@@ -1007,7 +1010,11 @@ fn register_borrow_binding(
         if let Some(conflict) = typed.register_borrow(borrow) {
             return Err(TypecheckError::with_origin(
                 TypecheckErrorKind::BorrowConflict,
-                "borrow conflicts with an active mutable borrow of the same owner",
+                format!(
+                    "borrow conflicts with an active {}borrow of the same owner '{}'",
+                    if conflict.mutable { "mutable " } else { "" },
+                    owner_name(resolved, *owner)
+                ),
                 origin,
             )
             .with_related_origin(conflict.origin, "conflicting borrow created here"));
@@ -1081,7 +1088,7 @@ fn track_identifier_transfer(
     if let Some(CheckedType::Borrowed { inner, .. }) = typed.type_table().get(actual_type) {
         if ownership_moves_on_transfer(typed, *inner) {
             let message =
-                format!("move-only value cannot be transferred out of borrow binding '{name}'");
+                format!("move-only value cannot be transferred out of borrow binding '{name}'; use it through the borrow, or move it from its owner");
             return Err(node_origin(resolved, value).map_or_else(
                 || TypecheckError::new(TypecheckErrorKind::Ownership, message.clone()),
                 |origin| {

@@ -2853,7 +2853,8 @@ fn validate_call_site_borrows(
                     return Err(TypecheckError::with_origin(
                         TypecheckErrorKind::BorrowConflict,
                         format!(
-                            "call to '{callee}' borrows an owner that already has an incompatible active borrow"
+                            "call to '{callee}' borrows '{}', which already has an incompatible active borrow",
+                            super::bindings::owner_name(resolved, owner)
                         ),
                         borrow_origin,
                     )
@@ -2922,7 +2923,8 @@ fn validate_call_site_borrows(
                         return Err(TypecheckError::with_origin(
                             TypecheckErrorKind::BorrowConflict,
                             format!(
-                                "call to '{callee}' aliases the same owner with a mutable borrow across arguments"
+                                "call to '{callee}' aliases the same owner '{}' with a mutable borrow across arguments",
+                                super::bindings::owner_name(resolved, *owner)
                             ),
                             other_origin.clone(),
                         )
