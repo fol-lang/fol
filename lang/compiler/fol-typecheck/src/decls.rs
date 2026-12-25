@@ -744,21 +744,6 @@ fn lower_top_level_declaration(
                         type_args,
                     });
                 }
-                // A `copy` value is duplicated with no ownership bookkeeping, so
-                // it cannot also carry custom finalization: `copy` and `fin`
-                // cannot coexist on the same type.
-                if typed
-                    .capability_claims(symbol_id)
-                    .is_some_and(|capabilities| capabilities.contains("fin"))
-                {
-                    typed.record_fin_type(type_id);
-                }
-                if typed
-                    .capability_claims(symbol_id)
-                    .is_some_and(|capabilities| capabilities.contains("lin"))
-                {
-                    typed.record_lin_type(type_id);
-                }
                 // `lin` is must-consume-exactly-once, so a duplicate would
                 // create a second obligation nothing tracks. `fin` is
                 // deliberately *not* excluded: it supplies the finalizer that
@@ -795,6 +780,9 @@ fn lower_top_level_declaration(
                         }
                     }
                 }
+                // A `copy` value is duplicated with no ownership bookkeeping, so
+                // it cannot also carry custom finalization: `copy` and `fin`
+                // cannot coexist on the same type.
                 if let Some(capabilities) = typed.capability_claims(symbol_id) {
                     if capabilities.contains("copy") && capabilities.contains("fin") {
                         let message =
@@ -2895,8 +2883,8 @@ pub(crate) fn type_satisfies_capability(
             _ => true,
         });
     }
-    let claims_fin = typed.type_resolves_to_fin(apparent);
-    let claims_lin = typed.type_resolves_to_lin(apparent);
+    let claims_fin = typed.type_resolves_to_fin(type_id);
+    let claims_lin = typed.type_resolves_to_lin(type_id);
     Ok(match capability {
         "copy" => {
             !claims_lin
@@ -5887,7 +5875,7 @@ fn type_is_known_non_copy_inner(
     visiting: &mut std::collections::BTreeSet<CheckedTypeId>,
 ) -> Result<bool, TypecheckError> {
     let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
-    if typed.type_resolves_to_fin(apparent) || typed.type_resolves_to_lin(apparent) {
+    if typed.type_resolves_to_fin(type_id) || typed.type_resolves_to_lin(type_id) {
         return Ok(true);
     }
     if !visiting.insert(apparent) {
@@ -6095,7 +6083,7 @@ fn type_is_known_non_thread_safe(
     type_id: CheckedTypeId,
 ) -> Result<bool, TypecheckError> {
     let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
-    if typed.type_resolves_to_fin(apparent) {
+    if typed.type_resolves_to_fin(type_id) {
         return Ok(true);
     }
     Ok(match typed.type_table().get(apparent) {
@@ -6141,7 +6129,7 @@ pub(crate) fn type_is_known_non_clone(
     type_id: CheckedTypeId,
 ) -> Result<bool, TypecheckError> {
     let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
-    if typed.type_resolves_to_fin(apparent) || typed.type_resolves_to_lin(apparent) {
+    if typed.type_resolves_to_fin(type_id) || typed.type_resolves_to_lin(type_id) {
         return Ok(true);
     }
     Ok(matches!(

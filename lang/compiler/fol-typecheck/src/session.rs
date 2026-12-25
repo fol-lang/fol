@@ -676,25 +676,17 @@ impl TypecheckSession {
             }
             // A foreign handle's identity is its alias and domain, both of
             // which travel with the type, so importing one is re-interning it.
-            // The `lin` claim travels too: the obligation belongs to the type,
-            // not to the package that happened to declare it.
             CheckedType::ForeignHandle {
                 alias,
                 domain,
                 released,
-            } => {
-                let interned = target_program
-                    .type_table_mut()
-                    .intern(CheckedType::ForeignHandle {
-                        alias,
-                        domain,
-                        released,
-                    });
-                if released {
-                    target_program.record_lin_type(interned);
-                }
-                interned
-            }
+            } => target_program
+                .type_table_mut()
+                .intern(CheckedType::ForeignHandle {
+                    alias,
+                    domain,
+                    released,
+                }),
             CheckedType::Declared {
                 symbol,
                 name,
@@ -1231,12 +1223,6 @@ impl TypecheckSession {
             }
         };
 
-        if source_program.type_claims_lin(source_type_id) {
-            target_program.record_lin_type(translated);
-        }
-        if source_program.type_claims_fin(source_type_id) {
-            target_program.record_fin_type(translated);
-        }
         imported_cache.insert((source_identity.clone(), source_type_id), translated);
         Ok(translated)
     }

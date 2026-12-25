@@ -597,8 +597,8 @@ fn translate_checked_type(
                 {
                     if let Some(LoweredType::Record {
                         fields,
-                        finalized,
                         nominal: None,
+                        ..
                     }) = lowered_types.get(lowered).cloned()
                     {
                         let mut lowered_args = Vec::new();
@@ -617,7 +617,7 @@ fn translate_checked_type(
                             .unwrap_or_else(|| package_identity.canonical_root.clone());
                         lowered = lowered_types.intern(LoweredType::Record {
                             fields,
-                            finalized,
+                            finalized: program.type_resolves_to_fin(checked_type_id),
                             nominal: Some(format!("{declaring_root}::{name}")),
                         });
                         if !lowered_args.is_empty() {
@@ -688,13 +688,13 @@ fn translate_checked_type(
             match lowered_types.get(lowered) {
                 Some(LoweredType::Record {
                     fields,
-                    finalized,
                     nominal: None,
+                    ..
                 }) => {
-                    let (fields, finalized) = (fields.clone(), *finalized);
+                    let fields = fields.clone();
                     lowered_types.intern(LoweredType::Record {
                         fields,
-                        finalized,
+                        finalized: program.type_resolves_to_fin(checked_type_id),
                         // Key on the package that *declares* the type, not the
                         // one doing the lowering: an imported record must come
                         // out as the same type in every package that sees it.
@@ -937,12 +937,11 @@ fn translate_checked_type(
                     .map(|lowered_field_type| (field_name, lowered_field_type))
                 })
                 .collect::<Result<BTreeMap<_, _>, _>>()?;
-            let finalized = program.type_resolves_to_fin(checked_type_id);
             // Structural on its own; the declaring name is attached by the
             // `Declared` arm, which is the only place that knows it.
             lowered_types.intern(LoweredType::Record {
                 fields,
-                finalized,
+                finalized: false,
                 nominal: None,
             })
         }

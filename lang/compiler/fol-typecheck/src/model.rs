@@ -381,15 +381,8 @@ pub struct TypedProgram {
     /// `fun f(T: copy)(...)`). Verified against the actual type at every call
     /// site (V3_MEM §4.1).
     generic_capability_constraints: BTreeMap<SymbolId, std::collections::BTreeSet<String>>,
-    /// Record/entry type ids whose declaration claims custom finalization
-    /// (`fin`). Kept keyed by CheckedTypeId so containment checks (e.g. rejecting
-    /// a top-level `fin` value) do not need to reverse a type back to its symbol.
-    fin_types: std::collections::BTreeSet<CheckedTypeId>,
-    /// Type ids whose declaration claims the linear capability (`lin`): a value
-    /// that must be consumed exactly once on every path. Kept separate from
-    /// `fin_types` because the two are opposites -- `fin` is consumed at most
-    /// once and implicitly, `lin` exactly once and explicitly.
-    lin_types: std::collections::BTreeSet<CheckedTypeId>,
+    /// Whether any declaration claims custom finalization (`fin`).
+    has_fin_types: bool,
     /// The header of every exec `log`, by its routine symbol.
     log_signatures: BTreeMap<SymbolId, crate::logic::LogSignature>,
     /// The dependency relation each mounted `log` or `con` relation stands
@@ -845,10 +838,16 @@ impl TypedProgram {
 
     /// Record a compiler-owned capability standard claimed by a type.
     pub(crate) fn record_capability_claim(&mut self, type_symbol: SymbolId, capability: String) {
-        self.capability_claims
+        let finalized = capability == "fin";
+        let added = self
+            .capability_claims
             .entry(type_symbol)
             .or_default()
             .insert(capability);
+        if added {
+            self.has_fin_types |= finalized;
+            self.invalidate_type_query_caches();
+        }
     }
 
     /// The compiler-owned capability standards a type declaration claims.
@@ -878,21 +877,25 @@ impl TypedProgram {
         self.generic_capability_constraints.get(&generic_symbol)
     }
 
-    /// Record that a type (by its checked id) claims custom finalization.
-    pub(crate) fn record_fin_type(&mut self, type_id: CheckedTypeId) {
-        if self.fin_types.insert(type_id) {
-            self.invalidate_type_query_caches();
-        }
-    }
-
     /// Whether any type in this program claims custom finalization.
     pub fn has_fin_types(&self) -> bool {
-        !self.fin_types.is_empty()
+        self.has_fin_types
     }
 
     /// Whether the type's own declaration claims `fin` (non-transitive, exact id).
     pub fn type_claims_fin(&self, type_id: CheckedTypeId) -> bool {
-        self.fin_types.contains(&type_id)
+        self.declaration_claims(type_id, "fin")
+    }
+
+    /// Whether `type_id` names a declaration that claims `capability`.
+    fn declaration_claims(&self, type_id: CheckedTypeId, capability: &str) -> bool {
+        let Some(crate::CheckedType::Declared { symbol, .. }) = self.type_table().get(type_id)
+        else {
+            return false;
+        };
+        self.capability_claims
+            .get(symbol)
+            .is_some_and(|claims| claims.contains(capability))
     }
 
     /// Whether `type_id` resolves to a `fin`-claiming type after peeling
@@ -900,7 +903,7 @@ impl TypedProgram {
     /// underlying declaration. A binding or receiver type is often a `Declared`
     /// reference rather than the interned record id recorded at declaration.
     pub fn type_resolves_to_fin(&self, type_id: CheckedTypeId) -> bool {
-        if self.fin_types.is_empty() {
+        if !self.has_fin_types {
             return false;
         }
         fn resolve(program: &TypedProgram, type_id: CheckedTypeId, depth: u8) -> bool {
@@ -927,13 +930,6 @@ impl TypedProgram {
         resolve(self, type_id, 0)
     }
 
-    /// Record that a type claims the linear capability.
-    pub(crate) fn record_lin_type(&mut self, type_id: CheckedTypeId) {
-        if self.lin_types.insert(type_id) {
-            self.invalidate_type_query_caches();
-        }
-    }
-
     /// Whether the type's own declaration claims `lin` (non-transitive).
     ///
     /// A foreign handle is linear *structurally*, not by a recorded claim.
@@ -948,7 +944,7 @@ impl TypedProgram {
         {
             return *released;
         }
-        self.lin_types.contains(&type_id)
+        self.declaration_claims(type_id, "lin")
     }
 
     /// Whether `type_id` resolves to a `lin`-claiming type after peeling owned
@@ -1384,8 +1380,7 @@ impl TypedProgram {
             deferred_transfer_conflict: None,
             capability_claims: BTreeMap::new(),
             generic_capability_constraints: BTreeMap::new(),
-            fin_types: std::collections::BTreeSet::new(),
-            lin_types: std::collections::BTreeSet::new(),
+            has_fin_types: false,
             log_signatures: BTreeMap::new(),
             imported_relations: BTreeMap::new(),
             logic_queries: BTreeMap::new(),
