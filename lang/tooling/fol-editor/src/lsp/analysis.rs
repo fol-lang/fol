@@ -281,7 +281,23 @@ fn analyze_document_in_roots(
             .filter(|diagnostic| diagnostic_targets_path(diagnostic, analyzed_document_path))
             .map(diagnostic_to_lsp)
             .collect::<Vec<_>>();
+        let resolver_config = || {
+            let package_store_root = package_root.join(".fol/pkg");
+            ResolverConfig {
+                std_root: None,
+                package_store_root: package_store_root
+                    .is_dir()
+                    .then(|| package_store_root.to_string_lossy().to_string()),
+                c_imports: c_imports.clone(),
+                allowed_std_submodules: None,
+            }
+        };
         if !parser_lsp_diags.is_empty() {
+            let incomplete = pre_prepared.and_then(|prepared| {
+                Resolver::new()
+                    .resolve_prepared_workspace_with_config(prepared, resolver_config())
+                    .ok()
+            });
             return Ok(SemanticSnapshot {
                 source_analysis_root: mapping.analysis_root.clone(),
                 analyzed_analysis_root: analyzed_analysis_root.to_path_buf(),
@@ -294,7 +310,7 @@ fn analyze_document_in_roots(
                 fol_model_scope_unresolved: mapping.fol_model_scope_unresolved,
                 compiler_diagnostics: parser_diags,
                 diagnostics: parser_lsp_diags,
-                resolved_workspace: None,
+                resolved_workspace: incomplete,
                 typed_workspace: None,
                 c_imports,
                 proof_input: None,
@@ -334,7 +350,7 @@ fn analyze_document_in_roots(
 
         #[cfg(test)]
         LOAD_DIRECTORY_PACKAGE_CALLS.with(|cell| cell.set(cell.get() + 1));
-        let prepared = match pre_prepared {
+        let prepared = match pre_prepared.filter(|_| parser_diags.is_empty()) {
             Some(prepared) => prepared,
             None => match prepare_analysis_entry_package(source_scope, formal_package_root) {
                 Ok(prepared) => prepared,
@@ -380,57 +396,47 @@ fn analyze_document_in_roots(
             },
         };
 
-        let package_store_root = package_root.join(".fol/pkg");
         let mut resolver = Resolver::new();
         #[cfg(test)]
         RESOLVE_WORKSPACE_CALLS.with(|cell| cell.set(cell.get() + 1));
-        let resolved = match resolver.resolve_prepared_workspace_with_config(
-            prepared,
-            ResolverConfig {
-                std_root: None,
-                package_store_root: package_store_root
-                    .is_dir()
-                    .then(|| package_store_root.to_string_lossy().to_string()),
-                c_imports: c_imports.clone(),
-                allowed_std_submodules: None,
-            },
-        ) {
-            Ok(resolved) => resolved,
-            Err(errors) => {
-                let diagnostics = errors
-                    .iter()
-                    .map(|error| error.to_diagnostic())
-                    .collect::<Vec<_>>();
-                return Ok(SemanticSnapshot {
-                    source_analysis_root: mapping.analysis_root.clone(),
-                    analyzed_analysis_root: analyzed_analysis_root.to_path_buf(),
-                    analyzed_path: Some(analyzed_document_path.to_path_buf()),
-                    analyzed_package_root: analyzed_package_root.map(Path::to_path_buf),
-                    source_document_path: mapping.document_path.clone(),
-                    source_package_root: mapping.package_root.clone(),
-                    active_fol_model: mapping.active_fol_model,
-                    active_internal_standard_aliases: mapping
-                        .active_internal_standard_aliases
-                        .clone(),
-                    fol_model_scope_unresolved: mapping.fol_model_scope_unresolved,
-                    compiler_diagnostics: diagnostics.clone(),
-                    diagnostics: diagnostics
+        let resolved =
+            match resolver.resolve_prepared_workspace_with_config(prepared, resolver_config()) {
+                Ok(resolved) => resolved,
+                Err(errors) => {
+                    let diagnostics = errors
                         .iter()
-                        .filter(|diagnostic| {
-                            diagnostic_targets_path(diagnostic, analyzed_document_path)
-                        })
-                        .map(diagnostic_to_lsp)
-                        .collect(),
-                    resolved_workspace: None,
-                    typed_workspace: None,
-                    c_imports,
-                    proof_input: None,
-                    proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
-                    span_index: std::sync::OnceLock::new(),
-                    asm_snapshot: None,
-                });
-            }
-        };
+                        .map(|error| error.to_diagnostic())
+                        .collect::<Vec<_>>();
+                    return Ok(SemanticSnapshot {
+                        source_analysis_root: mapping.analysis_root.clone(),
+                        analyzed_analysis_root: analyzed_analysis_root.to_path_buf(),
+                        analyzed_path: Some(analyzed_document_path.to_path_buf()),
+                        analyzed_package_root: analyzed_package_root.map(Path::to_path_buf),
+                        source_document_path: mapping.document_path.clone(),
+                        source_package_root: mapping.package_root.clone(),
+                        active_fol_model: mapping.active_fol_model,
+                        active_internal_standard_aliases: mapping
+                            .active_internal_standard_aliases
+                            .clone(),
+                        fol_model_scope_unresolved: mapping.fol_model_scope_unresolved,
+                        compiler_diagnostics: diagnostics.clone(),
+                        diagnostics: diagnostics
+                            .iter()
+                            .filter(|diagnostic| {
+                                diagnostic_targets_path(diagnostic, analyzed_document_path)
+                            })
+                            .map(diagnostic_to_lsp)
+                            .collect(),
+                        resolved_workspace: None,
+                        typed_workspace: None,
+                        c_imports,
+                        proof_input: None,
+                        proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
+                        span_index: std::sync::OnceLock::new(),
+                        asm_snapshot: None,
+                    });
+                }
+            };
 
         let mut typechecker = Typechecker::with_config(TypecheckConfig {
             capability_model: if mapping.fol_model_scope_unresolved {
@@ -782,20 +788,13 @@ fn parse_directory_with_prepared_entry(
     let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
     let mut parser = AstParser::new();
 
-    match parser.parse_package(&mut lexer) {
-        Ok(syntax) => Ok((
-            Vec::new(),
-            Some(PreparedPackage::new(
-                PackageIdentity {
-                    source_kind: PackageSourceKind::Entry,
-                    canonical_root: canonical_root.to_string_lossy().to_string(),
-                    display_name,
-                },
-                syntax,
-            )),
-        )),
-        Err(diagnostics) => Ok((diagnostics, None)),
-    }
+    let (syntax, diagnostics) = parser.parse_incomplete_package(&mut lexer);
+    let identity = PackageIdentity {
+        source_kind: PackageSourceKind::Entry,
+        canonical_root: canonical_root.to_string_lossy().to_string(),
+        display_name,
+    };
+    Ok((diagnostics, Some(PreparedPackage::new(identity, syntax))))
 }
 
 pub(super) fn parse_directory_diagnostics(root: &Path) -> EditorResult<Vec<Diagnostic>> {
