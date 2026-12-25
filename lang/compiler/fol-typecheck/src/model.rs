@@ -303,6 +303,15 @@ impl OwnershipFlowState {
     }
 }
 
+/// How a binding was consumed, where that tells how to keep it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MoveWay {
+    /// The `on` arm of a `when` over the binding took its payload.
+    Opened,
+    /// An explicit `[mov]` of the binding.
+    Stated,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EventualMoveKind {
     Transfer,
@@ -400,6 +409,7 @@ pub struct TypedProgram {
     /// finite-layout diagnostic. Transient — empty outside active lowering.
     active_instantiations: std::collections::BTreeSet<CheckedTypeId>,
     moved_bindings: BTreeMap<SymbolId, SyntaxOrigin>,
+    move_ways: Vec<(SyntaxOrigin, MoveWay)>,
     moved_fields: BTreeMap<SymbolId, BTreeMap<String, SyntaxOrigin>>,
     eventual_moves: BTreeMap<SymbolId, EventualMoveKind>,
     recoverable_eventual_obligations: BTreeMap<SymbolId, RecoverableEventualObligation>,
@@ -1090,6 +1100,20 @@ impl TypedProgram {
         self.eventual_moves.get(&symbol).copied()
     }
 
+    /// Notes how the move at `origin` consumes its binding.
+    pub(crate) fn note_move_way(&mut self, origin: SyntaxOrigin, way: MoveWay) {
+        if self.move_way(&origin) != Some(way) {
+            self.move_ways.push((origin, way));
+        }
+    }
+
+    pub(crate) fn move_way(&self, origin: &SyntaxOrigin) -> Option<MoveWay> {
+        self.move_ways
+            .iter()
+            .find(|(noted, _)| noted == origin)
+            .map(|(_, way)| *way)
+    }
+
     pub fn moved_binding_origin(&self, symbol: SymbolId) -> Option<&SyntaxOrigin> {
         self.moved_bindings.get(&symbol)
     }
@@ -1434,6 +1458,7 @@ impl TypedProgram {
             record_layouts: BTreeMap::new(),
             entry_layouts: BTreeMap::new(),
             moved_bindings: BTreeMap::new(),
+            move_ways: Vec::new(),
             moved_fields: BTreeMap::new(),
             eventual_moves: BTreeMap::new(),
             recoverable_eventual_obligations: BTreeMap::new(),
@@ -1504,10 +1529,15 @@ impl TypedProgram {
             Some(field) => format!("{}.{field}", declared.name),
             None => declared.name.clone(),
         };
+        let keep = match field {
+            Some(_) => None,
+            None => crate::exprs::helpers::way_to_keep(self, symbol, moved),
+        };
+        let keep = keep.map_or_else(String::new, |keep| format!(" {keep},"));
         let mut error = crate::TypecheckError::with_origin(
             crate::TypecheckErrorKind::Ownership,
             format!(
-                "'{place}' is moved in a loop, and the next round would find it empty; give it a new value on every way back to the start of the loop, pass a copy with '[cpy]' or '[cln]', or declare it inside the loop"
+                "'{place}' is moved in a loop, and the next round would find it empty; give it a new value on every way back to the start of the loop,{keep} or declare it inside the loop"
             ),
             moved.clone(),
         );

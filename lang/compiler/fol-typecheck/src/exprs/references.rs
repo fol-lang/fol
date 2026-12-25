@@ -113,22 +113,7 @@ pub(crate) fn type_identifier_reference(
                 }
                 None if eventual => format!("use of moved eventual binding '{name}'"),
                 None if channel => format!("use of moved channel receiver binding '{name}'"),
-                None => {
-                    // A move-only binding (heap-owned `@var`, pointer, ...) keeps
-                    // the "heap-owned" wording; a copy-safe binding invalidated by
-                    // an explicit `[mov]` (V3_MEM §2.1) uses the generic form.
-                    let move_only = typed
-                        .typed_symbol(symbol)
-                        .and_then(|symbol| symbol.declared_type)
-                        .is_some_and(|type_id| {
-                            super::bindings::ownership_moves_on_transfer(typed, type_id)
-                        });
-                    if move_only {
-                        format!("use of moved heap-owned binding '{name}'")
-                    } else {
-                        format!("use of moved binding '{name}'")
-                    }
-                }
+                None => super::helpers::moved_binding_message(typed, symbol, name, &move_origin),
             };
             let mut error = origin_for(resolved, syntax_id).map_or_else(
                 || TypecheckError::new(TypecheckErrorKind::Ownership, message.clone()),

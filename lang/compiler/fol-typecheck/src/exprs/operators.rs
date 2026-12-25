@@ -1189,6 +1189,7 @@ pub(crate) fn type_ownership_op(
                             "task borrow created here",
                         ));
                     }
+                    typed.note_move_way(origin.clone(), crate::model::MoveWay::Stated);
                     typed.mark_binding_moved(symbol, origin);
                 }
             }
@@ -1591,7 +1592,7 @@ pub(crate) fn type_unary_op(
 
 /// The generic parameter's name when it does not promise `capability`. `clone`
 /// is satisfied by either bound, since anything copyable also clones.
-fn generic_parameter_missing_capability(
+pub(super) fn generic_parameter_missing_capability(
     typed: &TypedProgram,
     type_id: crate::CheckedTypeId,
     capability: &str,

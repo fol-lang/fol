@@ -193,6 +193,12 @@ pub(crate) fn type_when(
                 };
                 let body_entry_flow = typed.ownership_flow_state();
                 if moves && !viewed {
+                    if let (AstNode::Identifier { .. }, Some(origin)) = (
+                        super::helpers::strip_comments(expr),
+                        node_origin(resolved, expr),
+                    ) {
+                        typed.note_move_way(origin, crate::model::MoveWay::Opened);
+                    }
                     super::bindings::track_value_transfer(
                         typed,
                         resolved,

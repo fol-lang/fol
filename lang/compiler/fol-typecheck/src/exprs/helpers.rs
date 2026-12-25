@@ -597,6 +597,69 @@ pub(crate) fn crossing_blocker(
     find(typed, type_id, &mut BTreeSet::new())
 }
 
+/// The operator that makes a second value of `type_id`, if the type allows one.
+fn duplicate_operator(typed: &TypedProgram, type_id: CheckedTypeId) -> Option<&'static str> {
+    use super::operators::generic_parameter_missing_capability as missing;
+    if typed.type_resolves_to_lin(type_id) {
+        return None;
+    }
+    let copies = missing(typed, type_id, "copy").is_none()
+        && crate::decls::type_lacks_copy(typed, type_id) == Ok(false)
+        && crate::decls::type_is_nominal_aggregate_lacking_copy(typed, type_id) == Ok(false);
+    let clones = missing(typed, type_id, "clone").is_none()
+        && crate::decls::type_lacks_clone(typed, type_id) == Ok(false);
+    copies.then_some("[cpy]").or(clones.then_some("[cln]"))
+}
+
+/// What to write at the move at `origin` so that `symbol` keeps its value.
+pub(crate) fn way_to_keep(
+    typed: &TypedProgram,
+    symbol: SymbolId,
+    origin: &SyntaxOrigin,
+) -> Option<String> {
+    let name = super::bindings::owner_name(typed.resolved(), symbol);
+    match typed.move_way(origin)? {
+        crate::model::MoveWay::Opened => {
+            Some(format!("only look at the value with 'when ([bor]{name})'"))
+        }
+        crate::model::MoveWay::Stated => {
+            let declared = typed.typed_symbol(symbol)?.declared_type?;
+            let operator = duplicate_operator(typed, declared)?;
+            Some(format!("pass '{operator}{name}' instead of '[mov]{name}'"))
+        }
+    }
+}
+
+/// The message for a use of `symbol` after the move at `origin`.
+pub(crate) fn moved_binding_message(
+    typed: &TypedProgram,
+    symbol: SymbolId,
+    name: &str,
+    origin: &SyntaxOrigin,
+) -> String {
+    let on_heap = typed
+        .typed_symbol(symbol)
+        .and_then(|symbol| symbol.declared_type)
+        .and_then(|type_id| typed.type_table().get(type_id))
+        .is_some_and(|found| {
+            matches!(
+                found,
+                CheckedType::Owned { .. }
+                    | CheckedType::Pointer {
+                        shared: false,
+                        weak: false,
+                        raw: false,
+                        ..
+                    }
+            )
+        });
+    let kind = if on_heap { "heap-owned " } else { "" };
+    match way_to_keep(typed, symbol, origin) {
+        Some(keep) => format!("use of moved {kind}binding '{name}'; to keep it, {keep}"),
+        None => format!("use of moved {kind}binding '{name}'"),
+    }
+}
+
 /// Whether `type_id` stores a `fin` value *inside* another value — a record
 /// field, container element, shell payload or type argument — as opposed to
 /// being the finalized value itself. Finalization is registered per directly
@@ -2187,17 +2250,7 @@ pub(crate) fn resolve_container_method_receiver(
             if let Some(error) = typed.repeated_move_error(symbol, None, &move_origin, None) {
                 return Err(error);
             }
-            let move_only = typed
-                .typed_symbol(symbol)
-                .and_then(|symbol| symbol.declared_type)
-                .is_some_and(|type_id| {
-                    super::bindings::ownership_moves_on_transfer(typed, type_id)
-                });
-            let message = if move_only {
-                format!("use of moved heap-owned binding '{binding_name}'")
-            } else {
-                format!("use of moved binding '{binding_name}'")
-            };
+            let message = moved_binding_message(typed, symbol, &binding_name, &move_origin);
             return Err(TypecheckError::new(TypecheckErrorKind::Ownership, message)
                 .with_related_origin(move_origin, "ownership moved here"));
         }
