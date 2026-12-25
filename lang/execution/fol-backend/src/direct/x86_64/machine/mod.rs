@@ -11,6 +11,8 @@ mod bounds;
 mod bytes;
 mod carry;
 mod check;
+#[cfg(test)]
+mod choices;
 mod code;
 mod copies;
 mod count;
@@ -21,6 +23,7 @@ mod equal;
 mod fold;
 mod frame;
 mod inline;
+mod keep;
 mod multiply;
 mod pack;
 mod passes;
@@ -300,6 +303,7 @@ pub fn optimize(
         check::keeps_values(&code, &homes),
         "a register was given out twice"
     );
+    keep::keep(&mut code, &mut homes, &often, slots);
     recall::recall(&mut code, &mut homes, slots);
     frame::drop_dead(&mut code);
     copies::forward(&mut code, &mut homes);
