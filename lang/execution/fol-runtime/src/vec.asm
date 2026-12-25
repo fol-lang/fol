@@ -57,6 +57,12 @@ msg_truncate:
 
 // Makes room for a nonzero number of additional elements.
 .export fn __fol_rt_vec_grow(vec: ptr, additional: u64, elem_size: u64, elem_align: u64) -> void {
+    mov rax, [$vec + 16]
+    sub rax, [$vec + 8]
+    cmp rax, $additional
+    jb .full
+    ret
+.full:
     push rbx; push r12; push r13; push r14; push r15
     mov rbx, $vec
     mov r12, $elem_size
@@ -65,8 +71,6 @@ msg_truncate:
     add rax, $additional
     jc .overflow
     mov r14, [rbx + 16]
-    cmp rax, r14
-    jbe .done
     test r12, r12
     jnz .sized
     mov [rbx + 16], rax
