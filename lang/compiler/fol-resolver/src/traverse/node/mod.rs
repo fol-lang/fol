@@ -1184,17 +1184,13 @@ fn traverse_node_inner(
                 }
             }
             with_ghost_depth(session, node.is_erased_declaration(), |session| {
-                for generic in generics {
-                    for constraint in &generic.constraints {
-                        types::resolve_type_reference(
-                            session,
-                            program,
-                            source_unit_id,
-                            type_scope,
-                            constraint,
-                        )?;
-                    }
-                }
+                types::resolve_generic_bounds(
+                    session,
+                    program,
+                    source_unit_id,
+                    type_scope,
+                    generics,
+                )?;
                 for contract in explicit_contracts {
                     types::resolve_contract_reference(
                         session,

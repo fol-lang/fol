@@ -330,16 +330,13 @@ pub fn traverse_named_routine(
         .cloned();
 
     insert_generic_symbols(program, source_unit_id, routine_scope, generics)?;
-    for generic in generics {
-        for constraint in &generic.constraints {
-            if super::types::constraint_is_capability_standard(constraint) {
-                continue;
-            }
-            let constraint = fol_parser::ast::declared_standard_of_constraint(constraint)
-                .unwrap_or_else(|| constraint.clone());
-            resolve_type_reference(session, program, source_unit_id, routine_scope, &constraint)?;
-        }
-    }
+    super::types::resolve_generic_bounds(
+        session,
+        program,
+        source_unit_id,
+        routine_scope,
+        generics,
+    )?;
     if let Some(receiver_type) = receiver_type {
         resolve_type_reference(
             session,

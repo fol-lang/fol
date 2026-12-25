@@ -188,6 +188,25 @@ pub fn constraint_is_capability_standard(constraint: &FolType) -> bool {
     false
 }
 
+/// Resolves the declared standards that bound the parameters in `generics`.
+pub fn resolve_generic_bounds(
+    session: &mut ResolverSession,
+    program: &mut ResolvedProgram,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    generics: &[fol_parser::ast::Generic],
+) -> Result<(), ResolverError> {
+    for constraint in generics.iter().flat_map(|generic| &generic.constraints) {
+        if constraint_is_capability_standard(constraint) {
+            continue;
+        }
+        let constraint = fol_parser::ast::declared_standard_of_constraint(constraint)
+            .unwrap_or_else(|| constraint.clone());
+        resolve_type_reference(session, program, source_unit_id, scope_id, &constraint)?;
+    }
+    Ok(())
+}
+
 pub fn resolve_contract_reference(
     session: &mut ResolverSession,
     program: &mut ResolvedProgram,
