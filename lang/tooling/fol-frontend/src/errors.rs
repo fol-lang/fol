@@ -154,7 +154,7 @@ impl From<fol_package::BuildEvaluationError> for FrontendError {
             kind: FrontendErrorKind::InvalidInput,
             message: error.to_string(),
             notes: Vec::new(),
-            diagnostics: vec![error.to_diagnostic()],
+            diagnostics: error.diagnostics(),
             process_exit_code: None,
         }
     }

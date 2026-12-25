@@ -159,31 +159,11 @@ fn parse_build_module_file(path: &Path) -> Result<ParsedPackage, BuildEvaluation
     let mut lexer = Elements::init(&mut stream);
     let mut parser = fol_parser::ast::AstParser::new();
     parser.parse_package(&mut lexer).map_err(|diagnostics| {
-        parse_failure(
-            format!("build module '{}'", path.display()),
-            diagnostics.first(),
+        BuildEvaluationError::from_syntax(
+            &format!("build module '{}'", path.display()),
+            diagnostics,
         )
     })
-}
-
-fn parse_failure(
-    subject: String,
-    first: Option<&fol_diagnostics::Diagnostic>,
-) -> BuildEvaluationError {
-    let message = first.map_or("unknown parse error", |diagnostic| &diagnostic.message);
-    let origin = first
-        .and_then(|diagnostic| diagnostic.primary_location())
-        .map(|location| SyntaxOrigin {
-            file: location.file.as_deref().map(Into::into),
-            line: location.line,
-            column: location.column,
-            length: location.length.unwrap_or(1),
-        });
-    BuildEvaluationError::new(
-        BuildEvaluationErrorKind::InvalidInput,
-        format!("{subject} failed to parse: {message}"),
-    )
-    .or_origin(origin)
 }
 
 fn resolve_local_build_module_files(
@@ -507,9 +487,9 @@ impl BuildBodyExecutor {
         let mut lexer = Elements::init(&mut stream);
         let mut parser = fol_parser::ast::AstParser::new();
         let parsed = parser.parse_package(&mut lexer).map_err(|diagnostics| {
-            parse_failure(
-                format!("build file '{}'", build_path.display()),
-                diagnostics.first(),
+            BuildEvaluationError::from_syntax(
+                &format!("build file '{}'", build_path.display()),
+                diagnostics,
             )
         })?;
 
