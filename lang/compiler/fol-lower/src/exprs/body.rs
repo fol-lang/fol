@@ -322,8 +322,11 @@ fn lower_sequence(
         cursor.begin_statement();
     }
     cursor.taken_value = None;
+    if cursor.current_block_terminated()? {
+        final_value = None;
+    }
     if let (Some(value), Some(expected)) = (final_value, taken_value) {
-        if value.recoverable_error_type.is_none() && !cursor.current_block_terminated()? {
+        if value.recoverable_error_type.is_none() {
             final_value = Some(super::containers::apply_expected_shell_wrap(
                 type_table, decl_index, cursor, expected, value,
             )?);
