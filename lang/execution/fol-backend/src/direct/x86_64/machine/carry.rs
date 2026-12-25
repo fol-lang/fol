@@ -102,9 +102,12 @@ pub fn carry(code: &mut Code) -> Result<bool, String> {
         let carrier = Carrier::new(code);
         let mut wanted: HashMap<Key, Vec<(u32, u32)>> = HashMap::default();
         let mut keys: Vec<Key> = Vec::new();
+        let mut met: HashSet<Key> = HashSet::default();
         for &block in &order.blocks {
+            met.clear();
             for (nth, event) in carrier.events[block as usize].iter().enumerate() {
-                let Some(key) = event.key.filter(|_| !event.writes) else {
+                let is_first = event.key.is_some_and(|key| met.insert(key));
+                let Some(key) = event.key.filter(|_| is_first && !event.writes) else {
                     continue;
                 };
                 if carrier.leaves(block, nth, &key) == Leaves::Untouched {

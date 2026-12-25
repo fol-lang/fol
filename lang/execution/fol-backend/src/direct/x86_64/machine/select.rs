@@ -58,7 +58,7 @@ pub fn inputs(block: &Block, pred: u32) -> Option<Vec<Val>> {
     if places.next().is_some() {
         return None;
     }
-    let phis = block.ins.iter().take_while(|ins| ins.op == Op::Phi);
+    let phis = block.ins.iter().take_while(|ins| ins.is_phi());
     phis.map(|phi| Some(phi.fixed.as_ref()?.uses.get(place)?.1))
         .collect()
 }
@@ -81,7 +81,7 @@ pub fn lower_tested(code: &mut Code) {
     let mut made = vec![(0u32, 0u32); code.values()];
     for (at, block) in code.blocks.iter().enumerate() {
         for (index, ins) in block.ins.iter().enumerate() {
-            let is_phi = ins.op == Op::Phi;
+            let is_phi = ins.is_phi();
             let inputs = ins
                 .fixed
                 .iter()

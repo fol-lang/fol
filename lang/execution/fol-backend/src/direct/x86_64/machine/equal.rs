@@ -85,7 +85,7 @@ pub fn replace_behind(
 /// Places an instruction ahead of all others in a block.
 pub fn put_first(code: &mut Code, block: u32, ins: Ins) {
     let body = &mut code.blocks[block as usize].ins;
-    let first = body.iter().take_while(|ins| ins.op == Op::Phi).count();
+    let first = body.iter().take_while(|ins| ins.is_phi()).count();
     body.insert(first, ins);
 }
 

@@ -110,7 +110,7 @@ pub fn simplify(code: &mut Code) -> bool {
     // The same constant from everywhere.
     for block in &mut code.blocks {
         // Dropped ones still stand between those that stay.
-        let last = block.ins.iter().rposition(|ins| ins.op == Op::Phi);
+        let last = block.ins.iter().rposition(|ins| ins.is_phi());
         let phis = last.map_or(0, |last| last + 1);
         let mut constants = Vec::new();
         for phi in &mut block.ins[..phis] {
@@ -259,7 +259,7 @@ impl Simplifier {
                 self.changed |= self.fold_address(mem);
             }
         }
-        if ins.op == Op::Phi {
+        if ins.is_phi() {
             self.visit_phi(ins);
             return;
         }
@@ -740,7 +740,7 @@ pub fn narrow(code: &mut Code) -> bool {
                 }
             }
             if let Some(fixed) = &ins.fixed {
-                let bits = if ins.op == Op::Phi { result } else { 64 };
+                let bits = if ins.is_phi() { result } else { 64 };
                 fixed.uses.iter().for_each(|&(_, val)| want(val, bits));
             }
         }
@@ -1230,6 +1230,19 @@ impl Places {
             .iter()
             .map(|object| object.incoming || object.pinned.is_some())
             .collect();
+        let is_piece = |ins: &Ins| {
+            let start =
+                |arg: &Arg| matches!(arg, Arg::Mem(mem) if matches!(mem.base, Base::Object(_)));
+            ins.op == Op::Lea && start(&ins.args[0])
+        };
+        if !code
+            .blocks
+            .iter()
+            .flat_map(|block| &block.ins)
+            .any(is_piece)
+        {
+            return (points, kept);
+        }
         let mut keep = |piece: Val| {
             if piece < MIXED {
                 kept[piece as usize] = true;
@@ -1518,10 +1531,7 @@ pub fn may_alias(places: &Places, one: (&Mem, u16), two: (&Mem, u16)) -> bool {
     let apart =
         || a.disp + i64::from(a_bits / 8) <= b.disp || b.disp + i64::from(b_bits / 8) <= a.disp;
     let same_index = a.index == b.index && a.scale == b.scale;
-    if places.regions.are_apart(a, b) {
-        return false;
-    }
-    match (a.base, b.base) {
+    let may_meet = match (a.base, b.base) {
         (Base::Object(x), Base::Object(y)) => x == y && !(same_index && apart()),
         (Base::Object(object), Base::Val(val)) | (Base::Val(val), Base::Object(object)) => {
             places.reaches(val, object)
@@ -1530,7 +1540,8 @@ pub fn may_alias(places: &Places, one: (&Mem, u16), two: (&Mem, u16)) -> bool {
         (Base::Symbol(x), Base::Symbol(y)) => x == y && !(same_index && apart()),
         (Base::Val(x), Base::Val(y)) if places.are_apart(x, y) => false,
         (x, y) => !(x == y && same_index && apart()),
-    }
+    };
+    may_meet && !places.regions.are_apart(a, b)
 }
 
 /// The memory that an instruction writes.
@@ -1561,6 +1572,10 @@ impl Writes {
             given: calls().filter(|ins| !moves(ins)).flat_map(given).collect(),
             moves: calls().filter(moves).cloned().collect(),
         }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.places.is_empty() && !self.calls && self.moves.is_empty()
     }
 
     fn touch(&self, code: &Code, places: &Places, mem: &Mem, bits: u16) -> bool {
@@ -1635,6 +1650,9 @@ pub fn reuse(code: &mut Code) -> bool {
     let mut known_at: Vec<Known> = vec![Vec::new(); code.blocks.len()];
     let mut changed = false;
     let mut walk: Vec<(u32, Option<usize>)> = vec![(0, None)];
+    // The last block for which each one was found to be on the way.
+    let mut met = vec![u32::MAX; code.blocks.len()];
+    let (mut open, mut on_the_way): (Vec<u32>, Vec<u32>) = (Vec::new(), Vec::new());
     while let Some((block, leave)) = walk.pop() {
         if let Some(mark) = leave {
             for (key, old) in undo.drain(mark..).rev() {
@@ -1656,21 +1674,25 @@ pub fn reuse(code: &mut Code) -> bool {
         // Forgets what the ways from the dominator to here may change.
         let preds = &code.blocks[block as usize].preds;
         if block != 0 && !(preds.len() == 1 && preds[0] == above) {
-            let mut seen = vec![block];
-            let mut open: Vec<u32> = preds.clone();
-            let mut on_the_way = Vec::new();
-            while let Some(at) = open.pop() {
-                if at == above || on_the_way.contains(&at) {
+            let mut count = 1;
+            open.clear();
+            on_the_way.clear();
+            open.extend(preds);
+            while let Some(at) = open.pop().filter(|_| !known.is_empty()) {
+                if at == above || met[at as usize] == block {
                     continue;
                 }
-                on_the_way.push(at);
-                seen.push(at);
-                if seen.len() > MOST_BLOCKS {
+                met[at as usize] = block;
+                if !writes[at as usize].is_empty() {
+                    on_the_way.push(at);
+                }
+                count += 1;
+                if count > MOST_BLOCKS {
                     break;
                 }
                 open.extend(&code.blocks[at as usize].preds);
             }
-            let few = seen.len() <= MOST_BLOCKS;
+            let few = count <= MOST_BLOCKS;
             known.retain(|(mem, bits, _)| {
                 few && !on_the_way
                     .iter()
@@ -1680,7 +1702,7 @@ pub fn reuse(code: &mut Code) -> bool {
         let mut body = std::mem::take(&mut code.blocks[block as usize].ins);
         for (at, ins) in body.iter_mut().enumerate() {
             ins.each_use_mut(|val| *val = root(&same, *val));
-            if ins.op == Op::Phi {
+            if ins.is_phi() {
                 continue;
             }
             // Loads.
@@ -1707,7 +1729,7 @@ pub fn reuse(code: &mut Code) -> bool {
                     }
                 }
             }
-            if ins.op == Op::Call {
+            if ins.op == Op::Call && !known.is_empty() {
                 let given = given(ins);
                 known.retain(|(mem, bits, _)| {
                     places.is_spared(ins, (mem, *bits)) || places.survives(code, &given, mem)
@@ -2210,7 +2232,7 @@ pub fn merge(code: &mut Code) {
     for at in 0..code.blocks.len() {
         while let Term::Jump(to) = code.blocks[at].term {
             let next = &code.blocks[to as usize];
-            let has_phi = next.ins.first().is_some_and(|ins| ins.op == Op::Phi);
+            let has_phi = next.ins.first().is_some_and(|ins| ins.is_phi());
             if to as usize == at || to == 0 || next.preds.len() != 1 || has_phi {
                 break;
             }

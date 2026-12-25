@@ -50,7 +50,7 @@ pub fn thread(code: &mut Code, ahead: bool) -> Result<bool, String> {
         let Term::Branch(..) = block.term else {
             continue;
         };
-        let phis = block.ins.iter().take_while(|ins| ins.op == Op::Phi).count();
+        let phis = block.ins.iter().take_while(|ins| ins.is_phi()).count();
         let rest = &block.ins[phis..];
         let small = rest.len() <= MOST_COPIED
             && rest
@@ -136,7 +136,7 @@ pub fn part_exits(code: &mut Code) -> Result<bool, String> {
                         return None;
                     };
                     let block = &code.blocks[end as usize];
-                    let phis = block.ins.iter().take_while(|ins| ins.op == Op::Phi).count();
+                    let phis = block.ins.iter().take_while(|ins| ins.is_phi()).count();
                     let is_small = edge.ins.len() + block.ins.len() - phis <= LONGEST;
                     let input = block.preds.iter().position(|&pred| pred == way)?;
                     (is_small && block.term == Term::Return).then_some((end, phis, input))
@@ -195,7 +195,7 @@ fn tell_ways(code: &mut Code) {
             let Some(input) = from.preds.iter().position(|&pred| pred == way) else {
                 continue;
             };
-            let phis = from.ins.iter().take_while(|ins| ins.op == Op::Phi).count();
+            let phis = from.ins.iter().take_while(|ins| ins.is_phi()).count();
             for phi in 0..phis {
                 let given = |code: &mut Code| {
                     let fixed = code.blocks[join as usize].ins[phi].fixed.as_mut()?;
@@ -324,7 +324,7 @@ fn add_input(block: &mut Block, like: u32, more: u32) {
     };
     block.preds.push(more);
     let input = block.preds.len() as u16 - 1;
-    for ins in block.ins.iter_mut().take_while(|ins| ins.op == Op::Phi) {
+    for ins in block.ins.iter_mut().take_while(|ins| ins.is_phi()) {
         if let Some(fixed) = &mut ins.fixed {
             let val = fixed.uses[place].1;
             fixed.uses.push((input, val));
@@ -339,7 +339,7 @@ pub fn drop_inputs(block: &mut Block, gone: &[usize]) {
         input += 1;
         !gone.contains(&(input - 1))
     });
-    for ins in block.ins.iter_mut().take_while(|ins| ins.op == Op::Phi) {
+    for ins in block.ins.iter_mut().take_while(|ins| ins.is_phi()) {
         if let Some(fixed) = &mut ins.fixed {
             fixed
                 .uses
@@ -726,7 +726,7 @@ pub fn double(code: &mut Code) -> Result<bool, String> {
         // Values that some way into a phi leaves unset would spread.
         let is_open = |ins: &Ins| {
             let set = ins.fixed.iter().flat_map(|fixed| &fixed.uses);
-            ins.op == Op::Phi && set.filter(|(_, val)| *val != NO_VAL).count() < 2
+            ins.is_phi() && set.filter(|(_, val)| *val != NO_VAL).count() < 2
         };
         if !is_short
             || body.clone().any(|ins| ins.op == Op::Call || is_open(ins))
@@ -828,14 +828,14 @@ fn rounds_until(
         _ => None,
     };
     let (counter, ahead) = match define(tested) {
-        Some(ins) if ins.op == Op::Phi => (tested, 0),
+        Some(ins) if ins.is_phi() => (tested, 0),
         Some(ins) => step_of(ins)?,
         None => return None,
     };
     let phi = head
         .ins
         .iter()
-        .take_while(|ins| ins.op == Op::Phi)
+        .take_while(|ins| ins.is_phi())
         .find(|ins| ins.def == counter)?;
     let inputs = &phi.fixed.as_ref()?.uses;
     let start = define(inputs[before].1)?;
@@ -874,7 +874,7 @@ fn write_out(
         }
     }
     let head = &code.blocks[header as usize];
-    let phis = head.ins.iter().take_while(|ins| ins.op == Op::Phi).count();
+    let phis = head.ins.iter().take_while(|ins| ins.is_phi()).count();
     let entering = usize::from(blocks.contains(&head.preds[0]));
     let (before, latch) = (head.preds[entering], head.preds[1 - entering]);
     let inputs = |input: usize| -> Vec<(Val, Val)> {
@@ -1053,7 +1053,7 @@ pub fn sink_results(code: &mut Code) {
                 }
             });
             let body = &mut code.blocks[way as usize].ins;
-            let first = body.iter().take_while(|ins| ins.op == Op::Phi).count();
+            let first = body.iter().take_while(|ins| ins.is_phi()).count();
             body.insert(first, ins);
         }
         code.blocks[at as usize].ins.retain(|ins| ins.op != Op::Nop);
@@ -1130,7 +1130,7 @@ pub fn sink(code: &mut Code) {
                 }
                 let usual = often[home[val as usize] as usize];
                 let is_rare = cold[at] || often[at] < usual * SELDOM;
-                if ins.op == Op::Phi || !is_rare {
+                if ins.is_phi() || !is_rare {
                     home[val as usize] = u32::MAX;
                 } else if users[val as usize].last() != Some(&(at as u32)) {
                     users[val as usize].push(at as u32);
@@ -1158,7 +1158,7 @@ pub fn sink(code: &mut Code) {
                     }
                 });
             }
-            let first = block.ins.iter().take_while(|ins| ins.op == Op::Phi).count();
+            let first = block.ins.iter().take_while(|ins| ins.is_phi()).count();
             block.ins.insert(first, ins);
         }
     }
@@ -1174,13 +1174,13 @@ pub fn sink_loads(code: &mut Code) -> bool {
     let mut users: Vec<Vec<u32>> = vec![Vec::new(); code.values()];
     for (at, block) in code.blocks.iter().enumerate() {
         for ins in &block.ins {
-            let inputs = ins.fixed.iter().filter(|_| ins.op == Op::Phi);
+            let inputs = ins.fixed.iter().filter(|_| ins.is_phi());
             for &(input, val) in inputs.flat_map(|fixed| &fixed.uses) {
                 if val != NO_VAL {
                     users[val as usize].push(block.preds[input as usize]);
                 }
             }
-            if ins.op != Op::Phi {
+            if !ins.is_phi() {
                 ins.each_use(|val| users[val as usize].push(at as u32));
             }
         }
@@ -1242,7 +1242,7 @@ pub fn sink_loads(code: &mut Code) -> bool {
                 };
                 copy.each_use(|used| users[used as usize].push(to));
                 let body = &mut code.blocks[to as usize].ins;
-                let phis = body.iter().take_while(|ins| ins.op == Op::Phi).count();
+                let phis = body.iter().take_while(|ins| ins.is_phi()).count();
                 body.insert(phis, copy);
             }
         }
@@ -1324,7 +1324,7 @@ pub fn sink_clears(code: &mut Code) {
     }
     for (block, ins) in added.into_iter().rev() {
         let body = &mut code.blocks[block as usize].ins;
-        let phis = body.iter().take_while(|ins| ins.op == Op::Phi).count();
+        let phis = body.iter().take_while(|ins| ins.is_phi()).count();
         body.insert(phis, ins);
     }
 }
@@ -1415,7 +1415,7 @@ fn replace_uses(code: &mut Code, block: u32, old: Val, new: Val) {
         }
     };
     let body = code.blocks[block as usize].ins.iter_mut();
-    body.filter(|ins| ins.op != Op::Phi)
+    body.filter(|ins| !ins.is_phi())
         .for_each(|ins| ins.each_use_mut(change));
     for to in code.blocks[block as usize]
         .term
@@ -1423,7 +1423,7 @@ fn replace_uses(code: &mut Code, block: u32, old: Val, new: Val) {
         .collect::<Vec<_>>()
     {
         let Block { ins, preds, .. } = &mut code.blocks[to as usize];
-        for phi in ins.iter_mut().take_while(|ins| ins.op == Op::Phi) {
+        for phi in ins.iter_mut().take_while(|ins| ins.is_phi()) {
             for (input, val) in phi.fixed.iter_mut().flat_map(|fixed| &mut fixed.uses) {
                 if preds[*input as usize] == block {
                     change(val);

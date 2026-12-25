@@ -85,7 +85,7 @@ fn can_go(block: &Block, place: usize, is_known: impl Fn(Val) -> bool) -> bool {
     let mut fits = matches!(test.op, Op::Cmp | Op::Test | Op::FCmp(_)) && test.fixed.is_none();
     fits &= !test.args.iter().any(|arg| matches!(arg, Arg::Mem(_)));
     test.each_use(|val| fits &= is_known(val));
-    let acts = |ins: &Ins| ins.op != Op::Phi && ins.has_effect();
+    let acts = |ins: &Ins| !ins.is_phi() && ins.has_effect();
     fits && !block.ins.iter().any(acts) && !block.ins[place + 1..].iter().any(Ins::reads_flags)
 }
 
@@ -94,7 +94,7 @@ fn can_follow(code: &Code, fault: u32, is_known: impl Fn(Val) -> bool) -> bool {
     let mut made: Vec<Val> = Vec::new();
     let mut fits = true;
     for ins in &code.blocks[fault as usize].ins {
-        fits &= ins.op != Op::Phi;
+        fits &= !ins.is_phi();
         ins.each_use(|val| fits &= made.contains(&val) || is_known(val));
         ins.each_def(|val| made.push(val));
     }

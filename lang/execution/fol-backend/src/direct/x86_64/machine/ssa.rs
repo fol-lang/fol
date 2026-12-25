@@ -236,8 +236,8 @@ pub fn is_sound(code: &Code) -> bool {
     }
     for &at in &order.blocks {
         let body = &code.blocks[at as usize].ins;
-        let phis = body.iter().take_while(|ins| ins.op == Op::Phi).count();
-        sound &= body[phis..].iter().all(|ins| ins.op != Op::Phi);
+        let phis = body.iter().take_while(|ins| ins.is_phi()).count();
+        sound &= body[phis..].iter().all(|ins| !ins.is_phi());
         for ins in body {
             ins.each_def(|val| {
                 if val >= FIRST_VALUE && val != NO_VAL {
@@ -255,7 +255,7 @@ pub fn is_sound(code: &Code) -> bool {
     for &at in &order.blocks {
         let block = &code.blocks[at as usize];
         for ins in &block.ins {
-            if ins.op == Op::Phi {
+            if ins.is_phi() {
                 for &(input, val) in ins.fixed.iter().flat_map(|fixed| &fixed.uses) {
                     let from = block.preds.get(input as usize);
                     sound &= from.is_some_and(|&from| reaches(val, from));
@@ -326,7 +326,7 @@ pub fn prune(code: &mut Code) {
             .collect();
         code.blocks[block].preds = keep_only(&old, &keep);
         for ins in &mut code.blocks[block].ins {
-            if ins.op != Op::Phi {
+            if !ins.is_phi() {
                 break;
             }
             if let Some(fixed) = &mut ins.fixed {
@@ -392,7 +392,7 @@ pub fn rename(code: &mut Code, vars: &[Val]) -> Result<(), String> {
                     }
                 }
             };
-            if ins.op != Op::Phi {
+            if !ins.is_phi() {
                 ins.each_use(&mut reads);
             }
             ins.each_def(|val| {
@@ -405,7 +405,7 @@ pub fn rename(code: &mut Code, vars: &[Val]) -> Result<(), String> {
     }
     // Phis read their inputs at the end of the blocks before them.
     for block in &code.blocks {
-        for phi in block.ins.iter().take_while(|ins| ins.op == Op::Phi) {
+        for phi in block.ins.iter().take_while(|ins| ins.is_phi()) {
             for &(input, val) in phi.fixed.iter().flat_map(|fixed| &fixed.uses) {
                 let from = block.preds[input as usize] as usize;
                 if let Some(var) = slot_of(val) {
@@ -500,7 +500,7 @@ pub fn rename(code: &mut Code, vars: &[Val]) -> Result<(), String> {
         let mut body = std::mem::take(&mut code.blocks[block as usize].ins);
         let new_phis = phis[block as usize].len();
         for (at, ins) in body.iter_mut().enumerate() {
-            if at >= new_phis && ins.op != Op::Phi {
+            if at >= new_phis && !ins.is_phi() {
                 rename_uses(ins, &slot, &current)?;
             }
             let spares = at < new_phis && is_kept(ins.def);
@@ -533,7 +533,7 @@ pub fn rename(code: &mut Code, vars: &[Val]) -> Result<(), String> {
             {
                 let fresh = &phis[to as usize];
                 for (phi, ins) in target.ins.iter_mut().enumerate() {
-                    if ins.op != Op::Phi {
+                    if !ins.is_phi() {
                         break;
                     }
                     let Some(fixed) = &mut ins.fixed else { break };
@@ -610,7 +610,7 @@ fn refuse_unset(code: &mut Code, harmless: &[bool], first: Val) -> Result<(), St
         changed = false;
         for ins in code.blocks.iter().flat_map(|block| &block.ins) {
             let may_be = harmless.get(ins.def as usize) == Some(&true);
-            if ins.op != Op::Phi || unset[ins.def as usize] || may_be {
+            if !ins.is_phi() || unset[ins.def as usize] || may_be {
                 continue;
             }
             let is_old = ins.def < first;
@@ -629,7 +629,7 @@ fn refuse_unset(code: &mut Code, harmless: &[bool], first: Val) -> Result<(), St
         return Ok(());
     }
     for ins in code.blocks.iter_mut().flat_map(|block| &mut block.ins) {
-        if ins.op == Op::Phi {
+        if ins.is_phi() {
             continue;
         }
         if let (Op::Insert | Op::Set(_), Arg::Val(val)) = (ins.op, ins.args[0]) {

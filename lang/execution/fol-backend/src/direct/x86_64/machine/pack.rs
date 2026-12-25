@@ -280,7 +280,7 @@ impl Pairs<'_> {
             ];
             after[low.max(high)].push(Ins::new(Op::Store, 128, NO_VAL, args));
         }
-        let phis = self.body.iter().take_while(|ins| ins.op == Op::Phi).count();
+        let phis = self.body.iter().take_while(|ins| ins.is_phi()).count();
         let mut out = Vec::with_capacity(self.body.len());
         let mut early = Vec::new();
         for (at, ins) in self.body.iter().enumerate() {

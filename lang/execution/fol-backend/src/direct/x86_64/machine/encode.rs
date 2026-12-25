@@ -322,22 +322,32 @@ pub fn registers_in(code: &Code, homes: &[u8]) -> Vec<u32> {
         NO_REG => 0,
         home => 1u32 << home,
     };
-    let mut live = vec![0u32; code.blocks.len()];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (at, block) in code.blocks.iter().enumerate().rev() {
-            let mut now = block
-                .term
-                .targets()
-                .fold(0, |all, to| all | live[to as usize]);
-            for ins in block.ins.iter().rev() {
-                ins.each_def(|val| now &= !bit(val));
-                now &= !ins.fixed.as_ref().map_or(0, |fixed| fixed.clobbers);
-                ins.each_use(|val| now |= bit(val));
+    // What each block leaves alone, and what it needs itself.
+    let mut own = Vec::with_capacity(code.blocks.len());
+    let mut preds: Vec<Vec<u32>> = vec![Vec::new(); code.blocks.len()];
+    for (at, block) in code.blocks.iter().enumerate() {
+        let (mut kept, mut needs) = (u32::MAX, 0);
+        for ins in block.ins.iter().rev() {
+            let mut gone = ins.fixed.as_ref().map_or(0, |fixed| fixed.clobbers);
+            ins.each_def(|val| gone |= bit(val));
+            (kept, needs) = (kept & !gone, needs & !gone);
+            ins.each_use(|val| needs |= bit(val));
+        }
+        own.push((kept, needs));
+        for to in block.term.targets() {
+            preds[to as usize].push(at as u32);
+        }
+    }
+    let mut live: Vec<u32> = own.iter().map(|&(_, needs)| needs).collect();
+    let mut open: Vec<u32> = (0..code.blocks.len() as u32).collect();
+    while let Some(block) = open.pop() {
+        for &pred in &preds[block as usize] {
+            let (kept, _) = own[pred as usize];
+            let now = live[pred as usize] | live[block as usize] & kept;
+            if now != live[pred as usize] {
+                live[pred as usize] = now;
+                open.push(pred);
             }
-            changed |= live[at] != now;
-            live[at] = now;
         }
     }
     live

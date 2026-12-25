@@ -211,7 +211,7 @@ impl Group {
 /// What the phis of a block get from one before it.
 fn given(code: &Code, (from, to): (u32, u32)) -> Vec<Val> {
     let block = &code.blocks[to as usize];
-    let phis = block.ins.iter().take_while(|ins| ins.op == Op::Phi);
+    let phis = block.ins.iter().take_while(|ins| ins.is_phi());
     let input = block.preds.iter().position(|&pred| pred == from);
     phis.filter_map(|ins| Some(ins.fixed.as_ref()?.uses[input?].1))
         .collect()

@@ -201,6 +201,11 @@ impl Ins {
         }
     }
 
+    #[inline]
+    pub fn is_phi(&self) -> bool {
+        matches!(self.op, Op::Phi)
+    }
+
     pub fn copy(def: Val, from: Val) -> Self {
         Self::new(Op::Mov, 64, def, [Arg::Val(from), Arg::None, Arg::None])
     }
@@ -440,7 +445,7 @@ impl Code {
             }
         }
         for (block, preds) in self.blocks.iter_mut().zip(preds) {
-            if block.ins.first().is_none_or(|ins| ins.op != Op::Phi) {
+            if block.ins.first().is_none_or(|ins| !ins.is_phi()) {
                 block.preds = preds;
             }
         }

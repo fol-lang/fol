@@ -31,7 +31,7 @@ pub fn lower(code: &mut Code) {
                     return;
                 }
                 reads[val as usize] += 1;
-                if ins.op == Op::Phi && block.depth >= depth[val as usize] {
+                if ins.is_phi() && block.depth >= depth[val as usize] {
                     goal[val as usize] = ins.def;
                     depth[val as usize] = block.depth;
                 }
@@ -48,7 +48,7 @@ pub fn lower(code: &mut Code) {
         let body = std::mem::take(&mut code.blocks[block].ins);
         let mut out = Vec::with_capacity(body.len() * 2);
         for (at, mut ins) in body.into_iter().enumerate() {
-            if ins.op == Op::Phi {
+            if ins.is_phi() {
                 let class = code.class(ins.def);
                 let web = code.fresh(class);
                 for &(input, val) in ins.fixed.iter().flat_map(|fixed| &fixed.uses) {
@@ -316,8 +316,51 @@ pub fn frequencies(code: &Code, order: &Order, cold: &[bool]) -> Vec<f32> {
     often
 }
 
+/// Merges a list of spans into another one, or says that they overlap and
+/// leaves both as they are.
+fn join(one: &mut Vec<Span>, two: &mut Vec<Span>) -> bool {
+    const FEW: usize = 8;
+    if one.len() < two.len() {
+        std::mem::swap(one, two);
+        let fits = join(one, two);
+        if !fits {
+            std::mem::swap(one, two);
+        }
+        return fits;
+    }
+    if two.len() * FEW > one.len() {
+        let Some(joined) = join_all(one, two) else {
+            return false;
+        };
+        *one = joined;
+        two.clear();
+        return true;
+    }
+    let place = |spans: &[Span], start: u32| spans.partition_point(|span| span.0 < start);
+    let fits = two.iter().all(|&(start, end)| {
+        let at = place(one, start);
+        one.get(at).is_none_or(|next| end <= next.0)
+            && at.checked_sub(1).is_none_or(|at| one[at].1 <= start)
+    });
+    for &(start, end) in two.iter().filter(|_| fits) {
+        let at = place(one, start);
+        let after = one.get(at).is_some_and(|next| next.0 == end);
+        let before = at > 0 && one[at - 1].1 == start;
+        match (before, after) {
+            (true, true) => one[at - 1].1 = one.remove(at).1,
+            (true, false) => one[at - 1].1 = end,
+            (false, true) => one[at].0 = start,
+            (false, false) => one.insert(at, (start, end)),
+        }
+    }
+    if fits {
+        two.clear();
+    }
+    fits
+}
+
 /// Merges two lists of spans, or says that they overlap.
-fn join(one: &[Span], two: &[Span]) -> Option<Vec<Span>> {
+fn join_all(one: &[Span], two: &[Span]) -> Option<Vec<Span>> {
     let mut out: Vec<Span> = Vec::with_capacity(one.len() + two.len());
     let (mut a, mut b) = (one.iter().peekable(), two.iter().peekable());
     loop {
@@ -755,11 +798,14 @@ fn give(
         let given = one < FIRST_VALUE || two < FIRST_VALUE;
         let level = levels[one as usize];
         if !given && level == levels[two as usize] && level < Level::Piece {
-            if let Some(spans) = join(&ranges[one as usize].spans, &ranges[two as usize].spans) {
-                ranges[one as usize].spans = spans;
+            let mut spans = std::mem::take(&mut ranges[one as usize].spans);
+            let mut others = std::mem::take(&mut ranges[two as usize].spans);
+            let fits = join(&mut spans, &mut others);
+            ranges[one as usize].spans = spans;
+            ranges[two as usize].spans = others;
+            if fits {
                 ranges[one as usize].weight += ranges[two as usize].weight;
                 ranges[one as usize].places += ranges[two as usize].places;
-                ranges[two as usize].spans = Vec::new();
                 parent[two as usize] = one;
                 continue;
             }
@@ -785,6 +831,10 @@ fn give(
             .entry(find(&mut parent, val))
             .or_default()
             .extend(list);
+    }
+
+    for val in 0..code.values() as Val {
+        parent[val as usize] = find(&mut parent, val);
     }
 
     let mut taken: Vec<Taken> = (0..32).map(|_| Taken::default()).collect();
@@ -814,15 +864,13 @@ fn give(
     let mut spilled = Vec::new();
     while let Some(Turn(_, val)) = turns.pop() {
         let spans = &ranges[val as usize].spans;
-        let wished = wishes.get(&val);
-        let wish = |reg: u8| -> f32 {
-            wished.map_or(0.0, |list| {
-                list.iter()
-                    .filter(|&&(other, _)| homes[root_of(&parent, other) as usize] == reg)
-                    .map(|&(_, weight)| weight)
-                    .sum()
-            })
-        };
+        let mut wish = [0.0f32; 32];
+        for &(other, weight) in wishes.get(&val).into_iter().flatten() {
+            let home = homes[parent[other as usize] as usize];
+            if let Some(sum) = wish.get_mut(home as usize) {
+                *sum += weight;
+            }
+        }
         let (general, vector): (&[u8], _) = match code.class(val) {
             Class::Gpr => (&GENERAL, 16..16),
             Class::Xmm => (&[], 16..32),
@@ -840,7 +888,7 @@ fn give(
             } else {
                 0.0
             };
-            let gain = wish(reg) - cost;
+            let gain = wish[reg as usize] - cost;
             if best.is_none_or(|(known, _)| gain > known) {
                 best = Some((gain, reg));
             }
@@ -857,7 +905,7 @@ fn give(
     }
     if spilled.is_empty() {
         for val in FIRST_VALUE..code.values() as Val {
-            homes[val as usize] = homes[find(&mut parent, val) as usize];
+            homes[val as usize] = homes[parent[val as usize] as usize];
         }
         return Ok(homes);
     }
@@ -866,7 +914,7 @@ fn give(
         groups.insert(val, Vec::new());
     });
     for val in FIRST_VALUE..code.values() as Val {
-        if let Some(group) = groups.get_mut(&root_of(&parent, val)) {
+        if let Some(group) = groups.get_mut(&parent[val as usize]) {
             group.push(val);
         }
     }
@@ -877,13 +925,6 @@ fn give(
         once: false,
     });
     Err(lost.collect())
-}
-
-fn root_of(parent: &[Val], mut val: Val) -> Val {
-    while parent[val as usize] != val {
-        val = parent[val as usize];
-    }
-    val
 }
 
 /// The numbered values that are needed after each block.
@@ -913,12 +954,22 @@ fn live_out(
         }
     }
     let mut live_out = Rows::new(count, columns);
+    // The blocks after which something may have changed.
+    let mut stale = vec![true; count];
     let mut changed = true;
     while changed {
         changed = false;
         for &block in layout.iter().rev() {
+            if !std::mem::take(&mut stale[block as usize]) {
+                continue;
+            }
+            let mut more = false;
             for to in code.blocks[block as usize].term.targets() {
-                changed |= live_out.join_live(block as usize, to as usize, &sets, &needs);
+                more |= live_out.join_live(block as usize, to as usize, &sets, &needs);
+            }
+            for &pred in code.blocks[block as usize].preds.iter().filter(|_| more) {
+                stale[pred as usize] = true;
+                changed = true;
             }
         }
     }

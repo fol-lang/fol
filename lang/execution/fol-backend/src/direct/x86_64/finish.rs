@@ -109,7 +109,7 @@ fn bare_body(items: &[FunctionItem]) -> Option<(Vec<FunctionItem>, u64, String)>
 /// Gives the routines that were left unfinished their bodies.
 pub fn finish_routines(ctx: &mut ModuleContext<'_>) {
     const STACK: usize = 64 << 20;
-    const MOST_THREADS: usize = 8;
+    const MOST_THREADS: usize = 16;
     let mut left = std::mem::take(&mut ctx.unfinished);
     left.sort_by_key(|routine| std::cmp::Reverse(routine.items.len()));
     let work: Vec<_> = left.into_iter().map(|one| Mutex::new(Some(one))).collect();

@@ -4,6 +4,8 @@
 use super::code::{Alu, Arg, Base, Block, Code, Cond, Ins, Mem, Op, Term, Val, NO_VAL, RAX, RDX};
 use super::passes::flags_live_in;
 use super::ssa::{prune, split_edges, Order};
+use super::table::HashMap;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 /// The least and the greatest value, read as signed 64-bit numbers.
@@ -27,13 +29,13 @@ pub fn decide_branches(code: &mut Code, last: bool) -> bool {
     const PLAIN: usize = 12;
     split_edges(code);
     let order = Order::new(code);
-    let children = order.children();
+    let plan = Plan::new(code, &order);
     let steps = steps_of(code);
-    let mut assumed = vec![None; code.values()];
+    let mut assumed = vec![None; plan.phis];
     let mut stable = false;
     for round in 0..MOST {
         let aim = if round < PLAIN { Aim::Ranges } else { Aim::Far };
-        let seen = Walk::new(code, &assumed, aim).run(&children).seen;
+        let seen = Walk::new(&plan, &assumed, aim).run().seen;
         stable = true;
         for (old, new) in assumed.iter_mut().zip(seen) {
             let grown = join(*old, new);
@@ -55,16 +57,14 @@ pub fn decide_branches(code: &mut Code, last: bool) -> bool {
     if !stable {
         return false;
     }
-    let (closer, below) = tighten(code, &children, assumed);
+    let (closer, below) = tighten(&plan, assumed);
     let merged = merged_facts(code, &order, below);
     let Walk {
         decided,
         chosen,
         repeated,
         ..
-    } = Walk::new(code, &closer, Aim::Ways)
-        .knowing(&merged)
-        .run(&children);
+    } = Walk::new(&plan, &closer, Aim::Ways).knowing(&merged).run();
     let wanted = flags_live_in(code);
     for (block, at) in repeated.into_iter().filter(|_| last) {
         let body = &code.blocks[block as usize];
@@ -95,13 +95,12 @@ pub fn decide_branches(code: &mut Code, last: bool) -> bool {
 /// Finds closer ranges of the phis, and what the phis are less than. Whatever
 /// goes in, only ranges come out that their inputs stay in.
 fn tighten(
-    code: &Code,
-    children: &[Vec<u32>],
+    plan: &Plan<'_>,
     mut known: Vec<Option<Range>>,
 ) -> (Vec<Option<Range>>, BTreeMap<Val, Vec<Below>>) {
     const STEPS: usize = 3;
     const REPAIRS: usize = 4;
-    let first = Walk::new(code, &known, Aim::Limits).run(children);
+    let first = Walk::new(plan, &known, Aim::Limits).run();
     let (mut next, mut below) = (first.seen, first.below);
     for _ in 0..STEPS {
         if next == known {
@@ -109,7 +108,7 @@ fn tighten(
         }
         let mut found = None;
         for _ in 0..REPAIRS {
-            let walk = Walk::new(code, &next, Aim::Limits).run(children);
+            let walk = Walk::new(plan, &next, Aim::Limits).run();
             let (seen, limits) = (walk.seen, walk.below);
             let mut holds = true;
             for ((new, seen), old) in next.iter_mut().zip(&seen).zip(&known) {
@@ -216,18 +215,137 @@ enum Aim {
     Ways,
 }
 
+/// What all walks through the same code share.
+struct Plan<'a> {
+    code: &'a Code,
+    children: Vec<Vec<u32>>,
+    /// The number of each value that is a phi.
+    number: Vec<u32>,
+    phis: usize,
+    room: RefCell<Room>,
+}
+
+/// Lists by value that one walk hands on to the next one.
+#[derive(Default)]
+struct Room {
+    now: Vec<Option<Range>>,
+    offsets: Vec<Option<(Val, i64)>>,
+    facts: Facts,
+}
+
+impl<'a> Plan<'a> {
+    fn new(code: &'a Code, order: &Order) -> Self {
+        let mut number = vec![u32::MAX; code.values()];
+        let mut phis = 0;
+        for block in &code.blocks {
+            for phi in block.ins.iter().filter(|ins| ins.is_phi()) {
+                number[phi.def as usize] = phis;
+                phis += 1;
+            }
+        }
+        let room = Room {
+            now: vec![None; code.values()],
+            offsets: vec![None; code.values()],
+            facts: Facts {
+                last: vec![Facts::NONE; code.values()],
+                ..Facts::default()
+            },
+        };
+        Self {
+            code,
+            children: order.children(),
+            number,
+            phis: phis as usize,
+            room: RefCell::new(room),
+        }
+    }
+}
+
+/// The comparisons that hold on the way to a block, and those among them that
+/// say something about a value.
+#[derive(Default)]
+struct Facts {
+    list: Vec<Fact>,
+    /// The values that each fact is about, with the fact before it for each.
+    links: Vec<[(Val, u32); 4]>,
+    /// The last fact for each value.
+    last: Vec<u32>,
+    /// The facts that some value is above a number.
+    above: Vec<u32>,
+}
+
+impl Facts {
+    const NONE: u32 = u32::MAX;
+
+    /// Adds a fact, which is also about the values that its own lie next to.
+    fn push(&mut self, fact: Fact, offsets: &[Option<(Val, i64)>]) {
+        let at = self.list.len() as u32;
+        let mut links = [(NO_VAL, Self::NONE); 4];
+        for (side, arg) in [fact.1, fact.2].into_iter().enumerate() {
+            let Arg::Val(val) = arg else {
+                continue;
+            };
+            let next_to = offsets[val as usize].map_or(NO_VAL, |(from, _)| from);
+            for (way, val) in [val, next_to].into_iter().enumerate() {
+                if val != NO_VAL && links.iter().all(|&(known, _)| known != val) {
+                    links[side * 2 + way] = (val, self.last[val as usize]);
+                    self.last[val as usize] = at;
+                }
+            }
+        }
+        let turned = fact.0.swapped().is_some_and(|cond| cond.0 == L);
+        if turned && fact.3 == 64 && matches!(fact.2, Arg::Imm(_)) {
+            self.above.push(at);
+        }
+        self.list.push(fact);
+        self.links.push(links);
+    }
+
+    fn truncate(&mut self, len: usize) {
+        while self.list.len() > len {
+            self.list.pop();
+            for (val, before) in self.links.pop().into_iter().flatten() {
+                if val != NO_VAL {
+                    self.last[val as usize] = before;
+                }
+            }
+        }
+        while self.above.last().is_some_and(|&at| at as usize >= len) {
+            self.above.pop();
+        }
+    }
+
+    /// The numbers of the facts about a value, the last one first.
+    fn numbers(&self, val: Val) -> impl Iterator<Item = u32> + '_ {
+        let known = |at: u32| Some(at).filter(|&at| at != Self::NONE);
+        std::iter::successors(known(self.last[val as usize]), move |&at| {
+            let links = &self.links[at as usize];
+            let link = links.iter().find(|(about, _)| *about == val)?;
+            known(link.1)
+        })
+    }
+
+    fn about(&self, val: Val) -> impl Iterator<Item = &Fact> + '_ {
+        self.numbers(val).map(|at| &self.list[at as usize])
+    }
+}
+
 struct Walk<'a> {
+    plan: &'a Plan<'a>,
     code: &'a Code,
     aim: Aim,
     /// The ranges on the way to the current block.
     now: Vec<Option<Range>>,
+    /// The ranges of the phis by their number.
     assumed: &'a [Option<Range>],
-    /// What the inputs of each phi can be.
+    /// What the inputs of each phi can be, by the number of the phi.
     seen: Vec<Option<Range>>,
     undo: Vec<(Val, Option<Range>)>,
-    facts: Vec<Fact>,
-    /// The operations that did not overflow on the way.
+    facts: Facts,
+    /// The operations that did not overflow on the way, and how often each
+    /// one is among them.
     fitted: Vec<(Op, [Arg; 3], u16)>,
+    fits: HashMap<(Op, [Arg; 3], u16), u32>,
     decided: Vec<(u32, u32)>,
     /// The conditional moves that always choose the same operand.
     chosen: Vec<(u32, usize, usize)>,
@@ -242,20 +360,27 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    fn new(code: &'a Code, assumed: &'a [Option<Range>], aim: Aim) -> Self {
+    fn new(plan: &'a Plan<'a>, assumed: &'a [Option<Range>], aim: Aim) -> Self {
+        let Room {
+            now,
+            offsets,
+            facts,
+        } = plan.room.take();
         Self {
-            code,
+            plan,
+            code: plan.code,
             aim,
-            now: vec![None; code.values()],
+            now,
             assumed,
-            seen: vec![None; code.values()],
+            seen: vec![None; plan.phis],
             undo: Vec::new(),
-            facts: Vec::new(),
+            facts,
             fitted: Vec::new(),
+            fits: HashMap::default(),
             decided: Vec::new(),
             chosen: Vec::new(),
             repeated: Vec::new(),
-            offsets: vec![None; code.values()],
+            offsets,
             below: BTreeMap::new(),
             merged: &[],
         }
@@ -278,25 +403,36 @@ impl<'a> Walk<'a> {
             _ => false,
         };
         let less = |cond: Cond| matches!(cond.0, B | L);
-        let facts = self.facts.iter().filter(|fact| fact.3 == 64);
-        let limits = facts.filter_map(|&(cond, a, b, _)| {
-            if less(cond) && a == Arg::Val(val) {
-                return Some((cond, b));
-            }
-            let turned = cond.swapped()?;
-            let fits = turned.0 == L || b == Arg::Val(val);
-            (less(turned) && fits && is_it(b)).then_some((turned, a))
-        });
+        let mut numbers: Vec<u32> = self.facts.numbers(val).collect();
+        if constant.is_some() {
+            numbers.extend(&self.facts.above);
+            numbers.sort_unstable();
+            numbers.dedup();
+        } else {
+            numbers.reverse();
+        }
+        let facts = numbers.iter().map(|&at| &self.facts.list[at as usize]);
+        let limits = facts
+            .filter(|fact| fact.3 == 64)
+            .filter_map(|&(cond, a, b, _)| {
+                if less(cond) && a == Arg::Val(val) {
+                    return Some((cond, b));
+                }
+                let turned = cond.swapped()?;
+                let fits = turned.0 == L || b == Arg::Val(val);
+                (less(turned) && fits && is_it(b)).then_some((turned, a))
+            });
         limits.collect()
     }
 
-    fn run(mut self, children: &[Vec<u32>]) -> Self {
+    fn run(mut self) -> Self {
+        let children = &self.plan.children;
         let mut open = vec![(0u32, 0usize, 0usize, 0usize, 0usize)];
         self.visit(0);
         while let Some((block, next, undo, facts, fitted)) = open.pop() {
             if let Some(&child) = children[block as usize].get(next) {
                 open.push((block, next + 1, undo, facts, fitted));
-                let (facts, fitted) = (self.facts.len(), self.fitted.len());
+                let (facts, fitted) = (self.facts.list.len(), self.fitted.len());
                 open.push((child, 0, self.undo.len(), facts, fitted));
                 self.enter(child);
                 self.visit(child);
@@ -309,8 +445,18 @@ impl<'a> Walk<'a> {
                 self.now[val as usize] = old;
             }
             self.facts.truncate(facts);
-            self.fitted.truncate(fitted);
+            for old in self.fitted.drain(fitted..) {
+                if let Some(count) = self.fits.get_mut(&old) {
+                    *count -= 1;
+                }
+            }
         }
+        self.facts.truncate(0);
+        self.plan.room.replace(Room {
+            now: std::mem::take(&mut self.now),
+            offsets: std::mem::take(&mut self.offsets),
+            facts: std::mem::take(&mut self.facts),
+        });
         self
     }
 
@@ -332,8 +478,9 @@ impl<'a> Walk<'a> {
         };
         let loads = test.args.iter().any(|arg| matches!(arg, Arg::Mem(_)));
         if cond.0 == 1 && test.def != NO_VAL && !loads {
-            self.fitted
-                .push((test.op, self.settled(test.args), test.bits));
+            let operation = (test.op, self.settled(test.args), test.bits);
+            self.fitted.push(operation);
+            *self.fits.entry(operation).or_default() += 1;
         }
         if cond.0 == 1 && test.def != NO_VAL && test.bits == 64 {
             if let Some((low, high)) = self.result(test) {
@@ -351,7 +498,7 @@ impl<'a> Walk<'a> {
             return;
         };
         if !matches!(one, Arg::Mem(_)) && !matches!(two, Arg::Mem(_)) {
-            self.facts.push((cond, one, two, test.bits));
+            self.facts.push((cond, one, two, test.bits), &self.offsets);
         }
         let (Some(a), Some(b)) = (self.operand(one, test.bits), self.operand(two, test.bits))
         else {
@@ -419,7 +566,7 @@ impl<'a> Walk<'a> {
             (B, L) => limit.0 >= 0,
             _ => known == asked,
         };
-        let shown = self.facts.iter().any(|&(known, a, b, bits)| {
+        let shown = self.facts.about(from).any(|&(known, a, b, bits)| {
             let (known, a, b) = match known.swapped() {
                 Some(turned) if a == two => (turned, b, a),
                 _ => (known, a, b),
@@ -442,16 +589,19 @@ impl<'a> Walk<'a> {
     fn visit(&mut self, block: u32) {
         let body = &self.code.blocks[block as usize];
         if let Some(facts) = self.merged.get(block as usize) {
-            self.facts.extend(facts);
+            for &fact in facts {
+                self.facts.push(fact, &self.offsets);
+            }
         }
         let mut test = None;
         for (at, ins) in body.ins.iter().enumerate() {
-            if ins.op == Op::Phi {
+            if ins.is_phi() {
+                let number = self.plan.number[ins.def as usize] as usize;
                 let found = match self.aim {
-                    Aim::Far => self.seen[ins.def as usize],
+                    Aim::Far => self.seen[number],
                     _ => None,
                 };
-                self.now[ins.def as usize] = join(self.assumed[ins.def as usize], found);
+                self.now[ins.def as usize] = join(self.assumed[number], found);
             } else if let (Op::Cmov(cond), Some(test)) = (ins.op, test) {
                 let chosen = self.holds(test, cond);
                 self.chosen
@@ -468,7 +618,7 @@ impl<'a> Walk<'a> {
             if ins.sets_flags() {
                 test = Some(ins);
             }
-            if let Some(fixed) = ins.fixed.as_ref().filter(|_| ins.op != Op::Phi) {
+            if let Some(fixed) = ins.fixed.as_ref().filter(|_| !ins.is_phi()) {
                 for &(reg, val) in &fixed.defs {
                     self.now[val as usize] = self.range_of_wide(ins, reg);
                 }
@@ -479,7 +629,7 @@ impl<'a> Walk<'a> {
         }
         for to in body.term.targets() {
             let next = &self.code.blocks[to as usize];
-            for phi in next.ins.iter().take_while(|ins| ins.op == Op::Phi) {
+            for phi in next.ins.iter().take_while(|ins| ins.is_phi()) {
                 let inputs = phi.fixed.iter().flat_map(|fixed| &fixed.uses);
                 for &(input, val) in inputs {
                     if next.preds[input as usize] == block {
@@ -488,7 +638,8 @@ impl<'a> Walk<'a> {
                         } else {
                             self.now[val as usize]
                         };
-                        let seen = &mut self.seen[phi.def as usize];
+                        let number = self.plan.number[phi.def as usize];
+                        let seen = &mut self.seen[number as usize];
                         *seen = join(*seen, range);
                         if val != NO_VAL && phi.bits == 64 && self.aim == Aim::Limits {
                             let limits = self.limits_of(val);
@@ -587,7 +738,7 @@ impl<'a> Walk<'a> {
     fn holds(&self, test: &Ins, cond: Cond) -> Option<bool> {
         if cond.0 < 2 {
             let asked = (test.op, self.settled(test.args), test.bits);
-            if self.fitted.contains(&asked) {
+            if self.fits.get(&asked).is_some_and(|&count| count > 0) {
                 return Some(cond.0 == 1);
             }
             let (low, high) = self.result(test)?;
@@ -596,7 +747,12 @@ impl<'a> Walk<'a> {
             return fits.then_some(cond.0 == 1);
         }
         let (one, two) = compared(test)?;
-        let implied = self.facts.iter().rev().find_map(|&(known, a, b, bits)| {
+        let about = [one, two].into_iter().find_map(|arg| match arg {
+            Arg::Val(val) => Some(val),
+            _ => None,
+        });
+        let mut facts = about.into_iter().flat_map(|val| self.facts.about(val));
+        let implied = facts.find_map(|&(known, a, b, bits)| {
             let known = match (a, b) {
                 _ if bits != test.bits => return None,
                 (a, b) if (a, b) == (one, two) => known,

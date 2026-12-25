@@ -50,11 +50,11 @@ impl<'a> Body<'a> {
         let (mut wall, mut flags, mut memory) = (None, None, None);
         for (at, one) in ins.iter().enumerate() {
             let mut needs: Vec<usize> = Vec::new();
-            if one.op != Op::Phi {
+            if !one.is_phi() {
                 one.each_use(|val| needs.extend(made.get(&val)));
             }
             let loads = one.args.iter().any(|arg| matches!(arg, Arg::Mem(_)));
-            if one.fixed.is_some() && one.op != Op::Phi || one.has_effect() && one.op != Op::Store {
+            if one.fixed.is_some() && !one.is_phi() || one.has_effect() && one.op != Op::Store {
                 needs.extend(wall.map_or(0, |wall| wall)..at);
                 wall = Some(at);
             } else {
