@@ -1102,12 +1102,10 @@ fn standards_m2_bind_borrowed_generic_arguments_to_the_owner_type() {
 }
 
 #[test]
-fn standards_m2_constraint_calls_through_borrows_report_the_transfer_rule() {
-    // Constraint method dispatch resolves through the loan wrapper; the
-    // remaining rejection is the ordinary borrow-transfer rule (requirement
-    // signatures carry no receiver-ownership modes yet), NOT a bogus
-    // conformance demand on `bor[T]`.
-    let errors = typecheck_fixture_folder_errors(&[(
+fn standards_m2_constraint_calls_through_borrows_look_at_the_owner() {
+    // The call resolves through the loan, asks 'T' and not the loan to conform,
+    // and leaves the borrowed value where it is.
+    typecheck_fixture_folder(&[(
         "main.fol",
         "std sized: pro = {\n\
              fun size(): int;\n\
@@ -1117,25 +1115,13 @@ fn standards_m2_constraint_calls_through_borrows_report_the_transfer_rule() {
              return [cpy]self.edge * 6;\n\
          };\n\
          fun measure(T: sized)(item[bor]: T): int = {\n\
-             return item.size();\n\
+             return item.size() + item.size();\n\
          };\n\
          fun[] main(): int = {\n\
              var b: Boxy = { edge = 3 };\n\
              return measure([bor]b);\n\
          };\n",
     )]);
-    assert!(
-        errors
-            .iter()
-            .any(|error| error.message().contains("out of borrow binding")),
-        "borrowed constraint calls should stop at the transfer rule: {errors:?}"
-    );
-    assert!(
-        !errors
-            .iter()
-            .any(|error| error.message().contains("to satisfy standard")),
-        "the loan itself must not be asked to conform: {errors:?}"
-    );
 }
 
 const GENERIC_SIZED: &str = "std sized: pro = {\n\
