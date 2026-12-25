@@ -149,20 +149,17 @@ fn parse_build_package_for_metadata(path: &Path) -> Result<ParsedPackage, Packag
         )
     })?;
     let mut stream = FileStream::from_file(path_str).map_err(|error| {
-        PackageError::new(
-            PackageErrorKind::InvalidInput,
-            format!(
-                "package loader could not read package build file '{}': {}",
-                path.display(),
-                error
-            ),
-        )
+        let context = format!(
+            "package loader could not read package build file '{}'",
+            path.display()
+        );
+        PackageError::from_stream(&error, &context)
     })?;
     let mut lexer = Elements::init(&mut stream);
     let mut parser = AstParser::new();
     parser
         .parse_package(&mut lexer)
-        .map_err(|diagnostics| crate::build::build_parse_error(path, diagnostics))
+        .map_err(PackageError::from_syntax)
 }
 
 fn canonical_build_body(parsed: &ParsedPackage) -> Option<&[AstNode]> {

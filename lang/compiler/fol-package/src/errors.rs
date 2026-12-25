@@ -32,15 +32,67 @@ pub struct PackageError {
     message: String,
     origin: Option<SyntaxOrigin>,
     related_origins: Vec<(SyntaxOrigin, String)>,
+    syntax: Box<[Diagnostic]>,
 }
 
 impl PackageError {
+    /// The errors of the parser in the sources of a package.
+    pub fn from_syntax(diagnostics: Vec<Diagnostic>) -> Self {
+        let first = diagnostics.first();
+        let message = first.map_or_else(String::new, |first| first.message.clone());
+        let code = first.map_or("", |first| first.code.as_str());
+        let kind = PackageErrorKind::Syntax(ParseErrorKind::from_code(code));
+        let origin = first
+            .and_then(Diagnostic::primary_location)
+            .map(|location| SyntaxOrigin {
+                file: location.file.as_deref().map(Into::into),
+                line: location.line,
+                column: location.column,
+                length: location.length.unwrap_or(1),
+            });
+        Self {
+            origin,
+            syntax: diagnostics.into(),
+            ..Self::new(kind, message)
+        }
+    }
+
+    /// The error for sources that cannot be read.
+    pub fn from_stream(error: &fol_stream::StreamError, context: &str) -> Self {
+        match error {
+            fol_stream::StreamError::InvalidText { path, line, column } => Self::with_origin(
+                PackageErrorKind::InvalidInput,
+                "Expected UTF-8 text, found a byte that belongs to no character",
+                SyntaxOrigin {
+                    file: Some(path.as_str().into()),
+                    line: *line,
+                    column: *column,
+                    length: 1,
+                },
+            ),
+            _ => Self::new(
+                PackageErrorKind::InvalidInput,
+                format!("{context}: {error}"),
+            ),
+        }
+    }
+
+    /// Every diagnostic behind this error.
+    pub fn diagnostics(&self) -> Vec<Diagnostic> {
+        if self.syntax.is_empty() {
+            vec![self.to_diagnostic()]
+        } else {
+            self.syntax.to_vec()
+        }
+    }
+
     pub fn new(kind: PackageErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
             message: message.into(),
             origin: None,
             related_origins: Vec::new(),
+            syntax: Box::default(),
         }
     }
 
@@ -54,6 +106,7 @@ impl PackageError {
             message: message.into(),
             origin: Some(origin),
             related_origins: Vec::new(),
+            syntax: Box::default(),
         }
     }
 
@@ -114,6 +167,9 @@ impl ToDiagnosticLocation for PackageError {
 
 impl ToDiagnostic for PackageError {
     fn to_diagnostic(&self) -> Diagnostic {
+        if let Some(first) = self.syntax.first() {
+            return first.clone();
+        }
         let mut diagnostic = Diagnostic::error(self.kind.diagnostic_code(), self.to_string());
         if let Some(location) = self.diagnostic_location() {
             diagnostic = diagnostic.with_primary_label(location);

@@ -138,12 +138,11 @@ impl From<std::io::Error> for FrontendError {
 
 impl From<fol_package::PackageError> for FrontendError {
     fn from(error: fol_package::PackageError) -> Self {
-        let diagnostic = error.to_diagnostic();
         Self {
             kind: FrontendErrorKind::PackageFailed,
             message: error.to_string(),
             notes: Vec::new(),
-            diagnostics: vec![diagnostic],
+            diagnostics: error.diagnostics(),
             process_exit_code: None,
         }
     }

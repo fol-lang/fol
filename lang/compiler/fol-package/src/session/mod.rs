@@ -8,7 +8,7 @@ use crate::{
     PackageIdentity, PackageSourceKind, PreparedPackage,
 };
 use fol_lexer::lexer::stage3::Elements;
-use fol_parser::ast::{AstParser, ParseErrorKind, ParsedPackage, SyntaxOrigin, UsePathSegment};
+use fol_parser::ast::{AstParser, ParsedPackage, UsePathSegment};
 use fol_stream::{FileStream, Source, SourceType};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -747,14 +747,11 @@ fn parse_filtered_directory_package_syntax(
     let timings = std::env::var_os("FOL_TIMINGS").is_some();
     let t_stream_0 = std::time::Instant::now();
     let mut stream = FileStream::from_sources(sources).map_err(|error| {
-        PackageError::new(
-            PackageErrorKind::InvalidInput,
-            format!(
-                "package loader could not read package sources from '{}': {}",
-                root.display(),
-                error
-            ),
-        )
+        let context = format!(
+            "package loader could not read package sources from '{}'",
+            root.display()
+        );
+        PackageError::from_stream(&error, &context)
     })?;
     let t_stream = t_stream_0.elapsed();
     let t_lex_0 = std::time::Instant::now();
@@ -763,55 +760,9 @@ fn parse_filtered_directory_package_syntax(
     let t_parse_0 = std::time::Instant::now();
     let mut parser = AstParser::new();
 
-    let mut parsed = parser.parse_package(&mut lexer).map_err(|diagnostics| {
-        let mut iter = diagnostics.into_iter();
-        let first = iter
-            .next()
-            .expect("parse_package should produce at least one error");
-        let origin = first.primary_location().map(|loc| SyntaxOrigin {
-            file: loc.file.as_deref().map(Into::into),
-            line: loc.line,
-            column: loc.column,
-            length: loc.length.unwrap_or(1),
-        });
-        // Lead with the syntax problem, not the loader framing: a missing `;`
-        // used to be announced as "package loader could not parse imported
-        // package", which reads as a packaging fault. The package is context,
-        // so it goes after.
-        let message = format!(
-            "{} (while loading package '{}')",
-            first.message,
-            root.display()
-        );
-        let kind = PackageErrorKind::Syntax(ParseErrorKind::from_code(first.code.as_str()));
-        let mut error = match origin {
-            Some(origin) => PackageError::with_origin(kind, message, origin),
-            None => PackageError::new(kind, message),
-        };
-        // Everything the parser reports AFTER the first failure in the same
-        // file is recovery noise -- one missing `;` used to drag along eleven
-        // follow-on errors, including "executable calls are not allowed at file
-        // root" pointing at perfectly good code. A diagnostic in a DIFFERENT
-        // file is a separate problem worth showing.
-        let primary_file = error.origin().and_then(|origin| origin.file.clone());
-        for extra in iter {
-            if let Some(loc) = extra.primary_location() {
-                if loc.file.as_deref() == primary_file.as_deref() {
-                    continue;
-                }
-                error = error.with_related_origin(
-                    SyntaxOrigin {
-                        file: loc.file.as_deref().map(Into::into),
-                        line: loc.line,
-                        column: loc.column,
-                        length: loc.length.unwrap_or(1),
-                    },
-                    extra.message.clone(),
-                );
-            }
-        }
-        error
-    })?;
+    let mut parsed = parser
+        .parse_package(&mut lexer)
+        .map_err(PackageError::from_syntax)?;
     if timings {
         eprintln!(
             "[fol-timings] pkg_parse={} stream={:.1}ms lex={:.1}ms parse={:.1}ms",
