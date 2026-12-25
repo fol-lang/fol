@@ -258,10 +258,8 @@ admits the scalars and any `rec` or `ent` whose fields are themselves orderable,
 and rules out `flt` (NaN compares equal to nothing), routines, and any type
 holding a weak pointer. The same rule decides what may be a `set[...]` member.
 
-A record key needs no conformance header for this — `ord` is structural — but
-note that an aggregate compares by field **name** order rather than declaration
-order, because structural interning normalizes the field list. That is fine for
-key identity and wrong to rely on for presentation. See the
+A record key needs no conformance header for this, since `ord` is structural. An
+aggregate compares field by field in declaration order. See the
 [capabilities chapter](../800_memory/150_capabilities.md).
 
 > **Tip**
