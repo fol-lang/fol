@@ -35,6 +35,42 @@ pub fn read_source_text(path: &Path) -> std::io::Result<String> {
     std::fs::read_to_string(path)
 }
 
+fn read_error(path: &str, error: &std::io::Error) -> StreamError {
+    if error.kind() == std::io::ErrorKind::InvalidData {
+        if let Some((line, column)) = std::fs::read(path)
+            .ok()
+            .and_then(|bytes| invalid_text_place(&bytes))
+        {
+            return StreamError::InvalidText {
+                path: path.to_string(),
+                line,
+                column,
+            };
+        }
+    }
+    StreamError::ReadFailed(format!("Failed to read file {path}: {error}"))
+}
+
+/// The line and the column of the first byte that is not UTF-8.
+fn invalid_text_place(bytes: &[u8]) -> Option<(usize, usize)> {
+    let error = std::str::from_utf8(bytes).err()?;
+    let valid = std::str::from_utf8(&bytes[..error.valid_up_to()]).ok()?;
+    let last_line = valid.rsplit('\n').next().unwrap_or_default();
+    Some((
+        valid.matches('\n').count() + 1,
+        last_line.chars().count() + 1,
+    ))
+}
+
+/// The characters of a source without a byte order mark in front.
+fn source_characters(source: &Source) -> Box<[char]> {
+    let text = source.data.as_str();
+    text.strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .chars()
+        .collect()
+}
+
 fn overlay_lookup(path: &Path) -> Option<Arc<str>> {
     ACTIVE_OVERLAY.with(|slot| {
         let borrow = slot.borrow();
@@ -87,6 +123,12 @@ fn overlay_fol_files_under(directory: &Path) -> Vec<String> {
 pub enum StreamError {
     NoSources,
     ReadFailed(String),
+    /// A file with bytes that are not UTF-8, and the place of the first one.
+    InvalidText {
+        path: String,
+        line: usize,
+        column: usize,
+    },
     InvalidPath(String),
     InvalidNamespace(String),
 }
@@ -96,6 +138,9 @@ impl std::fmt::Display for StreamError {
         match self {
             StreamError::NoSources => write!(f, "No sources provided"),
             StreamError::ReadFailed(msg) => write!(f, "{msg}"),
+            StreamError::InvalidText { path, .. } => {
+                write!(f, "The file {path} is not valid UTF-8 text")
+            }
             StreamError::InvalidPath(msg) => write!(f, "{msg}"),
             StreamError::InvalidNamespace(msg) => write!(f, "{msg}"),
         }
@@ -251,15 +296,11 @@ impl FileStream {
         // Eager loading is intentional for this hardening cycle so stream identity,
         // traversal order, and per-file location resets are fixed before later phases.
         for source in &mut sources {
-            source.data = read_source_text(Path::new(&source.path)).map_err(|e| {
-                StreamError::ReadFailed(format!("Failed to read file {}: {}", source.path, e))
-            })?;
+            source.data = read_source_text(Path::new(&source.path))
+                .map_err(|error| read_error(&source.path, &error))?;
         }
 
-        let char_buffers = sources
-            .iter()
-            .map(|source| source.data.chars().collect::<Vec<_>>().into_boxed_slice())
-            .collect::<Vec<_>>();
+        let char_buffers = sources.iter().map(source_characters).collect::<Vec<_>>();
         let first_file: std::sync::Arc<str> = sources[0].path.as_str().into();
         Ok(Self {
             sources,
@@ -282,10 +323,7 @@ impl FileStream {
         if sources.is_empty() {
             return Err(StreamError::NoSources);
         }
-        let char_buffers = sources
-            .iter()
-            .map(|source| source.data.chars().collect::<Vec<_>>().into_boxed_slice())
-            .collect::<Vec<_>>();
+        let char_buffers = sources.iter().map(source_characters).collect::<Vec<_>>();
         let first_file: std::sync::Arc<str> = sources[0].path.as_str().into();
         Ok(Self {
             sources,
