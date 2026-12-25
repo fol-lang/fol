@@ -3,7 +3,7 @@
 //! un-altered user locals and CFGs.
 
 use crate::{
-    LoweredBinaryOp, LoweredBlockId, LoweredBuiltinType, LoweredInstrKind, LoweredLocalId,
+    IdTable, LoweredBinaryOp, LoweredBlockId, LoweredBuiltinType, LoweredInstrKind, LoweredLocalId,
     LoweredOperand, LoweredPlaceProj, LoweredRoutine, LoweredSwitchCase, LoweredTerminator,
     LoweredType, LoweredTypeTable, LoweredUnaryOp, LoweredWorkspace,
 };
@@ -195,6 +195,7 @@ pub fn optimize_routine(
             }
         }
     }
+    remove_unreachable_blocks(routine);
 
     // Remove dead pure unnamed constant definitions folded away above.
     let mut used = vec![false; local_count];
@@ -226,6 +227,74 @@ pub fn optimize_routine(
             }
             true
         });
+    }
+}
+
+/// Drops the blocks that no path from the entry reaches and renumbers the rest.
+fn remove_unreachable_blocks(routine: &mut LoweredRoutine) {
+    let mut places: Vec<Option<LoweredBlockId>> = vec![None; routine.blocks.len()];
+    let mut open = vec![routine.entry_block];
+    while let Some(id) = open.pop() {
+        let Some(place) = places.get_mut(id.0).filter(|place| place.is_none()) else {
+            continue;
+        };
+        *place = Some(id);
+        if let Some(terminator) = routine.blocks.get_mut(id).unwrap().terminator.as_mut() {
+            open.extend(jump_targets(terminator).into_iter().map(|target| *target));
+        }
+    }
+    if places.iter().all(Option::is_some) {
+        return;
+    }
+
+    let reached = places.iter_mut().filter_map(Option::as_mut);
+    for (index, place) in reached.enumerate() {
+        *place = LoweredBlockId(index);
+    }
+    let mut blocks = IdTable::new();
+    for block in std::mem::take(&mut routine.blocks).iter() {
+        if let Some(id) = places[block.id.0] {
+            let mut block = block.clone();
+            block.id = id;
+            for target in block
+                .terminator
+                .as_mut()
+                .map(jump_targets)
+                .into_iter()
+                .flatten()
+            {
+                *target = places[target.0].expect("a reached block jumps to reached blocks");
+            }
+            blocks.push(block);
+        }
+    }
+    routine.blocks = blocks;
+    routine.entry_block = places[routine.entry_block.0].expect("the entry is reached");
+    routine
+        .loop_headers
+        .retain_mut(|(_, header)| match places[header.0] {
+            Some(id) => {
+                *header = id;
+                true
+            }
+            None => false,
+        });
+}
+
+fn jump_targets(terminator: &mut LoweredTerminator) -> Vec<&mut LoweredBlockId> {
+    match terminator {
+        LoweredTerminator::Jump { target } => vec![target],
+        LoweredTerminator::Branch {
+            then_block,
+            else_block,
+            ..
+        } => vec![then_block, else_block],
+        LoweredTerminator::Switch { cases, default, .. } => cases
+            .iter_mut()
+            .map(|(_, target)| target)
+            .chain(default)
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
