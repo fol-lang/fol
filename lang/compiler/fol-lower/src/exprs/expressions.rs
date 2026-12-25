@@ -648,6 +648,9 @@ pub(crate) fn lower_expression_observed(
     expected_type: Option<LoweredTypeId>,
     node: &AstNode,
 ) -> Result<LoweredValue, LoweringError> {
+    if let Some(value) = cursor.shared_index(node) {
+        return Ok(value);
+    }
     // Expression lowering recurses with the AST; grow the stack in segments
     // so deep (but legal) nesting cannot overflow worker-thread stacks.
     let outer = cursor.enter_node(typed_package, node);
@@ -666,6 +669,9 @@ pub(crate) fn lower_expression_observed(
         )
     });
     cursor.place = outer;
+    if let Ok(value) = &lowered {
+        cursor.keep_shared_index(node, *value);
+    }
     lowered
 }
 
@@ -1131,7 +1137,9 @@ fn lower_expression_observed_inner(
             // against the ELEMENT type, neither of which the identifier/field
             // path below can express, so it branches out here.
             if let AstNode::IndexAccess { container, index } = target.as_ref() {
-                return super::helpers::lower_index_assignment_target(
+                let shared = super::compound::shared_indexes(target, value);
+                let outer = std::mem::replace(&mut cursor.shared_indexes, shared);
+                let stored = super::helpers::lower_index_assignment_target(
                     typed_package,
                     type_table,
                     checked_type_map,
@@ -1144,9 +1152,13 @@ fn lower_expression_observed_inner(
                     index,
                     value,
                 );
+                cursor.shared_indexes = outer;
+                return stored;
             }
             if let AstNode::FieldAccess { object, field } = target.as_ref() {
-                return super::helpers::lower_field_place_assignment(
+                let shared = super::compound::shared_indexes(target, value);
+                let outer = std::mem::replace(&mut cursor.shared_indexes, shared);
+                let stored = super::helpers::lower_field_place_assignment(
                     typed_package,
                     type_table,
                     checked_type_map,
@@ -1159,6 +1171,8 @@ fn lower_expression_observed_inner(
                     field,
                     value,
                 );
+                cursor.shared_indexes = outer;
+                return stored;
             }
             let target_symbol = match target.as_ref() {
                 AstNode::Identifier { syntax_id, name } => Some(resolve_reference_symbol(

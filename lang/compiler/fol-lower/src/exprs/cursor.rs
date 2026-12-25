@@ -538,6 +538,8 @@ pub(crate) struct RoutineCursor<'a> {
     pub(crate) taken_value: Option<Option<LoweredTypeId>>,
     /// Where the code that is being lowered stands in the source.
     pub(crate) place: Option<SourcePlace>,
+    /// The indexes of the compound assignment that is being lowered.
+    pub(crate) shared_indexes: Vec<super::compound::SharedIndex>,
 }
 
 impl<'a> RoutineCursor<'a> {
@@ -556,6 +558,7 @@ impl<'a> RoutineCursor<'a> {
             next_scope_drops: Vec::new(),
             carriers: BTreeMap::new(),
             place: None,
+            shared_indexes: Vec::new(),
         }
     }
 

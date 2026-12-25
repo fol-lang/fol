@@ -1,6 +1,7 @@
 mod bindings;
 mod body;
 mod calls;
+mod compound;
 pub(crate) mod containers;
 mod cursor;
 mod expressions;
