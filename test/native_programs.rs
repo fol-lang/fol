@@ -205,6 +205,7 @@ const REFUSED: &[(&str, &str)] = &[
         "var o: opt[int] = 3; return o!;",
         "'value[]' to take what an optional holds",
     ),
+    ("var a, b: int = { 1, \"x\" }; return a;", "main.fol:2:27"),
     (
         "var a: int = 0o; return a;",
         "'0o' needs at least one octal digit after it",
