@@ -39,6 +39,12 @@ Current milestone note:
   conservatively move-only because the routine cannot prove that every future
   instantiation is clone-safe; forwarding it therefore moves rather than
   deep-cloning a unique value
+- a call through a constraint treats its receiver as the routine of the concrete
+  type declares it. A `[bor]` or `[mut, bor]` receiver borrows the value, which
+  stays usable. A by-value receiver takes a value that is `lin`, runs a
+  finalizer or cannot be cloned, so an instance that uses the value again is
+  refused at the call. A default body of the standard has no receiver and leaves
+  the value alone
 - an unresolved generic parameter cannot cross `[>]` or `| async` until FOL
   defines a thread-safety and lifetime contract for generics; calls whose
   arguments infer concrete thread-safe types remain valid
