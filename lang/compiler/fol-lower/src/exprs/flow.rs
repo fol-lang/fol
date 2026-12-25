@@ -941,7 +941,7 @@ pub(crate) fn lower_select_statement(
             )
         })?;
     let header_block = cursor.create_block();
-    let exit_block = cursor.create_block();
+    let mut after_block = None;
     cursor.terminate_current_block(crate::LoweredTerminator::Jump {
         target: header_block,
     })?;
@@ -1079,8 +1079,8 @@ pub(crate) fn lower_select_statement(
             DeferScopeKind::Ordinary,
         )?;
         if !cursor.current_block_terminated()? {
-            cursor
-                .terminate_current_block(crate::LoweredTerminator::Jump { target: exit_block })?;
+            let target = ensure_after_block(cursor, &mut after_block);
+            cursor.terminate_current_block(crate::LoweredTerminator::Jump { target })?;
         }
         cursor.switch_block(next_arm_block)?;
     }
@@ -1114,8 +1114,8 @@ pub(crate) fn lower_select_statement(
             DeferScopeKind::Ordinary,
         )?;
         if !cursor.current_block_terminated()? {
-            cursor
-                .terminate_current_block(crate::LoweredTerminator::Jump { target: exit_block })?;
+            let target = ensure_after_block(cursor, &mut after_block);
+            cursor.terminate_current_block(crate::LoweredTerminator::Jump { target })?;
         }
     } else {
         let mut all_closed = None;
@@ -1137,6 +1137,7 @@ pub(crate) fn lower_select_statement(
                 closed
             });
         }
+        let exit_block = ensure_after_block(cursor, &mut after_block);
         let wait_block = cursor.create_block();
         cursor.terminate_current_block(crate::LoweredTerminator::Branch {
             condition: all_closed.ok_or_else(|| {
@@ -1154,7 +1155,9 @@ pub(crate) fn lower_select_statement(
             target: header_block,
         })?;
     }
-    cursor.switch_block(exit_block)?;
+    if let Some(after_block) = after_block {
+        cursor.switch_block(after_block)?;
+    }
     Ok(())
 }
 

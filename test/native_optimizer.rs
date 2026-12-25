@@ -311,6 +311,15 @@ fn fallbacks_may_leave_the_routine() {
 }
 
 #[test]
+fn nothing_follows_where_every_way_leaves() {
+    let lines = [
+        "20", "0", "4", "on", "101", "9", "6", "7", "out", "1", "6", "5", "10", "8", "0", "1",
+        "11", "20",
+    ];
+    compare_lines("leavers.fol", &lines.map(String::from));
+}
+
+#[test]
 fn lent_numbers_are_operands_and_selectors() {
     let lines = [
         "more", "4", "-9", "nine", "eight", "nine", "both", "1", "-72", "19", "33", "-3", "true",
