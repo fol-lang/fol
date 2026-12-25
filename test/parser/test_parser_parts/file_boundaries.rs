@@ -168,7 +168,9 @@ fn test_decl_package_split_binding_reports_the_end_of_the_first_file() {
         "Split bindings should report at least one boundary-token failure"
     );
     assert!(
-        errors[0].message.contains("Expected an expression, found the end of the file"),
+        errors[0]
+            .message
+            .contains("Expected an expression, found the end of the file"),
         "Expected the first error to name the end of the first file, got: {}",
         errors[0].message
     );

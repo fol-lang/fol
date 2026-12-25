@@ -137,7 +137,15 @@ fn constants_are_computed_at_the_type_they_are_stored_at() {
         "var a: u8 = 250 + 5; .echo(a); var b: i8 = 5; .echo(b * -1); .echo(b + (1 + 2));\n\
          var c: opt[i8] = -128; .echo(c); var d: opt[str] = \"a\"; .echo(d);\n\
          var e: str = \"a\" + \"b\"; .echo(e); var f: vec[opt[u8]] = {1 + 1, nil}; .echo(f);",
-        &["255", "-5", "8", "some(-128)", "some(a)", "ab", "vec[some(2), nil]"],
+        &[
+            "255",
+            "-5",
+            "8",
+            "some(-128)",
+            "some(a)",
+            "ab",
+            "vec[some(2), nil]",
+        ],
     );
 }
 
@@ -294,10 +302,7 @@ fn types_of_one_name_in_two_folders_are_different_types() {
     };
     let printed = build_and_run_with(
         &[
-            (
-                "st/lib.fol",
-                "std[exp] seen: pro = { fun look(): int; };\n",
-            ),
+            ("st/lib.fol", "std[exp] seen: pro = { fun look(): int; };\n"),
             ("one/lib.fol", &part(10, "x", "y")),
             ("two/lib.fol", &part(20, "y", "x")),
         ],

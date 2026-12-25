@@ -35,9 +35,7 @@ fn test_resolver_same_file_routines_can_resolve_hidden_values() {
     let hidden_reference = resolved
         .references_in_scope(routine_scope_id)
         .into_iter()
-        .find(|reference| {
-            reference.kind == ReferenceKind::Identifier && reference.name == "hidden"
-        })
+        .find(|reference| reference.kind == ReferenceKind::Identifier && reference.name == "hidden")
         .expect("Routine scope should record the same-file hidden identifier reference");
 
     assert_eq!(
@@ -109,8 +107,11 @@ fn test_resolver_same_file_routines_can_resolve_hidden_routines() {
 fn test_resolver_sibling_files_cannot_resolve_hidden_values() {
     let temp_root = unique_temp_root("file_private_hidden_value_negative");
     fs::create_dir_all(&temp_root).expect("Should create a temporary resolver fixture directory");
-    fs::write(temp_root.join("a_hidden.fol"), "var[hid] hidden: int = 1;\n")
-        .expect("Should write the hidden sibling fixture");
+    fs::write(
+        temp_root.join("a_hidden.fol"),
+        "var[hid] hidden: int = 1;\n",
+    )
+    .expect("Should write the hidden sibling fixture");
     fs::write(
         temp_root.join("b_main.fol"),
         "fun[] main(): int = {\n    return hidden;\n};\n",

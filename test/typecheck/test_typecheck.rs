@@ -342,11 +342,11 @@ mod typecheck_loans;
 #[path = "test_typecheck_loans_held.rs"]
 mod typecheck_loans_held;
 #[cfg(test)]
-#[path = "test_typecheck_threads.rs"]
-mod typecheck_threads;
-#[cfg(test)]
 #[path = "test_typecheck_moves.rs"]
 mod typecheck_moves;
+#[cfg(test)]
+#[path = "test_typecheck_threads.rs"]
+mod typecheck_threads;
 
 #[cfg(test)]
 #[path = "test_typecheck_loans_attack.rs"]
@@ -364,14 +364,14 @@ mod typecheck_plain_reads;
 #[path = "test_typecheck_types_programs.rs"]
 mod typecheck_types_programs;
 
-#[path = "test_typecheck_types_recursive.rs"]
-mod typecheck_types_recursive;
 #[cfg(test)]
 #[path = "test_typecheck_generics_m1.rs"]
 mod typecheck_generics_m1;
 #[cfg(test)]
 #[path = "test_typecheck_standards_m2.rs"]
 mod typecheck_standards_m2;
+#[path = "test_typecheck_types_recursive.rs"]
+mod typecheck_types_recursive;
 
 #[cfg(test)]
 #[path = "test_typecheck_nominal_assignability.rs"]

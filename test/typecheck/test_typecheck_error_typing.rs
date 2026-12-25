@@ -606,7 +606,9 @@ fn when_result_typing_rejects_branch_type_mismatches() {
     assert!(
         errors.iter().any(|error| {
             error.kind() == TypecheckErrorKind::IncompatibleType
-                && error.message().contains("when branch expects 'int' but got 'bol'")
+                && error
+                    .message()
+                    .contains("when branch expects 'int' but got 'bol'")
         }),
         "Expected a when-branch mismatch diagnostic, got: {errors:?}"
     );

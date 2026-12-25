@@ -145,8 +145,9 @@ fn loans_cannot_leave_through_reports_parameters_or_channels() {
             "var view: View = wrap([bor]own); var sent: err[View] = view | out;",
         ),
     ] {
-        let declaration =
-            format!("pro[] leak({parameter}): non = {{ var own: Item = {{ value = 3 }}; {store} }};");
+        let declaration = format!(
+            "pro[] leak({parameter}): non = {{ var own: Item = {{ value = 3 }}; {store} }};"
+        );
         assert_refused(
             &[(declaration.as_str(), "")],
             TypecheckErrorKind::Ownership,
@@ -159,14 +160,23 @@ fn loans_cannot_leave_through_reports_parameters_or_channels() {
 fn loans_of_temporaries_cannot_be_kept() {
     assert_refused(
         &[
-            ("", "var view: View = { item = [bor]make(), tag = 1 }; var n: int = view.item.value;"),
-            ("", "var[mut] lent: vec[Item[bor]] = {}; lent.push([bor]make());"),
+            (
+                "",
+                "var view: View = { item = [bor]make(), tag = 1 }; var n: int = view.item.value;",
+            ),
+            (
+                "",
+                "var[mut] lent: vec[Item[bor]] = {}; lent.push([bor]make());",
+            ),
         ],
         TypecheckErrorKind::Ownership,
         "cannot store a borrow of a temporary value in",
     );
     assert_refused(
-        &[("fun[] leak(): View = { return { item = [bor]make(), tag = 1 }; };", "")],
+        &[(
+            "fun[] leak(): View = { return { item = [bor]make(), tag = 1 }; };",
+            "",
+        )],
         TypecheckErrorKind::Ownership,
         "cannot return a borrow of a temporary value",
     );
@@ -214,7 +224,10 @@ fn owners_of_held_loans_cannot_be_moved_or_reassigned() {
 #[test]
 fn owners_of_held_loans_cannot_be_mutably_borrowed() {
     assert_refused(
-        &[("", "var view: View = wrap([bor]a); touch([mut, bor]a); var n: int = view.item.value;")],
+        &[(
+            "",
+            "var view: View = wrap([bor]a); touch([mut, bor]a); var n: int = view.item.value;",
+        )],
         TypecheckErrorKind::BorrowConflict,
         "borrow conflicts with an active borrow of the same owner",
     );
@@ -315,7 +328,10 @@ fn routine_values_cannot_be_set_members_or_map_keys() {
         &[
             ("", "var bad: set[{fun (): int}] = {};"),
             ("", "var bad: map[{fun (): int}, int] = {};"),
-            ("typ Step: rec = { run: {fun (): int} };", "var bad: set[Step] = {};"),
+            (
+                "typ Step: rec = { run: {fun (): int} };",
+                "var bad: set[Step] = {};",
+            ),
         ],
         TypecheckErrorKind::InvalidInput,
         "or a routine type, which have no ordering",

@@ -42,7 +42,10 @@ fn check(body: &str) -> Vec<TypecheckError> {
 fn assert_accepted(bodies: &[&str]) {
     for body in bodies {
         let errors = check(body);
-        assert!(errors.is_empty(), "expected no errors for:\n{body}\ngot: {errors:#?}");
+        assert!(
+            errors.is_empty(),
+            "expected no errors for:\n{body}\ngot: {errors:#?}"
+        );
     }
 }
 
@@ -72,15 +75,36 @@ fn different_fields_can_be_lent_at_once() {
 fn a_lent_field_keeps_the_rest_of_its_owner_closed() {
     let lent = "owner 't' is inaccessible while borrowed";
     assert_refused(&[
-        ("var[mut, bor] x: Item = t.l; var[mut, bor] y: Item = t.l; x.n = 1;", lent),
-        ("var[mut, bor] x: Item = t.l; var[bor] y: Two = t; x.n = 1;", "same owner 't'"),
-        ("var[bor] w: Two = t; var[mut, bor] x: Item = t.l; var n: int = w.k;", lent),
-        ("var[mut, bor] x: Item = t.l; var n: int = t.k; x.n = 1;", lent),
+        (
+            "var[mut, bor] x: Item = t.l; var[mut, bor] y: Item = t.l; x.n = 1;",
+            lent,
+        ),
+        (
+            "var[mut, bor] x: Item = t.l; var[bor] y: Two = t; x.n = 1;",
+            "same owner 't'",
+        ),
+        (
+            "var[bor] w: Two = t; var[mut, bor] x: Item = t.l; var n: int = w.k;",
+            lent,
+        ),
+        (
+            "var[mut, bor] x: Item = t.l; var n: int = t.k; x.n = 1;",
+            lent,
+        ),
         ("var[mut, bor] x: Item = t.l; t.r = make(4); x.n = 1;", lent),
         ("var[mut, bor] x: Item = t.l; eat([mov]t.r); x.n = 1;", lent),
-        ("var[mut, bor] x: Item = t.l; var u: Two = [mov]t; x.n = 1;", lent),
-        ("both([mut, bor]t.l, [mut, bor]t.l);", "aliases the same owner 't'"),
-        ("both([mut, bor]t, [mut, bor]t.l);", "aliases the same owner 't'"),
+        (
+            "var[mut, bor] x: Item = t.l; var u: Two = [mov]t; x.n = 1;",
+            lent,
+        ),
+        (
+            "both([mut, bor]t.l, [mut, bor]t.l);",
+            "aliases the same owner 't'",
+        ),
+        (
+            "both([mut, bor]t, [mut, bor]t.l);",
+            "aliases the same owner 't'",
+        ),
     ]);
 }
 
@@ -91,8 +115,14 @@ fn borrows_held_in_fields_are_passed_as_they_are() {
         "var e: Edit = { item = [mut, bor]a }; bump(e.item); var n: int = read(e.item);",
     ]);
     assert_refused(&[
-        ("var v: View = { item = [bor]a }; bump(v.item);", "must pass '[mut, bor]owner'"),
-        ("var e: Edit = { item = [mut, bor]a }; both(e.item, e.item);", "aliases the same owner 'e'"),
+        (
+            "var v: View = { item = [bor]a }; bump(v.item);",
+            "must pass '[mut, bor]owner'",
+        ),
+        (
+            "var e: Edit = { item = [mut, bor]a }; both(e.item, e.item);",
+            "aliases the same owner 'e'",
+        ),
         ("var n: int = read(t.l);", "must pass '[bor]owner'"),
     ]);
 }
@@ -105,8 +135,14 @@ fn moved_fields_can_be_filled_again() {
         "var[mut] p: ptr[Item] = [ref]a; [drf]p = make(5); [drf]p = make(6);",
     ]);
     assert_refused(&[
-        ("eat([mov]t.l); var u: Two = [mov]t;", "field '.l' was moved"),
-        ("eat([mov]t.l); t.r = make(5); eat([mov]t.l);", "use of moved field 't.l'"),
+        (
+            "eat([mov]t.l); var u: Two = [mov]t;",
+            "field '.l' was moved",
+        ),
+        (
+            "eat([mov]t.l); t.r = make(5); eat([mov]t.l);",
+            "use of moved field 't.l'",
+        ),
     ]);
 }
 
@@ -118,7 +154,10 @@ fn a_receiver_is_not_an_argument_of_its_own_call() {
     ]);
     assert_refused(&[
         ("var n: int = a.sum([mov]a);", "use of moved binding 'a'"),
-        ("eat([mov]a); var n: int = a.twice();", "use of moved binding 'a'"),
+        (
+            "eat([mov]a); var n: int = a.twice();",
+            "use of moved binding 'a'",
+        ),
     ]);
 }
 
@@ -191,12 +230,22 @@ fn a_change_of_the_owner_counts_only_where_its_path_leads() {
     assert_accepted(&accepted.each_ref().map(String::as_str));
     let refused = [
         round(&format!("if(k == 1) {{ o = nil; }} else {{}}; {look}")),
-        round(&format!("if(k == 1) {{ o = nil; if(k == 2) {{ break; }} else {{}}; }} else {{}}; {look}")),
-        round(&format!("when(k) {{ is(1) {{ o = nil; }} * {{ break; }} }}; {look}")),
-        arm(&format!("for(y in {{1, 2}}) {{ if(y == k) {{ o = nil; break; }} else {{}}; }}; {look}")),
+        round(&format!(
+            "if(k == 1) {{ o = nil; if(k == 2) {{ break; }} else {{}}; }} else {{}}; {look}"
+        )),
+        round(&format!(
+            "when(k) {{ is(1) {{ o = nil; }} * {{ break; }} }}; {look}"
+        )),
+        arm(&format!(
+            "for(y in {{1, 2}}) {{ if(y == k) {{ o = nil; break; }} else {{}}; }}; {look}"
+        )),
         arm(&format!("for(y in {{1, 2}}) {{ {look} o = nil; }};")),
-        arm(&format!("for(y in {{1, 2}}) {{ {look} if(y == k) {{ o = nil; }} else {{ break; }}; }};")),
-        arm(&format!("loop(true) {{ if(k == 1) {{ o = nil; break; }} else {{}}; }}; {look}")),
+        arm(&format!(
+            "for(y in {{1, 2}}) {{ {look} if(y == k) {{ o = nil; }} else {{ break; }}; }};"
+        )),
+        arm(&format!(
+            "loop(true) {{ if(k == 1) {{ o = nil; break; }} else {{}}; }}; {look}"
+        )),
         arm("loop(i.n < 3) { o = nil; };"),
         arm("dfr [i[bor]] { var n: int = i.n; }; if(k == 1) { o = nil; return 1; } else {};"),
     ];
@@ -364,13 +413,22 @@ fn a_move_before_leaving_a_loop_counts_only_after_it() {
         "loop(true) { if(k == 2) { a = make(1); break; } else {}; eat([mov]a); a = make(3); }; eat([mov]a);",
     ]);
     assert_refused(&[
-        ("loop(true) { eat([mov]a); break; }; eat([mov]a);", "use of moved"),
-        ("loop(true) { eat([mov]t.l); break; }; eat([mov]t.l);", "use of moved field 't.l'"),
+        (
+            "loop(true) { eat([mov]a); break; }; eat([mov]a);",
+            "use of moved",
+        ),
+        (
+            "loop(true) { eat([mov]t.l); break; }; eat([mov]t.l);",
+            "use of moved field 't.l'",
+        ),
         (
             "loop(true) { eat([mov]a); if(k == 2) { break; } else {}; a = make(1); }; eat([mov]a);",
             "use of moved",
         ),
-        ("loop(t.k < 3) { a = make(1); eat([mov]a); }; eat([mov]a);", "use of moved"),
+        (
+            "loop(t.k < 3) { a = make(1); eat([mov]a); }; eat([mov]a);",
+            "use of moved",
+        ),
     ]);
 }
 

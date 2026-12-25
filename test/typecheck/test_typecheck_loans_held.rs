@@ -113,8 +113,10 @@ fn a_copied_mutable_borrow_excludes_the_original() {
         "'z' holds a copy of the mutable borrow in it",
     );
     assert_refused(
-        &[("pro[] both(x: Writer, y: Writer): non = { return; };",
-           "var w: Writer = { item = [mut, bor]a }; both(w, w);")],
+        &[(
+            "pro[] both(x: Writer, y: Writer): non = { return; };",
+            "var w: Writer = { item = [mut, bor]a }; both(w, w);",
+        )],
         TypecheckErrorKind::BorrowConflict,
         "this statement takes the mutable borrow in 'w' twice",
     );
@@ -130,12 +132,30 @@ fn a_copied_mutable_borrow_excludes_the_original() {
 fn a_held_read_only_borrow_cannot_be_written_through() {
     assert_refused(
         &[
-            ("", "var[mut] view: View = wrap([bor]a); view.item.value = 5;"),
-            ("", "var[mut] list: vec[Item[bor]] = { [bor]a }; list[0].value = 5;"),
-            ("", "var[mut] view: View = wrap([bor]a); touch([mut, bor]view.item);"),
-            ("", "var[mut] list: vec[Item[bor]] = { [bor]a }; touch([mut, bor]list[0]);"),
-            ("", "var[mut] lent: opt[Item[bor]] = [bor]a; touch([mut, bor]lent[]);"),
-            ("typ Shelf: rec = { bag: Bag[bor] };", "var[mut] shelf: Shelf = { bag = [bor]bag }; shelf.bag.items.push([bor]a);"),
+            (
+                "",
+                "var[mut] view: View = wrap([bor]a); view.item.value = 5;",
+            ),
+            (
+                "",
+                "var[mut] list: vec[Item[bor]] = { [bor]a }; list[0].value = 5;",
+            ),
+            (
+                "",
+                "var[mut] view: View = wrap([bor]a); touch([mut, bor]view.item);",
+            ),
+            (
+                "",
+                "var[mut] list: vec[Item[bor]] = { [bor]a }; touch([mut, bor]list[0]);",
+            ),
+            (
+                "",
+                "var[mut] lent: opt[Item[bor]] = [bor]a; touch([mut, bor]lent[]);",
+            ),
+            (
+                "typ Shelf: rec = { bag: Bag[bor] };",
+                "var[mut] shelf: Shelf = { bag = [bor]bag }; shelf.bag.items.push([bor]a);",
+            ),
         ],
         TypecheckErrorKind::BorrowMutability,
         "through the read-only borrow",
@@ -236,7 +256,10 @@ fn generic_routines_do_not_lend_locals_to_a_carried_borrow() {
             "the generic routine lends values of its own to it",
         );
     }
-    assert_accepted(&[(sink, "var eye: Eye = { count = 0 }; use_it(eye); use_on(eye);")]);
+    assert_accepted(&[(
+        sink,
+        "var eye: Eye = { count = 0 }; use_it(eye); use_on(eye);",
+    )]);
 }
 
 #[test]
@@ -273,7 +296,10 @@ fn a_borrow_read_out_of_a_holder_only_lends_what_is_behind_it() {
 
 #[test]
 fn errors_name_the_holder_and_point_at_the_borrow_and_its_use() {
-    let errors = check("", "var view: View = wrap([bor]a); a = make(); var n: int = view.item.value;");
+    let errors = check(
+        "",
+        "var view: View = wrap([bor]a); a = make(); var n: int = view.item.value;",
+    );
     let [error] = errors.as_slice() else {
         panic!("expected one error, got {errors:#?}");
     };

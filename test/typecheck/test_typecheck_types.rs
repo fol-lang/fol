@@ -87,22 +87,52 @@ fn an_error_does_not_cause_follow_up_errors() {
         "var a = quiet(); var b = a + 1; b = 3; .echo(b);",
         &["initializer for 'a' does not have a type"],
     );
-    let errors = check("fun[] part(x: int): int = { if (x > 1) { return \"no\"; } else { return 2; }; };", "");
+    let errors = check(
+        "fun[] part(x: int): int = { if (x > 1) { return \"no\"; } else { return 2; }; };",
+        "",
+    );
     assert_eq!(errors.len(), 1, "{errors:#?}");
 }
 
 #[test]
 fn operator_errors_use_source_spelling_and_say_what_to_do() {
     for (body, expected) in [
-        ("var x: opt[int] = 3; .echo(x == nil);", "operator '==' does not work on 'opt[int]' and 'opt[int]'; take the value out first"),
-        ("var n: Node = { value = 1, name = \"aa\" }; .echo(n != n);", "operator '!=' does not work on 'Node' and 'Node'; compare the fields"),
-        ("var v: vec[int] = {1}; .echo(v == v);", "compare the elements"),
-        ("var a: u8 = 1; var b: int = 2; .echo(a + b);", "operator '+' does not work on 'u8' and 'int'; integer widths never mix"),
-        ("var a: int = 1; .echo(a * 1.5);", "convert the integer with '.int_to_flt(...)'"),
-        ("var c: Color = Color.Red; .echo(c < Color.Blue);", "operator '<' does not work on 'Color' and 'Color'"),
-        ("var a: u8 = 1; .echo(-a);", "an unsigned type has no negative values"),
-        ("var a: int = 1; .echo(a and true);", "it takes two 'bol' values"),
-        ("var a: int = 1; .echo(not a);", "operator 'not' does not work on 'int'"),
+        (
+            "var x: opt[int] = 3; .echo(x == nil);",
+            "operator '==' does not work on 'opt[int]' and 'opt[int]'; take the value out first",
+        ),
+        (
+            "var n: Node = { value = 1, name = \"aa\" }; .echo(n != n);",
+            "operator '!=' does not work on 'Node' and 'Node'; compare the fields",
+        ),
+        (
+            "var v: vec[int] = {1}; .echo(v == v);",
+            "compare the elements",
+        ),
+        (
+            "var a: u8 = 1; var b: int = 2; .echo(a + b);",
+            "operator '+' does not work on 'u8' and 'int'; integer widths never mix",
+        ),
+        (
+            "var a: int = 1; .echo(a * 1.5);",
+            "convert the integer with '.int_to_flt(...)'",
+        ),
+        (
+            "var c: Color = Color.Red; .echo(c < Color.Blue);",
+            "operator '<' does not work on 'Color' and 'Color'",
+        ),
+        (
+            "var a: u8 = 1; .echo(-a);",
+            "an unsigned type has no negative values",
+        ),
+        (
+            "var a: int = 1; .echo(a and true);",
+            "it takes two 'bol' values",
+        ),
+        (
+            "var a: int = 1; .echo(not a);",
+            "operator 'not' does not work on 'int'",
+        ),
     ] {
         assert_errors("", body, &[expected]);
     }
@@ -128,14 +158,38 @@ fn a_condition_has_to_be_a_bol() {
 #[test]
 fn misspelled_names_get_the_closest_name() {
     for (body, expected) in [
-        ("var n: Node = { value = 1, name = \"aa\" }; .echo(n.valeu);", "'Node' does not expose a field named 'valeu'; did you mean 'value'?"),
-        ("var n: Node = { valu = 1, name = \"aa\" };", "does not define a field named 'valu'; did you mean 'value'?"),
-        ("var c: Color = Color.Gren;", "'Color' does not expose a variant named 'Gren'; did you mean 'Green'?"),
-        ("var n: Node = { value = 1, name = \"aa\" }; .echo(n.totl());", "for the receiver type 'Node'; did you mean 'total'?"),
-        (".echo(pair(coun = 1, name = \"aa\"));", "a parameter named 'coun'; did you mean 'count'?"),
-        (".ecko(1);", "unknown dot-root intrinsic '.ecko(...)'; did you mean '.echo(...)'?"),
-        ("var c: Color = Color.Red(1);", "a variant with a payload is written with '::', as in 'Color::Red(...)'"),
-        ("var c: Color = Color.Black;", "its variants are 'Blue', 'Green', 'Red'"),
+        (
+            "var n: Node = { value = 1, name = \"aa\" }; .echo(n.valeu);",
+            "'Node' does not expose a field named 'valeu'; did you mean 'value'?",
+        ),
+        (
+            "var n: Node = { valu = 1, name = \"aa\" };",
+            "does not define a field named 'valu'; did you mean 'value'?",
+        ),
+        (
+            "var c: Color = Color.Gren;",
+            "'Color' does not expose a variant named 'Gren'; did you mean 'Green'?",
+        ),
+        (
+            "var n: Node = { value = 1, name = \"aa\" }; .echo(n.totl());",
+            "for the receiver type 'Node'; did you mean 'total'?",
+        ),
+        (
+            ".echo(pair(coun = 1, name = \"aa\"));",
+            "a parameter named 'coun'; did you mean 'count'?",
+        ),
+        (
+            ".ecko(1);",
+            "unknown dot-root intrinsic '.ecko(...)'; did you mean '.echo(...)'?",
+        ),
+        (
+            "var c: Color = Color.Red(1);",
+            "a variant with a payload is written with '::', as in 'Color::Red(...)'",
+        ),
+        (
+            "var c: Color = Color.Black;",
+            "its variants are 'Blue', 'Green', 'Red'",
+        ),
     ] {
         assert_errors("", body, &[expected]);
     }
@@ -164,8 +218,16 @@ fn calls_name_the_argument_that_does_not_fit() {
             "'x' has the type 'int' and cannot be called",
         ],
     );
-    assert_errors("", "var v: vec[int] = make();", &["name the type as in 'make::[int](...)'"]);
-    assert_errors("", ".echo(first({1, 2}));", &["name the element type as in 'first::[int](...)'"]);
+    assert_errors(
+        "",
+        "var v: vec[int] = make();",
+        &["name the type as in 'make::[int](...)'"],
+    );
+    assert_errors(
+        "",
+        ".echo(first({1, 2}));",
+        &["name the element type as in 'first::[int](...)'"],
+    );
 }
 
 #[test]
@@ -221,7 +283,10 @@ fn argument_counts_respect_defaults() {
     assert_errors(
         declarations,
         ".echo(part()); .echo(part(1, 2, 3));",
-        &["expects 1 to 2 args but got 0", "expects 1 to 2 args but got 3"],
+        &[
+            "expects 1 to 2 args but got 0",
+            "expects 1 to 2 args but got 3",
+        ],
     );
     assert_errors("", ".echo(pair(1));", &["expects 2 args but got 1"]);
 }
@@ -272,15 +337,27 @@ fn a_generic_entry_takes_its_type_arguments_from_the_destination() {
 fn types_defined_in_terms_of_themselves_are_refused() {
     for (declarations, expected) in [
         ("ali A: B; ali B: A;", "is defined in terms of itself"),
-        ("ali Deep: vec[Deep];", "the alias 'Deep' is defined in terms of itself"),
-        ("typ Hook: rec = { run: {fun (x: Hook): int} };", "recursive value type 'Hook'"),
-        ("typ Link: rec = { back: chn[tx, Link], value: int };", "recursive value type 'Link'"),
+        (
+            "ali Deep: vec[Deep];",
+            "the alias 'Deep' is defined in terms of itself",
+        ),
+        (
+            "typ Hook: rec = { run: {fun (x: Hook): int} };",
+            "recursive value type 'Hook'",
+        ),
+        (
+            "typ Link: rec = { back: chn[tx, Link], value: int };",
+            "recursive value type 'Link'",
+        ),
     ] {
         assert_errors(declarations, "", &[expected]);
     }
     assert_accepted(&[
         ("ali Chain: opt[@Chain];", ""),
-        ("typ Tree: rec = { left: opt[@Tree], up: ptr[Tree], run: {fun (x: @Tree): int} };", ""),
+        (
+            "typ Tree: rec = { left: opt[@Tree], up: ptr[Tree], run: {fun (x: @Tree): int} };",
+            "",
+        ),
     ]);
 }
 
@@ -301,8 +378,16 @@ fn constants_take_the_type_they_are_stored_at() {
         ("", "var a: opt[u8] = 3; var b: opt[str] = \"a\"; var c: opt[flt[32]] = 1.5; var d: err[str] = \"b\";"),
         ("", "var a: str = \"a\" + \"b\"; var b: @str = \"c\"; var c: opt[i8] = -128;"),
     ]);
-    assert_errors("", "var a: opt[u8] = 300;", &["the literal 300 does not fit 'u8'"]);
-    assert_errors("", "var a: int = 3; var b: u8 = a + 1;", &["expects 'u8' but got 'int'"]);
+    assert_errors(
+        "",
+        "var a: opt[u8] = 300;",
+        &["the literal 300 does not fit 'u8'"],
+    );
+    assert_errors(
+        "",
+        "var a: int = 3; var b: u8 = a + 1;",
+        &["expects 'u8' but got 'int'"],
+    );
 }
 
 #[test]
@@ -324,13 +409,17 @@ fn the_arms_of_a_when_take_the_expected_type() {
     assert_accepted(&[
         ("", "var x: opt[int] = when (3) { is (3) -> 1; * -> nil; };"),
         ("", "var x: u8 = when (3) { is (3) -> 200; * -> 1; };"),
-        ("fun[] pick(x: int): opt[str] = { return when (x) { is (3) -> \"a\"; * -> nil; }; };", ""),
+        (
+            "fun[] pick(x: int): opt[str] = { return when (x) { is (3) -> \"a\"; * -> nil; }; };",
+            "",
+        ),
     ]);
 }
 
 #[test]
 fn entries_of_one_shape_do_not_mix() {
-    let declarations = "typ A1: ent = { con R; con G: int; }; typ B1: ent = { con R; con G: int; };\n\
+    let declarations =
+        "typ A1: ent = { con R; con G: int; }; typ B1: ent = { con R; con G: int; };\n\
                         pro[] take(b: B1): non = { return; };";
     assert_errors(
         declarations,

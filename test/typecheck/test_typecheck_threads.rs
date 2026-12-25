@@ -108,8 +108,14 @@ fn a_refused_capture_is_marked_in_the_capture_list() {
 fn values_tied_to_their_thread_cannot_reach_a_task() {
     assert_refused(
         &[
-            ("", "var one: File = file(); [>]pro()[one[mov]] = { var x: int = one.descriptor; };"),
-            ("", "var files: chn[File]; [>]pro()[files[tx]] = { return; };"),
+            (
+                "",
+                "var one: File = file(); [>]pro()[one[mov]] = { var x: int = one.descriptor; };",
+            ),
+            (
+                "",
+                "var files: chn[File]; [>]pro()[files[tx]] = { return; };",
+            ),
             ("", "var files: chn[File]; [>]put(files[tx]);"),
             ("", "var one = file() | async;"),
         ],
@@ -121,7 +127,10 @@ fn values_tied_to_their_thread_cannot_reach_a_task() {
             ("", "[>]run(job());"),
             ("", "var one: Job = job(); [>]run([mov]one);"),
             ("", "var jobs: vec[Job] = {job()}; [>]run_all([mov]jobs);"),
-            ("", "var one: Job = job(); [>]pro()[one[mov]] = { var x: int = one.id; };"),
+            (
+                "",
+                "var one: Job = job(); [>]pro()[one[mov]] = { var x: int = one.id; };",
+            ),
             ("", "var jobs: chn[Job]; [>]pro()[jobs[tx]] = { return; };"),
             ("", "var one = act() | async;"),
             ("", "var one = job() | async;"),

@@ -58,7 +58,10 @@ fn assert_accepted(cases: &[(&str, &str)]) {
 fn an_argument_may_read_a_number_or_text_that_another_one_lends() {
     assert_accepted(&[
         ("", "var a: int = bump([mut, bor]doc, doc.root + 1);"),
-        ("", "var a: int = bump([mut, bor]doc, doc.parts[0] * -doc.root);"),
+        (
+            "",
+            "var a: int = bump([mut, bor]doc, doc.parts[0] * -doc.root);",
+        ),
         ("", "var a: int = render([bor]doc, doc.root);"),
         (
             "pro[] twice(doc: Doc[mut, bor]): int = { return bump(doc, doc.root + 1); };",
@@ -83,7 +86,10 @@ fn an_argument_may_not_share_or_change_what_another_one_lends() {
             ("", "var a: int = pair([mut, bor]doc, [mov]doc);"),
             ("", "var a: int = keep([mut, bor]doc, doc.parts);"),
             ("", "var a: int = bump([mut, bor]doc, take(doc));"),
-            ("", "var a: int = bump([mut, bor]doc, bump([mut, bor]doc, 1));"),
+            (
+                "",
+                "var a: int = bump([mut, bor]doc, bump([mut, bor]doc, 1));",
+            ),
             ("", "var a: int = render([bor]doc, bump([mut, bor]doc, 1));"),
             (
                 "pro[] twice(doc: Doc[mut, bor]): int = { return bump(doc, bump(doc, 1)); };",
@@ -122,7 +128,8 @@ fn a_lent_number_is_an_operand_like_any_other() {
 
 #[test]
 fn a_default_body_is_checked_like_any_other() {
-    let source = |body: &str| format!("std sized: pro = {{ fun size(x: int): int = {{ {body} }}; }};");
+    let source =
+        |body: &str| format!("std sized: pro = {{ fun size(x: int): int = {{ {body} }}; }};");
     assert_accepted(&[(source("var y: int = x; return y + 1;").as_str(), "")]);
     let errors = check(&source("return \"text\";"), "");
     assert!(

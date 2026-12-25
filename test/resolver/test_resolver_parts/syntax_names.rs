@@ -29,7 +29,11 @@ fn every_unknown_name_of_a_routine_is_reported() {
         "fun[] a(x: Nope): int = {\n    var y: int = first;\n    second(third);\n    \
          return y;\n};\n",
     );
-    assert_eq!(places(&found), [(1, 12), (2, 18), (3, 5), (3, 12)], "{found:#?}");
+    assert_eq!(
+        places(&found),
+        [(1, 12), (2, 18), (3, 5), (3, 12)],
+        "{found:#?}"
+    );
 }
 
 #[test]

@@ -217,7 +217,10 @@ impl Writer {
             24 if !self.lent.is_empty() => Step::ShowLent(self.lent[0]),
             25 if !self.lent.is_empty() => Step::ChangeLent(self.lent[0], self.number()),
             26 if depth < 3 => {
-                let ways = (self.block(depth + 1, looped, 3), self.block(depth + 1, looped, 3));
+                let ways = (
+                    self.block(depth + 1, looped, 3),
+                    self.block(depth + 1, looped, 3),
+                );
                 Step::When(limit, ways.0, ways.1)
             }
             27 if depth < 3 => Step::Repeat(self.number(), self.block(depth + 1, true, 4)),
@@ -350,8 +353,16 @@ impl Run {
                 let seen = *self.slot(*slot);
                 self.show(seen);
             }
-            Step::ShowBag => self.bag.clone().into_iter().for_each(|seen| self.show(seen)),
-            Step::Call => self.hook.clone().into_iter().for_each(|seen| self.show(seen)),
+            Step::ShowBag => self
+                .bag
+                .clone()
+                .into_iter()
+                .for_each(|seen| self.show(seen)),
+            Step::Call => self
+                .hook
+                .clone()
+                .into_iter()
+                .for_each(|seen| self.show(seen)),
             Step::Change(owner, item, _) => self.change(*owner, *item),
             Step::Set(slot, source) => *self.slot(*slot) = self.source(*source),
             Step::Aim(at, source) => self.views[*at] = self.source(*source),

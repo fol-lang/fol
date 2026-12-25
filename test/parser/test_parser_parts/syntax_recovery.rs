@@ -40,14 +40,23 @@ fn independent_errors_are_all_reported() {
         "fun[] a(): int = {\n    var x: int = ;\n    var y: int = 1;\n    return y +;\n};\n\n\
          fun[] b(): int = {\n    return );\n};\n\ntyp Point: rec = {\n    x: int\n    y: int\n};\n",
     );
-    assert_eq!(places(&found), [(2, 18), (4, 15), (8, 12), (13, 5)], "{found:#?}");
+    assert_eq!(
+        places(&found),
+        [(2, 18), (4, 15), (8, 12), (13, 5)],
+        "{found:#?}"
+    );
 }
 
 #[test]
 fn a_missing_semicolon_is_placed_behind_the_statement() {
     let body = |line: &str| format!("fun[] a(): int = {{\n    {line}\n    return 1;\n}};\n");
     expect(&body("var x: int = 1"), (2, 19), "Expected ';'", "");
-    expect(&body("var x: int = b."), (2, 20), "found the keyword 'return'", "");
+    expect(
+        &body("var x: int = b."),
+        (2, 20),
+        "found the keyword 'return'",
+        "",
+    );
 }
 
 #[test]
@@ -79,7 +88,13 @@ fn an_open_brace_is_shown_with_the_next_declaration() {
 
 #[test]
 fn an_error_at_the_end_stays_inside_the_file() {
-    for text in ["fun", "fun[] a(): int = {", "typ A: rec = {\n    x: int,", "var x: int = 1", "typ A: ent = {\n    con b(c "] {
+    for text in [
+        "fun",
+        "fun[] a(): int = {",
+        "typ A: rec = {\n    x: int,",
+        "var x: int = 1",
+        "typ A: ent = {\n    con b(c ",
+    ] {
         let found = errors(text);
         assert!(!found.is_empty(), "{text}");
         for (line, column) in places(&found) {
@@ -106,8 +121,16 @@ fn repeated_names_and_options_show_the_first_one() {
         ("fun[exp, exp] a(): int = { return 1; };\n", (1, 10), (1, 5)),
         ("fun[exp, hid] a(): int = { return 1; };\n", (1, 10), (1, 5)),
         ("typ[exp, hid] A: int;\n", (1, 10), (1, 5)),
-        ("fun[] a(b: int, b: int): int = { return 1; };\n", (1, 17), (1, 9)),
-        ("fun[] a(b, b: int): int = { return 1; };\n", (1, 12), (1, 9)),
+        (
+            "fun[] a(b: int, b: int): int = { return 1; };\n",
+            (1, 17),
+            (1, 9),
+        ),
+        (
+            "fun[] a(b, b: int): int = { return 1; };\n",
+            (1, 12),
+            (1, 9),
+        ),
         ("typ A: rec = { b: int, b: int };\n", (1, 24), (1, 16)),
     ] {
         let found = errors(text);
@@ -148,9 +171,8 @@ fn limits_are_named() {
 #[test]
 fn long_lists_have_no_silent_limit() {
     let cases: String = (0..600).map(|n| format!("is({n}) => {n};\n")).collect();
-    let text = format!(
-        "fun[] a(n: int): int = {{\n    return when(n) {{\n{cases}* => 0;\n}};\n}};\n"
-    );
+    let text =
+        format!("fun[] a(n: int): int = {{\n    return when(n) {{\n{cases}* => 0;\n}};\n}};\n");
     assert_eq!(errors(&text), []);
     let lines = "    n = n + 1;\n".repeat(5000);
     let text = format!("pro[] a(): non = {{\n    var[mut] n: int = 0;\n{lines}}};\n");

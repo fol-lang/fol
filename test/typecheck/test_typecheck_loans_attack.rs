@@ -103,7 +103,8 @@ fn records_given_to_a_routine_lend_only_what_it_stores() {
 
 #[test]
 fn receivers_keep_only_what_their_method_stores() {
-    let body = "var[mut] g: Bag = { items = {} }; g.f([bor]a); a = make(); var n: int = .len(g.items);";
+    let body =
+        "var[mut] g: Bag = { items = {} }; g.f([bor]a); a = make(); var n: int = .len(g.items);";
     assert_accepted(&[(
         "pro (Bag[mut, bor])f(x: Item[bor]): non = { show(x); return; };",
         body,
@@ -165,16 +166,33 @@ fn writing_through_a_mutable_borrow_uses_it() {
 #[test]
 fn resetting_a_borrow_ends_its_loan() {
     assert_accepted(&[
-        ("", "var[mut] x: Item[bor] = [bor]a; a = make(); x = [bor]a; show(x);"),
-        ("", "var[mut] x: Item[bor] = [bor]a; touch([mut, bor]a); x = [bor]a; show(x);"),
-        ("", "var[mut] x: Item[bor] = [bor]a; var c: Item = [mov]a; x = [bor]b; show(x);"),
-        ("", "var[mut] x: Item[bor] = [bor]a; a = make(); { x = [bor]b; }; show(x);"),
+        (
+            "",
+            "var[mut] x: Item[bor] = [bor]a; a = make(); x = [bor]a; show(x);",
+        ),
+        (
+            "",
+            "var[mut] x: Item[bor] = [bor]a; touch([mut, bor]a); x = [bor]a; show(x);",
+        ),
+        (
+            "",
+            "var[mut] x: Item[bor] = [bor]a; var c: Item = [mov]a; x = [bor]b; show(x);",
+        ),
+        (
+            "",
+            "var[mut] x: Item[bor] = [bor]a; a = make(); { x = [bor]b; }; show(x);",
+        ),
     ]);
     assert_refused(
         &[
-            ("fun[] pick(x: Item[bor], y: Item[bor]): Item[bor] = { return x; };",
-             "var[mut] x: Item[bor] = [bor]a; a = make(); x = pick(x, [bor]b); show(x);"),
-            ("", "var[mut] x: Item[bor] = [bor]a; dfr[x[bor]] { show(x); }; a = make(); x = [bor]b;"),
+            (
+                "fun[] pick(x: Item[bor], y: Item[bor]): Item[bor] = { return x; };",
+                "var[mut] x: Item[bor] = [bor]a; a = make(); x = pick(x, [bor]b); show(x);",
+            ),
+            (
+                "",
+                "var[mut] x: Item[bor] = [bor]a; dfr[x[bor]] { show(x); }; a = make(); x = [bor]b;",
+            ),
         ],
         "is inaccessible while borrowed",
     );
@@ -255,8 +273,14 @@ fn an_assignment_cannot_borrow_what_it_replaces() {
 fn tasks_capture_nothing_that_holds_a_borrow() {
     assert_refused(
         &[
-            ("", "var v: View = wrap([bor]a); [>]pro()[v[mov]] = { show([bor]v.item); };"),
-            ("", "var x: Item[bor] = [bor]a; [>]pro()[x[cln]] = { show(x); };"),
+            (
+                "",
+                "var v: View = wrap([bor]a); [>]pro()[v[mov]] = { show([bor]v.item); };",
+            ),
+            (
+                "",
+                "var x: Item[bor] = [bor]a; [>]pro()[x[cln]] = { show(x); };",
+            ),
         ],
         "borrowed values cannot cross a spawn or async thread boundary",
     );
@@ -299,7 +323,10 @@ fn routines_in_other_files_pass_their_loans_on() {
     let main = |tail: &str| {
         format!("{PRELUDE}pro[] main(): int = {{ var[mut] a: Item = make(); var b: Item = make(); var[mut] v: View = wrap([bor]b); ping([mut, bor]v, [bor]a, 3); {tail} return 0; }};\n")
     };
-    for (tail, count) in [("show([bor]v.item);", 0), ("a = make(); show([bor]v.item);", 1)] {
+    for (tail, count) in [
+        ("show([bor]v.item);", 0),
+        ("a = make(); show([bor]v.item);", 1),
+    ] {
         let root = unique_temp_dir("loans_files");
         write_fixture_files(
             root.path(),
@@ -399,7 +426,9 @@ fn accepted_random_routines_print_what_their_borrows_name() {
         calls += &sample.call;
         text += &sample.text;
     }
-    source += &format!("pro[] main(): int = {{\nvar flag: int = .arg_count() + 3;\n{calls}return 0;\n}};\n");
+    source += &format!(
+        "pro[] main(): int = {{\nvar flag: int = .arg_count() + 3;\n{calls}return 0;\n}};\n"
+    );
     assert_eq!(run(&source, &[]), text);
     assert_eq!(run(&source, &["--release"]), text);
 }

@@ -1701,9 +1701,7 @@ fn optional_and_error_owned_shell_transfers_move_the_source() {
             errors.iter().any(|error| {
                 error.kind() == TypecheckErrorKind::Ownership
                     && error.to_diagnostic().code == DiagnosticCode::new("O1001")
-                    && error
-                        .message()
-                        .contains("use of moved binding 'first'")
+                    && error.message().contains("use of moved binding 'first'")
             }),
             "{shell}[@Item] transfer must move its source: {errors:#?}"
         );
@@ -1727,9 +1725,7 @@ fn move_only_shell_unwrap_consumes_the_shell_binding() {
         assert!(
             errors.iter().any(|error| {
                 error.kind() == TypecheckErrorKind::Ownership
-                    && error
-                        .message()
-                        .contains("use of moved binding 'wrapped'")
+                    && error.message().contains("use of moved binding 'wrapped'")
             }),
             "{shell}[ptr[int]] must be consumed by its first unwrap: {errors:#?}"
         );
@@ -2444,9 +2440,7 @@ fn when_cases_require_matching_equality_safe_types() {
         assert!(
             errors.iter().any(|error| {
                 error.kind() == TypecheckErrorKind::InvalidInput
-                    && error
-                        .message()
-                        .contains("operator '==' does not work on")
+                    && error.message().contains("operator '==' does not work on")
                     && error.message().contains(expected_type)
             }),
             "when equality must reject {surface}: {errors:#?}"
@@ -2696,9 +2690,9 @@ fn outer_move_only_bindings_cannot_be_transferred_from_repeating_loops() {
     assert!(
         errors.iter().any(|error| {
             error.kind() == TypecheckErrorKind::Ownership
-                && error.message().contains(
-                    "'owned' is moved in a loop, and the next round would find it empty",
-                )
+                && error
+                    .message()
+                    .contains("'owned' is moved in a loop, and the next round would find it empty")
         }),
         "outer move-only values must not be consumed on a potentially later iteration: {errors:#?}"
     );
@@ -2898,9 +2892,7 @@ fn borrow_bindings_cannot_borrow_an_owner_after_it_moves() {
         assert!(
             errors.iter().any(|error| {
                 error.kind() == TypecheckErrorKind::Ownership
-                    && error
-                        .message()
-                        .contains("whose value was already moved")
+                    && error.message().contains("whose value was already moved")
             }),
             "borrow initializer '{initializer}' must reject a moved owner: {errors:#?}"
         );

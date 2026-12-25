@@ -751,11 +751,8 @@ fn std_basic_import_fixture_compiles_and_runs() {
     let root = fixture_root("std_basic_import");
     let app_root = root.join("app");
 
-    let compile_output = compile_app_with_roots_expect_success(
-        &app_root,
-        None,
-        Some(&bundled_std_store_root()),
-    );
+    let compile_output =
+        compile_app_with_roots_expect_success(&app_root, None, Some(&bundled_std_store_root()));
     assert_artifact_paths_exist(&compile_output);
 
     let binary = built_binary_path(&compile_output);
@@ -770,11 +767,8 @@ fn std_namespace_import_fixture_compiles_and_runs() {
     let root = fixture_root("std_namespace_import");
     let app_root = root.join("app");
 
-    let compile_output = compile_app_with_roots_expect_success(
-        &app_root,
-        None,
-        Some(&bundled_std_store_root()),
-    );
+    let compile_output =
+        compile_app_with_roots_expect_success(&app_root, None, Some(&bundled_std_store_root()));
     assert_artifact_paths_exist(&compile_output);
 
     let binary = built_binary_path(&compile_output);
@@ -788,11 +782,8 @@ fn std_namespace_import_fixture_compiles_and_runs() {
 fn std_bundled_fmt_example_compiles_and_runs() {
     let fixture = PathBuf::from("examples/std_bundled_fmt");
 
-    let compile_output = compile_app_with_roots_expect_success(
-        &fixture,
-        None,
-        Some(&bundled_std_store_root()),
-    );
+    let compile_output =
+        compile_app_with_roots_expect_success(&fixture, None, Some(&bundled_std_store_root()));
     assert_artifact_paths_exist(&compile_output);
 
     let binary = built_binary_path(&compile_output);
@@ -806,11 +797,8 @@ fn std_bundled_fmt_example_compiles_and_runs() {
 fn std_bundled_io_example_compiles_and_runs() {
     let fixture = PathBuf::from("examples/std_bundled_io");
 
-    let compile_output = compile_app_with_roots_expect_success(
-        &fixture,
-        None,
-        Some(&bundled_std_store_root()),
-    );
+    let compile_output =
+        compile_app_with_roots_expect_success(&fixture, None, Some(&bundled_std_store_root()));
     assert_artifact_paths_exist(&compile_output);
 
     let binary = built_binary_path(&compile_output);
@@ -823,11 +811,8 @@ fn std_bundled_io_example_compiles_and_runs() {
 #[test]
 fn std_explicit_pkg_example_compiles_and_runs() {
     let fixture = PathBuf::from("examples/std_explicit_pkg");
-    let compile_output = compile_app_with_roots_expect_success(
-        &fixture,
-        None,
-        Some(&bundled_std_store_root()),
-    );
+    let compile_output =
+        compile_app_with_roots_expect_success(&fixture, None, Some(&bundled_std_store_root()));
     assert_artifact_paths_exist(&compile_output);
 
     let binary = built_binary_path(&compile_output);
@@ -843,8 +828,7 @@ fn pkg_basic_import_fixture_compiles_and_runs() {
     let app_root = root.join("app");
     let pkg_root = root.join("pkg");
 
-    let compile_output =
-        compile_app_with_roots_expect_success(&app_root, None, Some(&pkg_root));
+    let compile_output = compile_app_with_roots_expect_success(&app_root, None, Some(&pkg_root));
     assert_artifact_paths_exist(&compile_output);
 
     let binary = built_binary_path(&compile_output);
@@ -860,8 +844,7 @@ fn pkg_transitive_import_fixture_compiles_and_runs() {
     let app_root = root.join("app");
     let pkg_root = root.join("pkg");
 
-    let compile_output =
-        compile_app_with_roots_expect_success(&app_root, None, Some(&pkg_root));
+    let compile_output = compile_app_with_roots_expect_success(&app_root, None, Some(&pkg_root));
     assert_artifact_paths_exist(&compile_output);
 
     let binary = built_binary_path(&compile_output);
@@ -882,11 +865,8 @@ fn mixed_loc_std_pkg_fixture_compiles_and_runs() {
     );
     copy_dir_all(&root.join("pkg/math"), &merged_store_root.join("math"));
 
-    let compile_output = compile_app_with_roots_expect_success(
-        &app_root,
-        None,
-        Some(&merged_store_root),
-    );
+    let compile_output =
+        compile_app_with_roots_expect_success(&app_root, None, Some(&merged_store_root));
     assert_artifact_paths_exist(&compile_output);
 
     let binary = built_binary_path(&compile_output);
@@ -1619,11 +1599,8 @@ fn std_library_known_answer_checks_pass() {
     let root = fixture_root("std_library_checks");
     let app_root = root.join("app");
 
-    let compile_output = compile_app_with_roots_expect_success(
-        &app_root,
-        None,
-        Some(&bundled_std_store_root()),
-    );
+    let compile_output =
+        compile_app_with_roots_expect_success(&app_root, None, Some(&bundled_std_store_root()));
 
     let binary = built_binary_path(&compile_output);
     let run_output = Command::new(&binary)
@@ -1803,11 +1780,8 @@ fn a_generic_routine_over_a_pointer_target_compiles_and_runs() {
 fn unix_std_roundtrip_fixture_compiles_and_runs() {
     let root = fixture_root("unix_std_roundtrip");
     let app_root = root.join("app");
-    let compile_output = compile_app_with_roots_expect_success(
-        &app_root,
-        None,
-        Some(&bundled_std_store_root()),
-    );
+    let compile_output =
+        compile_app_with_roots_expect_success(&app_root, None, Some(&bundled_std_store_root()));
     let binary = built_binary_path(&compile_output);
     let temp = fol_testkit::TempFixture::new("unix_std_roundtrip");
     std::fs::create_dir_all(&temp).expect("temp dir should exist");

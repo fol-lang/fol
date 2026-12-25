@@ -50,8 +50,11 @@ fn test_resolver_loads_use_loc_from_external_directory_roots() {
         .expect("Should create the app package root fixture directory");
     fs::create_dir_all(temp_root.join("math"))
         .expect("Should create the dependency package root fixture directory");
-    fs::write(temp_root.join("math/lib.fol"), "var[exp] answer: int = 42;\n")
-        .expect("Should write the dependency package fixture");
+    fs::write(
+        temp_root.join("math/lib.fol"),
+        "var[exp] answer: int = 42;\n",
+    )
+    .expect("Should write the dependency package fixture");
     fs::write(
         temp_root.join("app/main.fol"),
         "use math: loc = {\"../math\"};\nfun[] main(): int = {\n    return answer;\n};\n",
@@ -85,10 +88,10 @@ fn test_resolver_loads_use_loc_from_external_directory_roots() {
     let answer_reference = resolved
         .references_in_scope(routine_scope_id)
         .into_iter()
-        .find(|reference| {
-            reference.kind == ReferenceKind::Identifier && reference.name == "answer"
-        })
-        .expect("Importing routines should resolve plain identifiers against mounted external exports");
+        .find(|reference| reference.kind == ReferenceKind::Identifier && reference.name == "answer")
+        .expect(
+            "Importing routines should resolve plain identifiers against mounted external exports",
+        );
 
     assert!(
         matches!(
@@ -209,10 +212,10 @@ fn test_resolver_keeps_imported_loc_directory_files_connected_under_one_root() {
     let emit_reference = resolved
         .references_in_scope(routine_scope_id)
         .into_iter()
-        .find(|reference| {
-            reference.kind == ReferenceKind::FunctionCall && reference.name == "emit"
-        })
-        .expect("Routine scope should record the imported routine reference from the second root file");
+        .find(|reference| reference.kind == ReferenceKind::FunctionCall && reference.name == "emit")
+        .expect(
+            "Routine scope should record the imported routine reference from the second root file",
+        );
 
     assert!(
         matches!(
@@ -250,9 +253,7 @@ fn test_resolver_reports_missing_use_loc_targets() {
     assert!(
         errors.iter().any(|error| {
             error.kind() == ResolverErrorKind::InvalidInput
-                && error
-                    .to_string()
-                    .contains("the imported directory")
+                && error.to_string().contains("the imported directory")
                 && error.to_string().contains("does not exist")
         }),
         "Resolver should report missing directory targets explicitly"
@@ -354,8 +355,11 @@ fn test_resolver_uses_exact_directory_targets_without_namespace_ambiguity() {
         .expect("Should create the importing package namespace fixture");
     fs::create_dir_all(temp_root.join("shared"))
         .expect("Should create the imported sibling package root fixture");
-    fs::write(temp_root.join("app/shared/local.fol"), "var local_only: int = 1;\n")
-        .expect("Should write the current-package namespace fixture");
+    fs::write(
+        temp_root.join("app/shared/local.fol"),
+        "var local_only: int = 1;\n",
+    )
+    .expect("Should write the current-package namespace fixture");
     fs::write(
         temp_root.join("shared/value.fol"),
         "var[exp] value: int = 1;\n",

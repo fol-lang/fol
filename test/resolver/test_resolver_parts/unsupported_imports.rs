@@ -4,9 +4,11 @@ use std::fs;
 
 #[test]
 fn test_resolver_rejects_non_location_import_kinds_explicitly() {
-    let fixtures = [
-        ("unsupported_mod", "mod", "use fmt: mod = {\"core::fmt\"};\n"),
-    ];
+    let fixtures = [(
+        "unsupported_mod",
+        "mod",
+        "use fmt: mod = {\"core::fmt\"};\n",
+    )];
 
     for (label, kind, source) in fixtures {
         let temp_root = unique_temp_root(label);

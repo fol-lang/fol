@@ -20,14 +20,24 @@ fn errors(main: &str, other: &str) -> Vec<Diagnostic> {
 fn a_use_of_a_hidden_name_shows_its_declaration() {
     let tools = "fun[] two(): int = { return 2; };\nfun[hid] three(): int = { return two(); };\n";
     let cases = [
-        ("fun[] a(): int = { return tools::three(); };\n", "tools::three", "lib.fol", 2),
+        (
+            "fun[] a(): int = { return tools::three(); };\n",
+            "tools::three",
+            "lib.fol",
+            2,
+        ),
         (
             "use t: loc = {\"tools\"};\nfun[] a(): int = { return t::three(); };\n",
             "t::three",
             "lib.fol",
             2,
         ),
-        ("fun[] a(x: Side): int = { return 1; };\n", "Side", "side.fol", 1),
+        (
+            "fun[] a(x: Side): int = { return 1; };\n",
+            "Side",
+            "side.fol",
+            1,
+        ),
     ];
     for (main, name, file, line) in cases {
         let found = errors(main, tools);
@@ -47,7 +57,10 @@ fn a_name_that_is_nowhere_stays_unresolved() {
         "fun[] a(): int = { return tools::four(); };\n",
         "fun[hid] three(): int = { return 3; };\n",
     );
-    assert!(found[0].message.starts_with("could not resolve"), "{found:#?}");
+    assert!(
+        found[0].message.starts_with("could not resolve"),
+        "{found:#?}"
+    );
 }
 
 #[test]
