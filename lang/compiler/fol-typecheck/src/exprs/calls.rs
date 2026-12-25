@@ -1878,7 +1878,7 @@ pub(crate) fn type_method_call(
             ));
         }
         if let Some(conflict) = typed
-            .active_borrow_for_owner(owner)
+            .active_borrow_of_field(owner, super::bindings::borrow_source_field(object))
             .filter(|conflict| mutable || conflict.mutable)
         {
             return Err(with_node_origin(
@@ -2835,7 +2835,11 @@ fn validate_call_site_borrows(
         let Some(CheckedType::Borrowed { mutable, .. }) = typed.type_table().get(*expected) else {
             continue;
         };
-        if let Some(owner) = borrow_from_owner(resolved, arg) {
+        let held = borrowed_place(typed, resolved, arg)
+            .filter(|(_, held_mutable)| *held_mutable || !*mutable)
+            .map(|(owner, _)| owner);
+        if let Some(owner) = borrow_from_owner(resolved, arg).or(held) {
+            let lent_field = super::bindings::borrow_source_field(arg);
             let borrow_origin = node_origin(resolved, arg)
                 .or_else(|| call_origin.clone())
                 .unwrap_or(SyntaxOrigin {
@@ -2844,7 +2848,7 @@ fn validate_call_site_borrows(
                     column: 1,
                     length: 1,
                 });
-            if let Some(conflict) = typed.active_borrow_for_owner(owner) {
+            if let Some(conflict) = typed.active_borrow_of_field(owner, lent_field) {
                 if *mutable || conflict.mutable {
                     return Err(TypecheckError::with_origin(
                         TypecheckErrorKind::BorrowConflict,
@@ -2856,7 +2860,7 @@ fn validate_call_site_borrows(
                     .with_related_origin(conflict.origin.clone(), "conflicting borrow created here"));
                 }
             }
-            transient_sources[index] = Some((owner, borrow_origin, *mutable));
+            transient_sources[index] = Some((owner, borrow_origin, *mutable, lent_field));
             continue;
         }
         if let Some((binding_symbol, binding_is_mut)) = borrow_binding_symbol(typed, resolved, arg)
@@ -2870,7 +2874,7 @@ fn validate_call_site_borrows(
                         column: 1,
                         length: 1,
                     });
-                transient_sources[index] = Some((binding_symbol, borrow_origin, *mutable));
+                transient_sources[index] = Some((binding_symbol, borrow_origin, *mutable, None));
             }
             continue;
         }
@@ -2902,17 +2906,19 @@ fn validate_call_site_borrows(
     }
 
     for (borrow_index, source) in transient_sources.iter().enumerate() {
-        let Some((owner, borrow_origin, mutable)) = source else {
+        let Some((owner, borrow_origin, mutable, field)) = source else {
             continue;
         };
         for (arg_index, (_, arg)) in flat_args.iter().enumerate() {
             if arg_index == borrow_index {
                 continue;
             }
-            if let Some((other_owner, other_origin, other_mutable)) = &transient_sources[arg_index]
+            if let Some((other_owner, other_origin, other_mutable, other_field)) =
+                &transient_sources[arg_index]
             {
                 if other_owner == owner {
-                    if *mutable || *other_mutable {
+                    let disjoint = field.is_some() && other_field.is_some() && field != other_field;
+                    if !disjoint && (*mutable || *other_mutable) {
                         return Err(TypecheckError::with_origin(
                             TypecheckErrorKind::BorrowConflict,
                             format!(
@@ -3070,6 +3076,29 @@ fn borrow_from_owner(resolved: &ResolvedProgram, arg: &AstNode) -> Option<Symbol
             if options.contains(&fol_parser::ast::OwnershipOption::Borrow)
     );
     is_borrow.then(|| super::bindings::borrow_source_symbol(resolved, stripped))?
+}
+
+/// The root binding of an argument such as `view.item` that reads a borrow out
+/// of the value holding it, and whether that borrow is mutable.
+fn borrowed_place(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    arg: &AstNode,
+) -> Option<(SymbolId, bool)> {
+    let (name, steps) = super::helpers::unwind_place_path(arg)?;
+    if steps.is_empty() {
+        return None;
+    }
+    let owner = super::bindings::borrow_source_symbol(resolved, strip_comments(arg))?;
+    let root = typed.typed_symbol(owner)?.declared_type?;
+    let root = super::bindings::owned_or_borrowed_inner(typed, root);
+    let place =
+        super::helpers::declared_place_type(typed, &name, root, &steps, "borrowed argument")
+            .ok()?;
+    match typed.type_table().get(place) {
+        Some(CheckedType::Borrowed { mutable, .. }) => Some((owner, *mutable)),
+        _ => None,
+    }
 }
 
 fn borrow_binding_symbol(

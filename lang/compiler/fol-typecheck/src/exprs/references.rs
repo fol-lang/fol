@@ -175,7 +175,8 @@ pub(crate) fn type_identifier_reference(
                 return Err(error);
             }
         }
-        if let Some(borrow) = typed.active_borrow_for_owner(symbol).cloned() {
+        let lent = typed.active_borrow_for_owner(symbol).cloned();
+        if let Some(borrow) = lent.filter(|_| !context.reads_unlent_field) {
             let mut error = origin_for(resolved, syntax_id).map_or_else(
                 || {
                     TypecheckError::new(

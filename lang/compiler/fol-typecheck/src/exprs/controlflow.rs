@@ -1031,6 +1031,8 @@ pub(crate) fn type_loop(
                 inside_deferred_block: context.inside_deferred_block,
                 inside_error_deferred_block: context.inside_error_deferred_block,
                 field_projection_root: false,
+                lends_place: false,
+                reads_unlent_field: false,
                 direct_spawn_anonymous: false,
                 direct_binding_anonymous: false,
                 discards_value: false,

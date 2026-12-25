@@ -158,6 +158,8 @@ fn lower_record_field_layout(
                 inside_deferred_block: false,
                 inside_error_deferred_block: false,
                 field_projection_root: false,
+                lends_place: false,
+                reads_unlent_field: false,
                 direct_spawn_anonymous: false,
                 direct_binding_anonymous: false,
                 discards_value: false,

@@ -1032,7 +1032,8 @@ pub(crate) fn type_ownership_op(
             )
             .with_related_origin(move_origin, "ownership moved here"));
         }
-        if let Some(conflict) = typed.active_borrow_for_owner(symbol).cloned() {
+        let lent_field = super::bindings::borrow_source_field(operand);
+        if let Some(conflict) = typed.active_borrow_of_field(symbol, lent_field).cloned() {
             if conflict.mutable || mutable {
                 return Err(TypecheckError::with_origin(
                     TypecheckErrorKind::BorrowConflict,
@@ -1077,7 +1078,11 @@ pub(crate) fn type_ownership_op(
             let _ = type_node(typed, resolved, context, operand)?;
             super::bindings::owned_or_borrowed_inner(typed, owner_type)
         } else {
-            let accessed_raw = type_node(typed, resolved, context, operand)?;
+            let place_context = super::TypeContext {
+                lends_place: true,
+                ..context
+            };
+            let accessed_raw = type_node(typed, resolved, place_context, operand)?;
             let accessed = plain_value_expr(
                 typed,
                 context,

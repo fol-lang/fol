@@ -103,6 +103,7 @@ pub(crate) fn type_binding_initializer(
         });
     let initializer_context = TypeContext {
         direct_binding_anonymous: initializer_is_anonymous,
+        lends_place: borrowing,
         ..context
     };
     let initializer_expr = value
@@ -513,6 +514,39 @@ fn borrow_source_identifier(node: &AstNode) -> Option<(&AstNode, fol_parser::ast
     root_identifier(node)
 }
 
+/// The name of a binding, for messages about it.
+pub(crate) fn owner_name(resolved: &ResolvedProgram, owner: SymbolId) -> &str {
+    resolved
+        .symbol(owner)
+        .map_or("the owner", |symbol| symbol.name.as_str())
+}
+
+/// The field of the owner that a borrow of `owner.field`, or of a place inside
+/// it, covers.
+pub(crate) fn borrow_source_field(node: &AstNode) -> Option<&str> {
+    let mut place = super::helpers::strip_comments(node);
+    let mut lent = None;
+    loop {
+        match place {
+            AstNode::OwnershipOp {
+                options, operand, ..
+            } if options.contains(&fol_parser::ast::OwnershipOption::Borrow) => {
+                place = super::helpers::strip_comments(operand);
+            }
+            AstNode::FieldAccess { object, field } => {
+                lent = Some(field.as_str());
+                place = super::helpers::strip_comments(object);
+            }
+            AstNode::IndexAccess { container, .. } | AstNode::PatternAccess { container, .. } => {
+                lent = None;
+                place = super::helpers::strip_comments(container);
+            }
+            AstNode::Identifier { .. } => return lent,
+            _ => return None,
+        }
+    }
+}
+
 pub(crate) fn borrow_source_symbol(resolved: &ResolvedProgram, node: &AstNode) -> Option<SymbolId> {
     let (_, syntax_id) = borrow_source_identifier(node)?;
     resolved
@@ -899,7 +933,9 @@ fn register_borrow_binding(
 
     // The initializer is either a direct owner (`#owner` / an identifier) or a
     // borrow-returning call whose lent-in owners must all be locked.
-    let owners = match borrow_source_symbol(resolved, value) {
+    let direct_owner = borrow_source_symbol(resolved, value);
+    let lent_field = direct_owner.and_then(|_| borrow_source_field(value));
+    let owners = match direct_owner {
         Some(owner) => vec![owner],
         None => {
             let mut owners = Vec::new();
@@ -959,6 +995,13 @@ fn register_borrow_binding(
             binding,
             scope: context.scope_id,
             mutable,
+            field: lent_field
+                .filter(|_| {
+                    !typed
+                        .typed_symbol(*owner)
+                        .is_some_and(|symbol| symbol.is_mutex)
+                })
+                .map(str::to_string),
             origin: origin.clone(),
         };
         if let Some(conflict) = typed.register_borrow(borrow) {

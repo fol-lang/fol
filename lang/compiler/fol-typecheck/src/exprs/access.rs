@@ -180,6 +180,10 @@ pub(crate) fn type_field_access(
         super::TypeContext {
             allow_mutex_handle: direct_mutex.is_some(),
             field_projection_root: true,
+            reads_unlent_field: super::bindings::borrow_source_symbol(resolved, object)
+                .filter(|_| context.lends_place)
+                .filter(|_| matches!(strip_comments(object), AstNode::Identifier { .. }))
+                .is_some_and(|owner| typed.active_borrow_of_field(owner, Some(field)).is_none()),
             ..context
         },
         object,
@@ -431,8 +435,17 @@ pub(crate) fn type_index_access(
         | Some(CheckedType::Set { .. }) => Some(typed.builtin_types().int),
         _ => None,
     };
-    let index_raw =
-        super::type_node_with_expectation(typed, resolved, context, index, expected_index_type)?;
+    let index_context = super::TypeContext {
+        lends_place: false,
+        ..context
+    };
+    let index_raw = super::type_node_with_expectation(
+        typed,
+        resolved,
+        index_context,
+        index,
+        expected_index_type,
+    )?;
     let index_expr = plain_value_expr(
         typed,
         context,

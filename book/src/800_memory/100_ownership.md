@@ -213,7 +213,8 @@ While a borrow is active:
 - an immutable borrower is read-only
 - a borrowed value cannot transfer move-only data out of its owner; clone-safe
   observations remain available
-- any mutable borrower excludes every other borrower of that owner
+- any mutable borrower excludes every other borrower of that owner, except one
+  that borrows another field of it
 
 Leaving the scope returns access to the owner automatically:
 

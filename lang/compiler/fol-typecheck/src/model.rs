@@ -181,7 +181,19 @@ pub struct ActiveBorrow {
     pub binding: SymbolId,
     pub scope: ScopeId,
     pub mutable: bool,
+    /// The one field of the owner that is lent, or `None` for all of it.
+    pub field: Option<String>,
     pub origin: SyntaxOrigin,
+}
+
+impl ActiveBorrow {
+    /// Whether the loan covers any of `field`, or of the owner for `None`.
+    pub fn covers(&self, field: Option<&str>) -> bool {
+        match (self.field.as_deref(), field) {
+            (Some(lent), Some(field)) => lent == field,
+            _ => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1063,6 +1075,17 @@ impl TypedProgram {
             .and_then(|borrows| borrows.first())
     }
 
+    /// The first active loan of `owner` that covers `field`.
+    pub fn active_borrow_of_field(
+        &self,
+        owner: SymbolId,
+        field: Option<&str>,
+    ) -> Option<&ActiveBorrow> {
+        self.active_borrows
+            .get(&owner)
+            .and_then(|borrows| borrows.iter().find(|borrow| borrow.covers(field)))
+    }
+
     pub fn active_borrow_binding(&self, binding: SymbolId) -> Option<&ActiveBorrow> {
         self.borrow_bindings.get(&binding)
     }
@@ -1085,7 +1108,9 @@ impl TypedProgram {
         let conflict = self.active_borrows.get(&borrow.owner).and_then(|active| {
             active
                 .iter()
-                .find(|existing| borrow.mutable || existing.mutable)
+                .find(|existing| {
+                    (borrow.mutable || existing.mutable) && existing.covers(borrow.field.as_deref())
+                })
                 .cloned()
         });
         if conflict.is_some() {

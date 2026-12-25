@@ -1747,6 +1747,18 @@ pub(crate) fn unwind_place_path<'a>(node: &'a AstNode) -> Option<(String, Vec<Pl
 pub(crate) fn walk_place_path_type(
     typed: &TypedProgram,
     root_name: &str,
+    root: CheckedTypeId,
+    steps: &[PlaceStep<'_>],
+    context_label: &str,
+) -> Result<CheckedTypeId, TypecheckError> {
+    let place = declared_place_type(typed, root_name, root, steps, context_label)?;
+    apparent_type_id(typed, place)
+}
+
+/// The type of a place as its holder declares it.
+pub(crate) fn declared_place_type(
+    typed: &TypedProgram,
+    root_name: &str,
     mut current: CheckedTypeId,
     steps: &[PlaceStep<'_>],
     context_label: &str,
@@ -1809,7 +1821,7 @@ pub(crate) fn walk_place_path_type(
             },
         }
     }
-    apparent_type_id(typed, current)
+    Ok(current)
 }
 
 pub(crate) fn ensure_assignable_target(

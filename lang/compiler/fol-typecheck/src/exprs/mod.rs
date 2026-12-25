@@ -65,6 +65,11 @@ pub(crate) struct TypeContext {
     /// surviving field, so the whole-value "partially moved" rejection is
     /// suppressed here and enforced only for genuine whole-value reads.
     pub(crate) field_projection_root: bool,
+    /// True while typing the place that a borrow lends.
+    pub(crate) lends_place: bool,
+    /// True only while typing the `job` in a lent `job.field` when no other
+    /// loan covers that field.
+    pub(crate) reads_unlent_field: bool,
     /// True only while typing an anonymous routine that is the direct task of
     /// a spawn. Direct-spawn captures thread as one-shot task arguments;
     /// value-position captures build a callable-many-times closure environment
@@ -161,6 +166,8 @@ pub fn type_program(typed: &mut TypedProgram) -> TypecheckResult<()> {
             inside_deferred_block: false,
             inside_error_deferred_block: false,
             field_projection_root: false,
+            lends_place: false,
+            reads_unlent_field: false,
             direct_spawn_anonymous: false,
             direct_binding_anonymous: false,
             discards_value: false,
@@ -935,6 +942,8 @@ fn type_node_with_expectation_inner(
                 inside_deferred_block: false,
                 inside_error_deferred_block: false,
                 field_projection_root: false,
+            lends_place: false,
+            reads_unlent_field: false,
                 direct_spawn_anonymous: false,
                 direct_binding_anonymous: false,
                 discards_value: false,
@@ -1063,6 +1072,8 @@ fn type_node_with_expectation_inner(
                     inside_deferred_block: false,
                     inside_error_deferred_block: false,
                     field_projection_root: false,
+            lends_place: false,
+            reads_unlent_field: false,
                     direct_spawn_anonymous: false,
                     direct_binding_anonymous: false,
                     discards_value: false,
@@ -1578,6 +1589,8 @@ fn type_node_with_expectation_inner(
                 inside_deferred_block: false,
                 inside_error_deferred_block: false,
                 field_projection_root: false,
+            lends_place: false,
+            reads_unlent_field: false,
                 direct_spawn_anonymous: false,
                 direct_binding_anonymous: false,
                 discards_value: false,
