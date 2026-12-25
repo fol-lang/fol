@@ -25,7 +25,12 @@ pub const DEFAULT_FUZZ_SAMPLES: usize = 64;
 /// Bounded sample count used for automatic counterexample search on proof failure.
 pub const DEFAULT_AUTO_COUNTEREXAMPLE_SAMPLES: usize = 32;
 
-const AUTO_COUNTEREXAMPLE_BUDGET: std::time::Duration = std::time::Duration::from_millis(15);
+/// The steps that one automatic search may take. A count, so that the same
+/// program gets the same answer on any machine.
+const AUTO_COUNTEREXAMPLE_FUEL: u64 = 20_000;
+
+/// The steps of a search that only its sample count ends.
+const UNBOUNDED_FUEL: u64 = u64::MAX / 64;
 
 /// A concrete counterexample witnessing a violated contract or theorem.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,7 +161,7 @@ fn fuzz_workspace_inner(
             &mut reflector,
             c,
             samples,
-            None,
+            &mut Fuel::new(UNBOUNDED_FUEL),
             &mut rng,
             &mut report,
         );
@@ -167,7 +172,7 @@ fn fuzz_workspace_inner(
             Some(&mut reflector),
             decl,
             samples,
-            None,
+            &mut Fuel::new(UNBOUNDED_FUEL),
             &mut rng,
             &mut report,
         );
@@ -185,10 +190,10 @@ pub fn falsify_theorem(
     if samples == 0 {
         return None;
     }
-    let deadline = Some(std::time::Instant::now() + AUTO_COUNTEREXAMPLE_BUDGET);
+    let mut fuel = Fuel::new(AUTO_COUNTEREXAMPLE_FUEL);
     let mut rng = Rng::new(0xF01_F022_C0DE_1234);
     let mut report = FuzzReport::default();
-    fuzz_theorem(session, r, decl, samples, deadline, &mut rng, &mut report);
+    fuzz_theorem(session, r, decl, samples, &mut fuel, &mut rng, &mut report);
     report.failures.into_iter().next()
 }
 
@@ -202,10 +207,10 @@ pub fn falsify_contract(
     if samples == 0 {
         return None;
     }
-    let deadline = Some(std::time::Instant::now() + AUTO_COUNTEREXAMPLE_BUDGET);
+    let mut fuel = Fuel::new(AUTO_COUNTEREXAMPLE_FUEL);
     let mut rng = Rng::new(0xF01_F022_C0DE_1234);
     let mut report = FuzzReport::default();
-    fuzz_contract(session, r, c, samples, deadline, &mut rng, &mut report);
+    fuzz_contract(session, r, c, samples, &mut fuel, &mut rng, &mut report);
     report.failures.into_iter().next()
 }
 
@@ -214,7 +219,7 @@ fn fuzz_contract(
     r: &mut Reflector<'_>,
     c: &FunContract,
     samples: usize,
-    deadline: Option<std::time::Instant>,
+    fuel: &mut Fuel,
     rng: &mut Rng,
     report: &mut FuzzReport,
 ) {
@@ -252,9 +257,7 @@ fn fuzz_contract(
     let mut valid_tested = 0usize;
 
     for attempt in 0..max_attempts {
-        if valid_tested >= samples
-            || deadline.is_some_and(|limit| std::time::Instant::now() >= limit)
-        {
+        if valid_tested >= samples || fuel.left == 0 {
             break;
         }
         let Some((values, terms)) = sample_tuple(&mut session.engine, &param_info, attempt, rng)
@@ -264,7 +267,7 @@ fn fuzz_contract(
         let mut req_ok = true;
         for &req in &req_exprs {
             let inst = subst_fvars(&mut session.engine, req, &param_fvars, &terms);
-            if eval_prop(&mut session.engine, inst, 0) != Some(true) {
+            if eval_prop(&mut session.engine, inst, fuel) != Some(true) {
                 req_ok = false;
                 break;
             }
@@ -275,7 +278,7 @@ fn fuzz_contract(
         valid_tested += 1;
         report.samples_tested += 1;
 
-        let Ok(outcome) = session.engine.eval_reflected(&rfn, &values) else {
+        let Ok(outcome) = session.engine.eval_reflected_with(&rfn, &values, fuel) else {
             continue;
         };
         let inputs: Vec<(String, Value)> = param_info
@@ -312,7 +315,7 @@ fn fuzz_contract(
                 };
                 let post_inst = subst_fvars(&mut session.engine, post_lam, &param_fvars, &terms);
                 let goal = session.engine.app(post_inst, &[res_term]);
-                if eval_prop(&mut session.engine, goal, 0) == Some(false) {
+                if eval_prop(&mut session.engine, goal, fuel) == Some(false) {
                     report.failures.push(FuzzFailure {
                         decl: format!("{}::spec", c.routine),
                         file: c.file.clone(),
@@ -333,7 +336,7 @@ fn fuzz_theorem(
     r: Option<&mut Reflector<'_>>,
     decl: &ProofDecl,
     samples: usize,
-    deadline: Option<std::time::Instant>,
+    fuel: &mut Fuel,
     rng: &mut Rng,
     report: &mut FuzzReport,
 ) {
@@ -386,9 +389,7 @@ fn fuzz_theorem(
     let mut valid_tested = 0usize;
 
     for attempt in 0..max_attempts {
-        if valid_tested >= samples
-            || deadline.is_some_and(|limit| std::time::Instant::now() >= limit)
-        {
+        if valid_tested >= samples || fuel.left == 0 {
             break;
         }
         let Some((values, terms)) = sample_tuple(&mut session.engine, &param_info, attempt, rng)
@@ -398,7 +399,7 @@ fn fuzz_theorem(
         let mut hyps_ok = true;
         for &h in &hyps {
             let inst = subst_fvars(&mut session.engine, h, &param_fvars, &terms);
-            if eval_prop(&mut session.engine, inst, 0) != Some(true) {
+            if eval_prop(&mut session.engine, inst, fuel) != Some(true) {
                 hyps_ok = false;
                 break;
             }
@@ -409,7 +410,7 @@ fn fuzz_theorem(
         valid_tested += 1;
         report.samples_tested += 1;
         let goal = subst_fvars(&mut session.engine, ty, &param_fvars, &terms);
-        if eval_prop(&mut session.engine, goal, 0) == Some(false) {
+        if eval_prop(&mut session.engine, goal, fuel) == Some(false) {
             let inputs: Vec<(String, Value)> = param_info
                 .iter()
                 .map(|(n, _)| n.clone())
@@ -680,14 +681,11 @@ fn sample_value(
 }
 
 /// Evaluates a ground kernel `Prop` to a boolean when decidable by computation.
-pub(crate) fn eval_prop(e: &mut Engine, prop: ExprId, depth: usize) -> Option<bool> {
-    if depth > 64 {
-        return None;
-    }
-    let saved = e.fuel;
-    e.fuel = Fuel::new(u64::MAX / 64);
-    let res = eval_prop_step(e, prop, depth);
-    e.fuel = saved;
+/// Evaluates a closed proposition and takes the steps from `fuel`.
+fn eval_prop(e: &mut Engine, prop: ExprId, fuel: &mut Fuel) -> Option<bool> {
+    std::mem::swap(&mut e.fuel, fuel);
+    let res = eval_prop_step(e, prop, 0);
+    std::mem::swap(&mut e.fuel, fuel);
     res
 }
 
