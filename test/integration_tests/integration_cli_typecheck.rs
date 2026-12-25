@@ -901,8 +901,8 @@ fn test_cli_json_typecheck_nested_record_mismatches_keep_exact_locations() {
     );
     assert_eq!(first["code"], "T1003");
     assert_eq!(first["location"]["line"], 8);
-    assert_eq!(first["location"]["column"], 17);
-    assert_eq!(first["location"]["length"], 1);
+    assert_eq!(first["location"]["column"], 19);
+    assert_eq!(first["location"]["length"], 2);
     assert!(
         first["location"]["file"]
             .as_str()

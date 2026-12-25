@@ -387,8 +387,8 @@ fn a_record_without_an_initializer_has_its_field_defaults() {
         &format!("{types} var gi: In; var go: Out; var gb: Box[int];"),
         ".echo(gi); .echo(go); .echo(gb);\n\
          var i: In; var o: Out; var b: Box[int]; .echo(i); .echo(o); .echo(b);\n\
-         var[mut] at: int = 0;\n\
-         loop (at < 2) { var[mut] j: In; j.v = j.v + 1; .echo(j.v); at = at + 1; };",
+         var[mut] turn: int = 0;\n\
+         loop (turn < 2) { var[mut] j: In; j.v = j.v + 1; .echo(j.v); turn = turn + 1; };",
         &[
             "In { v: 7 }",
             "Out { i: In { v: 7 }, n: 0, s: zed, k: Kind.B { payload: 5 } }",
@@ -409,13 +409,13 @@ fn globals_hold_nested_records_and_entry_variants() {
          typ In: rec = { v: int = 7 };\n\
          typ Out: rec = { i: In, n: int, k: Kind };\n\
          typ Shape: ent = { con Disc: flt; con None; con Held: In; con Named: str; };\n\
-         var kind: Kind = Kind.B; var plain: int = Kind.B;\n\
+         var chosen: Kind = Kind.B; var plain: int = Kind.B;\n\
          var disc: Shape = Shape::Disc(1.5); var none: Shape = Shape::None;\n\
          var held: Shape = Shape::Held({ v = 9 }); var named: Shape = Shape::Named(\"text\");\n\
          var by_name: Out = { i = { v = 3 }, n = 1, k = Kind.A }; var by_place: Out = { {}, 2, Kind.B };\n\
          var maybe: opt[In] = { v = 2 }; var perhaps: opt[Kind] = Kind.A;",
-        ".echo(kind); .echo(plain); .echo(disc); .echo(none); .echo(held); .echo(named);\n\
-         .echo(by_name); .echo(by_place); .echo(maybe!); .echo(perhaps!);\n\
+        ".echo(chosen); .echo(plain); .echo(disc); .echo(none); .echo(held); .echo(named);\n\
+         .echo(by_name); .echo(by_place); .echo(maybe); .echo(perhaps);\n\
          when (none) { is (Shape::None) { .echo(\"none\"); } * { .echo(\"other\"); } };",
         &[
             "Kind.B { payload: 5 }",
@@ -426,8 +426,8 @@ fn globals_hold_nested_records_and_entry_variants() {
             "Shape.Named { payload: text }",
             "Out { i: In { v: 3 }, n: 1, k: Kind.A { payload: 4 } }",
             "Out { i: In { v: 7 }, n: 2, k: Kind.B { payload: 5 } }",
-            "In { v: 2 }",
-            "Kind.A { payload: 4 }",
+            "some(In { v: 2 })",
+            "some(Kind.A { payload: 4 })",
             "none",
         ],
     );

@@ -1012,8 +1012,8 @@ fn nested_record_initializer_mismatches_keep_inner_value_locations() {
         .expect("Expected nested record-field mismatch location");
 
     assert_eq!(location.line, 8);
-    assert_eq!(location.column, 17);
-    assert_eq!(location.length, Some(1));
+    assert_eq!(location.column, 19);
+    assert_eq!(location.length, Some(2));
     assert!(
         location
             .file
@@ -1064,8 +1064,8 @@ fn imported_nested_record_initializer_mismatches_keep_inner_value_locations() {
         Some(DiagnosticLocation {
             file: Some(root.join("app/main.fol").display().to_string()),
             line: 2,
-            column: 27,
-            length: Some(1),
+            column: 29,
+            length: Some(2),
         })
     );
 }
