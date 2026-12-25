@@ -32,6 +32,8 @@ pub(super) struct ErrorDetail {
     /// Another error of the same block is the reason for this one.
     pub(super) quiet: bool,
     pub(super) restart: Option<Place>,
+    /// A member name after a '.' is not written yet.
+    pub(super) unfinished: bool,
 }
 
 /// An error that has been reported already, and the token it was found at.
@@ -174,6 +176,15 @@ impl ParseError {
 
     fn detail(&self) -> ErrorDetail {
         self.detail.as_deref().cloned().unwrap_or_default()
+    }
+
+    pub(super) fn unfinished_member(mut self) -> Self {
+        self.detail_mut().unfinished = true;
+        self
+    }
+
+    pub(super) fn is_unfinished_member(&self) -> bool {
+        self.detail().unfinished
     }
 
     pub(super) fn with_help(mut self, help: impl Into<String>) -> Self {

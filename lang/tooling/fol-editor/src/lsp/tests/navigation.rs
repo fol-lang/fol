@@ -1286,7 +1286,7 @@ fn lsp_server_keeps_current_v1_code_actions_to_structured_replacements_only() {
         .cloned()
         .collect::<Vec<_>>();
 
-    assert_eq!(unresolved.len(), 1);
+    assert_eq!(unresolved.len(), 2);
 
     let response = server
         .handle_request(JsonRpcRequest {

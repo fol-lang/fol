@@ -26,28 +26,39 @@ impl AstParser {
         &mut self,
         tokens: &mut Elements,
     ) -> Result<ParsedPackage, Vec<fol_diagnostics::Diagnostic>> {
-        match self.parse_incomplete_package(tokens) {
-            (package, errors) if errors.is_empty() => Ok(package),
-            (_, errors) => Err(errors),
+        let (package, errors) =
+            self.parse_package_with_surface(tokens, RootSurface::DeclarationOnly);
+        if errors.is_empty() {
+            Ok(package)
+        } else {
+            Err(Self::glitch_vec_to_diagnostics(errors))
         }
     }
 
-    /// Parses a package and leaves its broken parts out, for an editor that
-    /// shows a file while it is written.
+    /// Parses a package and leaves out statements that end in a '.' without a
+    /// member name. Gives no package when it has any other error.
     pub fn parse_incomplete_package(
         &mut self,
         tokens: &mut Elements,
-    ) -> (ParsedPackage, Vec<fol_diagnostics::Diagnostic>) {
-        self.parse_package_with_surface(tokens, RootSurface::DeclarationOnly)
+    ) -> (Option<ParsedPackage>, Vec<fol_diagnostics::Diagnostic>) {
+        let (package, errors) =
+            self.parse_package_with_surface(tokens, RootSurface::DeclarationOnly);
+        let usable = errors.iter().all(ParseError::is_unfinished_member);
+        (
+            usable.then_some(package),
+            Self::glitch_vec_to_diagnostics(errors),
+        )
     }
 
     pub fn parse_script_package(
         &mut self,
         tokens: &mut Elements,
     ) -> Result<ParsedPackage, Vec<fol_diagnostics::Diagnostic>> {
-        match self.parse_package_with_surface(tokens, RootSurface::MixedProgram) {
-            (package, errors) if errors.is_empty() => Ok(package),
-            (_, errors) => Err(errors),
+        let (package, errors) = self.parse_package_with_surface(tokens, RootSurface::MixedProgram);
+        if errors.is_empty() {
+            Ok(package)
+        } else {
+            Err(Self::glitch_vec_to_diagnostics(errors))
         }
     }
 
@@ -55,10 +66,10 @@ impl AstParser {
         &mut self,
         tokens: &mut Elements,
         surface: RootSurface,
-    ) -> (ParsedPackage, Vec<fol_diagnostics::Diagnostic>) {
+    ) -> (ParsedPackage, Vec<ParseError>) {
         let sources = tokens.sources().to_vec();
         let (entries, syntax_index) = self.parse_top_level_entries_with_surface(tokens, surface);
-        let errors = Self::glitch_vec_to_diagnostics(self.take_errors());
+        let errors = self.take_errors();
         let package = ParsedPackage::from_sources_and_entries(&sources, entries, syntax_index);
         (package, errors)
     }

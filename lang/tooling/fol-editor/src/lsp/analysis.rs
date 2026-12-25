@@ -281,7 +281,7 @@ fn analyze_document_in_roots(
             .filter(|diagnostic| diagnostic_targets_path(diagnostic, analyzed_document_path))
             .map(diagnostic_to_lsp)
             .collect::<Vec<_>>();
-        if !parser_lsp_diags.is_empty() {
+        if !parser_lsp_diags.is_empty() && pre_prepared.is_none() {
             return Ok(SemanticSnapshot {
                 source_analysis_root: mapping.analysis_root.clone(),
                 analyzed_analysis_root: analyzed_analysis_root.to_path_buf(),
@@ -303,7 +303,7 @@ fn analyze_document_in_roots(
                 asm_snapshot: None,
             });
         }
-        if !parser_diags.is_empty() {
+        if !parser_diags.is_empty() && pre_prepared.is_none() {
             let current_parser_diags =
                 parse_single_file_diagnostics(analyzed_document_path, &document.text)?;
             if !current_parser_diags.is_empty() {
@@ -331,6 +331,11 @@ fn analyze_document_in_roots(
                 });
             }
         }
+
+        let unfinished = match pre_prepared {
+            Some(_) => parser_diags.clone(),
+            None => Vec::new(),
+        };
 
         #[cfg(test)]
         LOAD_DIRECTORY_PACKAGE_CALLS.with(|cell| cell.set(cell.get() + 1));
@@ -397,9 +402,9 @@ fn analyze_document_in_roots(
         ) {
             Ok(resolved) => resolved,
             Err(errors) => {
-                let diagnostics = errors
-                    .iter()
-                    .map(|error| error.to_diagnostic())
+                let diagnostics = unfinished
+                    .into_iter()
+                    .chain(errors.iter().map(|error| error.to_diagnostic()))
                     .collect::<Vec<_>>();
                 return Ok(SemanticSnapshot {
                     source_analysis_root: mapping.analysis_root.clone(),
@@ -457,12 +462,19 @@ fn analyze_document_in_roots(
                         .active_internal_standard_aliases
                         .clone(),
                     fol_model_scope_unresolved: mapping.fol_model_scope_unresolved,
-                    compiler_diagnostics: stale_c_warnings.clone(),
-                    diagnostics: stale_c_warnings
+                    compiler_diagnostics: unfinished
+                        .iter()
+                        .chain(&stale_c_warnings)
+                        .cloned()
+                        .collect(),
+                    diagnostics: unfinished
                         .iter()
                         .filter(|diagnostic| {
-                            diagnostic_targets_path(diagnostic, &mapping.document_path)
+                            diagnostic_targets_path(diagnostic, analyzed_document_path)
                         })
+                        .chain(stale_c_warnings.iter().filter(|diagnostic| {
+                            diagnostic_targets_path(diagnostic, &mapping.document_path)
+                        }))
                         .map(diagnostic_to_lsp)
                         .collect(),
                     resolved_workspace: Some(resolved),
@@ -479,9 +491,9 @@ fn analyze_document_in_roots(
                 Ok(snapshot)
             }
             Err(errors) => {
-                let diagnostics = errors
-                    .iter()
-                    .map(|error| error.to_diagnostic())
+                let diagnostics = unfinished
+                    .into_iter()
+                    .chain(errors.iter().map(|error| error.to_diagnostic()))
                     .collect::<Vec<_>>();
                 Ok(SemanticSnapshot {
                     source_analysis_root: mapping.analysis_root.clone(),
@@ -782,20 +794,14 @@ fn parse_directory_with_prepared_entry(
     let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
     let mut parser = AstParser::new();
 
-    match parser.parse_package(&mut lexer) {
-        Ok(syntax) => Ok((
-            Vec::new(),
-            Some(PreparedPackage::new(
-                PackageIdentity {
-                    source_kind: PackageSourceKind::Entry,
-                    canonical_root: canonical_root.to_string_lossy().to_string(),
-                    display_name,
-                },
-                syntax,
-            )),
-        )),
-        Err(diagnostics) => Ok((diagnostics, None)),
-    }
+    let (syntax, diagnostics) = parser.parse_incomplete_package(&mut lexer);
+    let identity = PackageIdentity {
+        source_kind: PackageSourceKind::Entry,
+        canonical_root: canonical_root.to_string_lossy().to_string(),
+        display_name,
+    };
+    let prepared = syntax.map(|syntax| PreparedPackage::new(identity, syntax));
+    Ok((diagnostics, prepared))
 }
 
 pub(super) fn parse_directory_diagnostics(root: &Path) -> EditorResult<Vec<Diagnostic>> {

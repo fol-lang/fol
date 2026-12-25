@@ -78,7 +78,8 @@ impl AstParser {
                         Self::expect_named_label(
                             &member_token,
                             "Expected field or method name after '.'",
-                        )?
+                        )
+                        .map_err(ParseError::unfinished_member)?
                     };
                     let _ = tokens.bump();
                     self.skip_ignorable(tokens)?;

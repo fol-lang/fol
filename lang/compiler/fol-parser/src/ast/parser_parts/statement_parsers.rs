@@ -993,7 +993,8 @@ impl AstParser {
                     let field = Self::expect_named_label(
                         &field_token,
                         "Expected field name after '.' in assignment target",
-                    )?;
+                    )
+                    .map_err(ParseError::unfinished_member)?;
                     let _ = tokens.bump();
                     self.skip_ignorable(tokens)?;
 
@@ -1136,7 +1137,8 @@ impl AstParser {
         self.skip_ignorable(tokens)?;
 
         let method_token = tokens.curr(false)?;
-        let method = Self::expect_named_label(&method_token, "Expected method name after '.'")?;
+        let method = Self::expect_named_label(&method_token, "Expected method name after '.'")
+            .map_err(ParseError::unfinished_member)?;
         let _ = tokens.bump();
         let args = self.parse_open_paren_and_call_args(tokens, "Expected '(' after method name")?;
 
