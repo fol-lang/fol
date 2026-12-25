@@ -878,7 +878,7 @@ fn validate_endpoint_node(
         AstNode::Dfr { body, .. } | AstNode::Edf { body, .. } => {
             if let Some(channel_use) = body
                 .iter()
-                .find_map(|node| first_full_channel_use(resolved, info, node, aliases))
+                .find_map(|node| first_full_channel_use(resolved, node, aliases))
             {
                 let message = "channel endpoint acquisition is not allowed inside dfr/edf; acquire sender handles before the deferred block and perform receiver operations in ordinary control flow";
                 return Err(
@@ -1004,7 +1004,6 @@ fn validate_endpoint_node(
 
 fn first_full_channel_use<'a>(
     resolved: &ResolvedProgram,
-    info: &RoutineInfo,
     node: &'a AstNode,
     aliases: &BTreeMap<SymbolId, BTreeSet<SymbolId>>,
 ) -> Option<&'a AstNode> {
@@ -1027,7 +1026,7 @@ fn first_full_channel_use<'a>(
     }
     node.children()
         .iter()
-        .find_map(|child| first_full_channel_use(resolved, info, child, aliases))
+        .find_map(|child| first_full_channel_use(resolved, child, aliases))
 }
 
 fn premark_receiver_acquisitions(

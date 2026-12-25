@@ -1293,7 +1293,7 @@ impl<'a> Analysis<'a> {
         let mut point = Some(live).filter(|_| shared);
         while let Some(current) = point {
             if let Rest::Body(body) = &current.rest {
-                let left = body.iter().any(|statement| leaves_early(statement));
+                let left = body.iter().any(leaves_early);
                 let used = self.body_use(body, holder, loan.field.as_deref());
                 if !left && matches!(used, BodyUse::Replaced) {
                     return false;
