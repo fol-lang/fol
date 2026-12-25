@@ -6,9 +6,12 @@ typ Two: rec = { l: Item, r: Item, k: int };
 typ View: rec = { item: Item[bor] };
 typ Edit: rec = { item: Item[mut, bor] };
 typ Hold: rec = { m: opt[Item] };
+typ Kept()(fin): rec = { m: opt[Item] };
+typ Box: ent = { con NONE; con FULL: Item; };
 typ File()(fin): rec = { id: int };
 typ Plain: rec = { id: int };
 pro (File)finalize(): non = { return; };
+pro (Kept)finalize(): non = { return; };
 pro[] make(n: int): Item = { return { n = n, t = [ref]n }; };
 pro[] eat(v: Item): non = { return; };
 pro[] read(v[bor]: Item): int = { return v.n; };
@@ -110,12 +113,83 @@ fn payloads_move_only_out_of_a_holder_that_is_given_up() {
     assert_accepted(&[
         "var o: opt[Item] = [mov]a; when(o) { on(i) { eat([mov]i); } * {} };",
         "var h: Hold = { m = [mov]a }; when([mov]h.m) { on(i) { eat([mov]i); } * {} };",
+        "var h: Hold = { m = [mov]a }; when(h.m) { on(i) { eat([mov]i); } * {} };",
         "var h: Hold = { m = [mov]a }; when(h.m) { on(i) { var n: int = i.n; } * {} }; when(h.m) { on(i) { var n: int = i.n; } * {} };",
     ]);
     assert_refused(&[
         ("var o: opt[Item] = [mov]a; when(o) { on(i) { eat([mov]i); } * {} }; when(o) { on(i) { var n: int = i.n; } * {} };", "use of moved binding 'o'"),
-        ("var h: Hold = { m = [mov]a }; when(h.m) { on(i) { eat([mov]i); } * {} };", "use it through the borrow, or move it from its owner"),
+        ("var h: Hold = { m = [mov]a }; when(h.m) { on(i) { eat([mov]i); } * {} }; when(h.m) { on(i) { var n: int = i.n; } * {} };", "use of moved field 'h.m'"),
         ("var o: opt[Item] = [mov]a; var x: Item = o[]; var y: Item = o[];", "'o'"),
+    ]);
+}
+
+/// What an arm may do with the payload of a `when`, for each kind of holder.
+#[test]
+fn an_arm_looks_at_a_payload_until_it_takes_it() {
+    const LOOK: &str = "{ on(i) { var n: int = i.n; } * {} };";
+    const TAKE: &str = "{ on(i) { eat([mov]i); } * {} };";
+    let holders = [
+        ("var[mut] o: opt[Item] = make(1);", "o"),
+        ("var[mut] h: Hold = { m = make(1) };", "h.m"),
+    ];
+    for (owner, place) in holders {
+        let when = format!("{owner} when({place})");
+        assert_accepted(&[
+            &format!("{when} {LOOK} when({place}) {LOOK} when({place}) {TAKE}"),
+            &format!("{when} {TAKE} {place} = make(2); when({place}) {LOOK}"),
+            &format!("{when} {{ on(i) {{ if(i.n == 2) {{ eat([mov]i); }} else {{}}; }} * {{}} }}; {place} = nil;"),
+            &format!("{when} {{ on(i) {{ if(i.n == 2) {{ eat([mov]i); return 1; }} else {{}}; }} * {{}} }}; when({place}) {LOOK}"),
+            &format!("{when} {{ on(i) {{ var n: int = i.n; {place} = nil; }} * {{}} }};"),
+            &format!("{when} {{ on(i) {{ when({place}) {TAKE} }} * {{}} }};"),
+        ]);
+        assert_refused(&[
+            (&format!("{when} {TAKE} when({place}) {LOOK}"), "to keep it, pass '[cln]i' on in the arm"),
+            (&format!("{when} {{ on(i) {{ if(i.n == 2) {{ eat([mov]i); }} else {{}}; }} * {{}} }}; when({place}) {LOOK}"), "use of moved"),
+            (&format!("{when} {{ on(i) {{ {place} = nil; var n: int = i.n; }} * {{}} }};"), "is inaccessible while borrowed; 'i' holds a borrow of it"),
+            (&format!("{when} {{ on(i) {{ eat([mov]i); eat([mov]i); }} * {{}} }};"), "use of moved binding 'i'"),
+            (&format!("{when} {{ on(i) {{ eat(i); }} * {{}} }};"), "must state its operation"),
+        ]);
+    }
+}
+
+#[test]
+fn an_arm_cannot_take_what_its_holder_only_borrows() {
+    assert_refused(&[
+        ("var h: Hold = { m = make(1) }; var[bor] o: opt[Item] = h.m; when(o) { on(i) { eat([mov]i); } * {} };", "cannot move 'i' out of 'o', which is only borrowed here"),
+        ("var h: Hold = { m = make(1) }; when([bor]h.m) { on(i) { eat([mov]i); } * {} };", "cannot move 'i' out of 'h.m', which is only borrowed here"),
+        ("var[mut] h: Kept = { m = make(1) }; when(h.m) { on(i) { eat([mov]i); } * {} };", "cannot partially move field '.m' out of the 'fin' value 'h'"),
+    ]);
+}
+
+#[test]
+fn an_arm_can_take_a_payload_in_parts() {
+    let part = "var o: opt[Two] = [mov]t;";
+    let start = format!("{part} when(o) {{ on(i)");
+    assert_accepted(&[
+        &format!("{start} {{ eat([mov]i.l); var n: int = read([bor]i.r) + i.k; eat([mov]i.r); }} * {{}} }};"),
+        &format!("{start} {{ if(i.k == 1) {{ eat([mov]i.l); }} else {{ eat([mov]i.r); }}; var n: int = i.k; }} * {{}} }};"),
+    ]);
+    assert_refused(&[
+        (&format!("{start} {{ eat([mov]i.l); }} * {{}} }}; when(o) {{ on(i) {{ var n: int = i.k; }} * {{}} }};"), "use of moved binding 'o'"),
+        (&format!("{start} {{ eat([mov]i.l); var n: int = i.l.n; }} * {{}} }};"), "use of moved field 'i.l'"),
+        (&format!("{start} {{ if(i.k == 1) {{ eat([mov]i.l); }} else {{}}; eat([mov]i.r); }} * {{}} }};"), "'i' has lost a part on only some of the ways"),
+    ]);
+}
+
+#[test]
+fn an_entry_arm_looks_at_a_payload_until_it_takes_it() {
+    let start = "var[mut] b: Box = Box::FULL([mov]a); when(b) { is(Box::FULL(i))";
+    let look = "when(b) { is(Box::FULL(i)) { var n: int = i.n; } * {} };";
+    assert_accepted(&[
+        &format!("{start} {{ var n: int = i.n; }} * {{}} }}; {look}"),
+        &format!("{start} {{ eat([mov]i); }} * {{}} }}; b = Box::NONE; {look}"),
+        &format!("{start} {{ var n: int = i.n; b = Box::NONE; }} * {{}} }};"),
+        "var b: Box = Box::FULL([mov]a); var i: Item = when(b) { is(Box::FULL(i)) { [mov]i } * { make(2) } };",
+    ]);
+    assert_refused(&[
+        (&format!("{start} {{ eat([mov]i); }} * {{}} }}; {look}"), "use of moved binding 'b'"),
+        (&format!("{start} {{ b = Box::NONE; var n: int = i.n; }} * {{}} }};"), "is inaccessible while borrowed; 'i' holds a borrow of it"),
+        ("var b: Box = Box::FULL([mov]a); when([bor]b) { is(Box::FULL(i)) { eat([mov]i); } * {} };", "cannot move 'i' out of 'b', which is only borrowed here"),
     ]);
 }
 
@@ -128,8 +202,9 @@ fn a_use_after_a_move_names_a_way_that_the_type_allows() {
         "eat([cln]a); eat([mov]a);",
     ]);
     assert_refused(&[
-        ("var o: opt[Item] = [mov]a; when(o) { on(i) { var n: int = i.n; } * {} }; when(o) { on(i) { var n: int = i.n; } * {} };", "use of moved binding 'o'; to keep it, only look at the value with 'when ([bor]o)'"),
-        ("var o: opt[Item] = [mov]a; loop(k < 3) { when(o) { on(i) { var n: int = i.n; } * {} }; };", "only look at the value with 'when ([bor]o)', or declare it"),
+        ("var o: opt[Item] = [mov]a; when(o) { on(i) { eat([mov]i); } * {} }; when(o) { on(i) { var n: int = i.n; } * {} };", "use of moved binding 'o'; to keep it, pass '[cln]i' on in the arm"),
+        ("var o: opt[File] = { id = 1 }; when(o) { on(f) { [fin]f; } * {} }; when(o) { on(f) { k; } * {} };", "use of moved binding 'o'; to keep it, only look at 'f' in the arm"),
+        ("var o: opt[Item] = [mov]a; loop(k < 3) { when(o) { on(i) { eat([mov]i); } * {} }; };", "pass '[cln]i' on in the arm, or declare it"),
         ("var j: int = 1; var u: int = [mov]j; var v: int = j;", "use of moved binding 'j'; to keep it, pass '[cpy]j' instead of '[mov]j'"),
         ("eat([mov]a); eat([mov]a);", "to keep it, pass '[cln]a' instead of '[mov]a'"),
         ("var j: int = 1; loop(k < 3) { var u: int = [mov]j; };", "pass '[cpy]j' instead of '[mov]j', or declare it"),
@@ -206,6 +281,7 @@ fn loops_can_move_what_they_fill_again() {
          when(o) { on(e) { p = make(read([bor]e)); } * {} }; o = [mov]p; };",
         "loop(t.k < 3) { dfr[a[mov]] { var n: int = a.n; }; a = make(1); };",
         "var o: opt[Item] = make(1); loop(t.k < 3) { when([bor]o) { on(e) { k; } * {} }; };",
+        "var o: opt[Item] = make(1); loop(t.k < 3) { when(o) { on(e) { k; } * {} }; };",
     ]);
 }
 
@@ -220,7 +296,7 @@ fn loops_cannot_find_a_moved_value_in_the_next_round() {
         ("loop(t.k < 3) { loop(t.k < 2) { eat([mov]a); }; a = make(1); };", LOOPED),
         ("var v: vec[int] = {1, 2}; for(x in v) { eat([mov]a); };", LOOPED),
         ("var v: vec[int] = {1, 2}; for(x in v when read([bor]a) > 0) { eat([mov]a); };", LOOPED),
-        ("var o: opt[Item] = make(1); loop(t.k < 3) { when(o) { on(e) { k; } * {} }; };", LOOPED),
+        ("var o: opt[Item] = make(1); loop(t.k < 3) { when(o) { on(e) { eat([mov]e); } * {} }; };", LOOPED),
         ("loop(t.k < 3) { dfr[a[mov]] { var n: int = a.n; }; };", LOOPED),
     ]);
 }

@@ -126,7 +126,7 @@ fn entries_are_finalized_like_records() {
         printed,
         "1001 2002 1002 1018 1004 2005 1005 1007 places \
          1017 1015 1014 1013 1012 1010 1011 1009 1008 1006 1000 1003 \
-         21 1021 1022 2023 1023 opened deferred 1024 \
+         21 1022 2023 1023 opened deferred 1024 1021 \
          31 32 apart apart 31 31 2031 1031 32 33 next looked 1033 1032 \
          state state states state state state state \
          generic held held 41 handle"
@@ -162,6 +162,20 @@ fn a_missing_finalizer_names_the_type() {
         assert!(message.contains("L1001"), "{message}");
         assert!(message.contains("src/main.fol:1:5"), "{message}");
     }
+}
+
+#[test]
+fn arms_look_at_payloads_and_leave_them_in_place() {
+    let printed = run_every_way("looks.fol").join(" ");
+    assert_eq!(
+        printed,
+        "1 1 2 2 3 3 looked 1003 1002 1001 \
+         3011 1011 3021 1021 refill 1031 2031 taken \
+         kept kept refill 1012 1022 1032 2032 taken \
+         41 42 later 4041 1041 42 155 1051 1052 107 parts 1054 1053 \
+         61 61 3061 1061 63 rounds 1063 71 3071 72 3072 72 \
+         some 5 some 1082 end 1081 1042"
+    );
 }
 
 #[test]

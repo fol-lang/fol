@@ -1,0 +1,129 @@
+use std: pkg = {"std"};
+
+typ File()(fin): rec = { id: int, tag: ptr[int] };
+typ Hold: rec = { file: opt[File], n: int };
+typ Item: rec = { id: int, tag: ptr[int] };
+typ Box: ent = { con NONE; con FULL: Item; };
+typ Duo: rec = { left: ptr[File], right: ptr[File], n: int };
+
+pro (File)finalize(): non = { .echo(1000 + self.id); return; };
+pro (File)close(): int = { return 2000 + self.id; };
+
+pro[] file(id: int): File = { return { id = id, tag = [ref]id }; };
+pro[] item(id: int): Item = { return { id = id, tag = [ref]id }; };
+pro[] eat(it: File): non = { .echo(3000 + it.id); return; };
+pro[] drink(it: Item): non = { .echo(3000 + it.id); return; };
+pro[] see(it[bor]: File): non = { .echo(it.id); return; };
+
+pro[] duo(a: int, b: int): Duo = {
+    var one: File = file(a);
+    var two: File = file(b);
+    return { left = [ref]one, right = [ref]two, n = a + b };
+};
+
+pro[] twice(): non = {
+    var shell: opt[File] = file(1);
+    when (shell) { on (it) { see([bor]it); } * {} };
+    when (shell) { on (it) { .echo(it.id); } * {} };
+    var hold: Hold = { file = file(2), n = 0 };
+    when (hold.file) { on (it) { see([bor]it); } * {} };
+    when (hold.file) { on (it) { .echo(it.id); } * {} };
+    var failed: err[File] = file(3);
+    when (failed) { on (it) { .echo(it.id); } * {} };
+    when (failed) { on (it) { .echo(it.id); } * {} };
+    .echo("looked");
+    return;
+};
+
+pro[] taken(turn: int): non = {
+    var[mut] shell: opt[File] = file(10 + turn);
+    when (shell) {
+        on (it) { if (turn == 1) { eat([mov]it); } else { .echo("kept"); }; }
+        * {}
+    };
+    var[mut] hold: Hold = { file = file(20 + turn), n = 0 };
+    when (hold.file) {
+        on (it) { if (turn == 1) { eat([mov]it); } else { .echo("kept"); }; }
+        * {}
+    };
+    .echo("refill");
+    shell = file(30 + turn);
+    hold.file = nil;
+    when (shell) { on (it) { .echo(it.close()); } * {} };
+    .echo("taken");
+    return;
+};
+
+pro[] given(shell: opt[File], lent[bor]: opt[File]): int = {
+    when (shell) { on (it) { .echo(it.id); } * {} };
+    when (lent) { on (it) { .echo(it.id); } * {} };
+    when (shell) { on (it) { dfr [it[mov]] { .echo(it.id + 4000); }; .echo("later"); } * {} };
+    when (lent) { on (it) { return it.id; } * { return 0; } };
+};
+
+pro[] parts(): non = {
+    var shell: opt[Duo] = duo(51, 52);
+    when (shell) {
+        on (it) {
+            var one: ptr[File] = [mov]it.left;
+            .echo(it.n + it.right[].id);
+        }
+        * {}
+    };
+    var other: opt[Duo] = duo(53, 54);
+    when (other) {
+        on (it) {
+            if (it.n == 0) { var one: ptr[File] = [mov]it.left; } else {};
+            .echo(it.n);
+        }
+        * {}
+    };
+    .echo("parts");
+    return;
+};
+
+pro[] rounds(): non = {
+    var[mut] shell: opt[File] = file(61);
+    var[mut] turn: int = 61;
+    loop (turn < 64) {
+        when (shell) { on (it) { .echo(it.id); } * { .echo("empty"); } };
+        turn = turn + 1;
+        when (shell) { on (it) { if (turn == 63) { eat([mov]it); shell = file(turn); } else {}; } * {} };
+    };
+    .echo("rounds");
+    return;
+};
+
+pro[] entries(): non = {
+    var[mut] box: Box = Box::FULL(item(71));
+    when (box) { is (Box::FULL(it)) { .echo(it.id); } * {} };
+    var id: int = when (box) { is (Box::FULL(it)) { it.id } * { 0 } };
+    when (box) { is (Box::FULL(it)) { drink([mov]it); } * {} };
+    box = Box::FULL(item(id + 1));
+    when (box) { is (Box::FULL(it)) { .echo(it.id); } * {} };
+    when (box) { is (Box::FULL(it)) { var copy: Item = [cln]it; drink([mov]copy); .echo(it.id); } * {} };
+    return;
+};
+
+pro first(T)(shell: opt[T], other: T): T = {
+    when (shell) { on (it) { .echo("some"); } * { .echo("none"); } };
+    when (shell) { on (it) { return it; } * { return other; } };
+};
+
+pro[] main(): int = {
+    twice();
+    taken(1);
+    taken(2);
+    var shell: opt[File] = file(41);
+    var lent: opt[File] = file(42);
+    .echo(given([mov]shell, [bor]lent));
+    parts();
+    rounds();
+    entries();
+    var small: opt[int] = 5;
+    .echo(first(small, 6));
+    var full: opt[File] = file(81);
+    var got: File = first([mov]full, file(82));
+    .echo("end");
+    return 0;
+};
