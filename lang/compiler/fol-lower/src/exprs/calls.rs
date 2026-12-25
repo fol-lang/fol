@@ -408,7 +408,10 @@ pub(crate) fn lower_dot_intrinsic_call(
                 });
             }
         }
-        let operand = lower_expression(
+        let text_type = matches!(operand, AstNode::Literal(_))
+            .then(|| typed_package.program.builtin_types().str_)
+            .and_then(|text| checked_type_map.get(&text).copied());
+        let operand = lower_expression_expected(
             typed_package,
             type_table,
             checked_type_map,
@@ -417,6 +420,7 @@ pub(crate) fn lower_dot_intrinsic_call(
             cursor,
             source_unit_id,
             scope_id,
+            text_type,
             operand,
         )?;
         let result_local = cursor.allocate_local(result_type, None);

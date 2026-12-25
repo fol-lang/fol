@@ -438,7 +438,10 @@ fn type_query_intrinsic(
         });
     }
 
-    let operand_raw = type_node(typed, resolved, context, &args[0])?;
+    // Only text has a length, so a literal of one letter is a `str` here.
+    let shape = matches!(strip_comments(&args[0]), AstNode::Literal(_))
+        .then_some(typed.builtin_types().str_);
+    let operand_raw = type_node_with_expectation(typed, resolved, context, &args[0], shape)?;
     let operand_expr = plain_value_expr(
         typed,
         context,
@@ -2414,6 +2417,28 @@ fn routine_signature_for_method(
     }
 }
 
+/// The type parameter that `type_id` is, if it is one.
+fn generic_symbol(typed: &TypedProgram, type_id: CheckedTypeId) -> Option<SymbolId> {
+    match typed.type_table().get(type_id)? {
+        CheckedType::Declared {
+            symbol,
+            kind: crate::DeclaredTypeKind::GenericParameter,
+            ..
+        } => Some(*symbol),
+        _ => None,
+    }
+}
+
+/// How freely the type of an argument follows the others: not at all for
+/// anything but a literal, and most of all for a single letter.
+fn literal_openness(arg: &AstNode) -> u8 {
+    match strip_comments(arg) {
+        AstNode::Literal(fol_parser::ast::Literal::Character(_)) => 2,
+        arg if super::helpers::is_constant_operand(arg) => 1,
+        _ => 0,
+    }
+}
+
 // Call checking combines a routine signature with surface-specific binding
 // policy; a second request type would only mirror these local inputs.
 #[allow(clippy::too_many_arguments)]
@@ -2467,9 +2492,20 @@ pub(crate) fn check_call_arguments(
     let mut arg_effects = Vec::new();
     let mut deferred_generic_checks: Vec<(usize, bool, CheckedTypeId, Option<SyntaxOrigin>)> =
         Vec::new();
-    for (param_index, (expected, arg)) in
-        signature.params.iter().zip(ordered_args.iter()).enumerate()
-    {
+    let mut slots: Vec<_> = signature
+        .params
+        .iter()
+        .zip(ordered_args.iter())
+        .enumerate()
+        .collect();
+    // Literals take the type that the other arguments give a type parameter.
+    slots.sort_by_key(
+        |(_, (expected, arg))| match (arg, generic_symbol(typed, **expected)) {
+            (BoundCallArg::Explicit(arg), Some(_)) => literal_openness(arg),
+            _ => 0,
+        },
+    );
+    for (param_index, (expected, arg)) in slots {
         match arg {
             BoundCallArg::Explicit(arg) | BoundCallArg::VariadicUnpack(arg) => {
                 let contains_generics =
@@ -2484,7 +2520,10 @@ pub(crate) fn check_call_arguments(
                     ..context
                 };
                 let actual_expr = if contains_generics {
-                    type_node(typed, resolved, argument_context, arg)
+                    let shape = generic_symbol(typed, *expected)
+                        .filter(|_| literal_openness(arg) > 0)
+                        .and_then(|symbol| generic_bindings.get(&symbol).copied());
+                    type_node_with_expectation(typed, resolved, argument_context, arg, shape)
                 } else {
                     type_node_with_expectation(
                         typed,
