@@ -71,6 +71,7 @@ pub fn record_function_call_reference(
         &[
             SymbolKind::Routine,
             SymbolKind::ValueBinding,
+            SymbolKind::DestructureBinding,
             SymbolKind::LoopBinder,
             SymbolKind::Parameter,
             SymbolKind::Capture,
