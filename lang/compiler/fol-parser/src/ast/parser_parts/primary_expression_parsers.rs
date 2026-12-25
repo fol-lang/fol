@@ -32,6 +32,7 @@ impl AstParser {
 
             let name =
                 Self::expect_named_label(&token, "Expected field name in record initializer")?;
+            let syntax_id = self.record_syntax_origin(&token);
             let _ = tokens.bump();
             self.skip_ignorable(tokens)?;
 
@@ -46,7 +47,11 @@ impl AstParser {
             self.skip_ignorable(tokens)?;
 
             let value = self.parse_logical_expression(tokens)?;
-            fields.push(crate::ast::RecordInitField { name, value });
+            fields.push(crate::ast::RecordInitField {
+                syntax_id,
+                name,
+                value,
+            });
             self.skip_ignorable(tokens)?;
 
             let sep = tokens.curr(false)?;

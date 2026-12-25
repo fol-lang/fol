@@ -1613,40 +1613,35 @@ pub(crate) fn type_record_init(
     let mut field_effects = Vec::new();
 
     for field in fields {
-        let field_origin = node_origin(resolved, &field.value);
+        let name_origin = field
+            .syntax_id
+            .and_then(|id| super::helpers::origin_for(resolved, id))
+            .or_else(|| node_origin(resolved, &field.value));
+        let field_origin = node_origin(resolved, &field.value).or_else(|| name_origin.clone());
         let Some(field_type) = expected_fields.get(&field.name).copied() else {
-            return Err(super::helpers::with_node_origin(
-                resolved,
-                &field.value,
-                TypecheckErrorKind::InvalidInput,
-                format!(
-                    "the record type '{}' does not define a field named '{}'{}",
-                    describe_type(typed, expected_type),
-                    field.name,
-                    super::helpers::known_names_hint(
-                        &field.name,
-                        "fields",
-                        expected_fields.keys().cloned().collect()
-                    )
-                ),
-            ));
+            let message = format!(
+                "the record type '{}' does not define a field named '{}'{}",
+                describe_type(typed, expected_type),
+                field.name,
+                super::helpers::known_names_hint(
+                    &field.name,
+                    "fields",
+                    expected_fields.keys().cloned().collect()
+                )
+            );
+            let kind = TypecheckErrorKind::InvalidInput;
+            return Err(match name_origin {
+                Some(origin) => TypecheckError::with_origin(kind, message, origin),
+                None => TypecheckError::new(kind, message),
+            });
         };
         if !seen.insert(field.name.clone()) {
-            return Err(field_origin.clone().map_or_else(
-                || {
-                    TypecheckError::new(
-                        TypecheckErrorKind::InvalidInput,
-                        format!("record initializer repeats the field '{}'", field.name),
-                    )
-                },
-                |origin| {
-                    TypecheckError::with_origin(
-                        TypecheckErrorKind::InvalidInput,
-                        format!("record initializer repeats the field '{}'", field.name),
-                        origin,
-                    )
-                },
-            ));
+            let message = format!("record initializer repeats the field '{}'", field.name);
+            let kind = TypecheckErrorKind::InvalidInput;
+            return Err(match name_origin {
+                Some(origin) => TypecheckError::with_origin(kind, message, origin),
+                None => TypecheckError::new(kind, message),
+            });
         }
         let actual_expr =
             type_node_with_expectation(typed, resolved, context, &field.value, Some(field_type))

@@ -2929,6 +2929,19 @@ fn is_pure_operator(op: &fol_parser::ast::BinaryOperator) -> bool {
     )
 }
 
+/// The spelling of a literal in source.
+fn literal_text(literal: &fol_parser::ast::Literal) -> String {
+    use fol_parser::ast::Literal;
+    match literal {
+        Literal::Integer(value) => value.to_string(),
+        Literal::Float(value) => format!("{value:?}"),
+        Literal::String(value) => format!("{value:?}"),
+        Literal::Character(value) => format!("\"{}\"", value.escape_debug()),
+        Literal::Boolean(value) => value.to_string(),
+        Literal::Nil => "nil".to_string(),
+    }
+}
+
 fn reject_effectless_statement(
     resolved: &ResolvedProgram,
     node: &AstNode,
@@ -2939,7 +2952,7 @@ fn reject_effectless_statement(
     // back to the author.
     let description = match node {
         AstNode::Commented { node, .. } => return reject_effectless_statement(resolved, node),
-        AstNode::Literal(_) => "reads a literal".to_string(),
+        AstNode::Literal(literal) => format!("reads the literal {}", literal_text(literal)),
         AstNode::Identifier { name, .. } => format!("reads '{name}'"),
         AstNode::QualifiedIdentifier { path } => format!("reads '{}'", path.joined()),
         AstNode::FieldAccess { field, .. } => format!("reads the field '{field}'"),

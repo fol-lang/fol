@@ -628,6 +628,7 @@ pub struct RollingBinding {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordInitField {
+    pub syntax_id: Option<SyntaxNodeId>,
     pub name: String,
     pub value: AstNode,
 }
