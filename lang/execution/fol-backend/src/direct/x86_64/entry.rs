@@ -1175,9 +1175,11 @@ pub fn emit_c_main(ctx: &mut ModuleContext<'_>) -> BackendResult<Function> {
         b.lea_sym(RSI, super::places::CODE);
         b.lea_sym(RDX, super::places::IMAGE);
         b.call_sym("fol_rt_set_places");
-        if ctx.imports.is_empty() && ctx.smoke_symbol.is_none() {
-            b.call_sym("__fol_rt_heap_alone");
-        }
+        let is_alone = ctx.imports.is_empty() && ctx.smoke_symbol.is_none();
+        b.call_sym(match is_alone {
+            true => "__fol_rt_heap_alone",
+            false => "__fol_rt_heap_watch",
+        });
     }
     b.call_sym("__fol_init_globals");
     if let Some(symbol) = ctx.smoke_symbol.clone() {

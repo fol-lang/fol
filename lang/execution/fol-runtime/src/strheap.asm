@@ -246,7 +246,8 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
 .export fn __fol_rt_str_alloc(len: u64) -> ptr {
     // Without other threads a small block comes from the first shard.
     cmp qword ptr [rip + @__fol_rt_alone], 0
-    je .general
+    je .foreign
+.alone:
     lea rcx, [$len - 1]
     cmp rcx, 120
     jae .general
@@ -275,6 +276,12 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
     ja .general
     mov [r9 + 8], rcx
     jmp .ready
+.foreign:
+    mov rax, [rip + @__fol_rt_alone_at]
+    test rax, rax
+    jz .general
+    cmp byte ptr [rax], 0
+    jne .alone
 .general:
     push rbx; push rbp; push r12; push r13; push r14
     test $len, $len
@@ -407,10 +414,17 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
     test ecx, ecx
     js .done
     cmp qword ptr [rip + @__fol_rt_alone], 0
-    je .shared
+    je .foreign
+.alone:
     inc ecx
     mov [rax], ecx
     ret
+.foreign:
+    mov rdx, [rip + @__fol_rt_alone_at]
+    test rdx, rdx
+    jz .shared
+    cmp byte ptr [rdx], 0
+    jne .alone
 .shared:
     lock inc dword ptr [rax]
 .done:
@@ -577,7 +591,8 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
     js .done
     jz .twice
     cmp qword ptr [rip + @__fol_rt_alone], 0
-    je .shared
+    je .foreign
+.alone:
     dec esi
     jz .last
     mov [rax], esi
@@ -596,6 +611,12 @@ fn new_slab(slot: ptr, shard: ptr, block: u64, class: u64) -> ptr {
     mov rdi, [rdx + 16]
     dec dword ptr [rdi + 4]
     ret
+.foreign:
+    mov rdi, [rip + @__fol_rt_alone_at]
+    test rdi, rdi
+    jz .shared
+    cmp byte ptr [rdi], 0
+    jne .alone
 .shared:
     cmp esi, 1
     je .free

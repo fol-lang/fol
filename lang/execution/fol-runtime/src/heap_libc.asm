@@ -8,6 +8,8 @@
 .section .bss, align=8
 .export .sym __fol_rt_alone
     .zero 8
+.export .sym __fol_rt_alone_at
+    .zero 8
 
 .section .text, align=16
 
@@ -17,6 +19,10 @@
 }
 
 .export fn __fol_rt_heap_shared() -> void {
+    ret
+}
+
+.export fn __fol_rt_heap_watch() -> void {
     ret
 }
 

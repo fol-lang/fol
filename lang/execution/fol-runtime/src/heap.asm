@@ -17,6 +17,13 @@ fork_ready:
 .align 8
 .export .sym __fol_rt_alone
     .zero 8
+// Where the C library keeps a byte that tells the same, or null.
+.export .sym __fol_rt_alone_at
+    .zero 8
+
+.section .rodata, align=8
+name_alone:
+    .ascii "__libc_single_threaded\0"
 
 .section .text, align=16
 
@@ -50,20 +57,40 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
     ret
 }
 
+// Lets the C library tell whether other threads use the heaps, for programs
+// with C code that may start some.
+.export fn __fol_rt_heap_watch() -> void {
+    sub rsp, 8
+    xor edi, edi
+    lea rsi, [rip + @name_alone]
+    call @dlsym
+    mov [rip + @__fol_rt_alone_at], rax
+    add rsp, 8
+    ret
+}
+
 // Takes a lock of a heap, unless no other thread could want it.
 .export fn __fol_rt_heap_lock(word: ptr) -> void {
     cmp qword ptr [rip + @__fol_rt_alone], 0
-    je .shared
+    je .foreign
+.alone:
     ret
+.foreign:
+    mov rax, [rip + @__fol_rt_alone_at]
+    test rax, rax
+    jz .shared
+    cmp byte ptr [rax], 0
+    jne .alone
 .shared:
     jmp @__fol_rt_guard_lock
 }
 
+// Gives a lock back if it was taken, for threads can come and go meanwhile.
 .export fn __fol_rt_heap_unlock(word: ptr) -> void {
-    cmp qword ptr [rip + @__fol_rt_alone], 0
-    je .shared
+    cmp dword ptr [$word], 0
+    jne .taken
     ret
-.shared:
+.taken:
     jmp @__fol_rt_guard_unlock
 }
 
@@ -74,7 +101,8 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
 .export fn __fol_rt_heap_alloc(size: u64, align: u64, zero: u64) -> ptr {
     // Without other threads a small block comes from the first shard.
     cmp qword ptr [rip + @__fol_rt_alone], 0
-    je .general
+    je .foreign
+.alone:
     cmp $size, 1008
     ja .general
     cmp $align, 16
@@ -116,6 +144,12 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
     mov qword ptr [rax + 8], 16
     add rax, 16
     ret
+.foreign:
+    mov rax, [rip + @__fol_rt_alone_at]
+    test rax, rax
+    jz .general
+    cmp byte ptr [rax], 0
+    jne .alone
 .general:
     push rbx; push rbp; push r12; push r13; push r14; push r15
     sub rsp, 24
@@ -300,7 +334,8 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
 // unmapped if it is long.
 .export fn __fol_rt_heap_free(p: ptr) -> void {
     cmp qword ptr [rip + @__fol_rt_alone], 0
-    je .general
+    je .foreign
+.alone:
     mov rcx, [$p - 16]
     mov r8, rcx
     shr r8, 56
@@ -317,6 +352,12 @@ fn __fol_rt_map_pages(len: u64) -> ptr {
     mov [rsi], rax
     mov [r9 + r8*8 + 32], rsi
     ret
+.foreign:
+    mov rax, [rip + @__fol_rt_alone_at]
+    test rax, rax
+    jz .general
+    cmp byte ptr [rax], 0
+    jne .alone
 .general:
     push rbx; push r12; push r13
     mov rbx, [$p - 16]

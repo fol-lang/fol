@@ -155,11 +155,18 @@ fn __fol_rc_release(payload: ptr) -> void {
     jz .done
     mov eax, 1
     cmp qword ptr [rip + @__fol_rt_alone], 0
-    je .shared
+    je .foreign
+.alone:
     mov rax, [$payload - 32]
     lea rcx, [rax + 1]
     mov [$payload - 32], rcx
     jmp .added
+.foreign:
+    mov rcx, [rip + @__fol_rt_alone_at]
+    test rcx, rcx
+    jz .shared
+    cmp byte ptr [rcx], 0
+    jne .alone
 .shared:
     lock xadd [$payload - 32], rax
 .added:
@@ -180,11 +187,18 @@ fn __fol_rc_release(payload: ptr) -> void {
     jz .done
     mov rcx, -1
     cmp qword ptr [rip + @__fol_rt_alone], 0
-    je .shared
+    je .foreign
+.alone:
     mov rcx, [$payload - 32]
     lea rdx, [rcx - 1]
     mov [$payload - 32], rdx
     jmp .taken
+.foreign:
+    mov rdx, [rip + @__fol_rt_alone_at]
+    test rdx, rdx
+    jz .shared
+    cmp byte ptr [rdx], 0
+    jne .alone
 .shared:
     lock xadd [$payload - 32], rcx
 .taken:
