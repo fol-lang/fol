@@ -2607,10 +2607,12 @@ impl<'a> EligibilityChecker<'a> {
             Some(LoweredGlobalInit::Operand(op)) => {
                 self.inspect_global_init_operand(op, false)?;
             }
-            Some(LoweredGlobalInit::Record { fields }) => {
-                for (_, op) in fields {
-                    self.inspect_global_init_operand(op, true)?;
-                }
+            Some(
+                init @ (LoweredGlobalInit::Record { .. }
+                | LoweredGlobalInit::Entry { .. }
+                | LoweredGlobalInit::Shell(_)),
+            ) => {
+                self.inspect_nested_global_init(init)?;
             }
             Some(LoweredGlobalInit::GlobalRef { package, symbol }) => {
                 let target = self
@@ -2785,6 +2787,30 @@ impl<'a> EligibilityChecker<'a> {
         }
         active.remove(&resolved);
         Ok(())
+    }
+
+    /// Checks a constant that stands inside a record or entry.
+    fn inspect_nested_global_init(
+        &mut self,
+        init: &LoweredGlobalInit,
+    ) -> Result<(), DirectIneligibleReason> {
+        match init {
+            LoweredGlobalInit::Operand(op) => self.inspect_global_init_operand(op, true),
+            LoweredGlobalInit::Record { fields } => fields
+                .iter()
+                .try_for_each(|(_, field)| self.inspect_nested_global_init(field)),
+            LoweredGlobalInit::Entry { payload, .. } => match payload {
+                Some(payload) => self.inspect_nested_global_init(payload),
+                None => Ok(()),
+            },
+            LoweredGlobalInit::Shell(value) => self.inspect_nested_global_init(value),
+            LoweredGlobalInit::GlobalRef { .. } | LoweredGlobalInit::Relation { .. } => {
+                Err(DirectIneligibleReason::new(
+                    "global-init-nested",
+                    "a global can only stand alone as the start value of another",
+                ))
+            }
+        }
     }
 
     fn inspect_global_init_operand(

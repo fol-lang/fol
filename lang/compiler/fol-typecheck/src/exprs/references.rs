@@ -353,7 +353,7 @@ pub(crate) fn type_qualified_identifier_reference(
                 layout
                     .iter()
                     .find(|v| v.name == variant_name)
-                    .is_none_or(|v| v.has_default)
+                    .is_none_or(|v| v.default.is_some())
             });
             if payload.is_some() && !has_default {
                 let message = format!(

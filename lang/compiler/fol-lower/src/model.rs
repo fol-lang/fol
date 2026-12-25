@@ -180,14 +180,20 @@ pub struct LoweredGlobal {
     pub initializer: Option<LoweredGlobalInit>,
 }
 
-/// A global's compile-time initializer: a scalar literal, or a record literal
-/// whose fields are scalar literals.
+/// A global's compile-time initializer: a scalar literal, or a record or entry
+/// of literals.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoweredGlobalInit {
     Operand(crate::control::LoweredOperand),
     Record {
-        fields: Vec<(String, crate::control::LoweredOperand)>,
+        fields: Vec<(String, LoweredGlobalInit)>,
     },
+    Entry {
+        variant: String,
+        payload: Option<Box<LoweredGlobalInit>>,
+    },
+    /// The value inside an `opt` or `err`.
+    Shell(Box<LoweredGlobalInit>),
     /// Initialized from another global constant (possibly cross-package).
     /// Rendering chains the referenced global's lazy load; constant cycles
     /// are pathological and deadlock the OnceLock at startup.

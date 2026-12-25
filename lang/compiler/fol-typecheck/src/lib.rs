@@ -37,7 +37,9 @@ pub use editor::{
 };
 pub use errors::{TypecheckError, TypecheckErrorKind};
 pub use exprs::controlflow::bool_arms_cover;
-pub use exprs::globals::check_global_initializers;
+pub use exprs::globals::{
+    check_global_initializers, constant_value, declared_defaults, ConstantValue,
+};
 pub use exprs::helpers::{float_width_of, int_width_of, is_constant_operand};
 pub use fol_parser::ast::ParsedSourceUnitKind;
 pub use logic::{

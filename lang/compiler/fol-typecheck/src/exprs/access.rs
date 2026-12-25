@@ -336,7 +336,7 @@ pub(crate) fn type_field_access(
                 layout
                     .iter()
                     .find(|v| v.name == field)
-                    .is_none_or(|v| v.has_default)
+                    .is_none_or(|v| v.default.is_some())
             });
             if payload.is_some() && !has_default {
                 return Err(with_node_origin(

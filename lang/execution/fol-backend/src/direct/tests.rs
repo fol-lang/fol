@@ -11174,6 +11174,43 @@ int64_t ffi_pair_cstr(const char *a, const char *b) {
     }
 }
 
+/// Counts the globals that start out with their nested constant.
+const NESTED_GLOBALS: &str = r#"
+typ Inner: rec = { v: int = 7; w: i16 };
+typ Kind: ent = { con[tag = 50] FIRST; con[tag = 10] HELD: Inner; con[tag = 30] PLAIN: int = 5; };
+typ Outer: rec = { n: int; inner: Inner; kind: Kind };
+
+var ZERO: Outer;
+var NAMED: Outer = { n = 1, inner = { w = 3 }, kind = Kind::HELD({ v = 9, w = 4 }) };
+var PLACED: Outer = { 2, { 8, 6 }, Kind.PLAIN };
+var MAYBE: opt[Inner] = { w = 2 };
+var LONE: Kind = Kind.FIRST;
+
+fun[] value_of(k: Kind): int = {
+    when (k) {
+        is (Kind::HELD(x)) { return x.v; }
+        is (Kind::PLAIN(p)) { return p; }
+        * { return 1; }
+    }
+};
+
+fun[] main(): int = {
+    var[mut] score: int = 0;
+    if (ZERO.inner.v == 7 and ZERO.n == 0) { score = score + 1; };
+    if (NAMED.n == 1 and NAMED.inner.v == 7) { score = score + 1; };
+    if (NAMED.inner.w == 3) { score = score + 1; };
+    if (value_of(NAMED.kind) == 9) { score = score + 1; };
+    if (PLACED.inner.v == 8 and PLACED.inner.w == 6) { score = score + 1; };
+    if (value_of(PLACED.kind) == 5) { score = score + 1; };
+    if (value_of(LONE) == 1) { score = score + 1; };
+    when (MAYBE) {
+        on(m) { if (m.v == 7) { score = score + 1; }; if (m.w == 2) { score = score + 1; }; }
+        * {}
+    };
+    return score;
+};
+"#;
+
 mod aarch64_qemu_tests {
     use super::*;
     use crate::direct::{check_direct_eligibility, emit_native_object};
@@ -12552,6 +12589,19 @@ pro[] main(): int = {
         );
         assert_eq!(arm_code, 22);
         assert_eq!(Some(arm_code), x64_out.0);
+    }
+
+    #[test]
+    fn aarch64_qemu_nested_global_constants() {
+        if !can_link() {
+            return;
+        }
+        let status = compile_and_run_aarch64("a64_nested_globals", NESTED_GLOBALS);
+        assert_eq!(status.code(), Some(9));
+        assert_eq!(
+            compile_and_run_x86_64_code("a64_nested_globals", NESTED_GLOBALS),
+            9
+        );
     }
 
     #[test]
@@ -14647,6 +14697,12 @@ pro[] main(): int = {
     }
 
     #[test]
+    fn riscv64_qemu_nested_global_constants() {
+        let status = compile_and_run_riscv64("rv_nested_globals", NESTED_GLOBALS);
+        assert_eq!(status.code(), Some(9));
+    }
+
+    #[test]
     fn riscv64_qemu_frame_zero_opt_global_void_recover_and_bor_ptr_deref() {
         let src = r#"
 con G_OPT_SOME: opt[int] = 42;
@@ -16410,6 +16466,17 @@ assertEq(call(3), -9223372036854775808n, "flt_to_int(-inf) saturates to i64::MIN
 assertEq(call(4), 9223372036854775807n, "flt_to_int(1e30) saturates to i64::MAX");
 assertEq(call(5), -9223372036854775808n, "flt_to_int(-1e30) saturates to i64::MIN");
 "#,
+        );
+    }
+
+    #[test]
+    fn wasm32_direct_nested_global_constants() {
+        let source = NESTED_GLOBALS.replace("main()", "main(op, a, b, c: int)");
+        let bytes = compile_wasm32_module("wasm_nested_globals", &source);
+        run_wasm_js(
+            "wasm_nested_globals",
+            &bytes,
+            "assertEq(call(0), 9n, \"nested global constants\");",
         );
     }
 

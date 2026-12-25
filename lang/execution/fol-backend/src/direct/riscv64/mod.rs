@@ -714,27 +714,12 @@ fn emit_init_globals(ctx: &mut ModuleContext<'_>) -> BackendResult<Function> {
                 b.emit_sym_addr(T1, dst_sym);
                 emit_store_global_operand(ctx, &mut b, &op, global_ty, layout, T1, 0)?;
             }
-            LoweredGlobalInit::Record { fields } => {
-                let rec = ctx.layout.record_layout(global_ty)?;
+            init @ (LoweredGlobalInit::Record { .. }
+            | LoweredGlobalInit::Entry { .. }
+            | LoweredGlobalInit::Shell(_)) => {
                 b.emit_sym_addr(T1, dst_sym);
-                b.emit_zero_bytes(T1, rec.size);
-                for (field_name, op) in fields {
-                    let field = rec.field(&field_name).ok_or_else(|| {
-                        BackendError::new(
-                            BackendErrorKind::InvalidInput,
-                            format!("record global missing field '{field_name}'"),
-                        )
-                    })?;
-                    emit_store_global_operand(
-                        ctx,
-                        &mut b,
-                        &op,
-                        field.type_id,
-                        field.layout,
-                        T1,
-                        field.offset as i64,
-                    )?;
-                }
+                b.emit_zero_bytes(T1, layout.size);
+                emit_store_global_constant(ctx, &mut b, &init, global_ty, T1, 0)?;
             }
             LoweredGlobalInit::GlobalRef { package, symbol } => {
                 let src_gid = ctx
@@ -766,6 +751,68 @@ fn emit_init_globals(ctx: &mut ModuleContext<'_>) -> BackendResult<Function> {
         false,
         b.items,
     ))
+}
+
+/// Stores the constant `init` of type `type_id` at `base_reg + disp`, which is
+/// zeroed.
+fn emit_store_global_constant(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    init: &LoweredGlobalInit,
+    type_id: LoweredTypeId,
+    base_reg: u8,
+    disp: i64,
+) -> BackendResult<()> {
+    let invalid = |message: String| BackendError::new(BackendErrorKind::InvalidInput, message);
+    match init {
+        LoweredGlobalInit::Operand(op) => {
+            let layout = ctx.layout.layout_of(type_id)?;
+            emit_store_global_operand(ctx, b, op, type_id, layout, base_reg, disp)
+        }
+        LoweredGlobalInit::Record { fields } => {
+            let rec = ctx.layout.record_layout(type_id)?;
+            for (name, value) in fields {
+                let field = rec
+                    .field(name)
+                    .ok_or_else(|| invalid(format!("global record has no field '{name}'")))?;
+                let at = disp + field.offset as i64;
+                emit_store_global_constant(ctx, b, value, field.type_id, base_reg, at)?;
+            }
+            Ok(())
+        }
+        LoweredGlobalInit::Entry { variant, payload } => {
+            let entry = ctx.layout.entry_layout(type_id)?;
+            let chosen = entry
+                .variant(variant)
+                .ok_or_else(|| invalid(format!("global entry has no variant '{variant}'")))?;
+            b.emit_mov_i64(T0, chosen.tag);
+            b.store_gpr_to_mem(base_reg, disp + entry.tag_offset as i64, T0, 8);
+            if let (Some(payload), Some(payload_type)) = (payload, chosen.payload_type) {
+                let at = disp + chosen.payload_offset as i64;
+                emit_store_global_constant(ctx, b, payload, payload_type, base_reg, at)?;
+            }
+            Ok(())
+        }
+        LoweredGlobalInit::Shell(value) => {
+            let shell = ctx.layout.shell_layout(type_id)?;
+            let inner = match ctx
+                .workspace
+                .type_table()
+                .get(ctx.layout.resolve_type_id(type_id)?)
+            {
+                Some(LoweredType::Optional { inner })
+                | Some(LoweredType::Error { inner: Some(inner) }) => *inner,
+                _ => return Err(invalid("global constant is no shell".to_string())),
+            };
+            b.emit_mov_u64(T0, 1);
+            b.store_gpr_to_mem(base_reg, disp, T0, 1);
+            let at = disp + shell.payload_offset as i64;
+            emit_store_global_constant(ctx, b, value, inner, base_reg, at)
+        }
+        LoweredGlobalInit::GlobalRef { .. } | LoweredGlobalInit::Relation { .. } => {
+            Err(invalid("global constant holds another global".to_string()))
+        }
+    }
 }
 
 fn emit_store_global_operand(

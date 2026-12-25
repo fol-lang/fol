@@ -134,6 +134,85 @@ pub(crate) fn lower_record_initializer(
     })
 }
 
+/// The value that a binding of type `type_id` starts with when its declaration
+/// gives fields a default, or `None` where it starts out as zero.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn lower_declared_defaults(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    type_id: LoweredTypeId,
+) -> Result<Option<LoweredValue>, LoweringError> {
+    let Some(crate::LoweredType::Record { fields, .. }) = type_table.get(type_id) else {
+        return Ok(None);
+    };
+    let Some(layout) = checked_record_layout(typed_package, checked_type_map, type_id) else {
+        return Ok(None);
+    };
+    let mut values = BTreeMap::new();
+    for field in &layout {
+        let Some(field_type) = fields.get(&field.name).copied() else {
+            continue;
+        };
+        let value = match &field.default {
+            Some(default) => Some(lower_expression_expected(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                Some(field_type),
+                default,
+            )?),
+            None => lower_declared_defaults(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                field_type,
+            )?,
+        };
+        if let Some(value) = value {
+            values.insert(field.name.clone(), value.local_id);
+        }
+    }
+    if values.is_empty() {
+        return Ok(None);
+    }
+    let fields = fields
+        .iter()
+        .map(|(name, field_type)| {
+            let value = values
+                .get(name)
+                .copied()
+                .unwrap_or_else(|| cursor.allocate_local(*field_type, None));
+            (name.clone(), value)
+        })
+        .collect();
+    let local_id = cursor.allocate_local(type_id, None);
+    cursor.push_instr(
+        Some(local_id),
+        LoweredInstrKind::ConstructRecord { type_id, fields },
+    )?;
+    Ok(Some(LoweredValue {
+        local_id,
+        type_id,
+        recoverable_error_type: None,
+    }))
+}
+
 /// Recover the ordered record field layout (declaration order plus defaults)
 /// for a lowered record type by reversing the checked-to-lowered type map.
 fn checked_record_layout(

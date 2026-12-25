@@ -161,7 +161,7 @@ pub struct RecordFieldLayout {
 /// than derived from position, because inserting a variant would otherwise
 /// renumber every variant after it -- silently changing the meaning of a value
 /// already written to a file or sent over a wire.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EntryVariantLayout {
     pub name: String,
     pub payload: Option<CheckedTypeId>,
@@ -171,8 +171,8 @@ pub struct EntryVariantLayout {
     /// The C boundary needs the difference: a positional tag is fine inside
     /// FOL and cannot be promised to anyone holding a stored value.
     pub explicit: bool,
-    /// Whether the variant declaration provided a constant `= value` default.
-    pub has_default: bool,
+    /// The value written after `=` in the declaration of the variant.
+    pub default: Option<AstNode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

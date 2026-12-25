@@ -141,6 +141,25 @@ pub(crate) fn lower_local_binding(
         ) {
             cursor.push_instr(None, LoweredInstrKind::InitChannel { channel: local_id })?;
         }
+        if let Some(start) = super::containers::lower_declared_defaults(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            type_id,
+        )? {
+            cursor.push_instr(
+                None,
+                LoweredInstrKind::StoreLocal {
+                    local: local_id,
+                    value: start.local_id,
+                },
+            )?;
+        }
         Ok(Some(LoweredValue {
             local_id,
             type_id,

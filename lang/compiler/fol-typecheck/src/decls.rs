@@ -650,15 +650,15 @@ fn lower_top_level_declaration(
                         // shows why reading it as one cannot work: both
                         // variants would land on 1.
                         let declared = variant_meta.get(variant_name).and_then(|meta| meta.tag);
-                        let has_default = variant_meta
+                        let default = variant_meta
                             .get(variant_name)
-                            .is_some_and(|meta| meta.default.is_some());
+                            .and_then(|meta| meta.default.clone());
                         layout.push(crate::model::EntryVariantLayout {
                             name: variant_name.clone(),
                             payload,
                             discriminant: declared.unwrap_or(index as i64),
                             explicit: declared.is_some(),
-                            has_default,
+                            default,
                         });
                     }
                     let entry_type_id = typed

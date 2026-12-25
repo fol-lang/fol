@@ -379,6 +379,7 @@ pub fn synthesize_structural_runtime_type_declarations(
             runtime_type,
             source_unit_id,
             instance_name,
+            |name| member_position(&typed_package.program, checked_type_id, name),
         ) else {
             continue;
         };
@@ -663,12 +664,29 @@ fn lower_record_decl(
     })
 }
 
+/// The place of a field or variant in the declaration of `type_id`, and the tag
+/// of the variant.
+fn member_position(
+    program: &fol_typecheck::TypedProgram,
+    type_id: fol_typecheck::CheckedTypeId,
+    name: &str,
+) -> Option<(usize, i64, bool)> {
+    if let Some(fields) = program.record_layout(type_id) {
+        let at = fields.iter().position(|field| field.name == name)?;
+        return Some((at, 0, false));
+    }
+    let variants = program.entry_layout(type_id)?;
+    let at = variants.iter().position(|variant| variant.name == name)?;
+    Some((at, variants[at].discriminant, variants[at].explicit))
+}
+
 fn synthesize_structural_type_decl(
     lowered_package: &LoweredPackage,
     checked_type: CheckedType,
     runtime_type: crate::LoweredTypeId,
     source_unit_id: SourceUnitId,
     declared_name: Option<String>,
+    position: impl Fn(&str) -> Option<(usize, i64, bool)>,
 ) -> Option<LoweredTypeDecl> {
     let symbol_id = synthetic_type_decl_symbol_id(runtime_type);
     match checked_type {
@@ -682,6 +700,7 @@ fn synthesize_structural_type_decl(
                     type_id: lowered_field_type,
                 });
             }
+            lowered_fields.sort_by_key(|field| position(&field.name).map(|(at, ..)| at));
             Some(LoweredTypeDecl {
                 symbol_id,
                 source_unit_id,
@@ -704,16 +723,16 @@ fn synthesize_structural_type_decl(
                     ),
                     None => None,
                 };
+                let (_, discriminant, explicit) =
+                    position(&variant_name).unwrap_or((index, index as i64, false));
                 lowered_variants.push(LoweredVariantLayout {
                     name: variant_name,
                     payload_type: lowered_variant_type,
-                    // A structural entry has no declaration to read an explicit
-                    // tag from, and the ABI rejects anonymous aggregates, so it
-                    // never reaches a manifest.
-                    discriminant: index as i64,
-                    explicit: false,
+                    discriminant,
+                    explicit,
                 });
             }
+            lowered_variants.sort_by_key(|variant| position(&variant.name).map(|(at, ..)| at));
             Some(LoweredTypeDecl {
                 symbol_id,
                 source_unit_id,
@@ -1039,6 +1058,48 @@ fn scalar_initializer(
     })
 }
 
+/// The start value of a global from its constant.
+fn lower_constant(
+    program: &fol_typecheck::TypedProgram,
+    value: fol_typecheck::ConstantValue,
+) -> Option<crate::model::LoweredGlobalInit> {
+    use crate::model::LoweredGlobalInit;
+    use fol_typecheck::ConstantValue;
+    Some(match value {
+        ConstantValue::Scalar(type_id, value) => {
+            LoweredGlobalInit::Operand(scalar_initializer(program, type_id, &value)?)
+        }
+        ConstantValue::Record(fields) => LoweredGlobalInit::Record {
+            fields: fields
+                .into_iter()
+                .map(|(name, value)| Some((name, lower_constant(program, value)?)))
+                .collect::<Option<_>>()?,
+        },
+        ConstantValue::Entry { variant, payload } => LoweredGlobalInit::Entry {
+            variant,
+            payload: match payload {
+                Some(payload) => Some(Box::new(lower_constant(program, *payload)?)),
+                None => None,
+            },
+        },
+        ConstantValue::Shell(value) => {
+            LoweredGlobalInit::Shell(Box::new(lower_constant(program, *value)?))
+        }
+        ConstantValue::Relation(tuples) => {
+            let column = |value| match lower_constant(program, value)? {
+                LoweredGlobalInit::Operand(operand) => Some(operand),
+                _ => None,
+            };
+            LoweredGlobalInit::Relation {
+                tuples: tuples
+                    .into_iter()
+                    .map(|tuple| tuple.into_iter().map(column).collect())
+                    .collect::<Option<_>>()?,
+            }
+        }
+    })
+}
+
 fn stores_str(
     program: &fol_typecheck::TypedProgram,
     type_id: fol_typecheck::CheckedTypeId,
@@ -1113,76 +1174,19 @@ pub(super) fn lower_global_decl(
         LoweringError::with_kind(
             LoweringErrorKind::Unsupported,
             format!(
-                "global binding '{name}' requires a literal initializer (a scalar, or a record of scalars); construct other values inside a routine"
+                "global binding '{name}' requires a literal initializer (a scalar, or a record or entry of literals); construct other values inside a routine"
             ),
         )
     };
-    let fold = |type_id, value: &AstNode| {
-        scalar_initializer(program, type_id, value).ok_or_else(unsupported_initializer)
+    let constant = |value: fol_typecheck::ConstantValue| {
+        lower_constant(program, value).ok_or_else(unsupported_initializer)
+    };
+    let known = match stripped {
+        Some(value) => fol_typecheck::constant_value(program, checked_type, value),
+        None => fol_typecheck::declared_defaults(program, checked_type),
     };
     let initializer = match stripped {
-        Some(value @ (AstNode::Literal(_) | AstNode::UnaryOp { .. })) => Some(
-            crate::model::LoweredGlobalInit::Operand(fold(checked_type, value)?),
-        ),
-        Some(AstNode::RecordInit { fields, .. }) => {
-            let provided = fields
-                .iter()
-                .map(|field| (field.name.as_str(), &field.value))
-                .collect::<BTreeMap<_, _>>();
-            let layout = program
-                .record_layout(checked_type)
-                .ok_or_else(unsupported_initializer)?;
-            let mut lowered_fields = Vec::with_capacity(layout.len());
-            for field in layout {
-                let value = provided.get(field.name.as_str()).copied();
-                if let Some(value) = value.or(field.default.as_ref()) {
-                    lowered_fields.push((field.name.clone(), fold(field.type_id, value)?));
-                }
-            }
-            Some(crate::model::LoweredGlobalInit::Record {
-                fields: lowered_fields,
-            })
-        }
-        Some(AstNode::ContainerLiteral { elements, .. })
-            if program.record_layout(checked_type).is_some() =>
-        {
-            let layout = program
-                .record_layout(checked_type)
-                .ok_or_else(unsupported_initializer)?;
-            let values = crate::exprs::containers::container_elements(elements);
-            let mut lowered_fields = Vec::with_capacity(layout.len());
-            for (index, field) in layout.iter().enumerate() {
-                let value = values.get(index).copied();
-                if let Some(value) = value.or(field.default.as_ref()) {
-                    lowered_fields.push((field.name.clone(), fold(field.type_id, value)?));
-                }
-            }
-            Some(crate::model::LoweredGlobalInit::Record {
-                fields: lowered_fields,
-            })
-        }
-        Some(AstNode::ContainerLiteral { elements, .. }) => {
-            let columns = match typed_package.program.type_table().get(checked_type) {
-                Some(fol_typecheck::CheckedType::Relation { columns }) => columns.clone(),
-                _ => return Err(unsupported_initializer()),
-            };
-            let mut tuples = Vec::new();
-            for element in crate::exprs::containers::container_elements(elements) {
-                let values = match element {
-                    AstNode::ContainerLiteral { elements, .. } if columns.len() != 1 => {
-                        crate::exprs::containers::container_elements(elements)
-                    }
-                    value if columns.len() == 1 => vec![value],
-                    _ => return Err(unsupported_initializer()),
-                };
-                let mut tuple = Vec::with_capacity(values.len());
-                for (value, column) in values.into_iter().zip(&columns) {
-                    tuple.push(fold(*column, value)?);
-                }
-                tuples.push(tuple);
-            }
-            Some(crate::model::LoweredGlobalInit::Relation { tuples })
-        }
+        _ if known.is_some() => known.map(constant).transpose()?,
         Some(reference @ (AstNode::Identifier { .. } | AstNode::QualifiedIdentifier { .. })) => {
             let syntax_id = match reference {
                 AstNode::Identifier { syntax_id, .. } => *syntax_id,

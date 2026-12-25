@@ -755,40 +755,13 @@ pub fn emit_init_globals(ctx: &mut ModuleContext<'_>) -> BackendResult<Function>
                     b.emit_copy_bytes(R10, R11, layout.size);
                 }
             }
-            Some(LoweredGlobalInit::Record { fields }) => {
-                let rec = ctx.layout.record_layout(global.type_id)?;
+            Some(
+                init @ (LoweredGlobalInit::Record { .. }
+                | LoweredGlobalInit::Entry { .. }
+                | LoweredGlobalInit::Shell(_)),
+            ) => {
                 b.lea_sym(RBX, glob_sym);
-                let initialized_fields: HashSet<&str> =
-                    fields.iter().map(|(name, _)| name.as_str()).collect();
-                for field in &rec.fields {
-                    if !initialized_fields.contains(field.name.as_str())
-                        && type_needs_default_relation_init(
-                            ctx,
-                            field.type_id,
-                            &mut HashSet::new(),
-                        )?
-                    {
-                        emit_default_init_global_value(
-                            ctx,
-                            &mut b,
-                            field.type_id,
-                            RBX,
-                            field.offset as i64,
-                        )?;
-                    }
-                }
-                for (field_name, op) in fields {
-                    let f = rec.field(field_name).ok_or_else(|| {
-                        BackendError::new(
-                            BackendErrorKind::InvalidInput,
-                            format!(
-                                "global record '{}' missing field '{field_name}'",
-                                global.name
-                            ),
-                        )
-                    })?;
-                    emit_init_global_operand(ctx, &mut b, f.type_id, op, RBX, f.offset as i64)?;
-                }
+                emit_init_global_constant(ctx, &mut b, global.type_id, init, RBX, 0)?;
             }
             Some(LoweredGlobalInit::Relation { tuples }) => {
                 let resolved_ty = ctx.layout.resolve_type_id(global.type_id)?;
@@ -972,6 +945,78 @@ fn emit_default_init_global_value(
         _ => {}
     }
     Ok(())
+}
+
+/// Stores the constant `init` of type `type_id` at `base + disp`, which is
+/// zeroed.
+fn emit_init_global_constant(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    type_id: LoweredTypeId,
+    init: &LoweredGlobalInit,
+    base: u8,
+    disp: i64,
+) -> BackendResult<()> {
+    let invalid = |message: String| BackendError::new(BackendErrorKind::InvalidInput, message);
+    match init {
+        LoweredGlobalInit::Operand(op) => emit_init_global_operand(ctx, b, type_id, op, base, disp),
+        LoweredGlobalInit::Record { fields } => {
+            let rec = ctx.layout.record_layout(type_id)?;
+            for field in &rec.fields {
+                if !fields.iter().any(|(name, _)| *name == field.name)
+                    && type_needs_default_relation_init(ctx, field.type_id, &mut HashSet::new())?
+                {
+                    emit_default_init_global_value(
+                        ctx,
+                        b,
+                        field.type_id,
+                        base,
+                        disp + field.offset as i64,
+                    )?;
+                }
+            }
+            for (name, value) in fields {
+                let field = rec
+                    .field(name)
+                    .ok_or_else(|| invalid(format!("global record has no field '{name}'")))?;
+                let at = disp + field.offset as i64;
+                emit_init_global_constant(ctx, b, field.type_id, value, base, at)?;
+            }
+            Ok(())
+        }
+        LoweredGlobalInit::Entry { variant, payload } => {
+            let entry = ctx.layout.entry_layout(type_id)?;
+            let chosen = entry
+                .variant(variant)
+                .ok_or_else(|| invalid(format!("global entry has no variant '{variant}'")))?;
+            b.mov_ri(RAX, chosen.tag);
+            b.store_gpr_to_mem(base, disp + entry.tag_offset as i64, RAX, 8);
+            if let (Some(payload), Some(payload_type)) = (payload, chosen.payload_type) {
+                let at = disp + chosen.payload_offset as i64;
+                emit_init_global_constant(ctx, b, payload_type, payload, base, at)?;
+            }
+            Ok(())
+        }
+        LoweredGlobalInit::Shell(value) => {
+            let shell = ctx.layout.shell_layout(type_id)?;
+            let inner = match ctx
+                .workspace
+                .type_table()
+                .get(ctx.layout.resolve_type_id(type_id)?)
+            {
+                Some(LoweredType::Optional { inner })
+                | Some(LoweredType::Error { inner: Some(inner) }) => *inner,
+                _ => return Err(invalid("global constant is no shell".to_string())),
+            };
+            b.mov_ri(RAX, 1);
+            b.store_gpr_to_mem(base, disp, RAX, 1);
+            let at = disp + shell.payload_offset as i64;
+            emit_init_global_constant(ctx, b, inner, value, base, at)
+        }
+        LoweredGlobalInit::GlobalRef { .. } | LoweredGlobalInit::Relation { .. } => {
+            Err(invalid("global constant holds another global".to_string()))
+        }
+    }
 }
 
 fn emit_init_global_operand(

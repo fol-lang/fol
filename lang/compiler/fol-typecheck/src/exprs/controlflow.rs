@@ -884,7 +884,7 @@ fn try_type_entry_is_case(
                 layout
                     .iter()
                     .find(|v| v.name == variant_name)
-                    .is_none_or(|v| v.has_default)
+                    .is_none_or(|v| v.default.is_some())
             });
             if payload_opt.is_some() && !has_default {
                 let message = format!(
