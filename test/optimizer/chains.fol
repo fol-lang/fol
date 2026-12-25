@@ -1,15 +1,10 @@
 use std: pkg = {"std"};
 
-// Pointers put into optional places, and entries with a finalizer.
+// Pointers put into optional places.
 
 typ Node: rec = { value: int, next: opt[ptr[Node]] };
 typ Leaf: rec = { value: int };
 typ Stem: rec = { leaf: opt[ptr[Leaf]] };
-
-typ State()(fin): ent = { var IDLE; var BUSY: int = 4; };
-pro (State)finalize(): non = { .echo("finished"); };
-
-fun[] idle(): State = { return State.IDLE; };
 
 pro[] show(stem: Stem): int = {
     when(stem.leaf) { on(n) { return ([drf]n).value; } * { return -1; } };
@@ -30,12 +25,5 @@ pro[] main(): int = {
     var empty: Stem = { leaf = nil };
     .echo(show([mov]full));
     .echo(show([mov]empty));
-    var a: State = State.IDLE;
-    var b: State = State::IDLE;
-    var c: State = State.BUSY;
-    var d: State = idle();
-    var[mut] turns: int = 0;
-    loop (turns < 2) { var e: State = State.BUSY; turns = turns + 1; };
-    .echo("end");
     return 0;
 };

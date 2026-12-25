@@ -357,10 +357,15 @@ fn promised_routines_are_found_through_borrows() {
 }
 
 #[test]
-fn pointers_and_finalized_entries_are_built() {
-    let lines = [
-        "3", "linked", "7", "8", "-1", "finished", "finished", "end", "finished", "finished",
-        "finished", "finished",
-    ];
+fn pointers_are_put_into_optional_places() {
+    let lines = ["3", "linked", "7", "8", "-1"];
     compare_lines("chains.fol", &lines.map(String::from));
+}
+
+#[test]
+fn entries_with_a_finalizer_are_built_and_finished() {
+    let lines = [
+        "finished", "finished", "end", "finished", "finished", "finished", "finished",
+    ];
+    compare_lines("states.fol", &lines.map(String::from));
 }

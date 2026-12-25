@@ -1,0 +1,19 @@
+use std: pkg = {"std"};
+
+// Entries with a finalizer, built more than once.
+
+typ State()(fin): ent = { var IDLE; var BUSY: int = 4; };
+pro (State)finalize(): non = { .echo("finished"); };
+
+fun[] idle(): State = { return State.IDLE; };
+
+pro[] main(): int = {
+    var a: State = State.IDLE;
+    var b: State = State::IDLE;
+    var c: State = State.BUSY;
+    var d: State = idle();
+    var[mut] turns: int = 0;
+    loop (turns < 2) { var e: State = State.BUSY; turns = turns + 1; };
+    .echo("end");
+    return 0;
+};
