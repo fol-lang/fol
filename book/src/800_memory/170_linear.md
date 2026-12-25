@@ -58,7 +58,7 @@ Every path out of a scope is checked:
 | the scope ends still holding one | refused — the plain leak |
 | `return` while holding one | refused |
 | one `when` arm releases and another does not | refused — the join has no single answer |
-| a resource from outside a loop is released inside it | refused — the second iteration would release it again |
+| a resource from outside a loop is released inside it | refused, unless every way back to the start puts a new one in its place — the second iteration would release it again |
 | a call returns one and nobody binds the result | refused |
 | released twice | refused by the ownership checker, at the first move |
 | `[cpy]` or `[cln]` of one | refused — a duplicate owes a release nothing tracks |

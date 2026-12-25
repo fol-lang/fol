@@ -140,13 +140,24 @@ comparison. A `when` without value arms is instead a boolean control gate, so it
 also rejects move-only selectors rather than evaluating and silently moving an
 unused owner.
 
-Loop bodies are lexical scopes that execute once per iteration. A move-only
-binding declared outside a repeating loop cannot be transferred from the loop
-body or its repeated condition: a later iteration would try to consume the
-same value again. Create the move-only value inside the loop when each
-iteration needs a fresh owner, or transfer it after the loop. A `return` that
-transfers a value is allowed because it exits the routine instead of reaching
-another iteration.
+Loop bodies are lexical scopes that execute once per iteration. The body and
+the repeated condition may transfer a move-only binding declared outside the
+loop when the binding has a value again on every way back to the start:
+
+```fol
+loop (left > 0) {
+    left = left - 1;
+    send([mov]packet);
+    packet = make_packet(left);
+};
+```
+
+Without the last assignment, or with that assignment in only one arm of a
+`when`, the next iteration could find `packet` empty, and the transfer is
+rejected. A transfer that is followed by `break`, `return`, `report` or
+`panic` never reaches another iteration and needs no new value. After the loop
+the binding is treated as moved when the condition or any `break` can leave the
+loop with the value gone. The same holds for single fields and for eventuals.
 
 Deferred bodies also participate in ownership checking. When a `dfr` or `edf`
 body references a move-only binding from an enclosing scope, that binding is
