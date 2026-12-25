@@ -652,6 +652,13 @@ impl<'a> Analysis<'a> {
         }
     }
 
+    /// Whether assigning to `symbol` writes the value behind a mutable borrow.
+    fn writes_behind(&self, symbol: SymbolId) -> bool {
+        self.symbol_type(symbol)
+            .and_then(|type_id| self.borrowed(type_id))
+            .is_some_and(|(_, mutable)| mutable)
+    }
+
     /// Whether `symbol` borrows from an owner that outlives it. The loans of a
     /// mutex guard end with the guard.
     fn symbol_is_borrowed(&self, symbol: SymbolId) -> bool {
@@ -1108,11 +1115,7 @@ impl<'a> Analysis<'a> {
                 return reaches || self.finalized(holder);
             }
             AstNode::Assignment { target, value } => {
-                let writes_behind = self
-                    .symbol_type(holder)
-                    .and_then(|type_id| self.borrowed(type_id))
-                    .is_some_and(|(_, mutable)| mutable);
-                let writes_holder = names_holder(target) && !writes_behind
+                let writes_holder = names_holder(target) && !self.writes_behind(holder)
                     || matches!(strip_comments(target), AstNode::FieldAccess { object, field: written }
                         if names_holder(object)
                             && (!self.symbol_is_borrowed(holder) || field == Some(written.as_str())));
@@ -1180,7 +1183,7 @@ impl<'a> Analysis<'a> {
                 AstNode::Return { .. } => true,
                 AstNode::Assignment { target, .. } => {
                     let whole = self.local_symbol(target) == Some(holder)
-                        && !self.symbol_is_borrowed(holder);
+                        && !self.writes_behind(holder);
                     let part = field.is_some()
                         && direct_field(target) == field
                         && self.root_symbol(target) == Some(holder);
