@@ -2484,6 +2484,52 @@ pub(crate) fn unknown_variant_message(
     )
 }
 
+/// Whether an argument for a slot of type `slot` is a number, truth, character
+/// or text that is only read out of places, so that it is done with them
+/// before the call starts.
+pub(crate) fn is_plain_read(typed: &TypedProgram, slot: CheckedTypeId, arg: &AstNode) -> bool {
+    use crate::BuiltinType as Builtin;
+    let is_lent = matches!(
+        typed.type_table().get(slot),
+        Some(CheckedType::Borrowed { .. })
+    );
+    let value = apparent_type_id(typed, slot)
+        .ok()
+        .and_then(|slot| typed.type_table().get(slot));
+    let is_plain = matches!(
+        value,
+        Some(CheckedType::Builtin(
+            Builtin::Int(_) | Builtin::Float(_) | Builtin::Bool | Builtin::Char(_) | Builtin::Str
+        ))
+    );
+    !is_lent && is_plain && only_reads(arg)
+}
+
+/// Whether an expression reads places and calls no routine.
+pub fn only_reads(node: &AstNode) -> bool {
+    use fol_parser::ast::{BinaryOperator, UnaryOperator};
+    match strip_comments(node) {
+        AstNode::Literal(_) | AstNode::Identifier { .. } => true,
+        AstNode::NamedArgument { value, .. } => only_reads(value),
+        AstNode::FieldAccess { object, .. } => only_reads(object),
+        AstNode::IndexAccess { container, index } => only_reads(container) && only_reads(index),
+        AstNode::UnaryOp { op, operand } => {
+            matches!(op, UnaryOperator::Neg | UnaryOperator::Not) && only_reads(operand)
+        }
+        AstNode::BinaryOp { op, left, right } => {
+            !matches!(op, BinaryOperator::Pipe | BinaryOperator::PipeOr)
+                && only_reads(left)
+                && only_reads(right)
+        }
+        AstNode::FunctionCall {
+            surface: fol_parser::ast::CallSurface::DotIntrinsic,
+            args,
+            ..
+        } => args.iter().all(only_reads),
+        _ => false,
+    }
+}
+
 /// Whether an operand is a literal, a negated number, or arithmetic on number
 /// literals. Such an operand takes its type from the place it is used in.
 pub fn is_constant_operand(node: &AstNode) -> bool {

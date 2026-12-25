@@ -3374,6 +3374,17 @@ pub(crate) fn lower_invoke(
     }
 }
 
+/// The type of the value that an operator reads, also through borrows.
+pub(crate) fn read_type(
+    type_table: &crate::LoweredTypeTable,
+    mut type_id: LoweredTypeId,
+) -> LoweredTypeId {
+    while let Some(crate::LoweredType::Borrowed { inner, .. }) = type_table.get(type_id) {
+        type_id = *inner;
+    }
+    type_id
+}
+
 fn binary_op_result_type(
     typed_package: &fol_typecheck::TypedPackage,
     type_table: &crate::LoweredTypeTable,
@@ -3382,17 +3393,8 @@ fn binary_op_result_type(
     left_type: LoweredTypeId,
     right_type: LoweredTypeId,
 ) -> Option<LoweredTypeId> {
-    // An operator reads a borrowed operand by value, so the result carries the
-    // pointee's type. Keeping the borrow made the result slot a `&T` that no
-    // arithmetic could ever produce.
-    let value_type = |mut type_id: LoweredTypeId| {
-        while let Some(crate::LoweredType::Borrowed { inner, .. }) = type_table.get(type_id) {
-            type_id = *inner;
-        }
-        type_id
-    };
-    let left_type = value_type(left_type);
-    let right_type = value_type(right_type);
+    let left_type = read_type(type_table, left_type);
+    let right_type = read_type(type_table, right_type);
     let is_str = |type_id: LoweredTypeId| {
         matches!(
             type_table.get(type_id),
@@ -3654,6 +3656,13 @@ fn lower_binary_op(
             ))
         )
     });
+    // A lent number is read before the other operand can change it.
+    let settle = |cursor: &mut RoutineCursor<'_>, value: LoweredValue| {
+        if fol_typecheck::only_reads(right) {
+            return Ok(value);
+        }
+        super::flow::read_lent_number(type_table, decl_index, cursor, value)
+    };
     let (left_val, right_val) = if literal_left && is_literal_operand(right) {
         let mut lower_constant = |node: &AstNode| {
             lower_expression_expected(
@@ -3703,6 +3712,7 @@ fn lower_binary_op(
                 scope_id,
                 left,
             )?;
+            let left_val = settle(cursor, left_val)?;
             let right_val = lower_expression_expected(
                 typed_package,
                 type_table,
@@ -3776,7 +3786,7 @@ fn lower_binary_op(
             cursor,
             source_unit_id,
             scope_id,
-            Some(right_val.type_id),
+            Some(read_type(type_table, right_val.type_id)),
             left,
         )?;
         (left_val, right_val)
@@ -3810,8 +3820,9 @@ fn lower_binary_op(
                 left,
             )?
         };
+        let left_val = settle(cursor, left_val)?;
         let expected = ((right_variant && !left_variant) || is_literal_operand(right))
-            .then_some(left_val.type_id);
+            .then_some(read_type(type_table, left_val.type_id));
         let right_val = lower_expression_expected(
             typed_package,
             type_table,
@@ -3907,15 +3918,7 @@ fn lower_unary_op(
         return Ok(operand_val);
     }
     let result_type = match op {
-        // Negation reads a borrowed operand by value, so the result is the
-        // pointee's type rather than the borrow's.
-        LoweredUnaryOp::Neg => {
-            let mut type_id = operand_val.type_id;
-            while let Some(crate::LoweredType::Borrowed { inner, .. }) = type_table.get(type_id) {
-                type_id = *inner;
-            }
-            type_id
-        }
+        LoweredUnaryOp::Neg => read_type(type_table, operand_val.type_id),
         LoweredUnaryOp::Not => checked_type_map
             .get(&typed_package.program.builtin_types().bool_)
             .copied()

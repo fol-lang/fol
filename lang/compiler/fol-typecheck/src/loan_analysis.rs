@@ -20,10 +20,13 @@
 use crate::exprs::bindings::ownership_moves_on_transfer;
 use crate::exprs::containers::{container_method_params, mutating_container_method};
 use crate::exprs::helpers::{
-    apparent_type_id, node_origin, strip_comments, type_contains_fin, type_is_eventual,
+    apparent_type_id, is_plain_read, node_origin, only_reads, strip_comments, type_contains_fin,
+    type_is_eventual,
 };
 use crate::types::RoutineType;
-use crate::{CheckedType, CheckedTypeId, TypecheckError, TypecheckErrorKind, TypedProgram};
+use crate::{
+    BuiltinType, CheckedType, CheckedTypeId, TypecheckError, TypecheckErrorKind, TypedProgram,
+};
 use fol_parser::ast::{
     AstNode, BinaryOperator, BindingPattern, CallSurface, ChannelEndpoint, Literal, LoopCondition,
     OwnershipOption, ParsedSourceUnitKind, RoutineCapture, SyntaxNodeId, SyntaxOrigin,
@@ -817,6 +820,22 @@ impl<'a> Analysis<'a> {
         }
         self.carried.borrow_mut().insert(type_id, (mutable, sender));
         (mutable, sender)
+    }
+
+    /// Whether an operand is a number, truth or character, or lends one.
+    fn reads_number(&self, operand: &AstNode) -> bool {
+        self.type_of(operand).is_some_and(|type_id| {
+            let value = self.borrowed(type_id).map_or(type_id, |(inner, _)| inner);
+            matches!(
+                self.apparent(value),
+                Some(CheckedType::Builtin(
+                    BuiltinType::Int(_)
+                        | BuiltinType::Float(_)
+                        | BuiltinType::Bool
+                        | BuiltinType::Char(_)
+                ))
+            )
+        })
     }
 
     /// Whether a value of a type has a component of a generic type.
@@ -3063,11 +3082,17 @@ impl<'a> Analysis<'a> {
             }
             _ => {
                 let mut loans = self.eval(left, None, Want::Read, state, &before_right)?;
-                self.temporaries.push(loans.clone());
+                // A number is read at once, and reads do not disturb each other.
+                let is_number = self.reads_number(left);
+                if is_number || only_reads(right) {
+                    self.temporaries.push(Loans::new());
+                } else {
+                    self.temporaries.push(loans.clone());
+                }
                 let other = self.eval(right, None, Want::Read, state, live);
                 self.temporaries.pop();
                 add_loans(&mut loans, other?);
-                let combines = matches!(op, BinaryOperator::Add);
+                let combines = matches!(op, BinaryOperator::Add) && !is_number;
                 Ok(if combines { loans } else { Loans::new() })
             }
         }
@@ -3496,7 +3521,15 @@ impl<'a> Analysis<'a> {
                     next: Some(live),
                 };
                 let slot = self.argument_slot(signature, index, arg);
-                let loans = self.eval(arg, slot, Want::Take, state, &rest)?;
+                // A plain read is over before the call uses the other loans.
+                let rests = slot.is_some_and(|slot| is_plain_read(self.typed, slot, arg));
+                let resting = match rests {
+                    true => self.temporaries.split_off(depth),
+                    false => Vec::new(),
+                };
+                let loans = self.eval(arg, slot, Want::Take, state, &rest);
+                self.temporaries.extend(resting);
+                let loans = loans?;
                 let loans = self.keep(loans, slot);
                 let value = match strip_comments(arg) {
                     AstNode::NamedArgument { value, .. } => value,

@@ -358,6 +358,9 @@ mod typecheck_generic_types_v2;
 #[path = "test_typecheck_types.rs"]
 mod typecheck_types;
 
+#[path = "test_typecheck_plain_reads.rs"]
+mod typecheck_plain_reads;
+
 #[path = "test_typecheck_types_programs.rs"]
 mod typecheck_types_programs;
 #[cfg(test)]

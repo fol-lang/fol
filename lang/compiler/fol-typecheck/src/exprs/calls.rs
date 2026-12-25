@@ -2954,7 +2954,7 @@ fn validate_call_site_borrows(
         let Some((owner, borrow_origin, mutable, field)) = source else {
             continue;
         };
-        for (arg_index, (_, arg)) in flat_args.iter().enumerate() {
+        for (arg_index, (slot, arg)) in flat_args.iter().enumerate() {
             if arg_index == borrow_index {
                 continue;
             }
@@ -2980,7 +2980,9 @@ fn validate_call_site_borrows(
                     continue;
                 }
             }
-            let accessed = if *mutable {
+            let accessed = if super::helpers::is_plain_read(typed, *slot, arg) {
+                false
+            } else if *mutable {
                 bound_arg_references_symbol(resolved, &BoundCallArg::Explicit(arg), *owner)
             } else {
                 references_unlent_symbol(resolved, arg, *owner)

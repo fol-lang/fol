@@ -94,6 +94,7 @@ pub(crate) fn lower_when_statement(
         scope_id,
         expr,
     )?;
+    let subject = read_lent_number(type_table, decl_index, cursor, subject)?;
 
     if !cases.is_empty()
         && try_lower_when_statement_switch(
@@ -1226,6 +1227,7 @@ pub(crate) fn lower_when_expression(
         scope_id,
         expr,
     )?;
+    let subject = read_lent_number(type_table, decl_index, cursor, subject)?;
 
     if !cases.is_empty() {
         if let Some(value) = try_lower_when_expression_switch(
@@ -1683,6 +1685,32 @@ fn bind_on_payload(
     )?;
     cursor.routine.local_symbols.insert(symbol, local);
     Ok(())
+}
+
+/// Reads a value that is a borrow of a number, truth or character.
+pub(crate) fn read_lent_number(
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    subject: LoweredValue,
+) -> Result<LoweredValue, LoweringError> {
+    let Some(crate::LoweredType::Borrowed { inner, .. }) = type_table.get(subject.type_id) else {
+        return Ok(subject);
+    };
+    match type_table.get(strip_borrow_and_owned_type(type_table, decl_index, *inner)) {
+        Some(crate::LoweredType::Builtin(builtin))
+            if !matches!(builtin, crate::LoweredBuiltinType::Str) =>
+        {
+            super::containers::apply_expected_shell_wrap(
+                type_table,
+                decl_index,
+                cursor,
+                Some(*inner),
+                subject,
+            )
+        }
+        _ => Ok(subject),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
