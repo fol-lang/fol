@@ -947,9 +947,16 @@ fn type_width_conversion(
         )));
     };
 
-    let Some(target) = expected_type
+    let apparent_expected = expected_type
         .and_then(|expected| apparent_type_id(typed, expected).ok())
-        .and_then(|apparent| match typed.type_table().get(apparent) {
+        .map(|apparent| match typed.type_table().get(apparent) {
+            Some(CheckedType::Optional { inner }) => {
+                apparent_type_id(typed, *inner).unwrap_or(apparent)
+            }
+            _ => apparent,
+        });
+    let Some(target) =
+        apparent_expected.and_then(|apparent| match typed.type_table().get(apparent) {
             Some(CheckedType::Builtin(crate::BuiltinType::Int(width))) => Some(*width),
             _ => None,
         })
