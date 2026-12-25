@@ -6,8 +6,9 @@ use crate::direct::layout::RoutineAbi;
 use crate::direct::opt::{collect_instr_reads, collect_term_reads, CfgInfo};
 use crate::BackendResult;
 use fol_lower::{
-    LoweredBlockId, LoweredInstr, LoweredInstrId, LoweredInstrKind, LoweredLocalId, LoweredRoutine,
-    LoweredSwitchCase, LoweredTerminator, LoweredType, LoweredTypeId,
+    LoweredBlockId, LoweredInstr, LoweredInstrId, LoweredInstrKind, LoweredLocalId,
+    LoweredPlaceProj, LoweredRoutine, LoweredSwitchCase, LoweredTerminator, LoweredType,
+    LoweredTypeId,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -70,6 +71,8 @@ pub(super) struct OwnedPlan {
     ends_in_return: HashMap<LoweredBlockId, LoweredLocalId>,
     /// The locals whose slots must be empty until they get a value.
     pub zeroed: HashSet<LoweredLocalId>,
+    /// The reads of a field that nothing reads again before it is replaced.
+    last_field_reads: HashSet<LoweredInstrId>,
 }
 
 /// The local that a block gets from the one switch case that leads to it.
@@ -117,6 +120,11 @@ impl OwnedPlan {
 
     /// The local whose value the instruction may take without leaving a trace.
     pub fn takeable(&self, instr: &LoweredInstr) -> Vec<LoweredLocalId> {
+        if let LoweredInstrKind::FieldAccess { base, .. } = instr.kind {
+            if self.last_field_reads.contains(&instr.id) {
+                return vec![base];
+            }
+        }
         let Some(ends) = self.ends_after.get(&instr.id) else {
             return Vec::new();
         };
@@ -232,6 +240,8 @@ impl OwnedPlan {
             }
             live
         };
+
+        plan.last_field_reads = plan.find_last_field_reads(ctx, routine, &holders, &cfg, &ends)?;
 
         // Marks what each instruction uses last, whether or not it holds a value.
         let mut last: HashMap<LoweredInstrId, Vec<usize>> = HashMap::new();
@@ -385,6 +395,112 @@ impl OwnedPlan {
         Ok(plan)
     }
 
+    /// Follows each field that some instruction reads back from the exits, to
+    /// find the reads after which its old value is not wanted.
+    fn find_last_field_reads(
+        &self,
+        ctx: &ModuleContext<'_>,
+        routine: &LoweredRoutine,
+        holders: &Holders,
+        cfg: &CfgInfo,
+        ends: &Bits,
+    ) -> BackendResult<HashSet<LoweredInstrId>> {
+        let mut fields: Vec<(LoweredLocalId, usize, &str)> = Vec::new();
+        let mut reads: HashMap<LoweredInstrId, usize> = HashMap::new();
+        for instr in routine.instructions.iter() {
+            let LoweredInstrKind::FieldAccess { base, field } = &instr.kind else {
+                continue;
+            };
+            let (Some(at), Some(result)) = (self.index_of(*base), instr.result) else {
+                continue;
+            };
+            if !ends.has(at) || !local_owns(ctx, routine, result)? {
+                continue;
+            }
+            let known = fields
+                .iter()
+                .position(|(local, _, name)| local == base && *name == field.as_str());
+            reads.insert(
+                instr.id,
+                known.unwrap_or_else(|| {
+                    fields.push((*base, at, field.as_str()));
+                    fields.len() - 1
+                }),
+            );
+        }
+        if fields.is_empty() {
+            return Ok(HashSet::new());
+        }
+
+        // What each instruction replaces and what it reads.
+        let mut effects: HashMap<LoweredInstrId, (Vec<usize>, Vec<usize>)> = HashMap::new();
+        for instr in routine.instructions.iter() {
+            let mut effect = (Vec::new(), Vec::new());
+            let uses = holders.instr_uses(&instr.kind);
+            let set = self.set_by(instr);
+            for (field, (local, at, name)) in fields.iter().enumerate() {
+                let dropped = matches!(instr.kind, LoweredInstrKind::DropLocal { local: gone } if gone == *local);
+                let place = field_touched(&instr.kind, *local);
+                if set == Some(*at) || dropped || place == Some((*name, true)) {
+                    effect.0.push(field);
+                }
+                let apart = place.is_some_and(|(touched, whole)| touched != *name || whole);
+                let used = if apart {
+                    holders.uses_beside(&instr.kind, *local).contains(at)
+                } else {
+                    uses.contains(at)
+                };
+                if used {
+                    effect.1.push(field);
+                }
+            }
+            if !effect.0.is_empty() || !effect.1.is_empty() {
+                effects.insert(instr.id, effect);
+            }
+        }
+
+        let blocks = routine.blocks.len();
+        let mut live_in = vec![Bits::new(fields.len()); blocks];
+        let mut last = HashSet::new();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            last.clear();
+            for b in (0..blocks).rev() {
+                let Some(block) = routine.blocks.get(LoweredBlockId(b)) else {
+                    continue;
+                };
+                let mut live = Bits::new(fields.len());
+                for next in &cfg.succs[b] {
+                    live.join(&live_in[next.0]);
+                }
+                if let Some(terminator) = &block.terminator {
+                    let uses = holders.terminator_uses(terminator);
+                    for (field, (_, at, _)) in fields.iter().enumerate() {
+                        if uses.contains(at) {
+                            live.put(field);
+                        }
+                    }
+                }
+                for id in block.instructions.iter().rev() {
+                    if reads.get(id).is_some_and(|&field| !live.has(field)) {
+                        last.insert(*id);
+                    }
+                    let Some((replaced, read)) = effects.get(id) else {
+                        continue;
+                    };
+                    replaced.iter().for_each(|&field| live.cut(field));
+                    read.iter().for_each(|&field| live.put(field));
+                }
+                if live != live_in[b] {
+                    live_in[b] = live;
+                    changed = true;
+                }
+            }
+        }
+        Ok(last)
+    }
+
     /// The local that an instruction gives a new value.
     fn set_by(&self, instr: &LoweredInstr) -> Option<usize> {
         match instr.kind {
@@ -454,6 +570,33 @@ impl OwnedPlan {
             }
         }
         live_in
+    }
+}
+
+/// The one field of `local` that an instruction reaches, and whether it only
+/// replaces all of it.
+fn field_touched(kind: &LoweredInstrKind, local: LoweredLocalId) -> Option<(&str, bool)> {
+    fn first(path: &[LoweredPlaceProj]) -> Option<&str> {
+        match path.first() {
+            Some(LoweredPlaceProj::Field(name)) => Some(name),
+            _ => None,
+        }
+    }
+    match kind {
+        LoweredInstrKind::FieldAccess { base, field } if *base == local => Some((field, false)),
+        LoweredInstrKind::ReadPlace { base, path }
+        | LoweredInstrKind::LengthOfPlace { base, path }
+            if *base == local =>
+        {
+            first(path).map(|name| (name, false))
+        }
+        LoweredInstrKind::StoreField {
+            base, path, field, ..
+        } if *base == local => match path.is_empty() {
+            true => Some((field, true)),
+            false => first(path).map(|name| (name, false)),
+        },
+        _ => None,
     }
 }
 
@@ -617,6 +760,16 @@ impl Holders {
                 reads.push(*local);
             }
             _ => {}
+        }
+        self.owners(&reads)
+    }
+
+    /// The owners that an instruction uses other than through its place in `base`.
+    fn uses_beside(&self, kind: &LoweredInstrKind, base: LoweredLocalId) -> Vec<usize> {
+        let mut reads = Vec::new();
+        collect_instr_reads(kind, &mut reads);
+        if let Some(at) = reads.iter().position(|read| *read == base) {
+            reads.swap_remove(at);
         }
         self.owners(&reads)
     }
